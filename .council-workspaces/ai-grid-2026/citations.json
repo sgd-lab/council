@@ -1,0 +1,57 @@
+[
+  {
+    "id": "cit-1",
+    "sectionSlug": "executive-summary",
+    "claimText": "Worldwide data-center electricity consumption forecast to reach ~945 TWh by 2030.",
+    "evidenceId": "ev-1",
+    "verdict": "verified",
+    "auditor": "auditor",
+    "auditorNote": "Exact match against IEA 2026 Base Case snippet.",
+    "checkedAt": "2026-12-03T09:21:00.000Z",
+    "boardSeq": 11
+  },
+  {
+    "id": "cit-2",
+    "sectionSlug": "executive-summary",
+    "claimText": "Contracted or optioned hyperscaler nuclear capacity exceeded 6.5 GW by late 2026.",
+    "evidenceId": "ev-4",
+    "verdict": "verified",
+    "auditor": "auditor",
+    "auditorNote": "Matches DOE Office of Nuclear Energy Q4 2026 review.",
+    "checkedAt": "2026-12-03T09:21:00.000Z",
+    "boardSeq": 11
+  },
+  {
+    "id": "cit-3",
+    "sectionSlug": "grid-interconnection",
+    "claimText": "PJM and MISO median large-load interconnection wait times reached 4.2–5.1 years.",
+    "evidenceId": "ev-2",
+    "verdict": "verified",
+    "auditor": "auditor",
+    "auditorNote": "Confirmed verbatim in FERC 2026 queue report.",
+    "checkedAt": "2026-12-03T09:22:00.000Z",
+    "boardSeq": 12
+  },
+  {
+    "id": "cit-4",
+    "sectionSlug": "grid-interconnection",
+    "claimText": "Deferring training checkpoints shaved 12%–18% off local substation peak demand.",
+    "evidenceId": "ev-5",
+    "verdict": "verified",
+    "auditor": "auditor",
+    "auditorNote": "Substantiated by ENTSO-E 2026 European pilot metrics.",
+    "checkedAt": "2026-12-03T09:22:00.000Z",
+    "boardSeq": 12
+  },
+  {
+    "id": "cit-5",
+    "sectionSlug": "smr-regulatory-timeline",
+    "claimText": "Verify whether any European SMR vendor targets commercial operation before 2030.",
+    "evidenceId": "ev-3",
+    "verdict": "unsupported",
+    "auditor": "auditor",
+    "auditorNote": "NRC tracker covers U.S. licensing only (2030–2032); need European SMR check before closing section 03.",
+    "checkedAt": "2026-12-03T09:23:00.000Z",
+    "boardSeq": 13
+  }
+]

@@ -1,0 +1,5 @@
+## 01. Executive Summary & Synthesis
+
+Global AI infrastructure has entered a physical constraint regime defined less by silicon yield than by firm electrical capacity. Under the International Energy Agency's 2026 Base Case, worldwide data-center electricity consumption is forecast to rise from roughly 415 TWh in 2024 to approximately 945 TWh by 2030, with AI training and inference clusters responsible for more than half of net demand expansion [ev-1].
+
+Across major North American transmission operators such as PJM and MISO, median large-load interconnection timelines have stretched to 4.2–5.1 years [ev-2]. In response, hyperscalers have contracted or optioned over 6.5 GW of nuclear capacity by late 2026, bifurcating into near-term existing-fleet restarts (2027–2028) and long-dated Small Modular Reactor (SMR) pipelines targeting initial commercial delivery in 2030–2032 [ev-4]. Consequently, bridging the 2026–2030 gap requires grid-interactive workload flexibility alongside transmission reform rather than relying prematurely on first-of-a-kind SMRs.

@@ -1,0 +1,5 @@
+## 02. Grid Bottlenecks & Flexible Load Mitigation
+
+Transmission interconnection queues remain the single sharpest near-term constraint on frontier cluster deployment. Regional metrics from 2026 show median wait times between 4.2 and 5.1 years for large-load requests in PJM and MISO, pushing operators toward behind-the-meter co-location structures that have sparked regulatory scrutiny over cost allocation [ev-2].
+
+Where new high-voltage lines cannot be energized inside a three-year horizon, computational load flexibility offers measurable relief. ENTSO-E's 2026 adequacy pilots across Ireland, the Nordics, and Germany verified that pausing or migrating non-latency-sensitive training checkpoints during evening ramp windows can shave 12%–18% off local substation peak demand [ev-5]. Integrating automated demand-response protocols into cluster schedulers provides an immediate bridge while capital-intensive generation assets clear permitting.

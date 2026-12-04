@@ -1,0 +1,511 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Background,
+  BackgroundVariant,
+  Handle,
+  MarkerType,
+  Position,
+  ReactFlow,
+  ReactFlowProvider,
+  useReactFlow,
+  type Edge,
+  type Node,
+  type NodeProps,
+} from '@xyflow/react';
+import '@xyflow/react/dist/style.css';
+import { Download, FileCode2, Maximize2, X, ZoomIn, ZoomOut } from 'lucide-react';
+import type { ReactFlowVisualSpec } from '../schemas';
+import type { VisualEngineProps } from '../registry';
+import { computeElkGraphLayout, type PositionedReactFlowNode } from '../elkLayout';
+
+type RFNodeTone = 'primary' | 'accent' | 'neutral' | 'constraint' | 'outcome';
+
+interface SwissNodeData extends Record<string, unknown> {
+  label: string;
+  sublabel?: string;
+  metric?: string;
+  detail?: string;
+  lane?: string;
+  tone: RFNodeTone;
+  sourceIds: string[];
+  direction: 'LR' | 'TB';
+  isSelectedNode: boolean;
+  onInspectEvidence?: (evId: string) => void;
+}
+
+type SwissFlowNode = Node<SwissNodeData, 'swiss'>;
+
+const TONE_STYLES: Record<
+  RFNodeTone,
+  { card: string; title: string; sub: string; metric: string; accent: string }
+> = {
+  primary: {
+    card: 'bg-[#111317] border-[#111317] text-white shadow-sm',
+    title: 'text-white',
+    sub: 'text-white/65',
+    metric: 'text-[#93C5FD]',
+    accent: 'bg-[#1D4ED8]',
+  },
+  accent: {
+    card: 'bg-white border-[#1D4ED8]/45 text-[#111317] shadow-xs',
+    title: 'text-[#111317]',
+    sub: 'text-[#525A6A]',
+    metric: 'text-[#1D4ED8]',
+    accent: 'bg-[#1D4ED8]',
+  },
+  constraint: {
+    card: 'bg-white border-[#D97706]/50 text-[#111317] shadow-xs',
+    title: 'text-[#111317]',
+    sub: 'text-[#525A6A]',
+    metric: 'text-[#B45309]',
+    accent: 'bg-[#B45309]',
+  },
+  outcome: {
+    card: 'bg-white border-[#15803D]/45 text-[#111317] shadow-xs',
+    title: 'text-[#111317]',
+    sub: 'text-[#525A6A]',
+    metric: 'text-[#15803D]',
+    accent: 'bg-[#15803D]',
+  },
+  neutral: {
+    card: 'bg-white border-[#D8DCE5] text-[#111317] shadow-xs',
+    title: 'text-[#111317]',
+    sub: 'text-[#6C7486]',
+    metric: 'text-[#3F4654]',
+    accent: 'bg-[#94A3B8]',
+  },
+};
+
+const SwissCustomNode = memo(function SwissCustomNode({ data }: NodeProps<SwissFlowNode>) {
+  const style = TONE_STYLES[data.tone] ?? TONE_STYLES.neutral;
+  const isLR = data.direction === 'LR';
+
+  return (
+    <div
+      className={`relative w-[228px] rounded-xl border px-3.5 py-2.5 transition-all duration-150 ${style.card} ${
+        data.isSelectedNode ? 'ring-2 ring-[#1D4ED8]/35' : ''
+      }`}
+    >
+      <Handle
+        type="target"
+        position={isLR ? Position.Left : Position.Top}
+        className="!w-2 !h-2 !bg-[#64748B] !border-white !border"
+      />
+
+      {/* Crisp 2px top structural bar for non-obsidian nodes */}
+      {data.tone !== 'primary' && (
+        <span
+          aria-hidden="true"
+          className={`absolute inset-x-3 top-0 h-[2px] rounded-b-full ${style.accent}`}
+        />
+      )}
+
+      {data.lane && (
+        <div
+          className={`text-[9.5px] font-mono uppercase tracking-[0.07em] truncate mb-0.5 ${
+            data.tone === 'primary' ? 'text-white/50' : 'text-[#8A92A4]'
+          }`}
+        >
+          {data.lane}
+        </div>
+      )}
+
+      <div className={`text-[12.5px] font-semibold leading-snug truncate ${style.title}`}>
+        {data.label}
+      </div>
+
+      {data.sublabel && (
+        <div className={`text-[11px] leading-snug truncate mt-0.5 ${style.sub}`}>
+          {data.sublabel}
+        </div>
+      )}
+
+      {(data.metric || data.sourceIds.length > 0) && (
+        <div
+          className={`mt-2 pt-1.5 border-t flex items-center justify-between gap-2 text-[10.5px] font-mono tabular-nums ${
+            data.tone === 'primary' ? 'border-white/12' : 'border-[#EEF0F3]'
+          }`}
+        >
+          <span className={`font-semibold truncate ${style.metric}`}>{data.metric || ''}</span>
+          {data.sourceIds.length > 0 && (
+            <span className={data.tone === 'primary' ? 'text-white/55' : 'text-[#8A92A4]'}>
+              {data.sourceIds.map((id) => `[${id.replace(/^ev-/i, '')}]`).join(' ')}
+            </span>
+          )}
+        </div>
+      )}
+
+      <Handle
+        type="source"
+        position={isLR ? Position.Right : Position.Bottom}
+        className="!w-2 !h-2 !bg-[#1D4ED8] !border-white !border"
+      />
+    </div>
+  );
+});
+
+const NODE_TYPES = { swiss: SwissCustomNode };
+
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function buildExportSvgString(
+  spec: ReactFlowVisualSpec,
+  positions: Record<string, PositionedReactFlowNode>,
+): string {
+  const boxes = Object.values(positions);
+  if (boxes.length === 0) return '';
+  const pad = 36;
+  const maxX = Math.max(...boxes.map((b) => b.x + b.width)) + pad;
+  const maxY = Math.max(...boxes.map((b) => b.y + b.height)) + pad;
+  const isLR = spec.direction !== 'TB';
+
+  const edgesSvg = spec.edges
+    .map((e) => {
+      const s = positions[e.source];
+      const t = positions[e.target];
+      if (!s || !t) return '';
+      const x1 = isLR ? s.x + s.width : s.x + s.width / 2;
+      const y1 = isLR ? s.y + s.height / 2 : s.y + s.height;
+      const x2 = isLR ? t.x : t.x + t.width / 2;
+      const y2 = isLR ? t.y + t.height / 2 : t.y;
+      const mx = (x1 + x2) / 2;
+      const my = (y1 + y2) / 2;
+      const d = isLR
+        ? `M ${x1} ${y1} L ${mx} ${y1} L ${mx} ${y2} L ${x2} ${y2}`
+        : `M ${x1} ${y1} L ${x1} ${my} L ${x2} ${my} L ${x2} ${y2}`;
+      const dash = e.dashed ? ' stroke-dasharray="5 4"' : '';
+      const lbl = e.label
+        ? `<text x="${mx}" y="${my - 6}" text-anchor="middle" font-size="10" font-family="monospace" fill="#525A6A">${escapeXml(e.label)}</text>`
+        : '';
+      return `<path d="${d}" fill="none" stroke="#64748B" stroke-width="1.6"${dash} marker-end="url(#rf-exp-arrow)"/>${lbl}`;
+    })
+    .join('');
+
+  const nodesSvg = spec.nodes
+    .map((n) => {
+      const b = positions[n.id];
+      if (!b) return '';
+      const isDark = n.tone === 'primary';
+      const fill = isDark ? '#111317' : '#FFFFFF';
+      const stroke = isDark
+        ? '#111317'
+        : n.tone === 'accent'
+          ? '#1D4ED8'
+          : n.tone === 'constraint'
+            ? '#B45309'
+            : n.tone === 'outcome'
+              ? '#15803D'
+              : '#D8DCE5';
+      const titleFill = isDark ? '#FFFFFF' : '#111317';
+      const subFill = isDark ? '#CBD5E1' : '#525A6A';
+      return `<g transform="translate(${b.x},${b.y})">
+        <rect width="${b.width}" height="${b.height}" rx="10" fill="${fill}" stroke="${stroke}" stroke-width="1.2"/>
+        <text x="14" y="28" font-size="12.5" font-weight="600" font-family="system-ui,sans-serif" fill="${titleFill}">${escapeXml(n.label.slice(0, 32))}</text>
+        ${n.sublabel ? `<text x="14" y="48" font-size="11" font-family="system-ui,sans-serif" fill="${subFill}">${escapeXml(n.sublabel.slice(0, 36))}</text>` : ''}
+        ${n.metric ? `<text x="14" y="${b.height - 14}" font-size="10.5" font-weight="600" font-family="monospace" fill="${isDark ? '#93C5FD' : '#1D4ED8'}">${escapeXml(n.metric)}</text>` : ''}
+      </g>`;
+    })
+    .join('');
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${maxX}" height="${maxY}" viewBox="0 0 ${maxX} ${maxY}">
+    <rect width="100%" height="100%" fill="#FAFBFD"/>
+    <defs><marker id="rf-exp-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#64748B"/></marker></defs>
+    ${edgesSvg}${nodesSvg}
+  </svg>`;
+}
+
+function triggerDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlowVisualSpec>) {
+  const { fitView, zoomIn, zoomOut } = useReactFlow();
+  const [positions, setPositions] = useState<Record<string, PositionedReactFlowNode>>({});
+  const [layoutReady, setLayoutReady] = useState(false);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    setLayoutReady(false);
+    let cancelled = false;
+
+    void computeElkGraphLayout(spec).then((res) => {
+      if (cancelled || !mountedRef.current) return;
+      setPositions(res.positions);
+      setLayoutReady(true);
+    });
+
+    return () => {
+      cancelled = true;
+      mountedRef.current = false;
+    };
+  }, [spec]);
+
+  useEffect(() => {
+    if (!layoutReady) return;
+    const t = window.setTimeout(() => {
+      void fitView({ padding: 0.16, duration: 220 });
+    }, 40);
+    return () => window.clearTimeout(t);
+  }, [layoutReady, fitView]);
+
+  const rfNodes: SwissFlowNode[] = useMemo(() => {
+    return spec.nodes.map((n, idx) => {
+      const pos = positions[n.id];
+      return {
+        id: n.id,
+        type: 'swiss',
+        position: pos
+          ? { x: pos.x, y: pos.y }
+          : { x: (idx % 3) * 280, y: Math.floor(idx / 3) * 130 },
+        data: {
+          label: n.label,
+          sublabel: n.sublabel,
+          metric: n.metric,
+          detail: n.detail,
+          lane: n.lane,
+          tone: n.tone ?? 'neutral',
+          sourceIds: n.sourceIds ?? [],
+          direction: spec.direction ?? 'LR',
+          isSelectedNode: selectedNodeId === n.id,
+          onInspectEvidence,
+        },
+        draggable: false,
+      };
+    });
+  }, [spec.nodes, spec.direction, positions, selectedNodeId, onInspectEvidence]);
+
+  const rfEdges: Edge[] = useMemo(() => {
+    const validIds = new Set(spec.nodes.map((n) => n.id));
+    return spec.edges
+      .filter((e) => e.source !== e.target && validIds.has(e.source) && validIds.has(e.target))
+      .map((e, idx) => {
+        const isHighlighted =
+          selectedNodeId !== null &&
+          (e.source === selectedNodeId || e.target === selectedNodeId);
+        const stroke = isHighlighted ? '#1D4ED8' : '#64748B';
+        return {
+          id: e.id ?? `e-${idx}-${e.source}-${e.target}`,
+          source: e.source,
+          target: e.target,
+          type: 'smoothstep',
+          animated: Boolean(e.animated),
+          label: e.label,
+          labelStyle: {
+            fill: isHighlighted ? '#1D4ED8' : '#525A6A',
+            fontSize: 10,
+            fontFamily: 'var(--font-mono)',
+            fontWeight: 500,
+          },
+          labelBgStyle: {
+            fill: '#FAFBFD',
+            fillOpacity: 0.94,
+          },
+          labelBgPadding: [5, 3] as [number, number],
+          labelBgBorderRadius: 4,
+          style: {
+            stroke,
+            strokeWidth: isHighlighted ? 2.1 : 1.45,
+            strokeDasharray: e.dashed ? '5 4' : undefined,
+            opacity: selectedNodeId && !isHighlighted ? 0.35 : 0.92,
+          },
+          markerEnd: {
+            type: MarkerType.ArrowClosed,
+            color: stroke,
+            width: 15,
+            height: 15,
+          },
+        };
+      });
+  }, [spec.edges, spec.nodes, selectedNodeId]);
+
+  const selectedSpecNode = useMemo(
+    () => spec.nodes.find((n) => n.id === selectedNodeId) ?? null,
+    [spec.nodes, selectedNodeId],
+  );
+
+  const handleExportSvg = useCallback(() => {
+    const svgStr = buildExportSvgString(spec, positions);
+    if (!svgStr) return;
+    const slug = spec.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 42);
+    triggerDownload(new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' }), `${slug}.svg`);
+  }, [spec, positions]);
+
+  const handleExportPng = useCallback(() => {
+    const svgStr = buildExportSvgString(spec, positions);
+    if (!svgStr) return;
+    const img = new Image();
+    const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(svgBlob);
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width * 2;
+      canvas.height = img.height * 2;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.scale(2, 2);
+        ctx.drawImage(img, 0, 0);
+        canvas.toBlob((pngBlob) => {
+          if (pngBlob) {
+            const slug = spec.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 42);
+            triggerDownload(pngBlob, `${slug}.png`);
+          }
+        }, 'image/png');
+      }
+      URL.revokeObjectURL(url);
+    };
+    img.onerror = () => URL.revokeObjectURL(url);
+    img.src = url;
+  }, [spec, positions]);
+
+  const canvasHeight = spec.height ?? 380;
+
+  return (
+    <div className="bg-[#FAFBFD]">
+      {/* Compact Swiss Controls Strip */}
+      <div className="px-4 py-2 bg-white border-b border-[#EEF0F3] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <span className="font-mono text-[#6C7486]">
+          ELK Auto-Layout · {spec.nodes.length} nodes · {spec.edges.length} edges
+        </span>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => void zoomOut({ duration: 160 })}
+            className="btn-subtle inline-flex items-center justify-center p-1 rounded-md text-[11px]"
+            aria-label="Zoom out diagram"
+            title="Zoom out"
+          >
+            <ZoomOut className="w-3 h-3" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => void zoomIn({ duration: 160 })}
+            className="btn-subtle inline-flex items-center justify-center p-1 rounded-md text-[11px]"
+            aria-label="Zoom in diagram"
+            title="Zoom in"
+          >
+            <ZoomIn className="w-3 h-3" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => void fitView({ padding: 0.16, duration: 220 })}
+            className="btn-subtle inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
+            title="Zoom to fit graph"
+          >
+            <Maximize2 className="w-3 h-3" aria-hidden="true" />
+            Fit
+          </button>
+          <button
+            type="button"
+            onClick={handleExportSvg}
+            className="btn-subtle inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
+            title="Export vector SVG"
+          >
+            <FileCode2 className="w-3 h-3" aria-hidden="true" />
+            SVG
+          </button>
+          <button
+            type="button"
+            onClick={handleExportPng}
+            className="btn-subtle inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
+            title="Export high-resolution PNG"
+          >
+            <Download className="w-3 h-3" aria-hidden="true" />
+            PNG
+          </button>
+        </div>
+      </div>
+
+      {/* Interactive React Flow Canvas */}
+      <div style={{ height: canvasHeight }} className="w-full relative">
+        <ReactFlow
+          nodes={rfNodes}
+          edges={rfEdges}
+          nodeTypes={NODE_TYPES}
+          onNodeClick={(_evt, node) =>
+            setSelectedNodeId((prev) => (prev === node.id ? null : node.id))
+          }
+          onPaneClick={() => setSelectedNodeId(null)}
+          fitView
+          fitViewOptions={{ padding: 0.16 }}
+          minZoom={0.35}
+          maxZoom={1.8}
+          nodesDraggable={false}
+          nodesConnectable={false}
+          elementsSelectable
+          proOptions={{ hideAttribution: false }}
+        >
+          <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="#CBD5E1" />
+        </ReactFlow>
+      </div>
+
+      {/* Click-to-Inspect Node Dossier Drawer */}
+      {selectedSpecNode && (
+        <div className="px-5 py-3.5 bg-white border-t border-[#E4E7EC] flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[13px] font-semibold text-[#111317]">
+                {selectedSpecNode.label}
+              </span>
+              {selectedSpecNode.metric && (
+                <span className="font-mono text-[11.5px] font-semibold text-[#1D4ED8] tabular-nums">
+                  · {selectedSpecNode.metric}
+                </span>
+              )}
+              {selectedSpecNode.lane && (
+                <span className="font-mono text-[11px] text-[#6C7486]">
+                  · {selectedSpecNode.lane}
+                </span>
+              )}
+            </div>
+            <p className="text-[12.5px] text-[#4B5563] leading-relaxed m-0">
+              {selectedSpecNode.detail || selectedSpecNode.sublabel || 'Connected architecture stage.'}
+            </p>
+            {selectedSpecNode.sourceIds.length > 0 && onInspectEvidence && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                {selectedSpecNode.sourceIds.map((evId) => (
+                  <button
+                    key={evId}
+                    type="button"
+                    onClick={() => onInspectEvidence(evId)}
+                    className="font-mono text-[11px] px-2 py-0.5 rounded bg-[#F2F4F7] hover:bg-[#111317] hover:text-white text-[#343A46] transition-colors"
+                  >
+                    Inspect [{evId}]
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedNodeId(null)}
+            aria-label="Close node detail"
+            className="text-[#8A92A4] hover:text-[#111317] p-1"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ReactFlowEngine(props: VisualEngineProps<ReactFlowVisualSpec>) {
+  return (
+    <ReactFlowProvider>
+      <ReactFlowInner {...props} />
+    </ReactFlowProvider>
+  );
+}

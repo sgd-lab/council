@@ -1,0 +1,8 @@
+{
+  "name": "Council",
+  "description": "Multi-agent deep research and long-form writing orchestration workspace with chess-piece role visualization, multi-provider web search, and citation auditing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

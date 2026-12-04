@@ -1,0 +1,5 @@
+## 03. Nuclear SMR Licensing & Deployment Horizon
+
+Corporate nuclear commitments surpassed 6.5 GW of contracted and optioned capacity by Q4 2026, signaling durable private capital backing for firm zero-carbon baseload [ev-4]. However, deployment timelines diverge sharply between brownfield restarts and next-generation modular designs.
+
+U.S. Nuclear Regulatory Commission (NRC) tracking confirms that demonstration permits progressed steadily in 2026, yet commercial multi-module SMR deliveries from leading developers—including Kairos Power, X-energy, and TerraPower—target initial commercial operation windows between 2030 and 2032 [ev-3]. Earlier draft commentary claiming fleet-scale SMR generation will supply 25% of U.S. AI load by 2028 is unsupported by NRC schedules and requires revision to reflect the post-2030 ramp [ev-3].

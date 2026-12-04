@@ -1,0 +1,79 @@
+[
+  {
+    "id": "chat-1",
+    "role": "user",
+    "text": "Research global AI data-center power constraints (2026–2030), regional grid interconnection bottlenecks, flexible workload mitigation, and nuclear SMR licensing timelines. Synthesize an executive report with verifiable citations.",
+    "timestamp": "2026-12-03T09:10:00.000Z",
+    "model": "gemini-4-hydrogen",
+    "thinkingLevel": "HIGH"
+  },
+  {
+    "id": "chat-2",
+    "role": "assistant",
+    "text": "Your full report **AI Data-Center Grid Capacity & SMR Deployment (2026–2030)** is ready on the right (10 grounded sources · 6 pages deep-read · 2 interactive charts · 1 architecture diagram).\n\nThe council explored three connected sub-topics—global demand & regional grid queues, European flexible-load peak shaving, and U.S./EU nuclear SMR timelines—anchored to a single thesis: grid delivery governs 2026–2030 AI capacity while commercial SMRs ramp post-2030.\n\nInspect the interactive charts, click any node in the delivery architecture diagram, click any publisher citation to open the Source Dossier, or edit directly in place.",
+    "timestamp": "2026-12-03T09:23:00.000Z",
+    "model": "gemini-4-hydrogen",
+    "thinkingLevel": "HIGH",
+    "stage": "done",
+    "reportUpdated": true,
+    "researchStats": {
+      "sourcesIndexed": 10,
+      "pagesDeepRead": 6,
+      "gapFillRuns": 2,
+      "providersUsed": [
+        "google_search",
+        "tavily",
+        "perplexity",
+        "tinyfish",
+        "brave",
+        "exa",
+        "firecrawl",
+        "xai"
+      ],
+      "imagesFound": 0,
+      "elapsedMs": 14200
+    },
+    "thinkingSummary": "Decomposed the multi-topic brief into 3 parallel research tracks plus a mid-run European SMR verification wave, anchoring every quantitative chart and delivery architecture node to verified 2026 primary sources.",
+    "topicPlan": {
+      "mainThesis": "Frontier AI expansion through 2030 is governed by electrical grid delivery; near-term relief comes from restarts and flexible compute while commercial SMRs ramp in 2030–2033.",
+      "branches": [
+        {
+          "id": "b-grid",
+          "topic": "Global Demand & Regional Transmission Queues",
+          "subtopics": [
+            "IEA 2024–2030 TWh scenarios",
+            "ERCOT vs. PJM/MISO/EirGrid wait times",
+            "FERC co-location rules"
+          ],
+          "assignedScout": "scout-grid",
+          "providerHint": "google_search",
+          "status": "synthesized"
+        },
+        {
+          "id": "b-flex",
+          "topic": "Flexible AI Workload Mitigation",
+          "subtopics": [
+            "ENTSO-E 12%–18% peak-shaving pilots",
+            "Checkpoint deferral",
+            "Interruptible compute tariffs"
+          ],
+          "assignedScout": "scout-grid",
+          "providerHint": "firecrawl",
+          "status": "synthesized"
+        },
+        {
+          "id": "b-smr",
+          "topic": "Nuclear Restarts & U.S./EU SMR Licensing",
+          "subtopics": [
+            "6.5+ GW hyperscaler offtakes",
+            "TMI-1 & Palisades 2026–2028 restarts",
+            "NRC 2030–2032 & EU 2031–2033 windows"
+          ],
+          "assignedScout": "scout-smr",
+          "providerHint": "tinyfish",
+          "status": "synthesized"
+        }
+      ]
+    }
+  }
+]

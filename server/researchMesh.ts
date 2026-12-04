@@ -1,0 +1,1493 @@
+import { GoogleGenAI } from '@google/genai';
+import type {
+  ProviderRoutingMode,
+  ProviderRoutingPolicy,
+  ResearchProviderId,
+  ResearchProviderStatus,
+  SearchQueryResult,
+} from '../src/council/types';
+import { isSafeExternalUrl, isValidPublicDomain } from '../src/council/protocol';
+import {
+  ProviderRateScheduler,
+  parseRetryAfterMs,
+} from '../src/council/rateLimiter';
+import { isAcademicProvider, type AcademicProviderId } from '../src/council/academicGraph';
+import { runAcademicSearchProvider } from './academicSearch';
+
+const providerMetrics = new Map<
+  ResearchProviderId,
+  { lastLatencyMs?: number; lastError?: string }
+>();
+
+export const researchScheduler = new ProviderRateScheduler();
+
+class ProviderRateLimitError extends Error {
+  public readonly provider: ResearchProviderId;
+  public readonly retryAfterMs: number;
+
+  constructor(provider: ResearchProviderId, retryAfterMs: number, detail?: string) {
+    super(detail || `${provider} HTTP 429 rate limit`);
+    this.name = 'ProviderRateLimitError';
+    this.provider = provider;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+class DailyQuotaExhaustedError extends Error {
+  public readonly provider: ResearchProviderId;
+
+  constructor(provider: ResearchProviderId, detail: string) {
+    super(detail);
+    this.name = 'DailyQuotaExhaustedError';
+    this.provider = provider;
+  }
+}
+
+const exhaustedGeminiModels = new Map<string, number>();
+
+export function isDailyQuotaErrorMessage(msg: string): boolean {
+  if (
+    /PerDay|GenerateRequestsPerDay|daily.?quota|free_tier_requests.*limit:\s*20|exceeded your current quota|check your plan and billing|billing details|limit:\s*0/i.test(
+      msg,
+    )
+  ) {
+    return true;
+  }
+  const retryMatch = msg.match(/retry in\s+(\d+(?:\.\d+)?)\s*(h|hr|hours?|m|min|s)/i);
+  if (retryMatch) {
+    const val = Number(retryMatch[1]);
+    const unit = retryMatch[2].toLowerCase();
+    if (unit.startsWith('h')) return true;
+    if (unit.startsWith('m') && val >= 5) return true;
+    if (unit.startsWith('s') && val >= 300) return true;
+  }
+  return false;
+}
+
+export function markGeminiModelExhausted(model: string, cooldownMs = 30 * 60_000): void {
+  exhaustedGeminiModels.set(model, Date.now() + cooldownMs);
+}
+
+export function isGeminiModelExhausted(model: string): boolean {
+  const until = exhaustedGeminiModels.get(model);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    exhaustedGeminiModels.delete(model);
+    return false;
+  }
+  return true;
+}
+
+export function isCoarenaConfigured(): boolean {
+  return Boolean(process.env.COARENA_API_KEY?.trim());
+}
+
+let sharedAiClient: GoogleGenAI | null = null;
+
+export function getGeminiClient(): GoogleGenAI {
+  if (!sharedAiClient) {
+    sharedAiClient = new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return sharedAiClient;
+}
+
+const PROVIDER_DEFS: Array<
+  Omit<
+    ResearchProviderStatus,
+    'configured' | 'lastLatencyMs' | 'lastError' | 'rpmLimit' | 'rpmUsed' | 'concurrencyLimit' | 'cooldownUntil'
+  >
+> = [
+  {
+    id: 'google_search',
+    name: 'Google Search Grounding',
+    envVar: 'GEMINI_API_KEY',
+    builtIn: true,
+    endpoint: 'Gemini 4 native googleSearch + urlContext',
+    specialty: 'Real-time grounded synthesis, live web citations, and multi-URL page context',
+    capabilities: ['web_search', 'url_context', 'citation_chunks'],
+  },
+  {
+    id: 'tavily',
+    name: 'Tavily Research API',
+    envVar: 'TAVILY_API_KEY',
+    endpoint: 'https://api.tavily.com/search · /extract',
+    specialty: 'Agent-optimized search ranking with structured raw content and direct URL extraction',
+    capabilities: ['agent_search', 'url_extract', 'topic_filter'],
+  },
+  {
+    id: 'perplexity',
+    name: 'Perplexity Search & Sonar',
+    envVar: 'PERPLEXITY_API_KEY',
+    endpoint: 'https://api.perplexity.ai/search · /chat/completions',
+    specialty: 'Ranked web retrieval & Sonar synthesis with verbatim citations and freshness dates',
+    capabilities: ['web_search', 'ranked_snippets', 'sonar_citations'],
+  },
+  {
+    id: 'xai',
+    name: 'xAI Live Search',
+    envVar: 'XAI_API_KEY',
+    endpoint: 'https://api.x.ai/v1/responses (web_search)',
+    specialty: 'Real-time web and breaking developments search via xAI agentic Responses API',
+    capabilities: ['web_search', 'breaking_news', 'agentic_browse'],
+  },
+  {
+    id: 'tinyfish',
+    name: 'TinyFish Web Agent',
+    envVar: 'TINYFISH_API_KEY',
+    endpoint: 'https://api.search.tinyfish.ai · api.fetch.tinyfish.ai',
+    specialty: 'Autonomous web research, browser-rendered extraction, and deep goal-driven scraping',
+    capabilities: ['web_search', 'deep_research', 'browser_fetch'],
+  },
+  {
+    id: 'brave',
+    name: 'Brave Search API',
+    envVar: 'BRAVE_SEARCH_API_KEY',
+    endpoint: 'https://api.search.brave.com/res/v1/web/search',
+    specialty: 'Independent 40B+ page web index with token-budgeted LLM context snippets',
+    capabilities: ['independent_index', 'web_search', 'freshness_filter'],
+  },
+  {
+    id: 'exa',
+    name: 'Exa Neural Search',
+    envVar: 'EXA_API_KEY',
+    endpoint: 'https://api.exa.ai/search',
+    specialty: 'Embedding-based semantic and intent search ideal for papers, reports, and similar sources',
+    capabilities: ['neural_search', 'highlights', 'full_text'],
+  },
+  {
+    id: 'firecrawl',
+    name: 'Firecrawl Web Data',
+    envVar: 'FIRECRAWL_API_KEY',
+    endpoint: 'https://api.firecrawl.dev/v1/search · /v1/scrape',
+    specialty: 'Search-to-Markdown pipeline converting dynamic web pages into clean citation-ready prose',
+    capabilities: ['search_scrape', 'markdown_extract', 'site_crawl'],
+  },
+  {
+    id: 'openalex',
+    name: 'OpenAlex Scholarly Graph',
+    envVar: 'FREE_OPEN_API',
+    builtIn: true,
+    endpoint: 'https://api.openalex.org/works',
+    specialty: '250M+ peer-reviewed works, abstracts, citation counts, open-access URLs & 1-hop citation graph',
+    capabilities: ['academic_papers', 'citation_graph', 'doi_metadata'],
+  },
+  {
+    id: 'arxiv',
+    name: 'arXiv Preprint Archive',
+    envVar: 'FREE_OPEN_API',
+    builtIn: true,
+    endpoint: 'https://export.arxiv.org/api/query',
+    specialty: 'Mathematics, Physics, Computer Science, AI & Quantitative Biology/Finance preprints',
+    capabilities: ['math_physics_cs', 'preprints', 'latex_source'],
+  },
+  {
+    id: 'pubmed',
+    name: 'PubMed / NCBI E-utilities',
+    envVar: 'FREE_OPEN_API',
+    builtIn: true,
+    endpoint: 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils',
+    specialty: 'Biomedical literature, clinical trials, life sciences & pharmacology abstracts',
+    capabilities: ['biomedical', 'clinical_trials', 'mesh_index'],
+  },
+  {
+    id: 'crossref',
+    name: 'Crossref DOI Registry',
+    envVar: 'FREE_OPEN_API',
+    builtIn: true,
+    endpoint: 'https://api.crossref.org/works',
+    specialty: 'Authoritative DOI resolution, publisher metadata, citation counts & retraction detection',
+    capabilities: ['doi_verification', 'retraction_check', 'publisher_metadata'],
+  },
+];
+
+export function isProviderConfigured(id: ResearchProviderId): boolean {
+  switch (id) {
+    case 'google_search':
+      return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY');
+    case 'tavily':
+      return Boolean(process.env.TAVILY_API_KEY?.trim());
+    case 'perplexity':
+      return Boolean(process.env.PERPLEXITY_API_KEY?.trim());
+    case 'xai':
+      return Boolean(process.env.XAI_API_KEY?.trim());
+    case 'tinyfish':
+      return Boolean(process.env.TINYFISH_API_KEY?.trim());
+    case 'brave':
+      return Boolean(process.env.BRAVE_SEARCH_API_KEY?.trim());
+    case 'exa':
+      return Boolean(process.env.EXA_API_KEY?.trim());
+    case 'firecrawl':
+      return Boolean(process.env.FIRECRAWL_API_KEY?.trim());
+    case 'openalex':
+    case 'arxiv':
+    case 'pubmed':
+    case 'crossref':
+      return true;
+  }
+}
+
+export function getConfiguredProvidersMap(): Record<ResearchProviderId, boolean> {
+  return {
+    google_search: isProviderConfigured('google_search'),
+    tavily: isProviderConfigured('tavily'),
+    perplexity: isProviderConfigured('perplexity'),
+    xai: isProviderConfigured('xai'),
+    tinyfish: isProviderConfigured('tinyfish'),
+    brave: isProviderConfigured('brave'),
+    exa: isProviderConfigured('exa'),
+    firecrawl: isProviderConfigured('firecrawl'),
+    openalex: true,
+    arxiv: true,
+    pubmed: true,
+    crossref: true,
+  };
+}
+
+export function getResearchProviderStatuses(): ResearchProviderStatus[] {
+  const nowMs = Date.now();
+  return PROVIDER_DEFS.map((def) => {
+    const metrics = providerMetrics.get(def.id);
+    const snap = researchScheduler.getSnapshot(def.id, nowMs);
+    return {
+      ...def,
+      configured: isProviderConfigured(def.id),
+      rpmLimit: snap.rpmLimit,
+      rpmUsed: snap.rpmUsed,
+      concurrencyLimit: snap.concurrencyLimit,
+      cooldownUntil: snap.cooldownUntilMs ? new Date(snap.cooldownUntilMs).toISOString() : undefined,
+      lastLatencyMs: metrics?.lastLatencyMs,
+      lastError: metrics?.lastError,
+    };
+  });
+}
+
+export function selectAutoProvider(
+  query: string,
+  policy: ProviderRoutingPolicy,
+  configuredMap: Record<ResearchProviderId, boolean>,
+): ResearchProviderId {
+  if (policy.mode !== 'auto') {
+    if (configuredMap[policy.mode]) return policy.mode;
+    if (policy.fallbackToGoogleSearch) return 'google_search';
+    return policy.mode;
+  }
+
+  const lower = query.toLowerCase();
+  const isEnabledAndReady = (id: ResearchProviderId) =>
+    policy.enabledProviders.includes(id) && configuredMap[id];
+
+  if (/(scrape|full page|tracker|table|dynamic|autonomous|deep research)/.test(lower) && isEnabledAndReady('tinyfish')) {
+    return 'tinyfish';
+  }
+  if (/(paper|arxiv|study|semantic|similar|academic|benchmark)/.test(lower) && isEnabledAndReady('exa')) {
+    return 'exa';
+  }
+  if (/(markdown|documentation|spec|docs|crawl)/.test(lower) && isEnabledAndReady('firecrawl')) {
+    return 'firecrawl';
+  }
+  if (/(breaking|today|this week|announcement|twitter|x\.com|launch|real-time)/.test(lower) && isEnabledAndReady('xai')) {
+    return 'xai';
+  }
+  if (/(compare|analysis|synthesis|overview|market|trend|outlook)/.test(lower) && isEnabledAndReady('perplexity')) {
+    return 'perplexity';
+  }
+  if (/(news|filing|report|independent|queue|ferc)/.test(lower) && isEnabledAndReady('brave')) {
+    return 'brave';
+  }
+  if (isEnabledAndReady('tavily')) {
+    return 'tavily';
+  }
+  if (isEnabledAndReady('perplexity')) {
+    return 'perplexity';
+  }
+  if (isEnabledAndReady('xai')) {
+    return 'xai';
+  }
+  for (const id of policy.enabledProviders) {
+    if (id !== 'google_search' && configuredMap[id]) {
+      return id;
+    }
+  }
+  return 'google_search';
+}
+
+/**
+ * Resolves the full parallel pool of active configured providers given the session routing policy.
+ */
+export function getActiveParallelPool(
+  policy: ProviderRoutingPolicy,
+  configuredMap = getConfiguredProvidersMap(),
+): ResearchProviderId[] {
+  if (policy.mode !== 'auto') {
+    if (configuredMap[policy.mode]) return [policy.mode];
+    if (policy.fallbackToGoogleSearch && configuredMap.google_search) return ['google_search'];
+    return [policy.mode];
+  }
+
+  // Exclude zero-key academic repos from the general web auto-pool unless explicitly selected;
+  // academic repos are dispatched in parallel via dedicated scientific search tasks so general web queries stay crisp.
+  const enabledConfigured = policy.enabledProviders.filter(
+    (id) => configuredMap[id] && !isAcademicProvider(id),
+  );
+  if (enabledConfigured.length > 0) {
+    // Prioritize external configured providers alongside google_search so ALL user keys run in parallel
+    const externals = enabledConfigured.filter((id) => id !== 'google_search');
+    const hasGoogle = enabledConfigured.includes('google_search');
+    return hasGoogle ? [...externals, 'google_search'] : externals;
+  }
+
+  if (policy.fallbackToGoogleSearch && configuredMap.google_search) {
+    return ['google_search'];
+  }
+  return ['google_search'];
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 12_000,
+  externalSignal?: AbortSignal,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onAbort = () => controller.abort();
+  externalSignal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onAbort);
+  }
+}
+
+function throwIfHttpError(provider: ResearchProviderId, res: Response): void {
+  if (res.ok) return;
+  if (res.status === 429) {
+    const retryMs = parseRetryAfterMs(res.headers.get('retry-after'));
+    throw new ProviderRateLimitError(provider, retryMs, `${provider} HTTP 429 rate limit`);
+  }
+  throw new Error(`${provider} HTTP ${res.status}`);
+}
+
+async function runTinyFishSearch(query: string, maxResults: number, signal?: AbortSignal) {
+  const key = process.env.TINYFISH_API_KEY!.trim();
+  // Official TinyFish Search API uses `query` parameter (not `q` or `limit`)
+  const url = `https://api.search.tinyfish.ai?query=${encodeURIComponent(query)}&language=en`;
+  const res = await fetchWithTimeout(
+    url,
+    { method: 'GET', headers: { 'X-API-Key': key, Accept: 'application/json' } },
+    14_000,
+    signal,
+  );
+  if (!res.ok) {
+    if (res.status === 429) {
+      const retryMs = parseRetryAfterMs(res.headers.get('retry-after'));
+      throw new ProviderRateLimitError('tinyfish', retryMs, 'tinyfish HTTP 429 rate limit');
+    }
+    const errSnippet = (await res.text().catch(() => '')).slice(0, 140);
+    throw new Error(`tinyfish HTTP ${res.status}${errSnippet ? `: ${errSnippet}` : ''}`);
+  }
+  const data = (await res.json()) as Record<string, unknown>;
+  const rawItems = (data.results ?? data.data ?? data.items ?? []) as Array<Record<string, unknown>>;
+  return rawItems
+    .filter((item) => Boolean(item.url ?? item.link))
+    .slice(0, maxResults)
+    .map((item) => {
+      const snippet = String(item.snippet ?? item.content ?? item.description ?? '').trim();
+      const siteName = item.site_name ? String(item.site_name).trim() : '';
+      const rawTitle = String(item.title ?? item.name ?? '').trim();
+      return {
+        title: rawTitle || (siteName ? `${siteName} Source` : 'TinyFish Source'),
+        url: String(item.url ?? item.link ?? ''),
+        snippet: snippet.slice(0, 800),
+        publishedDate: item.published_date ? String(item.published_date) : undefined,
+        facts: snippet ? [snippet.slice(0, 280)] : [],
+      };
+    });
+}
+
+async function runBraveSearch(query: string, maxResults: number, signal?: AbortSignal) {
+  const key = process.env.BRAVE_SEARCH_API_KEY!.trim();
+  const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${maxResults}`;
+  const res = await fetchWithTimeout(
+    url,
+    {
+      method: 'GET',
+      headers: {
+        'X-Subscription-Token': key,
+        Accept: 'application/json',
+      },
+    },
+    10_000,
+    signal,
+  );
+  throwIfHttpError('brave', res);
+  const data = (await res.json()) as {
+    web?: { results?: Array<{ title?: string; url?: string; description?: string; age?: string }> };
+  };
+  return (data.web?.results ?? []).slice(0, maxResults).map((r) => ({
+    title: r.title ?? 'Brave Search Result',
+    url: r.url ?? '',
+    snippet: (r.description ?? '').slice(0, 800),
+    publishedDate: r.age,
+    facts: r.description ? [r.description.slice(0, 280)] : [],
+  }));
+}
+
+async function runTavilySearch(query: string, maxResults: number, signal?: AbortSignal) {
+  const key = process.env.TAVILY_API_KEY!.trim();
+  const res = await fetchWithTimeout(
+    'https://api.tavily.com/search',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        api_key: key,
+        query,
+        search_depth: 'advanced',
+        max_results: maxResults,
+        include_answer: false,
+      }),
+    },
+    12_000,
+    signal,
+  );
+  throwIfHttpError('tavily', res);
+  const data = (await res.json()) as {
+    results?: Array<{ title?: string; url?: string; content?: string; published_date?: string }>;
+  };
+  return (data.results ?? []).slice(0, maxResults).map((r) => ({
+    title: r.title ?? 'Tavily Source',
+    url: r.url ?? '',
+    snippet: (r.content ?? '').slice(0, 800),
+    publishedDate: r.published_date,
+    facts: r.content ? [r.content.slice(0, 280)] : [],
+  }));
+}
+
+async function runExaSearch(query: string, maxResults: number, signal?: AbortSignal) {
+  const key = process.env.EXA_API_KEY!.trim();
+  const res = await fetchWithTimeout(
+    'https://api.exa.ai/search',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': key,
+      },
+      body: JSON.stringify({
+        query,
+        numResults: maxResults,
+        contents: {
+          highlights: { numSentences: 4 },
+        },
+      }),
+    },
+    12_000,
+    signal,
+  );
+  throwIfHttpError('exa', res);
+  const data = (await res.json()) as {
+    results?: Array<{
+      title?: string;
+      url?: string;
+      publishedDate?: string;
+      highlights?: string[];
+      text?: string;
+    }>;
+  };
+  return (data.results ?? []).slice(0, maxResults).map((r) => {
+    const snippet = (r.highlights?.join(' ') ?? r.text ?? '').slice(0, 800);
+    return {
+      title: r.title ?? 'Exa Neural Result',
+      url: r.url ?? '',
+      snippet,
+      publishedDate: r.publishedDate,
+      facts: (r.highlights ?? []).slice(0, 3),
+    };
+  });
+}
+
+async function runFirecrawlSearch(query: string, maxResults: number, signal?: AbortSignal) {
+  const key = process.env.FIRECRAWL_API_KEY!.trim();
+  const res = await fetchWithTimeout(
+    'https://api.firecrawl.dev/v1/search',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify({
+        query,
+        limit: maxResults,
+        scrapeOptions: { formats: ['markdown'] },
+      }),
+    },
+    14_000,
+    signal,
+  );
+  throwIfHttpError('firecrawl', res);
+  const data = (await res.json()) as {
+    data?: Array<{ title?: string; url?: string; description?: string; markdown?: string }>;
+  };
+  return (data.data ?? []).slice(0, maxResults).map((r) => {
+    const snippet = (r.description ?? r.markdown ?? '').replace(/\s+/g, ' ').slice(0, 800);
+    return {
+      title: r.title ?? 'Firecrawl Document',
+      url: r.url ?? '',
+      snippet,
+      facts: snippet ? [snippet.slice(0, 280)] : [],
+    };
+  });
+}
+
+async function runPerplexitySearch(query: string, maxResults: number, signal?: AbortSignal) {
+  const key = process.env.PERPLEXITY_API_KEY!.trim();
+  const searchRes = await fetchWithTimeout(
+    'https://api.perplexity.ai/search',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify({
+        query,
+        max_results: maxResults,
+      }),
+    },
+    12_000,
+    signal,
+  );
+
+  if (searchRes.status === 429) {
+    throwIfHttpError('perplexity', searchRes);
+  }
+
+  if (searchRes.ok) {
+    const data = (await searchRes.json()) as {
+      results?: Array<{ title?: string; url?: string; snippet?: string; date?: string }>;
+    };
+    const items = data.results ?? [];
+    if (items.length > 0) {
+      return items.slice(0, maxResults).map((r) => ({
+        title: r.title ?? 'Perplexity Source',
+        url: r.url ?? '',
+        snippet: (r.snippet ?? '').slice(0, 800),
+        publishedDate: r.date,
+        facts: r.snippet ? [r.snippet.slice(0, 280)] : [],
+      }));
+    }
+  }
+
+  const sonarRes = await fetchWithTimeout(
+    'https://api.perplexity.ai/chat/completions',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify({
+        model: 'sonar',
+        messages: [
+          {
+            role: 'system',
+            content: 'Return concise verifiable factual findings with dates and concrete figures.',
+          },
+          { role: 'user', content: query },
+        ],
+      }),
+    },
+    14_000,
+    signal,
+  );
+  throwIfHttpError('perplexity', sonarRes);
+  const sonarData = (await sonarRes.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+    citations?: string[];
+  };
+  const content = (sonarData.choices?.[0]?.message?.content ?? '').trim();
+  const citations = sonarData.citations ?? [];
+  const facts = content
+    .split('\n')
+    .map((l) => l.replace(/^[-*•\d.)\s]+/, '').trim())
+    .filter((l) => l.length > 20)
+    .slice(0, maxResults);
+
+  if (citations.length > 0) {
+    return citations.slice(0, maxResults).map((url, idx) => ({
+      title: `Perplexity Sonar Citation ${idx + 1}`,
+      url,
+      snippet: facts[idx] ?? content.slice(0, 500),
+      facts: facts[idx] ? [facts[idx]] : [],
+    }));
+  }
+
+  return [
+    {
+      title: `Perplexity Sonar Synthesis: ${query.slice(0, 64)}`,
+      url: 'https://www.perplexity.ai/search?q=' + encodeURIComponent(query),
+      snippet: content.slice(0, 800),
+      facts: facts.slice(0, 3),
+    },
+  ];
+}
+
+async function runXaiSearch(query: string, maxResults: number, signal?: AbortSignal) {
+  const key = process.env.XAI_API_KEY!.trim();
+  const res = await fetchWithTimeout(
+    'https://api.x.ai/v1/responses',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify({
+        model: 'grok-4.7',
+        input: `Conduct a concise factual web search for: "${query}". Provide ${maxResults} verifiable bullet points with dates and figures.`,
+        tools: [{ type: 'web_search' }],
+      }),
+    },
+    14_000,
+    signal,
+  );
+  throwIfHttpError('xai', res);
+  const data = (await res.json()) as {
+    output_text?: string;
+    output?: Array<{
+      content?: Array<{
+        text?: string;
+        annotations?: Array<{ type?: string; url?: string; title?: string }>;
+      }>;
+    }>;
+  };
+
+  const annotations: Array<{ url: string; title: string }> = [];
+  let collectedText = data.output_text ?? '';
+  for (const item of data.output ?? []) {
+    for (const part of item.content ?? []) {
+      if (!collectedText && part.text) collectedText += part.text + '\n';
+      for (const ann of part.annotations ?? []) {
+        if (ann.url && !annotations.some((a) => a.url === ann.url)) {
+          annotations.push({ url: ann.url, title: ann.title || ann.url });
+        }
+      }
+    }
+  }
+
+  const facts = collectedText
+    .split('\n')
+    .map((l) => l.replace(/^[-*•\d.)\s]+/, '').trim())
+    .filter((l) => l.length > 20)
+    .slice(0, maxResults);
+
+  if (annotations.length > 0) {
+    return annotations.slice(0, maxResults).map((ann, idx) => ({
+      title: ann.title,
+      url: ann.url,
+      snippet: facts[idx] ?? collectedText.slice(0, 500),
+      facts: facts[idx] ? [facts[idx]] : [],
+    }));
+  }
+
+  return [
+    {
+      title: `xAI Web Search Synthesis: ${query.slice(0, 64)}`,
+      url: 'https://x.ai',
+      snippet: collectedText.trim().slice(0, 800),
+      facts: facts.slice(0, 3),
+    },
+  ];
+}
+
+const GROUNDING_MODEL_CASCADE = [
+  'gemini-3.1-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-4-hydrogen',
+];
+
+async function runGoogleSearchGrounding(
+  query: string,
+  maxResults: number,
+  preferredModel?: string,
+) {
+  if (!isProviderConfigured('google_search')) {
+    throw new Error('GEMINI_API_KEY is not configured in server Secrets.');
+  }
+  const ai = getGeminiClient();
+
+  const rawCandidates = [
+    preferredModel && preferredModel.startsWith('gemini-') ? preferredModel : undefined,
+    ...GROUNDING_MODEL_CASCADE,
+  ].filter((m): m is string => Boolean(m));
+
+  const deduped = Array.from(new Set(rawCandidates));
+  const candidates = deduped.filter((m) => !isGeminiModelExhausted(m));
+  if (candidates.length === 0) {
+    throw new DailyQuotaExhaustedError(
+      'google_search',
+      'All Gemini grounding models reached daily quota; using configured external search providers.',
+    );
+  }
+
+  let lastErr: unknown;
+  let allDailyExhausted = true;
+
+  for (const model of candidates) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: `Conduct a fast, concrete factual web search for: "${query}". Provide ${maxResults} distinct factual bullet points with concrete figures, years, and source institutions.`,
+        config: {
+          tools: [{ googleSearch: {} }],
+          systemInstruction:
+            'You are a high-speed precision research retriever. Return concise, verifiable factual findings grounded strictly in Google Search results with concrete numbers and dates.',
+        },
+      });
+
+      const text = (response.text ?? '').trim();
+      const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+
+      const facts = text
+        .split('\n')
+        .map((l) => l.replace(/^[-*•\d.)\s]+/, '').trim())
+        .filter((l) => l.length > 20)
+        .slice(0, maxResults);
+
+      const webChunks = chunks
+        .map((c) => c.web)
+        .filter((w): w is { uri?: string; title?: string } => Boolean(w && w.uri));
+
+      if (webChunks.length > 0) {
+        return webChunks.slice(0, maxResults).map((w, idx) => ({
+          title: w.title || `Grounded Source ${idx + 1}`,
+          url: w.uri || '',
+          snippet: facts[idx] ?? text.slice(0, 460),
+          facts: facts[idx] ? [facts[idx]] : [],
+        }));
+      }
+
+      return [
+        {
+          title: `Google Search Grounded Synthesis: ${query.slice(0, 64)}`,
+          url: 'https://www.google.com/search?q=' + encodeURIComponent(query),
+          snippet: text.slice(0, 800),
+          facts: facts.slice(0, 3),
+        },
+      ];
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isDailyQuotaErrorMessage(msg)) {
+        markGeminiModelExhausted(model);
+        continue;
+      }
+      allDailyExhausted = false;
+      // Cascade immediately on 429 RPM, 404 model unavailable, or 403/400 tool unsupported
+      if (/429|404|403|400|not found|not supported|RESOURCE_EXHAUSTED/i.test(msg)) {
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  if (allDailyExhausted) {
+    throw new DailyQuotaExhaustedError(
+      'google_search',
+      'Gemini daily free-tier grounding quota exhausted across available models.',
+    );
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Google Search Grounding failed.');
+}
+
+async function invokeProviderAdapter(
+  id: ResearchProviderId,
+  query: string,
+  maxResults: number,
+  signal?: AbortSignal,
+  preferredGroundingModel?: string,
+) {
+  const start = Date.now();
+  try {
+    let results;
+    switch (id) {
+      case 'tavily':
+        results = await runTavilySearch(query, maxResults, signal);
+        break;
+      case 'perplexity':
+        results = await runPerplexitySearch(query, maxResults, signal);
+        break;
+      case 'xai':
+        results = await runXaiSearch(query, maxResults, signal);
+        break;
+      case 'tinyfish':
+        results = await runTinyFishSearch(query, maxResults, signal);
+        break;
+      case 'brave':
+        results = await runBraveSearch(query, maxResults, signal);
+        break;
+      case 'exa':
+        results = await runExaSearch(query, maxResults, signal);
+        break;
+      case 'firecrawl':
+        results = await runFirecrawlSearch(query, maxResults, signal);
+        break;
+      case 'google_search':
+        results = await runGoogleSearchGrounding(query, maxResults, preferredGroundingModel);
+        break;
+      case 'openalex':
+      case 'arxiv':
+      case 'pubmed':
+      case 'crossref': {
+        const papers = await runAcademicSearchProvider(id as AcademicProviderId, query, maxResults, signal);
+        results = papers.map((p) => ({
+          title: p.title,
+          url: p.url,
+          snippet: p.abstract.slice(0, 900),
+          publishedDate: p.publishedDate,
+          facts: [
+            `${p.authors.slice(0, 3).join(', ')}${p.authors.length > 3 ? ' et al.' : ''}${p.publicationYear ? ` (${p.publicationYear})` : ''}${p.venue ? ` · ${p.venue}` : ''}${typeof p.citationCount === 'number' && p.citationCount > 0 ? ` · ${p.citationCount} citations` : ''}${p.doi ? ` · DOI: ${p.doi}` : ''}`.trim(),
+            p.abstract.slice(0, 340),
+          ].filter(Boolean),
+          doi: p.doi,
+          authors: p.authors,
+          venue: p.venue,
+          publicationYear: p.publicationYear,
+          citationCount: p.citationCount,
+          openAlexId: p.openAlexId,
+          arxivId: p.arxivId,
+          pmid: p.pmid,
+          isOpenAccess: p.isOpenAccess,
+          isRetracted: p.isRetracted,
+          referencedWorkIds: p.referencedWorkIds,
+        }));
+        break;
+      }
+    }
+    const latencyMs = Date.now() - start;
+    providerMetrics.set(id, { lastLatencyMs: latencyMs, lastError: undefined });
+    return { results, latencyMs };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (err instanceof DailyQuotaExhaustedError) {
+      // Do NOT mark a 60s RPM cooldown that stalls the pipeline; daily quota fails fast
+      providerMetrics.set(id, { lastLatencyMs: Date.now() - start, lastError: msg });
+      throw err;
+    }
+    if (err instanceof ProviderRateLimitError) {
+      researchScheduler.markRateLimited(id, err.retryAfterMs);
+    } else if (/429|rate.?limit/i.test(msg) && !isDailyQuotaErrorMessage(msg)) {
+      researchScheduler.markRateLimited(id, 60_000);
+    }
+    providerMetrics.set(id, { lastLatencyMs: Date.now() - start, lastError: msg });
+    throw err;
+  }
+}
+
+export async function executeResearchSearch(params: {
+  query: string;
+  provider?: ProviderRoutingMode;
+  policy?: ProviderRoutingPolicy;
+  maxResults?: number;
+  preferredGroundingModel?: string;
+  signal?: AbortSignal;
+  onRateWait?: (info: { provider: ResearchProviderId; waitMs: number; reason: string }) => void;
+}): Promise<SearchQueryResult> {
+  const query = params.query.trim();
+  if (!query) {
+    throw new Error('Search query cannot be empty.');
+  }
+  const maxResults = Math.min(Math.max(params.maxResults ?? 5, 1), 8);
+  const policy: ProviderRoutingPolicy = params.policy ?? {
+    mode: params.provider ?? 'auto',
+    enabledProviders: [
+      'google_search',
+      'tavily',
+      'perplexity',
+      'xai',
+      'tinyfish',
+      'brave',
+      'exa',
+      'firecrawl',
+    ],
+    fallbackToGoogleSearch: true,
+  };
+
+  const configuredMap = getConfiguredProvidersMap();
+  const requestedProvider: ProviderRoutingMode = params.provider ?? policy.mode;
+
+  const pool =
+    requestedProvider !== 'auto'
+      ? configuredMap[requestedProvider]
+        ? [requestedProvider]
+        : policy.fallbackToGoogleSearch && configuredMap.google_search
+          ? (['google_search'] as ResearchProviderId[])
+          : [requestedProvider]
+      : getActiveParallelPool(policy, configuredMap);
+
+  const preferred =
+    requestedProvider === 'auto'
+      ? selectAutoProvider(query, policy, configuredMap)
+      : requestedProvider;
+
+  let fallbackUsed =
+    requestedProvider !== 'auto' && !configuredMap[requestedProvider] && pool[0] === 'google_search';
+  let fallbackReason = fallbackUsed
+    ? `${requestedProvider} API key not set in Secrets; routed to Google Search Grounding.`
+    : undefined;
+
+  // Attempt up to 2 providers (primary + spillover) or wait cleanly on rolling-window reset
+  const failedThisQuery = new Set<ResearchProviderId>();
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt < Math.max(2, pool.length + 1); attempt += 1) {
+    const remainingCandidates = pool.filter((p) => !failedThisQuery.has(p));
+    if (remainingCandidates.length === 0) {
+      break;
+    }
+
+    const chosen = await researchScheduler.acquireWithWait(remainingCandidates, {
+      preferred: failedThisQuery.has(preferred) ? undefined : preferred,
+      preferExact: requestedProvider !== 'auto',
+      signal: params.signal,
+      onWait: params.onRateWait,
+    });
+
+    try {
+      const { results, latencyMs } = await invokeProviderAdapter(
+        chosen,
+        query,
+        maxResults,
+        params.signal,
+        params.preferredGroundingModel,
+      );
+      return {
+        requestedProvider,
+        usedProvider: chosen,
+        fallbackUsed: fallbackUsed || (requestedProvider !== 'auto' && chosen !== requestedProvider),
+        fallbackReason,
+        latencyMs,
+        query,
+        results: results.filter((r) => !r.url || isSafeExternalUrl(r.url)),
+      };
+    } catch (err) {
+      lastError = err;
+      const isDailyExhausted = err instanceof DailyQuotaExhaustedError;
+      const isRateErr =
+        !isDailyExhausted &&
+        (err instanceof ProviderRateLimitError ||
+          (err instanceof Error &&
+            /429|rate.?limit/i.test(err.message) &&
+            !isDailyQuotaErrorMessage(err.message)));
+
+      if (isRateErr) {
+        // If there is another parallel provider in pool, try it immediately; otherwise loop and wait for window reset
+        const hasOtherProvider = pool.some((p) => p !== chosen && !failedThisQuery.has(p));
+        if (hasOtherProvider) {
+          failedThisQuery.add(chosen);
+          fallbackUsed = true;
+          fallbackReason = `${chosen} hit rate limit; spilled over in parallel.`;
+          continue;
+        }
+        // Single provider configured: wait cleanly for its rolling window reset and reuse!
+        continue;
+      }
+
+      failedThisQuery.add(chosen);
+      fallbackUsed = true;
+      fallbackReason = `${chosen} unavailable (${err instanceof Error ? err.message.slice(0, 140) : 'error'}); switched engine.`;
+
+      if (failedThisQuery.size >= pool.length) {
+        if (
+          !pool.includes('google_search') &&
+          policy.fallbackToGoogleSearch &&
+          configuredMap.google_search
+        ) {
+          pool.push('google_search');
+          continue;
+        }
+        break;
+      }
+    } finally {
+      researchScheduler.release(chosen);
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('All research providers failed.');
+}
+
+export interface ParallelBatchTask {
+  id: string;
+  query: string;
+  branchId?: string;
+  assignedScout?: string;
+  preferredProvider?: ResearchProviderId;
+  maxResults?: number;
+}
+
+export interface ParallelBatchOutcome {
+  task: ParallelBatchTask;
+  result?: SearchQueryResult;
+  error?: string;
+}
+
+/**
+ * High-speed parallel multi-provider fan-out executor.
+ * Dispatches all search queries concurrently across ALL configured API keys (1, 2, 3+ keys),
+ * respects every provider's rolling RPM window, spills over automatically on 429,
+ * and reuses a single key cleanly after its 1-minute window reset if saturated.
+ */
+export async function executeParallelResearchBatch(params: {
+  tasks: ParallelBatchTask[];
+  policy: ProviderRoutingPolicy;
+  preferredGroundingModel?: string;
+  signal?: AbortSignal;
+  maxConcurrency?: number;
+  onTaskComplete?: (outcome: ParallelBatchOutcome, completedCount: number, totalCount: number) => void;
+  onRateWait?: (info: { provider: ResearchProviderId; waitMs: number; reason: string }) => void;
+}): Promise<ParallelBatchOutcome[]> {
+  const { tasks, policy, signal, preferredGroundingModel } = params;
+  if (tasks.length === 0) return [];
+
+  const pool = getActiveParallelPool(policy);
+  const totalPoolConcurrency = pool.reduce(
+    (sum, id) => sum + researchScheduler.getPolicy(id).maxConcurrent,
+    0,
+  );
+  const workerCount = Math.min(
+    tasks.length,
+    params.maxConcurrency ?? Math.max(4, Math.min(10, totalPoolConcurrency)),
+  );
+
+  const outcomes: ParallelBatchOutcome[] = new Array(tasks.length);
+  let cursor = 0;
+  let completed = 0;
+
+  const worker = async () => {
+    while (cursor < tasks.length) {
+      if (signal?.aborted) return;
+      const idx = cursor;
+      cursor += 1;
+      const task = tasks[idx];
+      try {
+        const taskProvider: ProviderRoutingMode =
+          task.preferredProvider && isAcademicProvider(task.preferredProvider)
+            ? task.preferredProvider
+            : policy.mode === 'auto'
+              ? 'auto'
+              : policy.mode;
+        const result = await executeResearchSearch({
+          query: task.query,
+          provider: taskProvider,
+          policy,
+          maxResults: task.maxResults ?? 5,
+          preferredGroundingModel,
+          signal,
+          onRateWait: params.onRateWait,
+        });
+        outcomes[idx] = { task, result };
+      } catch (err) {
+        outcomes[idx] = {
+          task,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+      completed += 1;
+      params.onTaskComplete?.(outcomes[idx], completed, tasks.length);
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return outcomes.filter(Boolean);
+}
+
+export interface DeepPageInspection {
+  url: string;
+  fullTextExcerpt?: string;
+  pageWordCount?: number;
+  imageUrl?: string;
+  imageCaption?: string;
+}
+
+const IMAGE_REJECT_PATTERN =
+  /(logo|icon|favicon|avatar|sprite|badge|button|pixel|tracker|analytics|adserver|doubleclick|blank|spacer|placeholder|1x1|gravatar|emoji|social-share)/i;
+
+function decodeHtmlEntities(raw: string): string {
+  return raw
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&#(\d+);/g, (_m, n) => {
+      const code = Number(n);
+      return Number.isFinite(code) && code > 31 && code < 127 ? String.fromCharCode(code) : ' ';
+    });
+}
+
+function resolveCandidateImageUrl(rawSrc: string, baseUrl: string): string | null {
+  const cleaned = decodeHtmlEntities(rawSrc.trim());
+  if (!cleaned || cleaned.startsWith('data:') || cleaned.startsWith('blob:')) return null;
+  try {
+    const resolved = new URL(cleaned, baseUrl);
+    if (resolved.protocol !== 'https:' && resolved.protocol !== 'http:') return null;
+    if (!isValidPublicDomain(resolved.hostname)) return null;
+    const pathLower = resolved.pathname.toLowerCase();
+    if (pathLower.endsWith('.svg') || pathLower.endsWith('.ico')) return null;
+    if (IMAGE_REJECT_PATTERN.test(resolved.href)) return null;
+    return resolved.toString();
+  } catch {
+    return null;
+  }
+}
+
+function extractAttr(tag: string, attrName: string): string | null {
+  const re = new RegExp(`${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i');
+  const m = tag.match(re);
+  return m ? (m[1] ?? m[2] ?? m[3] ?? '').trim() : null;
+}
+
+/**
+ * SSRF-safe deep HTML reader + high-signal image extractor.
+ * Reads up to 350 KB of public HTML within 3.5s, extracts readable prose beyond short snippets,
+ * and surfaces the best chart/diagram/editorial figure image + caption when visually valuable.
+ */
+export async function deepReadPageAndImages(
+  rawUrl: string,
+  signal?: AbortSignal,
+): Promise<DeepPageInspection> {
+  if (!isSafeExternalUrl(rawUrl)) {
+    return { url: rawUrl };
+  }
+
+  let currentUrl = rawUrl;
+  let response: Response | null = null;
+
+  try {
+    // Follow up to 2 redirects with strict public-domain SSRF re-validation on every hop
+    for (let hop = 0; hop < 3; hop += 1) {
+      const parsed = new URL(currentUrl);
+      if (!isValidPublicDomain(parsed.hostname)) {
+        return { url: rawUrl };
+      }
+
+      const res = await fetchWithTimeout(
+        currentUrl,
+        {
+          method: 'GET',
+          redirect: 'manual',
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (compatible; CouncilResearchBot/2.0)',
+            Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
+          },
+        },
+        3_500,
+        signal,
+      );
+
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc) return { url: rawUrl };
+        const nextUrl = new URL(loc, currentUrl).toString();
+        if (!isSafeExternalUrl(nextUrl)) return { url: rawUrl };
+        currentUrl = nextUrl;
+        continue;
+      }
+
+      response = res;
+      break;
+    }
+
+    if (!response || !response.ok) {
+      return { url: rawUrl };
+    }
+
+    const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+    if (!contentType.includes('text/html') && !contentType.includes('application/xhtml')) {
+      return { url: rawUrl };
+    }
+
+    // Stream-cap HTML at 350 KB so huge pages never stall memory or latency
+    const reader = response.body?.getReader();
+    if (!reader) return { url: rawUrl };
+
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    const MAX_BYTES = 350_000;
+    while (totalBytes < MAX_BYTES) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      chunks.push(value);
+      totalBytes += value.byteLength;
+    }
+    try {
+      await reader.cancel();
+    } catch {
+      // ignore cancel errors
+    }
+
+    const html = Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8');
+
+    // 1. Extract high-signal images (Priority: <figure> w/ <figcaption> > content <img> > og:image)
+    const candidates: Array<{ url: string; caption: string; score: number }> = [];
+
+    // 1a. <figure> blocks
+    const figureMatches = html.matchAll(/<figure\b[^>]*>([\s\S]{0,2200}?)<\/figure>/gi);
+    for (const fm of figureMatches) {
+      const block = fm[1];
+      const imgMatch = block.match(/<img\b[^>]*>/i);
+      if (!imgMatch) continue;
+      const src = extractAttr(imgMatch[0], 'src') || extractAttr(imgMatch[0], 'data-src');
+      if (!src) continue;
+      const resolved = resolveCandidateImageUrl(src, currentUrl);
+      if (!resolved) continue;
+      const w = Number(extractAttr(imgMatch[0], 'width') ?? '0');
+      const h = Number(extractAttr(imgMatch[0], 'height') ?? '0');
+      if ((w > 0 && w < 220) || (h > 0 && h < 140)) continue;
+
+      const capMatch = block.match(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/i);
+      const capText = capMatch
+        ? decodeHtmlEntities(capMatch[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
+        : '';
+      const altText = decodeHtmlEntities(extractAttr(imgMatch[0], 'alt') ?? '').trim();
+      const caption = (capText || altText).slice(0, 200);
+      if (caption.length >= 12) {
+        candidates.push({ url: resolved, caption, score: 100 });
+      }
+    }
+
+    // 1b. og:image / twitter:image meta tags
+    const metaTags = html.matchAll(/<meta\b[^>]*>/gi);
+    let ogTitle = '';
+    for (const mm of metaTags) {
+      const tag = mm[0];
+      const prop = (extractAttr(tag, 'property') || extractAttr(tag, 'name') || '').toLowerCase();
+      const content = extractAttr(tag, 'content');
+      if (!content) continue;
+      if (prop === 'og:title' && !ogTitle) {
+        ogTitle = decodeHtmlEntities(content).trim();
+      }
+      if (prop === 'og:image' || prop === 'twitter:image') {
+        const resolved = resolveCandidateImageUrl(content, currentUrl);
+        if (resolved) {
+          candidates.push({
+            url: resolved,
+            caption: ogTitle || 'Published editorial figure from source document',
+            score: 70,
+          });
+        }
+      }
+    }
+
+    // 1c. Standalone content images with rich alt text
+    if (candidates.length === 0) {
+      const imgTags = html.matchAll(/<img\b[^>]*>/gi);
+      for (const im of imgTags) {
+        const tag = im[0];
+        const src = extractAttr(tag, 'src') || extractAttr(tag, 'data-src');
+        const alt = decodeHtmlEntities(extractAttr(tag, 'alt') ?? '').trim();
+        if (!src || alt.length < 24 || IMAGE_REJECT_PATTERN.test(alt)) continue;
+        const w = Number(extractAttr(tag, 'width') ?? '0');
+        const h = Number(extractAttr(tag, 'height') ?? '0');
+        if ((w > 0 && w < 260) || (h > 0 && h < 150)) continue;
+        const resolved = resolveCandidateImageUrl(src, currentUrl);
+        if (resolved) {
+          candidates.push({ url: resolved, caption: alt.slice(0, 180), score: 60 });
+          if (candidates.length >= 2) break;
+        }
+      }
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+    const bestImage = candidates[0];
+
+    // 2. Extract readable article body text
+    const bodyOnly = html
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, ' ')
+      .replace(/<(nav|footer|header|aside|svg|form)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+
+    // Prefer <article> or <main> if present
+    const mainMatch =
+      bodyOnly.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i) ||
+      bodyOnly.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i);
+    const sourceSlice = mainMatch ? mainMatch[1] : bodyOnly;
+
+    const plainText = decodeHtmlEntities(
+      sourceSlice
+        .replace(/<\/(p|h1|h2|h3|h4|li|tr|div|section)>/gi, '\n')
+        .replace(/<[^>]+>/g, ' '),
+    )
+      .split('\n')
+      .map((line) => line.replace(/\s+/g, ' ').trim())
+      .filter((line) => line.length >= 45 && !/^(cookie|privacy|subscribe|sign in|accept all)/i.test(line))
+      .join(' ');
+
+    const words = plainText ? plainText.split(/\s+/).filter(Boolean) : [];
+    const fullTextExcerpt =
+      plainText.length >= 120 ? plainText.slice(0, 1_650).trim() : undefined;
+
+    return {
+      url: rawUrl,
+      fullTextExcerpt,
+      pageWordCount: words.length > 0 ? words.length : undefined,
+      imageUrl: bestImage?.url,
+      imageCaption: bestImage?.caption,
+    };
+  } catch {
+    return { url: rawUrl };
+  }
+}
+
+/**
+ * High-throughput batch page reader via TinyFetch (up to 10 SSRF-safe public URLs per batch).
+ * Returns cleaned full-page excerpts for JS-rendered or bot-protected sites that direct HTML fetch cannot parse.
+ */
+export async function batchFetchPagesViaTinyFetch(
+  rawUrls: string[],
+  signal?: AbortSignal,
+): Promise<Map<string, DeepPageInspection>> {
+  const out = new Map<string, DeepPageInspection>();
+  if (!isProviderConfigured('tinyfish') || rawUrls.length === 0) {
+    return out;
+  }
+
+  const safeUrls = Array.from(new Set(rawUrls.filter((u) => isSafeExternalUrl(u)))).slice(0, 20);
+  if (safeUrls.length === 0) return out;
+
+  const key = process.env.TINYFISH_API_KEY!.trim();
+  const BATCH_SIZE = 8;
+
+  for (let i = 0; i < safeUrls.length; i += BATCH_SIZE) {
+    if (signal?.aborted) break;
+    const batch = safeUrls.slice(i, i + BATCH_SIZE);
+    try {
+      const res = await fetchWithTimeout(
+        'https://api.fetch.tinyfish.ai',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-API-Key': key,
+          },
+          body: JSON.stringify({ urls: batch }),
+        },
+        14_000,
+        signal,
+      );
+      if (!res.ok) continue;
+      const data = (await res.json()) as Record<string, unknown>;
+      const items = (data.results ?? data.data ?? data.pages ?? []) as Array<Record<string, unknown>>;
+      for (const item of items) {
+        const u = String(item.url ?? '').trim();
+        const text = String(item.markdown ?? item.text ?? item.content ?? '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!u || text.length < 120) continue;
+        const words = text.split(/\s+/).filter(Boolean);
+        out.set(u, {
+          url: u,
+          fullTextExcerpt: text.slice(0, 1_850).trim(),
+          pageWordCount: words.length,
+        });
+      }
+    } catch {
+      // Fall back silently to direct HTML reader
+    }
+  }
+
+  return out;
+}
+
+export async function executeUrlExtract(params: {
+  url: string;
+  provider?: ResearchProviderId;
+}): Promise<{
+  url: string;
+  usedProvider: ResearchProviderId;
+  title: string;
+  markdown: string;
+  latencyMs: number;
+}> {
+  if (!isSafeExternalUrl(params.url)) {
+    throw new Error('Blocked unsafe or private network URL.');
+  }
+  const start = Date.now();
+
+  if (params.provider === 'tinyfish' && isProviderConfigured('tinyfish')) {
+    const res = await fetchWithTimeout('https://api.fetch.tinyfish.ai', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-API-Key': process.env.TINYFISH_API_KEY!.trim(),
+      },
+      body: JSON.stringify({ urls: [params.url] }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as Record<string, unknown>;
+      const first = (
+        Array.isArray(data.results) ? data.results[0] : data
+      ) as Record<string, unknown> | undefined;
+      if (first) {
+        return {
+          url: params.url,
+          usedProvider: 'tinyfish',
+          title: String(first.title ?? params.url),
+          markdown: String(first.markdown ?? first.content ?? first.text ?? '').slice(0, 4000),
+          latencyMs: Date.now() - start,
+        };
+      }
+    }
+  }
+
+  if (params.provider === 'firecrawl' && isProviderConfigured('firecrawl')) {
+    const res = await fetchWithTimeout('https://api.firecrawl.dev/v1/scrape', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${process.env.FIRECRAWL_API_KEY!.trim()}`,
+      },
+      body: JSON.stringify({ url: params.url, formats: ['markdown'] }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { data?: { markdown?: string; metadata?: { title?: string } } };
+      return {
+        url: params.url,
+        usedProvider: 'firecrawl',
+        title: data.data?.metadata?.title ?? params.url,
+        markdown: (data.data?.markdown ?? '').slice(0, 4000),
+        latencyMs: Date.now() - start,
+      };
+    }
+  }
+
+  const ai = getGeminiClient();
+  const candidates = GROUNDING_MODEL_CASCADE.filter((m) => !isGeminiModelExhausted(m));
+  const model = candidates[0] ?? 'gemini-3.1-flash-lite';
+  const response = await ai.models.generateContent({
+    model,
+    contents: `Extract the key verifiable facts, dates, and primary claims from ${params.url} as clean structured bullet points.`,
+    config: {
+      tools: [{ urlContext: {} }],
+    },
+  });
+  return {
+    url: params.url,
+    usedProvider: 'google_search',
+    title: params.url,
+    markdown: (response.text ?? '').slice(0, 4000),
+    latencyMs: Date.now() - start,
+  };
+}

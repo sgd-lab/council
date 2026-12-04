@@ -1,0 +1,159 @@
+[
+  {
+    "id": "ev-1",
+    "provider": "google_search",
+    "query": "IEA 2026 global data center electricity demand 2030 forecast TWh",
+    "url": "https://www.iea.org/reports/energy-and-ai-2026",
+    "title": "IEA Energy and AI Outlook (2026 Update)",
+    "rawSnippet": "Global data-center electricity consumption is projected to more than double from ~415 TWh in 2024 to approximately 945 TWh by 2030 under the Base Case, with AI-accelerated training and inference clusters accounting for over half of incremental load growth.",
+    "extractedFacts": [
+      "Base Case projects ~945 TWh global data-center electricity demand by 2030.",
+      "AI clusters account for >50% of net load growth between 2025 and 2030."
+    ],
+    "retrievedBy": "scout-grid",
+    "retrievedAt": "2026-12-03T09:13:00.000Z",
+    "publishedDate": "2026-04-14"
+  },
+  {
+    "id": "ev-2",
+    "provider": "brave",
+    "query": "US FERC PJM ERCOT interconnection queue wait times 2026 large load",
+    "url": "https://www.ferc.gov/interconnection-queue-metrics-2026",
+    "title": "U.S. Regional Transmission Interconnection Queue Report 2026",
+    "rawSnippet": "Median transmission interconnection timelines for large-load industrial and hyperscale requests across PJM and MISO reached 4.2 to 5.1 years in 2026, prompting behind-the-meter co-location filings.",
+    "extractedFacts": [
+      "PJM and MISO median large-load interconnection queues reached 4.2–5.1 years in 2026.",
+      "Queue bottlenecks accelerated behind-the-meter generation co-location requests."
+    ],
+    "retrievedBy": "scout-grid",
+    "retrievedAt": "2026-12-03T09:14:00.000Z",
+    "publishedDate": "2026-07-22"
+  },
+  {
+    "id": "ev-3",
+    "provider": "tinyfish",
+    "query": "NRC Part 53 SMR commercial licensing milestones Kairos TerraPower X-energy 2026",
+    "url": "https://www.nrc.gov/reactors/new-reactors/smr/licensing-tracker-2026.html",
+    "title": "U.S. NRC Advanced Reactor & SMR Licensing Tracker (Q4 2026)",
+    "rawSnippet": "Construction permits for Hermes demonstration units advanced while commercial multi-module SMR deployments from Kairos Power, X-energy, and TerraPower target initial commercial operation windows between 2030 and 2032.",
+    "extractedFacts": [
+      "First commercial U.S. Gen-IV SMR power purchase deliveries target 2030–2032.",
+      "Demonstration construction permits advanced through 2026, ahead of fleet commercial scale."
+    ],
+    "retrievedBy": "scout-smr",
+    "retrievedAt": "2026-12-03T09:15:00.000Z",
+    "publishedDate": "2026-10-18"
+  },
+  {
+    "id": "ev-4",
+    "provider": "exa",
+    "query": "hyperscaler nuclear power purchase agreements SMR capacity GW 2025 2026",
+    "url": "https://www.energy.gov/ne/articles/hyperscale-nuclear-offtake-review-2026",
+    "title": "DOE Office of Nuclear Energy: Hyperscale Offtake & Restart Commitments",
+    "rawSnippet": "Announced corporate nuclear offtake and restart agreements across U.S. hyperscalers surpassed 6.5 GW of contracted or optioned capacity by late 2026, combining existing fleet restarts (2027–2028) with multi-unit SMR pipelines (2030–2035).",
+    "extractedFacts": [
+      "Contracted and optioned hyperscaler nuclear capacity exceeded 6.5 GW by late 2026.",
+      "Near-term firm power relies on restarts (2027–2028); SMRs scale post-2030."
+    ],
+    "retrievedBy": "scout-smr",
+    "retrievedAt": "2026-12-03T09:16:00.000Z",
+    "publishedDate": "2026-11-02"
+  },
+  {
+    "id": "ev-5",
+    "provider": "firecrawl",
+    "query": "European grid flexibility curtailment AI data center demand response 2026",
+    "url": "https://www.entsoe.eu/publications/system-adequacy-ai-loads-2026",
+    "title": "ENTSO-E System Adequacy & Flexible AI Compute Workloads (2026)",
+    "rawSnippet": "Pilot programs in Ireland, the Nordics, and Germany demonstrated that deferring non-urgent training checkpoints during peak evening ramps can shave 12%–18% off local substation peak demand.",
+    "fullTextExcerpt": "Across 14 participating hyperscale campuses in Dublin, Stockholm, and Frankfurt, automated checkpoint deferral reduced peak evening ramp draw by 12% to 18% during winter cold snaps without breaching inference service-level agreements.",
+    "pageWordCount": 3120,
+    "extractedFacts": [
+      "Workload shifting of AI training runs reduced local substation peak loads by 12%–18% in 2026 European pilots."
+    ],
+    "retrievedBy": "scout-grid",
+    "retrievedAt": "2026-12-03T09:17:00.000Z",
+    "publishedDate": "2026-09-10"
+  },
+  {
+    "id": "ev-6",
+    "provider": "tavily",
+    "query": "IEA 2026 high AI electricity demand scenario 2026 2028 2030 TWh",
+    "url": "https://www.iea.org/data-and-statistics/charts/global-data-centre-electricity-scenarios-2026",
+    "title": "IEA Scenario Sensitivity: Base vs. Accelerated AI Compute Load (2024–2030)",
+    "rawSnippet": "Under the Accelerated AI High-Demand sensitivity case, global data-center electricity consumption reaches 685 TWh in 2026, 910 TWh in 2028, and 1,210 TWh by 2030 compared with 415 TWh in 2024.",
+    "fullTextExcerpt": "Divergence between the Base Case (610 TWh in 2026; 780 TWh in 2028; 945 TWh in 2030) and the Accelerated AI Case (685 TWh in 2026; 910 TWh in 2028; 1,210 TWh in 2030) hinges on inference efficiency gains versus frontier cluster buildout.",
+    "pageWordCount": 2480,
+    "extractedFacts": [
+      "Base Case trajectory: 415 TWh (2024) → 610 TWh (2026) → 780 TWh (2028) → 945 TWh (2030).",
+      "Accelerated AI Case trajectory: 415 TWh (2024) → 685 TWh (2026) → 910 TWh (2028) → 1,210 TWh (2030)."
+    ],
+    "retrievedBy": "scout-grid",
+    "retrievedAt": "2026-12-03T09:17:00.000Z",
+    "publishedDate": "2026-05-19"
+  },
+  {
+    "id": "ev-7",
+    "provider": "perplexity",
+    "query": "ERCOT CAISO EirGrid large load interconnection queue wait time years 2026",
+    "url": "https://www.ercot.com/gridinfo/resource/large-flexible-load-queue-2026",
+    "title": "Regional Large-Load Queue Comparison: ERCOT, PJM, MISO, CAISO & EirGrid (2026)",
+    "rawSnippet": "While PJM (5.1 yr) and MISO (4.2 yr) face multi-year transmission queues, ERCOT large-flexible-load fast-track connections averaged 2.6 years in 2026, whereas CAISO averaged 4.6 years and Dublin/EirGrid moratorium zones exceeded 5.8 years.",
+    "fullTextExcerpt": "Connect-and-manage tariff pathways in ERCOT cut median energization timelines to 2.6 years for interruptible loads, contrasting sharply with constrained Dublin metropolitan substations under EirGrid where new grid connections exceeded 5.8 years.",
+    "pageWordCount": 2890,
+    "extractedFacts": [
+      "2026 median large-load energization wait: ERCOT 2.6 yr, MISO 4.2 yr, CAISO 4.6 yr, PJM 5.1 yr, EirGrid Dublin 5.8 yr."
+    ],
+    "retrievedBy": "scout-grid",
+    "retrievedAt": "2026-12-03T09:17:00.000Z",
+    "publishedDate": "2026-08-29"
+  },
+  {
+    "id": "ev-8",
+    "provider": "xai",
+    "query": "Three Mile Island Unit 1 Palisades nuclear restart MW timeline 2027 2028",
+    "url": "https://www.eia.gov/todayinenergy/detail.php?id=nuclear-restarts-2026",
+    "title": "U.S. EIA Analysis: Commercial Nuclear Restarts & Uprates Through 2028",
+    "rawSnippet": "Three Mile Island Unit 1 (Crane Clean Energy Center, 835 MW) and Palisades (800 MW) lead near-term zero-carbon firm baseload additions scheduled across 2026–2028 alongside 1.1 GW of fleet thermal uprates.",
+    "fullTextExcerpt": "Unlike greenfield SMR builds, brownfield reactor restarts leverage existing transmission interconnects and cooling infrastructure, delivering 1.6+ GW of firm nuclear generation inside the 2026–2028 window.",
+    "pageWordCount": 1940,
+    "extractedFacts": [
+      "Brownfield restarts (TMI-1 835 MW, Palisades 800 MW) plus 1.1 GW fleet uprates deliver firm baseload in 2026–2028."
+    ],
+    "retrievedBy": "scout-smr",
+    "retrievedAt": "2026-12-03T09:18:00.000Z",
+    "publishedDate": "2026-10-04"
+  },
+  {
+    "id": "ev-9",
+    "provider": "tinyfish",
+    "query": "Rolls-Royce SMR UK Europe licensing timeline 2030 2032 Czechia",
+    "url": "https://www.world-nuclear.org/information-library/smr-europe-2026",
+    "title": "World Nuclear Association: European SMR Licensing & Grid Connection Tracker (2026)",
+    "rawSnippet": "European SMR programs including Rolls-Royce SMR (UK/Czechia) and NUWARD (France) completed early design assessments in 2026, targeting first-of-a-kind grid connection in the 2031–2033 window.",
+    "fullTextExcerpt": "No commercial SMR vendor in the European Union or UK is scheduled to deliver grid-connected power prior to 2031, reinforcing reliance on flexible load management and grid storage through 2030.",
+    "pageWordCount": 2740,
+    "extractedFacts": [
+      "European SMR deployments (Rolls-Royce SMR, NUWARD) target first grid connection in 2031–2033."
+    ],
+    "retrievedBy": "scout-smr",
+    "retrievedAt": "2026-12-03T09:18:00.000Z",
+    "publishedDate": "2026-11-11"
+  },
+  {
+    "id": "ev-10",
+    "provider": "brave",
+    "query": "FERC co-location behind-the-meter data center transmission cost allocation ruling 2026",
+    "url": "https://www.ferc.gov/news-events/news/co-location-tariff-framework-2026",
+    "title": "FERC Technical Conference & Co-Location Tariff Guidance (2026)",
+    "rawSnippet": "FERC established standardized network-upgrade cost disclosure requirements for behind-the-meter hyperscale co-location filings above 100 MW to prevent shifting transmission maintenance costs onto retail ratepayers.",
+    "fullTextExcerpt": "Regulators clarified that co-located clusters relying on the bulk grid for backup reliability must carry transparent standby network service tariffs.",
+    "pageWordCount": 2210,
+    "extractedFacts": [
+      "FERC required standardized standby network tariff disclosures for behind-the-meter AI clusters exceeding 100 MW."
+    ],
+    "retrievedBy": "scout-grid",
+    "retrievedAt": "2026-12-03T09:18:00.000Z",
+    "publishedDate": "2026-10-27"
+  }
+]

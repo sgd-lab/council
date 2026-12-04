@@ -1,0 +1,288 @@
+{
+  "version": 1,
+  "as_of_seq": 13,
+  "updated_at": "2026-12-04T12:37:56.331Z",
+  "goal": {
+    "title": "AI Data-Center Grid Capacity & SMR Deployment (2026–2030)",
+    "line": "10 sources indexed; 3 drafts; 4/5 citations verified."
+  },
+  "headline": "Orchestrating \"AI Data-Center Grid Capacity & SMR Deployment (2026–2030)\" — Citation Audit in progress with 5 active pieces.",
+  "running_summary": "3 manuscript sections and 10 grounded sources persisted at #13.",
+  "phase": {
+    "label": "Citation Audit",
+    "index": 3,
+    "total": 4
+  },
+  "threads": [
+    {
+      "id": "t-drafting",
+      "title": "Manuscript Drafting",
+      "goal": "Isolated manuscript section authoring and handoffs",
+      "now": "Attention required before sign-off",
+      "workstreams": [
+        "ws-author-exec",
+        "ws-author-policy"
+      ],
+      "attention": [
+        "att-cit-5"
+      ]
+    },
+    {
+      "id": "t-sources",
+      "title": "Source Discovery",
+      "goal": "Primary source retrieval across Google Search, TinyFish, Brave",
+      "now": "Delivered 2 completed workstreams",
+      "workstreams": [
+        "ws-scout-grid",
+        "ws-scout-smr"
+      ],
+      "attention": []
+    },
+    {
+      "id": "t-verification",
+      "title": "Citation Verification",
+      "goal": "Adversarial claim-to-snippet citation auditing",
+      "now": "Delivered 1 completed workstream",
+      "workstreams": [
+        "ws-auditor"
+      ],
+      "attention": []
+    }
+  ],
+  "workstreams": [
+    {
+      "id": "ws-scout-grid",
+      "title": "Grid & Load Scout (scout-grid)",
+      "owners": [
+        "scout-grid"
+      ],
+      "state": "done",
+      "channel": "sources",
+      "note": "#sources: [done] Retrieved ev-1 (IEA 2026 Base Case: ~945 TWh by 2030 via Google Search), ev-2 (FERC",
+      "progress": {
+        "done": 6,
+        "total": 6
+      },
+      "short": {
+        "title": "Grid & Load Scout",
+        "line": "Retrieved ev-1 (IEA 2026 Base Case: ~945 TWh by 2030 via"
+      },
+      "refs": [
+        {
+          "seq": 5
+        },
+        {
+          "member": "scout-grid"
+        }
+      ]
+    },
+    {
+      "id": "ws-scout-smr",
+      "title": "Nuclear SMR Scout (scout-smr)",
+      "owners": [
+        "scout-smr"
+      ],
+      "state": "done",
+      "channel": "sources",
+      "note": "#sources: [done] Retrieved ev-3 (NRC Q4 2026 tracker via TinyFish: commercial U.S. SMR windows 2030–",
+      "progress": {
+        "done": 4,
+        "total": 4
+      },
+      "short": {
+        "title": "Nuclear SMR Scout",
+        "line": "Retrieved ev-3 (NRC Q4 2026 tracker via TinyFish: commer"
+      },
+      "refs": [
+        {
+          "seq": 6
+        },
+        {
+          "member": "scout-smr"
+        }
+      ]
+    },
+    {
+      "id": "ws-author-exec",
+      "title": "Executive & Grid Author (author-exec)",
+      "owners": [
+        "author-exec"
+      ],
+      "state": "done",
+      "channel": "drafting",
+      "note": "#drafting: [done] Completed executive-summary.md and grid-interconnection.md with inline citations [e",
+      "progress": {
+        "done": 2,
+        "total": 2
+      },
+      "short": {
+        "title": "Executive & Grid Author",
+        "line": "Completed executive-summary.md and grid-interconnection."
+      },
+      "refs": [
+        {
+          "seq": 9
+        },
+        {
+          "member": "author-exec"
+        }
+      ]
+    },
+    {
+      "id": "ws-author-policy",
+      "title": "SMR Policy Author (author-policy)",
+      "owners": [
+        "author-policy"
+      ],
+      "state": "review",
+      "channel": "drafting",
+      "note": "#drafting: [done] Completed smr-regulatory-timeline.md citing [ev-3] and [ev-4]. Ready for fact verif",
+      "progress": {
+        "done": 1,
+        "total": 1
+      },
+      "short": {
+        "title": "SMR Policy Author",
+        "line": "Completed smr-regulatory-timeline.md citing [ev-3] and ["
+      },
+      "refs": [
+        {
+          "seq": 10
+        },
+        {
+          "member": "author-policy"
+        }
+      ]
+    },
+    {
+      "id": "ws-auditor",
+      "title": "Citation Auditor (auditor)",
+      "owners": [
+        "auditor"
+      ],
+      "state": "done",
+      "channel": "verification",
+      "note": "#verification: Flagged cit-5 on smr-regulatory-timeline.md: ev-3 only verifies U.S. NRC schedules (2030–2",
+      "progress": {
+        "done": 4,
+        "total": 5
+      },
+      "short": {
+        "title": "Citation Auditor",
+        "line": "Flagged cit-5 on smr-regulatory-timeline.md: ev-3 only v"
+      },
+      "refs": [
+        {
+          "seq": 13
+        },
+        {
+          "member": "auditor"
+        }
+      ]
+    }
+  ],
+  "attention": [
+    {
+      "id": "att-cit-5",
+      "kind": "decision",
+      "severity": "high",
+      "title": "Citation audit flagged on smr-regulatory-timeline",
+      "why": "NRC tracker covers U.S. licensing only (2030–2032); need European SMR check before closing section 03.",
+      "short": {
+        "title": "Audit flag: smr-regulatory-timeline",
+        "line": "NRC tracker covers U.S. licensing only (2030–2032); need E"
+      },
+      "refs": [
+        {
+          "seq": 13
+        },
+        {
+          "member": "auditor"
+        }
+      ],
+      "actions": [
+        {
+          "type": "board_post",
+          "target": 13,
+          "label": "Jump to #13"
+        },
+        {
+          "type": "open_conv",
+          "target": "auditor",
+          "label": "Open auditor"
+        }
+      ]
+    }
+  ],
+  "milestones": [
+    {
+      "id": "m-5",
+      "text": "scout-grid: Retrieved ev-1 (IEA 2026 Base Case: ~945 TWh by 2030 via Google Search), (#5)",
+      "refs": [
+        {
+          "seq": 5
+        }
+      ]
+    },
+    {
+      "id": "m-6",
+      "text": "scout-smr: Retrieved ev-3 (NRC Q4 2026 tracker via TinyFish: commercial U.S. SMR wi (#6)",
+      "refs": [
+        {
+          "seq": 6
+        }
+      ]
+    },
+    {
+      "id": "m-9",
+      "text": "author-exec: Completed executive-summary.md and grid-interconnection.md with inline c (#9)",
+      "refs": [
+        {
+          "seq": 9
+        }
+      ]
+    },
+    {
+      "id": "m-10",
+      "text": "author-policy: Completed smr-regulatory-timeline.md citing [ev-3] and [ev-4]. Ready for (#10)",
+      "refs": [
+        {
+          "seq": 10
+        }
+      ]
+    },
+    {
+      "id": "m-12",
+      "text": "auditor: Audited grid-interconnection.md (cit-3, cit-4) — all claims verified aga (#12)",
+      "refs": [
+        {
+          "seq": 12
+        }
+      ]
+    }
+  ],
+  "risks": [
+    {
+      "id": "r-cit-5",
+      "text": "smr-regulatory-timeline: NRC tracker covers U.S. licensing only (2030–2032); need European SMR check before",
+      "refs": [
+        {
+          "seq": 13
+        },
+        {
+          "member": "auditor"
+        }
+      ]
+    }
+  ],
+  "now": {
+    "coordinator": "Waiting after #8",
+    "scout-grid": "Waiting after #5",
+    "scout-smr": "Waiting after #6",
+    "author-exec": "Waiting after #9",
+    "author-policy": "Waiting after #10",
+    "auditor": "Waiting after #13",
+    "monitor": "Watching every 180s",
+    "narrator": "Overview synced at #13"
+  }
+}

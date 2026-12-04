@@ -1,0 +1,1125 @@
+import 'dotenv/config';
+import express from 'express';
+import multer from 'multer';
+import path from 'node:path';
+import { createServer as createViteServer } from 'vite';
+import type {
+  MemberRole,
+  ProviderRoutingMode,
+  ProviderRoutingPolicy,
+  ThinkingLevelOption,
+} from './src/council/types';
+import {
+  MAX_VAULT_BATCH_FILES,
+  MAX_VAULT_FILE_BYTES,
+} from './src/council/ragCore';
+import {
+  askVaultQuestion,
+  deleteVaultDocument,
+  getVaultDocumentDetail,
+  getVaultWorkspaceState,
+  ingestPastedDocument,
+  ingestUploadedDocument,
+  searchVaultChunks,
+} from './server/ragVault';
+import {
+  addPieceToCouncil,
+  addSessionMatrixCustomColumn,
+  continueChatResearch,
+  createCouncilSession,
+  editChatMessageAndResend,
+  exportManuscriptMarkdown,
+  exportSessionScholarly,
+  getAllCouncilSummaries,
+  getCouncilSession,
+  initCouncilEngine,
+  killPiece,
+  manageCouncilChannel,
+  postUserBoardMessage,
+  reallocateCouncilSubAgentModels,
+  relayOverviewFeedback,
+  removeCouncilSession,
+  retryChatMessage,
+  runManualCitationAuditPass,
+  runMonitorTickNow,
+  runSessionMatrixExtraction,
+  runSessionStormRoundtable,
+  startChatResearchCouncil,
+  stopChatResearch,
+  subscribeToCouncilStream,
+  switchPieceModel,
+  triggerManualMemberRun,
+  updateCouncilProviderPolicy,
+  updateReportMarkdown,
+  updateSessionModelSettings,
+  wakeAllCouncilPieces,
+} from './server/councilEngine';
+import {
+  executeResearchSearch,
+  getResearchProviderStatuses,
+} from './server/researchMesh';
+import {
+  getCachedModelCatalog,
+  refreshLiveModelCatalog,
+  saveVisibleModelPreferences,
+} from './server/modelCatalog';
+import { isSafeExternalUrl, isValidPublicDomain } from './src/council/protocol';
+
+const PORT = Number(process.env.PORT) || 3000;
+const faviconCache = new Map<string, { buf: Buffer; contentType: string; fetchedAt: number }>();
+const mediaCache = new Map<string, { buf: Buffer; contentType: string; fetchedAt: number }>();
+const ALLOWED_MEDIA_MIME = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+]);
+
+async function startServer() {
+  initCouncilEngine();
+  // Warm live Gemini model catalog asynchronously on startup without blocking boot
+  void refreshLiveModelCatalog(false).catch(() => {});
+
+  const app = express();
+  app.use(express.json({ limit: '2mb' }));
+
+  // Health & Provider Mesh routes
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, timestamp: new Date().toISOString() });
+  });
+
+  // SSRF-safe public site favicon proxy for grounded source citations
+  app.get('/api/favicon', async (req, res) => {
+    const rawDomain = String(req.query.domain ?? '').trim().toLowerCase().replace(/^www\./, '');
+    if (!isValidPublicDomain(rawDomain)) {
+      res.status(400).end();
+      return;
+    }
+
+    const cached = faviconCache.get(rawDomain);
+    if (cached && Date.now() - cached.fetchedAt < 86_400_000) {
+      res.setHeader('Content-Type', cached.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(cached.buf);
+      return;
+    }
+
+    const ALLOWED_FAVICON_MIME = new Set([
+      'image/png',
+      'image/x-icon',
+      'image/vnd.microsoft.icon',
+      'image/jpeg',
+      'image/webp',
+      'image/gif',
+      'application/octet-stream',
+    ]);
+
+    const candidates = [
+      `https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=https://www.${encodeURIComponent(rawDomain)}&size=64`,
+      `https://www.google.com/s2/favicons?domain=${encodeURIComponent(rawDomain)}&sz=64`,
+      `https://icons.duckduckgo.com/ip3/www.${encodeURIComponent(rawDomain)}.ico`,
+      `https://www.${rawDomain}/favicon.ico`,
+      `https://${rawDomain}/favicon.ico`,
+    ];
+
+    try {
+      for (const candidateUrl of candidates) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3000);
+        try {
+          const upstream = await fetch(candidateUrl, {
+            signal: controller.signal,
+            redirect: 'follow',
+            headers: {
+              Accept: 'image/png,image/x-icon,image/vnd.microsoft.icon,image/webp,image/*;q=0.8',
+              'User-Agent': 'Mozilla/5.0 (compatible; CouncilFaviconProxy/2.0)',
+            },
+          });
+          if (!upstream.ok) continue;
+
+          // Verify final redirected URL is still on a public host
+          if (upstream.url) {
+            try {
+              const finalHost = new URL(upstream.url).hostname;
+              if (!isValidPublicDomain(finalHost)) continue;
+            } catch {
+              continue;
+            }
+          }
+
+          const rawCt = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+          if (rawCt && !ALLOWED_FAVICON_MIME.has(rawCt)) continue;
+
+          const buf = Buffer.from(await upstream.arrayBuffer());
+          if (buf.length < 40 || buf.length > 200_000) continue;
+
+          // Sniff valid raster/ICO magic bytes (PNG, ICO, JPEG, GIF, WEBP) to avoid HTML error pages
+          const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+          const isIco = buf[0] === 0x00 && buf[1] === 0x00 && (buf[2] === 0x01 || buf[2] === 0x02) && buf[3] === 0x00;
+          const isJpg = buf[0] === 0xff && buf[1] === 0xd8;
+          const isGif = buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46;
+          const isWebp = buf.length > 12 && buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WEBP';
+          if (!isPng && !isIco && !isJpg && !isGif && !isWebp) continue;
+
+          const contentType = isPng
+            ? 'image/png'
+            : isIco
+              ? 'image/x-icon'
+              : isJpg
+                ? 'image/jpeg'
+                : isGif
+                  ? 'image/gif'
+                  : 'image/webp';
+
+          if (faviconCache.size > 250) {
+            const firstKey = faviconCache.keys().next().value;
+            if (firstKey) faviconCache.delete(firstKey);
+          }
+          faviconCache.set(rawDomain, { buf, contentType, fetchedAt: Date.now() });
+          res.setHeader('Content-Type', contentType);
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.send(buf);
+          return;
+        } catch {
+          // Try next favicon source
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      res.status(204).end();
+    } catch {
+      res.status(204).end();
+    }
+  });
+
+  // SSRF-safe raster image proxy for extracted source figures inside reports
+  app.get('/api/media', async (req, res) => {
+    const rawUrl = String(req.query.url ?? '').trim();
+    if (!rawUrl || !isSafeExternalUrl(rawUrl)) {
+      res.status(400).json({ error: 'Blocked invalid or non-public image URL.' });
+      return;
+    }
+
+    let currentUrl = rawUrl;
+    try {
+      const parsed = new URL(currentUrl);
+      if (!isValidPublicDomain(parsed.hostname)) {
+        res.status(400).json({ error: 'Blocked private or non-public host.' });
+        return;
+      }
+    } catch {
+      res.status(400).json({ error: 'Invalid URL.' });
+      return;
+    }
+
+    const cached = mediaCache.get(rawUrl);
+    if (cached && Date.now() - cached.fetchedAt < 3_600_000) {
+      res.setHeader('Content-Type', cached.contentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.send(cached.buf);
+      return;
+    }
+
+    try {
+      let upstream: Response | null = null;
+      for (let hop = 0; hop < 3; hop += 1) {
+        const parsedHop = new URL(currentUrl);
+        if (!isValidPublicDomain(parsedHop.hostname)) {
+          res.status(400).json({ error: 'Blocked redirect to non-public host.' });
+          return;
+        }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        const hopRes = await fetch(currentUrl, {
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: {
+            Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.1',
+            'User-Agent': 'Mozilla/5.0 (compatible; CouncilMediaProxy/2.0)',
+          },
+        }).finally(() => clearTimeout(timer));
+
+        if (hopRes.status >= 300 && hopRes.status < 400) {
+          const loc = hopRes.headers.get('location');
+          if (!loc) {
+            res.status(204).end();
+            return;
+          }
+          const next = new URL(loc, currentUrl).toString();
+          if (!isSafeExternalUrl(next)) {
+            res.status(400).json({ error: 'Blocked unsafe redirect URL.' });
+            return;
+          }
+          currentUrl = next;
+          continue;
+        }
+        upstream = hopRes;
+        break;
+      }
+
+      if (!upstream || !upstream.ok) {
+        res.status(204).end();
+        return;
+      }
+
+      const rawMime = (upstream.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+      if (!ALLOWED_MEDIA_MIME.has(rawMime)) {
+        res.status(204).end();
+        return;
+      }
+
+      const contentLen = Number(upstream.headers.get('content-length') ?? '0');
+      const MAX_IMAGE_BYTES = 5_000_000;
+      if (contentLen > MAX_IMAGE_BYTES) {
+        res.status(204).end();
+        return;
+      }
+
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      if (buf.length === 0 || buf.length > MAX_IMAGE_BYTES) {
+        res.status(204).end();
+        return;
+      }
+
+      if (mediaCache.size > 60) {
+        const firstKey = mediaCache.keys().next().value;
+        if (firstKey) mediaCache.delete(firstKey);
+      }
+      mediaCache.set(rawUrl, { buf, contentType: rawMime, fetchedAt: Date.now() });
+      res.setHeader('Content-Type', rawMime);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.send(buf);
+    } catch {
+      res.status(204).end();
+    }
+  });
+
+  app.get('/api/providers', async (req, res) => {
+    const force = req.query.refresh === '1' || req.query.refresh === 'true';
+    const snapshot = await refreshLiveModelCatalog(force);
+    res.json({
+      providers: getResearchProviderStatuses(),
+      models: snapshot.models,
+      catalogMeta: {
+        visibleModelIds: snapshot.visibleModelIds,
+        maxVisibleModels: snapshot.maxVisibleModels,
+        lastRefreshedAt: snapshot.lastRefreshedAt,
+        source: snapshot.source,
+        totalDiscovered: snapshot.totalDiscovered,
+        geminiConfigured: snapshot.geminiConfigured,
+        coarenaConfigured: snapshot.coarenaConfigured,
+        coarenaCount: snapshot.coarenaCount,
+        refreshError: snapshot.refreshError,
+      },
+    });
+  });
+
+  app.put('/api/models/preferences', (req, res) => {
+    const visibleModelIds = Array.isArray(req.body?.visibleModelIds)
+      ? req.body.visibleModelIds.map(String)
+      : [];
+    if (visibleModelIds.length === 0) {
+      res.status(400).json({ error: 'Select at least 1 model to display in the Chat selector.' });
+      return;
+    }
+    saveVisibleModelPreferences(visibleModelIds);
+    const snapshot = getCachedModelCatalog();
+    res.json({
+      models: snapshot.models,
+      catalogMeta: {
+        visibleModelIds: snapshot.visibleModelIds,
+        maxVisibleModels: snapshot.maxVisibleModels,
+        lastRefreshedAt: snapshot.lastRefreshedAt,
+        source: snapshot.source,
+        totalDiscovered: snapshot.totalDiscovered,
+        geminiConfigured: snapshot.geminiConfigured,
+        coarenaConfigured: snapshot.coarenaConfigured,
+        coarenaCount: snapshot.coarenaCount,
+        refreshError: snapshot.refreshError,
+      },
+    });
+  });
+
+  app.post('/api/providers/test', async (req, res) => {
+    try {
+      const query = String(req.body?.query ?? '').trim();
+      const provider = String(req.body?.provider ?? 'auto') as ProviderRoutingMode;
+      const maxResults = Number(req.body?.maxResults ?? 4);
+      if (!query) {
+        res.status(400).json({ error: 'Search query is required.' });
+        return;
+      }
+      const result = await executeResearchSearch({ query, provider, maxResults });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Search failed.' });
+    }
+  });
+
+  // Chat-first multi-topic research launch
+  app.post('/api/chat/research', (req, res) => {
+    try {
+      const prompt = String(req.body?.prompt ?? '').trim();
+      const model = req.body?.model ? String(req.body.model) : undefined;
+      const thinkingLevel = req.body?.thinkingLevel
+        ? (String(req.body.thinkingLevel).toUpperCase() as ThinkingLevelOption)
+        : undefined;
+      const providerMode = req.body?.providerMode
+        ? (String(req.body.providerMode) as ProviderRoutingMode)
+        : undefined;
+      const researchMode = req.body?.researchMode
+        ? (String(req.body.researchMode).toLowerCase() as 'fast' | 'deep')
+        : undefined;
+      if (!prompt) {
+        res.status(400).json({ error: 'Please enter a topic or research prompt.' });
+        return;
+      }
+      const session = startChatResearchCouncil({
+        prompt,
+        model,
+        thinkingLevel,
+        providerMode,
+        researchMode,
+      });
+      res.status(201).json(session);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to start research.' });
+    }
+  });
+
+  // Council Sessions CRUD
+  app.get('/api/councils', (_req, res) => {
+    res.json({ councils: getAllCouncilSummaries() });
+  });
+
+  app.post('/api/councils', (req, res) => {
+    try {
+      const title = String(req.body?.title ?? '').trim();
+      const researchBrief = String(req.body?.researchBrief ?? '').trim();
+      const preset = req.body?.preset as 'balanced' | 'deep_investigation' | 'rapid_brief' | undefined;
+      const providerPolicy = req.body?.providerPolicy as ProviderRoutingPolicy | undefined;
+      const autoRun = req.body?.autoRun !== false;
+      const session = createCouncilSession({
+        title,
+        researchBrief,
+        preset,
+        providerPolicy,
+        autoRun,
+      });
+      res.status(201).json(session);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create council.' });
+    }
+  });
+
+  app.get('/api/councils/:id', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    res.json(session);
+  });
+
+  app.delete('/api/councils/:id', (req, res) => {
+    const ok = removeCouncilSession(req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // Real-time Server-Sent Events stream
+  app.get('/api/councils/:id/stream', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders();
+
+    res.write(`event: state\ndata: ${JSON.stringify(session)}\n\n`);
+
+    const unsubscribe = subscribeToCouncilStream(session.id, res);
+    const keepAlive = setInterval(() => {
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        clearInterval(keepAlive);
+      }
+    }, 25_000);
+
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      unsubscribe();
+    });
+  });
+
+  // Board posting & Overview feedback relay
+  app.post('/api/councils/:id/messages', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    try {
+      const text = String(req.body?.text ?? '').trim();
+      const channel = req.body?.channel ? String(req.body.channel) : undefined;
+      const asAuthor = req.body?.asAuthor ? String(req.body.asAuthor) : 'coordinator';
+      const msg = postUserBoardMessage(session, { text, channel, asAuthor });
+      res.status(201).json(msg);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to post message.' });
+    }
+  });
+
+  app.post('/api/councils/:id/feedback', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    try {
+      const feedback = String(req.body?.feedback ?? '').trim();
+      const isDefault = Boolean(req.body?.isDefault);
+      const msg = relayOverviewFeedback(session, feedback, isDefault);
+      res.status(201).json({ message: msg, view: session.view, prefs: session.prefs });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Feedback relay failed.' });
+    }
+  });
+
+  // Piece management (add, kill, model switch, trigger turn)
+  app.post('/api/councils/:id/pieces', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    try {
+      const created = addPieceToCouncil(session, {
+        name: String(req.body?.name ?? ''),
+        role: String(req.body?.role ?? 'scout') as MemberRole,
+        title: req.body?.title ? String(req.body.title) : undefined,
+        brief: String(req.body?.brief ?? ''),
+        model: req.body?.model ? String(req.body.model) : undefined,
+        channels: Array.isArray(req.body?.channels) ? req.body.channels.map(String) : undefined,
+        ownedSections: Array.isArray(req.body?.ownedSections) ? req.body.ownedSections.map(String) : undefined,
+        fork: req.body?.fork ? String(req.body.fork) : undefined,
+        n: req.body?.n ? Number(req.body.n) : undefined,
+        tasks: Array.isArray(req.body?.tasks) ? req.body.tasks.map(String) : undefined,
+      });
+      res.status(201).json({ pieces: created });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to spawn piece.' });
+    }
+  });
+
+  app.post('/api/councils/:id/pieces/:name/kill', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    try {
+      const killed = killPiece(session, req.params.name);
+      res.json({ killed });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to kill piece.' });
+    }
+  });
+
+  app.post('/api/councils/:id/pieces/:name/model', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    try {
+      const model = String(req.body?.model ?? '');
+      const updated = switchPieceModel(session, req.params.name, model);
+      res.json({ piece: updated });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to switch model.' });
+    }
+  });
+
+  app.post('/api/councils/:id/pieces/:name/run', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    triggerManualMemberRun(session.id, req.params.name);
+    res.json({ ok: true, triggered: req.params.name });
+  });
+
+  // Channels management
+  app.post('/api/councils/:id/channels', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    try {
+      const result = manageCouncilChannel(session, {
+        op: String(req.body?.op ?? 'create') as 'create' | 'list' | 'subscribe' | 'unsubscribe' | 'archive',
+        channel: req.body?.channel ? String(req.body.channel) : undefined,
+        topic: req.body?.topic ? String(req.body.topic) : undefined,
+        name: req.body?.name ? String(req.body.name) : undefined,
+      });
+      res.json({ ok: true, result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Channel update failed.' });
+    }
+  });
+
+  // Stall Monitor manual tick
+  app.post('/api/councils/:id/monitor/tick', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const result = runMonitorTickNow(session);
+    res.json(result);
+  });
+
+  // Provider routing policy per council
+  app.put('/api/councils/:id/provider-policy', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const policy = req.body as ProviderRoutingPolicy;
+    if (!policy || !policy.mode || !Array.isArray(policy.enabledProviders)) {
+      res.status(400).json({ error: 'Invalid provider routing policy.' });
+      return;
+    }
+    const updated = updateCouncilProviderPolicy(session, policy);
+    res.json({ providerPolicy: updated.providerPolicy });
+  });
+
+  // Follow-up chat on an existing council
+  app.post('/api/councils/:id/chat', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    try {
+      const prompt = String(req.body?.prompt ?? '').trim();
+      const model = req.body?.model ? String(req.body.model) : undefined;
+      const thinkingLevel = req.body?.thinkingLevel
+        ? (String(req.body.thinkingLevel).toUpperCase() as ThinkingLevelOption)
+        : undefined;
+      const providerMode = req.body?.providerMode
+        ? (String(req.body.providerMode) as ProviderRoutingMode)
+        : undefined;
+      const researchMode = req.body?.researchMode
+        ? (String(req.body.researchMode).toLowerCase() as 'fast' | 'deep')
+        : undefined;
+      const updated = continueChatResearch(session, {
+        prompt,
+        model,
+        thinkingLevel,
+        providerMode,
+        researchMode,
+      });
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Chat follow-up failed.' });
+    }
+  });
+
+  // Stop an active research pipeline immediately
+  app.post('/api/councils/:id/stop', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const updated = stopChatResearch(session);
+    res.json(updated);
+  });
+
+  // Edit a sent user message and re-run from that point
+  app.post('/api/councils/:id/chat/:messageId/edit', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    try {
+      const prompt = String(req.body?.prompt ?? '').trim();
+      const model = req.body?.model ? String(req.body.model) : undefined;
+      const thinkingLevel = req.body?.thinkingLevel
+        ? (String(req.body.thinkingLevel).toUpperCase() as ThinkingLevelOption)
+        : undefined;
+      const providerMode = req.body?.providerMode
+        ? (String(req.body.providerMode) as ProviderRoutingMode)
+        : undefined;
+      const researchMode = req.body?.researchMode
+        ? (String(req.body.researchMode).toLowerCase() as 'fast' | 'deep')
+        : undefined;
+      const updated = editChatMessageAndResend(session, req.params.messageId, {
+        prompt,
+        model,
+        thinkingLevel,
+        providerMode,
+        researchMode,
+      });
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to edit message.' });
+    }
+  });
+
+  // Retry a user or assistant message cleanly
+  app.post('/api/councils/:id/chat/:messageId/retry', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    try {
+      const model = req.body?.model ? String(req.body.model) : undefined;
+      const thinkingLevel = req.body?.thinkingLevel
+        ? (String(req.body.thinkingLevel).toUpperCase() as ThinkingLevelOption)
+        : undefined;
+      const providerMode = req.body?.providerMode
+        ? (String(req.body.providerMode) as ProviderRoutingMode)
+        : undefined;
+      const researchMode = req.body?.researchMode
+        ? (String(req.body.researchMode).toLowerCase() as 'fast' | 'deep')
+        : undefined;
+      const updated = retryChatMessage(session, req.params.messageId, {
+        model,
+        thinkingLevel,
+        providerMode,
+        researchMode,
+      });
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to retry message.' });
+    }
+  });
+
+  // Save user-edited Markdown report
+  app.put('/api/councils/:id/report', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    if (typeof req.body?.markdown !== 'string') {
+      res.status(400).json({ error: 'Report markdown string is required.' });
+      return;
+    }
+    const title = typeof req.body?.title === 'string' ? req.body.title : undefined;
+    const updated = updateReportMarkdown(session, req.body.markdown, title);
+    res.json({ report: updated.report, title: updated.title });
+  });
+
+  // Update council model & thinking settings
+  app.put('/api/councils/:id/settings', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const model = String(req.body?.model ?? session.defaultModel);
+    const thinkingLevel = req.body?.thinkingLevel
+      ? (String(req.body.thinkingLevel).toUpperCase() as ThinkingLevelOption)
+      : undefined;
+    const updated = updateSessionModelSettings(session, model, thinkingLevel);
+    res.json({
+      defaultModel: updated.defaultModel,
+      defaultThinkingLevel: updated.defaultThinkingLevel,
+    });
+  });
+
+  // Scholarly Export: Markdown (.md), BibTeX (.bib), LaTeX (.tex), or Evidence Matrix (.csv)
+  app.get('/api/councils/:id/export', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const rawFmt = String(req.query.format ?? 'md').toLowerCase();
+    const format: 'md' | 'bib' | 'tex' | 'csv' =
+      rawFmt === 'bib' || rawFmt === 'tex' || rawFmt === 'csv' ? rawFmt : 'md';
+    const exported = exportSessionScholarly(session, format);
+    res.setHeader('Content-Type', exported.contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
+    res.send(exported.content);
+  });
+
+  // Method 3: Anara-Style Structured Evidence Extraction Matrix
+  app.post('/api/councils/:id/matrix/extract', async (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    if (session.evidence.length === 0) {
+      res.status(400).json({ error: 'No indexed evidence sources available to extract yet.' });
+      return;
+    }
+    try {
+      const customColumns = Array.isArray(req.body?.columns) ? req.body.columns : undefined;
+      const result = await runSessionMatrixExtraction(session, customColumns);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to extract evidence matrix.',
+      });
+    }
+  });
+
+  // Method 3: Live "+ Add Column" across all sources in the Evidence Extraction Matrix
+  app.post('/api/councils/:id/matrix/column', async (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const label = String(req.body?.label ?? '').trim();
+    const description = req.body?.description ? String(req.body.description).trim() : undefined;
+    if (!label) {
+      res.status(400).json({ error: 'Provide a column name (e.g., "Sample Size" or "Cost $/kWh").' });
+      return;
+    }
+    if (session.evidence.length === 0) {
+      res.status(400).json({ error: 'No indexed evidence sources available yet.' });
+      return;
+    }
+    try {
+      const result = await addSessionMatrixCustomColumn(session, { label, description });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to extract custom column.',
+      });
+    }
+  });
+
+  // Method 4: Stanford STORM Multi-Perspective Peer-Review Roundtable
+  app.post('/api/councils/:id/storm/run', async (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    if (session.evidence.length === 0) {
+      res.status(400).json({ error: 'No indexed evidence sources available for peer review yet.' });
+      return;
+    }
+    try {
+      const focusPrompt = req.body?.focusPrompt ? String(req.body.focusPrompt).trim() : undefined;
+      const result = await runSessionStormRoundtable(session, focusPrompt);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to run peer-review roundtable.',
+      });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Knowledge Vault (Multimodal OCR + Semantic Vector RAG) Routes
+  // -------------------------------------------------------------------------
+  const vaultUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: {
+      fileSize: MAX_VAULT_FILE_BYTES,
+      files: MAX_VAULT_BATCH_FILES,
+    },
+  });
+
+  app.get('/api/councils/:id/vault', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    try {
+      res.json(getVaultWorkspaceState(session.id));
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to load Knowledge Vault.' });
+    }
+  });
+
+  app.get('/api/councils/:id/vault/documents/:docId', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const detail = getVaultDocumentDetail(session.id, req.params.docId);
+    if (!detail) {
+      res.status(404).json({ error: 'Vault document not found.' });
+      return;
+    }
+    res.json(detail);
+  });
+
+  app.post('/api/councils/:id/vault/upload', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+
+    vaultUpload.array('files', MAX_VAULT_BATCH_FILES)(req, res, async (uploadErr) => {
+      if (uploadErr) {
+        const status = uploadErr instanceof multer.MulterError && uploadErr.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+        res.status(status).json({
+          error:
+            uploadErr instanceof multer.MulterError && uploadErr.code === 'LIMIT_FILE_SIZE'
+              ? 'File exceeds the 25 MB upload limit.'
+              : uploadErr instanceof Error
+                ? uploadErr.message
+                : 'File upload rejected.',
+        });
+        return;
+      }
+
+      const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+      if (files.length === 0) {
+        res.status(400).json({ error: 'Attach at least one document to upload.' });
+        return;
+      }
+
+      const documents = [];
+      const errors: Array<{ filename: string; error: string }> = [];
+
+      // Process up to 3 files concurrently for fast multi-document ingestion
+      const concurrency = 3;
+      for (let i = 0; i < files.length; i += concurrency) {
+        const batch = files.slice(i, i + concurrency);
+        const settled = await Promise.all(
+          batch.map(async (f) => {
+            try {
+              const doc = await ingestUploadedDocument(session.id, {
+                originalname: f.originalname,
+                mimetype: f.mimetype,
+                size: f.size,
+                buffer: f.buffer,
+              });
+              return { ok: true as const, doc };
+            } catch (err) {
+              return {
+                ok: false as const,
+                filename: f.originalname,
+                error: err instanceof Error ? err.message : 'Document OCR/indexing failed.',
+              };
+            }
+          }),
+        );
+        for (const item of settled) {
+          if (item.ok) documents.push(item.doc);
+          else errors.push({ filename: item.filename, error: item.error });
+        }
+      }
+
+      if (documents.length === 0 && errors.length > 0) {
+        res.status(400).json({
+          error: errors[0].error,
+          documents,
+          errors,
+          vault: getVaultWorkspaceState(session.id),
+        });
+        return;
+      }
+
+      res.status(201).json({
+        documents,
+        errors,
+        vault: getVaultWorkspaceState(session.id),
+      });
+    });
+  });
+
+  app.post('/api/councils/:id/vault/paste', async (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const title = String(req.body?.title ?? '').trim();
+    const content = String(req.body?.content ?? '').trim();
+    const rawFormat = String(req.body?.format ?? 'markdown').toLowerCase();
+    const format = (['markdown', 'csv', 'json', 'text'].includes(rawFormat)
+      ? rawFormat
+      : 'markdown') as 'markdown' | 'csv' | 'json' | 'text';
+
+    if (!content) {
+      res.status(400).json({ error: 'Document content is required.' });
+      return;
+    }
+    if (Buffer.byteLength(content, 'utf8') > 4 * 1024 * 1024) {
+      res.status(413).json({ error: 'Pasted text exceeds the 4 MB limit. Upload a file instead.' });
+      return;
+    }
+
+    try {
+      const document = await ingestPastedDocument(session.id, {
+        title: title || 'Pasted Research Note',
+        content,
+        format,
+      });
+      res.status(201).json({
+        document,
+        vault: getVaultWorkspaceState(session.id),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to ingest pasted note.' });
+    }
+  });
+
+  app.delete('/api/councils/:id/vault/documents/:docId', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const removed = deleteVaultDocument(session.id, req.params.docId);
+    if (!removed) {
+      res.status(404).json({ error: 'Vault document not found.' });
+      return;
+    }
+    res.json({ ok: true, vault: getVaultWorkspaceState(session.id) });
+  });
+
+  app.post('/api/councils/:id/vault/search', async (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const query = String(req.body?.query ?? '').trim();
+    const topK = req.body?.topK ? Math.min(20, Math.max(1, Number(req.body.topK))) : 8;
+    const scopedDocIds = Array.isArray(req.body?.scopedDocIds)
+      ? (req.body.scopedDocIds as unknown[]).map(String).filter(Boolean)
+      : undefined;
+
+    try {
+      const result = await searchVaultChunks(session.id, { query, topK, scopedDocIds });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Vault search failed.' });
+    }
+  });
+
+  app.post('/api/councils/:id/vault/ask', async (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const question = String(req.body?.question ?? '').trim();
+    const topK = req.body?.topK ? Math.min(16, Math.max(2, Number(req.body.topK))) : 10;
+    const scopedDocIds = Array.isArray(req.body?.scopedDocIds)
+      ? (req.body.scopedDocIds as unknown[]).map(String).filter(Boolean)
+      : undefined;
+
+    try {
+      const message = await askVaultQuestion(session.id, { question, topK, scopedDocIds });
+      res.json({
+        message,
+        vault: getVaultWorkspaceState(session.id),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Vault RAG query failed.' });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Enhanced Council Orchestration Controls (Wake All & Adversarial Audit)
+  // -------------------------------------------------------------------------
+  app.post('/api/councils/:id/orchestrate/wake-all', async (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    try {
+      const directive = typeof req.body?.directive === 'string' ? req.body.directive.trim() : undefined;
+      const result = await wakeAllCouncilPieces(session, directive);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to wake council pieces.' });
+    }
+  });
+
+  app.post('/api/councils/:id/orchestrate/audit', async (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    try {
+      const result = await runManualCitationAuditPass(session);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Citation audit pass failed.' });
+    }
+  });
+
+  app.post('/api/councils/:id/orchestrate/allocate-models', async (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    try {
+      const preferredModel =
+        typeof req.body?.preferredModel === 'string' && req.body.preferredModel.trim()
+          ? req.body.preferredModel.trim()
+          : undefined;
+      const result = await reallocateCouncilSubAgentModels(session, preferredModel);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to allocate sub-agent models.',
+      });
+    }
+  });
+
+  // Mount Vite dev middleware or serve static dist/ in production
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`/council server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start /council server:', err);
+  process.exit(1);
+});

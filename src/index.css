@@ -1,0 +1,463 @@
+@import "tailwindcss";
+
+@theme {
+  --font-serif: "Fraunces", Georgia, Cambria, "Times New Roman", serif;
+  --font-display: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-desk: #F5F6F8;
+  --color-paper: #FFFFFF;
+  --color-recessed: #EEF0F3;
+  --color-ink: #111317;
+  --color-ink-secondary: #3F4654;
+  --color-ink-muted: #6C7486;
+  --color-ink-faint: #98A0B2;
+  --color-hairline: #E4E7EC;
+  --color-hairline-strong: #D0D5DD;
+  --color-cobalt: #1D4ED8;
+  --color-forest: #15803D;
+  --color-ochre: #B45309;
+  --color-carmine: #B91C1C;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--color-desk);
+    color: var(--color-ink);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    text-wrap: balance;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-editorial {
+  font-family: var(--font-serif);
+  font-optical-sizing: auto;
+  font-variation-settings: "SOFT" 20, "WONK" 0;
+}
+
+/* Precision Archival Paper Elevation */
+.paper-sheet {
+  background: #FFFFFF;
+  box-shadow:
+    0 0 0 1px rgba(17, 19, 23, 0.06),
+    0 1px 2px rgba(17, 19, 23, 0.03),
+    0 14px 34px -16px rgba(17, 19, 23, 0.08);
+}
+
+.composer-shell {
+  background: #FFFFFF;
+  box-shadow:
+    0 0 0 1px rgba(17, 19, 23, 0.08),
+    0 2px 6px rgba(17, 19, 23, 0.04),
+    0 12px 28px -12px rgba(17, 19, 23, 0.08);
+  transition: box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.composer-shell:focus-within {
+  box-shadow:
+    0 0 0 1.5px rgba(17, 19, 23, 0.45),
+    0 4px 12px rgba(17, 19, 23, 0.06),
+    0 16px 34px -14px rgba(17, 19, 23, 0.10);
+}
+
+.popover-surface {
+  background: #FFFFFF;
+  box-shadow:
+    0 0 0 1px rgba(17, 19, 23, 0.08),
+    0 4px 12px -2px rgba(17, 19, 23, 0.08),
+    0 18px 40px -12px rgba(17, 19, 23, 0.14);
+}
+
+.btn-ink {
+  background: #111317;
+  color: #FFFFFF;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 1px 2px rgba(17, 19, 23, 0.18);
+  transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 120ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.btn-ink:hover:not(:disabled) {
+  background: #1F242D;
+}
+
+.btn-ink:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.btn-subtle {
+  background: #FFFFFF;
+  color: #111317;
+  box-shadow:
+    0 0 0 1px rgba(17, 19, 23, 0.10),
+    0 1px 1.5px rgba(17, 19, 23, 0.03);
+  transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.btn-subtle:hover:not(:disabled) {
+  background: #F8F9FB;
+  box-shadow:
+    0 0 0 1px rgba(17, 19, 23, 0.18),
+    0 2px 4px rgba(17, 19, 23, 0.05);
+}
+
+.btn-subtle:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(17, 19, 23, 0.12);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(17, 19, 23, 0.24);
+}
+
+/* =====================================================================
+   Tiptap / ProseMirror Direct Publication Editor Canvas
+   ===================================================================== */
+.council-prose .ProseMirror {
+  outline: none;
+  min-height: 55vh;
+  caret-color: #1D4ED8;
+}
+
+.council-prose .ProseMirror > *:first-child {
+  margin-top: 0;
+}
+
+.council-prose .ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: #98A0B2;
+  pointer-events: none;
+  height: 0;
+}
+
+.council-prose .ProseMirror h1 {
+  font-family: var(--font-serif);
+  font-optical-sizing: auto;
+  font-variation-settings: "SOFT" 15, "WONK" 0;
+  font-size: clamp(1.85rem, 2.5vw, 2.4rem);
+  font-weight: 600;
+  letter-spacing: -0.028em;
+  line-height: 1.15;
+  color: #111317;
+  margin-bottom: 1.25rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid #E4E7EC;
+}
+
+.council-prose .ProseMirror h2 {
+  font-family: var(--font-serif);
+  font-optical-sizing: auto;
+  font-size: 1.38rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.28;
+  color: #111317;
+  margin-top: 2.25rem;
+  margin-bottom: 0.75rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid #EEF0F3;
+}
+
+.council-prose .ProseMirror h3 {
+  font-family: var(--font-sans);
+  font-size: 1.04rem;
+  font-weight: 600;
+  letter-spacing: -0.012em;
+  line-height: 1.4;
+  color: #111317;
+  margin-top: 1.5rem;
+  margin-bottom: 0.45rem;
+}
+
+.council-prose.prose-sans .ProseMirror h1,
+.council-prose.prose-sans .ProseMirror h2 {
+  font-family: var(--font-display);
+}
+
+.council-prose .ProseMirror p {
+  margin-top: 0;
+  margin-bottom: 1rem;
+  color: #262B35;
+}
+
+.council-prose .ProseMirror strong {
+  font-weight: 600;
+  color: #111317;
+}
+
+.council-prose .ProseMirror em {
+  font-style: italic;
+}
+
+.council-prose .ProseMirror a {
+  color: #1D4ED8;
+  text-decoration: underline;
+  text-decoration-color: rgba(29, 78, 216, 0.32);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 140ms ease;
+}
+
+.council-prose .ProseMirror a:hover {
+  text-decoration-color: #1D4ED8;
+}
+
+/* Archival Pull-Quote Blockquote — ZERO thick left accent bar! */
+.council-prose .ProseMirror blockquote {
+  margin: 1.65rem 0;
+  padding: 1.15rem 1.35rem;
+  background: #F8F9FB;
+  border: 1px solid #E4E7EC;
+  border-radius: 10px;
+  color: #111317;
+  font-family: var(--font-serif);
+  font-size: 1.04em;
+  line-height: 1.65;
+}
+
+.council-prose .ProseMirror blockquote p:last-child {
+  margin-bottom: 0;
+}
+
+.council-prose .ProseMirror ul {
+  list-style-type: disc;
+  padding-left: 1.35rem;
+  margin-bottom: 1.1rem;
+}
+
+.council-prose .ProseMirror ol {
+  list-style-type: decimal;
+  padding-left: 1.35rem;
+  margin-bottom: 1.1rem;
+}
+
+.council-prose .ProseMirror li {
+  margin-bottom: 0.42rem;
+  padding-left: 0.25rem;
+}
+
+.council-prose .ProseMirror li p {
+  margin-bottom: 0.25rem;
+}
+
+.council-prose .ProseMirror code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  background: #F1F3F6;
+  color: #111317;
+  padding: 0.12rem 0.38rem;
+  border-radius: 5px;
+  border: 1px solid rgba(17, 19, 23, 0.06);
+}
+
+.council-prose .ProseMirror pre {
+  margin: 1.35rem 0;
+  padding: 1rem 1.15rem;
+  background: #F8F9FB;
+  border: 1px solid #E4E7EC;
+  border-radius: 10px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 0.84rem;
+  line-height: 1.65;
+  color: #111317;
+}
+
+.council-prose .ProseMirror pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: inherit;
+}
+
+.council-prose .ProseMirror hr {
+  margin: 2rem 0;
+  border: none;
+  border-top: 1px solid #E4E7EC;
+}
+
+/* Precision GFM Editorial Tables inside Tiptap — Never cut off on narrow split panes */
+.council-prose .ProseMirror .tableWrapper {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 1.65rem 0;
+  border: 1px solid #E4E7EC;
+  border-radius: 12px;
+  background: #FFFFFF;
+  box-shadow: 0 1px 2px rgba(17, 19, 23, 0.025);
+}
+
+.council-prose .ProseMirror table {
+  width: 100%;
+  min-width: 100%;
+  border-collapse: collapse;
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  background: #FFFFFF;
+}
+
+.council-prose .ProseMirror th {
+  background: #F7F8FA;
+  color: #111317;
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-align: left;
+  padding: 0.72rem 0.9rem;
+  border-bottom: 1px solid #E4E7EC;
+  border-right: 1px solid #EEF0F3;
+  vertical-align: bottom;
+  overflow-wrap: break-word;
+}
+
+.council-prose .ProseMirror th:last-child,
+.council-prose .ProseMirror td:last-child {
+  border-right: none;
+}
+
+.council-prose .ProseMirror td {
+  color: #343A46;
+  padding: 0.72rem 0.9rem;
+  border-bottom: 1px solid #EEF0F3;
+  border-right: 1px solid #EEF0F3;
+  vertical-align: top;
+  overflow-wrap: break-word;
+  transition: background-color 120ms ease;
+}
+
+.council-prose .ProseMirror tbody tr:hover td {
+  background: #FAFBFD;
+}
+
+.council-prose .ProseMirror tr:last-child td {
+  border-bottom: none;
+}
+
+.council-prose .ProseMirror td p,
+.council-prose .ProseMirror th p {
+  margin-bottom: 0;
+}
+
+.council-prose .ProseMirror .selectedCell {
+  background: rgba(29, 78, 216, 0.06);
+}
+
+/* Live Agent Orchestration Canvas Utilities */
+.orchestration-grid {
+  background-color: #FAFBFD;
+  background-image: radial-gradient(rgba(17, 19, 23, 0.11) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+@keyframes orchestrationPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(29, 78, 216, 0.34);
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgba(29, 78, 216, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(29, 78, 216, 0);
+  }
+}
+
+.live-node-pulse {
+  animation: orchestrationPulse 2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  html,
+  body {
+    background: #FFFFFF !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  header,
+  nav,
+  [data-testid="left-chat-pane"],
+  [role="separator"],
+  .print-hide {
+    display: none !important;
+  }
+
+  main,
+  [data-testid="right-workspace-pane"],
+  .paper-scroll-viewport {
+    position: static !important;
+    height: auto !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #FFFFFF !important;
+  }
+
+  .paper-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    max-width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+}
