@@ -26,21 +26,19 @@ export const LeftRosterRail = memo(function LeftRosterRail({
   onRunMonitorTick,
   monitorBusy,
 }: LeftRosterRailProps) {
-  const { commandPieces, activeWorkers, observers, channelCounts } = useMemo(() => {
-    const cmd: CouncilMember[] = [];
-    const workers: CouncilMember[] = [];
-    const obs: CouncilMember[] = [];
-    for (const m of session.members) {
-      if (m.role === 'coordinator' || m.role === 'strategist') cmd.push(m);
-      else if (m.role === 'monitor' || m.role === 'narrator') obs.push(m);
-      else workers.push(m);
-    }
-    const counts = new Map<string, number>();
-    for (const msg of session.board) {
-      counts.set(msg.channel, (counts.get(msg.channel) ?? 0) + 1);
-    }
-    return { commandPieces: cmd, activeWorkers: workers, observers: obs, channelCounts: counts };
-  }, [session.members, session.board]);
+  const commandPieces = session.members.filter(
+    (m) => m.role === 'coordinator' || m.role === 'strategist',
+  );
+  const activeWorkers = session.members.filter(
+    (m) =>
+      m.role === 'scout' ||
+      m.role === 'author' ||
+      m.role === 'auditor' ||
+      m.role === 'extractor',
+  );
+  const observers = session.members.filter(
+    (m) => m.role === 'monitor' || m.role === 'narrator',
+  );
 
   const renderPieceRow = (member: CouncilMember) => {
     const stateMeta = getStateMeta(member.state);
@@ -51,7 +49,7 @@ export const LeftRosterRail = memo(function LeftRosterRail({
         type="button"
         onClick={() => onSelectPiece(member)}
         aria-label={`Inspect ${member.name} (${stateMeta.label})`}
-        className={`w-full text-left px-3 py-2 flex items-start gap-2.5 border-b border-hairline last:border-b-0 transition-colors hover:bg-paper focus-visible:outline-2 focus-visible:outline-cobalt ${
+        className={`w-full text-left px-3 py-2 flex items-start gap-2.5 border-b border-[#E2E8F0] last:border-b-0 transition-colors hover:bg-paper focus-visible:outline-2 focus-visible:outline-[#2563EB] ${
           member.state === 'killed' ? 'opacity-55' : ''
         }`}
       >
@@ -60,14 +58,14 @@ export const LeftRosterRail = memo(function LeftRosterRail({
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex items-baseline justify-between gap-2">
-            <span className="text-[13px] font-medium text-ink truncate">
+            <span className="text-[13px] font-medium text-[#0F172A] truncate">
               {member.name}
             </span>
             <span className={`text-[11px] font-mono tabular-nums whitespace-nowrap shrink-0 ${stateMeta.textClass}`}>
               {stateMeta.glyph} {stateMeta.label}
             </span>
           </span>
-          <span className="block text-[11px] text-ink-muted truncate mt-0.5">
+          <span className="block text-[11px] text-[#64748B] truncate mt-0.5">
             {nowText || member.title}
           </span>
         </span>
@@ -75,15 +73,24 @@ export const LeftRosterRail = memo(function LeftRosterRail({
     );
   };
 
+  const channelCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const msg of session.board) {
+      counts.set(msg.channel, (counts.get(msg.channel) ?? 0) + 1);
+    }
+    return counts;
+  }, [session.board]);
+
   return (
     <aside
       aria-label="Council roster and channels"
-      className="w-full lg:w-[272px] shrink-0 bg-desk border-r border-hairline flex flex-col overflow-y-auto"
+      className="w-full lg:w-[272px] shrink-0 bg-[#F8FAFC] border-r border-[#E2E8F0] flex flex-col overflow-y-auto"
     >
-      <div className="p-4 border-b border-hairline">
+
+      <div className="p-4 border-b border-[#E2E8F0]">
         <label
           htmlFor="council-session-select"
-          className="block text-[11px] font-medium text-ink-muted mb-1.5"
+          className="block text-[11px] font-medium text-[#64748B] mb-1.5"
         >
           Active Workspace
         </label>
@@ -91,7 +98,7 @@ export const LeftRosterRail = memo(function LeftRosterRail({
           id="council-session-select"
           value={session.id}
           onChange={(e) => onSelectSession(e.target.value)}
-          className="w-full bg-paper border border-hairline rounded px-2.5 py-1.5 text-[13px] font-medium text-ink focus:outline-none focus:border-cobalt"
+          className="w-full bg-paper border border-[#E2E8F0] rounded px-2.5 py-1.5 text-[13px] font-medium text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
         >
           {summaries.map((s) => (
             <option key={s.id} value={s.id}>
@@ -99,7 +106,7 @@ export const LeftRosterRail = memo(function LeftRosterRail({
             </option>
           ))}
         </select>
-        <div className="mt-2 flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-ink-muted">
+        <div className="mt-2 flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-[#64748B]">
           <span>Head #{session.boardSeq}</span>
           <span aria-hidden="true">·</span>
           <span>{session.sections.length} sections</span>
@@ -108,32 +115,32 @@ export const LeftRosterRail = memo(function LeftRosterRail({
         </div>
       </div>
 
-      <div className="p-4 border-b border-hairline">
+      <div className="p-4 border-b border-[#E2E8F0]">
         <div className="flex items-center justify-between gap-2 mb-2.5">
-          <h2 className="text-[12px] font-semibold text-ink">Chess Roster</h2>
+          <h2 className="text-[12px] font-semibold text-[#0F172A]">Chess Roster</h2>
           <button
             type="button"
             onClick={onOpenSpawnModal}
-            className="inline-flex items-center gap-1 text-[11px] font-medium text-cobalt hover:opacity-80 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2563EB] hover:text-cobalt whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
             Spawn Piece
           </button>
         </div>
 
-        <div className="border border-hairline rounded bg-desk overflow-hidden">
+        <div className="border border-[#E2E8F0] rounded bg-[#F8FAFC] overflow-hidden">
           {commandPieces.map(renderPieceRow)}
           {activeWorkers.map(renderPieceRow)}
         </div>
 
         <div className="mt-3">
           <div className="flex items-center justify-between mb-1.5">
-            <span className="text-[11px] font-medium text-ink-muted">Daemon Observers</span>
+            <span className="text-[11px] font-medium text-[#64748B]">Daemon Observers</span>
             <button
               type="button"
               onClick={onRunMonitorTick}
               disabled={monitorBusy}
-              className="inline-flex items-center gap-1 text-[11px] text-ink-muted hover:text-ink disabled:opacity-50 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 text-[11px] text-[#64748B] hover:text-[#0F172A] disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <RefreshCw
                 className={`w-3 h-3 ${monitorBusy ? 'animate-spin' : ''}`}
@@ -142,7 +149,7 @@ export const LeftRosterRail = memo(function LeftRosterRail({
               Check Stall
             </button>
           </div>
-          <div className="border border-hairline rounded bg-desk overflow-hidden">
+          <div className="border border-[#E2E8F0] rounded bg-[#F8FAFC] overflow-hidden">
             {observers.map(renderPieceRow)}
           </div>
         </div>
@@ -150,8 +157,8 @@ export const LeftRosterRail = memo(function LeftRosterRail({
 
       <div className="p-4">
         <div className="flex items-center justify-between mb-2">
-          <h2 className="text-[12px] font-semibold text-ink">Board Channels</h2>
-          <span className="text-[11px] font-mono tabular-nums text-ink-muted">
+          <h2 className="text-[12px] font-semibold text-[#0F172A]">Board Channels</h2>
+          <span className="text-[11px] font-mono tabular-nums text-[#64748B]">
             {session.channels.length}
           </span>
         </div>
@@ -162,12 +169,12 @@ export const LeftRosterRail = memo(function LeftRosterRail({
             onClick={() => onSelectChannel('*')}
             className={`w-full text-left px-2.5 py-1.5 rounded text-[13px] flex items-center justify-between transition-colors ${
               selectedChannel === '*'
-                ? 'bg-paper text-ink font-medium border border-hairline'
-                : 'text-ink-muted hover:text-ink hover:bg-paper/60'
+                ? 'bg-paper text-[#0F172A] font-medium border border-[#E2E8F0]'
+                : 'text-[#64748B] hover:text-[#0F172A] hover:bg-paper/60'
             }`}
           >
             <span className="truncate">All Channels</span>
-            <span className="text-[11px] font-mono tabular-nums text-ink-muted">
+            <span className="text-[11px] font-mono tabular-nums text-[#64748B]">
               {session.board.length}
             </span>
           </button>
@@ -182,17 +189,17 @@ export const LeftRosterRail = memo(function LeftRosterRail({
                 onClick={() => onSelectChannel(ch.name)}
                 className={`w-full text-left px-2.5 py-1.5 rounded text-[13px] flex items-center justify-between gap-2 transition-colors ${
                   active
-                    ? 'bg-paper text-ink font-medium border border-hairline'
-                    : 'text-ink-muted hover:text-ink hover:bg-paper/60'
+                    ? 'bg-paper text-[#0F172A] font-medium border border-[#E2E8F0]'
+                    : 'text-[#64748B] hover:text-[#0F172A] hover:bg-paper/60'
                 }`}
               >
                 <span className="flex items-center gap-1.5 min-w-0">
-                  <Hash className="w-3.5 h-3.5 shrink-0 text-ink-faint" aria-hidden="true" />
+                  <Hash className="w-3.5 h-3.5 shrink-0 text-[#94A3B8]" aria-hidden="true" />
                   <span className={`truncate ${ch.archived ? 'line-through opacity-60' : ''}`}>
                     {ch.name}
                   </span>
                 </span>
-                <span className="text-[11px] font-mono tabular-nums text-ink-muted shrink-0">
+                <span className="text-[11px] font-mono tabular-nums text-[#64748B] shrink-0">
                   {count}
                 </span>
               </button>

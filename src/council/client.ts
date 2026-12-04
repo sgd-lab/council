@@ -325,8 +325,6 @@ export class CouncilClient {
     });
   }
 
-  // --- Knowledge Vault (RAG & Multimodal OCR) ---
-
   getVault(councilId: string): Promise<import('./ragCore').VaultWorkspaceState> {
     return this.request(`/api/councils/${encodeURIComponent(councilId)}/vault`);
   }
@@ -421,8 +419,6 @@ export class CouncilClient {
     });
   }
 
-  // --- Enhanced Council Orchestration Controls ---
-
   wakeAllPieces(
     councilId: string,
     body?: { directive?: string },
@@ -470,18 +466,21 @@ export class CouncilClient {
     onError?: () => void,
   ): () => void {
     const es = new EventSource(`${this.base}/api/councils/${encodeURIComponent(councilId)}/stream`);
-    es.addEventListener('state', (evt) => {
+    const handleState = (evt: Event) => {
       try {
         const parsed = JSON.parse((evt as MessageEvent).data) as CouncilSession;
         onState(parsed);
-      } catch {
-        // ignore parse glitch
-      }
-    });
+      } catch {}
+    };
+    es.addEventListener('state', handleState);
     es.onerror = () => {
       onError?.();
     };
-    return () => es.close();
+    return () => {
+      es.removeEventListener('state', handleState);
+      es.onerror = null;
+      es.close();
+    };
   }
 }
 

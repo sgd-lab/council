@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ArrowUp, Hash, Plus, Search } from 'lucide-react';
-import type { BoardMessage, CouncilSession } from '../council/types';
+import type { BoardMessage, CouncilMember, CouncilSession } from '../council/types';
 import { ChessPieceIcon } from './ChessPieceIcon';
 import { CustomSelect, type SelectOption } from './CustomSelect';
 
@@ -15,7 +15,7 @@ interface BoardViewProps {
   onCreateChannel: (channel: string, topic: string) => Promise<void>;
 }
 
-export function BoardView({
+export const BoardView = memo(function BoardView({
   session,
   selectedChannel,
   highlightedSeq,
@@ -63,18 +63,26 @@ export function BoardView({
     [session.channels],
   );
 
-  const filteredMessages = session.board.filter((msg) => {
-    if (selectedChannel !== '*' && msg.channel !== selectedChannel) return false;
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      return (
-        msg.text.toLowerCase().includes(q) ||
-        msg.author.toLowerCase().includes(q) ||
-        `#${msg.seq}`.includes(q)
-      );
-    }
-    return true;
-  });
+  const memberByName = useMemo(() => {
+    const map = new Map<string, CouncilMember>();
+    for (const m of session.members) map.set(m.name, m);
+    return map;
+  }, [session.members]);
+
+  const filteredMessages = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return session.board.filter((msg) => {
+      if (selectedChannel !== '*' && msg.channel !== selectedChannel) return false;
+      if (q) {
+        return (
+          msg.text.toLowerCase().includes(q) ||
+          msg.author.toLowerCase().includes(q) ||
+          `#${msg.seq}`.includes(q)
+        );
+      }
+      return true;
+    });
+  }, [session.board, selectedChannel, searchQuery]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -123,7 +131,7 @@ export function BoardView({
                 onOpenPieceByName(clean);
               }
             }}
-            className="font-mono text-[12.5px] font-medium text-[#1D4ED8] hover:underline"
+            className="font-mono text-[12.5px] font-medium text-cobalt hover:underline"
           >
             {tok}
           </button>
@@ -136,7 +144,7 @@ export function BoardView({
             key={idx}
             type="button"
             onClick={() => onJumpToSeq(num)}
-            className="font-mono tabular-nums text-[12.5px] font-medium text-[#111317] underline decoration-[#D0D5DD] hover:decoration-[#111317]"
+            className="font-mono tabular-nums text-[12.5px] font-medium text-ink underline decoration-[#D0D5DD] hover:decoration-[#111317]"
           >
             {tok}
           </button>
@@ -144,21 +152,21 @@ export function BoardView({
       }
       if (/^\[done\]$/i.test(tok)) {
         return (
-          <span key={idx} className="font-mono text-[12px] font-semibold text-[#15803D]">
+          <span key={idx} className="font-mono text-[12px] font-semibold text-forest">
             {tok}
           </span>
         );
       }
       if (/^\[stall\]$/i.test(tok)) {
         return (
-          <span key={idx} className="font-mono text-[12px] font-semibold text-[#B45309]">
+          <span key={idx} className="font-mono text-[12px] font-semibold text-ochre">
             {tok}
           </span>
         );
       }
       if (/^\[quota\]$/i.test(tok)) {
         return (
-          <span key={idx} className="font-mono text-[12px] font-semibold text-[#B91C1C]">
+          <span key={idx} className="font-mono text-[12px] font-semibold text-carmine">
             {tok}
           </span>
         );
@@ -167,22 +175,23 @@ export function BoardView({
     });
   };
 
-  const quickMentionPieces = session.members.filter(
-    (m) => m.state !== 'killed' && m.name !== 'narrator',
+  const quickMentionPieces = useMemo(
+    () => session.members.filter((m) => m.state !== 'killed' && m.name !== 'narrator'),
+    [session.members],
   );
 
   return (
-    <div className="flex flex-col h-full bg-[#F5F6F8]">
-      {/* Board Channel & Search Toolbar */}
-      <div className="px-5 py-3 border-b border-[#E4E7EC] bg-white flex flex-wrap items-center justify-between gap-3 shrink-0">
+    <div className="flex flex-col h-full bg-desk">
+
+      <div className="px-5 py-3 border-b border-hairline bg-paper flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-1.5 overflow-x-auto">
           <button
             type="button"
             onClick={() => onSelectChannel('*')}
             className={`px-2.5 py-1 text-[12px] font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
               selectedChannel === '*'
-                ? 'bg-[#111317] text-white'
-                : 'text-[#525A6A] hover:text-[#111317] hover:bg-[#F2F4F7]'
+                ? 'bg-ink text-paper'
+                : 'text-[#525A6A] hover:text-ink hover:bg-[#F2F4F7]'
             }`}
           >
             All Channels
@@ -194,8 +203,8 @@ export function BoardView({
               onClick={() => onSelectChannel(ch.name)}
               className={`px-2.5 py-1 text-[12px] font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                 selectedChannel === ch.name
-                  ? 'bg-[#111317] text-white'
-                  : 'text-[#525A6A] hover:text-[#111317] hover:bg-[#F2F4F7]'
+                  ? 'bg-ink text-paper'
+                  : 'text-[#525A6A] hover:text-ink hover:bg-[#F2F4F7]'
               }`}
             >
               #{ch.name}
@@ -204,7 +213,7 @@ export function BoardView({
           <button
             type="button"
             onClick={() => setShowNewChannel((v) => !v)}
-            className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-[#525A6A] hover:text-[#111317] hover:bg-[#F2F4F7] rounded-lg whitespace-nowrap shrink-0 transition-colors"
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-[#525A6A] hover:text-ink hover:bg-[#F2F4F7] rounded-lg whitespace-nowrap shrink-0 transition-colors"
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
             Channel
@@ -225,25 +234,24 @@ export function BoardView({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Filter #seq, piece, or text"
-            className="w-full pl-8 pr-3 py-1.5 text-[12px] bg-[#F8F9FB] border border-[#E4E7EC] rounded-lg text-[#111317] placeholder:text-[#8A92A4] focus:outline-none focus:bg-white focus:border-[#111317]/35 transition-colors"
+            className="w-full pl-8 pr-3 py-1.5 text-[12px] bg-desk border border-hairline rounded-lg text-ink placeholder:text-[#8A92A4] focus:outline-none focus:bg-paper focus:border-ink/35 transition-colors"
           />
         </div>
       </div>
 
-      {/* Inline Create Channel Bar */}
       {showNewChannel && (
         <form
           onSubmit={handleCreateChannelSubmit}
-          className="px-5 py-3 border-b border-[#E4E7EC] bg-white flex flex-wrap items-center gap-2 shrink-0"
+          className="px-5 py-3 border-b border-hairline bg-paper flex flex-wrap items-center gap-2 shrink-0"
         >
-          <Hash className="w-4 h-4 text-[#6C7486]" aria-hidden="true" />
+          <Hash className="w-4 h-4 text-ink-muted" aria-hidden="true" />
           <input
             type="text"
             value={newChName}
             onChange={(e) => setNewChName(e.target.value)}
             placeholder="channel-slug"
             aria-label="New channel name"
-            className="w-40 bg-[#F8F9FB] border border-[#E4E7EC] rounded-lg px-2.5 py-1.5 text-[12px] font-mono focus:bg-white focus:outline-none focus:border-[#111317]/35"
+            className="w-40 bg-desk border border-hairline rounded-lg px-2.5 py-1.5 text-[12px] font-mono focus:bg-paper focus:outline-none focus:border-ink/35"
             required
           />
           <input
@@ -252,7 +260,7 @@ export function BoardView({
             onChange={(e) => setNewChTopic(e.target.value)}
             placeholder="Channel topic (e.g. Regulatory filings)"
             aria-label="New channel topic"
-            className="flex-1 min-w-[200px] bg-[#F8F9FB] border border-[#E4E7EC] rounded-lg px-2.5 py-1.5 text-[12px] focus:bg-white focus:outline-none focus:border-[#111317]/35"
+            className="flex-1 min-w-[200px] bg-desk border border-hairline rounded-lg px-2.5 py-1.5 text-[12px] focus:bg-paper focus:outline-none focus:border-ink/35"
           />
           <button
             type="submit"
@@ -263,23 +271,22 @@ export function BoardView({
           <button
             type="button"
             onClick={() => setShowNewChannel(false)}
-            className="px-2.5 py-1.5 text-[12px] text-[#6C7486] hover:text-[#111317]"
+            className="px-2.5 py-1.5 text-[12px] text-ink-muted hover:text-ink"
           >
             Cancel
           </button>
         </form>
       )}
 
-      {/* Message Stream inside Framed Paper Feed */}
       <div className="flex-1 overflow-y-auto px-5 sm:px-8 py-6">
         <div className="paper-sheet rounded-2xl max-w-4xl mx-auto divide-y divide-[#EEF0F3] overflow-hidden">
           {filteredMessages.length === 0 ? (
-            <div className="py-14 text-center text-[13.5px] text-[#6C7486]">
+            <div className="py-14 text-center text-[13.5px] text-ink-muted">
               No board messages match this filter.
             </div>
           ) : (
             filteredMessages.map((msg) => {
-              const authorMember = session.members.find((m) => m.name === msg.author);
+              const authorMember = memberByName.get(msg.author);
               const isHighlighted = highlightedSeq === msg.seq;
               const timeStr = msg.timestamp.slice(11, 19);
 
@@ -292,7 +299,7 @@ export function BoardView({
                   }}
                   data-seq={msg.seq}
                   className={`px-6 py-4 transition-colors ${
-                    isHighlighted ? 'bg-[#1D4ED8]/[0.05]' : 'hover:bg-[#F8F9FB]/70'
+                    isHighlighted ? 'bg-[#1D4ED8]/[0.05]' : 'hover:bg-desk/70'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2 mb-1.5">
@@ -303,7 +310,7 @@ export function BoardView({
                       <button
                         type="button"
                         onClick={() => onOpenPieceByName(msg.author)}
-                        className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#111317] hover:text-[#1D4ED8] transition-colors"
+                        className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink hover:text-cobalt transition-colors"
                       >
                         {authorMember && (
                           <ChessPieceIcon
@@ -317,7 +324,7 @@ export function BoardView({
                       <button
                         type="button"
                         onClick={() => onSelectChannel(msg.channel)}
-                        className="font-mono text-[11.5px] text-[#6C7486] hover:text-[#111317]"
+                        className="font-mono text-[11.5px] text-ink-muted hover:text-ink"
                       >
                         #{msg.channel}
                       </button>
@@ -337,15 +344,14 @@ export function BoardView({
         </div>
       </div>
 
-      {/* Tactile Coordinator Command Composer */}
       <form
         onSubmit={handleSubmit}
-        className="shrink-0 border-t border-[#E4E7EC] bg-white px-5 py-4 space-y-2.5"
+        className="shrink-0 border-t border-hairline bg-paper px-5 py-4 space-y-2.5"
       >
         <div className="max-w-4xl mx-auto space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-[11.5px] text-[#6C7486] mr-1">Wake piece:</span>
+              <span className="text-[11.5px] text-ink-muted mr-1">Wake piece:</span>
               {quickMentionPieces.slice(0, 7).map((m) => (
                 <button
                   key={m.name}
@@ -355,7 +361,7 @@ export function BoardView({
                       prev.includes(`@${m.name}`) ? prev : `@${m.name} ${prev}`,
                     )
                   }
-                  className="font-mono text-[11px] text-[#525A6A] hover:text-[#111317] px-2 py-0.5 rounded-md bg-[#F5F6F8] hover:bg-[#EEF0F3] transition-colors"
+                  className="font-mono text-[11px] text-[#525A6A] hover:text-ink px-2 py-0.5 rounded-md bg-desk hover:bg-recessed transition-colors"
                 >
                   @{m.name}
                 </button>
@@ -385,7 +391,7 @@ export function BoardView({
               value={composerText}
               onChange={(e) => setComposerText(e.target.value)}
               placeholder="Dispatch as coordinator, e.g. @scout-smr Check European SMR dates and post [done]"
-              className="flex-1 bg-[#F8F9FB] focus:bg-white border border-[#E4E7EC] focus:border-[#111317]/40 rounded-xl px-3.5 py-2 text-[13px] text-[#111317] placeholder:text-[#8A92A4] focus:outline-none transition-colors"
+              className="flex-1 bg-desk focus:bg-paper border border-hairline focus:border-ink/40 rounded-xl px-3.5 py-2 text-[13px] text-ink placeholder:text-[#8A92A4] focus:outline-none transition-colors"
             />
             <button
               type="submit"
@@ -397,7 +403,7 @@ export function BoardView({
             </button>
           </div>
           {postError && (
-            <div className="text-[12px] text-[#B91C1C]" role="alert">
+            <div className="text-[12px] text-carmine" role="alert">
               {postError}
             </div>
           )}
@@ -405,4 +411,4 @@ export function BoardView({
       </form>
     </div>
   );
-}
+});
