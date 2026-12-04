@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 760" width="1280" height="760">
+  <defs>
+    <style>
+      .sans { font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .serif { font-family: "Fraunces", Georgia, "Times New Roman", serif; }
+      .mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
+    </style>
+  </defs>
+
+  <!-- Outer Window Frame -->
+  <rect x="0" y="0" width="1280" height="760" rx="12" fill="#F5F6F8" stroke="#D0D5DD" stroke-width="1.5"/>
+
+  <!-- Top 3-Zone Editorial Header -->
+  <rect x="1" y="1" width="1278" height="54" rx="11" fill="#FFFFFF"/>
+  <rect x="1" y="42" width="1278" height="13" fill="#FFFFFF"/>
+  <line x1="1" y1="55" x2="1279" y2="55" stroke="#E4E7EC" stroke-width="1"/>
+
+  <!-- Zone 1: Brand Lockup -->
+  <rect x="24" y="15" width="26" height="26" rx="6" fill="#111317"/>
+  <path d="M29 33H45V34.8H29V33Z" fill="#FFFFFF"/>
+  <path d="M30.2 31.4L28.8 23.8L33 26.8L37 21.6L41 26.8L45.2 23.8L43.8 31.4H30.2Z" fill="#FFFFFF"/>
+  <rect x="36.1" y="18.2" width="1.8" height="1.8" rx="0.4" fill="#E5A93C"/>
+  <text x="60" y="34" class="mono" font-size="15" fill="#8E97A9">/</text>
+  <text x="71" y="34" class="serif" font-size="19" font-weight="600" fill="#111317">council</text>
+
+  <!-- Zone 2: 5 Workspace Tabs -->
+  <text x="430" y="33" class="sans" font-size="13" font-weight="600" fill="#111317">Report</text>
+  <rect x="428" y="53" width="46" height="2" rx="1" fill="#111317"/>
+  <text x="504" y="33" class="sans" font-size="13" font-weight="500" fill="#646D80">Vault</text>
+  <text x="540" y="33" class="mono" font-size="11" fill="#8E97A9">(2)</text>
+  <text x="582" y="33" class="sans" font-size="13" font-weight="500" fill="#646D80">Overview</text>
+  <text x="666" y="33" class="sans" font-size="13" font-weight="500" fill="#646D80">Board</text>
+  <text x="730" y="33" class="sans" font-size="13" font-weight="500" fill="#646D80">Sources</text>
+
+  <!-- Zone 3: Cmd+K + Theme + New Research -->
+  <rect x="1028" y="14" width="44" height="28" rx="6" fill="#FFFFFF" stroke="#E4E7EC"/>
+  <text x="1040" y="32" class="mono" font-size="11.5" fill="#646D80">⌘K</text>
+  <rect x="1080" y="14" width="54" height="28" rx="6" fill="#FFFFFF" stroke="#E4E7EC"/>
+  <text x="1091" y="32" class="mono" font-size="11.5" fill="#646D80">light</text>
+  <rect x="1142" y="13" width="114" height="30" rx="7" fill="#111317"/>
+  <text x="1158" y="32" class="sans" font-size="12.5" font-weight="500" fill="#FFFFFF">New Research</text>
+
+  <!-- Left Pane: Coordinator Chat & Sub-Agent Stream -->
+  <rect x="1" y="56" width="446" height="703" fill="#FFFFFF"/>
+  <line x1="447" y1="56" x2="447" y2="759" stroke="#E4E7EC" stroke-width="1"/>
+
+  <!-- Session Selector Strip -->
+  <rect x="16" y="68" width="270" height="32" rx="7" fill="#F5F6F8" stroke="#E4E7EC"/>
+  <text x="28" y="88" class="sans" font-size="12" font-weight="500" fill="#111317">AI Data-Center Grid Capacity &amp; SMR De...</text>
+  <text x="388" y="88" class="sans" font-size="12" font-weight="500" fill="#646D80">+ New</text>
+  <line x1="1" y1="112" x2="447" y2="112" stroke="#E4E7EC" stroke-width="1"/>
+
+  <!-- Council Chair Response -->
+  <text x="22" y="136" class="sans" font-size="12" font-weight="700" fill="#111317">Council Chair</text>
+  <text x="286" y="136" class="mono" font-size="10.5" fill="#8E97A9">gemini-4-hydrogen · High</text>
+
+  <text x="22" y="164" class="sans" font-size="13" fill="#3F4654">Your full report <tspan font-weight="600" fill="#111317">AI Data-Center Grid Capacity &amp; SMR</tspan></text>
+  <text x="22" y="184" class="sans" font-size="13" fill="#3F4654"><tspan font-weight="600" fill="#111317">Deployment (2026–2030)</tspan> is ready on the right (10</text>
+  <text x="22" y="204" class="sans" font-size="13" fill="#3F4654">grounded sources · 6 pages · 4 verified figures).</text>
+
+  <text x="22" y="236" class="sans" font-size="13" fill="#3F4654">The council explored three connected tracks—regional</text>
+  <text x="22" y="256" class="sans" font-size="13" fill="#3F4654">interconnection queues, European flexible-load peak</text>
+  <text x="22" y="276" class="sans" font-size="13" fill="#3F4654">shaving, and nuclear SMR timelines—anchored to one</text>
+  <text x="22" y="296" class="sans" font-size="13" fill="#3F4654">citation-audited central thesis.</text>
+
+  <!-- Research Architecture Disclosure Bar -->
+  <rect x="22" y="324" width="402" height="38" rx="8" fill="#F5F6F8" stroke="#E4E7EC"/>
+  <text x="38" y="347" class="sans" font-size="12.5" font-weight="500" fill="#3F4654">&gt;  Research architecture · 3 tracks explored · 6 pieces</text>
+
+  <text x="22" y="392" class="mono" font-size="11" fill="#8E97A9">10 sources  ·  6 pages read  ·  2 gap checks  ·  14s</text>
+  <text x="22" y="420" class="sans" font-size="12" font-weight="600" fill="#111317">Open Report</text>
+  <text x="114" y="420" class="sans" font-size="12" fill="#646D80">Sub-Agents</text>
+  <text x="196" y="420" class="sans" font-size="12" fill="#646D80">Board</text>
+
+  <!-- Composer Box -->
+  <rect x="20" y="510" width="406" height="224" rx="12" fill="#FFFFFF" stroke="#CBD2DC"/>
+  <text x="36" y="540" class="sans" font-size="13" fill="#8E97A9">Ask to deepen a sub-topic, add a comparison table,</text>
+  <text x="36" y="560" class="sans" font-size="13" fill="#8E97A9">or refine the report...</text>
+  <line x1="21" y1="628" x2="425" y2="628" stroke="#E4E7EC"/>
+  <rect x="34" y="642" width="54" height="26" rx="6" fill="#F5F6F8"/>
+  <text x="48" y="659" class="sans" font-size="11.5" fill="#646D80">Fast</text>
+  <rect x="92" y="642" width="60" height="26" rx="6" fill="#111317"/>
+  <text x="108" y="659" class="sans" font-size="11.5" font-weight="500" fill="#FFFFFF">Deep</text>
+  <text x="164" y="659" class="mono" font-size="10.5" fill="#8E97A9">3 rounds · citation graph · charts</text>
+
+  <rect x="34" y="688" width="136" height="30" rx="7" fill="#F5F6F8" stroke="#E4E7EC"/>
+  <text x="46" y="707" class="sans" font-size="12" font-weight="500" fill="#111317">Gemini 4 Hydrogen</text>
+  <rect x="178" y="688" width="94" height="30" rx="7" fill="#F5F6F8" stroke="#E4E7EC"/>
+  <text x="190" y="707" class="sans" font-size="12" font-weight="500" fill="#111317">Think: High</text>
+  <rect x="344" y="688" width="68" height="30" rx="7" fill="#111317"/>
+  <text x="361" y="707" class="sans" font-size="12" font-weight="600" fill="#FFFFFF">Send ↑</text>
+
+  <!-- Right Pane: Archival Report Studio -->
+  <rect x="448" y="56" width="831" height="56" fill="#FFFFFF"/>
+  <line x1="448" y1="112" x2="1279" y2="112" stroke="#E4E7EC" stroke-width="1"/>
+
+  <!-- Report Surface Sub-Tabs -->
+  <rect x="470" y="68" width="90" height="30" rx="7" fill="#FFFFFF" stroke="#D0D5DD"/>
+  <text x="486" y="87" class="sans" font-size="12" font-weight="600" fill="#111317">Document</text>
+  <text x="580" y="87" class="sans" font-size="12" fill="#646D80">Matrix</text>
+  <text x="644" y="87" class="sans" font-size="12" fill="#646D80">Review</text>
+  <text x="710" y="87" class="sans" font-size="12" fill="#646D80">Markdown</text>
+
+  <text x="900" y="87" class="sans" font-size="12" fill="#646D80">Outline</text>
+  <text x="970" y="87" class="sans" font-size="12" fill="#646D80">Style</text>
+  <text x="1032" y="87" class="sans" font-size="12" fill="#646D80">Copy</text>
+  <rect x="1084" y="69" width="76" height="28" rx="6" fill="#FFFFFF" stroke="#E4E7EC"/>
+  <text x="1102" y="87" class="sans" font-size="12" font-weight="500" fill="#111317">Export</text>
+  <rect x="1168" y="69" width="54" height="28" rx="6" fill="#FFFFFF" stroke="#E4E7EC"/>
+  <text x="1183" y="87" class="sans" font-size="12" font-weight="500" fill="#111317">PDF</text>
+
+  <!-- Paper Sheet -->
+  <rect x="492" y="138" width="744" height="600" rx="12" fill="#FFFFFF" stroke="#E4E7EC"/>
+
+  <!-- Metadata Strip -->
+  <text x="540" y="180" class="mono" font-size="11.5" fill="#646D80">908 words  ·  5 min read  ·  10 grounded sources  ·  4 figures  ·  <tspan fill="#15803D" font-weight="600">4/5 verified</tspan></text>
+  <text x="1164" y="180" class="mono" font-size="11" fill="#8E97A9">Rev 1</text>
+
+  <!-- Editor Toolbar -->
+  <text x="540" y="228" class="mono" font-size="12" font-weight="600" fill="#3F4654">H1   H2   H3     B   I   &lt;&gt;     ≡   ⊞   ↶   ↷</text>
+  <rect x="984" y="208" width="92" height="28" rx="6" fill="#FFFFFF" stroke="#E4E7EC"/>
+  <text x="998" y="226" class="sans" font-size="11.5" font-weight="500" fill="#111317">Cite source</text>
+  <text x="1090" y="226" class="sans" font-size="11.5" fill="#8E97A9">Click to edit</text>
+
+  <!-- Editorial Headline -->
+  <text x="540" y="294" class="serif" font-size="32" font-weight="600" fill="#111317">AI Data-Center Grid Capacity &amp;</text>
+  <text x="540" y="332" class="serif" font-size="32" font-weight="600" fill="#111317">SMR Deployment (2026–2030)</text>
+  <line x1="540" y1="354" x2="1188" y2="354" stroke="#E4E7EC"/>
+
+  <!-- Central Thesis Box -->
+  <rect x="540" y="376" width="648" height="148" rx="10" fill="#F5F6F8" stroke="#E4E7EC"/>
+  <text x="564" y="408" class="serif" font-size="15" fill="#111317"><tspan font-weight="600">Central Thesis:</tspan> Frontier AI expansion through 2030 is governed by electrical</text>
+  <text x="564" y="432" class="serif" font-size="15" fill="#3F4654">grid delivery rather than silicon supply. Because commercial Small Modular</text>
+  <text x="564" y="456" class="serif" font-size="15" fill="#3F4654">Reactors (SMRs) do not reach fleet deployment until 2030–2033 across North</text>
+  <text x="564" y="480" class="serif" font-size="15" fill="#3F4654">America and Europe, operators must bridge the deficit through brownfield</text>
+  <text x="564" y="504" class="serif" font-size="15" fill="#3F4654">nuclear restarts, behind-the-meter co-location, and flexible compute load.</text>
+
+  <!-- Section 01 -->
+  <text x="540" y="574" class="serif" font-size="22" font-weight="600" fill="#111317">01. Executive Summary &amp; Demand Trajectory</text>
+  <line x1="540" y1="588" x2="1188" y2="588" stroke="#EEF0F3"/>
+  <text x="540" y="618" class="serif" font-size="15" fill="#3F4654">Global AI infrastructure has entered a physical constraint regime defined less by</text>
+  <text x="540" y="642" class="serif" font-size="15" fill="#3F4654">accelerator yield than by firm electrical capacity. Under the International Energy</text>
+  <text x="540" y="666" class="serif" font-size="15" fill="#3F4654">Agency's 2026 Base Case, worldwide data-center electricity demand rises from</text>
+  <text x="540" y="690" class="serif" font-size="15" fill="#3F4654"><tspan font-weight="600" fill="#111317">415 TWh in 2024</tspan> to <tspan font-weight="600" fill="#111317">610 TWh in 2026</tspan> and <tspan font-weight="600" fill="#111317">945 TWh by 2030</tspan> <tspan class="mono" font-size="11.5" fill="#1D4ED8">[W1]</tspan>.</text>
+</svg>
