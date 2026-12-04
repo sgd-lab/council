@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Check, ChevronDown } from 'lucide-react';
+import { COUNCIL_MOTION } from '../design/motion';
 
 export interface SelectOption<T extends string = string> {
   value: T;
@@ -75,17 +76,17 @@ export function CustomSelect<T extends string = string>({
           size === 'sm' ? 'px-2.5 py-1.5 text-[12px]' : 'px-3 py-2 text-[13px]'
         } ${
           open
-            ? 'border-[#111317]/35 bg-white text-[#111317] shadow-xs'
-            : 'border-[#E4E7EC] bg-[#F8F9FB] hover:bg-white hover:border-[#D0D5DD] text-[#111317]'
+            ? 'border-ink/35 bg-paper text-ink shadow-xs'
+            : 'border-hairline bg-desk hover:bg-paper hover:border-hairline-strong text-ink'
         }`}
       >
         <span className="truncate max-w-[190px] sm:max-w-[230px] flex items-center gap-1.5">
-          {prefix && <span className="text-[#6C7486] font-normal">{prefix}</span>}
+          {prefix && <span className="text-ink-muted font-normal">{prefix}</span>}
           <span className="font-medium truncate">{selected?.label ?? value}</span>
         </span>
         <ChevronDown
-          className={`w-3.5 h-3.5 text-[#6C7486] shrink-0 transition-transform duration-150 ${
-            open ? 'rotate-180 text-[#111317]' : 'group-hover:text-[#111317]'
+          className={`w-3.5 h-3.5 text-ink-muted shrink-0 transition-transform duration-150 ${
+            open ? 'rotate-180 text-ink' : 'group-hover:text-ink'
           }`}
           aria-hidden="true"
         />
@@ -99,7 +100,7 @@ export function CustomSelect<T extends string = string>({
             initial={{ opacity: 0, y: direction === 'up' ? 6 : -6, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: direction === 'up' ? 4 : -4, scale: 0.98 }}
-            transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+            transition={{ duration: COUNCIL_MOTION.durations.arrive, ease: COUNCIL_MOTION.curves.arrive }}
             className={`absolute z-50 ${minMenuWidth} max-h-72 overflow-y-auto popover-surface rounded-xl p-1.5 ${
               align === 'right' ? 'right-0' : 'left-0'
             } ${direction === 'up' ? 'bottom-full mb-1.5' : 'top-full mt-1.5'}`}
@@ -118,27 +119,27 @@ export function CustomSelect<T extends string = string>({
                   }}
                   className={`w-full flex items-start justify-between gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors ${
                     isSelected
-                      ? 'bg-[#F2F4F7] text-[#111317]'
-                      : 'text-[#3F4654] hover:bg-[#F8F9FB] hover:text-[#111317]'
+                      ? 'bg-recessed text-ink'
+                      : 'text-ink-secondary hover:bg-desk hover:text-ink'
                   }`}
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="text-[12.5px] font-medium truncate">{opt.label}</span>
                       {opt.meta && (
-                        <span className="text-[11px] font-mono text-[#6C7486] shrink-0">
+                        <span className="text-[11px] font-mono text-ink-muted shrink-0">
                           {opt.meta}
                         </span>
                       )}
                     </div>
                     {opt.description && (
-                      <p className="text-[11.5px] text-[#6C7486] mt-0.5 line-clamp-1">
+                      <p className="text-[11.5px] text-ink-muted mt-0.5 line-clamp-1">
                         {opt.description}
                       </p>
                     )}
                   </div>
                   {isSelected && (
-                    <Check className="w-3.5 h-3.5 text-[#111317] shrink-0 mt-0.5" aria-hidden="true" />
+                    <Check className="w-3.5 h-3.5 text-ink shrink-0 mt-0.5" aria-hidden="true" />
                   )}
                 </button>
               );
