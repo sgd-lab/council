@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -27,12 +27,12 @@ const SEVERITY_LABEL: Record<'high' | 'medium' | 'low', string> = {
 };
 
 const SEVERITY_TONE: Record<'high' | 'medium' | 'low', string> = {
-  high: 'text-[#B91C1C]',
-  medium: 'text-[#B45309]',
+  high: 'text-carmine',
+  medium: 'text-ochre',
   low: 'text-[#525A6A]',
 };
 
-export function StormRoundtablePanel({
+export const StormRoundtablePanel = memo(function StormRoundtablePanel({
   session,
   onInspectEvidence,
 }: StormRoundtablePanelProps) {
@@ -95,7 +95,7 @@ export function StormRoundtablePanel({
             key={id}
             type="button"
             onClick={() => onInspectEvidence(id)}
-            className="font-mono text-[11px] tabular-nums text-[#1D4ED8] hover:underline"
+            className="font-mono text-[11px] tabular-nums text-cobalt hover:underline"
           >
             [{extractCitationOrdinal(id).padStart(2, '0')}]
           </button>
@@ -108,14 +108,14 @@ export function StormRoundtablePanel({
     return (
       <div
         data-testid="storm-roundtable-empty"
-        className="flex-1 min-w-0 h-full overflow-y-auto px-5 sm:px-8 py-8 bg-[#F5F6F8]"
+        className="flex-1 min-w-0 h-full overflow-y-auto px-5 sm:px-8 py-8 bg-desk"
       >
-        <div className="max-w-lg mx-auto bg-white border border-[#E4E7EC] rounded-2xl p-8 text-center space-y-4">
-          <div className="w-10 h-10 rounded-xl bg-[#F2F4F7] text-[#111317] flex items-center justify-center mx-auto">
+        <div className="max-w-lg mx-auto bg-paper border border-hairline rounded-2xl p-8 text-center space-y-4">
+          <div className="w-10 h-10 rounded-xl bg-[#F2F4F7] text-ink flex items-center justify-center mx-auto">
             <Scale className="w-5 h-5" aria-hidden="true" />
           </div>
           <div className="space-y-1.5">
-            <h2 className="font-editorial text-[21px] font-medium text-[#111317]">
+            <h2 className="font-editorial text-[21px] font-medium text-ink">
               Multi-Perspective Peer Review
             </h2>
             <p className="text-[13px] text-[#525A6A] leading-relaxed">
@@ -126,7 +126,7 @@ export function StormRoundtablePanel({
           {errorMessage && (
             <div
               role="alert"
-              className="text-[12px] text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] rounded-lg px-3 py-2 text-left"
+              className="text-[12px] text-carmine bg-[#FEF2F2] border border-[#FECACA] rounded-lg px-3 py-2 text-left"
             >
               {errorMessage}
             </div>
@@ -158,17 +158,17 @@ export function StormRoundtablePanel({
   return (
     <div
       data-testid="storm-roundtable-panel"
-      className="flex-1 min-w-0 h-full overflow-y-auto px-4 sm:px-6 py-5 bg-[#F5F6F8]"
+      className="flex-1 min-w-0 h-full overflow-y-auto px-4 sm:px-6 py-5 bg-desk"
     >
-      <div className="max-w-[1100px] mx-auto bg-white border border-[#E4E7EC] rounded-2xl overflow-hidden divide-y divide-[#E4E7EC]">
-        {/* Header & Focus Re-run Form */}
+      <div className="max-w-[1100px] mx-auto bg-paper border border-hairline rounded-2xl overflow-hidden divide-y divide-hairline">
+
         <div className="px-6 py-5 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
-              <h2 className="font-editorial text-[20px] font-semibold text-[#111317] leading-snug">
+              <h2 className="font-editorial text-[20px] font-semibold text-ink leading-snug">
                 Multi-Perspective Peer Review
               </h2>
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-[#6C7486] tabular-nums">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-ink-muted tabular-nums">
                 <span>{roundtable.personas.length} expert critics</span>
                 <span aria-hidden="true">·</span>
                 <span>{roundtable.unresolvedTensions.length} literature tensions</span>
@@ -180,7 +180,7 @@ export function StormRoundtablePanel({
                 {verifiedBlindSpots > 0 && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span className="text-[#15803D] font-medium">
+                    <span className="text-forest font-medium">
                       {verifiedBlindSpots} verified in gap-fill
                     </span>
                   </>
@@ -203,7 +203,7 @@ export function StormRoundtablePanel({
               onChange={(e) => setFocusPrompt(e.target.value)}
               disabled={running}
               placeholder="Optional critique focus (e.g., scrutinize 2028 cost assumptions or regulatory barriers)…"
-              className="flex-1 min-w-0 px-3 py-1.5 text-[12.5px] text-[#111317] placeholder:text-[#8A92A4] bg-[#F8F9FB] border border-[#E4E7EC] rounded-lg focus:outline-none focus:bg-white focus:border-[#111317]"
+              className="flex-1 min-w-0 px-3 py-1.5 text-[12.5px] text-ink placeholder:text-[#8A92A4] bg-desk border border-hairline rounded-lg focus:outline-none focus:bg-paper focus:border-ink"
             />
             <button
               type="submit"
@@ -222,7 +222,7 @@ export function StormRoundtablePanel({
 
           {roundtable.focusPrompt && (
             <div className="text-[12px] text-[#525A6A]">
-              <span className="font-medium text-[#111317]">Active focus:</span>{' '}
+              <span className="font-medium text-ink">Active focus:</span>{' '}
               {roundtable.focusPrompt}
             </div>
           )}
@@ -230,15 +230,14 @@ export function StormRoundtablePanel({
           {errorMessage && (
             <div
               role="alert"
-              className="text-[12px] text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] rounded-lg px-3 py-2"
+              className="text-[12px] text-carmine bg-[#FEF2F2] border border-[#FECACA] rounded-lg px-3 py-2"
             >
               {errorMessage}
             </div>
           )}
         </div>
 
-        {/* Consensus vs. Unresolved Literature Tensions */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-[#E4E7EC]">
+        <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-hairline">
           <section aria-labelledby="storm-consensus-heading" className="p-6 space-y-3">
             <div className="flex items-baseline justify-between gap-2">
               <h3
@@ -252,7 +251,7 @@ export function StormRoundtablePanel({
               </span>
             </div>
             {roundtable.consensusPoints.length === 0 ? (
-              <p className="text-[12.5px] text-[#6C7486]">
+              <p className="text-[12.5px] text-ink-muted">
                 No shared consensus points recorded yet.
               </p>
             ) : (
@@ -263,7 +262,7 @@ export function StormRoundtablePanel({
                     className="flex items-start gap-2.5 text-[13px] text-[#1F242F] leading-relaxed"
                   >
                     <CheckCircle2
-                      className="w-4 h-4 text-[#15803D] shrink-0 mt-0.5"
+                      className="w-4 h-4 text-forest shrink-0 mt-0.5"
                       aria-hidden="true"
                     />
                     <span>{point}</span>
@@ -286,7 +285,7 @@ export function StormRoundtablePanel({
               </span>
             </div>
             {roundtable.unresolvedTensions.length === 0 ? (
-              <p className="text-[12.5px] text-[#6C7486]">
+              <p className="text-[12.5px] text-ink-muted">
                 No major unresolved contradictions identified across sources.
               </p>
             ) : (
@@ -294,18 +293,18 @@ export function StormRoundtablePanel({
                 {roundtable.unresolvedTensions.map((tension, idx) => (
                   <div key={idx} className="py-3 first:pt-0 last:pb-0 space-y-1.5">
                     <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <span className="text-[13px] font-semibold text-[#111317]">
+                      <span className="text-[13px] font-semibold text-ink">
                         {tension.topic}
                       </span>
                       {renderEvidenceLinks(tension.evidenceIds)}
                     </div>
-                    <div className="text-[12.5px] text-[#3F4654] leading-relaxed space-y-1">
+                    <div className="text-[12.5px] text-ink-secondary leading-relaxed space-y-1">
                       <div>
-                        <span className="font-medium text-[#111317]">Position A:</span>{' '}
+                        <span className="font-medium text-ink">Position A:</span>{' '}
                         {tension.positionA}
                       </div>
                       <div>
-                        <span className="font-medium text-[#111317]">Position B:</span>{' '}
+                        <span className="font-medium text-ink">Position B:</span>{' '}
                         {tension.positionB}
                       </div>
                     </div>
@@ -316,7 +315,6 @@ export function StormRoundtablePanel({
           </section>
         </div>
 
-        {/* Expert Reviewer Perspectives */}
         <section aria-labelledby="storm-reviewers-heading" className="p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h3
@@ -329,7 +327,7 @@ export function StormRoundtablePanel({
             <div
               role="tablist"
               aria-label="Filter expert reviewers"
-              className="inline-flex flex-wrap items-center p-0.5 rounded-lg bg-[#EEF0F3] border border-[#111317]/5"
+              className="inline-flex flex-wrap items-center p-0.5 rounded-lg bg-recessed border border-ink/5"
             >
               <button
                 type="button"
@@ -338,8 +336,8 @@ export function StormRoundtablePanel({
                 onClick={() => setSelectedPersonaId('all')}
                 className={`px-2.5 py-1 text-[11.5px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                   selectedPersonaId === 'all'
-                    ? 'bg-white text-[#111317] shadow-xs'
-                    : 'text-[#6C7486] hover:text-[#111317]'
+                    ? 'bg-paper text-ink shadow-xs'
+                    : 'text-ink-muted hover:text-ink'
                 }`}
               >
                 All Reviewers
@@ -353,8 +351,8 @@ export function StormRoundtablePanel({
                   onClick={() => setSelectedPersonaId(persona.id)}
                   className={`px-2.5 py-1 text-[11.5px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                     selectedPersonaId === persona.id
-                      ? 'bg-white text-[#111317] shadow-xs'
-                      : 'text-[#6C7486] hover:text-[#111317]'
+                      ? 'bg-paper text-ink shadow-xs'
+                      : 'text-ink-muted hover:text-ink'
                   }`}
                 >
                   {persona.personaName}
@@ -372,25 +370,25 @@ export function StormRoundtablePanel({
               >
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <div>
-                    <h4 className="font-editorial text-[16.5px] font-semibold text-[#111317]">
+                    <h4 className="font-editorial text-[16.5px] font-semibold text-ink">
                       {persona.personaName}
                     </h4>
-                    <div className="text-[12px] text-[#6C7486]">
+                    <div className="text-[12px] text-ink-muted">
                       {persona.disciplineLens}
                     </div>
                   </div>
-                  <span className="font-mono text-[11px] text-[#6C7486]">
+                  <span className="font-mono text-[11px] text-ink-muted">
                     {persona.model}
                   </span>
                 </div>
 
-                <p className="text-[13.5px] text-[#111317] font-editorial leading-relaxed bg-[#F8F9FB] px-4 py-3 rounded-xl">
+                <p className="text-[13.5px] text-ink font-editorial leading-relaxed bg-desk px-4 py-3 rounded-xl">
                   “{persona.coreThesisChallenge}”
                 </p>
 
                 {persona.keyCritiques.length > 0 && (
                   <div className="space-y-2">
-                    <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[#6C7486]">
+                    <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-ink-muted">
                       Key Critiques
                     </div>
                     <ul className="space-y-2">
@@ -416,7 +414,7 @@ export function StormRoundtablePanel({
 
                 {persona.probingQuestions.length > 0 && (
                   <div className="space-y-1.5 pt-1">
-                    <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[#6C7486]">
+                    <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-ink-muted">
                       Probing Questions
                     </div>
                     <ul className="space-y-1 text-[12.5px] text-[#525A6A]">
@@ -436,7 +434,6 @@ export function StormRoundtablePanel({
           </div>
         </section>
 
-        {/* Ranked Blind Spots Ledger */}
         <section aria-labelledby="storm-blindspots-heading" className="p-6 space-y-3">
           <div className="flex items-baseline justify-between gap-2">
             <h3
@@ -451,14 +448,14 @@ export function StormRoundtablePanel({
           </div>
 
           {roundtable.blindSpots.length === 0 ? (
-            <p className="text-[12.5px] text-[#6C7486]">
+            <p className="text-[12.5px] text-ink-muted">
               No unaddressed blind spots logged for this session.
             </p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left min-w-[640px]">
                 <thead>
-                  <tr className="border-b border-[#E4E7EC] text-[11px] font-semibold uppercase tracking-[0.04em] text-[#6C7486]">
+                  <tr className="border-b border-hairline text-[11px] font-semibold uppercase tracking-[0.04em] text-ink-muted">
                     <th scope="col" className="py-2 pr-4">Blind Spot</th>
                     <th scope="col" className="py-2 px-3 whitespace-nowrap">Raised By</th>
                     <th scope="col" className="py-2 px-3 whitespace-nowrap">Priority</th>
@@ -469,10 +466,10 @@ export function StormRoundtablePanel({
                   {roundtable.blindSpots.map((bs: StormBlindSpot) => (
                     <tr key={bs.id} className="align-top text-[12.5px]">
                       <td className="py-3 pr-4 space-y-1">
-                        <div className="font-medium text-[#111317]">{bs.title}</div>
+                        <div className="font-medium text-ink">{bs.title}</div>
                         <p className="text-[#525A6A] leading-relaxed">{bs.description}</p>
                         {bs.suggestedQuery && (
-                          <div className="font-mono text-[11px] text-[#6C7486]">
+                          <div className="font-mono text-[11px] text-ink-muted">
                             Query: {bs.suggestedQuery}
                           </div>
                         )}
@@ -487,12 +484,12 @@ export function StormRoundtablePanel({
                       </td>
                       <td className="py-3 pl-3 whitespace-nowrap text-right">
                         {bs.addressedInGapFill ? (
-                          <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#15803D]">
+                          <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-forest">
                             <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                             Verified in gap-fill
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#B45309]">
+                          <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-ochre">
                             <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
                             Open
                           </span>
@@ -508,4 +505,4 @@ export function StormRoundtablePanel({
       </div>
     </div>
   );
-}
+});

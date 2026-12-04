@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -35,13 +35,13 @@ const CONFIDENCE_LABEL: Record<ExtractionMatrixCell['confidence'], string> = {
 };
 
 const CONFIDENCE_TONE: Record<ExtractionMatrixCell['confidence'], string> = {
-  high: 'text-[#15803D]',
+  high: 'text-forest',
   medium: 'text-[#525A6A]',
-  low: 'text-[#B45309]',
+  low: 'text-ochre',
   not_reported: 'text-[#8A92A4]',
 };
 
-export function ExtractionMatrixPanel({
+export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
   session,
   onInspectEvidence,
 }: ExtractionMatrixPanelProps) {
@@ -158,12 +158,12 @@ export function ExtractionMatrixPanel({
 
   if (session.evidence.length === 0) {
     return (
-      <div className="flex-1 min-w-0 h-full overflow-y-auto px-5 sm:px-8 py-8 bg-[#F5F6F8]">
-        <div className="max-w-lg mx-auto bg-white border border-[#E4E7EC] rounded-2xl p-8 text-center space-y-3">
+      <div className="flex-1 min-w-0 h-full overflow-y-auto px-5 sm:px-8 py-8 bg-desk">
+        <div className="max-w-lg mx-auto bg-paper border border-hairline rounded-2xl p-8 text-center space-y-3">
           <div className="w-10 h-10 rounded-xl bg-[#F2F4F7] text-[#525A6A] flex items-center justify-center mx-auto">
             <Table2 className="w-5 h-5" aria-hidden="true" />
           </div>
-          <h2 className="font-editorial text-[20px] font-medium text-[#111317]">
+          <h2 className="font-editorial text-[20px] font-medium text-ink">
             No evidence indexed yet
           </h2>
           <p className="text-[13px] text-[#525A6A] leading-relaxed">
@@ -177,17 +177,17 @@ export function ExtractionMatrixPanel({
   return (
     <div
       data-testid="extraction-matrix-panel"
-      className="flex-1 min-w-0 h-full overflow-y-auto px-4 sm:px-6 py-5 bg-[#F5F6F8]"
+      className="flex-1 min-w-0 h-full overflow-y-auto px-4 sm:px-6 py-5 bg-desk"
     >
-      <div className="max-w-[1280px] mx-auto bg-white border border-[#E4E7EC] rounded-2xl overflow-hidden flex flex-col">
-        {/* Matrix Header & Controls */}
-        <div className="px-5 py-4 border-b border-[#E4E7EC] space-y-3">
+      <div className="max-w-[1280px] mx-auto bg-paper border border-hairline rounded-2xl overflow-hidden flex flex-col">
+
+        <div className="px-5 py-4 border-b border-hairline space-y-3">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 space-y-0.5">
-              <h2 className="font-editorial text-[19px] font-semibold text-[#111317] leading-snug">
+              <h2 className="font-editorial text-[19px] font-semibold text-ink leading-snug">
                 Evidence Extraction Matrix
               </h2>
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-[#6C7486] tabular-nums">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-ink-muted tabular-nums">
                 <span>{activeMatrix.rows.length} sources</span>
                 <span aria-hidden="true">·</span>
                 <span>{activeMatrix.columns.length} structured columns</span>
@@ -242,7 +242,6 @@ export function ExtractionMatrixPanel({
             </div>
           </div>
 
-          {/* Search Bar & Column Helper */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="relative flex-1 min-w-[220px] max-w-md">
               <Search
@@ -258,18 +257,17 @@ export function ExtractionMatrixPanel({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Filter by source, author, DOI, or extracted finding…"
-                className="w-full pl-8 pr-3 py-1.5 text-[12.5px] text-[#111317] placeholder:text-[#8A92A4] bg-[#F8F9FB] border border-[#E4E7EC] rounded-lg focus:outline-none focus:bg-white focus:border-[#111317]"
+                className="w-full pl-8 pr-3 py-1.5 text-[12.5px] text-ink placeholder:text-[#8A92A4] bg-desk border border-hairline rounded-lg focus:outline-none focus:bg-paper focus:border-ink"
               />
             </div>
 
-            <div className="text-[11.5px] text-[#6C7486] tabular-nums">
+            <div className="text-[11.5px] text-ink-muted tabular-nums">
               {searchQuery.trim()
                 ? `Showing ${filteredRows.length} of ${activeMatrix.rows.length} sources`
                 : 'Click any source title to open its dossier · Click any quoted cell to inspect verbatim text'}
             </div>
           </div>
 
-          {/* Inline Custom Column Extraction Form */}
           {showAddColumn && (
             <form
               onSubmit={handleAddColumn}
@@ -280,7 +278,7 @@ export function ExtractionMatrixPanel({
               <div className="flex-1 min-w-0 space-y-1">
                 <label
                   htmlFor="matrix-new-column-label"
-                  className="block text-[11.5px] font-medium text-[#3F4654]"
+                  className="block text-[11.5px] font-medium text-ink-secondary"
                 >
                   New Column Name
                 </label>
@@ -294,14 +292,14 @@ export function ExtractionMatrixPanel({
                   }}
                   placeholder="e.g., 2030 Target Metric, Sample Size, Geographic Scope"
                   disabled={addingColumn}
-                  className="w-full px-3 py-1.5 text-[12.5px] text-[#111317] placeholder:text-[#8A92A4] bg-white border border-[#D0D5DD] rounded-lg focus:outline-none focus:border-[#111317]"
+                  className="w-full px-3 py-1.5 text-[12.5px] text-ink placeholder:text-[#8A92A4] bg-paper border border-hairline-strong rounded-lg focus:outline-none focus:border-ink"
                 />
               </div>
 
               <div className="flex-1 min-w-0 space-y-1">
                 <label
                   htmlFor="matrix-new-column-desc"
-                  className="block text-[11.5px] font-medium text-[#3F4654]"
+                  className="block text-[11.5px] font-medium text-ink-secondary"
                 >
                   Extraction Prompt <span className="text-[#8A92A4] font-normal">(optional)</span>
                 </label>
@@ -312,7 +310,7 @@ export function ExtractionMatrixPanel({
                   onChange={(e) => setColumnDescription(e.target.value)}
                   placeholder="Specific numbers, dates, or criteria to extract from each source"
                   disabled={addingColumn}
-                  className="w-full px-3 py-1.5 text-[12.5px] text-[#111317] placeholder:text-[#8A92A4] bg-white border border-[#D0D5DD] rounded-lg focus:outline-none focus:border-[#111317]"
+                  className="w-full px-3 py-1.5 text-[12.5px] text-ink placeholder:text-[#8A92A4] bg-paper border border-hairline-strong rounded-lg focus:outline-none focus:border-ink"
                 />
               </div>
 
@@ -333,7 +331,7 @@ export function ExtractionMatrixPanel({
                     setErrorMessage(null);
                   }}
                   aria-label="Cancel adding column"
-                  className="p-1.5 text-[#6C7486] hover:text-[#111317] rounded-lg hover:bg-[#F2F4F7]"
+                  className="p-1.5 text-ink-muted hover:text-ink rounded-lg hover:bg-[#F2F4F7]"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -345,23 +343,22 @@ export function ExtractionMatrixPanel({
             <div
               role="alert"
               data-testid="matrix-error-alert"
-              className="text-[12px] text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] rounded-lg px-3 py-2"
+              className="text-[12px] text-carmine bg-[#FEF2F2] border border-[#FECACA] rounded-lg px-3 py-2"
             >
               {errorMessage}
             </div>
           )}
         </div>
 
-        {/* Structured Extraction Table */}
         <div className="overflow-x-auto">
           {filteredRows.length === 0 ? (
-            <div className="px-6 py-10 text-center text-[13px] text-[#6C7486]">
-              No sources match <span className="font-medium text-[#111317]">“{searchQuery}”</span>.
+            <div className="px-6 py-10 text-center text-[13px] text-ink-muted">
+              No sources match <span className="font-medium text-ink">“{searchQuery}”</span>.
             </div>
           ) : (
             <table className="w-full border-collapse text-left min-w-[740px]">
               <thead>
-                <tr className="border-b border-[#E4E7EC] bg-[#FAFBFC]">
+                <tr className="border-b border-hairline bg-[#FAFBFC]">
                   <th
                     scope="col"
                     className="sticky left-0 z-10 bg-[#FAFBFC] py-2.5 pl-5 pr-4 text-[11px] font-semibold uppercase tracking-[0.04em] text-[#525A6A] w-[240px] min-w-[215px] shadow-[1px_0_0_0_#E4E7EC]"
@@ -375,9 +372,9 @@ export function ExtractionMatrixPanel({
                       className="py-2.5 px-3.5 text-[11px] font-semibold uppercase tracking-[0.04em] text-[#525A6A] min-w-[165px] border-l border-[#EEF0F3]"
                     >
                       <div className="flex items-baseline justify-between gap-2">
-                        <span className="text-[#111317]">{col.label}</span>
+                        <span className="text-ink">{col.label}</span>
                         {col.isCustom && (
-                          <span className="font-mono text-[10px] font-normal normal-case tracking-normal text-[#1D4ED8]">
+                          <span className="font-mono text-[10px] font-normal normal-case tracking-normal text-cobalt">
                             Custom
                           </span>
                         )}
@@ -396,8 +393,8 @@ export function ExtractionMatrixPanel({
                       data-testid={`matrix-row-${row.evidenceId}`}
                       className="group align-top hover:bg-[#FAFBFC] transition-colors"
                     >
-                      {/* Pinned Source Identification Cell */}
-                      <td className="sticky left-0 z-10 bg-white group-hover:bg-[#FAFBFC] transition-colors py-3.5 pl-5 pr-4 shadow-[1px_0_0_0_#EEF0F3]">
+
+                      <td className="sticky left-0 z-10 bg-paper group-hover:bg-[#FAFBFC] transition-colors py-3.5 pl-5 pr-4 shadow-[1px_0_0_0_#EEF0F3]">
                         <div className="flex items-start gap-2.5">
                           <span className="font-mono text-[11px] text-[#8A92A4] tabular-nums pt-0.5 shrink-0">
                             {ordinal}
@@ -407,11 +404,11 @@ export function ExtractionMatrixPanel({
                             <button
                               type="button"
                               onClick={() => onInspectEvidence(evidence.id)}
-                              className="text-left text-[12.5px] font-medium text-[#111317] hover:text-[#1D4ED8] leading-snug transition-colors"
+                              className="text-left text-[12.5px] font-medium text-ink hover:text-cobalt leading-snug transition-colors"
                             >
                               {evidence.title}
                             </button>
-                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[#6C7486]">
+                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-ink-muted">
                               <span>{domain}</span>
                               {(evidence.publicationYear || evidence.publishedDate) && (
                                 <>
@@ -431,7 +428,7 @@ export function ExtractionMatrixPanel({
                               )}
                             </div>
                             {evidence.authors && evidence.authors.length > 0 && (
-                              <div className="text-[11px] text-[#6C7486] truncate max-w-[215px]">
+                              <div className="text-[11px] text-ink-muted truncate max-w-[215px]">
                                 {evidence.authors.slice(0, 2).join(', ')}
                                 {evidence.authors.length > 2 ? ' et al.' : ''}
                               </div>
@@ -442,7 +439,7 @@ export function ExtractionMatrixPanel({
                                   href={`https://doi.org/${encodeURIComponent(evidence.doi)}`}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="text-[#1D4ED8] hover:underline"
+                                  className="text-cobalt hover:underline"
                                 >
                                   doi:{evidence.doi}
                                 </a>
@@ -452,7 +449,6 @@ export function ExtractionMatrixPanel({
                         </div>
                       </td>
 
-                      {/* Extracted Data Cells */}
                       {activeMatrix.columns.map((col) => {
                         const cell: ExtractionMatrixCell = row.cells[col.id] ?? {
                           value: 'Not reported',
@@ -488,7 +484,7 @@ export function ExtractionMatrixPanel({
                                   type="button"
                                   onClick={() => toggleQuote(cellKey)}
                                   aria-expanded={isExpanded}
-                                  className="inline-flex items-center gap-1 text-[#525A6A] hover:text-[#111317] transition-colors whitespace-nowrap"
+                                  className="inline-flex items-center gap-1 text-[#525A6A] hover:text-ink transition-colors whitespace-nowrap"
                                 >
                                   <Quote className="w-3 h-3" aria-hidden="true" />
                                   <span>{isExpanded ? 'Hide quote' : 'Quote'}</span>
@@ -502,7 +498,7 @@ export function ExtractionMatrixPanel({
                             </div>
 
                             {hasQuote && isExpanded && (
-                              <blockquote className="mt-2 pt-2 border-t border-[#EEF0F3] font-editorial text-[12px] text-[#3F4654] leading-relaxed">
+                              <blockquote className="mt-2 pt-2 border-t border-[#EEF0F3] font-editorial text-[12px] text-ink-secondary leading-relaxed">
                                 “{cell.quote}”
                               </blockquote>
                             )}
@@ -519,4 +515,4 @@ export function ExtractionMatrixPanel({
       </div>
     </div>
   );
-}
+});

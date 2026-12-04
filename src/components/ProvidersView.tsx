@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { memo, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { ArrowUpRight, RefreshCw, Search, ShieldCheck } from 'lucide-react';
 import type {
   CouncilSession,
@@ -47,7 +47,7 @@ function formatSyncTime(iso?: string): string {
   }
 }
 
-export function ProvidersView({
+export const ProvidersView = memo(function ProvidersView({
   session,
   providers,
   models,
@@ -66,7 +66,6 @@ export function ProvidersView({
   const [testError, setTestError] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<SearchQueryResult | null>(null);
 
-  // Auto-refresh live Gemini models and provider readiness whenever the user opens Sources
   useEffect(() => {
     void onRefreshCatalog(true);
   }, [onRefreshCatalog]);
@@ -185,17 +184,17 @@ export function ProvidersView({
 
   return (
     <div className="max-w-5xl mx-auto px-5 sm:px-8 py-7 space-y-6">
-      {/* Header & Active Policy */}
+
       <section className="paper-sheet rounded-2xl p-6 sm:p-8 space-y-5">
         <div className="space-y-1.5 max-w-3xl">
-          <div className="text-[11.5px] font-mono text-[#6C7486]">
+          <div className="text-[11.5px] font-mono text-ink-muted">
             Research Mesh · {providers.length} Retrieval Engines
           </div>
-          <h1 className="font-editorial text-[26px] font-medium tracking-[-0.025em] text-[#111317]">
+          <h1 className="font-editorial text-[26px] font-medium tracking-[-0.025em] text-ink">
             Sources &amp; Model Catalog
           </h1>
           <p className="text-[13.5px] text-[#525A6A] leading-relaxed">
-            Scouts combine built-in Gemini Google Search grounding and four zero-key open academic databases (<strong>OpenAlex</strong>, <strong>arXiv</strong>, <strong>PubMed</strong>, and <strong>Crossref</strong>) with optional external web engines (Tavily, Perplexity, xAI Live Search, TinyFish, Brave, Exa, and Firecrawl). Configure <code className="bg-[#F2F4F7] text-[#111317] px-1.5 py-0.5 rounded">GEMINI_API_KEY</code> and optionally <code className="bg-[#F2F4F7] text-[#111317] px-1.5 py-0.5 rounded">COARENA_API_KEY</code> in <strong>Settings &gt; Secrets</strong>—keys stay strictly server-side.
+            Scouts combine built-in Gemini Google Search grounding and four zero-key open academic databases (<strong>OpenAlex</strong>, <strong>arXiv</strong>, <strong>PubMed</strong>, and <strong>Crossref</strong>) with optional external web engines (Tavily, Perplexity, xAI Live Search, TinyFish, Brave, Exa, and Firecrawl). Configure <code className="bg-[#F2F4F7] text-ink px-1.5 py-0.5 rounded">GEMINI_API_KEY</code> and optionally <code className="bg-[#F2F4F7] text-ink px-1.5 py-0.5 rounded">COARENA_API_KEY</code> in <strong>Settings &gt; Secrets</strong>—keys stay strictly server-side.
           </p>
         </div>
 
@@ -217,33 +216,32 @@ export function ProvidersView({
                 type="checkbox"
                 checked={policy.fallbackToGoogleSearch}
                 onChange={handleToggleFallback}
-                className="rounded border-[#D0D5DD] accent-[#111317]"
+                className="rounded border-hairline-strong accent-[#111317]"
               />
               Auto-fallback to Google Search grounding when unset or rate-limited
             </label>
           </div>
-          {policySaving && <span className="font-mono text-[11.5px] text-[#1D4ED8]">Saving…</span>}
+          {policySaving && <span className="font-mono text-[11.5px] text-cobalt">Saving…</span>}
         </div>
       </section>
 
-      {/* Customizable Model Catalog (Gemini AI Studio + Coarena.ai + Top-6 Chat Selector) */}
       <section aria-labelledby="models-heading" className="paper-sheet rounded-2xl overflow-hidden">
         <div className="px-6 py-4 border-b border-[#EEF0F3] flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1">
-            <h2 id="models-heading" className="text-[14px] font-semibold text-[#111317]">
+            <h2 id="models-heading" className="text-[14px] font-semibold text-ink">
               Council Model Catalog (Gemini AI Studio &amp; Coarena.ai)
             </h2>
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-[#6C7486] font-mono tabular-nums">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-ink-muted font-mono tabular-nums">
               <span>
                 Gemini:{' '}
-                <strong className={catalogMeta?.geminiConfigured ? 'text-[#15803D]' : 'text-[#6C7486]'}>
+                <strong className={catalogMeta?.geminiConfigured ? 'text-forest' : 'text-ink-muted'}>
                   {catalogMeta?.geminiConfigured ? 'Connected' : 'Unset'}
                 </strong>
               </span>
               <span aria-hidden="true">·</span>
               <span>
                 Coarena.ai:{' '}
-                <strong className={catalogMeta?.coarenaConfigured ? 'text-[#15803D]' : 'text-[#6C7486]'}>
+                <strong className={catalogMeta?.coarenaConfigured ? 'text-forest' : 'text-ink-muted'}>
                   {catalogMeta?.coarenaConfigured
                     ? `Connected (${catalogMeta.coarenaCount ?? 0} models)`
                     : 'Set COARENA_API_KEY'}
@@ -252,13 +250,13 @@ export function ProvidersView({
               <span aria-hidden="true">·</span>
               <span>Synced {formatSyncTime(catalogMeta?.lastRefreshedAt)}</span>
               <span aria-hidden="true">·</span>
-              <span className="text-[#111317] font-medium">
+              <span className="text-ink font-medium">
                 Showing {visibleModelIds.length} / {maxVisible} in Chat
               </span>
               {modelPrefsSaving && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="text-[#1D4ED8]">Saving…</span>
+                  <span className="text-cobalt">Saving…</span>
                 </>
               )}
             </div>
@@ -269,7 +267,7 @@ export function ProvidersView({
             disabled={catalogRefreshing}
             onClick={() => void onRefreshCatalog(true)}
             aria-label="Refresh model catalog"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium text-[#525A6A] hover:text-[#111317] hover:bg-[#F2F4F7] rounded-lg transition-colors disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium text-[#525A6A] hover:text-ink hover:bg-[#F2F4F7] rounded-lg transition-colors disabled:opacity-50"
           >
             <RefreshCw
               className={`w-3.5 h-3.5 ${catalogRefreshing ? 'animate-spin' : ''}`}
@@ -282,7 +280,7 @@ export function ProvidersView({
         {modelPrefsError && (
           <div
             role="alert"
-            className="px-6 py-2.5 border-b border-[#EEF0F3] bg-[#FEF2F2] text-[12px] text-[#B91C1C]"
+            className="px-6 py-2.5 border-b border-[#EEF0F3] bg-[#FEF2F2] text-[12px] text-carmine"
           >
             {modelPrefsError}
           </div>
@@ -291,7 +289,7 @@ export function ProvidersView({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-[13px]">
             <thead>
-              <tr className="border-b border-[#EEF0F3] bg-[#F8F9FB] text-[11.5px] text-[#6C7486]">
+              <tr className="border-b border-[#EEF0F3] bg-desk text-[11.5px] text-ink-muted">
                 <th className="py-2.5 px-6 font-medium whitespace-nowrap">Show in Chat</th>
                 <th className="py-2.5 px-4 font-medium">Model</th>
                 <th className="py-2.5 px-4 font-medium whitespace-nowrap">Provider</th>
@@ -309,7 +307,7 @@ export function ProvidersView({
                   <tr
                     key={m.id}
                     className={`transition-colors ${
-                      isVisible ? 'bg-white hover:bg-[#F8F9FB]' : 'bg-[#FAFBFD] hover:bg-[#F4F6F9]'
+                      isVisible ? 'bg-paper hover:bg-desk' : 'bg-[#FAFBFD] hover:bg-[#F4F6F9]'
                     }`}
                   >
                     <td className="py-3.5 px-6">
@@ -327,11 +325,11 @@ export function ProvidersView({
                                 ? 'Visible in Chat dropdown'
                                 : 'Hidden from Chat dropdown'
                           }
-                          className="rounded border-[#D0D5DD] accent-[#111317] disabled:opacity-40"
+                          className="rounded border-hairline-strong accent-[#111317] disabled:opacity-40"
                         />
                         <span
                           className={`text-[11.5px] font-mono ${
-                            isVisible ? 'text-[#111317] font-medium' : 'text-[#8A92A4]'
+                            isVisible ? 'text-ink font-medium' : 'text-[#8A92A4]'
                           }`}
                         >
                           {isVisible ? 'Shown' : 'Hidden'}
@@ -339,13 +337,13 @@ export function ProvidersView({
                       </label>
                     </td>
                     <td className="py-3.5 px-4">
-                      <div className="font-medium text-[#111317]">{m.shortLabel}</div>
-                      <div className="font-mono text-[11.5px] text-[#6C7486]">
+                      <div className="font-medium text-ink">{m.shortLabel}</div>
+                      <div className="font-mono text-[11.5px] text-ink-muted">
                         {isCoarena ? m.id.replace(/^coarena:/, '') : m.id}
                       </div>
                     </td>
                     <td className="py-3.5 px-4 font-mono text-[11.5px] whitespace-nowrap">
-                      <span className={isCoarena ? 'text-[#1D4ED8] font-medium' : 'text-[#343A46]'}>
+                      <span className={isCoarena ? 'text-cobalt font-medium' : 'text-[#343A46]'}>
                         {isCoarena ? 'Coarena.ai' : 'Gemini'}
                       </span>
                     </td>
@@ -354,12 +352,12 @@ export function ProvidersView({
                     </td>
                     <td className="py-3.5 px-4 font-mono text-[11.5px] whitespace-nowrap">
                       {m.discoveredLive ? (
-                        <span className="text-[#15803D]">Live API</span>
+                        <span className="text-forest">Live API</span>
                       ) : (
-                        <span className="text-[#6C7486]">Curated</span>
+                        <span className="text-ink-muted">Curated</span>
                       )}
                     </td>
-                    <td className="py-3.5 px-6 text-[12px] text-[#6C7486]">
+                    <td className="py-3.5 px-6 text-[12px] text-ink-muted">
                       {m.quotaNote || m.description || m.label}
                     </td>
                   </tr>
@@ -370,15 +368,14 @@ export function ProvidersView({
         </div>
       </section>
 
-      {/* 8-Engine Provider Matrix */}
       <section aria-labelledby="providers-table-heading" className="paper-sheet rounded-2xl overflow-hidden">
         <div className="px-6 py-4 border-b border-[#EEF0F3] flex flex-wrap items-baseline justify-between gap-2">
-          <h2 id="providers-table-heading" className="text-[14px] font-semibold text-[#111317]">
+          <h2 id="providers-table-heading" className="text-[14px] font-semibold text-ink">
             Configured Retrieval Engines ({providers.length})
           </h2>
-          <div className="flex items-center gap-3 text-[11.5px] text-[#6C7486]">
+          <div className="flex items-center gap-3 text-[11.5px] text-ink-muted">
             <span className="inline-flex items-center gap-1">
-              <ShieldCheck className="w-3.5 h-3.5 text-[#15803D]" aria-hidden="true" />
+              <ShieldCheck className="w-3.5 h-3.5 text-forest" aria-hidden="true" />
               Server Secrets Only
             </span>
             <span aria-hidden="true">·</span>
@@ -391,7 +388,7 @@ export function ProvidersView({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-[12.5px]">
             <thead>
-              <tr className="border-b border-[#EEF0F3] bg-[#F8F9FB] text-[11px] text-[#6C7486]">
+              <tr className="border-b border-[#EEF0F3] bg-desk text-[11px] text-ink-muted">
                 <th className="py-2.5 pl-5 pr-2 font-medium w-14">Use</th>
                 <th className="py-2.5 px-3 font-medium">Provider &amp; Secret</th>
                 <th className="py-2.5 px-3 font-medium whitespace-nowrap">Status</th>
@@ -406,7 +403,7 @@ export function ProvidersView({
                   ? Math.max(0, Math.ceil((Date.parse(p.cooldownUntil) - Date.now()) / 1000))
                   : 0;
                 return (
-                  <tr key={p.id} className="hover:bg-[#F8F9FB] transition-colors align-top">
+                  <tr key={p.id} className="hover:bg-desk transition-colors align-top">
                     <td className="py-3.5 pl-5 pr-2">
                       <input
                         type="checkbox"
@@ -414,22 +411,22 @@ export function ProvidersView({
                         disabled={p.id === 'google_search'}
                         onChange={() => handleToggleProvider(p.id)}
                         aria-label={`Enable ${p.name}`}
-                        className="mt-0.5 rounded border-[#D0D5DD] accent-[#111317]"
+                        className="mt-0.5 rounded border-hairline-strong accent-[#111317]"
                       />
                     </td>
                     <td className="py-3.5 px-3 whitespace-nowrap">
-                      <div className="font-medium text-[#111317]">{p.name}</div>
-                      <div className="font-mono text-[11px] text-[#6C7486] mt-0.5">
+                      <div className="font-medium text-ink">{p.name}</div>
+                      <div className="font-mono text-[11px] text-ink-muted mt-0.5">
                         {p.envVar}
                       </div>
                     </td>
                     <td className="py-3.5 px-3 font-mono text-[11.5px] whitespace-nowrap">
                       {cooldownSecs > 0 ? (
-                        <span className="text-[#B45309]">Cooldown {cooldownSecs}s</span>
+                        <span className="text-ochre">Cooldown {cooldownSecs}s</span>
                       ) : p.configured ? (
-                        <span className="text-[#15803D]">Active</span>
+                        <span className="text-forest">Active</span>
                       ) : (
-                        <span className="text-[#6C7486]">Fallback Ready</span>
+                        <span className="text-ink-muted">Fallback Ready</span>
                       )}
                       {p.lastLatencyMs !== undefined && (
                         <div className="text-[10.5px] text-[#8A92A4] mt-0.5 tabular-nums">
@@ -459,13 +456,12 @@ export function ProvidersView({
         </div>
       </section>
 
-      {/* Live Test Query Sandbox */}
       <section className="paper-sheet rounded-2xl p-6 space-y-4">
         <div>
-          <h2 className="text-[14px] font-semibold text-[#111317]">
+          <h2 className="text-[14px] font-semibold text-ink">
             Live Research Query Sandbox
           </h2>
-          <p className="text-[12.5px] text-[#6C7486] mt-0.5">
+          <p className="text-[12.5px] text-ink-muted mt-0.5">
             Run a live server-side search query through any of the {providers.length} engines and verify provenance, latency, and automatic grounding fallback.
           </p>
         </div>
@@ -490,7 +486,7 @@ export function ProvidersView({
             value={testQuery}
             onChange={(e) => setTestQuery(e.target.value)}
             placeholder="Enter a live research query…"
-            className="flex-1 bg-[#F8F9FB] focus:bg-white border border-[#E4E7EC] focus:border-[#111317]/40 rounded-xl px-3.5 py-2 text-[13px] text-[#111317] focus:outline-none transition-colors"
+            className="flex-1 bg-desk focus:bg-paper border border-hairline focus:border-ink/40 rounded-xl px-3.5 py-2 text-[13px] text-ink focus:outline-none transition-colors"
           />
 
           <button
@@ -504,16 +500,16 @@ export function ProvidersView({
         </form>
 
         {testError && (
-          <div className="text-[12.5px] text-[#B91C1C]" role="alert">
+          <div className="text-[12.5px] text-carmine" role="alert">
             {testError}
           </div>
         )}
 
         {testResult && (
           <div className="border-t border-[#EEF0F3] pt-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 font-mono tabular-nums text-[12px] text-[#6C7486]">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-mono tabular-nums text-[12px] text-ink-muted">
               <span>
-                Used: <strong className="text-[#111317]">{testResult.usedProvider}</strong>
+                Used: <strong className="text-ink">{testResult.usedProvider}</strong>
                 {testResult.fallbackUsed && ` (Fallback: ${testResult.fallbackReason})`}
               </span>
               <span>
@@ -523,18 +519,18 @@ export function ProvidersView({
 
             <div className="divide-y divide-[#EEF0F3] border border-[#EEF0F3] rounded-xl overflow-hidden">
               {testResult.results.map((r, i) => (
-                <div key={i} className="p-4 bg-[#F8F9FB]/60 hover:bg-[#F8F9FB] transition-colors">
+                <div key={i} className="p-4 bg-desk/60 hover:bg-desk transition-colors">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-start gap-2.5 min-w-0">
                       <SiteLogo url={r.url} label={r.title} size="sm" className="mt-0.5" />
-                      <h3 className="text-[13.5px] font-semibold text-[#111317]">{r.title}</h3>
+                      <h3 className="text-[13.5px] font-semibold text-ink">{r.title}</h3>
                     </div>
                     {r.url && (
                       <a
                         href={r.url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-0.5 text-[11.5px] font-medium text-[#1D4ED8] hover:underline shrink-0"
+                        className="inline-flex items-center gap-0.5 text-[11.5px] font-medium text-cobalt hover:underline shrink-0"
                       >
                         Source
                         <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
@@ -542,7 +538,7 @@ export function ProvidersView({
                     )}
                   </div>
                   {(r.authors?.length || r.venue || typeof r.citationCount === 'number' || r.doi) && (
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-7 mt-1 text-[11.5px] text-[#6C7486] font-mono tabular-nums">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-7 mt-1 text-[11.5px] text-ink-muted font-mono tabular-nums">
                       {r.authors && r.authors.length > 0 && (
                         <span className="font-sans text-[#343A46]">
                           {r.authors.slice(0, 3).join(', ')}
@@ -559,7 +555,7 @@ export function ProvidersView({
                           href={`https://doi.org/${encodeURIComponent(r.doi)}`}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="text-[#1D4ED8] hover:underline"
+                          className="text-cobalt hover:underline"
                         >
                           doi:{r.doi}
                         </a>
@@ -575,4 +571,4 @@ export function ProvidersView({
       </section>
     </div>
   );
-}
+});
