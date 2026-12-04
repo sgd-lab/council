@@ -8,8 +8,6 @@ interface SiteLogoProps {
   className?: string;
 }
 
-// Remember verified loaded/failed hosts across re-mounts (hover popovers, drawers, inspectors)
-// so real site favicons appear on frame 0 with zero monogram flicker.
 const loadedFaviconHosts = new Set<string>();
 const failedFaviconHosts = new Set<string>();
 
@@ -21,7 +19,7 @@ const MONOGRAM_PALETTE = [
   { bg: 'bg-[#FDF2F8]', text: 'text-[#9D174D]', border: 'border-[#FBCFE8]' },
   { bg: 'bg-[#F5F3FF]', text: 'text-[#5B21B6]', border: 'border-[#DDD6FE]' },
   { bg: 'bg-[#FEFCE8]', text: 'text-[#854D0E]', border: 'border-[#FDE68A]' },
-  { bg: 'bg-[#F1F5F9]', text: 'text-[#334155]', border: 'border-[#CBD5E1]' },
+  { bg: 'bg-recessed', text: 'text-ink-secondary', border: 'border-hairline-strong' },
 ];
 
 const SIZE_CLASSES: Record<'xs' | 'sm' | 'md', { box: string; img: string; text: string }> = {
@@ -59,10 +57,6 @@ function initialStatusForHost(host: string): 'loading' | 'loaded' | 'fallback' {
   return 'loading';
 }
 
-/**
- * Renders a real website favicon via our SSRF-safe `/api/favicon` proxy with a
- * deterministic editorial monogram fallback so broken image icons never appear.
- */
 export const SiteLogo: React.FC<SiteLogoProps> = ({
   url,
   domain,
@@ -103,7 +97,7 @@ export const SiteLogo: React.FC<SiteLogoProps> = ({
     <span
       className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden border select-none ${styleSpec.box} ${
         status === 'loaded'
-          ? 'border-[#E6E8EC] bg-white'
+          ? 'border-hairline bg-paper'
           : `${palette.bg} ${palette.border}`
       } ${className}`}
       aria-hidden="true"
