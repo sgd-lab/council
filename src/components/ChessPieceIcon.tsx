@@ -87,15 +87,15 @@ export function getStateMeta(state: MemberState): {
 } {
   switch (state) {
     case 'working':
-      return { label: 'Working', glyph: '●', textClass: 'text-[#2563EB]' };
+      return { label: 'Working', glyph: '◆', textClass: 'text-cobalt' };
     case 'waiting':
-      return { label: 'Waiting', glyph: '○', textClass: 'text-[#64748B]' };
+      return { label: 'Waiting', glyph: '○', textClass: 'text-ink-muted' };
     case 'stopped':
-      return { label: 'Stopped', glyph: '□', textClass: 'text-[#475569]' };
+      return { label: 'Stopped', glyph: '‖', textClass: 'text-ink-secondary' };
     case 'stalled':
-      return { label: 'Stalled', glyph: '▲', textClass: 'text-[#D97706]' };
+      return { label: 'Stalled', glyph: '△!', textClass: 'text-ochre' };
     case 'killed':
-      return { label: 'Retired', glyph: '×', textClass: 'text-[#DC2626]' };
+      return { label: 'Retired', glyph: '×', textClass: 'text-carmine' };
   }
 }
 
