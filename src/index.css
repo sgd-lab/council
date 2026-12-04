@@ -6,19 +6,80 @@
   --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --color-desk: #F5F6F8;
-  --color-paper: #FFFFFF;
-  --color-recessed: #EEF0F3;
-  --color-ink: #111317;
-  --color-ink-secondary: #3F4654;
-  --color-ink-muted: #6C7486;
-  --color-ink-faint: #98A0B2;
-  --color-hairline: #E4E7EC;
-  --color-hairline-strong: #D0D5DD;
-  --color-cobalt: #1D4ED8;
-  --color-forest: #15803D;
-  --color-ochre: #B45309;
-  --color-carmine: #B91C1C;
+  --color-desk: var(--c-desk);
+  --color-paper: var(--c-paper);
+  --color-recessed: var(--c-recessed);
+  --color-ink: var(--c-ink);
+  --color-ink-secondary: var(--c-ink-secondary);
+  --color-ink-muted: var(--c-ink-muted);
+  --color-ink-faint: var(--c-ink-faint);
+  --color-hairline: var(--c-hairline);
+  --color-hairline-strong: var(--c-hairline-strong);
+  --color-cobalt: var(--c-cobalt);
+  --color-forest: var(--c-forest);
+  --color-ochre: var(--c-ochre);
+  --color-carmine: var(--c-carmine);
+}
+
+:root,
+[data-theme="light"] {
+  --c-desk: #F5F6F8;
+  --c-paper: #FFFFFF;
+  --c-recessed: #EEF0F3;
+  --c-ink: #111317;
+  --c-ink-secondary: #3F4654;
+  --c-ink-muted: #646D80;
+  --c-ink-faint: #8E97A9;
+  --c-hairline: #E4E7EC;
+  --c-hairline-strong: #CBD2DC;
+  --c-cobalt: #1D4ED8;
+  --c-forest: #15803D;
+  --c-ochre: #B45309;
+  --c-carmine: #B91C1C;
+  --c-btn-ink-bg: #111317;
+  --c-btn-ink-fg: #FFFFFF;
+  --c-btn-ink-hover: #232833;
+  color-scheme: light;
+}
+
+[data-theme="sepia"] {
+  --c-desk: #F2EFE7;
+  --c-paper: #FAF8F3;
+  --c-recessed: #E9E4D8;
+  --c-ink: #1C1917;
+  --c-ink-secondary: #3F3B36;
+  --c-ink-muted: #665F56;
+  --c-ink-faint: #928A7F;
+  --c-hairline: #DDD7C9;
+  --c-hairline-strong: #C5BCAE;
+  --c-cobalt: #1D4ED8;
+  --c-forest: #15803D;
+  --c-ochre: #A16207;
+  --c-carmine: #B91C1C;
+  --c-btn-ink-bg: #1C1917;
+  --c-btn-ink-fg: #FAF8F3;
+  --c-btn-ink-hover: #332E2A;
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --c-desk: #0B0F17;
+  --c-paper: #101622;
+  --c-recessed: #172030;
+  --c-ink: #E6ECF5;
+  --c-ink-secondary: #C1CCDE;
+  --c-ink-muted: #8B9BB4;
+  --c-ink-faint: #607089;
+  --c-hairline: #1E293B;
+  --c-hairline-strong: #314158;
+  --c-cobalt: #3B82F6;
+  --c-forest: #22C55E;
+  --c-ochre: #F59E0B;
+  --c-carmine: #EF4444;
+  --c-btn-ink-bg: #E6ECF5;
+  --c-btn-ink-fg: #0B0F17;
+  --c-btn-ink-hover: #FFFFFF;
+  color-scheme: dark;
 }
 
 @layer base {
@@ -62,19 +123,18 @@
   font-variation-settings: "SOFT" 20, "WONK" 0;
 }
 
-/* Precision Archival Paper Elevation */
 .paper-sheet {
-  background: #FFFFFF;
+  background: var(--c-paper);
   box-shadow:
-    0 0 0 1px rgba(17, 19, 23, 0.06),
+    0 0 0 1px var(--c-hairline),
     0 1px 2px rgba(17, 19, 23, 0.03),
     0 14px 34px -16px rgba(17, 19, 23, 0.08);
 }
 
 .composer-shell {
-  background: #FFFFFF;
+  background: var(--c-paper);
   box-shadow:
-    0 0 0 1px rgba(17, 19, 23, 0.08),
+    0 0 0 1px var(--c-hairline-strong),
     0 2px 6px rgba(17, 19, 23, 0.04),
     0 12px 28px -12px rgba(17, 19, 23, 0.08);
   transition: box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -82,32 +142,32 @@
 
 .composer-shell:focus-within {
   box-shadow:
-    0 0 0 1.5px rgba(17, 19, 23, 0.45),
+    0 0 0 1.5px var(--c-cobalt),
     0 4px 12px rgba(17, 19, 23, 0.06),
     0 16px 34px -14px rgba(17, 19, 23, 0.10);
 }
 
 .popover-surface {
-  background: #FFFFFF;
+  background: var(--c-paper);
   box-shadow:
-    0 0 0 1px rgba(17, 19, 23, 0.08),
+    0 0 0 1px var(--c-hairline-strong),
     0 4px 12px -2px rgba(17, 19, 23, 0.08),
-    0 18px 40px -12px rgba(17, 19, 23, 0.14);
+    0 18px 40px -12px rgba(17, 19, 23, 0.16);
 }
 
 .btn-ink {
-  background: #111317;
-  color: #FFFFFF;
+  background: var(--c-btn-ink-bg);
+  color: var(--c-btn-ink-fg);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 1px 2px rgba(17, 19, 23, 0.18);
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 1px 2px rgba(17, 19, 23, 0.16);
   transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
     transform 120ms cubic-bezier(0.16, 1, 0.3, 1),
     box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .btn-ink:hover:not(:disabled) {
-  background: #1F242D;
+  background: var(--c-btn-ink-hover);
 }
 
 .btn-ink:active:not(:disabled) {
@@ -115,10 +175,10 @@
 }
 
 .btn-subtle {
-  background: #FFFFFF;
-  color: #111317;
+  background: var(--c-paper);
+  color: var(--c-ink);
   box-shadow:
-    0 0 0 1px rgba(17, 19, 23, 0.10),
+    0 0 0 1px var(--c-hairline-strong),
     0 1px 1.5px rgba(17, 19, 23, 0.03);
   transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
     box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1),
@@ -126,17 +186,13 @@
 }
 
 .btn-subtle:hover:not(:disabled) {
-  background: #F8F9FB;
-  box-shadow:
-    0 0 0 1px rgba(17, 19, 23, 0.18),
-    0 2px 4px rgba(17, 19, 23, 0.05);
+  background: var(--c-desk);
 }
 
 .btn-subtle:active:not(:disabled) {
   transform: scale(0.985);
 }
 
-/* Subtle custom scrollbars */
 ::-webkit-scrollbar {
   width: 7px;
   height: 7px;
@@ -147,21 +203,14 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(17, 19, 23, 0.12);
+  background: var(--c-hairline-strong);
   border-radius: 9999px;
 }
 
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(17, 19, 23, 0.24);
-}
-
-/* =====================================================================
-   Tiptap / ProseMirror Direct Publication Editor Canvas
-   ===================================================================== */
 .council-prose .ProseMirror {
   outline: none;
   min-height: 55vh;
-  caret-color: #1D4ED8;
+  caret-color: var(--c-cobalt);
 }
 
 .council-prose .ProseMirror > *:first-child {
@@ -171,7 +220,7 @@
 .council-prose .ProseMirror p.is-editor-empty:first-child::before {
   content: attr(data-placeholder);
   float: left;
-  color: #98A0B2;
+  color: var(--c-ink-faint);
   pointer-events: none;
   height: 0;
 }
@@ -184,10 +233,10 @@
   font-weight: 600;
   letter-spacing: -0.028em;
   line-height: 1.15;
-  color: #111317;
+  color: var(--c-ink);
   margin-bottom: 1.25rem;
   padding-bottom: 0.75rem;
-  border-bottom: 1px solid #E4E7EC;
+  border-bottom: 1px solid var(--c-hairline);
 }
 
 .council-prose .ProseMirror h2 {
@@ -197,11 +246,11 @@
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.28;
-  color: #111317;
+  color: var(--c-ink);
   margin-top: 2.25rem;
   margin-bottom: 0.75rem;
   padding-bottom: 0.45rem;
-  border-bottom: 1px solid #EEF0F3;
+  border-bottom: 1px solid var(--c-hairline);
 }
 
 .council-prose .ProseMirror h3 {
@@ -210,7 +259,7 @@
   font-weight: 600;
   letter-spacing: -0.012em;
   line-height: 1.4;
-  color: #111317;
+  color: var(--c-ink);
   margin-top: 1.5rem;
   margin-bottom: 0.45rem;
 }
@@ -223,12 +272,12 @@
 .council-prose .ProseMirror p {
   margin-top: 0;
   margin-bottom: 1rem;
-  color: #262B35;
+  color: var(--c-ink-secondary);
 }
 
 .council-prose .ProseMirror strong {
   font-weight: 600;
-  color: #111317;
+  color: var(--c-ink);
 }
 
 .council-prose .ProseMirror em {
@@ -236,25 +285,18 @@
 }
 
 .council-prose .ProseMirror a {
-  color: #1D4ED8;
+  color: var(--c-cobalt);
   text-decoration: underline;
-  text-decoration-color: rgba(29, 78, 216, 0.32);
   text-underline-offset: 3px;
-  transition: text-decoration-color 140ms ease;
 }
 
-.council-prose .ProseMirror a:hover {
-  text-decoration-color: #1D4ED8;
-}
-
-/* Archival Pull-Quote Blockquote — ZERO thick left accent bar! */
 .council-prose .ProseMirror blockquote {
   margin: 1.65rem 0;
   padding: 1.15rem 1.35rem;
-  background: #F8F9FB;
-  border: 1px solid #E4E7EC;
+  background: var(--c-desk);
+  border: 1px solid var(--c-hairline);
   border-radius: 10px;
-  color: #111317;
+  color: var(--c-ink);
   font-family: var(--font-serif);
   font-size: 1.04em;
   line-height: 1.65;
@@ -288,24 +330,24 @@
 .council-prose .ProseMirror code {
   font-family: var(--font-mono);
   font-size: 0.86em;
-  background: #F1F3F6;
-  color: #111317;
+  background: var(--c-recessed);
+  color: var(--c-ink);
   padding: 0.12rem 0.38rem;
   border-radius: 5px;
-  border: 1px solid rgba(17, 19, 23, 0.06);
+  border: 1px solid var(--c-hairline);
 }
 
 .council-prose .ProseMirror pre {
   margin: 1.35rem 0;
   padding: 1rem 1.15rem;
-  background: #F8F9FB;
-  border: 1px solid #E4E7EC;
+  background: var(--c-desk);
+  border: 1px solid var(--c-hairline);
   border-radius: 10px;
   overflow-x: auto;
   font-family: var(--font-mono);
   font-size: 0.84rem;
   line-height: 1.65;
-  color: #111317;
+  color: var(--c-ink);
 }
 
 .council-prose .ProseMirror pre code {
@@ -318,19 +360,17 @@
 .council-prose .ProseMirror hr {
   margin: 2rem 0;
   border: none;
-  border-top: 1px solid #E4E7EC;
+  border-top: 1px solid var(--c-hairline);
 }
 
-/* Precision GFM Editorial Tables inside Tiptap — Never cut off on narrow split panes */
 .council-prose .ProseMirror .tableWrapper {
   max-width: 100%;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
   margin: 1.65rem 0;
-  border: 1px solid #E4E7EC;
+  border: 1px solid var(--c-hairline);
   border-radius: 12px;
-  background: #FFFFFF;
-  box-shadow: 0 1px 2px rgba(17, 19, 23, 0.025);
+  background: var(--c-paper);
 }
 
 .council-prose .ProseMirror table {
@@ -342,19 +382,19 @@
   font-size: 0.82rem;
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
-  background: #FFFFFF;
+  background: var(--c-paper);
 }
 
 .council-prose .ProseMirror th {
-  background: #F7F8FA;
-  color: #111317;
+  background: var(--c-desk);
+  color: var(--c-ink);
   font-size: 0.74rem;
   font-weight: 600;
   letter-spacing: 0.01em;
   text-align: left;
   padding: 0.72rem 0.9rem;
-  border-bottom: 1px solid #E4E7EC;
-  border-right: 1px solid #EEF0F3;
+  border-bottom: 1px solid var(--c-hairline);
+  border-right: 1px solid var(--c-hairline);
   vertical-align: bottom;
   overflow-wrap: break-word;
 }
@@ -365,17 +405,17 @@
 }
 
 .council-prose .ProseMirror td {
-  color: #343A46;
+  color: var(--c-ink-secondary);
   padding: 0.72rem 0.9rem;
-  border-bottom: 1px solid #EEF0F3;
-  border-right: 1px solid #EEF0F3;
+  border-bottom: 1px solid var(--c-hairline);
+  border-right: 1px solid var(--c-hairline);
   vertical-align: top;
   overflow-wrap: break-word;
   transition: background-color 120ms ease;
 }
 
 .council-prose .ProseMirror tbody tr:hover td {
-  background: #FAFBFD;
+  background: var(--c-desk);
 }
 
 .council-prose .ProseMirror tr:last-child td {
@@ -388,30 +428,13 @@
 }
 
 .council-prose .ProseMirror .selectedCell {
-  background: rgba(29, 78, 216, 0.06);
+  background: rgba(29, 78, 216, 0.08);
 }
 
-/* Live Agent Orchestration Canvas Utilities */
 .orchestration-grid {
-  background-color: #FAFBFD;
-  background-image: radial-gradient(rgba(17, 19, 23, 0.11) 1px, transparent 1px);
+  background-color: var(--c-desk);
+  background-image: radial-gradient(var(--c-hairline-strong) 1px, transparent 1px);
   background-size: 18px 18px;
-}
-
-@keyframes orchestrationPulse {
-  0% {
-    box-shadow: 0 0 0 0 rgba(29, 78, 216, 0.34);
-  }
-  70% {
-    box-shadow: 0 0 0 8px rgba(29, 78, 216, 0);
-  }
-  100% {
-    box-shadow: 0 0 0 0 rgba(29, 78, 216, 0);
-  }
-}
-
-.live-node-pulse {
-  animation: orchestrationPulse 2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

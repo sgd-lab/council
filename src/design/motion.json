@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "curves": {
+    "arrive": [0.16, 1, 0.3, 1],
+    "exit": [0.4, 0, 1, 1],
+    "snap": [0.34, 1.56, 0.64, 1]
+  },
+  "durations": {
+    "arrive": 0.18,
+    "exit": 0.12,
+    "snap": 0.22,
+    "squash": 0.24
+  },
+  "springs": {
+    "tabUnderline": { "type": "spring", "stiffness": 500, "damping": 38, "mass": 0.8 },
+    "drawer": { "type": "spring", "stiffness": 420, "damping": 36, "mass": 0.9 }
+  },
+  "stagger": {
+    "stepSec": 0.022,
+    "maxSec": 0.13
+  },
+  "squash": {
+    "scaleX": [1, 1.07, 0.97, 1],
+    "scaleY": [1, 0.935, 1.03, 1]
+  }
+}
