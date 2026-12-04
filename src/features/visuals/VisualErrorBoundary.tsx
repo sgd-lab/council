@@ -75,16 +75,16 @@ export class VisualErrorBoundary extends Component<
       <div
         role="alert"
         data-testid="visual-error-fallback"
-        className="p-5 bg-[#FAFBFD] space-y-3 text-[12.5px] text-[#3F4654]"
+        className="p-5 bg-desk space-y-3 text-[12.5px] text-ink-secondary"
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-start gap-2.5 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-[#B45309] shrink-0 mt-0.5" aria-hidden="true" />
+            <AlertTriangle className="w-4 h-4 text-ochre shrink-0 mt-0.5" aria-hidden="true" />
             <div className="min-w-0">
-              <div className="font-semibold text-[#111317]">
+              <div className="font-semibold text-ink">
                 {this.props.engineLabel} could not render this specification
               </div>
-              <p className="text-[12px] text-[#6C7486] mt-0.5 leading-snug">
+              <p className="text-[12px] text-ink-muted mt-0.5 leading-snug">
                 {this.state.errorMessage}
               </p>
             </div>
@@ -119,13 +119,13 @@ export class VisualErrorBoundary extends Component<
         </div>
 
         {this.state.repairFeedback && (
-          <div className="text-[11.5px] font-mono text-[#B45309] bg-[#FFFBEB] border border-[#FDE68A] rounded-lg px-3 py-1.5">
+          <div className="text-[11.5px] font-mono text-ochre bg-paper border border-ochre/40 rounded-lg px-3 py-1.5">
             {this.state.repairFeedback}
           </div>
         )}
 
         {this.state.showRaw && (
-          <pre className="p-3.5 rounded-xl bg-white border border-[#E4E7EC] text-[11.5px] font-mono text-[#111317] overflow-x-auto max-h-60 m-0">
+          <pre className="p-3.5 rounded-xl bg-paper border border-hairline text-[11.5px] font-mono text-ink overflow-x-auto max-h-60 m-0">
             {this.props.rawSpec}
           </pre>
         )}
