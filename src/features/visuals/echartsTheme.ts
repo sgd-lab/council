@@ -1,7 +1,7 @@
 /**
- * Shared Swiss-editorial ECharts theme synced to CSS custom properties.
- * Automatically adapts to light/dark themes, enforces tabular numerals,
- * and configures label anti-overlap and crisp archival tooltips.
+ * Shared Swiss-editorial ECharts theme synced to live CSS custom properties.
+ * Automatically adapts to light, sepia, and dark Kestrel themes, enforces tabular
+ * numerals, and configures label anti-overlap and crisp archival tooltips.
  */
 
 export interface SwissThemeTokens {
@@ -32,15 +32,15 @@ export function resolveSwissThemeTokens(): SwissThemeTokens {
       document.documentElement.dataset.theme === 'dark');
 
   return {
-    paper: readCssToken('--color-paper', isDark ? '#111317' : '#FFFFFF'),
-    ink: readCssToken('--color-ink', isDark ? '#F3F4F6' : '#111317'),
-    inkSecondary: readCssToken('--color-ink-secondary', isDark ? '#CBD5E1' : '#3F4654'),
-    inkMuted: readCssToken('--color-ink-muted', isDark ? '#94A3B8' : '#6C7486'),
-    hairline: readCssToken('--color-hairline', isDark ? '#272B36' : '#E4E7EC'),
-    cobalt: readCssToken('--color-cobalt', '#1D4ED8'),
-    forest: readCssToken('--color-forest', '#15803D'),
-    ochre: readCssToken('--color-ochre', '#B45309'),
-    carmine: readCssToken('--color-carmine', '#B91C1C'),
+    paper: readCssToken('--c-paper', isDark ? '#101622' : '#FFFFFF'),
+    ink: readCssToken('--c-ink', isDark ? '#E6ECF5' : '#111317'),
+    inkSecondary: readCssToken('--c-ink-secondary', isDark ? '#C1CCDE' : '#3F4654'),
+    inkMuted: readCssToken('--c-ink-muted', isDark ? '#8B9BB4' : '#646D80'),
+    hairline: readCssToken('--c-hairline', isDark ? '#1E293B' : '#E4E7EC'),
+    cobalt: readCssToken('--c-cobalt', isDark ? '#3B82F6' : '#1D4ED8'),
+    forest: readCssToken('--c-forest', isDark ? '#22C55E' : '#15803D'),
+    ochre: readCssToken('--c-ochre', isDark ? '#F59E0B' : '#B45309'),
+    carmine: readCssToken('--c-carmine', isDark ? '#EF4444' : '#B91C1C'),
     fontSans: readCssToken('--font-sans', '"Plus Jakarta Sans", -apple-system, sans-serif'),
     fontMono: readCssToken('--font-mono', '"JetBrains Mono", ui-monospace, monospace'),
     isDark,
@@ -51,7 +51,7 @@ export function buildEChartsSwissTheme(): Record<string, unknown> {
   const t = resolveSwissThemeTokens();
 
   return {
-    color: [t.ink, t.cobalt, '#0F766E', t.ochre, '#6D28D9', '#475569'],
+    color: [t.ink, t.cobalt, '#0F766E', t.ochre, '#6D28D9', t.inkMuted],
     backgroundColor: 'transparent',
     textStyle: {
       fontFamily: t.fontSans,
@@ -73,8 +73,8 @@ export function buildEChartsSwissTheme(): Record<string, unknown> {
       },
     },
     tooltip: {
-      backgroundColor: '#111317',
-      borderColor: 'rgba(255, 255, 255, 0.12)',
+      backgroundColor: t.isDark ? '#172030' : '#111317',
+      borderColor: t.isDark ? '#314158' : 'rgba(255, 255, 255, 0.12)',
       borderWidth: 1,
       padding: [10, 14],
       textStyle: {
