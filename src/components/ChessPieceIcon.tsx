@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import type { ChessPiece, MemberState } from '../council/types';
 
 interface ChessPieceIconProps {
@@ -5,7 +6,7 @@ interface ChessPieceIconProps {
   className?: string;
 }
 
-export function ChessPieceIcon({ piece, className = 'w-4 h-4' }: ChessPieceIconProps) {
+export const ChessPieceIcon = memo(function ChessPieceIcon({ piece, className = 'w-4 h-4' }: ChessPieceIconProps) {
   switch (piece) {
     case 'king':
       return (
@@ -78,7 +79,7 @@ export function ChessPieceIcon({ piece, className = 'w-4 h-4' }: ChessPieceIconP
         </svg>
       );
   }
-}
+});
 
 export function getStateMeta(state: MemberState): {
   label: string;

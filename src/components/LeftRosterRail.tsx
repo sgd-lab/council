@@ -1,3 +1,4 @@
+import { memo, useMemo } from 'react';
 import { Plus, RefreshCw, Hash } from 'lucide-react';
 import type { CouncilMember, CouncilSession, CouncilSummary } from '../council/types';
 import { ChessPieceIcon, getStateMeta } from './ChessPieceIcon';
@@ -14,7 +15,7 @@ interface LeftRosterRailProps {
   monitorBusy: boolean;
 }
 
-export function LeftRosterRail({
+export const LeftRosterRail = memo(function LeftRosterRail({
   session,
   summaries,
   selectedChannel,
@@ -25,19 +26,21 @@ export function LeftRosterRail({
   onRunMonitorTick,
   monitorBusy,
 }: LeftRosterRailProps) {
-  const commandPieces = session.members.filter(
-    (m) => m.role === 'coordinator' || m.role === 'strategist',
-  );
-  const activeWorkers = session.members.filter(
-    (m) =>
-      m.role === 'scout' ||
-      m.role === 'author' ||
-      m.role === 'auditor' ||
-      m.role === 'extractor',
-  );
-  const observers = session.members.filter(
-    (m) => m.role === 'monitor' || m.role === 'narrator',
-  );
+  const { commandPieces, activeWorkers, observers, channelCounts } = useMemo(() => {
+    const cmd: CouncilMember[] = [];
+    const workers: CouncilMember[] = [];
+    const obs: CouncilMember[] = [];
+    for (const m of session.members) {
+      if (m.role === 'coordinator' || m.role === 'strategist') cmd.push(m);
+      else if (m.role === 'monitor' || m.role === 'narrator') obs.push(m);
+      else workers.push(m);
+    }
+    const counts = new Map<string, number>();
+    for (const msg of session.board) {
+      counts.set(msg.channel, (counts.get(msg.channel) ?? 0) + 1);
+    }
+    return { commandPieces: cmd, activeWorkers: workers, observers: obs, channelCounts: counts };
+  }, [session.members, session.board]);
 
   const renderPieceRow = (member: CouncilMember) => {
     const stateMeta = getStateMeta(member.state);
@@ -170,7 +173,7 @@ export function LeftRosterRail({
           </button>
 
           {session.channels.map((ch) => {
-            const count = session.board.filter((m) => m.channel === ch.name).length;
+            const count = channelCounts.get(ch.name) ?? 0;
             const active = selectedChannel === ch.name;
             return (
               <button
@@ -199,4 +202,4 @@ export function LeftRosterRail({
       </div>
     </aside>
   );
-}
+});
