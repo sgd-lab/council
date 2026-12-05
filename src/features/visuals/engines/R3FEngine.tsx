@@ -180,7 +180,7 @@ const OrbitBody: React.FC<OrbitBodyProps> = ({
         </mesh>
         {bodyLabel ? (
           <Html position={[0, 0.36, 0]} center distanceFactor={10}>
-            <span className="pointer-events-none whitespace-nowrap rounded border border-[#E4E7EC] bg-white px-1.5 py-0.5 text-[10px] font-medium text-[#111317] shadow-xs">
+            <span className="pointer-events-none whitespace-nowrap rounded border border-hairline bg-paper px-1.5 py-0.5 text-[10px] font-medium text-ink shadow-xs">
               {bodyLabel}
             </span>
           </Html>
@@ -228,7 +228,7 @@ const VectorArrow3D: React.FC<VectorArrow3DProps> = ({ origin, direction, color,
       </mesh>
       {label ? (
         <Html position={[tip[0], tip[1] + 0.28, tip[2]]} center distanceFactor={10}>
-          <span className="pointer-events-none whitespace-nowrap rounded border border-[#E4E7EC] bg-white px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#111317] shadow-xs">
+          <span className="pointer-events-none whitespace-nowrap rounded border border-hairline bg-paper px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink shadow-xs">
             {label}
           </span>
         </Html>
@@ -345,7 +345,7 @@ export const R3FEngine: React.FC<VisualEngineProps<R3FVisualSpec>> = ({ spec }) 
   const selectedNode = selectedNodeId ? nodeMap.get(selectedNodeId) ?? null : null;
 
   return (
-    <div className="relative flex flex-col bg-[#F4F6F9]">
+    <div className="relative flex flex-col bg-desk">
       <div className="relative w-full" style={{ height }}>
         <Canvas
           dpr={isSoftwareGl ? 1 : [1, 2]}
@@ -419,7 +419,7 @@ export const R3FEngine: React.FC<VisualEngineProps<R3FVisualSpec>> = ({ spec }) 
                 />
                 {showLabels ? (
                   <Html position={[0, node.radius + 0.28, 0]} center distanceFactor={11}>
-                    <span className="pointer-events-none whitespace-nowrap rounded border border-[#E4E7EC] bg-white px-1.5 py-0.5 text-[10px] font-medium text-[#111317] shadow-xs">
+                    <span className="pointer-events-none whitespace-nowrap rounded border border-hairline bg-paper px-1.5 py-0.5 text-[10px] font-medium text-ink shadow-xs">
                       {node.label}
                     </span>
                   </Html>
@@ -452,14 +452,14 @@ export const R3FEngine: React.FC<VisualEngineProps<R3FVisualSpec>> = ({ spec }) 
         </Canvas>
 
         {/* Collapsible solid bottom-right control dock (no backdrop-filter over WebGL) */}
-        <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1.5 rounded-lg border border-[#DCE2EC] bg-white px-2 py-1.5 shadow-sm">
+        <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1.5 rounded-lg border border-hairline bg-paper px-2 py-1.5 shadow-sm">
           {!controlsCollapsed ? (
             <>
               {spec.orbits.length > 0 ? (
                 <button
                   type="button"
                   onClick={() => setPlaying((p) => !p)}
-                  className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-[#3F4654] transition-colors hover:bg-[#F3F4F6] hover:text-[#111317]"
+                  className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:bg-recessed hover:text-ink"
                 >
                   {playing ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
                   {playing ? 'Pause' : 'Play'}
@@ -470,8 +470,8 @@ export const R3FEngine: React.FC<VisualEngineProps<R3FVisualSpec>> = ({ spec }) 
                 onClick={() => setShowGrid((g) => !g)}
                 className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors ${
                   showGrid
-                    ? 'bg-[#EEF2FF] text-[#1D4ED8]'
-                    : 'text-[#667085] hover:bg-[#F3F4F6] hover:text-[#111317]'
+                    ? 'bg-accent-tint text-accent'
+                    : 'text-ink-muted hover:bg-recessed hover:text-ink'
                 }`}
               >
                 <Grid className="h-3 w-3" />
@@ -482,8 +482,8 @@ export const R3FEngine: React.FC<VisualEngineProps<R3FVisualSpec>> = ({ spec }) 
                 onClick={() => setShowLabels((l) => !l)}
                 className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors ${
                   showLabels
-                    ? 'bg-[#EEF2FF] text-[#1D4ED8]'
-                    : 'text-[#667085] hover:bg-[#F3F4F6] hover:text-[#111317]'
+                    ? 'bg-accent-tint text-accent'
+                    : 'text-ink-muted hover:bg-recessed hover:text-ink'
                 }`}
               >
                 {showLabels ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
@@ -492,18 +492,18 @@ export const R3FEngine: React.FC<VisualEngineProps<R3FVisualSpec>> = ({ spec }) 
               <button
                 type="button"
                 onClick={() => setResetNonce((n) => n + 1)}
-                className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-[#3F4654] transition-colors hover:bg-[#F3F4F6] hover:text-[#111317]"
+                className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:bg-recessed hover:text-ink"
                 title="Reset camera view"
               >
                 <RotateCcw className="h-3 w-3" />
               </button>
-              <span className="h-3.5 w-px bg-[#E4E7EC]" />
+              <span className="h-3.5 w-px bg-hairline" />
             </>
           ) : null}
           <button
             type="button"
             onClick={() => setControlsCollapsed((c) => !c)}
-            className="rounded px-1.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#667085] hover:bg-[#F3F4F6] hover:text-[#111317]"
+            className="rounded px-1.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-ink-muted hover:bg-recessed hover:text-ink"
           >
             {controlsCollapsed ? 'Controls' : 'Hide'}
           </button>
@@ -512,20 +512,20 @@ export const R3FEngine: React.FC<VisualEngineProps<R3FVisualSpec>> = ({ spec }) 
 
       {/* Selected node dossier strip */}
       {selectedNode ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E4E7EC] bg-white px-4 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline bg-paper px-4 py-2.5 text-xs">
           <div>
-            <span className="font-semibold text-[#111317]">{selectedNode.label}</span>
-            <span className="ml-2 font-mono text-[11px] text-[#667085] tabular-nums">
+            <span className="font-semibold text-ink">{selectedNode.label}</span>
+            <span className="ml-2 font-mono text-[11px] text-ink-muted tabular-nums">
               ({selectedNode.position.map((v) => v.toFixed(2)).join(', ')})
             </span>
             {selectedNode.detail ? (
-              <p className="mt-0.5 text-[11.5px] text-[#475467]">{selectedNode.detail}</p>
+              <p className="mt-0.5 text-[11.5px] text-ink-secondary">{selectedNode.detail}</p>
             ) : null}
           </div>
           <button
             type="button"
             onClick={() => setSelectedNodeId(null)}
-            className="text-[11px] font-medium text-[#667085] hover:text-[#111317]"
+            className="text-[11px] font-medium text-ink-muted hover:text-ink"
           >
             Dismiss
           </button>

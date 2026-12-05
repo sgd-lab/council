@@ -393,19 +393,22 @@ function throwIfHttpError(provider: ResearchProviderId, res: Response): void {
 }
 
 async function runContextDevSearch(query: string, maxResults: number, signal?: AbortSignal) {
-  const url = `https://api.context.dev/v1/web/search?q=${encodeURIComponent(query)}&limit=${maxResults}`;
+  const url = 'https://api.context.dev/v1/web/search';
   const headers: Record<string, string> = {
     Accept: 'application/json',
+    'Content-Type': 'application/json',
     'User-Agent': 'CouncilResearchStudio/2.0',
   };
   const optionalKey = process.env.CONTEXT_DEV_API_KEY?.trim();
+  const payload: Record<string, unknown> = { query };
   if (optionalKey) {
     headers.Authorization = `Bearer ${optionalKey}`;
+    payload.limit = maxResults;
   }
 
   const res = await fetchWithTimeout(
     url,
-    { method: 'GET', headers },
+    { method: 'POST', headers, body: JSON.stringify(payload) },
     12_000,
     signal,
   );

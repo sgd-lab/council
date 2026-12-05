@@ -40,39 +40,39 @@ const TONE_STYLES: Record<
   { card: string; title: string; sub: string; metric: string; accent: string }
 > = {
   primary: {
-    card: 'bg-[#111317] border-[#111317] text-white shadow-sm',
-    title: 'text-white',
-    sub: 'text-white/65',
-    metric: 'text-[#93C5FD]',
-    accent: 'bg-[#1D4ED8]',
+    card: 'bg-ink border-ink text-paper shadow-sm',
+    title: 'text-paper',
+    sub: 'text-paper/70',
+    metric: 'text-accent-bright',
+    accent: 'bg-accent',
   },
   accent: {
-    card: 'bg-white border-[#1D4ED8]/45 text-[#111317] shadow-xs',
-    title: 'text-[#111317]',
-    sub: 'text-[#525A6A]',
-    metric: 'text-[#1D4ED8]',
-    accent: 'bg-[#1D4ED8]',
+    card: 'bg-paper border-accent/45 text-ink shadow-xs',
+    title: 'text-ink',
+    sub: 'text-ink-muted',
+    metric: 'text-accent',
+    accent: 'bg-accent',
   },
   constraint: {
-    card: 'bg-white border-[#D97706]/50 text-[#111317] shadow-xs',
-    title: 'text-[#111317]',
-    sub: 'text-[#525A6A]',
-    metric: 'text-[#B45309]',
-    accent: 'bg-[#B45309]',
+    card: 'bg-paper border-signal-warn/50 text-ink shadow-xs',
+    title: 'text-ink',
+    sub: 'text-ink-muted',
+    metric: 'text-signal-warn',
+    accent: 'bg-signal-warn',
   },
   outcome: {
-    card: 'bg-white border-[#15803D]/45 text-[#111317] shadow-xs',
-    title: 'text-[#111317]',
-    sub: 'text-[#525A6A]',
-    metric: 'text-[#15803D]',
-    accent: 'bg-[#15803D]',
+    card: 'bg-paper border-signal-done/45 text-ink shadow-xs',
+    title: 'text-ink',
+    sub: 'text-ink-muted',
+    metric: 'text-signal-done',
+    accent: 'bg-signal-done',
   },
   neutral: {
-    card: 'bg-white border-[#D8DCE5] text-[#111317] shadow-xs',
-    title: 'text-[#111317]',
-    sub: 'text-[#6C7486]',
-    metric: 'text-[#3F4654]',
-    accent: 'bg-[#94A3B8]',
+    card: 'bg-paper border-hairline-strong text-ink shadow-xs',
+    title: 'text-ink',
+    sub: 'text-ink-muted',
+    metric: 'text-ink-secondary',
+    accent: 'bg-ink-faint',
   },
 };
 
@@ -83,13 +83,13 @@ const SwissCustomNode = memo(function SwissCustomNode({ data }: NodeProps<SwissF
   return (
     <div
       className={`relative w-[228px] rounded-xl border px-3.5 py-2.5 transition-all duration-150 ${style.card} ${
-        data.isSelectedNode ? 'ring-2 ring-[#1D4ED8]/35' : ''
+        data.isSelectedNode ? 'ring-2 ring-accent/35' : ''
       }`}
     >
       <Handle
         type="target"
         position={isLR ? Position.Left : Position.Top}
-        className="!w-2 !h-2 !bg-[#64748B] !border-white !border"
+        className="!w-2 !h-2 !bg-ink-muted !border-paper !border"
       />
 
       {/* Crisp 2px top structural bar for non-obsidian nodes */}
@@ -103,7 +103,7 @@ const SwissCustomNode = memo(function SwissCustomNode({ data }: NodeProps<SwissF
       {data.lane && (
         <div
           className={`text-[9.5px] font-mono uppercase tracking-[0.07em] truncate mb-0.5 ${
-            data.tone === 'primary' ? 'text-white/50' : 'text-[#8A92A4]'
+            data.tone === 'primary' ? 'text-paper/55' : 'text-ink-faint'
           }`}
         >
           {data.lane}
@@ -123,12 +123,12 @@ const SwissCustomNode = memo(function SwissCustomNode({ data }: NodeProps<SwissF
       {(data.metric || data.sourceIds.length > 0) && (
         <div
           className={`mt-2 pt-1.5 border-t flex items-center justify-between gap-2 text-[10.5px] font-mono tabular-nums ${
-            data.tone === 'primary' ? 'border-white/12' : 'border-[#EEF0F3]'
+            data.tone === 'primary' ? 'border-paper/15' : 'border-hairline'
           }`}
         >
           <span className={`font-semibold truncate ${style.metric}`}>{data.metric || ''}</span>
           {data.sourceIds.length > 0 && (
-            <span className={data.tone === 'primary' ? 'text-white/55' : 'text-[#8A92A4]'}>
+            <span className={data.tone === 'primary' ? 'text-paper/60' : 'text-ink-faint'}>
               {data.sourceIds.map((id) => `[${id.replace(/^ev-/i, '')}]`).join(' ')}
             </span>
           )}
@@ -138,7 +138,7 @@ const SwissCustomNode = memo(function SwissCustomNode({ data }: NodeProps<SwissF
       <Handle
         type="source"
         position={isLR ? Position.Right : Position.Bottom}
-        className="!w-2 !h-2 !bg-[#1D4ED8] !border-white !border"
+        className="!w-2 !h-2 !bg-accent !border-paper !border"
       />
     </div>
   );
@@ -192,29 +192,29 @@ function buildExportSvgString(
       const b = positions[n.id];
       if (!b) return '';
       const isDark = n.tone === 'primary';
-      const fill = isDark ? '#111317' : '#FFFFFF';
+      const fill = isDark ? '#12171D' : '#FCFBF8';
       const stroke = isDark
-        ? '#111317'
+        ? '#12171D'
         : n.tone === 'accent'
-          ? '#1D4ED8'
+          ? '#164E63'
           : n.tone === 'constraint'
             ? '#B45309'
             : n.tone === 'outcome'
               ? '#15803D'
-              : '#D8DCE5';
-      const titleFill = isDark ? '#FFFFFF' : '#111317';
-      const subFill = isDark ? '#CBD5E1' : '#525A6A';
+              : '#DDD8CC';
+      const titleFill = isDark ? '#FCFBF8' : '#12171D';
+      const subFill = isDark ? '#BDC4D0' : '#626C7A';
       return `<g transform="translate(${b.x},${b.y})">
         <rect width="${b.width}" height="${b.height}" rx="10" fill="${fill}" stroke="${stroke}" stroke-width="1.2"/>
         <text x="14" y="28" font-size="12.5" font-weight="600" font-family="system-ui,sans-serif" fill="${titleFill}">${escapeXml(n.label.slice(0, 32))}</text>
         ${n.sublabel ? `<text x="14" y="48" font-size="11" font-family="system-ui,sans-serif" fill="${subFill}">${escapeXml(n.sublabel.slice(0, 36))}</text>` : ''}
-        ${n.metric ? `<text x="14" y="${b.height - 14}" font-size="10.5" font-weight="600" font-family="monospace" fill="${isDark ? '#93C5FD' : '#1D4ED8'}">${escapeXml(n.metric)}</text>` : ''}
+        ${n.metric ? `<text x="14" y="${b.height - 14}" font-size="10.5" font-weight="600" font-family="monospace" fill="${isDark ? '#7DD3FC' : '#164E63'}">${escapeXml(n.metric)}</text>` : ''}
       </g>`;
     })
     .join('');
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${maxX}" height="${maxY}" viewBox="0 0 ${maxX} ${maxY}">
-    <rect width="100%" height="100%" fill="#FAFBFD"/>
+    <rect width="100%" height="100%" fill="#F4F2EC"/>
     <defs><marker id="rf-exp-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#64748B"/></marker></defs>
     ${edgesSvg}${nodesSvg}
   </svg>`;
@@ -295,7 +295,7 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
         const isHighlighted =
           selectedNodeId !== null &&
           (e.source === selectedNodeId || e.target === selectedNodeId);
-        const stroke = isHighlighted ? '#1D4ED8' : '#64748B';
+        const stroke = isHighlighted ? 'var(--c-accent)' : 'var(--c-ink-muted)';
         return {
           id: e.id ?? `e-${idx}-${e.source}-${e.target}`,
           source: e.source,
@@ -304,13 +304,13 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
           animated: Boolean(e.animated),
           label: e.label,
           labelStyle: {
-            fill: isHighlighted ? '#1D4ED8' : '#525A6A',
+            fill: isHighlighted ? 'var(--c-accent)' : 'var(--c-ink-muted)',
             fontSize: 10,
             fontFamily: 'var(--font-mono)',
             fontWeight: 500,
           },
           labelBgStyle: {
-            fill: '#FAFBFD',
+            fill: 'var(--c-desk)',
             fillOpacity: 0.94,
           },
           labelBgPadding: [5, 3] as [number, number],
@@ -373,10 +373,10 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
   const canvasHeight = spec.height ?? 380;
 
   return (
-    <div className="bg-[#FAFBFD]">
+    <div className="bg-desk">
       {/* Compact Swiss Controls Strip */}
-      <div className="px-4 py-2 bg-white border-b border-[#EEF0F3] flex flex-wrap items-center justify-between gap-2 text-[11px]">
-        <span className="font-mono text-[#6C7486]">
+      <div className="px-4 py-2 bg-paper border-b border-hairline flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <span className="font-mono text-ink-muted">
           ELK Auto-Layout · {spec.nodes.length} nodes · {spec.edges.length} edges
         </span>
         <div className="flex items-center gap-1.5">
@@ -447,30 +447,30 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
           elementsSelectable
           proOptions={{ hideAttribution: false }}
         >
-          <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="#CBD5E1" />
+          <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="var(--c-hairline-strong)" />
         </ReactFlow>
       </div>
 
       {/* Click-to-Inspect Node Dossier Drawer */}
       {selectedSpecNode && (
-        <div className="px-5 py-3.5 bg-white border-t border-[#E4E7EC] flex flex-wrap items-start justify-between gap-3">
+        <div className="px-5 py-3.5 bg-paper border-t border-hairline flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[13px] font-semibold text-[#111317]">
+              <span className="text-[13px] font-semibold text-ink">
                 {selectedSpecNode.label}
               </span>
               {selectedSpecNode.metric && (
-                <span className="font-mono text-[11.5px] font-semibold text-[#1D4ED8] tabular-nums">
+                <span className="font-mono text-[11.5px] font-semibold text-accent tabular-nums">
                   · {selectedSpecNode.metric}
                 </span>
               )}
               {selectedSpecNode.lane && (
-                <span className="font-mono text-[11px] text-[#6C7486]">
+                <span className="font-mono text-[11px] text-ink-muted">
                   · {selectedSpecNode.lane}
                 </span>
               )}
             </div>
-            <p className="text-[12.5px] text-[#4B5563] leading-relaxed m-0">
+            <p className="text-[12.5px] text-ink-secondary leading-relaxed m-0">
               {selectedSpecNode.detail || selectedSpecNode.sublabel || 'Connected architecture stage.'}
             </p>
             {selectedSpecNode.sourceIds.length > 0 && onInspectEvidence && (
@@ -480,7 +480,7 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
                     key={evId}
                     type="button"
                     onClick={() => onInspectEvidence(evId)}
-                    className="font-mono text-[11px] px-2 py-0.5 rounded bg-[#F2F4F7] hover:bg-[#111317] hover:text-white text-[#343A46] transition-colors"
+                    className="font-mono text-[11px] px-2 py-0.5 rounded bg-recessed hover:bg-ink hover:text-paper text-ink-secondary transition-colors"
                   >
                     Inspect [{evId}]
                   </button>
@@ -492,7 +492,7 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
             type="button"
             onClick={() => setSelectedNodeId(null)}
             aria-label="Close node detail"
-            className="text-[#8A92A4] hover:text-[#111317] p-1"
+            className="text-ink-faint hover:text-ink p-1"
           >
             <X className="w-3.5 h-3.5" />
           </button>
