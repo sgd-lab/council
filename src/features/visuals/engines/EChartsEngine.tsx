@@ -25,6 +25,7 @@ import { BarChart3, Download, Table2 } from 'lucide-react';
 import type { EChartsVisualSpec } from '../schemas';
 import type { VisualEngineProps } from '../registry';
 import { buildEChartsSwissTheme } from '../echartsTheme';
+import { useVisualTheme } from '../visualTheme';
 import { extractEChartsTabularData } from '../../../council/visualIntelligence';
 
 echarts.use([
@@ -46,14 +47,9 @@ echarts.use([
   CanvasRenderer,
 ]);
 
-let themeRegistered = false;
-
-function ensureSwissTheme(): string {
-  const themeName = 'council-swiss';
-  if (!themeRegistered) {
-    echarts.registerTheme(themeName, buildEChartsSwissTheme());
-    themeRegistered = true;
-  }
+function ensureSwissTheme(themeId: 'light' | 'sepia' | 'dark'): string {
+  const themeName = `council-swiss-${themeId}`;
+  echarts.registerTheme(themeName, buildEChartsSwissTheme(themeId));
   return themeName;
 }
 
@@ -61,6 +57,7 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const instanceRef = useRef<EChartsType | null>(null);
   const [viewMode, setViewMode] = useState<'chart' | 'table'>('chart');
+  const visualTheme = useVisualTheme();
 
   const tableData = useMemo(
     () => spec.tabularData ?? extractEChartsTabularData(spec.option),
@@ -140,7 +137,7 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
     const el = containerRef.current;
     if (!el) return;
 
-    const themeName = ensureSwissTheme();
+    const themeName = ensureSwissTheme(visualTheme.theme);
     const chart = echarts.init(el, themeName, { renderer: 'canvas' });
     instanceRef.current = chart;
     chart.setOption(resolvedOption, true);
@@ -165,7 +162,7 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
       chart.dispose();
       instanceRef.current = null;
     };
-  }, [resolvedOption, viewMode]);
+  }, [resolvedOption, viewMode, visualTheme.theme]);
 
   const handleExportPng = useCallback(() => {
     const chart = instanceRef.current;
@@ -173,30 +170,30 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
     const dataUrl = chart.getDataURL({
       type: 'png',
       pixelRatio: 2,
-      backgroundColor: '#FFFFFF',
+      backgroundColor: visualTheme.paper,
     });
     const a = document.createElement('a');
     a.href = dataUrl;
     a.download = `${spec.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 42)}.png`;
     a.click();
-  }, [spec.title]);
+  }, [spec.title, visualTheme.paper]);
 
   return (
-    <div className="bg-white">
-      <div className="px-4 py-2 bg-[#FAFBFD] border-b border-[#EEF0F3] flex flex-wrap items-center justify-between gap-2 text-[11px]">
-        <span className="font-mono text-[#6C7486]">
+    <div className="bg-paper">
+      <div className="px-4 py-2 bg-desk border-b border-hairline flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <span className="font-mono text-ink-muted">
           Interactive Canvas{spec.unit ? ` · Unit: ${spec.unit}` : ''}
         </span>
         <div className="flex items-center gap-1.5">
           {tableData && (
-            <div className="inline-flex items-center rounded-lg border border-[#E4E7EC] bg-white p-0.5">
+            <div className="inline-flex items-center rounded-lg border border-hairline bg-paper p-0.5">
               <button
                 type="button"
                 onClick={() => setViewMode('chart')}
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
                   viewMode === 'chart'
-                    ? 'bg-[#111317] text-white'
-                    : 'text-[#525A6A] hover:text-[#111317]'
+                    ? 'bg-ink text-paper'
+                    : 'text-ink-muted hover:text-ink'
                 }`}
               >
                 <BarChart3 className="w-3 h-3" aria-hidden="true" />
@@ -207,8 +204,8 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
                 onClick={() => setViewMode('table')}
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
                   viewMode === 'table'
-                    ? 'bg-[#111317] text-white'
-                    : 'text-[#525A6A] hover:text-[#111317]'
+                    ? 'bg-ink text-paper'
+                    : 'text-ink-muted hover:text-ink'
                 }`}
               >
                 <Table2 className="w-3 h-3" aria-hidden="true" />
@@ -244,7 +241,7 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
           <div className="overflow-x-auto px-5 py-4">
             <table className="w-full text-left border-collapse text-[12.5px] font-sans tabular-nums">
               <thead>
-                <tr className="border-b border-[#E4E7EC] text-[11px] font-semibold text-[#525A6A]">
+                <tr className="border-b border-hairline text-[11px] font-semibold text-ink-muted">
                   {tableData.columns.map((col, idx) => (
                     <th key={idx} className={`py-2 px-3 ${idx > 0 ? 'text-right' : ''}`}>
                       {col}
@@ -252,14 +249,14 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
                   ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#F2F4F7]">
+              <tbody className="divide-y divide-hairline">
                 {tableData.rows.map((row, rIdx) => (
-                  <tr key={rIdx} className="hover:bg-[#FAFBFD]">
+                  <tr key={rIdx} className="hover:bg-desk/70">
                     {row.map((cell, cIdx) => (
                       <td
                         key={cIdx}
                         className={`py-2 px-3 ${
-                          cIdx > 0 ? 'text-right font-mono text-[#111317]' : 'font-medium text-[#111317]'
+                          cIdx > 0 ? 'text-right font-mono text-ink' : 'font-medium text-ink'
                         }`}
                       >
                         {typeof cell === 'number' ? cell.toLocaleString() : cell}
