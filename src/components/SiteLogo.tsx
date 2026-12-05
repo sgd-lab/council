@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 
 interface SiteLogoProps {
   url?: string;
@@ -12,13 +12,10 @@ const loadedFaviconHosts = new Set<string>();
 const failedFaviconHosts = new Set<string>();
 
 const MONOGRAM_PALETTE = [
-  { bg: 'bg-[#EEF2FF]', text: 'text-[#3730A3]', border: 'border-[#C7D2FE]' },
-  { bg: 'bg-[#ECFDF5]', text: 'text-[#065F46]', border: 'border-[#A7F3D0]' },
-  { bg: 'bg-[#FFF7ED]', text: 'text-[#9A3412]', border: 'border-[#FED7AA]' },
-  { bg: 'bg-[#F0F9FF]', text: 'text-[#075985]', border: 'border-[#BAE6FD]' },
-  { bg: 'bg-[#FDF2F8]', text: 'text-[#9D174D]', border: 'border-[#FBCFE8]' },
-  { bg: 'bg-[#F5F3FF]', text: 'text-[#5B21B6]', border: 'border-[#DDD6FE]' },
-  { bg: 'bg-[#FEFCE8]', text: 'text-[#854D0E]', border: 'border-[#FDE68A]' },
+  { bg: 'bg-accent-tint', text: 'text-accent', border: 'border-hairline-strong' },
+  { bg: 'bg-done-tint', text: 'text-signal-done', border: 'border-done-border' },
+  { bg: 'bg-warn-tint', text: 'text-signal-warn', border: 'border-warn-border' },
+  { bg: 'bg-error-tint', text: 'text-signal-error', border: 'border-error-border' },
   { bg: 'bg-recessed', text: 'text-ink-secondary', border: 'border-hairline-strong' },
 ];
 
@@ -57,7 +54,7 @@ function initialStatusForHost(host: string): 'loading' | 'loaded' | 'fallback' {
   return 'loading';
 }
 
-export const SiteLogo: React.FC<SiteLogoProps> = ({
+export const SiteLogo: React.FC<SiteLogoProps> = memo(({
   url,
   domain,
   label,
@@ -136,4 +133,4 @@ export const SiteLogo: React.FC<SiteLogoProps> = ({
       )}
     </span>
   );
-};
+});

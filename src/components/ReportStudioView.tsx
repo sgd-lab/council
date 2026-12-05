@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
   ArrowUpRight,
   BookOpen,
+  BookOpenCheck,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -14,12 +15,14 @@ import {
   Download,
   FileText,
   ListTree,
+  Loader2,
   Maximize2,
   Minimize2,
   Printer,
   RotateCcw,
   Save,
   Scale,
+  ShieldCheck,
   SlidersHorizontal,
   Table2,
   X,
@@ -32,6 +35,8 @@ import {
 } from '../council/protocol';
 import { extractCitationOrdinal, extractSourceLabel } from '../council/markdownBridge';
 import { councilClient } from '../council/client';
+import { COUNCIL_MOTION } from '../design/motion';
+import { COUNCIL_THEMES, type CouncilTheme } from '../design/theme';
 import { ExtractionMatrixPanel } from './ExtractionMatrixPanel';
 import { RichReportEditor } from './RichReportEditor';
 import { SiteLogo } from './SiteLogo';
@@ -48,15 +53,47 @@ interface ReportStudioViewProps {
   layoutSize: RightPaneLayoutSize;
   onChangeLayoutSize: (size: RightPaneLayoutSize) => void;
   onSaveReport: (markdown: string, title?: string) => Promise<void>;
+  surfaceMode?: ReportSurfaceMode;
+  onChangeSurfaceMode?: (mode: ReportSurfaceMode) => void;
+  theme?: CouncilTheme;
+  onChangeTheme?: (theme: CouncilTheme) => void;
+  readingMode?: boolean;
+  onChangeReadingMode?: (reading: boolean) => void;
+  onRunCitationAudit?: () => Promise<void>;
+  auditBusy?: boolean;
+  onOpenOverview?: () => void;
 }
 
-export function ReportStudioView({
+export const ReportStudioView = memo(function ReportStudioView({
   session,
   layoutSize,
   onChangeLayoutSize,
   onSaveReport,
+  surfaceMode: controlledSurfaceMode,
+  onChangeSurfaceMode,
+  theme,
+  onChangeTheme,
+  readingMode: controlledReadingMode,
+  onChangeReadingMode,
+  onRunCitationAudit,
+  auditBusy,
+  onOpenOverview,
 }: ReportStudioViewProps) {
-  const [surfaceMode, setSurfaceMode] = useState<ReportSurfaceMode>('document');
+  const [localSurfaceMode, setLocalSurfaceMode] = useState<ReportSurfaceMode>('document');
+  const [localReadingMode, setLocalReadingMode] = useState(false);
+
+  const surfaceMode = controlledSurfaceMode ?? localSurfaceMode;
+  const setSurfaceMode = (next: ReportSurfaceMode) => {
+    if (onChangeSurfaceMode) onChangeSurfaceMode(next);
+    else setLocalSurfaceMode(next);
+  };
+
+  const readingMode = controlledReadingMode ?? localReadingMode;
+  const setReadingMode = (next: boolean) => {
+    if (onChangeReadingMode) onChangeReadingMode(next);
+    else setLocalReadingMode(next);
+  };
+
   const [fontStyle, setFontStyle] = useState<ReportFontStyle>('serif');
   const [textScale, setTextScale] = useState<ReportTextScale>('standard');
   const [widthMeasure, setWidthMeasure] = useState<ReportWidthMeasure>('focused');
@@ -89,6 +126,15 @@ export function ReportStudioView({
       setInspectedEvidenceId(null);
     }
   }, [session.id, session.report.markdown, session.report.revision]);
+
+  useEffect(() => {
+    if (!inspectedEvidenceId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setInspectedEvidenceId(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [inspectedEvidenceId]);
 
   useEffect(() => {
     if (!showCustomize) return;
@@ -151,21 +197,30 @@ export function ReportStudioView({
 
   const citedEvidence = useMemo(() => {
     const ids = Array.from(new Set(draftMarkdown.match(/ev-\d+/g) ?? []));
+    const seen = new Set<string>();
     const ordered: EvidenceRecord[] = [];
     for (const id of ids) {
       const rec = evidenceMap.get(id);
-      if (rec) ordered.push(rec);
+      if (rec && !seen.has(rec.id)) {
+        seen.add(rec.id);
+        ordered.push(rec);
+      }
     }
-    // Include any session evidence not explicitly matched so full ledger is inspectable
     for (const ev of session.evidence) {
-      if (!ordered.some((o) => o.id === ev.id)) ordered.push(ev);
+      if (!seen.has(ev.id)) {
+        seen.add(ev.id);
+        ordered.push(ev);
+      }
     }
     return ordered;
   }, [draftMarkdown, evidenceMap, session.evidence]);
 
   const wordCount = useMemo(() => countMarkdownWords(draftMarkdown), [draftMarkdown]);
   const readMinutes = Math.max(1, Math.ceil(wordCount / 220));
-  const verifiedCitations = session.citations.filter((c) => c.verdict === 'verified').length;
+  const verifiedCitations = useMemo(
+    () => session.citations.filter((c) => c.verdict === 'verified').length,
+    [session.citations],
+  );
   const visualFigureCount = useMemo(
     () => (draftMarkdown.match(/```(?:council-visual|council-chart|council-diagram|council-figure)\b/g) ?? []).length,
     [draftMarkdown],
@@ -216,9 +271,13 @@ export function ReportStudioView({
   const inspectedIndex = inspectedEvidence
     ? citedEvidence.findIndex((e) => e.id === inspectedEvidence.id)
     : -1;
-  const inspectedCitationClaims = inspectedEvidence
-    ? session.citations.filter((c) => c.evidenceId === inspectedEvidence.id)
-    : [];
+  const inspectedCitationClaims = useMemo(
+    () =>
+      inspectedEvidence
+        ? session.citations.filter((c) => c.evidenceId === inspectedEvidence.id)
+        : [],
+    [inspectedEvidence, session.citations],
+  );
 
   const isRunning =
     session.orchestrationStage === 'planning' ||
@@ -238,396 +297,571 @@ export function ReportStudioView({
   };
 
   return (
-    <div className="h-full flex flex-col bg-[#F5F6F8] min-w-0 relative">
-      {/* Precision Editorial Studio Toolbar */}
-      <div className="print-hide h-12 shrink-0 border-b border-[#E4E7EC] px-4 flex items-center justify-between gap-3 bg-white/95 backdrop-blur-sm relative z-30">
-        {surfaceMode === 'document' && readProgress > 0.5 && (
-          <div
-            aria-hidden="true"
-            data-testid="report-reading-progress"
-            className="pointer-events-none absolute left-0 right-0 bottom-0 h-[2px] bg-transparent overflow-hidden"
+    <div className="h-full flex flex-col bg-desk min-w-0 relative">
+      {/* Distraction-Free Reading Mode Floating Editorial Pill */}
+      <AnimatePresence>
+        {readingMode && surfaceMode === 'document' && (
+          <motion.div
+            initial={{ opacity: 0, y: -12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -10 }}
+            transition={COUNCIL_MOTION.springSnappy}
+            data-testid="reading-mode-bar"
+            className="print-hide fixed top-4 left-1/2 -translate-x-1/2 z-40 popover-surface rounded-full px-3 py-1.5 flex items-center gap-2"
           >
-            <div
-              className="h-full bg-[#111317] transition-[width] duration-75"
-              style={{ width: `${readProgress}%` }}
-            />
-          </div>
-        )}
-        {/* Left: Animated Document | Matrix | Review | Markdown Switcher */}
-        <div
-          role="tablist"
-          aria-label="Report studio surface"
-          className="inline-flex items-center p-0.5 rounded-lg bg-[#EEF0F3] border border-[#111317]/5 shrink-0"
-        >
-          {(
-            [
-              { id: 'document', label: 'Document', icon: FileText },
-              { id: 'matrix', label: 'Matrix', icon: Table2 },
-              { id: 'review', label: 'Review', icon: Scale },
-              { id: 'source', label: 'Markdown', icon: Code2 },
-            ] as const
-          ).map(({ id, label, icon: Icon }) => {
-            const active = surfaceMode === id;
-            return (
-              <button
-                key={id}
-                role="tab"
-                aria-selected={active}
-                type="button"
-                onClick={() => setSurfaceMode(id)}
-                className={`relative inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium rounded-[6px] transition-colors whitespace-nowrap shrink-0 ${
-                  active ? 'text-[#111317]' : 'text-[#6C7486] hover:text-[#111317]'
-                }`}
-              >
-                {active && (
-                  <motion.span
-                    layoutId="report-mode-pill"
-                    transition={{ type: 'spring', stiffness: 480, damping: 36 }}
-                    className="absolute inset-0 bg-white rounded-[6px] shadow-xs"
-                  />
-                )}
-                <Icon className="w-3.5 h-3.5 relative z-10" aria-hidden="true" />
-                <span className="relative z-10">{label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Right: Save/Revert, Outline, Style, Copy, Download, Expand */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <AnimatePresence>
-            {isDirty && (
-              <motion.div
-                initial={{ opacity: 0, x: 6 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: 6 }}
-                transition={{ duration: 0.14 }}
-                className="flex items-center gap-1.5 mr-1"
-              >
-                <button
-                  type="button"
-                  onClick={() => setDraftMarkdown(session.report.markdown)}
-                  title="Revert unsaved edits"
-                  className="inline-flex items-center gap-1 px-2 py-1 text-[12px] text-[#6C7486] hover:text-[#111317] rounded-lg hover:bg-[#F2F4F7] transition-colors whitespace-nowrap"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span className="hidden sm:inline">Revert</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSave}
-                  disabled={saving}
-                  className="btn-ink inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-lg disabled:opacity-50 whitespace-nowrap"
-                >
-                  <Save className="w-3.5 h-3.5" aria-hidden="true" />
-                  {saving ? 'Saving…' : 'Save'}
-                </button>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          {savedToast && !isDirty && (
-            <span className="inline-flex items-center gap-1 text-[12px] font-medium text-[#15803D] px-2 whitespace-nowrap">
-              <Check className="w-3.5 h-3.5" aria-hidden="true" />
-              Saved
-            </span>
-          )}
-
-          {surfaceMode === 'document' && headings.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowOutline((v) => !v)}
-              aria-pressed={showOutline}
-              title="Toggle document outline"
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg transition-colors whitespace-nowrap ${
-                showOutline
-                  ? 'bg-[#111317] text-white'
-                  : 'text-[#525A6A] hover:text-[#111317] hover:bg-[#F2F4F7]'
-              }`}
-            >
-              <ListTree className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden xl:inline">Outline</span>
-            </button>
-          )}
-
-          {surfaceMode === 'document' && (
-            <div ref={customizeRef} className="relative">
+            {/* Serif / Sans quick toggle */}
+            <div className="inline-flex items-center p-0.5 rounded-full bg-recessed border border-hairline">
               <button
                 type="button"
-                onClick={() => setShowCustomize((v) => !v)}
-                aria-expanded={showCustomize}
-                aria-label="Customize report layout and typography"
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg transition-colors whitespace-nowrap ${
-                  showCustomize
-                    ? 'bg-[#111317] text-white'
-                    : 'text-[#525A6A] hover:text-[#111317] hover:bg-[#F2F4F7]'
+                onClick={() => setFontStyle('serif')}
+                className={`px-2.5 py-0.5 rounded-full text-[11.5px] font-editorial transition-colors ${
+                  fontStyle === 'serif' ? 'bg-elevated text-ink font-medium shadow-xs' : 'text-ink-muted hover:text-ink'
                 }`}
               >
-                <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-                <span className="hidden xl:inline">Style</span>
+                Serif
               </button>
+              <button
+                type="button"
+                onClick={() => setFontStyle('sans')}
+                className={`px-2.5 py-0.5 rounded-full text-[11.5px] transition-colors ${
+                  fontStyle === 'sans' ? 'bg-elevated text-ink font-medium shadow-xs' : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                Sans
+              </button>
+            </div>
 
-            <AnimatePresence>
-              {showCustomize && (
-                <motion.div
-                  initial={{ opacity: 0, y: -6, scale: 0.98 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: -4, scale: 0.98 }}
-                  transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-                  className="absolute right-0 top-10 z-40 w-68 popover-surface rounded-xl p-4 space-y-4"
+            {/* Measure toggle */}
+            <div className="hidden sm:inline-flex items-center p-0.5 rounded-full bg-recessed border border-hairline">
+              {(['focused', 'wide'] as const).map((w) => (
+                <button
+                  key={w}
+                  type="button"
+                  onClick={() => setWidthMeasure(w)}
+                  className={`px-2 py-0.5 rounded-full text-[11px] capitalize transition-colors ${
+                    widthMeasure === w ? 'bg-elevated text-ink font-medium shadow-xs' : 'text-ink-muted hover:text-ink'
+                  }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[12.5px] font-semibold text-[#111317]">
-                      Reading & Page Style
-                    </span>
+                  {w}
+                </button>
+              ))}
+            </div>
+
+            {/* Paper Theme Swatches */}
+            {onChangeTheme && (
+              <div className="inline-flex items-center gap-1 pl-1 border-l border-hairline">
+                {COUNCIL_THEMES.map((t) => {
+                  const active = theme === t.id;
+                  return (
                     <button
+                      key={t.id}
                       type="button"
-                      onClick={() => setShowCustomize(false)}
-                      aria-label="Close appearance menu"
-                      className="text-[#6C7486] hover:text-[#111317] p-0.5 rounded"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                      onClick={() => onChangeTheme(t.id)}
+                      aria-label={`Switch paper theme to ${t.folioName}`}
+                      title={t.folioName}
+                      className={`w-5 h-5 rounded-full border transition-transform ${
+                        active ? 'border-accent scale-110 ring-2 ring-accent/25' : 'border-hairline-strong hover:scale-105'
+                      }`}
+                      style={{ backgroundColor: t.swatchBg }}
+                    />
+                  );
+                })}
+              </div>
+            )}
 
-                  {/* Typography */}
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-medium text-[#6C7486]">Typography</div>
-                    <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#EEF0F3] rounded-lg">
-                      <button
-                        type="button"
-                        onClick={() => setFontStyle('serif')}
-                        className={`py-1.5 text-[12px] font-medium rounded-md transition-all font-editorial ${
-                          fontStyle === 'serif'
-                            ? 'bg-white text-[#111317] shadow-xs'
-                            : 'text-[#6C7486] hover:text-[#111317]'
-                        }`}
-                      >
-                        Editorial Serif
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setFontStyle('sans')}
-                        className={`py-1.5 text-[12px] font-medium rounded-md transition-all ${
-                          fontStyle === 'sans'
-                            ? 'bg-white text-[#111317] shadow-xs'
-                            : 'text-[#6C7486] hover:text-[#111317]'
-                        }`}
-                      >
-                        Swiss Sans
-                      </button>
-                    </div>
-                  </div>
+            <span className="w-px h-4 bg-hairline" aria-hidden="true" />
 
-                  {/* Text Size */}
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-medium text-[#6C7486]">Text Size</div>
-                    <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#EEF0F3] rounded-lg">
-                      {(['compact', 'standard', 'large'] as const).map((sz) => (
-                        <button
-                          key={sz}
-                          type="button"
-                          onClick={() => setTextScale(sz)}
-                          className={`py-1.5 text-[11.5px] font-medium rounded-md capitalize transition-all ${
-                            textScale === sz
-                              ? 'bg-white text-[#111317] shadow-xs'
-                              : 'text-[#6C7486] hover:text-[#111317]'
-                          }`}
-                        >
-                          {sz}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+            <motion.button
+              type="button"
+              whileTap={COUNCIL_MOTION.tactileTap}
+              onClick={() => setReadingMode(false)}
+              data-testid="exit-reading-mode-btn"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-medium text-ink hover:bg-recessed transition-colors"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Exit Reading</span>
+              <kbd className="kbd-keycap hidden sm:inline-flex">Esc</kbd>
+            </motion.button>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-                  {/* Page Measure */}
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-medium text-[#6C7486]">Page Width</div>
-                    <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#EEF0F3] rounded-lg">
-                      {(['focused', 'wide', 'full'] as const).map((w) => (
-                        <button
-                          key={w}
-                          type="button"
-                          onClick={() => setWidthMeasure(w)}
-                          className={`py-1.5 text-[11.5px] font-medium rounded-md capitalize transition-all ${
-                            widthMeasure === w
-                              ? 'bg-white text-[#111317] shadow-xs'
-                              : 'text-[#6C7486] hover:text-[#111317]'
-                          }`}
-                        >
-                          {w}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+      {/* Reading progress hairline at very top in Reading Mode */}
+      {readingMode && surfaceMode === 'document' && readProgress > 0.5 && (
+        <div
+          aria-hidden="true"
+          data-testid="report-reading-progress"
+          className="print-hide pointer-events-none fixed top-0 left-0 right-0 h-[2px] z-40 bg-transparent overflow-hidden"
+        >
+          <div
+            className="h-full bg-accent transition-[width] duration-75"
+            style={{ width: `${readProgress}%` }}
+          />
+        </div>
+      )}
 
-                  {/* Workspace Split */}
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-medium text-[#6C7486]">Panel Size</div>
-                    <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#EEF0F3] rounded-lg">
-                      {(
-                        [
-                          { id: 'split', label: '50 / 50' },
-                          { id: 'wide', label: 'Wide' },
-                          { id: 'full', label: 'Full' },
-                        ] as const
-                      ).map((p) => (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => onChangeLayoutSize(p.id)}
-                          className={`py-1.5 text-[11.5px] font-medium rounded-md transition-all ${
-                            layoutSize === p.id
-                              ? 'bg-white text-[#111317] shadow-xs'
-                              : 'text-[#6C7486] hover:text-[#111317]'
-                          }`}
-                        >
-                          {p.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+      {/* Precision Editorial Studio Toolbar (hidden in Distraction-Free Reading Mode) */}
+      {!readingMode && (
+        <div className="print-hide h-12 shrink-0 border-b border-hairline px-4 flex items-center justify-between gap-3 bg-paper relative z-30">
+          {surfaceMode === 'document' && readProgress > 0.5 && (
+            <div
+              aria-hidden="true"
+              data-testid="report-reading-progress"
+              className="pointer-events-none absolute left-0 right-0 bottom-0 h-[2px] bg-transparent overflow-hidden"
+            >
+              <div
+                className="h-full bg-accent transition-[width] duration-75"
+                style={{ width: `${readProgress}%` }}
+              />
+            </div>
+          )}
+
+          {/* Left: Kinetic Document | Matrix | Review | Markdown Switcher */}
+          <div
+            role="tablist"
+            aria-label="Report studio surface"
+            className="inline-flex items-center p-0.5 rounded-lg bg-desk border border-hairline shrink-0"
+          >
+            {(
+              [
+                { id: 'document', label: 'Document', icon: FileText },
+                { id: 'matrix', label: 'Matrix', icon: Table2 },
+                { id: 'review', label: 'Review', icon: Scale },
+                { id: 'source', label: 'Markdown', icon: Code2 },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => {
+              const active = surfaceMode === id;
+              return (
+                <button
+                  key={id}
+                  role="tab"
+                  aria-selected={active}
+                  type="button"
+                  data-testid={`report-surface-${id}`}
+                  onClick={() => setSurfaceMode(id)}
+                  className={`relative inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium rounded-[6px] transition-colors whitespace-nowrap shrink-0 ${
+                    active ? 'text-ink' : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="report-mode-pill"
+                      transition={COUNCIL_MOTION.springSnappy}
+                      className="absolute inset-0 bg-elevated border border-hairline-strong rounded-[6px] shadow-xs"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <Icon className="w-3.5 h-3.5 relative z-10" aria-hidden="true" />
+                  <span className="relative z-10">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Right: Save/Revert, Audit, Outline, Style, Reading Mode, Copy, Export, PDF, Expand */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <AnimatePresence>
+              {isDirty && (
+                <motion.div
+                  initial={{ opacity: 0, x: 6 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: 6 }}
+                  transition={COUNCIL_MOTION.springSnappy}
+                  className="flex items-center gap-1.5 mr-1"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setDraftMarkdown(session.report.markdown)}
+                    title="Revert unsaved edits"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[12px] text-ink-muted hover:text-ink rounded-lg hover:bg-recessed transition-colors whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">Revert</span>
+                  </button>
+                  <motion.button
+                    type="button"
+                    whileTap={COUNCIL_MOTION.tactileTap}
+                    onClick={handleSave}
+                    disabled={saving}
+                    className="btn-ink inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-lg disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                    {saving ? 'Saving…' : 'Save'}
+                  </motion.button>
                 </motion.div>
               )}
             </AnimatePresence>
-          </div>
-          )}
 
-          <button
-            type="button"
-            onClick={handleCopyMarkdown}
-            aria-label="Copy Markdown"
-            title="Copy Markdown"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium text-[#525A6A] hover:text-[#111317] hover:bg-[#F2F4F7] rounded-lg transition-colors whitespace-nowrap"
-          >
-            {copied ? (
-              <Check className="w-3.5 h-3.5 text-[#15803D]" aria-hidden="true" />
-            ) : (
-              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+            {savedToast && !isDirty && (
+              <span className="inline-flex items-center gap-1 text-[12px] font-medium text-signal-done px-2 whitespace-nowrap">
+                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                Saved
+              </span>
             )}
-            <span className="hidden xl:inline">{copied ? 'Copied' : 'Copy'}</span>
-          </button>
 
-          <div ref={exportMenuRef} className="relative">
-            <button
-              type="button"
-              onClick={() => setShowExportMenu((v) => !v)}
-              aria-expanded={showExportMenu}
-              aria-haspopup="menu"
-              aria-label="Export report and scholarly formats"
-              data-testid="report-export-btn"
-              className={`btn-subtle inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px] font-medium rounded-lg whitespace-nowrap shrink-0 ${
-                showExportMenu ? 'bg-[#111317] text-white border-[#111317]' : ''
-              }`}
-            >
-              <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Export</span>
-              <ChevronDown className="w-3 h-3 opacity-75" aria-hidden="true" />
-            </button>
+            {surfaceMode === 'document' && onRunCitationAudit && session.evidence.length > 0 && (
+              <motion.button
+                type="button"
+                whileTap={COUNCIL_MOTION.tactileTap}
+                onClick={() => void onRunCitationAudit()}
+                disabled={auditBusy}
+                title="Run adversarial citation audit"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg text-ink-secondary hover:text-ink hover:bg-recessed transition-colors whitespace-nowrap disabled:opacity-50"
+              >
+                {auditBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-signal-done" aria-hidden="true" />
+                ) : (
+                  <ShieldCheck className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
+                )}
+                <span className="hidden 2xl:inline">{auditBusy ? 'Auditing…' : 'Audit'}</span>
+              </motion.button>
+            )}
 
-            <AnimatePresence>
-              {showExportMenu && (
-                <motion.div
-                  role="menu"
-                  aria-label="Scholarly export formats"
-                  initial={{ opacity: 0, y: -6, scale: 0.98 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: -4, scale: 0.98 }}
-                  transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-                  className="absolute right-0 top-10 z-40 w-60 popover-surface rounded-xl p-1.5 space-y-0.5"
+            {surfaceMode === 'document' && headings.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowOutline((v) => !v)}
+                aria-pressed={showOutline}
+                title="Toggle document outline"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg transition-colors whitespace-nowrap ${
+                  showOutline
+                    ? 'bg-ink text-paper'
+                    : 'text-ink-secondary hover:text-ink hover:bg-recessed'
+                }`}
+              >
+                <ListTree className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden xl:inline">Outline</span>
+              </button>
+            )}
+
+            {surfaceMode === 'document' && (
+              <motion.button
+                type="button"
+                whileTap={COUNCIL_MOTION.tactileTap}
+                onClick={() => setReadingMode(true)}
+                aria-label="Enter distraction-free reading mode"
+                title="Distraction-free Reading Mode"
+                data-testid="enter-reading-mode-btn"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg text-ink-secondary hover:text-ink hover:bg-recessed transition-colors whitespace-nowrap"
+              >
+                <BookOpenCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden xl:inline">Read</span>
+              </motion.button>
+            )}
+
+            {surfaceMode === 'document' && (
+              <div ref={customizeRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShowCustomize((v) => !v)}
+                  aria-expanded={showCustomize}
+                  aria-label="Customize report layout and typography"
+                  data-testid="report-style-btn"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg transition-colors whitespace-nowrap ${
+                    showCustomize
+                      ? 'bg-ink text-paper'
+                      : 'text-ink-secondary hover:text-ink hover:bg-recessed'
+                  }`}
                 >
-                  {(
-                    [
-                      {
-                        format: 'md' as const,
-                        label: 'Markdown Report',
-                        ext: '.md',
-                        desc: 'Full report with citations',
-                        filename: `${session.id}-report.md`,
-                      },
-                      {
-                        format: 'tex' as const,
-                        label: 'LaTeX Manuscript',
-                        ext: '.tex',
-                        desc: 'Publication TeX + equations',
-                        filename: `${session.id}-manuscript.tex`,
-                      },
-                      {
-                        format: 'bib' as const,
-                        label: 'BibTeX Bibliography',
-                        ext: '.bib',
-                        desc: 'DOIs, arXiv & verified refs',
-                        filename: `${session.id}-references.bib`,
-                      },
-                      {
-                        format: 'csv' as const,
-                        label: 'Evidence Matrix',
-                        ext: '.csv',
-                        desc: 'Structured extraction table',
-                        filename: `${session.id}-matrix.csv`,
-                      },
-                    ]
-                  ).map((item) => (
-                    <a
-                      key={item.format}
-                      role="menuitem"
-                      href={councilClient.getExportUrl(session.id, item.format)}
-                      download={item.filename}
-                      onClick={() => setShowExportMenu(false)}
-                      data-testid={`export-format-${item.format}`}
-                      className="flex items-start justify-between gap-2 px-2.5 py-2 rounded-lg hover:bg-[#F2F4F7] transition-colors"
+                  <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className="hidden xl:inline">Style</span>
+                </button>
+
+                <AnimatePresence>
+                  {showCustomize && (
+                    <motion.div
+                      initial={COUNCIL_MOTION.popoverSpring.initial}
+                      animate={COUNCIL_MOTION.popoverSpring.animate}
+                      exit={COUNCIL_MOTION.popoverSpring.exit}
+                      transition={COUNCIL_MOTION.popoverSpring.transition}
+                      data-testid="report-style-popover"
+                      className="absolute right-0 top-10 z-40 w-72 popover-surface rounded-xl p-4 space-y-4"
                     >
-                      <div className="min-w-0">
-                        <div className="text-[12.5px] font-medium text-[#111317] leading-snug">
-                          {item.label}
+                      <div className="flex items-center justify-between">
+                        <span className="text-[12.5px] font-semibold text-ink">
+                          Reading &amp; Page Style
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowCustomize(false)}
+                          aria-label="Close appearance menu"
+                          className="text-ink-muted hover:text-ink p-0.5 rounded"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {/* Paper Theme */}
+                      {onChangeTheme && (
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-medium text-ink-muted">Paper Theme</div>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {COUNCIL_THEMES.map((t) => {
+                              const active = theme === t.id;
+                              return (
+                                <button
+                                  key={t.id}
+                                  type="button"
+                                  onClick={() => onChangeTheme(t.id)}
+                                  className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-[11.5px] font-medium transition-all ${
+                                    active
+                                      ? 'border-accent bg-accent-tint text-ink'
+                                      : 'border-hairline bg-recessed text-ink-secondary hover:border-hairline-strong hover:text-ink'
+                                  }`}
+                                >
+                                  <span
+                                    className="w-3.5 h-3.5 rounded-full border border-hairline-strong shrink-0"
+                                    style={{ backgroundColor: t.swatchBg }}
+                                    aria-hidden="true"
+                                  />
+                                  <span className="truncate">{t.label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-[#6C7486] leading-snug">
-                          {item.desc}
+                      )}
+
+                      {/* Typography */}
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-medium text-ink-muted">Typography</div>
+                        <div className="grid grid-cols-2 gap-1 p-0.5 bg-desk border border-hairline rounded-lg">
+                          <button
+                            type="button"
+                            onClick={() => setFontStyle('serif')}
+                            className={`py-1.5 text-[12px] font-medium rounded-md transition-all font-editorial ${
+                              fontStyle === 'serif'
+                                ? 'bg-elevated text-ink shadow-xs'
+                                : 'text-ink-muted hover:text-ink'
+                            }`}
+                          >
+                            Editorial Serif
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setFontStyle('sans')}
+                            className={`py-1.5 text-[12px] font-medium rounded-md transition-all ${
+                              fontStyle === 'sans'
+                                ? 'bg-elevated text-ink shadow-xs'
+                                : 'text-ink-muted hover:text-ink'
+                            }`}
+                          >
+                            Swiss Sans
+                          </button>
                         </div>
                       </div>
-                      <span className="font-mono text-[11px] text-[#525A6A] shrink-0 pt-0.5">
-                        {item.ext}
-                      </span>
-                    </a>
-                  ))}
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
 
-          <button
-            type="button"
-            onClick={() => window.print()}
-            aria-label="Print or save PDF"
-            title="Print or save as PDF"
-            data-testid="report-print-btn"
-            className="btn-subtle inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg whitespace-nowrap shrink-0"
-          >
-            <Printer className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden xl:inline">PDF</span>
-          </button>
+                      {/* Text Size */}
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-medium text-ink-muted">Text Size</div>
+                        <div className="grid grid-cols-3 gap-1 p-0.5 bg-desk border border-hairline rounded-lg">
+                          {(['compact', 'standard', 'large'] as const).map((sz) => (
+                            <button
+                              key={sz}
+                              type="button"
+                              onClick={() => setTextScale(sz)}
+                              className={`py-1.5 text-[11.5px] font-medium rounded-md capitalize transition-all ${
+                                textScale === sz
+                                  ? 'bg-elevated text-ink shadow-xs'
+                                  : 'text-ink-muted hover:text-ink'
+                              }`}
+                            >
+                              {sz}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
 
-          <button
-            type="button"
-            onClick={() => onChangeLayoutSize(layoutSize === 'full' ? 'split' : 'full')}
-            aria-label={layoutSize === 'full' ? 'Restore split view' : 'Expand report full width'}
-            title={layoutSize === 'full' ? 'Restore split view' : 'Expand report full width'}
-            className="hidden lg:inline-flex p-1.5 text-[#525A6A] hover:text-[#111317] hover:bg-[#F2F4F7] rounded-lg transition-colors"
-          >
-            {layoutSize === 'full' ? (
-              <Minimize2 className="w-3.5 h-3.5" />
-            ) : (
-              <Maximize2 className="w-3.5 h-3.5" />
+                      {/* Page Measure */}
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-medium text-ink-muted">Page Width</div>
+                        <div className="grid grid-cols-3 gap-1 p-0.5 bg-desk border border-hairline rounded-lg">
+                          {(['focused', 'wide', 'full'] as const).map((w) => (
+                            <button
+                              key={w}
+                              type="button"
+                              onClick={() => setWidthMeasure(w)}
+                              className={`py-1.5 text-[11.5px] font-medium rounded-md capitalize transition-all ${
+                                widthMeasure === w
+                                  ? 'bg-elevated text-ink shadow-xs'
+                                  : 'text-ink-muted hover:text-ink'
+                              }`}
+                            >
+                              {w}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Workspace Split */}
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-medium text-ink-muted">Panel Size</div>
+                        <div className="grid grid-cols-3 gap-1 p-0.5 bg-desk border border-hairline rounded-lg">
+                          {(
+                            [
+                              { id: 'split', label: '50 / 50' },
+                              { id: 'wide', label: 'Wide' },
+                              { id: 'full', label: 'Full' },
+                            ] as const
+                          ).map((p) => (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onClick={() => onChangeLayoutSize(p.id)}
+                              className={`py-1.5 text-[11.5px] font-medium rounded-md transition-all ${
+                                layoutSize === p.id
+                                  ? 'bg-elevated text-ink shadow-xs'
+                                  : 'text-ink-muted hover:text-ink'
+                              }`}
+                            >
+                              {p.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
             )}
-          </button>
+
+            <button
+              type="button"
+              onClick={handleCopyMarkdown}
+              aria-label="Copy Markdown"
+              title="Copy Markdown"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium text-ink-secondary hover:text-ink hover:bg-recessed rounded-lg transition-colors whitespace-nowrap"
+            >
+              {copied ? (
+                <Check className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span className="hidden xl:inline">{copied ? 'Copied' : 'Copy'}</span>
+            </button>
+
+            <div ref={exportMenuRef} className="relative">
+              <motion.button
+                type="button"
+                whileTap={COUNCIL_MOTION.tactileTap}
+                onClick={() => setShowExportMenu((v) => !v)}
+                aria-expanded={showExportMenu}
+                aria-haspopup="menu"
+                aria-label="Export report and scholarly formats"
+                data-testid="report-export-btn"
+                className={`btn-subtle inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px] font-medium rounded-lg whitespace-nowrap shrink-0 ${
+                  showExportMenu ? 'bg-ink text-paper border-ink' : ''
+                }`}
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Export</span>
+                <ChevronDown className="w-3 h-3 opacity-75" aria-hidden="true" />
+              </motion.button>
+
+              <AnimatePresence>
+                {showExportMenu && (
+                  <motion.div
+                    role="menu"
+                    aria-label="Scholarly export formats"
+                    initial={COUNCIL_MOTION.popoverSpring.initial}
+                    animate={COUNCIL_MOTION.popoverSpring.animate}
+                    exit={COUNCIL_MOTION.popoverSpring.exit}
+                    transition={COUNCIL_MOTION.popoverSpring.transition}
+                    className="absolute right-0 top-10 z-40 w-60 popover-surface rounded-xl p-1.5 space-y-0.5"
+                  >
+                    {(
+                      [
+                        {
+                          format: 'md' as const,
+                          label: 'Markdown Report',
+                          ext: '.md',
+                          desc: 'Full report with citations',
+                          filename: `${session.id}-report.md`,
+                        },
+                        {
+                          format: 'tex' as const,
+                          label: 'LaTeX Manuscript',
+                          ext: '.tex',
+                          desc: 'Publication TeX + equations',
+                          filename: `${session.id}-manuscript.tex`,
+                        },
+                        {
+                          format: 'bib' as const,
+                          label: 'BibTeX Bibliography',
+                          ext: '.bib',
+                          desc: 'DOIs, arXiv & verified refs',
+                          filename: `${session.id}-references.bib`,
+                        },
+                        {
+                          format: 'csv' as const,
+                          label: 'Evidence Matrix',
+                          ext: '.csv',
+                          desc: 'Structured extraction table',
+                          filename: `${session.id}-matrix.csv`,
+                        },
+                      ]
+                    ).map((item) => (
+                      <a
+                        key={item.format}
+                        role="menuitem"
+                        href={councilClient.getExportUrl(session.id, item.format)}
+                        download={item.filename}
+                        onClick={() => setShowExportMenu(false)}
+                        data-testid={`export-format-${item.format}`}
+                        className="flex items-start justify-between gap-2 px-2.5 py-2 rounded-lg hover:bg-recessed transition-colors"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[12.5px] font-medium text-ink leading-snug">
+                            {item.label}
+                          </div>
+                          <div className="text-[11px] text-ink-muted leading-snug">
+                            {item.desc}
+                          </div>
+                        </div>
+                        <span className="font-mono text-[11px] text-ink-secondary shrink-0 pt-0.5">
+                          {item.ext}
+                        </span>
+                      </a>
+                    ))}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => window.print()}
+              aria-label="Print or save PDF"
+              title="Print or save as PDF"
+              data-testid="report-print-btn"
+              className="btn-subtle inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg whitespace-nowrap shrink-0"
+            >
+              <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden xl:inline">PDF</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChangeLayoutSize(layoutSize === 'full' ? 'split' : 'full')}
+              aria-label={layoutSize === 'full' ? 'Restore split view' : 'Expand report full width'}
+              title={layoutSize === 'full' ? 'Restore split view' : 'Expand report full width'}
+              className="hidden lg:inline-flex p-1.5 text-ink-secondary hover:text-ink hover:bg-recessed rounded-lg transition-colors"
+            >
+              {layoutSize === 'full' ? (
+                <Minimize2 className="w-3.5 h-3.5" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Main Studio Body */}
       {!draftMarkdown.trim() && surfaceMode === 'document' && isRunning ? (
         <div className="flex-1 flex flex-col items-center justify-center px-8 text-center">
           <div className="paper-sheet rounded-2xl max-w-md w-full p-8 space-y-4">
-            <div className="text-[11.5px] font-mono text-[#6C7486] tabular-nums">
+            <div className="text-[11.5px] font-mono text-ink-muted tabular-nums">
               {session.orchestrationStage === 'planning'
                 ? 'Phase 1 of 4 · Designing research plan'
                 : session.orchestrationStage === 'researching'
@@ -636,15 +870,17 @@ export function ReportStudioView({
                     ? 'Phase 3 of 4 · Synthesizing publication & visuals'
                     : 'Phase 4 of 4 · Adversarially auditing inline citations'}
             </div>
-            <h2 className="font-editorial text-[22px] font-medium text-[#111317]">
+            <h2 className="font-editorial text-[22px] font-medium text-ink">
               Composing your research report
             </h2>
-            <p className="text-[13.5px] text-[#525A6A] leading-relaxed">
+            <p className="text-[13.5px] text-ink-secondary leading-relaxed">
               The Council is verifying claims across all sub-topics. Once complete, your interactive, directly editable report opens right here.
             </p>
             <div className="pt-2 space-y-2">
-              <div className="h-2 w-3/4 mx-auto rounded-full bg-[#EEF0F3] animate-pulse" />
-              <div className="h-2 w-1/2 mx-auto rounded-full bg-[#EEF0F3] animate-pulse" />
+              <div className="h-1.5 w-3/4 mx-auto rounded-full bg-recessed overflow-hidden">
+                <div className="h-full w-2/3 bg-accent/55 rounded-full" />
+              </div>
+              <div className="h-1.5 w-1/2 mx-auto rounded-full bg-recessed" />
             </div>
           </div>
         </div>
@@ -652,16 +888,16 @@ export function ReportStudioView({
         <div className="flex-1 min-h-0 flex overflow-hidden relative">
           {/* Optional Sticky Document Outline Sidebar */}
           <AnimatePresence>
-            {showOutline && surfaceMode === 'document' && headings.length > 0 && (
+            {showOutline && !readingMode && surfaceMode === 'document' && headings.length > 0 && (
               <motion.aside
                 initial={{ opacity: 0, x: -16 }}
                 animate={{ opacity: 1, x: 0 }}
                 exit={{ opacity: 0, x: -16 }}
-                transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                transition={COUNCIL_MOTION.springDrawer}
                 aria-label="Document outline"
-                className="print-hide w-56 shrink-0 border-r border-[#E4E7EC] bg-white/80 overflow-y-auto px-3 py-5 hidden md:block"
+                className="print-hide w-56 shrink-0 border-r border-hairline bg-paper overflow-y-auto px-3 py-5 hidden md:block"
               >
-                <div className="text-[11px] font-medium text-[#6C7486] px-2.5 mb-2.5">
+                <div className="text-[11px] font-medium text-ink-muted px-2.5 mb-2.5">
                   Contents
                 </div>
                 <nav className="space-y-0.5">
@@ -670,9 +906,9 @@ export function ReportStudioView({
                       key={h.id}
                       type="button"
                       onClick={() => jumpToHeading(h.text)}
-                      className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[12px] text-[#525A6A] hover:text-[#111317] hover:bg-[#F2F4F7] transition-colors truncate ${
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[12px] text-ink-secondary hover:text-ink hover:bg-recessed transition-colors truncate ${
                         h.level === 1
-                          ? 'font-semibold text-[#111317]'
+                          ? 'font-semibold text-ink'
                           : h.level === 3
                             ? 'pl-5 text-[11.5px]'
                             : 'pl-3'
@@ -686,18 +922,20 @@ export function ReportStudioView({
             )}
           </AnimatePresence>
 
-          {/* Primary Surface: Direct Formatted Paper Sheet OR Raw Markdown Source */}
+          {/* Primary Surface: Direct Formatted Paper Sheet OR Matrix OR Review OR Raw Markdown */}
           {surfaceMode === 'document' ? (
             <div
               ref={paperViewportRef}
               onScroll={handlePaperScroll}
-              className="paper-scroll-viewport flex-1 min-w-0 h-full overflow-y-auto px-4 sm:px-8 py-6 sm:py-8"
+              className={`paper-scroll-viewport flex-1 min-w-0 h-full overflow-y-auto px-4 sm:px-8 ${
+                readingMode ? 'pt-16 pb-14' : 'py-6 sm:py-8'
+              }`}
             >
               <article
                 className={`paper-sheet rounded-2xl mx-auto px-6 sm:px-12 py-8 sm:py-11 transition-[max-width] duration-200 ${measureClass}`}
               >
-                {/* Quiet Editorial Masthead Metadata (Zero Pills!) */}
-                <div className="pb-4 mb-5 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#6C7486] tabular-nums">
+                {/* Quiet Editorial Masthead Metadata */}
+                <div className="pb-4 mb-5 flex flex-wrap items-center justify-between gap-2 text-[12px] text-ink-muted tabular-nums">
                   <div className="flex flex-wrap items-center gap-2">
                     <span>{wordCount.toLocaleString()} words</span>
                     <span aria-hidden="true">·</span>
@@ -715,13 +953,13 @@ export function ReportStudioView({
                     {session.citations.length > 0 && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="text-[#15803D] font-medium">
+                        <span className="text-signal-done font-medium">
                           {verifiedCitations}/{session.citations.length} verified
                         </span>
                       </>
                     )}
                   </div>
-                  <span className="font-mono text-[11px] text-[#8A92A4]">
+                  <span className="font-mono text-[11px] text-ink-faint">
                     {session.researchMode === 'fast' ? 'Fast · ' : ''}Rev {session.report.revision || 1}
                     {session.report.editedByUser ? ' · Edited' : ''}
                   </span>
@@ -738,6 +976,7 @@ export function ReportStudioView({
                   activeEvidenceId={inspectedEvidenceId}
                   fontStyle={fontStyle}
                   textScale={textScale}
+                  hideToolbar={readingMode}
                   onChangeMarkdown={setDraftMarkdown}
                   onInspectEvidence={(id) => setInspectedEvidenceId(id)}
                   onSaveShortcut={handleSave}
@@ -748,20 +987,20 @@ export function ReportStudioView({
                 {citedEvidence.length > 0 && (
                   <section
                     aria-labelledby="cited-sources-ledger-heading"
-                    className="mt-12 pt-7 border-t border-[#E4E7EC]"
+                    className="mt-12 pt-7 border-t border-hairline"
                   >
                     <div className="flex items-baseline justify-between gap-2 mb-4">
                       <h2
                         id="cited-sources-ledger-heading"
-                        className="font-editorial text-[16px] font-semibold text-[#111317]"
+                        className="font-editorial text-[16px] font-semibold text-ink"
                       >
-                        Grounded Sources & Evidence
+                        Grounded Sources &amp; Evidence
                       </h2>
-                      <span className="text-[11.5px] font-mono tabular-nums text-[#6C7486]">
+                      <span className="text-[11.5px] font-mono tabular-nums text-ink-muted">
                         {citedEvidence.length} source{citedEvidence.length === 1 ? '' : 's'}
                       </span>
                     </div>
-                    <ol className="divide-y divide-[#EEF0F3]">
+                    <ol className="divide-y divide-hairline">
                       {citedEvidence.map((ev) => {
                         const domain = extractSourceLabel(ev.url, ev.title, ev.provider);
                         const num = extractCitationOrdinal(ev.id);
@@ -772,11 +1011,11 @@ export function ReportStudioView({
                               type="button"
                               onClick={() => setInspectedEvidenceId(ev.id)}
                               className={`w-full py-3 px-2.5 -mx-2.5 rounded-xl text-left flex items-start justify-between gap-3 transition-colors ${
-                                isSelected ? 'bg-[#F2F4F7]' : 'hover:bg-[#F8F9FB]'
+                                isSelected ? 'bg-accent-tint' : 'hover:bg-recessed/70'
                               }`}
                             >
                               <div className="flex items-start gap-2.5 min-w-0">
-                                <span className="font-mono text-[11px] tabular-nums text-[#6C7486] mt-0.5 w-5 shrink-0">
+                                <span className="font-mono text-[11px] tabular-nums text-ink-muted mt-0.5 w-5 shrink-0">
                                   {num.padStart(2, '0')}
                                 </span>
                                 <SiteLogo
@@ -786,10 +1025,10 @@ export function ReportStudioView({
                                   className="mt-0.5"
                                 />
                                 <div className="min-w-0">
-                                  <div className="text-[13px] font-medium text-[#111317] leading-snug">
+                                  <div className="text-[13px] font-medium text-ink leading-snug">
                                     {ev.title}
                                   </div>
-                                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-[#6C7486]">
+                                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-ink-muted">
                                     <span>{domain}</span>
                                     {ev.publishedDate && (
                                       <>
@@ -803,7 +1042,7 @@ export function ReportStudioView({
                                 </div>
                               </div>
                               <BookOpen
-                                className="w-3.5 h-3.5 text-[#8A92A4] shrink-0 mt-1"
+                                className="w-3.5 h-3.5 text-ink-faint shrink-0 mt-1"
                                 aria-hidden="true"
                               />
                             </button>
@@ -813,12 +1052,13 @@ export function ReportStudioView({
                     </ol>
                   </section>
                 )}
-                </article>
+              </article>
             </div>
           ) : surfaceMode === 'matrix' ? (
             <ExtractionMatrixPanel
               session={session}
               onInspectEvidence={(id) => setInspectedEvidenceId(id)}
+              onOpenOverview={onOpenOverview}
             />
           ) : surfaceMode === 'review' ? (
             <StormRoundtablePanel
@@ -827,8 +1067,8 @@ export function ReportStudioView({
             />
           ) : (
             /* Secondary Raw Markdown Source View */
-            <div className="flex-1 min-w-0 h-full flex flex-col bg-white">
-              <div className="shrink-0 border-b border-[#EEF0F3] px-6 py-2 flex items-center justify-between text-[11.5px] text-[#6C7486]">
+            <div className="flex-1 min-w-0 h-full flex flex-col bg-paper">
+              <div className="shrink-0 border-b border-hairline px-6 py-2 flex items-center justify-between text-[11.5px] text-ink-muted">
                 <span>Raw Markdown source — changes sync directly with Document view</span>
                 <span className="font-mono tabular-nums">
                   {wordCount.toLocaleString()} words · {draftMarkdown.split('\n').length} lines
@@ -848,7 +1088,7 @@ export function ReportStudioView({
                   }
                 }}
                 spellCheck={false}
-                className="flex-1 w-full resize-none px-6 sm:px-10 py-6 font-mono text-[13px] leading-[1.75] text-[#111317] bg-white focus:outline-none"
+                className="flex-1 w-full resize-none px-6 sm:px-10 py-6 font-mono text-[13px] leading-[1.75] text-ink bg-paper focus:outline-none"
               />
             </div>
           )}
@@ -860,19 +1100,20 @@ export function ReportStudioView({
                 key="evidence-dossier"
                 role="dialog"
                 aria-label={`Evidence dossier for ${inspectedEvidence.id}`}
+                data-testid="evidence-dossier-drawer"
                 initial={{ x: '100%', opacity: 0.6 }}
                 animate={{ x: 0, opacity: 1 }}
                 exit={{ x: '100%', opacity: 0.6 }}
-                transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                className="print-hide absolute right-0 top-0 bottom-0 z-20 w-[360px] max-w-[92%] bg-white border-l border-[#E4E7EC] shadow-2xl flex flex-col"
+                transition={COUNCIL_MOTION.springDrawer}
+                className="print-hide absolute right-0 top-0 bottom-0 z-30 w-[368px] max-w-[92%] bg-elevated border-l border-hairline-strong shadow-[var(--shadow-popover)] flex flex-col"
               >
                 {/* Header */}
-                <div className="px-5 py-4 border-b border-[#EEF0F3] flex items-center justify-between gap-2">
+                <div className="px-5 py-4 border-b border-hairline flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[#111317] text-white tabular-nums">
+                    <span className="font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded bg-ink text-paper tabular-nums">
                       {extractCitationOrdinal(inspectedEvidence.id).padStart(2, '0')}
                     </span>
-                    <span className="text-[12.5px] font-semibold text-[#111317] truncate">
+                    <span className="text-[12.5px] font-semibold text-ink truncate">
                       Source Dossier
                     </span>
                   </div>
@@ -887,7 +1128,7 @@ export function ReportStudioView({
                             setInspectedEvidenceId(citedEvidence[prevIdx].id);
                           }}
                           aria-label="Previous source"
-                          className="p-1 text-[#6C7486] hover:text-[#111317] rounded-md hover:bg-[#F2F4F7]"
+                          className="p-1 text-ink-muted hover:text-ink rounded-md hover:bg-recessed transition-colors"
                         >
                           <ChevronLeft className="w-4 h-4" />
                         </button>
@@ -898,7 +1139,7 @@ export function ReportStudioView({
                             setInspectedEvidenceId(citedEvidence[nextIdx].id);
                           }}
                           aria-label="Next source"
-                          className="p-1 text-[#6C7486] hover:text-[#111317] rounded-md hover:bg-[#F2F4F7]"
+                          className="p-1 text-ink-muted hover:text-ink rounded-md hover:bg-recessed transition-colors"
                         >
                           <ChevronRight className="w-4 h-4" />
                         </button>
@@ -908,7 +1149,7 @@ export function ReportStudioView({
                       type="button"
                       onClick={() => setInspectedEvidenceId(null)}
                       aria-label="Close evidence panel"
-                      className="p-1 text-[#6C7486] hover:text-[#111317] rounded-md hover:bg-[#F2F4F7]"
+                      className="p-1 text-ink-muted hover:text-ink rounded-md hover:bg-recessed transition-colors"
                     >
                       <X className="w-4 h-4" />
                     </button>
@@ -918,7 +1159,7 @@ export function ReportStudioView({
                 {/* Body */}
                 <div className="flex-1 overflow-y-auto p-5 space-y-5">
                   <div className="space-y-2">
-                    <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[#6C7486]">
+                    <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-ink-muted">
                       <SiteLogo
                         url={inspectedEvidence.url}
                         label={extractSourceLabel(
@@ -928,7 +1169,7 @@ export function ReportStudioView({
                         )}
                         size="sm"
                       />
-                      <span className="font-medium text-[#111317]">
+                      <span className="font-medium text-ink">
                         {extractSourceLabel(
                           inspectedEvidence.url,
                           inspectedEvidence.title,
@@ -947,12 +1188,12 @@ export function ReportStudioView({
                       <span
                         className={`inline-flex items-center gap-1 font-medium ${
                           verdictMap.get(inspectedEvidence.id) === 'contradicted'
-                            ? 'text-[#B91C1C]'
+                            ? 'text-signal-error'
                             : verdictMap.get(inspectedEvidence.id) === 'unsupported'
-                              ? 'text-[#B45309]'
+                              ? 'text-signal-warn'
                               : verdictMap.get(inspectedEvidence.id) === 'pending'
-                                ? 'text-[#525A6A]'
-                                : 'text-[#15803D]'
+                                ? 'text-ink-secondary'
+                                : 'text-signal-done'
                         }`}
                       >
                         {verdictMap.get(inspectedEvidence.id) === 'contradicted' ||
@@ -972,7 +1213,7 @@ export function ReportStudioView({
                       </span>
                     </div>
 
-                    <h3 className="font-editorial text-[18px] font-semibold text-[#111317] leading-snug">
+                    <h3 className="font-editorial text-[18px] font-semibold text-ink leading-snug">
                       {inspectedEvidence.title}
                     </h3>
 
@@ -981,17 +1222,17 @@ export function ReportStudioView({
                       inspectedEvidence.doi ||
                       typeof inspectedEvidence.citationCount === 'number' ||
                       inspectedEvidence.citationHop) && (
-                      <div className="pt-1.5 border-t border-[#EEF0F3] space-y-1 text-[12px] text-[#525A6A]">
+                      <div className="pt-1.5 border-t border-hairline space-y-1 text-[12px] text-ink-secondary">
                         {inspectedEvidence.authors && inspectedEvidence.authors.length > 0 && (
-                          <div className="text-[#262B35] leading-snug">
+                          <div className="text-ink leading-snug">
                             {inspectedEvidence.authors.slice(0, 4).join(', ')}
                             {inspectedEvidence.authors.length > 4 ? ' et al.' : ''}
                             {inspectedEvidence.publicationYear ? ` (${inspectedEvidence.publicationYear})` : ''}
                           </div>
                         )}
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-[#6C7486] tabular-nums">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-ink-muted tabular-nums">
                           {inspectedEvidence.venue && (
-                            <span className="font-sans italic text-[#3F4654]">
+                            <span className="font-sans italic text-ink-secondary">
                               {inspectedEvidence.venue}
                             </span>
                           )}
@@ -999,15 +1240,15 @@ export function ReportStudioView({
                             <span>{inspectedEvidence.citationCount.toLocaleString()} cites</span>
                           )}
                           {inspectedEvidence.citationHop && inspectedEvidence.citationHop > 0 && (
-                            <span className="text-[#1D4ED8]">
+                            <span className="text-accent">
                               1-hop {inspectedEvidence.citationRelation === 'cited_by' ? 'cited-by' : 'reference'}
                             </span>
                           )}
                           {inspectedEvidence.isOpenAccess && (
-                            <span className="text-[#15803D]">Open Access</span>
+                            <span className="text-signal-done">Open Access</span>
                           )}
                           {inspectedEvidence.isRetracted && (
-                            <span className="text-[#B91C1C] font-semibold">Retracted</span>
+                            <span className="text-signal-error font-semibold">Retracted</span>
                           )}
                         </div>
                         {inspectedEvidence.doi && (
@@ -1016,7 +1257,7 @@ export function ReportStudioView({
                               href={`https://doi.org/${encodeURIComponent(inspectedEvidence.doi)}`}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="text-[#1D4ED8] hover:underline"
+                              className="text-accent hover:underline"
                             >
                               doi:{inspectedEvidence.doi}
                             </a>
@@ -1029,10 +1270,10 @@ export function ReportStudioView({
                       <div
                         className={`rounded-xl border px-3.5 py-2.5 text-[12px] leading-relaxed ${
                           verdictMap.get(inspectedEvidence.id) === 'contradicted'
-                            ? 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+                            ? 'bg-error-tint border-error-border text-signal-error'
                             : verdictMap.get(inspectedEvidence.id) === 'unsupported'
-                              ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]'
-                              : 'bg-[#ECFDF5] border-[#BBF7D0] text-[#166534]'
+                              ? 'bg-warn-tint border-warn-border text-signal-warn'
+                              : 'bg-done-tint border-done-border text-signal-done'
                         }`}
                       >
                         <span className="font-semibold">Auditor review: </span>
@@ -1042,15 +1283,15 @@ export function ReportStudioView({
                   </div>
 
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[#6C7486]">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-ink-muted">
                       <span>Extracted Evidence Passage</span>
                       {inspectedEvidence.pageWordCount && inspectedEvidence.pageWordCount > 0 && (
-                        <span className="font-mono tabular-nums text-[#525A6A]">
+                        <span className="font-mono tabular-nums text-ink-secondary">
                           {inspectedEvidence.pageWordCount.toLocaleString()} words read
                         </span>
                       )}
                     </div>
-                    <blockquote className="bg-[#F7F8FA] border border-[#E4E7EC] rounded-xl p-4 font-editorial text-[14px] text-[#111317] leading-relaxed">
+                    <blockquote className="bg-recessed border border-hairline rounded-xl p-4 font-editorial text-[14px] text-ink leading-relaxed">
                       “{inspectedEvidence.rawSnippet}”
                     </blockquote>
                   </div>
@@ -1059,10 +1300,10 @@ export function ReportStudioView({
                     inspectedEvidence.fullTextExcerpt.trim() !==
                       inspectedEvidence.rawSnippet.trim() && (
                       <div className="space-y-1.5">
-                        <div className="text-[11px] font-medium text-[#6C7486]">
+                        <div className="text-[11px] font-medium text-ink-muted">
                           Deep-Read Page Excerpt
                         </div>
-                        <div className="bg-white border border-[#E4E7EC] rounded-xl p-3.5 text-[12.5px] text-[#3B4252] leading-relaxed">
+                        <div className="bg-paper border border-hairline rounded-xl p-3.5 text-[12.5px] text-ink-secondary leading-relaxed">
                           {inspectedEvidence.fullTextExcerpt}
                         </div>
                       </div>
@@ -1070,18 +1311,18 @@ export function ReportStudioView({
 
                   {inspectedEvidence.imageUrl && isSafeExternalUrl(inspectedEvidence.imageUrl) && (
                     <div className="space-y-1.5">
-                      <div className="text-[11px] font-medium text-[#6C7486]">
+                      <div className="text-[11px] font-medium text-ink-muted">
                         Extracted Source Visual
                       </div>
-                      <figure className="rounded-xl border border-[#E4E7EC] bg-[#F8F9FB] overflow-hidden">
+                      <figure className="rounded-xl border border-hairline bg-recessed overflow-hidden">
                         <img
                           src={`/api/media?url=${encodeURIComponent(inspectedEvidence.imageUrl)}`}
                           alt={inspectedEvidence.imageCaption || inspectedEvidence.title}
                           loading="lazy"
-                          className="w-full max-h-44 object-contain bg-white"
+                          className="w-full max-h-44 object-contain bg-paper"
                         />
                         {inspectedEvidence.imageCaption && (
-                          <figcaption className="px-3 py-2 text-[11px] text-[#525A6A] border-t border-[#EEF0F3]">
+                          <figcaption className="px-3 py-2 text-[11px] text-ink-secondary border-t border-hairline">
                             {inspectedEvidence.imageCaption}
                           </figcaption>
                         )}
@@ -1091,19 +1332,19 @@ export function ReportStudioView({
 
                   {inspectedCitationClaims.length > 0 && (
                     <div className="space-y-2">
-                      <div className="text-[11px] font-medium text-[#6C7486]">
+                      <div className="text-[11px] font-medium text-ink-muted">
                         Audited Claims Grounded by This Source
                       </div>
                       <div className="space-y-2">
                         {inspectedCitationClaims.map((claim) => (
                           <div
                             key={claim.id}
-                            className="p-3 rounded-xl border border-[#EEF0F3] bg-white space-y-1"
+                            className="p-3 rounded-xl border border-hairline bg-paper space-y-1"
                           >
-                            <p className="text-[12.5px] text-[#111317] leading-snug">
+                            <p className="text-[12.5px] text-ink leading-snug">
                               {claim.claimText}
                             </p>
-                            <div className="text-[11px] text-[#6C7486]">
+                            <div className="text-[11px] text-ink-muted">
                               Audited by {claim.auditor} · {claim.auditorNote}
                             </div>
                           </div>
@@ -1112,16 +1353,16 @@ export function ReportStudioView({
                     </div>
                   )}
 
-                  <dl className="grid grid-cols-2 gap-3 pt-4 border-t border-[#EEF0F3] text-[12px]">
+                  <dl className="grid grid-cols-2 gap-3 pt-4 border-t border-hairline text-[12px]">
                     <div>
-                      <dt className="text-[#6C7486]">Retrieval Engine</dt>
-                      <dd className="font-mono text-[#111317] mt-0.5">
+                      <dt className="text-ink-muted">Retrieval Engine</dt>
+                      <dd className="font-mono text-ink mt-0.5">
                         {inspectedEvidence.provider}
                       </dd>
                     </div>
                     <div>
-                      <dt className="text-[#6C7486]">Scout Piece</dt>
-                      <dd className="font-mono text-[#111317] mt-0.5">
+                      <dt className="text-ink-muted">Scout Piece</dt>
+                      <dd className="font-mono text-ink mt-0.5">
                         {inspectedEvidence.retrievedBy}
                       </dd>
                     </div>
@@ -1130,7 +1371,7 @@ export function ReportStudioView({
 
                 {/* Footer External Link */}
                 {inspectedEvidence.url && isSafeExternalUrl(inspectedEvidence.url) && (
-                  <div className="p-4 border-t border-[#EEF0F3] bg-[#F8F9FB]">
+                  <div className="p-4 border-t border-hairline bg-recessed/70">
                     <a
                       href={inspectedEvidence.url}
                       target="_blank"
@@ -1149,4 +1390,4 @@ export function ReportStudioView({
       )}
     </div>
   );
-}
+});

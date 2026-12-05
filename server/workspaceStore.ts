@@ -2321,6 +2321,7 @@ Corporate nuclear commitments surpassed **6.5 GW** of contracted and optioned ca
       mode: 'auto',
       enabledProviders: [
         'google_search',
+        'context_dev',
         'tinyfish',
         'brave',
         'tavily',

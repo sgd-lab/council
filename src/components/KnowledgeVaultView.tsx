@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type FormEvent,
+} from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowUpRight,
   BookOpen,
@@ -29,6 +39,7 @@ import {
   type VaultSearchHit,
   type VaultWorkspaceState,
 } from '../council/ragCore';
+import { COUNCIL_MOTION } from '../design/motion';
 
 interface KnowledgeVaultViewProps {
   councilId: string;
@@ -69,8 +80,16 @@ function getKindLabel(kind: VaultDocumentKind): string {
   }
 }
 
-function DocumentKindIcon({ kind, className = 'w-4 h-4' }: { kind: VaultDocumentKind; className?: string }) {
-  if (kind === 'xlsx' || kind === 'csv') return <FileSpreadsheet className={className} aria-hidden="true" />;
+function DocumentKindIcon({
+  kind,
+  className = 'w-4 h-4',
+}: {
+  kind: VaultDocumentKind;
+  className?: string;
+}) {
+  if (kind === 'xlsx' || kind === 'csv') {
+    return <FileSpreadsheet className={className} aria-hidden="true" />;
+  }
   if (kind === 'image') return <ImageIcon className={className} aria-hidden="true" />;
   return <FileText className={className} aria-hidden="true" />;
 }
@@ -91,7 +110,10 @@ function HighlightedText({ text, terms }: { text: string; terms: string[] }) {
     <>
       {parts.map((part, idx) =>
         idx % 2 === 1 ? (
-          <mark key={idx} className="bg-[#FEF3C7] text-[#111317] px-0.5 rounded-xs font-medium">
+          <mark
+            key={idx}
+            className="bg-warn-tint text-ink px-0.5 rounded-xs font-medium border border-warn-border/60"
+          >
             {part}
           </mark>
         ) : (
@@ -105,7 +127,7 @@ function HighlightedText({ text, terms }: { text: string; terms: string[] }) {
 /**
  * Renders grounded RAG answer Markdown cleanly with clickable [C1], [C2] citation buttons.
  */
-function GroundedAnswerProse({
+const GroundedAnswerProse = memo(function GroundedAnswerProse({
   answer,
   citations,
   onSelectCitation,
@@ -127,7 +149,7 @@ function GroundedAnswerProse({
         const cit = citationByKey.get(key);
         if (!cit) {
           return (
-            <span key={i} className="font-mono text-[11px] text-[#6C7486]">
+            <span key={i} className="font-mono text-[11px] text-ink-muted">
               {tok}
             </span>
           );
@@ -138,7 +160,7 @@ function GroundedAnswerProse({
             type="button"
             onClick={() => onSelectCitation(cit)}
             title={`${cit.docTitle} · Page ${cit.pageNumber}`}
-            className="inline-flex items-baseline mx-0.5 px-1.5 py-0.5 rounded bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#1D4ED8] font-mono text-[11px] font-semibold transition-colors cursor-pointer"
+            className="inline-flex items-baseline mx-0.5 px-1.5 py-0.5 rounded bg-accent-tint hover:bg-ink hover:text-paper text-accent border border-hairline font-mono text-[11px] font-semibold transition-colors cursor-pointer"
           >
             {key} · p.{cit.pageNumber}
           </button>
@@ -146,14 +168,14 @@ function GroundedAnswerProse({
       }
       if (tok.startsWith('**') && tok.endsWith('**')) {
         return (
-          <strong key={i} className="font-semibold text-[#111317]">
+          <strong key={i} className="font-semibold text-ink">
             {tok.slice(2, -2)}
           </strong>
         );
       }
       if (tok.startsWith('`') && tok.endsWith('`')) {
         return (
-          <code key={i} className="font-mono text-[12px] bg-[#F2F4F7] px-1 py-0.5 rounded text-[#111317]">
+          <code key={i} className="font-mono text-[12px] bg-recessed px-1 py-0.5 rounded text-ink">
             {tok.slice(1, -1)}
           </code>
         );
@@ -164,7 +186,7 @@ function GroundedAnswerProse({
 
   const blocks = answer.split(/\n{2,}/).filter((b) => b.trim().length > 0);
   return (
-    <div className="space-y-3 text-[13.5px] leading-[1.7] text-[#262B35]">
+    <div className="space-y-3 text-[13.5px] leading-[1.7] text-ink-secondary">
       {blocks.map((block, idx) => {
         const trimmed = block.trim();
         const lines = trimmed.split('\n');
@@ -179,7 +201,11 @@ function GroundedAnswerProse({
           );
         }
         // Render compact Markdown tables safely
-        if (lines.length >= 2 && lines[0].trim().startsWith('|') && /^\|[\s:|-]+\|$/.test(lines[1].trim())) {
+        if (
+          lines.length >= 2 &&
+          lines[0].trim().startsWith('|') &&
+          /^\|[\s:|-]+\|$/.test(lines[1].trim())
+        ) {
           const parseRow = (row: string) =>
             row
               .trim()
@@ -188,24 +214,30 @@ function GroundedAnswerProse({
               .split('|')
               .map((c) => c.trim());
           const headers = parseRow(lines[0]);
-          const bodyRows = lines.slice(2).filter((l) => l.trim().startsWith('|')).map(parseRow);
+          const bodyRows = lines
+            .slice(2)
+            .filter((l) => l.trim().startsWith('|'))
+            .map(parseRow);
           return (
-            <div key={idx} className="overflow-x-auto border border-[#E4E7EC] rounded-xl bg-white">
+            <div key={idx} className="overflow-x-auto border border-hairline rounded-xl bg-paper">
               <table className="w-full text-left border-collapse text-[12.5px]">
                 <thead>
-                  <tr className="border-b border-[#E4E7EC] bg-[#FAFBFD]">
+                  <tr className="border-b border-hairline bg-desk">
                     {headers.map((h, hi) => (
-                      <th key={hi} className="px-3 py-2 font-semibold text-[#111317] whitespace-nowrap">
+                      <th key={hi} className="px-3 py-2 font-semibold text-ink whitespace-nowrap">
                         {renderInline(h)}
                       </th>
                     ))}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#EEF0F3]">
+                <tbody className="divide-y divide-hairline">
                   {bodyRows.map((row, ri) => (
                     <tr key={ri}>
                       {headers.map((_, ci) => (
-                        <td key={ci} className="px-3 py-2 text-[#343A46] font-mono tabular-nums text-[12px]">
+                        <td
+                          key={ci}
+                          className="px-3 py-2 text-ink-secondary font-mono tabular-nums text-[12px]"
+                        >
                           {renderInline(row[ci] ?? '')}
                         </td>
                       ))}
@@ -224,9 +256,9 @@ function GroundedAnswerProse({
       })}
     </div>
   );
-}
+});
 
-export function KnowledgeVaultView({
+export const KnowledgeVaultView = memo(function KnowledgeVaultView({
   councilId,
   vault,
   onVaultUpdated,
@@ -271,6 +303,7 @@ export function KnowledgeVaultView({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const documents = vault?.documents ?? [];
+  const scopedDocSet = useMemo(() => new Set(scopedDocIds), [scopedDocIds]);
 
   // Select first document by default when documents load
   useEffect(() => {
@@ -302,7 +335,9 @@ export function KnowledgeVaultView({
         if (!cancelled) {
           setActiveDocDetail(detail);
           setActivePageNumber((prev) =>
-            detail.pages.some((p) => p.pageNumber === prev) ? prev : detail.pages[0]?.pageNumber ?? 1,
+            detail.pages.some((p) => p.pageNumber === prev)
+              ? prev
+              : detail.pages[0]?.pageNumber ?? 1,
           );
         }
       })
@@ -449,19 +484,25 @@ export function KnowledgeVaultView({
     }
   };
 
-  const handleJumpToCitation = (docId: string, pageNumber: number) => {
+  const handleJumpToCitation = useCallback((docId: string, pageNumber: number) => {
     setSelectedDocId(docId);
     setActivePageNumber(pageNumber);
     setInspectorTab('ocr');
-  };
+  }, []);
 
   const handleCopyTableCsv = async (tableId: string, headers: string[], rows: string[][]) => {
     const csvCell = (val: string) => `"${String(val ?? '').replace(/"/g, '""')}"`;
-    const csv = [headers.map(csvCell).join(','), ...rows.map((r) => r.map(csvCell).join(','))].join('\n');
+    const csv = [
+      headers.map(csvCell).join(','),
+      ...rows.map((r) => r.map(csvCell).join(',')),
+    ].join('\n');
     try {
       await navigator.clipboard.writeText(csv);
       setCopiedTableId(tableId);
-      window.setTimeout(() => setCopiedTableId((prev) => (prev === tableId ? null : prev)), 1800);
+      window.setTimeout(
+        () => setCopiedTableId((prev) => (prev === tableId ? null : prev)),
+        1800,
+      );
     } catch {
       // Ignore clipboard restriction
     }
@@ -469,7 +510,10 @@ export function KnowledgeVaultView({
 
   const suggestedQuestions = useMemo(() => {
     if (documents.length === 0) return [];
-    if (documents.some((d) => d.id === 'doc-ferc2026') && documents.some((d) => d.id === 'doc-entsoe26')) {
+    if (
+      documents.some((d) => d.id === 'doc-ferc2026') &&
+      documents.some((d) => d.id === 'doc-entsoe26')
+    ) {
       return [
         'Compare US ISO queue waits (PJM, MISO, ERCOT) against European flexible AI connection timelines.',
         'What transformer lead-time bottlenecks and SMR commissioning dates are verified in the filings?',
@@ -501,16 +545,18 @@ export function KnowledgeVaultView({
       <section className="paper-sheet rounded-2xl p-6 sm:p-7 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
           <div className="min-w-0 space-y-1.5">
-            <div className="text-[12px] text-[#6C7486] flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <div className="text-[11.5px] font-mono text-ink-muted flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span>Multimodal OCR · Gemini 4 Hydrogen</span>
               <span aria-hidden="true">·</span>
               <span>Hybrid Vector + BM25 RAG · Gemini Embedding 2</span>
             </div>
-            <h1 className="font-editorial text-[26px] sm:text-[30px] font-medium tracking-[-0.025em] text-[#111317] leading-[1.16]">
+            <h1 className="font-editorial text-[26px] sm:text-[30px] font-medium tracking-[-0.025em] text-ink leading-[1.16]">
               Research Knowledge Vault
             </h1>
-            <p className="text-[13.5px] text-[#525A6A] leading-relaxed max-w-2xl">
-              Upload PDFs, Word reports, Excel sheets, PowerPoint decks, scanned figures, or structured datasets. Every document is OCR-parsed, table-extracted, semantically indexed, and automatically cited during Council research.
+            <p className="text-[13.5px] text-ink-secondary leading-relaxed max-w-2xl">
+              Upload PDFs, Word reports, Excel sheets, PowerPoint decks, scanned figures, or
+              structured datasets. Every document is OCR-parsed, table-extracted, semantically
+              indexed, and automatically cited during Council research.
             </p>
           </div>
 
@@ -526,16 +572,18 @@ export function KnowledgeVaultView({
               className="hidden"
               data-testid="vault-file-input"
             />
-            <button
+            <motion.button
               type="button"
+              whileTap={COUNCIL_MOTION.tactileTap}
               onClick={() => setShowPastePanel((v) => !v)}
               className="btn-subtle inline-flex items-center gap-1.5 px-3.5 py-2 text-[12.5px] font-medium rounded-xl whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
               Paste Data
-            </button>
-            <button
+            </motion.button>
+            <motion.button
               type="button"
+              whileTap={COUNCIL_MOTION.tactileTap}
               onClick={() => fileInputRef.current?.click()}
               disabled={uploadingFiles.length > 0}
               className="btn-ink inline-flex items-center gap-1.5 px-4 py-2 text-[12.5px] font-medium rounded-xl whitespace-nowrap disabled:opacity-50"
@@ -547,38 +595,38 @@ export function KnowledgeVaultView({
                 <Upload className="w-3.5 h-3.5" aria-hidden="true" />
               )}
               {uploadingFiles.length > 0 ? 'Parsing & Indexing…' : 'Upload Files'}
-            </button>
+            </motion.button>
           </div>
         </div>
 
         {/* Clean Unboxed Hairline KPI Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-4 border-t border-[#EEF0F3]">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-4 border-t border-hairline">
           <div>
-            <div className="text-[12px] text-[#6C7486]">Indexed Documents</div>
-            <div className="font-mono tabular-nums text-[22px] font-semibold text-[#111317] mt-0.5">
+            <div className="text-[12px] text-ink-muted">Indexed Documents</div>
+            <div className="font-mono tabular-nums text-[22px] font-semibold text-ink mt-0.5">
               {documents.length}
             </div>
           </div>
           <div>
-            <div className="text-[12px] text-[#6C7486]">OCR Pages Parsed</div>
-            <div className="font-mono tabular-nums text-[22px] font-semibold text-[#111317] mt-0.5">
+            <div className="text-[12px] text-ink-muted">OCR Pages Parsed</div>
+            <div className="font-mono tabular-nums text-[22px] font-semibold text-ink mt-0.5">
               {vault?.totalPages ?? 0}
             </div>
           </div>
           <div>
-            <div className="text-[12px] text-[#6C7486]">Semantic Chunks</div>
-            <div className="font-mono tabular-nums text-[22px] font-semibold text-[#111317] mt-0.5">
+            <div className="text-[12px] text-ink-muted">Semantic Chunks</div>
+            <div className="font-mono tabular-nums text-[22px] font-semibold text-ink mt-0.5">
               {vault?.totalChunks ?? 0}
               {(vault?.totalEmbeddedChunks ?? 0) > 0 && (
-                <span className="text-[12px] font-normal text-[#15803D] ml-1.5">
+                <span className="text-[12px] font-normal text-signal-done ml-1.5">
                   ({vault?.totalEmbeddedChunks} vector)
                 </span>
               )}
             </div>
           </div>
           <div>
-            <div className="text-[12px] text-[#6C7486]">Extracted Tables</div>
-            <div className="font-mono tabular-nums text-[22px] font-semibold text-[#111317] mt-0.5">
+            <div className="text-[12px] text-ink-muted">Extracted Tables</div>
+            <div className="font-mono tabular-nums text-[22px] font-semibold text-ink mt-0.5">
               {vault?.totalTables ?? 0}
             </div>
           </div>
@@ -605,115 +653,167 @@ export function KnowledgeVaultView({
           }}
           className={`rounded-xl border border-dashed px-5 py-4 transition-colors cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
             isDragging
-              ? 'border-[#1D4ED8] bg-[#EFF6FF]/60'
-              : 'border-[#D0D5DD] bg-[#FAFBFD] hover:border-[#111317]/40 hover:bg-white'
+              ? 'border-accent bg-accent-tint/70'
+              : 'border-hairline-strong bg-desk hover:border-ink/40 hover:bg-paper'
           }`}
         >
           <div className="flex items-center gap-3 min-w-0">
-            <Upload className="w-4 h-4 text-[#525A6A] shrink-0" aria-hidden="true" />
+            <Upload className="w-4 h-4 text-ink-secondary shrink-0" aria-hidden="true" />
             <div className="min-w-0">
-              <div className="text-[13px] font-medium text-[#111317]">
+              <div className="text-[13px] font-medium text-ink">
                 {uploadingFiles.length > 0
                   ? `Running Gemini 4 Hydrogen OCR & semantic chunking on ${uploadingFiles.join(', ')}…`
                   : 'Drop research files here or click to browse'}
               </div>
-              <div className="text-[12px] text-[#6C7486]">
-                PDF · DOCX · XLSX · PPTX · PNG/JPG/WEBP · Markdown · CSV · JSON · TXT (up to 25 MB, 5 files per batch)
+              <div className="text-[12px] text-ink-muted">
+                PDF · DOCX · XLSX · PPTX · PNG/JPG/WEBP · Markdown · CSV · JSON · TXT (up to 25 MB,
+                5 files per batch)
               </div>
             </div>
           </div>
           {uploadingFiles.length > 0 && (
-            <Loader2 className="w-4 h-4 text-[#1D4ED8] animate-spin shrink-0" aria-hidden="true" />
+            <Loader2 className="w-4 h-4 text-accent animate-spin shrink-0" aria-hidden="true" />
           )}
         </div>
 
         {/* Feedback Alerts */}
-        {uploadNotice && (
-          <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-[#ECFDF5] border border-[#BBF7D0] text-[12.5px] text-[#166534]">
-            <span>{uploadNotice}</span>
-            <button type="button" onClick={() => setUploadNotice(null)} aria-label="Dismiss notice">
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-        {uploadError && (
-          <div role="alert" className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[12.5px] text-[#991B1B]">
-            <span>{uploadError}</span>
-            <button type="button" onClick={() => setUploadError(null)} aria-label="Dismiss error">
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-
-        {/* Inline Paste Data Form */}
-        {showPastePanel && (
-          <form onSubmit={handlePasteSubmit} className="pt-4 border-t border-[#EEF0F3] space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-[13.5px] font-semibold text-[#111317]">
-                Ingest Pasted Report, CSV Table, or Dataset
-              </h2>
-              <div className="flex items-center gap-1 p-0.5 bg-[#F2F4F7] rounded-lg">
-                {(['markdown', 'csv', 'json', 'text'] as const).map((fmt) => (
-                  <button
-                    key={fmt}
-                    type="button"
-                    onClick={() => setPasteFormat(fmt)}
-                    className={`px-2.5 py-1 text-[11.5px] font-mono rounded-md transition-colors ${
-                      pasteFormat === fmt
-                        ? 'bg-white text-[#111317] font-semibold shadow-xs'
-                        : 'text-[#6C7486] hover:text-[#111317]'
-                    }`}
-                  >
-                    .{fmt === 'markdown' ? 'md' : fmt}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <input
-              type="text"
-              value={pasteTitle}
-              onChange={(e) => setPasteTitle(e.target.value)}
-              placeholder="Document title (e.g. Q2 2026 Substation Capex Benchmarks)"
-              aria-label="Pasted document title"
-              className="w-full bg-[#FAFBFD] focus:bg-white border border-[#E4E7EC] focus:border-[#111317]/40 rounded-xl px-3.5 py-2 text-[13px] text-[#111317] placeholder:text-[#8A92A4] focus:outline-none"
-            />
-            <textarea
-              rows={5}
-              value={pasteContent}
-              onChange={(e) => setPasteContent(e.target.value)}
-              placeholder="Paste raw report excerpts, CSV rows, JSON telemetry, or field interview notes…"
-              aria-label="Pasted document content"
-              className="w-full bg-[#FAFBFD] focus:bg-white border border-[#E4E7EC] focus:border-[#111317]/40 rounded-xl px-3.5 py-2.5 text-[12.5px] font-mono text-[#111317] placeholder:text-[#8A92A4] focus:outline-none leading-relaxed"
-            />
-            <div className="flex items-center justify-end gap-2">
+        <AnimatePresence initial={false}>
+          {uploadNotice && (
+            <motion.div
+              key="upload-notice"
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={COUNCIL_MOTION.springSnappy}
+              className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-done-tint border border-done-border text-[12.5px] text-signal-done"
+            >
+              <span>{uploadNotice}</span>
               <button
                 type="button"
-                onClick={() => setShowPastePanel(false)}
-                className="px-3 py-1.5 text-[12.5px] text-[#6C7486] hover:text-[#111317]"
+                onClick={() => setUploadNotice(null)}
+                aria-label="Dismiss notice"
+                className="hover:opacity-75 transition-opacity"
               >
-                Cancel
+                <X className="w-3.5 h-3.5" />
               </button>
+            </motion.div>
+          )}
+          {uploadError && (
+            <motion.div
+              key="upload-error"
+              role="alert"
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={COUNCIL_MOTION.springSnappy}
+              className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-error-tint border border-error-border text-[12.5px] text-signal-error"
+            >
+              <span>{uploadError}</span>
               <button
-                type="submit"
-                disabled={pasteSubmitting}
-                className="btn-ink inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium rounded-xl disabled:opacity-50"
+                type="button"
+                onClick={() => setUploadError(null)}
+                aria-label="Dismiss error"
+                className="hover:opacity-75 transition-opacity"
               >
-                {pasteSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
-                Index into Vault
+                <X className="w-3.5 h-3.5" />
               </button>
-            </div>
-          </form>
-        )}
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Inline Paste Data Form */}
+        <AnimatePresence initial={false}>
+          {showPastePanel && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={COUNCIL_MOTION.springDrawer}
+              className="overflow-hidden"
+            >
+              <form onSubmit={handlePasteSubmit} className="pt-4 border-t border-hairline space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-[13.5px] font-semibold text-ink">
+                    Ingest Pasted Report, CSV Table, or Dataset
+                  </h2>
+                  <div className="flex items-center gap-0.5 p-0.5 bg-recessed rounded-lg border border-hairline">
+                    {(['markdown', 'csv', 'json', 'text'] as const).map((fmt) => {
+                      const active = pasteFormat === fmt;
+                      return (
+                        <button
+                          key={fmt}
+                          type="button"
+                          onClick={() => setPasteFormat(fmt)}
+                          className={`relative px-2.5 py-1 text-[11.5px] font-mono rounded-md transition-colors ${
+                            active ? 'text-ink font-semibold' : 'text-ink-muted hover:text-ink'
+                          }`}
+                        >
+                          {active && (
+                            <motion.span
+                              layoutId="vault-paste-fmt-pill"
+                              transition={COUNCIL_MOTION.springSnappy}
+                              className="absolute inset-0 rounded-md bg-paper shadow-xs"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="relative z-10">
+                            .{fmt === 'markdown' ? 'md' : fmt}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={pasteTitle}
+                  onChange={(e) => setPasteTitle(e.target.value)}
+                  placeholder="Document title (e.g. Q2 2026 Substation Capex Benchmarks)"
+                  aria-label="Pasted document title"
+                  className="w-full bg-desk focus:bg-paper border border-hairline focus:border-ink/40 rounded-xl px-3.5 py-2 text-[13px] text-ink placeholder:text-ink-faint focus:outline-none transition-colors"
+                />
+                <textarea
+                  rows={5}
+                  value={pasteContent}
+                  onChange={(e) => setPasteContent(e.target.value)}
+                  placeholder="Paste raw report excerpts, CSV rows, JSON telemetry, or field interview notes…"
+                  aria-label="Pasted document content"
+                  className="w-full bg-desk focus:bg-paper border border-hairline focus:border-ink/40 rounded-xl px-3.5 py-2.5 text-[12.5px] font-mono text-ink placeholder:text-ink-faint focus:outline-none leading-relaxed transition-colors"
+                />
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowPastePanel(false)}
+                    className="px-3 py-1.5 text-[12.5px] text-ink-muted hover:text-ink transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  <motion.button
+                    type="submit"
+                    whileTap={COUNCIL_MOTION.tactileTap}
+                    disabled={pasteSubmitting}
+                    className="btn-ink inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium rounded-xl disabled:opacity-50"
+                  >
+                    {pasteSubmitting && (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    )}
+                    Index into Vault
+                  </motion.button>
+                </div>
+              </form>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </section>
 
       {/* Main 2-Column Researcher Split: Left Corpus | Right RAG + OCR + Chunk Inspector */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left 4 Cols: Indexed Document Corpus & RAG Scope Selector */}
         <aside className="lg:col-span-4 paper-sheet rounded-2xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-[#EEF0F3] flex items-center justify-between gap-2">
+          <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between gap-2">
             <div>
-              <h2 className="text-[13.5px] font-semibold text-[#111317]">Document Library</h2>
-              <p className="text-[11.5px] text-[#6C7486]">
+              <h2 className="text-[13.5px] font-semibold text-ink">Document Library</h2>
+              <p className="text-[11.5px] text-ink-muted">
                 {scopedDocIds.length === 0
                   ? 'RAG scoped to all documents'
                   : `RAG scoped to ${scopedDocIds.length} selected`}
@@ -723,7 +823,7 @@ export function KnowledgeVaultView({
               <button
                 type="button"
                 onClick={() => setScopedDocIds([])}
-                className="text-[11.5px] font-medium text-[#1D4ED8] hover:underline"
+                className="text-[11.5px] font-medium text-accent hover:underline"
               >
                 Reset scope
               </button>
@@ -731,23 +831,46 @@ export function KnowledgeVaultView({
           </div>
 
           {documents.length === 0 ? (
-            <div className="p-7 text-center space-y-2.5">
-              <Database className="w-6 h-6 text-[#98A0B2] mx-auto" aria-hidden="true" />
-              <div className="text-[13.5px] font-medium text-[#111317]">No documents indexed yet</div>
-              <p className="text-[12.5px] text-[#6C7486] leading-relaxed">
-                Upload PDFs, spreadsheets, slides, or images to run Gemini OCR and unlock grounded RAG queries.
-              </p>
+            <div className="p-7 text-center space-y-3">
+              <Database className="w-6 h-6 text-ink-faint mx-auto" aria-hidden="true" />
+              <div className="space-y-1">
+                <div className="text-[13.5px] font-medium text-ink">No documents indexed yet</div>
+                <p className="text-[12.5px] text-ink-muted leading-relaxed">
+                  Upload PDFs, spreadsheets, slides, or images to run Gemini OCR and unlock grounded
+                  RAG queries.
+                </p>
+              </div>
+              <div className="flex items-center justify-center gap-2 pt-1">
+                <motion.button
+                  type="button"
+                  whileTap={COUNCIL_MOTION.tactileTap}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="btn-ink inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-lg"
+                >
+                  <Upload className="w-3 h-3" aria-hidden="true" />
+                  Upload
+                </motion.button>
+                <motion.button
+                  type="button"
+                  whileTap={COUNCIL_MOTION.tactileTap}
+                  onClick={() => setShowPastePanel(true)}
+                  className="btn-subtle inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-lg"
+                >
+                  <Plus className="w-3 h-3" aria-hidden="true" />
+                  Paste
+                </motion.button>
+              </div>
             </div>
           ) : (
-            <ul className="divide-y divide-[#EEF0F3]" data-testid="vault-doc-list">
+            <ul className="divide-y divide-hairline" data-testid="vault-doc-list">
               {documents.map((doc) => {
                 const isSelected = selectedDocId === doc.id;
-                const isScoped = scopedDocIds.includes(doc.id);
+                const isScoped = scopedDocSet.has(doc.id);
                 return (
                   <li
                     key={doc.id}
                     className={`px-4 py-3.5 transition-colors ${
-                      isSelected ? 'bg-[#F5F7FB]' : 'hover:bg-[#FAFBFD]'
+                      isSelected ? 'bg-accent-tint/55' : 'hover:bg-desk/70'
                     }`}
                   >
                     <div className="flex items-start gap-2.5">
@@ -757,16 +880,19 @@ export function KnowledgeVaultView({
                         onChange={() => toggleScopeDoc(doc.id)}
                         aria-label={`Scope RAG queries to ${doc.title}`}
                         title="Check to restrict RAG retrieval to specific files"
-                        className="mt-1 rounded border-[#CBD5E1] accent-[#111317] cursor-pointer shrink-0"
+                        className="mt-1 rounded border-hairline-strong accent-ink cursor-pointer shrink-0"
                       />
                       <button
                         type="button"
                         onClick={() => setSelectedDocId(doc.id)}
                         className="flex-1 min-w-0 text-left space-y-1"
                       >
-                        <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-[#6C7486] whitespace-nowrap overflow-hidden">
-                          <DocumentKindIcon kind={doc.kind} className="w-3.5 h-3.5 text-[#525A6A] shrink-0" />
-                          <span className="font-semibold text-[#111317]">{getKindLabel(doc.kind)}</span>
+                        <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-ink-muted whitespace-nowrap overflow-hidden">
+                          <DocumentKindIcon
+                            kind={doc.kind}
+                            className="w-3.5 h-3.5 text-ink-secondary shrink-0"
+                          />
+                          <span className="font-semibold text-ink">{getKindLabel(doc.kind)}</span>
                           <span aria-hidden="true">·</span>
                           <span>{doc.pageCount}p</span>
                           <span aria-hidden="true">·</span>
@@ -774,19 +900,21 @@ export function KnowledgeVaultView({
                         </div>
                         <div
                           className={`text-[13px] font-semibold leading-snug line-clamp-2 ${
-                            isSelected ? 'text-[#1D4ED8]' : 'text-[#111317]'
+                            isSelected ? 'text-accent' : 'text-ink'
                           }`}
                         >
                           {doc.title}
                         </div>
-                        <div className="text-[11px] text-[#6C7486] truncate">
-                          {doc.filename}
-                        </div>
-                        <div className="flex items-center justify-between gap-2 pt-0.5 text-[10.5px] font-mono tabular-nums text-[#6C7486]">
+                        <div className="text-[11px] text-ink-muted truncate">{doc.filename}</div>
+                        <div className="flex items-center justify-between gap-2 pt-0.5 text-[10.5px] font-mono tabular-nums text-ink-muted">
                           <span className="truncate">
                             {doc.chunkCount} chunks · {doc.tableCount} tbl · {doc.metricCount} met
                           </span>
-                          <span className={`shrink-0 ${doc.embeddedChunkCount > 0 ? 'text-[#15803D]' : 'text-[#6C7486]'}`}>
+                          <span
+                            className={`shrink-0 ${
+                              doc.embeddedChunkCount > 0 ? 'text-signal-done' : 'text-ink-muted'
+                            }`}
+                          >
                             {doc.embeddedChunkCount > 0 ? 'Vector' : 'BM25'}
                           </span>
                         </div>
@@ -797,7 +925,7 @@ export function KnowledgeVaultView({
                         disabled={deletingDocId === doc.id}
                         onClick={() => void handleDeleteDoc(doc)}
                         aria-label={`Delete ${doc.title}`}
-                        className="p-1 text-[#98A0B2] hover:text-[#B91C1C] rounded-lg transition-colors shrink-0 disabled:opacity-40"
+                        className="p-1 text-ink-faint hover:text-signal-error rounded-lg transition-colors shrink-0 disabled:opacity-40"
                       >
                         {deletingDocId === doc.id ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -815,48 +943,40 @@ export function KnowledgeVaultView({
 
         {/* Right 8 Cols: Grounded RAG Q&A, OCR Data Reader, and Chunk Index Inspector */}
         <section className="lg:col-span-8 paper-sheet rounded-2xl overflow-hidden min-w-0">
-          {/* Segmented Inspector Sub-Nav */}
-          <div className="px-4 py-2.5 border-b border-[#EEF0F3] flex items-center justify-between gap-2 bg-white">
-            <div className="flex items-center gap-0.5 p-0.5 bg-[#F2F4F7] rounded-xl">
-              <button
-                type="button"
-                onClick={() => setInspectorTab('rag')}
-                data-testid="vault-tab-rag"
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg transition-colors whitespace-nowrap ${
-                  inspectorTab === 'rag'
-                    ? 'bg-white text-[#111317] shadow-xs'
-                    : 'text-[#525A6A] hover:text-[#111317]'
-                }`}
-              >
-                <Search className="w-3.5 h-3.5" aria-hidden="true" />
-                Ask &amp; Retrieve
-              </button>
-              <button
-                type="button"
-                onClick={() => setInspectorTab('ocr')}
-                data-testid="vault-tab-ocr"
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg transition-colors whitespace-nowrap ${
-                  inspectorTab === 'ocr'
-                    ? 'bg-white text-[#111317] shadow-xs'
-                    : 'text-[#525A6A] hover:text-[#111317]'
-                }`}
-              >
-                <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
-                OCR &amp; Data
-              </button>
-              <button
-                type="button"
-                onClick={() => setInspectorTab('chunks')}
-                data-testid="vault-tab-chunks"
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg transition-colors whitespace-nowrap ${
-                  inspectorTab === 'chunks'
-                    ? 'bg-white text-[#111317] shadow-xs'
-                    : 'text-[#525A6A] hover:text-[#111317]'
-                }`}
-              >
-                <Layers className="w-3.5 h-3.5" aria-hidden="true" />
-                Chunks &amp; Index
-              </button>
+          {/* Segmented Inspector Sub-Nav with shared layoutId indicator */}
+          <div className="px-4 py-2.5 border-b border-hairline flex items-center justify-between gap-2 bg-paper">
+            <div className="flex items-center gap-0.5 p-0.5 bg-recessed rounded-xl border border-hairline">
+              {(
+                [
+                  { id: 'rag' as const, label: 'Ask & Retrieve', Icon: Search, testId: 'vault-tab-rag' },
+                  { id: 'ocr' as const, label: 'OCR & Data', Icon: BookOpen, testId: 'vault-tab-ocr' },
+                  { id: 'chunks' as const, label: 'Chunks & Index', Icon: Layers, testId: 'vault-tab-chunks' },
+                ] as const
+              ).map(({ id, label, Icon, testId }) => {
+                const active = inspectorTab === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setInspectorTab(id)}
+                    data-testid={testId}
+                    className={`relative inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg transition-colors whitespace-nowrap ${
+                      active ? 'text-ink' : 'text-ink-secondary hover:text-ink'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="vault-inspector-tab"
+                        transition={COUNCIL_MOTION.springSnappy}
+                        className="absolute inset-0 rounded-lg bg-paper shadow-xs"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <Icon className="w-3.5 h-3.5 relative z-10" aria-hidden="true" />
+                    <span className="relative z-10">{label}</span>
+                  </button>
+                );
+              })}
             </div>
 
             {onAskInCouncilChat && documents.length > 0 && (
@@ -870,7 +990,7 @@ export function KnowledgeVaultView({
                       .join(', ')}) alongside live 2026 web research and cross-verify every key figure.`,
                   )
                 }
-                className="inline-flex items-center gap-1 text-[12px] font-medium text-[#1D4ED8] hover:underline whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 text-[12px] font-medium text-accent hover:text-accent-bright hover:underline whitespace-nowrap shrink-0"
               >
                 <span>Ask Council</span>
                 <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -883,32 +1003,38 @@ export function KnowledgeVaultView({
             <div className="p-6 space-y-6">
               <form onSubmit={(e) => void handleRunQuery(e)} className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1 p-0.5 bg-[#F2F4F7] rounded-lg">
-                    <button
-                      type="button"
-                      onClick={() => setQueryMode('ask')}
-                      className={`px-3 py-1 text-[12px] font-medium rounded-md transition-colors ${
-                        queryMode === 'ask'
-                          ? 'bg-white text-[#111317] shadow-xs'
-                          : 'text-[#6C7486] hover:text-[#111317]'
-                      }`}
-                    >
-                      Cited RAG Q&amp;A
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setQueryMode('search')}
-                      data-testid="vault-mode-search"
-                      className={`px-3 py-1 text-[12px] font-medium rounded-md transition-colors ${
-                        queryMode === 'search'
-                          ? 'bg-white text-[#111317] shadow-xs'
-                          : 'text-[#6C7486] hover:text-[#111317]'
-                      }`}
-                    >
-                      Hybrid Chunk Search
-                    </button>
+                  <div className="flex items-center gap-0.5 p-0.5 bg-recessed rounded-lg border border-hairline">
+                    {(
+                      [
+                        { id: 'ask' as const, label: 'Cited RAG Q&A', testId: 'vault-mode-ask' },
+                        { id: 'search' as const, label: 'Hybrid Chunk Search', testId: 'vault-mode-search' },
+                      ] as const
+                    ).map(({ id, label, testId }) => {
+                      const active = queryMode === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setQueryMode(id)}
+                          data-testid={testId}
+                          className={`relative px-3 py-1 text-[12px] font-medium rounded-md transition-colors ${
+                            active ? 'text-ink' : 'text-ink-muted hover:text-ink'
+                          }`}
+                        >
+                          {active && (
+                            <motion.span
+                              layoutId="vault-query-mode-pill"
+                              transition={COUNCIL_MOTION.springSnappy}
+                              className="absolute inset-0 rounded-md bg-paper shadow-xs"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="relative z-10">{label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
-                  <span className="text-[11.5px] font-mono text-[#6C7486]">
+                  <span className="text-[11.5px] font-mono text-ink-muted">
                     {queryMode === 'ask'
                       ? 'Gemini 4 Hydrogen · Strict passage citations'
                       : 'RRF Fusion (Vector Cosine + BM25)'}
@@ -921,6 +1047,7 @@ export function KnowledgeVaultView({
                   </label>
                   <input
                     id="vault-rag-input"
+                    data-search-input="true"
                     type="text"
                     value={queryText}
                     onChange={(e) => {
@@ -932,10 +1059,11 @@ export function KnowledgeVaultView({
                         ? 'Ask a precise question grounded in your uploaded reports and data…'
                         : 'Search terms, figures, tables, or concepts across all chunks…'
                     }
-                    className="flex-1 bg-[#FAFBFD] focus:bg-white border border-[#E4E7EC] focus:border-[#111317]/40 rounded-xl px-4 py-2.5 text-[13.5px] text-[#111317] placeholder:text-[#8A92A4] focus:outline-none transition-colors"
+                    className="flex-1 bg-desk focus:bg-paper border border-hairline focus:border-ink/40 rounded-xl px-4 py-2.5 text-[13.5px] text-ink placeholder:text-ink-faint focus:outline-none transition-colors"
                   />
-                  <button
+                  <motion.button
                     type="submit"
+                    whileTap={COUNCIL_MOTION.tactileTap}
                     disabled={queryBusy || documents.length === 0}
                     data-testid="vault-query-submit"
                     className="btn-ink inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-[12.5px] font-medium rounded-xl whitespace-nowrap disabled:opacity-50"
@@ -948,11 +1076,11 @@ export function KnowledgeVaultView({
                       <Search className="w-3.5 h-3.5" aria-hidden="true" />
                     )}
                     <span>{queryMode === 'ask' ? 'Ask Vault' : 'Retrieve Chunks'}</span>
-                  </button>
+                  </motion.button>
                 </div>
 
                 {queryError && (
-                  <div role="alert" className="text-[12.5px] text-[#B91C1C]">
+                  <div role="alert" className="text-[12.5px] text-signal-error">
                     {queryError}
                   </div>
                 )}
@@ -964,9 +1092,11 @@ export function KnowledgeVaultView({
                         key={idx}
                         type="button"
                         onClick={() => void handleRunQuery(undefined, sq)}
-                        className="w-full flex items-center gap-2 text-left text-[12px] text-[#525A6A] hover:text-[#1D4ED8] hover:bg-[#F5F7FB] rounded-lg px-2 py-1 transition-colors"
+                        className="w-full flex items-center gap-2 text-left text-[12px] text-ink-secondary hover:text-accent hover:bg-desk rounded-lg px-2 py-1 transition-colors"
                       >
-                        <span className="font-mono text-[10.5px] text-[#98A0B2] shrink-0">0{idx + 1}</span>
+                        <span className="font-mono text-[10.5px] text-ink-faint shrink-0">
+                          0{idx + 1}
+                        </span>
                         <span className="truncate">{sq}</span>
                       </button>
                     ))}
@@ -976,12 +1106,19 @@ export function KnowledgeVaultView({
 
               {/* Results: Cited RAG Answer View */}
               {queryMode === 'ask' && activeAskMessage && (
-                <div className="pt-5 border-t border-[#EEF0F3] space-y-4" data-testid="vault-ask-result">
+                <motion.div
+                  key={activeAskMessage.id}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={COUNCIL_MOTION.springSnappy}
+                  className="pt-5 border-t border-hairline space-y-4"
+                  data-testid="vault-ask-result"
+                >
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <h3 className="font-editorial text-[18px] font-medium text-[#111317] leading-snug">
+                    <h3 className="font-editorial text-[18px] font-medium text-ink leading-snug">
                       {activeAskMessage.question}
                     </h3>
-                    <span className="font-mono tabular-nums text-[11px] text-[#6C7486]">
+                    <span className="font-mono tabular-nums text-[11px] text-ink-muted">
                       {activeAskMessage.model} · {(activeAskMessage.latencyMs / 1000).toFixed(1)}s
                     </span>
                   </div>
@@ -992,16 +1129,16 @@ export function KnowledgeVaultView({
                     onSelectCitation={(cit) => handleJumpToCitation(cit.docId, cit.pageNumber)}
                   />
 
-                  <div className="text-[12px] text-[#525A6A] pt-2 border-t border-[#F2F4F7]">
+                  <div className="text-[12px] text-ink-muted pt-2 border-t border-hairline">
                     {activeAskMessage.groundingSummary}
                   </div>
 
                   {activeAskMessage.citations.length > 0 && (
                     <div className="space-y-2 pt-2">
-                      <div className="text-[12px] font-semibold text-[#111317]">
+                      <div className="text-[12px] font-semibold text-ink">
                         Cited Source Passages ({activeAskMessage.citations.length})
                       </div>
-                      <div className="divide-y divide-[#EEF0F3] border border-[#E4E7EC] rounded-xl bg-[#FAFBFD]">
+                      <div className="divide-y divide-hairline border border-hairline rounded-xl bg-desk">
                         {activeAskMessage.citations.map((cit) => (
                           <div
                             key={`${cit.citationKey}-${cit.chunkId}`}
@@ -1009,25 +1146,34 @@ export function KnowledgeVaultView({
                           >
                             <div className="min-w-0 space-y-1">
                               <div className="flex flex-wrap items-center gap-x-2 text-[11.5px] font-mono tabular-nums">
-                                <span className="font-semibold text-[#1D4ED8]">{cit.citationKey}</span>
-                                <span className="text-[#111317] font-sans font-medium">{cit.docTitle}</span>
-                                <span aria-hidden="true" className="text-[#D0D5DD]">·</span>
-                                <span className="text-[#6C7486]">Page {cit.pageNumber}</span>
-                                <span aria-hidden="true" className="text-[#D0D5DD]">·</span>
-                                <span className="text-[#15803D]">{Math.round(cit.hybridScore * 100)}% match</span>
+                                <span className="font-semibold text-accent">{cit.citationKey}</span>
+                                <span className="text-ink font-sans font-medium">
+                                  {cit.docTitle}
+                                </span>
+                                <span aria-hidden="true" className="text-hairline-strong">
+                                  ·
+                                </span>
+                                <span className="text-ink-muted">Page {cit.pageNumber}</span>
+                                <span aria-hidden="true" className="text-hairline-strong">
+                                  ·
+                                </span>
+                                <span className="text-signal-done">
+                                  {Math.round(cit.hybridScore * 100)}% match
+                                </span>
                               </div>
-                              <p className="text-[12.5px] text-[#4B5563] leading-relaxed">
+                              <p className="text-[12.5px] text-ink-secondary leading-relaxed font-editorial">
                                 “{cit.quote}”
                               </p>
                             </div>
-                            <button
+                            <motion.button
                               type="button"
+                              whileTap={COUNCIL_MOTION.tactileTap}
                               onClick={() => handleJumpToCitation(cit.docId, cit.pageNumber)}
                               className="btn-subtle inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded-lg whitespace-nowrap shrink-0"
                             >
                               Inspect p.{cit.pageNumber}
                               <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
-                            </button>
+                            </motion.button>
                           </div>
                         ))}
                       </div>
@@ -1035,8 +1181,10 @@ export function KnowledgeVaultView({
                   )}
 
                   {historyQueries.length > 1 && (
-                    <div className="pt-3 border-t border-[#EEF0F3] space-y-1.5">
-                      <div className="text-[11.5px] font-medium text-[#6C7486]">Recent Vault Queries</div>
+                    <div className="pt-3 border-t border-hairline space-y-1.5">
+                      <div className="text-[11.5px] font-medium text-ink-muted">
+                        Recent Vault Queries
+                      </div>
                       <div className="flex flex-wrap gap-x-4 gap-y-1 text-[12px]">
                         {historyQueries.slice(0, 5).map((hq) => (
                           <button
@@ -1045,8 +1193,8 @@ export function KnowledgeVaultView({
                             onClick={() => setActiveAskMessage(hq)}
                             className={`transition-colors ${
                               hq.id === activeAskMessage.id
-                                ? 'font-semibold text-[#111317]'
-                                : 'text-[#6C7486] hover:text-[#111317]'
+                                ? 'font-semibold text-ink'
+                                : 'text-ink-muted hover:text-ink'
                             }`}
                           >
                             {hq.question.length > 52 ? `${hq.question.slice(0, 52)}…` : hq.question}
@@ -1055,66 +1203,88 @@ export function KnowledgeVaultView({
                       </div>
                     </div>
                   )}
-                </div>
+                </motion.div>
               )}
 
               {/* Results: Hybrid Chunk Search View */}
               {queryMode === 'search' && searchResults && (
-                <div className="pt-5 border-t border-[#EEF0F3] space-y-3" data-testid="vault-search-results">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#6C7486] font-mono tabular-nums">
+                <motion.div
+                  key={searchResults.query}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={COUNCIL_MOTION.springSnappy}
+                  className="pt-5 border-t border-hairline space-y-3"
+                  data-testid="vault-search-results"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-ink-muted font-mono tabular-nums">
                     <span>
-                      {searchResults.hits.length} passage{searchResults.hits.length === 1 ? '' : 's'} ranked from {searchResults.totalIndexedChunks} chunks
+                      {searchResults.hits.length} passage
+                      {searchResults.hits.length === 1 ? '' : 's'} ranked from{' '}
+                      {searchResults.totalIndexedChunks} chunks
                     </span>
                     <span>
-                      Mode: {searchResults.usedVectorSearch ? 'Hybrid Vector + BM25 (RRF)' : 'BM25 Lexical'}
+                      Mode:{' '}
+                      {searchResults.usedVectorSearch ? 'Hybrid Vector + BM25 (RRF)' : 'BM25 Lexical'}
                     </span>
                   </div>
 
                   {searchResults.hits.length === 0 ? (
-                    <div className="py-8 text-center text-[13px] text-[#6C7486]">
-                      No passages matched “{searchResults.query}”. Try broader technical keywords or reset the document scope.
+                    <div className="py-8 text-center text-[13px] text-ink-muted">
+                      No passages matched “{searchResults.query}”. Try broader technical keywords or
+                      reset the document scope.
                     </div>
                   ) : (
-                    <div className="divide-y divide-[#EEF0F3] border border-[#E4E7EC] rounded-xl overflow-hidden bg-white">
+                    <div className="divide-y divide-hairline border border-hairline rounded-xl overflow-hidden bg-paper">
                       {searchResults.hits.map((hit) => (
-                        <article key={hit.chunkId} className="p-4 space-y-2 hover:bg-[#FAFBFD] transition-colors">
+                        <article
+                          key={hit.chunkId}
+                          className="p-4 space-y-2 hover:bg-desk/70 transition-colors"
+                        >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-x-2 text-[12px]">
-                              <span className="font-mono tabular-nums text-[#8A92A4]">#{hit.rrfRank}</span>
-                              <span className="font-semibold text-[#111317]">{hit.docTitle}</span>
-                              <span aria-hidden="true" className="text-[#D0D5DD]">·</span>
-                              <span className="text-[#525A6A]">{hit.sectionHeading}</span>
-                              <span aria-hidden="true" className="text-[#D0D5DD]">·</span>
-                              <span className="font-mono text-[#6C7486]">Page {hit.pageNumber}</span>
+                              <span className="font-mono tabular-nums text-ink-faint">
+                                #{hit.rrfRank}
+                              </span>
+                              <span className="font-semibold text-ink">{hit.docTitle}</span>
+                              <span aria-hidden="true" className="text-hairline-strong">
+                                ·
+                              </span>
+                              <span className="text-ink-secondary">{hit.sectionHeading}</span>
+                              <span aria-hidden="true" className="text-hairline-strong">
+                                ·
+                              </span>
+                              <span className="font-mono text-ink-muted">
+                                Page {hit.pageNumber}
+                              </span>
                             </div>
                             <button
                               type="button"
                               onClick={() => handleJumpToCitation(hit.docId, hit.pageNumber)}
-                              className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#1D4ED8] hover:underline shrink-0"
+                              className="inline-flex items-center gap-1 text-[11.5px] font-medium text-accent hover:underline shrink-0"
                             >
                               Open OCR p.{hit.pageNumber}
                               <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
                             </button>
                           </div>
 
-                          <p className="text-[13px] text-[#343A46] leading-relaxed">
+                          <p className="text-[13px] text-ink-secondary leading-relaxed">
                             <HighlightedText text={hit.snippet} terms={hit.matchedTerms} />
                           </p>
 
-                          <div className="flex flex-wrap items-center gap-x-3 text-[11px] font-mono tabular-nums text-[#6C7486]">
-                            <span className="text-[#111317] font-semibold">
+                          <div className="flex flex-wrap items-center gap-x-3 text-[11px] font-mono tabular-nums text-ink-muted">
+                            <span className="text-ink font-semibold">
                               RRF {(hit.hybridScore * 100).toFixed(1)}%
                             </span>
                             <span>Vector {(hit.vectorScore * 100).toFixed(1)}%</span>
                             <span>BM25 {(hit.lexicalScore * 100).toFixed(1)}%</span>
                             <span>~{hit.tokenEstimate} tokens</span>
-                            {hit.isTableChunk && <span className="text-[#1D4ED8]">Table chunk</span>}
+                            {hit.isTableChunk && <span className="text-accent">Table chunk</span>}
                           </div>
                         </article>
                       ))}
                     </div>
                   )}
-                </div>
+                </motion.div>
               )}
             </div>
           )}
@@ -1123,21 +1293,38 @@ export function KnowledgeVaultView({
           {inspectorTab === 'ocr' && (
             <div className="p-6 space-y-6" data-testid="vault-ocr-view">
               {loadingDetail ? (
-                <div className="space-y-4 py-4">
-                  <div className="h-6 w-2/3 bg-[#EEF0F3] rounded animate-pulse" />
-                  <div className="h-20 w-full bg-[#F5F6F8] rounded-xl animate-pulse" />
-                  <div className="h-40 w-full bg-[#F5F6F8] rounded-xl animate-pulse" />
+                <div className="py-12 flex flex-col items-center justify-center gap-2.5 text-center">
+                  <Loader2 className="w-5 h-5 text-accent animate-spin" aria-hidden="true" />
+                  <span className="font-mono text-[11.5px] text-ink-muted">
+                    Loading OCR transcript &amp; extracted tables…
+                  </span>
                 </div>
               ) : !activeDocDetail ? (
-                <div className="py-12 text-center text-[13.5px] text-[#6C7486]">
-                  Select a document from the library on the left to inspect its OCR transcription, metrics, and extracted tables.
+                <div className="py-12 text-center space-y-3">
+                  <p className="text-[13.5px] text-ink-muted">
+                    Select a document from the library on the left to inspect its OCR transcription,
+                    metrics, and extracted tables.
+                  </p>
+                  {documents.length === 0 && (
+                    <motion.button
+                      type="button"
+                      whileTap={COUNCIL_MOTION.tactileTap}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="btn-ink inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[12px] font-medium rounded-lg"
+                    >
+                      <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                      Upload First Document
+                    </motion.button>
+                  )}
                 </div>
               ) : (
                 <>
                   {/* Document Header & Abstract */}
-                  <div className="space-y-2.5 pb-5 border-b border-[#EEF0F3]">
-                    <div className="flex flex-wrap items-center gap-x-2 text-[11.5px] font-mono tabular-nums text-[#6C7486]">
-                      <span className="font-semibold text-[#111317]">{getKindLabel(activeDocDetail.kind)}</span>
+                  <div className="space-y-2.5 pb-5 border-b border-hairline">
+                    <div className="flex flex-wrap items-center gap-x-2 text-[11.5px] font-mono tabular-nums text-ink-muted">
+                      <span className="font-semibold text-ink">
+                        {getKindLabel(activeDocDetail.kind)}
+                      </span>
                       <span aria-hidden="true">·</span>
                       <span>{activeDocDetail.filename}</span>
                       <span aria-hidden="true">·</span>
@@ -1145,10 +1332,10 @@ export function KnowledgeVaultView({
                       <span aria-hidden="true">·</span>
                       <span>{activeDocDetail.wordCount.toLocaleString()} words</span>
                     </div>
-                    <h2 className="font-editorial text-[22px] font-medium text-[#111317] leading-snug">
+                    <h2 className="font-editorial text-[22px] font-medium text-ink leading-snug">
                       {activeDocDetail.title}
                     </h2>
-                    <p className="text-[13.5px] text-[#3F4654] leading-relaxed">
+                    <p className="text-[13.5px] text-ink-secondary leading-relaxed">
                       {activeDocDetail.executiveSummary}
                     </p>
                   </div>
@@ -1156,31 +1343,31 @@ export function KnowledgeVaultView({
                   {/* Extracted Key Metrics */}
                   {activeDocDetail.metrics.length > 0 && (
                     <div className="space-y-2.5">
-                      <h3 className="text-[13px] font-semibold text-[#111317]">
+                      <h3 className="text-[13px] font-semibold text-ink">
                         Extracted Quantitative Metrics ({activeDocDetail.metrics.length})
                       </h3>
                       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                         {activeDocDetail.metrics.map((m, idx) => (
                           <div
                             key={idx}
-                            className="rounded-xl border border-[#E4E7EC] bg-[#FAFBFD] px-3.5 py-3 space-y-0.5"
+                            className="rounded-xl border border-hairline bg-desk px-3.5 py-3 space-y-0.5"
                           >
-                            <div className="text-[11.5px] text-[#6C7486] truncate">{m.label}</div>
-                            <div className="font-mono tabular-nums text-[17px] font-semibold text-[#111317]">
+                            <div className="text-[11.5px] text-ink-muted truncate">{m.label}</div>
+                            <div className="font-mono tabular-nums text-[17px] font-semibold text-ink">
                               {m.value}
                               {m.unit ? (
-                                <span className="text-[12px] font-normal text-[#525A6A] ml-1">
+                                <span className="text-[12px] font-normal text-ink-secondary ml-1">
                                   {m.unit}
                                 </span>
                               ) : null}
                             </div>
-                            <div className="text-[11px] text-[#6C7486] flex items-center justify-between gap-2">
+                            <div className="text-[11px] text-ink-muted flex items-center justify-between gap-2">
                               <span className="truncate">{m.context || 'Verified in source'}</span>
                               {m.pageNumber && (
                                 <button
                                   type="button"
                                   onClick={() => setActivePageNumber(m.pageNumber!)}
-                                  className="font-mono text-[#1D4ED8] hover:underline shrink-0"
+                                  className="font-mono text-accent hover:underline shrink-0"
                                 >
                                   p.{m.pageNumber}
                                 </button>
@@ -1195,8 +1382,8 @@ export function KnowledgeVaultView({
                   {/* Key Findings */}
                   {activeDocDetail.keyPoints.length > 0 && (
                     <div className="space-y-2">
-                      <h3 className="text-[13px] font-semibold text-[#111317]">Key Takeaways</h3>
-                      <ul className="space-y-1.5 text-[13px] text-[#343A46] list-disc pl-5 leading-relaxed">
+                      <h3 className="text-[13px] font-semibold text-ink">Key Takeaways</h3>
+                      <ul className="space-y-1.5 text-[13px] text-ink-secondary list-disc pl-5 leading-relaxed">
                         {activeDocDetail.keyPoints.map((kp, i) => (
                           <li key={i}>{kp}</li>
                         ))}
@@ -1207,33 +1394,33 @@ export function KnowledgeVaultView({
                   {/* Extracted Structured Tables */}
                   {activeDocDetail.tables.length > 0 && (
                     <div className="space-y-4">
-                      <h3 className="text-[13px] font-semibold text-[#111317] flex items-center gap-1.5">
-                        <Table2 className="w-4 h-4 text-[#525A6A]" aria-hidden="true" />
+                      <h3 className="text-[13px] font-semibold text-ink flex items-center gap-1.5">
+                        <Table2 className="w-4 h-4 text-ink-secondary" aria-hidden="true" />
                         Extracted Tables ({activeDocDetail.tables.length})
                       </h3>
                       {activeDocDetail.tables.map((tbl) => (
                         <div
                           key={tbl.id}
-                          className="border border-[#E4E7EC] rounded-xl overflow-hidden bg-white"
+                          className="border border-hairline rounded-xl overflow-hidden bg-paper"
                         >
-                          <div className="px-4 py-2.5 bg-[#FAFBFD] border-b border-[#EEF0F3] flex items-center justify-between gap-2">
+                          <div className="px-4 py-2.5 bg-desk border-b border-hairline flex items-center justify-between gap-2">
                             <div className="min-w-0">
-                              <span className="text-[12.5px] font-semibold text-[#111317]">
+                              <span className="text-[12.5px] font-semibold text-ink">
                                 {tbl.title}
                               </span>
-                              <span className="ml-2 font-mono text-[11px] text-[#6C7486]">
+                              <span className="ml-2 font-mono text-[11px] text-ink-muted">
                                 Page {tbl.pageNumber} · {tbl.rows.length} rows
                               </span>
                             </div>
                             <button
                               type="button"
                               onClick={() => void handleCopyTableCsv(tbl.id, tbl.headers, tbl.rows)}
-                              className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#525A6A] hover:text-[#111317] shrink-0"
+                              className="inline-flex items-center gap-1 text-[11.5px] font-medium text-ink-secondary hover:text-ink shrink-0 transition-colors"
                             >
                               {copiedTableId === tbl.id ? (
                                 <>
-                                  <Check className="w-3.5 h-3.5 text-[#15803D]" aria-hidden="true" />
-                                  <span className="text-[#15803D]">Copied CSV</span>
+                                  <Check className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
+                                  <span className="text-signal-done">Copied CSV</span>
                                 </>
                               ) : (
                                 <>
@@ -1246,24 +1433,24 @@ export function KnowledgeVaultView({
                           <div className="overflow-x-auto">
                             <table className="w-full text-left border-collapse text-[12.5px]">
                               <thead>
-                                <tr className="border-b border-[#EEF0F3]">
+                                <tr className="border-b border-hairline">
                                   {tbl.headers.map((h, hi) => (
                                     <th
                                       key={hi}
-                                      className="px-3.5 py-2 font-semibold text-[#111317] whitespace-nowrap"
+                                      className="px-3.5 py-2 font-semibold text-ink whitespace-nowrap"
                                     >
                                       {h}
                                     </th>
                                   ))}
                                 </tr>
                               </thead>
-                              <tbody className="divide-y divide-[#F2F4F7]">
+                              <tbody className="divide-y divide-hairline">
                                 {tbl.rows.slice(0, 40).map((row, ri) => (
-                                  <tr key={ri} className="hover:bg-[#FAFBFD]">
+                                  <tr key={ri} className="hover:bg-desk/70 transition-colors">
                                     {tbl.headers.map((_, ci) => (
                                       <td
                                         key={ci}
-                                        className="px-3.5 py-2 text-[#343A46] font-mono tabular-nums text-[12px]"
+                                        className="px-3.5 py-2 text-ink-secondary font-mono tabular-nums text-[12px]"
                                       >
                                         {row[ci] ?? ''}
                                       </td>
@@ -1279,12 +1466,10 @@ export function KnowledgeVaultView({
                   )}
 
                   {/* Page-by-Page Verbatim OCR Reader */}
-                  <div className="space-y-3 pt-2 border-t border-[#EEF0F3]">
+                  <div className="space-y-3 pt-2 border-t border-hairline">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-[13px] font-semibold text-[#111317] mr-1">
-                          OCR Pages
-                        </span>
+                        <span className="text-[13px] font-semibold text-ink mr-1">OCR Pages</span>
                         {activeDocDetail.pages.map((pg) => (
                           <button
                             key={pg.pageNumber}
@@ -1292,8 +1477,8 @@ export function KnowledgeVaultView({
                             onClick={() => setActivePageNumber(pg.pageNumber)}
                             className={`px-2.5 py-1 rounded-lg font-mono tabular-nums text-[11.5px] transition-colors ${
                               activePage?.pageNumber === pg.pageNumber
-                                ? 'bg-[#111317] text-white font-semibold'
-                                : 'bg-[#F2F4F7] text-[#525A6A] hover:text-[#111317]'
+                                ? 'bg-ink text-paper font-semibold'
+                                : 'bg-recessed text-ink-secondary hover:text-ink'
                             }`}
                           >
                             p.{pg.pageNumber}
@@ -1307,19 +1492,20 @@ export function KnowledgeVaultView({
                         onChange={(e) => setOcrFilter(e.target.value)}
                         placeholder="Highlight term on page…"
                         aria-label="Highlight term in OCR page"
-                        className="w-48 bg-[#FAFBFD] border border-[#E4E7EC] rounded-lg px-2.5 py-1 text-[12px] text-[#111317] placeholder:text-[#8A92A4] focus:outline-none focus:bg-white focus:border-[#111317]/35"
+                        className="w-48 bg-desk border border-hairline rounded-lg px-2.5 py-1 text-[12px] text-ink placeholder:text-ink-faint focus:outline-none focus:bg-paper focus:border-ink/35 transition-colors"
                       />
                     </div>
 
                     {activePage && (
-                      <div className="rounded-xl border border-[#E4E7EC] bg-[#FAFBFD] p-5 space-y-2.5">
-                        <div className="flex items-center justify-between gap-2 text-[11.5px] font-mono tabular-nums text-[#6C7486]">
-                          <span className="font-semibold text-[#111317]">
-                            Page {activePage.pageNumber} · {activePage.heading || activeDocDetail.title}
+                      <div className="rounded-xl border border-hairline bg-desk p-5 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 text-[11.5px] font-mono tabular-nums text-ink-muted">
+                          <span className="font-semibold text-ink">
+                            Page {activePage.pageNumber} ·{' '}
+                            {activePage.heading || activeDocDetail.title}
                           </span>
                           <span>{activePage.wordCount} words</span>
                         </div>
-                        <div className="text-[13px] text-[#262B35] leading-[1.75] whitespace-pre-wrap">
+                        <div className="text-[13px] text-ink-secondary leading-[1.75] whitespace-pre-wrap">
                           <HighlightedText
                             text={activePage.text}
                             terms={ocrFilter.trim() ? ocrFilter.trim().split(/\s+/) : []}
@@ -1337,40 +1523,46 @@ export function KnowledgeVaultView({
           {inspectorTab === 'chunks' && (
             <div className="p-6 space-y-4" data-testid="vault-chunks-view">
               {!activeDocDetail ? (
-                <div className="py-12 text-center text-[13.5px] text-[#6C7486]">
-                  Select a document on the left to audit its semantic chunks and vector embedding index.
+                <div className="py-12 text-center text-[13.5px] text-ink-muted">
+                  Select a document on the left to audit its semantic chunks and vector embedding
+                  index.
                 </div>
               ) : (
                 <>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-[#525A6A]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-ink-secondary">
                     <span>
-                      <strong className="text-[#111317]">{activeDocDetail.title}</strong> ·{' '}
+                      <strong className="text-ink">{activeDocDetail.title}</strong> ·{' '}
                       {activeDocDetail.chunks.length} indexed chunks
                     </span>
-                    <span className="font-mono tabular-nums text-[11.5px] text-[#6C7486]">
-                      {activeDocDetail.embeddedChunkCount}/{activeDocDetail.chunks.length} dense vectors ({activeDocDetail.embeddingModel})
+                    <span className="font-mono tabular-nums text-[11.5px] text-ink-muted">
+                      {activeDocDetail.embeddedChunkCount}/{activeDocDetail.chunks.length} dense
+                      vectors ({activeDocDetail.embeddingModel})
                     </span>
                   </div>
 
-                  <div className="divide-y divide-[#EEF0F3] border border-[#E4E7EC] rounded-xl overflow-hidden bg-white">
+                  <div className="divide-y divide-hairline border border-hairline rounded-xl overflow-hidden bg-paper">
                     {activeDocDetail.chunks.map((chunk) => (
                       <div key={chunk.id} className="p-4 space-y-1.5">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] font-mono tabular-nums">
-                          <div className="flex items-center gap-2 text-[#111317]">
+                          <div className="flex items-center gap-2 text-ink">
                             <span className="font-semibold">{chunk.id}</span>
-                            <span className="text-[#6C7486]">· Page {chunk.pageNumber}</span>
-                            <span className="text-[#525A6A] font-sans font-medium">
+                            <span className="text-ink-muted">· Page {chunk.pageNumber}</span>
+                            <span className="text-ink-secondary font-sans font-medium">
                               · {chunk.sectionHeading}
                             </span>
                           </div>
-                          <div className="flex items-center gap-2.5 text-[#6C7486]">
+                          <div className="flex items-center gap-2.5 text-ink-muted">
                             <span>~{chunk.tokenEstimate} tok</span>
-                            <span className={chunk.hasEmbedding ? 'text-[#15803D]' : 'text-[#6C7486]'}>
+                            <span
+                              className={
+                                chunk.hasEmbedding ? 'text-signal-done' : 'text-ink-muted'
+                              }
+                            >
                               {chunk.hasEmbedding ? `${chunk.embeddingDim}d vector` : 'BM25 lexical'}
                             </span>
                           </div>
                         </div>
-                        <p className="text-[12.5px] text-[#343A46] leading-relaxed whitespace-pre-wrap">
+                        <p className="text-[12.5px] text-ink-secondary leading-relaxed whitespace-pre-wrap">
                           {chunk.text}
                         </p>
                       </div>
@@ -1384,4 +1576,4 @@ export function KnowledgeVaultView({
       </div>
     </div>
   );
-}
+});

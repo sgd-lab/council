@@ -1,19 +1,26 @@
 {
-  "version": 1,
+  "version": 2,
+  "springSnappy": { "type": "spring", "stiffness": 520, "damping": 38, "mass": 0.7 },
+  "springTactile": { "type": "spring", "stiffness": 420, "damping": 30, "mass": 0.8 },
+  "springDrawer": { "type": "spring", "stiffness": 360, "damping": 34, "mass": 0.9 },
+  "easeEditorial": [0.22, 1, 0.36, 1],
+  "staggerFast": 0.032,
+  "pressScale": 0.982,
   "curves": {
-    "arrive": [0.16, 1, 0.3, 1],
+    "arrive": [0.22, 1, 0.36, 1],
     "exit": [0.4, 0, 1, 1],
     "snap": [0.34, 1.56, 0.64, 1]
   },
   "durations": {
-    "arrive": 0.18,
-    "exit": 0.12,
+    "arrive": 0.2,
+    "exit": 0.14,
     "snap": 0.22,
     "squash": 0.24
   },
   "springs": {
-    "tabUnderline": { "type": "spring", "stiffness": 500, "damping": 38, "mass": 0.8 },
-    "drawer": { "type": "spring", "stiffness": 420, "damping": 36, "mass": 0.9 }
+    "tabUnderline": { "type": "spring", "stiffness": 520, "damping": 38, "mass": 0.7 },
+    "drawer": { "type": "spring", "stiffness": 360, "damping": 34, "mass": 0.9 },
+    "tactile": { "type": "spring", "stiffness": 420, "damping": 30, "mass": 0.8 }
   },
   "stagger": {
     "stepSec": 0.022,

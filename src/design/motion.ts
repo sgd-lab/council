@@ -1,6 +1,26 @@
 import motionConfig from './motion.json';
 
+export interface SpringSpec {
+  type: 'spring';
+  stiffness: number;
+  damping: number;
+  mass: number;
+}
+
+export const springSnappy: SpringSpec = motionConfig.springSnappy as SpringSpec;
+export const springTactile: SpringSpec = motionConfig.springTactile as SpringSpec;
+export const springDrawer: SpringSpec = motionConfig.springDrawer as SpringSpec;
+export const easeEditorial = motionConfig.easeEditorial as [number, number, number, number];
+export const staggerFast: number = motionConfig.staggerFast;
+export const pressScale: number = motionConfig.pressScale;
+
 export const COUNCIL_MOTION = {
+  springSnappy,
+  springTactile,
+  springDrawer,
+  easeEditorial,
+  staggerFast,
+  pressScale,
   curves: {
     arrive: motionConfig.curves.arrive as [number, number, number, number],
     exit: motionConfig.curves.exit as [number, number, number, number],
@@ -8,27 +28,44 @@ export const COUNCIL_MOTION = {
   },
   durations: motionConfig.durations,
   springs: {
-    tabUnderline: motionConfig.springs.tabUnderline as {
-      type: 'spring';
-      stiffness: number;
-      damping: number;
-      mass: number;
-    },
-    drawer: motionConfig.springs.drawer as {
-      type: 'spring';
-      stiffness: number;
-      damping: number;
-      mass: number;
-    },
+    tabUnderline: motionConfig.springs.tabUnderline as SpringSpec,
+    drawer: motionConfig.springs.drawer as SpringSpec,
+    tactile: motionConfig.springs.tactile as SpringSpec,
   },
   panelTransition: {
-    initial: { opacity: 0, y: 4 },
+    initial: { opacity: 0, y: 6 },
     animate: { opacity: 1, y: 0 },
-    exit: { opacity: 0, y: -3 },
+    exit: { opacity: 0, y: -4 },
     transition: {
       duration: motionConfig.durations.arrive,
-      ease: motionConfig.curves.arrive as [number, number, number, number],
+      ease: easeEditorial,
     },
+  },
+  viewTransition: {
+    initial: { opacity: 0, y: 6 },
+    animate: { opacity: 1, y: 0 },
+    exit: { opacity: 0, y: -4 },
+    transition: {
+      duration: motionConfig.durations.arrive,
+      ease: easeEditorial,
+    },
+  },
+  messageEnter: {
+    initial: { opacity: 0, y: 8 },
+    animate: { opacity: 1, y: 0 },
+    transition: {
+      duration: 0.22,
+      ease: easeEditorial,
+    },
+  },
+  popoverSpring: {
+    initial: { opacity: 0, y: 6, scale: 0.97 },
+    animate: { opacity: 1, y: 0, scale: 1 },
+    exit: { opacity: 0, y: 4, scale: 0.98 },
+    transition: springSnappy,
+  },
+  tactileTap: {
+    scale: pressScale,
   },
   pieceSquash: {
     scaleX: motionConfig.squash.scaleX,

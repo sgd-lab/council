@@ -109,30 +109,30 @@ function CouncilFigureNodeView({ node }: NodeViewProps) {
       as="figure"
       data-visual-block="council-figure"
       contentEditable={false}
-      className="my-7 select-none overflow-hidden rounded-2xl border border-[#E4E7EC] bg-white not-prose"
+      className="my-7 select-none overflow-hidden rounded-2xl border border-hairline bg-paper shadow-[var(--shadow-paper)] not-prose"
       style={{ fontFamily: 'var(--font-sans)' }}
     >
-      <div className="flex items-center justify-center bg-[#F8F9FB] p-4">
+      <div className="flex items-center justify-center bg-recessed/70 p-4">
         <img
           src={proxiedUrl}
           alt={spec.alt || spec.caption}
           loading="lazy"
           onError={() => setFailed(true)}
-          className="max-h-[380px] w-auto max-w-full rounded-lg border border-[#EEF0F3] bg-white object-contain"
+          className="max-h-[380px] w-auto max-w-full rounded-lg border border-hairline bg-elevated object-contain"
         />
       </div>
-      <figcaption className="flex flex-wrap items-center justify-between gap-3 border-t border-[#EEF0F3] px-5 py-3.5 text-[12px]">
-        <span className="max-w-2xl leading-snug text-[#343A46]">{spec.caption}</span>
+      <figcaption className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline bg-paper px-5 py-3.5 text-[12px]">
+        <span className="max-w-2xl leading-snug text-ink-secondary">{spec.caption}</span>
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {spec.sourceId ? (
             <button
               type="button"
               onClick={() => onInspectEvidence(spec.sourceId!)}
-              className="inline-flex items-center gap-1 rounded-md border border-[#E4E7EC] bg-[#F7F8FA] px-2 py-0.5 text-[11px] font-medium text-[#343A46] hover:border-[#111317]/35"
+              className="inline-flex items-center gap-1 rounded-md border border-hairline bg-recessed px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:border-hairline-strong hover:text-ink transition-colors"
             >
               <SiteLogo url={ev?.url ?? spec.imageUrl} label={domain} size="xs" />
               <span>{domain}</span>
-              <span className="font-mono text-[10px] text-[#8A92A4]">
+              <span className="font-mono text-[10px] text-ink-muted">
                 [{extractCitationOrdinal(spec.sourceId)}]
               </span>
             </button>
@@ -142,7 +142,7 @@ function CouncilFigureNodeView({ node }: NodeViewProps) {
               href={ev?.url ?? spec.imageUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-[11px] text-[#1D4ED8] hover:underline"
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:underline"
             >
               Origin
               <ExternalLink className="h-3 w-3" />

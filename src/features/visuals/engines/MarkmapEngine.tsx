@@ -107,13 +107,20 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
     };
     svgEl.addEventListener('click', handleClick);
 
+    let resizeRaf = 0;
     const ro = new ResizeObserver(() => {
-      void mm.fit();
+      cancelAnimationFrame(resizeRaf);
+      resizeRaf = requestAnimationFrame(() => {
+        if (svgEl.isConnected) {
+          void mm.fit();
+        }
+      });
     });
     ro.observe(svgEl);
 
     return () => {
       window.clearTimeout(fitTimer);
+      cancelAnimationFrame(resizeRaf);
       svgEl.removeEventListener('click', handleClick);
       ro.disconnect();
       mm.destroy();

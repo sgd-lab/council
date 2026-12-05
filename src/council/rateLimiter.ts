@@ -7,6 +7,7 @@ export interface ProviderRatePolicy {
 }
 
 export const DEFAULT_PROVIDER_RATE_POLICIES: Record<ResearchProviderId, ProviderRatePolicy> = {
+  context_dev: { rpm: 30, maxConcurrent: 4, windowMs: 60_000 },
   tinyfish: { rpm: 30, maxConcurrent: 4, windowMs: 60_000 },
   brave: { rpm: 50, maxConcurrent: 4, windowMs: 60_000 },
   tavily: { rpm: 60, maxConcurrent: 6, windowMs: 60_000 },
@@ -347,6 +348,37 @@ export function parseRetryAfterMs(headerValue: string | null | undefined, nowMs 
   const asDate = Date.parse(trimmed);
   if (Number.isFinite(asDate) && asDate > nowMs) {
     return Math.min(120_000, Math.max(1_000, asDate - nowMs));
+  }
+  return 60_000;
+}
+
+/**
+ * Resolves rate-limit cooldown duration from either `Retry-After` or `X-RateLimit-Reset`
+ * (supports Unix epoch seconds, relative seconds, or HTTP-date strings).
+ */
+export function parseRateLimitResetMs(
+  retryAfterHeader: string | null | undefined,
+  rateLimitResetHeader: string | null | undefined,
+  nowMs = Date.now(),
+): number {
+  if (retryAfterHeader && retryAfterHeader.trim()) {
+    return parseRetryAfterMs(retryAfterHeader, nowMs);
+  }
+  if (rateLimitResetHeader && rateLimitResetHeader.trim()) {
+    const trimmed = rateLimitResetHeader.trim();
+    const numeric = Number(trimmed);
+    if (Number.isFinite(numeric) && numeric > 0) {
+      // Distinguish Unix epoch seconds (> 1e9) vs relative delta seconds
+      const deltaMs = numeric > 1_000_000_000 ? Math.round(numeric * 1000 - nowMs) : Math.round(numeric * 1000);
+      if (deltaMs > 0) {
+        return Math.min(120_000, Math.max(1_000, deltaMs));
+      }
+      return 1_000;
+    }
+    const asDate = Date.parse(trimmed);
+    if (Number.isFinite(asDate) && asDate > nowMs) {
+      return Math.min(120_000, Math.max(1_000, asDate - nowMs));
+    }
   }
   return 60_000;
 }

@@ -115,6 +115,7 @@ function extractHostname(url: string): string {
 }
 const ALL_RESEARCH_PROVIDERS: ResearchProviderId[] = [
   'google_search',
+  'context_dev',
   'tavily',
   'perplexity',
   'xai',

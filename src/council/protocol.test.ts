@@ -264,6 +264,7 @@ test('selectAutoProvider routes intent-specifically and falls back to google_sea
 
   const allConfigured = {
     google_search: true,
+    context_dev: true,
     tavily: true,
     perplexity: true,
     xai: true,
@@ -285,6 +286,7 @@ test('selectAutoProvider routes intent-specifically and falls back to google_sea
 
   const onlyGoogle = {
     google_search: true,
+    context_dev: false,
     tavily: false,
     perplexity: false,
     xai: false,

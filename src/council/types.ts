@@ -33,6 +33,7 @@ export type ThinkingLevelOption = 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH
 
 export type ResearchProviderId =
   | 'google_search'
+  | 'context_dev'
   | 'tavily'
   | 'perplexity'
   | 'xai'

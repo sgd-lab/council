@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { TableKit } from '@tiptap/extension-table';
@@ -31,6 +31,7 @@ import {
   type TiptapNodeJSON,
 } from '../council/markdownBridge';
 import { isSafeExternalUrl } from '../council/protocol';
+import { COUNCIL_MOTION } from '../design/motion';
 import {
   EvidenceCitationExtension,
   EvidenceRegistryContext,
@@ -52,13 +53,14 @@ interface RichReportEditorProps {
   activeEvidenceId: string | null;
   fontStyle: 'serif' | 'sans';
   textScale: 'compact' | 'standard' | 'large';
+  hideToolbar?: boolean;
   onChangeMarkdown: (nextMarkdown: string) => void;
   onInspectEvidence: (evId: string) => void;
   onSaveShortcut: () => void;
   editorContainerRef?: React.RefObject<HTMLDivElement | null>;
 }
 
-export function RichReportEditor({
+export const RichReportEditor = memo(function RichReportEditor({
   sessionId,
   revision,
   markdown,
@@ -68,6 +70,7 @@ export function RichReportEditor({
   activeEvidenceId,
   fontStyle,
   textScale,
+  hideToolbar = false,
   onChangeMarkdown,
   onInspectEvidence,
   onSaveShortcut,
@@ -258,181 +261,183 @@ export function RichReportEditor({
     <EvidenceRegistryContext.Provider value={registryValue}>
       <div ref={wrapperRef} className="relative">
         {/* Subtle Contextual Format & Insert Strip inside Paper Header */}
-        <div
-          aria-label="Direct formatting tools"
-          className="mb-6 pb-3 border-b border-[#EEF0F3] flex flex-wrap items-center justify-between gap-2"
-        >
-          <div className="flex flex-wrap items-center gap-0.5">
-            <ToolbarBtn
-              active={editor.isFocused && editor.isActive('heading', { level: 1 })}
-              onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
-              label="Title (H1)"
-            >
-              <Heading1 className="w-3.5 h-3.5" />
-            </ToolbarBtn>
-            <ToolbarBtn
-              active={editor.isFocused && editor.isActive('heading', { level: 2 })}
-              onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
-              label="Section Heading (H2)"
-            >
-              <Heading2 className="w-3.5 h-3.5" />
-            </ToolbarBtn>
-            <ToolbarBtn
-              active={editor.isFocused && editor.isActive('heading', { level: 3 })}
-              onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}
-              label="Subheading (H3)"
-            >
-              <Heading3 className="w-3.5 h-3.5" />
-            </ToolbarBtn>
+        {!hideToolbar && (
+          <div
+            aria-label="Direct formatting tools"
+            className="print-hide mb-6 pb-3 border-b border-hairline flex flex-wrap items-center justify-between gap-2"
+          >
+            <div className="flex flex-wrap items-center gap-0.5">
+              <ToolbarBtn
+                active={editor.isFocused && editor.isActive('heading', { level: 1 })}
+                onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
+                label="Title (H1)"
+              >
+                <Heading1 className="w-3.5 h-3.5" />
+              </ToolbarBtn>
+              <ToolbarBtn
+                active={editor.isFocused && editor.isActive('heading', { level: 2 })}
+                onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+                label="Section Heading (H2)"
+              >
+                <Heading2 className="w-3.5 h-3.5" />
+              </ToolbarBtn>
+              <ToolbarBtn
+                active={editor.isFocused && editor.isActive('heading', { level: 3 })}
+                onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}
+                label="Subheading (H3)"
+              >
+                <Heading3 className="w-3.5 h-3.5" />
+              </ToolbarBtn>
 
-            <span className="w-px h-4 bg-[#E4E7EC] mx-1.5" aria-hidden="true" />
+              <span className="w-px h-4 bg-hairline-strong mx-1.5" aria-hidden="true" />
 
-            <ToolbarBtn
-              active={editor.isFocused && editor.isActive('bold')}
-              onClick={() => editor.chain().focus().toggleBold().run()}
-              label="Bold"
-            >
-              <Bold className="w-3.5 h-3.5" />
-            </ToolbarBtn>
-            <ToolbarBtn
-              active={editor.isFocused && editor.isActive('italic')}
-              onClick={() => editor.chain().focus().toggleItalic().run()}
-              label="Italic"
-            >
-              <Italic className="w-3.5 h-3.5" />
-            </ToolbarBtn>
-            <ToolbarBtn
-              active={editor.isFocused && editor.isActive('code')}
-              onClick={() => editor.chain().focus().toggleCode().run()}
-              label="Inline code"
-            >
-              <Code className="w-3.5 h-3.5" />
-            </ToolbarBtn>
+              <ToolbarBtn
+                active={editor.isFocused && editor.isActive('bold')}
+                onClick={() => editor.chain().focus().toggleBold().run()}
+                label="Bold"
+              >
+                <Bold className="w-3.5 h-3.5" />
+              </ToolbarBtn>
+              <ToolbarBtn
+                active={editor.isFocused && editor.isActive('italic')}
+                onClick={() => editor.chain().focus().toggleItalic().run()}
+                label="Italic"
+              >
+                <Italic className="w-3.5 h-3.5" />
+              </ToolbarBtn>
+              <ToolbarBtn
+                active={editor.isFocused && editor.isActive('code')}
+                onClick={() => editor.chain().focus().toggleCode().run()}
+                label="Inline code"
+              >
+                <Code className="w-3.5 h-3.5" />
+              </ToolbarBtn>
 
-            <span className="w-px h-4 bg-[#E4E7EC] mx-1.5" aria-hidden="true" />
+              <span className="w-px h-4 bg-hairline-strong mx-1.5" aria-hidden="true" />
 
-            <ToolbarBtn
-              active={editor.isFocused && editor.isActive('bulletList')}
-              onClick={() => editor.chain().focus().toggleBulletList().run()}
-              label="Bullet list"
-            >
-              <List className="w-3.5 h-3.5" />
-            </ToolbarBtn>
-            <ToolbarBtn
-              active={editor.isFocused && editor.isActive('orderedList')}
-              onClick={() => editor.chain().focus().toggleOrderedList().run()}
-              label="Numbered list"
-            >
-              <ListOrdered className="w-3.5 h-3.5" />
-            </ToolbarBtn>
-            <ToolbarBtn
-              active={editor.isFocused && editor.isActive('blockquote')}
-              onClick={() => editor.chain().focus().toggleBlockquote().run()}
-              label="Pull quote"
-            >
-              <Quote className="w-3.5 h-3.5" />
-            </ToolbarBtn>
-            <ToolbarBtn
-              active={editor.isFocused && editor.isActive('table')}
-              onClick={() =>
-                editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
-              }
-              label="Insert table"
-            >
-              <Table2 className="w-3.5 h-3.5" />
-            </ToolbarBtn>
+              <ToolbarBtn
+                active={editor.isFocused && editor.isActive('bulletList')}
+                onClick={() => editor.chain().focus().toggleBulletList().run()}
+                label="Bullet list"
+              >
+                <List className="w-3.5 h-3.5" />
+              </ToolbarBtn>
+              <ToolbarBtn
+                active={editor.isFocused && editor.isActive('orderedList')}
+                onClick={() => editor.chain().focus().toggleOrderedList().run()}
+                label="Numbered list"
+              >
+                <ListOrdered className="w-3.5 h-3.5" />
+              </ToolbarBtn>
+              <ToolbarBtn
+                active={editor.isFocused && editor.isActive('blockquote')}
+                onClick={() => editor.chain().focus().toggleBlockquote().run()}
+                label="Pull quote"
+              >
+                <Quote className="w-3.5 h-3.5" />
+              </ToolbarBtn>
+              <ToolbarBtn
+                active={editor.isFocused && editor.isActive('table')}
+                onClick={() =>
+                  editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
+                }
+                label="Insert table"
+              >
+                <Table2 className="w-3.5 h-3.5" />
+              </ToolbarBtn>
 
-            <span className="w-px h-4 bg-[#E4E7EC] mx-1.5" aria-hidden="true" />
+              <span className="w-px h-4 bg-hairline-strong mx-1.5" aria-hidden="true" />
 
-            <ToolbarBtn
-              active={false}
-              disabled={!editor.can().undo()}
-              onClick={() => editor.chain().focus().undo().run()}
-              label="Undo"
-            >
-              <Undo2 className="w-3.5 h-3.5" />
-            </ToolbarBtn>
-            <ToolbarBtn
-              active={false}
-              disabled={!editor.can().redo()}
-              onClick={() => editor.chain().focus().redo().run()}
-              label="Redo"
-            >
-              <Redo2 className="w-3.5 h-3.5" />
-            </ToolbarBtn>
-          </div>
+              <ToolbarBtn
+                active={false}
+                disabled={!editor.can().undo()}
+                onClick={() => editor.chain().focus().undo().run()}
+                label="Undo"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+              </ToolbarBtn>
+              <ToolbarBtn
+                active={false}
+                disabled={!editor.can().redo()}
+                onClick={() => editor.chain().focus().redo().run()}
+                label="Redo"
+              >
+                <Redo2 className="w-3.5 h-3.5" />
+              </ToolbarBtn>
+            </div>
 
-          <div className="flex items-center gap-2">
-            {evidence.length > 0 && (
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setShowCitePicker((v) => !v)}
-                  aria-expanded={showCitePicker}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] font-medium border transition-colors whitespace-nowrap ${
-                    showCitePicker
-                      ? 'bg-[#111317] text-white border-[#111317]'
-                      : 'bg-[#F7F8FA] text-[#343A46] border-[#E4E7EC] hover:bg-white hover:border-[#111317]/25 hover:text-[#111317]'
-                  }`}
-                >
-                  <BookMarked className="w-3.5 h-3.5" aria-hidden="true" />
-                  Cite source
-                </button>
+            <div className="flex items-center gap-2">
+              {evidence.length > 0 && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowCitePicker((v) => !v)}
+                    aria-expanded={showCitePicker}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] font-medium border transition-colors whitespace-nowrap ${
+                      showCitePicker
+                        ? 'bg-ink text-paper border-ink'
+                        : 'bg-recessed text-ink-secondary border-hairline hover:bg-elevated hover:border-hairline-strong hover:text-ink'
+                    }`}
+                  >
+                    <BookMarked className="w-3.5 h-3.5" aria-hidden="true" />
+                    Cite source
+                  </button>
 
-                <AnimatePresence>
-                  {showCitePicker && (
-                    <motion.div
-                      initial={{ opacity: 0, y: -6, scale: 0.98 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, y: -4, scale: 0.98 }}
-                      transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-                      className="absolute right-0 top-9 z-40 w-80 max-h-72 overflow-y-auto popover-surface rounded-xl p-1.5 space-y-0.5"
-                    >
-                      <div className="px-2.5 py-1.5 flex items-center justify-between text-[11px] font-medium text-[#6C7486]">
-                        <span>Insert inline citation at cursor</span>
-                        <button
-                          type="button"
-                          onClick={() => setShowCitePicker(false)}
-                          aria-label="Close citation picker"
-                          className="hover:text-[#111317]"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                      {evidence.map((ev) => {
-                        const label = extractSourceLabel(ev.url, ev.title, ev.provider);
-                        const num = extractCitationOrdinal(ev.id);
-                        return (
+                  <AnimatePresence>
+                    {showCitePicker && (
+                      <motion.div
+                        initial={COUNCIL_MOTION.popoverSpring.initial}
+                        animate={COUNCIL_MOTION.popoverSpring.animate}
+                        exit={COUNCIL_MOTION.popoverSpring.exit}
+                        transition={COUNCIL_MOTION.popoverSpring.transition}
+                        className="absolute right-0 top-9 z-40 w-80 max-h-72 overflow-y-auto popover-surface rounded-xl p-1.5 space-y-0.5"
+                      >
+                        <div className="px-2.5 py-1.5 flex items-center justify-between text-[11px] font-medium text-ink-muted">
+                          <span>Insert inline citation at cursor</span>
                           <button
-                            key={ev.id}
                             type="button"
-                            onClick={() => insertCitation(ev.id)}
-                            className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-[#F5F6F8] transition-colors flex items-start gap-2.5"
+                            onClick={() => setShowCitePicker(false)}
+                            aria-label="Close citation picker"
+                            className="hover:text-ink"
                           >
-                            <span className="font-mono text-[10.5px] tabular-nums px-1.5 py-0.5 rounded bg-[#EEF0F3] text-[#111317] shrink-0 mt-0.5">
-                              {num}
-                            </span>
-                            <div className="min-w-0 flex-1">
-                              <div className="text-[12px] font-medium text-[#111317] line-clamp-1">
-                                {ev.title}
-                              </div>
-                              <div className="text-[11px] text-[#6C7486] truncate">
-                                {label} · {ev.provider}
-                              </div>
-                            </div>
+                            <X className="w-3.5 h-3.5" />
                           </button>
-                        );
-                      })}
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-            )}
-            <span className="hidden sm:inline text-[11px] text-[#8A92A4] whitespace-nowrap">
-              Click any text to edit
-            </span>
+                        </div>
+                        {evidence.map((ev) => {
+                          const label = extractSourceLabel(ev.url, ev.title, ev.provider);
+                          const num = extractCitationOrdinal(ev.id);
+                          return (
+                            <button
+                              key={ev.id}
+                              type="button"
+                              onClick={() => insertCitation(ev.id)}
+                              className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-recessed transition-colors flex items-start gap-2.5"
+                            >
+                              <span className="font-mono text-[10.5px] tabular-nums px-1.5 py-0.5 rounded bg-desk border border-hairline text-ink shrink-0 mt-0.5">
+                                {num}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="text-[12px] font-medium text-ink line-clamp-1">
+                                  {ev.title}
+                                </div>
+                                <div className="text-[11px] text-ink-muted truncate">
+                                  {label} · {ev.provider}
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+              )}
+              <span className="hidden sm:inline text-[11px] text-ink-faint whitespace-nowrap">
+                Click any text to edit
+              </span>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Direct Formatted Publication Canvas */}
         <div
@@ -443,7 +448,7 @@ export function RichReportEditor({
           <EditorContent editor={editor} />
         </div>
 
-        {/* Obsidian Floating Selection Bubble Toolbar */}
+        {/* Inverted Ink Floating Selection Bubble Toolbar */}
         <AnimatePresence>
           {bubbleState.visible && (
             <motion.div
@@ -451,14 +456,14 @@ export function RichReportEditor({
               initial={{ opacity: 0, y: 6, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 4, scale: 0.96 }}
-              transition={{ duration: 0.13, ease: [0.16, 1, 0.3, 1] }}
+              transition={COUNCIL_MOTION.springSnappy}
               style={{
                 position: 'fixed',
                 top: bubbleState.top,
                 left: bubbleState.left,
                 transform: 'translate(-50%, -100%)',
               }}
-              className="z-50 bg-[#111317] text-white rounded-xl px-1.5 py-1 shadow-xl border border-white/10 flex items-center gap-0.5"
+              className="z-50 bg-ink text-paper rounded-xl px-1.5 py-1 shadow-[var(--shadow-popover)] border border-paper/15 flex items-center gap-0.5"
             >
               {showLinkInput ? (
                 <div className="flex items-center gap-1.5 px-1.5 py-0.5">
@@ -477,13 +482,13 @@ export function RichReportEditor({
                     }}
                     placeholder="https://..."
                     autoFocus
-                    className="w-44 bg-white/10 text-white placeholder:text-white/45 text-[12px] px-2 py-1 rounded-md focus:outline-none"
+                    className="w-44 bg-paper/10 text-paper placeholder:text-paper/50 text-[12px] px-2 py-1 rounded-md focus:outline-none"
                   />
                   <button
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={applyLink}
-                    className="px-2 py-1 text-[11.5px] font-medium bg-white text-[#111317] rounded-md"
+                    className="px-2 py-1 text-[11.5px] font-medium bg-paper text-ink rounded-md"
                   >
                     Apply
                   </button>
@@ -511,7 +516,7 @@ export function RichReportEditor({
                   >
                     <Code className="w-3.5 h-3.5" />
                   </BubbleBtn>
-                  <span className="w-px h-4 bg-white/15 mx-0.5" aria-hidden="true" />
+                  <span className="w-px h-4 bg-paper/20 mx-0.5" aria-hidden="true" />
                   <BubbleBtn
                     active={editor.isActive('heading', { level: 2 })}
                     onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
@@ -545,7 +550,7 @@ export function RichReportEditor({
       </div>
     </EvidenceRegistryContext.Provider>
   );
-}
+});
 
 function ToolbarBtn({
   active,
@@ -571,8 +576,8 @@ function ToolbarBtn({
       aria-pressed={active}
       className={`p-1.5 rounded-md transition-colors disabled:opacity-35 ${
         active
-          ? 'bg-[#111317] text-white'
-          : 'text-[#525A6A] hover:text-[#111317] hover:bg-[#F2F4F7]'
+          ? 'bg-ink text-paper'
+          : 'text-ink-secondary hover:text-ink hover:bg-recessed'
       }`}
     >
       {children}
@@ -599,7 +604,7 @@ function BubbleBtn({
       title={label}
       aria-label={label}
       className={`p-1.5 rounded-lg transition-colors ${
-        active ? 'bg-white text-[#111317]' : 'text-white/80 hover:text-white hover:bg-white/12'
+        active ? 'bg-paper text-ink' : 'text-paper/80 hover:text-paper hover:bg-paper/15'
       }`}
     >
       {children}

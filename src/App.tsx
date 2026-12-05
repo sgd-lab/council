@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'motion/react';
-import { ArrowUpRight, MessageSquare, PanelLeftOpen, X } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  ArrowUpRight,
+  BookOpen,
+  Command,
+  MessageSquare,
+  Moon,
+  PanelLeftOpen,
+  Sun,
+  X,
+} from 'lucide-react';
 import type {
   CouncilMember,
   CouncilSession,
@@ -17,28 +26,45 @@ import type {
 import { councilClient } from './council/client';
 import type { VaultWorkspaceState } from './council/ragCore';
 import { normalizeThinkingLevel } from './council/protocol';
+import {
+  applyCouncilTheme,
+  COUNCIL_THEMES,
+  loadSavedTheme,
+  type CouncilTheme,
+} from './design/theme';
+import { COUNCIL_MOTION } from './design/motion';
+import { isEditableTarget, resolveViewShortcut } from './design/keyboard';
 import { CouncilLogo } from './components/CouncilLogo';
 import { ChatPane } from './components/ChatPane';
-import { ReportStudioView, type RightPaneLayoutSize } from './components/ReportStudioView';
+import {
+  ReportStudioView,
+  type ReportSurfaceMode,
+  type RightPaneLayoutSize,
+} from './components/ReportStudioView';
 import { KnowledgeVaultView } from './components/KnowledgeVaultView';
 import { OverviewView } from './components/OverviewView';
 import { BoardView } from './components/BoardView';
 import { ProvidersView } from './components/ProvidersView';
 import { PieceInspectorDrawer } from './components/PieceInspectorDrawer';
 import { SpawnPieceModal } from './components/Modals';
+import { CommandPalette, type CommandPaletteAction } from './components/CommandPalette';
 
 type RightTab = 'report' | 'vault' | 'overview' | 'board' | 'sources';
 
-const RIGHT_TABS: Array<{ id: RightTab; label: string }> = [
-  { id: 'report', label: 'Report' },
-  { id: 'vault', label: 'Vault' },
-  { id: 'overview', label: 'Overview' },
-  { id: 'board', label: 'Board' },
-  { id: 'sources', label: 'Sources' },
+const RIGHT_TABS: Array<{ id: RightTab; label: string; shortcut: string }> = [
+  { id: 'report', label: 'Report', shortcut: '1' },
+  { id: 'vault', label: 'Vault', shortcut: '4' },
+  { id: 'overview', label: 'Overview', shortcut: '5' },
+  { id: 'board', label: 'Board', shortcut: '6' },
+  { id: 'sources', label: 'Sources', shortcut: '7' },
 ];
 
 export default function App() {
+  const [theme, setTheme] = useState<CouncilTheme>(() => loadSavedTheme());
   const [rightTab, setRightTab] = useState<RightTab>('report');
+  const [reportSurfaceMode, setReportSurfaceMode] = useState<ReportSurfaceMode>('document');
+  const [readingMode, setReadingMode] = useState(false);
+  const [commandOpen, setCommandOpen] = useState(false);
   const [mobileFocus, setMobileFocus] = useState<'chat' | 'workspace'>('chat');
 
   const [summaries, setSummaries] = useState<CouncilSummary[]>([]);
@@ -71,12 +97,18 @@ export default function App() {
   const [monitorBusy, setMonitorBusy] = useState(false);
   const [auditBusy, setAuditBusy] = useState(false);
   const [wakeAllBusy, setWakeAllBusy] = useState(false);
+  const [allocateBusy, setAllocateBusy] = useState(false);
   const [vaultState, setVaultState] = useState<VaultWorkspaceState | null>(null);
   const [vaultUploading, setVaultUploading] = useState(false);
   const [bannerNotice, setBannerNotice] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const rightScrollRef = useRef<HTMLDivElement>(null);
+
+  // Apply and persist tactile theme
+  useEffect(() => {
+    applyCouncilTheme(theme);
+  }, [theme]);
 
   const refreshSummaries = useCallback(async () => {
     const res = await councilClient.listCouncils();
@@ -167,7 +199,6 @@ export default function App() {
     const unsubscribe = councilClient.subscribeStream(activeId, (updated) => {
       if (!cancelled) {
         setSession(updated);
-        // Sync updated AI-generated session titles and metadata live into the session switcher
         setSummaries((prev) =>
           prev.map((item) =>
             item.id === updated.id
@@ -222,11 +253,98 @@ export default function App() {
     };
   }, [isDraggingSplit]);
 
-  const handleLayoutSizeChange = (size: RightPaneLayoutSize) => {
+  const handleLayoutSizeChange = useCallback((size: RightPaneLayoutSize) => {
     setLayoutSize(size);
     if (size === 'split') setChatWidthPct(36);
     else if (size === 'wide') setChatWidthPct(28);
-  };
+  }, []);
+
+  const handleSelectSession = useCallback((id: string) => {
+    setIsDraftNewChat(false);
+    setActiveId(id);
+    setHighlightedSeq(null);
+    setRightTab('report');
+  }, []);
+
+  const navigateToTab = useCallback(
+    (tab: RightTab, reportMode?: ReportSurfaceMode) => {
+      if (isDraftNewChat && tab !== 'report' && summaries.length > 0) {
+        setIsDraftNewChat(false);
+        if (!session) {
+          handleSelectSession(summaries[0].id);
+        }
+      }
+      if (tab !== 'report') {
+        setReadingMode(false);
+      }
+      if (reportMode) {
+        setReportSurfaceMode(reportMode);
+      }
+      setRightTab(tab);
+      setMobileFocus('workspace');
+    },
+    [isDraftNewChat, summaries, session, handleSelectSession],
+  );
+
+  // Global Keyboard Choreography: Cmd/Ctrl+K, 1-7 views, / search focus, Esc dismiss
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandOpen((prev) => !prev);
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (commandOpen) {
+          setCommandOpen(false);
+          return;
+        }
+        if (showSpawnModal) {
+          setShowSpawnModal(false);
+          return;
+        }
+        if (inspectedPieceName) {
+          setInspectedPieceName(null);
+          return;
+        }
+        if (readingMode) {
+          setReadingMode(false);
+          return;
+        }
+        return;
+      }
+
+      if (commandOpen || showSpawnModal || e.metaKey || e.ctrlKey || e.altKey) {
+        return;
+      }
+
+      if (isEditableTarget(e.target)) {
+        return;
+      }
+
+      const shortcut = resolveViewShortcut(e.key);
+      if (shortcut) {
+        e.preventDefault();
+        navigateToTab(shortcut.view, shortcut.reportMode);
+        return;
+      }
+
+      if (e.key === '/') {
+        const searchEl = document.querySelector<HTMLInputElement>(
+          '[data-testid="right-workspace-pane"] [data-search-input="true"]',
+        );
+        if (searchEl) {
+          e.preventDefault();
+          searchEl.focus();
+          searchEl.select();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [commandOpen, showSpawnModal, inspectedPieceName, readingMode, navigateToTab]);
 
   const handleModelChange = (model: string) => {
     const nextThinking = normalizeThinkingLevel(model, selectedThinking);
@@ -258,20 +376,15 @@ export default function App() {
     }
   };
 
-  const handleStartNewChat = () => {
+  const handleStartNewChat = useCallback(() => {
+    setReadingMode(false);
     setIsDraftNewChat(true);
     setRightTab('report');
+    setReportSurfaceMode('document');
     setLayoutSize('split');
     setChatWidthPct(40);
     setMobileFocus('chat');
-  };
-
-  const handleSelectSession = (id: string) => {
-    setIsDraftNewChat(false);
-    setActiveId(id);
-    setHighlightedSeq(null);
-    setRightTab('report');
-  };
+  }, []);
 
   const handleSendChatPrompt = async (prompt: string) => {
     setChatSubmitting(true);
@@ -367,16 +480,17 @@ export default function App() {
     await refreshSummaries();
   };
 
-  const handleJumpToSeq = (seq: number) => {
+  const handleJumpToSeq = useCallback((seq: number) => {
+    setReadingMode(false);
     setSelectedChannel('*');
     setHighlightedSeq(seq);
     setRightTab('board');
     setMobileFocus('workspace');
-  };
+  }, []);
 
-  const handleOpenPieceByName = (name: string) => {
+  const handleOpenPieceByName = useCallback((name: string) => {
     setInspectedPieceName(name);
-  };
+  }, []);
 
   const handleSpawnPiece = async (payload: {
     name: string;
@@ -416,7 +530,7 @@ export default function App() {
     setSession(fresh);
   };
 
-  const handleRunMonitorTick = async () => {
+  const handleRunMonitorTick = useCallback(async () => {
     if (!session) return;
     setMonitorBusy(true);
     try {
@@ -427,7 +541,7 @@ export default function App() {
     } finally {
       setMonitorBusy(false);
     }
-  };
+  }, [session]);
 
   const handleUpdateProviderPolicy = async (policy: ProviderRoutingPolicy) => {
     if (!session) return;
@@ -444,11 +558,14 @@ export default function App() {
     setSession(fresh);
   };
 
-  const handleRunTurn = async (name: string) => {
-    if (!session) return;
-    await councilClient.runPieceTurn(session.id, name);
-    setBannerNotice(`Woke ${name} for a live turn.`);
-  };
+  const handleRunTurn = useCallback(
+    async (name: string) => {
+      if (!session) return;
+      await councilClient.runPieceTurn(session.id, name);
+      setBannerNotice(`Woke ${name} for a live turn.`);
+    },
+    [session],
+  );
 
   const handleKillPiece = async (name: string) => {
     if (!session) return;
@@ -458,7 +575,7 @@ export default function App() {
     setBannerNotice(`Retired ${name} permanently.`);
   };
 
-  const handleWakeAllPieces = async () => {
+  const handleWakeAllPieces = useCallback(async () => {
     if (!session) return;
     setWakeAllBusy(true);
     try {
@@ -474,11 +591,9 @@ export default function App() {
     } finally {
       setWakeAllBusy(false);
     }
-  };
+  }, [session]);
 
-  const [allocateBusy, setAllocateBusy] = useState(false);
-
-  const handleAllocateModels = async () => {
+  const handleAllocateModels = useCallback(async () => {
     if (!session) return;
     setAllocateBusy(true);
     try {
@@ -492,9 +607,9 @@ export default function App() {
     } finally {
       setAllocateBusy(false);
     }
-  };
+  }, [session, selectedModel]);
 
-  const handleRunCitationAudit = async () => {
+  const handleRunCitationAudit = useCallback(async () => {
     if (!session) return;
     setAuditBusy(true);
     try {
@@ -508,7 +623,7 @@ export default function App() {
     } finally {
       setAuditBusy(false);
     }
-  };
+  }, [session]);
 
   const handleChatVaultUpload = async (files: File[]) => {
     if (!session || files.length === 0) return;
@@ -531,19 +646,22 @@ export default function App() {
     }
   };
 
-  const inspectedMember: CouncilMember | null =
-    session && inspectedPieceName
-      ? session.members.find((m) => m.name === inspectedPieceName) ?? null
-      : null;
+  const memberByName = useMemo(() => {
+    const map = new Map<string, CouncilMember>();
+    if (session) {
+      for (const m of session.members) map.set(m.name, m);
+    }
+    return map;
+  }, [session]);
+
+  const inspectedMember: CouncilMember | null = inspectedPieceName
+    ? memberByName.get(inspectedPieceName) ?? null
+    : null;
 
   const visibleChatModels = useMemo(() => {
     const flagged = models.filter((m) => m.visibleInChat);
     const list = flagged.length > 0 ? flagged.slice(0, 6) : models.slice(0, 6);
-    if (
-      selectedModel &&
-      list.length > 0 &&
-      !list.some((m) => m.id === selectedModel)
-    ) {
+    if (selectedModel && list.length > 0 && !list.some((m) => m.id === selectedModel)) {
       const activeEntry = models.find((m) => m.id === selectedModel);
       if (activeEntry) {
         return [activeEntry, ...list.slice(0, 5)];
@@ -552,131 +670,397 @@ export default function App() {
     return list;
   }, [models, selectedModel]);
 
-  return (
-    <div className="min-h-screen h-screen flex flex-col bg-[#F5F6F8] text-[#111317] overflow-hidden">
-      {/* Strict 3-Zone Editorial Top Bar */}
-      <header className="h-14 shrink-0 border-b border-[#E4E7EC] bg-white px-4 sm:px-6 flex items-center justify-between gap-8">
-        {/* Zone 1: Single-line Bespoke Architectural Brand Lockup */}
-        <a
-          href="#report"
-          onClick={(e) => {
-            e.preventDefault();
-            setRightTab('report');
-          }}
-          className="inline-flex items-center whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#111317]/30 rounded-md"
-        >
-          <CouncilLogo />
-        </a>
+  const commandActions = useMemo<CommandPaletteAction[]>(() => {
+    const list: CommandPaletteAction[] = [
+      {
+        id: 'view-report',
+        group: 'Views',
+        label: 'Report Studio',
+        hint: 'Editorial manuscript & figures',
+        shortcut: '1',
+        active: rightTab === 'report' && reportSurfaceMode === 'document',
+        onSelect: () => navigateToTab('report', 'document'),
+      },
+      {
+        id: 'view-matrix',
+        group: 'Views',
+        label: 'Extraction Matrix',
+        hint: 'Structured evidence ledger + CSV',
+        shortcut: '2',
+        active: rightTab === 'report' && reportSurfaceMode === 'matrix',
+        onSelect: () => navigateToTab('report', 'matrix'),
+      },
+      {
+        id: 'view-review',
+        group: 'Views',
+        label: 'Peer Review Roundtable',
+        hint: 'Multi-perspective adversarial audit',
+        shortcut: '3',
+        active: rightTab === 'report' && reportSurfaceMode === 'review',
+        onSelect: () => navigateToTab('report', 'review'),
+      },
+      {
+        id: 'view-vault',
+        group: 'Views',
+        label: 'Knowledge Vault',
+        hint: `${vaultState?.documents.length ?? 0} indexed documents`,
+        shortcut: '4',
+        active: rightTab === 'vault',
+        onSelect: () => navigateToTab('vault'),
+      },
+      {
+        id: 'view-overview',
+        group: 'Views',
+        label: 'Overview & Sub-Agent Studio',
+        hint: 'Live map & specialist turns',
+        shortcut: '5',
+        active: rightTab === 'overview',
+        onSelect: () => navigateToTab('overview'),
+      },
+      {
+        id: 'view-board',
+        group: 'Views',
+        label: 'Council Board',
+        hint: session ? `#${session.boardSeq} transmissions` : 'Live message board',
+        shortcut: '6',
+        active: rightTab === 'board',
+        onSelect: () => navigateToTab('board'),
+      },
+      {
+        id: 'view-sources',
+        group: 'Views',
+        label: 'Sources & Model Catalog',
+        hint: `${providers.length} search engines · ${models.length} models`,
+        shortcut: '7',
+        active: rightTab === 'sources',
+        onSelect: () => navigateToTab('sources'),
+      },
+      ...COUNCIL_THEMES.map((t) => ({
+        id: `theme-${t.id}`,
+        group: 'Theme' as const,
+        label: `${t.label} — ${t.folioName}`,
+        swatchColor: t.swatchBg,
+        active: theme === t.id,
+        onSelect: () => setTheme(t.id),
+      })),
+      {
+        id: 'action-new-research',
+        group: 'Actions',
+        label: 'Start New Research Session',
+        hint: 'Clear canvas & launch brief',
+        onSelect: handleStartNewChat,
+      },
+      {
+        id: 'action-reading-mode',
+        group: 'Layout',
+        label: readingMode ? 'Exit Reading Mode' : 'Enter Distraction-Free Reading Mode',
+        hint: 'Full archival paper focus',
+        onSelect: () => {
+          navigateToTab('report', 'document');
+          setReadingMode((r) => !r);
+        },
+      },
+      {
+        id: 'layout-split',
+        group: 'Layout',
+        label: 'Split View (Chat + Workspace)',
+        active: !readingMode && layoutSize === 'split',
+        onSelect: () => {
+          setReadingMode(false);
+          handleLayoutSizeChange('split');
+        },
+      },
+      {
+        id: 'layout-wide',
+        group: 'Layout',
+        label: 'Wide Workspace Layout',
+        active: !readingMode && layoutSize === 'wide',
+        onSelect: () => {
+          setReadingMode(false);
+          handleLayoutSizeChange('wide');
+        },
+      },
+      {
+        id: 'layout-full',
+        group: 'Layout',
+        label: 'Full-Width Workspace Layout',
+        active: !readingMode && layoutSize === 'full',
+        onSelect: () => {
+          setReadingMode(false);
+          handleLayoutSizeChange('full');
+        },
+      },
+    ];
 
-        {/* Zone 2: 4 Clean Single-Line Nav Tabs with Spring Underline */}
-        <nav aria-label="Right workspace views" className="hidden md:flex items-center gap-7 h-full">
+    if (session) {
+      list.push(
+        {
+          id: 'action-wake-all',
+          group: 'Actions',
+          label: 'Wake All Council Pieces',
+          hint: 'Run eligible specialists in parallel',
+          onSelect: () => void handleWakeAllPieces(),
+        },
+        {
+          id: 'action-citation-audit',
+          group: 'Actions',
+          label: 'Run Citation Audit Pass',
+          hint: 'Verify manuscript claims against sources',
+          onSelect: () => void handleRunCitationAudit(),
+        },
+        {
+          id: 'action-spawn-piece',
+          group: 'Actions',
+          label: 'Spawn New Chess Piece',
+          hint: 'Add Scout, Author, Auditor, or Pawn',
+          onSelect: () => setShowSpawnModal(true),
+        },
+        {
+          id: 'action-allocate-models',
+          group: 'Actions',
+          label: 'Auto-Allocate Sub-Agent Models',
+          hint: 'Assign configured models by role',
+          onSelect: () => void handleAllocateModels(),
+        },
+      );
+
+      for (const m of session.members) {
+        list.push({
+          id: `piece-${m.name}`,
+          group: 'Chess Roster',
+          label: m.name,
+          hint: `${m.role} · ${m.model}`,
+          piece: m.chessPiece,
+          pieceState: m.state,
+          onSelect: () => setInspectedPieceName(m.name),
+        });
+      }
+
+      for (const ch of session.channels) {
+        list.push({
+          id: `channel-${ch.name}`,
+          group: 'Channels',
+          label: ch.name,
+          hint: ch.topic || 'Board channel',
+          channel: true,
+          onSelect: () => {
+            setSelectedChannel(ch.name);
+            navigateToTab('board');
+          },
+        });
+      }
+    }
+
+    return list;
+  }, [
+    rightTab,
+    reportSurfaceMode,
+    vaultState?.documents.length,
+    session,
+    providers.length,
+    models.length,
+    theme,
+    readingMode,
+    layoutSize,
+    navigateToTab,
+    handleStartNewChat,
+    handleLayoutSizeChange,
+    handleWakeAllPieces,
+    handleRunCitationAudit,
+    handleAllocateModels,
+  ]);
+
+  const effectiveFullWidth = layoutSize === 'full' || readingMode;
+
+  return (
+    <div className="min-h-screen h-screen flex flex-col bg-desk text-ink overflow-hidden">
+      {/* Strict 3-Zone Tactile Top Bar (hidden in distraction-free Reading Mode) */}
+      {!readingMode && (
+        <header className="h-14 shrink-0 border-b border-hairline bg-paper px-4 sm:px-6 flex items-center justify-between gap-4">
+          {/* Zone 1: Bespoke Brand Lockup */}
+          <a
+            href="#report"
+            onClick={(e) => {
+              e.preventDefault();
+              navigateToTab('report', 'document');
+            }}
+            className="inline-flex items-center whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 rounded-md"
+          >
+            <CouncilLogo />
+          </a>
+
+          {/* Zone 2: Kinetic Tab Bar with Shared-Element layoutId Pill */}
+          <nav
+            aria-label="Right workspace views"
+            className="hidden md:flex items-center gap-1 p-1 rounded-xl bg-desk border border-hairline"
+          >
+            {RIGHT_TABS.map((tab) => {
+              const active = rightTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => navigateToTab(tab.id)}
+                  data-testid={`top-tab-${tab.id}`}
+                  className={`group relative px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 text-[12.5px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    active ? 'text-ink' : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="council-active-tab"
+                      transition={COUNCIL_MOTION.springSnappy}
+                      className="absolute inset-0 rounded-lg bg-elevated border border-hairline-strong shadow-xs"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="relative z-10">{tab.label}</span>
+                  {tab.id === 'vault' && (vaultState?.documents.length ?? 0) > 0 && (
+                    <span className="relative z-10 font-mono tabular-nums text-[10.5px] text-ink-muted">
+                      {vaultState?.documents.length}
+                    </span>
+                  )}
+                  <kbd
+                    className={`relative z-10 kbd-keycap transition-opacity duration-150 ${
+                      active ? 'opacity-70' : 'opacity-0 group-hover:opacity-80'
+                    }`}
+                  >
+                    {tab.shortcut}
+                  </kbd>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Zone 3: Theme Switcher + Command Palette Trigger + Primary Action */}
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Compact 3-Theme Paper Selector */}
+            <div
+              role="group"
+              aria-label="Paper theme"
+              data-testid="theme-switcher"
+              className="hidden sm:inline-flex items-center p-0.5 rounded-lg bg-desk border border-hairline"
+            >
+              {COUNCIL_THEMES.map((t) => {
+                const active = theme === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setTheme(t.id)}
+                    aria-pressed={active}
+                    aria-label={`${t.label} theme (${t.folioName})`}
+                    title={`${t.label} — ${t.folioName}`}
+                    data-testid={`theme-btn-${t.id}`}
+                    className={`relative w-7 h-7 rounded-md inline-flex items-center justify-center transition-colors ${
+                      active ? 'text-ink' : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="theme-active-pill"
+                        transition={COUNCIL_MOTION.springSnappy}
+                        className="absolute inset-0 rounded-md bg-elevated border border-hairline-strong shadow-xs"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="relative z-10 flex items-center justify-center">
+                      {t.id === 'light' ? (
+                        <Sun className="w-3.5 h-3.5" aria-hidden="true" />
+                      ) : t.id === 'sepia' ? (
+                        <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                      ) : (
+                        <Moon className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <motion.button
+              type="button"
+              whileTap={COUNCIL_MOTION.tactileTap}
+              onClick={() => setCommandOpen(true)}
+              aria-label="Open Command Palette"
+              title="Command Palette (⌘K)"
+              data-testid="command-palette-trigger"
+              className="btn-subtle hidden sm:inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg text-[12px] font-medium whitespace-nowrap shrink-0"
+            >
+              <Command className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+              <kbd className="kbd-keycap border-none bg-transparent shadow-none px-0">⌘K</kbd>
+            </motion.button>
+
+            <motion.button
+              type="button"
+              whileTap={COUNCIL_MOTION.tactileTap}
+              onClick={handleStartNewChat}
+              className="btn-ink px-3.5 h-8 text-[12.5px] font-medium rounded-lg whitespace-nowrap shrink-0"
+            >
+              New Research
+            </motion.button>
+          </div>
+        </header>
+      )}
+
+      {/* Compact Mobile Switcher (<lg screens) */}
+      {!readingMode && (
+        <nav
+          aria-label="Mobile workspace navigation"
+          className="lg:hidden shrink-0 border-b border-hairline bg-paper px-3 py-1 flex items-center justify-between gap-1 overflow-x-auto"
+        >
+          <button
+            type="button"
+            onClick={() => setMobileFocus('chat')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium whitespace-nowrap shrink-0 border-b-2 transition-colors ${
+              mobileFocus === 'chat'
+                ? 'border-ink text-ink'
+                : 'border-transparent text-ink-muted'
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+            Chat
+          </button>
           {RIGHT_TABS.map((tab) => {
-            const active = rightTab === tab.id;
+            const active = mobileFocus === 'workspace' && rightTab === tab.id;
             return (
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => {
-                  if (isDraftNewChat && tab.id !== 'report' && summaries.length > 0) {
-                    setIsDraftNewChat(false);
-                    if (!session) {
-                      handleSelectSession(summaries[0].id);
-                    }
-                  }
-                  setRightTab(tab.id);
-                  setMobileFocus('workspace');
-                }}
-                className={`relative h-full inline-flex items-center gap-1.5 text-[13px] font-medium whitespace-nowrap shrink-0 transition-colors ${
-                  active ? 'text-[#111317]' : 'text-[#6C7486] hover:text-[#111317]'
+                onClick={() => navigateToTab(tab.id)}
+                className={`px-2.5 py-1.5 text-[12px] font-medium whitespace-nowrap shrink-0 border-b-2 transition-colors ${
+                  active ? 'border-ink text-ink' : 'border-transparent text-ink-muted'
                 }`}
               >
-                <span>{tab.label}</span>
-                {tab.id === 'vault' && (vaultState?.documents.length ?? 0) > 0 && (
-                  <span className="font-mono tabular-nums text-[11px] text-[#6C7486]">
-                    ({vaultState?.documents.length})
-                  </span>
-                )}
-                {active && (
-                  <motion.span
-                    layoutId="header-tab-underline"
-                    transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                    className="absolute left-0 right-0 bottom-0 h-[2px] bg-[#111317] rounded-full"
-                  />
-                )}
+                {tab.label}
               </button>
             );
           })}
         </nav>
-
-        {/* Zone 3: Single Primary Action */}
-        <button
-          type="button"
-          onClick={handleStartNewChat}
-          className="btn-ink px-4 py-2 text-[12.5px] font-medium rounded-lg whitespace-nowrap shrink-0"
-        >
-          New Research
-        </button>
-      </header>
-
-      {/* Compact Mobile Switcher (<lg screens) */}
-      <nav
-        aria-label="Mobile workspace navigation"
-        className="lg:hidden shrink-0 border-b border-[#E4E7EC] bg-white px-3 py-1 flex items-center justify-between gap-1 overflow-x-auto"
-      >
-        <button
-          type="button"
-          onClick={() => setMobileFocus('chat')}
-          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium whitespace-nowrap shrink-0 border-b-2 transition-colors ${
-            mobileFocus === 'chat'
-              ? 'border-[#111317] text-[#111317]'
-              : 'border-transparent text-[#6C7486]'
-          }`}
-        >
-          <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
-          Chat
-        </button>
-        {RIGHT_TABS.map((tab) => {
-          const active = mobileFocus === 'workspace' && rightTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => {
-                if (isDraftNewChat && tab.id !== 'report' && summaries.length > 0) {
-                  setIsDraftNewChat(false);
-                  if (!session) {
-                    handleSelectSession(summaries[0].id);
-                  }
-                }
-                setRightTab(tab.id);
-                setMobileFocus('workspace');
-              }}
-              className={`px-2.5 py-1.5 text-[12px] font-medium whitespace-nowrap shrink-0 border-b-2 transition-colors ${
-                active
-                  ? 'border-[#111317] text-[#111317]'
-                  : 'border-transparent text-[#6C7486]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-      </nav>
+      )}
 
       {/* Transient Feedback Notice */}
-      {bannerNotice && (
-        <div className="shrink-0 bg-[#111317] text-white px-5 py-2 flex items-center justify-between text-[12px]">
-          <span>{bannerNotice}</span>
-          <button
-            type="button"
-            onClick={() => setBannerNotice(null)}
-            aria-label="Dismiss notice"
-            className="text-white/70 hover:text-white"
+      <AnimatePresence>
+        {bannerNotice && (
+          <motion.div
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={COUNCIL_MOTION.springSnappy}
+            className="shrink-0 bg-ink text-paper px-5 py-2 flex items-center justify-between text-[12px]"
           >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+            <span>{bannerNotice}</span>
+            <button
+              type="button"
+              onClick={() => setBannerNotice(null)}
+              aria-label="Dismiss notice"
+              className="opacity-70 hover:opacity-100 transition-opacity"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Main Split Workspace: Left Chat | Precision Resize Handle | Right Report & Council Views */}
       <div
@@ -686,7 +1070,7 @@ export default function App() {
         }`}
       >
         {/* LEFT SIDE: Calm Editorial Chat Studio */}
-        {layoutSize !== 'full' && (
+        {!effectiveFullWidth && (
           <div
             style={{ ['--chat-w' as string]: `${chatWidthPct}%` }}
             className={`h-full min-w-0 shrink-0 w-full lg:w-[var(--chat-w)] ${
@@ -716,48 +1100,21 @@ export default function App() {
                 onStopRun={handleStopRun}
                 onEditMessage={handleEditMessage}
                 onRetryMessage={handleRetryMessage}
-                onOpenReport={() => {
-                  setRightTab('report');
-                  setMobileFocus('workspace');
-                }}
-                onOpenOverview={() => {
-                  if (isDraftNewChat && summaries.length > 0) {
-                    setIsDraftNewChat(false);
-                    if (!session) {
-                      handleSelectSession(summaries[0].id);
-                    }
-                  }
-                  setRightTab('overview');
-                  setMobileFocus('workspace');
-                }}
-                onOpenBoard={() => {
-                  setRightTab('board');
-                  setMobileFocus('workspace');
-                }}
-                onOpenModelSettings={() => {
-                  setRightTab('sources');
-                  setMobileFocus('workspace');
-                }}
+                onOpenReport={() => navigateToTab('report', 'document')}
+                onOpenOverview={() => navigateToTab('overview')}
+                onOpenBoard={() => navigateToTab('board')}
+                onOpenModelSettings={() => navigateToTab('sources')}
                 vaultDocumentCount={vaultState?.documents.length ?? 0}
                 vaultUploading={vaultUploading}
                 onUploadVaultFiles={handleChatVaultUpload}
-                onOpenVault={() => {
-                  if (isDraftNewChat && summaries.length > 0) {
-                    setIsDraftNewChat(false);
-                    if (!session) {
-                      handleSelectSession(summaries[0].id);
-                    }
-                  }
-                  setRightTab('vault');
-                  setMobileFocus('workspace');
-                }}
+                onOpenVault={() => navigateToTab('vault')}
               />
             </div>
           </div>
         )}
 
         {/* Precision Desktop Resize Handle */}
-        {layoutSize !== 'full' && (
+        {!effectiveFullWidth && (
           <div
             role="separator"
             aria-orientation="vertical"
@@ -776,52 +1133,55 @@ export default function App() {
             }}
             className="hidden lg:flex w-[5px] -mx-[2px] z-20 shrink-0 cursor-col-resize items-center justify-center group focus:outline-none"
           >
-            <span className="w-[1px] h-full bg-[#E4E7EC] group-hover:w-[2px] group-hover:bg-[#111317]/60 group-focus:w-[2px] group-focus:bg-[#111317] transition-all" />
+            <span className="w-[1px] h-full bg-hairline group-hover:w-[2px] group-hover:bg-accent/70 group-focus:w-[2px] group-focus:bg-accent transition-all" />
           </div>
         )}
 
-        {/* RIGHT SIDE: Archival Paper Report Studio + Overview / Board / Sources */}
+        {/* RIGHT SIDE: Tactile Research Surfaces */}
         <main
-          className={`flex-1 min-w-0 h-full flex flex-col bg-[#F5F6F8] relative ${
+          className={`flex-1 min-w-0 h-full flex flex-col bg-desk relative ${
             mobileFocus === 'workspace' ? 'flex' : 'hidden lg:flex'
           }`}
           data-testid="right-workspace-pane"
         >
-          {/* Restore Chat Strip when in Full Focus Mode */}
-          {layoutSize === 'full' && (
-            <div className="hidden lg:flex items-center justify-between px-5 py-1.5 border-b border-[#E4E7EC] bg-white">
+          {/* Restore Chat Strip when in Full Width (non-Reading) Mode */}
+          {layoutSize === 'full' && !readingMode && (
+            <div className="hidden lg:flex items-center justify-between px-5 py-1.5 border-b border-hairline bg-paper">
               <button
                 type="button"
                 onClick={() => handleLayoutSizeChange('split')}
-                className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#111317] hover:text-[#1D4ED8] transition-colors"
+                className="inline-flex items-center gap-1.5 text-[12px] font-medium text-ink hover:text-accent transition-colors"
               >
                 <PanelLeftOpen className="w-3.5 h-3.5" aria-hidden="true" />
                 Show Chat Panel
               </button>
-              <span className="text-[11.5px] text-[#6C7486]">Full-width reading & editing mode</span>
+              <span className="text-[11.5px] text-ink-muted">Full-width workspace mode</span>
             </div>
           )}
 
           {loadError ? (
             <div className="flex-1 flex items-center justify-center px-6">
               <div className="paper-sheet rounded-2xl max-w-md w-full p-8 text-center space-y-2">
-                <h1 className="font-editorial text-[20px] font-medium text-[#111317]">
+                <h1 className="font-editorial text-[20px] font-medium text-ink">
                   Workspace Unavailable
                 </h1>
-                <p className="text-[13.5px] text-[#B91C1C]">{loadError}</p>
+                <p className="text-[13.5px] text-signal-error">{loadError}</p>
               </div>
             </div>
           ) : isDraftNewChat ? (
             <div className="flex-1 flex flex-col items-center justify-center px-8 text-center">
-              <div className="paper-sheet rounded-2xl max-w-lg w-full px-10 py-12 space-y-4">
-                <div className="text-[11.5px] font-mono text-[#6C7486]">
+              <motion.div
+                {...COUNCIL_MOTION.viewTransition}
+                className="paper-sheet rounded-2xl max-w-lg w-full px-10 py-12 space-y-4"
+              >
+                <div className="text-[11px] font-mono uppercase tracking-[0.07em] text-ink-muted">
                   Direct Publication Editor · Grounded Source Dossiers
                 </div>
-                <h2 className="font-editorial text-[26px] font-medium tracking-[-0.02em] text-[#111317] leading-tight">
+                <h2 className="font-editorial text-[26px] font-medium tracking-[-0.02em] text-ink leading-tight">
                   Your report will open here
                 </h2>
-                <p className="text-[13.5px] text-[#525A6A] leading-[1.7]">
-                  Send a topic or multi-topic brief on the left. Once the Council completes live scout research and citation verification, the formatted publication opens directly here—ready to read, click-to-edit, customize, and export as Markdown.
+                <p className="text-[13.5px] text-ink-secondary leading-[1.7]">
+                  Send a topic or multi-topic brief on the left. Once the Council completes live scout research and citation verification, the formatted publication opens directly here—ready to read, edit, inspect citations, and export.
                 </p>
                 {summaries.length > 0 && (
                   <div className="pt-3">
@@ -834,92 +1194,129 @@ export default function App() {
                         Open Latest Report: {summaries[0].title.slice(0, 38)}
                         {summaries[0].title.length > 38 ? '…' : ''}
                       </span>
-                      <ArrowUpRight className="w-3.5 h-3.5 text-[#6C7486]" aria-hidden="true" />
+                      <ArrowUpRight className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
                     </button>
                   </div>
                 )}
-              </div>
+              </motion.div>
             </div>
           ) : !session ? (
             <div className="max-w-3xl mx-auto w-full px-8 py-12">
               <div className="paper-sheet rounded-2xl p-10 space-y-5">
-                <div className="h-4 w-36 bg-[#EEF0F3] rounded animate-pulse" />
-                <div className="h-9 w-4/5 bg-[#EEF0F3] rounded animate-pulse" />
+                <div className="h-4 w-36 bg-recessed rounded" />
+                <div className="h-9 w-4/5 bg-recessed rounded" />
                 <div className="space-y-2.5 pt-4">
-                  <div className="h-3.5 w-full bg-[#F5F6F8] rounded animate-pulse" />
-                  <div className="h-3.5 w-11/12 bg-[#F5F6F8] rounded animate-pulse" />
-                  <div className="h-3.5 w-4/5 bg-[#F5F6F8] rounded animate-pulse" />
+                  <div className="h-3.5 w-full bg-desk rounded" />
+                  <div className="h-3.5 w-11/12 bg-desk rounded" />
+                  <div className="h-3.5 w-4/5 bg-desk rounded" />
                 </div>
               </div>
             </div>
-          ) : rightTab === 'report' ? (
-            <ReportStudioView
-              session={session}
-              layoutSize={layoutSize}
-              onChangeLayoutSize={handleLayoutSizeChange}
-              onSaveReport={handleSaveReport}
-            />
-          ) : rightTab === 'overview' ? (
-            <div className="flex-1 min-h-0 flex flex-col bg-white overflow-hidden">
-              <OverviewView
-                session={session}
-                models={models}
-                vaultDocumentCount={vaultState?.documents.length ?? 0}
-                onJumpToSeq={handleJumpToSeq}
-                onOpenPieceByName={handleOpenPieceByName}
-                onRelayFeedback={handleRelayFeedback}
-                onOpenSpawnModal={() => setShowSpawnModal(true)}
-                onRunMonitorTick={handleRunMonitorTick}
-                onRunPieceTurn={handleRunTurn}
-                onSwitchPieceModel={handleSwitchModel}
-                onSendDirective={handlePostMessage}
-                onWakeAllPieces={handleWakeAllPieces}
-                onRunCitationAudit={handleRunCitationAudit}
-                onAllocateModels={handleAllocateModels}
-                monitorBusy={monitorBusy}
-                auditBusy={auditBusy}
-                wakeAllBusy={wakeAllBusy}
-                allocateBusy={allocateBusy}
-              />
-            </div>
           ) : (
-            <div ref={rightScrollRef} className="flex-1 min-h-0 overflow-y-auto bg-[#F5F6F8]">
-              {rightTab === 'vault' ? (
-                <KnowledgeVaultView
-                  councilId={session.id}
-                  vault={vaultState}
-                  onVaultUpdated={setVaultState}
-                  onAskInCouncilChat={(prompt) => {
-                    void handleSendChatPrompt(prompt);
-                  }}
-                />
-              ) : rightTab === 'board' ? (
-                <BoardView
-                  session={session}
-                  selectedChannel={selectedChannel}
-                  highlightedSeq={highlightedSeq}
-                  onSelectChannel={setSelectedChannel}
-                  onJumpToSeq={handleJumpToSeq}
-                  onOpenPieceByName={handleOpenPieceByName}
-                  onPostMessage={handlePostMessage}
-                  onCreateChannel={handleCreateChannel}
-                />
-              ) : (
-                <ProvidersView
-                  session={session}
-                  providers={providers}
-                  models={models}
-                  catalogMeta={catalogMeta}
-                  catalogRefreshing={catalogRefreshing}
-                  onRefreshCatalog={refreshCatalog}
-                  onUpdateVisibleModels={handleUpdateVisibleModels}
-                  onUpdatePolicy={handleUpdateProviderPolicy}
-                />
-              )}
-            </div>
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={rightTab}
+                initial={COUNCIL_MOTION.viewTransition.initial}
+                animate={COUNCIL_MOTION.viewTransition.animate}
+                exit={COUNCIL_MOTION.viewTransition.exit}
+                transition={COUNCIL_MOTION.viewTransition.transition}
+                className="flex-1 min-h-0 flex flex-col overflow-hidden"
+              >
+                {rightTab === 'report' ? (
+                  <ReportStudioView
+                    session={session}
+                    layoutSize={layoutSize}
+                    onChangeLayoutSize={handleLayoutSizeChange}
+                    onSaveReport={handleSaveReport}
+                    surfaceMode={reportSurfaceMode}
+                    onChangeSurfaceMode={setReportSurfaceMode}
+                    theme={theme}
+                    onChangeTheme={setTheme}
+                    readingMode={readingMode}
+                    onChangeReadingMode={setReadingMode}
+                    onRunCitationAudit={handleRunCitationAudit}
+                    auditBusy={auditBusy}
+                    onOpenOverview={() => navigateToTab('overview')}
+                  />
+                ) : rightTab === 'overview' ? (
+                  <div className="flex-1 min-h-0 flex flex-col bg-paper overflow-hidden">
+                    <OverviewView
+                      session={session}
+                      models={models}
+                      vaultDocumentCount={vaultState?.documents.length ?? 0}
+                      onJumpToSeq={handleJumpToSeq}
+                      onOpenPieceByName={handleOpenPieceByName}
+                      onRelayFeedback={handleRelayFeedback}
+                      onOpenSpawnModal={() => setShowSpawnModal(true)}
+                      onRunMonitorTick={handleRunMonitorTick}
+                      onRunPieceTurn={handleRunTurn}
+                      onSwitchPieceModel={handleSwitchModel}
+                      onSendDirective={handlePostMessage}
+                      onWakeAllPieces={handleWakeAllPieces}
+                      onRunCitationAudit={handleRunCitationAudit}
+                      onAllocateModels={handleAllocateModels}
+                      monitorBusy={monitorBusy}
+                      auditBusy={auditBusy}
+                      wakeAllBusy={wakeAllBusy}
+                      allocateBusy={allocateBusy}
+                    />
+                  </div>
+                ) : rightTab === 'board' ? (
+                  <div className="flex-1 min-h-0 flex overflow-hidden bg-desk">
+                    <BoardView
+                      session={session}
+                      summaries={summaries}
+                      selectedChannel={selectedChannel}
+                      highlightedSeq={highlightedSeq}
+                      onSelectSession={handleSelectSession}
+                      onSelectChannel={setSelectedChannel}
+                      onJumpToSeq={handleJumpToSeq}
+                      onOpenPieceByName={handleOpenPieceByName}
+                      onPostMessage={handlePostMessage}
+                      onCreateChannel={handleCreateChannel}
+                      onOpenSpawnModal={() => setShowSpawnModal(true)}
+                      onRunMonitorTick={handleRunMonitorTick}
+                      onRunPieceTurn={handleRunTurn}
+                      monitorBusy={monitorBusy}
+                    />
+                  </div>
+                ) : (
+                  <div ref={rightScrollRef} className="flex-1 min-h-0 overflow-y-auto bg-desk">
+                    {rightTab === 'vault' ? (
+                      <KnowledgeVaultView
+                        councilId={session.id}
+                        vault={vaultState}
+                        onVaultUpdated={setVaultState}
+                        onAskInCouncilChat={(prompt) => {
+                          void handleSendChatPrompt(prompt);
+                        }}
+                      />
+                    ) : (
+                      <ProvidersView
+                        session={session}
+                        providers={providers}
+                        models={models}
+                        catalogMeta={catalogMeta}
+                        catalogRefreshing={catalogRefreshing}
+                        onRefreshCatalog={refreshCatalog}
+                        onUpdateVisibleModels={handleUpdateVisibleModels}
+                        onUpdatePolicy={handleUpdateProviderPolicy}
+                      />
+                    )}
+                  </div>
+                )}
+              </motion.div>
+            </AnimatePresence>
           )}
         </main>
       </div>
+
+      {/* Command Palette (⌘K / Ctrl+K) */}
+      <CommandPalette
+        open={commandOpen}
+        onClose={() => setCommandOpen(false)}
+        actions={commandActions}
+      />
 
       {/* Piece Inspector Drawer */}
       <PieceInspectorDrawer
@@ -932,7 +1329,7 @@ export default function App() {
         onKillPiece={handleKillPiece}
       />
 
-      {/* Spawn Piece Modal (opened from Overview) */}
+      {/* Spawn Piece Modal */}
       {session && (
         <SpawnPieceModal
           open={showSpawnModal}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowUp,
@@ -31,6 +31,7 @@ import type {
 import { RESEARCH_MODE_PROFILES } from '../council/researchMode';
 import { VAULT_ACCEPT_ATTRIBUTE } from '../council/ragCore';
 import { getSupportedThinkingLevels, normalizeThinkingLevel } from '../council/protocol';
+import { COUNCIL_MOTION } from '../design/motion';
 import { CustomSelect, type SelectOption } from './CustomSelect';
 
 interface ChatPaneProps {
@@ -102,8 +103,17 @@ const THINKING_DESCRIPTIONS: Record<ThinkingLevelOption, string> = {
 };
 
 const PROVIDER_OPTIONS: Array<SelectOption<ProviderRoutingMode>> = [
-  { value: 'auto', label: 'Auto Research Mesh', description: 'Routes web & scholarly queries across active engines' },
+  {
+    value: 'auto',
+    label: 'Auto Research Mesh',
+    description: 'Routes web & scholarly queries across active engines',
+  },
   { value: 'google_search', label: 'Google Search', description: 'Built-in live search grounding' },
+  {
+    value: 'context_dev',
+    label: 'Context.dev (Keyless)',
+    description: 'Zero-key live web search & Markdown scraper',
+  },
   { value: 'openalex', label: 'OpenAlex Scholar', description: 'Free 250M+ works, DOIs & citation graph' },
   { value: 'arxiv', label: 'arXiv Preprints', description: 'Free physics, math, CS & quant-bio preprints' },
   { value: 'pubmed', label: 'PubMed / NCBI', description: 'Free biomedical & clinical peer-reviewed index' },
@@ -122,7 +132,7 @@ function renderInlineChatProse(text: string) {
   return parts.map((part, i) => {
     if (part.startsWith('**') && part.endsWith('**')) {
       return (
-        <strong key={i} className="font-semibold text-[#111317]">
+        <strong key={i} className="font-semibold text-ink">
           {part.slice(2, -2)}
         </strong>
       );
@@ -131,7 +141,7 @@ function renderInlineChatProse(text: string) {
       return (
         <code
           key={i}
-          className="font-mono text-[12px] bg-[#F1F3F6] text-[#111317] px-1.5 py-0.5 rounded"
+          className="font-mono text-[12px] bg-recessed text-ink px-1.5 py-0.5 rounded"
         >
           {part.slice(1, -1)}
         </code>
@@ -139,7 +149,7 @@ function renderInlineChatProse(text: string) {
     }
     if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
       return (
-        <em key={i} className="italic text-[#3F4654]">
+        <em key={i} className="italic text-ink-secondary">
           {part.slice(1, -1)}
         </em>
       );
@@ -148,7 +158,7 @@ function renderInlineChatProse(text: string) {
   });
 }
 
-function TopicPlanCard({ msg }: { msg: ChatMessage }) {
+const TopicPlanCard = memo(function TopicPlanCard({ msg }: { msg: ChatMessage }) {
   const [expanded, setExpanded] = useState(msg.stage !== 'done' && msg.stage !== 'stopped');
   const plan = msg.topicPlan;
   if (!plan && !msg.thinkingSummary) return null;
@@ -160,21 +170,21 @@ function TopicPlanCard({ msg }: { msg: ChatMessage }) {
     msg.stage === 'auditing';
 
   return (
-    <div className="mt-3 rounded-xl border border-[#E4E7EC] bg-[#F8F9FB] overflow-hidden">
+    <div className="mt-3 rounded-xl border border-hairline bg-desk overflow-hidden">
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
         aria-expanded={expanded}
-        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[#F2F4F7]/80 transition-colors"
+        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-recessed/70 transition-colors"
       >
         <div className="flex items-center gap-2 min-w-0">
           <ChevronDown
-            className={`w-3.5 h-3.5 text-[#6C7486] shrink-0 transition-transform duration-150 ${
+            className={`w-3.5 h-3.5 text-ink-muted shrink-0 transition-transform duration-150 ${
               expanded ? 'rotate-0' : '-rotate-90'
             }`}
             aria-hidden="true"
           />
-          <span className="text-[12px] font-medium text-[#111317] truncate">
+          <span className="text-[12px] font-medium text-ink truncate">
             {isRunning
               ? msg.stage === 'planning'
                 ? 'Designing anchored research tracks'
@@ -188,7 +198,7 @@ function TopicPlanCard({ msg }: { msg: ChatMessage }) {
                 : `Research architecture · ${plan?.branches.length ?? 0} tracks explored`}
           </span>
         </div>
-        {isRunning && <Loader2 className="w-3.5 h-3.5 text-[#111317] animate-spin shrink-0" />}
+        {isRunning && <Loader2 className="w-3.5 h-3.5 text-accent animate-spin shrink-0" />}
       </button>
 
       <AnimatePresence initial={false}>
@@ -197,30 +207,30 @@ function TopicPlanCard({ msg }: { msg: ChatMessage }) {
             initial={{ opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: 'auto' }}
             exit={{ opacity: 0, height: 0 }}
-            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            transition={COUNCIL_MOTION.springDrawer}
             className="overflow-hidden"
           >
-            <div className="px-4 pb-3.5 pt-2.5 border-t border-[#E4E7EC] space-y-3 text-[12.5px]">
+            <div className="px-4 pb-3.5 pt-2.5 border-t border-hairline space-y-3 text-[12.5px]">
               {msg.thinkingSummary && (
-                <p className="text-[#525A6A] leading-relaxed">{msg.thinkingSummary}</p>
+                <p className="text-ink-secondary leading-relaxed">{msg.thinkingSummary}</p>
               )}
 
               {plan?.mainThesis && (
-                <div className="py-2.5 border-y border-[#E4E7EC] space-y-0.5">
-                  <div className="text-[11px] font-medium text-[#6C7486]">Main Thesis Anchor</div>
-                  <div className="font-editorial text-[13.5px] text-[#111317] leading-snug">
+                <div className="py-2.5 border-y border-hairline space-y-0.5">
+                  <div className="text-[11px] font-medium text-ink-muted">Main Thesis Anchor</div>
+                  <div className="font-editorial text-[13.5px] text-ink leading-snug">
                     {plan.mainThesis}
                   </div>
                 </div>
               )}
 
               {plan && plan.branches.length > 0 && (
-                <ol className="divide-y divide-[#E4E7EC]/80">
+                <ol className="divide-y divide-hairline">
                   {plan.branches.map((branch, idx) => (
                     <li key={branch.id} className="py-2.5 first:pt-0 last:pb-0 space-y-1">
                       <div className="flex items-baseline justify-between gap-2">
-                        <span className="font-medium text-[#111317]">
-                          <span className="font-mono text-[11px] text-[#8A92A4] mr-1.5 tabular-nums">
+                        <span className="font-medium text-ink">
+                          <span className="font-mono text-[11px] text-ink-faint mr-1.5 tabular-nums">
                             {String(idx + 1).padStart(2, '0')}
                           </span>
                           {branch.topic}
@@ -228,10 +238,10 @@ function TopicPlanCard({ msg }: { msg: ChatMessage }) {
                         <span
                           className={`text-[11px] font-mono tabular-nums shrink-0 ${
                             branch.status === 'synthesized'
-                              ? 'text-[#15803D]'
+                              ? 'text-signal-done'
                               : branch.status === 'researching'
-                                ? 'text-[#1D4ED8]'
-                                : 'text-[#6C7486]'
+                                ? 'text-accent'
+                                : 'text-ink-muted'
                           }`}
                         >
                           {branch.totalRounds && branch.totalRounds > 1
@@ -244,14 +254,14 @@ function TopicPlanCard({ msg }: { msg: ChatMessage }) {
                               : 'Queued'}
                         </span>
                       </div>
-                      <div className="text-[11.5px] text-[#6C7486] pl-5">
+                      <div className="text-[11.5px] text-ink-muted pl-5">
                         {branch.subtopics.join(' · ')}
                       </div>
                       {branch.researchQuestions && branch.researchQuestions.length > 0 && (
-                        <ul className="pl-5 pt-1 space-y-0.5 text-[11.5px] text-[#525A6A]">
+                        <ul className="pl-5 pt-1 space-y-0.5 text-[11.5px] text-ink-secondary">
                           {branch.researchQuestions.map((question, qIdx) => (
                             <li key={qIdx} className="leading-snug flex items-baseline gap-1.5">
-                              <span className="font-mono text-[10px] text-[#8A92A4] shrink-0 tabular-nums">
+                              <span className="font-mono text-[10px] text-ink-faint shrink-0 tabular-nums">
                                 Q{qIdx + 1}
                               </span>
                               <span>{question}</span>
@@ -269,9 +279,9 @@ function TopicPlanCard({ msg }: { msg: ChatMessage }) {
       </AnimatePresence>
     </div>
   );
-}
+});
 
-export function ChatPane({
+export const ChatPane = memo(function ChatPane({
   session,
   isDraftNewChat,
   summaries,
@@ -316,7 +326,8 @@ export function ChatPane({
   const feedEndRef = useRef<HTMLDivElement>(null);
   const chatFileInputRef = useRef<HTMLInputElement>(null);
 
-  const activeModelObj = models.find((m) => m.id === selectedModel);
+  const modelsById = useMemo(() => new Map(models.map((m) => [m.id, m])), [models]);
+  const activeModelObj = modelsById.get(selectedModel);
   const supportedLevels =
     activeModelObj?.supportedThinkingLevels ?? getSupportedThinkingLevels(selectedModel);
   const activeThinking = normalizeThinkingLevel(selectedModel, selectedThinking);
@@ -353,7 +364,11 @@ export function ChatPane({
 
   const sessionOptions = useMemo<Array<SelectOption<string>>>(() => {
     const base: Array<SelectOption<string>> = [
-      { value: '__new__', label: 'New Research Chat', description: 'Start a fresh multi-topic inquiry' },
+      {
+        value: '__new__',
+        label: 'New Research Chat',
+        description: 'Start a fresh multi-topic inquiry',
+      },
     ];
     for (const s of summaries) {
       base.push({
@@ -499,12 +514,9 @@ export function ChatPane({
   const catalogTotal = totalModelCount ?? models.length;
 
   return (
-    <section
-      aria-label="Research chat"
-      className="h-full flex flex-col bg-white min-w-0"
-    >
+    <section aria-label="Research chat" className="h-full flex flex-col bg-paper min-w-0">
       {/* Clean Session Switcher Bar */}
-      <div className="h-12 shrink-0 border-b border-[#E4E7EC] px-4 flex items-center justify-between gap-2 bg-white">
+      <div className="h-12 shrink-0 border-b border-hairline px-4 flex items-center justify-between gap-2 bg-paper">
         <CustomSelect
           id="session-select"
           ariaLabel="Switch research session"
@@ -517,14 +529,15 @@ export function ChatPane({
           }}
         />
 
-        <button
+        <motion.button
           type="button"
+          whileTap={COUNCIL_MOTION.tactileTap}
           onClick={onStartNewChat}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px] font-medium text-[#525A6A] hover:text-[#111317] hover:bg-[#F2F4F7] rounded-lg transition-colors whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px] font-medium text-ink-secondary hover:text-ink hover:bg-recessed rounded-lg transition-colors whitespace-nowrap shrink-0"
         >
           <Plus className="w-3.5 h-3.5" aria-hidden="true" />
           New
-        </button>
+        </motion.button>
       </div>
 
       {/* Scrollable Chat Stream */}
@@ -532,19 +545,21 @@ export function ChatPane({
         {messages.length === 0 ? (
           <div className="h-full flex flex-col justify-center max-w-md mx-auto py-4 space-y-8">
             <div className="space-y-2.5">
-              <h1 className="font-editorial text-[28px] sm:text-[32px] font-medium tracking-[-0.025em] text-[#111317] leading-[1.15]">
+              <h1 className="font-editorial text-[28px] sm:text-[32px] font-medium tracking-[-0.025em] text-ink leading-[1.15]">
                 What should the Council investigate?
               </h1>
-              <p className="text-[13.5px] text-[#525A6A] leading-[1.65]">
-                Select your Gemini model and thinking depth below, then describe one topic or several connected threads. Scouts research every angle without losing your core thesis and compile a directly editable report on the right.
+              <p className="text-[13.5px] text-ink-secondary leading-[1.65]">
+                Select your Gemini model and thinking depth below, then describe one topic or
+                several connected threads. Scouts research every angle without losing your core
+                thesis and compile a directly editable report on the right.
               </p>
             </div>
 
             <div className="space-y-1">
-              <div className="text-[11.5px] font-medium text-[#6C7486] pb-1.5">
+              <div className="text-[11.5px] font-medium text-ink-muted pb-1.5">
                 Suggested multi-topic briefs
               </div>
-              <div className="divide-y divide-[#EEF0F3] border-y border-[#EEF0F3]">
+              <div className="divide-y divide-hairline border-y border-hairline">
                 {STARTER_PROMPTS.map((item) => (
                   <button
                     key={item.label}
@@ -553,22 +568,20 @@ export function ChatPane({
                       setDraft(item.prompt);
                       setFormError(null);
                     }}
-                    className="w-full text-left py-3.5 px-2 -mx-2 rounded-xl hover:bg-[#F7F8FA] transition-colors group flex items-start gap-3.5"
+                    className="w-full text-left py-3.5 px-2 -mx-2 rounded-xl hover:bg-desk transition-colors group flex items-start gap-3.5"
                   >
-                    <span className="font-mono text-[11px] tabular-nums text-[#8A92A4] pt-0.5 shrink-0">
+                    <span className="font-mono text-[11px] tabular-nums text-ink-faint pt-0.5 shrink-0">
                       {item.index}
                     </span>
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[13px] font-semibold text-[#111317]">
-                          {item.label}
-                        </span>
+                        <span className="text-[13px] font-semibold text-ink">{item.label}</span>
                         <ArrowUpRight
-                          className="w-3.5 h-3.5 text-[#98A0B2] group-hover:text-[#111317] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all shrink-0"
+                          className="w-3.5 h-3.5 text-ink-faint group-hover:text-ink group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all shrink-0"
                           aria-hidden="true"
                         />
                       </div>
-                      <p className="text-[12px] text-[#525A6A] line-clamp-2 leading-relaxed">
+                      <p className="text-[12px] text-ink-secondary line-clamp-2 leading-relaxed">
                         {item.prompt}
                       </p>
                     </div>
@@ -594,14 +607,16 @@ export function ChatPane({
                   key={msg.id}
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                  transition={COUNCIL_MOTION.springSnappy}
                 >
                   {msg.role === 'user' ? (
-                    <div className="rounded-2xl bg-[#F5F6F8] border border-[#E4E7EC]/90 px-4 py-3.5 space-y-2">
-                      <div className="flex items-center justify-between gap-2 text-[11px] text-[#6C7486]">
-                        <span className="font-semibold text-[#111317]">You</span>
+                    <div className="rounded-2xl bg-desk border border-hairline px-4 py-3.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-ink-muted">
+                        <span className="font-semibold text-ink">You</span>
                         <span className="font-mono tabular-nums truncate">
-                          {msg.researchMode ? `${RESEARCH_MODE_PROFILES[msg.researchMode].label} · ` : ''}
+                          {msg.researchMode
+                            ? `${RESEARCH_MODE_PROFILES[msg.researchMode].label} · `
+                            : ''}
                           {msg.model ?? selectedModel}
                           {msg.thinkingLevel ? ` · ${THINKING_LABELS[msg.thinkingLevel]}` : ''}
                         </span>
@@ -626,10 +641,10 @@ export function ChatPane({
                               }
                             }}
                             autoFocus
-                            className="w-full resize-y rounded-xl border border-[#111317]/25 bg-white px-3 py-2 text-[13px] text-[#111317] leading-relaxed focus:outline-none focus:border-[#111317]"
+                            className="w-full resize-y rounded-xl border border-hairline-strong bg-paper px-3 py-2 text-[13px] text-ink leading-relaxed focus:outline-none focus:border-ink"
                           />
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] text-[#6C7486]">
+                            <span className="text-[11px] text-ink-muted">
                               {isOrchestrating
                                 ? 'Saving will stop the current run and restart with this prompt.'
                                 : 'Resending updates the Council from this turn.'}
@@ -638,39 +653,40 @@ export function ChatPane({
                               <button
                                 type="button"
                                 onClick={handleCancelEdit}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11.5px] font-medium text-[#525A6A] hover:text-[#111317] hover:bg-[#E4E7EC]/60 rounded-lg transition-colors"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11.5px] font-medium text-ink-secondary hover:text-ink hover:bg-recessed rounded-lg transition-colors"
                               >
                                 <X className="w-3 h-3" aria-hidden="true" />
                                 Cancel
                               </button>
-                              <button
+                              <motion.button
                                 type="button"
+                                whileTap={COUNCIL_MOTION.tactileTap}
                                 disabled={isBusyThis}
                                 onClick={() => void handleSaveEdit(msg.id)}
                                 className="btn-ink inline-flex items-center gap-1 px-3 py-1.5 text-[11.5px] font-medium rounded-lg disabled:opacity-50"
                               >
                                 <ArrowUp className="w-3 h-3" aria-hidden="true" />
                                 Save &amp; Resend
-                              </button>
+                              </motion.button>
                             </div>
                           </div>
                         </div>
                       ) : (
                         <>
-                          <p className="text-[13.5px] text-[#111317] leading-[1.65] whitespace-pre-wrap">
+                          <p className="text-[13.5px] text-ink leading-[1.65] whitespace-pre-wrap">
                             {msg.text}
                           </p>
-                          <div className="pt-1 flex items-center gap-3 text-[11.5px] text-[#6C7486]">
+                          <div className="pt-1 flex items-center gap-3 text-[11.5px] text-ink-muted">
                             <button
                               type="button"
                               onClick={() => void handleCopyMessage(msg)}
                               aria-label="Copy message"
-                              className="inline-flex items-center gap-1 hover:text-[#111317] transition-colors"
+                              className="inline-flex items-center gap-1 hover:text-ink transition-colors"
                             >
                               {isCopiedThis ? (
                                 <>
-                                  <Check className="w-3 h-3 text-[#15803D]" aria-hidden="true" />
-                                  <span className="text-[#15803D] font-medium">Copied</span>
+                                  <Check className="w-3 h-3 text-signal-done" aria-hidden="true" />
+                                  <span className="text-signal-done font-medium">Copied</span>
                                 </>
                               ) : (
                                 <>
@@ -684,7 +700,7 @@ export function ChatPane({
                               type="button"
                               onClick={() => handleBeginEdit(msg)}
                               aria-label="Edit and resend message"
-                              className="inline-flex items-center gap-1 hover:text-[#111317] transition-colors"
+                              className="inline-flex items-center gap-1 hover:text-ink transition-colors"
                             >
                               <Pencil className="w-3 h-3" aria-hidden="true" />
                               <span>Edit</span>
@@ -695,7 +711,7 @@ export function ChatPane({
                               disabled={isBusyThis}
                               onClick={() => void handleRetry(msg.id)}
                               aria-label="Retry message"
-                              className="inline-flex items-center gap-1 hover:text-[#111317] transition-colors disabled:opacity-50"
+                              className="inline-flex items-center gap-1 hover:text-ink transition-colors disabled:opacity-50"
                             >
                               <RotateCw
                                 className={`w-3 h-3 ${isBusyThis ? 'animate-spin' : ''}`}
@@ -709,10 +725,12 @@ export function ChatPane({
                     </div>
                   ) : (
                     <div className="px-0.5 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2 text-[11px] text-[#6C7486]">
-                        <span className="font-semibold text-[#111317]">Council Chair</span>
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-ink-muted">
+                        <span className="font-semibold text-ink">Council Chair</span>
                         <span className="font-mono tabular-nums truncate">
-                          {msg.researchMode ? `${RESEARCH_MODE_PROFILES[msg.researchMode].label} · ` : ''}
+                          {msg.researchMode
+                            ? `${RESEARCH_MODE_PROFILES[msg.researchMode].label} · `
+                            : ''}
                           {msg.model ?? selectedModel}
                           {msg.thinkingLevel ? ` · ${THINKING_LABELS[msg.thinkingLevel]}` : ''}
                         </span>
@@ -721,10 +739,10 @@ export function ChatPane({
                       <div
                         className={`text-[13.5px] leading-[1.7] space-y-2.5 ${
                           msg.stage === 'error'
-                            ? 'text-[#B91C1C]'
+                            ? 'text-signal-error'
                             : msg.stage === 'stopped'
-                              ? 'text-[#525A6A]'
-                              : 'text-[#262B35]'
+                              ? 'text-ink-muted'
+                              : 'text-ink-secondary'
                         }`}
                       >
                         {msg.text.split('\n\n').map((para, idx) => (
@@ -736,9 +754,9 @@ export function ChatPane({
 
                       {isMsgRunning && (
                         <div className="pt-1.5 space-y-2">
-                          <div className="h-1 w-full bg-[#EEF0F3] rounded-full overflow-hidden">
+                          <div className="h-1 w-full bg-recessed rounded-full overflow-hidden">
                             <motion.div
-                              className="h-full bg-[#111317] rounded-full"
+                              className="h-full bg-accent rounded-full"
                               initial={{ width: '15%' }}
                               animate={{
                                 width:
@@ -750,10 +768,10 @@ export function ChatPane({
                                         ? '82%'
                                         : '95%',
                               }}
-                              transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+                              transition={COUNCIL_MOTION.springDrawer}
                             />
                           </div>
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6C7486] font-mono tabular-nums">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted font-mono tabular-nums">
                             <span>
                               {msg.stage === 'planning'
                                 ? '01 / Planning tracks'
@@ -770,7 +788,7 @@ export function ChatPane({
                                 <button
                                   type="button"
                                   onClick={onOpenOverview}
-                                  className="inline-flex items-center gap-1 text-[#1D4ED8] hover:underline font-sans font-medium"
+                                  className="inline-flex items-center gap-1 text-accent hover:underline font-sans font-medium"
                                 >
                                   <GitBranch className="w-3 h-3" aria-hidden="true" />
                                   Inspect Sub-Agents
@@ -784,14 +802,16 @@ export function ChatPane({
                       <TopicPlanCard msg={msg} />
 
                       {msg.researchStats && (
-                        <div className="pt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] text-[#6C7486] tabular-nums">
+                        <div className="pt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] text-ink-muted tabular-nums">
                           <span>{msg.researchStats.sourcesIndexed} sources</span>
-                          {msg.researchStats.academicPapersIndexed && msg.researchStats.academicPapersIndexed > 0 ? (
+                          {msg.researchStats.academicPapersIndexed &&
+                          msg.researchStats.academicPapersIndexed > 0 ? (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="text-[#111317]">
+                              <span className="text-ink">
                                 {msg.researchStats.academicPapersIndexed} papers
-                                {msg.researchStats.citationGraphExpanded && msg.researchStats.citationGraphExpanded > 0
+                                {msg.researchStats.citationGraphExpanded &&
+                                msg.researchStats.citationGraphExpanded > 0
                                   ? ` (+${msg.researchStats.citationGraphExpanded} 1-hop)`
                                   : ''}
                               </span>
@@ -799,18 +819,21 @@ export function ChatPane({
                           ) : null}
                           <span aria-hidden="true">·</span>
                           <span>{msg.researchStats.pagesDeepRead} pages read</span>
-                          {msg.researchStats.scoutRoundsCompleted && msg.researchStats.scoutRoundsCompleted > 1 ? (
+                          {msg.researchStats.scoutRoundsCompleted &&
+                          msg.researchStats.scoutRoundsCompleted > 1 ? (
                             <>
                               <span aria-hidden="true">·</span>
                               <span>{msg.researchStats.scoutRoundsCompleted} rounds</span>
                             </>
                           ) : null}
-                          {msg.researchStats.chaptersDrafted && msg.researchStats.chaptersDrafted > 0 ? (
+                          {msg.researchStats.chaptersDrafted &&
+                          msg.researchStats.chaptersDrafted > 0 ? (
                             <>
                               <span aria-hidden="true">·</span>
                               <span>{msg.researchStats.chaptersDrafted} chapters</span>
                             </>
-                          ) : msg.researchStats.scoutBriefsCount && msg.researchStats.scoutBriefsCount > 0 ? (
+                          ) : msg.researchStats.scoutBriefsCount &&
+                            msg.researchStats.scoutBriefsCount > 0 ? (
                             <>
                               <span aria-hidden="true">·</span>
                               <span>{msg.researchStats.scoutBriefsCount} scout briefs</span>
@@ -822,13 +845,15 @@ export function ChatPane({
                               <span>{msg.researchStats.gapFillRuns} gap checks</span>
                             </>
                           )}
-                          {msg.researchStats.stormBlindSpotsCount && msg.researchStats.stormBlindSpotsCount > 0 ? (
+                          {msg.researchStats.stormBlindSpotsCount &&
+                          msg.researchStats.stormBlindSpotsCount > 0 ? (
                             <>
                               <span aria-hidden="true">·</span>
                               <span>{msg.researchStats.stormBlindSpotsCount} peer-review flags</span>
                             </>
                           ) : null}
-                          {msg.researchStats.matrixRowsCount && msg.researchStats.matrixRowsCount > 0 ? (
+                          {msg.researchStats.matrixRowsCount &&
+                          msg.researchStats.matrixRowsCount > 0 ? (
                             <>
                               <span aria-hidden="true">·</span>
                               <span>{msg.researchStats.matrixRowsCount} matrix rows</span>
@@ -837,7 +862,7 @@ export function ChatPane({
                           {msg.researchStats.remediationApplied && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="text-[#15803D]">remediated</span>
+                              <span className="text-signal-done">remediated</span>
                             </>
                           )}
                           {msg.researchStats.elapsedMs && msg.researchStats.elapsedMs > 0 ? (
@@ -857,7 +882,7 @@ export function ChatPane({
                               <button
                                 type="button"
                                 onClick={onOpenReport}
-                                className="inline-flex items-center gap-1.5 font-medium text-[#111317] hover:text-[#1D4ED8] transition-colors"
+                                className="inline-flex items-center gap-1.5 font-medium text-ink hover:text-accent transition-colors"
                               >
                                 <FileText className="w-3.5 h-3.5" aria-hidden="true" />
                                 Open Report
@@ -866,7 +891,7 @@ export function ChatPane({
                                 <button
                                   type="button"
                                   onClick={onOpenOverview}
-                                  className="text-[#6C7486] hover:text-[#111317] transition-colors"
+                                  className="text-ink-muted hover:text-ink transition-colors"
                                 >
                                   Sub-Agents
                                 </button>
@@ -874,7 +899,7 @@ export function ChatPane({
                               <button
                                 type="button"
                                 onClick={onOpenBoard}
-                                className="text-[#6C7486] hover:text-[#111317] transition-colors"
+                                className="text-ink-muted hover:text-ink transition-colors"
                               >
                                 Board
                               </button>
@@ -882,17 +907,17 @@ export function ChatPane({
                           )}
                         </div>
 
-                        <div className="flex items-center gap-3 text-[#6C7486]">
+                        <div className="flex items-center gap-3 text-ink-muted">
                           <button
                             type="button"
                             onClick={() => void handleCopyMessage(msg)}
                             aria-label="Copy response"
-                            className="inline-flex items-center gap-1 hover:text-[#111317] transition-colors"
+                            className="inline-flex items-center gap-1 hover:text-ink transition-colors"
                           >
                             {isCopiedThis ? (
                               <>
-                                <Check className="w-3 h-3 text-[#15803D]" aria-hidden="true" />
-                                <span className="text-[#15803D] font-medium">Copied</span>
+                                <Check className="w-3 h-3 text-signal-done" aria-hidden="true" />
+                                <span className="text-signal-done font-medium">Copied</span>
                               </>
                             ) : (
                               <>
@@ -908,7 +933,7 @@ export function ChatPane({
                               disabled={stopping}
                               onClick={() => void handleStop()}
                               aria-label="Stop generation"
-                              className="inline-flex items-center gap-1 font-medium text-[#B91C1C] hover:text-[#991B1B] transition-colors disabled:opacity-50"
+                              className="inline-flex items-center gap-1 font-medium text-signal-error hover:opacity-80 transition-opacity disabled:opacity-50"
                             >
                               <Square className="w-3 h-3 fill-current" aria-hidden="true" />
                               <span>{stopping ? 'Stopping…' : 'Stop'}</span>
@@ -921,8 +946,8 @@ export function ChatPane({
                               aria-label="Retry response"
                               className={`inline-flex items-center gap-1 transition-colors disabled:opacity-50 ${
                                 msg.stage === 'error' || msg.stage === 'stopped'
-                                  ? 'font-medium text-[#111317] hover:text-[#1D4ED8]'
-                                  : 'hover:text-[#111317]'
+                                  ? 'font-medium text-ink hover:text-accent'
+                                  : 'hover:text-ink'
                               }`}
                             >
                               <RotateCw
@@ -945,9 +970,9 @@ export function ChatPane({
       </div>
 
       {/* Elevated Tactile Bottom Composer */}
-      <form onSubmit={handleSubmit} className="shrink-0 px-4 pb-4 pt-2 bg-white space-y-2">
+      <form onSubmit={handleSubmit} className="shrink-0 px-4 pb-4 pt-2 bg-paper space-y-2">
         {formError && (
-          <div role="alert" className="text-[12px] text-[#B91C1C] px-1">
+          <div role="alert" className="text-[12px] text-signal-error px-1">
             {formError}
           </div>
         )}
@@ -970,50 +995,63 @@ export function ChatPane({
                 ? 'Describe your topic or multi-topic research goal…'
                 : 'Ask to deepen a sub-topic, add a comparison table, or refine the report…'
             }
-            className="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-[13.5px] text-[#111317] placeholder:text-[#8A92A4] focus:outline-none leading-relaxed"
+            className="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-[13.5px] text-ink placeholder:text-ink-faint focus:outline-none leading-relaxed"
           />
 
-          {/* Row 1: Dedicated Fast / Deep Research Mode Bar */}
-          <div className="px-3 py-2 border-t border-[#F2F4F7] bg-[#FAFBFC]/70 flex items-center justify-between gap-2">
+          {/* Row 1: Dedicated Fast / Deep Research Mode Bar with shared layoutId indicator */}
+          <div className="px-3 py-2 border-t border-hairline bg-desk/70 flex items-center justify-between gap-2">
             <div
               role="group"
               aria-label="Research speed and depth mode"
               data-testid="research-mode-toggle"
               data-research-mode={researchMode}
-              className="inline-flex items-center rounded-lg border border-[#E4E7EC] bg-[#EFF1F5] p-0.5 shrink-0"
+              className="inline-flex items-center rounded-lg border border-hairline bg-recessed p-0.5 shrink-0"
             >
-              <button
-                type="button"
-                aria-pressed={researchMode === 'fast'}
-                onClick={() => onChangeResearchMode('fast')}
-                title={`${RESEARCH_MODE_PROFILES.fast.badge} (${RESEARCH_MODE_PROFILES.fast.estimatedTurnaround}): ${RESEARCH_MODE_PROFILES.fast.shortDescription}`}
-                data-testid="research-mode-fast"
-                className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded-md transition-colors whitespace-nowrap ${
-                  researchMode === 'fast'
-                    ? 'bg-[#111317] text-white shadow-[0_1px_2px_rgba(17,19,23,0.16)]'
-                    : 'text-[#525A6A] hover:text-[#111317]'
-                }`}
-              >
-                <Zap className="w-3 h-3" aria-hidden="true" />
-                Fast
-              </button>
-              <button
-                type="button"
-                aria-pressed={researchMode === 'deep'}
-                onClick={() => onChangeResearchMode('deep')}
-                title={`${RESEARCH_MODE_PROFILES.deep.badge} (${RESEARCH_MODE_PROFILES.deep.estimatedTurnaround}): ${RESEARCH_MODE_PROFILES.deep.shortDescription}`}
-                data-testid="research-mode-deep"
-                className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded-md transition-colors whitespace-nowrap ${
-                  researchMode === 'deep'
-                    ? 'bg-[#111317] text-white shadow-[0_1px_2px_rgba(17,19,23,0.16)]'
-                    : 'text-[#525A6A] hover:text-[#111317]'
-                }`}
-              >
-                <Compass className="w-3 h-3" aria-hidden="true" />
-                Deep
-              </button>
+              {(
+                [
+                  {
+                    id: 'fast' as const,
+                    label: 'Fast',
+                    Icon: Zap,
+                    testId: 'research-mode-fast',
+                  },
+                  {
+                    id: 'deep' as const,
+                    label: 'Deep',
+                    Icon: Compass,
+                    testId: 'research-mode-deep',
+                  },
+                ] as const
+              ).map(({ id, label, Icon, testId }) => {
+                const isActive = researchMode === id;
+                const profile = RESEARCH_MODE_PROFILES[id];
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => onChangeResearchMode(id)}
+                    title={`${profile.badge} (${profile.estimatedTurnaround}): ${profile.shortDescription}`}
+                    data-testid={testId}
+                    className={`relative inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded-md transition-colors whitespace-nowrap ${
+                      isActive ? 'text-paper' : 'text-ink-secondary hover:text-ink'
+                    }`}
+                  >
+                    {isActive && (
+                      <motion.span
+                        layoutId="chat-research-mode-pill"
+                        transition={COUNCIL_MOTION.springSnappy}
+                        className="absolute inset-0 rounded-md bg-ink shadow-xs"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <Icon className="w-3 h-3 relative z-10" aria-hidden="true" />
+                    <span className="relative z-10">{label}</span>
+                  </button>
+                );
+              })}
             </div>
-            <span className="text-[11px] font-mono tabular-nums text-[#6C7486] truncate">
+            <span className="text-[11px] font-mono tabular-nums text-ink-muted truncate">
               {researchMode === 'fast'
                 ? `${RESEARCH_MODE_PROFILES.fast.estimatedTurnaround} · 2-round scouts + scholarly DBs`
                 : `${RESEARCH_MODE_PROFILES.deep.estimatedTurnaround} · 3 rounds + citation graph + chapters`}
@@ -1021,7 +1059,7 @@ export function ChatPane({
           </div>
 
           {/* Row 2: Model, Thinking & Submit Controls */}
-          <div className="px-3 pb-3 pt-2 border-t border-[#F2F4F7] flex flex-wrap items-center justify-between gap-2">
+          <div className="px-3 pb-3 pt-2 border-t border-hairline flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
               <CustomSelect
                 id="gemini-model-select"
@@ -1058,14 +1096,17 @@ export function ChatPane({
                       const files = e.target.files ? Array.from(e.target.files) : [];
                       if (files.length > 0) {
                         void onUploadVaultFiles(files).catch((err) => {
-                          setFormError(err instanceof Error ? err.message : 'Unable to attach file.');
+                          setFormError(
+                            err instanceof Error ? err.message : 'Unable to attach file.',
+                          );
                         });
                       }
                       e.target.value = '';
                     }}
                   />
-                  <button
+                  <motion.button
                     type="button"
+                    whileTap={COUNCIL_MOTION.tactileTap}
                     disabled={vaultUploading}
                     onClick={() => {
                       if (isDraftNewChat || !session) {
@@ -1082,49 +1123,52 @@ export function ChatPane({
                     }
                     className={`inline-flex items-center gap-1 px-2 py-2 rounded-lg border transition-colors text-[11.5px] font-mono tabular-nums ${
                       vaultDocumentCount > 0
-                        ? 'border-[#CBD5E1] text-[#111317] bg-[#F8F9FB] hover:bg-white'
-                        : 'border-[#E4E7EC] text-[#6C7486] hover:text-[#111317] bg-[#F8F9FB] hover:bg-white'
+                        ? 'border-hairline-strong text-ink bg-desk hover:bg-paper'
+                        : 'border-hairline text-ink-muted hover:text-ink bg-desk hover:bg-paper'
                     }`}
                     data-testid="chat-attach-vault-btn"
                   >
                     {vaultUploading ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1D4ED8]" aria-hidden="true" />
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" aria-hidden="true" />
                     ) : (
                       <Paperclip className="w-3.5 h-3.5" aria-hidden="true" />
                     )}
                     {vaultDocumentCount > 0 && <span>{vaultDocumentCount}</span>}
-                  </button>
+                  </motion.button>
                 </>
               )}
 
-              <button
+              <motion.button
                 type="button"
+                whileTap={COUNCIL_MOTION.tactileTap}
                 onClick={() => setShowSearchSettings((v) => !v)}
                 aria-expanded={showSearchSettings}
                 aria-label="Search engine and model options"
                 title="Search engine & model customization"
                 className={`p-2 rounded-lg border transition-colors ${
                   showSearchSettings || selectedProvider !== 'auto'
-                    ? 'border-[#111317] text-[#111317] bg-[#F2F4F7]'
-                    : 'border-[#E4E7EC] text-[#6C7486] hover:text-[#111317] bg-[#F8F9FB] hover:bg-white'
+                    ? 'border-ink text-ink bg-recessed'
+                    : 'border-hairline text-ink-muted hover:text-ink bg-desk hover:bg-paper'
                 }`}
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
+              </motion.button>
 
               {isOrchestrating ? (
-                <button
+                <motion.button
                   type="button"
+                  whileTap={COUNCIL_MOTION.tactileTap}
                   disabled={stopping}
                   onClick={() => void handleStop()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[12.5px] font-medium rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] text-white transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[12.5px] font-medium rounded-xl bg-signal-error text-paper hover:opacity-90 transition-opacity disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
                   <Square className="w-3 h-3 fill-current" aria-hidden="true" />
                   <span>{stopping ? 'Stopping…' : 'Stop'}</span>
-                </button>
+                </motion.button>
               ) : (
-                <button
+                <motion.button
                   type="submit"
+                  whileTap={COUNCIL_MOTION.tactileTap}
                   disabled={submitting}
                   className="btn-ink inline-flex items-center gap-1.5 px-3.5 py-2 text-[12.5px] font-medium rounded-xl disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
@@ -1139,7 +1183,7 @@ export function ChatPane({
                       <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
                     </>
                   )}
-                </button>
+                </motion.button>
               )}
             </div>
           </div>
@@ -1150,12 +1194,12 @@ export function ChatPane({
                 initial={{ opacity: 0, height: 0 }}
                 animate={{ opacity: 1, height: 'auto' }}
                 exit={{ opacity: 0, height: 0 }}
-                transition={{ duration: 0.14 }}
+                transition={COUNCIL_MOTION.springSnappy}
                 className="overflow-hidden"
               >
-                <div className="px-3.5 py-2.5 border-t border-[#EEF0F3] bg-[#F8F9FB] rounded-b-2xl flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[#525A6A]">
+                <div className="px-3.5 py-2.5 border-t border-hairline bg-desk rounded-b-2xl flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-ink-secondary">
                   <div className="flex items-center gap-2">
-                    <span className="font-medium text-[#111317]">Search Mesh:</span>
+                    <span className="font-medium text-ink">Search Mesh:</span>
                     <CustomSelect
                       id="chat-provider-select"
                       ariaLabel="Search engine routing"
@@ -1169,7 +1213,7 @@ export function ChatPane({
                   <button
                     type="button"
                     onClick={onOpenModelSettings}
-                    className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#111317] hover:text-[#1D4ED8] transition-colors whitespace-nowrap"
+                    className="inline-flex items-center gap-1 text-[11.5px] font-medium text-ink hover:text-accent transition-colors whitespace-nowrap"
                   >
                     <span>
                       Customize models ({shownCount}/{catalogTotal})
@@ -1184,4 +1228,4 @@ export function ChatPane({
       </form>
     </section>
   );
-}
+});

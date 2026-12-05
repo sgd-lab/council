@@ -1,0 +1,343 @@
+import { memo, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { AnimatePresence, motion } from 'motion/react';
+import { AlertCircle, ArrowUpRight, BookOpen, CheckCircle2 } from 'lucide-react';
+import type { CitationCheck, CitationVerdict, EvidenceRecord } from '../council/types';
+import { extractCitationOrdinal, extractSourceLabel } from '../council/markdownBridge';
+import { isSafeExternalUrl } from '../council/protocol';
+import { COUNCIL_MOTION } from '../design/motion';
+import { SiteLogo } from './SiteLogo';
+
+export interface CitationBadgeProps {
+  evId: string;
+  record?: EvidenceRecord;
+  citationCheck?: CitationCheck;
+  verdict?: CitationVerdict;
+  active?: boolean;
+  variant?: 'pill' | 'compact';
+  onInspect: (evId: string) => void;
+  className?: string;
+}
+
+function getVerificationDisplay(verdict: CitationVerdict | undefined, hasRecord: boolean) {
+  if (verdict === 'contradicted') {
+    return {
+      label: 'Source conflict',
+      tone: 'text-signal-error',
+      bg: 'bg-error-tint border-error-border text-signal-error',
+      summary: 'Another indexed source contradicts this claim. Open the dossier to compare.',
+      isAlert: true,
+    };
+  }
+  if (verdict === 'unsupported') {
+    return {
+      label: 'Needs second source',
+      tone: 'text-signal-warn',
+      bg: 'bg-warn-tint border-warn-border text-signal-warn',
+      summary: 'Auditor flagged a partial coverage gap and requested a corroborating source.',
+      isAlert: true,
+    };
+  }
+  if (verdict === 'pending') {
+    return {
+      label: 'Indexed source',
+      tone: 'text-ink-muted',
+      bg: 'bg-desk border-hairline text-ink-secondary',
+      summary: 'Retrieved from primary source; automated citation audit is pending.',
+      isAlert: false,
+    };
+  }
+  if (hasRecord) {
+    return {
+      label: 'Verified source',
+      tone: 'text-signal-done',
+      bg: 'bg-done-tint border-done-border text-signal-done',
+      summary: 'Claim verified directly against the retrieved primary source excerpt.',
+      isAlert: false,
+    };
+  }
+  return {
+    label: 'Unlinked reference',
+    tone: 'text-ink-muted',
+    bg: 'bg-desk border-hairline text-ink-secondary',
+    summary: 'Reference anchor not matched to an indexed evidence record yet.',
+    isAlert: false,
+  };
+}
+
+export const CitationBadge = memo(function CitationBadge({
+  evId,
+  record,
+  citationCheck,
+  verdict: explicitVerdict,
+  active = false,
+  variant = 'compact',
+  onInspect,
+  className = '',
+}: CitationBadgeProps) {
+  const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState<{
+    top: number;
+    left: number;
+    placement: 'above' | 'below';
+  } | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+    };
+  }, []);
+
+  const verdict = citationCheck?.verdict ?? explicitVerdict ?? (record ? 'verified' : undefined);
+  const verification = getVerificationDisplay(verdict, Boolean(record));
+  const domainLabel = extractSourceLabel(record?.url, record?.title, record?.provider);
+  const ordinal = extractCitationOrdinal(evId);
+  const paddedOrdinal = ordinal.padStart(2, '0');
+
+  const clearCloseTimer = () => {
+    if (closeTimerRef.current) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
+  const openPopover = () => {
+    clearCloseTimer();
+    const el = triggerRef.current;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      const cardWidth = 368;
+      const margin = 16;
+      const rawLeft = rect.left + rect.width / 2 - cardWidth / 2;
+      const clampedLeft = Math.max(
+        margin,
+        Math.min(window.innerWidth - cardWidth - margin, rawLeft),
+      );
+      const placement: 'above' | 'below' = rect.top > 260 ? 'above' : 'below';
+      const top = placement === 'above' ? rect.top - 10 : rect.bottom + 10;
+      setCoords({ top, left: clampedLeft, placement });
+    }
+    setOpen(true);
+  };
+
+  const scheduleClose = () => {
+    clearCloseTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      setOpen(false);
+    }, 150);
+  };
+
+  const triggerClassName =
+    variant === 'pill'
+      ? `group inline-flex items-center gap-1.5 mx-0.5 pl-1 pr-1.5 py-[1.5px] rounded-[5px] align-baseline text-[11px] font-sans font-medium leading-[1.35] border transition-all duration-150 select-none ${
+          active
+            ? 'bg-ink text-paper border-ink shadow-xs'
+            : record
+              ? 'bg-recessed text-ink-secondary border-hairline hover:bg-ink hover:text-paper hover:border-ink'
+              : 'bg-desk text-ink-muted border-hairline hover:border-hairline-strong'
+        } ${className}`
+      : `inline-flex items-center font-mono text-[11px] tabular-nums font-medium px-1.5 py-0.5 rounded-[5px] border transition-colors select-none ${
+          active
+            ? 'bg-ink text-paper border-ink'
+            : 'bg-accent-tint text-accent border-hairline hover:bg-ink hover:text-paper hover:border-ink'
+        } ${className}`;
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        data-citation-id={evId}
+        data-testid={`citation-badge-${evId}`}
+        onMouseEnter={openPopover}
+        onMouseLeave={scheduleClose}
+        onFocus={openPopover}
+        onBlur={scheduleClose}
+        onMouseDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setOpen(false);
+          onInspect(evId);
+        }}
+        aria-label={
+          record
+            ? `Source ${paddedOrdinal}: ${record.title} (${domainLabel})`
+            : `Inspect citation ${evId}`
+        }
+        className={triggerClassName}
+      >
+        {variant === 'pill' ? (
+          <>
+            <SiteLogo url={record?.url} label={domainLabel} size="xs" />
+            <span className="max-w-[114px] truncate tracking-[-0.005em]">{domainLabel}</span>
+            <span
+              className={`font-mono text-[10px] tabular-nums pl-1 border-l ${
+                active
+                  ? 'border-paper/25 text-paper/85'
+                  : 'border-hairline-strong text-ink-muted group-hover:border-paper/25 group-hover:text-paper/80'
+              }`}
+            >
+              {ordinal}
+            </span>
+          </>
+        ) : (
+          <span>[{paddedOrdinal}]</span>
+        )}
+      </button>
+
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <AnimatePresence>
+            {open && coords && (
+              <motion.div
+                role="tooltip"
+                data-testid="citation-preview-popover"
+                onMouseEnter={clearCloseTimer}
+                onMouseLeave={scheduleClose}
+                initial={{
+                  opacity: 0,
+                  y: coords.placement === 'above' ? 6 : -6,
+                  scale: 0.97,
+                }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{
+                  opacity: 0,
+                  y: coords.placement === 'above' ? 4 : -4,
+                  scale: 0.98,
+                }}
+                transition={COUNCIL_MOTION.springSnappy}
+                style={{
+                  position: 'fixed',
+                  left: coords.left,
+                  ...(coords.placement === 'above'
+                    ? { bottom: Math.max(16, window.innerHeight - coords.top) }
+                    : { top: coords.top }),
+                  width: 368,
+                }}
+                className="z-50 popover-surface rounded-xl p-4 text-left pointer-events-auto border border-hairline-strong"
+              >
+                {record ? (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <SiteLogo url={record.url} label={domainLabel} size="md" />
+                        <div className="min-w-0">
+                          <div className="text-[12px] font-semibold text-ink truncate">
+                            {domainLabel}
+                          </div>
+                          {(record.publishedDate || record.publicationYear) && (
+                            <div className="text-[10.5px] font-mono text-ink-muted tabular-nums">
+                              Published {record.publishedDate || record.publicationYear}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <span
+                        className={`inline-flex items-center gap-1 text-[11px] font-medium shrink-0 ${verification.tone}`}
+                      >
+                        {verification.isAlert ? (
+                          <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : (
+                          <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        {verification.label}
+                      </span>
+                    </div>
+
+                    <div className="text-[13.5px] font-semibold text-ink leading-snug">
+                      {record.title}
+                    </div>
+
+                    {(record.authors?.length ||
+                      typeof record.citationCount === 'number' ||
+                      record.doi) && (
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-ink-muted font-mono tabular-nums">
+                        {record.authors && record.authors.length > 0 && (
+                          <span className="font-sans text-ink-secondary truncate max-w-[200px]">
+                            {record.authors.slice(0, 2).join(', ')}
+                            {record.authors.length > 2 ? ' et al.' : ''}
+                            {record.publicationYear ? ` (${record.publicationYear})` : ''}
+                          </span>
+                        )}
+                        {typeof record.citationCount === 'number' && (
+                          <span>{record.citationCount.toLocaleString()} cites</span>
+                        )}
+                        {record.citationHop && record.citationHop > 0 && (
+                          <span className="text-accent">
+                            1-hop {record.citationRelation === 'cited_by' ? 'cited-by' : 'ref'}
+                          </span>
+                        )}
+                        {record.doi && (
+                          <span className="truncate max-w-[160px] text-ink-muted">
+                            doi:{record.doi}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="bg-desk border border-hairline rounded-lg px-3 py-2.5">
+                      <p className="text-[12px] text-ink-secondary leading-[1.6] line-clamp-3 font-editorial">
+                        “{record.rawSnippet}”
+                      </p>
+                    </div>
+
+                    {(verification.isAlert || citationCheck?.auditorNote) && (
+                      <div
+                        className={`rounded-lg border px-3 py-2 text-[11.5px] leading-snug ${verification.bg}`}
+                      >
+                        <span className="font-semibold">
+                          {verification.isAlert ? 'Auditor note: ' : 'Audit check: '}
+                        </span>
+                        {citationCheck?.auditorNote || verification.summary}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 pt-0.5 text-[11.5px] text-ink-muted">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setOpen(false);
+                          onInspect(evId);
+                        }}
+                        className="inline-flex items-center gap-1 font-medium text-ink hover:text-accent transition-colors"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                        Inspect Dossier
+                      </button>
+                      {record.url && isSafeExternalUrl(record.url) && (
+                        <a
+                          href={record.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-0.5 text-accent hover:text-accent-bright hover:underline font-medium"
+                        >
+                          Open source
+                          <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    <div className="text-[12px] font-medium text-ink">Reference {evId}</div>
+                    <p className="text-[11.5px] text-ink-muted">
+                      Click to inspect evidence details for this citation anchor.
+                    </p>
+                  </div>
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>,
+          document.body,
+        )}
+    </>
+  );
+});

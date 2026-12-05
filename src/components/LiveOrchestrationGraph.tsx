@@ -1,14 +1,26 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
+import { motion } from 'motion/react';
 import {
   ArrowRight,
   ArrowUpRight,
   BookOpen,
   Check,
   Copy,
+  Crosshair,
   ExternalLink,
   GitBranch,
   ListTree,
   Loader2,
+  Minus,
   Pause,
   Play,
   Plus,
@@ -29,6 +41,7 @@ import {
   type OrchestrationPipe,
   type OrchestrationPipeKind,
 } from '../council/orchestrationGraph';
+import { COUNCIL_MOTION } from '../design/motion';
 import { ChessPieceIcon } from './ChessPieceIcon';
 import { SiteLogo } from './SiteLogo';
 
@@ -69,28 +82,28 @@ interface StageGeometry {
 }
 
 const PIPE_STYLES: Record<OrchestrationPipeKind, { stroke: string; dash?: string }> = {
-  dispatch: { stroke: '#1D4ED8' },
-  done: { stroke: '#15803D' },
-  evidence: { stroke: '#64748B' },
-  handoff: { stroke: '#B45309', dash: '5 4' },
-  flag: { stroke: '#B91C1C', dash: '4 3' },
+  dispatch: { stroke: 'var(--c-accent)' },
+  done: { stroke: 'var(--c-signal-done)' },
+  evidence: { stroke: 'var(--c-ink-muted)' },
+  handoff: { stroke: 'var(--c-signal-warn)', dash: '6 5' },
+  flag: { stroke: 'var(--c-signal-error)', dash: '4 4' },
 };
 
 const EVENT_META: Record<OrchestrationEventKind, { text: string; label: string }> = {
-  dispatch: { text: 'text-[#1D4ED8]', label: 'Dispatch' },
-  done: { text: 'text-[#15803D]', label: 'Completed' },
-  handoff: { text: 'text-[#525A6A]', label: 'Handoff' },
-  flag: { text: 'text-[#B45309]', label: 'Audit flag' },
-  alert: { text: 'text-[#B91C1C]', label: 'Alert' },
+  dispatch: { text: 'text-accent', label: 'Dispatch' },
+  done: { text: 'text-signal-done', label: 'Completed' },
+  handoff: { text: 'text-ink-secondary', label: 'Handoff' },
+  flag: { text: 'text-signal-warn', label: 'Audit flag' },
+  alert: { text: 'text-signal-error', label: 'Alert' },
 };
 
 const TONE_META: Record<NodeVisualTone, { text: string; border: string; ring: string }> = {
-  working: { text: 'text-[#1D4ED8]', border: 'border-[#1D4ED8]/55', ring: 'ring-[#1D4ED8]/15' },
-  done: { text: 'text-[#15803D]', border: 'border-[#DDE2EA]', ring: 'ring-[#111317]/10' },
-  flagged: { text: 'text-[#B45309]', border: 'border-[#D97706]/50', ring: 'ring-[#D97706]/15' },
-  stalled: { text: 'text-[#B91C1C]', border: 'border-[#B91C1C]/50', ring: 'ring-[#B91C1C]/15' },
-  stopped: { text: 'text-[#6C7486]', border: 'border-[#E4E7EC]', ring: 'ring-[#111317]/10' },
-  queued: { text: 'text-[#6C7486]', border: 'border-[#E4E7EC]', ring: 'ring-[#111317]/10' },
+  working: { text: 'text-accent', border: 'border-accent/55', ring: 'ring-accent/15' },
+  done: { text: 'text-signal-done', border: 'border-hairline-strong', ring: 'ring-ink/10' },
+  flagged: { text: 'text-signal-warn', border: 'border-warn-border', ring: 'ring-signal-warn/15' },
+  stalled: { text: 'text-signal-error', border: 'border-error-border', ring: 'ring-signal-error/15' },
+  stopped: { text: 'text-ink-muted', border: 'border-hairline', ring: 'ring-ink/10' },
+  queued: { text: 'text-ink-muted', border: 'border-hairline', ring: 'ring-ink/10' },
 };
 
 const ROLE_DISPLAY: Record<string, string> = {
@@ -160,7 +173,7 @@ function gridColsClass(count: number): string {
   return 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4';
 }
 
-export function LiveOrchestrationGraph({
+export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
   session,
   models = [],
   onOpenPieceByName,
@@ -186,6 +199,10 @@ export function LiveOrchestrationGraph({
   const [directiveBusy, setDirectiveBusy] = useState(false);
   const [directiveFeedback, setDirectiveFeedback] = useState<string | null>(null);
 
+  // Spring zoom/pan focus camera for Topology canvas
+  const [zoom, setZoom] = useState<number>(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [geometry, setGeometry] = useState<StageGeometry>({
     width: 0,
@@ -205,6 +222,8 @@ export function LiveOrchestrationGraph({
     setIsPlaying(false);
     setDirectiveText('');
     setDirectiveFeedback(null);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
   }, [session.id]);
 
   useEffect(() => {
@@ -256,9 +275,17 @@ export function LiveOrchestrationGraph({
 
   const measureStage = useCallback(() => {
     const stageEl = stageRef.current;
-    if (!stageEl) return;
+    if (!stageEl || !stageEl.isConnected) return;
     const stageRect = stageEl.getBoundingClientRect();
-    if (stageRect.width === 0 || stageRect.height === 0) return;
+    const unscaledWidth = stageEl.offsetWidth;
+    const unscaledHeight = stageEl.offsetHeight;
+    if (stageRect.width === 0 || stageRect.height === 0 || unscaledWidth === 0 || unscaledHeight === 0) {
+      return;
+    }
+
+    // Compensate for any active spring zoom scale so SVG bus paths always stay pixel-aligned
+    const scaleX = stageRect.width / unscaledWidth || 1;
+    const scaleY = stageRect.height / unscaledHeight || 1;
 
     const boxes: Record<string, NodeBox> = {};
     const nodeEls = stageEl.querySelectorAll<HTMLElement>('[data-node-id]');
@@ -266,17 +293,19 @@ export function LiveOrchestrationGraph({
       const id = el.dataset.nodeId;
       if (!id) return;
       const r = el.getBoundingClientRect();
-      const left = r.left - stageRect.left;
-      const top = r.top - stageRect.top;
+      const left = (r.left - stageRect.left) / scaleX;
+      const top = (r.top - stageRect.top) / scaleY;
+      const width = r.width / scaleX;
+      const height = r.height / scaleY;
       boxes[id] = {
         left,
         top,
-        right: left + r.width,
-        bottom: top + r.height,
-        width: r.width,
-        height: r.height,
-        cx: left + r.width / 2,
-        cy: top + r.height / 2,
+        right: left + width,
+        bottom: top + height,
+        width,
+        height,
+        cx: left + width / 2,
+        cy: top + height / 2,
       };
     });
 
@@ -284,8 +313,8 @@ export function LiveOrchestrationGraph({
       const prevKeys = Object.keys(prev.boxes);
       const nextKeys = Object.keys(boxes);
       if (
-        Math.abs(prev.width - stageRect.width) < 0.5 &&
-        Math.abs(prev.height - stageRect.height) < 0.5 &&
+        Math.abs(prev.width - unscaledWidth) < 0.5 &&
+        Math.abs(prev.height - unscaledHeight) < 0.5 &&
         prevKeys.length === nextKeys.length &&
         nextKeys.every(
           (k) =>
@@ -298,18 +327,26 @@ export function LiveOrchestrationGraph({
       ) {
         return prev;
       }
-      return { width: stageRect.width, height: stageRect.height, boxes };
+      return { width: unscaledWidth, height: unscaledHeight, boxes };
     });
   }, []);
 
   useLayoutEffect(() => {
     if (viewMode !== 'topology') return;
-    measureStage();
+    let rafId = requestAnimationFrame(() => measureStage());
     const stageEl = stageRef.current;
-    if (!stageEl || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => measureStage());
+    if (!stageEl || typeof ResizeObserver === 'undefined') {
+      return () => cancelAnimationFrame(rafId);
+    }
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => measureStage());
+    });
     ro.observe(stageEl);
-    return () => ro.disconnect();
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, [
     viewMode,
     measureStage,
@@ -318,8 +355,65 @@ export function LiveOrchestrationGraph({
     snapshot.coordinator?.id,
   ]);
 
+  const focusCameraOnNode = useCallback(
+    (nodeId: string, nextZoom?: number) => {
+      const box = geometry.boxes[nodeId];
+      const targetZoom = nextZoom ?? zoom;
+      if (!box || geometry.width <= 0 || geometry.height <= 0 || targetZoom <= 1.01) {
+        setPan({ x: 0, y: 0 });
+        return;
+      }
+      const centerX = geometry.width / 2;
+      const centerY = geometry.height / 2;
+      const maxPanX = (geometry.width * (targetZoom - 1)) / 2 + 24;
+      const maxPanY = (geometry.height * (targetZoom - 1)) / 2 + 24;
+      const rawX = (centerX - box.cx) * (targetZoom - 0.55);
+      const rawY = (centerY - box.cy) * (targetZoom - 0.55);
+      setPan({
+        x: Math.max(-maxPanX, Math.min(maxPanX, rawX)),
+        y: Math.max(-maxPanY, Math.min(maxPanY, rawY)),
+      });
+    },
+    [geometry, zoom],
+  );
+
+  const handleSelectNode = useCallback(
+    (nodeId: string) => {
+      setSelectedId(nodeId);
+      if (zoom > 1.01) {
+        focusCameraOnNode(nodeId, zoom);
+      }
+    },
+    [focusCameraOnNode, zoom],
+  );
+
+  const handleZoomStep = useCallback(
+    (delta: number) => {
+      setZoom((prev) => {
+        const next = Math.max(0.85, Math.min(1.45, Number((prev + delta).toFixed(2))));
+        if (next <= 1.01) {
+          setPan({ x: 0, y: 0 });
+        } else if (selectedId) {
+          focusCameraOnNode(selectedId, next);
+        }
+        return next;
+      });
+    },
+    [focusCameraOnNode, selectedId],
+  );
+
+  const handleResetCamera = useCallback(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
+  const nodeById = useMemo(
+    () => new Map(snapshot.allNodes.map((n) => [n.id, n])),
+    [snapshot.allNodes],
+  );
+
   const selectedNode: OrchestrationNodeState | null =
-    snapshot.allNodes.find((n) => n.id === selectedId) ?? snapshot.allNodes[0] ?? null;
+    nodeById.get(selectedId) ?? snapshot.allNodes[0] ?? null;
 
   const focusId = hoveredId || selectedNode?.id || null;
 
@@ -532,77 +626,98 @@ export function LiveOrchestrationGraph({
     const isSelected = selectedNode?.id === node.id;
     const toneMeta = TONE_META[node.tone];
     const isDimmedInReplay = snapshot.isReplayMode && !node.isDispatched;
+    const isWorking = node.tone === 'working';
 
     if (isCoordinator) {
       return (
-        <button
+        <motion.button
           key={node.id}
           type="button"
+          whileTap={COUNCIL_MOTION.tactileTap}
           data-node-id={node.id}
           data-agent-node={node.id}
           aria-pressed={isSelected}
-          onClick={() => setSelectedId(node.id)}
+          onClick={() => handleSelectNode(node.id)}
+          onDoubleClick={() => {
+            setSelectedId(node.id);
+            const nextZ = zoom > 1.1 ? 1 : 1.22;
+            setZoom(nextZ);
+            focusCameraOnNode(node.id, nextZ);
+          }}
           onMouseEnter={() => setHoveredId(node.id)}
           onMouseLeave={() => setHoveredId((prev) => (prev === node.id ? null : prev))}
-          className={`relative z-10 w-full max-w-[460px] mx-auto rounded-xl px-5 py-4 text-left transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] bg-[#111317] text-white ${
+          className={`relative z-10 w-full max-w-[460px] mx-auto rounded-xl px-5 py-4 text-left transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent bg-ink text-paper shadow-[var(--shadow-elevated)] ${
             isSelected
-              ? 'ring-2 ring-[#1D4ED8] ring-offset-2 ring-offset-[#FAFBFD]'
-              : 'hover:bg-[#191D24]'
+              ? 'ring-2 ring-accent ring-offset-2 ring-offset-desk'
+              : 'hover:opacity-95'
           }`}
         >
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
-              <ChessPieceIcon piece={node.member.chessPiece} className="w-4 h-4 text-white shrink-0" />
+              <span className="relative inline-flex items-center justify-center shrink-0">
+                {isWorking && <span className="radar-ring" aria-hidden="true" />}
+                <ChessPieceIcon piece={node.member.chessPiece} className="w-4 h-4 text-paper shrink-0" />
+              </span>
               <span className="text-[14px] font-semibold tracking-tight truncate">
                 {node.member.name}
               </span>
-              <span className="text-[12px] text-white/60 truncate hidden sm:inline">
+              <span className="text-[12px] opacity-65 truncate hidden sm:inline">
                 · {node.member.title}
               </span>
             </div>
-            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-mono text-white/85 shrink-0">
-              {node.tone === 'working' && (
-                <Loader2 className="w-3 h-3 animate-spin text-[#60A5FA]" aria-hidden="true" />
+            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-mono opacity-90 shrink-0">
+              {isWorking && (
+                <Loader2 className="w-3 h-3 animate-spin text-accent-bright" aria-hidden="true" />
               )}
               {node.statusLabel}
             </span>
           </div>
 
-          <p className="text-[12.5px] text-white/75 leading-relaxed mt-1.5 line-clamp-2">
+          <p className="text-[12.5px] opacity-80 leading-relaxed mt-1.5 line-clamp-2">
             {node.activityLine}
           </p>
 
-          <div className="mt-2.5 pt-2.5 border-t border-white/10 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-white/60">
+          <div className="mt-2.5 pt-2.5 border-t border-paper/15 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums opacity-70">
             <span className="truncate">{node.metricLabel}</span>
             <span className="truncate">{node.member.model}</span>
           </div>
-        </button>
+        </motion.button>
       );
     }
 
     return (
-      <button
+      <motion.button
         key={node.id}
         type="button"
+        whileTap={COUNCIL_MOTION.tactileTap}
         data-node-id={node.id}
         data-agent-node={node.id}
         aria-pressed={isSelected}
-        onClick={() => setSelectedId(node.id)}
+        onClick={() => handleSelectNode(node.id)}
+        onDoubleClick={() => {
+          setSelectedId(node.id);
+          const nextZ = zoom > 1.1 ? 1 : 1.24;
+          setZoom(nextZ);
+          focusCameraOnNode(node.id, nextZ);
+        }}
         onMouseEnter={() => setHoveredId(node.id)}
         onMouseLeave={() => setHoveredId((prev) => (prev === node.id ? null : prev))}
-        className={`relative z-10 w-full rounded-xl bg-white px-4 py-3.5 text-left border transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] ${
+        className={`relative z-10 w-full rounded-xl bg-elevated px-4 py-3.5 text-left border transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent shadow-[var(--shadow-paper)] ${
           isSelected
-            ? 'border-[#1D4ED8] ring-2 ring-[#1D4ED8]/18'
-            : `${toneMeta.border} hover:border-[#111317]/40`
+            ? 'border-accent ring-2 ring-accent/20'
+            : `${toneMeta.border} hover:border-hairline-strong`
         } ${isDimmedInReplay ? 'opacity-45' : 'opacity-100'}`}
       >
         <div className="flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2 min-w-0">
-            <ChessPieceIcon
-              piece={node.member.chessPiece}
-              className="w-3.5 h-3.5 text-[#3F4654] shrink-0"
-            />
-            <span className="text-[13px] font-semibold text-[#111317] truncate">
+            <span className="relative inline-flex items-center justify-center shrink-0">
+              {isWorking && <span className="radar-ring" aria-hidden="true" />}
+              <ChessPieceIcon
+                piece={node.member.chessPiece}
+                className="w-3.5 h-3.5 text-ink-secondary shrink-0"
+              />
+            </span>
+            <span className="text-[13px] font-semibold text-ink truncate">
               {node.member.name}
             </span>
           </div>
@@ -610,24 +725,24 @@ export function LiveOrchestrationGraph({
           <span
             className={`inline-flex items-center gap-1 text-[11px] font-mono font-medium shrink-0 ${toneMeta.text}`}
           >
-            {node.tone === 'working' && (
+            {isWorking && (
               <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
             )}
             {node.statusLabel}
           </span>
         </div>
 
-        <p className="text-[12px] text-[#4B5563] leading-[1.45] mt-1.5 line-clamp-2 min-h-[2.9em]">
+        <p className="text-[12px] text-ink-secondary leading-[1.45] mt-1.5 line-clamp-2 min-h-[2.9em]">
           {node.activityLine}
         </p>
 
-        <div className="mt-2.5 pt-2 border-t border-[#F2F4F7] flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#6C7486]">
+        <div className="mt-2.5 pt-2 border-t border-hairline flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-ink-muted">
           <span className="truncate">{node.metricLabel}</span>
-          <span className="text-[#8A92A4] shrink-0 font-sans text-[11px]">
+          <span className="text-ink-faint shrink-0 font-sans text-[11px]">
             {ROLE_DISPLAY[node.member.role] ?? node.member.role}
           </span>
         </div>
-      </button>
+      </motion.button>
     );
   };
 
@@ -636,25 +751,25 @@ export function LiveOrchestrationGraph({
       aria-labelledby="orchestration-graph-heading"
       className="paper-sheet rounded-2xl overflow-hidden"
     >
-      {/* Unified Command Header + View Mode Switcher */}
-      <div className="px-5 py-3.5 border-b border-[#EEF0F3] flex flex-wrap items-center justify-between gap-3 bg-white">
+      {/* Unified Command Header + Kinetic View Mode Switcher */}
+      <div className="px-5 py-3.5 border-b border-hairline flex flex-wrap items-center justify-between gap-3 bg-paper">
         <div className="min-w-0 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
           <h2
             id="orchestration-graph-heading"
-            className="text-[14.5px] font-semibold text-[#111317] tracking-tight"
+            className="text-[14.5px] font-semibold text-ink tracking-tight"
           >
             Council Orchestration
           </h2>
-          <span aria-hidden="true" className="text-[#D0D5DD]">
+          <span aria-hidden="true" className="text-hairline-strong">
             ·
           </span>
           <span
             className={`inline-flex items-center gap-1.5 text-[12px] font-mono tabular-nums ${
               snapshot.isPipelineLive
-                ? 'text-[#1D4ED8]'
+                ? 'text-accent'
                 : snapshot.isReplayMode
-                  ? 'text-[#111317]'
-                  : 'text-[#15803D]'
+                  ? 'text-ink'
+                  : 'text-signal-done'
             }`}
           >
             {snapshot.isPipelineLive && (
@@ -668,159 +783,157 @@ export function LiveOrchestrationGraph({
           </span>
         </div>
 
-        <div className="flex items-center gap-1 p-0.5 bg-[#F2F4F7] rounded-xl shrink-0" role="tablist" aria-label="Orchestration display mode">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={viewMode === 'topology'}
-            onClick={() => setViewMode('topology')}
-            data-testid="orch-mode-topology"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium rounded-lg transition-colors whitespace-nowrap ${
-              viewMode === 'topology'
-                ? 'bg-white text-[#111317] shadow-xs'
-                : 'text-[#525A6A] hover:text-[#111317]'
-            }`}
-          >
-            <GitBranch className="w-3.5 h-3.5" aria-hidden="true" />
-            Topology
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={viewMode === 'matrix'}
-            onClick={() => setViewMode('matrix')}
-            data-testid="orch-mode-matrix"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium rounded-lg transition-colors whitespace-nowrap ${
-              viewMode === 'matrix'
-                ? 'bg-white text-[#111317] shadow-xs'
-                : 'text-[#525A6A] hover:text-[#111317]'
-            }`}
-          >
-            <Table2 className="w-3.5 h-3.5" aria-hidden="true" />
-            Roster Matrix
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={viewMode === 'timeline'}
-            onClick={() => setViewMode('timeline')}
-            data-testid="orch-mode-timeline"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium rounded-lg transition-colors whitespace-nowrap ${
-              viewMode === 'timeline'
-                ? 'bg-white text-[#111317] shadow-xs'
-                : 'text-[#525A6A] hover:text-[#111317]'
-            }`}
-          >
-            <ListTree className="w-3.5 h-3.5" aria-hidden="true" />
-            Trace ({snapshot.timeline.length})
-          </button>
+        <div
+          className="flex items-center gap-1 p-0.5 bg-desk border border-hairline rounded-xl shrink-0"
+          role="tablist"
+          aria-label="Orchestration display mode"
+        >
+          {(
+            [
+              { id: 'topology' as const, label: 'Topology', icon: GitBranch },
+              { id: 'matrix' as const, label: 'Roster Matrix', icon: Table2 },
+              { id: 'timeline' as const, label: `Trace (${snapshot.timeline.length})`, icon: ListTree },
+            ] as const
+          ).map(({ id, label, icon: Icon }) => {
+            const active = viewMode === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setViewMode(id)}
+                data-testid={`orch-mode-${id}`}
+                className={`relative inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium rounded-lg transition-colors whitespace-nowrap ${
+                  active ? 'text-ink' : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="orch-mode-tab"
+                    transition={COUNCIL_MOTION.springSnappy}
+                    className="absolute inset-0 rounded-lg bg-elevated border border-hairline-strong shadow-xs"
+                    aria-hidden="true"
+                  />
+                )}
+                <Icon className="w-3.5 h-3.5 relative z-10" aria-hidden="true" />
+                <span className="relative z-10">{label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
       {/* Quick Action Command Strip (Real Live Orchestration Operations) */}
-      <div className="px-5 py-2 border-b border-[#EEF0F3] bg-[#FAFBFD] flex flex-wrap items-center justify-between gap-2">
+      <div className="px-5 py-2 border-b border-hairline bg-recessed/70 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           {snapshot.timeline.length > 0 && (
             <>
-              <button
+              <motion.button
                 type="button"
+                whileTap={COUNCIL_MOTION.tactileTap}
                 onClick={handleTogglePlay}
                 data-testid="orchestration-replay-btn"
                 className="btn-subtle inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-lg whitespace-nowrap"
               >
                 {isPlaying ? (
                   <>
-                    <Pause className="w-3.5 h-3.5 text-[#111317]" aria-hidden="true" />
+                    <Pause className="w-3.5 h-3.5 text-ink" aria-hidden="true" />
                     Pause Replay
                   </>
                 ) : (
                   <>
-                    <Play className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
+                    <Play className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
                     {snapshot.isReplayMode ? 'Resume Replay' : 'Replay Flow'}
                   </>
                 )}
-              </button>
+              </motion.button>
 
               {snapshot.isReplayMode && (
-                <button
+                <motion.button
                   type="button"
+                  whileTap={COUNCIL_MOTION.tactileTap}
                   onClick={handleResetLive}
                   data-testid="orchestration-live-btn"
                   className="btn-subtle inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px] font-medium rounded-lg whitespace-nowrap"
                 >
-                  <RotateCcw className="w-3 h-3 text-[#6C7486]" aria-hidden="true" />
+                  <RotateCcw className="w-3 h-3 text-ink-muted" aria-hidden="true" />
                   Live State
-                </button>
+                </motion.button>
               )}
             </>
           )}
 
           {onWakeAllPieces && (
-            <button
+            <motion.button
               type="button"
+              whileTap={COUNCIL_MOTION.tactileTap}
               onClick={() => void onWakeAllPieces()}
               disabled={wakeAllBusy}
               data-testid="orch-wake-all-btn"
               className="btn-subtle inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-lg whitespace-nowrap disabled:opacity-50"
             >
               {wakeAllBusy ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1D4ED8]" aria-hidden="true" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" aria-hidden="true" />
               ) : (
-                <Zap className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
+                <Zap className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
               )}
               {wakeAllBusy ? 'Waking…' : 'Wake All'}
-            </button>
+            </motion.button>
           )}
 
           {onRunCitationAudit && (
-            <button
+            <motion.button
               type="button"
+              whileTap={COUNCIL_MOTION.tactileTap}
               onClick={() => void onRunCitationAudit()}
               disabled={auditBusy}
               data-testid="orch-audit-btn"
               className="btn-subtle inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-lg whitespace-nowrap disabled:opacity-50"
             >
               {auditBusy ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#15803D]" aria-hidden="true" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-signal-done" aria-hidden="true" />
               ) : (
-                <ShieldCheck className="w-3.5 h-3.5 text-[#15803D]" aria-hidden="true" />
+                <ShieldCheck className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
               )}
               {auditBusy ? 'Auditing…' : 'Run Citation Audit'}
-            </button>
+            </motion.button>
           )}
 
           {onRunMonitorTick && (
-            <button
+            <motion.button
               type="button"
+              whileTap={COUNCIL_MOTION.tactileTap}
               onClick={() => void onRunMonitorTick()}
               disabled={monitorBusy}
               className="btn-subtle px-3 py-1.5 text-[12px] font-medium rounded-lg whitespace-nowrap disabled:opacity-50"
             >
               {monitorBusy ? 'Checking…' : 'Check Stall'}
-            </button>
+            </motion.button>
           )}
         </div>
 
         {onOpenSpawnModal && (
-          <button
+          <motion.button
             type="button"
+            whileTap={COUNCIL_MOTION.tactileTap}
             onClick={onOpenSpawnModal}
             className="btn-ink inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[12px] font-medium rounded-lg whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
             Spawn Specialist
-          </button>
+          </motion.button>
         )}
       </div>
 
       {/* Interactive Signal Scrubber Ribbon (Visible when Timeline has transmissions) */}
       {snapshot.timeline.length > 0 && (
         <div
-          className="px-6 py-3 bg-white border-b border-[#EEF0F3] space-y-2"
+          className="px-6 py-3 bg-paper border-b border-hairline space-y-2"
           data-testid="orchestration-signal-ribbon"
         >
           <div className="flex items-center gap-2.5 overflow-x-auto pb-0.5">
-            <span className="text-[11.5px] font-medium text-[#6C7486] shrink-0">Step</span>
+            <span className="text-[11.5px] font-medium text-ink-muted shrink-0">Step</span>
             <div className="flex items-center gap-1">
               {snapshot.timeline.map((ev) => {
                 const isActive = snapshot.activeEvent?.seq === ev.seq;
@@ -839,10 +952,10 @@ export function LiveOrchestrationGraph({
                     title={`#${ev.seq} · ${ev.from} → ${ev.to}: ${ev.actionSummary}`}
                     className={`px-2 py-0.5 rounded-md text-[11.5px] font-mono tabular-nums transition-colors shrink-0 ${
                       isActive
-                        ? 'bg-[#111317] text-white font-semibold'
+                        ? 'bg-ink text-paper font-semibold'
                         : isPast
-                          ? 'bg-[#F5F6F8] text-[#343A46] hover:bg-[#E4E7EC]'
-                          : 'bg-transparent text-[#98A0B2] hover:bg-[#F5F6F8]'
+                          ? 'bg-recessed text-ink-secondary hover:bg-hairline'
+                          : 'bg-transparent text-ink-faint hover:bg-recessed'
                     }`}
                   >
                     #{ev.seq}
@@ -859,20 +972,20 @@ export function LiveOrchestrationGraph({
                   className={`w-3.5 h-3.5 shrink-0 ${EVENT_META[snapshot.activeEvent.kind].text}`}
                   aria-hidden="true"
                 />
-                <span className="font-mono tabular-nums text-[#6C7486]">
+                <span className="font-mono tabular-nums text-ink-muted">
                   #{snapshot.activeEvent.seq}
                 </span>
-                <span className="font-mono font-semibold text-[#111317]">
+                <span className="font-mono font-semibold text-ink">
                   {snapshot.activeEvent.from}
                 </span>
-                <ArrowRight className="w-3 h-3 text-[#8A92A4] shrink-0" aria-hidden="true" />
-                <span className="font-mono font-semibold text-[#111317]">
+                <ArrowRight className="w-3 h-3 text-ink-faint shrink-0" aria-hidden="true" />
+                <span className="font-mono font-semibold text-ink">
                   {snapshot.activeEvent.to}
                 </span>
                 <span className={`font-medium ${EVENT_META[snapshot.activeEvent.kind].text}`}>
                   · {EVENT_META[snapshot.activeEvent.kind].label}
                 </span>
-                <span className="text-[#525A6A] truncate max-w-xl">
+                <span className="text-ink-secondary truncate max-w-xl">
                   — {snapshot.activeEvent.excerpt}
                 </span>
               </div>
@@ -880,7 +993,7 @@ export function LiveOrchestrationGraph({
               <button
                 type="button"
                 onClick={() => onJumpToSeq(snapshot.activeEvent!.seq)}
-                className="inline-flex items-center gap-1 font-mono text-[11.5px] text-[#1D4ED8] hover:underline shrink-0"
+                className="inline-flex items-center gap-1 font-mono text-[11.5px] text-accent hover:underline shrink-0"
               >
                 Board #{snapshot.activeEvent.seq}
                 <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
@@ -890,168 +1003,248 @@ export function LiveOrchestrationGraph({
         </div>
       )}
 
-      {/* VIEW 1: ARCHITECTURAL TOPOLOGY CANVAS */}
+      {/* VIEW 1: ARCHITECTURAL TOPOLOGY CANVAS WITH SPRING ZOOM & FLOW DASHES */}
       {viewMode === 'topology' && (
-        <div className="bg-[#FAFBFD] border-b border-[#EEF0F3] px-5 sm:px-8 pt-6 pb-8">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-5 text-[11.5px] text-[#6C7486]">
+        <div className="bg-desk border-b border-hairline px-5 sm:px-8 pt-5 pb-8 overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-5 text-[11.5px] text-ink-muted">
             <span>
               01. Coordinator Command · 02. Parallel Research Scouts · 03. Synthesis &amp; Audit
             </span>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px]">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-3.5 h-[2px] bg-[#1D4ED8] inline-block" />
-                Dispatch
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-3.5 h-[2px] bg-[#15803D] inline-block" />
-                Done
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-3.5 h-[2px] bg-[#64748B] inline-block" />
-                Evidence
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-3.5 h-[2px] border-t-2 border-dashed border-[#B91C1C] inline-block" />
-                Audit flag
-              </span>
-            </div>
-          </div>
 
-          <div ref={stageRef} className="relative" data-testid="orchestration-canvas">
-            {geometry.width > 0 && geometry.height > 0 && (
-              <svg
-                width={geometry.width}
-                height={geometry.height + 34}
-                viewBox={`0 0 ${geometry.width} ${geometry.height + 34}`}
-                className="absolute inset-0 pointer-events-none overflow-visible"
-                aria-hidden="true"
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+              <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 font-mono text-[11px]">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3.5 h-[2px] bg-accent inline-block" />
+                  Dispatch
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3.5 h-[2px] bg-signal-done inline-block" />
+                  Done
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3.5 h-[2px] bg-ink-muted inline-block" />
+                  Evidence
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3.5 h-[2px] border-t-2 border-dashed border-signal-error inline-block" />
+                  Audit flag
+                </span>
+              </div>
+
+              {/* Tactile Camera Zoom & Focus Controls */}
+              <div
+                className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-paper border border-hairline"
+                aria-label="Topology camera controls"
               >
-                <defs>
-                  {(['dispatch', 'done', 'evidence', 'handoff', 'flag'] as OrchestrationPipeKind[]).map(
-                    (kind) => (
-                      <marker
-                        key={kind}
-                        id={`bus-arrow-${kind}`}
-                        viewBox="0 0 10 10"
-                        refX="8.5"
-                        refY="5"
-                        markerWidth="5.5"
-                        markerHeight="5.5"
-                        orient="auto-start-reverse"
-                      >
-                        <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill={PIPE_STYLES[kind].stroke} />
-                      </marker>
-                    ),
-                  )}
-                </defs>
-
-                {renderedCircuit.paths.map(({ pipe, d, isHighlighted, showArrow }) => {
-                  const style = PIPE_STYLES[pipe.kind];
-                  const opacity = focusId
-                    ? isHighlighted
-                      ? 0.96
-                      : 0.2
-                    : pipe.isActivePulse
-                      ? 0.96
-                      : 0.55;
-                  const strokeWidth = isHighlighted ? 2 : 1.35;
-
-                  return (
-                    <g
-                      key={pipe.id}
-                      data-edge-kind={pipe.kind}
-                      data-edge-from={pipe.from}
-                      data-edge-to={pipe.to}
-                      opacity={opacity}
-                      style={{ transition: 'opacity 180ms ease' }}
-                    >
-                      <path
-                        d={d}
-                        fill="none"
-                        stroke={style.stroke}
-                        strokeWidth={strokeWidth}
-                        strokeDasharray={style.dash}
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        markerEnd={showArrow ? `url(#bus-arrow-${pipe.kind})` : undefined}
-                      />
-                      {(pipe.isActivePulse || (focusId !== null && isHighlighted)) && (
-                        <circle r={pipe.isActivePulse ? 3.5 : 2.5} fill={style.stroke}>
-                          <animateMotion
-                            dur={pipe.kind === 'evidence' ? '2.4s' : '1.7s'}
-                            repeatCount="indefinite"
-                            path={d}
-                          />
-                        </circle>
-                      )}
-                    </g>
-                  );
-                })}
-
-                {renderedCircuit.evidenceBusY !== null &&
-                  renderedCircuit.evidenceBusCenterX !== null &&
-                  snapshot.evidenceCount > 0 && (
-                    <g
-                      transform={`translate(${renderedCircuit.evidenceBusCenterX.toFixed(1)}, ${renderedCircuit.evidenceBusY.toFixed(1)})`}
-                    >
-                      <rect
-                        x={-78}
-                        y={-11}
-                        width={156}
-                        height={22}
-                        rx={6}
-                        fill="#FFFFFF"
-                        stroke="#D0D5DD"
-                        strokeWidth={1}
-                      />
-                      <text
-                        x={0}
-                        y={4}
-                        textAnchor="middle"
-                        fontSize={10}
-                        fontFamily="var(--font-mono)"
-                        fontWeight={600}
-                        fill="#343A46"
-                      >
-                        {snapshot.evidenceCount} sources
-                        {vaultSourceCount > 0 ? ` (${vaultSourceCount} Vault)` : ' merged'}
-                      </text>
-                    </g>
-                  )}
-              </svg>
-            )}
-
-            <div className="space-y-14">
-              {snapshot.coordinator && (
-                <div className="flex flex-col items-center">
-                  {renderNodeCard(snapshot.coordinator)}
-                </div>
-              )}
-
-              {snapshot.tier1Nodes.length > 0 && (
-                <div className={`grid gap-4 sm:gap-6 ${gridColsClass(snapshot.tier1Nodes.length)}`}>
-                  {snapshot.tier1Nodes.map(renderNodeCard)}
-                </div>
-              )}
-
-              {snapshot.tier2Nodes.length > 0 && (
-                <div
-                  className={`grid gap-4 sm:gap-8 pb-4 ${gridColsClass(snapshot.tier2Nodes.length)}`}
+                <button
+                  type="button"
+                  onClick={() => handleZoomStep(-0.12)}
+                  aria-label="Zoom out topology"
+                  title="Zoom out"
+                  className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-recessed transition-colors"
                 >
-                  {snapshot.tier2Nodes.map(renderNodeCard)}
-                </div>
-              )}
+                  <Minus className="w-3 h-3" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetCamera}
+                  title="Reset zoom and pan"
+                  className="px-1.5 py-0.5 font-mono tabular-nums text-[10.5px] text-ink-secondary hover:text-ink rounded-md hover:bg-recessed transition-colors"
+                >
+                  {Math.round(zoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleZoomStep(0.12)}
+                  aria-label="Zoom in topology"
+                  title="Zoom in"
+                  className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-recessed transition-colors"
+                >
+                  <Plus className="w-3 h-3" aria-hidden="true" />
+                </button>
+                {selectedNode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextZ = zoom > 1.05 ? 1 : 1.18;
+                      setZoom(nextZ);
+                      focusCameraOnNode(selectedNode.id, nextZ);
+                    }}
+                    aria-label={zoom > 1.05 ? 'Reset focus' : `Focus on ${selectedNode.member.name}`}
+                    title={zoom > 1.05 ? 'Reset focus' : `Focus ${selectedNode.member.name}`}
+                    className={`p-1 rounded-md transition-colors ${
+                      zoom > 1.05
+                        ? 'text-accent bg-accent-tint'
+                        : 'text-ink-muted hover:text-ink hover:bg-recessed'
+                    }`}
+                  >
+                    <Crosshair className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
+
+          <motion.div
+            animate={{ scale: zoom, x: pan.x, y: pan.y }}
+            transition={COUNCIL_MOTION.springDrawer}
+            style={{ transformOrigin: 'center top' }}
+          >
+            <div ref={stageRef} className="relative" data-testid="orchestration-canvas">
+              {geometry.width > 0 && geometry.height > 0 && (
+                <svg
+                  width={geometry.width}
+                  height={geometry.height + 34}
+                  viewBox={`0 0 ${geometry.width} ${geometry.height + 34}`}
+                  className="absolute inset-0 pointer-events-none overflow-visible"
+                  aria-hidden="true"
+                >
+                  <defs>
+                    {(['dispatch', 'done', 'evidence', 'handoff', 'flag'] as OrchestrationPipeKind[]).map(
+                      (kind) => (
+                        <marker
+                          key={kind}
+                          id={`bus-arrow-${kind}`}
+                          viewBox="0 0 10 10"
+                          refX="8.5"
+                          refY="5"
+                          markerWidth="5.5"
+                          markerHeight="5.5"
+                          orient="auto-start-reverse"
+                        >
+                          <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill={PIPE_STYLES[kind].stroke} />
+                        </marker>
+                      ),
+                    )}
+                  </defs>
+
+                  {renderedCircuit.paths.map(({ pipe, d, isHighlighted, showArrow }) => {
+                    const style = PIPE_STYLES[pipe.kind];
+                    const opacity = focusId
+                      ? isHighlighted
+                        ? 0.96
+                        : 0.2
+                      : pipe.isActivePulse
+                        ? 0.96
+                        : 0.58;
+                    const strokeWidth = isHighlighted ? 2.1 : 1.35;
+                    const animateFlow =
+                      pipe.isActivePulse ||
+                      (isHighlighted &&
+                        (pipe.kind === 'dispatch' || pipe.kind === 'handoff' || pipe.kind === 'flag'));
+
+                    return (
+                      <g
+                        key={pipe.id}
+                        data-edge-kind={pipe.kind}
+                        data-edge-from={pipe.from}
+                        data-edge-to={pipe.to}
+                        opacity={opacity}
+                        style={{ transition: 'opacity 180ms ease' }}
+                      >
+                        {/* Base solid/dashed circuit track */}
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke={style.stroke}
+                          strokeWidth={strokeWidth}
+                          strokeDasharray={style.dash}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          markerEnd={showArrow ? `url(#bus-arrow-${pipe.kind})` : undefined}
+                        />
+                        {/* Animated directional flow dash overlay along active agent handoffs */}
+                        {animateFlow && (
+                          <path
+                            d={d}
+                            fill="none"
+                            stroke={style.stroke}
+                            strokeWidth={strokeWidth + 0.6}
+                            strokeDasharray="6 6"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            className="flow-dash-animated"
+                            opacity={0.85}
+                          />
+                        )}
+                        {(pipe.isActivePulse || (focusId !== null && isHighlighted)) && (
+                          <circle r={pipe.isActivePulse ? 3.5 : 2.5} fill={style.stroke}>
+                            <animateMotion
+                              dur={pipe.kind === 'evidence' ? '2.4s' : '1.7s'}
+                              repeatCount="indefinite"
+                              path={d}
+                            />
+                          </circle>
+                        )}
+                      </g>
+                    );
+                  })}
+
+                  {renderedCircuit.evidenceBusY !== null &&
+                    renderedCircuit.evidenceBusCenterX !== null &&
+                    snapshot.evidenceCount > 0 && (
+                      <g
+                        transform={`translate(${renderedCircuit.evidenceBusCenterX.toFixed(1)}, ${renderedCircuit.evidenceBusY.toFixed(1)})`}
+                      >
+                        <rect
+                          x={-84}
+                          y={-11}
+                          width={168}
+                          height={22}
+                          rx={6}
+                          fill="var(--c-paper)"
+                          stroke="var(--c-hairline-strong)"
+                          strokeWidth={1}
+                        />
+                        <text
+                          x={0}
+                          y={4}
+                          textAnchor="middle"
+                          fontSize={10}
+                          fontFamily="var(--font-mono)"
+                          fontWeight={600}
+                          fill="var(--c-ink)"
+                        >
+                          {snapshot.evidenceCount} sources
+                          {vaultSourceCount > 0 ? ` (${vaultSourceCount} Vault)` : ' merged'}
+                        </text>
+                      </g>
+                    )}
+                </svg>
+              )}
+
+              <div className="space-y-14">
+                {snapshot.coordinator && (
+                  <div className="flex flex-col items-center">
+                    {renderNodeCard(snapshot.coordinator)}
+                  </div>
+                )}
+
+                {snapshot.tier1Nodes.length > 0 && (
+                  <div className={`grid gap-4 sm:gap-6 ${gridColsClass(snapshot.tier1Nodes.length)}`}>
+                    {snapshot.tier1Nodes.map(renderNodeCard)}
+                  </div>
+                )}
+
+                {snapshot.tier2Nodes.length > 0 && (
+                  <div
+                    className={`grid gap-4 sm:gap-8 pb-4 ${gridColsClass(snapshot.tier2Nodes.length)}`}
+                  >
+                    {snapshot.tier2Nodes.map(renderNodeCard)}
+                  </div>
+                )}
+              </div>
+            </div>
+          </motion.div>
         </div>
       )}
 
       {/* VIEW 2: HIGH-DENSITY SPECIALIST ROSTER MATRIX */}
       {viewMode === 'matrix' && (
-        <div className="bg-white border-b border-[#EEF0F3] overflow-x-auto" data-testid="orch-matrix-view">
+        <div className="bg-paper border-b border-hairline overflow-x-auto" data-testid="orch-matrix-view">
           <table className="w-full text-left border-collapse text-[12px]">
             <thead>
-              <tr className="border-b border-[#EEF0F3] bg-[#FAFBFD] text-[#6C7486]">
+              <tr className="border-b border-hairline bg-recessed/70 text-ink-muted">
                 <th className="pl-5 pr-3 py-2.5 font-medium">Piece &amp; Role</th>
                 <th className="px-3 py-2.5 font-medium">State</th>
                 <th className="px-3 py-2.5 font-medium">Model</th>
@@ -1059,7 +1252,7 @@ export function LiveOrchestrationGraph({
                 <th className="pl-3 pr-5 py-2.5 font-medium text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#EEF0F3]">
+            <tbody className="divide-y divide-hairline">
               {snapshot.allNodes.map((node) => {
                 const isSelected = selectedNode?.id === node.id;
                 const isRunningThis = runningPieceName === node.member.name;
@@ -1068,37 +1261,37 @@ export function LiveOrchestrationGraph({
                     key={node.id}
                     onClick={() => setSelectedId(node.id)}
                     className={`cursor-pointer transition-colors ${
-                      isSelected ? 'bg-[#F5F7FB]' : 'hover:bg-[#FAFBFD]'
+                      isSelected ? 'bg-accent-tint/60' : 'hover:bg-recessed/60'
                     }`}
                   >
                     <td className="pl-5 pr-3 py-2.5 min-w-[180px] max-w-[235px]">
                       <div className="flex items-center gap-1.5">
                         <ChessPieceIcon
                           piece={node.member.chessPiece}
-                          className="w-3.5 h-3.5 text-[#525A6A] shrink-0"
+                          className="w-3.5 h-3.5 text-ink-secondary shrink-0"
                         />
-                        <span className="font-semibold text-[#111317] truncate">
+                        <span className="font-semibold text-ink truncate">
                           {node.member.name}
                         </span>
-                        <span className="text-[11px] text-[#6C7486] shrink-0">
+                        <span className="text-[11px] text-ink-muted shrink-0">
                           · {ROLE_DISPLAY[node.member.role] ?? node.member.role}
                         </span>
                       </div>
-                      <div className="text-[11px] text-[#6C7486] truncate mt-0.5">
+                      <div className="text-[11px] text-ink-muted truncate mt-0.5">
                         {node.activityLine}
                       </div>
                     </td>
                     <td className={`px-3 py-2.5 font-mono text-[11.5px] whitespace-nowrap ${TONE_META[node.tone].text}`}>
                       {node.statusLabel}
                     </td>
-                    <td className="px-3 py-2.5 font-mono text-[11px] text-[#525A6A] whitespace-nowrap">
+                    <td className="px-3 py-2.5 font-mono text-[11px] text-ink-secondary whitespace-nowrap">
                       {onSwitchPieceModel && models.length > 0 && node.tier < 3 ? (
                         <select
                           aria-label={`Model for ${node.member.name}`}
                           value={node.member.model}
                           onClick={(e) => e.stopPropagation()}
                           onChange={(e) => void onSwitchPieceModel(node.member.name, e.target.value)}
-                          className="max-w-[155px] bg-[#FAFBFD] border border-[#E4E7EC] rounded-lg px-2 py-1 text-[11px] text-[#111317] focus:outline-none focus:border-[#111317]/40"
+                          className="max-w-[155px] bg-recessed border border-hairline rounded-lg px-2 py-1 text-[11px] text-ink focus:outline-none focus:border-accent"
                         >
                           {models.map((m) => (
                             <option key={m.id} value={m.id}>
@@ -1110,12 +1303,12 @@ export function LiveOrchestrationGraph({
                           )}
                         </select>
                       ) : (
-                        <span className="text-[#6C7486]">{node.member.model}</span>
+                        <span className="text-ink-muted">{node.member.model}</span>
                       )}
                     </td>
                     <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
-                      <div className="text-[#111317] text-[11.5px]">{node.metricLabel}</div>
-                      <div className="text-[10.5px] text-[#8A92A4]">{node.member.turnCount} turns</div>
+                      <div className="text-ink text-[11.5px]">{node.metricLabel}</div>
+                      <div className="text-[10.5px] text-ink-faint">{node.member.turnCount} turns</div>
                     </td>
                     <td
                       className="pl-3 pr-5 py-2.5 text-right whitespace-nowrap"
@@ -1135,7 +1328,7 @@ export function LiveOrchestrationGraph({
                         <button
                           type="button"
                           onClick={() => onOpenPieceByName(node.member.name)}
-                          className="text-[11.5px] font-medium text-[#1D4ED8] hover:underline"
+                          className="text-[11.5px] font-medium text-accent hover:underline"
                         >
                           Log
                         </button>
@@ -1151,9 +1344,9 @@ export function LiveOrchestrationGraph({
 
       {/* VIEW 3: EXECUTION TRACE TIMELINE */}
       {viewMode === 'timeline' && (
-        <div className="bg-white border-b border-[#EEF0F3] max-h-[380px] overflow-y-auto divide-y divide-[#EEF0F3]" data-testid="orch-timeline-view">
+        <div className="bg-paper border-b border-hairline max-h-[380px] overflow-y-auto divide-y divide-hairline" data-testid="orch-timeline-view">
           {snapshot.timeline.length === 0 ? (
-            <div className="py-12 text-center text-[13px] text-[#6C7486]">
+            <div className="py-12 text-center text-[13px] text-ink-muted">
               No orchestration transmissions recorded yet.
             </div>
           ) : (
@@ -1167,19 +1360,19 @@ export function LiveOrchestrationGraph({
                     setReplaySeq(ev.seq);
                   }}
                   className={`px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 cursor-pointer transition-colors ${
-                    isActive ? 'bg-[#F5F7FB]' : 'hover:bg-[#FAFBFD]'
+                    isActive ? 'bg-accent-tint/60' : 'hover:bg-recessed/60'
                   }`}
                 >
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-x-2 text-[12px] font-mono tabular-nums">
-                      <span className="text-[#8A92A4]">#{ev.seq}</span>
-                      <span className="font-semibold text-[#111317]">{ev.from}</span>
-                      <ArrowRight className="w-3 h-3 text-[#8A92A4]" aria-hidden="true" />
-                      <span className="font-semibold text-[#111317]">{ev.to}</span>
+                      <span className="text-ink-faint">#{ev.seq}</span>
+                      <span className="font-semibold text-ink">{ev.from}</span>
+                      <ArrowRight className="w-3 h-3 text-ink-faint" aria-hidden="true" />
+                      <span className="font-semibold text-ink">{ev.to}</span>
                       <span className={EVENT_META[ev.kind].text}>· {EVENT_META[ev.kind].label}</span>
-                      <span className="text-[#8A92A4]">· #{ev.channel}</span>
+                      <span className="text-ink-faint">· #{ev.channel}</span>
                     </div>
-                    <p className="text-[12.5px] text-[#343A46] leading-snug">{ev.excerpt}</p>
+                    <p className="text-[12.5px] text-ink-secondary leading-snug">{ev.excerpt}</p>
                   </div>
 
                   <button
@@ -1188,7 +1381,7 @@ export function LiveOrchestrationGraph({
                       e.stopPropagation();
                       onJumpToSeq(ev.seq);
                     }}
-                    className="inline-flex items-center gap-1 font-mono text-[11.5px] text-[#1D4ED8] hover:underline shrink-0"
+                    className="inline-flex items-center gap-1 font-mono text-[11.5px] text-accent hover:underline shrink-0"
                   >
                     Board #{ev.seq}
                     <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
@@ -1202,9 +1395,9 @@ export function LiveOrchestrationGraph({
 
       {/* Observers Strip */}
       {snapshot.observers.length > 0 && (
-        <div className="px-6 py-2.5 bg-white border-b border-[#EEF0F3] flex flex-wrap items-center justify-between gap-3 text-[12px]">
+        <div className="px-6 py-2.5 bg-paper border-b border-hairline flex flex-wrap items-center justify-between gap-3 text-[12px]">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[#6C7486] font-medium">Observers:</span>
+            <span className="text-ink-muted font-medium">Observers:</span>
             {snapshot.observers.map((obs) => {
               const active = selectedNode?.id === obs.id;
               return (
@@ -1215,13 +1408,13 @@ export function LiveOrchestrationGraph({
                   onClick={() => setSelectedId(obs.id)}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11.5px] font-mono transition-colors ${
                     active
-                      ? 'bg-[#111317] text-white border-[#111317]'
-                      : 'bg-[#FAFBFD] text-[#525A6A] border-[#E4E7EC] hover:border-[#111317]/35 hover:text-[#111317]'
+                      ? 'bg-ink text-paper border-ink'
+                      : 'bg-recessed text-ink-secondary border-hairline hover:border-hairline-strong hover:text-ink'
                   }`}
                 >
                   <ChessPieceIcon piece={obs.member.chessPiece} className="w-3 h-3" />
                   <span>{obs.member.name}</span>
-                  <span className={active ? 'text-white/65' : 'text-[#8A92A4]'}>
+                  <span className={active ? 'opacity-70' : 'text-ink-faint'}>
                     · {obs.metricLabel}
                   </span>
                 </button>
@@ -1229,7 +1422,7 @@ export function LiveOrchestrationGraph({
             })}
           </div>
 
-          <span className="font-mono tabular-nums text-[11.5px] text-[#6C7486]">
+          <span className="font-mono tabular-nums text-[11.5px] text-ink-muted">
             {snapshot.evidenceCount} indexed evidence
             {vaultSourceCount > 0 ? ` · ${vaultSourceCount} from Vault` : ''}
           </span>
@@ -1239,35 +1432,35 @@ export function LiveOrchestrationGraph({
       {/* Docked Live Agent Inspector + Direct Piece Steering */}
       {selectedNode && (
         <div
-          className="bg-white p-6 space-y-5"
+          className="bg-paper p-6 space-y-5"
           data-testid="agent-inspector-panel"
           data-inspected-agent={selectedNode.id}
         >
           {/* Identity + Live Controls */}
-          <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-[#EEF0F3]">
+          <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-hairline">
             <div className="flex items-start gap-3 min-w-0">
               <div
                 className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
                   selectedNode.tier === 0
-                    ? 'bg-[#111317] text-white'
-                    : 'bg-[#F5F6F8] text-[#111317] border border-[#E4E7EC]'
+                    ? 'bg-ink text-paper'
+                    : 'bg-recessed text-ink border border-hairline'
                 }`}
               >
                 <ChessPieceIcon piece={selectedNode.member.chessPiece} className="w-4.5 h-4.5" />
               </div>
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                  <h3 className="text-[15.5px] font-semibold text-[#111317]">
+                  <h3 className="text-[15.5px] font-semibold text-ink">
                     {selectedNode.member.name}
                   </h3>
-                  <span className="text-[12.5px] text-[#6C7486]">
+                  <span className="text-[12.5px] text-ink-muted">
                     · {selectedNode.member.title}
                   </span>
                   <span className={`font-mono text-[11.5px] font-medium ${TONE_META[selectedNode.tone].text}`}>
                     · {selectedNode.statusLabel}
                   </span>
                 </div>
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px] font-mono tabular-nums text-[#6C7486] mt-1">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px] font-mono tabular-nums text-ink-muted mt-1">
                   <span>{selectedNode.member.model}</span>
                   <span>·</span>
                   <span>{selectedNode.metricLabel}</span>
@@ -1279,8 +1472,9 @@ export function LiveOrchestrationGraph({
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               {onRunPieceTurn && selectedNode.tier < 3 && selectedNode.member.name !== 'coordinator' && (
-                <button
+                <motion.button
                   type="button"
+                  whileTap={COUNCIL_MOTION.tactileTap}
                   disabled={runningPieceName === selectedNode.member.name || selectedNode.tone === 'working'}
                   onClick={() => void handleQuickRunTurn(selectedNode.member.name)}
                   className="btn-subtle inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-lg disabled:opacity-50"
@@ -1288,29 +1482,31 @@ export function LiveOrchestrationGraph({
                   {runningPieceName === selectedNode.member.name ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
                   ) : (
-                    <Play className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
+                    <Play className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
                   )}
                   Run Turn
-                </button>
+                </motion.button>
               )}
               {selectedNode.latestBoardPost && (
-                <button
+                <motion.button
                   type="button"
+                  whileTap={COUNCIL_MOTION.tactileTap}
                   onClick={() => onJumpToSeq(selectedNode.latestBoardPost!.seq)}
                   className="btn-subtle inline-flex items-center gap-1 px-3 py-1.5 text-[12px] font-medium rounded-lg"
                 >
                   Board #{selectedNode.latestBoardPost.seq}
-                  <ArrowUpRight className="w-3.5 h-3.5 text-[#6C7486]" aria-hidden="true" />
-                </button>
+                  <ArrowUpRight className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                </motion.button>
               )}
-              <button
+              <motion.button
                 type="button"
+                whileTap={COUNCIL_MOTION.tactileTap}
                 onClick={() => onOpenPieceByName(selectedNode.member.name)}
                 className="btn-ink inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-lg"
               >
                 <Terminal className="w-3.5 h-3.5" aria-hidden="true" />
                 Full Transcript
-              </button>
+              </motion.button>
             </div>
           </div>
 
@@ -1327,23 +1523,24 @@ export function LiveOrchestrationGraph({
                   value={directiveText}
                   onChange={(e) => setDirectiveText(e.target.value)}
                   placeholder={`Direct instruction for @${selectedNode.member.name} (e.g. Cross-check Vault FERC figures and verify queue delays)…`}
-                  className="flex-1 bg-[#FAFBFD] focus:bg-white border border-[#E4E7EC] focus:border-[#111317]/40 rounded-xl px-3.5 py-2 text-[12.5px] text-[#111317] placeholder:text-[#8A92A4] focus:outline-none transition-colors"
+                  className="flex-1 bg-recessed focus:bg-elevated border border-hairline focus:border-accent rounded-xl px-3.5 py-2 text-[12.5px] text-ink placeholder:text-ink-faint focus:outline-none transition-colors"
                 />
-                <button
+                <motion.button
                   type="submit"
+                  whileTap={COUNCIL_MOTION.tactileTap}
                   disabled={directiveBusy || !directiveText.trim()}
                   className="btn-subtle inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-[12px] font-medium rounded-xl whitespace-nowrap disabled:opacity-45"
                 >
                   {directiveBusy ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
                   ) : (
-                    <Send className="w-3.5 h-3.5 text-[#111317]" aria-hidden="true" />
+                    <Send className="w-3.5 h-3.5 text-ink" aria-hidden="true" />
                   )}
                   Steer Piece
-                </button>
+                </motion.button>
               </div>
               {directiveFeedback && (
-                <div className="text-[11.5px] text-[#15803D]">{directiveFeedback}</div>
+                <div className="text-[11.5px] text-signal-done">{directiveFeedback}</div>
               )}
             </form>
           )}
@@ -1354,18 +1551,18 @@ export function LiveOrchestrationGraph({
             <div className="lg:col-span-6 space-y-4">
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] font-semibold text-[#111317]">
+                  <span className="text-[12px] font-semibold text-ink">
                     {selectedNode.promptLabel}
                   </span>
                   <button
                     type="button"
                     onClick={() => void handleCopyPrompt()}
-                    className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#525A6A] hover:text-[#111317] transition-colors"
+                    className="inline-flex items-center gap-1 text-[11.5px] font-medium text-ink-secondary hover:text-ink transition-colors"
                   >
                     {copiedPrompt ? (
                       <>
-                        <Check className="w-3.5 h-3.5 text-[#15803D]" aria-hidden="true" />
-                        <span className="text-[#15803D]">Copied</span>
+                        <Check className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
+                        <span className="text-signal-done">Copied</span>
                       </>
                     ) : (
                       <>
@@ -1375,7 +1572,7 @@ export function LiveOrchestrationGraph({
                     )}
                   </button>
                 </div>
-                <div className="rounded-xl bg-[#FAFBFD] border border-[#E4E7EC] p-4 text-[13px] text-[#1F242F] leading-relaxed whitespace-pre-wrap max-h-52 overflow-y-auto">
+                <div className="rounded-xl bg-recessed border border-hairline p-4 text-[13px] text-ink-secondary leading-relaxed whitespace-pre-wrap max-h-52 overflow-y-auto">
                   {selectedNode.coordinatorPrompt}
                 </div>
               </div>
@@ -1383,16 +1580,16 @@ export function LiveOrchestrationGraph({
               {selectedNode.latestBoardPost && (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-[12px]">
-                    <span className="font-semibold text-[#111317]">Latest Board Transmission</span>
+                    <span className="font-semibold text-ink">Latest Board Transmission</span>
                     <button
                       type="button"
                       onClick={() => onJumpToSeq(selectedNode.latestBoardPost!.seq)}
-                      className="font-mono text-[11.5px] text-[#1D4ED8] hover:underline"
+                      className="font-mono text-[11.5px] text-accent hover:underline"
                     >
                       #{selectedNode.latestBoardPost.seq}
                     </button>
                   </div>
-                  <p className="text-[12.5px] text-[#343A46] leading-relaxed bg-[#FAFBFD] border border-[#EEF0F3] rounded-xl px-3.5 py-2.5">
+                  <p className="text-[12.5px] text-ink-secondary leading-relaxed bg-recessed border border-hairline rounded-xl px-3.5 py-2.5">
                     {selectedNode.latestBoardPost.text}
                   </p>
                 </div>
@@ -1403,18 +1600,18 @@ export function LiveOrchestrationGraph({
             <div className="lg:col-span-6 space-y-4">
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-[12px] font-semibold text-[#111317]">Execution Trace</span>
-                  <span className="text-[11.5px] font-mono tabular-nums text-[#6C7486]">
+                  <span className="text-[12px] font-semibold text-ink">Execution Trace</span>
+                  <span className="text-[11.5px] font-mono tabular-nums text-ink-muted">
                     {selectedNode.member.turnCount} turn{selectedNode.member.turnCount === 1 ? '' : 's'}
                   </span>
                 </div>
 
                 {selectedNode.recentTurns.length === 0 ? (
-                  <div className="rounded-xl border border-[#EEF0F3] bg-[#FAFBFD] px-3.5 py-3 text-[12.5px] text-[#6C7486]">
+                  <div className="rounded-xl border border-hairline bg-recessed px-3.5 py-3 text-[12.5px] text-ink-muted">
                     {selectedNode.activityLine}
                   </div>
                 ) : (
-                  <ul className="rounded-xl border border-[#E4E7EC] divide-y divide-[#EEF0F3] max-h-36 overflow-y-auto bg-white">
+                  <ul className="rounded-xl border border-hairline divide-y divide-hairline max-h-36 overflow-y-auto bg-elevated">
                     {selectedNode.recentTurns
                       .slice(-4)
                       .reverse()
@@ -1424,13 +1621,13 @@ export function LiveOrchestrationGraph({
                             <span
                               className={
                                 turn.role === 'tool'
-                                  ? 'text-[#1D4ED8] font-semibold'
-                                  : 'text-[#525A6A] font-medium'
+                                  ? 'text-accent font-semibold'
+                                  : 'text-ink-secondary font-medium'
                               }
                             >
                               {turn.toolName ? `tool:${turn.toolName}` : turn.role}
                             </span>
-                            <span className="text-[#8A92A4] tabular-nums">
+                            <span className="text-ink-faint tabular-nums">
                               {new Date(turn.timestamp).toLocaleTimeString([], {
                                 hour: '2-digit',
                                 minute: '2-digit',
@@ -1438,7 +1635,7 @@ export function LiveOrchestrationGraph({
                               })}
                             </span>
                           </div>
-                          <p className="text-[#343A46] leading-snug line-clamp-2">{turn.text}</p>
+                          <p className="text-ink-secondary leading-snug line-clamp-2">{turn.text}</p>
                         </li>
                       ))}
                   </ul>
@@ -1447,42 +1644,42 @@ export function LiveOrchestrationGraph({
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-[12px] font-semibold text-[#111317]">
+                  <span className="text-[12px] font-semibold text-ink">
                     {selectedNode.tier === 0 || selectedNode.member.role === 'author'
                       ? 'Council Evidence Corpus'
                       : `Sources Indexed by ${selectedNode.member.name}`}
                   </span>
-                  <span className="text-[11.5px] font-mono tabular-nums text-[#6C7486]">
+                  <span className="text-[11.5px] font-mono tabular-nums text-ink-muted">
                     {selectedNode.sources.length} source{selectedNode.sources.length === 1 ? '' : 's'}
                   </span>
                 </div>
 
                 {selectedNode.sources.length === 0 ? (
-                  <div className="rounded-xl border border-[#EEF0F3] bg-[#FAFBFD] px-3.5 py-3 text-[12.5px] text-[#6C7486]">
+                  <div className="rounded-xl border border-hairline bg-recessed px-3.5 py-3 text-[12.5px] text-ink-muted">
                     No direct sources indexed by this piece yet.
                   </div>
                 ) : (
-                  <ul className="rounded-xl border border-[#E4E7EC] divide-y divide-[#EEF0F3] max-h-44 overflow-y-auto bg-white">
+                  <ul className="rounded-xl border border-hairline divide-y divide-hairline max-h-44 overflow-y-auto bg-elevated">
                     {selectedNode.sources.slice(0, 8).map((ev) => {
                       const isVault = ev.provider === 'vault_rag';
                       return (
                         <li
                           key={ev.id}
-                          className="px-3.5 py-2 flex items-center justify-between gap-3 text-[12px] hover:bg-[#FAFBFD]"
+                          className="px-3.5 py-2 flex items-center justify-between gap-3 text-[12px] hover:bg-recessed/60 transition-colors"
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             {isVault ? (
-                              <BookOpen className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" aria-hidden="true" />
+                              <BookOpen className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
                             ) : (
                               <SiteLogo url={ev.url} label={ev.title} size="sm" />
                             )}
-                            <span className="font-mono text-[11px] text-[#6C7486] shrink-0">
+                            <span className="font-mono text-[11px] text-ink-muted shrink-0">
                               [{ev.id}]
                             </span>
-                            <span className="text-[#111317] font-medium truncate">{ev.title}</span>
+                            <span className="text-ink font-medium truncate">{ev.title}</span>
                           </div>
                           {isVault ? (
-                            <span className="font-mono text-[11px] text-[#1D4ED8] shrink-0">
+                            <span className="font-mono text-[11px] text-accent shrink-0">
                               Vault p.{ev.vaultPageNumber ?? 1}
                             </span>
                           ) : (
@@ -1490,7 +1687,7 @@ export function LiveOrchestrationGraph({
                               href={ev.url}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 font-mono text-[11px] text-[#6C7486] hover:text-[#1D4ED8] shrink-0"
+                              className="inline-flex items-center gap-1 font-mono text-[11px] text-ink-muted hover:text-accent shrink-0"
                             >
                               {safeHost(ev.url)}
                               <ExternalLink className="w-3 h-3" aria-hidden="true" />
@@ -1508,4 +1705,4 @@ export function LiveOrchestrationGraph({
       )}
     </section>
   );
-}
+});

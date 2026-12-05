@@ -9,6 +9,7 @@ import type {
 import { isSafeExternalUrl, isValidPublicDomain } from '../src/council/protocol';
 import {
   ProviderRateScheduler,
+  parseRateLimitResetMs,
   parseRetryAfterMs,
 } from '../src/council/rateLimiter';
 import { isAcademicProvider, type AcademicProviderId } from '../src/council/academicGraph';
@@ -114,6 +115,15 @@ const PROVIDER_DEFS: Array<
     capabilities: ['web_search', 'url_context', 'citation_chunks'],
   },
   {
+    id: 'context_dev',
+    name: 'Context.dev (Keyless)',
+    envVar: 'FREE_OPEN_API',
+    builtIn: true,
+    endpoint: 'https://api.context.dev/v1/web/search · https://r.context.dev/<url>',
+    specialty: 'Zero-key live web search and clean Markdown URL scraping with automatic rate-limit failover',
+    capabilities: ['web_search', 'markdown_extract', 'keyless_free'],
+  },
+  {
     id: 'tavily',
     name: 'Tavily Research API',
     envVar: 'TAVILY_API_KEY',
@@ -211,6 +221,8 @@ export function isProviderConfigured(id: ResearchProviderId): boolean {
   switch (id) {
     case 'google_search':
       return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY');
+    case 'context_dev':
+      return true;
     case 'tavily':
       return Boolean(process.env.TAVILY_API_KEY?.trim());
     case 'perplexity':
@@ -236,6 +248,7 @@ export function isProviderConfigured(id: ResearchProviderId): boolean {
 export function getConfiguredProvidersMap(): Record<ResearchProviderId, boolean> {
   return {
     google_search: isProviderConfigured('google_search'),
+    context_dev: true,
     tavily: isProviderConfigured('tavily'),
     perplexity: isProviderConfigured('perplexity'),
     xai: isProviderConfigured('xai'),
@@ -370,10 +383,82 @@ async function fetchWithTimeout(
 function throwIfHttpError(provider: ResearchProviderId, res: Response): void {
   if (res.ok) return;
   if (res.status === 429) {
-    const retryMs = parseRetryAfterMs(res.headers.get('retry-after'));
+    const retryMs = parseRateLimitResetMs(
+      res.headers.get('retry-after'),
+      res.headers.get('x-ratelimit-reset'),
+    );
     throw new ProviderRateLimitError(provider, retryMs, `${provider} HTTP 429 rate limit`);
   }
   throw new Error(`${provider} HTTP ${res.status}`);
+}
+
+async function runContextDevSearch(query: string, maxResults: number, signal?: AbortSignal) {
+  const url = `https://api.context.dev/v1/web/search?q=${encodeURIComponent(query)}&limit=${maxResults}`;
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'User-Agent': 'CouncilResearchStudio/2.0',
+  };
+  const optionalKey = process.env.CONTEXT_DEV_API_KEY?.trim();
+  if (optionalKey) {
+    headers.Authorization = `Bearer ${optionalKey}`;
+  }
+
+  const res = await fetchWithTimeout(
+    url,
+    { method: 'GET', headers },
+    12_000,
+    signal,
+  );
+
+  const remainingHeader = res.headers.get('x-ratelimit-remaining');
+  const resetHeader = res.headers.get('x-ratelimit-reset');
+  const retryAfterHeader = res.headers.get('retry-after');
+
+  if (res.status === 429) {
+    const retryMs = parseRateLimitResetMs(retryAfterHeader, resetHeader);
+    throw new ProviderRateLimitError(
+      'context_dev',
+      retryMs,
+      `context_dev HTTP 429 rate limit (auto-fallback triggered)`,
+    );
+  }
+
+  if (!res.ok) {
+    const errSnippet = (await res.text().catch(() => '')).slice(0, 140);
+    throw new Error(`context_dev HTTP ${res.status}${errSnippet ? `: ${errSnippet}` : ''}`);
+  }
+
+  // Proactively cool down context_dev if this response consumed the last keyless request in the window
+  if (remainingHeader !== null && Number(remainingHeader.trim()) === 0) {
+    const cooldownMs = parseRateLimitResetMs(retryAfterHeader, resetHeader);
+    researchScheduler.markRateLimited('context_dev', cooldownMs);
+  }
+
+  const data = (await res.json()) as Record<string, unknown>;
+  const webObj = (data.web && typeof data.web === 'object' ? data.web : null) as Record<string, unknown> | null;
+  const rawItems = (data.results ?? data.data ?? data.items ?? webObj?.results ?? []) as Array<
+    Record<string, unknown>
+  >;
+
+  return rawItems
+    .filter((item) => Boolean(item.url ?? item.link))
+    .slice(0, maxResults)
+    .map((item) => {
+      const snippet = String(
+        item.snippet ?? item.description ?? item.content ?? item.markdown ?? item.text ?? '',
+      )
+        .replace(/\s+/g, ' ')
+        .trim();
+      const rawTitle = String(item.title ?? item.name ?? '').trim();
+      const published = item.published_date ?? item.publishedDate ?? item.date ?? item.age;
+      return {
+        title: rawTitle || 'Context.dev Source',
+        url: String(item.url ?? item.link ?? ''),
+        snippet: snippet.slice(0, 800),
+        publishedDate: published ? String(published) : undefined,
+        facts: snippet ? [snippet.slice(0, 280)] : [],
+      };
+    });
 }
 
 async function runTinyFishSearch(query: string, maxResults: number, signal?: AbortSignal) {
@@ -821,6 +906,9 @@ async function invokeProviderAdapter(
   try {
     let results;
     switch (id) {
+      case 'context_dev':
+        results = await runContextDevSearch(query, maxResults, signal);
+        break;
       case 'tavily':
         results = await runTavilySearch(query, maxResults, signal);
         break;
@@ -912,6 +1000,7 @@ export async function executeResearchSearch(params: {
     mode: params.provider ?? 'auto',
     enabledProviders: [
       'google_search',
+      'context_dev',
       'tavily',
       'perplexity',
       'xai',
@@ -1470,6 +1559,48 @@ export async function executeUrlExtract(params: {
         markdown: (data.data?.markdown ?? '').slice(0, 4000),
         latencyMs: Date.now() - start,
       };
+    }
+  }
+
+  if (params.provider === 'context_dev') {
+    const readerUrl = `https://r.context.dev/${params.url}`;
+    const headers: Record<string, string> = {
+      Accept: 'text/markdown, text/plain, application/json;q=0.8',
+      'User-Agent': 'CouncilResearchStudio/2.0',
+    };
+    const optionalKey = process.env.CONTEXT_DEV_API_KEY?.trim();
+    if (optionalKey) {
+      headers.Authorization = `Bearer ${optionalKey}`;
+    }
+    try {
+      const res = await fetchWithTimeout(readerUrl, { method: 'GET', headers }, 12_000);
+      if (res.status === 429) {
+        const retryMs = parseRateLimitResetMs(
+          res.headers.get('retry-after'),
+          res.headers.get('x-ratelimit-reset'),
+        );
+        researchScheduler.markRateLimited('context_dev', retryMs);
+      } else if (res.ok) {
+        if (res.headers.get('x-ratelimit-remaining')?.trim() === '0') {
+          researchScheduler.markRateLimited(
+            'context_dev',
+            parseRateLimitResetMs(res.headers.get('retry-after'), res.headers.get('x-ratelimit-reset')),
+          );
+        }
+        const rawText = (await res.text()).trim();
+        if (rawText.length > 0) {
+          const headingMatch = rawText.match(/^#\s+(.+)$/m);
+          return {
+            url: params.url,
+            usedProvider: 'context_dev',
+            title: headingMatch?.[1]?.trim() || params.url,
+            markdown: rawText.slice(0, 4000),
+            latencyMs: Date.now() - start,
+          };
+        }
+      }
+    } catch {
+      // Fall through seamlessly to Gemini urlContext fallback
     }
   }
 
