@@ -219,7 +219,6 @@ export interface EvidenceRecord {
   vaultDocId?: string;
   vaultPageNumber?: number;
   vaultChunkId?: string;
-  /** Scholarly & citation-graph metadata (Method 2: OpenAlex, arXiv, PubMed, Crossref) */
   doi?: string;
   authors?: string[];
   venue?: string;
@@ -532,6 +531,20 @@ export interface StormRoundtableData {
   targetedFollowUpQueries: string[];
 }
 
+export type ChatIntentKind =
+  | 'chat'
+  | 'resume_or_configure'
+  | 'edit_report'
+  | 'verify_or_audit'
+  | 'deep_research';
+
+export interface SessionModelPolicy {
+  allowedModelIds?: string[];
+  blockedProviders?: Array<'gemini' | 'coarena'>;
+  preferredProvider?: 'gemini' | 'coarena';
+  note?: string;
+}
+
 export interface CouncilSession {
   id: string;
   title: string;
@@ -558,6 +571,8 @@ export interface CouncilSession {
   prefs: string[];
   monitor: MonitorState;
   providerPolicy: ProviderRoutingPolicy;
+  modelPolicy?: SessionModelPolicy;
+  lastFailedPrompt?: string;
 }
 
 export interface CouncilSummary {

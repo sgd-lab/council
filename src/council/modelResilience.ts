@@ -1,0 +1,318 @@
+import type { ModelCatalogEntry, SessionModelPolicy } from './types';
+
+export type ModelErrorKind =
+  | 'tier_quota'
+  | 'rate_limit'
+  | 'unavailable'
+  | 'auth'
+  | 'abort'
+  | 'unknown';
+
+export interface ClassifiedModelError {
+  kind: ModelErrorKind;
+  retryable: boolean;
+  quarantineMs: number;
+  suggestedFreeModels: string[];
+  reason: string;
+}
+
+interface QuarantineRecord {
+  untilMs: number;
+  reason: string;
+  kind: ModelErrorKind;
+}
+
+const modelQuarantineMap = new Map<string, QuarantineRecord>();
+
+export function quarantineModel(
+  modelId: string,
+  reason: string,
+  durationMs: number,
+  kind: ModelErrorKind = 'unavailable',
+  nowMs = Date.now(),
+): void {
+  const untilMs = durationMs === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : nowMs + Math.max(1_000, durationMs);
+  modelQuarantineMap.set(modelId, { untilMs, reason, kind });
+}
+
+export function isModelQuarantined(modelId: string, nowMs = Date.now()): boolean {
+  const rec = modelQuarantineMap.get(modelId);
+  if (!rec) return false;
+  if (nowMs >= rec.untilMs) {
+    modelQuarantineMap.delete(modelId);
+    return false;
+  }
+  return true;
+}
+
+export function getQuarantinedModelIds(nowMs = Date.now()): string[] {
+  const out: string[] = [];
+  for (const [id, rec] of modelQuarantineMap.entries()) {
+    if (nowMs >= rec.untilMs) {
+      modelQuarantineMap.delete(id);
+    } else {
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+export function clearModelQuarantine(modelId?: string): void {
+  if (modelId) {
+    modelQuarantineMap.delete(modelId);
+  } else {
+    modelQuarantineMap.clear();
+  }
+}
+
+export function extractSuggestedModelsFromError(errMsg: string): string[] {
+  const match = errMsg.match(
+    /free accounts can use\s+([^"}\n]+?)(?:\.(?:\s|$|"|})|["}\n]|$)/i,
+  );
+  if (!match) return [];
+  return match[1]
+    .split(/,|\band\b/i)
+    .map((s) => s.replace(/^[\s"'[\]()]+|[\s"'[\]()]+$/g, '').trim())
+    .filter((s) => s.length >= 2);
+}
+
+export function classifyModelError(err: unknown): ClassifiedModelError {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const lower = msg.toLowerCase();
+
+  if (
+    (err instanceof Error && err.name === 'AbortError') ||
+    lower.includes('aborted') ||
+    lower.includes('cancelled')
+  ) {
+    return {
+      kind: 'abort',
+      retryable: false,
+      quarantineMs: 0,
+      suggestedFreeModels: [],
+      reason: 'Request aborted',
+    };
+  }
+
+  const suggestedFreeModels = extractSuggestedModelsFromError(msg);
+
+  if (
+    /\b402\b/.test(msg) ||
+    /not part of the free tier|insufficient_quota|payment required|upgrade your plan|billing details|paid tier/i.test(
+      msg,
+    )
+  ) {
+    return {
+      kind: 'tier_quota',
+      retryable: true,
+      quarantineMs: Number.POSITIVE_INFINITY,
+      suggestedFreeModels,
+      reason: 'Model requires a paid tier or quota is exhausted (HTTP 402)',
+    };
+  }
+
+  if (
+    /\b429\b/.test(msg) ||
+    /rate.?limit|resource_exhausted|too many requests|quota exceeded/i.test(msg)
+  ) {
+    return {
+      kind: 'rate_limit',
+      retryable: true,
+      quarantineMs: 60_000,
+      suggestedFreeModels,
+      reason: 'Model hit rate limit (HTTP 429)',
+    };
+  }
+
+  if (/\b401\b|\b403\b|invalid api key|unauthorized/i.test(msg)) {
+    return {
+      kind: 'auth',
+      retryable: true,
+      quarantineMs: 5 * 60_000,
+      suggestedFreeModels,
+      reason: 'Provider authentication rejected for model',
+    };
+  }
+
+  if (
+    /\b404\b|\b500\b|\b502\b|\b503\b|\b504\b|not found|not supported|empty response|overloaded|timeout|fetch failed|econnreset/i.test(
+      msg,
+    )
+  ) {
+    return {
+      kind: 'unavailable',
+      retryable: true,
+      quarantineMs: 120_000,
+      suggestedFreeModels,
+      reason: 'Model temporarily unavailable or returned empty response',
+    };
+  }
+
+  return {
+    kind: 'unknown',
+    retryable: true,
+    quarantineMs: 30_000,
+    suggestedFreeModels,
+    reason: msg.slice(0, 140) || 'Model call failed',
+  };
+}
+
+function normalizeModelToken(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/^coarena:/, '')
+    .replace(/[^a-z0-9]+/g, '');
+}
+
+export function matchCatalogModelsByNames(
+  names: string[],
+  catalog: ModelCatalogEntry[],
+  providerFilter?: 'gemini' | 'coarena',
+): ModelCatalogEntry[] {
+  if (names.length === 0) return [];
+  const matched: ModelCatalogEntry[] = [];
+  const seen = new Set<string>();
+
+  const candidates = providerFilter
+    ? catalog.filter(
+        (c) => (c.provider ?? (c.id.startsWith('coarena:') ? 'coarena' : 'gemini')) === providerFilter,
+      )
+    : catalog;
+
+  for (const name of names) {
+    const target = normalizeModelToken(name);
+    if (!target || target.length < 3) continue;
+
+    let best: ModelCatalogEntry | undefined;
+    let bestScore = 0;
+
+    for (const entry of candidates) {
+      const idNorm = normalizeModelToken(entry.id);
+      const labelNorm = normalizeModelToken(entry.label);
+      const shortNorm = normalizeModelToken(entry.shortLabel);
+
+      let score = 0;
+      if (idNorm === target || labelNorm === target || shortNorm === target) {
+        score = 100;
+      } else if (
+        idNorm.includes(target) ||
+        labelNorm.includes(target) ||
+        shortNorm.includes(target)
+      ) {
+        score = 80;
+      } else if (
+        target.includes(shortNorm) &&
+        shortNorm.length >= 4
+      ) {
+        score = 65;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = entry;
+      }
+    }
+
+    if (best && !seen.has(best.id)) {
+      seen.add(best.id);
+      matched.push(best);
+    }
+  }
+
+  return matched;
+}
+
+export function getModelProvider(modelId: string, entry?: ModelCatalogEntry): 'gemini' | 'coarena' {
+  if (entry?.provider) return entry.provider;
+  return modelId.startsWith('coarena:') ? 'coarena' : 'gemini';
+}
+
+export function buildFallbackModelCandidates(params: {
+  primaryModel: string;
+  catalog: ModelCatalogEntry[];
+  policy?: SessionModelPolicy;
+  geminiConfigured: boolean;
+  coarenaConfigured: boolean;
+  suggestedFreeModels?: string[];
+  extraFallbacks?: string[];
+  maxCandidates?: number;
+  nowMs?: number;
+}): string[] {
+  const nowMs = params.nowMs ?? Date.now();
+  const maxCandidates = params.maxCandidates ?? 6;
+  const blockedProviders = new Set(params.policy?.blockedProviders ?? []);
+  const allowedSet =
+    params.policy?.allowedModelIds && params.policy.allowedModelIds.length > 0
+      ? new Set(params.policy.allowedModelIds)
+      : null;
+
+  const entryById = new Map<string, ModelCatalogEntry>();
+  for (const m of params.catalog) {
+    entryById.set(m.id, m);
+  }
+
+  const isProviderReady = (provider: 'gemini' | 'coarena'): boolean => {
+    if (blockedProviders.has(provider)) return false;
+    return provider === 'coarena' ? params.coarenaConfigured : params.geminiConfigured;
+  };
+
+  const isAllowed = (id: string): boolean => {
+    const entry = entryById.get(id);
+    const provider = getModelProvider(id, entry);
+    if (!isProviderReady(provider)) return false;
+    if (allowedSet && !allowedSet.has(id)) return false;
+    return true;
+  };
+
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const pushIfHealthy = (id: string) => {
+    if (!id || seen.has(id)) return;
+    if (!isAllowed(id)) return;
+    if (isModelQuarantined(id, nowMs)) return;
+    seen.add(id);
+    ordered.push(id);
+  };
+
+  pushIfHealthy(params.primaryModel);
+
+  if (params.suggestedFreeModels && params.suggestedFreeModels.length > 0) {
+    const matched = matchCatalogModelsByNames(params.suggestedFreeModels, params.catalog);
+    for (const m of matched) {
+      pushIfHealthy(m.id);
+    }
+  }
+
+  if (params.policy?.allowedModelIds) {
+    for (const id of params.policy.allowedModelIds) {
+      pushIfHealthy(id);
+    }
+  }
+
+  const primaryProvider = getModelProvider(params.primaryModel, entryById.get(params.primaryModel));
+  const preferredProvider = params.policy?.preferredProvider ?? primaryProvider;
+
+  const sortedCatalog = [...params.catalog]
+    .filter((m) => m.available)
+    .sort((a, b) => {
+      const aProv = getModelProvider(a.id, a);
+      const bProv = getModelProvider(b.id, b);
+      const aPref = aProv === preferredProvider ? 1 : 0;
+      const bPref = bProv === preferredProvider ? 1 : 0;
+      if (aPref !== bPref) return bPref - aPref;
+      const aFree = a.requiresPaidKey ? 0 : 1;
+      const bFree = b.requiresPaidKey ? 0 : 1;
+      if (aFree !== bFree) return bFree - aFree;
+      return 0;
+    });
+
+  for (const m of sortedCatalog) {
+    pushIfHealthy(m.id);
+  }
+
+  for (const id of params.extraFallbacks ?? []) {
+    pushIfHealthy(id);
+  }
+
+  return ordered.slice(0, maxCandidates);
+}

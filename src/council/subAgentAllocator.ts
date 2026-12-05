@@ -1,4 +1,5 @@
-import type { MemberRole, ModelCatalogEntry } from './types';
+import type { MemberRole, ModelCatalogEntry, SessionModelPolicy } from './types';
+import { getQuarantinedModelIds } from './modelResilience';
 
 export interface SubAgentSpec {
   name: string;
@@ -37,7 +38,6 @@ function scoreModelForRole(
   let score = 50;
   const id = entry.id.toLowerCase();
 
-  // Base capability tier preference per role
   if (role === 'auditor') {
     if (entry.tier === 'deep') score += 32;
     else if (entry.tier === 'default') score += 22;
@@ -54,20 +54,14 @@ function scoreModelForRole(
     else score += 16;
     if (/(hydrogen|flash|lite|mini|haiku|fast)/.test(id)) score += 8;
   } else {
-    // monitor / narrator
     if (entry.tier === 'fast') score += 30;
     else if (entry.tier === 'default') score += 20;
     else score += 8;
   }
 
-  // Prefer live-discovered models confirmed by the user's API key
   if (entry.discoveredLive) score += 8;
-
-  // Slightly prefer free-tier-callable models when no paid key is confirmed,
-  // unless user explicitly selected a paid model
   if (!entry.requiresPaidKey) score += 4;
 
-  // Respect user's explicit model preference for coordinator / primary work
   if (preferredModelId && entry.id === preferredModelId) {
     if (role === 'coordinator') score += 40;
     else if (role === 'author') score += 12;
@@ -76,34 +70,35 @@ function scoreModelForRole(
   return score;
 }
 
-/**
- * Filters the catalog strictly to models backed by an API key the user has actually configured.
- * Excludes unavailable models and models known to be quota-exhausted (unless all are exhausted).
- */
 export function filterConfiguredCallableModels(params: {
   catalog: ModelCatalogEntry[];
   geminiConfigured: boolean;
   coarenaConfigured: boolean;
   exhaustedModelIds?: Iterable<string>;
   allowPaidGeminiModels?: boolean;
+  modelPolicy?: SessionModelPolicy;
 }): ModelCatalogEntry[] {
-  const exhausted = new Set(params.exhaustedModelIds ?? []);
+  const exhausted = new Set([...(params.exhaustedModelIds ?? []), ...getQuarantinedModelIds()]);
+  const blockedProviders = new Set(params.modelPolicy?.blockedProviders ?? []);
+  const allowedModelIds =
+    params.modelPolicy?.allowedModelIds && params.modelPolicy.allowedModelIds.length > 0
+      ? new Set(params.modelPolicy.allowedModelIds)
+      : null;
 
   const configured = params.catalog.filter((entry) => {
     if (!entry.available) return false;
     const provider = entry.provider ?? (entry.id.startsWith('coarena:') ? 'coarena' : 'gemini');
+    if (blockedProviders.has(provider)) return false;
+    if (allowedModelIds && !allowedModelIds.has(entry.id)) return false;
     if (provider === 'coarena') return params.coarenaConfigured;
     return params.geminiConfigured;
   });
 
   if (configured.length === 0) return [];
 
-  // Filter out models already known to have hit daily quota, if alternatives remain
   const nonExhausted = configured.filter((m) => !exhausted.has(m.id));
   const pool = nonExhausted.length > 0 ? nonExhausted : configured;
 
-  // If paid Gemini models haven't been explicitly unlocked/discovered live, keep them only if
-  // no free-tier/Coarena models exist or if discovered live on the user's key
   if (params.allowPaidGeminiModels === false) {
     const safePool = pool.filter((m) => {
       const provider = m.provider ?? 'gemini';
@@ -116,17 +111,6 @@ export function filterConfiguredCallableModels(params: {
   return pool;
 }
 
-/**
- * Pure Coordinator Sub-Agent Model Allocator.
- *
- * Pulls ONLY models for which the user has a configured API key, then assigns
- * optimal models to the Coordinator, parallel Scouts, Authors, and Auditor:
- * - 1 model available: cleanly assigns that single model to all sub-agents & auditor.
- * - 2 models available: assigns the best model per role, allowing two scouts to share
- *   one model while placing the strongest/distinct model on the auditor or lead author.
- * - 3+ models available: distributes across distinct configured models for parallel
- *   speed and independent cross-model adversarial auditing.
- */
 export function allocateSubAgentModels(params: {
   catalog: ModelCatalogEntry[];
   geminiConfigured: boolean;
@@ -135,6 +119,7 @@ export function allocateSubAgentModels(params: {
   preferredCoordinatorModel?: string;
   exhaustedModelIds?: Iterable<string>;
   allowPaidGeminiModels?: boolean;
+  modelPolicy?: SessionModelPolicy;
 }): SubAgentAllocationPlan {
   const pool = filterConfiguredCallableModels({
     catalog: params.catalog,
@@ -142,6 +127,7 @@ export function allocateSubAgentModels(params: {
     coarenaConfigured: params.coarenaConfigured,
     exhaustedModelIds: params.exhaustedModelIds,
     allowPaidGeminiModels: params.allowPaidGeminiModels,
+    modelPolicy: params.modelPolicy,
   });
 
   const availablePool = pool.map((m) => ({
@@ -198,7 +184,6 @@ export function allocateSubAgentModels(params: {
     assignmentList.push(item);
   };
 
-  // Always record coordinator assignment if included (or keep coordinatorModel for reference)
   const scouts = params.subAgents.filter(
     (s) => s.role === 'scout' || s.role === 'extractor' || s.role === 'strategist',
   );
@@ -220,11 +205,9 @@ export function allocateSubAgentModels(params: {
     );
   }
 
-  // Author allocation: pick strongest synthesis model
   const authorRanked = rankFor('author');
   const primaryAuthorEntry = authorRanked[0];
   authors.forEach((author, idx) => {
-    // If multiple authors and multiple strong models, allow alternating across top 2 synthesis models
     const candidate =
       authors.length > 1 && authorRanked.length >= 2 && idx % 2 === 1
         ? authorRanked[1]
@@ -236,7 +219,6 @@ export function allocateSubAgentModels(params: {
     recordAssignment(author.name, author.role, candidate, rationale);
   });
 
-  // Auditor allocation: strongly prefer an independent, distinct high-reasoning model when ≥2 models exist
   const auditorRanked = rankFor('auditor');
   const authorModelIds = new Set(authors.map((a) => assignments[a.name]?.model).filter(Boolean));
   if (authorModelIds.size === 0) authorModelIds.add(coordinatorEntry.id);
@@ -248,7 +230,6 @@ export function allocateSubAgentModels(params: {
     if (pool.length === 1) {
       rationale = `Single configured model available; ${chosen.shortLabel} handles adversarial verification.`;
     } else {
-      // Look for the best distinct model not used by the lead author (cross-provider bonus first)
       const distinctCrossProvider = auditorRanked.find(
         (m) =>
           !authorModelIds.has(m.id) &&
@@ -278,8 +259,6 @@ export function allocateSubAgentModels(params: {
     recordAssignment(auditor.name, auditor.role, chosen, rationale);
   });
 
-  // Scout allocation: distribute smartly across configured fast/balanced models
-  // (Allows 2 scouts to share the same model when 1–2 models exist, or spreads across distinct models for parallel diversity)
   const scoutRanked = rankFor('scout');
   scouts.forEach((scout, idx) => {
     let chosen: ModelCatalogEntry;
@@ -289,14 +268,12 @@ export function allocateSubAgentModels(params: {
       chosen = scoutRanked[0];
       rationale = `Single configured model active; ${chosen.shortLabel} runs parallel scout track.`;
     } else if (pool.length === 2) {
-      // With 2 models, pair scouts cleanly across the 2 models (or share best scout model when >2 scouts)
       chosen = scoutRanked[idx % 2];
       rationale =
         scouts.length > 2 && idx >= 2
           ? `Shared ${chosen.shortLabel} across parallel scout tracks within 2-model API pool.`
           : `Assigned ${chosen.shortLabel} from 2-model configured pool for track diversity.`;
     } else {
-      // With 3+ models, rotate across top up-to-3 scout-capable models
       const scoutBand = scoutRanked.slice(0, Math.min(3, scoutRanked.length));
       chosen = scoutBand[idx % scoutBand.length];
       rationale = `Parallel scout track ${idx + 1} balanced onto ${chosen.shortLabel} (${chosen.tier} tier).`;
@@ -305,7 +282,6 @@ export function allocateSubAgentModels(params: {
     recordAssignment(scout.name, scout.role, chosen, rationale);
   });
 
-  // Observer allocation (monitor / narrator): always fastest configured model
   const observerRanked = rankFor('monitor');
   const fastestObserver = observerRanked[0];
   observers.forEach((obs) => {
