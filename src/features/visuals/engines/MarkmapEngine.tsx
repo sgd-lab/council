@@ -159,9 +159,9 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
   }, [spec.title]);
 
   return (
-    <div className="bg-[#FAFBFD]">
-      <div className="px-4 py-2 bg-white border-b border-[#EEF0F3] flex items-center justify-between gap-2 text-[11px]">
-        <span className="font-mono text-[#6C7486] truncate">
+    <div className="bg-desk">
+      <div className="px-4 py-2 bg-paper border-b border-hairline flex items-center justify-between gap-2 text-[11px]">
+        <span className="font-mono text-ink-muted truncate">
           Click circles to fold · Scroll to zoom
         </span>
         <div className="flex items-center gap-1.5">
@@ -203,21 +203,21 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
       <div style={{ height: spec.height ?? 360 }} className="w-full relative overflow-hidden">
         <svg
           ref={svgRef}
-          className="w-full h-full block text-[#111317]"
+          className="w-full h-full block text-ink"
           style={{ fontFamily: 'var(--font-sans)', fontSize: '13px' }}
         />
       </div>
 
       {selectedNote && (
-        <div className="px-5 py-3 bg-white border-t border-[#E4E7EC] flex items-start justify-between gap-3 text-[12.5px]">
+        <div className="px-5 py-3 bg-paper border-t border-hairline flex items-start justify-between gap-3 text-[12.5px]">
           <div>
-            <span className="font-semibold text-[#111317]">{selectedNote.heading}: </span>
-            <span className="text-[#4B5563]">{selectedNote.note}</span>
+            <span className="font-semibold text-ink">{selectedNote.heading}: </span>
+            <span className="text-ink-secondary">{selectedNote.note}</span>
           </div>
           <button
             type="button"
             onClick={() => setSelectedNote(null)}
-            className="text-[11px] font-mono text-[#6C7486] hover:text-[#111317] shrink-0"
+            className="text-[11px] font-mono text-ink-muted hover:text-ink shrink-0"
           >
             Dismiss
           </button>

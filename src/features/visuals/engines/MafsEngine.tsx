@@ -135,14 +135,14 @@ export const MafsEngine: React.FC<VisualEngineProps<MafsVisualSpec>> = ({ spec }
     spec.vectors.some((v) => v.draggable) || spec.points.some((p) => p.draggable);
 
   return (
-    <div className="flex flex-col bg-white">
+    <div className="flex flex-col bg-paper">
       {/* Toolbar & live legend */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ECEFF3] bg-[#FAFBFD] px-4 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-desk px-4 py-2">
         <div className="flex flex-wrap items-center gap-3">
           {compiledFunctions.map((fn, idx) => (
             <span
               key={`legend-fn-${idx}`}
-              className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#3F4654]"
+              className="inline-flex items-center gap-1.5 text-[11px] font-medium text-ink-secondary"
             >
               <span
                 className="h-2 w-2 rounded-full"
@@ -157,7 +157,7 @@ export const MafsEngine: React.FC<VisualEngineProps<MafsVisualSpec>> = ({ spec }
             return (
               <span
                 key={`legend-vec-${idx}`}
-                className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[#3F4654] tabular-nums"
+                className="inline-flex items-center gap-1.5 font-mono text-[11px] text-ink-secondary tabular-nums"
               >
                 <span className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />
                 {v.label || `v${idx + 1}`}: ({coords[0].toFixed(2)}, {coords[1].toFixed(2)})
@@ -172,7 +172,7 @@ export const MafsEngine: React.FC<VisualEngineProps<MafsVisualSpec>> = ({ spec }
               return (
                 <span
                   key={`legend-pt-${idx}`}
-                  className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[#3F4654] tabular-nums"
+                  className="inline-flex items-center gap-1.5 font-mono text-[11px] text-ink-secondary tabular-nums"
                 >
                   <span className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />
                   {p.label || `P${idx + 1}`}: ({coords[0].toFixed(2)}, {coords[1].toFixed(2)})
@@ -185,7 +185,7 @@ export const MafsEngine: React.FC<VisualEngineProps<MafsVisualSpec>> = ({ spec }
           <button
             type="button"
             onClick={handleReset}
-            className="inline-flex items-center gap-1 rounded-md border border-[#E4E7EC] bg-white px-2 py-1 text-[11px] font-medium text-[#3F4654] transition-colors hover:border-[#CBD5E1] hover:text-[#111317]"
+            className="btn-subtle inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium"
           >
             <RotateCcw className="h-3 w-3" />
             Reset
@@ -193,17 +193,17 @@ export const MafsEngine: React.FC<VisualEngineProps<MafsVisualSpec>> = ({ spec }
         ) : null}
       </div>
 
-      {/* Interactive Mafs Plane — Swiss archival light theme */}
+      {/* Interactive Mafs Plane — reactive CSS token theme */}
       <div
         className="relative w-full overflow-hidden"
         style={
           {
-            '--mafs-bg': '#FAFBFD',
-            '--mafs-fg': '#111317',
-            '--mafs-line-color': '#E4E7EC',
-            '--mafs-origin-color': '#94A3B8',
-            '--mafs-axis-color': '#64748B',
-            fontFamily: '"Inter", system-ui, -apple-system, sans-serif',
+            '--mafs-bg': 'var(--c-desk)',
+            '--mafs-fg': 'var(--c-ink)',
+            '--mafs-line-color': 'var(--c-hairline)',
+            '--mafs-origin-color': 'var(--c-hairline-strong)',
+            '--mafs-axis-color': 'var(--c-ink-muted)',
+            fontFamily: 'var(--font-sans)',
           } as React.CSSProperties
         }
       >
@@ -221,7 +221,7 @@ export const MafsEngine: React.FC<VisualEngineProps<MafsVisualSpec>> = ({ spec }
               key={`seg-${idx}`}
               point1={seg.from}
               point2={seg.to}
-              color={seg.color || '#64748B'}
+              color={seg.color || 'var(--c-ink-muted)'}
               style={seg.dashed ? 'dashed' : 'solid'}
             />
           ))}
@@ -297,12 +297,12 @@ export const MafsEngine: React.FC<VisualEngineProps<MafsVisualSpec>> = ({ spec }
         </Mafs>
 
         {spec.xLabel ? (
-          <span className="pointer-events-none absolute bottom-2 right-3 rounded bg-white/85 px-1.5 py-0.5 text-[10px] font-medium text-[#667085]">
+          <span className="pointer-events-none absolute bottom-2 right-3 rounded bg-paper/85 px-1.5 py-0.5 text-[10px] font-medium text-ink-muted">
             {spec.xLabel}
           </span>
         ) : null}
         {spec.yLabel ? (
-          <span className="pointer-events-none absolute left-3 top-2 rounded bg-white/85 px-1.5 py-0.5 text-[10px] font-medium text-[#667085]">
+          <span className="pointer-events-none absolute left-3 top-2 rounded bg-paper/85 px-1.5 py-0.5 text-[10px] font-medium text-ink-muted">
             {spec.yLabel}
           </span>
         ) : null}
@@ -310,18 +310,18 @@ export const MafsEngine: React.FC<VisualEngineProps<MafsVisualSpec>> = ({ spec }
 
       {/* Parameter Sliders */}
       {spec.sliders.length > 0 ? (
-        <div className="grid grid-cols-1 gap-3 border-t border-[#ECEFF3] bg-[#FAFBFD] px-4 py-3 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 border-t border-hairline bg-desk px-4 py-3 sm:grid-cols-2">
           {spec.sliders.map((slider) => {
             const key = slider.id.toLowerCase();
             const val = sliderValues[key] ?? slider.initial;
             return (
               <label key={slider.id} className="flex flex-col gap-1">
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-medium text-[#3F4654]">
+                  <span className="font-medium text-ink-secondary">
                     {slider.label}{' '}
-                    <span className="font-mono text-[#667085]">({slider.id})</span>
+                    <span className="font-mono text-ink-muted">({slider.id})</span>
                   </span>
-                  <span className="font-mono font-semibold text-[#111317] tabular-nums">
+                  <span className="font-mono font-semibold text-ink tabular-nums">
                     {val.toFixed(slider.step < 1 ? 2 : 0)}
                     {slider.unit ? ` ${slider.unit}` : ''}
                   </span>
@@ -336,7 +336,7 @@ export const MafsEngine: React.FC<VisualEngineProps<MafsVisualSpec>> = ({ spec }
                     const nextVal = Number(e.target.value);
                     setSliderValues((prev) => ({ ...prev, [key]: nextVal }));
                   }}
-                  className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-[#E4E7EC] accent-[#1D4ED8]"
+                  className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-hairline accent-accent"
                 />
               </label>
             );

@@ -103,9 +103,9 @@ export const FunctionPlotEngine: React.FC<VisualEngineProps<FunctionPlotVisualSp
   }, [spec, height, resetNonce]);
 
   return (
-    <div className="flex flex-col bg-white">
+    <div className="flex flex-col bg-paper">
       {/* Legend & Reset Zoom strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ECEFF3] bg-[#FAFBFD] px-4 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-desk px-4 py-2">
         <div className="flex flex-wrap items-center gap-3">
           {spec.data.map((item, idx) => {
             const color = item.color || SWISS_PALETTE[idx % SWISS_PALETTE.length];
@@ -121,7 +121,7 @@ export const FunctionPlotEngine: React.FC<VisualEngineProps<FunctionPlotVisualSp
             return (
               <span
                 key={`fp-legend-${idx}`}
-                className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[#3F4654]"
+                className="inline-flex items-center gap-1.5 font-mono text-[11px] text-ink-secondary"
               >
                 <span className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />
                 {formula}
@@ -133,7 +133,7 @@ export const FunctionPlotEngine: React.FC<VisualEngineProps<FunctionPlotVisualSp
         <button
           type="button"
           onClick={() => setResetNonce((n) => n + 1)}
-          className="inline-flex items-center gap-1 rounded-md border border-[#E4E7EC] bg-white px-2 py-1 text-[11px] font-medium text-[#3F4654] transition-colors hover:border-[#CBD5E1] hover:text-[#111317]"
+          className="btn-subtle inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium"
         >
           <RotateCcw className="h-3 w-3" />
           Reset Zoom
@@ -141,13 +141,13 @@ export const FunctionPlotEngine: React.FC<VisualEngineProps<FunctionPlotVisualSp
       </div>
 
       {renderError ? (
-        <div className="px-4 py-8 text-center text-xs text-[#991B1B]">
+        <div className="px-4 py-8 text-center text-xs text-signal-error">
           Calculus plot error: {renderError}
         </div>
       ) : (
         <div
           ref={containerRef}
-          className="w-full overflow-hidden bg-[#FAFBFD] px-2 py-2 [&_svg]:block [&_svg]:max-w-full [&_text]:fill-[#475467] [&_text]:text-[11px] [&_.grid_.tick_line]:stroke-[#E4E7EC] [&_.domain]:stroke-[#94A3B8]"
+          className="w-full overflow-hidden bg-desk px-2 py-2 [&_svg]:block [&_svg]:max-w-full [&_text]:fill-ink-muted [&_text]:text-[11px] [&_.grid_.tick_line]:stroke-hairline [&_.domain]:stroke-hairline-strong"
           style={{ minHeight: height + 16 }}
         />
       )}
