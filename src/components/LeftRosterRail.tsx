@@ -12,6 +12,7 @@ import {
 import type { CouncilMember, CouncilSession, CouncilSummary } from '../council/types';
 import { COUNCIL_MOTION } from '../design/motion';
 import { ChessPieceIcon, getStateMeta } from './ChessPieceIcon';
+import { AnimatedCounter } from './AnimatedCounter';
 
 interface LeftRosterRailProps {
   session: CouncilSession;
@@ -175,7 +176,7 @@ export const LeftRosterRail = memo(function LeftRosterRail({
         {!collapsed && (
           <div className="min-w-0 flex items-center gap-2 pl-1">
             <span className="text-[11px] font-mono uppercase tracking-[0.07em] text-ink-muted truncate">
-              Roster · #{session.boardSeq}
+              Roster · #<AnimatedCounter value={session.boardSeq} />
             </span>
           </div>
         )}
@@ -295,9 +296,9 @@ export const LeftRosterRail = memo(function LeftRosterRail({
                 ))}
               </select>
               <div className="mt-2 flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-ink-muted">
-                <span>{session.sections.length} sections</span>
+                <span><AnimatedCounter value={session.sections.length} /> sections</span>
                 <span aria-hidden="true">·</span>
-                <span>{session.evidence.length} sources</span>
+                <span><AnimatedCounter value={session.evidence.length} /> sources</span>
               </div>
             </div>
           )}

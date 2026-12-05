@@ -459,7 +459,7 @@ export const BoardView = memo(function BoardView({
 
                 return (
                   <motion.article
-                    key={isSweeping ? `${msg.seq}-sweep-${sweepTarget?.nonce}` : msg.seq}
+                    key={msg.seq}
                     initial={isNewArrival ? COUNCIL_MOTION.messageEnter.initial : false}
                     animate={COUNCIL_MOTION.messageEnter.animate}
                     transition={COUNCIL_MOTION.messageEnter.transition}
@@ -468,10 +468,15 @@ export const BoardView = memo(function BoardView({
                       else msgRefs.current.delete(msg.seq);
                     }}
                     data-seq={msg.seq}
-                    className={`px-6 py-4 transition-colors ${
-                      isSweeping ? 'ink-sweep-highlight' : 'hover:bg-desk/50'
-                    }`}
+                    className="relative px-6 py-4 transition-colors hover:bg-desk/50"
                   >
+                    {isSweeping && (
+                      <span
+                        key={sweepTarget?.nonce}
+                        aria-hidden="true"
+                        className="ink-sweep-highlight pointer-events-none absolute inset-0"
+                      />
+                    )}
                     <div className="flex items-center justify-between gap-2 mb-1.5">
                       <div className="flex items-center gap-2 min-w-0">
                         <button
