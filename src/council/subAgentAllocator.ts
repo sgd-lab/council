@@ -63,7 +63,7 @@ function scoreModelForRole(
   if (!entry.requiresPaidKey) score += 4;
 
   if (preferredModelId && entry.id === preferredModelId) {
-    if (role === 'coordinator') score += 40;
+    if (role === 'coordinator') score += 120;
     else if (role === 'author') score += 12;
   }
 
@@ -156,14 +156,42 @@ export function allocateSubAgentModels(params: {
     };
   }
 
-  const rankFor = (role: MemberRole): ModelCatalogEntry[] =>
-    [...pool].sort((a, b) => {
+  const subAgentRestrictedIds =
+    params.modelPolicy?.subAgentAllowedModelIds &&
+    params.modelPolicy.subAgentAllowedModelIds.length > 0
+      ? params.modelPolicy.subAgentAllowedModelIds
+      : undefined;
+
+  const restrictedSubAgentPool = subAgentRestrictedIds
+    ? filterConfiguredCallableModels({
+        catalog: params.catalog,
+        geminiConfigured: params.geminiConfigured,
+        coarenaConfigured: params.coarenaConfigured,
+        subqConfigured: params.subqConfigured,
+        crowllmConfigured: params.crowllmConfigured,
+        exhaustedModelIds: params.exhaustedModelIds,
+        allowPaidGeminiModels: params.allowPaidGeminiModels,
+        modelPolicy: {
+          ...params.modelPolicy,
+          allowedModelIds: subAgentRestrictedIds,
+        },
+      })
+    : [];
+
+  const subAgentPool = restrictedSubAgentPool.length > 0 ? restrictedSubAgentPool : pool;
+  const subAgentPolicyActive = restrictedSubAgentPool.length > 0;
+
+  const rankFor = (role: MemberRole): ModelCatalogEntry[] => {
+    const activePool = role === 'coordinator' ? pool : subAgentPool;
+    const pref = role === 'coordinator' || !subAgentPolicyActive ? params.preferredCoordinatorModel : undefined;
+    return [...activePool].sort((a, b) => {
       const diff =
-        scoreModelForRole(b, role, params.preferredCoordinatorModel) -
-        scoreModelForRole(a, role, params.preferredCoordinatorModel);
+        scoreModelForRole(b, role, pref) -
+        scoreModelForRole(a, role, pref);
       if (diff !== 0) return diff;
       return a.id.localeCompare(b.id);
     });
+  };
 
   const coordinatorRanked = rankFor('coordinator');
   const coordinatorEntry = coordinatorRanked[0];
@@ -218,8 +246,9 @@ export function allocateSubAgentModels(params: {
       authors.length > 1 && authorRanked.length >= 2 && idx % 2 === 1
         ? authorRanked[1]
         : primaryAuthorEntry;
-    const rationale =
-      pool.length === 1
+    const rationale = subAgentPolicyActive
+      ? `User sub-agent model policy applied (${candidate.shortLabel}) for structured drafting.`
+      : subAgentPool.length === 1
         ? `Single configured model active; assigned ${candidate.shortLabel} for report synthesis.`
         : `Highest-ranked synthesis model (${candidate.shortLabel}) for structured drafting.`;
     recordAssignment(author.name, author.role, candidate, rationale);
@@ -233,8 +262,10 @@ export function allocateSubAgentModels(params: {
     let chosen = auditorRanked[0];
     let rationale = '';
 
-    if (pool.length === 1) {
-      rationale = `Single configured model available; ${chosen.shortLabel} handles adversarial verification.`;
+    if (subAgentPool.length === 1) {
+      rationale = subAgentPolicyActive
+        ? `User sub-agent model policy applied (${chosen.shortLabel}) for adversarial verification.`
+        : `Single configured model available; ${chosen.shortLabel} handles adversarial verification.`;
     } else {
       const distinctCrossProvider = auditorRanked.find(
         (m) =>
@@ -249,16 +280,22 @@ export function allocateSubAgentModels(params: {
         scoreModelForRole(distinctCrossProvider, 'auditor') >= topAuditorScore - 18
       ) {
         chosen = distinctCrossProvider;
-        rationale = `Cross-provider independent auditor (${chosen.shortLabel}) verifying ${primaryAuthorEntry.shortLabel} drafts.`;
+        rationale = subAgentPolicyActive
+          ? `User sub-agent model policy applied; cross-provider auditor (${chosen.shortLabel}) verifying drafts.`
+          : `Cross-provider independent auditor (${chosen.shortLabel}) verifying ${primaryAuthorEntry.shortLabel} drafts.`;
       } else if (
         distinctAny &&
         scoreModelForRole(distinctAny, 'auditor') >= topAuditorScore - 16
       ) {
         chosen = distinctAny;
-        rationale = `Independent verification model (${chosen.shortLabel}) distinct from drafting model (${primaryAuthorEntry.shortLabel}).`;
+        rationale = subAgentPolicyActive
+          ? `User sub-agent model policy applied; independent auditor (${chosen.shortLabel}).`
+          : `Independent verification model (${chosen.shortLabel}) distinct from drafting model (${primaryAuthorEntry.shortLabel}).`;
       } else {
         chosen = auditorRanked[0];
-        rationale = `Strongest available reasoning model (${chosen.shortLabel}) assigned for strict claim-vs-source auditing.`;
+        rationale = subAgentPolicyActive
+          ? `User sub-agent model policy applied (${chosen.shortLabel}) for claim-vs-source auditing.`
+          : `Strongest available reasoning model (${chosen.shortLabel}) assigned for strict claim-vs-source auditing.`;
       }
     }
 
@@ -270,19 +307,24 @@ export function allocateSubAgentModels(params: {
     let chosen: ModelCatalogEntry;
     let rationale: string;
 
-    if (pool.length === 1) {
+    if (subAgentPool.length === 1) {
       chosen = scoutRanked[0];
-      rationale = `Single configured model active; ${chosen.shortLabel} runs parallel scout track.`;
-    } else if (pool.length === 2) {
+      rationale = subAgentPolicyActive
+        ? `User sub-agent model policy applied; ${chosen.shortLabel} runs parallel scout track.`
+        : `Single configured model active; ${chosen.shortLabel} runs parallel scout track.`;
+    } else if (subAgentPool.length === 2) {
       chosen = scoutRanked[idx % 2];
-      rationale =
-        scouts.length > 2 && idx >= 2
+      rationale = subAgentPolicyActive
+        ? `User sub-agent model policy applied; assigned ${chosen.shortLabel} for scout track ${idx + 1}.`
+        : scouts.length > 2 && idx >= 2
           ? `Shared ${chosen.shortLabel} across parallel scout tracks within 2-model API pool.`
           : `Assigned ${chosen.shortLabel} from 2-model configured pool for track diversity.`;
     } else {
       const scoutBand = scoutRanked.slice(0, Math.min(3, scoutRanked.length));
       chosen = scoutBand[idx % scoutBand.length];
-      rationale = `Parallel scout track ${idx + 1} balanced onto ${chosen.shortLabel} (${chosen.tier} tier).`;
+      rationale = subAgentPolicyActive
+        ? `User sub-agent model policy applied; scout track ${idx + 1} assigned ${chosen.shortLabel}.`
+        : `Parallel scout track ${idx + 1} balanced onto ${chosen.shortLabel} (${chosen.tier} tier).`;
     }
 
     recordAssignment(scout.name, scout.role, chosen, rationale);
@@ -295,13 +337,16 @@ export function allocateSubAgentModels(params: {
       obs.name,
       obs.role,
       fastestObserver,
-      `Lowest-latency configured model (${fastestObserver.shortLabel}) for lightweight observer loop.`,
+      subAgentPolicyActive
+        ? `User sub-agent model policy applied (${fastestObserver.shortLabel}) for observer loop.`
+        : `Lowest-latency configured model (${fastestObserver.shortLabel}) for lightweight observer loop.`,
     );
   });
 
   const uniqueAssignedCount = new Set(assignmentList.map((a) => a.model)).size;
-  const summary =
-    pool.length === 1
+  const summary = subAgentPolicyActive
+    ? `Coordinator kept ${coordinatorEntry.shortLabel}; restricted all ${assignmentList.length - coordinators.length} sub-agents to ${subAgentPool.map((m) => m.shortLabel).join(', ')} per user directive.`
+    : pool.length === 1
       ? `Pulled 1 configured model (${pool[0].shortLabel}); assigned across all ${assignmentList.length} council agents.`
       : `Pulled ${pool.length} configured API-key models; distributed ${uniqueAssignedCount} distinct model${uniqueAssignedCount === 1 ? '' : 's'} across ${assignmentList.length} agents.`;
 

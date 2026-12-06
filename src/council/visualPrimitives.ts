@@ -1,15 +1,10 @@
-/**
- * Zero-dependency visual primitives shared between legacy visualBlocks and the
- * multi-engine Zod visual artifact subsystem (prevents circular module graphs).
- */
-
 export const EDITORIAL_CHART_PALETTE = [
-  '#111317', // Obsidian Ink
-  '#1D4ED8', // Editorial Cobalt
-  '#0F766E', // Archival Teal
-  '#B45309', // Copper Ochre
-  '#6D28D9', // Muted Slate Violet
-  '#475569', // Graphite Slate
+  '#111317',
+  '#1D4ED8',
+  '#0F766E',
+  '#B45309',
+  '#6D28D9',
+  '#475569',
 ] as const;
 
 const PLACEHOLDER_PATTERN =

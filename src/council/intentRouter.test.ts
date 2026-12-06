@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classifyChatIntent, extractModelPolicyFromPrompt } from './intentRouter';
+import { classifyChatIntent, extractModelPolicyFromPrompt, stripModelDirectivesFromPrompt } from './intentRouter';
 import type { ModelCatalogEntry } from './types';
 
 const CATALOG: ModelCatalogEntry[] = [
@@ -144,4 +144,17 @@ test('extractModelPolicyFromPrompt blocks gemini when requested', () => {
   const policy = extractModelPolicyFromPrompt("don't use gemini models, use Coarena", CATALOG);
   assert.deepEqual(policy?.blockedProviders, ['gemini']);
   assert.equal(policy?.preferredProvider, 'coarena');
+});
+
+test('extractModelPolicyFromPrompt extracts sub-agent-only deepseek flash directive without overriding coordinator', () => {
+  const prompt =
+    'Analyze 2026 autonomous freight trucking and warehouse robotics deployment: regulatory approvals, unit economics per mile, sensor stack trade-offs, and labor market effects.and only use deepseek flash model for all sub agents';
+  const policy = extractModelPolicyFromPrompt(prompt, CATALOG);
+  assert.ok(policy);
+  assert.equal(policy?.allowedModelIds, undefined);
+  assert.ok(policy?.subAgentAllowedModelIds?.includes('coarena:deepseek-v4.1-flash-1017'));
+
+  const stripped = stripModelDirectivesFromPrompt(prompt);
+  assert.ok(!/deepseek\s+flash/i.test(stripped));
+  assert.ok(stripped.includes('labor market effects'));
 });

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  AgentActivityEvent,
   BoardMessage,
   ChatMessage,
   CitationCheck,
@@ -41,7 +42,7 @@ export function atomicWriteFile(filePath: string, content: string): void {
     fs.renameSync(tmpPath, filePath);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
-    // Windows antivirus / concurrent reader can transiently hold the target file handle (EPERM/EBUSY)
+
     if (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
       try {
         fs.writeFileSync(filePath, content, 'utf8');
@@ -49,7 +50,7 @@ export function atomicWriteFile(filePath: string, content: string): void {
         try {
           fs.unlinkSync(tmpPath);
         } catch {
-          // ignore cleanup failure
+
         }
       }
       return;
@@ -57,7 +58,7 @@ export function atomicWriteFile(filePath: string, content: string): void {
     try {
       fs.unlinkSync(tmpPath);
     } catch {
-      // ignore cleanup failure
+
     }
     throw err;
   }
@@ -92,7 +93,6 @@ export function saveCouncilSession(session: CouncilSession): void {
   const sectionsDir = resolveSafeChildPath(dir, 'sections');
   fs.mkdirSync(sectionsDir, { recursive: true });
 
-  // Persist isolated markdown files per author section
   for (const section of session.sections) {
     const safeSlug = validateSafeSlug(section.slug);
     if (!safeSlug) continue;
@@ -100,24 +100,21 @@ export function saveCouncilSession(session: CouncilSession): void {
     atomicWriteFile(secPath, section.content);
   }
 
-  // Persist board.jsonl
   const jsonl = session.board.map((m) => JSON.stringify(m)).join('\n') + (session.board.length ? '\n' : '');
   atomicWriteFile(resolveSafeChildPath(dir, 'board.jsonl'), jsonl);
 
-  // Persist view.json
   atomicWriteFile(resolveSafeChildPath(dir, 'view.json'), JSON.stringify(session.view, null, 2));
 
-  // Persist prefs.md
   const prefsBody = session.prefs.map((p) => `- ${p}`).join('\n') + (session.prefs.length ? '\n' : '');
   atomicWriteFile(resolveSafeChildPath(dir, 'prefs.md'), prefsBody);
 
-  // Persist evidence.json, citations.json, chat.json, and final report.md
   atomicWriteFile(resolveSafeChildPath(dir, 'evidence.json'), JSON.stringify(session.evidence, null, 2));
   atomicWriteFile(resolveSafeChildPath(dir, 'citations.json'), JSON.stringify(session.citations, null, 2));
   atomicWriteFile(resolveSafeChildPath(dir, 'chat.json'), JSON.stringify(session.chat ?? [], null, 2));
+  const cappedActivities = (session.liveActivities ?? []).slice(-80);
+  atomicWriteFile(resolveSafeChildPath(dir, 'activities.json'), JSON.stringify(cappedActivities, null, 2));
   atomicWriteFile(resolveSafeChildPath(dir, 'report.md'), session.report?.markdown ?? '');
 
-  // Persist state.json (metadata, members, channels, section index, monitor, policy)
   const statePayload = {
     id: session.id,
     title: session.title,
@@ -164,11 +161,6 @@ export function saveCouncilSession(session: CouncilSession): void {
 const pendingSaveTimers = new Map<string, NodeJS.Timeout>();
 const pendingSaveSessions = new Map<string, CouncilSession>();
 
-/**
- * Coalesces rapid intermediate state saves during active multi-agent research bursts
- * so synchronous disk writes never block SSE streaming or parallel fetches, while
- * flushing immediately on terminal states or explicit saves.
- */
 export function scheduleCouncilSessionSave(
   session: CouncilSession,
   options?: { immediate?: boolean },
@@ -206,6 +198,24 @@ export function scheduleCouncilSessionSave(
     }
   }, 450);
   pendingSaveTimers.set(session.id, timer);
+}
+
+export function flushAllPendingSaves(): number {
+  let flushed = 0;
+  for (const timer of pendingSaveTimers.values()) {
+    clearTimeout(timer);
+  }
+  pendingSaveTimers.clear();
+  for (const session of pendingSaveSessions.values()) {
+    try {
+      saveCouncilSession(session);
+      flushed += 1;
+    } catch (err) {
+      console.error(`Shutdown workspace save failed for ${session.id}:`, err);
+    }
+  }
+  pendingSaveSessions.clear();
+  return flushed;
 }
 
 export function loadCouncilSession(councilId: string): CouncilSession | null {
@@ -267,6 +277,11 @@ export function loadCouncilSession(councilId: string): CouncilSession | null {
       ? JSON.parse(fs.readFileSync(chatPath, 'utf8'))
       : [];
 
+    const activitiesPath = resolveSafeChildPath(dir, 'activities.json');
+    const liveActivities: AgentActivityEvent[] = fs.existsSync(activitiesPath)
+      ? (JSON.parse(fs.readFileSync(activitiesPath, 'utf8')) as AgentActivityEvent[]).slice(-80)
+      : [];
+
     const reportPath = resolveSafeChildPath(dir, 'report.md');
     let reportMarkdown = fs.existsSync(reportPath) ? fs.readFileSync(reportPath, 'utf8') : '';
     if (!reportMarkdown && sections.length > 0) {
@@ -313,6 +328,7 @@ export function loadCouncilSession(councilId: string): CouncilSession | null {
       evidence,
       citations,
       chat,
+      liveActivities,
       report,
       extractionMatrix,
       stormRoundtable,
@@ -581,6 +597,165 @@ export function ensureSeedCouncil(): CouncilSession {
     return { seedMatrix, seedStorm };
   };
 
+  const buildSeedActivities = (): AgentActivityEvent[] => [
+    {
+      id: 'act-seed-1',
+      timestamp: '2026-12-03T09:10:15.000Z',
+      agentName: 'coordinator',
+      role: 'coordinator',
+      model: 'gemini-4-hydrogen',
+      kind: 'thinking',
+      status: 'done',
+      title: 'Decomposed AI data-center power thesis into 2 parallel tracks',
+      thoughtText:
+        'To evaluate whether grid interconnection or commercial SMRs bind 2026–2030 AI capacity growth, I should split primary retrieval into (1) regional transmission queues + flexible compute pilots and (2) NRC/EU SMR licensing milestones + brownfield restarts.',
+      durationMs: 2400,
+    },
+    {
+      id: 'act-seed-2',
+      timestamp: '2026-12-03T09:10:40.000Z',
+      agentName: 'coordinator',
+      role: 'coordinator',
+      model: 'gemini-4-hydrogen',
+      kind: 'delegation',
+      status: 'done',
+      title: 'Delegated Grid Queues & Load Flexibility track to scout-grid',
+      detail: 'Collect 2026 IEA demand forecasts, FERC/PJM/MISO/ERCOT queue medians, and ENTSO-E flexible AI curtailment data.',
+      targetAgent: 'scout-grid',
+    },
+    {
+      id: 'act-seed-3',
+      timestamp: '2026-12-03T09:10:42.000Z',
+      agentName: 'coordinator',
+      role: 'coordinator',
+      model: 'gemini-4-hydrogen',
+      kind: 'delegation',
+      status: 'done',
+      title: 'Delegated Nuclear SMR Licensing & Restarts track to scout-smr',
+      detail: 'Verify U.S. NRC Part 53 timelines, European SMR assessments, and 2026–2028 brownfield restart MW capacity.',
+      targetAgent: 'scout-smr',
+    },
+    {
+      id: 'act-seed-4',
+      timestamp: '2026-12-03T09:12:05.000Z',
+      agentName: 'scout-grid',
+      role: 'scout',
+      model: 'gemini-3.1-flash-lite',
+      kind: 'search',
+      status: 'done',
+      title: 'Searched IEA 2026 electricity demand & regional queue medians',
+      searchQuery: 'IEA 2026 global data center electricity demand 2030 forecast TWh FERC PJM queue',
+      provider: 'google_search',
+      sources: [
+        { title: 'IEA Energy and AI Outlook (2026 Update)', url: 'https://www.iea.org/reports/energy-and-ai-2026', domain: 'iea.org' },
+        { title: 'U.S. Regional Transmission Interconnection Queue Report 2026', url: 'https://www.ferc.gov/interconnection-queue-metrics-2026', domain: 'ferc.gov' },
+        { title: 'ENTSO-E System Adequacy & Flexible AI Compute Workloads (2026)', url: 'https://www.entsoe.eu/publications/system-adequacy-ai-loads-2026', domain: 'entsoe.eu' },
+      ],
+      durationMs: 1850,
+    },
+    {
+      id: 'act-seed-5',
+      timestamp: '2026-12-03T09:13:20.000Z',
+      agentName: 'scout-smr',
+      role: 'scout',
+      model: 'gemini-3.1-flash-lite',
+      kind: 'search',
+      status: 'done',
+      title: 'Searched NRC SMR licensing tracker & hyperscaler nuclear PPAs',
+      searchQuery: 'NRC Part 53 SMR commercial licensing milestones Kairos TerraPower X-energy 2026',
+      provider: 'tinyfish',
+      sources: [
+        { title: 'U.S. NRC Advanced Reactor & SMR Licensing Tracker (Q4 2026)', url: 'https://www.nrc.gov/reactors/new-reactors/smr/licensing-tracker-2026.html', domain: 'nrc.gov' },
+        { title: 'DOE Office of Nuclear Energy: Hyperscale Offtake & Restart Commitments', url: 'https://www.energy.gov/ne/articles/hyperscale-nuclear-offtake-review-2026', domain: 'energy.gov' },
+      ],
+      durationMs: 2140,
+    },
+    {
+      id: 'act-seed-6',
+      timestamp: '2026-12-03T09:15:10.000Z',
+      agentName: 'scout-grid',
+      role: 'scout',
+      model: 'gemini-3.1-flash-lite',
+      kind: 'handoff_report',
+      status: 'done',
+      title: 'Submitted Grid Queues & Flexibility dossier to coordinator',
+      detail: 'Indexed 6 primary grid/tariff sources confirming 945 TWh (Base) vs 1,210 TWh (High-AI) 2030 demand, 4.2–5.1 yr PJM/MISO waits, and 12–18% peak substation relief via workload shifting.',
+      targetAgent: 'coordinator',
+      citationCount: 6,
+      durationMs: 1620,
+    },
+    {
+      id: 'act-seed-7',
+      timestamp: '2026-12-03T09:16:05.000Z',
+      agentName: 'scout-smr',
+      role: 'scout',
+      model: 'gemini-3.1-flash-lite',
+      kind: 'handoff_report',
+      status: 'done',
+      title: 'Submitted Nuclear SMR & Restarts dossier to coordinator',
+      detail: 'Indexed 4 NRC/DOE/EIA/WNA sources confirming >6.5 GW hyperscaler nuclear commitments, 1.6+ GW brownfield restarts in 2026–2028, and commercial SMR fleet delivery post-2030.',
+      targetAgent: 'coordinator',
+      citationCount: 4,
+      durationMs: 1480,
+    },
+    {
+      id: 'act-seed-8',
+      timestamp: '2026-12-03T09:19:00.000Z',
+      agentName: 'author-exec',
+      role: 'author',
+      model: 'gemini-4-hydrogen',
+      kind: 'draft',
+      status: 'done',
+      title: 'Drafted Executive Summary & Grid Bottlenecks sections',
+      sectionSlug: 'executive-summary',
+      wordCount: 312,
+      citationCount: 5,
+      durationMs: 3900,
+    },
+    {
+      id: 'act-seed-9',
+      timestamp: '2026-12-03T09:20:30.000Z',
+      agentName: 'author-policy',
+      role: 'author',
+      model: 'gemini-4-hydrogen',
+      kind: 'handoff_report',
+      status: 'done',
+      title: 'Submitted SMR Licensing & Deployment Horizon chapter to coordinator',
+      detail: 'Completed quantitative licensing horizon contrasting brownfield restarts (2027–2028) vs FOAK SMR deliveries (2030–2033).',
+      targetAgent: 'coordinator',
+      sectionSlug: 'smr-regulatory-timeline',
+      wordCount: 152,
+      citationCount: 2,
+      durationMs: 3100,
+    },
+    {
+      id: 'act-seed-10',
+      timestamp: '2026-12-03T09:21:45.000Z',
+      agentName: 'auditor',
+      role: 'auditor',
+      model: 'gemini-4-hydrogen',
+      kind: 'audit',
+      status: 'done',
+      title: 'Audited inline citations against retrieved primary evidence',
+      detail: 'Verified 6 core quantitative claims; flagged 1 overly aggressive 2028 SMR fleet claim for remediation.',
+      citationCount: 7,
+      durationMs: 2650,
+    },
+    {
+      id: 'act-seed-11',
+      timestamp: '2026-12-03T09:22:30.000Z',
+      agentName: 'coordinator',
+      role: 'coordinator',
+      model: 'gemini-4-hydrogen',
+      kind: 'synthesis',
+      status: 'done',
+      title: 'Integrated sub-agent chapters into final publication manuscript',
+      detail: 'Unified Executive Summary, Grid Bottlenecks, and SMR Regulatory Horizon with grounded visuals, Evidence Matrix, and STORM peer review.',
+      citationCount: 10,
+      durationMs: 2200,
+    },
+  ];
+
   if (
     existing &&
     hasRichSubAgentTurns &&
@@ -592,6 +767,15 @@ export function ensureSeedCouncil(): CouncilSession {
       const { seedMatrix, seedStorm } = buildSeedMatrixAndStorm(existing.evidence);
       if (!existing.extractionMatrix) existing.extractionMatrix = seedMatrix;
       if (!existing.stormRoundtable) existing.stormRoundtable = seedStorm;
+      hydrated = true;
+    }
+    if (!existing.liveActivities || existing.liveActivities.length === 0) {
+      existing.liveActivities = buildSeedActivities();
+      for (const m of existing.members) {
+        if (m.role !== 'coordinator' && m.role !== 'monitor' && m.role !== 'narrator') {
+          m.handoffStatus = 'integrated';
+        }
+      }
       hydrated = true;
     }
     if (hydrated) saveCouncilSession(existing);
@@ -2371,9 +2555,13 @@ Corporate nuclear commitments surpassed **6.5 GW** of contracted and optioned ca
   const { seedMatrix, seedStorm } = buildSeedMatrixAndStorm(evidence);
   session.extractionMatrix = existing?.extractionMatrix ?? seedMatrix;
   session.stormRoundtable = existing?.stormRoundtable ?? seedStorm;
+  session.liveActivities =
+    existing?.liveActivities && existing.liveActivities.length > 0
+      ? existing.liveActivities
+      : buildSeedActivities();
 
   if (existing && existing.report.editedByUser) {
-    // Preserve user-edited manuscript while upgrading legacy member conversation structure
+
     session.report = existing.report;
     session.title = existing.title;
   }

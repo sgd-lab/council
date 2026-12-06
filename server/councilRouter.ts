@@ -21,9 +21,11 @@ import {
   broadcastSession,
   continueChatResearch,
   createCouncilSession,
+  recordLiveActivity,
   runManualCitationAuditPass,
   startChatResearchCouncil,
   stopChatResearch,
+  updateLiveActivity,
   updateReportMarkdown,
 } from './councilEngine';
 
@@ -43,7 +45,8 @@ async function callResilientTextModel(params: {
   jsonMode?: boolean;
   maxOutputTokens?: number;
   policy?: SessionModelPolicy;
-}): Promise<{ text: string; usedModel: string }> {
+}): Promise<{ text: string; usedModel: string; thoughtText?: string; durationMs: number }> {
+  const startedAt = Date.now();
   const catalog = getCachedModelCatalog().models;
   const geminiConfigured = isLlmProviderConfigured('gemini');
   const subqConfigured = isLlmProviderConfigured('subq');
@@ -84,7 +87,12 @@ async function callResilientTextModel(params: {
           jsonMode: params.jsonMode,
           maxOutputTokens: params.maxOutputTokens,
         });
-        return { text: res.text, usedModel: res.usedModel };
+        return {
+          text: res.text,
+          usedModel: res.usedModel,
+          thoughtText: res.thoughtText,
+          durationMs: res.durationMs,
+        };
       }
 
       const ai = getGeminiClient();
@@ -99,7 +107,19 @@ async function callResilientTextModel(params: {
       });
       const text = (resp.text ?? '').trim();
       if (!text) throw new Error(`Empty response from ${candidate}`);
-      return { text, usedModel: candidate };
+      const parts = (
+        resp as unknown as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
+        }
+      ).candidates?.[0]?.content?.parts;
+      const thoughtText = Array.isArray(parts)
+        ? parts
+            .filter((p) => Boolean(p?.thought) && typeof p?.text === 'string' && p.text.trim())
+            .map((p) => p.text!.trim())
+            .join('\n\n')
+            .trim() || undefined
+        : undefined;
+      return { text, usedModel: candidate, thoughtText, durationMs: Date.now() - startedAt };
     } catch (err) {
       lastErr = err;
       const classified = classifyModelError(err);
@@ -150,6 +170,14 @@ function runDirectChatAsync(
           .filter(Boolean)
           .join('\n\n');
 
+        const thinkAct = recordLiveActivity(session, {
+          agentName: 'coordinator',
+          role: 'coordinator',
+          model,
+          kind: 'thinking',
+          status: 'running',
+          title: 'Council Chair reasoning through reply',
+        });
         const res = await callResilientTextModel({
           primaryModel: model,
           systemInstruction,
@@ -157,6 +185,13 @@ function runDirectChatAsync(
           thinkingLevel: session.defaultThinkingLevel,
           maxOutputTokens: 1600,
           policy: session.modelPolicy,
+        });
+        updateLiveActivity(session, thinkAct.id, {
+          status: 'done',
+          model: res.usedModel,
+          title: 'Replied to workspace message',
+          thoughtText: res.thoughtText,
+          durationMs: res.durationMs,
         });
 
         const target = session.chat.find((m) => m.id === assistantMsgId);
@@ -499,7 +534,14 @@ export function routedContinueChatResearch(
   if (routed.intent === 'resume_or_configure') {
     const resumeTopic = session.lastFailedPrompt || session.researchBrief;
     session.lastFailedPrompt = undefined;
-    if (compliantCandidates.length > 0) {
+    const subAllowed = session.modelPolicy?.subAgentAllowedModelIds;
+    if (subAllowed && subAllowed.length > 0) {
+      session.members.forEach((m, idx) => {
+        if (m.state !== 'killed' && m.role !== 'coordinator') {
+          m.model = subAllowed[idx % subAllowed.length];
+        }
+      });
+    } else if (compliantCandidates.length > 0) {
       session.members.forEach((m, idx) => {
         if (m.state !== 'killed') {
           m.model = compliantCandidates[idx % compliantCandidates.length];

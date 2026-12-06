@@ -342,3 +342,75 @@ test('checked-in models_dev_snapshot.json loads offline and resolves major model
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('LOCAL_REASONING_OVERLAY overrides stale models.dev reasoning_options: [] for SubQ Savant while keeping generic fixed behavior', () => {
+  const dir = makeTempDir();
+  const cachePath = path.join(dir, 'models_dev.json');
+  const overridesPath = path.join(dir, 'overrides.json');
+  const snapshotPath = path.join(dir, 'snapshot.json');
+
+  fs.writeFileSync(
+    cachePath,
+    JSON.stringify({
+      version: 1,
+      generatedAt: new Date().toISOString(),
+      sourceUrl: 'https://models.dev/api.json',
+      providers: {
+        subq: {
+          id: 'subq',
+          models: {
+            'subq-savant-1.4': {
+              id: 'subq-savant-1.4',
+              reasoning: true,
+              reasoning_options: [],
+            },
+          },
+        },
+        openai: {
+          id: 'openai',
+          models: {
+            'o1-fixed-test': {
+              id: 'o1-fixed-test',
+              reasoning: true,
+              reasoning_options: [],
+            },
+          },
+        },
+      },
+    }),
+    'utf8',
+  );
+  fs.writeFileSync(
+    snapshotPath,
+    JSON.stringify({ version: 1, generatedAt: '2026-01-01T00:00:00Z', sourceUrl: '', providers: {} }),
+    'utf8',
+  );
+
+  configureReasoningRegistryPathsForTests({ cachePath, overridesPath, snapshotPath });
+  try {
+    const savant = resolveReasoningSupport({
+      providerId: 'subq',
+      modelId: 'subq:subq-savant-1.4',
+    });
+    assert.equal(savant.supported, true);
+    assert.equal(savant.mode, 'effort');
+    assert.deepEqual(savant.levels, ['low', 'high', 'max']);
+    assert.equal(savant.default, 'high');
+
+    const genericFixed = resolveReasoningSupport({
+      providerId: 'openai',
+      modelId: 'o1-fixed-test',
+    });
+    assert.equal(genericFixed.supported, true);
+    assert.equal(genericFixed.mode, 'fixed');
+    assert.deepEqual(genericFixed.levels, []);
+    assert.equal(genericFixed.source, 'models_dev');
+  } finally {
+    configureReasoningRegistryPathsForTests({
+      cachePath: null,
+      overridesPath: null,
+      snapshotPath: null,
+    });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

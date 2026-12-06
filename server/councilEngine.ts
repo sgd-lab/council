@@ -1,6 +1,7 @@
 import type { Response } from 'express';
 import { ThinkingLevel, Type, type Content } from '@google/genai';
 import type {
+  AgentActivityEvent,
   AgentTurnEntry,
   BoardMessage,
   ChatMessage,
@@ -76,6 +77,7 @@ import {
   quarantineModel,
 } from '../src/council/modelResilience';
 import { allocateSubAgentModels, type SubAgentAllocationPlan } from '../src/council/subAgentAllocator';
+import { stripModelDirectivesFromPrompt } from '../src/council/intentRouter';
 import {
   calibrateThinkingForMode,
   getResearchModeProfile,
@@ -146,6 +148,8 @@ const ALL_RESEARCH_PROVIDERS: ResearchProviderId[] = [
 
 const sessions = new Map<string, CouncilSession>();
 const sseClients = new Map<string, Set<Response>>();
+const pendingBroadcastTimers = new Map<string, NodeJS.Timeout>();
+const pendingBroadcastSessions = new Map<string, CouncilSession>();
 const activeTurnLocks = new Set<string>();
 const monitorTimers = new Map<string, NodeJS.Timeout>();
 const pendingWakeQueues = new Map<string, Set<string>>();
@@ -188,7 +192,7 @@ export function initCouncilEngine(): void {
   for (const summary of listCouncilSummaries()) {
     const loaded = loadCouncilSession(summary.id);
     if (loaded) {
-      // Mark any workers that were mid-turn before restart as stopped
+
       let changed = false;
       for (const m of loaded.members) {
         if (m.state === 'working') {
@@ -205,22 +209,53 @@ export function initCouncilEngine(): void {
   }
 }
 
+function flushSseBroadcast(session: CouncilSession): void {
+  const clients = sseClients.get(session.id);
+  if (!clients || clients.size === 0) return;
+  const payload = `event: state\ndata: ${JSON.stringify(session)}\n\n`;
+  for (const res of clients) {
+    if (res.writableEnded || res.destroyed) {
+      clients.delete(res);
+      continue;
+    }
+    try {
+      res.write(payload);
+    } catch {
+      clients.delete(res);
+    }
+  }
+}
+
 export function broadcastSession(
   session: CouncilSession,
   options?: { immediate?: boolean },
 ): void {
   const clients = sseClients.get(session.id);
-  if (clients && clients.size > 0) {
-    const payload = `event: state\ndata: ${JSON.stringify(session)}\n\n`;
-    for (const res of clients) {
-      if (res.writableEnded || res.destroyed) {
-        clients.delete(res);
-        continue;
+  const hasClients = Boolean(clients && clients.size > 0);
+  if (hasClients) {
+    const existing = pendingBroadcastTimers.get(session.id);
+    const isTerminal =
+      options?.immediate ||
+      session.orchestrationStage === 'done' ||
+      session.orchestrationStage === 'stopped' ||
+      session.orchestrationStage === 'error';
+    if (isTerminal) {
+      if (existing) {
+        clearTimeout(existing);
+        pendingBroadcastTimers.delete(session.id);
       }
-      try {
-        res.write(payload);
-      } catch {
-        clients.delete(res);
+      pendingBroadcastSessions.delete(session.id);
+      flushSseBroadcast(session);
+    } else {
+      pendingBroadcastSessions.set(session.id, session);
+      if (!existing) {
+        const timer = setTimeout(() => {
+          pendingBroadcastTimers.delete(session.id);
+          const latest = pendingBroadcastSessions.get(session.id);
+          pendingBroadcastSessions.delete(session.id);
+          if (latest) flushSseBroadcast(latest);
+        }, 120);
+        pendingBroadcastTimers.set(session.id, timer);
       }
     }
   }
@@ -263,12 +298,113 @@ export function removeCouncilSession(councilId: string): boolean {
       try {
         res.end();
       } catch {
-        // ignore
+
       }
     }
     sseClients.delete(councilId);
   }
   return deleteCouncilWorkspace(councilId);
+}
+
+export function recordLiveActivity(
+  session: CouncilSession,
+  input: Omit<AgentActivityEvent, 'id' | 'timestamp'> & { id?: string; timestamp?: string },
+): AgentActivityEvent {
+  if (!Array.isArray(session.liveActivities)) {
+    session.liveActivities = [];
+  }
+  const event: AgentActivityEvent = {
+    id: input.id || uid('act'),
+    timestamp: input.timestamp || nowIso(),
+    agentName: input.agentName,
+    role: input.role,
+    model: input.model,
+    kind: input.kind,
+    status: input.status,
+    title: input.title,
+    ...(input.detail !== undefined ? { detail: input.detail } : {}),
+    ...(input.thoughtText !== undefined ? { thoughtText: input.thoughtText } : {}),
+    ...(input.searchQuery !== undefined ? { searchQuery: input.searchQuery } : {}),
+    ...(input.provider !== undefined ? { provider: input.provider } : {}),
+    ...(input.sources !== undefined ? { sources: input.sources } : {}),
+    ...(input.targetAgent !== undefined ? { targetAgent: input.targetAgent } : {}),
+    ...(input.sectionSlug !== undefined ? { sectionSlug: input.sectionSlug } : {}),
+    ...(input.wordCount !== undefined ? { wordCount: input.wordCount } : {}),
+    ...(input.citationCount !== undefined ? { citationCount: input.citationCount } : {}),
+    ...(input.durationMs !== undefined ? { durationMs: input.durationMs } : {}),
+  };
+
+  session.liveActivities.push(event);
+  if (session.liveActivities.length > 80) {
+    session.liveActivities = session.liveActivities.slice(-80);
+  }
+
+  const actor = session.members.find((m) => m.name === event.agentName);
+  if (actor) {
+    actor.currentAction = event.status === 'running' ? event.title : undefined;
+    if (event.thoughtText) actor.lastThought = event.thoughtText.slice(0, 600);
+    if (event.searchQuery) actor.lastSearchQuery = event.searchQuery.slice(0, 220);
+    if (event.kind === 'handoff_report' && event.status === 'done') {
+      actor.handoffStatus = 'submitted';
+    } else if (event.status === 'running' && actor.role !== 'coordinator') {
+      actor.handoffStatus = 'working';
+    }
+  }
+  if (event.kind === 'delegation' && event.targetAgent) {
+    const target = session.members.find((m) => m.name === event.targetAgent);
+    if (target) {
+      target.handoffStatus = 'assigned';
+      target.currentAction = event.title;
+    }
+  }
+  if (event.kind === 'synthesis' && event.status === 'done') {
+    for (const m of session.members) {
+      if (m.state !== 'killed' && m.role !== 'coordinator' && !isSystemObserver(m.name)) {
+        m.handoffStatus = 'integrated';
+        m.currentAction = undefined;
+      }
+    }
+  }
+
+  session.updatedAt = event.timestamp;
+  broadcastSession(session, { immediate: true });
+  return event;
+}
+
+export function updateLiveActivity(
+  session: CouncilSession,
+  activityId: string,
+  patch: Partial<Omit<AgentActivityEvent, 'id'>>,
+): AgentActivityEvent | null {
+  const target = (session.liveActivities ?? []).find((a) => a.id === activityId);
+  if (!target) return null;
+  Object.assign(target, patch);
+
+  const actor = session.members.find((m) => m.name === target.agentName);
+  if (actor) {
+    if (patch.status === 'done' || patch.status === 'error') {
+      actor.currentAction = undefined;
+    } else if (patch.title) {
+      actor.currentAction = patch.title;
+    }
+    if (patch.thoughtText) actor.lastThought = patch.thoughtText.slice(0, 600);
+    if (patch.searchQuery) actor.lastSearchQuery = patch.searchQuery.slice(0, 220);
+    if (target.kind === 'handoff_report' && patch.status === 'done') {
+      actor.handoffStatus = 'submitted';
+    }
+  }
+  if (target.kind === 'synthesis' && patch.status === 'done') {
+    for (const m of session.members) {
+      if (m.state !== 'killed' && m.role !== 'coordinator' && !isSystemObserver(m.name)) {
+        m.handoffStatus = 'integrated';
+        m.currentAction = undefined;
+      }
+    }
+  }
+
+  session.updatedAt = nowIso();
+  broadcastSession(session, { immediate: true });
+  return target;
 }
 
 function appendConversation(member: CouncilMember, entry: Omit<AgentTurnEntry, 'id' | 'timestamp'>): void {
@@ -324,14 +460,13 @@ function postBoardInternal(
     member.lastPostSeq = msg.seq;
     member.lastPostTime = msg.timestamp;
     member.lastReadSeq = Math.max(member.lastReadSeq, msg.seq);
-    // Clear stalled state when a member posts
+
     if (member.state === 'stalled') {
       member.state = 'waiting';
     }
     session.monitor.repingedMembers = session.monitor.repingedMembers.filter((n) => n !== member.name);
   }
 
-  // Handle coordinator final [done] with no @mention
   if (author === 'coordinator' && msg.isDone && msg.mentions.length === 0 && !msg.isAll) {
     session.status = 'done';
     session.monitor.dormant = true;
@@ -341,7 +476,6 @@ function postBoardInternal(
     session.status = 'active';
   }
 
-  // Handle @narrator user feedback verbatim relay
   if (msg.isFeedback && msg.feedbackBody) {
     const rule = msg.feedbackBody.replace(/\s+/g, ' ').trim();
     if (rule && !session.prefs.includes(rule)) {
@@ -362,21 +496,18 @@ function postBoardInternal(
     };
   }
 
-  // Handle monitor resume wake
   if (msg.mentions.some((m) => isMonitorName(m)) && /\bresume\b/i.test(msg.text)) {
     session.monitor.dormant = false;
     session.monitor.cronActive = true;
     ensureMonitorTimer(session.id);
   }
 
-  // Wake dormant monitor on any post
   if (session.monitor.dormant && session.status !== 'done') {
     session.monitor.dormant = false;
     session.monitor.cronActive = true;
     ensureMonitorTimer(session.id);
   }
 
-  // Synchronously refresh Narrator's view.json so Overview is always instant and consistent
   rebuildNarratorView(session);
   broadcastSession(session);
 
@@ -384,7 +515,7 @@ function postBoardInternal(
     const targets = resolveWakeTargets(msg, session.members, session.channels);
     for (const targetName of targets) {
       if (isNarratorName(targetName) || isMonitorName(targetName)) {
-        // Narrator & Monitor are handled by dedicated observer pipelines
+
         const observer = session.members.find((m) => m.name === targetName);
         if (observer) {
           observer.lastReadSeq = session.boardSeq;
@@ -408,7 +539,6 @@ export function rebuildNarratorView(session: CouncilSession): void {
   const workstreams: NarratorWorkstream[] = [];
   const attention: NarratorAttentionItem[] = [];
 
-  // Build workstreams per active worker or section
   for (const w of workers) {
     const wsId = validateSafeSlug(`ws-${w.name}`) ?? `ws-worker`;
     const memberPosts = session.board.filter((b) => b.author === w.name);
@@ -472,7 +602,6 @@ export function rebuildNarratorView(session: CouncilSession): void {
     });
   }
 
-  // Flagged citations -> attention items
   const flaggedCitations = session.citations.filter(
     (c) => c.verdict === 'unsupported' || c.verdict === 'contradicted',
   );
@@ -501,7 +630,6 @@ export function rebuildNarratorView(session: CouncilSession): void {
     });
   }
 
-  // Stalled or quota-warned members -> attention items
   for (const m of nonObservers) {
     if (m.state === 'stalled') {
       const attId = validateSafeSlug(`att-stall-${m.name}`) ?? 'att-stall';
@@ -539,7 +667,6 @@ export function rebuildNarratorView(session: CouncilSession): void {
     }
   }
 
-  // Group workstreams into outcome-based threads (by channel/area)
   const channelGroups = new Map<string, NarratorWorkstream[]>();
   for (const ws of workstreams) {
     const key = ws.channel || 'main';
@@ -590,7 +717,6 @@ export function rebuildNarratorView(session: CouncilSession): void {
     });
   }
 
-  // Attach any remaining non-FYI attention items to the first thread (or create a coordination thread)
   const remainingAtt = attention.filter((a) => a.kind !== 'fyi' && !assignedAttention.has(a.id));
   if (remainingAtt.length > 0) {
     if (threads.length === 0) {
@@ -607,7 +733,6 @@ export function rebuildNarratorView(session: CouncilSession): void {
     }
   }
 
-  // Order threads: blocked -> active -> queued -> done
   const threadRank = (th: NarratorThread): number => {
     if (th.attention.length > 0) return 0;
     const ws = workstreams.filter((w) => th.workstreams.includes(w.id));
@@ -703,7 +828,7 @@ export function rebuildNarratorView(session: CouncilSession): void {
   if (validation.valid) {
     session.view = candidateView;
   } else {
-    // Keep last good view if validation fails, while updating feedback_ack safely
+
     if (prevFeedbackAck && session.view) {
       session.view.feedback_ack = prevFeedbackAck;
     }
@@ -886,7 +1011,6 @@ export function createCouncilSession(params: {
   sessions.set(session.id, session);
   ensureMonitorTimer(session.id);
 
-  // Post startup system briefs for narrator & monitor
   postBoardInternal(
     session,
     'coordinator',
@@ -903,7 +1027,7 @@ export function createCouncilSession(params: {
   );
 
   if (!params.skipPresetWorkers) {
-    // Pre-spawn preset roster so user immediately sees structured pieces ready
+
     const preset = params.preset ?? 'balanced';
     addPieceToCouncil(session, {
       name: 'scout-primary',
@@ -996,7 +1120,6 @@ export function addPieceToCouncil(
         ? [...adderMember.channels]
         : ['main'];
 
-  // Check section ownership collisions
   const normalizedOwned = (params.ownedSections ?? [])
     .map((s) => validateSafeSlug(s))
     .filter((s): s is string => Boolean(s));
@@ -1010,7 +1133,6 @@ export function addPieceToCouncil(
     }
   }
 
-  // Fork conversation if requested
   let forkedHistory: AgentTurnEntry[] = [];
   if (params.fork) {
     const source = session.members.find((m) => m.name === params.fork);
@@ -1095,7 +1217,6 @@ export function addPieceToCouncil(
     session.members.push(member);
     created.push(member);
 
-    // Public brief posted on the board in piece's first channel
     postBoardInternal(session, adder, `@${member.name} ${spec.brief}`, channels[0], {
       skipWake: params.skipWake,
     });
@@ -1367,7 +1488,6 @@ function scheduleMemberWake(councilId: string, memberName: string): void {
     return;
   }
 
-  // Run asynchronously so HTTP requests return immediately
   setTimeout(() => {
     runMemberTurn(councilId, memberName).catch((err) => {
       console.error(`Agent turn error [${councilId}/${memberName}]:`, err);
@@ -1715,7 +1835,6 @@ export async function runMemberTurn(councilId: string, memberName: string): Prom
 
     const turnPrompt = `You have been woken on the council board (head=#${session.boardSeq}).\nYour brief: ${member.brief}\n\nRecent visible board posts:\n${recentBoard || '(none)'}${evidenceSummary}\n\nExecute your assigned role now, then report concisely to the right @piece on the board.`;
 
-    // OpenAI-compatible models (SubQ, Coarena, CrowLLM) execute a structured analytical turn with optional search
     if (isOpenAiCompatModelId(member.model) || !isLlmProviderConfigured('gemini')) {
       const memberProv = getProviderFromModelId(member.model);
       const targetModel =
@@ -2081,7 +2200,7 @@ export function updateReportMarkdown(
   return session;
 }
 
-interface ResearchPlanSchemaOutput {
+export interface ResearchPlanSchemaOutput {
   reportTitle: string;
   mainThesis: string;
   thinkingSummary: string;
@@ -2094,6 +2213,311 @@ interface ResearchPlanSchemaOutput {
     academicQueries?: string[];
     providerHint?: string;
   }>;
+}
+
+function toStringArray(val: unknown): string[] {
+  if (!Array.isArray(val)) return [];
+  return val
+    .map((item) => {
+      if (typeof item === 'string') return item.trim();
+      if (item && typeof item === 'object') {
+        const obj = item as Record<string, unknown>;
+        const candidate = obj.query ?? obj.question ?? obj.topic ?? obj.title ?? obj.text ?? obj.name;
+        return typeof candidate === 'string' ? candidate.trim() : '';
+      }
+      return '';
+    })
+    .filter(Boolean);
+}
+
+function slugifyTrackTopic(raw: string, fallbackIndex: number): string {
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 28);
+  return cleaned || `track-${fallbackIndex + 1}`;
+}
+
+function toTitleCaseClause(raw: string): string {
+  const trimmed = raw.replace(/^[\s:;,\-–—]+|[\s.,;!?]+$/g, '').trim();
+  if (!trimmed) return '';
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+}
+
+function buildDeterministicFallbackBranches(
+  cleanPrompt: string,
+  cleanTopic: string,
+  maxTracks: number,
+  questionsPerTrack: number,
+): ResearchPlanSchemaOutput['branches'] {
+  const targetCount = Math.max(2, Math.min(maxTracks, 4));
+  let subjectPrefix = cleanTopic;
+  let clauseCandidates: string[] = [];
+
+  const colonIdx = cleanPrompt.indexOf(':');
+  if (colonIdx > 8 && colonIdx < cleanPrompt.length - 10) {
+    subjectPrefix = cleanPrompt
+      .slice(0, colonIdx)
+      .replace(/^(analyze|investigate|research|evaluate|compare|examine|study|assess|review|explore)\s+/i, '')
+      .trim();
+    const afterColon = cleanPrompt.slice(colonIdx + 1).trim();
+    clauseCandidates = afterColon
+      .split(/;|,\s*(?:and\s+)?|\s+and\s+/i)
+      .map((c) => toTitleCaseClause(c))
+      .filter((c) => c.length >= 4 && c.split(/\s+/).length <= 12);
+  }
+
+  if (clauseCandidates.length < 2) {
+    const commaParts = cleanPrompt
+      .replace(/^(analyze|investigate|research|evaluate|compare|examine|study|assess|review|explore)\s+/i, '')
+      .split(/;|,\s*(?:and\s+)?/i)
+      .map((c) => toTitleCaseClause(c))
+      .filter((c) => c.length >= 5 && c.split(/\s+/).length <= 12);
+    if (commaParts.length >= 2) {
+      clauseCandidates = commaParts;
+    }
+  }
+
+  if (clauseCandidates.length >= 2) {
+    const coreSubject = subjectPrefix.length >= 6 ? subjectPrefix.slice(0, 80) : cleanTopic;
+    return clauseCandidates.slice(0, targetCount).map((clause, idx) => {
+      const slug = slugifyTrackTopic(clause, idx);
+      const questions = [
+        `What verified 2025-2026 empirical data, benchmarks, and operational metrics characterize ${clause} in ${coreSubject}?`,
+        `What key trade-offs, bottlenecks, or competing findings shape ${clause} across ${coreSubject}?`,
+        `How are leading operators and institutions addressing ${clause} in ${coreSubject}?`,
+      ].slice(0, Math.max(2, questionsPerTrack));
+      return {
+        slug,
+        topic: clause,
+        subtopics: [`${clause} benchmarks`, `${clause} trade-offs & outlook`],
+        researchQuestions: questions,
+        searchQueries: [
+          `${coreSubject} ${clause} 2026 data analysis`,
+          `${coreSubject} ${clause} metrics report benchmark`,
+          `${clause} ${coreSubject} challenges comparison`,
+        ],
+        academicQueries: [
+          `${coreSubject} ${clause}`,
+          `${clause} empirical analysis`,
+        ],
+      };
+    });
+  }
+
+  return [
+    {
+      slug: 'quantitative-baseline',
+      topic: 'Quantitative Baseline & Empirical Scale',
+      subtopics: ['2025-2026 observed metrics', 'Regional & institutional forecasts'],
+      researchQuestions: [
+        `What are the primary empirical benchmarks and quantitative trajectories for ${cleanTopic}?`,
+        `Where do official institutional datasets disagree on 2026-2030 projections?`,
+      ].slice(0, Math.max(2, questionsPerTrack)),
+      searchQueries: [
+        `${cleanTopic} 2026 statistics metrics benchmark data`,
+        `${cleanTopic} quantitative forecast 2026 2030 report`,
+        `${cleanTopic} official institutional data study 2026`,
+      ],
+      academicQueries: [`${cleanTopic} quantitative empirical benchmark`, `${cleanTopic} systematic review`],
+    },
+    {
+      slug: 'technical-mechanisms',
+      topic: 'Theoretical & Technical Mechanisms',
+      subtopics: ['Core models & architectures', 'Operational bottlenecks'],
+      researchQuestions: [
+        `What core physical, technical, or architectural mechanisms govern ${cleanTopic}?`,
+        `Which engineering or operational bottlenecks constrain real-world scaling?`,
+      ].slice(0, Math.max(2, questionsPerTrack)),
+      searchQueries: [
+        `${cleanTopic} architecture technical mechanism breakdown 2026`,
+        `${cleanTopic} engineering bottlenecks limitations performance`,
+        `${cleanTopic} comparative benchmark methodology`,
+      ],
+      academicQueries: [`${cleanTopic} technical model mechanism`, `${cleanTopic} architecture optimization`],
+    },
+    {
+      slug: 'risks-counterevidence',
+      topic: 'Counter-Evidence, Limits & Structural Risks',
+      subtopics: ['Competing hypotheses', 'Regulatory & economic failure modes'],
+      researchQuestions: [
+        `What peer-reviewed counter-evidence challenges prevailing assumptions about ${cleanTopic}?`,
+        `Which structural, economic, or regulatory failure modes are most acute?`,
+      ].slice(0, Math.max(2, questionsPerTrack)),
+      searchQueries: [
+        `${cleanTopic} counter-evidence criticism limitations 2026`,
+        `${cleanTopic} regulatory policy constraints 2026`,
+        `${cleanTopic} failure modes skepticism analysis`,
+      ],
+      academicQueries: [`${cleanTopic} limitations critique failure`, `${cleanTopic} risk assessment`],
+    },
+  ].slice(0, targetCount);
+}
+
+export function parseAndEnsureResearchPlan(
+  rawText: string,
+  userPrompt: string,
+  maxTracks = 4,
+  questionsPerTrack = 2,
+): ResearchPlanSchemaOutput {
+  const cleanPrompt = stripModelDirectivesFromPrompt(userPrompt) || userPrompt.trim();
+  const cleanTopic = deriveCleanTopicTitle(cleanPrompt);
+
+  let parsedObj: Record<string, unknown> | null = null;
+  const cleanedRaw = rawText
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/```(?:json)?\s*([\s\S]*?)```/gi, '$1')
+    .trim();
+
+  const tryParseJson = (candidate: string): Record<string, unknown> | null => {
+    try {
+      const val = JSON.parse(candidate) as unknown;
+      return val && typeof val === 'object' && !Array.isArray(val)
+        ? (val as Record<string, unknown>)
+        : null;
+    } catch {
+      return null;
+    }
+  };
+
+  parsedObj = tryParseJson(cleanedRaw);
+  if (!parsedObj) {
+    const firstBrace = cleanedRaw.indexOf('{');
+    const lastBrace = cleanedRaw.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      parsedObj = tryParseJson(cleanedRaw.slice(firstBrace, lastBrace + 1));
+    }
+  }
+
+  const root =
+    parsedObj &&
+    parsedObj.plan &&
+    typeof parsedObj.plan === 'object' &&
+    !Array.isArray(parsedObj.plan)
+      ? (parsedObj.plan as Record<string, unknown>)
+      : parsedObj;
+
+  const rawReportTitle =
+    typeof root?.reportTitle === 'string'
+      ? root.reportTitle
+      : typeof root?.report_title === 'string'
+        ? root.report_title
+        : typeof root?.title === 'string'
+          ? root.title
+          : '';
+  const rawMainThesis =
+    typeof root?.mainThesis === 'string'
+      ? root.mainThesis
+      : typeof root?.main_thesis === 'string'
+        ? root.main_thesis
+        : typeof root?.thesis === 'string'
+          ? root.thesis
+          : '';
+  const rawThinkingSummary =
+    typeof root?.thinkingSummary === 'string'
+      ? root.thinkingSummary
+      : typeof root?.thinking_summary === 'string'
+        ? root.thinking_summary
+        : typeof root?.summary === 'string'
+          ? root.summary
+          : '';
+
+  const candidateArrays = [
+    root?.branches,
+    root?.tracks,
+    root?.research_tracks,
+    root?.researchTracks,
+    root?.topics,
+    root?.subtopics,
+    root?.sections,
+    root?.workstreams,
+    Array.isArray(parsedObj?.plan) ? parsedObj.plan : undefined,
+  ];
+  const rawBranchArray = candidateArrays.find((arr) => Array.isArray(arr) && arr.length > 0) as
+    | unknown[]
+    | undefined;
+
+  const normalizedBranches: ResearchPlanSchemaOutput['branches'] = [];
+  if (Array.isArray(rawBranchArray)) {
+    rawBranchArray.forEach((entry, idx) => {
+      if (typeof entry === 'string' && entry.trim().length >= 3) {
+        const topic = toTitleCaseClause(entry);
+        normalizedBranches.push({
+          slug: slugifyTrackTopic(topic, idx),
+          topic,
+          subtopics: [topic],
+          researchQuestions: [
+            `What verified 2025-2026 empirical evidence explains ${topic} in ${cleanTopic}?`,
+            `What key trade-offs or constraints affect ${topic}?`,
+          ],
+          searchQueries: [`${cleanTopic} ${topic} 2026 data`, `${cleanTopic} ${topic} analysis`],
+          academicQueries: [`${cleanTopic} ${topic}`],
+        });
+        return;
+      }
+      if (!entry || typeof entry !== 'object') return;
+      const obj = entry as Record<string, unknown>;
+      const rawTopic = String(obj.topic ?? obj.title ?? obj.name ?? obj.heading ?? '').trim();
+      if (rawTopic.length < 3) return;
+      const slug =
+        typeof obj.slug === 'string' && obj.slug.trim()
+          ? slugifyTrackTopic(obj.slug, idx)
+          : slugifyTrackTopic(rawTopic, idx);
+      const subtopics = toStringArray(obj.subtopics ?? obj.sub_topics ?? obj.focus_areas ?? obj.focusAreas);
+      let researchQuestions = toStringArray(
+        obj.researchQuestions ?? obj.research_questions ?? obj.questions,
+      );
+      if (researchQuestions.length === 0) {
+        researchQuestions = [
+          `What verified 2025-2026 data and benchmarks characterize ${rawTopic} in ${cleanTopic}?`,
+          `What structural trade-offs, risks, or counter-evidence apply to ${rawTopic}?`,
+        ];
+      }
+      let searchQueries = toStringArray(
+        obj.searchQueries ?? obj.search_queries ?? obj.web_queries ?? obj.webQueries ?? obj.queries,
+      );
+      if (searchQueries.length === 0) {
+        searchQueries = [
+          `${cleanTopic} ${rawTopic} 2026 metrics report`,
+          `${cleanTopic} ${rawTopic} analysis comparison`,
+        ];
+      }
+      let academicQueries = toStringArray(
+        obj.academicQueries ?? obj.academic_queries ?? obj.scholarly_queries ?? obj.scholarlyQueries,
+      );
+      if (academicQueries.length === 0) {
+        academicQueries = [`${cleanTopic} ${rawTopic}`];
+      }
+      normalizedBranches.push({
+        slug,
+        topic: rawTopic,
+        subtopics: subtopics.length > 0 ? subtopics : [rawTopic],
+        researchQuestions,
+        searchQueries,
+        academicQueries,
+        ...(typeof obj.providerHint === 'string' ? { providerHint: obj.providerHint } : {}),
+      });
+    });
+  }
+
+  const finalBranches =
+    normalizedBranches.length >= 2
+      ? normalizedBranches.slice(0, maxTracks)
+      : buildDeterministicFallbackBranches(cleanPrompt, cleanTopic, maxTracks, questionsPerTrack);
+
+  return {
+    reportTitle: rawReportTitle.trim().length >= 4 ? rawReportTitle.trim() : cleanTopic,
+    mainThesis:
+      rawMainThesis.trim().length >= 12
+        ? rawMainThesis.trim()
+        : `Comprehensive evidence-backed analysis of ${cleanTopic}.`,
+    thinkingSummary:
+      rawThinkingSummary.trim().length >= 12
+        ? rawThinkingSummary.trim()
+        : `Decomposed "${cleanTopic}" into ${finalBranches.length} concrete research tracks (${finalBranches.map((b) => b.topic).join('; ')}).`,
+    branches: finalBranches,
+  };
 }
 
 function extractThoughtsFromResponse(response: {
@@ -2118,6 +2542,7 @@ async function callGeminiWithThinkingFallback(params: {
   responseSchema?: Record<string, unknown>;
   maxOutputTokens?: number;
   signal?: AbortSignal;
+  isSubAgent?: boolean;
 }): Promise<{
   text: string;
   usedModel: string;
@@ -2126,7 +2551,11 @@ async function callGeminiWithThinkingFallback(params: {
   fallbackNote?: string;
 }> {
   const startedAt = Date.now();
-  const activePolicy = getActiveModelPolicy();
+  const rawPolicy = getActiveModelPolicy();
+  const activePolicy =
+    params.isSubAgent && rawPolicy?.subAgentAllowedModelIds?.length
+      ? { ...rawPolicy, allowedModelIds: rawPolicy.subAgentAllowedModelIds }
+      : rawPolicy;
 
   if (isOpenAiCompatModelId(params.model)) {
     const primaryProv = getProviderFromModelId(params.model);
@@ -2164,14 +2593,17 @@ async function callGeminiWithThinkingFallback(params: {
             signal: params.signal,
           });
           return {
-            ...res,
+            text: res.text,
+            usedModel: res.usedModel,
+            durationMs: res.durationMs,
+            ...(res.thoughtText ? { thinkingText: res.thoughtText } : {}),
             fallbackNote:
               candidate !== params.model
                 ? `${params.model} hit rate or tier limits; completed this step with ${res.usedModel}.`
                 : undefined,
           };
         }
-        // Cross-provider failover to Gemini if an OpenAI-compatible provider is exhausted and Gemini is configured
+
         const ai = getGeminiClient();
         const sdkLvl =
           String(params.thinkingLevel).toUpperCase() === 'AUTO'
@@ -2298,7 +2730,6 @@ async function callGeminiWithThinkingFallback(params: {
     }
   }
 
-  // Cross-provider failover if all Gemini candidates failed and another LLM provider is configured & allowed
   const crossCandidates = buildFallbackModelCandidates({
     primaryModel: params.model,
     catalog: getCachedModelCatalog().models,
@@ -2324,7 +2755,10 @@ async function callGeminiWithThinkingFallback(params: {
         signal: params.signal,
       });
       return {
-        ...res,
+        text: res.text,
+        usedModel: res.usedModel,
+        durationMs: res.durationMs,
+        ...(res.thoughtText ? { thinkingText: res.thoughtText } : {}),
         fallbackNote: `Gemini exhausted; seamlessly failed over to ${res.usedModel}.`,
       };
     } catch (err) {
@@ -2333,6 +2767,64 @@ async function callGeminiWithThinkingFallback(params: {
   }
 
   throw lastErr instanceof Error ? lastErr : new Error('Model generation failed.');
+}
+
+export function polishAndVerifyReportMarkdown(
+  markdown: string,
+  evidenceCount: number,
+): string {
+  let out = markdown
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/^```(?:markdown|md)?\s*\n/i, '')
+    .replace(/\n```\s*$/i, '')
+    .trim();
+
+  out = out.replace(
+    /^(?:(?:here\s+is|below\s+is|certainly[,!]?|sure[,!]?|as\s+the\s+chief\s+(?:editor|analyst)|@[a-z0-9_-]+\s+\[done\])[^\n]*\n+)+(?=#\s)/i,
+    '',
+  );
+
+  const codeFences: string[] = [];
+  out = out.replace(/```[\s\S]*?```/g, (block) => {
+    const idx = codeFences.length;
+    codeFences.push(block);
+    return `__COUNCIL_FENCE_${idx}__`;
+  });
+
+  out = out.replace(/\\\[([\s\S]+?)\\\]/g, (_m, inner: string) => `\n\n$$\n${inner.trim()}\n$$\n\n`);
+  out = out.replace(/([^\n])\s*\$\$([^\n$]+?)\$\$/g, '$1\n\n$$$2$$\n\n');
+  out = out.replace(/\$\$([^\n$]+?)\$\$\s*([^\n])/g, '$$$1$$\n\n$2');
+
+  if (evidenceCount > 0) {
+    out = out.replace(/\[ev-(\d+)\]/gi, (full, numStr: string) => {
+      const n = Number.parseInt(numStr, 10);
+      return n >= 1 && n <= evidenceCount ? `[ev-${n}]` : '';
+    });
+    out = out.replace(/(?<!\])\[(\d{1,3})\](?!\()/g, (full, numStr: string) => {
+      const n = Number.parseInt(numStr, 10);
+      return n >= 1 && n <= evidenceCount ? full : '';
+    });
+    out = out.replace(/[ \t]{2,}([.,;:])/g, '$1');
+  }
+
+  const lines = out.split('\n');
+  const dedupedLines: string[] = [];
+  let prevHeading = '';
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^#{1,3}\s+/.test(trimmed)) {
+      const norm = trimmed.toLowerCase().replace(/\s+/g, ' ');
+      if (norm === prevHeading) continue;
+      prevHeading = norm;
+    } else if (trimmed.length > 0) {
+      prevHeading = '';
+    }
+    dedupedLines.push(line);
+  }
+  out = dedupedLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+
+  out = out.replace(/__COUNCIL_FENCE_(\d+)__/g, (_m, idxStr: string) => codeFences[Number(idxStr)] ?? '');
+  return out;
 }
 
 function splitMarkdownIntoSections(markdown: string, owner: string): ManuscriptSection[] {
@@ -2444,6 +2936,7 @@ async function runAdversarialCitationAudit(params: {
     const auditRes = await callGeminiWithThinkingFallback({
       model: preferredModel,
       thinkingLevel: 'LOW',
+      isSubAgent: true,
       systemInstruction:
         'You are the adversarial Bishop Citation Auditor. Extract up to 10 concrete factual claims with inline [ev-*] citations from the drafted report and check each claim strictly against the verbatim snippet and deep page excerpt. Mark "verified" only if the source substantiates the numbers/scope/dates; mark "unsupported" if the claim extrapolates beyond the source or cites a missing ID; mark "contradicted" if the source disagrees.',
       contents: `Drafted Report Excerpt:\n${reportMarkdown.slice(0, 9000)}\n\nIndexed Verbatim Evidence Ledger:\n${snippetLedger}\n\nReturn structured JSON audit verdicts.`,
@@ -2551,7 +3044,6 @@ async function runDeepReadPool(
   let pagesRead = 0;
   let imagesFound = 0;
 
-  // Enforce a strict wall-clock deadline so slow external hosts never stall the pipeline
   const budgetCtrl = new AbortController();
   const onParentAbort = () => budgetCtrl.abort();
   signal.addEventListener('abort', onParentAbort, { once: true });
@@ -2581,7 +3073,7 @@ async function runDeepReadPool(
           const inspection = await deepReadPageAndImages(ev.url, budgetCtrl.signal);
           directResults.set(ev.url, inspection);
         } catch {
-          // Ignore per-URL timeout/abort so already-fetched pages remain intact
+
         }
       }
     };
@@ -2673,6 +3165,7 @@ async function critiqueScoutTrackGaps(params: {
       maxOutputTokens: 900,
       signal: ctrl.signal,
       responseMimeType: 'application/json',
+      isSubAgent: true,
       systemInstruction:
         'You are an autonomous Research Scout running an iterative multi-round search loop. Audit your collected evidence against every assigned Research Question. Identify unanswered questions, missing primary empirical metrics, missing peer-reviewed papers, or unexamined counter-evidence. Generate laser-focused next-round queries that do NOT duplicate earlier searches.',
       contents: `Round ${params.roundNumber} Self-Critique\nTrack: ${params.branchTitle}\nSub-topics: ${params.subtopics.join(', ')}\nNorth-Star Thesis: ${params.mainThesis}\n\nAssigned Research Questions:\n${params.researchQuestions.map((q, i) => `Q${i + 1}: ${q}`).join('\n')}\n\nEvidence Retrieved So Far (${params.evidence.length} total):\n${compactSources || '(None yet)'}\n\nReturn strict JSON: {"thinkingSummary":"2 sentences explaining what is covered vs what critical proof/data is still missing","answeredQuestions":["briefly list answered Qs"],"remainingGaps":["specific missing numbers, proofs, counter-evidence, or primary papers"],"followUpWebQueries":["1 to ${params.maxFollowUpQueries} targeted non-overlapping web search queries"],"followUpAcademicQuery":"optional 1 concise keyword-focused scholarly query for OpenAlex/arXiv/PubMed"}.`,
@@ -2755,6 +3248,7 @@ async function synthesizeScoutTrackBrief(params: {
       maxOutputTokens: 1600,
       signal: scoutCtrl.signal,
       responseMimeType: 'application/json',
+      isSubAgent: true,
       systemInstruction:
         'You are a specialist Research Scout sub-agent reporting directly to the Council Coordinator and Specialist Chapter Authors. Act as a high-density evidence compressor: distill ONLY verified facts, mathematical/empirical metrics, primary peer-reviewed paper findings, and source contradictions from your retrieved evidence into a crisp JSON dossier. Cite exact [ev-N] IDs inside every finding and metric. Never invent numbers or equations.',
       contents: `Track: ${params.branchTitle}\nSub-topics: ${params.subtopics.join(', ')}${questionsLine}\nNorth-Star Thesis: ${params.mainThesis}\n\nRetrieved Sources (${params.evidence.length} total):\n${compactSources}\n\nReturn strict JSON: {"thinkingSummary": "2 sentences", "keyFindings": ["4-7 sharp evidence-backed findings answering the research questions with [ev-N]"], "quantitativeMetrics": ["3-6 concrete metrics/equations/benchmarks with units, years, and [ev-N]"], "contradictionsOrGaps": ["1-3 divergences across papers/sources or methodological caveats with [ev-N]"], "visualSuggestion": "1 concise chart, architecture graph, or mathematical plot idea grounded in these exact numbers"}.`,
@@ -2840,16 +3334,17 @@ async function draftSpecialistChapter(params: {
       thinkingLevel: params.thinkingLevel,
       maxOutputTokens: 4200,
       signal: params.signal,
-      systemInstruction: `You are a Specialist Research Author drafting **Chapter ${chapterNumStr}** of a flagship institutional research monograph ("${params.reportTitle}").
-Target chapter length: **${params.targetWordsMin.toLocaleString()}–${params.targetWordsMax.toLocaleString()} words** — dense, quantitative, scientifically rigorous, zero filler, zero generic clichés.
+      isSubAgent: true,
+      systemInstruction: `You are a Specialist Research Author drafting **Chapter ${chapterNumStr}** of a flagship institutional research monograph ("${params.reportTitle}") at Nature / Brookings / McKinsey / IEEE editorial standard.
+Target chapter length: **${params.targetWordsMin.toLocaleString()}–${params.targetWordsMax.toLocaleString()} words** — dense, quantitative, scientifically rigorous.
 Strict Chapter Rules:
-1. Start directly with \`## ${chapterNumStr}. ${params.branchTitle}\` (DO NOT output an H1 title or a Reference Ledger — the Chief Editor assembles those).
-2. Break the chapter into crisp \`###\` subsections that directly answer EVERY assigned Research Question and sub-topic with primary empirical metrics, mechanisms, institutional provenance, and peer-reviewed paper details (authors, years, citation impact, DOIs when in the ledger).
-3. For scientific, mathematical, or engineering formulas/bounds/derivations, render crisp LaTeX math (\`$...$\` inline or \`$$...$$\` display blocks) grounded in the evidence.
-4. Include **at least 1 structured GitHub-Flavored Markdown comparison/data table** inside this chapter.
-5. ${params.visualBlueprintPrompt ? `Emit **1 high-craft grounded \`\`\`council-visual JSON block** following the Chapter Visual Blueprint below (NEVER emit \`\`\`mermaid, NEVER invent numbers).` : 'Focus on dense analytical prose and structured Markdown tables; omit visual blocks unless a verified figure is directly supported.'}
-6. Cite every verifiable fact inline strictly as \`[ev-N]\` matching ONLY the provided Chapter Evidence Ledger. Explicitly note where peer-reviewed studies or sources diverge.
-7. Output ONLY clean Markdown (never wrap your response in a \`\`\`markdown fence).
+1. Start directly with \`## ${chapterNumStr}. ${params.branchTitle}\` (DO NOT output an H1 title or a Reference Ledger).
+2. Break the chapter into crisp \`###\` subsections answering EVERY assigned Research Question with primary empirical metrics, peer-reviewed paper details (authors, years, citation impact, DOIs), and an explicit **Evidence Reconciliation** paragraph whenever sources disagree (never smooth over contradictions).
+3. For scientific, mathematical, or chemistry equations: ALWAYS place display equations on their own block lines wrapped in \`$$...$$\` using standard KaTeX LaTeX (e.g., \`$$\\mathrm{Li_2S + H_2O \\rightarrow 2\\,LiOH + H_2S\\uparrow}$$\`; prefer \`\\mathrm{...}\` over \`\\ce{...}\`, NEVER put unescaped \`$\` or Markdown bold inside math), and inline math in \`$...$\`.
+4. Include **at least 1 aligned GitHub-Flavored Markdown comparison table** with explicit units, years, and inline \`[ev-N]\` citations.
+5. ${params.visualBlueprintPrompt ? `Emit **1 grounded \`\`\`council-visual JSON block** following the Chapter Visual Blueprint below populated strictly with retrieved figures (NEVER emit \`\`\`mermaid, NEVER fabricate data).` : 'Focus on dense analytical prose and structured Markdown tables; omit visual blocks unless directly supported.'}
+6. Cite every verifiable fact inline strictly as \`[ev-N]\` matching ONLY the provided Chapter Evidence Ledger.
+7. NEVER use generic AI filler ("In conclusion", "delve into", "it is worth noting", "tapestry", "landscape") or leak agent meta-chatter. Output ONLY clean Markdown.
 ${params.visualBlueprintPrompt ? params.visualSchemaGuide : ''}`,
       contents: `North-Star Thesis: ${params.mainThesis}
 Chapter Track: ${params.branchTitle}
@@ -2965,11 +3460,17 @@ async function executeChatResearchPipeline(
 
     const academicEngines = selectAcademicEnginesForQuery(userPrompt, researchMode);
 
-    // -------------------------------------------------------------------------
-    // PHASE 1: Council Chair (King) — Sub-Topic & Research Question Decomposition
-    // -------------------------------------------------------------------------
     if (coordinator) coordinator.state = 'working';
     const planThinking = calibrateThinkingForMode(researchMode, thinkingLevel, 'plan');
+    const planAct = recordLiveActivity(session, {
+      agentName: 'coordinator',
+      role: 'coordinator',
+      model,
+      kind: 'thinking',
+      status: 'running',
+      title: `Structuring ${modeProfile.maxTracks} research tracks & thesis`,
+      detail: `Planning ${modeProfile.label} investigation across web [${activePool.join(', ')}] + academic [${academicEngines.join(', ')}].`,
+    });
     logMonitor(
       `Phase 1 (${modeProfile.label}): Coordinator planning ${modeProfile.maxTracks} tracks × ${modeProfile.questionsPerTrack} questions with ${model} (${planThinking}). Engines: web [${activePool.join(', ')}] + academic [${academicEngines.join(', ')}].`,
     );
@@ -2988,12 +3489,33 @@ async function executeChatResearchPipeline(
         ? `Decompose the user request into exactly ${modeProfile.maxTracks} crisp, disjoint high-signal sub-topic tracks. Each track MUST specify: (a) ${modeProfile.questionsPerTrack} concrete, falsifiable \`researchQuestions\` that scouts must answer, (b) ${modeProfile.queriesPerTrack} precision web \`searchQueries\`, and (c) ${modeProfile.academicQueriesPerTrack} concise scholarly keyword \`academicQueries\` for OpenAlex/arXiv/PubMed/Crossref.`
         : `Decompose the user request into 4 to ${modeProfile.maxTracks} sharply scoped, disjoint deep-research tracks suitable for a multi-chapter scientific/analytical monograph. Each track MUST specify: (a) ${modeProfile.questionsPerTrack} concrete, falsifiable \`researchQuestions\` (covering quantitative benchmarks, theoretical/mathematical mechanics, empirical comparisons, and failure modes/counter-evidence), (b) ${modeProfile.queriesPerTrack} distinct precision web \`searchQueries\`, and (c) ${modeProfile.academicQueriesPerTrack} clean scholarly \`academicQueries\` optimized for OpenAlex, arXiv, PubMed, and Crossref.`;
 
+    const cleanResearchPrompt = stripModelDirectivesFromPrompt(userPrompt) || userPrompt;
+    const planJsonTemplate = [
+      'Return ONLY a single valid JSON object with EXACT top-level keys:',
+      '{',
+      '  "reportTitle": "3-8 word clean publication title",',
+      '  "mainThesis": "single unifying thesis sentence",',
+      '  "thinkingSummary": "2-3 sentence decomposition strategy",',
+      '  "branches": [',
+      '    {',
+      '      "slug": "short-kebab-slug",',
+      '      "topic": "Track / chapter title",',
+      '      "subtopics": ["subtopic 1", "subtopic 2"],',
+      '      "researchQuestions": ["concrete question 1", "concrete question 2"],',
+      '      "searchQueries": ["precision web query 1", "precision web query 2"],',
+      '      "academicQueries": ["clean scholarly keyword query"]',
+      '    }',
+      '  ]',
+      '}',
+      `The "branches" array MUST contain ${researchMode === 'fast' ? modeProfile.maxTracks : `between 3 and ${modeProfile.maxTracks}`} non-empty objects.`,
+    ].join('\n');
+
     const [planRes, vaultEvidencePreload] = await Promise.all([
       callGeminiWithThinkingFallback({
         model,
         thinkingLevel: planThinking,
-        systemInstruction: `You are the Council Chair (King) of an elite scientific & institutional deep-research laboratory running in ${modeProfile.label.toUpperCase()} mode (${modeProfile.scoutRounds}-round iterative scout architecture). ${trackCountInstruction} CRITICAL TITLE RULE: \`reportTitle\` MUST be a concise, clean, publication-grade 3–8 word editorial title naming the core subject (e.g. "Solid-State EV Battery Manufacturing Readiness (2026)"). NEVER echo conversational filler, commands, profanity, or the raw prompt. Anchor every track to ONE \`mainThesis\`. Today is December 4, 2026.`,
-        contents: `User Request: ${userPrompt}${existingReportContext}\n\nReturn a structured research plan JSON.`,
+        systemInstruction: `You are the Council Chair (King) of an elite scientific & institutional deep-research laboratory running in ${modeProfile.label.toUpperCase()} mode (${modeProfile.scoutRounds}-round iterative scout architecture). ${trackCountInstruction} CRITICAL TITLE RULE: \`reportTitle\` MUST be a concise, clean, publication-grade 3–8 word editorial title naming the core subject (e.g. "Solid-State EV Battery Manufacturing Readiness (2026)"). NEVER echo conversational filler, commands, model instructions, or the raw prompt. Anchor every track to ONE \`mainThesis\`. Today is December 4, 2026.`,
+        contents: `User Request: ${cleanResearchPrompt}${existingReportContext}\n\n${planJsonTemplate}`,
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -3062,7 +3584,6 @@ async function executeChatResearchPipeline(
       return;
     }
 
-    // Merge Knowledge Vault RAG passages into session.evidence before scouts fan out
     let vaultInjectedCount = 0;
     const existingVaultChunkIds = new Set(
       session.evidence.map((e) => e.vaultChunkId).filter((id): id is string => Boolean(id)),
@@ -3080,66 +3601,14 @@ async function executeChatResearchPipeline(
       );
     }
 
-    let plan: ResearchPlanSchemaOutput;
-    try {
-      plan = JSON.parse(planRes.text) as ResearchPlanSchemaOutput;
-    } catch {
-      const cleanTopic = deriveCleanTopicTitle(userPrompt);
-      plan = {
-        reportTitle: cleanTopic,
-        mainThesis: `Comprehensive evidence-backed analysis of ${cleanTopic}.`,
-        thinkingSummary: 'Decomposed the brief into quantitative baseline, scientific mechanisms, and counter-evidence tracks.',
-        branches: [
-          {
-            slug: 'quantitative-baseline',
-            topic: 'Quantitative Baseline & Empirical Scale',
-            subtopics: ['2025–2026 observed metrics', 'Regional & institutional forecasts'],
-            researchQuestions: [
-              `What are the primary empirical benchmarks and quantitative trajectories for ${cleanTopic}?`,
-              `Where do official institutional datasets disagree on 2026–2030 projections?`,
-            ],
-            searchQueries: [
-              `${cleanTopic} 2026 statistics metrics benchmark data`,
-              `${cleanTopic} quantitative forecast 2026 2030 report`,
-              `${cleanTopic} official institutional data study 2026`,
-            ],
-            academicQueries: [`${cleanTopic} quantitative empirical benchmark`, `${cleanTopic} systematic review`],
-          },
-          {
-            slug: 'technical-mechanisms',
-            topic: 'Theoretical & Technical Mechanisms',
-            subtopics: ['Core mathematical/physical models', 'Bottlenecks & architectures'],
-            researchQuestions: [
-              `What core physical, mathematical, or architectural mechanisms govern ${cleanTopic}?`,
-              `Which technical bottlenecks constrain real-world scaling?`,
-            ],
-            searchQueries: [
-              `${cleanTopic} architecture technical mechanism breakdown 2026`,
-              `${cleanTopic} engineering bottlenecks limitations performance`,
-              `${cleanTopic} comparative benchmark methodology`,
-            ],
-            academicQueries: [`${cleanTopic} mathematical model mechanism`, `${cleanTopic} architecture optimization`],
-          },
-          {
-            slug: 'risks-counterevidence',
-            topic: 'Counter-Evidence, Limits & Structural Risks',
-            subtopics: ['Competing hypotheses', 'Regulatory & failure modes'],
-            researchQuestions: [
-              `What peer-reviewed counter-evidence challenges prevailing assumptions about ${cleanTopic}?`,
-              `Which structural, economic, or regulatory failure modes are most acute?`,
-            ],
-            searchQueries: [
-              `${cleanTopic} counter-evidence criticism limitations 2026`,
-              `${cleanTopic} regulatory policy constraints 2026`,
-              `${cleanTopic} failure modes skepticism analysis`,
-            ],
-            academicQueries: [`${cleanTopic} limitations critique failure`, `${cleanTopic} risk assessment`],
-          },
-        ],
-      };
-    }
+    const plan = parseAndEnsureResearchPlan(
+      planRes.text,
+      cleanResearchPrompt,
+      modeProfile.maxTracks,
+      modeProfile.questionsPerTrack,
+    );
 
-    const validBranches = (plan.branches ?? []).slice(0, modeProfile.maxTracks);
+    const validBranches = plan.branches.slice(0, modeProfile.maxTracks);
     const polishedTitle =
       plan.reportTitle?.trim() && plan.reportTitle.trim().length >= 4
         ? plan.reportTitle.trim().replace(/^["']|["']$/g, '').slice(0, 100)
@@ -3186,7 +3655,6 @@ async function executeChatResearchPipeline(
       };
     }
 
-    // Pull ONLY configured API-key models and allocate optimal models across coordinator, scouts, chapter authors, chief author, auditor, and observers
     const liveCatalog = await refreshLiveModelCatalog();
     const exhaustedIds = liveCatalog.models
       .filter((m) => isGeminiModelExhausted(m.id))
@@ -3296,10 +3764,14 @@ async function executeChatResearchPipeline(
       'main',
       { skipWake: true },
     );
+    updateLiveActivity(session, planAct.id, {
+      status: 'done',
+      model: planRes.usedModel,
+      title: `Planned ${topicBranches.length} tracks (${totalPlannedQuestions} research questions)`,
+      thoughtText: planRes.thinkingText || plan.thinkingSummary,
+      durationMs: planRes.durationMs,
+    });
 
-    // -------------------------------------------------------------------------
-    // PHASE 2: Iterative Multi-Round Scouts (Web + Free Academic APIs + Citation Graph)
-    // -------------------------------------------------------------------------
     const scoutByBranchId = new Map<string, CouncilMember>();
     const branchCollectedIds = new Map<string, string[]>();
     const referencedWorkIdsByEvId = new Map<string, string[]>();
@@ -3335,6 +3807,17 @@ async function executeChatResearchPipeline(
       const scoutMember = created[0];
       scoutMember.state = 'working';
       scoutByBranchId.set(tb.id, scoutMember);
+
+      recordLiveActivity(session, {
+        agentName: 'coordinator',
+        role: 'coordinator',
+        model: coordinator?.model || planRes.usedModel,
+        kind: 'delegation',
+        status: 'done',
+        title: `Delegated "${branch.topic}" to ${scoutMember.name}`,
+        detail: `${webQueries.length} web + ${academicQueries.length} academic queries covering: ${(tb.researchQuestions ?? []).slice(0, 2).join(' · ')}`,
+        targetAgent: scoutMember.name,
+      });
 
       appendConversation(scoutMember, {
         role: 'assistant',
@@ -3492,6 +3975,25 @@ async function executeChatResearchPipeline(
             searchResults: queryResultsForTurn,
             text: `Indexed ${addedForQuery} unique ${isAcademicProvider(searchRes.usedProvider) ? 'scholarly paper' : 'source'}${addedForQuery === 1 ? '' : 's'} via ${searchRes.usedProvider} (${searchRes.latencyMs}ms).`,
           });
+          if (queryResultsForTurn.length > 0) {
+            recordLiveActivity(session, {
+              agentName: scoutMember.name,
+              role: scoutMember.role,
+              model: scoutMember.model,
+              kind: 'search',
+              status: 'done',
+              title: `Searched "${outcome.task.query.slice(0, 72)}"`,
+              searchQuery: outcome.task.query,
+              provider: searchRes.usedProvider,
+              sources: queryResultsForTurn.slice(0, 5).map((r) => ({
+                title: r.title,
+                url: r.url,
+                domain: r.domain,
+              })),
+              citationCount: queryResultsForTurn.length,
+              durationMs: searchRes.latencyMs,
+            });
+          }
         }
       }
     };
@@ -3554,7 +4056,6 @@ async function executeChatResearchPipeline(
       return stats;
     };
 
-    // === ROUND 1: Broad Web + Academic Database Fan-Out ===
     logMonitor(
       `Phase 2 Round 1/${modeProfile.scoutRounds}: Executing ${round1Tasks.length} parallel web + academic queries.`,
     );
@@ -3612,7 +4113,6 @@ async function executeChatResearchPipeline(
       return;
     }
 
-    // === ROUND 2 (and ROUND 3 in Deep Mode): Iterative Scout Self-Critique & Dig-Deeper ===
     const scoutThinking = calibrateThinkingForMode(researchMode, thinkingLevel, 'scout');
     for (let round = 2; round <= modeProfile.scoutRounds; round += 1) {
       if (signal.aborted) {
@@ -3744,7 +4244,6 @@ async function executeChatResearchPipeline(
         }
       }
 
-      // On the final round of Deep Mode, run 1-Hop Academic Citation-Graph Expansion + Crossref DOI Verification in parallel!
       if (round === modeProfile.scoutRounds && modeProfile.runCitationGraphExpansion && !signal.aborted) {
         setStage(
           'researching',
@@ -3795,7 +4294,6 @@ async function executeChatResearchPipeline(
             if (normUrl) seenUrls.add(normUrl);
             if (normDoi) seenDois.add(normDoi);
 
-            // Attach citation-graph paper to the track that discovered its seed (or distribute round-robin)
             let targetBranchId = topicBranches[0]?.id;
             if (paper.citedFromEvidenceId) {
               for (const [bId, ids] of branchCollectedIds.entries()) {
@@ -3883,9 +4381,6 @@ async function executeChatResearchPipeline(
       return;
     }
 
-    // -------------------------------------------------------------------------
-    // PHASE 2.2: Parallel Scout Analytical Brief Compression & Coordinator Handoff
-    // -------------------------------------------------------------------------
     const evidenceById = new Map(session.evidence.map((e) => [e.id, e]));
     const scoutBriefSections: string[] = [];
     const scoutBriefByBranchId = new Map<string, string>();
@@ -4000,6 +4495,21 @@ async function executeChatResearchPipeline(
           'sources',
           { skipWake: true },
         );
+        recordLiveActivity(session, {
+          agentName: scoutMember.name,
+          role: scoutMember.role,
+          model: synthesized?.usedModel || scoutMember.model,
+          kind: 'handoff_report',
+          status: 'done',
+          title: `Submitted "${branch.topic}" dossier to coordinator`,
+          detail:
+            synthesized?.brief.keyFindings.slice(0, 2).join(' · ') ||
+            `Indexed ${ids.length} grounded sources (${paperCount} academic papers, ${deepCount} deep-read pages).`,
+          thoughtText: synthesized?.thinkingText || synthesized?.brief.thinkingSummary,
+          targetAgent: 'coordinator',
+          citationCount: ids.length,
+          durationMs: synthesized?.durationMs,
+        });
       }),
     );
 
@@ -4013,9 +4523,6 @@ async function executeChatResearchPipeline(
       });
     }
 
-    // -------------------------------------------------------------------------
-    // PHASE 2.3: Stanford STORM Multi-Perspective Peer-Review Roundtable (Deep mode)
-    // -------------------------------------------------------------------------
     let stormFollowUpQueries: string[] = [];
     if (modeProfile.runGapFillPass && !signal.aborted && session.evidence.length >= 3) {
       if (coordinator) coordinator.state = 'working';
@@ -4070,15 +4577,12 @@ async function executeChatResearchPipeline(
           saveCouncilSession(session);
         }
       } catch {
-        // Proceed smoothly to Phase 2.5 if roundtable encounters a transient error
+
       } finally {
         if (coordinator) coordinator.state = 'waiting';
       }
     }
 
-    // -------------------------------------------------------------------------
-    // PHASE 2.5: Mid-Run Coordinator Verification & Targeted Gap-Fill Wave (Deep mode)
-    // -------------------------------------------------------------------------
     if (modeProfile.runGapFillPass) {
     if (coordinator) coordinator.state = 'working';
     setStage(
@@ -4188,7 +4692,6 @@ async function executeChatResearchPipeline(
             totalDeepPagesRead += gapDeep.pagesRead;
             totalImagesFound += gapDeep.imagesFound;
 
-            // Mark STORM blind spots addressed by these verification queries
             if (session.stormRoundtable && stormFollowUpQueries.length > 0) {
               const ranLower = new Set(gapQueries.map((q) => q.toLowerCase()));
               for (const bs of session.stormRoundtable.blindSpots) {
@@ -4229,15 +4732,12 @@ async function executeChatResearchPipeline(
         }
       }
     } catch {
-      // Gap-fill is an enhancement; proceed smoothly to synthesis if check errors
+
     } finally {
       if (coordinator) coordinator.state = 'waiting';
     }
     }
 
-    // -------------------------------------------------------------------------
-    // PHASE 2.6: Anara-Style Structured Evidence Extraction Matrix
-    // -------------------------------------------------------------------------
     if (!signal.aborted && session.evidence.length > 0) {
       if (researchMode === 'deep') {
         setStage(
@@ -4323,9 +4823,6 @@ async function executeChatResearchPipeline(
       auditorPiece.parentAgent = auditorPiece.parentAgent || 'coordinator';
     }
 
-    // -------------------------------------------------------------------------
-    // PHASE 3: Parallel Specialist Chapter Authors (Deep) + Chief Editor Synthesis
-    // -------------------------------------------------------------------------
     const maxSynthesisSources = researchMode === 'deep' ? 40 : 28;
     const activeEvidence = session.evidence.filter((e) => !e.isRetracted);
     const vaultEvidence = activeEvidence.filter((e) => e.provider === 'vault_rag');
@@ -4399,7 +4896,6 @@ async function executeChatResearchPipeline(
     const draftedChapters: DraftedChapterInput[] = [];
     const chapterSummariesForEditor: string[] = [];
 
-    // Phase 3A: Deep-Mode Parallel Specialist Chapter Authors
     if (useChapterAuthors && chapterAuthorSpecList.length >= 2) {
       setStage(
         'synthesizing',
@@ -4530,6 +5026,21 @@ async function executeChatResearchPipeline(
             'drafting',
             { skipWake: true },
           );
+          recordLiveActivity(session, {
+            agentName: chapterPiece.name,
+            role: 'author',
+            model: chapterDraft.usedModel,
+            kind: 'handoff_report',
+            status: 'done',
+            title: `Submitted Chapter ${String(idx + 2).padStart(2, '0')} "${branch.topic}" to coordinator`,
+            detail: `Drafted ${chapterWords.toLocaleString()} words anchored to ${chapterEvidence.length} primary sources.`,
+            thoughtText: chapterDraft.thinkingText,
+            targetAgent: 'coordinator',
+            sectionSlug: validateSafeSlug(branch.topic) ?? `chapter-${idx + 2}`,
+            wordCount: chapterWords,
+            citationCount: chapterEvidence.length,
+            durationMs: chapterDraft.durationMs,
+          });
 
           return {
             chapterNumber: idx + 1,
@@ -4569,7 +5080,6 @@ async function executeChatResearchPipeline(
       return;
     }
 
-    // Phase 3B: Chief Synthesis Author — Monograph Executive Framing (Deep) or Full Single-Pass Report (Fast / Follow-Up / Fallback)
     leadAuthor.state = 'working';
     const assembleFromChapters = draftedChapters.length >= 2;
     const totalDraftedChapterWords = draftedChapters.reduce(
@@ -4595,6 +5105,17 @@ async function executeChatResearchPipeline(
         ? `Drafted ${draftedChapters.length} specialist chapters (${totalDraftedChapterWords.toLocaleString()} words). ${leadAuthor.name} (${modelNameById.get(leadAuthor.model) || leadAuthor.model}) assembling executive synthesis & reference ledger...`
         : `Verified ${session.evidence.length} sources (${academicPapersIndexed} papers · ${totalDeepPagesRead} pages read). ${leadAuthor.name} (${modelNameById.get(leadAuthor.model) || leadAuthor.model}) synthesizing report...`,
     );
+    const synthAct = recordLiveActivity(session, {
+      agentName: 'coordinator',
+      role: 'coordinator',
+      model: leadAuthor.model || planRes.usedModel,
+      kind: 'synthesis',
+      status: 'running',
+      title: assembleFromChapters
+        ? `Integrating ${draftedChapters.length} specialist chapters into "${polishedTitle}"`
+        : `Synthesizing ${session.evidence.length} grounded sources into "${polishedTitle}"`,
+      citationCount: session.evidence.length,
+    });
 
     let reportRes: Awaited<ReturnType<typeof callGeminiWithThinkingFallback>>;
     let rawReport: string;
@@ -4631,14 +5152,16 @@ async function executeChatResearchPipeline(
         thinkingLevel: synthThinking,
         maxOutputTokens: modeProfile.maxOutputTokens,
         signal,
+        isSubAgent: true,
         systemInstruction: `You are the Chief Editor of an institutional scientific research monograph ("${polishedTitle}").
 Your ${draftedChapters.length} specialist chapter authors have ALREADY drafted Chapters 02–${String(draftedChapters.length + 1).padStart(2, '0')} (${totalDraftedChapterWords.toLocaleString()} words). DO NOT rewrite those chapters.
 Your job is to output TWO crisp editorial sections separated by the exact line \`===CLOSING_SECTIONS===\`:
 
-PART 1 (BEFORE \`===CLOSING_SECTIONS===\`) — Executive Opening (target 650–950 words):
-1. Start with \`# ${polishedTitle}\` and \`> **Central Thesis:** ...\`
+PART 1 (BEFORE \`===CLOSING_SECTIONS===\`) — Executive Opening (target 650–950 words, Nature / Brookings / McKinsey / IEEE editorial standard):
+1. Start with \`# ${polishedTitle}\` followed immediately by a crisp \`> [!IMPORTANT]\` Key Quantitative Takeaways callout box summarizing the central thesis and top 3–4 retrieved figures with \`[ev-N]\` citations.
 2. Write \`## 01. Executive Summary & Synthesis Matrix\`:
-   - Synthesize the most decisive empirical findings, equations/bounds, and cross-track interactions across all ${draftedChapters.length} chapters with inline \`[ev-N]\` citations.
+   - Synthesize decisive empirical findings, explicit **Evidence Reconciliation** where studies diverge (never smooth over contradictions), clean KaTeX equations (block \`$$...$$\` on own lines using standard \`\\mathrm{...}\`, inline \`$...$\`), and cross-track interactions with \`[ev-N]\` citations.
+   - BANNED: "In conclusion", "delve into", "it is worth noting", "tapestry", "landscape", duplicate headings, or leaked agent chatter.
    - Include a rich **Executive Cross-Track Comparison Table** (GitHub-Flavored Markdown) comparing every track/region/method side by side with concrete numbers and citations.
    - ${execVisualBlueprint ? 'Include **1 executive-level `council-visual` JSON block** following the Executive Visual Blueprint below (NEVER emit `mermaid`).' : 'Keep prose crisp and quantitative.'}
 
@@ -4713,20 +5236,22 @@ ${referenceLedgerHints}`,
         thinkingLevel: synthThinking,
         maxOutputTokens: modeProfile.maxOutputTokens,
         signal,
-        systemInstruction: `You are the Chief Research Analyst of an institutional Swiss research lab writing a flagship, publication-grade Markdown intelligence dossier (${modeProfile.label} mode · target **${targetRangeLabel}** — dense, specific, quantitative, zero filler, zero generic AI clichés).
+        isSubAgent: true,
+        systemInstruction: `You are the Chief Research Analyst of an institutional Swiss research lab writing a flagship, publication-grade Markdown intelligence dossier (${modeProfile.label} mode · target **${targetRangeLabel}**, Nature / Brookings / McKinsey / IEEE rigor).
 Mandatory depth, structure & analytical rigor:
-1. Begin with a crisp H1 title (# ${polishedTitle}) and an executive blockquote (> **Central Thesis:** ...).
-2. **## 01. Executive Summary & Synthesis Matrix**: Distill the highest-signal findings with concrete numbers, dates, and contrasts, plus a compact Executive Comparison Table comparing every major track/region side by side.
+1. Begin with a crisp H1 title (# ${polishedTitle}) followed immediately by a \`> [!IMPORTANT]\` Key Quantitative Takeaways callout box summarizing the central thesis and top 3–4 retrieved figures with inline \`[ev-N]\` citations.
+2. **## 01. Executive Summary & Synthesis Matrix**: Distill highest-signal empirical findings with concrete numbers, dates, and contrasts, plus a compact Executive Comparison Table with aligned columns, explicit units, years, and \`[ev-N]\` citations.
 3. **Dedicated Deep-Dive Numbered H2 Sections (## 02., ## 03., ...)** — ONE full analytical chapter per explored track (**${chapterTargetLabel}**):
-   - Break each chapter into structured H3 sub-analyses directly answering EVERY Research Question and sub-topic with primary empirical metrics, peer-reviewed findings (authors, years, citation counts, DOIs when in the ledger), and LaTeX math (\`$...$\` / \`$$...$$\`) for scientific or mathematical bounds/equations.
-   - Include at least **${researchMode === 'fast' ? '1' : '2'} structured GitHub-Flavored Markdown table${researchMode === 'fast' ? '' : 's'}** across the report.
+   - Break each chapter into structured H3 sub-analyses with logical transitions (no duplicate headings, no raw agent chatter), answering EVERY Research Question with primary empirical metrics, peer-reviewed findings (authors, years, citation counts, DOIs), and explicit **Evidence Reconciliation / Contradictions** whenever sources disagree.
+   - For math and chemistry equations: ALWAYS put display equations on their own block lines wrapped in \`$$...$$\` using clean standard KaTeX LaTeX (e.g., \`$$\\mathrm{Li_2S + H_2O \\rightarrow 2\\,LiOH + H_2S\\uparrow}$$\`; prefer \`\\mathrm{...}\` over \`\\ce{...}\`, NEVER put unescaped \`$\` or Markdown bold inside math), and inline math in \`$...$\`.
+   - Include at least **${researchMode === 'fast' ? '1' : '2'} aligned GitHub-Flavored Markdown comparison table${researchMode === 'fast' ? '' : 's'}** with explicit units and years.
 4. **High-Craft Grounded Multi-Engine Visuals (Follow Tailored Visual Blueprints)**:
-   - Follow the Tailored Visual Blueprints and Two-Stage Visual Planner below to emit ${modeProfile.visualCountMax === 1 ? '1 high-impact' : `2 to ${modeProfile.visualCountMax} complementary`} \`\`\`council-visual JSON spec(s) (strictly matching real data & mechanisms in the Evidence Ledger — NEVER emit \`\`\`mermaid blocks, NEVER repeat the same chart type twice, and NEVER emit generic filler diagrams).
+   - Follow the Tailored Visual Blueprints below to emit ${modeProfile.visualCountMax === 1 ? '1 high-impact' : `1 to ${modeProfile.visualCountMax} complementary`} \`\`\`council-visual JSON spec(s) (\`echarts\` / \`reactflow\` / \`markmap\`) populated strictly with retrieved numbers (NEVER emit \`\`\`mermaid, NEVER fabricate dummy data).
    - Optionally include 1 \`council-figure\` ONLY if a \`Verified Source Image URL\` is in the ledger.
-5. **Counter-Evidence, Caveats & Structural Risks**: Explicitly analyze where primary sources diverge, methodological limits, policy/supply-chain failure modes, and what assumptions break first.
+5. **Counter-Evidence, Caveats & Structural Risks**: Explicitly reconcile where primary sources diverge, methodological limits, policy/supply-chain failure modes, and what assumptions break first.
 6. **Decision-Ready Strategic Recommendations**: Concrete actions segmented by horizon with clear quantitative triggers.
-7. **Inline Citations & Reference Ledger**: Cite verifiable facts inline using exact bracketed IDs like [ev-1], [ev-2] matching ONLY the provided Evidence Ledger. Never fabricate evidence IDs, URLs, or numbers. End with \`## Grounded Reference Ledger\` listing every cited [ev-N] with authors, year, DOI (when available), title, and URL.
-8. Output ONLY clean Markdown (never wrap the entire document in a \`\`\`markdown code fence).
+7. **Inline Citations & Reference Ledger**: Cite verifiable facts inline using exact bracketed IDs like [ev-1], [ev-2] matching ONLY the provided Evidence Ledger. Never fabricate IDs, URLs, or numbers. End with \`## Grounded Reference Ledger\` listing every cited [ev-N].
+8. BANNED PHRASING: Never use "In conclusion", "delve into", "it is worth noting", "tapestry", "landscape", or raw agent chatter. Output ONLY clean Markdown.
 ${visualSchemaGuide}`,
         contents: synthPrompt,
       });
@@ -4747,7 +5272,7 @@ ${visualSchemaGuide}`,
       session.evidence.map((e) => e.imageUrl).filter((u): u is string => Boolean(u)),
     );
     const sanitized = sanitizeVisualBlocksInMarkdown(rawReport, validEvidenceIds, allowedImageUrls);
-    const cleanedReport = sanitized.markdown;
+    const cleanedReport = polishAndVerifyReportMarkdown(sanitized.markdown, session.evidence.length);
 
     leadAuthor.state = 'waiting';
     const totalInteractiveVisuals =
@@ -4816,11 +5341,27 @@ ${visualSchemaGuide}`,
       'drafting',
       { skipWake: true },
     );
+    updateLiveActivity(session, synthAct.id, {
+      status: 'done',
+      model: reportRes.usedModel,
+      title: `Synthesized "${finalTitle}" (${wordCountCompiled.toLocaleString()} words)`,
+      detail: `Integrated ${parsedSections.length} structured sections, ${citedIds.length} inline citations, and ${totalInteractiveVisuals} grounded visuals.`,
+      thoughtText: reportRes.thinkingText,
+      wordCount: wordCountCompiled,
+      citationCount: citedIds.length,
+      durationMs: reportRes.durationMs,
+    });
 
-    // -------------------------------------------------------------------------
-    // PHASE 4: Adversarial Bishop Auditor — Claim-vs-Source Verification Pass
-    // -------------------------------------------------------------------------
     auditorPiece.state = 'working';
+    const auditAct = recordLiveActivity(session, {
+      agentName: auditorPiece.name,
+      role: 'auditor',
+      model: auditorPiece.model,
+      kind: 'audit',
+      status: 'running',
+      title: `Auditing ${citedIds.length} inline citations against primary sources`,
+      citationCount: citedIds.length,
+    });
     appendConversation(auditorPiece, {
       role: 'user',
       kind: 'dispatch',
@@ -4854,6 +5395,15 @@ ${visualSchemaGuide}`,
     const flaggedCount = auditedCitations.filter(
       (c) => c.verdict === 'unsupported' || c.verdict === 'contradicted',
     ).length;
+
+    updateLiveActivity(session, auditAct.id, {
+      status: 'done',
+      model: auditOutcome.usedModel,
+      title: `Verified ${verifiedCount}/${auditedCitations.length} claims${flaggedCount > 0 ? ` (${flaggedCount} flagged)` : ''}`,
+      thoughtText: auditOutcome.thinkingText,
+      citationCount: auditedCitations.length,
+      durationMs: auditOutcome.durationMs,
+    });
 
     for (const sec of session.sections) {
       const secChecks = auditedCitations.filter((c) => c.sectionSlug === sec.slug);
@@ -4910,9 +5460,6 @@ ${visualSchemaGuide}`,
       { skipWake: true },
     );
 
-    // -------------------------------------------------------------------------
-    // PHASE 4.5: Closed-Loop Surgical Remediation (Deep Mode)
-    // -------------------------------------------------------------------------
     const flaggedChecks = auditedCitations.filter(
       (c) => c.verdict === 'unsupported' || c.verdict === 'contradicted',
     );
@@ -4949,6 +5496,7 @@ ${visualSchemaGuide}`,
           thinkingLevel: 'LOW',
           maxOutputTokens: modeProfile.maxOutputTokens,
           signal,
+          isSubAgent: true,
           systemInstruction:
             'You are the Chief Research Analyst executing a surgical citation remediation pass. Revise ONLY the specific sentences containing the flagged claims so they strictly match the verbatim evidence snippets (narrow scope, qualify ranges, or drop unsupported assertions). CRITICAL: Preserve ALL headings, ALL Markdown tables, ALL ```council-visual JSON blocks, ALL ```council-figure blocks, and ALL other verified prose unchanged. Return the complete clean Markdown report without wrapping in a ```markdown fence.',
           contents: `Flagged Claims to Remediate:\n${flaggedBrief}\n\nCurrent Report Markdown:\n${session.report.markdown}`,
@@ -4965,15 +5513,19 @@ ${visualSchemaGuide}`,
             validEvidenceIds,
             allowedImageUrls,
           );
-          const remediatedWords = countMarkdownWords(reSanitized.markdown);
+          const polishedRemediated = polishAndVerifyReportMarkdown(
+            reSanitized.markdown,
+            session.evidence.length,
+          );
+          const remediatedWords = countMarkdownWords(polishedRemediated);
           session.report = {
             ...session.report,
-            markdown: reSanitized.markdown,
+            markdown: polishedRemediated,
             updatedAt: nowIso(),
             revision: session.report.revision + 1,
             wordCount: remediatedWords,
           };
-          const reSections = splitMarkdownIntoSections(reSanitized.markdown, leadAuthor.name);
+          const reSections = splitMarkdownIntoSections(polishedRemediated, leadAuthor.name);
           if (reSections.length > 0) {
             session.sections = reSections.map((s) => ({ ...s, status: 'verified' }));
           }
@@ -5005,7 +5557,7 @@ ${visualSchemaGuide}`,
           );
         }
       } catch {
-        // Keep the original audited manuscript intact if remediation times out or fails
+
       } finally {
         leadAuthor.state = 'waiting';
       }
@@ -5122,6 +5674,15 @@ ${visualSchemaGuide}`,
       friendly = `Gemini API quota reached (${rawMsg}). Switch to Gemini 4 Hydrogen or Gemini 3.1 Flash Lite, or attach a billing-enabled key in Settings > Secrets.`;
     }
     logMonitor(`Pipeline error: ${rawMsg}`);
+    recordLiveActivity(session, {
+      agentName: 'coordinator',
+      role: 'coordinator',
+      model,
+      kind: 'error',
+      status: 'error',
+      title: 'Research pipeline interrupted',
+      detail: friendly,
+    });
     setStage('error', friendly, true);
   } finally {
     if (activeRunControllers.get(session.id) === controller) {
@@ -5464,10 +6025,6 @@ export function exportManuscriptMarkdown(session: CouncilSession): string {
   return header + body + refsHeader + refsBody + '\n';
 }
 
-/**
- * Wakes all eligible waiting/stopped non-observer specialist pieces in parallel
- * with an optional Coordinator steering directive.
- */
 export async function wakeAllCouncilPieces(
   session: CouncilSession,
   directive?: string,
@@ -5504,10 +6061,6 @@ export async function wakeAllCouncilPieces(
   return { woken: wokenNames, session };
 }
 
-/**
- * Triggers an immediate on-demand adversarial citation & evidence quality audit pass
- * across the active report and indexed evidence (including Knowledge Vault RAG passages).
- */
 export async function runManualCitationAuditPass(session: CouncilSession): Promise<{
   checkedCount: number;
   verifiedCount: number;
@@ -5631,11 +6184,6 @@ export async function runManualCitationAuditPass(session: CouncilSession): Promi
   }
 }
 
-/**
- * Pulls the live configured API-key model catalog and assigns optimal models across
- * all active sub-agents (coordinator, scouts, authors, auditor, observers), handling
- * 0, 1, 2, or 3+ configured models cleanly.
- */
 export async function reallocateCouncilSubAgentModels(
   session: CouncilSession,
   preferredModel?: string,
@@ -5710,10 +6258,6 @@ export async function reallocateCouncilSubAgentModels(
 
   return { plan, session };
 }
-
-// ---------------------------------------------------------------------------
-// Method 3 & 4 On-Demand Endpoints (Scholarly Exports, Evidence Matrix, STORM)
-// ---------------------------------------------------------------------------
 
 export function exportSessionScholarly(
   session: CouncilSession,
@@ -5888,5 +6432,4 @@ export async function runSessionStormRoundtable(
   broadcastSession(session);
   return { roundtable, session };
 }
-
 

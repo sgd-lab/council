@@ -31,6 +31,111 @@ const EXPLICIT_RESEARCH_RE =
 const QUESTION_ABOUT_EXISTING_RE =
   /^(what|why|how|when|where|who|which|can\s+you\s+explain|explain|summarize|give\s+me\s+a\s+quick|tell\s+me|list\s+the|is\s+it\s+true)\b/i;
 
+const SUB_AGENT_DIRECTIVE_PATTERNS = [
+  /(?:only\s+use|use\s+only|use|restrict(?:\s+all)?\s+sub[\s-]?agents?\s+to|assign)\s+([a-z0-9][a-z0-9\s.:/_-]{1,60}?)\s+(?:models?\s+)?(?:for\s+(?:all\s+)?(?:the\s+)?sub[\s-]?agents?|as\s+(?:all\s+)?sub[\s-]?agents?)/i,
+  /(?:for\s+)?(?:all\s+)?sub[\s-]?agents?\s*(?:should\s+|must\s+)?(?:only\s+use|use\s+only|use)\s+([a-z0-9][a-z0-9\s.:/_-]{1,60}?)(?:\s+models?)?(?:[.,;!?]|$)/i,
+];
+
+const MODEL_DIRECTIVE_STOPWORDS = new Set([
+  'the',
+  'a',
+  'an',
+  'model',
+  'models',
+  'only',
+  'use',
+  'for',
+  'all',
+  'sub',
+  'agent',
+  'agents',
+  'subagent',
+  'subagents',
+  'please',
+  'just',
+  'strictly',
+]);
+
+export function stripModelDirectivesFromPrompt(prompt: string): string {
+  return prompt
+    .replace(
+      /(?:[.;,]\s*|\s+)(?:and\s+)?(?:please\s+)?(?:only\s+use|use\s+only|use|restrict(?:\s+all)?\s+sub[\s-]?agents?\s+to)\s+[a-z0-9][a-z0-9\s.:/_-]{1,60}?\s+(?:models?\s+)?(?:for\s+(?:all\s+)?(?:the\s+)?sub[\s-]?agents?|as\s+(?:all\s+)?sub[\s-]?agents?)[.!?]*/gi,
+      '',
+    )
+    .replace(
+      /(?:[.;,]\s*|\s+)(?:and\s+)?(?:for\s+)?(?:all\s+)?sub[\s-]?agents?\s*(?:should\s+|must\s+)?(?:only\s+use|use\s+only|use)\s+[a-z0-9][a-z0-9\s.:/_-]{1,60}?(?:\s+models?)?[.!?]*/gi,
+      '',
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function matchCatalogModelsByPhrase(
+  phrase: string,
+  catalog: ModelCatalogEntry[],
+  blockedProviders: LlmProviderId[],
+  preferredProvider?: LlmProviderId,
+): ModelCatalogEntry[] {
+  const rawTokens = phrase
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t.length >= 2 && !MODEL_DIRECTIVE_STOPWORDS.has(t));
+
+  if (rawTokens.length === 0) return [];
+
+  const eligible = catalog.filter((entry) => {
+    const prov = getModelProvider(entry.id, entry);
+    if (blockedProviders.includes(prov)) return false;
+    if (preferredProvider && prov !== preferredProvider) return false;
+    return true;
+  });
+
+  const wantsThinking = rawTokens.includes('thinking') || rawTokens.includes('reasoner') || rawTokens.includes('r1');
+  const wantsFast = rawTokens.some((t) => ['flash', 'lite', 'mini', 'fast', 'haiku'].includes(t));
+
+  const searchable = (entry: ModelCatalogEntry) =>
+    `${entry.id} ${entry.label} ${entry.shortLabel}`.toLowerCase().replace(/[^a-z0-9]+/g, ' ');
+
+  const rankMatches = (list: ModelCatalogEntry[]) =>
+    [...list].sort((a, b) => {
+      if (a.available !== b.available) return a.available ? -1 : 1;
+      const aThink = /thinking|reasoner/.test(a.id.toLowerCase());
+      const bThink = /thinking|reasoner/.test(b.id.toLowerCase());
+      if (!wantsThinking && aThink !== bThink) return aThink ? 1 : -1;
+      if (Boolean(a.discoveredLive) !== Boolean(b.discoveredLive)) return a.discoveredLive ? -1 : 1;
+      if (Boolean(a.isFree) !== Boolean(b.isFree)) return a.isFree ? -1 : 1;
+      return a.id.localeCompare(b.id);
+    });
+
+  const exactAllTokens = eligible.filter((entry) => {
+    const hay = searchable(entry);
+    return rawTokens.every((tok) => hay.includes(tok));
+  });
+  if (exactAllTokens.length > 0) {
+    return rankMatches(exactAllTokens);
+  }
+
+  const primaryToken = rawTokens[0];
+  const familyMatches = eligible.filter((entry) => searchable(entry).includes(primaryToken));
+  if (familyMatches.length === 0) return [];
+
+  return [...familyMatches].sort((a, b) => {
+    const aHay = searchable(a);
+    const bHay = searchable(b);
+    const aHits = rawTokens.filter((t) => aHay.includes(t)).length;
+    const bHits = rawTokens.filter((t) => bHay.includes(t)).length;
+    if (aHits !== bHits) return bHits - aHits;
+    if (wantsFast && a.tier !== b.tier) {
+      if (a.tier === 'fast') return -1;
+      if (b.tier === 'fast') return 1;
+    }
+    if (a.available !== b.available) return a.available ? -1 : 1;
+    return a.id.localeCompare(b.id);
+  });
+}
+
 export function extractModelPolicyFromPrompt(
   prompt: string,
   catalog: ModelCatalogEntry[],
@@ -82,6 +187,23 @@ export function extractModelPolicyFromPrompt(
     preferredProvider = 'gemini';
   }
 
+  let subAgentAllowedModelIds: string[] | undefined;
+  for (const re of SUB_AGENT_DIRECTIVE_PATTERNS) {
+    const m = prompt.match(re);
+    if (m?.[1]) {
+      const matchedSub = matchCatalogModelsByPhrase(
+        m[1].trim(),
+        catalog,
+        blockedProviders,
+        preferredProvider,
+      );
+      if (matchedSub.length > 0) {
+        subAgentAllowedModelIds = matchedSub.map((entry) => entry.id);
+        break;
+      }
+    }
+  }
+
   const candidateNames: string[] = [];
   const bracketMatch = prompt.match(/\[([^\]]{3,240})\]/);
   if (bracketMatch) {
@@ -120,7 +242,12 @@ export function extractModelPolicyFromPrompt(
   const allMatched = [...matchedFromBrackets, ...matchedDirect];
   const allowedModelIds = allMatched.length > 0 ? allMatched.map((m) => m.id) : undefined;
 
-  if (!allowedModelIds && blockedProviders.length === 0 && !preferredProvider) {
+  if (
+    !allowedModelIds &&
+    !subAgentAllowedModelIds &&
+    blockedProviders.length === 0 &&
+    !preferredProvider
+  ) {
     return undefined;
   }
 
@@ -128,9 +255,11 @@ export function extractModelPolicyFromPrompt(
   if (preferredProvider) parts.push(`provider=${preferredProvider}`);
   if (blockedProviders.length > 0) parts.push(`blocked=${blockedProviders.join(',')}`);
   if (allowedModelIds) parts.push(`models=${allowedModelIds.length}`);
+  if (subAgentAllowedModelIds) parts.push(`subAgents=${subAgentAllowedModelIds.length}`);
 
   return {
     ...(allowedModelIds ? { allowedModelIds } : {}),
+    ...(subAgentAllowedModelIds ? { subAgentAllowedModelIds } : {}),
     ...(blockedProviders.length > 0 ? { blockedProviders } : {}),
     ...(preferredProvider ? { preferredProvider } : {}),
     note: `User constraint (${parts.join(' · ')})`,

@@ -8,34 +8,34 @@ export interface ResearchModeProfile {
   badge: string;
   shortDescription: string;
   estimatedTurnaround: string;
-  /** Number of disjoint sub-topic tracks created by the Coordinator before research starts */
+
   maxTracks: number;
-  /** Explicit research questions generated per sub-topic track */
+
   questionsPerTrack: number;
-  /** Initial Round-1 web search queries per track */
+
   queriesPerTrack: number;
-  /** Academic database queries per track (OpenAlex, arXiv, PubMed, Crossref) */
+
   academicQueriesPerTrack: number;
-  /** Iterative scout search-critique-dig rounds per track (Fast=2, Deep=3) */
+
   scoutRounds: number;
-  /** Max follow-up dig-deeper queries per scout in Round 2+ */
+
   followUpQueriesPerScout: number;
   maxResultsPerQuery: number;
   deepReadMaxPages: number;
   deepReadBudgetMs: number;
   searchTimeoutMs: number;
-  /** Whether to run 1-hop academic citation-graph traversal (backward refs + forward cited-by) */
+
   runCitationGraphExpansion: boolean;
   citationGraphMaxPapers: number;
-  /** Whether each scout runs an LLM synthesis pass to compress evidence into a structured brief */
+
   runScoutSynthesis: boolean;
-  /** Whether Coordinator runs cross-track verification gap-fill wave */
+
   runGapFillPass: boolean;
-  /** Whether Deep mode spawns parallel specialist Chapter Authors (Method 1 monograph pipeline) */
+
   useParallelChapterAuthors: boolean;
   chapterTargetWordsMin: number;
   chapterTargetWordsMax: number;
-  /** Whether Bishop Auditor triggers closed-loop surgical remediation on flagged claims */
+
   runAdversarialRemediation: boolean;
   targetWordsMin: number;
   targetWordsMax: number;
@@ -124,10 +124,6 @@ export function getResearchModeProfile(mode: ResearchMode): ResearchModeProfile 
   return RESEARCH_MODE_PROFILES[normalizeResearchMode(mode)];
 }
 
-/**
- * Calibrates internal thinking depth per pipeline stage so Fast mode delivers 30–60s rigor
- * while Deep mode invests maximum analytical depth into multi-round critiques, chapter authoring, and adversarial audit.
- */
 export function calibrateThinkingForMode(
   mode: ResearchMode,
   requested: ThinkingLevelOption,
@@ -156,7 +152,6 @@ export function calibrateThinkingForMode(
     }
   }
 
-  // Deep mode
   switch (stage) {
     case 'plan':
       return clampMax('HIGH');

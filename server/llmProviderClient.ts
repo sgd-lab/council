@@ -73,9 +73,56 @@ export interface OpenAiCompatCallParams {
   fetchImpl?: typeof fetch;
 }
 
+function isOpaqueReasoningBlob(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  if (/^(rt\d+\.\d+\.|gAAAA|eyJ[A-Za-z0-9_-]{30,})/.test(trimmed)) return true;
+  if (trimmed.length >= 96 && !/\s/.test(trimmed) && /^[A-Za-z0-9+/=_.-]+$/.test(trimmed)) {
+    return true;
+  }
+  if (trimmed.length >= 160) {
+    const spaces = (trimmed.match(/\s/g) ?? []).length;
+    if (spaces / trimmed.length < 0.02) return true;
+  }
+  return false;
+}
+
+export function extractOpenAiThoughtAndText(message?: {
+  content?: string | null;
+  reasoning_content?: string | null;
+  reasoning?: string | null;
+}): { text: string; thoughtText?: string } {
+  const thoughtParts: string[] = [];
+  if (
+    typeof message?.reasoning_content === 'string' &&
+    message.reasoning_content.trim() &&
+    !isOpaqueReasoningBlob(message.reasoning_content)
+  ) {
+    thoughtParts.push(message.reasoning_content.trim());
+  } else if (
+    typeof message?.reasoning === 'string' &&
+    message.reasoning.trim() &&
+    !isOpaqueReasoningBlob(message.reasoning)
+  ) {
+    thoughtParts.push(message.reasoning.trim());
+  }
+
+  let rawContent = typeof message?.content === 'string' ? message.content : '';
+  const thinkRe = /<think>([\s\S]*?)<\/think>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = thinkRe.exec(rawContent)) !== null) {
+    const inner = match[1].trim();
+    if (inner && !isOpaqueReasoningBlob(inner)) thoughtParts.push(inner);
+  }
+  rawContent = rawContent.replace(thinkRe, '').trim();
+
+  const thoughtText = thoughtParts.length > 0 ? thoughtParts.join('\n\n').trim() : undefined;
+  return { text: rawContent, thoughtText };
+}
+
 export async function callOpenAiCompatCompletion(
   params: OpenAiCompatCallParams,
-): Promise<{ text: string; usedModel: string; durationMs: number }> {
+): Promise<{ text: string; usedModel: string; durationMs: number; thoughtText?: string }> {
   const startedAt = Date.now();
   const provider = getProviderFromModelId(params.model);
   if (provider === 'gemini') {
@@ -142,9 +189,7 @@ export async function callOpenAiCompatCompletion(
     let res = await sendRequest(baseBody);
     llmRateScheduler.recordHeaders(provider, res.headers);
 
-    // Safety net: if an OpenAI-compatible provider rejects reasoning_effort / enable_thinking / temperature
-    // with HTTP 400 or 422, strip unsupported reasoning params and retry once cleanly.
-    if ((res.status === 400 || res.status === 422)) {
+    if (res.status === 400 || res.status === 422) {
       const stripped = stripUnsupportedReasoningParams(baseBody);
       if (Object.keys(stripped).length !== Object.keys(baseBody).length) {
         res = await sendRequest(stripped);
@@ -171,9 +216,16 @@ export async function callOpenAiCompatCompletion(
 
     const data = (await res.json()) as {
       model?: string;
-      choices?: Array<{ message?: { content?: string } }>;
+      choices?: Array<{
+        message?: {
+          content?: string | null;
+          reasoning_content?: string | null;
+          reasoning?: string | null;
+        };
+      }>;
     };
-    let text = (data.choices?.[0]?.message?.content ?? '').trim();
+    const extracted = extractOpenAiThoughtAndText(data.choices?.[0]?.message);
+    let text = extracted.text;
     if (params.jsonMode) {
       text = text.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim();
     }
@@ -190,7 +242,12 @@ export async function callOpenAiCompatCompletion(
           ? data.model
           : `${provider}:${data.model.trim()}`
         : params.model;
-    return { text, usedModel: resolvedUsedModel, durationMs: elapsed };
+    return {
+      text,
+      usedModel: resolvedUsedModel,
+      durationMs: elapsed,
+      ...(extracted.thoughtText ? { thoughtText: extracted.thoughtText } : {}),
+    };
   } catch (err) {
     const elapsed = Date.now() - startedAt;
     const msg = err instanceof Error ? err.message : String(err);
@@ -346,7 +403,6 @@ export async function testApiKeyConnection(
       };
     }
 
-    // Search provider lightweight connectivity verification
     let res: Response;
     if (providerId === 'tavily') {
       res = await fetchImpl('https://api.tavily.com/search', {
@@ -389,7 +445,6 @@ export async function testApiKeyConnection(
         signal: controller.signal,
       });
     } else {
-      // tinyfish
       res = await fetchImpl('https://api.search.tinyfish.ai?query=test&language=en', {
         method: 'GET',
         headers: { 'X-API-Key': key, Accept: 'application/json' },

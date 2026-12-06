@@ -38,17 +38,6 @@ interface ProviderBucket {
   cooldownUntilMs: number;
 }
 
-/**
- * Rolling-window multi-provider rate-limit and parallel dispatch scheduler.
- *
- * Behavior:
- * - Tracks per-provider sliding 60-second request windows and in-flight concurrency.
- * - Round-robins across ALL configured parallel providers so multi-key setups execute at full speed.
- * - Spills over immediately to any alternate available provider when one hits its RPM cap or HTTP 429.
- * - When all configured providers (e.g. a single TinyFish free-tier key at 30 req/min) are temporarily
- *   saturated, computes the exact wait time until the oldest 60-second slot expires so the key can be
- *   cleanly reused after the window resets without failing the investigation.
- */
 export class ProviderRateScheduler {
   private readonly policies: Record<ResearchProviderId, ProviderRatePolicy>;
   private readonly buckets = new Map<ResearchProviderId, ProviderBucket>();
@@ -118,11 +107,6 @@ export class ProviderRateScheduler {
     return true;
   }
 
-  /**
-   * Returns how many ms until this provider has both RPM headroom and is out of cooldown.
-   * Returns 0 if immediately dispatchable. Returns Infinity only if concurrency is full without RPM cap
-   * (callers waiting on concurrency should wake on release).
-   */
   public getWaitMs(provider: ResearchProviderId, nowMs = Date.now()): number {
     const policy = this.policies[provider];
     const bucket = this.prune(provider, nowMs);
@@ -137,18 +121,12 @@ export class ProviderRateScheduler {
       waitMs = Math.max(waitMs, resetWait);
     }
     if (waitMs === 0 && bucket.inFlight >= policy.maxConcurrent) {
-      // Concurrency saturated — short poll/yield wait until an active request completes
+
       return 120;
     }
     return waitMs;
   }
 
-  /**
-   * Selects the best immediately dispatchable provider from `candidates`.
-   * If `preferred` is specified and ready, prefers it when `preferExact` is true;
-   * otherwise balances across all ready candidates using remaining capacity + round-robin
-   * so multi-provider setups execute queries in true parallel without starving any key.
-   */
   public pickAvailableProvider(
     candidates: ResearchProviderId[],
     options?: {
@@ -170,7 +148,6 @@ export class ProviderRateScheduler {
     const ready = unique.filter((id) => this.canDispatch(id, nowMs));
     if (ready.length === 0) return null;
 
-    // If preferred is ready and has least or tied in-flight load, pick it
     if (options?.preferred && ready.includes(options.preferred)) {
       const prefSnap = this.getSnapshot(options.preferred, nowMs);
       const minInFlight = Math.min(...ready.map((id) => this.getSnapshot(id, nowMs).inFlight));
@@ -179,12 +156,11 @@ export class ProviderRateScheduler {
       }
     }
 
-    // Rotate starting offset for fair parallel spread across all configured keys
     const rotated = ready.map((_, i) => ready[(this.rrCursor + i) % ready.length]);
     rotated.sort((a, b) => {
       const sa = this.getSnapshot(a, nowMs);
       const sb = this.getSnapshot(b, nowMs);
-      // Prefer lower in-flight load first, then higher remaining RPM ratio
+
       if (sa.inFlight !== sb.inFlight) return sa.inFlight - sb.inFlight;
       const ratioA = sa.remainingRpm / sa.rpmLimit;
       const ratioB = sb.remainingRpm / sb.rpmLimit;
@@ -195,9 +171,6 @@ export class ProviderRateScheduler {
     return rotated[0] ?? null;
   }
 
-  /**
-   * Computes the earliest ms wait until ANY provider in `candidates` opens up.
-   */
   public getEarliestWaitMs(
     candidates: ResearchProviderId[],
     nowMs = Date.now(),
@@ -222,9 +195,6 @@ export class ProviderRateScheduler {
     };
   }
 
-  /**
-   * Acquires a slot (increments inFlight + records timestamp). Call `release(provider)` in finally.
-   */
   public acquire(provider: ResearchProviderId, nowMs = Date.now()): void {
     const bucket = this.prune(provider, nowMs);
     bucket.timestamps.push(nowMs);
@@ -236,9 +206,6 @@ export class ProviderRateScheduler {
     bucket.inFlight = Math.max(0, bucket.inFlight - 1);
   }
 
-  /**
-   * Marks a provider as rate-limited (e.g. HTTP 429) for `retryAfterMs` (default 60s rolling window).
-   */
   public markRateLimited(
     provider: ResearchProviderId,
     retryAfterMs = 60_000,
@@ -250,11 +217,6 @@ export class ProviderRateScheduler {
     return bucket.cooldownUntilMs;
   }
 
-  /**
-   * Abort-aware async acquisition: immediately acquires any free provider from `candidates`,
-   * or cleanly waits until a rolling window resets (reusing the user's single provider key after 1 min
-   * if no parallel alternate provider is available).
-   */
   public async acquireWithWait(
     candidates: ResearchProviderId[],
     options?: {
@@ -335,9 +297,6 @@ export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> 
   });
 }
 
-/**
- * Parses an HTTP Retry-After header (seconds or HTTP-date) into milliseconds.
- */
 export function parseRetryAfterMs(headerValue: string | null | undefined, nowMs = Date.now()): number {
   if (!headerValue) return 60_000;
   const trimmed = headerValue.trim();
@@ -352,10 +311,6 @@ export function parseRetryAfterMs(headerValue: string | null | undefined, nowMs 
   return 60_000;
 }
 
-/**
- * Resolves rate-limit cooldown duration from either `Retry-After` or `X-RateLimit-Reset`
- * (supports Unix epoch seconds, relative seconds, or HTTP-date strings).
- */
 export function parseRateLimitResetMs(
   retryAfterHeader: string | null | undefined,
   rateLimitResetHeader: string | null | undefined,
@@ -368,7 +323,7 @@ export function parseRateLimitResetMs(
     const trimmed = rateLimitResetHeader.trim();
     const numeric = Number(trimmed);
     if (Number.isFinite(numeric) && numeric > 0) {
-      // Distinguish Unix epoch seconds (> 1e9) vs relative delta seconds
+
       const deltaMs = numeric > 1_000_000_000 ? Math.round(numeric * 1000 - nowMs) : Math.round(numeric * 1000);
       if (deltaMs > 0) {
         return Math.min(120_000, Math.max(1_000, deltaMs));
@@ -383,9 +338,6 @@ export function parseRateLimitResetMs(
   return 60_000;
 }
 
-/**
- * Parses Go/OpenAI-style duration strings (e.g. "12s", "500ms", "1m30s", "2.5s") or epoch seconds into ms.
- */
 export function parseDurationOrResetMs(
   raw: string | null | undefined,
   nowMs = Date.now(),
@@ -442,10 +394,6 @@ interface LlmBucket {
   lastError?: string;
 }
 
-/**
- * Rolling-window rate-limit, concurrency, and header-telemetry scheduler for LLM providers
- * (`gemini`, `subq`, `coarena`, `crowllm`).
- */
 export class LlmRateScheduler {
   private readonly policies: Record<LlmProviderId, ProviderRatePolicy>;
   private readonly buckets = new Map<LlmProviderId, LlmBucket>();

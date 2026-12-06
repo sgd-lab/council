@@ -96,11 +96,11 @@ test('allocateSubAgentModels handles 2 configured models cleanly (shares across 
 
   assert.equal(plan.hasConfiguredModels, true);
   assert.equal(plan.availablePool.length, 2);
-  // Two scouts get distinct models and third shares one from the 2-model pool
+
   assert.equal(plan.assignments['scout-grid'].model, 'gemini-4-hydrogen');
   assert.equal(plan.assignments['scout-smr'].model, 'gemini-3.1-flash-lite');
   assert.equal(plan.assignments['scout-flex'].model, 'gemini-4-hydrogen');
-  // Every assigned model is strictly from the 2 configured models
+
   const allowed = new Set(catalog.map((c) => c.id));
   for (const item of plan.assignmentList) {
     assert.ok(allowed.has(item.model), `Unexpected model ${item.model}`);
@@ -125,7 +125,7 @@ test('allocateSubAgentModels selects cross-provider / independent high-reasoning
 
   assert.equal(plan.availablePool.length, 4);
   assert.equal(plan.assignments['coordinator'].model, 'gemini-4-hydrogen');
-  // Author gets top synthesis model (Claude Opus 4 deep) and Auditor gets a distinct cross-provider model (Gemini 4 Hydrogen)
+
   assert.notEqual(
     plan.assignments['auditor'].model,
     plan.assignments['author-exec'].model,
@@ -168,4 +168,42 @@ test('allocateSubAgentModels returns hasConfiguredModels=false cleanly when no A
   assert.equal(plan.hasConfiguredModels, false);
   assert.equal(plan.availablePool.length, 0);
   assert.equal(plan.assignmentList.length, 0);
+});
+
+test('allocateSubAgentModels keeps coordinator on user-selected model while restricting all sub-agents to subAgentAllowedModelIds', () => {
+  const catalog = [
+    makeModel({ id: 'subq:subq-savant-1.4', provider: 'subq', shortLabel: 'SubQ Savant 1.4', tier: 'deep' }),
+    makeModel({ id: 'coarena:kimi-k3-1-pro', provider: 'coarena', shortLabel: 'Kimi K3.1 Pro', tier: 'deep' }),
+    makeModel({ id: 'coarena:deepseek-v4-1-flash-1017', provider: 'coarena', shortLabel: 'DeepSeek V4.1 Flash', tier: 'fast' }),
+    makeModel({ id: 'crowllm:deepseek-v4-flash-0731:free', provider: 'crowllm', shortLabel: 'DeepSeek V4 Flash', tier: 'fast' }),
+  ];
+
+  const plan = allocateSubAgentModels({
+    catalog,
+    geminiConfigured: false,
+    subqConfigured: true,
+    coarenaConfigured: true,
+    crowllmConfigured: true,
+    subAgents: STANDARD_ROSTER,
+    preferredCoordinatorModel: 'subq:subq-savant-1.4',
+    modelPolicy: {
+      subAgentAllowedModelIds: [
+        'coarena:deepseek-v4-1-flash-1017',
+        'crowllm:deepseek-v4-flash-0731:free',
+      ],
+      note: 'User constraint (subAgents=2)',
+    },
+  });
+
+  assert.equal(plan.coordinatorModel, 'subq:subq-savant-1.4');
+  assert.equal(plan.assignments['coordinator'].model, 'subq:subq-savant-1.4');
+
+  const allowedSub = new Set([
+    'coarena:deepseek-v4-1-flash-1017',
+    'crowllm:deepseek-v4-flash-0731:free',
+  ]);
+  for (const item of plan.assignmentList) {
+    if (item.role === 'coordinator') continue;
+    assert.ok(allowedSub.has(item.model), `Sub-agent ${item.agentName} got ${item.model} instead of DeepSeek Flash`);
+  }
 });

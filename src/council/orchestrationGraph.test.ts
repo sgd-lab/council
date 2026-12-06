@@ -395,7 +395,6 @@ describe('orchestrationGraph', () => {
       [1, 2, 4, 5, 6],
     );
 
-    // At seq #1: only scout-grid has been dispatched; scout-smr is still queued; no [done] returns yet
     const snapAt1 = buildOrchestrationSnapshot(session, 1);
     assert.equal(snapAt1.isReplayMode, true);
     assert.equal(snapAt1.activeEvent?.seq, 1);
@@ -410,7 +409,6 @@ describe('orchestrationGraph', () => {
       false,
     );
 
-    // At seq #6: auditor flags author
     const snapAt6 = buildOrchestrationSnapshot(session, 6);
     assert.equal(snapAt6.activeEvent?.kind, 'flag');
     const flagPipe = snapAt6.pipes.find((p) => p.kind === 'flag');

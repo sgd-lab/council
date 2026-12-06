@@ -246,11 +246,53 @@ export interface AgentTurnEntry {
   toolResult?: unknown;
 }
 
+export type AgentActivityKind =
+  | 'delegation'
+  | 'thinking'
+  | 'search'
+  | 'read'
+  | 'draft'
+  | 'audit'
+  | 'handoff_report'
+  | 'synthesis'
+  | 'error';
+
+export interface AgentActivitySource {
+  title: string;
+  url: string;
+  domain: string;
+}
+
+export interface AgentActivityEvent {
+  id: string;
+  timestamp: string;
+  agentName: string;
+  role: MemberRole;
+  model: string;
+  kind: AgentActivityKind;
+  status: 'running' | 'done' | 'error';
+  title: string;
+  detail?: string;
+  thoughtText?: string;
+  searchQuery?: string;
+  provider?: string;
+  sources?: AgentActivitySource[];
+  targetAgent?: string;
+  sectionSlug?: string;
+  wordCount?: number;
+  citationCount?: number;
+  durationMs?: number;
+}
+
 export interface CouncilMember {
   name: string;
   groupPrefix?: string;
   parentAgent?: string;
   modelRationale?: string;
+  currentAction?: string;
+  lastThought?: string;
+  lastSearchQuery?: string;
+  handoffStatus?: 'assigned' | 'working' | 'submitted' | 'integrated';
   chessPiece: ChessPiece;
   role: MemberRole;
   title: string;
@@ -657,6 +699,7 @@ export type ChatIntentKind =
 
 export interface SessionModelPolicy {
   allowedModelIds?: string[];
+  subAgentAllowedModelIds?: string[];
   blockedProviders?: LlmProviderId[];
   preferredProvider?: LlmProviderId;
   note?: string;
@@ -681,6 +724,7 @@ export interface CouncilSession {
   evidence: EvidenceRecord[];
   citations: CitationCheck[];
   chat: ChatMessage[];
+  liveActivities?: AgentActivityEvent[];
   report: FinalReportDocument;
   extractionMatrix?: EvidenceExtractionMatrix;
   stormRoundtable?: StormRoundtableData;

@@ -10,8 +10,17 @@ import {
 } from './providerKeyStore';
 import {
   callOpenAiCompatCompletion,
+  extractOpenAiThoughtAndText,
   testApiKeyConnection,
 } from './llmProviderClient';
+import {
+  createCouncilSession,
+  polishAndVerifyReportMarkdown,
+  recordLiveActivity,
+  removeCouncilSession,
+  updateLiveActivity,
+} from './councilEngine';
+import { clearSearchQueryCache, executeResearchSearch } from './researchMesh';
 
 function withTempVault(fn: () => Promise<void> | void): Promise<void> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'council-llm-test-'));
@@ -24,7 +33,7 @@ function withTempVault(fn: () => Promise<void> | void): Promise<void> {
       try {
         fs.rmSync(dir, { recursive: true, force: true });
       } catch {
-        // ignore
+
       }
     });
 }
@@ -52,11 +61,20 @@ test('SubQ Savant omits temperature, sends reasoning_effort when selected, and o
       );
     }) as typeof fetch;
 
+    const subqSupport = {
+      supported: true,
+      mode: 'effort' as const,
+      levels: ['low', 'high', 'max'],
+      default: 'high',
+      source: 'snapshot' as const,
+    };
+
     const r1 = await callOpenAiCompatCompletion({
       model: 'subq:subq-savant-1.4',
       systemInstruction: 'Be concise.',
       contents: 'Explain quantum error correction.',
       thinkingLevel: 'MAX',
+      reasoningSupport: subqSupport,
       fetchImpl: mockFetch,
     });
     assert.equal(r1.text, 'SubQ Savant reply');
@@ -69,6 +87,7 @@ test('SubQ Savant omits temperature, sends reasoning_effort when selected, and o
       systemInstruction: 'Be concise.',
       contents: 'Hello',
       thinkingLevel: 'AUTO',
+      reasoningSupport: subqSupport,
       fetchImpl: mockFetch,
     });
     assert.equal('reasoning_effort' in seenBodies[1], false);
@@ -143,7 +162,6 @@ test('LlmRateScheduler ingests x-ratelimit headers, parses durations, and enforc
   assert.equal(scheduler.getSnapshot('subq', now).rpmLimit, 60);
   assert.equal(scheduler.getSnapshot('subq', now).limitSource, 'headers');
 
-  // Remaining 0 triggers cooldown based on reset header
   scheduler.recordHeaders(
     'subq',
     {
@@ -156,7 +174,6 @@ test('LlmRateScheduler ingests x-ratelimit headers, parses durations, and enforc
   assert.equal(scheduler.canDispatch('subq', now), false);
   assert.equal(scheduler.getWaitMs('subq', now), 10_000);
 
-  // User custom limit takes precedence over header limit
   scheduler.setPolicy('subq', { rpm: 12, maxConcurrent: 2 }, 'custom');
   const customSnap = scheduler.getSnapshot('subq', now + 15_000);
   assert.equal(customSnap.rpmLimit, 12);
@@ -193,4 +210,173 @@ test('testApiKeyConnection discovers models and captures x-ratelimit telemetry f
     assert.equal(result.detectedRpmLimit, 25);
     assert.equal(result.detectedRemainingRpm, 24);
   });
+});
+
+test('extractOpenAiThoughtAndText parses reasoning_content and strips <think> blocks cleanly', () => {
+  const fromReasoningContent = extractOpenAiThoughtAndText({
+    reasoning_content: 'First compare lithium sulfide hydrolysis kinetics.',
+    content: 'Final balanced equation: $$\\mathrm{Li_2S + H_2O \\rightarrow 2\\,LiOH + H_2S\\uparrow}$$',
+  });
+  assert.equal(fromReasoningContent.thoughtText, 'First compare lithium sulfide hydrolysis kinetics.');
+  assert.ok(fromReasoningContent.text.startsWith('Final balanced equation:'));
+
+  const fromThinkTags = extractOpenAiThoughtAndText({
+    content: '<think>\nStep 1: verify FERC queue median.\nStep 2: compare ERCOT.\n</think>\n\nPJM median wait is 4.8 years.',
+  });
+  assert.equal(fromThinkTags.thoughtText, 'Step 1: verify FERC queue median.\nStep 2: compare ERCOT.');
+  assert.equal(fromThinkTags.text, 'PJM median wait is 4.8 years.');
+
+  const opaqueSubqToken = extractOpenAiThoughtAndText({
+    reasoning:
+      'rt1.0.d8wG9pL2qX5mV7kN1rT4zB6yC8hJ0fW3sA9eU2iO5pM8nQ1vX4cZ7bN0kL3jH6gF9dS2aP5oI8uY1tR4eW7qA0mN3bV6cX9zL2kJ5hG8fD1sA4pO7iU0yT3rE6wQ9',
+    content: 'Autonomous trucking regulatory summary.',
+  });
+  assert.equal(opaqueSubqToken.thoughtText, undefined);
+  assert.equal(opaqueSubqToken.text, 'Autonomous trucking regulatory summary.');
+});
+
+test('recordLiveActivity & updateLiveActivity track member handoff states and cap history at 80', () => {
+  const session = createCouncilSession({
+    title: 'Live Activity Telemetry Test',
+    researchBrief: 'Verify live activity telemetry and handoff state transitions.',
+    autoRun: false,
+  });
+
+  try {
+    recordLiveActivity(session, {
+      agentName: 'coordinator',
+      role: 'coordinator',
+      model: 'gemini-4-hydrogen',
+      kind: 'delegation',
+      status: 'done',
+      title: 'Delegated track to scout-primary',
+      targetAgent: 'scout-primary',
+    });
+    const scout = session.members.find((m) => m.name === 'scout-primary')!;
+    assert.equal(scout.handoffStatus, 'assigned');
+
+    const searchAct = recordLiveActivity(session, {
+      agentName: 'scout-primary',
+      role: 'scout',
+      model: 'subq:subq-savant-1.4',
+      kind: 'search',
+      status: 'running',
+      title: 'Searching FERC 2026 queue report',
+      searchQuery: 'FERC 2026 queue median',
+      provider: 'tavily',
+    });
+    assert.equal(scout.handoffStatus, 'working');
+    assert.equal(scout.lastSearchQuery, 'FERC 2026 queue median');
+    assert.equal(scout.currentAction, 'Searching FERC 2026 queue report');
+
+    updateLiveActivity(session, searchAct.id, {
+      status: 'done',
+      thoughtText: 'Confirmed 4.8 year median in PJM.',
+      durationMs: 920,
+    });
+    assert.equal(scout.currentAction, undefined);
+    assert.equal(scout.lastThought, 'Confirmed 4.8 year median in PJM.');
+
+    recordLiveActivity(session, {
+      agentName: 'scout-primary',
+      role: 'scout',
+      model: 'subq:subq-savant-1.4',
+      kind: 'handoff_report',
+      status: 'done',
+      title: 'Submitted dossier to coordinator',
+      targetAgent: 'coordinator',
+    });
+    assert.equal(scout.handoffStatus, 'submitted');
+
+    recordLiveActivity(session, {
+      agentName: 'coordinator',
+      role: 'coordinator',
+      model: 'gemini-4-hydrogen',
+      kind: 'synthesis',
+      status: 'done',
+      title: 'Integrated all reports into final manuscript',
+    });
+    assert.equal(scout.handoffStatus, 'integrated');
+
+    for (let i = 0; i < 95; i += 1) {
+      recordLiveActivity(session, {
+        agentName: 'coordinator',
+        role: 'coordinator',
+        model: 'gemini-4-hydrogen',
+        kind: 'thinking',
+        status: 'done',
+        title: `Step ${i}`,
+      });
+    }
+    assert.equal(session.liveActivities?.length, 80);
+    assert.equal(session.liveActivities?.[79].title, 'Step 94');
+  } finally {
+    removeCouncilSession(session.id);
+  }
+});
+
+test('polishAndVerifyReportMarkdown strips <think>, normalizes math, dedupes headings, and prunes hallucinated citations', () => {
+  const raw = [
+    '<think>Internal chain of thought that must never appear.</think>',
+    'Sure, here is the final report:',
+    '',
+    '# Solid-State Battery Electrolytes',
+    '## 01. Hydrolysis Kinetics',
+    '## 01. Hydrolysis Kinetics',
+    'The reaction proceeds via \\[\\mathrm{Li_2S + H_2O \\rightarrow 2\\,LiOH + H_2S\\uparrow}\\] with verified rate [ev-1] and hallucinated [ev-99] or [42].',
+    'See [valid link](https://example.com) and valid ref [ev-3].',
+  ].join('\n');
+
+  const polished = polishAndVerifyReportMarkdown(raw, 5);
+  assert.equal(polished.includes('<think>'), false);
+  assert.equal(polished.includes('Sure, here is'), false);
+  assert.equal(polished.match(/## 01\. Hydrolysis Kinetics/g)?.length, 1);
+  assert.equal(polished.includes('$$'), true);
+  assert.equal(polished.includes('\\['), false);
+  assert.equal(polished.includes('[ev-1]'), true);
+  assert.equal(polished.includes('[ev-3]'), true);
+  assert.equal(polished.includes('[ev-99]'), false);
+  assert.equal(polished.includes('[42]'), false);
+  assert.equal(polished.includes('[valid link](https://example.com)'), true);
+});
+
+test('executeResearchSearch deduplicates identical in-flight and 60s cached queries', async () => {
+  clearSearchQueryCache();
+  let fetchCalls = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    fetchCalls += 1;
+    await new Promise((r) => setTimeout(r, 25));
+    return new Response(
+      JSON.stringify({
+        results: [
+          {
+            title: 'IEA Grid Outlook 2026',
+            url: 'https://www.iea.org/reports/grid-2026',
+            snippet: 'Global electricity demand accelerated in 2026.',
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  try {
+    const [a, b] = await Promise.all([
+      executeResearchSearch({ query: '  IEA Grid  2026 ', provider: 'context_dev', maxResults: 3 }),
+      executeResearchSearch({ query: 'iea grid 2026', provider: 'context_dev', maxResults: 3 }),
+    ]);
+    const c = await executeResearchSearch({
+      query: 'IEA grid 2026',
+      provider: 'context_dev',
+      maxResults: 3,
+    });
+    assert.equal(fetchCalls, 1);
+    assert.equal(a.results[0].title, 'IEA Grid Outlook 2026');
+    assert.equal(b.results[0].title, 'IEA Grid Outlook 2026');
+    assert.equal(c.results[0].title, 'IEA Grid Outlook 2026');
+  } finally {
+    globalThis.fetch = origFetch;
+    clearSearchQueryCache();
+  }
 });

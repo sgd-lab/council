@@ -125,6 +125,43 @@ describe('scholarlyExport (Method 3: BibTeX, LaTeX, CSV & Extraction Matrix)', (
     assert.ok(tex.includes('\\bibitem{wu2020'));
   });
 
+  it('preserves display math, chemistry equations, callouts, and currency values in LaTeX export', () => {
+    const currency = convertInlineMarkdownToLaTeX(
+      'Capex ranges from $15M to $45/MWh while $E = mc^2$ holds.',
+      {},
+    );
+    assert.ok(currency.includes('\\$15M to \\$45/MWh'));
+    assert.ok(currency.includes('$E = mc^2$'));
+
+    const tex = exportReportToLaTeX({
+      title: 'Chemistry & Callouts',
+      evidence: SAMPLE_EVIDENCE,
+      report: {
+        title: 'Chemistry & Callouts',
+        revision: 1,
+        updatedAt: '2026-12-01T10:05:00Z',
+        wordCount: 40,
+        markdown: [
+          '# Chemistry & Callouts',
+          '',
+          '> [!IMPORTANT]',
+          '> Sulfide electrolytes reach 12 mS/cm [ev-1].',
+          '',
+          '## 01. Reactions',
+          '$$\\mathrm{Li_2S + H_2O \\rightarrow 2\\,LiOH + H_2S\\uparrow}$$',
+          '',
+          '> [!NOTE]',
+          '> Keep dry-room dew point below $-40^{\\circ}\\mathrm{C}$.',
+        ].join('\n'),
+      },
+    });
+    assert.ok(tex.includes('\\textbf{Important:}'));
+    assert.ok(!tex.includes('[!IMPORTANT]'));
+    assert.ok(tex.includes('\\[\n\\mathrm{Li_2S + H_2O \\rightarrow 2\\,LiOH + H_2S\\uparrow}\n\\]'));
+    assert.ok(tex.includes('\\noindent\\textbf{Note:}'));
+    assert.ok(tex.includes('$-40^{\\circ}\\mathrm{C}$'));
+  });
+
   it('normalizes extraction matrix strictly against non-retracted IDs and exports formula-safe CSV', () => {
     const matrix = normalizeExtractionMatrix(
       {
@@ -141,11 +178,11 @@ describe('scholarlyExport (Method 3: BibTeX, LaTeX, CSV & Extraction Matrix)', (
             },
           },
           {
-            evidenceId: 'ev-999', // hallucinated ID must be stripped
+            evidenceId: 'ev-999',
             cells: { conductivity: { value: '999 mS/cm', confidence: 'high' } },
           },
           {
-            evidenceId: 'ev-3', // retracted ID must be stripped
+            evidenceId: 'ev-3',
             cells: { conductivity: { value: '0', confidence: 'low' } },
           },
         ],
@@ -160,13 +197,13 @@ describe('scholarlyExport (Method 3: BibTeX, LaTeX, CSV & Extraction Matrix)', (
     const csv = exportExtractionMatrixToCsv(matrix, SAMPLE_EVIDENCE);
     assert.ok(csv.startsWith('\uFEFF'));
     assert.ok(csv.includes('10.1002/adma.202000751'));
-    assert.ok(csv.includes("'=CMD")); // formula injection neutralized
+    assert.ok(csv.includes("'=CMD"));
     assert.ok(!csv.includes('ev-999'));
   });
 
   it('builds a deterministic fallback extraction matrix when no LLM matrix exists yet', () => {
     const fallback = buildFallbackExtractionMatrix(SAMPLE_EVIDENCE);
-    assert.equal(fallback.rows.length, 2); // excludes retracted ev-3
+    assert.equal(fallback.rows.length, 2);
     assert.equal(fallback.columns.length, 4);
     assert.ok(fallback.rows[0].cells.primary_metric.value.includes('12 mS/cm'));
   });

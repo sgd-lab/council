@@ -59,10 +59,6 @@ function buildCompactEvidenceForAnalysis(evidence: EvidenceRecord[], maxItems = 
     .join('\n\n');
 }
 
-/**
- * Method 3 (Anara-style): Extracts a structured Evidence Extraction Matrix across indexed sources
- * with verbatim quotes and confidence levels, validated strictly against real evidence IDs.
- */
 export async function extractEvidenceMatrixWithLLM(params: {
   topic: string;
   mainThesis?: string;
@@ -77,7 +73,6 @@ export async function extractEvidenceMatrixWithLLM(params: {
     return buildFallbackExtractionMatrix([]);
   }
 
-  // Prioritize academic papers + deep-read sources + vault documents (up to 18 sources for high accuracy)
   const prioritized = [...activeEvidence]
     .sort((a, b) => {
       const score = (e: EvidenceRecord) =>
@@ -102,13 +97,14 @@ export async function extractEvidenceMatrixWithLLM(params: {
       thinkingLevel: 'LOW',
       maxOutputTokens: 4200,
       signal: params.signal,
-      systemInstruction: `You are a scientific literature data extraction specialist (like Anara / Elicit extraction matrices).
+      systemInstruction: `You are a scientific literature data extraction specialist (Anara / Elicit extraction matrix rigor).
 Extract concise, high-precision empirical values for EVERY provided source across EVERY requested column.
 Rules:
-1. NEVER invent numbers, sample sizes, or metrics not explicitly in the source excerpt. If a column is not stated in a source, set value="Not reported" and confidence="not_reported".
-2. Keep each cell value concise (8–28 words) with exact numbers, units, and years wherever stated.
+1. NEVER invent numbers, sample sizes, or metrics not explicitly in the source excerpt. If absent, set value="Not reported" and confidence="not_reported".
+2. Keep each cell value concise (8–28 words) with normalized SI/financial units, exact years, and sample scope wherever stated.
 3. Provide a short verbatim supporting phrase in \`quote\` (<= 140 chars) copied from the excerpt when confidence is high or medium.
-4. Use ONLY the exact \`evidenceId\` values provided (e.g. ev-1, ev-2) and exact \`columnId\` values listed.`,
+4. Explicitly flag contradictions or methodological caveats when a source diverges from prevailing benchmarks.
+5. Use ONLY the exact \`evidenceId\` values provided (e.g. ev-1, ev-2) and exact \`columnId\` values listed.`,
       contents: `Research Topic: ${params.topic}
 ${params.mainThesis ? `Central Thesis: ${params.mainThesis}\n` : ''}
 Columns to Extract:
@@ -181,16 +177,12 @@ Return JSON with extracted rows.`,
       return normalized;
     }
   } catch {
-    // Graceful deterministic fallback below
+
   }
 
   return buildFallbackExtractionMatrix(activeEvidence);
 }
 
-/**
- * Method 3 (Anara-style Live "+ Add Column"): Extracts a single new researcher-defined column
- * across all sources currently in the extraction matrix (or top 18 sources) and merges it cleanly.
- */
 export async function addCustomColumnWithLLM(params: {
   existingMatrix?: EvidenceExtractionMatrix;
   topic: string;
@@ -295,7 +287,7 @@ Return JSON with one entry per evidenceId.`,
       });
     }
   } catch {
-    // Fallback leaves cells marked 'Not reported' cleanly
+
   }
 
   return {
@@ -315,12 +307,6 @@ Return JSON with one entry per evidenceId.`,
   };
 }
 
-/**
- * Method 4 (Stanford STORM Multi-Perspective Peer-Review Roundtable):
- * Runs 3 domain-calibrated expert critics in parallel against the indexed evidence & scout dossiers,
- * then reconciles their critiques into consensus points, unresolved tensions, blind spots,
- * and concrete follow-up search queries.
- */
 export async function runStormPeerReviewWithLLM(params: {
   topic: string;
   mainThesis: string;
@@ -339,7 +325,6 @@ export async function runStormPeerReviewWithLLM(params: {
   const personaBlueprints = selectStormPersonasForTopic(params.topic, params.branches);
   const evidenceBlock = buildCompactEvidenceForAnalysis(activeEvidence, 22);
 
-  // Stage 1: 3 Independent Expert Personas Interrogate the Dossier in Parallel
   const personaCritiques = await Promise.all(
     personaBlueprints.map(async (bp, idx) => {
       const assignedModel =
@@ -354,9 +339,9 @@ export async function runStormPeerReviewWithLLM(params: {
 Your strict review mandate: ${bp.mandate}
 Critically interrogate the research thesis, scout briefs, and evidence ledger from your discipline's perspective.
 Rules:
-1. Be constructive, rigorous, and specific — cite ONLY real evidence IDs present in the ledger (e.g. ev-1, ev-4).
-2. Surface unchallenged assumptions, methodological blind spots, missing counter-evidence, or quantitative gaps.
-3. Propose 1–2 concrete web/academic search queries that would test or close your biggest blind spot.`,
+1. Be constructive, rigorous, and quantitative — cite ONLY real evidence IDs present in the ledger (e.g. ev-1, ev-4).
+2. Surface unchallenged assumptions, unit/scope mismatches, direct contradictions between sources, methodological blind spots, or missing counter-evidence.
+3. Propose 1–2 concrete web/academic search queries that would empirically test or close your biggest blind spot.`,
           contents: `Topic: ${params.topic}
 Main Thesis Under Review: ${params.mainThesis}
 ${params.focusPrompt ? `Specific Review Focus Requested: ${params.focusPrompt}\n` : ''}
@@ -428,7 +413,6 @@ Return structured JSON.`,
     }),
   );
 
-  // Stage 2: Reconcile all 3 expert reviews into Consensus, Unresolved Tensions & Ranked Blind Spots
   const critiquesDigest = personaCritiques
     .map(
       (p) =>

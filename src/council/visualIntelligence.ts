@@ -43,10 +43,6 @@ function scoreEvidenceQuantDensity(ev: EvidenceRecord): {
   };
 }
 
-/**
- * Deterministically inspects retrieved evidence & research branches to recommend the
- * highest-value visual engine(s) and exact grounded source IDs before report synthesis.
- */
 export function recommendVisualBlueprints(params: {
   prompt: string;
   branches: ResearchTopicBranch[];
@@ -72,7 +68,6 @@ export function recommendVisualBlueprints(params: {
 
   const blueprints: VisualBlueprint[] = [];
 
-  // 1. Primary Quantitative ECharts Visual (if evidence carries real multi-point numbers)
   if (quantRich.length >= 2) {
     const isTimeSeries = yearRich.length >= 2;
     const chosen = (isTimeSeries ? yearRich : quantRich).slice(0, 5);
@@ -90,7 +85,6 @@ export function recommendVisualBlueprints(params: {
     });
   }
 
-  // 2. Interactive Architecture / Causal System Graph (React Flow + ELKjs)
   if (
     blueprints.length < maxBlueprints &&
     (processRich.length >= 2 || PROCESS_CAUSAL_REGEX.test(prompt))
@@ -107,7 +101,6 @@ export function recommendVisualBlueprints(params: {
     });
   }
 
-  // 3. Hierarchical Concept Map / Comparative Taxonomy (Markmap) OR Secondary ECharts / Math
   if (blueprints.length < maxBlueprints) {
     if (MATH_SENSITIVITY_REGEX.test(prompt) && mode === 'deep') {
       blueprints.push({
@@ -144,9 +137,6 @@ export function formatVisualBlueprintsForPrompt(blueprints: VisualBlueprint[]): 
   return `RECOMMENDED DATA-DRIVEN VISUAL BLUEPRINTS (derived from your retrieved Evidence Ledger — follow these engine choices so every figure fits the exact data shape):\n${lines.join('\n')}`;
 }
 
-/**
- * Extracts tabular data from both vertical (xAxis category) and horizontal (yAxis category) ECharts options.
- */
 export function extractEChartsTabularData(
   option: Record<string, unknown>,
 ): { columns: string[]; rows: Array<Array<string | number>> } | null {
@@ -200,11 +190,6 @@ export function extractEChartsTabularData(
   return { columns, rows };
 }
 
-/**
- * Repairs common LLM JSON/schema glitches and enriches valid visuals (auto-populating
- * tabularData for ECharts, rescuing node-level sourceIds for React Flow, stripping dangling edges)
- * BEFORE the markdown sanitizer decides whether to drop a block.
- */
 export function repairAndNormalizeVisualSpec(
   rawBody: string,
   validEvidenceIds: Set<string>,
@@ -213,13 +198,12 @@ export function repairAndNormalizeVisualSpec(
   repaired: boolean;
   error?: string;
 } {
-  // Fast path: already parses cleanly
+
   const direct = parseVisualArtifactSpec(rawBody);
   if (direct.spec) {
     return enrichVisualSpec(direct.spec, validEvidenceIds, false);
   }
 
-  // Repair path: strip stray fences, trailing commas, smart quotes, normalize aliases
   const stripped = rawBody
     .replace(/^```(?:json|council-visual)?\s*\n?/i, '')
     .replace(/\n?```\s*$/i, '')
@@ -244,7 +228,6 @@ export function repairAndNormalizeVisualSpec(
 
   const obj: Record<string, unknown> = { ...(parsedObj as Record<string, unknown>) };
 
-  // Normalize alias engine/type -> kind
   if (!obj.kind) {
     const alias = String(obj.engine ?? obj.type ?? '').toLowerCase().trim();
     if (VISUAL_KINDS.includes(alias as VisualKind)) {
@@ -258,12 +241,10 @@ export function repairAndNormalizeVisualSpec(
     }
   }
 
-  // Normalize sources -> sourceIds
   if (!obj.sourceIds && obj.sources) {
     obj.sourceIds = obj.sources;
   }
 
-  // Normalize React Flow nodes/edges quirks
   if (obj.kind === 'reactflow') {
     if (Array.isArray(obj.nodes)) {
       const seen = new Set<string>();
@@ -301,7 +282,6 @@ export function repairAndNormalizeVisualSpec(
     }
   }
 
-  // Normalize ECharts option quirks (strip function strings if any slipped in)
   if (obj.kind === 'echarts' && obj.option && typeof obj.option === 'object') {
     obj.option = stripUnsafeFunctionsFromObject(obj.option as Record<string, unknown>);
   }
@@ -339,7 +319,6 @@ function enrichVisualSpec(
   const isPureMathEngine =
     spec.kind === 'mafs' || spec.kind === 'function_plot' || spec.kind === 'r3f';
 
-  // Rescue top-level sourceIds from React Flow child nodes if omitted
   let candidateSources = [...spec.sourceIds];
   if (spec.kind === 'reactflow') {
     for (const n of spec.nodes) {

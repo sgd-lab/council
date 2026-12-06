@@ -36,7 +36,7 @@ export interface OrchestrationStepEvent {
 export interface OrchestrationNodeState {
   id: string;
   member: CouncilMember;
-  tier: 0 | 1 | 2 | 3; // 0: coordinator, 1: scouts/researchers, 2: authors/auditors, 3: observers
+  tier: 0 | 1 | 2 | 3;
   coordinatorPrompt: string;
   promptLabel: string;
   dispatchSeq: number | null;
@@ -52,6 +52,10 @@ export interface OrchestrationNodeState {
   isDispatched: boolean;
   hasAuditFlag: boolean;
   tone: NodeVisualTone;
+  currentAction?: string;
+  handoffStatus?: 'assigned' | 'working' | 'submitted' | 'integrated';
+  lastSearchQuery?: string;
+  lastThought?: string;
 }
 
 export interface OrchestrationPipe {
@@ -285,7 +289,7 @@ function buildHumanActivity(
   activeEvent: OrchestrationStepEvent | null,
   isReplayMode: boolean,
 ): { statusLabel: string; activityLine: string } {
-  // Replay-specific active highlight
+
   if (isReplayMode && activeEvent) {
     if (activeEvent.from === member.name) {
       if (activeEvent.kind === 'dispatch') {
@@ -446,7 +450,6 @@ function buildHumanActivity(
     return { statusLabel: 'Stopped', activityLine: 'Halted before completion' };
   }
 
-  // Queued / Standby
   const fromNow = session.view.now?.[member.name]?.trim();
   if (!isReplayMode && !isCrypticStatusText(fromNow)) {
     return { statusLabel: 'Ready', activityLine: truncateLine(fromNow!, 86) };
@@ -503,7 +506,6 @@ export function buildOrchestrationSnapshot(
       (m.role === 'monitor' || m.role === 'narrator'),
   );
 
-  // Track which agents were flagged by auditor by effectiveSeq
   const flaggedTargets = new Set<string>();
   let auditorPostedFlag = false;
   for (const ev of visibleTimeline) {
@@ -593,6 +595,33 @@ export function buildOrchestrationSnapshot(
       isReplayMode,
     );
 
+    const memberActivities = (session.liveActivities ?? []).filter(
+      (a) => a.agentName === member.name,
+    );
+    const latestActivity = memberActivities[memberActivities.length - 1];
+    const latestSearchAct = [...memberActivities].reverse().find((a) => a.kind === 'search' && a.searchQuery);
+    const latestThoughtAct = [...memberActivities].reverse().find((a) => a.thoughtText);
+
+    const currentAction =
+      member.currentAction ||
+      (latestActivity?.status === 'running' ? latestActivity.title : undefined) ||
+      (tone === 'working' ? activityLine : undefined);
+    const handoffStatus =
+      member.handoffStatus ||
+      (memberActivities.some((a) => a.kind === 'handoff_report')
+        ? session.status === 'done'
+          ? 'integrated'
+          : 'submitted'
+        : tone === 'working'
+          ? 'working'
+          : hasReportedDone
+            ? session.status === 'done'
+              ? 'integrated'
+              : 'submitted'
+            : isDispatched && tier > 0
+              ? 'assigned'
+              : undefined);
+
     return {
       id: member.name,
       member,
@@ -602,7 +631,7 @@ export function buildOrchestrationSnapshot(
       dispatchSeq: dispatch.seq,
       dispatchTimestamp: dispatch.timestamp,
       statusLabel,
-      activityLine,
+      activityLine: currentAction && tone === 'working' ? truncateLine(currentAction, 110) : activityLine,
       metricLabel: computeMetricLabel(member, memberEvidence, session),
       evidenceCount: memberEvidence.length,
       sources: displaySources,
@@ -612,6 +641,14 @@ export function buildOrchestrationSnapshot(
       isDispatched,
       hasAuditFlag,
       tone,
+      ...(currentAction ? { currentAction } : {}),
+      ...(handoffStatus ? { handoffStatus } : {}),
+      ...(member.lastSearchQuery || latestSearchAct?.searchQuery
+        ? { lastSearchQuery: member.lastSearchQuery || latestSearchAct?.searchQuery }
+        : {}),
+      ...(member.lastThought || latestThoughtAct?.thoughtText
+        ? { lastThought: member.lastThought || latestThoughtAct?.thoughtText }
+        : {}),
     };
   };
 
@@ -627,7 +664,6 @@ export function buildOrchestrationSnapshot(
   ];
   const nodeMap = new Map(allNodes.map((n) => [n.id, n]));
 
-  // Build clean zero-crossing structured circuit pipes
   const pipes: OrchestrationPipe[] = [];
   const pipeKeys = new Set<string>();
 
@@ -638,7 +674,7 @@ export function buildOrchestrationSnapshot(
   };
 
   if (coordinator) {
-    // Lane 1: Coordinator -> Tier 1 Scouts (dispatch)
+
     for (const scout of tier1Nodes) {
       if (isReplayMode && !scout.isDispatched) continue;
       const isFiringDispatch =
@@ -657,7 +693,6 @@ export function buildOrchestrationSnapshot(
         isCompleted: scout.hasReportedDone,
       });
 
-      // Lane 1 return: Tier 1 Scout -> Coordinator ([done])
       if (scout.hasReportedDone) {
         const doneEv = visibleTimeline.find((e) => e.from === scout.id && e.kind === 'done');
         const isFiringDone = activeEvent?.id === doneEv?.id;
@@ -677,7 +712,6 @@ export function buildOrchestrationSnapshot(
       }
     }
 
-    // Direct Coordinator -> Tier 2 dispatch ONLY if there are no Tier 1 scouts
     if (tier1Nodes.length === 0) {
       for (const t2 of tier2Nodes) {
         if (isReplayMode && !t2.isDispatched) continue;
@@ -695,8 +729,6 @@ export function buildOrchestrationSnapshot(
     }
   }
 
-  // Lane 2: Evidence Merge Bus (Tier 1 Scouts -> Tier 2 Authors)
-  // Cleanly routes completed Scout evidence into synthesis Authors without crossing Tier 1 cards
   const completedScouts = tier1Nodes.filter((s) => s.hasReportedDone || !isReplayMode);
   const authorTargets = tier2Nodes.filter((n) => n.member.role === 'author');
   const mergeTargets = authorTargets.length > 0 ? authorTargets : tier2Nodes;
@@ -729,7 +761,6 @@ export function buildOrchestrationSnapshot(
     }
   }
 
-  // Lane 3: Tier 2 Peer Handoffs & Audit Flags (e.g., Author -> Auditor [done], Auditor -> Author [flag])
   for (const ev of visibleTimeline) {
     const src = nodeMap.get(ev.from);
     if (!src || src.tier !== 2) continue;

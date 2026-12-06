@@ -210,7 +210,6 @@ test('hybridRetrieveChunks fuses dense vector similarity and BM25 lexical scores
     ],
   };
 
-  // Hybrid query aligned with docA#c01
   const hits = hybridRetrieveChunks(
     'PJM transformer queue wait times 2026',
     [docA, docB],
@@ -223,7 +222,6 @@ test('hybridRetrieveChunks fuses dense vector similarity and BM25 lexical scores
   assert.ok(hits[0].lexicalScore > 0.5);
   assert.ok(hits[0].matchedTerms.includes('pjm'));
 
-  // Scoped query restricted to doc-b
   const scoped = hybridRetrieveChunks('BWRX-300 Darlington SMR 2029', [docA, docB], undefined, {
     topK: 3,
     scopedDocIds: ['doc-b'],
@@ -232,7 +230,6 @@ test('hybridRetrieveChunks fuses dense vector similarity and BM25 lexical scores
   assert.equal(scoped[0].docId, 'doc-b');
   assert.equal(scoped[0].pageNumber, 4);
 
-  // Council evidence adapter
   const evs = formatVaultEvidenceForCouncil(hits.slice(0, 1), 'PJM queue delays', 12, '2026-05-01T00:00:00Z');
   assert.equal(evs.length, 1);
   assert.equal(evs[0].id, 'ev-12');

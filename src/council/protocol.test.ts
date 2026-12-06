@@ -162,19 +162,16 @@ test('evaluateMonitorTick re-pings unanswered mention first, then escalates to c
     },
   };
 
-  // First tick: re-ping auditor directly
   const d1 = evaluateMonitorTick(baseSession);
   assert.equal(d1.action, 'post_alert');
   assert.equal(d1.target, 'auditor');
   assert.match(d1.message ?? '', /^@auditor \[stall\] #2/);
 
-  // Second tick after reping recorded: escalate to coordinator
   baseSession.monitor.repingedMembers.push('auditor');
   const d2 = evaluateMonitorTick(baseSession);
   assert.equal(d2.action, 'post_alert');
   assert.equal(d2.target, 'coordinator');
 
-  // If auditor is working, never stall
   baseSession.members[1].state = 'working';
   const d3 = evaluateMonitorTick(baseSession);
   assert.equal(d3.action, 'none');

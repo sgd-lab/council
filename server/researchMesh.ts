@@ -346,9 +346,6 @@ export function selectAutoProvider(
   return 'google_search';
 }
 
-/**
- * Resolves the full parallel pool of active configured providers given the session routing policy.
- */
 export function getActiveParallelPool(
   policy: ProviderRoutingPolicy,
   configuredMap = getConfiguredProvidersMap(),
@@ -359,13 +356,11 @@ export function getActiveParallelPool(
     return [policy.mode];
   }
 
-  // Exclude zero-key academic repos from the general web auto-pool unless explicitly selected;
-  // academic repos are dispatched in parallel via dedicated scientific search tasks so general web queries stay crisp.
   const enabledConfigured = policy.enabledProviders.filter(
     (id) => configuredMap[id] && !isAcademicProvider(id),
   );
   if (enabledConfigured.length > 0) {
-    // Prioritize external configured providers alongside google_search so ALL user keys run in parallel
+
     const externals = enabledConfigured.filter((id) => id !== 'google_search');
     const hasGoogle = enabledConfigured.includes('google_search');
     return hasGoogle ? [...externals, 'google_search'] : externals;
@@ -446,7 +441,6 @@ async function runContextDevSearch(query: string, maxResults: number, signal?: A
     throw new Error(`context_dev HTTP ${res.status}${errSnippet ? `: ${errSnippet}` : ''}`);
   }
 
-  // Proactively cool down context_dev if this response consumed the last keyless request in the window
   if (remainingHeader !== null && Number(remainingHeader.trim()) === 0) {
     const cooldownMs = parseRateLimitResetMs(retryAfterHeader, resetHeader);
     researchScheduler.markRateLimited('context_dev', cooldownMs);
@@ -481,7 +475,7 @@ async function runContextDevSearch(query: string, maxResults: number, signal?: A
 
 async function runTinyFishSearch(query: string, maxResults: number, signal?: AbortSignal) {
   const key = getResolvedApiKey('tinyfish')!;
-  // Official TinyFish Search API uses `query` parameter (not `q` or `limit`)
+
   const url = `https://api.search.tinyfish.ai?query=${encodeURIComponent(query)}&language=en`;
   const res = await fetchWithTimeout(
     url,
@@ -896,7 +890,7 @@ async function runGoogleSearchGrounding(
         continue;
       }
       allDailyExhausted = false;
-      // Cascade immediately on 429 RPM, 404 model unavailable, or 403/400 tool unsupported
+
       if (/429|404|403|400|not found|not supported|RESOURCE_EXHAUSTED/i.test(msg)) {
         continue;
       }
@@ -986,7 +980,7 @@ async function invokeProviderAdapter(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (err instanceof DailyQuotaExhaustedError) {
-      // Do NOT mark a 60s RPM cooldown that stalls the pipeline; daily quota fails fast
+
       providerMetrics.set(id, { lastLatencyMs: Date.now() - start, lastError: msg });
       throw err;
     }
@@ -998,6 +992,147 @@ async function invokeProviderAdapter(
     providerMetrics.set(id, { lastLatencyMs: Date.now() - start, lastError: msg });
     throw err;
   }
+}
+
+const SEARCH_CACHE_TTL_MS = 60_000;
+const SEARCH_CACHE_MAX_ENTRIES = 120;
+const searchQueryCache = new Map<string, { expiresAt: number; result: SearchQueryResult }>();
+const inFlightSearchQueries = new Map<string, Promise<SearchQueryResult>>();
+
+export function clearSearchQueryCache(): void {
+  searchQueryCache.clear();
+  inFlightSearchQueries.clear();
+}
+
+function buildSearchCacheKey(
+  provider: ProviderRoutingMode,
+  query: string,
+  maxResults: number,
+): string {
+  return `${provider}::${maxResults}::${query.toLowerCase().replace(/\s+/g, ' ').trim()}`;
+}
+
+function decodeDdgRedirectUrl(rawHref: string): string {
+  const cleaned = decodeHtmlEntities(rawHref.trim());
+  if (!cleaned) return '';
+  try {
+    const full = cleaned.startsWith('//') ? `https:${cleaned}` : cleaned;
+    const parsed = new URL(full);
+    if (parsed.hostname.includes('duckduckgo.com')) {
+      const uddg = parsed.searchParams.get('uddg');
+      if (uddg) return decodeURIComponent(uddg);
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+function stripHtmlTags(raw: string): string {
+  return decodeHtmlEntities(raw.replace(/<[^>]+>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export async function runKeylessWebFallbackSearch(
+  query: string,
+  maxResults: number,
+  signal?: AbortSignal,
+): Promise<SearchQueryResult['results']> {
+  const collected: SearchQueryResult['results'] = [];
+  const seenUrls = new Set<string>();
+
+  const pushUnique = (item: SearchQueryResult['results'][number]) => {
+    if (!item.url || !isSafeExternalUrl(item.url)) return;
+    const key = item.url.replace(/\/+$/, '').toLowerCase();
+    if (seenUrls.has(key)) return;
+    seenUrls.add(key);
+    collected.push(item);
+  };
+
+  try {
+    const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+    const res = await fetchWithTimeout(
+      ddgUrl,
+      {
+        method: 'GET',
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      },
+      10_000,
+      signal,
+    );
+    if (res.ok) {
+      const html = await res.text();
+      const blocks = html.split(/class="result\b[^"]*"/i).slice(1);
+      for (const block of blocks) {
+        if (collected.length >= maxResults) break;
+        const linkMatch = block.match(/<a\b[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i)
+          ?? block.match(/<a\b[^>]*href="([^"]+)"[^>]*class="[^"]*result__a[^"]*"[^>]*>([\s\S]*?)<\/a>/i);
+        if (!linkMatch) continue;
+        const resolvedUrl = decodeDdgRedirectUrl(linkMatch[1]);
+        const title = stripHtmlTags(linkMatch[2]);
+        const snipMatch = block.match(/class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/(?:a|div|span)>/i);
+        const snippet = snipMatch ? stripHtmlTags(snipMatch[1]).slice(0, 800) : '';
+        if (resolvedUrl && title) {
+          pushUnique({
+            title,
+            url: resolvedUrl,
+            snippet: snippet || title,
+            facts: snippet ? [snippet.slice(0, 280)] : [],
+          });
+        }
+      }
+    }
+  } catch {
+  }
+
+  if (collected.length < maxResults) {
+    try {
+      const remaining = maxResults - collected.length;
+      const wikiUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&srlimit=${Math.min(remaining + 2, 8)}&utf8=1&format=json`;
+      const res = await fetchWithTimeout(
+        wikiUrl,
+        {
+          method: 'GET',
+          headers: {
+            'User-Agent': 'CouncilResearchStudio/2.0 (https://github.com/council-research)',
+            Accept: 'application/json',
+          },
+        },
+        9_000,
+        signal,
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          query?: {
+            search?: Array<{ title?: string; snippet?: string; timestamp?: string }>;
+          };
+        };
+        for (const item of data.query?.search ?? []) {
+          if (collected.length >= maxResults) break;
+          const title = (item.title ?? '').trim();
+          if (!title) continue;
+          const url = `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}`;
+          const snippet = stripHtmlTags(item.snippet ?? '').slice(0, 800);
+          pushUnique({
+            title: `${title} — Wikipedia`,
+            url,
+            snippet: snippet || title,
+            publishedDate: item.timestamp ? item.timestamp.slice(0, 10) : undefined,
+            facts: snippet ? [snippet.slice(0, 280)] : [],
+          });
+        }
+      }
+    } catch {
+    }
+  }
+
+  return collected.slice(0, maxResults);
 }
 
 export async function executeResearchSearch(params: {
@@ -1033,6 +1168,18 @@ export async function executeResearchSearch(params: {
 
   const configuredMap = getConfiguredProvidersMap();
   const requestedProvider: ProviderRoutingMode = params.provider ?? policy.mode;
+  const cacheKey = buildSearchCacheKey(requestedProvider, query, maxResults);
+  const nowMs = Date.now();
+  const cached = searchQueryCache.get(cacheKey);
+  if (cached && cached.expiresAt > nowMs) {
+    return cached.result;
+  }
+  const existingInFlight = inFlightSearchQueries.get(cacheKey);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const runPromise = (async (): Promise<SearchQueryResult> => {
 
   const pool =
     requestedProvider !== 'auto'
@@ -1054,7 +1201,6 @@ export async function executeResearchSearch(params: {
     ? `${requestedProvider} API key not set in Secrets; routed to Google Search Grounding.`
     : undefined;
 
-  // Attempt up to 2 providers (primary + spillover) or wait cleanly on rolling-window reset
   const failedThisQuery = new Set<ResearchProviderId>();
   let lastError: unknown;
 
@@ -1079,15 +1225,31 @@ export async function executeResearchSearch(params: {
         params.signal,
         params.preferredGroundingModel,
       );
-      return {
+      const safeResults = results.filter((r) => !r.url || isSafeExternalUrl(r.url));
+      if (safeResults.length === 0 && !isAcademicProvider(chosen)) {
+        failedThisQuery.add(chosen);
+        fallbackUsed = true;
+        fallbackReason = `${chosen} returned 0 usable results; trying next engine.`;
+        continue;
+      }
+      const queryResult: SearchQueryResult = {
         requestedProvider,
         usedProvider: chosen,
         fallbackUsed: fallbackUsed || (requestedProvider !== 'auto' && chosen !== requestedProvider),
         fallbackReason,
         latencyMs,
         query,
-        results: results.filter((r) => !r.url || isSafeExternalUrl(r.url)),
+        results: safeResults,
       };
+      if (searchQueryCache.size >= SEARCH_CACHE_MAX_ENTRIES) {
+        const firstKey = searchQueryCache.keys().next().value;
+        if (firstKey) searchQueryCache.delete(firstKey);
+      }
+      searchQueryCache.set(cacheKey, {
+        expiresAt: Date.now() + SEARCH_CACHE_TTL_MS,
+        result: queryResult,
+      });
+      return queryResult;
     } catch (err) {
       lastError = err;
       const isDailyExhausted = err instanceof DailyQuotaExhaustedError;
@@ -1099,7 +1261,7 @@ export async function executeResearchSearch(params: {
             !isDailyQuotaErrorMessage(err.message)));
 
       if (isRateErr) {
-        // If there is another parallel provider in pool, try it immediately; otherwise loop and wait for window reset
+
         const hasOtherProvider = pool.some((p) => p !== chosen && !failedThisQuery.has(p));
         if (hasOtherProvider) {
           failedThisQuery.add(chosen);
@@ -1107,8 +1269,11 @@ export async function executeResearchSearch(params: {
           fallbackReason = `${chosen} hit rate limit; spilled over in parallel.`;
           continue;
         }
-        // Single provider configured: wait cleanly for its rolling window reset and reuse!
-        continue;
+
+        failedThisQuery.add(chosen);
+        fallbackUsed = true;
+        fallbackReason = `${chosen} hit rate limit; escalating to keyless web fallback.`;
+        break;
       }
 
       failedThisQuery.add(chosen);
@@ -1131,7 +1296,42 @@ export async function executeResearchSearch(params: {
     }
   }
 
+  if (!isAcademicProvider(requestedProvider)) {
+    const fallbackStart = Date.now();
+    const keylessResults = await runKeylessWebFallbackSearch(query, maxResults, params.signal);
+    if (keylessResults.length > 0) {
+      const queryResult: SearchQueryResult = {
+        requestedProvider,
+        usedProvider: 'context_dev',
+        fallbackUsed: true,
+        fallbackReason:
+          fallbackReason ||
+          'Primary web search engines unavailable; grounded via built-in keyless web fallback (DuckDuckGo + Wikipedia).',
+        latencyMs: Date.now() - fallbackStart,
+        query,
+        results: keylessResults,
+      };
+      if (searchQueryCache.size >= SEARCH_CACHE_MAX_ENTRIES) {
+        const firstKey = searchQueryCache.keys().next().value;
+        if (firstKey) searchQueryCache.delete(firstKey);
+      }
+      searchQueryCache.set(cacheKey, {
+        expiresAt: Date.now() + SEARCH_CACHE_TTL_MS,
+        result: queryResult,
+      });
+      return queryResult;
+    }
+  }
+
   throw lastError instanceof Error ? lastError : new Error('All research providers failed.');
+  })();
+
+  inFlightSearchQueries.set(cacheKey, runPromise);
+  try {
+    return await runPromise;
+  } finally {
+    inFlightSearchQueries.delete(cacheKey);
+  }
 }
 
 export interface ParallelBatchTask {
@@ -1149,12 +1349,6 @@ export interface ParallelBatchOutcome {
   error?: string;
 }
 
-/**
- * High-speed parallel multi-provider fan-out executor.
- * Dispatches all search queries concurrently across ALL configured API keys (1, 2, 3+ keys),
- * respects every provider's rolling RPM window, spills over automatically on 429,
- * and reuses a single key cleanly after its 1-minute window reset if saturated.
- */
 export async function executeParallelResearchBatch(params: {
   tasks: ParallelBatchTask[];
   policy: ProviderRoutingPolicy;
@@ -1266,11 +1460,6 @@ function extractAttr(tag: string, attrName: string): string | null {
   return m ? (m[1] ?? m[2] ?? m[3] ?? '').trim() : null;
 }
 
-/**
- * SSRF-safe deep HTML reader + high-signal image extractor.
- * Reads up to 350 KB of public HTML within 3.5s, extracts readable prose beyond short snippets,
- * and surfaces the best chart/diagram/editorial figure image + caption when visually valuable.
- */
 export async function deepReadPageAndImages(
   rawUrl: string,
   signal?: AbortSignal,
@@ -1283,7 +1472,7 @@ export async function deepReadPageAndImages(
   let response: Response | null = null;
 
   try {
-    // Follow up to 2 redirects with strict public-domain SSRF re-validation on every hop
+
     for (let hop = 0; hop < 3; hop += 1) {
       const parsed = new URL(currentUrl);
       if (!isValidPublicDomain(parsed.hostname)) {
@@ -1326,7 +1515,6 @@ export async function deepReadPageAndImages(
       return { url: rawUrl };
     }
 
-    // Stream-cap HTML at 350 KB so huge pages never stall memory or latency
     const reader = response.body?.getReader();
     if (!reader) return { url: rawUrl };
 
@@ -1342,15 +1530,13 @@ export async function deepReadPageAndImages(
     try {
       await reader.cancel();
     } catch {
-      // ignore cancel errors
+
     }
 
     const html = Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8');
 
-    // 1. Extract high-signal images (Priority: <figure> w/ <figcaption> > content <img> > og:image)
     const candidates: Array<{ url: string; caption: string; score: number }> = [];
 
-    // 1a. <figure> blocks
     const figureMatches = html.matchAll(/<figure\b[^>]*>([\s\S]{0,2200}?)<\/figure>/gi);
     for (const fm of figureMatches) {
       const block = fm[1];
@@ -1375,7 +1561,6 @@ export async function deepReadPageAndImages(
       }
     }
 
-    // 1b. og:image / twitter:image meta tags
     const metaTags = html.matchAll(/<meta\b[^>]*>/gi);
     let ogTitle = '';
     for (const mm of metaTags) {
@@ -1398,7 +1583,6 @@ export async function deepReadPageAndImages(
       }
     }
 
-    // 1c. Standalone content images with rich alt text
     if (candidates.length === 0) {
       const imgTags = html.matchAll(/<img\b[^>]*>/gi);
       for (const im of imgTags) {
@@ -1420,14 +1604,12 @@ export async function deepReadPageAndImages(
     candidates.sort((a, b) => b.score - a.score);
     const bestImage = candidates[0];
 
-    // 2. Extract readable article body text
     const bodyOnly = html
       .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
       .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
       .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, ' ')
       .replace(/<(nav|footer|header|aside|svg|form)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
 
-    // Prefer <article> or <main> if present
     const mainMatch =
       bodyOnly.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i) ||
       bodyOnly.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i);
@@ -1459,10 +1641,6 @@ export async function deepReadPageAndImages(
   }
 }
 
-/**
- * High-throughput batch page reader via TinyFetch (up to 10 SSRF-safe public URLs per batch).
- * Returns cleaned full-page excerpts for JS-rendered or bot-protected sites that direct HTML fetch cannot parse.
- */
 export async function batchFetchPagesViaTinyFetch(
   rawUrls: string[],
   signal?: AbortSignal,
@@ -1512,7 +1690,7 @@ export async function batchFetchPagesViaTinyFetch(
         });
       }
     } catch {
-      // Fall back silently to direct HTML reader
+
     }
   }
 
@@ -1619,7 +1797,7 @@ export async function executeUrlExtract(params: {
         }
       }
     } catch {
-      // Fall through seamlessly to Gemini urlContext fallback
+
     }
   }
 

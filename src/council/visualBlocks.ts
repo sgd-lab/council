@@ -422,7 +422,7 @@ export function parseMermaidBlock(rawCode: string): {
     if (DANGEROUS_MERMAID_LINE.test(trimmed)) {
       continue;
     }
-    // Strip arbitrary %%{init:...}%% theme overrides so our strict Swiss palette stays consistent & safe
+
     if (/^%%\{[\s\S]*\}%%$/.test(trimmed)) {
       continue;
     }
@@ -520,10 +520,6 @@ export interface ComputedDiagramLayout {
   layerHeaders: LayoutLayerHeader[];
 }
 
-/**
- * Deterministic layered DAG layout engine.
- * Guarantees non-overlapping Swiss-grid node geometry and clean cubic Bezier edge routing.
- */
 export function computeDiagramLayout(spec: CouncilDiagramSpec): ComputedDiagramLayout {
   const direction = spec.direction ?? 'LR';
   const nodeWidth = direction === 'LR' ? 186 : 210;
@@ -533,7 +529,6 @@ export function computeDiagramLayout(spec: CouncilDiagramSpec): ComputedDiagramL
   const padX = 28;
   const padY = 44;
 
-  // 1. Compute topological layer per node (respecting explicit node.layer if provided)
   const inDegree = new Map<string, number>();
   const outgoing = new Map<string, string[]>();
   for (const n of spec.nodes) {
@@ -557,7 +552,7 @@ export function computeDiagramLayout(spec: CouncilDiagramSpec): ComputedDiagramL
       computedLayer.set(n.id, remap.get(n.layer as number) ?? 0);
     }
   } else {
-    // Kahn's topological longest-path layering with cycle safety
+
     const queue: string[] = [];
     const remainingIn = new Map(inDegree);
     for (const n of spec.nodes) {
@@ -587,7 +582,7 @@ export function computeDiagramLayout(spec: CouncilDiagramSpec): ComputedDiagramL
         }
       }
     }
-    // Assign any unvisited cycle nodes cleanly
+
     for (const n of spec.nodes) {
       if (!computedLayer.has(n.id)) {
         computedLayer.set(n.id, n.layer ?? 1);
@@ -595,7 +590,6 @@ export function computeDiagramLayout(spec: CouncilDiagramSpec): ComputedDiagramL
     }
   }
 
-  // Group nodes into ordered layers
   const layersMap = new Map<number, CouncilDiagramNode[]>();
   for (const n of spec.nodes) {
     const l = computedLayer.get(n.id) ?? 0;
@@ -690,7 +684,6 @@ export function computeDiagramLayout(spec: CouncilDiagramSpec): ComputedDiagramL
     });
   }
 
-  // Compute edges with smooth cubic Bezier curves
   const layoutEdges: LayoutEdge[] = [];
   for (const edge of spec.edges) {
     const src = nodeById.get(edge.from);
@@ -706,7 +699,7 @@ export function computeDiagramLayout(spec: CouncilDiagramSpec): ComputedDiagramL
       const dx = Math.max(36, Math.abs(x2 - x1) * 0.45);
       const c1x = forward ? x1 + dx : x1 - dx;
       const c2x = forward ? x2 - dx : x2 + dx;
-      // If same layer or feedback edge, arc smoothly
+
       const sameCol = src.layer === dst.layer;
       const path = sameCol
         ? `M ${src.x + src.width} ${y1} C ${src.x + src.width + 44} ${y1}, ${dst.x + dst.width + 44} ${y2}, ${dst.x + dst.width} ${y2}`
@@ -751,11 +744,6 @@ export function computeDiagramLayout(spec: CouncilDiagramSpec): ComputedDiagramL
   };
 }
 
-/**
- * Strips any malformed or ungrounded `council-visual`, `council-chart`, `council-diagram`,
- * `council-figure`, or legacy `mermaid` fenced blocks from model-generated Markdown so broken
- * or hallucinated visuals never reach the UI.
- */
 export function sanitizeVisualBlocksInMarkdown(
   markdown: string,
   validEvidenceIds: Set<string>,
@@ -832,7 +820,7 @@ export function sanitizeVisualBlocksInMarkdown(
     }
 
     if (blockType === 'mermaid') {
-      // Mermaid has been replaced by the multi-engine visualization subsystem (React Flow + ELK, Markmap, etc.)
+
       droppedBlocks += 1;
       return '';
     }

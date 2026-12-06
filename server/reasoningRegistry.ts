@@ -291,7 +291,6 @@ function ensureLiveCacheLoaded(): SnapshotIndex | null {
       return liveCacheIndex;
     }
   } catch {
-    // ignore corrupt cache
   }
   return null;
 }
@@ -309,7 +308,6 @@ function ensureSnapshotLoaded(): SnapshotIndex | null {
       return snapshotIndex;
     }
   } catch {
-    // ignore corrupt snapshot
   }
   return null;
 }
@@ -433,7 +431,6 @@ export function normalizeModelIdCandidates(modelId: string): string[] {
   if (!initial) return [];
   add(initial);
 
-  // Strip aggregator/provider prefixes iteratively (e.g. crowllm:deepseek/deepseek-r1:free)
   let stripped = initial;
   for (let i = 0; i < 3; i++) {
     const next = stripped.replace(AGGREGATOR_PREFIX_RE, '');
@@ -442,26 +439,22 @@ export function normalizeModelIdCandidates(modelId: string): string[] {
     add(stripped);
   }
 
-  // Strip variant suffixes (:free, :thinking, :exacto, etc.)
   const currentSnapshot = [...candidates];
   for (const c of currentSnapshot) {
     const noVariant = c.replace(VARIANT_SUFFIX_RE, '');
     if (noVariant !== c) {
       add(noVariant);
-      // Also strip prefix again if needed
       const noPrefixVariant = noVariant.replace(AGGREGATOR_PREFIX_RE, '');
       add(noPrefixVariant);
     }
   }
 
-  // Strip date suffixes (-20260514, -2025-04-14)
   const afterVariant = [...candidates];
   for (const c of afterVariant) {
     const noDate = c.replace(DATE_SUFFIX_RE, '');
     if (noDate !== c) {
       add(noDate);
     }
-    // Handle short MMDD suffix on known families (e.g. deepseek-r1-0528 -> deepseek-r1)
     const noShortDate = c.replace(/-\d{4}$/, '');
     if (noShortDate !== c && noShortDate.length >= 6) {
       add(noShortDate);
@@ -513,9 +506,7 @@ export function parseReasoningOptionsField(
     };
   }
 
-  // Explicit array form
   if (Array.isArray(reasoningOptions)) {
-    // CRITICAL: explicit empty array [] with reasoning: true means FIXED thinking, NOT missing!
     if (reasoningOptions.length === 0) {
       if (reasoningFlag === true) {
         return {
@@ -563,7 +554,6 @@ export function parseReasoningOptionsField(
     };
   }
 
-  // Structured object form: { type: 'effort' | 'toggle' | 'fixed' | 'none', values?: string[], levels?: string[], default?: string }
   if (reasoningOptions && typeof reasoningOptions === 'object') {
     const obj = reasoningOptions as Record<string, unknown>;
     const rawType = typeof obj.type === 'string' ? obj.type.trim().toLowerCase() : '';
@@ -613,7 +603,6 @@ export function parseReasoningOptionsField(
     }
   }
 
-  // reasoning: true with missing/undefined reasoning_options
   if (reasoningFlag === true && reasoningOptions === undefined) {
     const p = providerId.trim().toLowerCase();
     if (EFFORT_CAPABLE_PROVIDERS.has(p)) {
@@ -643,7 +632,6 @@ function parseProviderApiReasoning(
 ): ReasoningSupport | null {
   if (!rawProviderMeta || typeof rawProviderMeta !== 'object') return null;
 
-  // 1. Explicit reasoning_options on provider metadata
   if ('reasoning_options' in rawProviderMeta && rawProviderMeta.reasoning_options !== undefined) {
     const parsed = parseReasoningOptionsField(
       rawProviderMeta.reasoning_options,
@@ -654,7 +642,6 @@ function parseProviderApiReasoning(
     if (parsed) return parsed;
   }
 
-  // 2. Explicit thinking_levels / supportedThinkingLevels / reasoning_effort array
   const explicitArray =
     (Array.isArray(rawProviderMeta.thinking_levels) && rawProviderMeta.thinking_levels) ||
     (Array.isArray(rawProviderMeta.supportedThinkingLevels) &&
@@ -684,7 +671,6 @@ function parseProviderApiReasoning(
     }
   }
 
-  // 3. supported_parameters (OpenRouter / Coarena / CrowLLM / OpenAI-compatible schema)
   if (Array.isArray(rawProviderMeta.supported_parameters)) {
     const params = rawProviderMeta.supported_parameters
       .filter((p): p is string => typeof p === 'string')
@@ -718,7 +704,6 @@ function parseProviderApiReasoning(
     }
   }
 
-  // 4. capabilities object
   if (rawProviderMeta.capabilities && typeof rawProviderMeta.capabilities === 'object') {
     const caps = rawProviderMeta.capabilities as Record<string, unknown>;
     if (caps.reasoning === false || caps.thinking === false) {
@@ -753,7 +738,6 @@ function parseProviderApiReasoning(
     }
   }
 
-  // 5. Direct reasoning boolean or object
   if (typeof rawProviderMeta.reasoning === 'boolean') {
     if (rawProviderMeta.reasoning === false) {
       return {
@@ -783,7 +767,6 @@ function lookupInIndex(
   if (providerAliases[0] === 'gemini') providerAliases.push('google');
   if (providerAliases[0] === 'xai') providerAliases.push('x-ai');
 
-  // 1. Direct (provider, model) match
   for (const p of providerAliases) {
     for (const c of candidates) {
       const hit = index.byProviderAndModel.get(`${p}::${c}`);
@@ -791,13 +774,11 @@ function lookupInIndex(
     }
   }
 
-  // 2. Cross-provider model ID match
   for (const c of candidates) {
     const hit = index.byModelId.get(c);
     if (hit) return hit;
   }
 
-  // 3. Canonical model ID match
   for (const c of candidates) {
     const hit = index.byCanonicalId.get(c);
     if (hit) return hit;
@@ -845,7 +826,6 @@ function resolveUserOverride(override: ReasoningOverrideEntry): ReasoningSupport
       source: 'user_override',
     };
   }
-  // effort
   const levels =
     override.levels && override.levels.length > 0
       ? normalizeEffortList(override.levels)
@@ -862,22 +842,27 @@ function resolveUserOverride(override: ReasoningOverrideEntry): ReasoningSupport
 export function resolveReasoningSupport(input: ResolveReasoningSupportInput): ReasoningSupport {
   const { providerId, modelId, rawProviderMeta } = input;
 
-  // Step 1: User override (explicit arg or persisted override)
   const effectiveOverride = input.userOverride ?? getReasoningOverride(modelId);
   if (effectiveOverride && effectiveOverride.mode !== 'auto') {
     const fromOverride = resolveUserOverride(effectiveOverride);
     if (fromOverride) return fromOverride;
   }
 
-  // Step 2: Provider API metadata signals
   const fromProviderApi = parseProviderApiReasoning(rawProviderMeta, providerId);
   if (fromProviderApi) return fromProviderApi;
 
   const candidates = normalizeModelIdCandidates(modelId);
 
-  // Step 3a: Live models.dev cache (prefer when it has explicit reasoning_options or reasoning: false)
+  const overlayHit = lookupLocalOverlay(candidates);
+  if (overlayHit) {
+    return {
+      ...overlayHit,
+      levels: [...overlayHit.levels],
+      source: 'snapshot',
+    };
+  }
+
   const liveIndex = ensureLiveCacheLoaded();
-  let liveFallbackWithoutOptions: ReasoningSupport | null = null;
   if (liveIndex) {
     const liveHit = lookupInIndex(liveIndex, providerId, candidates);
     if (liveHit) {
@@ -888,30 +873,11 @@ export function resolveReasoningSupport(input: ResolveReasoningSupportInput): Re
         providerId,
       );
       if (parsed) {
-        if (hasExplicitReasoningOptions(liveHit) || liveHit.reasoning === false) {
-          return parsed;
-        }
-        liveFallbackWithoutOptions = parsed;
+        return parsed;
       }
     }
   }
 
-  // Step 3b: Day-0 LOCAL_REASONING_OVERLAY (protects brand-new models & known fixed-thinking quirks)
-  const overlayHit = lookupLocalOverlay(candidates);
-  if (overlayHit) {
-    return {
-      ...overlayHit,
-      levels: [...overlayHit.levels],
-      source: 'snapshot',
-    };
-  }
-
-  // If live models.dev matched with reasoning: true (no explicit options) and overlay didn't specialize it
-  if (liveFallbackWithoutOptions) {
-    return liveFallbackWithoutOptions;
-  }
-
-  // Step 3c: Checked-in offline snapshot fallback
   const snapIndex = ensureSnapshotLoaded();
   if (snapIndex) {
     const snapHit = lookupInIndex(snapIndex, providerId, candidates);
@@ -926,7 +892,6 @@ export function resolveReasoningSupport(input: ResolveReasoningSupportInput): Re
     }
   }
 
-  // Step 4: Safe fallback
   return {
     supported: false,
     mode: 'none',
@@ -936,7 +901,6 @@ export function resolveReasoningSupport(input: ResolveReasoningSupportInput): Re
   };
 }
 
-// Per-model reasoning overrides persistence
 interface OverridesFileSchema {
   version: number;
   overrides: Record<string, ReasoningOverrideEntry>;
@@ -950,7 +914,6 @@ export function loadReasoningOverrides(filePath = getOverridesPath()): Record<st
       return { ...parsed.overrides };
     }
   } catch {
-    // ignore corrupt overrides file
   }
   return {};
 }

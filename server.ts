@@ -80,6 +80,7 @@ import {
   syncLlmRatePoliciesFromStore,
   testApiKeyConnection,
 } from './server/llmProviderClient';
+import { flushAllPendingSaves } from './server/workspaceStore';
 import { isSafeExternalUrl, isValidPublicDomain } from './src/council/protocol';
 import { installCoarenaResilientFetch } from './server/coarenaFetchInterceptor';
 import { routedContinueChatResearch, routedStartChatResearch } from './server/councilRouter';
@@ -100,7 +101,7 @@ async function startServer() {
   installCoarenaResilientFetch();
   syncLlmRatePoliciesFromStore();
   initCouncilEngine();
-  // Warm live models.dev reasoning metadata & model catalog asynchronously without blocking boot
+
   void syncModelsDevCache(false)
     .then(() => {
       rebuildCachedModelCatalog();
@@ -111,12 +112,10 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
 
-  // Health & Provider Mesh routes
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, timestamp: new Date().toISOString() });
   });
 
-  // SSRF-safe public site favicon proxy for grounded source citations
   app.get('/api/favicon', async (req, res) => {
     const rawDomain = String(req.query.domain ?? '').trim().toLowerCase().replace(/^www\./, '');
     if (!isValidPublicDomain(rawDomain)) {
@@ -165,7 +164,6 @@ async function startServer() {
           });
           if (!upstream.ok) continue;
 
-          // Verify final redirected URL is still on a public host
           if (upstream.url) {
             try {
               const finalHost = new URL(upstream.url).hostname;
@@ -181,7 +179,6 @@ async function startServer() {
           const buf = Buffer.from(await upstream.arrayBuffer());
           if (buf.length < 40 || buf.length > 200_000) continue;
 
-          // Sniff valid raster/ICO magic bytes (PNG, ICO, JPEG, GIF, WEBP) to avoid HTML error pages
           const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
           const isIco = buf[0] === 0x00 && buf[1] === 0x00 && (buf[2] === 0x01 || buf[2] === 0x02) && buf[3] === 0x00;
           const isJpg = buf[0] === 0xff && buf[1] === 0xd8;
@@ -210,7 +207,7 @@ async function startServer() {
           res.send(buf);
           return;
         } catch {
-          // Try next favicon source
+
         } finally {
           clearTimeout(timer);
         }
@@ -221,7 +218,6 @@ async function startServer() {
     }
   });
 
-  // SSRF-safe raster image proxy for extracted source figures inside reports
   app.get('/api/media', async (req, res) => {
     const rawUrl = String(req.query.url ?? '').trim();
     if (!rawUrl || !isSafeExternalUrl(rawUrl)) {
@@ -532,7 +528,6 @@ async function startServer() {
     }
   });
 
-  // Chat-first multi-topic research launch
   app.post('/api/chat/research', (req, res) => {
     try {
       const prompt = String(req.body?.prompt ?? '').trim();
@@ -563,7 +558,6 @@ async function startServer() {
     }
   });
 
-  // Council Sessions CRUD
   app.get('/api/councils', (_req, res) => {
     res.json({ councils: getAllCouncilSummaries() });
   });
@@ -606,7 +600,6 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Real-time Server-Sent Events stream
   app.get('/api/councils/:id/stream', (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
@@ -637,7 +630,6 @@ async function startServer() {
     });
   });
 
-  // Board posting & Overview feedback relay
   app.post('/api/councils/:id/messages', (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
@@ -671,7 +663,6 @@ async function startServer() {
     }
   });
 
-  // Piece management (add, kill, model switch, trigger turn)
   app.post('/api/councils/:id/pieces', (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
@@ -736,7 +727,6 @@ async function startServer() {
     res.json({ ok: true, triggered: req.params.name });
   });
 
-  // Channels management
   app.post('/api/councils/:id/channels', (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
@@ -756,7 +746,6 @@ async function startServer() {
     }
   });
 
-  // Stall Monitor manual tick
   app.post('/api/councils/:id/monitor/tick', (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
@@ -767,7 +756,6 @@ async function startServer() {
     res.json(result);
   });
 
-  // Provider routing policy per council
   app.put('/api/councils/:id/provider-policy', (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
@@ -783,7 +771,6 @@ async function startServer() {
     res.json({ providerPolicy: updated.providerPolicy });
   });
 
-  // Follow-up chat on an existing council
   app.post('/api/councils/:id/chat', (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
@@ -815,7 +802,6 @@ async function startServer() {
     }
   });
 
-  // Stop an active research pipeline immediately
   app.post('/api/councils/:id/stop', (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
@@ -826,7 +812,6 @@ async function startServer() {
     res.json(updated);
   });
 
-  // Edit a sent user message and re-run from that point
   app.post('/api/councils/:id/chat/:messageId/edit', (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
@@ -858,7 +843,6 @@ async function startServer() {
     }
   });
 
-  // Retry a user or assistant message cleanly
   app.post('/api/councils/:id/chat/:messageId/retry', (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
@@ -888,7 +872,6 @@ async function startServer() {
     }
   });
 
-  // Save user-edited Markdown report
   app.put('/api/councils/:id/report', (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
@@ -904,7 +887,6 @@ async function startServer() {
     res.json({ report: updated.report, title: updated.title });
   });
 
-  // Update council model & thinking settings
   app.put('/api/councils/:id/settings', (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
@@ -922,7 +904,6 @@ async function startServer() {
     });
   });
 
-  // Scholarly Export: Markdown (.md), BibTeX (.bib), LaTeX (.tex), or Evidence Matrix (.csv)
   app.get('/api/councils/:id/export', (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
@@ -938,7 +919,6 @@ async function startServer() {
     res.send(exported.content);
   });
 
-  // Method 3: Anara-Style Structured Evidence Extraction Matrix
   app.post('/api/councils/:id/matrix/extract', async (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
@@ -960,7 +940,6 @@ async function startServer() {
     }
   });
 
-  // Method 3: Live "+ Add Column" across all sources in the Evidence Extraction Matrix
   app.post('/api/councils/:id/matrix/column', async (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
@@ -987,7 +966,6 @@ async function startServer() {
     }
   });
 
-  // Method 4: Stanford STORM Multi-Perspective Peer-Review Roundtable
   app.post('/api/councils/:id/storm/run', async (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
@@ -1009,9 +987,6 @@ async function startServer() {
     }
   });
 
-  // -------------------------------------------------------------------------
-  // Knowledge Vault (Multimodal OCR + Semantic Vector RAG) Routes
-  // -------------------------------------------------------------------------
   const vaultUpload = multer({
     storage: multer.memoryStorage(),
     limits: {
@@ -1077,7 +1052,6 @@ async function startServer() {
       const documents = [];
       const errors: Array<{ filename: string; error: string }> = [];
 
-      // Process up to 3 files concurrently for fast multi-document ingestion
       const concurrency = 3;
       for (let i = 0; i < files.length; i += concurrency) {
         const batch = files.slice(i, i + concurrency);
@@ -1232,9 +1206,6 @@ async function startServer() {
     }
   });
 
-  // -------------------------------------------------------------------------
-  // Enhanced Council Orchestration Controls (Wake All & Adversarial Audit)
-  // -------------------------------------------------------------------------
   app.post('/api/councils/:id/orchestrate/wake-all', async (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
@@ -1284,7 +1255,6 @@ async function startServer() {
     }
   });
 
-  // Mount Vite dev middleware or serve static dist/ in production
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
     const vite = await createViteServer({
@@ -1300,9 +1270,30 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`/council server listening on http://localhost:${PORT}`);
   });
+
+  let shuttingDown = false;
+  const gracefulShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    try {
+      const flushed = flushAllPendingSaves();
+      if (flushed > 0) {
+        console.log(`/council flushed ${flushed} pending workspace save(s) on ${signal}.`);
+      }
+    } catch (err) {
+      console.error('Error flushing pending workspace saves:', err);
+    }
+    httpServer.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 3000).unref();
+  };
+
+  process.once('SIGINT', () => gracefulShutdown('SIGINT'));
+  process.once('SIGTERM', () => gracefulShutdown('SIGTERM'));
 }
 
 startServer().catch((err) => {

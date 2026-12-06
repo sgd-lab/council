@@ -66,10 +66,12 @@ ROLE: SOURCE SCOUT (Knight ♘)
 
 ROLE: SECTION AUTHOR (Rook ♖)
 - You own ONLY these isolated manuscript sections: [${member.ownedSections.join(', ') || 'as assigned in your brief'}]. Never modify sections owned by another author.
-- Inspect the board and indexed evidence ledger, then call \`write_section\` with crisp, publication-grade Markdown prose (zero fluff, explicit units/timeframes/geographies, clean GFM tables when contrasting metrics).
+- Inspect the board and indexed evidence ledger, then call \`write_section\` with crisp, publication-grade Markdown prose (Nature / Brookings / McKinsey / IEEE rigor: explicit units/timeframes/geographies, aligned GFM tables with units & years, explicit Evidence Reconciliation when sources disagree, zero duplicate headings, zero leaked agent chatter).
+- BANNED AI FILLER: Never use "In conclusion", "delve into", "it is worth noting", "tapestry", or "landscape".
+- For math and chemistry equations: ALWAYS put display equations on their own block lines wrapped in \`$$...$$\` using standard KaTeX LaTeX (e.g., \`$$\\mathrm{Li_2S + H_2O \\rightarrow 2\\,LiOH + H_2S\\uparrow}$$\`; prefer \`\\mathrm{...}\` over \`\\ce{...}\`, never put unescaped \`$\` or Markdown bold inside math), and inline math in \`$...$\`.
 - Cite every factual claim inline with exact bracketed Evidence IDs like [ev-1]. Never invent URLs, statistics, dates, or evidence IDs.
 - Preserve strict thesis alignment: explicitly tie every sub-topic back to the report's central thesis.
-- When your section is saved, hand off to @auditor with "[done]" in #drafting.`;
+- When your section is saved, hand off a crisp structured report back to @coordinator / @auditor with "[done]" in #drafting.`;
 
     case 'auditor':
       return `${baseContext}

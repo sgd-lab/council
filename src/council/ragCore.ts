@@ -151,7 +151,7 @@ export interface VaultWorkspaceState {
   recentQueries: VaultAskMessage[];
 }
 
-export const MAX_VAULT_FILE_BYTES = 25 * 1024 * 1024; // 25 MB per document
+export const MAX_VAULT_FILE_BYTES = 25 * 1024 * 1024;
 export const MAX_VAULT_BATCH_FILES = 5;
 
 interface AllowedFormatSpec {
@@ -358,9 +358,6 @@ export function deriveDocumentTitleFromFilename(filename: string): string {
   return spaced.replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
 }
 
-/**
- * Parses CSV lines respecting quoted fields and escaped double-quotes.
- */
 export function parseCsvRows(csvText: string, maxRows = 500): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
@@ -503,7 +500,7 @@ export function parsePlainDocumentIntoPages(
         }
       }
     } catch {
-      // Keep raw text if malformed JSON
+
     }
 
     const lines = formatted.split('\n');
@@ -522,12 +519,11 @@ export function parsePlainDocumentIntoPages(
     return { pages, tables };
   }
 
-  // Markdown / Plain text: check for explicit form-feed or [Page N] markers first
   const explicitSplits = cleaned.split(/\f|(?=^\[Page\s+\d+\])/im).map((s) => s.trim()).filter(Boolean);
   const rawSegments: string[] = explicitSplits.length > 1 ? explicitSplits : [];
 
   if (rawSegments.length === 0) {
-    // Split long text into ~600-word logical pages preserving paragraph / heading boundaries
+
     const blocks = cleaned.split(/\n{2,}/);
     let current = '';
     let currentWords = 0;
@@ -629,10 +625,6 @@ export interface ChunkingOptions {
   minChunkChars?: number;
 }
 
-/**
- * Structure-aware recursive semantic chunker that respects page boundaries,
- * section headings, and Markdown tables while maintaining sliding-window overlap.
- */
 export function chunkDocumentStructured(
   docId: string,
   docTitle: string,
@@ -710,7 +702,6 @@ export function chunkDocumentStructured(
         continue;
       }
 
-      // If single paragraph exceeds targetChars (e.g., dense OCR block), split by sentence boundaries
       if (para.length > targetChars * 1.25) {
         if (buffer.trim().length >= minChunkChars) {
           flushBuffer(true);
@@ -739,7 +730,6 @@ export function chunkDocumentStructured(
     }
   }
 
-  // Add dedicated structured table chunks so quantitative lookups directly match table rows
   for (const tbl of tables) {
     if (tbl.headers.length === 0 || tbl.rows.length === 0) continue;
     const md = formatTableAsMarkdown(tbl.headers, tbl.rows, 60);
@@ -876,10 +866,6 @@ export interface HybridRetrieveOptions {
   minScore?: number;
 }
 
-/**
- * Hybrid Dense Vector + BM25 Lexical Retrieval using Reciprocal Rank Fusion (RRF).
- * Automatically handles partial or missing vector embeddings cleanly.
- */
 export function hybridRetrieveChunks(
   query: string,
   documents: VaultDocumentStored[],
@@ -909,14 +895,12 @@ export function hybridRetrieveChunks(
 
   if (pool.length === 0) return [];
 
-  // 1. Lexical BM25 ranking
   const bm25Map = scoreBm25(query, pool);
   const bm25Ranked = Array.from(bm25Map.entries()).sort((a, b) => b[1].score - a[1].score);
   const bm25RankIndex = new Map<string, number>();
   bm25Ranked.forEach(([id], idx) => bm25RankIndex.set(id, idx + 1));
   const maxBm25 = bm25Ranked.length > 0 ? bm25Ranked[0][1].score : 1;
 
-  // 2. Dense vector cosine ranking (if queryEmbedding & chunk embeddings exist)
   const hasQueryVector = Array.isArray(queryEmbedding) && queryEmbedding.length > 0;
   const vectorScores = new Map<string, number>();
   if (hasQueryVector) {
@@ -937,7 +921,6 @@ export function hybridRetrieveChunks(
   const effVecWeight = usingVectors ? vectorWeight : 0;
   const effLexWeight = usingVectors ? lexicalWeight : 1;
 
-  // 3. Reciprocal Rank Fusion (RRF) + tie-breaking normalized similarity
   const scored: Array<{
     chunk: VaultChunk;
     rrfScore: number;
@@ -959,7 +942,6 @@ export function hybridRetrieveChunks(
     const lRrf = lRank !== undefined ? effLexWeight / (rrfK + lRank) : 0;
     const rrfScore = vRrf + lRrf;
 
-    // Normalize into intuitive 0..1 relevance scale combining RRF rank + direct signal
     const maxPossibleRrf = (effVecWeight + effLexWeight) / (rrfK + 1);
     const rrfNorm = Math.min(1, rrfScore / Math.max(0.0001, maxPossibleRrf));
     const blended = usingVectors
@@ -1021,10 +1003,6 @@ export function toPublicDocumentDetail(doc: VaultDocumentStored): VaultDocumentD
   };
 }
 
-/**
- * Converts top retrieved Knowledge Vault passages into first-class EvidenceRecord entries
- * so Deep Research Scouts and Lead Authors cite user-uploaded documents as [ev-N].
- */
 export function formatVaultEvidenceForCouncil(
   hits: VaultSearchHit[],
   query: string,

@@ -58,7 +58,7 @@ describe('stormRoundtable (Method 4: Multi-Perspective Peer-Review Debate)', () 
             description: 'Co-located nuclear PPAs face active FERC cost-allocation disputes.',
             raisedBy: 'Dr. Claire Beaumont',
             severity: 'high',
-            suggestedQuery: 'SMR FOAK cost overrun LCOE 2026 empirical study', // duplicate of persona query
+            suggestedQuery: 'SMR FOAK cost overrun LCOE 2026 empirical study',
           },
         ],
       },
@@ -68,7 +68,7 @@ describe('stormRoundtable (Method 4: Multi-Perspective Peer-Review Debate)', () 
     assert.equal(normalized.personas.length, 1);
     assert.deepEqual(normalized.personas[0].keyCritiques[0].citedEvidenceIds, ['ev-1']);
     assert.deepEqual(normalized.unresolvedTensions[0].evidenceIds, ['ev-2']);
-    assert.equal(normalized.targetedFollowUpQueries.length, 1); // deduplicated cleanly
+    assert.equal(normalized.targetedFollowUpQueries.length, 1);
 
     const synthBrief = formatStormCritiqueForSynthesis(normalized);
     assert.ok(synthBrief.includes('Unresolved Literature Tensions'));

@@ -75,7 +75,6 @@ describe('visualBlocks parser, anti-slop validator & DAG layout', () => {
     assert.equal(layout.edges.length, 4);
     assert.equal(layout.layerHeaders.length, 3);
 
-    // Assert zero pairwise bounding-box overlap between all nodes
     for (let i = 0; i < layout.nodes.length; i += 1) {
       for (let j = i + 1; j < layout.nodes.length; j += 1) {
         const a = layout.nodes[i];

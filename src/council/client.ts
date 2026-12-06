@@ -387,8 +387,6 @@ export class CouncilClient {
     });
   }
 
-  // --- Knowledge Vault (RAG & Multimodal OCR) ---
-
   getVault(councilId: string): Promise<import('./ragCore').VaultWorkspaceState> {
     return this.request(`/api/councils/${encodeURIComponent(councilId)}/vault`);
   }
@@ -482,8 +480,6 @@ export class CouncilClient {
       body: JSON.stringify(body),
     });
   }
-
-  // --- Enhanced Council Orchestration Controls ---
 
   wakeAllPieces(
     councilId: string,

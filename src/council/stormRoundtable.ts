@@ -12,10 +12,6 @@ export interface StormPersonaBlueprint {
   mandate: string;
 }
 
-/**
- * Deterministically selects 3 domain-calibrated expert critic personas for Stanford STORM
- * multi-perspective peer-review debate across scientific, mathematical, biomedical, and policy domains.
- */
 export function selectStormPersonasForTopic(
   topic: string,
   branches: Array<Pick<ResearchTopicBranch, 'topic' | 'subtopics'>> = [],
@@ -113,10 +109,6 @@ export function selectStormPersonasForTopic(
   ];
 }
 
-/**
- * Validates and normalizes raw LLM STORM roundtable output, ensuring all cited evidence IDs exist
- * and deduplicating follow-up search queries.
- */
 export function normalizeStormRoundtable(
   raw: {
     focusPrompt?: string;
@@ -245,10 +237,6 @@ export function normalizeStormRoundtable(
   };
 }
 
-/**
- * Formats STORM peer-review findings into a concise adversarial brief for the Chief Editor
- * and Specialist Chapter Authors so blind spots & unresolved tensions are directly addressed.
- */
 export function formatStormCritiqueForSynthesis(roundtable?: StormRoundtableData | null): string {
   if (!roundtable || roundtable.personas.length === 0) return '';
   const lines: string[] = [

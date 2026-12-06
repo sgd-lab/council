@@ -31,7 +31,7 @@ import { atomicWriteFile, getCouncilDir, resolveSafeChildPath } from './workspac
 const OCR_MODEL = 'gemini-4-hydrogen';
 const OCR_MODEL_CHAIN = [OCR_MODEL, 'gemini-3.1-flash-lite', 'gemini-2.5-flash'] as const;
 const EMBEDDING_MODEL = 'gemini-embedding-2';
-const INLINE_DATA_MAX_BYTES = 18 * 1024 * 1024; // 18 MB inline threshold; larger files use Files API
+const INLINE_DATA_MAX_BYTES = 18 * 1024 * 1024;
 
 function isQuotaOrTransientError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err ?? '');
@@ -303,7 +303,7 @@ function loadVaultIndex(councilId: string): PersistedVaultIndex {
         };
       }
     } catch {
-      // Fall through to fresh index if corrupted
+
     }
   }
 
@@ -357,10 +357,6 @@ export function deleteVaultDocument(councilId: string, docId: string): boolean {
   return true;
 }
 
-/**
- * Generate dense semantic embeddings using gemini-embedding-2 in clean batches.
- * Gracefully returns null vectors if GEMINI_API_KEY is missing or an embedding batch fails.
- */
 async function embedTextsWithGemini(texts: string[]): Promise<Array<number[] | undefined>> {
   if (texts.length === 0 || !isProviderConfigured('google_search')) {
     return texts.map(() => undefined);
@@ -642,7 +638,7 @@ async function analyzeBinaryDocumentWithGemini(
       try {
         await ai.files.delete({ name: uploadedFileName });
       } catch {
-        // Ignore cleanup failure
+
       }
     }
   }
@@ -806,10 +802,8 @@ export async function ingestUploadedDocument(
     };
   }
 
-  // Structure-aware semantic chunking
   const chunks = chunkDocumentStructured(docId, extraction.title, extraction.pages, extraction.tables);
 
-  // Dense semantic vector embeddings via gemini-embedding-2
   const vectors = await embedTextsWithGemini(
     chunks.map((c) => `${c.docTitle} | ${c.sectionHeading}\n${c.text}`),
   );
@@ -884,10 +878,6 @@ export async function ingestPastedDocument(
   });
 }
 
-/**
- * Ensures any unembedded chunks in the scoped documents get embedded lazily when Gemini is available
- * (e.g., seeded primary documents on first semantic search).
- */
 async function ensureEmbeddingsUpToDate(
   index: PersistedVaultIndex,
   scopedDocIds?: string[],
@@ -912,7 +902,6 @@ async function ensureEmbeddingsUpToDate(
 
   if (missing.length === 0) return;
 
-  // Embed up to 36 missing chunks per request to stay snappy
   const batch = missing.slice(0, 36);
   const vectors = await embedTextsWithGemini(batch.map((m) => m.text));
   let updatedAny = false;
@@ -980,9 +969,6 @@ export async function askVaultQuestion(
   if (!question) {
     throw new Error('Please enter a research question to ask the Knowledge Vault.');
   }
-  if (!isProviderConfigured('google_search')) {
-    throw new Error('GEMINI_API_KEY is not configured on the server. Add it in Settings > Secrets to run grounded RAG synthesis.');
-  }
 
   const index = loadVaultIndex(councilId);
   if (index.documents.length === 0) {
@@ -1010,7 +996,6 @@ export async function askVaultQuestion(
     ].join('\n');
   });
 
-  const ai = getGeminiClient();
   let parsed: {
     answer?: string;
     groundingSummary?: string;
@@ -1018,63 +1003,7 @@ export async function askVaultQuestion(
   } = {};
   let modelUsed: string = OCR_MODEL;
 
-  try {
-    const result = await generateContentWithFallback(ai, {
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              text: [
-                `You are a deep-research RAG synthesis analyst. Answer the researcher's question strictly using the retrieved document passages below.`,
-                `Rules:`,
-                `- Cite EVERY factual claim, metric, date, or comparison inline using its exact bracketed key like [C1], [C2], or [C1][C3].`,
-                `- Never invent statistics or facts not present in the retrieved passages. If part of the question is not answered by the uploaded documents, state that explicitly.`,
-                `- Use concise, structured Markdown (short paragraphs, bold lead-ins, or a compact Markdown table when comparing figures).`,
-                `- Return strictly valid JSON matching the schema.`,
-                `\nRESEARCHER QUESTION:\n${question}`,
-                `\nRETRIEVED KNOWLEDGE VAULT PASSAGES:\n${contextBlocks.join('\n\n---\n\n')}`,
-              ].join('\n'),
-            },
-          ],
-        },
-      ],
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            answer: {
-              type: Type.STRING,
-              description: 'Grounded Markdown answer citing passages inline with [C1], [C2], etc.',
-            },
-            groundingSummary: {
-              type: Type.STRING,
-              description: 'One concise sentence summarizing evidence coverage and any remaining gaps',
-            },
-            usedCitations: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  citationKey: { type: Type.STRING, description: 'Exact key such as C1, C2' },
-                  quote: { type: Type.STRING, description: 'Short verbatim supporting quote from that passage' },
-                },
-                required: ['citationKey', 'quote'],
-              },
-            },
-          },
-          required: ['answer', 'groundingSummary', 'usedCitations'],
-        },
-      },
-    });
-    modelUsed = result.modelUsed;
-    parsed = JSON.parse(result.response.text?.trim() || '{}') as typeof parsed;
-  } catch (err) {
-    if (!isQuotaOrTransientError(err)) {
-      throw err;
-    }
-    // Extractive grounded synthesis fallback when remote LLM quota is temporarily exhausted
+  const buildExtractiveFallback = (reason: string) => {
     modelUsed = 'hybrid-rag-extractive';
     const topCited = hits.slice(0, 4);
     const lines = topCited.map((h, i) => {
@@ -1083,12 +1012,76 @@ export async function askVaultQuestion(
     });
     parsed = {
       answer: `**Direct Evidence Synthesis (Extractive RAG Mode):**\n\n${lines.join('\n\n')}`,
-      groundingSummary: `Synthesized directly from ${topCited.length} top-ranked hybrid vector + BM25 passages while remote Gemini synthesis quota resets.`,
+      groundingSummary: `Synthesized directly from ${topCited.length} top-ranked hybrid passages (${reason}).`,
       usedCitations: topCited.map((h, i) => ({
         citationKey: `C${i + 1}`,
         quote: h.snippet,
       })),
     };
+  };
+
+  if (!isProviderConfigured('google_search')) {
+    buildExtractiveFallback('offline BM25 lexical mode — add GEMINI_API_KEY for neural RAG synthesis');
+  } else {
+    const ai = getGeminiClient();
+    try {
+      const result = await generateContentWithFallback(ai, {
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: [
+                  `You are a deep-research RAG synthesis analyst. Answer the researcher's question strictly using the retrieved document passages below.`,
+                  `Rules:`,
+                  `- Cite EVERY factual claim, metric, date, or comparison inline using its exact bracketed key like [C1], [C2], or [C1][C3].`,
+                  `- Never invent statistics or facts not present in the retrieved passages. If part of the question is not answered by the uploaded documents, state that explicitly.`,
+                  `- Use concise, structured Markdown (short paragraphs, bold lead-ins, or a compact Markdown table when comparing figures).`,
+                  `- Return strictly valid JSON matching the schema.`,
+                  `\nRESEARCHER QUESTION:\n${question}`,
+                  `\nRETRIEVED KNOWLEDGE VAULT PASSAGES:\n${contextBlocks.join('\n\n---\n\n')}`,
+                ].join('\n'),
+              },
+            ],
+          },
+        ],
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              answer: {
+                type: Type.STRING,
+                description: 'Grounded Markdown answer citing passages inline with [C1], [C2], etc.',
+              },
+              groundingSummary: {
+                type: Type.STRING,
+                description: 'One concise sentence summarizing evidence coverage and any remaining gaps',
+              },
+              usedCitations: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    citationKey: { type: Type.STRING, description: 'Exact key such as C1, C2' },
+                    quote: { type: Type.STRING, description: 'Short verbatim supporting quote from that passage' },
+                  },
+                  required: ['citationKey', 'quote'],
+                },
+              },
+            },
+            required: ['answer', 'groundingSummary', 'usedCitations'],
+          },
+        },
+      });
+      modelUsed = result.modelUsed;
+      parsed = JSON.parse(result.response.text?.trim() || '{}') as typeof parsed;
+    } catch (err) {
+      if (!isQuotaOrTransientError(err)) {
+        throw err;
+      }
+      buildExtractiveFallback('remote Gemini synthesis quota temporarily exhausted');
+    }
   }
 
   const answerText = parsed.answer?.trim();
@@ -1116,7 +1109,6 @@ export async function askVaultQuestion(
     });
   }
 
-  // Fallback: detect any inline [C#] keys mentioned in answer that weren't in usedCitations
   const inlineKeys = answerText.match(/\[C\d+\]/g) ?? [];
   for (const raw of inlineKeys) {
     const key = raw.slice(1, -1).toUpperCase();
@@ -1158,11 +1150,6 @@ export async function askVaultQuestion(
   return message;
 }
 
-/**
- * Queries the council's Knowledge Vault during Deep Research runs so uploaded
- * PDFs/XLSX/DOCX/reports become first-class EvidenceRecord entries ([ev-N])
- * cited by Council Scouts and Lead Authors alongside live web sources.
- */
 export async function retrieveVaultEvidenceForCouncil(
   councilId: string,
   queries: string[],

@@ -156,9 +156,6 @@ function mapOpenAlexWorkToPaper(
   };
 }
 
-/**
- * 1. OpenAlex REST API (250M+ scholarly works, free polite pool, zero API key required).
- */
 export async function searchOpenAlex(
   query: string,
   maxResults = 6,
@@ -185,9 +182,6 @@ export async function searchOpenAlex(
     .slice(0, maxResults);
 }
 
-/**
- * 2. arXiv Atom API (Math, Physics, CS, Quantitative Biology/Finance — free, zero API key).
- */
 export async function searchArxiv(
   query: string,
   maxResults = 6,
@@ -215,9 +209,6 @@ export async function searchArxiv(
   return parseArxivAtomXml(xml, maxResults);
 }
 
-/**
- * 3. PubMed / NCBI E-utilities API (Biomedical & life sciences — free, zero API key required).
- */
 export async function searchPubMed(
   query: string,
   maxResults = 6,
@@ -265,7 +256,6 @@ export async function searchPubMed(
     signal,
   );
 
-  // Also fetch abstracts via efetch XML (best-effort)
   const abstractByPmid = new Map<string, string>();
   try {
     const efetchXml = await fetchTextWithTimeout(
@@ -286,7 +276,7 @@ export async function searchPubMed(
       }
     }
   } catch {
-    // Proceed cleanly with summary metadata if efetch times out
+
   }
 
   const results: AcademicPaperResult[] = [];
@@ -329,9 +319,6 @@ export async function searchPubMed(
   return results;
 }
 
-/**
- * 4. Crossref REST API (Authoritative DOI registry, publisher metadata & retraction verification).
- */
 export async function searchCrossref(
   query: string,
   maxResults = 6,
@@ -424,13 +411,6 @@ export async function runAcademicSearchProvider(
   }
 }
 
-/**
- * 1-Hop Citation-Graph Expansion (Method 2 — PaperQA2 / Falcon style):
- * Takes top OpenAlex seed papers and crawls:
- *  - Backward References (seminal foundational works referenced by the seeds)
- *  - Forward Citations ("cited-by" recent 2023–2026 follow-up studies citing the seeds)
- * Deduplicates, filters out retractions, and ranks candidates by relevance + citation impact.
- */
 export async function expandAcademicCitationGraph(params: {
   seedEvidence: Array<EvidenceRecord & { referencedWorkIds?: string[] }>;
   queryTerms: string[];
@@ -453,7 +433,6 @@ export async function expandAcademicCitationGraph(params: {
     signal,
   } = params;
 
-  // Pick top seed papers with an OpenAlex ID (or DOI we can resolve) prioritized by citation count & presence of refs
   const openAlexSeeds = seedEvidence
     .filter((ev) => Boolean(ev.openAlexId) && !ev.isRetracted)
     .sort((a, b) => (b.citationCount ?? 0) - (a.citationCount ?? 0))
@@ -497,7 +476,6 @@ export async function expandAcademicCitationGraph(params: {
       .filter((p): p is AcademicPaperResult => Boolean(p));
   })();
 
-  // Forward citations: newest high-impact papers citing our top 3 seeds
   const forwardPromises = openAlexSeeds.slice(0, 3).map(async (seed) => {
     if (signal?.aborted) return [] as AcademicPaperResult[];
     const url = `https://api.openalex.org/works?filter=cites:${encodeURIComponent(seed.openAlexId!)},is_retracted:false&per-page=6&sort=publication_year:desc,cited_by_count:desc&select=${selectFields}`;
@@ -531,10 +509,6 @@ export async function expandAcademicCitationGraph(params: {
   };
 }
 
-/**
- * Verifies a batch of DOIs against Crossref to enrich missing publication years, citation counts,
- * venues, and detect retracted papers (best-effort, strictly time-bounded).
- */
 export async function verifyEvidenceDoisViaCrossref(
   records: EvidenceRecord[],
   signal?: AbortSignal,

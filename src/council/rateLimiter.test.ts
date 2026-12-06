@@ -10,25 +10,22 @@ describe('ProviderRateScheduler', () => {
     });
 
     const t0 = 1_700_000_000_000;
-    // Exhaust TinyFish's 3-req window
+
     for (let i = 0; i < 3; i += 1) {
       assert.equal(scheduler.canDispatch('tinyfish', t0 + i * 100), true);
       scheduler.acquire('tinyfish', t0 + i * 100);
       scheduler.release('tinyfish');
     }
 
-    // TinyFish is now capped in its 60s window
     assert.equal(scheduler.canDispatch('tinyfish', t0 + 1_000), false);
     assert.ok(scheduler.getWaitMs('tinyfish', t0 + 1_000) >= 58_000);
 
-    // Parallel spillover immediately picks Tavily with 0 wait
     const next = scheduler.pickAvailableProvider(['tinyfish', 'tavily'], {
       preferred: 'tinyfish',
       nowMs: t0 + 1_000,
     });
     assert.equal(next, 'tavily');
 
-    // After 60 seconds, TinyFish window resets and is reusable again
     assert.equal(scheduler.canDispatch('tinyfish', t0 + 60_001), true);
     assert.equal(scheduler.getWaitMs('tinyfish', t0 + 60_001), 0);
   });
@@ -47,7 +44,6 @@ describe('ProviderRateScheduler', () => {
       picked.push(p);
     }
 
-    // Every provider should receive 2 in-flight slots instead of piling onto one key
     assert.equal(picked.filter((p) => p === 'tinyfish').length, 2);
     assert.equal(picked.filter((p) => p === 'tavily').length, 2);
     assert.equal(picked.filter((p) => p === 'perplexity').length, 2);
@@ -66,7 +62,6 @@ describe('ProviderRateScheduler', () => {
     assert.equal(waitInfo.provider, 'tinyfish');
     assert.equal(waitInfo.waitMs, 40_000);
 
-    // Once cooldown passes, TinyFish is immediately dispatchable again
     assert.equal(scheduler.canDispatch('tinyfish', t0 + 45_001), true);
   });
 

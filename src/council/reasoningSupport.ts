@@ -195,7 +195,6 @@ export function resolveComposerReasoningState(
     };
   }
 
-  // mode === 'effort'
   const uniqueLevels: string[] = [];
   const seen = new Set<string>();
   for (const rawLevel of support.levels ?? []) {
@@ -284,7 +283,6 @@ function mapEffortToSupportedLevel(normalized: string, allowedLevels: string[]):
   );
   if (exact) return exact;
 
-  // Ordered fallback chains when a generic effort token is passed for a narrower model
   const fallbackChains: Record<string, string[]> = {
     ultra_fast: ['fast', 'minimal', 'low'],
     fast: ['minimal', 'low'],
@@ -348,9 +346,7 @@ export function buildOpenAiReasoningPayload(
     return omitTemperature ? { bodyPatch: {}, omitTemperature } : { bodyPatch: {} };
   }
 
-  // mode === 'effort'
   if (!normalized || normalized === 'auto') {
-    // Allow pass-through if support explicitly lists a custom level token
     const customMatch = support?.levels?.find(
       (level) => level.toLowerCase() === rawSelected.toLowerCase(),
     );
@@ -366,7 +362,6 @@ export function buildOpenAiReasoningPayload(
     return omitTemperature ? { bodyPatch: {}, omitTemperature } : { bodyPatch: {} };
   }
 
-  // SubQ Savant NEVER accepts 'none' or 'off' for reasoning_effort
   if (normalized === 'off' || rawSelected.toLowerCase() === 'none') {
     if (subqSavant) {
       return { bodyPatch: {}, omitTemperature: true };

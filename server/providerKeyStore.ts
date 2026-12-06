@@ -258,7 +258,6 @@ function loadVault(): StoredVaultFile {
       };
     }
   } catch {
-    // ignore corrupt vault file and fall back to empty vault
   }
   return { version: 1, providers: {} };
 }

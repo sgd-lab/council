@@ -59,9 +59,6 @@ function sanitizeAsciiSlug(raw: string): string {
     .slice(0, 18);
 }
 
-/**
- * Generates deterministic, collision-free BibTeX citation keys (e.g., `wu2020lithium`, `iea2026electricity`).
- */
 export function generateBibTeXKey(ev: EvidenceRecord, usedKeys: Set<string>): string {
   let authorToken = '';
   if (ev.authors && ev.authors.length > 0) {
@@ -83,7 +80,7 @@ export function generateBibTeXKey(ev: EvidenceRecord, usedKeys: Set<string>): st
 
   const base = `${authorToken || 'ref'}${year}${keyword}`;
   let candidate = base;
-  let suffix = 97; // 'a'
+  let suffix = 97;
   while (usedKeys.has(candidate)) {
     candidate = `${base}${String.fromCharCode(suffix)}`;
     suffix += 1;
@@ -96,9 +93,6 @@ export function generateBibTeXKey(ev: EvidenceRecord, usedKeys: Set<string>): st
   return candidate;
 }
 
-/**
- * Escapes LaTeX/BibTeX special characters inside plain prose (never call on raw math blocks).
- */
 export function escapeTeXText(text: string): string {
   return text
     .replace(/\\/g, '\\textbackslash{}')
@@ -116,9 +110,6 @@ function escapeBibTeXField(value: string): string {
     .replace(/&/g, '\\&');
 }
 
-/**
- * Exports all non-retracted indexed evidence records into valid BibTeX (.bib) format.
- */
 export function exportEvidenceToBibTeX(
   evidence: EvidenceRecord[],
   reportTitle?: string,
@@ -182,23 +173,28 @@ export function exportEvidenceToBibTeX(
   };
 }
 
-/**
- * Converts inline Markdown (bold, italic, inline code, links, [ev-N] citations) into LaTeX
- * while preserving inline `$ ... $` mathematical expressions intact.
- */
 export function convertInlineMarkdownToLaTeX(
   line: string,
   keyByEvidenceId: Record<string, string>,
 ): string {
-  // Split around inline math ($...$) so formulas are preserved verbatim without escaping
   const mathTokens: string[] = [];
-  const withPlaceholders = line.replace(/\$([^$\n]+)\$/g, (_m, expr: string) => {
+  let withPlaceholders = line.replace(/\\\((.+?)\\\)/g, (_m, expr: string) => {
     const idx = mathTokens.length;
-    mathTokens.push(`$${expr}$`);
+    mathTokens.push(`$${expr.trim()}$`);
     return `@@MATH${idx}@@`;
   });
+  withPlaceholders = withPlaceholders.replace(
+    /(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$/g,
+    (full, expr: string) => {
+      if (/^\d+(?:[.,]\d+)?(?:\s*(?:[kKmMbBtT%\/]|million|billion|trillion|to\b|and\b|-|–|—)|\s*$)/i.test(expr)) {
+        return full;
+      }
+      const idx = mathTokens.length;
+      mathTokens.push(`$${expr}$`);
+      return `@@MATH${idx}@@`;
+    },
+  );
 
-  // Extract inline code (`...`)
   const codeTokens: string[] = [];
   const withCodePlaceholders = withPlaceholders.replace(/`([^`]+)`/g, (_m, code: string) => {
     const idx = codeTokens.length;
@@ -206,7 +202,6 @@ export function convertInlineMarkdownToLaTeX(
     return `@@CODE${idx}@@`;
   });
 
-  // Extract [ev-N] citations (grouping adjacent citations like [ev-1][ev-2] or [ev-1, ev-2])
   const citeTokens: string[] = [];
   const withCitePlaceholders = withCodePlaceholders.replace(
     /\[((?:ev-\d+)(?:\s*,\s*ev-\d+)*)\]/g,
@@ -219,7 +214,6 @@ export function convertInlineMarkdownToLaTeX(
     },
   );
 
-  // Extract markdown links [label](url)
   const linkTokens: string[] = [];
   const withLinkPlaceholders = withCitePlaceholders.replace(
     /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
@@ -230,14 +224,11 @@ export function convertInlineMarkdownToLaTeX(
     },
   );
 
-  // Escape remaining plain text
   let out = escapeTeXText(withLinkPlaceholders);
 
-  // Convert bold **...** and italic *...*
   out = out.replace(/\*\*([^*]+)\*\*/g, '\\textbf{$1}');
   out = out.replace(/\*([^*]+)\*/g, '\\textit{$1}');
 
-  // Restore tokens
   out = out.replace(/@@LINK(\d+)@@/g, (_m, idx) => linkTokens[Number(idx)] ?? '');
   out = out.replace(/@@CITE(\d+)@@/g, (_m, idx) => citeTokens[Number(idx)] ?? '');
   out = out.replace(/@@CODE(\d+)@@/g, (_m, idx) => codeTokens[Number(idx)] ?? '');
@@ -246,10 +237,6 @@ export function convertInlineMarkdownToLaTeX(
   return out;
 }
 
-/**
- * Compiles a full Council research report Markdown + evidence ledger into a publication-ready
- * LaTeX (.tex) document preserving equations, tables, citations, and bibliography entries.
- */
 export function exportReportToLaTeX(session: Pick<CouncilSession, 'title' | 'report' | 'evidence'>): string {
   const { keyByEvidenceId } = exportEvidenceToBibTeX(session.evidence, session.report.title || session.title);
   const rawMd = (session.report.markdown || '').replace(/\r\n/g, '\n');
@@ -272,7 +259,6 @@ export function exportReportToLaTeX(session: Pick<CouncilSession, 'title' | 'rep
     const rawLine = lines[i];
     const trimmed = rawLine.trim();
 
-    // Display math block $$ ... $$
     if (trimmed.startsWith('$$')) {
       closeItemizeIfOpen();
       if (trimmed.endsWith('$$') && trimmed.length > 4) {
@@ -294,7 +280,27 @@ export function exportReportToLaTeX(session: Pick<CouncilSession, 'title' | 'rep
       continue;
     }
 
-    // Fenced code / council-visual blocks
+    if (trimmed.startsWith('\\[')) {
+      closeItemizeIfOpen();
+      if (trimmed.endsWith('\\]') && trimmed.length > 4) {
+        bodyBlocks.push(`\\[\n${trimmed.slice(2, -2).trim()}\n\\]`);
+        i += 1;
+        continue;
+      }
+      const mathBuf: string[] = [trimmed.slice(2)];
+      i += 1;
+      while (i < lines.length && !lines[i].trim().endsWith('\\]')) {
+        mathBuf.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) {
+        mathBuf.push(lines[i].trim().slice(0, -2));
+        i += 1;
+      }
+      bodyBlocks.push(`\\[\n${mathBuf.join('\n').trim()}\n\\]`);
+      continue;
+    }
+
     if (trimmed.startsWith('```')) {
       closeItemizeIfOpen();
       const fenceLang = trimmed.slice(3).trim().toLowerCase();
@@ -304,9 +310,11 @@ export function exportReportToLaTeX(session: Pick<CouncilSession, 'title' | 'rep
         fenceLines.push(lines[i]);
         i += 1;
       }
-      i += 1; // consume closing fence
+      i += 1;
 
-      if (fenceLang.startsWith('council-')) {
+      if (fenceLang === 'math' || fenceLang === 'latex' || fenceLang === 'tex') {
+        bodyBlocks.push(`\\[\n${fenceLines.join('\n').trim()}\n\\]`);
+      } else if (fenceLang.startsWith('council-')) {
         let title = 'Interactive Data Visual';
         let caption = 'Rendered in the interactive Council web studio.';
         try {
@@ -314,7 +322,7 @@ export function exportReportToLaTeX(session: Pick<CouncilSession, 'title' | 'rep
           if (parsed.title) title = parsed.title;
           if (parsed.caption || parsed.subtitle) caption = parsed.caption || parsed.subtitle || caption;
         } catch {
-          // keep default caption
+
         }
         bodyBlocks.push(
           [
@@ -331,7 +339,6 @@ export function exportReportToLaTeX(session: Pick<CouncilSession, 'title' | 'rep
       continue;
     }
 
-    // H1 Document Title
     if (/^#\s+/.test(trimmed)) {
       closeItemizeIfOpen();
       docTitle = trimmed.replace(/^#\s+/, '').trim();
@@ -339,7 +346,6 @@ export function exportReportToLaTeX(session: Pick<CouncilSession, 'title' | 'rep
       continue;
     }
 
-    // Blockquote (first blockquote becomes Abstract if near top)
     if (trimmed.startsWith('>')) {
       closeItemizeIfOpen();
       const quoteParts: string[] = [];
@@ -347,23 +353,39 @@ export function exportReportToLaTeX(session: Pick<CouncilSession, 'title' | 'rep
         quoteParts.push(lines[i].trim().replace(/^>\s?/, ''));
         i += 1;
       }
-      const joined = quoteParts.join(' ');
+      let calloutLabel: string | null = null;
+      if (quoteParts.length > 0) {
+        const calloutMatch = quoteParts[0].match(/^\[!(NOTE|IMPORTANT|TIP|WARNING|CAUTION|KEY FINDING)\]\s*(.*)$/i);
+        if (calloutMatch) {
+          calloutLabel = calloutMatch[1]
+            .toLowerCase()
+            .replace(/\b\w/g, (c) => c.toUpperCase());
+          const rest = calloutMatch[2].trim();
+          if (rest) {
+            quoteParts[0] = rest;
+          } else {
+            quoteParts.shift();
+          }
+        }
+      }
+      const joined = quoteParts.join(' ').trim();
+      const texQuote = convertInlineMarkdownToLaTeX(joined, keyByEvidenceId);
       if (abstractLines.length === 0 && bodyBlocks.every((b) => b.trim() === '')) {
-        abstractLines.push(convertInlineMarkdownToLaTeX(joined, keyByEvidenceId));
+        abstractLines.push(calloutLabel ? `\\textbf{${escapeTeXText(calloutLabel)}:} ${texQuote}` : texQuote);
+      } else if (calloutLabel) {
+        bodyBlocks.push(`\\begin{quote}\n\\noindent\\textbf{${escapeTeXText(calloutLabel)}:} ${texQuote}\n\\end{quote}`);
       } else {
-        bodyBlocks.push(`\\begin{quote}\n${convertInlineMarkdownToLaTeX(joined, keyByEvidenceId)}\n\\end{quote}`);
+        bodyBlocks.push(`\\begin{quote}\n${texQuote}\n\\end{quote}`);
       }
       continue;
     }
 
-    // Horizontal rule
     if (/^[-*_]{3,}$/.test(trimmed)) {
       closeItemizeIfOpen();
       i += 1;
       continue;
     }
 
-    // GFM Table
     if (trimmed.startsWith('|') && i + 1 < lines.length && /^\|?[\s:|-]+\|/.test(lines[i + 1].trim())) {
       closeItemizeIfOpen();
       const parseRow = (r: string) =>
@@ -375,7 +397,7 @@ export function exportReportToLaTeX(session: Pick<CouncilSession, 'title' | 'rep
           .map((c) => convertInlineMarkdownToLaTeX(c.trim(), keyByEvidenceId));
 
       const headerCells = parseRow(trimmed);
-      i += 2; // skip header + separator
+      i += 2;
       const dataRows: string[][] = [];
       while (i < lines.length && lines[i].trim().startsWith('|')) {
         dataRows.push(parseRow(lines[i]));
@@ -406,13 +428,12 @@ export function exportReportToLaTeX(session: Pick<CouncilSession, 'title' | 'rep
       continue;
     }
 
-    // Headings H2, H3, H4
     const h2 = trimmed.match(/^##\s+(.+)$/);
     if (h2) {
       closeItemizeIfOpen();
       const headingText = h2[1].replace(/^\d{1,2}\.\s*/, '').trim();
       if (/^grounded reference ledger$/i.test(headingText)) {
-        // Stop parsing the manual markdown reference list — we emit a clean LaTeX bibliography below
+
         break;
       }
       bodyBlocks.push(`\\section{${convertInlineMarkdownToLaTeX(headingText, keyByEvidenceId)}}`);
@@ -434,7 +455,6 @@ export function exportReportToLaTeX(session: Pick<CouncilSession, 'title' | 'rep
       continue;
     }
 
-    // Bullet lists
     const bullet = trimmed.match(/^[-*+]\s+(.+)$/);
     if (bullet) {
       if (!inItemize) {
@@ -446,7 +466,6 @@ export function exportReportToLaTeX(session: Pick<CouncilSession, 'title' | 'rep
       continue;
     }
 
-    // Blank line
     if (!trimmed) {
       closeItemizeIfOpen();
       bodyBlocks.push('');
@@ -454,7 +473,6 @@ export function exportReportToLaTeX(session: Pick<CouncilSession, 'title' | 'rep
       continue;
     }
 
-    // Normal prose paragraph line
     closeItemizeIfOpen();
     bodyBlocks.push(convertInlineMarkdownToLaTeX(trimmed, keyByEvidenceId));
     i += 1;
@@ -462,7 +480,6 @@ export function exportReportToLaTeX(session: Pick<CouncilSession, 'title' | 'rep
 
   closeItemizeIfOpen();
 
-  // Build embedded thebibliography so the .tex compiles standalone without requiring BibTeX pass
   const bibItems = session.evidence
     .filter((e) => !e.isRetracted && keyByEvidenceId[e.id])
     .map((ev) => {
@@ -512,7 +529,7 @@ export function exportReportToLaTeX(session: Pick<CouncilSession, 'title' | 'rep
 
 function escapeCsvCell(raw: string): string {
   const cleaned = String(raw ?? '').replace(/\r?\n/g, ' ').trim();
-  // Guard against spreadsheet CSV formula injection (=, +, @, or leading - followed by non-digit)
+
   const formulaSafe =
     /^[=+@]/.test(cleaned) || (/^-/.test(cleaned) && !/^-\d/.test(cleaned))
       ? `'${cleaned}`
@@ -523,9 +540,6 @@ function escapeCsvCell(raw: string): string {
   return formulaSafe;
 }
 
-/**
- * Exports an EvidenceExtractionMatrix (joined with source metadata) into RFC-4180 CSV.
- */
 export function exportExtractionMatrixToCsv(
   matrix: EvidenceExtractionMatrix,
   evidence: EvidenceRecord[],
@@ -567,9 +581,6 @@ export function exportExtractionMatrixToCsv(
   return `\uFEFF${csvRows.join('\n')}\n`;
 }
 
-/**
- * Normalizes and strictly validates an LLM-produced extraction matrix against real EvidenceRecords.
- */
 function truncateClean(text: string | undefined, maxLen: number): string {
   const cleaned = (text ?? '').replace(/\s+/g, ' ').trim();
   if (cleaned.length <= maxLen) return cleaned;
@@ -647,10 +658,6 @@ export function normalizeExtractionMatrix(
   };
 }
 
-/**
- * Deterministic zero-LLM fallback extraction matrix built from existing evidence records & facts
- * so workspaces always have an inspectable table immediately.
- */
 export function buildFallbackExtractionMatrix(evidence: EvidenceRecord[]): EvidenceExtractionMatrix {
   const active = evidence.filter((e) => !e.isRetracted).slice(0, 24);
   const rows: ExtractionMatrixRow[] = active.map((ev) => {

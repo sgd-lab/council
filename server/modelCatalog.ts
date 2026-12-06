@@ -63,7 +63,7 @@ export function loadVisibleModelPreferences(): string[] | undefined {
       return raw.visibleModelIds.map(String).filter(Boolean).slice(0, MAX_VISIBLE_CHAT_MODELS);
     }
   } catch {
-    // ignore corrupt prefs file
+
   }
   return undefined;
 }

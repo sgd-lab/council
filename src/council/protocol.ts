@@ -103,18 +103,16 @@ export function parseBoardAddressing(text: string, author?: string): ParsedAddre
   const refs = new Set<number>();
   let isAll = false;
 
-  // Match @#channel mentions first
   const channelMentionRe = /(?:^|[\s(])@#([a-z0-9][a-z0-9-]{0,31})\b/gi;
   let match: RegExpExecArray | null;
   while ((match = channelMentionRe.exec(text)) !== null) {
     const ch = match[1].toLowerCase();
-    // Per protocol: @#main is refused (use @all instead)
+
     if (ch !== 'main') {
       channelMentions.add(ch);
     }
   }
 
-  // Match @name mentions (excluding @#channel)
   const nameMentionRe = /(?:^|[\s(])@([a-z0-9][a-z0-9-]{0,31})\b/gi;
   while ((match = nameMentionRe.exec(text)) !== null) {
     const name = match[1].toLowerCase();
@@ -125,7 +123,6 @@ export function parseBoardAddressing(text: string, author?: string): ParsedAddre
     }
   }
 
-  // Match #seq references like #4, #12
   const seqRefRe = /(?:^|[\s(,])#(\d+)\b/g;
   while ((match = seqRefRe.exec(text)) !== null) {
     const num = Number.parseInt(match[1], 10);
@@ -143,7 +140,6 @@ export function parseBoardAddressing(text: string, author?: string): ParsedAddre
   let isDefaultFeedback = false;
   let feedbackBody: string | undefined;
 
-  // Only coordinator posts starting with @narrator user feedback: or (default): count as feedback
   if (!author || author === 'coordinator') {
     const defaultFbMatch = trimmed.match(/^@narrator\s+user feedback\s*\(default\)\s*:\s*([\s\S]+)$/i);
     const regularFbMatch = trimmed.match(/^@narrator\s+user feedback\s*:\s*([\s\S]+)$/i);
@@ -189,7 +185,6 @@ export function resolveWakeTargets(
     if (member.state === 'killed') continue;
     if (member.name === msg.author) continue;
 
-    // 1. Direct @name or numbered group prefix (@extractor wakes extractor-1..N)
     const directlyMentioned = msg.mentions.some(
       (mention) =>
         mention === member.name ||
@@ -202,13 +197,11 @@ export function resolveWakeTargets(
       continue;
     }
 
-    // 2. @all wakes every live member (except narrator/monitor if needed — actually narrator wakes on any anyway)
     if (msg.isAll) {
       targets.add(member.name);
       continue;
     }
 
-    // 3. @#channel wakes every subscriber + coordinator, narrator, monitor (unless archived/unknown)
     const channelWoken = msg.channelMentions.some((chName) => {
       const ch = activeChannels.get(chName);
       if (!ch || ch.archived) return false;
@@ -223,7 +216,6 @@ export function resolveWakeTargets(
       continue;
     }
 
-    // 4. Members parked with wakeMode === 'any' (mentions_only: false) wake for posts in their visible channels
     if (member.wakeMode === 'any' && memberSeesChannel(member, msg.channel)) {
       targets.add(member.name);
     }
@@ -249,7 +241,6 @@ export function evaluateMonitorTick(
     (m) => m.state !== 'killed' && !isSystemObserver(m.name),
   );
 
-  // Dormancy rule 1: coordinator posted [done] with no @mention
   const latestCoordinatorDone = [...session.board]
     .reverse()
     .find((m) => m.author === 'coordinator' && m.isDone && m.mentions.length === 0 && !m.isAll);
@@ -260,7 +251,6 @@ export function evaluateMonitorTick(
     };
   }
 
-  // Dormancy rule 2: no live member left except monitor & narrator (or only coordinator with done status)
   if (liveNonObservers.length === 0 || session.status === 'done') {
     return {
       action: 'go_dormant',
@@ -268,7 +258,6 @@ export function evaluateMonitorTick(
     };
   }
 
-  // Not stalled if anyone (excluding monitor/narrator) is actively working
   const workingMembers = liveNonObservers.filter((m) => m.state === 'working');
   if (workingMembers.length > 0) {
     return {
@@ -277,7 +266,6 @@ export function evaluateMonitorTick(
     };
   }
 
-  // Dormancy rule 3: 5 quiet ticks with nothing moving and not mid-alerting
   if (
     session.monitor.quietTicks >= 5 &&
     (session.monitor.alertsForCurrentStall === 0 || session.monitor.alertsForCurrentStall >= 3)
@@ -291,7 +279,6 @@ export function evaluateMonitorTick(
   const workers = liveNonObservers.filter((m) => m.name !== 'coordinator');
   const coordinator = liveNonObservers.find((m) => m.name === 'coordinator');
 
-  // Helper to enforce anti-repeat rule (cooldown 3 ticks, max 3 alerts per signature)
   const applyRepeatGuard = (
     signature: string,
     target: string,
@@ -326,7 +313,6 @@ export function evaluateMonitorTick(
     };
   };
 
-  // Cause 1: An @mention to a waiting/stopped worker went unanswered
   for (const worker of workers) {
     const unanswered = [...session.board]
       .reverse()
@@ -361,7 +347,6 @@ export function evaluateMonitorTick(
     }
   }
 
-  // Cause 2: A result went to nobody or coordinator has unread posts
   if (coordinator) {
     const unreadForCoord = session.board.filter(
       (msg) =>
@@ -395,7 +380,6 @@ export function evaluateMonitorTick(
     }
   }
 
-  // Cause 3: Everyone waiting with no active work handed out
   if (session.boardSeq > 0) {
     const summary = workers
       .map((w) => `${w.name} (${w.lastPostSeq ? `#${w.lastPostSeq}` : 'no posts'})`)
@@ -533,7 +517,6 @@ export function deriveCleanTopicTitle(prompt: string): string {
     stripped = singleLine;
   }
 
-  // Split at first sentence or clause break if very long
   const firstClause = stripped.split(/(?:[.?!]\s+|;\s+|\s+—\s+|\s+-\s+)/)[0]?.trim() || stripped;
   const words = firstClause
     .replace(/[,:;!?]+$/, '')
@@ -545,7 +528,7 @@ export function deriveCleanTopicTitle(prompt: string): string {
 
   const formatted = words
     .map((word, idx) => {
-      // Preserve acronyms, years, or hyphenated model/tech codes like AI, SMR, 2026, U.S., B2B
+
       if (/^[A-Z0-9]{2,}$/.test(word) || /\d/.test(word) || /[A-Z].*[A-Z]/.test(word)) {
         return word;
       }
