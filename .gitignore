@@ -6,3 +6,5 @@ coverage/
 *.log
 .env*
 !.env.example
+.council-workspaces/provider_keys.json
+.council-workspaces/cache/
