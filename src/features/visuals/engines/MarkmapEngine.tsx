@@ -92,7 +92,6 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
       void mm.fit();
     }, 60);
 
-    // Optional click-to-inspect note matching spec.notes
     const handleClick = (evt: MouseEvent) => {
       if (!spec.notes) return;
       const target = evt.target as HTMLElement | null;

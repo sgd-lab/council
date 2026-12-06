@@ -1,8 +1,3 @@
-/**
- * Pure, zero-eval recursive-descent math expression parser and evaluator.
- * Safely evaluates LLM-authored 2D/3D math expressions for Mafs, Function Plot validation,
- * and R3F parametric surfaces without ever calling `eval()` or `new Function()`.
- */
 
 type TokenType = 'number' | 'ident' | 'op' | 'lparen' | 'rparen' | 'comma';
 
@@ -117,7 +112,6 @@ function tokenize(input: string): Token[] {
     throw new Error(`Unexpected character "${ch}"`);
   }
 
-  // Insert implicit multiplication tokens (e.g. "2x" -> "2 * x", "2(x+1)" -> "2 * (x+1)", ")(" -> ")*(")
   const out: Token[] = [];
   for (let idx = 0; idx < raw.length; idx += 1) {
     const cur = raw[idx];
@@ -192,7 +186,6 @@ class Parser {
     const base = this.parsePrimary();
     if (this.peek()?.type === 'op' && this.peek()?.value === '^') {
       this.consume();
-      // Right-associative power (e.g. -x^2 handled via unary above or 2^3^2)
       const exp = this.parseUnary();
       return { kind: 'binary', op: '^', left: base, right: exp };
     }
@@ -216,7 +209,7 @@ class Parser {
         if (!(tok.value in FUNCTIONS)) {
           throw new Error(`Unsupported function "${tok.value}"`);
         }
-        this.consume(); // '('
+        this.consume();
         const args: ExprNode[] = [];
         if (this.peek()?.type !== 'rparen') {
           args.push(this.parseAddSub());
@@ -228,7 +221,7 @@ class Parser {
         if (this.peek()?.type !== 'rparen') {
           throw new Error(`Missing closing parenthesis for ${tok.value}()`);
         }
-        this.consume(); // ')'
+        this.consume();
         return { kind: 'call', fn: tok.value, args };
       }
       return { kind: 'var', name: tok.value };

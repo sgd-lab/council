@@ -1,10 +1,3 @@
-/**
- * Two-stage AI Visual Planner Prompt & Structural Mapping Specification.
- *
- * Replaces brittle keyword rules and static Mermaid diagrams with cognitive-structure reasoning:
- * 1. Anti-noise gate: decide whether a visual genuinely compresses complexity beyond prose/tables.
- * 2. Structural engine selection: map the exact cognitive structure to one of 7 typed lazy engines.
- */
 
 export function buildVisualPlannerPrompt(): string {
   return `

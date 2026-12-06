@@ -37,9 +37,7 @@ export class VisualErrorBoundary extends Component<
     };
   }
 
-  componentDidCatch(_error: Error, _info: ErrorInfo): void {
-    // Fault-isolated inside the figure block so the rest of the report remains readable.
-  }
+  componentDidCatch(_error: Error, _info: ErrorInfo): void {}
 
   componentDidUpdate(prevProps: VisualErrorBoundaryProps): void {
     if (prevProps.rawSpec !== this.props.rawSpec && this.state.hasError) {
@@ -79,7 +77,7 @@ export class VisualErrorBoundary extends Component<
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-start gap-2.5 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-ochre shrink-0 mt-0.5" aria-hidden="true" />
+            <AlertTriangle className="w-4 h-4 text-signal-warn shrink-0 mt-0.5" aria-hidden="true" />
             <div className="min-w-0">
               <div className="font-semibold text-ink">
                 {this.props.engineLabel} could not render this specification
@@ -119,13 +117,16 @@ export class VisualErrorBoundary extends Component<
         </div>
 
         {this.state.repairFeedback && (
-          <div className="text-[11.5px] font-mono text-ochre bg-paper border border-ochre/40 rounded-lg px-3 py-1.5">
+          <div className="text-[11.5px] font-mono text-signal-warn bg-warn-tint border border-warn-border rounded-lg px-3 py-1.5">
             {this.state.repairFeedback}
           </div>
         )}
 
         {this.state.showRaw && (
-          <pre className="p-3.5 rounded-xl bg-paper border border-hairline text-[11.5px] font-mono text-ink overflow-x-auto max-h-60 m-0">
+          <pre
+            spellCheck={false}
+            className="p-3.5 rounded-xl bg-paper border border-hairline text-[11.5px] font-mono text-ink overflow-x-auto max-h-60 m-0"
+          >
             {this.props.rawSpec}
           </pre>
         )}

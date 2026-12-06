@@ -76,7 +76,6 @@ export const PlotlyEngine: React.FC<VisualEngineProps<PlotlyVisualSpec>> = ({ sp
       };
     }
 
-    // Never duplicate the card header title inside the Plotly canvas
     delete baseLayout.title;
 
     return baseLayout;
@@ -100,7 +99,6 @@ export const PlotlyEngine: React.FC<VisualEngineProps<PlotlyVisualSpec>> = ({ sp
     let resizeTimer: ReturnType<typeof setTimeout> | null = null;
 
     void Plotly.react(el, spec.data, mergedLayout, config).catch(() => {
-      // Handled gracefully by visual error boundary if fatal
     });
 
     const observer = new ResizeObserver(() => {

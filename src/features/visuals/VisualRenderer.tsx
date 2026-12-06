@@ -3,6 +3,8 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   BarChart3,
   Box,
+  Check,
+  Copy,
   GitFork,
   Layers,
   Maximize2,
@@ -116,6 +118,7 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
   const evidenceCtx = useContext(EvidenceRegistryContext);
   const handleInspect = onInspectEvidence ?? evidenceCtx.onInspectEvidence;
   const [expandedModal, setExpandedModal] = useState(false);
+  const [copiedSpec, setCopiedSpec] = useState(false);
 
   useEffect(() => {
     if (!expandedModal) return;
@@ -178,6 +181,19 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
     );
   }
 
+  const handleCopySpec = async (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!serializedForFallback) return;
+    try {
+      await navigator.clipboard.writeText(serializedForFallback);
+      setCopiedSpec(true);
+      window.setTimeout(() => setCopiedSpec(false), 1600);
+    } catch {
+      setCopiedSpec(false);
+    }
+  };
+
   const spec = parsedResult.spec;
   const meta = VISUAL_ENGINE_META[spec.kind];
   const LazyEngine = VISUAL_ENGINE_REGISTRY[spec.kind];
@@ -213,22 +229,41 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
                 <p className="m-0 text-[12.5px] text-ink-secondary">{spec.subtitle}</p>
               ) : null}
             </div>
-            <motion.button
-              type="button"
-              whileTap={COUNCIL_MOTION.tactileTap}
-              contentEditable={false}
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setExpandedModal(true);
-              }}
-              aria-label={`Expand ${spec.title} to full view`}
-              title="Expand figure"
-              data-testid="visual-expand-btn"
-              className="print-hide shrink-0 p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-recessed transition-colors"
-            >
-              <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
-            </motion.button>
+            <div className="print-hide shrink-0 flex items-center gap-1">
+              <motion.button
+                type="button"
+                whileTap={COUNCIL_MOTION.tactileTap}
+                contentEditable={false}
+                onClick={handleCopySpec}
+                aria-label={`Copy ${spec.title} JSON spec`}
+                title="Copy Spec JSON"
+                data-testid="visual-copy-spec-btn"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg font-mono text-[10.5px] text-ink-muted hover:text-ink hover:bg-recessed transition-colors"
+              >
+                {copiedSpec ? (
+                  <Check className="w-3 h-3 text-signal-done" aria-hidden="true" />
+                ) : (
+                  <Copy className="w-3 h-3" aria-hidden="true" />
+                )}
+                <span className="hidden sm:inline">{copiedSpec ? 'Copied' : 'JSON'}</span>
+              </motion.button>
+              <motion.button
+                type="button"
+                whileTap={COUNCIL_MOTION.tactileTap}
+                contentEditable={false}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setExpandedModal(true);
+                }}
+                aria-label={`Expand ${spec.title} to full view`}
+                title="Expand figure"
+                data-testid="visual-expand-btn"
+                className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-recessed transition-colors"
+              >
+                <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+              </motion.button>
+            </div>
           </div>
         ) : null}
 

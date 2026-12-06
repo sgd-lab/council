@@ -70,10 +70,6 @@ export const VISUAL_ENGINE_META: Record<VisualKind, VisualEngineMeta> = {
 
 type AnyVisualEngineComponent = ComponentType<VisualEngineProps<VisualArtifactSpec>>;
 
-/**
- * Strictly lazy-loaded engine registry.
- * ZERO engines are eagerly imported at startup — each dynamic import() maps to its own Vite chunk.
- */
 export const VISUAL_ENGINE_REGISTRY: Record<
   VisualKind,
   LazyExoticComponent<AnyVisualEngineComponent>

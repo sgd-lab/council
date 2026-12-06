@@ -69,10 +69,6 @@ async function getElkWorkerInstance(): Promise<ElkInstance | null> {
   }
 }
 
-/**
- * Deterministic zero-overlap fallback layout if Web Workers are unavailable
- * (e.g., Node.js test environments or restricted CSP sandboxes).
- */
 export function computeFallbackLayeredLayout(spec: ReactFlowVisualSpec): ElkLayoutResult {
   const direction = spec.direction ?? 'LR';
   const inDegree = new Map<string, number>();
@@ -152,10 +148,6 @@ export function computeFallbackLayeredLayout(spec: ReactFlowVisualSpec): ElkLayo
   return { positions, usedWorker: false };
 }
 
-/**
- * Computes clean zero-overlap graph coordinates via ELKjs inside a dedicated Web Worker
- * so complex layout computations never block the main UI thread.
- */
 export async function computeElkGraphLayout(spec: ReactFlowVisualSpec): Promise<ElkLayoutResult> {
   const elk = await getElkWorkerInstance();
   if (!elk) {
@@ -215,7 +207,6 @@ export async function computeElkGraphLayout(spec: ReactFlowVisualSpec): Promise<
       return { positions, usedWorker: true };
     }
   } catch {
-    // Fall back gracefully if worker fails or times out
   }
 
   return computeFallbackLayeredLayout(spec);

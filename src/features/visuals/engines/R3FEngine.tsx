@@ -362,7 +362,6 @@ export const R3FEngine: React.FC<VisualEngineProps<R3FVisualSpec>> = ({ spec }) 
           <color attach="background" args={['#F4F6F9']} />
           <StudioEnvironment />
 
-          {/* Studio 3-point neutral archival lighting */}
           <hemisphereLight args={['#FFFFFF', '#CBD5E1', 0.9]} />
           <directionalLight position={[6, 9, 6]} intensity={1.35} color="#FFFBF5" />
           <directionalLight position={[-5, 3, -5]} intensity={0.45} color="#DBEAFE" />
@@ -451,7 +450,6 @@ export const R3FEngine: React.FC<VisualEngineProps<R3FVisualSpec>> = ({ spec }) 
           ))}
         </Canvas>
 
-        {/* Collapsible solid bottom-right control dock (no backdrop-filter over WebGL) */}
         <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1.5 rounded-lg border border-hairline bg-paper px-2 py-1.5 shadow-sm">
           {!controlsCollapsed ? (
             <>
@@ -510,7 +508,6 @@ export const R3FEngine: React.FC<VisualEngineProps<R3FVisualSpec>> = ({ spec }) 
         </div>
       </div>
 
-      {/* Selected node dossier strip */}
       {selectedNode ? (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline bg-paper px-4 py-2.5 text-xs">
           <div>

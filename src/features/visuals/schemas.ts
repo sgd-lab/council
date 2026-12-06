@@ -19,10 +19,6 @@ export const VISUAL_KINDS = [
 
 export type VisualKind = (typeof VISUAL_KINDS)[number];
 
-/**
- * Recursively rejects unsafe JS callbacks, prototype pollution keys, or HTML/script injection
- * inside pure JSON visual specifications emitted by LLMs (ECharts options, Plotly traces, etc.).
- */
 const UNSAFE_JSON_STRING =
   /(<\s*script|<\s*iframe|javascript:|vbscript:|on\w+\s*=|^\s*function\s*\(|=>\s*\{|\beval\s*\(|\bnew\s+Function\b)/i;
 
@@ -67,9 +63,6 @@ const BaseVisualFields = {
   height: z.number().int().min(220).max(760).optional(),
 };
 
-// ---------------------------------------------------------------------------
-// 1. React Flow + ELKjs (Architectures, Causal Graphs, Systems, Evidence Flows)
-// ---------------------------------------------------------------------------
 export const ReactFlowNodeToneSchema = z.enum([
   'primary',
   'accent',
@@ -139,9 +132,6 @@ export const ReactFlowVisualSpecSchema = z
     }
   });
 
-// ---------------------------------------------------------------------------
-// 2. Markmap (Hierarchical Concept Maps & Literature Taxonomies)
-// ---------------------------------------------------------------------------
 export const MarkmapVisualSpecSchema = z.object({
   kind: z.literal('markmap'),
   ...BaseVisualFields,
@@ -162,9 +152,6 @@ export const MarkmapVisualSpecSchema = z.object({
   notes: z.record(z.string(), z.string().max(320)).optional(),
 });
 
-// ---------------------------------------------------------------------------
-// 3. ECharts (Tree-shaken Quantitative Charts, Sankey, Heatmaps, Scatter)
-// ---------------------------------------------------------------------------
 export const EChartsVisualSpecSchema = z.object({
   kind: z.literal('echarts'),
   ...BaseVisualFields,
@@ -187,9 +174,6 @@ export const EChartsVisualSpecSchema = z.object({
     .optional(),
 });
 
-// ---------------------------------------------------------------------------
-// 4. Mafs (Interactive 2D Math, Vectors, Coordinate Planes & Sliders)
-// ---------------------------------------------------------------------------
 const MafsSliderSchema = z.object({
   id: z.string().trim().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,15}$/),
   label: z.string().trim().min(1).max(32),
@@ -249,9 +233,6 @@ export const MafsVisualSpecSchema = z
     'Mafs visual requires at least one function, vector, point, or segment',
   );
 
-// ---------------------------------------------------------------------------
-// 5. Function Plot (Zoomable Calculus, Polar, Parametric & Implicit Curves)
-// ---------------------------------------------------------------------------
 const FunctionPlotDatumSchema = z.object({
   fn: z.string().trim().min(1).max(160).refine(isSafeMathExpression, 'Unsafe function expression').optional(),
   x: z.string().trim().min(1).max(160).refine(isSafeMathExpression, 'Unsafe parametric x').optional(),
@@ -291,9 +272,6 @@ export const FunctionPlotVisualSpecSchema = z.object({
     .default([]),
 });
 
-// ---------------------------------------------------------------------------
-// 6. Plotly (Tier B Deferred — Violins, 2D Contours, Ternary, 3D Surfaces)
-// ---------------------------------------------------------------------------
 export const PlotlyVisualSpecSchema = z.object({
   kind: z.literal('plotly'),
   ...BaseVisualFields,
@@ -316,9 +294,6 @@ export const PlotlyVisualSpecSchema = z.object({
     .default({}),
 });
 
-// ---------------------------------------------------------------------------
-// 7. React Three Fiber (Tier B Deferred — 3D Spatial & Physics Simulations)
-// ---------------------------------------------------------------------------
 const Vec3Schema = z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]);
 
 const R3FNodeSchema = z.object({
@@ -428,11 +403,6 @@ export function parseVisualArtifactSpec(input: string | unknown): VisualParseRes
   return { spec: parsed.data };
 }
 
-/**
- * Deterministic local repair helper for `<VisualErrorBoundary>` when an LLM emits minor syntax
- * or field-naming glitches (e.g., trailing commas, `from`/`to` instead of `source`/`target`, or
- * `type` instead of `kind`).
- */
 export function repairVisualSpecLocally(rawText: string): string | null {
   const stripped = rawText
     .replace(/^```(?:json|council-visual)?\s*\n?/i, '')
@@ -450,7 +420,6 @@ export function repairVisualSpecLocally(rawText: string): string | null {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const obj = { ...(parsed as Record<string, unknown>) };
 
-  // Normalize alias `engine` or `type` -> `kind`
   if (!obj.kind) {
     const alias = String(obj.engine ?? obj.type ?? '').toLowerCase();
     if (VISUAL_KINDS.includes(alias as VisualKind)) {
@@ -458,7 +427,6 @@ export function repairVisualSpecLocally(rawText: string): string | null {
     }
   }
 
-  // Normalize React Flow edge keys `from`/`to` -> `source`/`target`
   if (obj.kind === 'reactflow' && Array.isArray(obj.edges)) {
     obj.edges = obj.edges.map((e) => {
       if (!e || typeof e !== 'object') return e;
@@ -474,10 +442,6 @@ export function repairVisualSpecLocally(rawText: string): string | null {
   return JSON.stringify(verified.spec, null, 2);
 }
 
-/**
- * Seamlessly upgrades legacy `council-chart` specs into tree-shaken `echarts` specs
- * so existing saved reports benefit from ECharts tooltips, tabular alignment, and PNG export.
- */
 export function adaptLegacyChartToECharts(legacy: CouncilChartSpec): EChartsVisualSpec {
   const categories = legacy.data.map((row) => String(row[legacy.xKey] ?? ''));
   const unitSuffix = legacy.unit ? ` ${legacy.unit}` : '';
@@ -670,9 +634,6 @@ export function adaptLegacyChartToECharts(legacy: CouncilChartSpec): EChartsVisu
   };
 }
 
-/**
- * Seamlessly upgrades legacy `council-diagram` specs into React Flow + ELK Web Worker specs.
- */
 export function adaptLegacyDiagramToReactFlow(legacy: CouncilDiagramSpec): ReactFlowVisualSpec {
   return {
     kind: 'reactflow',

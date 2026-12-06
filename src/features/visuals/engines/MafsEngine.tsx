@@ -136,7 +136,6 @@ export const MafsEngine: React.FC<VisualEngineProps<MafsVisualSpec>> = ({ spec }
 
   return (
     <div className="flex flex-col bg-paper">
-      {/* Toolbar & live legend */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-desk px-4 py-2">
         <div className="flex flex-wrap items-center gap-3">
           {compiledFunctions.map((fn, idx) => (
@@ -194,7 +193,6 @@ export const MafsEngine: React.FC<VisualEngineProps<MafsVisualSpec>> = ({ spec }
         ) : null}
       </div>
 
-      {/* Interactive Mafs Plane — reactive CSS token theme */}
       <div
         className="relative w-full overflow-hidden"
         style={
@@ -309,7 +307,6 @@ export const MafsEngine: React.FC<VisualEngineProps<MafsVisualSpec>> = ({ spec }
         ) : null}
       </div>
 
-      {/* Parameter Sliders */}
       {spec.sliders.length > 0 ? (
         <div className="grid grid-cols-1 gap-3 border-t border-hairline bg-desk px-4 py-3 sm:grid-cols-2">
           {spec.sliders.map((slider) => {

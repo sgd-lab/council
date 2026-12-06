@@ -92,7 +92,6 @@ const SwissCustomNode = memo(function SwissCustomNode({ data }: NodeProps<SwissF
         className="!w-2 !h-2 !bg-ink-muted !border-paper !border"
       />
 
-      {/* Crisp 2px top structural bar for non-obsidian nodes */}
       {data.tone !== 'primary' && (
         <span
           aria-hidden="true"
@@ -374,7 +373,6 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
 
   return (
     <div className="bg-desk">
-      {/* Compact Swiss Controls Strip */}
       <div className="px-4 py-2 bg-paper border-b border-hairline flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <span className="font-mono text-ink-muted">
           ELK Auto-Layout · {spec.nodes.length} nodes · {spec.edges.length} edges
@@ -428,7 +426,6 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
         </div>
       </div>
 
-      {/* Interactive React Flow Canvas */}
       <div style={{ height: canvasHeight }} className="w-full relative">
         <ReactFlow
           nodes={rfNodes}
@@ -451,7 +448,6 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
         </ReactFlow>
       </div>
 
-      {/* Click-to-Inspect Node Dossier Drawer */}
       {selectedSpecNode && (
         <div className="px-5 py-3.5 bg-paper border-t border-hairline flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1 space-y-1">

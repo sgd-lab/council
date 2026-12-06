@@ -64,7 +64,6 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
     [spec.tabularData, spec.option],
   );
 
-  // Merge anti-overlap defaults & Swiss tooltip styling cleanly without mutating spec.option
   const resolvedOption = useMemo<EChartsCoreOption>(() => {
     const raw = spec.option;
     const baseTooltip =
