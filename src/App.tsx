@@ -14,18 +14,20 @@ import type {
   CouncilMember,
   CouncilSession,
   CouncilSummary,
+  LlmProviderStatus,
   MemberRole,
   ModelCatalogEntry,
   ModelCatalogMeta,
+  ProviderKeySummary,
   ProviderRoutingMode,
   ProviderRoutingPolicy,
   ResearchMode,
   ResearchProviderStatus,
   ThinkingLevelOption,
 } from './council/types';
-import { councilClient } from './council/client';
+import { councilClient, type ProvidersSnapshotResponse } from './council/client';
 import type { VaultWorkspaceState } from './council/ragCore';
-import { normalizeThinkingLevel } from './council/protocol';
+import { resolveComposerReasoningState } from './council/reasoningSupport';
 import {
   applyCouncilTheme,
   COUNCIL_THEMES,
@@ -73,12 +75,14 @@ export default function App() {
   const [session, setSession] = useState<CouncilSession | null>(null);
 
   const [providers, setProviders] = useState<ResearchProviderStatus[]>([]);
+  const [llmProviders, setLlmProviders] = useState<LlmProviderStatus[]>([]);
+  const [apiKeys, setApiKeys] = useState<ProviderKeySummary[]>([]);
   const [models, setModels] = useState<ModelCatalogEntry[]>([]);
   const [catalogMeta, setCatalogMeta] = useState<ModelCatalogMeta | null>(null);
   const [catalogRefreshing, setCatalogRefreshing] = useState(false);
 
   const [selectedModel, setSelectedModel] = useState<string>('gemini-4-hydrogen');
-  const [selectedThinking, setSelectedThinking] = useState<ThinkingLevelOption>('HIGH');
+  const [selectedThinking, setSelectedThinking] = useState<ThinkingLevelOption>('AUTO');
   const [selectedProvider, setSelectedProvider] = useState<ProviderRoutingMode>('auto');
   const [selectedResearchMode, setSelectedResearchMode] = useState<ResearchMode>('deep');
   const [chatSubmitting, setChatSubmitting] = useState(false);
@@ -116,17 +120,26 @@ export default function App() {
     return res.councils;
   }, []);
 
-  const refreshCatalog = useCallback(async (force = false) => {
-    setCatalogRefreshing(true);
-    try {
-      const providersRes = await councilClient.getProviders(force);
-      setProviders(providersRes.providers);
-      setModels(providersRes.models);
-      setCatalogMeta(providersRes.catalogMeta);
-    } finally {
-      setCatalogRefreshing(false);
-    }
+  const applyProvidersSnapshot = useCallback((snapshot: ProvidersSnapshotResponse) => {
+    setProviders(snapshot.providers);
+    setLlmProviders(snapshot.llmProviders ?? []);
+    setApiKeys(snapshot.apiKeys ?? []);
+    setModels(snapshot.models);
+    setCatalogMeta(snapshot.catalogMeta);
   }, []);
+
+  const refreshCatalog = useCallback(
+    async (force = false) => {
+      setCatalogRefreshing(true);
+      try {
+        const providersRes = await councilClient.getProviders(force);
+        applyProvidersSnapshot(providersRes);
+      } finally {
+        setCatalogRefreshing(false);
+      }
+    },
+    [applyProvidersSnapshot],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -138,9 +151,7 @@ export default function App() {
         ]);
         if (cancelled) return;
         setSummaries(councilsRes.councils);
-        setProviders(providersRes.providers);
-        setModels(providersRes.models);
-        setCatalogMeta(providersRes.catalogMeta);
+        applyProvidersSnapshot(providersRes);
 
         if (councilsRes.councils.length > 0) {
           const preferred =
@@ -171,9 +182,7 @@ export default function App() {
         if (!cancelled) {
           setSession(data);
           setSelectedModel(data.defaultModel || 'gemini-4-hydrogen');
-          setSelectedThinking(
-            normalizeThinkingLevel(data.defaultModel || 'gemini-4-hydrogen', data.defaultThinkingLevel),
-          );
+          setSelectedThinking(data.defaultThinkingLevel || 'AUTO');
           setSelectedProvider(data.providerPolicy?.mode ?? 'auto');
           if (data.researchMode) {
             setSelectedResearchMode(data.researchMode);
@@ -347,7 +356,11 @@ export default function App() {
   }, [commandOpen, showSpawnModal, inspectedPieceName, readingMode, navigateToTab]);
 
   const handleModelChange = (model: string) => {
-    const nextThinking = normalizeThinkingLevel(model, selectedThinking);
+    const targetModel = models.find((m) => m.id === model);
+    const resolved = resolveComposerReasoningState(targetModel?.reasoningSupport, selectedThinking);
+    const nextThinking: ThinkingLevelOption = resolved.resetNeeded
+      ? 'AUTO'
+      : (resolved.effectiveValue as ThinkingLevelOption);
     setSelectedModel(model);
     setSelectedThinking(nextThinking);
     if (!isDraftNewChat && session) {
@@ -358,11 +371,10 @@ export default function App() {
   };
 
   const handleThinkingChange = (level: ThinkingLevelOption) => {
-    const nextThinking = normalizeThinkingLevel(selectedModel, level);
-    setSelectedThinking(nextThinking);
+    setSelectedThinking(level);
     if (!isDraftNewChat && session) {
       councilClient
-        .updateModelSettings(session.id, { model: selectedModel, thinkingLevel: nextThinking })
+        .updateModelSettings(session.id, { model: selectedModel, thinkingLevel: level })
         .catch(() => {});
     }
   };
@@ -459,13 +471,22 @@ export default function App() {
     setCatalogMeta(res.catalogMeta);
     const nextVisible = res.models.filter((m) => m.visibleInChat);
     if (nextVisible.length > 0 && !nextVisible.some((m) => m.id === selectedModel)) {
-      const fallbackModel = nextVisible[0].id;
-      const nextThinking = normalizeThinkingLevel(fallbackModel, selectedThinking);
-      setSelectedModel(fallbackModel);
+      const fallbackModel = nextVisible[0];
+      const resolved = resolveComposerReasoningState(
+        fallbackModel.reasoningSupport,
+        selectedThinking,
+      );
+      const nextThinking: ThinkingLevelOption = resolved.resetNeeded
+        ? 'AUTO'
+        : (resolved.effectiveValue as ThinkingLevelOption);
+      setSelectedModel(fallbackModel.id);
       setSelectedThinking(nextThinking);
       if (!isDraftNewChat && session) {
         councilClient
-          .updateModelSettings(session.id, { model: fallbackModel, thinkingLevel: nextThinking })
+          .updateModelSettings(session.id, {
+            model: fallbackModel.id,
+            thinkingLevel: nextThinking,
+          })
           .catch(() => {});
       }
     }
@@ -1295,10 +1316,17 @@ export default function App() {
                       <ProvidersView
                         session={session}
                         providers={providers}
+                        llmProviders={llmProviders}
+                        apiKeys={apiKeys}
                         models={models}
                         catalogMeta={catalogMeta}
                         catalogRefreshing={catalogRefreshing}
                         onRefreshCatalog={refreshCatalog}
+                        onSnapshotUpdated={applyProvidersSnapshot}
+                        onModelsUpdated={(nextModels, nextMeta) => {
+                          setModels(nextModels);
+                          setCatalogMeta(nextMeta);
+                        }}
                         onUpdateVisibleModels={handleUpdateVisibleModels}
                         onUpdatePolicy={handleUpdateProviderPolicy}
                       />

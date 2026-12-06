@@ -30,7 +30,11 @@ import type {
 } from '../council/types';
 import { RESEARCH_MODE_PROFILES } from '../council/researchMode';
 import { VAULT_ACCEPT_ATTRIBUTE } from '../council/ragCore';
-import { getSupportedThinkingLevels, normalizeThinkingLevel } from '../council/protocol';
+import {
+  formatEffortLabel,
+  resolveComposerReasoningState,
+  type ReasoningSupport,
+} from '../council/reasoningSupport';
 import { COUNCIL_MOTION } from '../design/motion';
 import { CustomSelect, type SelectOption } from './CustomSelect';
 
@@ -86,21 +90,22 @@ const STARTER_PROMPTS = [
   },
 ];
 
-const THINKING_LABELS: Record<ThinkingLevelOption, string> = {
-  MINIMAL: 'Minimal',
-  LOW: 'Low',
-  MEDIUM: 'Medium',
-  HIGH: 'High',
-  XHIGH: 'Extra High',
+const PROVIDER_SHORT_LABEL: Record<string, string> = {
+  gemini: 'Gemini',
+  subq: 'SubQ',
+  coarena: 'Coarena',
+  crowllm: 'CrowLLM',
 };
 
-const THINKING_DESCRIPTIONS: Record<ThinkingLevelOption, string> = {
-  MINIMAL: 'Fastest turnaround with minimal internal reasoning',
-  LOW: 'Concise planning for straightforward single-track queries',
-  MEDIUM: 'Balanced decomposition across 2–3 sub-topics',
-  HIGH: 'Deep multi-track synthesis and thorough verification',
-  XHIGH: 'Maximum reasoning depth on Gemini 4 Hydrogen / Neon',
-};
+function formatReasoningTag(support?: ReasoningSupport): string | null {
+  if (!support || !support.supported || support.mode === 'none') return null;
+  if (support.mode === 'fixed') return 'Fixed thinking';
+  if (support.mode === 'toggle') return 'Thinking toggle';
+  if (support.mode === 'effort' && support.levels.length > 0) {
+    return `Effort: ${support.levels.map(formatEffortLabel).join(' / ')}`;
+  }
+  return 'Reasoning';
+}
 
 const PROVIDER_OPTIONS: Array<SelectOption<ProviderRoutingMode>> = [
   {
@@ -328,9 +333,10 @@ export const ChatPane = memo(function ChatPane({
 
   const modelsById = useMemo(() => new Map(models.map((m) => [m.id, m])), [models]);
   const activeModelObj = modelsById.get(selectedModel);
-  const supportedLevels =
-    activeModelObj?.supportedThinkingLevels ?? getSupportedThinkingLevels(selectedModel);
-  const activeThinking = normalizeThinkingLevel(selectedModel, selectedThinking);
+  const reasoningState = useMemo(
+    () => resolveComposerReasoningState(activeModelObj?.reasoningSupport, selectedThinking),
+    [activeModelObj?.reasoningSupport, selectedThinking],
+  );
   const messages = isDraftNewChat || !session ? [] : session.chat;
   const isOrchestrating =
     !isDraftNewChat &&
@@ -362,6 +368,13 @@ export const ChatPane = memo(function ChatPane({
     setEditDraft('');
   }, [session?.id, isDraftNewChat]);
 
+  // Reset invalid thinking selection cleanly to AUTO when switching models or catalog updates
+  useEffect(() => {
+    if (activeModelObj?.reasoningSupport && reasoningState.resetNeeded) {
+      onChangeThinking('AUTO');
+    }
+  }, [activeModelObj?.id, activeModelObj?.reasoningSupport, reasoningState.resetNeeded, onChangeThinking]);
+
   const sessionOptions = useMemo<Array<SelectOption<string>>>(() => {
     const base: Array<SelectOption<string>> = [
       {
@@ -381,38 +394,36 @@ export const ChatPane = memo(function ChatPane({
   }, [summaries]);
 
   const modelOptions = useMemo<Array<SelectOption<string>>>(() => {
-    const list =
-      models.length > 0
-        ? models
-        : [
-            {
-              id: 'gemini-4-hydrogen',
-              provider: 'gemini' as const,
-              shortLabel: 'Gemini 4 Hydrogen',
-              label: 'Gemini 4 Hydrogen',
-              quotaNote: 'Default Gemini 4 reasoning',
-              quotaRemaining: 100,
-              requiresPaidKey: false,
-              supportedThinkingLevels: ['LOW', 'MEDIUM', 'HIGH', 'XHIGH'] as ThinkingLevelOption[],
-              defaultThinkingLevel: 'HIGH' as ThinkingLevelOption,
-            },
-          ];
-    return list.map((m) => ({
-      value: m.id,
-      label: m.shortLabel,
-      description: m.quotaNote,
-      meta: m.provider === 'coarena' ? 'Coarena.ai' : undefined,
-    }));
+    return models.map((m) => {
+      const providerName = PROVIDER_SHORT_LABEL[m.provider ?? 'gemini'] ?? m.provider ?? 'Gemini';
+      const metaParts = [providerName];
+      if (m.isFree) metaParts.push('Free');
+      const reasoningTag = formatReasoningTag(m.reasoningSupport);
+      const descParts = [reasoningTag, m.quotaNote].filter(Boolean);
+      return {
+        value: m.id,
+        label: m.shortLabel,
+        description: descParts.join(' · ') || undefined,
+        meta: metaParts.join(' · '),
+      };
+    });
   }, [models]);
 
   const thinkingOptions = useMemo<Array<SelectOption<ThinkingLevelOption>>>(
     () =>
-      supportedLevels.map((lvl) => ({
-        value: lvl,
-        label: THINKING_LABELS[lvl],
-        description: THINKING_DESCRIPTIONS[lvl],
+      reasoningState.options.map((opt) => ({
+        value: opt.value as ThinkingLevelOption,
+        label: opt.label,
+        description:
+          opt.value === 'AUTO'
+            ? 'Use provider native default'
+            : reasoningState.mode === 'toggle'
+              ? opt.value === 'on'
+                ? 'Enable extended thinking'
+                : 'Disable extended thinking'
+              : undefined,
       })),
-    [supportedLevels],
+    [reasoningState.options, reasoningState.mode],
   );
 
   const handleCopyMessage = async (msg: ChatMessage) => {
@@ -618,7 +629,7 @@ export const ChatPane = memo(function ChatPane({
                             ? `${RESEARCH_MODE_PROFILES[msg.researchMode].label} · `
                             : ''}
                           {msg.model ?? selectedModel}
-                          {msg.thinkingLevel ? ` · ${THINKING_LABELS[msg.thinkingLevel]}` : ''}
+                          {msg.thinkingLevel ? ` · ${formatEffortLabel(msg.thinkingLevel)}` : ''}
                         </span>
                       </div>
 
@@ -732,7 +743,7 @@ export const ChatPane = memo(function ChatPane({
                             ? `${RESEARCH_MODE_PROFILES[msg.researchMode].label} · `
                             : ''}
                           {msg.model ?? selectedModel}
-                          {msg.thinkingLevel ? ` · ${THINKING_LABELS[msg.thinkingLevel]}` : ''}
+                          {msg.thinkingLevel ? ` · ${formatEffortLabel(msg.thinkingLevel)}` : ''}
                         </span>
                       </div>
 
@@ -1063,24 +1074,35 @@ export const ChatPane = memo(function ChatPane({
             <div className="flex items-center gap-1.5 min-w-0">
               <CustomSelect
                 id="gemini-model-select"
-                ariaLabel="Gemini model"
+                ariaLabel="Research model"
                 value={selectedModel}
                 options={modelOptions}
                 direction="up"
-                minMenuWidth="w-64"
+                minMenuWidth="w-72"
                 onChange={onChangeModel}
               />
 
-              <CustomSelect
-                id="gemini-thinking-select"
-                ariaLabel="Thinking level"
-                prefix="Think:"
-                value={activeThinking}
-                options={thinkingOptions}
-                direction="up"
-                minMenuWidth="w-64"
-                onChange={onChangeThinking}
-              />
+              {reasoningState.visible && reasoningState.interactive ? (
+                <CustomSelect
+                  id="gemini-thinking-select"
+                  ariaLabel="Thinking level"
+                  prefix="Think:"
+                  value={reasoningState.effectiveValue as ThinkingLevelOption}
+                  options={thinkingOptions}
+                  direction="up"
+                  minMenuWidth="w-56"
+                  onChange={onChangeThinking}
+                />
+              ) : reasoningState.mode === 'fixed' && reasoningState.badgeLabel ? (
+                <span
+                  data-testid="fixed-thinking-badge"
+                  title="This model uses fixed internal reasoning that cannot be overridden"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-hairline bg-desk text-[11.5px] font-mono text-ink-muted whitespace-nowrap select-none"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-accent" aria-hidden="true" />
+                  {reasoningState.badgeLabel}
+                </span>
+              ) : null}
             </div>
 
             <div className="flex items-center gap-1.5 ml-auto shrink-0">

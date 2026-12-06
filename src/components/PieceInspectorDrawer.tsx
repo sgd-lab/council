@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Play, Skull, X } from 'lucide-react';
 import type { CouncilMember, ModelCatalogEntry } from '../council/types';
+import { formatEffortLabel } from '../council/reasoningSupport';
 import { COUNCIL_MOTION } from '../design/motion';
 import { ChessPieceIcon, getPieceLabel, getStateMeta } from './ChessPieceIcon';
 import { CustomSelect, type SelectOption } from './CustomSelect';
@@ -47,7 +48,28 @@ export const PieceInspectorDrawer = memo(function PieceInspectorDrawer({
   }, [member, onClose]);
 
   const modelOptions = useMemo<Array<SelectOption<string>>>(
-    () => models.map((m) => ({ value: m.id, label: m.shortLabel, meta: m.id })),
+    () =>
+      models.map((m) => {
+        const providerTag =
+          m.provider === 'subq'
+            ? 'SubQ'
+            : m.provider === 'coarena'
+              ? 'Coarena'
+              : m.provider === 'crowllm'
+                ? 'CrowLLM'
+                : 'Gemini';
+        const meta = m.isFree ? `${providerTag} · Free` : providerTag;
+        const rs = m.reasoningSupport;
+        const desc =
+          rs?.supported && rs.mode === 'effort' && rs.levels.length > 0
+            ? `Effort: ${rs.levels.map(formatEffortLabel).join(' · ')}`
+            : rs?.supported && rs.mode === 'toggle'
+              ? 'Thinking toggle (Off / On)'
+              : rs?.supported && rs.mode === 'fixed'
+                ? 'Fixed Thinking'
+                : m.id;
+        return { value: m.id, label: m.shortLabel, meta, description: desc };
+      }),
     [models],
   );
 
