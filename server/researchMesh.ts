@@ -14,6 +14,7 @@ import {
 } from '../src/council/rateLimiter';
 import { isAcademicProvider, type AcademicProviderId } from '../src/council/academicGraph';
 import { runAcademicSearchProvider } from './academicSearch';
+import { getResolvedApiKey } from './providerKeyStore';
 
 const providerMetrics = new Map<
   ResearchProviderId,
@@ -80,21 +81,35 @@ export function isGeminiModelExhausted(model: string): boolean {
 }
 
 export function isCoarenaConfigured(): boolean {
-  return Boolean(process.env.COARENA_API_KEY?.trim());
+  return Boolean(getResolvedApiKey('coarena'));
+}
+
+export function isSubqConfigured(): boolean {
+  return Boolean(getResolvedApiKey('subq'));
+}
+
+export function isCrowllmConfigured(): boolean {
+  return Boolean(getResolvedApiKey('crowllm'));
 }
 
 let sharedAiClient: GoogleGenAI | null = null;
+let sharedAiClientKey: string | undefined;
 
 export function getGeminiClient(): GoogleGenAI {
-  if (!sharedAiClient) {
+  const apiKey = getResolvedApiKey('gemini');
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY is not configured in .env or Sources > API Vault.');
+  }
+  if (!sharedAiClient || sharedAiClientKey !== apiKey) {
     sharedAiClient = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
+      apiKey,
       httpOptions: {
         headers: {
           'User-Agent': 'aistudio-build',
         },
       },
     });
+    sharedAiClientKey = apiKey;
   }
   return sharedAiClient;
 }
@@ -220,23 +235,23 @@ const PROVIDER_DEFS: Array<
 export function isProviderConfigured(id: ResearchProviderId): boolean {
   switch (id) {
     case 'google_search':
-      return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY');
+      return Boolean(getResolvedApiKey('gemini'));
     case 'context_dev':
       return true;
     case 'tavily':
-      return Boolean(process.env.TAVILY_API_KEY?.trim());
+      return Boolean(getResolvedApiKey('tavily'));
     case 'perplexity':
-      return Boolean(process.env.PERPLEXITY_API_KEY?.trim());
+      return Boolean(getResolvedApiKey('perplexity'));
     case 'xai':
-      return Boolean(process.env.XAI_API_KEY?.trim());
+      return Boolean(getResolvedApiKey('xai'));
     case 'tinyfish':
-      return Boolean(process.env.TINYFISH_API_KEY?.trim());
+      return Boolean(getResolvedApiKey('tinyfish'));
     case 'brave':
-      return Boolean(process.env.BRAVE_SEARCH_API_KEY?.trim());
+      return Boolean(getResolvedApiKey('brave'));
     case 'exa':
-      return Boolean(process.env.EXA_API_KEY?.trim());
+      return Boolean(getResolvedApiKey('exa'));
     case 'firecrawl':
-      return Boolean(process.env.FIRECRAWL_API_KEY?.trim());
+      return Boolean(getResolvedApiKey('firecrawl'));
     case 'openalex':
     case 'arxiv':
     case 'pubmed':
@@ -465,7 +480,7 @@ async function runContextDevSearch(query: string, maxResults: number, signal?: A
 }
 
 async function runTinyFishSearch(query: string, maxResults: number, signal?: AbortSignal) {
-  const key = process.env.TINYFISH_API_KEY!.trim();
+  const key = getResolvedApiKey('tinyfish')!;
   // Official TinyFish Search API uses `query` parameter (not `q` or `limit`)
   const url = `https://api.search.tinyfish.ai?query=${encodeURIComponent(query)}&language=en`;
   const res = await fetchWithTimeout(
@@ -502,7 +517,7 @@ async function runTinyFishSearch(query: string, maxResults: number, signal?: Abo
 }
 
 async function runBraveSearch(query: string, maxResults: number, signal?: AbortSignal) {
-  const key = process.env.BRAVE_SEARCH_API_KEY!.trim();
+  const key = getResolvedApiKey('brave')!;
   const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${maxResults}`;
   const res = await fetchWithTimeout(
     url,
@@ -530,7 +545,7 @@ async function runBraveSearch(query: string, maxResults: number, signal?: AbortS
 }
 
 async function runTavilySearch(query: string, maxResults: number, signal?: AbortSignal) {
-  const key = process.env.TAVILY_API_KEY!.trim();
+  const key = getResolvedApiKey('tavily')!;
   const res = await fetchWithTimeout(
     'https://api.tavily.com/search',
     {
@@ -561,7 +576,7 @@ async function runTavilySearch(query: string, maxResults: number, signal?: Abort
 }
 
 async function runExaSearch(query: string, maxResults: number, signal?: AbortSignal) {
-  const key = process.env.EXA_API_KEY!.trim();
+  const key = getResolvedApiKey('exa')!;
   const res = await fetchWithTimeout(
     'https://api.exa.ai/search',
     {
@@ -604,7 +619,7 @@ async function runExaSearch(query: string, maxResults: number, signal?: AbortSig
 }
 
 async function runFirecrawlSearch(query: string, maxResults: number, signal?: AbortSignal) {
-  const key = process.env.FIRECRAWL_API_KEY!.trim();
+  const key = getResolvedApiKey('firecrawl')!;
   const res = await fetchWithTimeout(
     'https://api.firecrawl.dev/v1/search',
     {
@@ -638,7 +653,7 @@ async function runFirecrawlSearch(query: string, maxResults: number, signal?: Ab
 }
 
 async function runPerplexitySearch(query: string, maxResults: number, signal?: AbortSignal) {
-  const key = process.env.PERPLEXITY_API_KEY!.trim();
+  const key = getResolvedApiKey('perplexity')!;
   const searchRes = await fetchWithTimeout(
     'https://api.perplexity.ai/search',
     {
@@ -731,7 +746,7 @@ async function runPerplexitySearch(query: string, maxResults: number, signal?: A
 }
 
 async function runXaiSearch(query: string, maxResults: number, signal?: AbortSignal) {
-  const key = process.env.XAI_API_KEY!.trim();
+  const key = getResolvedApiKey('xai')!;
   const res = await fetchWithTimeout(
     'https://api.x.ai/v1/responses',
     {
@@ -998,7 +1013,8 @@ export async function executeResearchSearch(params: {
   if (!query) {
     throw new Error('Search query cannot be empty.');
   }
-  const maxResults = Math.min(Math.max(params.maxResults ?? 5, 1), 8);
+  const rawMax = Number(params.maxResults ?? 5);
+  const maxResults = Math.min(Math.max(Number.isFinite(rawMax) ? Math.floor(rawMax) : 5, 1), 8);
   const policy: ProviderRoutingPolicy = params.policy ?? {
     mode: params.provider ?? 'auto',
     enabledProviders: [
@@ -1459,7 +1475,7 @@ export async function batchFetchPagesViaTinyFetch(
   const safeUrls = Array.from(new Set(rawUrls.filter((u) => isSafeExternalUrl(u)))).slice(0, 20);
   if (safeUrls.length === 0) return out;
 
-  const key = process.env.TINYFISH_API_KEY!.trim();
+  const key = getResolvedApiKey('tinyfish')!;
   const BATCH_SIZE = 8;
 
   for (let i = 0; i < safeUrls.length; i += BATCH_SIZE) {
@@ -1523,7 +1539,7 @@ export async function executeUrlExtract(params: {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-API-Key': process.env.TINYFISH_API_KEY!.trim(),
+        'X-API-Key': getResolvedApiKey('tinyfish')!,
       },
       body: JSON.stringify({ urls: [params.url] }),
     });
@@ -1549,7 +1565,7 @@ export async function executeUrlExtract(params: {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${process.env.FIRECRAWL_API_KEY!.trim()}`,
+        Authorization: `Bearer ${getResolvedApiKey('firecrawl')!}`,
       },
       body: JSON.stringify({ url: params.url, formats: ['markdown'] }),
     });
@@ -1605,6 +1621,20 @@ export async function executeUrlExtract(params: {
     } catch {
       // Fall through seamlessly to Gemini urlContext fallback
     }
+  }
+
+  if (!isProviderConfigured('google_search')) {
+    const inspected = await deepReadPageAndImages(params.url);
+    if (inspected.fullTextExcerpt) {
+      return {
+        url: params.url,
+        usedProvider: 'context_dev',
+        title: params.url,
+        markdown: inspected.fullTextExcerpt.slice(0, 4000),
+        latencyMs: Date.now() - start,
+      };
+    }
+    throw new Error('GEMINI_API_KEY is not configured and direct HTML extraction returned no readable text.');
   }
 
   const ai = getGeminiClient();

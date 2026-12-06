@@ -29,12 +29,38 @@ export function resolveSafeChildPath(baseDir: string, ...segments: string[]): st
   return resolvedTarget;
 }
 
+let atomicWriteSeq = 0;
+
 export function atomicWriteFile(filePath: string, content: string): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  atomicWriteSeq = (atomicWriteSeq + 1) % 1_000_000;
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${atomicWriteSeq}.tmp`;
   fs.writeFileSync(tmpPath, content, 'utf8');
-  fs.renameSync(tmpPath, filePath);
+  try {
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    // Windows antivirus / concurrent reader can transiently hold the target file handle (EPERM/EBUSY)
+    if (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
+      try {
+        fs.writeFileSync(filePath, content, 'utf8');
+      } finally {
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+      return;
+    }
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err;
+  }
 }
 
 export function getCouncilDir(councilId: string): string {
@@ -116,6 +142,8 @@ export function saveCouncilSession(session: CouncilSession): void {
     },
     monitor: session.monitor,
     providerPolicy: session.providerPolicy,
+    ...(session.modelPolicy ? { modelPolicy: session.modelPolicy } : {}),
+    ...(session.lastFailedPrompt ? { lastFailedPrompt: session.lastFailedPrompt } : {}),
   };
   atomicWriteFile(resolveSafeChildPath(dir, 'state.json'), JSON.stringify(statePayload, null, 2));
 
@@ -292,6 +320,10 @@ export function loadCouncilSession(councilId: string): CouncilSession | null {
       prefs,
       monitor: state.monitor,
       providerPolicy: state.providerPolicy,
+      ...(state.modelPolicy ? { modelPolicy: state.modelPolicy } : {}),
+      ...(typeof state.lastFailedPrompt === 'string' && state.lastFailedPrompt.trim()
+        ? { lastFailedPrompt: state.lastFailedPrompt }
+        : {}),
     };
   } catch (err) {
     console.error(`Failed to load council ${councilId}:`, err);

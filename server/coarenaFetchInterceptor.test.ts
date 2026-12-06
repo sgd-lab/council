@@ -7,8 +7,11 @@ import {
 import type { ModelCatalogEntry } from '../src/council/types';
 import {
   createResilientCoarenaFetch,
+  getActiveModelPolicy,
+  runWithModelPolicy,
   setActiveModelPolicy,
 } from './coarenaFetchInterceptor';
+import { getGeminiClient } from './researchMesh';
 
 const TEST_CATALOG: ModelCatalogEntry[] = [
   {
@@ -93,4 +96,33 @@ test('resilient Coarena fetch automatically recovers from HTTP 402 and switches 
   assert.deepEqual(calledModels, ['kimi-k3.1-pro', 'gpt-6-luna']);
   assert.equal(isModelQuarantined('coarena:kimi-k3.1-pro'), true);
   clearModelQuarantine();
+});
+
+test('runWithModelPolicy isolates concurrent session policies via AsyncLocalStorage', async () => {
+  setActiveModelPolicy(undefined);
+
+  const [policyA, policyB] = await Promise.all([
+    runWithModelPolicy({ allowedModelIds: ['coarena:gpt-6-luna'] }, async () => {
+      await new Promise((r) => setTimeout(r, 15));
+      return getActiveModelPolicy()?.allowedModelIds;
+    }),
+    runWithModelPolicy({ allowedModelIds: ['coarena:deepseek-v4.1-flash-1017'] }, async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      return getActiveModelPolicy()?.allowedModelIds;
+    }),
+  ]);
+
+  assert.deepEqual(policyA, ['coarena:gpt-6-luna']);
+  assert.deepEqual(policyB, ['coarena:deepseek-v4.1-flash-1017']);
+  assert.equal(getActiveModelPolicy(), undefined);
+});
+
+test('getGeminiClient throws a clear error when GEMINI_API_KEY is unset', () => {
+  const prev = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  try {
+    assert.throws(() => getGeminiClient(), /GEMINI_API_KEY is not configured/i);
+  } finally {
+    if (prev !== undefined) process.env.GEMINI_API_KEY = prev;
+  }
 });

@@ -21,6 +21,7 @@ import type {
   ResearchMode,
   ResearchProviderId,
   ResearchTopicBranch,
+  SessionModelPolicy,
   ThinkingLevelOption,
 } from '../src/council/types';
 import {
@@ -65,7 +66,15 @@ import {
   markGeminiModelExhausted,
   type ParallelBatchTask,
 } from './researchMesh';
-import { isCoarenaModelId, stripCoarenaPrefix } from '../src/council/modelCapabilities';
+import {
+  getProviderFromModelId,
+  isOpenAiCompatModelId,
+} from '../src/council/modelCapabilities';
+import {
+  buildFallbackModelCandidates,
+  classifyModelError,
+  quarantineModel,
+} from '../src/council/modelResilience';
 import { allocateSubAgentModels, type SubAgentAllocationPlan } from '../src/council/subAgentAllocator';
 import {
   calibrateThinkingForMode,
@@ -102,6 +111,12 @@ import {
   extractEvidenceMatrixWithLLM,
   runStormPeerReviewWithLLM,
 } from './scholarlyPipeline';
+import { getActiveModelPolicy, runWithModelPolicy } from './coarenaFetchInterceptor';
+import {
+  callOpenAiCompatCompletion,
+  isLlmProviderConfigured,
+  llmRateScheduler,
+} from './llmProviderClient';
 
 const DEFAULT_MODEL = 'gemini-4-hydrogen';
 const FAST_MODEL = 'gemini-3.1-flash-lite';
@@ -144,9 +159,11 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-function toSdkThinkingLevel(level: ThinkingLevelOption): ThinkingLevel {
-  switch (level) {
+function toSdkThinkingLevel(level: ThinkingLevelOption): ThinkingLevel | undefined {
+  switch (String(level).toUpperCase()) {
     case 'MINIMAL':
+    case 'ULTRA_FAST':
+    case 'FAST':
       return ThinkingLevel.MINIMAL;
     case 'LOW':
       return ThinkingLevel.LOW;
@@ -155,7 +172,10 @@ function toSdkThinkingLevel(level: ThinkingLevelOption): ThinkingLevel {
     case 'HIGH':
       return ThinkingLevel.HIGH;
     case 'XHIGH':
+    case 'MAX':
       return ThinkingLevel.XHIGH;
+    default:
+      return undefined;
   }
 }
 
@@ -193,6 +213,10 @@ export function broadcastSession(
   if (clients && clients.size > 0) {
     const payload = `event: state\ndata: ${JSON.stringify(session)}\n\n`;
     for (const res of clients) {
+      if (res.writableEnded || res.destroyed) {
+        clients.delete(res);
+        continue;
+      }
       try {
         res.write(payload);
       } catch {
@@ -1324,7 +1348,14 @@ function stopMonitorTimer(councilId: string): void {
 }
 
 function scheduleMemberWake(councilId: string, memberName: string): void {
-  if (!isProviderConfigured('google_search') && !isCoarenaConfigured()) return;
+  if (
+    !isLlmProviderConfigured('gemini') &&
+    !isLlmProviderConfigured('subq') &&
+    !isLlmProviderConfigured('coarena') &&
+    !isLlmProviderConfigured('crowllm')
+  ) {
+    return;
+  }
   const lockKey = `${councilId}:${memberName}`;
   if (activeTurnLocks.has(lockKey)) {
     let q = pendingWakeQueues.get(councilId);
@@ -1684,10 +1715,11 @@ export async function runMemberTurn(councilId: string, memberName: string): Prom
 
     const turnPrompt = `You have been woken on the council board (head=#${session.boardSeq}).\nYour brief: ${member.brief}\n\nRecent visible board posts:\n${recentBoard || '(none)'}${evidenceSummary}\n\nExecute your assigned role now, then report concisely to the right @piece on the board.`;
 
-    // Coarena models (OpenAI-compatible) execute a structured analytical turn with optional search execution
-    if (isCoarenaModelId(member.model) || !isProviderConfigured('google_search')) {
+    // OpenAI-compatible models (SubQ, Coarena, CrowLLM) execute a structured analytical turn with optional search
+    if (isOpenAiCompatModelId(member.model) || !isLlmProviderConfigured('gemini')) {
+      const memberProv = getProviderFromModelId(member.model);
       const targetModel =
-        isCoarenaModelId(member.model) && isCoarenaConfigured()
+        isOpenAiCompatModelId(member.model) && isLlmProviderConfigured(memberProv)
           ? member.model
           : session.defaultModel;
       const turnRes = await callGeminiWithThinkingFallback({
@@ -2064,70 +2096,6 @@ interface ResearchPlanSchemaOutput {
   }>;
 }
 
-async function callCoarenaChatCompletion(params: {
-  model: string;
-  contents: string;
-  systemInstruction: string;
-  jsonMode?: boolean;
-  maxOutputTokens?: number;
-  signal?: AbortSignal;
-}): Promise<{ text: string; usedModel: string }> {
-  const key = process.env.COARENA_API_KEY?.trim();
-  if (!key) {
-    throw new Error('COARENA_API_KEY is not configured in Settings > Secrets.');
-  }
-  const rawModel = stripCoarenaPrefix(params.model);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 90_000);
-  const onAbort = () => controller.abort();
-  params.signal?.addEventListener('abort', onAbort, { once: true });
-
-  try {
-    const body: Record<string, unknown> = {
-      model: rawModel,
-      messages: [
-        { role: 'system', content: params.systemInstruction },
-        { role: 'user', content: params.contents },
-      ],
-      max_tokens: params.maxOutputTokens ?? 8192,
-      temperature: params.jsonMode ? 0.2 : 0.35,
-    };
-    if (params.jsonMode) {
-      body.response_format = { type: 'json_object' };
-    }
-
-    const res = await fetch('https://coarena.ai/api/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${key}`,
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-
-    if (!res.ok) {
-      const errText = (await res.text().catch(() => '')).slice(0, 200);
-      throw new Error(`Coarena.ai HTTP ${res.status}${errText ? `: ${errText}` : ''}`);
-    }
-
-    const data = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    let text = (data.choices?.[0]?.message?.content ?? '').trim();
-    if (params.jsonMode) {
-      text = text.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim();
-    }
-    if (!text) {
-      throw new Error(`Coarena.ai returned an empty response for ${rawModel}.`);
-    }
-    return { text, usedModel: params.model };
-  } finally {
-    clearTimeout(timer);
-    params.signal?.removeEventListener('abort', onAbort);
-  }
-}
-
 function extractThoughtsFromResponse(response: {
   candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
 }): string | undefined {
@@ -2158,29 +2126,105 @@ async function callGeminiWithThinkingFallback(params: {
   fallbackNote?: string;
 }> {
   const startedAt = Date.now();
-  if (isCoarenaModelId(params.model)) {
-    const res = await callCoarenaChatCompletion({
-      model: params.model,
-      contents: params.contents,
-      systemInstruction: params.systemInstruction,
-      jsonMode: params.responseMimeType === 'application/json',
-      maxOutputTokens: params.maxOutputTokens,
-      signal: params.signal,
+  const activePolicy = getActiveModelPolicy();
+
+  if (isOpenAiCompatModelId(params.model)) {
+    const primaryProv = getProviderFromModelId(params.model);
+    const catalog = getCachedModelCatalog().models;
+    const candidates = buildFallbackModelCandidates({
+      primaryModel: params.model,
+      catalog,
+      policy: activePolicy,
+      geminiConfigured: isLlmProviderConfigured('gemini'),
+      subqConfigured: isLlmProviderConfigured('subq'),
+      coarenaConfigured: isLlmProviderConfigured('coarena'),
+      crowllmConfigured: isLlmProviderConfigured('crowllm'),
+      maxCandidates: 5,
     });
-    return { ...res, durationMs: Date.now() - startedAt };
+    if (!candidates.includes(params.model) && isLlmProviderConfigured(primaryProv)) {
+      candidates.unshift(params.model);
+    }
+
+    let lastErr: unknown;
+    for (const candidate of candidates) {
+      if (params.signal?.aborted) {
+        const abortErr = new Error('Model generation aborted.');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      try {
+        if (isOpenAiCompatModelId(candidate)) {
+          const res = await callOpenAiCompatCompletion({
+            model: candidate,
+            contents: params.contents,
+            systemInstruction: params.systemInstruction,
+            thinkingLevel: params.thinkingLevel,
+            jsonMode: params.responseMimeType === 'application/json',
+            maxOutputTokens: params.maxOutputTokens,
+            signal: params.signal,
+          });
+          return {
+            ...res,
+            fallbackNote:
+              candidate !== params.model
+                ? `${params.model} hit rate or tier limits; completed this step with ${res.usedModel}.`
+                : undefined,
+          };
+        }
+        // Cross-provider failover to Gemini if an OpenAI-compatible provider is exhausted and Gemini is configured
+        const ai = getGeminiClient();
+        const sdkLvl =
+          String(params.thinkingLevel).toUpperCase() === 'AUTO'
+            ? undefined
+            : toSdkThinkingLevel(normalizeThinkingLevel(candidate, params.thinkingLevel));
+        const resp = await ai.models.generateContent({
+          model: candidate,
+          contents: params.contents,
+          config: {
+            systemInstruction: params.systemInstruction,
+            ...(sdkLvl ? { thinkingConfig: { thinkingLevel: sdkLvl } } : {}),
+            ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
+            ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
+            ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
+          },
+        });
+        return {
+          text: (resp.text ?? '').trim(),
+          usedModel: candidate,
+          durationMs: Date.now() - startedAt,
+          fallbackNote: `${params.model} unavailable; completed this step with ${candidate}.`,
+        };
+      } catch (err) {
+        lastErr = err;
+        const classified = classifyModelError(err);
+        if (classified.quarantineMs > 0) {
+          quarantineModel(candidate, classified.reason, classified.quarantineMs, classified.kind);
+        }
+        if (!classified.retryable) throw err;
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error('Model generation failed.');
   }
 
   const ai = getGeminiClient();
-  const buildConfig = (modelId: string, lvl: ThinkingLevelOption, includeThoughts: boolean) => ({
-    systemInstruction: params.systemInstruction,
-    thinkingConfig: {
-      thinkingLevel: toSdkThinkingLevel(normalizeThinkingLevel(modelId, lvl)),
-      ...(includeThoughts ? { includeThoughts: true } : {}),
-    },
-    ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
-    ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
-    ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
-  });
+  const isAutoThinking = String(params.thinkingLevel ?? 'AUTO').trim().toUpperCase() === 'AUTO';
+  const buildConfig = (modelId: string, lvl: ThinkingLevelOption, includeThoughts: boolean) => {
+    const sdkLevel = isAutoThinking ? undefined : toSdkThinkingLevel(normalizeThinkingLevel(modelId, lvl));
+    return {
+      systemInstruction: params.systemInstruction,
+      ...(sdkLevel
+        ? {
+            thinkingConfig: {
+              thinkingLevel: sdkLevel,
+              ...(includeThoughts ? { includeThoughts: true } : {}),
+            },
+          }
+        : {}),
+      ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
+      ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
+      ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
+    };
+  };
 
   const cascade = Array.from(
     new Set([params.model, DEFAULT_MODEL, FAST_MODEL, 'gemini-2.5-flash']),
@@ -2189,8 +2233,14 @@ async function callGeminiWithThinkingFallback(params: {
 
   let lastErr: unknown;
   for (let i = 0; i < candidates.length; i += 1) {
+    if (params.signal?.aborted) {
+      const abortErr = new Error('Model generation aborted.');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
     const candidate = candidates[i];
-    const supportsThoughtStream = /^gemini-(3|4)/i.test(candidate);
+    const supportsThoughtStream = !isAutoThinking && /^gemini-(3|4)/i.test(candidate);
+    await llmRateScheduler.acquireSlot('gemini', { signal: params.signal, maxWaitMs: 30_000 });
     try {
       let resp;
       try {
@@ -2216,11 +2266,13 @@ async function callGeminiWithThinkingFallback(params: {
           candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
         },
       );
+      const durationMs = Date.now() - startedAt;
+      llmRateScheduler.recordOutcome('gemini', durationMs, undefined);
       return {
         text: (resp.text ?? '').trim(),
         usedModel: candidate,
         thinkingText,
-        durationMs: Date.now() - startedAt,
+        durationMs,
         fallbackNote:
           candidate !== params.model
             ? `${params.model} hit quota or billing limits; completed this step with ${candidate}.`
@@ -2229,8 +2281,11 @@ async function callGeminiWithThinkingFallback(params: {
     } catch (err) {
       lastErr = err;
       const msg = err instanceof Error ? err.message : String(err);
+      llmRateScheduler.recordOutcome('gemini', Date.now() - startedAt, msg);
       if (isDailyQuotaErrorMessage(msg)) {
         markGeminiModelExhausted(candidate);
+      } else if (/429|RESOURCE_EXHAUSTED/i.test(msg)) {
+        llmRateScheduler.markRateLimited('gemini', 20_000);
       }
       if (
         /(403|429|404|PERMISSION_DENIED|RESOURCE_EXHAUSTED|NOT_FOUND|quota|billing)/i.test(msg)
@@ -2238,6 +2293,42 @@ async function callGeminiWithThinkingFallback(params: {
         continue;
       }
       throw err;
+    } finally {
+      llmRateScheduler.release('gemini');
+    }
+  }
+
+  // Cross-provider failover if all Gemini candidates failed and another LLM provider is configured & allowed
+  const crossCandidates = buildFallbackModelCandidates({
+    primaryModel: params.model,
+    catalog: getCachedModelCatalog().models,
+    policy: {
+      ...(activePolicy ?? {}),
+      blockedProviders: Array.from(new Set([...(activePolicy?.blockedProviders ?? []), 'gemini'])),
+    },
+    geminiConfigured: false,
+    subqConfigured: isLlmProviderConfigured('subq'),
+    coarenaConfigured: isLlmProviderConfigured('coarena'),
+    crowllmConfigured: isLlmProviderConfigured('crowllm'),
+    maxCandidates: 2,
+  });
+  for (const fallbackId of crossCandidates) {
+    try {
+      const res = await callOpenAiCompatCompletion({
+        model: fallbackId,
+        contents: params.contents,
+        systemInstruction: params.systemInstruction,
+        thinkingLevel: params.thinkingLevel,
+        jsonMode: params.responseMimeType === 'application/json',
+        maxOutputTokens: params.maxOutputTokens,
+        signal: params.signal,
+      });
+      return {
+        ...res,
+        fallbackNote: `Gemini exhausted; seamlessly failed over to ${res.usedModel}.`,
+      };
+    } catch (err) {
+      lastErr = err;
     }
   }
 
@@ -2843,22 +2934,20 @@ async function executeChatResearchPipeline(
     return;
   }
 
-  const hasModelCredentials = isCoarenaModelId(model)
-    ? isCoarenaConfigured()
-    : isProviderConfigured('google_search');
+  const selectedProvider = getProviderFromModelId(model);
+  const hasModelCredentials = isLlmProviderConfigured(selectedProvider);
   if (!hasModelCredentials) {
+    session.lastFailedPrompt = userPrompt;
     setStage(
       'error',
-      isCoarenaModelId(model)
-        ? 'Coarena.ai API key is not configured on the server yet. Attach `COARENA_API_KEY` in Settings > Secrets.'
-        : 'Gemini API key is not configured on the server yet. Attach `GEMINI_API_KEY` in Settings > Secrets to run live multi-agent research and report synthesis.',
+      `${selectedProvider.toUpperCase()} API key is not configured on the server yet. Add it in Sources > API Vault to run live multi-agent research and report synthesis.`,
       true,
     );
     return;
   }
 
   const fastHelperModel =
-    isCoarenaModelId(model) && !isProviderConfigured('google_search') ? model : FAST_MODEL;
+    isOpenAiCompatModelId(model) && !isLlmProviderConfigured('gemini') ? model : FAST_MODEL;
 
   try {
     const runStartMs = Date.now();
@@ -3121,9 +3210,12 @@ async function executeChatResearchPipeline(
     const allocationPlan: SubAgentAllocationPlan = allocateSubAgentModels({
       catalog: liveCatalog.models,
       geminiConfigured: liveCatalog.geminiConfigured,
+      subqConfigured: liveCatalog.subqConfigured,
       coarenaConfigured: liveCatalog.coarenaConfigured,
+      crowllmConfigured: liveCatalog.crowllmConfigured,
       preferredCoordinatorModel: model,
       exhaustedModelIds: exhaustedIds,
+      modelPolicy: session.modelPolicy,
       subAgents: [
         { name: 'coordinator', role: 'coordinator', title: 'Council Chair' },
         ...validBranches.map((branch, idx) => ({
@@ -5013,6 +5105,7 @@ ${visualSchemaGuide}`,
       };
     }
 
+    session.lastFailedPrompt = undefined;
     setStage('done', completionText, true);
   } catch (err) {
     if (signal.aborted) {
@@ -5020,6 +5113,7 @@ ${visualSchemaGuide}`,
       return;
     }
     const rawMsg = err instanceof Error ? err.message : String(err);
+    session.lastFailedPrompt = userPrompt;
     resetWorkingPieces();
     let friendly = `Research run stopped: ${rawMsg}`;
     if (/403|API_KEY_INVALID|PERMISSION_DENIED/i.test(rawMsg)) {
@@ -5050,15 +5144,17 @@ function launchPipelineAsync(
   activeRunControllers.set(session.id, controller);
 
   setTimeout(() => {
-    executeChatResearchPipeline(
-      session,
-      prompt,
-      assistantMsgId,
-      model,
-      thinkingLevel,
-      researchMode,
-      isFollowUp,
-      controller,
+    runWithModelPolicy(session.modelPolicy, () =>
+      executeChatResearchPipeline(
+        session,
+        prompt,
+        assistantMsgId,
+        model,
+        thinkingLevel,
+        researchMode,
+        isFollowUp,
+        controller,
+      ),
     ).catch((err) => console.error('Chat research pipeline error:', err));
   }, 40);
 }
@@ -5069,6 +5165,7 @@ export function startChatResearchCouncil(params: {
   thinkingLevel?: ThinkingLevelOption;
   providerMode?: ProviderRoutingMode;
   researchMode?: ResearchMode;
+  modelPolicy?: SessionModelPolicy;
 }): CouncilSession {
   const prompt = params.prompt.trim();
   if (!prompt) {
@@ -5095,6 +5192,9 @@ export function startChatResearchCouncil(params: {
     skipPresetWorkers: true,
   });
   session.researchMode = selectedMode;
+  if (params.modelPolicy) {
+    session.modelPolicy = params.modelPolicy;
+  }
 
   const ts = nowIso();
   const userMsg: ChatMessage = {
@@ -5552,9 +5652,12 @@ export async function reallocateCouncilSubAgentModels(
   const plan = allocateSubAgentModels({
     catalog: liveCatalog.models,
     geminiConfigured: liveCatalog.geminiConfigured,
+    subqConfigured: liveCatalog.subqConfigured,
     coarenaConfigured: liveCatalog.coarenaConfigured,
+    crowllmConfigured: liveCatalog.crowllmConfigured,
     preferredCoordinatorModel: preferredModel || session.defaultModel,
     exhaustedModelIds: exhaustedIds,
+    modelPolicy: session.modelPolicy,
     subAgents: activeMembers.map((m) => ({
       name: m.name,
       role: m.role,
@@ -5730,9 +5833,12 @@ export async function runSessionStormRoundtable(
   const alloc = allocateSubAgentModels({
     catalog: liveCatalog.models,
     geminiConfigured: liveCatalog.geminiConfigured,
+    subqConfigured: liveCatalog.subqConfigured,
     coarenaConfigured: liveCatalog.coarenaConfigured,
+    crowllmConfigured: liveCatalog.crowllmConfigured,
     preferredCoordinatorModel: session.defaultModel,
     exhaustedModelIds: exhaustedIds,
+    modelPolicy: session.modelPolicy,
     subAgents: [
       { name: 'critic-1', role: 'auditor', title: 'Critic 1' },
       { name: 'critic-2', role: 'auditor', title: 'Critic 2' },

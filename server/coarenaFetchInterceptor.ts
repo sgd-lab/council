@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   buildFallbackModelCandidates,
   classifyModelError,
@@ -12,13 +13,23 @@ const COARENA_COMPLETIONS_URL = 'https://coarena.ai/api/v1/chat/completions';
 
 let installed = false;
 let currentModelPolicy: SessionModelPolicy | undefined;
+const policyStorage = new AsyncLocalStorage<{ policy?: SessionModelPolicy }>();
 
 export function setActiveModelPolicy(policy?: SessionModelPolicy): void {
   currentModelPolicy = policy;
 }
 
 export function getActiveModelPolicy(): SessionModelPolicy | undefined {
+  const store = policyStorage.getStore();
+  if (store) return store.policy;
   return currentModelPolicy;
+}
+
+export function runWithModelPolicy<T>(
+  policy: SessionModelPolicy | undefined,
+  fn: () => T,
+): T {
+  return policyStorage.run({ policy }, fn);
 }
 
 function stripCoarena(id: string): string {
@@ -58,7 +69,7 @@ export function createResilientCoarenaFetch(
     }
 
     const catalog = getCatalog();
-    const policy = currentModelPolicy;
+    const policy = getActiveModelPolicy();
     const requestedId = requestedRaw.startsWith('coarena:')
       ? requestedRaw
       : `coarena:${requestedRaw}`;

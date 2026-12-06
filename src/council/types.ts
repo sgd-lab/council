@@ -29,7 +29,110 @@ export type WakeMode = 'mentions' | 'any';
 
 export type WorkspaceIsolation = 'inherit' | 'section_lock' | 'branch';
 
-export type ThinkingLevelOption = 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
+export type ThinkingLevelOption =
+  | 'AUTO'
+  | 'ULTRA_FAST'
+  | 'FAST'
+  | 'MINIMAL'
+  | 'LOW'
+  | 'MEDIUM'
+  | 'HIGH'
+  | 'XHIGH'
+  | 'MAX'
+  | 'ON'
+  | 'OFF'
+  | (string & {});
+
+export type LlmProviderId = 'gemini' | 'subq' | 'coarena' | 'crowllm';
+
+export type ApiKeyProviderId =
+  | LlmProviderId
+  | 'tavily'
+  | 'perplexity'
+  | 'xai'
+  | 'tinyfish'
+  | 'brave'
+  | 'exa'
+  | 'firecrawl';
+
+export type ReasoningMode = 'effort' | 'toggle' | 'fixed' | 'none';
+
+export type ReasoningSource =
+  | 'user_override'
+  | 'provider_api'
+  | 'models_dev'
+  | 'snapshot'
+  | 'unknown';
+
+export type ReasoningOverrideMode = 'auto' | 'effort' | 'toggle' | 'fixed' | 'none';
+
+export interface ReasoningSupport {
+  supported: boolean;
+  mode: ReasoningMode;
+  levels: string[];
+  default: string | null;
+  source: ReasoningSource;
+}
+
+export interface ReasoningOverrideEntry {
+  mode: ReasoningOverrideMode;
+  levels?: string[];
+  updatedAt: string;
+}
+
+export interface ProviderKeySummary {
+  id: ApiKeyProviderId;
+  name: string;
+  category: 'llm' | 'search';
+  envVar: string;
+  baseUrl?: string;
+  consoleUrl: string;
+  description: string;
+  configured: boolean;
+  source: 'vault' | 'env' | 'none';
+  maskedKey: string | null;
+  rpmLimit: number;
+  concurrencyLimit: number;
+  defaultRpm: number;
+  defaultConcurrency: number;
+  hasLimitOverride: boolean;
+  updatedAt?: string;
+}
+
+export interface LlmProviderStatus {
+  id: LlmProviderId;
+  name: string;
+  envVar: string;
+  baseUrl?: string;
+  consoleUrl: string;
+  description: string;
+  configured: boolean;
+  keySource: 'vault' | 'env' | 'none';
+  maskedKey: string | null;
+  modelCount: number;
+  freeModelCount: number;
+  rpmLimit: number;
+  rpmUsed: number;
+  remainingRpm: number;
+  inFlight: number;
+  concurrencyLimit: number;
+  limitSource: 'headers' | 'custom' | 'default';
+  cooldownUntil?: string;
+  lastLatencyMs?: number;
+  lastError?: string;
+  health: 'healthy' | 'degraded' | 'cooldown' | 'unconfigured';
+}
+
+export interface KeyTestResult {
+  ok: boolean;
+  providerId: ApiKeyProviderId;
+  latencyMs: number;
+  message: string;
+  discoveredModels?: number;
+  sampleModels?: string[];
+  detectedRpmLimit?: number;
+  detectedRemainingRpm?: number;
+}
 
 export type ResearchProviderId =
   | 'google_search'
@@ -106,7 +209,7 @@ export interface AgentModelAssignmentEntry {
   role: MemberRole;
   model: string;
   shortLabel: string;
-  provider: 'gemini' | 'coarena';
+  provider: LlmProviderId;
   rationale: string;
 }
 
@@ -135,7 +238,7 @@ export interface AgentTurnEntry {
   handoffTarget?: string;
   handoffArtifactTitle?: string;
   handoffReportMarkdown?: string;
-  modelPool?: Array<{ id: string; shortLabel: string; provider: 'gemini' | 'coarena'; tier: string }>;
+  modelPool?: Array<{ id: string; shortLabel: string; provider: LlmProviderId; tier: string }>;
   modelAssignments?: AgentModelAssignmentEntry[];
   auditItems?: AgentAuditCheckItem[];
   toolName?: string;
@@ -436,14 +539,22 @@ export interface MonitorState {
 
 export interface ModelCatalogEntry {
   id: string;
-  provider?: 'gemini' | 'coarena';
+  provider?: LlmProviderId;
   label: string;
   shortLabel: string;
   description?: string;
   tier: 'default' | 'fast' | 'deep';
   requiresPaidKey?: boolean;
+  isFree?: boolean;
   supportedThinkingLevels: ThinkingLevelOption[];
   defaultThinkingLevel: ThinkingLevelOption;
+  reasoningSupport?: ReasoningSupport;
+  reasoningOverride?: ReasoningOverrideEntry;
+  rateLimit?: {
+    rpmLimit: number;
+    concurrencyLimit: number;
+    source: 'headers' | 'custom' | 'default';
+  };
   quotaRemaining: number;
   quotaResets: string;
   quotaNote?: string;
@@ -461,8 +572,14 @@ export interface ModelCatalogMeta {
   source: 'live_api' | 'curated_fallback';
   totalDiscovered: number;
   geminiConfigured?: boolean;
+  subqConfigured?: boolean;
+  subqCount?: number;
   coarenaConfigured?: boolean;
   coarenaCount?: number;
+  crowllmConfigured?: boolean;
+  crowllmCount?: number;
+  modelsDevSource?: 'live_cache' | 'snapshot' | 'none';
+  modelsDevUpdatedAt?: string | null;
   refreshError?: string;
 }
 
@@ -540,8 +657,8 @@ export type ChatIntentKind =
 
 export interface SessionModelPolicy {
   allowedModelIds?: string[];
-  blockedProviders?: Array<'gemini' | 'coarena'>;
-  preferredProvider?: 'gemini' | 'coarena';
+  blockedProviders?: LlmProviderId[];
+  preferredProvider?: LlmProviderId;
   note?: string;
 }
 

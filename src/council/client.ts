@@ -1,17 +1,31 @@
 import type {
+  ApiKeyProviderId,
   BoardMessage,
   CouncilSession,
   CouncilSummary,
   FinalReportDocument,
+  KeyTestResult,
+  LlmProviderStatus,
   MemberRole,
   ModelCatalogEntry,
+  ModelCatalogMeta,
+  ProviderKeySummary,
   ProviderRoutingMode,
   ProviderRoutingPolicy,
+  ReasoningOverrideMode,
   ResearchMode,
   ResearchProviderStatus,
   SearchQueryResult,
   ThinkingLevelOption,
 } from './types';
+
+export interface ProvidersSnapshotResponse {
+  providers: ResearchProviderStatus[];
+  llmProviders: LlmProviderStatus[];
+  apiKeys: ProviderKeySummary[];
+  models: ModelCatalogEntry[];
+  catalogMeta: ModelCatalogMeta;
+}
 
 export interface CouncilClientConfig {
   baseUrl?: string;
@@ -148,17 +162,65 @@ export class CouncilClient {
     });
   }
 
-  getProviders(refresh = false): Promise<{
-    providers: ResearchProviderStatus[];
-    models: ModelCatalogEntry[];
-    catalogMeta: import('./types').ModelCatalogMeta;
-  }> {
+  getProviders(refresh = false): Promise<ProvidersSnapshotResponse> {
     return this.request(`/api/providers${refresh ? '?refresh=1' : ''}`);
+  }
+
+  saveProviderKey(
+    providerId: ApiKeyProviderId,
+    body: { apiKey?: string; rpmLimit?: number; concurrencyLimit?: number },
+  ): Promise<{ key: ProviderKeySummary } & ProvidersSnapshotResponse> {
+    return this.request(`/api/keys/${encodeURIComponent(providerId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+  }
+
+  deleteProviderKey(
+    providerId: ApiKeyProviderId,
+  ): Promise<{ ok: boolean } & ProvidersSnapshotResponse> {
+    return this.request(`/api/keys/${encodeURIComponent(providerId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  testProviderKey(
+    providerId: ApiKeyProviderId,
+    body?: { apiKey?: string },
+  ): Promise<KeyTestResult> {
+    return this.request(`/api/keys/${encodeURIComponent(providerId)}/test`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    });
+  }
+
+  updateModelReasoningOverride(body: {
+    modelId: string;
+    mode: ReasoningOverrideMode;
+    levels?: string[];
+  }): Promise<{
+    models: ModelCatalogEntry[];
+    catalogMeta: ModelCatalogMeta;
+  }> {
+    return this.request('/api/models/reasoning-override', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+  }
+
+  updateProviderLimits(
+    providerId: ApiKeyProviderId,
+    body: { rpmLimit?: number; concurrencyLimit?: number },
+  ): Promise<ProvidersSnapshotResponse> {
+    return this.request(`/api/providers/${encodeURIComponent(providerId)}/limits`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
   }
 
   updateVisibleModels(visibleModelIds: string[]): Promise<{
     models: ModelCatalogEntry[];
-    catalogMeta: import('./types').ModelCatalogMeta;
+    catalogMeta: ModelCatalogMeta;
   }> {
     return this.request('/api/models/preferences', {
       method: 'PUT',

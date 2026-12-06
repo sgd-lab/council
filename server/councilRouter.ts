@@ -12,9 +12,11 @@ import {
   classifyModelError,
   quarantineModel,
 } from '../src/council/modelResilience';
+import { isOpenAiCompatModelId } from '../src/council/modelCapabilities';
 import { getCachedModelCatalog } from './modelCatalog';
-import { getGeminiClient, isCoarenaConfigured, isProviderConfigured } from './researchMesh';
-import { setActiveModelPolicy } from './coarenaFetchInterceptor';
+import { getGeminiClient } from './researchMesh';
+import { callOpenAiCompatCompletion, isLlmProviderConfigured } from './llmProviderClient';
+import { runWithModelPolicy, setActiveModelPolicy } from './coarenaFetchInterceptor';
 import {
   broadcastSession,
   continueChatResearch,
@@ -37,20 +39,34 @@ async function callResilientTextModel(params: {
   primaryModel: string;
   systemInstruction: string;
   contents: string;
+  thinkingLevel?: ThinkingLevelOption;
   jsonMode?: boolean;
   maxOutputTokens?: number;
   policy?: SessionModelPolicy;
 }): Promise<{ text: string; usedModel: string }> {
   const catalog = getCachedModelCatalog().models;
+  const geminiConfigured = isLlmProviderConfigured('gemini');
+  const subqConfigured = isLlmProviderConfigured('subq');
+  const coarenaConfigured = isLlmProviderConfigured('coarena');
+  const crowllmConfigured = isLlmProviderConfigured('crowllm');
+
   const candidates = buildFallbackModelCandidates({
     primaryModel: params.primaryModel,
     catalog,
     policy: params.policy,
-    geminiConfigured: isProviderConfigured('google_search'),
-    coarenaConfigured: isCoarenaConfigured(),
+    geminiConfigured,
+    subqConfigured,
+    coarenaConfigured,
+    crowllmConfigured,
     extraFallbacks: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'],
-    maxCandidates: 5,
+    maxCandidates: 6,
   });
+
+  if (!geminiConfigured && !subqConfigured && !coarenaConfigured && !crowllmConfigured) {
+    throw new Error(
+      'No LLM API key is configured on the server. Add Gemini, SubQ.AI, Coarena.ai, or CrowLLM in Sources > API Vault.',
+    );
+  }
 
   if (candidates.length === 0) {
     candidates.push(params.primaryModel);
@@ -59,39 +75,16 @@ async function callResilientTextModel(params: {
   let lastErr: unknown;
   for (const candidate of candidates) {
     try {
-      if (candidate.startsWith('coarena:')) {
-        const key = process.env.COARENA_API_KEY?.trim();
-        if (!key) throw new Error('COARENA_API_KEY is not configured.');
-        const body: Record<string, unknown> = {
-          model: candidate.replace(/^coarena:/, ''),
-          messages: [
-            { role: 'system', content: params.systemInstruction },
-            { role: 'user', content: params.contents },
-          ],
-          max_tokens: params.maxOutputTokens ?? 2048,
-          temperature: params.jsonMode ? 0.2 : 0.35,
-        };
-        if (params.jsonMode) {
-          body.response_format = { type: 'json_object' };
-        }
-        const res = await fetch('https://coarena.ai/api/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${key}`,
-          },
-          body: JSON.stringify(body),
+      if (isOpenAiCompatModelId(candidate)) {
+        const res = await callOpenAiCompatCompletion({
+          model: candidate,
+          systemInstruction: params.systemInstruction,
+          contents: params.contents,
+          thinkingLevel: params.thinkingLevel,
+          jsonMode: params.jsonMode,
+          maxOutputTokens: params.maxOutputTokens,
         });
-        if (!res.ok) {
-          const errText = (await res.text().catch(() => '')).slice(0, 200);
-          throw new Error(`Coarena.ai HTTP ${res.status}${errText ? `: ${errText}` : ''}`);
-        }
-        const data = (await res.json()) as {
-          choices?: Array<{ message?: { content?: string } }>;
-        };
-        const text = (data.choices?.[0]?.message?.content ?? '').trim();
-        if (!text) throw new Error(`Empty response from ${candidate}`);
-        return { text, usedModel: candidate };
+        return { text: res.text, usedModel: res.usedModel };
       }
 
       const ai = getGeminiClient();
@@ -126,65 +119,68 @@ function runDirectChatAsync(
   assistantMsgId: string,
   model: string,
 ): void {
-  setTimeout(async () => {
-    try {
-      const reportExcerpt = session.report.markdown.trim().slice(0, 6000);
-      const evidenceSummary = session.evidence
-        .slice(0, 12)
-        .map((e) => `[${e.id}] ${e.title} (${e.url})`)
-        .join('\n');
-      const recentChat = session.chat
-        .slice(-6)
-        .filter((m) => m.id !== assistantMsgId)
-        .map((m) => `${m.role === 'user' ? 'User' : 'Council Chair'}: ${m.text.slice(0, 400)}`)
-        .join('\n');
+  setTimeout(() => {
+    void runWithModelPolicy(session.modelPolicy, async () => {
+      try {
+        const reportExcerpt = session.report.markdown.trim().slice(0, 6000);
+        const evidenceSummary = session.evidence
+          .slice(0, 12)
+          .map((e) => `[${e.id}] ${e.title} (${e.url})`)
+          .join('\n');
+        const recentChat = session.chat
+          .slice(-6)
+          .filter((m) => m.id !== assistantMsgId)
+          .map((m) => `${m.role === 'user' ? 'User' : 'Council Chair'}: ${m.text.slice(0, 400)}`)
+          .join('\n');
 
-      const systemInstruction = [
-        'You are the Council Chair of /council, a multi-agent research studio.',
-        'The user sent a conversational message or quick question — NOT a request to run a full deep research report.',
-        'Respond naturally, clearly, and concisely. If they said hello, greet them warmly and ask what they would like to research, edit, or verify.',
-        'If they asked about the current report or sources, answer directly from the provided context without rewriting the report.',
-      ].join(' ');
+        const systemInstruction = [
+          'You are the Council Chair of /council, a multi-agent research studio.',
+          'The user sent a conversational message or quick question — NOT a request to run a full deep research report.',
+          'Respond naturally, clearly, and concisely. If they said hello, greet them warmly and ask what they would like to research, edit, or verify.',
+          'If they asked about the current report or sources, answer directly from the provided context without rewriting the report.',
+        ].join(' ');
 
-      const contents = [
-        `Active Workspace: ${session.title}`,
-        reportExcerpt ? `Current Report Excerpt:\n${reportExcerpt}` : 'Current Report: (none yet)',
-        evidenceSummary ? `Indexed Sources (${session.evidence.length} total):\n${evidenceSummary}` : '',
-        recentChat ? `Recent Conversation:\n${recentChat}` : '',
-        `User Message:\n${prompt}`,
-      ]
-        .filter(Boolean)
-        .join('\n\n');
+        const contents = [
+          `Active Workspace: ${session.title}`,
+          reportExcerpt ? `Current Report Excerpt:\n${reportExcerpt}` : 'Current Report: (none yet)',
+          evidenceSummary ? `Indexed Sources (${session.evidence.length} total):\n${evidenceSummary}` : '',
+          recentChat ? `Recent Conversation:\n${recentChat}` : '',
+          `User Message:\n${prompt}`,
+        ]
+          .filter(Boolean)
+          .join('\n\n');
 
-      const res = await callResilientTextModel({
-        primaryModel: model,
-        systemInstruction,
-        contents,
-        maxOutputTokens: 1600,
-        policy: session.modelPolicy,
-      });
+        const res = await callResilientTextModel({
+          primaryModel: model,
+          systemInstruction,
+          contents,
+          thinkingLevel: session.defaultThinkingLevel,
+          maxOutputTokens: 1600,
+          policy: session.modelPolicy,
+        });
 
-      const target = session.chat.find((m) => m.id === assistantMsgId);
-      if (target) {
-        target.text = res.text;
-        target.model = res.usedModel;
-        target.stage = 'done';
+        const target = session.chat.find((m) => m.id === assistantMsgId);
+        if (target) {
+          target.text = res.text;
+          target.model = res.usedModel;
+          target.stage = 'done';
+        }
+        session.orchestrationStage = 'done';
+        session.status = 'done';
+        session.updatedAt = nowIso();
+        broadcastSession(session, { immediate: true });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const target = session.chat.find((m) => m.id === assistantMsgId);
+        if (target) {
+          target.text = `Unable to reply right now: ${msg}`;
+          target.stage = 'error';
+        }
+        session.orchestrationStage = 'error';
+        session.updatedAt = nowIso();
+        broadcastSession(session, { immediate: true });
       }
-      session.orchestrationStage = 'done';
-      session.status = 'done';
-      session.updatedAt = nowIso();
-      broadcastSession(session, { immediate: true });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const target = session.chat.find((m) => m.id === assistantMsgId);
-      if (target) {
-        target.text = `Unable to reply right now: ${msg}`;
-        target.stage = 'error';
-      }
-      session.orchestrationStage = 'error';
-      session.updatedAt = nowIso();
-      broadcastSession(session, { immediate: true });
-    }
+    });
   }, 10);
 }
 
@@ -194,69 +190,71 @@ function runSurgicalEditAsync(
   assistantMsgId: string,
   model: string,
 ): void {
-  setTimeout(async () => {
-    try {
-      const evidenceRef = session.evidence
-        .slice(0, 20)
-        .map((e) => `[${e.id}] ${e.title} — ${e.rawSnippet.slice(0, 180)}`)
-        .join('\n');
-
-      const systemInstruction = [
-        'You are the Chief Editor of /council. Apply ONLY the exact edit requested by the user to the existing Markdown report.',
-        'Keep all untouched sections, formatting, visual blocks, and [ev-N] citations intact.',
-        'Return JSON with two string keys: "summary" (1-2 concise sentences explaining what changed) and "markdown" (the complete updated Markdown report).',
-      ].join(' ');
-
-      const res = await callResilientTextModel({
-        primaryModel: model,
-        systemInstruction,
-        contents: [
-          `User Edit Instruction:\n${prompt}`,
-          `Available Evidence:\n${evidenceRef || '(none)'}`,
-          `Current Report Markdown:\n${session.report.markdown}`,
-        ].join('\n\n'),
-        jsonMode: true,
-        maxOutputTokens: 12000,
-        policy: session.modelPolicy,
-      });
-
-      let summary = 'Updated the report document as requested.';
-      let updatedMd = '';
+  setTimeout(() => {
+    void runWithModelPolicy(session.modelPolicy, async () => {
       try {
-        const cleaned = res.text.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim();
-        const parsed = JSON.parse(cleaned) as { summary?: string; markdown?: string };
-        if (parsed.summary?.trim()) summary = parsed.summary.trim();
-        if (parsed.markdown && parsed.markdown.trim().length > 20) updatedMd = parsed.markdown.trim();
-      } catch {
-        if (res.text.trim().length > 40) updatedMd = res.text.trim();
-      }
+        const evidenceRef = session.evidence
+          .slice(0, 20)
+          .map((e) => `[${e.id}] ${e.title} — ${e.rawSnippet.slice(0, 180)}`)
+          .join('\n');
 
-      if (updatedMd) {
-        updateReportMarkdown(session, updatedMd);
-      }
+        const systemInstruction = [
+          'You are the Chief Editor of /council. Apply ONLY the exact edit requested by the user to the existing Markdown report.',
+          'Keep all untouched sections, formatting, visual blocks, and [ev-N] citations intact.',
+          'Return JSON with two string keys: "summary" (1-2 concise sentences explaining what changed) and "markdown" (the complete updated Markdown report).',
+        ].join(' ');
 
-      const target = session.chat.find((m) => m.id === assistantMsgId);
-      if (target) {
-        target.text = summary;
-        target.model = res.usedModel;
-        target.reportUpdated = Boolean(updatedMd);
-        target.stage = 'done';
+        const res = await callResilientTextModel({
+          primaryModel: model,
+          systemInstruction,
+          contents: [
+            `User Edit Instruction:\n${prompt}`,
+            `Available Evidence:\n${evidenceRef || '(none)'}`,
+            `Current Report Markdown:\n${session.report.markdown}`,
+          ].join('\n\n'),
+          jsonMode: true,
+          maxOutputTokens: 12000,
+          policy: session.modelPolicy,
+        });
+
+        let summary = 'Updated the report document as requested.';
+        let updatedMd = '';
+        try {
+          const cleaned = res.text.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim();
+          const parsed = JSON.parse(cleaned) as { summary?: string; markdown?: string };
+          if (parsed.summary?.trim()) summary = parsed.summary.trim();
+          if (parsed.markdown && parsed.markdown.trim().length > 20) updatedMd = parsed.markdown.trim();
+        } catch {
+          if (res.text.trim().length > 40) updatedMd = res.text.trim();
+        }
+
+        if (updatedMd) {
+          updateReportMarkdown(session, updatedMd);
+        }
+
+        const target = session.chat.find((m) => m.id === assistantMsgId);
+        if (target) {
+          target.text = summary;
+          target.model = res.usedModel;
+          target.reportUpdated = Boolean(updatedMd);
+          target.stage = 'done';
+        }
+        session.orchestrationStage = 'done';
+        session.status = 'done';
+        session.updatedAt = nowIso();
+        broadcastSession(session, { immediate: true });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const target = session.chat.find((m) => m.id === assistantMsgId);
+        if (target) {
+          target.text = `Report edit failed: ${msg}`;
+          target.stage = 'error';
+        }
+        session.orchestrationStage = 'error';
+        session.updatedAt = nowIso();
+        broadcastSession(session, { immediate: true });
       }
-      session.orchestrationStage = 'done';
-      session.status = 'done';
-      session.updatedAt = nowIso();
-      broadcastSession(session, { immediate: true });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const target = session.chat.find((m) => m.id === assistantMsgId);
-      if (target) {
-        target.text = `Report edit failed: ${msg}`;
-        target.stage = 'error';
-      }
-      session.orchestrationStage = 'error';
-      session.updatedAt = nowIso();
-      broadcastSession(session, { immediate: true });
-    }
+    });
   }, 10);
 }
 
@@ -266,49 +264,51 @@ function runTargetedVerificationAsync(
   assistantMsgId: string,
   model: string,
 ): void {
-  setTimeout(async () => {
-    try {
-      const auditSummary = await runManualCitationAuditPass(session);
-      const evidenceLines = session.evidence
-        .slice(0, 25)
-        .map((e) => `[${e.id}] ${e.title} (${e.url}) — ${e.rawSnippet.slice(0, 220)}`)
-        .join('\n');
+  setTimeout(() => {
+    void runWithModelPolicy(session.modelPolicy, async () => {
+      try {
+        const auditSummary = await runManualCitationAuditPass(session);
+        const evidenceLines = session.evidence
+          .slice(0, 25)
+          .map((e) => `[${e.id}] ${e.title} (${e.url}) — ${e.rawSnippet.slice(0, 220)}`)
+          .join('\n');
 
-      const res = await callResilientTextModel({
-        primaryModel: model,
-        systemInstruction:
-          'You are the Citation Auditor for /council. Verify the specific claims or citations requested by the user using the indexed evidence. Be concise and cite [ev-N] IDs.',
-        contents: [
-          `Verification Request: ${prompt}`,
-          `Citation Audit: checked ${auditSummary.checkedCount}, verified ${auditSummary.verifiedCount}, flagged ${auditSummary.flaggedCount}.`,
-          `Report Excerpt:\n${session.report.markdown.slice(0, 5000)}`,
-          `Indexed Evidence:\n${evidenceLines}`,
-        ].join('\n\n'),
-        maxOutputTokens: 1600,
-        policy: session.modelPolicy,
-      });
+        const res = await callResilientTextModel({
+          primaryModel: model,
+          systemInstruction:
+            'You are the Citation Auditor for /council. Verify the specific claims or citations requested by the user using the indexed evidence. Be concise and cite [ev-N] IDs.',
+          contents: [
+            `Verification Request: ${prompt}`,
+            `Citation Audit: checked ${auditSummary.checkedCount}, verified ${auditSummary.verifiedCount}, flagged ${auditSummary.flaggedCount}.`,
+            `Report Excerpt:\n${session.report.markdown.slice(0, 5000)}`,
+            `Indexed Evidence:\n${evidenceLines}`,
+          ].join('\n\n'),
+          maxOutputTokens: 1600,
+          policy: session.modelPolicy,
+        });
 
-      const target = session.chat.find((m) => m.id === assistantMsgId);
-      if (target) {
-        target.text = res.text;
-        target.model = res.usedModel;
-        target.stage = 'done';
+        const target = session.chat.find((m) => m.id === assistantMsgId);
+        if (target) {
+          target.text = res.text;
+          target.model = res.usedModel;
+          target.stage = 'done';
+        }
+        session.orchestrationStage = 'done';
+        session.status = 'done';
+        session.updatedAt = nowIso();
+        broadcastSession(session, { immediate: true });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const target = session.chat.find((m) => m.id === assistantMsgId);
+        if (target) {
+          target.text = `Verification failed: ${msg}`;
+          target.stage = 'error';
+        }
+        session.orchestrationStage = 'error';
+        session.updatedAt = nowIso();
+        broadcastSession(session, { immediate: true });
       }
-      session.orchestrationStage = 'done';
-      session.status = 'done';
-      session.updatedAt = nowIso();
-      broadcastSession(session, { immediate: true });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const target = session.chat.find((m) => m.id === assistantMsgId);
-      if (target) {
-        target.text = `Verification failed: ${msg}`;
-        target.stage = 'error';
-      }
-      session.orchestrationStage = 'error';
-      session.updatedAt = nowIso();
-      broadcastSession(session, { immediate: true });
-    }
+    });
   }, 10);
 }
 
@@ -330,12 +330,24 @@ export function routedStartChatResearch(params: {
     catalog,
   });
 
-  if (routed.extractedPolicy) {
-    setActiveModelPolicy(routed.extractedPolicy);
-  }
+  setActiveModelPolicy(routed.extractedPolicy);
+
+  const requestedModel = params.model || 'gemini-4-hydrogen';
+  const compliantCandidates = buildFallbackModelCandidates({
+    primaryModel: requestedModel,
+    catalog,
+    policy: routed.extractedPolicy,
+    geminiConfigured: isLlmProviderConfigured('gemini'),
+    subqConfigured: isLlmProviderConfigured('subq'),
+    coarenaConfigured: isLlmProviderConfigured('coarena'),
+    crowllmConfigured: isLlmProviderConfigured('crowllm'),
+    extraFallbacks: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
+    maxCandidates: 4,
+  });
+  const effectiveModel = compliantCandidates[0] ?? requestedModel;
 
   if (routed.intent === 'chat') {
-    const selectedModel = params.model || 'gemini-4-hydrogen';
+    const selectedModel = effectiveModel;
     const session = createCouncilSession({
       title: 'New Council Chat',
       researchBrief: prompt,
@@ -376,10 +388,11 @@ export function routedStartChatResearch(params: {
     return session;
   }
 
-  const session = startChatResearchCouncil(params);
-  if (routed.extractedPolicy) {
-    session.modelPolicy = routed.extractedPolicy;
-  }
+  const session = startChatResearchCouncil({
+    ...params,
+    model: effectiveModel,
+    modelPolicy: routed.extractedPolicy,
+  });
   return session;
 }
 
@@ -427,8 +440,10 @@ export function routedContinueChatResearch(
     primaryModel: requestedModel,
     catalog,
     policy: session.modelPolicy,
-    geminiConfigured: isProviderConfigured('google_search'),
-    coarenaConfigured: isCoarenaConfigured(),
+    geminiConfigured: isLlmProviderConfigured('gemini'),
+    subqConfigured: isLlmProviderConfigured('subq'),
+    coarenaConfigured: isLlmProviderConfigured('coarena'),
+    crowllmConfigured: isLlmProviderConfigured('crowllm'),
     extraFallbacks: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
     maxCandidates: 4,
   });

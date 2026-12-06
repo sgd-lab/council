@@ -7,6 +7,7 @@ import type {
   MemberRole,
   ProviderRoutingMode,
   ProviderRoutingPolicy,
+  ReasoningOverrideMode,
   ThinkingLevelOption,
 } from './src/council/types';
 import {
@@ -28,7 +29,6 @@ import {
   continueChatResearch,
   createCouncilSession,
   editChatMessageAndResend,
-  exportManuscriptMarkdown,
   exportSessionScholarly,
   getAllCouncilSummaries,
   getCouncilSession,
@@ -44,7 +44,6 @@ import {
   runMonitorTickNow,
   runSessionMatrixExtraction,
   runSessionStormRoundtable,
-  startChatResearchCouncil,
   stopChatResearch,
   subscribeToCouncilStream,
   switchPieceModel,
@@ -60,9 +59,27 @@ import {
 } from './server/researchMesh';
 import {
   getCachedModelCatalog,
+  invalidateModelCatalogCache,
+  rebuildCachedModelCatalog,
   refreshLiveModelCatalog,
   saveVisibleModelPreferences,
 } from './server/modelCatalog';
+import {
+  deleteProviderKey,
+  isApiKeyProviderId,
+  listProviderKeySummaries,
+  setProviderKey,
+  setProviderLimits,
+} from './server/providerKeyStore';
+import {
+  saveReasoningOverride,
+  syncModelsDevCache,
+} from './server/reasoningRegistry';
+import {
+  getLlmProviderStatuses,
+  syncLlmRatePoliciesFromStore,
+  testApiKeyConnection,
+} from './server/llmProviderClient';
 import { isSafeExternalUrl, isValidPublicDomain } from './src/council/protocol';
 import { installCoarenaResilientFetch } from './server/coarenaFetchInterceptor';
 import { routedContinueChatResearch, routedStartChatResearch } from './server/councilRouter';
@@ -81,8 +98,14 @@ const ALLOWED_MEDIA_MIME = new Set([
 
 async function startServer() {
   installCoarenaResilientFetch();
+  syncLlmRatePoliciesFromStore();
   initCouncilEngine();
-  // Warm live Gemini model catalog asynchronously on startup without blocking boot
+  // Warm live models.dev reasoning metadata & model catalog asynchronously without blocking boot
+  void syncModelsDevCache(false)
+    .then(() => {
+      rebuildCachedModelCatalog();
+    })
+    .catch(() => {});
   void refreshLiveModelCatalog(false).catch(() => {});
 
   const app = express();
@@ -302,57 +325,202 @@ async function startServer() {
     }
   });
 
-  app.get('/api/providers', async (req, res) => {
-    const force = req.query.refresh === '1' || req.query.refresh === 'true';
-    const snapshot = await refreshLiveModelCatalog(force);
-    res.json({
+  const formatCatalogMeta = (snapshot: ReturnType<typeof getCachedModelCatalog>) => ({
+    visibleModelIds: snapshot.visibleModelIds,
+    maxVisibleModels: snapshot.maxVisibleModels,
+    lastRefreshedAt: snapshot.lastRefreshedAt,
+    source: snapshot.source,
+    totalDiscovered: snapshot.totalDiscovered,
+    geminiConfigured: snapshot.geminiConfigured,
+    subqConfigured: snapshot.subqConfigured,
+    subqCount: snapshot.subqCount,
+    coarenaConfigured: snapshot.coarenaConfigured,
+    coarenaCount: snapshot.coarenaCount,
+    crowllmConfigured: snapshot.crowllmConfigured,
+    crowllmCount: snapshot.crowllmCount,
+    modelsDevSource: snapshot.modelsDevSource,
+    modelsDevUpdatedAt: snapshot.modelsDevUpdatedAt,
+    refreshError: snapshot.refreshError,
+  });
+
+  const buildProvidersSnapshot = async (forceRefresh: boolean) => {
+    if (forceRefresh) {
+      await syncModelsDevCache(false).catch(() => {});
+    }
+    const snapshot = await refreshLiveModelCatalog(forceRefresh);
+    return {
       providers: getResearchProviderStatuses(),
+      llmProviders: getLlmProviderStatuses(snapshot.models),
+      apiKeys: listProviderKeySummaries(),
       models: snapshot.models,
-      catalogMeta: {
-        visibleModelIds: snapshot.visibleModelIds,
-        maxVisibleModels: snapshot.maxVisibleModels,
-        lastRefreshedAt: snapshot.lastRefreshedAt,
-        source: snapshot.source,
-        totalDiscovered: snapshot.totalDiscovered,
-        geminiConfigured: snapshot.geminiConfigured,
-        coarenaConfigured: snapshot.coarenaConfigured,
-        coarenaCount: snapshot.coarenaCount,
-        refreshError: snapshot.refreshError,
-      },
-    });
+      catalogMeta: formatCatalogMeta(snapshot),
+    };
+  };
+
+  app.get('/api/providers', async (req, res) => {
+    try {
+      const force = req.query.refresh === '1' || req.query.refresh === 'true';
+      res.json(await buildProvidersSnapshot(force));
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to load provider and model catalog.',
+      });
+    }
+  });
+
+  app.put('/api/keys/:providerId', async (req, res) => {
+    try {
+      const providerId = String(req.params.providerId ?? '').trim();
+      if (!isApiKeyProviderId(providerId)) {
+        res.status(400).json({ error: `Unsupported provider ID: ${providerId}` });
+        return;
+      }
+      const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey : undefined;
+      const rawRpm = req.body?.rpmLimit !== undefined ? Number(req.body.rpmLimit) : undefined;
+      const rawConc =
+        req.body?.concurrencyLimit !== undefined ? Number(req.body.concurrencyLimit) : undefined;
+      const key = setProviderKey(providerId, {
+        ...(apiKey !== undefined ? { apiKey } : {}),
+        ...(rawRpm !== undefined && Number.isFinite(rawRpm) ? { rpmLimit: rawRpm } : {}),
+        ...(rawConc !== undefined && Number.isFinite(rawConc) ? { concurrencyLimit: rawConc } : {}),
+      });
+      syncLlmRatePoliciesFromStore();
+      invalidateModelCatalogCache();
+      const snapshot = await buildProvidersSnapshot(true);
+      res.json({ key, ...snapshot });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to save provider API key.',
+      });
+    }
+  });
+
+  app.delete('/api/keys/:providerId', async (req, res) => {
+    try {
+      const providerId = String(req.params.providerId ?? '').trim();
+      if (!isApiKeyProviderId(providerId)) {
+        res.status(400).json({ error: `Unsupported provider ID: ${providerId}` });
+        return;
+      }
+      deleteProviderKey(providerId);
+      syncLlmRatePoliciesFromStore();
+      invalidateModelCatalogCache();
+      const snapshot = await buildProvidersSnapshot(true);
+      res.json({ ok: true, ...snapshot });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to delete provider API key.',
+      });
+    }
+  });
+
+  app.post('/api/keys/:providerId/test', async (req, res) => {
+    try {
+      const providerId = String(req.params.providerId ?? '').trim();
+      if (!isApiKeyProviderId(providerId)) {
+        res.status(400).json({ error: `Unsupported provider ID: ${providerId}` });
+        return;
+      }
+      const candidateKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey : undefined;
+      const result = await testApiKeyConnection(providerId, candidateKey);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'API key connection test failed.',
+      });
+    }
+  });
+
+  app.put('/api/providers/:providerId/limits', async (req, res) => {
+    try {
+      const providerId = String(req.params.providerId ?? '').trim();
+      if (!isApiKeyProviderId(providerId)) {
+        res.status(400).json({ error: `Unsupported provider ID: ${providerId}` });
+        return;
+      }
+      const rpmLimit =
+        req.body?.rpmLimit === null
+          ? null
+          : req.body?.rpmLimit !== undefined && Number.isFinite(Number(req.body.rpmLimit))
+            ? Number(req.body.rpmLimit)
+            : undefined;
+      const concurrencyLimit =
+        req.body?.concurrencyLimit === null
+          ? null
+          : req.body?.concurrencyLimit !== undefined &&
+              Number.isFinite(Number(req.body.concurrencyLimit))
+            ? Number(req.body.concurrencyLimit)
+            : undefined;
+      setProviderLimits(providerId, { rpmLimit, concurrencyLimit });
+      syncLlmRatePoliciesFromStore();
+      res.json(await buildProvidersSnapshot(false));
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to update provider limits.',
+      });
+    }
+  });
+
+  app.put('/api/models/reasoning-override', (req, res) => {
+    try {
+      const modelId = String(req.body?.modelId ?? '').trim();
+      const rawMode = String(req.body?.mode ?? 'auto').trim().toLowerCase();
+      const validModes: ReasoningOverrideMode[] = ['auto', 'effort', 'toggle', 'fixed', 'none'];
+      if (!modelId) {
+        res.status(400).json({ error: 'modelId is required.' });
+        return;
+      }
+      if (!validModes.includes(rawMode as ReasoningOverrideMode)) {
+        res.status(400).json({ error: `Invalid reasoning override mode: ${rawMode}` });
+        return;
+      }
+      const levels = Array.isArray(req.body?.levels)
+        ? req.body.levels.map(String).filter(Boolean)
+        : undefined;
+      saveReasoningOverride(modelId, {
+        mode: rawMode as ReasoningOverrideMode,
+        ...(levels ? { levels } : {}),
+      });
+      const snapshot = rebuildCachedModelCatalog();
+      res.json({
+        models: snapshot.models,
+        catalogMeta: formatCatalogMeta(snapshot),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to save reasoning override.',
+      });
+    }
   });
 
   app.put('/api/models/preferences', (req, res) => {
-    const visibleModelIds = Array.isArray(req.body?.visibleModelIds)
-      ? req.body.visibleModelIds.map(String)
-      : [];
-    if (visibleModelIds.length === 0) {
-      res.status(400).json({ error: 'Select at least 1 model to display in the Chat selector.' });
-      return;
+    try {
+      const visibleModelIds = Array.isArray(req.body?.visibleModelIds)
+        ? req.body.visibleModelIds.map(String)
+        : [];
+      if (visibleModelIds.length === 0) {
+        res.status(400).json({ error: 'Select at least 1 model to display in the Chat selector.' });
+        return;
+      }
+      saveVisibleModelPreferences(visibleModelIds);
+      const snapshot = getCachedModelCatalog();
+      res.json({
+        models: snapshot.models,
+        catalogMeta: formatCatalogMeta(snapshot),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to save model preferences.',
+      });
     }
-    saveVisibleModelPreferences(visibleModelIds);
-    const snapshot = getCachedModelCatalog();
-    res.json({
-      models: snapshot.models,
-      catalogMeta: {
-        visibleModelIds: snapshot.visibleModelIds,
-        maxVisibleModels: snapshot.maxVisibleModels,
-        lastRefreshedAt: snapshot.lastRefreshedAt,
-        source: snapshot.source,
-        totalDiscovered: snapshot.totalDiscovered,
-        geminiConfigured: snapshot.geminiConfigured,
-        coarenaConfigured: snapshot.coarenaConfigured,
-        coarenaCount: snapshot.coarenaCount,
-        refreshError: snapshot.refreshError,
-      },
-    });
   });
 
   app.post('/api/providers/test', async (req, res) => {
     try {
       const query = String(req.body?.query ?? '').trim();
       const provider = String(req.body?.provider ?? 'auto') as ProviderRoutingMode;
-      const maxResults = Number(req.body?.maxResults ?? 4);
+      const rawMax = Number(req.body?.maxResults ?? 4);
+      const maxResults = Number.isFinite(rawMax) ? Math.min(8, Math.max(1, Math.floor(rawMax))) : 4;
       if (!query) {
         res.status(400).json({ error: 'Search query is required.' });
         return;
@@ -449,6 +617,7 @@ async function startServer() {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
 
     res.write(`event: state\ndata: ${JSON.stringify(session)}\n\n`);
@@ -938,20 +1107,32 @@ async function startServer() {
       }
 
       if (documents.length === 0 && errors.length > 0) {
-        res.status(400).json({
-          error: errors[0].error,
+        try {
+          res.status(400).json({
+            error: errors[0].error,
+            documents,
+            errors,
+            vault: getVaultWorkspaceState(session.id),
+          });
+        } catch (vaultErr) {
+          res.status(500).json({
+            error: vaultErr instanceof Error ? vaultErr.message : 'Unable to read Knowledge Vault state.',
+          });
+        }
+        return;
+      }
+
+      try {
+        res.status(201).json({
           documents,
           errors,
           vault: getVaultWorkspaceState(session.id),
         });
-        return;
+      } catch (vaultErr) {
+        res.status(500).json({
+          error: vaultErr instanceof Error ? vaultErr.message : 'Unable to read Knowledge Vault state.',
+        });
       }
-
-      res.status(201).json({
-        documents,
-        errors,
-        vault: getVaultWorkspaceState(session.id),
-      });
     });
   });
 
@@ -1013,7 +1194,8 @@ async function startServer() {
       return;
     }
     const query = String(req.body?.query ?? '').trim();
-    const topK = req.body?.topK ? Math.min(20, Math.max(1, Number(req.body.topK))) : 8;
+    const rawTopK = Number(req.body?.topK);
+    const topK = Number.isFinite(rawTopK) ? Math.min(20, Math.max(1, Math.floor(rawTopK))) : 8;
     const scopedDocIds = Array.isArray(req.body?.scopedDocIds)
       ? (req.body.scopedDocIds as unknown[]).map(String).filter(Boolean)
       : undefined;
@@ -1033,7 +1215,8 @@ async function startServer() {
       return;
     }
     const question = String(req.body?.question ?? '').trim();
-    const topK = req.body?.topK ? Math.min(16, Math.max(2, Number(req.body.topK))) : 10;
+    const rawTopK = Number(req.body?.topK);
+    const topK = Number.isFinite(rawTopK) ? Math.min(16, Math.max(2, Math.floor(rawTopK))) : 10;
     const scopedDocIds = Array.isArray(req.body?.scopedDocIds)
       ? (req.body.scopedDocIds as unknown[]).map(String).filter(Boolean)
       : undefined;

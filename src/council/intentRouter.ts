@@ -1,9 +1,10 @@
 import type {
   ChatIntentKind,
+  LlmProviderId,
   ModelCatalogEntry,
   SessionModelPolicy,
 } from './types';
-import { matchCatalogModelsByNames } from './modelResilience';
+import { getModelProvider, matchCatalogModelsByNames } from './modelResilience';
 
 export interface RoutedChatIntent {
   intent: ChatIntentKind;
@@ -35,8 +36,8 @@ export function extractModelPolicyFromPrompt(
   catalog: ModelCatalogEntry[],
 ): SessionModelPolicy | undefined {
   const lower = prompt.toLowerCase();
-  const blockedProviders: Array<'gemini' | 'coarena'> = [];
-  let preferredProvider: 'gemini' | 'coarena' | undefined;
+  const blockedProviders: LlmProviderId[] = [];
+  let preferredProvider: LlmProviderId | undefined;
 
   if (
     /\b(don'?t|do\s+not|never|avoid|no|without|exclude)\s+(use\s+)?gemini(\s+api(\s+key)?)?(\s+models?)?\b/i.test(
@@ -52,10 +53,32 @@ export function extractModelPolicyFromPrompt(
   ) {
     blockedProviders.push('coarena');
   }
+  if (
+    /\b(don'?t|do\s+not|never|avoid|no|without|exclude)\s+(use\s+)?subq(\.ai)?(\s+models?)?\b/i.test(
+      lower,
+    )
+  ) {
+    blockedProviders.push('subq');
+  }
+  if (
+    /\b(don'?t|do\s+not|never|avoid|no|without|exclude)\s+(use\s+)?crowllm(\.com)?(\s+models?)?\b/i.test(
+      lower,
+    )
+  ) {
+    blockedProviders.push('crowllm');
+  }
 
-  if (/\bcoarena(\.ai)?\b/i.test(lower) && !blockedProviders.includes('coarena')) {
+  if (/\bsubq(\.ai)?\b/i.test(lower) && !blockedProviders.includes('subq')) {
+    preferredProvider = 'subq';
+  } else if (/\bcrowllm(\.com)?\b/i.test(lower) && !blockedProviders.includes('crowllm')) {
+    preferredProvider = 'crowllm';
+  } else if (/\bcoarena(\.ai)?\b/i.test(lower) && !blockedProviders.includes('coarena')) {
     preferredProvider = 'coarena';
-  } else if (/\bgemini\b/i.test(lower) && !blockedProviders.includes('gemini') && !/\bcoarena\b/i.test(lower)) {
+  } else if (
+    /\bgemini\b/i.test(lower) &&
+    !blockedProviders.includes('gemini') &&
+    !/\b(coarena|subq|crowllm)\b/i.test(lower)
+  ) {
     preferredProvider = 'gemini';
   }
 
@@ -78,7 +101,7 @@ export function extractModelPolicyFromPrompt(
   const seen = new Set(matchedFromBrackets.map((m) => m.id));
   const promptCompact = lower.replace(/[^a-z0-9]+/g, '');
   for (const entry of catalog) {
-    const prov = entry.provider ?? (entry.id.startsWith('coarena:') ? 'coarena' : 'gemini');
+    const prov = getModelProvider(entry.id, entry);
     if (blockedProviders.includes(prov)) continue;
     if (preferredProvider && prov !== preferredProvider) continue;
     if (seen.has(entry.id)) continue;

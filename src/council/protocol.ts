@@ -597,10 +597,18 @@ export function normalizeThinkingLevel(
   modelId: string,
   requested?: string | null,
 ): ThinkingLevelOption {
+  const upper = String(requested ?? '').trim().toUpperCase();
+  if (upper === 'AUTO') {
+    return 'AUTO';
+  }
   const supported = getSupportedThinkingLevels(modelId);
-  const upper = String(requested ?? '').toUpperCase() as ThinkingLevelOption;
-  if (supported.includes(upper)) {
-    return upper;
+  if (supported.includes(upper as ThinkingLevelOption)) {
+    return upper as ThinkingLevelOption;
+  }
+  if (upper === 'MAX' || upper === 'ON' || upper === 'OFF' || upper === 'FAST' || upper === 'ULTRA_FAST') {
+    if (modelId.startsWith('subq:') || modelId.startsWith('coarena:') || modelId.startsWith('crowllm:')) {
+      return upper as ThinkingLevelOption;
+    }
   }
   if (upper === 'XHIGH' && supported.includes('HIGH')) {
     return 'HIGH';

@@ -1,4 +1,4 @@
-import type { ModelCatalogEntry, SessionModelPolicy } from './types';
+import type { LlmProviderId, ModelCatalogEntry, SessionModelPolicy } from './types';
 
 export type ModelErrorKind =
   | 'tier_quota'
@@ -160,23 +160,21 @@ export function classifyModelError(err: unknown): ClassifiedModelError {
 function normalizeModelToken(raw: string): string {
   return raw
     .toLowerCase()
-    .replace(/^coarena:/, '')
+    .replace(/^(subq|coarena|crowllm|gemini):/, '')
     .replace(/[^a-z0-9]+/g, '');
 }
 
 export function matchCatalogModelsByNames(
   names: string[],
   catalog: ModelCatalogEntry[],
-  providerFilter?: 'gemini' | 'coarena',
+  providerFilter?: LlmProviderId,
 ): ModelCatalogEntry[] {
   if (names.length === 0) return [];
   const matched: ModelCatalogEntry[] = [];
   const seen = new Set<string>();
 
   const candidates = providerFilter
-    ? catalog.filter(
-        (c) => (c.provider ?? (c.id.startsWith('coarena:') ? 'coarena' : 'gemini')) === providerFilter,
-      )
+    ? catalog.filter((c) => getModelProvider(c.id, c) === providerFilter)
     : catalog;
 
   for (const name of names) {
@@ -222,9 +220,12 @@ export function matchCatalogModelsByNames(
   return matched;
 }
 
-export function getModelProvider(modelId: string, entry?: ModelCatalogEntry): 'gemini' | 'coarena' {
+export function getModelProvider(modelId: string, entry?: ModelCatalogEntry): LlmProviderId {
   if (entry?.provider) return entry.provider;
-  return modelId.startsWith('coarena:') ? 'coarena' : 'gemini';
+  if (modelId.startsWith('subq:')) return 'subq';
+  if (modelId.startsWith('coarena:')) return 'coarena';
+  if (modelId.startsWith('crowllm:')) return 'crowllm';
+  return 'gemini';
 }
 
 export function buildFallbackModelCandidates(params: {
@@ -233,6 +234,8 @@ export function buildFallbackModelCandidates(params: {
   policy?: SessionModelPolicy;
   geminiConfigured: boolean;
   coarenaConfigured: boolean;
+  subqConfigured?: boolean;
+  crowllmConfigured?: boolean;
   suggestedFreeModels?: string[];
   extraFallbacks?: string[];
   maxCandidates?: number;
@@ -251,9 +254,18 @@ export function buildFallbackModelCandidates(params: {
     entryById.set(m.id, m);
   }
 
-  const isProviderReady = (provider: 'gemini' | 'coarena'): boolean => {
+  const isProviderReady = (provider: LlmProviderId): boolean => {
     if (blockedProviders.has(provider)) return false;
-    return provider === 'coarena' ? params.coarenaConfigured : params.geminiConfigured;
+    switch (provider) {
+      case 'coarena':
+        return params.coarenaConfigured;
+      case 'subq':
+        return Boolean(params.subqConfigured);
+      case 'crowllm':
+        return Boolean(params.crowllmConfigured);
+      case 'gemini':
+        return params.geminiConfigured;
+    }
   };
 
   const isAllowed = (id: string): boolean => {

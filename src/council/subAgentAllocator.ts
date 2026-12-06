@@ -1,5 +1,5 @@
-import type { MemberRole, ModelCatalogEntry, SessionModelPolicy } from './types';
-import { getQuarantinedModelIds } from './modelResilience';
+import type { LlmProviderId, MemberRole, ModelCatalogEntry, SessionModelPolicy } from './types';
+import { getModelProvider, getQuarantinedModelIds } from './modelResilience';
 
 export interface SubAgentSpec {
   name: string;
@@ -11,7 +11,7 @@ export interface SubAgentModelAssignment {
   agentName: string;
   role: MemberRole;
   model: string;
-  provider: 'gemini' | 'coarena';
+  provider: LlmProviderId;
   shortLabel: string;
   rationale: string;
 }
@@ -21,7 +21,7 @@ export interface SubAgentAllocationPlan {
   availablePool: Array<{
     id: string;
     shortLabel: string;
-    provider: 'gemini' | 'coarena';
+    provider: LlmProviderId;
     tier: 'default' | 'fast' | 'deep';
   }>;
   coordinatorModel: string;
@@ -74,6 +74,8 @@ export function filterConfiguredCallableModels(params: {
   catalog: ModelCatalogEntry[];
   geminiConfigured: boolean;
   coarenaConfigured: boolean;
+  subqConfigured?: boolean;
+  crowllmConfigured?: boolean;
   exhaustedModelIds?: Iterable<string>;
   allowPaidGeminiModels?: boolean;
   modelPolicy?: SessionModelPolicy;
@@ -87,10 +89,12 @@ export function filterConfiguredCallableModels(params: {
 
   const configured = params.catalog.filter((entry) => {
     if (!entry.available) return false;
-    const provider = entry.provider ?? (entry.id.startsWith('coarena:') ? 'coarena' : 'gemini');
+    const provider = getModelProvider(entry.id, entry);
     if (blockedProviders.has(provider)) return false;
     if (allowedModelIds && !allowedModelIds.has(entry.id)) return false;
     if (provider === 'coarena') return params.coarenaConfigured;
+    if (provider === 'subq') return Boolean(params.subqConfigured);
+    if (provider === 'crowllm') return Boolean(params.crowllmConfigured);
     return params.geminiConfigured;
   });
 
@@ -101,8 +105,8 @@ export function filterConfiguredCallableModels(params: {
 
   if (params.allowPaidGeminiModels === false) {
     const safePool = pool.filter((m) => {
-      const provider = m.provider ?? 'gemini';
-      if (provider === 'coarena') return true;
+      const provider = getModelProvider(m.id, m);
+      if (provider !== 'gemini') return true;
       return !m.requiresPaidKey || Boolean(m.discoveredLive);
     });
     if (safePool.length > 0) return safePool;
@@ -115,6 +119,8 @@ export function allocateSubAgentModels(params: {
   catalog: ModelCatalogEntry[];
   geminiConfigured: boolean;
   coarenaConfigured: boolean;
+  subqConfigured?: boolean;
+  crowllmConfigured?: boolean;
   subAgents: SubAgentSpec[];
   preferredCoordinatorModel?: string;
   exhaustedModelIds?: Iterable<string>;
@@ -125,6 +131,8 @@ export function allocateSubAgentModels(params: {
     catalog: params.catalog,
     geminiConfigured: params.geminiConfigured,
     coarenaConfigured: params.coarenaConfigured,
+    subqConfigured: params.subqConfigured,
+    crowllmConfigured: params.crowllmConfigured,
     exhaustedModelIds: params.exhaustedModelIds,
     allowPaidGeminiModels: params.allowPaidGeminiModels,
     modelPolicy: params.modelPolicy,
@@ -133,7 +141,7 @@ export function allocateSubAgentModels(params: {
   const availablePool = pool.map((m) => ({
     id: m.id,
     shortLabel: m.shortLabel,
-    provider: (m.provider ?? (m.id.startsWith('coarena:') ? 'coarena' : 'gemini')) as 'gemini' | 'coarena',
+    provider: getModelProvider(m.id, m),
     tier: m.tier,
   }));
 
@@ -169,9 +177,7 @@ export function allocateSubAgentModels(params: {
     entry: ModelCatalogEntry,
     rationale: string,
   ) => {
-    const provider = (entry.provider ?? (entry.id.startsWith('coarena:') ? 'coarena' : 'gemini')) as
-      | 'gemini'
-      | 'coarena';
+    const provider = getModelProvider(entry.id, entry);
     const item: SubAgentModelAssignment = {
       agentName,
       role,
