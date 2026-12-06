@@ -21,45 +21,238 @@ function escapeHtml(raw: string): string {
     .replace(/"/g, '&quot;');
 }
 
+export function normalizeChemAndLatex(rawLatex: string): string {
+  let out = String(rawLatex ?? '').trim();
+  if (!out) return '';
+
+  for (let pass = 0; pass < 2; pass++) {
+    if (out.startsWith('$$') && out.endsWith('$$') && out.length > 4) {
+      out = out.slice(2, -2).trim();
+    } else if (out.startsWith('\\[') && out.endsWith('\\]') && out.length > 4) {
+      out = out.slice(2, -2).trim();
+    } else if (out.startsWith('\\(') && out.endsWith('\\)') && out.length > 4) {
+      out = out.slice(2, -2).trim();
+    } else if (
+      out.startsWith('$') &&
+      out.endsWith('$') &&
+      !out.startsWith('$$') &&
+      out.length > 2
+    ) {
+      out = out.slice(1, -1).trim();
+    } else {
+      break;
+    }
+  }
+
+  out = out.replace(/\*\*([^*]+)\*\*/g, '\\mathbf{$1}');
+
+  out = replaceChemMacros(out);
+
+  return out.trim();
+}
+
+function convertChemBodyToLatex(body: string): string {
+  let chem = body.trim();
+  chem = chem
+    .replace(/<=>/g, ' \\rightleftharpoons ')
+    .replace(/<->/g, ' \\leftrightarrow ')
+    .replace(/->/g, ' \\rightarrow ')
+    .replace(/<-/g, ' \\leftarrow ');
+
+  chem = chem.replace(/\^(\d*[+-])/g, '^{$1}');
+
+  chem = chem.replace(/([A-Za-z)\]])(\d+)/g, (_m, prefix: string, digits: string) =>
+    digits.length > 1 ? `${prefix}_{${digits}}` : `${prefix}_${digits}`,
+  );
+
+  chem = chem.replace(/\s+\+\s+/g, ' + ').replace(/\s+/g, ' ').trim();
+
+  return `\\mathrm{${chem}}`;
+}
+
+function replaceChemMacros(input: string): string {
+  let result = '';
+  let idx = 0;
+
+  while (idx < input.length) {
+    const start = input.indexOf('\\ce{', idx);
+    if (start === -1) {
+      result += input.slice(idx);
+      break;
+    }
+    result += input.slice(idx, start);
+    let depth = 0;
+    let cursor = start + 3;
+    let end = -1;
+    for (; cursor < input.length; cursor++) {
+      const ch = input[cursor];
+      if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          end = cursor;
+          break;
+        }
+      }
+    }
+    if (end === -1) {
+      result += input.slice(start);
+      break;
+    }
+    const inner = input.slice(start + 4, end);
+    result += convertChemBodyToLatex(inner);
+    idx = end + 1;
+  }
+
+  return result;
+}
+
+function isValidInlineMathContent(content: string): boolean {
+  const trimmed = content.trim();
+  if (!trimmed) return false;
+  if (content !== trimmed) return false;
+  if (content.includes('\n')) return false;
+  if (
+    /^\d[\d,.]*(?:\s*(?:k|m|b|t|bn|mn|mm|million|billion|trillion|thousand|%|\/[a-zA-Z]+))?$/i.test(
+      trimmed,
+    )
+  ) {
+    return false;
+  }
+  if (
+    /^\d/.test(trimmed) &&
+    /\s+[a-zA-Z]{2,}/.test(trimmed) &&
+    !/[\\=^_<>+\-*]/.test(trimmed)
+  ) {
+    return false;
+  }
+  if (/^\d[\d,.]*\s+(?:to|and|or|per|for|vs|versus|by|in|of|at|from)\b/i.test(trimmed)) {
+    return false;
+  }
+  return true;
+}
+
+const CALLOUT_LABELS: Record<string, { type: string; title: string }> = {
+  NOTE: { type: 'note', title: 'Note' },
+  IMPORTANT: { type: 'important', title: 'Important' },
+  TIP: { type: 'tip', title: 'Tip' },
+  WARNING: { type: 'warning', title: 'Warning' },
+  CAUTION: { type: 'caution', title: 'Caution' },
+  'KEY FINDING': { type: 'key-finding', title: 'Key Finding' },
+  'KEY TAKEAWAY': { type: 'important', title: 'Key Takeaway' },
+  SUMMARY: { type: 'note', title: 'Summary' },
+};
+
 function renderInlineMarkdownToHtml(text: string): string {
-  const tokenPattern =
-    /(\[ev-\d+\]|\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\)|\*[^*\n]+\*)/g;
-  const parts = text.split(tokenPattern);
+  let out = '';
+  let i = 0;
 
-  return parts
-    .map((part) => {
-      if (!part) return '';
+  while (i < text.length) {
+    if (text[i] === '\\' && text[i + 1] === '$') {
+      out += '$';
+      i += 2;
+      continue;
+    }
 
-      const evMatch = part.match(/^\[(ev-\d+)\]$/);
+    if (text[i] === '`') {
+      const end = text.indexOf('`', i + 1);
+      if (end > i + 1) {
+        out += `<code>${escapeHtml(text.slice(i + 1, end))}</code>`;
+        i = end + 1;
+        continue;
+      }
+    }
+
+    if (text[i] === '\\' && text[i + 1] === '(') {
+      const end = text.indexOf('\\)', i + 2);
+      if (end > i + 2) {
+        const inner = text.slice(i + 2, end).trim();
+        if (inner) {
+          out += `<span data-report-inline-math="true" data-latex="${escapeHtml(inner)}"></span>`;
+          i = end + 2;
+          continue;
+        }
+      }
+    }
+
+    if (
+      text[i] === '$' &&
+      text[i + 1] !== '$' &&
+      text[i + 1] !== ' ' &&
+      (i === 0 || !/[A-Za-z0-9\\]/.test(text[i - 1]))
+    ) {
+      let end = -1;
+      for (let j = i + 1; j < text.length; j++) {
+        if (text[j] === '\\') {
+          j += 1;
+          continue;
+        }
+        if (text[j] === '$' && text[j + 1] !== '$') {
+          if (j + 1 < text.length && /\d/.test(text[j + 1])) {
+            break;
+          }
+          end = j;
+          break;
+        }
+      }
+      if (end > i + 1) {
+        const inner = text.slice(i + 1, end);
+        if (isValidInlineMathContent(inner)) {
+          out += `<span data-report-inline-math="true" data-latex="${escapeHtml(inner)}"></span>`;
+          i = end + 1;
+          continue;
+        }
+      }
+    }
+
+    if (text[i] === '[') {
+      const evMatch = text.slice(i).match(/^\[(ev-\d+)\]/);
       if (evMatch) {
-        const evId = evMatch[1];
-        return `<span data-type="evidence-citation" data-ev-id="${evId}"></span>`;
+        out += `<span data-type="evidence-citation" data-ev-id="${evMatch[1]}"></span>`;
+        i += evMatch[0].length;
+        continue;
       }
 
-      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-        return `<strong>${renderInlineMarkdownToHtml(part.slice(2, -2))}</strong>`;
-      }
-
-      if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-        return `<code>${escapeHtml(part.slice(1, -1))}</code>`;
-      }
-
-      const linkMatch = part.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+      const linkMatch = text.slice(i).match(/^\[([^\]]+)\]\(([^)]+)\)/);
       if (linkMatch) {
         const [, label, url] = linkMatch;
         if (isSafeExternalUrl(url)) {
-          return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`;
+          out += `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`;
+        } else {
+          out += escapeHtml(label);
         }
-        return escapeHtml(label);
+        i += linkMatch[0].length;
+        continue;
       }
+    }
 
-      if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
-        return `<em>${renderInlineMarkdownToHtml(part.slice(1, -1))}</em>`;
+    if (text[i] === '*' && text[i + 1] === '*') {
+      const end = text.indexOf('**', i + 2);
+      if (end > i + 2) {
+        out += `<strong>${renderInlineMarkdownToHtml(text.slice(i + 2, end))}</strong>`;
+        i = end + 2;
+        continue;
       }
+    }
 
-      return escapeHtml(part);
-    })
-    .join('');
+    if (text[i] === '*' && text[i + 1] !== '*' && text[i + 1] !== ' ') {
+      const end = text.indexOf('*', i + 1);
+      if (end > i + 1 && text[end - 1] !== ' ') {
+        out += `<em>${renderInlineMarkdownToHtml(text.slice(i + 1, end))}</em>`;
+        i = end + 1;
+        continue;
+      }
+    }
+
+    out += escapeHtml(text[i]);
+    i += 1;
+  }
+
+  return out;
+}
+
+function isBlockMathStart(trimmed: string): boolean {
+  return trimmed.startsWith('$$') || trimmed.startsWith('\\[');
 }
 
 export function markdownToTiptapHtml(markdown: string): string {
@@ -75,9 +268,86 @@ export function markdownToTiptapHtml(markdown: string): string {
       continue;
     }
 
-    // Fenced code block (including interactive visual blocks)
+    if (trimmed.startsWith('$$')) {
+      if (trimmed.length > 4 && trimmed.endsWith('$$')) {
+        const latex = trimmed.slice(2, -2).trim();
+        if (latex) {
+          htmlParts.push(
+            `<div data-report-block-math="true" data-latex="${escapeHtml(latex)}"></div>`,
+          );
+          i += 1;
+          continue;
+        }
+      }
+      const mathLines: string[] = [];
+      const firstRest = trimmed.slice(2).trim();
+      if (firstRest) mathLines.push(firstRest);
+      i += 1;
+      while (i < lines.length) {
+        const cur = lines[i].trim();
+        if (cur === '$$') {
+          i += 1;
+          break;
+        }
+        if (cur.endsWith('$$')) {
+          const before = cur.slice(0, -2).trim();
+          if (before) mathLines.push(before);
+          i += 1;
+          break;
+        }
+        mathLines.push(lines[i]);
+        i += 1;
+      }
+      const latex = mathLines.join('\n').trim();
+      if (latex) {
+        htmlParts.push(
+          `<div data-report-block-math="true" data-latex="${escapeHtml(latex)}"></div>`,
+        );
+      }
+      continue;
+    }
+
+    if (trimmed.startsWith('\\[')) {
+      if (trimmed.length > 4 && trimmed.endsWith('\\]')) {
+        const latex = trimmed.slice(2, -2).trim();
+        if (latex) {
+          htmlParts.push(
+            `<div data-report-block-math="true" data-latex="${escapeHtml(latex)}"></div>`,
+          );
+          i += 1;
+          continue;
+        }
+      }
+      const mathLines: string[] = [];
+      const firstRest = trimmed.slice(2).trim();
+      if (firstRest) mathLines.push(firstRest);
+      i += 1;
+      while (i < lines.length) {
+        const cur = lines[i].trim();
+        if (cur === '\\]') {
+          i += 1;
+          break;
+        }
+        if (cur.endsWith('\\]')) {
+          const before = cur.slice(0, -2).trim();
+          if (before) mathLines.push(before);
+          i += 1;
+          break;
+        }
+        mathLines.push(lines[i]);
+        i += 1;
+      }
+      const latex = mathLines.join('\n').trim();
+      if (latex) {
+        htmlParts.push(
+          `<div data-report-block-math="true" data-latex="${escapeHtml(latex)}"></div>`,
+        );
+      }
+      continue;
+    }
+
     if (trimmed.startsWith('```')) {
-      const lang = trimmed.slice(3).trim();
+      const lang = trimmed.slice(3).trim().toLowerCase();
       const codeLines: string[] = [];
       i += 1;
       while (i < lines.length && !lines[i].trim().startsWith('```')) {
@@ -86,7 +356,13 @@ export function markdownToTiptapHtml(markdown: string): string {
       }
       i += 1;
       const body = codeLines.join('\n').trim();
-      if (
+      if (lang === 'math' || lang === 'latex' || lang === 'tex') {
+        if (body) {
+          htmlParts.push(
+            `<div data-report-block-math="true" data-latex="${escapeHtml(body)}"></div>`,
+          );
+        }
+      } else if (
         lang === 'council-visual' ||
         lang === 'council-chart' ||
         lang === 'council-diagram' ||
@@ -95,19 +371,19 @@ export function markdownToTiptapHtml(markdown: string): string {
         htmlParts.push(`<div data-type="${lang}" data-spec="${escapeHtml(body)}"></div>`);
       } else {
         const langAttr = lang ? ` class="language-${escapeHtml(lang)}"` : '';
-        htmlParts.push(`<pre><code${langAttr}>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+        htmlParts.push(
+          `<pre spellcheck="false"><code${langAttr} spellcheck="false">${escapeHtml(codeLines.join('\n'))}</code></pre>`,
+        );
       }
       continue;
     }
 
-    // Horizontal rule
     if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
       htmlParts.push('<hr />');
       i += 1;
       continue;
     }
 
-    // Heading (#, ##, ###)
     const headingMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
     if (headingMatch) {
       const level = headingMatch[1].length;
@@ -117,7 +393,6 @@ export function markdownToTiptapHtml(markdown: string): string {
       continue;
     }
 
-    // GFM Table
     if (
       trimmed.includes('|') &&
       i + 1 < lines.length &&
@@ -154,18 +429,62 @@ export function markdownToTiptapHtml(markdown: string): string {
       continue;
     }
 
-    // Blockquote
     if (trimmed.startsWith('>')) {
       const quoteLines: string[] = [];
       while (i < lines.length && lines[i].trim().startsWith('>')) {
         quoteLines.push(lines[i].trim().replace(/^>\s?/, ''));
         i += 1;
       }
-      htmlParts.push(`<blockquote><p>${renderInlineMarkdownToHtml(quoteLines.join(' '))}</p></blockquote>`);
+
+      let calloutType: string | null = null;
+      let calloutTitle: string | null = null;
+      const firstLine = quoteLines[0]?.trim() ?? '';
+      const calloutMatch = firstLine.match(
+        /^\[!(NOTE|IMPORTANT|TIP|WARNING|CAUTION|KEY FINDING|KEY TAKEAWAY|SUMMARY)\](?:\s+(.*))?$/i,
+      );
+      if (calloutMatch) {
+        const key = calloutMatch[1].toUpperCase();
+        const def = CALLOUT_LABELS[key] ?? { type: key.toLowerCase().replace(/\s+/g, '-'), title: key };
+        calloutType = def.type;
+        const restOnFirstLine = calloutMatch[2]?.trim();
+        calloutTitle = def.title;
+        quoteLines.shift();
+        if (restOnFirstLine) {
+          quoteLines.unshift(restOnFirstLine);
+        }
+      }
+
+      const paragraphs: string[] = [];
+      let currentPara: string[] = [];
+      for (const ql of quoteLines) {
+        if (!ql.trim()) {
+          if (currentPara.length > 0) {
+            paragraphs.push(currentPara.join(' '));
+            currentPara = [];
+          }
+        } else {
+          currentPara.push(ql.trim());
+        }
+      }
+      if (currentPara.length > 0) {
+        paragraphs.push(currentPara.join(' '));
+      }
+
+      const innerHtml =
+        paragraphs.length > 0
+          ? paragraphs.map((p) => `<p>${renderInlineMarkdownToHtml(p)}</p>`).join('')
+          : '<p></p>';
+
+      if (calloutType && calloutTitle) {
+        htmlParts.push(
+          `<blockquote data-callout="${escapeHtml(calloutType)}" data-callout-title="${escapeHtml(calloutTitle)}">${innerHtml}</blockquote>`,
+        );
+      } else {
+        htmlParts.push(`<blockquote>${innerHtml}</blockquote>`);
+      }
       continue;
     }
 
-    // Unordered list
     if (/^[-*•]\s+/.test(trimmed)) {
       const items: string[] = [];
       while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
@@ -178,7 +497,6 @@ export function markdownToTiptapHtml(markdown: string): string {
       continue;
     }
 
-    // Ordered list
     if (/^\d+\.\s+/.test(trimmed)) {
       const items: string[] = [];
       while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
@@ -191,7 +509,6 @@ export function markdownToTiptapHtml(markdown: string): string {
       continue;
     }
 
-    // Paragraph
     const paraLines: string[] = [];
     while (
       i < lines.length &&
@@ -199,6 +516,7 @@ export function markdownToTiptapHtml(markdown: string): string {
       !lines[i].trim().startsWith('#') &&
       !lines[i].trim().startsWith('>') &&
       !lines[i].trim().startsWith('```') &&
+      !isBlockMathStart(lines[i].trim()) &&
       !/^[-*•]\s+/.test(lines[i].trim()) &&
       !/^\d+\.\s+/.test(lines[i].trim()) &&
       !/^(-{3,}|\*{3,}|_{3,})$/.test(lines[i].trim())
@@ -220,6 +538,11 @@ function serializeInlineNodes(nodes: TiptapNodeJSON[] | undefined): string {
       if (node.type === 'evidenceCitation') {
         const evId = String(node.attrs?.evId ?? '').trim();
         return evId ? `[${evId}]` : '';
+      }
+
+      if (node.type === 'reportInlineMath') {
+        const latex = String(node.attrs?.latex ?? '').trim();
+        return latex ? `$${latex}$` : '';
       }
 
       if (node.type === 'hardBreak') {
@@ -303,15 +626,26 @@ function serializeBlockNode(node: TiptapNodeJSON): string {
     case 'paragraph': {
       return serializeInlineNodes(node.content).trimEnd();
     }
+    case 'reportBlockMath': {
+      const latex = String(node.attrs?.latex ?? '').trim();
+      if (!latex) return '';
+      return latex.includes('\n') ? `$$\n${latex}\n$$` : `$$${latex}$$`;
+    }
     case 'blockquote': {
-      const inner = (node.content ?? [])
+      const callout = typeof node.attrs?.callout === 'string' ? node.attrs.callout.trim() : '';
+      const childBlocks = (node.content ?? [])
         .map((child) => serializeBlockNode(child))
-        .filter(Boolean)
-        .join('\n');
-      return inner
+        .filter(Boolean);
+      const bodyLines = childBlocks
+        .join('\n\n')
         .split('\n')
-        .map((line) => `> ${line}`)
-        .join('\n');
+        .map((line) => (line ? `> ${line}` : '>'));
+
+      if (callout) {
+        const tag = callout.toUpperCase().replace(/-/g, ' ');
+        return [`> [!${tag}]`, ...bodyLines].join('\n');
+      }
+      return bodyLines.join('\n');
     }
     case 'bulletList': {
       return (node.content ?? [])
@@ -376,10 +710,8 @@ export function tiptapJsonToMarkdown(doc: TiptapNodeJSON): string {
   return blocks.join('\n\n');
 }
 
-/**
- * Extracts a clean, human-readable publisher label (e.g. "iea.org", "ferc.gov", "reuters.com")
- * from a URL or falls back to a concise publisher token from the title.
- */
+export const tiptapDocToMarkdown = tiptapJsonToMarkdown;
+
 export function extractSourceLabel(url?: string, title?: string, provider?: string): string {
   if (url) {
     try {
@@ -387,7 +719,6 @@ export function extractSourceLabel(url?: string, title?: string, provider?: stri
       const host = parsed.hostname.replace(/^www\./i, '');
       if (host) return host;
     } catch {
-      // ignore invalid URL
     }
   }
   if (title) {

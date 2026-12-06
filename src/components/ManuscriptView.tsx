@@ -1,6 +1,6 @@
 import { memo, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
-import { Download, ExternalLink, FileText } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink, FileText } from 'lucide-react';
 import type {
   CitationCheck,
   CitationVerdict,
@@ -37,6 +37,40 @@ export const ManuscriptView = memo(function ManuscriptView({
     session.evidence[0]?.id ?? null,
   );
   const [auditFilter, setAuditFilter] = useState<'all' | 'verified' | 'flagged'>('all');
+  const [copiedMd, setCopiedMd] = useState(false);
+
+  const assembledMarkdown = useMemo(
+    () =>
+      orderedSections
+        .map((s) => s.content.trim())
+        .filter(Boolean)
+        .join('\n\n'),
+    [orderedSections],
+  );
+
+  const handleCopyMarkdown = async () => {
+    const body = assembledMarkdown || session.report.markdown;
+    if (!body) return;
+    const hasRefsHeading = /^#{1,3}\s+References\b/im.test(body);
+    const refsBlock =
+      !hasRefsHeading && session.evidence.length > 0
+        ? `\n\n## References\n\n${session.evidence
+            .map((ev, idx) => {
+              const ord = String(idx + 1).padStart(2, '0');
+              return ev.url
+                ? `[${ord}] ${ev.title} — ${ev.url} (${ev.provider})`
+                : `[${ord}] ${ev.title} (${ev.provider})`;
+            })
+            .join('\n')}`
+        : '';
+    try {
+      await navigator.clipboard.writeText(`${body}${refsBlock}`);
+      setCopiedMd(true);
+      window.setTimeout(() => setCopiedMd(false), 1800);
+    } catch {
+      setCopiedMd(false);
+    }
+  };
 
   const { evidenceMap, citationMap, verdictMap } = useMemo(() => {
     const evMap = new Map<string, EvidenceRecord>();
@@ -120,28 +154,56 @@ export const ManuscriptView = memo(function ManuscriptView({
 
   return (
     <div className="max-w-6xl mx-auto px-6 py-8 space-y-8">
-      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-hairline pb-5">
         <div>
           <h1 className="font-editorial text-2xl font-semibold text-ink">
             Isolated Manuscript &amp; Evidence Workbench
           </h1>
           <p className="text-[13px] text-ink-muted mt-1">
-            Each Rook author owns disjoint section files (<code className="text-ink">sections/*.md</code>); hover or click any <code className="text-ink">[##]</code> citation to inspect raw retrieved evidence.
+            Each Rook author owns disjoint section files (<code className="text-ink">{'sections/*.md'}</code>); hover or click any <code className="text-ink">[##]</code> citation to inspect raw retrieved evidence.
           </p>
         </div>
 
-        <a
-          href={councilClient.getExportUrl(session.id)}
-          download={`${session.id}-manuscript.md`}
-          className="btn-ink inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium rounded-lg whitespace-nowrap shrink-0"
-        >
-          <Download className="w-4 h-4" aria-hidden="true" />
-          Export Manuscript (.md)
-        </a>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <span className="font-mono text-[11.5px] tabular-nums text-ink-muted px-2.5 py-1.5 rounded-lg bg-desk border border-hairline">
+            {session.evidence.length} grounded source{session.evidence.length === 1 ? '' : 's'}
+          </span>
+          <button
+            type="button"
+            onClick={handleCopyMarkdown}
+            className="btn-subtle inline-flex items-center gap-1.5 px-3 py-2 text-[12px] font-medium rounded-lg whitespace-nowrap"
+          >
+            {copiedMd ? (
+              <Check className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            <span>{copiedMd ? 'Copied Markdown' : 'Copy Markdown'}</span>
+          </button>
+
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-desk border border-hairline">
+            {(
+              [
+                { format: 'md' as const, label: '.md', filename: `${session.id}-manuscript.md` },
+                { format: 'tex' as const, label: '.tex', filename: `${session.id}-manuscript.tex` },
+                { format: 'bib' as const, label: '.bib', filename: `${session.id}-references.bib` },
+                { format: 'csv' as const, label: '.csv', filename: `${session.id}-matrix.csv` },
+              ] as const
+            ).map((item) => (
+              <a
+                key={item.format}
+                href={councilClient.getExportUrl(session.id, item.format)}
+                download={item.filename}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md font-mono text-[11.5px] text-ink-secondary hover:text-ink hover:bg-elevated transition-colors whitespace-nowrap"
+              >
+                <Download className="w-3 h-3" aria-hidden="true" />
+                <span>{item.label}</span>
+              </a>
+            ))}
+          </div>
+        </div>
       </div>
 
-      {/* Section Selector Tabs */}
       <div className="flex flex-wrap items-center gap-1.5">
         {[
           { slug: 'all', label: `Full Assembled Document (${orderedSections.length})` },
@@ -165,7 +227,6 @@ export const ManuscriptView = memo(function ManuscriptView({
         })}
       </div>
 
-      {/* Split Pane: Manuscript Prose + Evidence Inspector */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-8 paper-sheet rounded-2xl p-6">
           {activeSections.length === 0 ? (
@@ -203,7 +264,6 @@ export const ManuscriptView = memo(function ManuscriptView({
           )}
         </div>
 
-        {/* Grounded Evidence Sidebar */}
         <aside className="lg:col-span-4 border border-hairline rounded-2xl bg-desk p-5 space-y-4">
           <div className="flex items-baseline justify-between">
             <h2 className="text-[14px] font-semibold text-ink">Evidence Inspector</h2>
@@ -249,7 +309,6 @@ export const ManuscriptView = memo(function ManuscriptView({
             <p className="text-[13px] text-ink-muted">Select a source below to inspect raw text.</p>
           )}
 
-          {/* Evidence index list */}
           <div className="divide-y divide-hairline border border-hairline rounded-xl bg-paper max-h-72 overflow-y-auto">
             {session.evidence.map((ev) => (
               <button
@@ -271,7 +330,6 @@ export const ManuscriptView = memo(function ManuscriptView({
         </aside>
       </div>
 
-      {/* Citation Audit Ledger */}
       <section aria-labelledby="citation-ledger-heading" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>

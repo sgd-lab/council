@@ -18,6 +18,7 @@ import {
   ListOrdered,
   Quote,
   Redo2,
+  Sigma,
   Table2,
   Undo2,
   X,
@@ -42,6 +43,11 @@ import {
   CouncilFigureExtension,
   CouncilVisualExtension,
 } from './ReportVisualExtensions';
+import {
+  ReportBlockMath,
+  ReportCalloutBlockquote,
+  ReportInlineMath,
+} from './ReportMathExtension';
 
 interface RichReportEditorProps {
   sessionId: string;
@@ -104,6 +110,17 @@ export const RichReportEditor = memo(function RichReportEditor({
     extensions: [
       StarterKit.configure({
         heading: { levels: [1, 2, 3] },
+        blockquote: false,
+        code: {
+          HTMLAttributes: {
+            spellcheck: 'false',
+          },
+        },
+        codeBlock: {
+          HTMLAttributes: {
+            spellcheck: 'false',
+          },
+        },
         link: {
           openOnClick: false,
           HTMLAttributes: {
@@ -112,6 +129,9 @@ export const RichReportEditor = memo(function RichReportEditor({
           },
         },
       }),
+      ReportCalloutBlockquote,
+      ReportBlockMath,
+      ReportInlineMath,
       TableKit.configure({
         table: { resizable: false },
       }),
@@ -162,6 +182,8 @@ export const RichReportEditor = memo(function RichReportEditor({
         !selectedText ||
         ed.isActive('codeBlock') ||
         ed.isActive('evidenceCitation') ||
+        ed.isActive('reportBlockMath') ||
+        ed.isActive('reportInlineMath') ||
         ed.isActive('councilVisual') ||
         ed.isActive('councilChart') ||
         ed.isActive('councilDiagram') ||
@@ -192,7 +214,6 @@ export const RichReportEditor = memo(function RichReportEditor({
     },
   });
 
-  // Sync external updates (session switch, new AI report revision, or Revert/Source edit)
   useEffect(() => {
     if (!editor) return;
     const nextSyncKey = `${sessionId}:${revision}`;
@@ -260,7 +281,6 @@ export const RichReportEditor = memo(function RichReportEditor({
   return (
     <EvidenceRegistryContext.Provider value={registryValue}>
       <div ref={wrapperRef} className="relative">
-        {/* Subtle Contextual Format & Insert Strip inside Paper Header */}
         {!hideToolbar && (
           <div
             aria-label="Direct formatting tools"
@@ -344,6 +364,22 @@ export const RichReportEditor = memo(function RichReportEditor({
                 label="Insert table"
               >
                 <Table2 className="w-3.5 h-3.5" />
+              </ToolbarBtn>
+              <ToolbarBtn
+                active={editor.isFocused && editor.isActive('reportBlockMath')}
+                onClick={() =>
+                  editor
+                    .chain()
+                    .focus()
+                    .insertContent({
+                      type: 'reportBlockMath',
+                      attrs: { latex: 'E = mc^2' },
+                    })
+                    .run()
+                }
+                label="Insert equation"
+              >
+                <Sigma className="w-3.5 h-3.5" />
               </ToolbarBtn>
 
               <span className="w-px h-4 bg-hairline-strong mx-1.5" aria-hidden="true" />
@@ -439,7 +475,6 @@ export const RichReportEditor = memo(function RichReportEditor({
           </div>
         )}
 
-        {/* Direct Formatted Publication Canvas */}
         <div
           ref={editorContainerRef}
           className={`council-prose ${fontStyle === 'sans' ? 'prose-sans' : 'prose-serif'} ${proseSizeClass}`}
@@ -448,7 +483,6 @@ export const RichReportEditor = memo(function RichReportEditor({
           <EditorContent editor={editor} />
         </div>
 
-        {/* Inverted Ink Floating Selection Bubble Toolbar */}
         <AnimatePresence>
           {bubbleState.visible && (
             <motion.div

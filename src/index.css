@@ -7,23 +7,19 @@
   --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* Core Tactile Surfaces */
   --color-desk: var(--c-desk);
   --color-paper: var(--c-paper);
   --color-recessed: var(--c-recessed);
   --color-elevated: var(--c-elevated);
 
-  /* Ink Hierarchy */
   --color-ink: var(--c-ink);
   --color-ink-secondary: var(--c-ink-secondary);
   --color-ink-muted: var(--c-ink-muted);
   --color-ink-faint: var(--c-ink-faint);
 
-  /* Hairlines */
   --color-hairline: var(--c-hairline);
   --color-hairline-strong: var(--c-hairline-strong);
 
-  /* Brand Accent & Signal Telemetry */
   --color-accent: var(--c-accent);
   --color-accent-bright: var(--c-accent-bright);
   --color-accent-tint: var(--c-accent-tint);
@@ -32,7 +28,6 @@
   --color-signal-warn: var(--c-signal-warn);
   --color-signal-error: var(--c-signal-error);
 
-  /* Semantic Status Surfaces */
   --color-done-tint: var(--c-done-tint);
   --color-done-border: var(--c-done-border);
   --color-warn-tint: var(--c-warn-tint);
@@ -41,16 +36,12 @@
   --color-error-border: var(--c-error-border);
   --color-backdrop: var(--c-backdrop);
 
-  /* Legacy Semantic Aliases (bound to DESIGN.md tokens) */
   --color-cobalt: var(--c-accent);
   --color-forest: var(--c-signal-done);
   --color-ochre: var(--c-signal-warn);
   --color-carmine: var(--c-signal-error);
 }
 
-/* ==========================================================================
-   1. Light Mode: "Alabaster Paper" (Default)
-   ========================================================================== */
 :root,
 [data-theme="light"] {
   --c-desk: #F4F2EC;
@@ -102,9 +93,6 @@
   color-scheme: light;
 }
 
-/* ==========================================================================
-   2. Sepia Mode: "Archival Folio"
-   ========================================================================== */
 [data-theme="sepia"] {
   --c-desk: #EFE9DC;
   --c-paper: #F8F4EA;
@@ -152,9 +140,6 @@
   color-scheme: light;
 }
 
-/* ==========================================================================
-   3. Dark Mode: "Obsidian Telemetry"
-   ========================================================================== */
 [data-theme="dark"] {
   --c-desk: #0C0E12;
   --c-paper: #131720;
@@ -333,7 +318,6 @@
   box-shadow: inset 0 -1px 0 var(--c-hairline-strong);
 }
 
-/* Living Chess Piece Concentric Radar Ring */
 @keyframes council-radar-ring {
   0% {
     transform: scale(0.85);
@@ -363,7 +347,6 @@
   pointer-events: none;
 }
 
-/* 900ms Warm Amber Ink-Sweep Highlight for Board #seq Jump */
 @keyframes council-ink-sweep {
   0% {
     background-color: var(--c-ink-sweep);
@@ -383,7 +366,6 @@
   animation: council-ink-sweep 900ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-/* Animated Flow Dashes along Active Orchestration Graph Handoff Edges */
 @keyframes council-flow-dash {
   from {
     stroke-dashoffset: 24;
@@ -397,7 +379,6 @@
   animation: council-flow-dash 1.25s linear infinite;
 }
 
-/* Sticky Table Column Edge Shadow */
 .sticky-col-shadow {
   box-shadow: 6px 0 12px -8px var(--c-shadow-md);
 }
@@ -416,9 +397,6 @@
   border-radius: 9999px;
 }
 
-/* ==========================================================================
-   Editorial Prose & TipTap Manuscript Surface
-   ========================================================================== */
 .council-prose .ProseMirror {
   outline: none;
   min-height: 55vh;
@@ -507,15 +485,109 @@
   padding: 1.15rem 1.35rem;
   background: var(--c-desk);
   border: 1px solid var(--c-hairline);
+  border-left: 3px solid var(--c-hairline-strong);
   border-radius: 10px;
   color: var(--c-ink);
   font-family: var(--font-serif);
-  font-size: 1.04em;
+  font-size: 1.02em;
   line-height: 1.65;
 }
 
 .council-prose .ProseMirror blockquote p:last-child {
   margin-bottom: 0;
+}
+
+.council-prose .ProseMirror blockquote[data-callout] {
+  position: relative;
+  font-family: var(--font-sans);
+  font-size: 0.94em;
+  line-height: 1.66;
+  padding: 1rem 1.25rem 1.05rem 1.3rem;
+  border-left-width: 3px;
+  border-left-style: solid;
+  border-left-color: var(--c-accent);
+  background: var(--c-desk);
+}
+
+.council-prose .ProseMirror blockquote[data-callout]::before {
+  content: attr(data-callout-title);
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--c-accent);
+  margin-bottom: 0.45rem;
+}
+
+.council-prose .ProseMirror blockquote[data-callout="important"] {
+  border-left-color: var(--c-accent);
+  background: var(--c-accent-tint);
+}
+
+.council-prose .ProseMirror blockquote[data-callout="important"]::before {
+  color: var(--c-accent);
+}
+
+.council-prose .ProseMirror blockquote[data-callout="tip"],
+.council-prose .ProseMirror blockquote[data-callout="key-finding"] {
+  border-left-color: var(--c-signal-done);
+  background: var(--c-done-tint);
+  border-color: var(--c-done-border);
+  border-left-color: var(--c-signal-done);
+}
+
+.council-prose .ProseMirror blockquote[data-callout="tip"]::before,
+.council-prose .ProseMirror blockquote[data-callout="key-finding"]::before {
+  color: var(--c-signal-done);
+}
+
+.council-prose .ProseMirror blockquote[data-callout="warning"] {
+  border-left-color: var(--c-signal-warn);
+  background: var(--c-warn-tint);
+  border-color: var(--c-warn-border);
+  border-left-color: var(--c-signal-warn);
+}
+
+.council-prose .ProseMirror blockquote[data-callout="warning"]::before {
+  color: var(--c-signal-warn);
+}
+
+.council-prose .ProseMirror blockquote[data-callout="caution"] {
+  border-left-color: var(--c-signal-error);
+  background: var(--c-error-tint);
+  border-color: var(--c-error-border);
+  border-left-color: var(--c-signal-error);
+}
+
+.council-prose .ProseMirror blockquote[data-callout="caution"]::before {
+  color: var(--c-signal-error);
+}
+
+.council-prose .katex {
+  color: var(--c-ink);
+  font-size: 1.06em;
+  line-height: 1.45;
+}
+
+.council-prose .report-katex-display .katex-display {
+  margin: 0.15rem 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.2rem 0;
+}
+
+.council-prose .report-katex-display .katex {
+  font-size: 1.15em;
+}
+
+.council-prose .report-math-plate {
+  box-shadow: inset 0 1px 0 var(--c-shadow-sm);
+}
+
+.council-prose .report-inline-math .katex {
+  font-size: 1.02em;
 }
 
 .council-prose .ProseMirror ul {
@@ -670,15 +742,23 @@
 }
 
 @media print {
+  @page {
+    margin: 18mm 16mm;
+  }
+
   html,
   body {
     background: #FFFFFF !important;
+    color: #111418 !important;
     height: auto !important;
     overflow: visible !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 
-  header,
+  body > #root > div > header,
   nav,
+  aside,
   [data-testid="left-chat-pane"],
   [role="separator"],
   .print-hide {
@@ -703,5 +783,32 @@
     max-width: 100% !important;
     padding: 0 !important;
     margin: 0 !important;
+    background: #FFFFFF !important;
+  }
+
+  .council-prose .ProseMirror h1,
+  .council-prose .ProseMirror h2,
+  .council-prose .ProseMirror h3 {
+    break-after: avoid;
+    page-break-after: avoid;
+    color: #111418 !important;
+  }
+
+  .council-prose .ProseMirror p,
+  .council-prose .ProseMirror li,
+  .council-prose .ProseMirror td,
+  .council-prose .katex {
+    color: #1A1F26 !important;
+  }
+
+  .report-math-plate,
+  .council-prose .ProseMirror blockquote,
+  .council-prose .ProseMirror pre,
+  .council-prose .ProseMirror .tableWrapper,
+  .council-prose .ProseMirror table,
+  .council-prose figure,
+  [data-visual-block] {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

@@ -1,8 +1,3 @@
-/**
- * Keyboard navigation & mention autocomplete utilities for /council:
- * - Global 1-7 view switching, / search focus, Cmd/Ctrl+K Command Palette, Esc close
- * - BoardView J/K #seq traversal and @piece mention autocomplete extraction
- */
 
 export type ViewShortcutTarget =
   | { view: 'report'; reportMode: 'document'; label: string; key: '1' }
@@ -54,10 +49,6 @@ export interface MentionMatch {
   endIndex: number;
 }
 
-/**
- * Extracts an active `@piece` token immediately preceding `cursorPos`.
- * Matches only when `@` is at index 0 or preceded by whitespace / opening punctuation.
- */
 export function extractMentionQuery(text: string, cursorPos: number): MentionMatch | null {
   const safeCursor = Math.max(0, Math.min(cursorPos, text.length));
   const before = text.slice(0, safeCursor);
@@ -73,9 +64,6 @@ export function extractMentionQuery(text: string, cursorPos: number): MentionMat
   };
 }
 
-/**
- * Replaces the active `@query` span with `@pieceName ` and returns the new text & caret offset.
- */
 export function insertMention(
   text: string,
   match: MentionMatch,

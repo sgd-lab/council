@@ -106,7 +106,9 @@ export const ReportStudioView = memo(function ReportStudioView({
   const [savedToast, setSavedToast] = useState(false);
   const [copied, setCopied] = useState(false);
   const [inspectedEvidenceId, setInspectedEvidenceId] = useState<string | null>(null);
+  const [expandedRefSnippets, setExpandedRefSnippets] = useState<Record<string, boolean>>({});
   const [readProgress, setReadProgress] = useState(0);
+  const [activeHeadingText, setActiveHeadingText] = useState<string | null>(null);
 
   const editorContainerRef = useRef<HTMLDivElement>(null);
   const paperViewportRef = useRef<HTMLDivElement>(null);
@@ -221,10 +223,21 @@ export const ReportStudioView = memo(function ReportStudioView({
     () => session.citations.filter((c) => c.verdict === 'verified').length,
     [session.citations],
   );
+  const verifiedPct =
+    session.citations.length > 0
+      ? Math.round((verifiedCitations / session.citations.length) * 100)
+      : null;
   const visualFigureCount = useMemo(
     () => (draftMarkdown.match(/```(?:council-visual|council-chart|council-diagram|council-figure)\b/g) ?? []).length,
     [draftMarkdown],
   );
+  const updatedLabel = useMemo(() => {
+    const raw = session.report.updatedAt || session.updatedAt;
+    if (!raw) return null;
+    const dt = new Date(raw);
+    if (Number.isNaN(dt.getTime())) return null;
+    return dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  }, [session.report.updatedAt, session.updatedAt]);
 
   const handleSave = async () => {
     if (saving || !isDirty) return;
@@ -244,11 +257,11 @@ export const ReportStudioView = memo(function ReportStudioView({
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Clipboard fallback ignored silently
     }
   };
 
   const jumpToHeading = (headingText: string) => {
+    setActiveHeadingText(headingText);
     const container = editorContainerRef.current;
     if (!container) return;
     const nodes = container.querySelectorAll('h1, h2, h3');
@@ -258,6 +271,17 @@ export const ReportStudioView = memo(function ReportStudioView({
         break;
       }
     }
+  };
+
+  const jumpToReferences = () => {
+    const el = document.getElementById('report-references-dossier');
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const toggleRefSnippet = (evId: string) => {
+    setExpandedRefSnippets((prev) => ({ ...prev, [evId]: !prev[evId] }));
   };
 
   const measureClass =
@@ -291,14 +315,26 @@ export const ReportStudioView = memo(function ReportStudioView({
     const maxScroll = el.scrollHeight - el.clientHeight;
     if (maxScroll <= 16) {
       setReadProgress(0);
-      return;
+    } else {
+      setReadProgress(Math.min(100, Math.max(0, (el.scrollTop / maxScroll) * 100)));
     }
-    setReadProgress(Math.min(100, Math.max(0, (el.scrollTop / maxScroll) * 100)));
+    const container = editorContainerRef.current;
+    if (!container) return;
+    const viewportTop = el.getBoundingClientRect().top + 96;
+    const nodes = Array.from(container.querySelectorAll('h1, h2, h3'));
+    let current: string | null = null;
+    for (const node of nodes) {
+      if (node.getBoundingClientRect().top <= viewportTop) {
+        current = node.textContent?.trim() ?? null;
+      } else {
+        break;
+      }
+    }
+    if (current) setActiveHeadingText(current);
   };
 
   return (
     <div className="h-full flex flex-col bg-desk min-w-0 relative">
-      {/* Distraction-Free Reading Mode Floating Editorial Pill */}
       <AnimatePresence>
         {readingMode && surfaceMode === 'document' && (
           <motion.div
@@ -309,7 +345,6 @@ export const ReportStudioView = memo(function ReportStudioView({
             data-testid="reading-mode-bar"
             className="print-hide fixed top-4 left-1/2 -translate-x-1/2 z-40 popover-surface rounded-full px-3 py-1.5 flex items-center gap-2"
           >
-            {/* Serif / Sans quick toggle */}
             <div className="inline-flex items-center p-0.5 rounded-full bg-recessed border border-hairline">
               <button
                 type="button"
@@ -331,7 +366,6 @@ export const ReportStudioView = memo(function ReportStudioView({
               </button>
             </div>
 
-            {/* Measure toggle */}
             <div className="hidden sm:inline-flex items-center p-0.5 rounded-full bg-recessed border border-hairline">
               {(['focused', 'wide'] as const).map((w) => (
                 <button
@@ -347,7 +381,6 @@ export const ReportStudioView = memo(function ReportStudioView({
               ))}
             </div>
 
-            {/* Paper Theme Swatches */}
             {onChangeTheme && (
               <div className="inline-flex items-center gap-1 pl-1 border-l border-hairline">
                 {COUNCIL_THEMES.map((t) => {
@@ -386,7 +419,6 @@ export const ReportStudioView = memo(function ReportStudioView({
         )}
       </AnimatePresence>
 
-      {/* Reading progress hairline at very top in Reading Mode */}
       {readingMode && surfaceMode === 'document' && readProgress > 0.5 && (
         <div
           aria-hidden="true"
@@ -400,7 +432,6 @@ export const ReportStudioView = memo(function ReportStudioView({
         </div>
       )}
 
-      {/* Precision Editorial Studio Toolbar (hidden in Distraction-Free Reading Mode) */}
       {!readingMode && (
         <div className="print-hide h-12 shrink-0 border-b border-hairline px-4 flex items-center justify-between gap-3 bg-paper relative z-30">
           {surfaceMode === 'document' && readProgress > 0.5 && (
@@ -416,7 +447,6 @@ export const ReportStudioView = memo(function ReportStudioView({
             </div>
           )}
 
-          {/* Left: Kinetic Document | Matrix | Review | Markdown Switcher */}
           <div
             role="tablist"
             aria-label="Report studio surface"
@@ -458,7 +488,6 @@ export const ReportStudioView = memo(function ReportStudioView({
             })}
           </div>
 
-          {/* Right: Save/Revert, Audit, Outline, Style, Reading Mode, Copy, Export, PDF, Expand */}
           <div className="flex items-center gap-1.5 shrink-0">
             <AnimatePresence>
               {isDirty && (
@@ -591,7 +620,6 @@ export const ReportStudioView = memo(function ReportStudioView({
                         </button>
                       </div>
 
-                      {/* Paper Theme */}
                       {onChangeTheme && (
                         <div className="space-y-1.5">
                           <div className="text-[11px] font-medium text-ink-muted">Paper Theme</div>
@@ -622,7 +650,6 @@ export const ReportStudioView = memo(function ReportStudioView({
                         </div>
                       )}
 
-                      {/* Typography */}
                       <div className="space-y-1.5">
                         <div className="text-[11px] font-medium text-ink-muted">Typography</div>
                         <div className="grid grid-cols-2 gap-1 p-0.5 bg-desk border border-hairline rounded-lg">
@@ -651,7 +678,6 @@ export const ReportStudioView = memo(function ReportStudioView({
                         </div>
                       </div>
 
-                      {/* Text Size */}
                       <div className="space-y-1.5">
                         <div className="text-[11px] font-medium text-ink-muted">Text Size</div>
                         <div className="grid grid-cols-3 gap-1 p-0.5 bg-desk border border-hairline rounded-lg">
@@ -672,7 +698,6 @@ export const ReportStudioView = memo(function ReportStudioView({
                         </div>
                       </div>
 
-                      {/* Page Measure */}
                       <div className="space-y-1.5">
                         <div className="text-[11px] font-medium text-ink-muted">Page Width</div>
                         <div className="grid grid-cols-3 gap-1 p-0.5 bg-desk border border-hairline rounded-lg">
@@ -693,7 +718,6 @@ export const ReportStudioView = memo(function ReportStudioView({
                         </div>
                       </div>
 
-                      {/* Workspace Split */}
                       <div className="space-y-1.5">
                         <div className="text-[11px] font-medium text-ink-muted">Panel Size</div>
                         <div className="grid grid-cols-3 gap-1 p-0.5 bg-desk border border-hairline rounded-lg">
@@ -857,7 +881,6 @@ export const ReportStudioView = memo(function ReportStudioView({
         </div>
       )}
 
-      {/* Main Studio Body */}
       {!draftMarkdown.trim() && surfaceMode === 'document' && isRunning ? (
         <div className="flex-1 flex flex-col items-center justify-center px-8 text-center">
           <div className="paper-sheet rounded-2xl max-w-md w-full p-8 space-y-4">
@@ -886,7 +909,6 @@ export const ReportStudioView = memo(function ReportStudioView({
         </div>
       ) : (
         <div className="flex-1 min-h-0 flex overflow-hidden relative">
-          {/* Optional Sticky Document Outline Sidebar */}
           <AnimatePresence>
             {showOutline && !readingMode && surfaceMode === 'document' && headings.length > 0 && (
               <motion.aside
@@ -901,28 +923,36 @@ export const ReportStudioView = memo(function ReportStudioView({
                   Contents
                 </div>
                 <nav className="space-y-0.5">
-                  {headings.map((h) => (
-                    <button
-                      key={h.id}
-                      type="button"
-                      onClick={() => jumpToHeading(h.text)}
-                      className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[12px] text-ink-secondary hover:text-ink hover:bg-recessed transition-colors truncate ${
-                        h.level === 1
-                          ? 'font-semibold text-ink'
-                          : h.level === 3
-                            ? 'pl-5 text-[11.5px]'
-                            : 'pl-3'
-                      }`}
-                    >
-                      {h.text}
-                    </button>
-                  ))}
+                  {headings.map((h) => {
+                    const isActive =
+                      activeHeadingText !== null &&
+                      activeHeadingText.toLowerCase() === h.text.trim().toLowerCase();
+                    return (
+                      <button
+                        key={h.id}
+                        type="button"
+                        onClick={() => jumpToHeading(h.text)}
+                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[12px] transition-colors truncate ${
+                          isActive
+                            ? 'bg-accent-tint text-accent font-medium'
+                            : 'text-ink-secondary hover:text-ink hover:bg-recessed'
+                        } ${
+                          h.level === 1
+                            ? 'font-semibold'
+                            : h.level === 3
+                              ? 'pl-5 text-[11.5px]'
+                              : 'pl-3'
+                        }`}
+                      >
+                        {h.text}
+                      </button>
+                    );
+                  })}
                 </nav>
               </motion.aside>
             )}
           </AnimatePresence>
 
-          {/* Primary Surface: Direct Formatted Paper Sheet OR Matrix OR Review OR Raw Markdown */}
           {surfaceMode === 'document' ? (
             <div
               ref={paperViewportRef}
@@ -934,14 +964,61 @@ export const ReportStudioView = memo(function ReportStudioView({
               <article
                 className={`paper-sheet rounded-2xl mx-auto px-6 sm:px-12 py-8 sm:py-11 transition-[max-width] duration-200 ${measureClass}`}
               >
-                {/* Quiet Editorial Masthead Metadata */}
-                <div className="pb-4 mb-5 flex flex-wrap items-center justify-between gap-2 text-[12px] text-ink-muted tabular-nums">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span>{wordCount.toLocaleString()} words</span>
-                    <span aria-hidden="true">·</span>
+                <header
+                  data-testid="publication-masthead"
+                  className="pb-5 mb-6 border-b border-hairline space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-mono text-[10.5px] uppercase tracking-[0.1em] text-ink-muted">
+                      <span className="text-accent font-semibold">
+                        {session.researchMode === 'fast' ? 'Fast Research Brief' : 'Research Monograph'}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{session.id}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {headings.length > 0 && !readingMode && (
+                        <button
+                          type="button"
+                          onClick={() => setShowOutline((v) => !v)}
+                          aria-pressed={showOutline}
+                          className={`print-hide inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-mono text-[10.5px] border transition-colors ${
+                            showOutline
+                              ? 'bg-ink text-paper border-ink'
+                              : 'bg-desk text-ink-secondary border-hairline hover:border-hairline-strong hover:text-ink'
+                          }`}
+                        >
+                          <ListTree className="w-3 h-3" aria-hidden="true" />
+                          <span>{showOutline ? 'Hide Outline' : 'Outline'}</span>
+                        </button>
+                      )}
+                      <span className="font-mono text-[10.5px] tabular-nums text-ink-faint">
+                        Rev {session.report.revision || 1}
+                        {session.report.editedByUser ? ' · Edited' : ''}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-ink-muted font-mono tabular-nums">
                     <span>{readMinutes} min read</span>
                     <span aria-hidden="true">·</span>
-                    <span>{session.evidence.length} grounded sources</span>
+                    <span>{wordCount.toLocaleString()} words</span>
+                    <span aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      onClick={jumpToReferences}
+                      className="text-ink-muted hover:text-accent underline-offset-2 hover:underline transition-colors"
+                    >
+                      {session.evidence.length} grounded source{session.evidence.length === 1 ? '' : 's'}
+                    </button>
+                    {verifiedPct !== null && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-signal-done font-medium">
+                          {verifiedPct}% citations verified ({verifiedCitations}/{session.citations.length})
+                        </span>
+                      </>
+                    )}
                     {visualFigureCount > 0 && (
                       <>
                         <span aria-hidden="true">·</span>
@@ -950,22 +1027,15 @@ export const ReportStudioView = memo(function ReportStudioView({
                         </span>
                       </>
                     )}
-                    {session.citations.length > 0 && (
+                    {updatedLabel && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="text-signal-done font-medium">
-                          {verifiedCitations}/{session.citations.length} verified
-                        </span>
+                        <span>Updated {updatedLabel}</span>
                       </>
                     )}
                   </div>
-                  <span className="font-mono text-[11px] text-ink-faint">
-                    {session.researchMode === 'fast' ? 'Fast · ' : ''}Rev {session.report.revision || 1}
-                    {session.report.editedByUser ? ' · Edited' : ''}
-                  </span>
-                </div>
+                </header>
 
-                {/* Direct WYSIWYG Formatted Editor */}
                 <RichReportEditor
                   sessionId={session.id}
                   revision={session.report.revision}
@@ -983,75 +1053,163 @@ export const ReportStudioView = memo(function ReportStudioView({
                   editorContainerRef={editorContainerRef}
                 />
 
-                {/* Grounded References Ledger at Bottom of Paper */}
-                {citedEvidence.length > 0 && (
-                  <section
-                    aria-labelledby="cited-sources-ledger-heading"
-                    className="mt-12 pt-7 border-t border-hairline"
-                  >
-                    <div className="flex items-baseline justify-between gap-2 mb-4">
-                      <h2
-                        id="cited-sources-ledger-heading"
-                        className="font-editorial text-[16px] font-semibold text-ink"
-                      >
-                        Grounded Sources &amp; Evidence
-                      </h2>
-                      <span className="text-[11.5px] font-mono tabular-nums text-ink-muted">
-                        {citedEvidence.length} source{citedEvidence.length === 1 ? '' : 's'}
-                      </span>
+                <section
+                  id="report-references-dossier"
+                  data-testid="report-references-dossier"
+                  aria-labelledby="cited-sources-ledger-heading"
+                  className="mt-12 pt-7 border-t border-hairline"
+                >
+                  <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
+                    <h2
+                      id="cited-sources-ledger-heading"
+                      className="font-editorial text-[17px] font-semibold text-ink"
+                    >
+                      References &amp; Grounded Sources
+                    </h2>
+                    <span className="text-[11.5px] font-mono tabular-nums text-ink-muted">
+                      {citedEvidence.length} grounded source{citedEvidence.length === 1 ? '' : 's'}
+                      {session.citations.length > 0 && (
+                        <>
+                          {' · '}
+                          <span className="text-signal-done font-medium">
+                            {verifiedCitations} verified citation{verifiedCitations === 1 ? '' : 's'}
+                          </span>
+                        </>
+                      )}
+                    </span>
+                  </div>
+
+                  {citedEvidence.length === 0 ? (
+                    <div className="rounded-xl border border-hairline bg-desk/65 px-5 py-4 space-y-1.5">
+                      <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
+                        <AlertCircle className="w-4 h-4 text-signal-warn shrink-0" aria-hidden="true" />
+                        <span>0 external sources were indexed in this run</span>
+                      </div>
+                      <p className="text-[12.5px] text-ink-secondary leading-relaxed">
+                        Verify your active search engines or LLM provider keys in the Sources tab, or re-run the research prompt to ground claims against live web and scholarly references.
+                      </p>
                     </div>
+                  ) : (
                     <ol className="divide-y divide-hairline">
                       {citedEvidence.map((ev) => {
                         const domain = extractSourceLabel(ev.url, ev.title, ev.provider);
-                        const num = extractCitationOrdinal(ev.id);
+                        const num = extractCitationOrdinal(ev.id).padStart(2, '0');
                         const isSelected = inspectedEvidenceId === ev.id;
+                        const verdict = verdictMap.get(ev.id);
+                        const snippetOpen = Boolean(expandedRefSnippets[ev.id]);
+                        const hasSafeUrl = Boolean(ev.url && isSafeExternalUrl(ev.url));
                         return (
-                          <li key={ev.id}>
-                            <button
-                              type="button"
-                              onClick={() => setInspectedEvidenceId(ev.id)}
-                              className={`w-full py-3 px-2.5 -mx-2.5 rounded-xl text-left flex items-start justify-between gap-3 transition-colors ${
-                                isSelected ? 'bg-accent-tint' : 'hover:bg-recessed/70'
-                              }`}
-                            >
-                              <div className="flex items-start gap-2.5 min-w-0">
-                                <span className="font-mono text-[11px] tabular-nums text-ink-muted mt-0.5 w-5 shrink-0">
-                                  {num.padStart(2, '0')}
+                          <li
+                            key={ev.id}
+                            className={`py-3.5 px-3 -mx-3 rounded-xl transition-colors ${
+                              isSelected ? 'bg-accent-tint/70' : 'hover:bg-recessed/50'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                <span className="font-mono text-[11px] font-semibold tabular-nums text-ink-muted mt-0.5 shrink-0">
+                                  [{num}]
                                 </span>
                                 <SiteLogo
                                   url={ev.url}
                                   label={domain}
                                   size="sm"
-                                  className="mt-0.5"
+                                  className="mt-0.5 shrink-0"
                                 />
-                                <div className="min-w-0">
-                                  <div className="text-[13px] font-medium text-ink leading-snug">
-                                    {ev.title}
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="text-[13.5px] font-medium text-ink leading-snug">
+                                    {hasSafeUrl ? (
+                                      <a
+                                        href={ev.url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="hover:text-accent hover:underline underline-offset-2 inline-flex items-baseline gap-1"
+                                      >
+                                        <span>{ev.title}</span>
+                                        <ArrowUpRight className="w-3 h-3 shrink-0 text-ink-faint inline" aria-hidden="true" />
+                                      </a>
+                                    ) : (
+                                      <span>{ev.title}</span>
+                                    )}
                                   </div>
-                                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-ink-muted">
-                                    <span>{domain}</span>
+                                  <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-ink-muted">
+                                    <span className="font-medium text-ink-secondary">{domain}</span>
                                     {ev.publishedDate && (
                                       <>
                                         <span aria-hidden="true">·</span>
                                         <span className="font-mono tabular-nums">{ev.publishedDate}</span>
                                       </>
                                     )}
-                                    <span aria-hidden="true">·</span>
-                                    <span>{ev.provider}</span>
+                                    <span className="px-1.5 py-0.5 rounded bg-desk border border-hairline font-mono text-[10px] text-ink-secondary">
+                                      {ev.provider}
+                                    </span>
+                                    {verdict && (
+                                      <span
+                                        className={`inline-flex items-center gap-1 font-mono text-[10.5px] font-medium ${
+                                          verdict === 'verified'
+                                            ? 'text-signal-done'
+                                            : verdict === 'contradicted'
+                                              ? 'text-signal-error'
+                                              : verdict === 'unsupported'
+                                                ? 'text-signal-warn'
+                                                : 'text-ink-muted'
+                                        }`}
+                                      >
+                                        {verdict === 'verified' ? (
+                                          <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                                        ) : (
+                                          <AlertCircle className="w-3 h-3" aria-hidden="true" />
+                                        )}
+                                        <span>
+                                          {verdict === 'verified'
+                                            ? 'Verified'
+                                            : verdict === 'contradicted'
+                                              ? 'Conflict'
+                                              : verdict === 'unsupported'
+                                                ? 'Needs 2nd source'
+                                                : 'Indexed'}
+                                        </span>
+                                      </span>
+                                    )}
                                   </div>
                                 </div>
                               </div>
-                              <BookOpen
-                                className="w-3.5 h-3.5 text-ink-faint shrink-0 mt-1"
-                                aria-hidden="true"
-                              />
-                            </button>
+
+                              <div className="print-hide flex items-center gap-1 shrink-0">
+                                {ev.rawSnippet && (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleRefSnippet(ev.id)}
+                                    aria-expanded={snippetOpen}
+                                    className="px-2 py-1 rounded-md font-mono text-[10.5px] text-ink-muted hover:text-ink hover:bg-recessed border border-hairline transition-colors"
+                                  >
+                                    {snippetOpen ? 'Hide' : 'Snippet'}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setInspectedEvidenceId(ev.id)}
+                                  title="Inspect full evidence dossier"
+                                  aria-label={`Inspect evidence ${ev.id}`}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md font-mono text-[10.5px] text-ink-secondary hover:text-ink hover:bg-recessed border border-hairline transition-colors"
+                                >
+                                  <BookOpen className="w-3 h-3" aria-hidden="true" />
+                                  <span className="hidden sm:inline">Dossier</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            {snippetOpen && ev.rawSnippet && (
+                              <blockquote className="mt-2.5 ml-8 pl-3 border-l-2 border-hairline-strong text-[12.5px] font-editorial text-ink-secondary leading-relaxed">
+                                “{ev.rawSnippet}”
+                              </blockquote>
+                            )}
                           </li>
                         );
                       })}
                     </ol>
-                  </section>
-                )}
+                  )}
+                </section>
               </article>
             </div>
           ) : surfaceMode === 'matrix' ? (
@@ -1066,7 +1224,6 @@ export const ReportStudioView = memo(function ReportStudioView({
               onInspectEvidence={(id) => setInspectedEvidenceId(id)}
             />
           ) : (
-            /* Secondary Raw Markdown Source View */
             <div className="flex-1 min-w-0 h-full flex flex-col bg-paper">
               <div className="shrink-0 border-b border-hairline px-6 py-2 flex items-center justify-between text-[11.5px] text-ink-muted">
                 <span>Raw Markdown source — changes sync directly with Document view</span>
@@ -1093,7 +1250,6 @@ export const ReportStudioView = memo(function ReportStudioView({
             </div>
           )}
 
-          {/* Slide-Over Editorial Evidence Dossier Rail */}
           <AnimatePresence>
             {inspectedEvidence && (
               <motion.aside
@@ -1107,7 +1263,6 @@ export const ReportStudioView = memo(function ReportStudioView({
                 transition={COUNCIL_MOTION.springDrawer}
                 className="print-hide absolute right-0 top-0 bottom-0 z-30 w-[368px] max-w-[92%] bg-elevated border-l border-hairline-strong shadow-[var(--shadow-popover)] flex flex-col"
               >
-                {/* Header */}
                 <div className="px-5 py-4 border-b border-hairline flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded bg-ink text-paper tabular-nums">
@@ -1156,7 +1311,6 @@ export const ReportStudioView = memo(function ReportStudioView({
                   </div>
                 </div>
 
-                {/* Body */}
                 <div className="flex-1 overflow-y-auto p-5 space-y-5">
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-ink-muted">
@@ -1369,7 +1523,6 @@ export const ReportStudioView = memo(function ReportStudioView({
                   </dl>
                 </div>
 
-                {/* Footer External Link */}
                 {inspectedEvidence.url && isSafeExternalUrl(inspectedEvidence.url) && (
                   <div className="p-4 border-t border-hairline bg-recessed/70">
                     <a

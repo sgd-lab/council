@@ -38,9 +38,6 @@ function CouncilVisualNodeView({ node, updateAttributes }: NodeViewProps) {
   );
 }
 
-/**
- * Legacy `council-chart` block automatically upgraded to tree-shaken lazy ECharts.
- */
 function CouncilChartNodeView({ node }: NodeViewProps) {
   const rawSpec = String(node.attrs?.spec ?? '');
   const adapted = useMemo(() => {
@@ -63,9 +60,6 @@ function CouncilChartNodeView({ node }: NodeViewProps) {
   );
 }
 
-/**
- * Legacy `council-diagram` block automatically upgraded to lazy React Flow + ELK Web Worker.
- */
 function CouncilDiagramNodeView({ node }: NodeViewProps) {
   const rawSpec = String(node.attrs?.spec ?? '');
   const adapted = useMemo(() => {

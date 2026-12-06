@@ -46,7 +46,6 @@ export function loadSavedTheme(): CouncilTheme {
       return saved;
     }
   } catch {
-    // Ignore storage access errors in restricted sandboxes
   }
   return 'light';
 }
@@ -59,7 +58,6 @@ export function applyCouncilTheme(theme: CouncilTheme): void {
   try {
     localStorage.setItem(STORAGE_KEY, theme);
   } catch {
-    // Ignore storage write errors in restricted sandboxes
   }
 }
 
