@@ -49,6 +49,7 @@ export interface LiveOrchestrationGraphProps {
   session: CouncilSession;
   models?: ModelCatalogEntry[];
   onOpenPieceByName: (name: string) => void;
+  onFilterAgentFeed?: (name: string) => void;
   onJumpToSeq: (seq: number) => void;
   onOpenSpawnModal?: () => void;
   onRunMonitorTick?: () => Promise<void>;
@@ -104,6 +105,16 @@ const TONE_META: Record<NodeVisualTone, { text: string; border: string; ring: st
   stalled: { text: 'text-signal-error', border: 'border-error-border', ring: 'ring-signal-error/15' },
   stopped: { text: 'text-ink-muted', border: 'border-hairline', ring: 'ring-ink/10' },
   queued: { text: 'text-ink-muted', border: 'border-hairline', ring: 'ring-ink/10' },
+};
+
+const HANDOFF_STATUS_META: Record<
+  'assigned' | 'working' | 'submitted' | 'integrated',
+  { label: string; cls: string }
+> = {
+  assigned: { label: 'Assigned', cls: 'text-ink-muted bg-desk border-hairline' },
+  working: { label: 'Working', cls: 'text-signal-active bg-accent-tint border-hairline' },
+  submitted: { label: 'Report sent ✓', cls: 'text-signal-done bg-done-tint border-done-border' },
+  integrated: { label: 'Integrated', cls: 'text-accent bg-accent-tint border-hairline' },
 };
 
 const ROLE_DISPLAY: Record<string, string> = {
@@ -177,6 +188,7 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
   session,
   models = [],
   onOpenPieceByName,
+  onFilterAgentFeed,
   onJumpToSeq,
   onOpenSpawnModal,
   onRunMonitorTick,
@@ -199,7 +211,6 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
   const [directiveBusy, setDirectiveBusy] = useState(false);
   const [directiveFeedback, setDirectiveFeedback] = useState<string | null>(null);
 
-  // Spring zoom/pan focus camera for Topology canvas
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
@@ -283,7 +294,6 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
       return;
     }
 
-    // Compensate for any active spring zoom scale so SVG bus paths always stay pixel-aligned
     const scaleX = stageRect.width / unscaledWidth || 1;
     const scaleY = stageRect.height / unscaledHeight || 1;
 
@@ -442,7 +452,7 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
       setCopiedPrompt(true);
       window.setTimeout(() => setCopiedPrompt(false), 1800);
     } catch {
-      // Ignore clipboard failure
+
     }
   };
 
@@ -674,16 +684,32 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
           </div>
 
           <p className="text-[12.5px] opacity-80 leading-relaxed mt-1.5 line-clamp-2">
-            {node.activityLine}
+            {(node.member as { currentAction?: string }).currentAction || node.activityLine}
           </p>
 
           <div className="mt-2.5 pt-2.5 border-t border-paper/15 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums opacity-70">
             <span className="truncate">{node.metricLabel}</span>
-            <span className="truncate">{node.member.model}</span>
+            <span className="truncate">
+              {models.find((m) => m.id === node.member.model)?.shortLabel || node.member.model}
+            </span>
           </div>
         </motion.button>
       );
     }
+
+    const memberMeta = node.member as {
+      currentAction?: string;
+      lastSearchQuery?: string;
+      handoffStatus?: 'assigned' | 'working' | 'submitted' | 'integrated';
+    };
+    const liveActionText =
+      memberMeta.currentAction ||
+      (memberMeta.lastSearchQuery ? `Searching: "${memberMeta.lastSearchQuery}"` : node.activityLine);
+    const handoffBadge = memberMeta.handoffStatus
+      ? HANDOFF_STATUS_META[memberMeta.handoffStatus]
+      : null;
+    const assignedModelLabel =
+      models.find((m) => m.id === node.member.model)?.shortLabel || node.member.model;
 
     return (
       <motion.button
@@ -693,7 +719,10 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
         data-node-id={node.id}
         data-agent-node={node.id}
         aria-pressed={isSelected}
-        onClick={() => handleSelectNode(node.id)}
+        onClick={() => {
+          handleSelectNode(node.id);
+          onFilterAgentFeed?.(node.id);
+        }}
         onDoubleClick={() => {
           setSelectedId(node.id);
           const nextZ = zoom > 1.1 ? 1 : 1.24;
@@ -733,10 +762,21 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
         </div>
 
         <p className="text-[12px] text-ink-secondary leading-[1.45] mt-1.5 line-clamp-2 min-h-[2.9em]">
-          {node.activityLine}
+          {liveActionText}
         </p>
 
-        <div className="mt-2.5 pt-2 border-t border-hairline flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-ink-muted">
+        <div className="mt-2 flex items-center justify-between gap-2 text-[10.5px] font-mono">
+          <span className="text-ink-muted truncate">{assignedModelLabel}</span>
+          {handoffBadge && (
+            <span
+              className={`px-1.5 py-0.5 rounded border text-[10px] font-medium shrink-0 ${handoffBadge.cls}`}
+            >
+              {handoffBadge.label}
+            </span>
+          )}
+        </div>
+
+        <div className="mt-2 pt-2 border-t border-hairline flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-ink-muted">
           <span className="truncate">{node.metricLabel}</span>
           <span className="text-ink-faint shrink-0 font-sans text-[11px]">
             {ROLE_DISPLAY[node.member.role] ?? node.member.role}
@@ -751,7 +791,7 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
       aria-labelledby="orchestration-graph-heading"
       className="paper-sheet rounded-2xl overflow-hidden"
     >
-      {/* Unified Command Header + Kinetic View Mode Switcher */}
+
       <div className="px-5 py-3.5 border-b border-hairline flex flex-wrap items-center justify-between gap-3 bg-paper">
         <div className="min-w-0 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
           <h2
@@ -824,7 +864,6 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
         </div>
       </div>
 
-      {/* Quick Action Command Strip (Real Live Orchestration Operations) */}
       <div className="px-5 py-2 border-b border-hairline bg-recessed/70 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           {snapshot.timeline.length > 0 && (
@@ -926,7 +965,6 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
         )}
       </div>
 
-      {/* Interactive Signal Scrubber Ribbon (Visible when Timeline has transmissions) */}
       {snapshot.timeline.length > 0 && (
         <div
           className="px-6 py-3 bg-paper border-b border-hairline space-y-2"
@@ -1003,7 +1041,6 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
         </div>
       )}
 
-      {/* VIEW 1: ARCHITECTURAL TOPOLOGY CANVAS WITH SPRING ZOOM & FLOW DASHES */}
       {viewMode === 'topology' && (
         <div className="bg-desk border-b border-hairline px-5 sm:px-8 pt-5 pb-8 overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-5 text-[11.5px] text-ink-muted">
@@ -1031,7 +1068,6 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
                 </span>
               </div>
 
-              {/* Tactile Camera Zoom & Focus Controls */}
               <div
                 className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-paper border border-hairline"
                 aria-label="Topology camera controls"
@@ -1142,7 +1178,7 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
                         opacity={opacity}
                         style={{ transition: 'opacity 180ms ease' }}
                       >
-                        {/* Base solid/dashed circuit track */}
+
                         <path
                           d={d}
                           fill="none"
@@ -1153,7 +1189,7 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
                           strokeLinejoin="round"
                           markerEnd={showArrow ? `url(#bus-arrow-${pipe.kind})` : undefined}
                         />
-                        {/* Animated directional flow dash overlay along active agent handoffs */}
+
                         {animateFlow && (
                           <path
                             d={d}
@@ -1239,7 +1275,6 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
         </div>
       )}
 
-      {/* VIEW 2: HIGH-DENSITY SPECIALIST ROSTER MATRIX */}
       {viewMode === 'matrix' && (
         <div className="bg-paper border-b border-hairline overflow-x-auto" data-testid="orch-matrix-view">
           <table className="w-full text-left border-collapse text-[12px]">
@@ -1342,7 +1377,6 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
         </div>
       )}
 
-      {/* VIEW 3: EXECUTION TRACE TIMELINE */}
       {viewMode === 'timeline' && (
         <div className="bg-paper border-b border-hairline max-h-[380px] overflow-y-auto divide-y divide-hairline" data-testid="orch-timeline-view">
           {snapshot.timeline.length === 0 ? (
@@ -1393,7 +1427,6 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
         </div>
       )}
 
-      {/* Observers Strip */}
       {snapshot.observers.length > 0 && (
         <div className="px-6 py-2.5 bg-paper border-b border-hairline flex flex-wrap items-center justify-between gap-3 text-[12px]">
           <div className="flex flex-wrap items-center gap-2">
@@ -1429,14 +1462,13 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
         </div>
       )}
 
-      {/* Docked Live Agent Inspector + Direct Piece Steering */}
       {selectedNode && (
         <div
           className="bg-paper p-6 space-y-5"
           data-testid="agent-inspector-panel"
           data-inspected-agent={selectedNode.id}
         >
-          {/* Identity + Live Controls */}
+
           <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-hairline">
             <div className="flex items-start gap-3 min-w-0">
               <div
@@ -1510,7 +1542,6 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
             </div>
           </div>
 
-          {/* Direct Piece Steering Input (Dispatches @piece immediately on its channel) */}
           {onSendDirective && selectedNode.tier < 3 && (
             <form onSubmit={(e) => void handleDirectiveSubmit(e)} className="space-y-1.5">
               <div className="flex flex-col sm:flex-row gap-2">
@@ -1545,9 +1576,8 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
             </form>
           )}
 
-          {/* 2-Column Clean Inspection Split */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Left 6 cols: Verbatim Brief + Latest Board Post */}
+
             <div className="lg:col-span-6 space-y-4">
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
@@ -1596,7 +1626,6 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
               )}
             </div>
 
-            {/* Right 6 cols: Execution Trace + Grounded Sources (Web & Vault) */}
             <div className="lg:col-span-6 space-y-4">
               <div className="space-y-2">
                 <div className="flex items-center justify-between">

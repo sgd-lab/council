@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Play, Skull, X } from 'lucide-react';
+import { Brain, ChevronDown, ChevronRight, Play, Search, Skull, X } from 'lucide-react';
 import type { CouncilMember, ModelCatalogEntry } from '../council/types';
 import { formatEffortLabel } from '../council/reasoningSupport';
 import { COUNCIL_MOTION } from '../design/motion';
@@ -17,6 +17,16 @@ interface PieceInspectorDrawerProps {
   onKillPiece: (name: string) => Promise<void>;
 }
 
+const HANDOFF_STATUS_META: Record<
+  'assigned' | 'working' | 'submitted' | 'integrated',
+  { label: string; cls: string }
+> = {
+  assigned: { label: 'Assigned', cls: 'bg-desk text-ink-muted border-hairline' },
+  working: { label: 'Working', cls: 'bg-accent-tint text-signal-active border-hairline' },
+  submitted: { label: 'Report Sent', cls: 'bg-done-tint text-signal-done border-done-border' },
+  integrated: { label: 'Integrated', cls: 'bg-accent-tint text-accent border-hairline' },
+};
+
 export const PieceInspectorDrawer = memo(function PieceInspectorDrawer({
   member,
   models,
@@ -28,10 +38,12 @@ export const PieceInspectorDrawer = memo(function PieceInspectorDrawer({
 }: PieceInspectorDrawerProps) {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [confirmKill, setConfirmKill] = useState(false);
+  const [thoughtOpen, setThoughtOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setConfirmKill(false);
+    setThoughtOpen(false);
     setError(null);
   }, [member?.name]);
 
@@ -138,7 +150,7 @@ export const PieceInspectorDrawer = memo(function PieceInspectorDrawer({
             transition={COUNCIL_MOTION.springDrawer}
             className="w-full max-w-md bg-paper border-l border-hairline h-full flex flex-col shadow-2xl"
           >
-            {/* Header */}
+
             <div className="px-6 py-5 border-b border-hairline flex items-start justify-between gap-3">
               <div className="flex items-start gap-3 min-w-0">
                 <span
@@ -151,15 +163,24 @@ export const PieceInspectorDrawer = memo(function PieceInspectorDrawer({
                   <ChessPieceIcon piece={member.chessPiece} className="w-4 h-4" />
                 </span>
                 <div className="min-w-0">
-                  <div className="text-[11px] font-mono text-ink-muted">
-                    {getPieceLabel(member.chessPiece)} · {getStateMeta(member.state).glyph}{' '}
-                    {getStateMeta(member.state).label}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-ink-muted">
+                    <span>
+                      {getPieceLabel(member.chessPiece)} · {getStateMeta(member.state).glyph}{' '}
+                      {getStateMeta(member.state).label}
+                    </span>
+                    {member.handoffStatus && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${HANDOFF_STATUS_META[member.handoffStatus].cls}`}
+                      >
+                        {HANDOFF_STATUS_META[member.handoffStatus].label}
+                      </span>
+                    )}
                   </div>
                   <h2 className="font-editorial text-[20px] font-semibold text-ink truncate">
                     {member.name}
                   </h2>
                   <p className="text-[12.5px] text-ink-muted mt-0.5">
-                    {nowLine || member.title}
+                    {member.currentAction || nowLine || member.title}
                   </p>
                 </div>
               </div>
@@ -174,7 +195,6 @@ export const PieceInspectorDrawer = memo(function PieceInspectorDrawer({
               </button>
             </div>
 
-            {/* Body */}
             <div className="flex-1 overflow-y-auto p-6 space-y-5">
               {error && (
                 <div
@@ -188,6 +208,42 @@ export const PieceInspectorDrawer = memo(function PieceInspectorDrawer({
               {member.quotaWarning && (
                 <div className="p-3 border border-warn-border bg-warn-tint text-[12px] text-signal-warn rounded-xl">
                   {member.quotaWarning}
+                </div>
+              )}
+
+              {(member.lastSearchQuery || member.lastThought) && (
+                <div className="space-y-2 border-b border-hairline pb-4">
+                  {member.lastSearchQuery && (
+                    <div className="flex items-center gap-2 rounded-xl border border-hairline bg-desk px-3 py-2 text-[11.5px] font-mono text-ink">
+                      <Search className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
+                      <span className="truncate">{member.lastSearchQuery}</span>
+                    </div>
+                  )}
+                  {member.lastThought && (
+                    <div className="rounded-xl border border-hairline bg-desk overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => setThoughtOpen((v) => !v)}
+                        aria-expanded={thoughtOpen}
+                        className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left text-[11.5px] font-medium text-ink hover:bg-recessed/60 transition-colors"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <Brain className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
+                          Latest Thought Process
+                        </span>
+                        {thoughtOpen ? (
+                          <ChevronDown className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                        )}
+                      </button>
+                      {thoughtOpen && (
+                        <div className="px-3 py-2.5 border-t border-hairline bg-paper text-[12px] text-ink-secondary leading-relaxed whitespace-pre-wrap">
+                          {member.lastThought}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 

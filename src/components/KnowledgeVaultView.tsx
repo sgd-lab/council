@@ -94,9 +94,6 @@ function DocumentKindIcon({
   return <FileText className={className} aria-hidden="true" />;
 }
 
-/**
- * Safely highlights matched query terms in plain text using React <mark> nodes (no raw HTML).
- */
 function HighlightedText({ text, terms }: { text: string; terms: string[] }) {
   if (!terms.length) return <>{text}</>;
   const escaped = terms
@@ -124,9 +121,6 @@ function HighlightedText({ text, terms }: { text: string; terms: string[] }) {
   );
 }
 
-/**
- * Renders grounded RAG answer Markdown cleanly with clickable [C1], [C2] citation buttons.
- */
 const GroundedAnswerProse = memo(function GroundedAnswerProse({
   answer,
   citations,
@@ -190,7 +184,6 @@ const GroundedAnswerProse = memo(function GroundedAnswerProse({
       {blocks.map((block, idx) => {
         const trimmed = block.trim();
         const lines = trimmed.split('\n');
-        // Render bullet list blocks cleanly
         if (lines.every((l) => /^[-*•]\s+/.test(l.trim()))) {
           return (
             <ul key={idx} className="list-disc pl-5 space-y-1.5">
@@ -200,7 +193,6 @@ const GroundedAnswerProse = memo(function GroundedAnswerProse({
             </ul>
           );
         }
-        // Render compact Markdown tables safely
         if (
           lines.length >= 2 &&
           lines[0].trim().startsWith('|') &&
@@ -272,10 +264,8 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
   const [activePageNumber, setActivePageNumber] = useState<number>(1);
   const [ocrFilter, setOcrFilter] = useState('');
 
-  // Document scoping checkboxes (empty = all documents)
   const [scopedDocIds, setScopedDocIds] = useState<string[]>([]);
 
-  // Upload & Paste states
   const [isDragging, setIsDragging] = useState(false);
   const [uploadingFiles, setUploadingFiles] = useState<string[]>([]);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -286,7 +276,6 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
   const [pasteContent, setPasteContent] = useState('');
   const [pasteSubmitting, setPasteSubmitting] = useState(false);
 
-  // RAG Q&A & Hybrid Search state
   const [queryText, setQueryText] = useState('');
   const [queryBusy, setQueryBusy] = useState(false);
   const [queryError, setQueryError] = useState<string | null>(null);
@@ -305,7 +294,6 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
   const documents = vault?.documents ?? [];
   const scopedDocSet = useMemo(() => new Set(scopedDocIds), [scopedDocIds]);
 
-  // Select first document by default when documents load
   useEffect(() => {
     if (documents.length === 0) {
       setSelectedDocId(null);
@@ -317,14 +305,12 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
     }
   }, [documents, selectedDocId]);
 
-  // Sync latest saved Q&A when switching council
   useEffect(() => {
     setScopedDocIds([]);
     setSearchResults(null);
     setActiveAskMessage(vault?.recentQueries?.[0] ?? null);
   }, [councilId]);
 
-  // Load full OCR + chunks detail whenever selectedDocId changes
   useEffect(() => {
     if (!selectedDocId) return;
     let cancelled = false;
@@ -504,7 +490,6 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
         1800,
       );
     } catch {
-      // Ignore clipboard restriction
     }
   };
 
@@ -541,7 +526,6 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
 
   return (
     <div className="max-w-6xl mx-auto px-5 sm:px-8 py-7 space-y-6" data-testid="knowledge-vault-view">
-      {/* Masthead & Primary Upload Controls */}
       <section className="paper-sheet rounded-2xl p-6 sm:p-7 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
           <div className="min-w-0 space-y-1.5">
@@ -599,7 +583,6 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
           </div>
         </div>
 
-        {/* Clean Unboxed Hairline KPI Strip */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-4 border-t border-hairline">
           <div>
             <div className="text-[12px] text-ink-muted">Indexed Documents</div>
@@ -632,7 +615,6 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
           </div>
         </div>
 
-        {/* Drag-and-Drop Ingestion Strip */}
         <div
           onDragOver={(e) => {
             e.preventDefault();
@@ -676,7 +658,6 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
           )}
         </div>
 
-        {/* Feedback Alerts */}
         <AnimatePresence initial={false}>
           {uploadNotice && (
             <motion.div
@@ -721,7 +702,6 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
           )}
         </AnimatePresence>
 
-        {/* Inline Paste Data Form */}
         <AnimatePresence initial={false}>
           {showPastePanel && (
             <motion.div
@@ -806,9 +786,7 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
         </AnimatePresence>
       </section>
 
-      {/* Main 2-Column Researcher Split: Left Corpus | Right RAG + OCR + Chunk Inspector */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left 4 Cols: Indexed Document Corpus & RAG Scope Selector */}
         <aside className="lg:col-span-4 paper-sheet rounded-2xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between gap-2">
             <div>
@@ -941,9 +919,7 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
           )}
         </aside>
 
-        {/* Right 8 Cols: Grounded RAG Q&A, OCR Data Reader, and Chunk Index Inspector */}
         <section className="lg:col-span-8 paper-sheet rounded-2xl overflow-hidden min-w-0">
-          {/* Segmented Inspector Sub-Nav with shared layoutId indicator */}
           <div className="px-4 py-2.5 border-b border-hairline flex items-center justify-between gap-2 bg-paper">
             <div className="flex items-center gap-0.5 p-0.5 bg-recessed rounded-xl border border-hairline">
               {(
@@ -998,7 +974,6 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
             )}
           </div>
 
-          {/* SUB-TAB 1: ASK & HYBRID RETRIEVE (RAG) */}
           {inspectorTab === 'rag' && (
             <div className="p-6 space-y-6">
               <form onSubmit={(e) => void handleRunQuery(e)} className="space-y-3">
@@ -1104,7 +1079,6 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
                 )}
               </form>
 
-              {/* Results: Cited RAG Answer View */}
               {queryMode === 'ask' && activeAskMessage && (
                 <motion.div
                   key={activeAskMessage.id}
@@ -1206,7 +1180,6 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
                 </motion.div>
               )}
 
-              {/* Results: Hybrid Chunk Search View */}
               {queryMode === 'search' && searchResults && (
                 <motion.div
                   key={searchResults.query}
@@ -1289,7 +1262,6 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
             </div>
           )}
 
-          {/* SUB-TAB 2: OCR & EXTRACTED DATA */}
           {inspectorTab === 'ocr' && (
             <div className="p-6 space-y-6" data-testid="vault-ocr-view">
               {loadingDetail ? (
@@ -1319,7 +1291,6 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
                 </div>
               ) : (
                 <>
-                  {/* Document Header & Abstract */}
                   <div className="space-y-2.5 pb-5 border-b border-hairline">
                     <div className="flex flex-wrap items-center gap-x-2 text-[11.5px] font-mono tabular-nums text-ink-muted">
                       <span className="font-semibold text-ink">
@@ -1340,7 +1311,6 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
                     </p>
                   </div>
 
-                  {/* Extracted Key Metrics */}
                   {activeDocDetail.metrics.length > 0 && (
                     <div className="space-y-2.5">
                       <h3 className="text-[13px] font-semibold text-ink">
@@ -1379,7 +1349,6 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
                     </div>
                   )}
 
-                  {/* Key Findings */}
                   {activeDocDetail.keyPoints.length > 0 && (
                     <div className="space-y-2">
                       <h3 className="text-[13px] font-semibold text-ink">Key Takeaways</h3>
@@ -1391,7 +1360,6 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
                     </div>
                   )}
 
-                  {/* Extracted Structured Tables */}
                   {activeDocDetail.tables.length > 0 && (
                     <div className="space-y-4">
                       <h3 className="text-[13px] font-semibold text-ink flex items-center gap-1.5">
@@ -1465,7 +1433,6 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
                     </div>
                   )}
 
-                  {/* Page-by-Page Verbatim OCR Reader */}
                   <div className="space-y-3 pt-2 border-t border-hairline">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-center gap-1.5 flex-wrap">
@@ -1519,7 +1486,6 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
             </div>
           )}
 
-          {/* SUB-TAB 3: SEMANTIC CHUNKS & VECTOR INDEX AUDIT */}
           {inspectorTab === 'chunks' && (
             <div className="p-6 space-y-4" data-testid="vault-chunks-view">
               {!activeDocDetail ? (
@@ -1577,3 +1543,4 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
     </div>
   );
 });
+

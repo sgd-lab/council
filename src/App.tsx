@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowUpRight,
@@ -43,18 +43,51 @@ import {
   type ReportSurfaceMode,
   type RightPaneLayoutSize,
 } from './components/ReportStudioView';
-import { KnowledgeVaultView } from './components/KnowledgeVaultView';
-import { OverviewView } from './components/OverviewView';
-import { BoardView } from './components/BoardView';
-import { ProvidersView } from './components/ProvidersView';
-import { PieceInspectorDrawer } from './components/PieceInspectorDrawer';
-import { SpawnPieceModal } from './components/Modals';
-import { CommandPalette, type CommandPaletteAction } from './components/CommandPalette';
+import type { CommandPaletteAction } from './components/CommandPalette';
 
-type RightTab = 'report' | 'vault' | 'overview' | 'board' | 'sources';
+const KnowledgeVaultView = lazy(() =>
+  import('./components/KnowledgeVaultView').then((m) => ({ default: m.KnowledgeVaultView })),
+);
+const OverviewView = lazy(() =>
+  import('./components/OverviewView').then((m) => ({ default: m.OverviewView })),
+);
+const BoardView = lazy(() =>
+  import('./components/BoardView').then((m) => ({ default: m.BoardView })),
+);
+const ProvidersView = lazy(() =>
+  import('./components/ProvidersView').then((m) => ({ default: m.ProvidersView })),
+);
+const PieceInspectorDrawer = lazy(() =>
+  import('./components/PieceInspectorDrawer').then((m) => ({ default: m.PieceInspectorDrawer })),
+);
+const SpawnPieceModal = lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.SpawnPieceModal })),
+);
+const CommandPalette = lazy(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })),
+);
+const SubAgentChatView = lazy(() =>
+  import('./components/SubAgentChatView').then((m) => ({ default: m.SubAgentChatView })),
+);
+
+function WorkspaceViewFallback({ label }: { label: string }) {
+  return (
+    <div className="flex-1 min-h-0 flex items-center justify-center bg-desk p-8">
+      <div className="inline-flex items-center gap-2.5 rounded-xl border border-hairline bg-paper px-4 py-2.5 shadow-[var(--shadow-paper)]">
+        <span className="h-2 w-2 rounded-full bg-accent" aria-hidden="true" />
+        <span className="font-mono text-[11.5px] uppercase tracking-[0.06em] text-ink-muted">
+          Loading {label}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+type RightTab = 'report' | 'agents' | 'vault' | 'overview' | 'board' | 'sources';
 
 const RIGHT_TABS: Array<{ id: RightTab; label: string; shortcut: string }> = [
   { id: 'report', label: 'Report', shortcut: '1' },
+  { id: 'agents', label: 'Sub-Agents', shortcut: '' },
   { id: 'vault', label: 'Vault', shortcut: '4' },
   { id: 'overview', label: 'Overview', shortcut: '5' },
   { id: 'board', label: 'Board', shortcut: '6' },
@@ -87,16 +120,15 @@ export default function App() {
   const [selectedResearchMode, setSelectedResearchMode] = useState<ResearchMode>('deep');
   const [chatSubmitting, setChatSubmitting] = useState(false);
 
-  // Resizable split pane state (left chat percentage on desktop)
   const [chatWidthPct, setChatWidthPct] = useState<number>(36);
   const [layoutSize, setLayoutSize] = useState<RightPaneLayoutSize>('split');
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement>(null);
 
-  // Council detail state
   const [selectedChannel, setSelectedChannel] = useState<string>('*');
   const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null);
   const [inspectedPieceName, setInspectedPieceName] = useState<string | null>(null);
+  const [activeSubAgentName, setActiveSubAgentName] = useState<string | null>(null);
   const [showSpawnModal, setShowSpawnModal] = useState(false);
   const [monitorBusy, setMonitorBusy] = useState(false);
   const [auditBusy, setAuditBusy] = useState(false);
@@ -109,7 +141,6 @@ export default function App() {
 
   const rightScrollRef = useRef<HTMLDivElement>(null);
 
-  // Apply and persist tactile theme
   useEffect(() => {
     applyCouncilTheme(theme);
   }, [theme]);
@@ -295,7 +326,6 @@ export default function App() {
     [isDraftNewChat, summaries, session, handleSelectSession],
   );
 
-  // Global Keyboard Choreography: Cmd/Ctrl+K, 1-7 views, / search focus, Esc dismiss
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -355,38 +385,47 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [commandOpen, showSpawnModal, inspectedPieceName, readingMode, navigateToTab]);
 
-  const handleModelChange = (model: string) => {
-    const targetModel = models.find((m) => m.id === model);
-    const resolved = resolveComposerReasoningState(targetModel?.reasoningSupport, selectedThinking);
-    const nextThinking: ThinkingLevelOption = resolved.resetNeeded
-      ? 'AUTO'
-      : (resolved.effectiveValue as ThinkingLevelOption);
-    setSelectedModel(model);
-    setSelectedThinking(nextThinking);
-    if (!isDraftNewChat && session) {
-      councilClient
-        .updateModelSettings(session.id, { model, thinkingLevel: nextThinking })
-        .catch(() => {});
-    }
-  };
+  const handleModelChange = useCallback(
+    (model: string) => {
+      const targetModel = models.find((m) => m.id === model);
+      const resolved = resolveComposerReasoningState(targetModel?.reasoningSupport, selectedThinking);
+      const nextThinking: ThinkingLevelOption = resolved.resetNeeded
+        ? 'AUTO'
+        : (resolved.effectiveValue as ThinkingLevelOption);
+      setSelectedModel(model);
+      setSelectedThinking(nextThinking);
+      if (!isDraftNewChat && session) {
+        councilClient
+          .updateModelSettings(session.id, { model, thinkingLevel: nextThinking })
+          .catch(() => {});
+      }
+    },
+    [models, selectedThinking, isDraftNewChat, session],
+  );
 
-  const handleThinkingChange = (level: ThinkingLevelOption) => {
-    setSelectedThinking(level);
-    if (!isDraftNewChat && session) {
-      councilClient
-        .updateModelSettings(session.id, { model: selectedModel, thinkingLevel: level })
-        .catch(() => {});
-    }
-  };
+  const handleThinkingChange = useCallback(
+    (level: ThinkingLevelOption) => {
+      setSelectedThinking(level);
+      if (!isDraftNewChat && session) {
+        councilClient
+          .updateModelSettings(session.id, { model: selectedModel, thinkingLevel: level })
+          .catch(() => {});
+      }
+    },
+    [isDraftNewChat, session, selectedModel],
+  );
 
-  const handleProviderChange = (provider: ProviderRoutingMode) => {
-    setSelectedProvider(provider);
-    if (!isDraftNewChat && session) {
-      councilClient
-        .updateProviderPolicy(session.id, { ...session.providerPolicy, mode: provider })
-        .catch(() => {});
-    }
-  };
+  const handleProviderChange = useCallback(
+    (provider: ProviderRoutingMode) => {
+      setSelectedProvider(provider);
+      if (!isDraftNewChat && session) {
+        councilClient
+          .updateProviderPolicy(session.id, { ...session.providerPolicy, mode: provider })
+          .catch(() => {});
+      }
+    },
+    [isDraftNewChat, session],
+  );
 
   const handleStartNewChat = useCallback(() => {
     setReadingMode(false);
@@ -398,108 +437,166 @@ export default function App() {
     setMobileFocus('chat');
   }, []);
 
-  const handleSendChatPrompt = async (prompt: string) => {
-    setChatSubmitting(true);
-    try {
-      if (isDraftNewChat || !session) {
-        const created = await councilClient.startChatResearch({
-          prompt,
-          model: selectedModel,
-          thinkingLevel: selectedThinking,
-          providerMode: selectedProvider,
-          researchMode: selectedResearchMode,
-        });
-        setIsDraftNewChat(false);
-        setActiveId(created.id);
-        setSession(created);
-        setRightTab('report');
-        await refreshSummaries();
-      } else {
-        const updated = await councilClient.continueChat(session.id, {
-          prompt,
-          model: selectedModel,
-          thinkingLevel: selectedThinking,
-          providerMode: selectedProvider,
-          researchMode: selectedResearchMode,
-        });
-        setSession(updated);
-        setRightTab('report');
-        await refreshSummaries();
+  const handleSendChatPrompt = useCallback(
+    async (prompt: string) => {
+      setChatSubmitting(true);
+      try {
+        if (isDraftNewChat || !session) {
+          const created = await councilClient.startChatResearch({
+            prompt,
+            model: selectedModel,
+            thinkingLevel: selectedThinking,
+            providerMode: selectedProvider,
+            researchMode: selectedResearchMode,
+          });
+          setIsDraftNewChat(false);
+          setActiveId(created.id);
+          setSession(created);
+          setRightTab('report');
+          await refreshSummaries();
+        } else {
+          const updated = await councilClient.continueChat(session.id, {
+            prompt,
+            model: selectedModel,
+            thinkingLevel: selectedThinking,
+            providerMode: selectedProvider,
+            researchMode: selectedResearchMode,
+          });
+          setSession(updated);
+          setRightTab('report');
+          await refreshSummaries();
+        }
+      } finally {
+        setChatSubmitting(false);
       }
-    } finally {
-      setChatSubmitting(false);
-    }
-  };
+    },
+    [
+      isDraftNewChat,
+      session,
+      selectedModel,
+      selectedThinking,
+      selectedProvider,
+      selectedResearchMode,
+      refreshSummaries,
+    ],
+  );
 
-  const handleStopRun = async () => {
+  const handleStopRun = useCallback(async () => {
     if (!session) return;
     const updated = await councilClient.stopChatResearch(session.id);
     setSession(updated);
     await refreshSummaries();
-  };
+  }, [session, refreshSummaries]);
 
-  const handleEditMessage = async (messageId: string, prompt: string) => {
-    if (!session) return;
-    const updated = await councilClient.editChatMessage(session.id, messageId, {
-      prompt,
-      model: selectedModel,
-      thinkingLevel: selectedThinking,
-      providerMode: selectedProvider,
-      researchMode: selectedResearchMode,
-    });
-    setSession(updated);
-    setRightTab('report');
-    await refreshSummaries();
-  };
+  const handleEditMessage = useCallback(
+    async (messageId: string, prompt: string) => {
+      if (!session) return;
+      const updated = await councilClient.editChatMessage(session.id, messageId, {
+        prompt,
+        model: selectedModel,
+        thinkingLevel: selectedThinking,
+        providerMode: selectedProvider,
+        researchMode: selectedResearchMode,
+      });
+      setSession(updated);
+      setRightTab('report');
+      await refreshSummaries();
+    },
+    [
+      session,
+      selectedModel,
+      selectedThinking,
+      selectedProvider,
+      selectedResearchMode,
+      refreshSummaries,
+    ],
+  );
 
-  const handleRetryMessage = async (messageId: string) => {
-    if (!session) return;
-    const updated = await councilClient.retryChatMessage(session.id, messageId, {
-      model: selectedModel,
-      thinkingLevel: selectedThinking,
-      providerMode: selectedProvider,
-      researchMode: selectedResearchMode,
-    });
-    setSession(updated);
-    setRightTab('report');
-    await refreshSummaries();
-  };
+  const handleRetryMessage = useCallback(
+    async (messageId: string) => {
+      if (!session) return;
+      const updated = await councilClient.retryChatMessage(session.id, messageId, {
+        model: selectedModel,
+        thinkingLevel: selectedThinking,
+        providerMode: selectedProvider,
+        researchMode: selectedResearchMode,
+      });
+      setSession(updated);
+      setRightTab('report');
+      await refreshSummaries();
+    },
+    [
+      session,
+      selectedModel,
+      selectedThinking,
+      selectedProvider,
+      selectedResearchMode,
+      refreshSummaries,
+    ],
+  );
 
-  const handleUpdateVisibleModels = async (visibleModelIds: string[]) => {
-    const res = await councilClient.updateVisibleModels(visibleModelIds);
-    setModels(res.models);
-    setCatalogMeta(res.catalogMeta);
-    const nextVisible = res.models.filter((m) => m.visibleInChat);
-    if (nextVisible.length > 0 && !nextVisible.some((m) => m.id === selectedModel)) {
-      const fallbackModel = nextVisible[0];
-      const resolved = resolveComposerReasoningState(
-        fallbackModel.reasoningSupport,
-        selectedThinking,
-      );
-      const nextThinking: ThinkingLevelOption = resolved.resetNeeded
-        ? 'AUTO'
-        : (resolved.effectiveValue as ThinkingLevelOption);
-      setSelectedModel(fallbackModel.id);
-      setSelectedThinking(nextThinking);
-      if (!isDraftNewChat && session) {
-        councilClient
-          .updateModelSettings(session.id, {
-            model: fallbackModel.id,
-            thinkingLevel: nextThinking,
-          })
-          .catch(() => {});
+  const handleUpdateVisibleModels = useCallback(
+    async (visibleModelIds: string[]) => {
+      const res = await councilClient.updateVisibleModels(visibleModelIds);
+      setModels(res.models);
+      setCatalogMeta(res.catalogMeta);
+      const nextVisible = res.models.filter((m) => m.visibleInChat);
+      if (nextVisible.length > 0 && !nextVisible.some((m) => m.id === selectedModel)) {
+        const fallbackModel = nextVisible[0];
+        const resolved = resolveComposerReasoningState(
+          fallbackModel.reasoningSupport,
+          selectedThinking,
+        );
+        const nextThinking: ThinkingLevelOption = resolved.resetNeeded
+          ? 'AUTO'
+          : (resolved.effectiveValue as ThinkingLevelOption);
+        setSelectedModel(fallbackModel.id);
+        setSelectedThinking(nextThinking);
+        if (!isDraftNewChat && session) {
+          councilClient
+            .updateModelSettings(session.id, {
+              model: fallbackModel.id,
+              thinkingLevel: nextThinking,
+            })
+            .catch(() => {});
+        }
       }
-    }
-  };
+    },
+    [selectedModel, selectedThinking, isDraftNewChat, session],
+  );
 
-  const handleSaveReport = async (markdown: string, title?: string) => {
-    if (!session) return;
-    const res = await councilClient.saveReport(session.id, { markdown, title });
-    setSession((prev) =>
-      prev ? { ...prev, title: res.title, report: res.report } : prev,
-    );
-    await refreshSummaries();
-  };
+  const handleSaveReport = useCallback(
+    async (markdown: string, title?: string) => {
+      if (!session) return;
+      const res = await councilClient.saveReport(session.id, { markdown, title });
+      setSession((prev) => (prev ? { ...prev, title: res.title, report: res.report } : prev));
+      await refreshSummaries();
+    },
+    [session, refreshSummaries],
+  );
+
+  const handleOpenReport = useCallback(() => navigateToTab('report', 'document'), [navigateToTab]);
+  const handleOpenOverview = useCallback(() => navigateToTab('overview'), [navigateToTab]);
+  const handleOpenBoard = useCallback(() => navigateToTab('board'), [navigateToTab]);
+  const handleOpenSources = useCallback(() => navigateToTab('sources'), [navigateToTab]);
+  const handleOpenVault = useCallback(() => navigateToTab('vault'), [navigateToTab]);
+  const handleOpenSpawnModal = useCallback(() => setShowSpawnModal(true), []);
+  const handleCloseCommand = useCallback(() => setCommandOpen(false), []);
+  const handleClosePieceDrawer = useCallback(() => setInspectedPieceName(null), []);
+  const handleCloseSpawnModal = useCallback(() => setShowSpawnModal(false), []);
+  const handleModelsUpdated = useCallback(
+    (nextModels: ModelCatalogEntry[], nextMeta: ModelCatalogMeta) => {
+      setModels(nextModels);
+      setCatalogMeta(nextMeta);
+    },
+    [],
+  );
+  const handleAskInCouncilChat = useCallback(
+    (prompt: string) => {
+      void handleSendChatPrompt(prompt);
+    },
+    [handleSendChatPrompt],
+  );
 
   const handleJumpToSeq = useCallback((seq: number) => {
     setReadingMode(false);
@@ -513,43 +610,88 @@ export default function App() {
     setInspectedPieceName(name);
   }, []);
 
-  const handleSpawnPiece = async (payload: {
-    name: string;
-    role: MemberRole;
-    brief: string;
-    channels: string[];
-    ownedSections?: string[];
-    fork?: string;
-    n?: number;
-  }) => {
-    if (!session) return;
-    await councilClient.spawnPiece(session.id, payload);
-    const fresh = await councilClient.getCouncil(session.id);
-    setSession(fresh);
-    setBannerNotice(`Spawned piece "${payload.name}" on #${payload.channels[0] ?? 'main'}.`);
-  };
+  const handleOpenSubAgentChat = useCallback(
+    (agentName?: string) => {
+      if (isDraftNewChat && summaries.length > 0) {
+        setIsDraftNewChat(false);
+        if (!session) {
+          handleSelectSession(summaries[0].id);
+        }
+      }
+      setReadingMode(false);
+      setActiveSubAgentName(agentName || 'coordinator');
+      setRightTab('agents');
+      setMobileFocus('workspace');
+    },
+    [isDraftNewChat, summaries, session, handleSelectSession],
+  );
 
-  const handlePostMessage = async (text: string, channel: string) => {
-    if (!session) return;
-    await councilClient.postMessage(session.id, { text, channel });
-    const fresh = await councilClient.getCouncil(session.id);
-    setSession(fresh);
-    await refreshSummaries();
-  };
+  const handleSendDirectSubAgentMessage = useCallback(
+    async (agentName: string, text: string) => {
+      if (!session) return;
+      const target = session.members.find((m) => m.name === agentName);
+      const channel = target?.channels[0] ?? 'main';
+      const formatted = text.trim().toLowerCase().startsWith(`@${agentName.toLowerCase()}`)
+        ? text.trim()
+        : `@${agentName} ${text.trim()}`;
+      await councilClient.postMessage(session.id, { text: formatted, channel });
+      await councilClient.runPieceTurn(session.id, agentName).catch(() => {});
+      const fresh = await councilClient.getCouncil(session.id);
+      setSession(fresh);
+      await refreshSummaries();
+    },
+    [session, refreshSummaries],
+  );
 
-  const handleCreateChannel = async (channel: string, topic: string) => {
-    if (!session) return;
-    await councilClient.manageChannel(session.id, { op: 'create', channel, topic });
-    const fresh = await councilClient.getCouncil(session.id);
-    setSession(fresh);
-  };
+  const handleSpawnPiece = useCallback(
+    async (payload: {
+      name: string;
+      role: MemberRole;
+      brief: string;
+      channels: string[];
+      ownedSections?: string[];
+      fork?: string;
+      n?: number;
+    }) => {
+      if (!session) return;
+      await councilClient.spawnPiece(session.id, payload);
+      const fresh = await councilClient.getCouncil(session.id);
+      setSession(fresh);
+      setBannerNotice(`Spawned piece "${payload.name}" on #${payload.channels[0] ?? 'main'}.`);
+    },
+    [session],
+  );
 
-  const handleRelayFeedback = async (feedback: string, isDefault: boolean) => {
-    if (!session) return;
-    await councilClient.relayFeedback(session.id, { feedback, isDefault });
-    const fresh = await councilClient.getCouncil(session.id);
-    setSession(fresh);
-  };
+  const handlePostMessage = useCallback(
+    async (text: string, channel: string) => {
+      if (!session) return;
+      await councilClient.postMessage(session.id, { text, channel });
+      const fresh = await councilClient.getCouncil(session.id);
+      setSession(fresh);
+      await refreshSummaries();
+    },
+    [session, refreshSummaries],
+  );
+
+  const handleCreateChannel = useCallback(
+    async (channel: string, topic: string) => {
+      if (!session) return;
+      await councilClient.manageChannel(session.id, { op: 'create', channel, topic });
+      const fresh = await councilClient.getCouncil(session.id);
+      setSession(fresh);
+    },
+    [session],
+  );
+
+  const handleRelayFeedback = useCallback(
+    async (feedback: string, isDefault: boolean) => {
+      if (!session) return;
+      await councilClient.relayFeedback(session.id, { feedback, isDefault });
+      const fresh = await councilClient.getCouncil(session.id);
+      setSession(fresh);
+    },
+    [session],
+  );
 
   const handleRunMonitorTick = useCallback(async () => {
     if (!session) return;
@@ -564,20 +706,26 @@ export default function App() {
     }
   }, [session]);
 
-  const handleUpdateProviderPolicy = async (policy: ProviderRoutingPolicy) => {
-    if (!session) return;
-    await councilClient.updateProviderPolicy(session.id, policy);
-    const fresh = await councilClient.getCouncil(session.id);
-    setSession(fresh);
-    setSelectedProvider(fresh.providerPolicy.mode);
-  };
+  const handleUpdateProviderPolicy = useCallback(
+    async (policy: ProviderRoutingPolicy) => {
+      if (!session) return;
+      await councilClient.updateProviderPolicy(session.id, policy);
+      const fresh = await councilClient.getCouncil(session.id);
+      setSession(fresh);
+      setSelectedProvider(fresh.providerPolicy.mode);
+    },
+    [session],
+  );
 
-  const handleSwitchModel = async (name: string, model: string) => {
-    if (!session) return;
-    await councilClient.switchPieceModel(session.id, name, model);
-    const fresh = await councilClient.getCouncil(session.id);
-    setSession(fresh);
-  };
+  const handleSwitchModel = useCallback(
+    async (name: string, model: string) => {
+      if (!session) return;
+      await councilClient.switchPieceModel(session.id, name, model);
+      const fresh = await councilClient.getCouncil(session.id);
+      setSession(fresh);
+    },
+    [session],
+  );
 
   const handleRunTurn = useCallback(
     async (name: string) => {
@@ -588,13 +736,16 @@ export default function App() {
     [session],
   );
 
-  const handleKillPiece = async (name: string) => {
-    if (!session) return;
-    await councilClient.killPiece(session.id, name);
-    const fresh = await councilClient.getCouncil(session.id);
-    setSession(fresh);
-    setBannerNotice(`Retired ${name} permanently.`);
-  };
+  const handleKillPiece = useCallback(
+    async (name: string) => {
+      if (!session) return;
+      await councilClient.killPiece(session.id, name);
+      const fresh = await councilClient.getCouncil(session.id);
+      setSession(fresh);
+      setBannerNotice(`Retired ${name} permanently.`);
+    },
+    [session],
+  );
 
   const handleWakeAllPieces = useCallback(async () => {
     if (!session) return;
@@ -646,26 +797,29 @@ export default function App() {
     }
   }, [session]);
 
-  const handleChatVaultUpload = async (files: File[]) => {
-    if (!session || files.length === 0) return;
-    setVaultUploading(true);
-    try {
-      const res = await councilClient.uploadVaultFiles(session.id, files);
-      setVaultState(res.vault);
-      setRightTab('vault');
-      setMobileFocus('workspace');
-      if (res.documents.length > 0) {
-        setBannerNotice(
-          `OCR & RAG indexed ${res.documents.length} file${res.documents.length === 1 ? '' : 's'} into Knowledge Vault (${res.vault.totalChunks} total chunks).`,
-        );
+  const handleChatVaultUpload = useCallback(
+    async (files: File[]) => {
+      if (!session || files.length === 0) return;
+      setVaultUploading(true);
+      try {
+        const res = await councilClient.uploadVaultFiles(session.id, files);
+        setVaultState(res.vault);
+        setRightTab('vault');
+        setMobileFocus('workspace');
+        if (res.documents.length > 0) {
+          setBannerNotice(
+            `OCR & RAG indexed ${res.documents.length} file${res.documents.length === 1 ? '' : 's'} into Knowledge Vault (${res.vault.totalChunks} total chunks).`,
+          );
+        }
+        if (res.errors.length > 0) {
+          setBannerNotice(res.errors.map((e) => `${e.filename}: ${e.error}`).join(' · '));
+        }
+      } finally {
+        setVaultUploading(false);
       }
-      if (res.errors.length > 0) {
-        setBannerNotice(res.errors.map((e) => `${e.filename}: ${e.error}`).join(' · '));
-      }
-    } finally {
-      setVaultUploading(false);
-    }
-  };
+    },
+    [session],
+  );
 
   const memberByName = useMemo(() => {
     const map = new Map<string, CouncilMember>();
@@ -678,6 +832,14 @@ export default function App() {
   const inspectedMember: CouncilMember | null = inspectedPieceName
     ? memberByName.get(inspectedPieceName) ?? null
     : null;
+
+  const activeSubAgentMember: CouncilMember | null = useMemo(() => {
+    if (!session || session.members.length === 0) return null;
+    if (activeSubAgentName && memberByName.has(activeSubAgentName)) {
+      return memberByName.get(activeSubAgentName) ?? null;
+    }
+    return memberByName.get('coordinator') ?? session.members[0] ?? null;
+  }, [session, activeSubAgentName, memberByName]);
 
   const visibleChatModels = useMemo(() => {
     const flagged = models.filter((m) => m.visibleInChat);
@@ -895,10 +1057,10 @@ export default function App() {
 
   return (
     <div className="min-h-screen h-screen flex flex-col bg-desk text-ink overflow-hidden">
-      {/* Strict 3-Zone Tactile Top Bar (hidden in distraction-free Reading Mode) */}
+
       {!readingMode && (
-        <header className="h-14 shrink-0 border-b border-hairline bg-paper px-4 sm:px-6 flex items-center justify-between gap-4">
-          {/* Zone 1: Bespoke Brand Lockup */}
+        <header className="print:hidden h-14 shrink-0 border-b border-hairline bg-paper px-4 sm:px-6 flex items-center justify-between gap-4">
+
           <a
             href="#report"
             onClick={(e) => {
@@ -910,7 +1072,6 @@ export default function App() {
             <CouncilLogo />
           </a>
 
-          {/* Zone 2: Kinetic Tab Bar with Shared-Element layoutId Pill */}
           <nav
             aria-label="Right workspace views"
             className="hidden md:flex items-center gap-1 p-1 rounded-xl bg-desk border border-hairline"
@@ -941,21 +1102,22 @@ export default function App() {
                       {vaultState?.documents.length}
                     </span>
                   )}
-                  <kbd
-                    className={`relative z-10 kbd-keycap transition-opacity duration-150 ${
-                      active ? 'opacity-70' : 'opacity-0 group-hover:opacity-80'
-                    }`}
-                  >
-                    {tab.shortcut}
-                  </kbd>
+                  {tab.shortcut && (
+                    <kbd
+                      className={`relative z-10 kbd-keycap transition-opacity duration-150 ${
+                        active ? 'opacity-70' : 'opacity-0 group-hover:opacity-80'
+                      }`}
+                    >
+                      {tab.shortcut}
+                    </kbd>
+                  )}
                 </button>
               );
             })}
           </nav>
 
-          {/* Zone 3: Theme Switcher + Command Palette Trigger + Primary Action */}
           <div className="flex items-center gap-2 shrink-0">
-            {/* Compact 3-Theme Paper Selector */}
+
             <div
               role="group"
               aria-label="Paper theme"
@@ -1024,11 +1186,10 @@ export default function App() {
         </header>
       )}
 
-      {/* Compact Mobile Switcher (<lg screens) */}
       {!readingMode && (
         <nav
           aria-label="Mobile workspace navigation"
-          className="lg:hidden shrink-0 border-b border-hairline bg-paper px-3 py-1 flex items-center justify-between gap-1 overflow-x-auto"
+          className="print:hidden lg:hidden shrink-0 border-b border-hairline bg-paper px-3 py-1 flex items-center justify-between gap-1 overflow-x-auto"
         >
           <button
             type="button"
@@ -1060,7 +1221,6 @@ export default function App() {
         </nav>
       )}
 
-      {/* Transient Feedback Notice */}
       <AnimatePresence>
         {bannerNotice && (
           <motion.div
@@ -1068,7 +1228,7 @@ export default function App() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -8 }}
             transition={COUNCIL_MOTION.springSnappy}
-            className="shrink-0 bg-ink text-paper px-5 py-2 flex items-center justify-between text-[12px]"
+            className="print:hidden shrink-0 bg-ink text-paper px-5 py-2 flex items-center justify-between text-[12px]"
           >
             <span>{bannerNotice}</span>
             <button
@@ -1083,18 +1243,17 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Main Split Workspace: Left Chat | Precision Resize Handle | Right Report & Council Views */}
       <div
         ref={splitContainerRef}
         className={`flex-1 min-h-0 flex relative overflow-hidden ${
           isDraggingSplit ? 'select-none cursor-col-resize' : ''
         }`}
       >
-        {/* LEFT SIDE: Calm Editorial Chat Studio */}
+
         {!effectiveFullWidth && (
           <div
             style={{ ['--chat-w' as string]: `${chatWidthPct}%` }}
-            className={`h-full min-w-0 shrink-0 w-full lg:w-[var(--chat-w)] ${
+            className={`print:hidden h-full min-w-0 shrink-0 w-full lg:w-[var(--chat-w)] ${
               mobileFocus === 'chat' ? 'flex' : 'hidden lg:flex'
             }`}
             data-testid="left-chat-pane"
@@ -1121,20 +1280,20 @@ export default function App() {
                 onStopRun={handleStopRun}
                 onEditMessage={handleEditMessage}
                 onRetryMessage={handleRetryMessage}
-                onOpenReport={() => navigateToTab('report', 'document')}
-                onOpenOverview={() => navigateToTab('overview')}
-                onOpenBoard={() => navigateToTab('board')}
-                onOpenModelSettings={() => navigateToTab('sources')}
+                onOpenReport={handleOpenReport}
+                onOpenOverview={handleOpenOverview}
+                onOpenSubAgentChat={handleOpenSubAgentChat}
+                onOpenBoard={handleOpenBoard}
+                onOpenModelSettings={handleOpenSources}
                 vaultDocumentCount={vaultState?.documents.length ?? 0}
                 vaultUploading={vaultUploading}
                 onUploadVaultFiles={handleChatVaultUpload}
-                onOpenVault={() => navigateToTab('vault')}
+                onOpenVault={handleOpenVault}
               />
             </div>
           </div>
         )}
 
-        {/* Precision Desktop Resize Handle */}
         {!effectiveFullWidth && (
           <div
             role="separator"
@@ -1152,22 +1311,21 @@ export default function App() {
               if (e.key === 'ArrowLeft') setChatWidthPct((w) => Math.max(25, w - 3));
               if (e.key === 'ArrowRight') setChatWidthPct((w) => Math.min(60, w + 3));
             }}
-            className="hidden lg:flex w-[5px] -mx-[2px] z-20 shrink-0 cursor-col-resize items-center justify-center group focus:outline-none"
+            className="print:hidden hidden lg:flex w-[5px] -mx-[2px] z-20 shrink-0 cursor-col-resize items-center justify-center group focus:outline-none"
           >
             <span className="w-[1px] h-full bg-hairline group-hover:w-[2px] group-hover:bg-accent/70 group-focus:w-[2px] group-focus:bg-accent transition-all" />
           </div>
         )}
 
-        {/* RIGHT SIDE: Tactile Research Surfaces */}
         <main
           className={`flex-1 min-w-0 h-full flex flex-col bg-desk relative ${
             mobileFocus === 'workspace' ? 'flex' : 'hidden lg:flex'
           }`}
           data-testid="right-workspace-pane"
         >
-          {/* Restore Chat Strip when in Full Width (non-Reading) Mode */}
+
           {layoutSize === 'full' && !readingMode && (
-            <div className="hidden lg:flex items-center justify-between px-5 py-1.5 border-b border-hairline bg-paper">
+            <div className="print:hidden hidden lg:flex items-center justify-between px-5 py-1.5 border-b border-hairline bg-paper">
               <button
                 type="button"
                 onClick={() => handleLayoutSizeChange('split')}
@@ -1257,79 +1415,107 @@ export default function App() {
                     onChangeReadingMode={setReadingMode}
                     onRunCitationAudit={handleRunCitationAudit}
                     auditBusy={auditBusy}
-                    onOpenOverview={() => navigateToTab('overview')}
+                    onOpenOverview={handleOpenOverview}
                   />
+                ) : rightTab === 'agents' ? (
+                  <div className="flex-1 min-h-0 flex flex-col bg-paper overflow-hidden">
+                    <Suspense fallback={<WorkspaceViewFallback label="Sub-Agent Chat" />}>
+                      {activeSubAgentMember ? (
+                        <SubAgentChatView
+                          member={activeSubAgentMember}
+                          allMembers={session.members}
+                          models={models}
+                          session={session}
+                          nowLine={session.view.now?.[activeSubAgentMember.name]}
+                          onSelectAgent={handleOpenSubAgentChat}
+                          onOpenReport={handleOpenReport}
+                          onSwitchModel={handleSwitchModel}
+                          onRunTurn={handleRunTurn}
+                          onSendDirectMessage={handleSendDirectSubAgentMessage}
+                        />
+                      ) : (
+                        <WorkspaceViewFallback label="Sub-Agent Chat" />
+                      )}
+                    </Suspense>
+                  </div>
                 ) : rightTab === 'overview' ? (
                   <div className="flex-1 min-h-0 flex flex-col bg-paper overflow-hidden">
-                    <OverviewView
-                      session={session}
-                      models={models}
-                      vaultDocumentCount={vaultState?.documents.length ?? 0}
-                      onJumpToSeq={handleJumpToSeq}
-                      onOpenPieceByName={handleOpenPieceByName}
-                      onRelayFeedback={handleRelayFeedback}
-                      onOpenSpawnModal={() => setShowSpawnModal(true)}
-                      onRunMonitorTick={handleRunMonitorTick}
-                      onRunPieceTurn={handleRunTurn}
-                      onSwitchPieceModel={handleSwitchModel}
-                      onSendDirective={handlePostMessage}
-                      onWakeAllPieces={handleWakeAllPieces}
-                      onRunCitationAudit={handleRunCitationAudit}
-                      onAllocateModels={handleAllocateModels}
-                      monitorBusy={monitorBusy}
-                      auditBusy={auditBusy}
-                      wakeAllBusy={wakeAllBusy}
-                      allocateBusy={allocateBusy}
-                    />
+                    <Suspense fallback={<WorkspaceViewFallback label="Overview" />}>
+                      <OverviewView
+                        session={session}
+                        models={models}
+                        llmProviders={llmProviders}
+                        apiKeys={apiKeys}
+                        vaultDocumentCount={vaultState?.documents.length ?? 0}
+                        onJumpToSeq={handleJumpToSeq}
+                        onOpenPieceByName={handleOpenPieceByName}
+                        onOpenSubAgentChat={handleOpenSubAgentChat}
+                        onOpenSources={handleOpenSources}
+                        onRelayFeedback={handleRelayFeedback}
+                        onOpenSpawnModal={handleOpenSpawnModal}
+                        onRunMonitorTick={handleRunMonitorTick}
+                        onRunPieceTurn={handleRunTurn}
+                        onSwitchPieceModel={handleSwitchModel}
+                        onSendDirective={handlePostMessage}
+                        onWakeAllPieces={handleWakeAllPieces}
+                        onRunCitationAudit={handleRunCitationAudit}
+                        onAllocateModels={handleAllocateModels}
+                        monitorBusy={monitorBusy}
+                        auditBusy={auditBusy}
+                        wakeAllBusy={wakeAllBusy}
+                        allocateBusy={allocateBusy}
+                      />
+                    </Suspense>
                   </div>
                 ) : rightTab === 'board' ? (
                   <div className="flex-1 min-h-0 flex overflow-hidden bg-desk">
-                    <BoardView
-                      session={session}
-                      summaries={summaries}
-                      selectedChannel={selectedChannel}
-                      highlightedSeq={highlightedSeq}
-                      onSelectSession={handleSelectSession}
-                      onSelectChannel={setSelectedChannel}
-                      onJumpToSeq={handleJumpToSeq}
-                      onOpenPieceByName={handleOpenPieceByName}
-                      onPostMessage={handlePostMessage}
-                      onCreateChannel={handleCreateChannel}
-                      onOpenSpawnModal={() => setShowSpawnModal(true)}
-                      onRunMonitorTick={handleRunMonitorTick}
-                      onRunPieceTurn={handleRunTurn}
-                      monitorBusy={monitorBusy}
-                    />
+                    <Suspense fallback={<WorkspaceViewFallback label="Council Board" />}>
+                      <BoardView
+                        session={session}
+                        summaries={summaries}
+                        selectedChannel={selectedChannel}
+                        highlightedSeq={highlightedSeq}
+                        onSelectSession={handleSelectSession}
+                        onSelectChannel={setSelectedChannel}
+                        onJumpToSeq={handleJumpToSeq}
+                        onOpenPieceByName={handleOpenPieceByName}
+                        onPostMessage={handlePostMessage}
+                        onCreateChannel={handleCreateChannel}
+                        onOpenSpawnModal={handleOpenSpawnModal}
+                        onRunMonitorTick={handleRunMonitorTick}
+                        onRunPieceTurn={handleRunTurn}
+                        monitorBusy={monitorBusy}
+                      />
+                    </Suspense>
                   </div>
                 ) : (
                   <div ref={rightScrollRef} className="flex-1 min-h-0 overflow-y-auto bg-desk">
                     {rightTab === 'vault' ? (
-                      <KnowledgeVaultView
-                        councilId={session.id}
-                        vault={vaultState}
-                        onVaultUpdated={setVaultState}
-                        onAskInCouncilChat={(prompt) => {
-                          void handleSendChatPrompt(prompt);
-                        }}
-                      />
+                      <Suspense fallback={<WorkspaceViewFallback label="Knowledge Vault" />}>
+                        <KnowledgeVaultView
+                          councilId={session.id}
+                          vault={vaultState}
+                          onVaultUpdated={setVaultState}
+                          onAskInCouncilChat={handleAskInCouncilChat}
+                        />
+                      </Suspense>
                     ) : (
-                      <ProvidersView
-                        session={session}
-                        providers={providers}
-                        llmProviders={llmProviders}
-                        apiKeys={apiKeys}
-                        models={models}
-                        catalogMeta={catalogMeta}
-                        catalogRefreshing={catalogRefreshing}
-                        onRefreshCatalog={refreshCatalog}
-                        onSnapshotUpdated={applyProvidersSnapshot}
-                        onModelsUpdated={(nextModels, nextMeta) => {
-                          setModels(nextModels);
-                          setCatalogMeta(nextMeta);
-                        }}
-                        onUpdateVisibleModels={handleUpdateVisibleModels}
-                        onUpdatePolicy={handleUpdateProviderPolicy}
-                      />
+                      <Suspense fallback={<WorkspaceViewFallback label="Sources & Models" />}>
+                        <ProvidersView
+                          session={session}
+                          providers={providers}
+                          llmProviders={llmProviders}
+                          apiKeys={apiKeys}
+                          models={models}
+                          catalogMeta={catalogMeta}
+                          catalogRefreshing={catalogRefreshing}
+                          onRefreshCatalog={refreshCatalog}
+                          onSnapshotUpdated={applyProvidersSnapshot}
+                          onModelsUpdated={handleModelsUpdated}
+                          onUpdateVisibleModels={handleUpdateVisibleModels}
+                          onUpdatePolicy={handleUpdateProviderPolicy}
+                        />
+                      </Suspense>
                     )}
                   </div>
                 )}
@@ -1339,32 +1525,39 @@ export default function App() {
         </main>
       </div>
 
-      {/* Command Palette (⌘K / Ctrl+K) */}
-      <CommandPalette
-        open={commandOpen}
-        onClose={() => setCommandOpen(false)}
-        actions={commandActions}
-      />
+      {commandOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={commandOpen}
+            onClose={handleCloseCommand}
+            actions={commandActions}
+          />
+        </Suspense>
+      )}
 
-      {/* Piece Inspector Drawer */}
-      <PieceInspectorDrawer
-        member={inspectedMember}
-        models={models}
-        nowLine={inspectedMember ? session?.view.now?.[inspectedMember.name] : undefined}
-        onClose={() => setInspectedPieceName(null)}
-        onSwitchModel={handleSwitchModel}
-        onRunTurn={handleRunTurn}
-        onKillPiece={handleKillPiece}
-      />
+      {inspectedMember && (
+        <Suspense fallback={null}>
+          <PieceInspectorDrawer
+            member={inspectedMember}
+            models={models}
+            nowLine={session?.view.now?.[inspectedMember.name]}
+            onClose={handleClosePieceDrawer}
+            onSwitchModel={handleSwitchModel}
+            onRunTurn={handleRunTurn}
+            onKillPiece={handleKillPiece}
+          />
+        </Suspense>
+      )}
 
-      {/* Spawn Piece Modal */}
-      {session && (
-        <SpawnPieceModal
-          open={showSpawnModal}
-          session={session}
-          onClose={() => setShowSpawnModal(false)}
-          onSpawn={handleSpawnPiece}
-        />
+      {session && showSpawnModal && (
+        <Suspense fallback={null}>
+          <SpawnPieceModal
+            open={showSpawnModal}
+            session={session}
+            onClose={handleCloseSpawnModal}
+            onSpawn={handleSpawnPiece}
+          />
+        </Suspense>
       )}
     </div>
   );

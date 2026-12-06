@@ -31,6 +31,12 @@ const SEVERITY_LABEL: Record<'high' | 'medium' | 'low', string> = {
   low: 'Low priority',
 };
 
+const SEVERITY_BORDER: Record<'high' | 'medium' | 'low', string> = {
+  high: 'border-l-signal-error',
+  medium: 'border-l-signal-warn',
+  low: 'border-l-hairline-strong',
+};
+
 const SEVERITY_TONE: Record<'high' | 'medium' | 'low', string> = {
   high: 'text-signal-error',
   medium: 'text-signal-warn',
@@ -178,7 +184,7 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
       className="flex-1 min-w-0 h-full overflow-y-auto px-4 sm:px-6 py-5 bg-desk"
     >
       <div className="max-w-[1100px] mx-auto paper-sheet rounded-2xl overflow-hidden divide-y divide-hairline">
-        {/* Header & Focus Re-run Form */}
+
         <div className="px-6 py-5 space-y-4 bg-paper">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
@@ -256,7 +262,6 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
           )}
         </div>
 
-        {/* Consensus vs. Unresolved Literature Tensions */}
         <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-hairline bg-paper">
           <section aria-labelledby="storm-consensus-heading" className="p-6 space-y-3">
             <div className="flex items-baseline justify-between gap-2">
@@ -335,7 +340,6 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
           </section>
         </div>
 
-        {/* Expert Reviewer Perspectives with Shared-Element layoutId Tabs */}
         <section aria-labelledby="storm-reviewers-heading" className="p-6 space-y-4 bg-paper">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h3
@@ -406,7 +410,6 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
                     <span className="font-mono text-[11px] text-ink-muted">{persona.model}</span>
                   </div>
 
-                  {/* Editorial Thesis Pull-Quote in Fraunces */}
                   <blockquote className="font-editorial text-[15px] text-ink leading-[1.65] bg-desk border border-hairline px-4.5 py-3.5 rounded-xl">
                     “{persona.coreThesisChallenge}”
                   </blockquote>
@@ -420,7 +423,7 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
                         {persona.keyCritiques.map((critique, cIdx) => (
                           <li
                             key={cIdx}
-                            className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2 text-[12.5px] text-ink-secondary leading-relaxed"
+                            className={`pl-3 border-l-2 ${SEVERITY_BORDER[critique.severity]} flex flex-col sm:flex-row sm:items-baseline justify-between gap-2 text-[12.5px] text-ink-secondary leading-relaxed`}
                           >
                             <div className="min-w-0 flex-1 space-x-1.5">
                               <span>{critique.point}</span>
@@ -461,7 +464,6 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
           </AnimatePresence>
         </section>
 
-        {/* Ranked Blind Spots Ledger */}
         <section aria-labelledby="storm-blindspots-heading" className="p-6 space-y-3 bg-paper">
           <div className="flex items-baseline justify-between gap-2">
             <h3

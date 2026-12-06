@@ -160,7 +160,6 @@ export const ProvidersView = memo(function ProvidersView({
 }: ProvidersViewProps) {
   const [activeSubTab, setActiveSubTab] = useState<SourcesSubTab>('vault');
 
-  // --- Sub-tab 1: API Vault state ---
   const [expandedKeyId, setExpandedKeyId] = useState<ApiKeyProviderId | null>(null);
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
   const [keyVisible, setKeyVisible] = useState<Record<string, boolean>>({});
@@ -169,7 +168,6 @@ export const ProvidersView = memo(function ProvidersView({
   const [keyTestResults, setKeyTestResults] = useState<Record<string, KeyTestResult>>({});
   const [vaultBanner, setVaultBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
-  // --- Sub-tab 2: Model Registry state ---
   const [modelQuery, setModelQuery] = useState('');
   const [providerFilter, setProviderFilter] = useState<ProviderFilter>('all');
   const [freeOnly, setFreeOnly] = useState(false);
@@ -179,14 +177,12 @@ export const ProvidersView = memo(function ProvidersView({
   const [modelPrefsError, setModelPrefsError] = useState<string | null>(null);
   const [overrideBusyModelId, setOverrideBusyModelId] = useState<string | null>(null);
 
-  // --- Sub-tab 3: Rate Limits state ---
   const [limitDrafts, setLimitDrafts] = useState<
     Record<string, { rpmLimit: string; concurrencyLimit: string }>
   >({});
   const [limitSavingId, setLimitSavingId] = useState<string | null>(null);
   const [limitBanner, setLimitBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
-  // --- Sub-tab 4: Search Mesh & Sandbox state ---
   const [policySaving, setPolicySaving] = useState(false);
   const [testQuery, setTestQuery] = useState(
     'Perplexity Sonar Tavily xAI Context.dev search API 2026 benchmarks',
@@ -196,12 +192,10 @@ export const ProvidersView = memo(function ProvidersView({
   const [testError, setTestError] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<SearchQueryResult | null>(null);
 
-  // Auto-refresh catalog & telemetry when Sources opens
   useEffect(() => {
     void onRefreshCatalog(true);
   }, [onRefreshCatalog]);
 
-  // Seed limit drafts from live llmProviders
   useEffect(() => {
     setLimitDrafts((prev) => {
       const next = { ...prev };
@@ -296,7 +290,6 @@ export const ProvidersView = memo(function ProvidersView({
     [providers],
   );
 
-  // --- Vault handlers ---
   const handleSaveKey = async (providerId: ApiKeyProviderId) => {
     const draft = (keyDrafts[providerId] ?? '').trim();
     if (!draft) {
@@ -375,7 +368,6 @@ export const ProvidersView = memo(function ProvidersView({
     }
   };
 
-  // --- Model Registry handlers ---
   const handleToggleVisibleModel = async (modelId: string) => {
     setModelPrefsError(null);
     const currentlyVisible = visibleModelSet.has(modelId);
@@ -428,7 +420,6 @@ export const ProvidersView = memo(function ProvidersView({
     }
   };
 
-  // --- Rate Limits handlers ---
   const handleSaveProviderLimits = async (providerId: LlmProviderId, providerName: string) => {
     const draft = limitDrafts[providerId];
     if (!draft) return;
@@ -460,7 +451,6 @@ export const ProvidersView = memo(function ProvidersView({
     }
   };
 
-  // --- Search Mesh handlers ---
   const handleModeChange = async (mode: ProviderRoutingMode) => {
     setPolicySaving(true);
     try {
@@ -755,7 +745,7 @@ export const ProvidersView = memo(function ProvidersView({
 
   return (
     <div className="max-w-5xl mx-auto px-5 sm:px-8 py-7 space-y-6" data-testid="providers-view">
-      {/* Flight-Deck Editorial Header & Live Telemetry Strip */}
+
       <section className="paper-sheet rounded-2xl p-6 sm:p-7 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1.5 max-w-2xl">
@@ -792,7 +782,6 @@ export const ProvidersView = memo(function ProvidersView({
           </motion.button>
         </div>
 
-        {/* 4-Cell Tabular Telemetry Readout */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-4 border-t border-hairline">
           <div className="rounded-xl border border-hairline bg-desk px-3.5 py-2.5">
             <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
@@ -843,7 +832,6 @@ export const ProvidersView = memo(function ProvidersView({
           </div>
         </div>
 
-        {/* Shared-Element Kinetic Sub-View Bar */}
         <div
           role="tablist"
           aria-label="Sources workspace sections"
@@ -880,7 +868,6 @@ export const ProvidersView = memo(function ProvidersView({
         </div>
       </section>
 
-      {/* Active Sub-View Panel */}
       <AnimatePresence mode="wait">
         <motion.div
           key={activeSubTab}
@@ -890,9 +877,7 @@ export const ProvidersView = memo(function ProvidersView({
           transition={COUNCIL_MOTION.panelTransition.transition}
           className="space-y-6"
         >
-          {/* =================================================================
-              SUB-VIEW 1: API VAULT & PROVIDERS
-             ================================================================= */}
+
           {activeSubTab === 'vault' && (
             <>
               <AnimatePresence initial={false}>
@@ -959,9 +944,6 @@ export const ProvidersView = memo(function ProvidersView({
             </>
           )}
 
-          {/* =================================================================
-              SUB-VIEW 2: MODEL REGISTRY & REASONING
-             ================================================================= */}
           {activeSubTab === 'models' && (
             <section
               aria-labelledby="models-heading"
@@ -991,7 +973,6 @@ export const ProvidersView = memo(function ProvidersView({
                   </div>
                 </div>
 
-                {/* Search + Provider Filter Pills + Capability Toggles */}
                 <div className="flex flex-wrap items-center justify-between gap-2.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="relative">
@@ -1227,9 +1208,6 @@ export const ProvidersView = memo(function ProvidersView({
             </section>
           )}
 
-          {/* =================================================================
-              SUB-VIEW 3: RATE LIMITS & PARALLEL POOL
-             ================================================================= */}
           {activeSubTab === 'limits' && (
             <section className="space-y-4">
               <AnimatePresence initial={false}>
@@ -1332,7 +1310,6 @@ export const ProvidersView = memo(function ProvidersView({
                           />
                         </div>
 
-                        {/* RPM Gauge */}
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between font-mono tabular-nums text-[11.5px]">
                             <span className="text-ink-muted">Requests / min</span>
@@ -1350,7 +1327,6 @@ export const ProvidersView = memo(function ProvidersView({
                           </div>
                         </div>
 
-                        {/* Active Concurrency Slots */}
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between font-mono tabular-nums text-[11.5px]">
                             <span className="text-ink-muted">Parallel slots</span>
@@ -1382,7 +1358,6 @@ export const ProvidersView = memo(function ProvidersView({
                         )}
                       </div>
 
-                      {/* Inline Editable RPM & Max Concurrency Caps */}
                       <div className="pt-3.5 border-t border-hairline flex flex-wrap items-end gap-2.5">
                         <label className="flex-1 min-w-[92px] space-y-1">
                           <span className="block text-[10.5px] font-mono uppercase tracking-[0.05em] text-ink-muted">
@@ -1439,9 +1414,6 @@ export const ProvidersView = memo(function ProvidersView({
             </section>
           )}
 
-          {/* =================================================================
-              SUB-VIEW 4: SEARCH MESH & SANDBOX (Preserves all existing hooks)
-             ================================================================= */}
           {activeSubTab === 'search' && (
             <>
               <section className="paper-sheet rounded-2xl p-6 space-y-4">

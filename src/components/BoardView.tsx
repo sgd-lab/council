@@ -70,11 +70,9 @@ export const BoardView = memo(function BoardView({
   const [newChName, setNewChName] = useState('');
   const [newChTopic, setNewChTopic] = useState('');
 
-  // Inline @ mention autocomplete state
   const [mentionMatch, setMentionMatch] = useState<MentionMatch | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
 
-  // 900ms warm amber ink-sweep state for #seq jumps
   const [sweepTarget, setSweepTarget] = useState<{ seq: number; nonce: number } | null>(null);
 
   const msgRefs = useRef<Map<number, HTMLElement>>(new Map());
@@ -83,7 +81,6 @@ export const BoardView = memo(function BoardView({
     session.board.length > 0 ? session.board[session.board.length - 1].seq : 0,
   );
 
-  // O(1) member lookup map
   const memberByName = useMemo(() => {
     const map = new Map<string, CouncilMember>();
     for (const m of session.members) {
@@ -304,7 +301,7 @@ export const BoardView = memo(function BoardView({
 
   return (
     <div className="flex flex-1 min-h-0 h-full w-full bg-desk overflow-hidden" data-testid="board-view">
-      {/* Collapsible Living Chess Roster & Channel Rail */}
+
       <LeftRosterRail
         session={session}
         summaries={summaries}
@@ -318,9 +315,8 @@ export const BoardView = memo(function BoardView({
         monitorBusy={monitorBusy}
       />
 
-      {/* Right Column: Board Stream & Mention-Aware Composer */}
       <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
-        {/* Board Channel & Search Toolbar */}
+
         <div className="px-5 py-3 border-b border-hairline bg-paper flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-1 overflow-x-auto">
             <button
@@ -378,7 +374,6 @@ export const BoardView = memo(function BoardView({
           </div>
         </div>
 
-        {/* Inline Create Channel Bar */}
         <AnimatePresence initial={false}>
           {showNewChannel && (
             <motion.form
@@ -426,7 +421,6 @@ export const BoardView = memo(function BoardView({
           )}
         </AnimatePresence>
 
-        {/* Message Stream inside Framed Paper Feed */}
         <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-7 py-5">
           <div className="paper-sheet rounded-2xl max-w-4xl mx-auto divide-y divide-hairline overflow-hidden">
             {filteredMessages.length === 0 ? (
@@ -524,7 +518,6 @@ export const BoardView = memo(function BoardView({
           </div>
         </div>
 
-        {/* Tactile Coordinator Command Composer with Inline @ Mention Autocomplete */}
         <form
           onSubmit={handleSubmit}
           className="shrink-0 border-t border-hairline bg-paper px-5 py-4 space-y-2.5"
@@ -564,7 +557,7 @@ export const BoardView = memo(function BoardView({
             </div>
 
             <div className="relative flex gap-2">
-              {/* Inline @ Mention Autocomplete Popover */}
+
               <AnimatePresence>
                 {mentionMatch && mentionCandidates.length > 0 && (
                   <motion.div

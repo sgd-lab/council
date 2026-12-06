@@ -3,17 +3,20 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowUp,
   ArrowUpRight,
+  Brain,
   Check,
   ChevronDown,
   Compass,
   Copy,
   FileText,
   GitBranch,
+  Globe,
   Loader2,
   Paperclip,
   Pencil,
   Plus,
   RotateCw,
+  Search,
   SlidersHorizontal,
   Square,
   X,
@@ -21,6 +24,7 @@ import {
 } from 'lucide-react';
 import type {
   ChatMessage,
+  CouncilMember,
   CouncilSession,
   CouncilSummary,
   ModelCatalogEntry,
@@ -36,6 +40,7 @@ import {
   type ReasoningSupport,
 } from '../council/reasoningSupport';
 import { COUNCIL_MOTION } from '../design/motion';
+import { ChessPieceIcon } from './ChessPieceIcon';
 import { CustomSelect, type SelectOption } from './CustomSelect';
 
 interface ChatPaneProps {
@@ -61,6 +66,7 @@ interface ChatPaneProps {
   onRetryMessage: (messageId: string) => Promise<void>;
   onOpenReport: () => void;
   onOpenOverview?: () => void;
+  onOpenSubAgentChat?: (agentName: string) => void;
   onOpenBoard: () => void;
   onOpenModelSettings: () => void;
   vaultDocumentCount?: number;
@@ -96,6 +102,27 @@ const PROVIDER_SHORT_LABEL: Record<string, string> = {
   coarena: 'Coarena',
   crowllm: 'CrowLLM',
 };
+
+function formatModelBadge(modelId?: string | null): string {
+  if (!modelId) return 'Default';
+  const raw = modelId.trim();
+  const colonIdx = raw.indexOf(':');
+  if (colonIdx > 0) {
+    const prov = raw.slice(0, colonIdx).toLowerCase();
+    const rest = raw.slice(colonIdx + 1);
+    const shortName = rest.includes('/') ? rest.slice(rest.lastIndexOf('/') + 1) : rest;
+    const provLabel = PROVIDER_SHORT_LABEL[prov] ?? prov;
+    return `${provLabel} · ${shortName}`;
+  }
+  if (/^gemini-/i.test(raw)) {
+    return raw
+      .replace(/^gemini-/i, 'Gemini ')
+      .replace(/-preview$/i, '')
+      .replace(/-/g, ' ')
+      .replace(/\b([a-z])/g, (m) => m.toUpperCase());
+  }
+  return raw.includes('/') ? raw.slice(raw.lastIndexOf('/') + 1) : raw;
+}
 
 function formatReasoningTag(support?: ReasoningSupport): string | null {
   if (!support || !support.supported || support.mode === 'none') return null;
@@ -162,6 +189,287 @@ function renderInlineChatProse(text: string) {
     return <span key={i}>{part}</span>;
   });
 }
+
+interface LiveActivityLike {
+  id: string;
+  timestamp: string;
+  agentName: string;
+  role: string;
+  model: string;
+  kind:
+    | 'delegation'
+    | 'thinking'
+    | 'search'
+    | 'read'
+    | 'draft'
+    | 'audit'
+    | 'handoff_report'
+    | 'synthesis'
+    | 'error';
+  status: 'running' | 'done' | 'error';
+  title: string;
+  detail?: string;
+  thoughtText?: string;
+  searchQuery?: string;
+  provider?: string;
+  sources?: Array<{ title: string; url: string; domain: string }>;
+  targetAgent?: string;
+  wordCount?: number;
+  citationCount?: number;
+  durationMs?: number;
+}
+
+const LiveCouncilActivityDrawer = memo(function LiveCouncilActivityDrawer({
+  activities,
+  members,
+  isRunning,
+  onOpenOverview,
+  onOpenSubAgentChat,
+}: {
+  activities: LiveActivityLike[];
+  members: CouncilMember[];
+  isRunning: boolean;
+  onOpenOverview?: () => void;
+  onOpenSubAgentChat?: (agentName: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(isRunning);
+  const [expandedThoughtIds, setExpandedThoughtIds] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (isRunning) setExpanded(true);
+  }, [isRunning]);
+
+  const liveRoster = useMemo(
+    () =>
+      members.filter(
+        (m) => m.state !== 'killed' && m.role !== 'narrator' && m.role !== 'monitor',
+      ),
+    [members],
+  );
+
+  if (activities.length === 0 && liveRoster.length === 0) return null;
+
+  const recent = activities.slice(-10);
+  const runningCount = activities.filter((a) => a.status === 'running').length;
+  const searchCount = activities.filter((a) => a.kind === 'search').length;
+  const thoughtCount = activities.filter((a) => a.kind === 'thinking').length;
+
+  return (
+    <div
+      data-testid="chat-live-activity-drawer"
+      className="mt-2.5 rounded-xl border border-hairline bg-desk overflow-hidden"
+    >
+      <div className="px-3.5 py-2 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+          className="flex items-center gap-2 min-w-0 flex-1 text-left"
+        >
+          <ChevronDown
+            className={`w-3.5 h-3.5 text-ink-muted shrink-0 transition-transform duration-150 ${
+              expanded ? 'rotate-0' : '-rotate-90'
+            }`}
+            aria-hidden="true"
+          />
+          {isRunning || runningCount > 0 ? (
+            <Loader2 className="w-3.5 h-3.5 text-accent animate-spin shrink-0" aria-hidden="true" />
+          ) : (
+            <Brain className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
+          )}
+          <span className="text-[12px] font-medium text-ink truncate">
+            Council Activity — Thinking &amp; Searching
+          </span>
+          <span className="font-mono tabular-nums text-[10.5px] text-ink-muted shrink-0">
+            {thoughtCount > 0 ? `${thoughtCount} thought` : ''}
+            {thoughtCount > 0 && searchCount > 0 ? ' · ' : ''}
+            {searchCount > 0 ? `${searchCount} search` : ''}
+          </span>
+        </button>
+
+        {onOpenOverview && (
+          <button
+            type="button"
+            onClick={onOpenOverview}
+            className="inline-flex items-center gap-0.5 text-[11px] font-medium text-accent hover:underline shrink-0"
+          >
+            <span>Open Overview</span>
+            <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
+          </button>
+        )}
+      </div>
+
+      {liveRoster.length > 0 && (
+        <div
+          data-testid="chat-subagent-roster-strip"
+          className="px-3.5 py-2 border-t border-hairline bg-paper/60 flex flex-wrap items-center gap-1.5"
+        >
+          {liveRoster.map((m) => {
+            const isWorking = m.state === 'working';
+            const dotClass = isWorking
+              ? 'bg-signal-active'
+              : m.handoffStatus === 'submitted' || m.handoffStatus === 'integrated' || m.turnCount > 0
+                ? 'bg-signal-done'
+                : 'bg-ink-faint';
+            return (
+              <button
+                key={m.name}
+                type="button"
+                onClick={() => onOpenSubAgentChat?.(m.name)}
+                data-testid={`chat-subagent-chip-${m.name}`}
+                title={`Open ${m.name} chat (${m.model})`}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-desk hover:bg-paper hover:border-hairline-strong px-2 py-1 text-[11px] transition-colors max-w-full"
+              >
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotClass}`} aria-hidden="true" />
+                <ChessPieceIcon piece={m.chessPiece} className="w-3 h-3 text-ink-secondary shrink-0" />
+                <span className="font-mono font-semibold text-ink shrink-0">{m.name}</span>
+                <span className="text-ink-faint" aria-hidden="true">·</span>
+                <span className="font-mono text-[10.5px] text-accent truncate max-w-[145px]">
+                  {formatModelBadge(m.model)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <AnimatePresence initial={false}>
+        {expanded && recent.length > 0 && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={COUNCIL_MOTION.springDrawer}
+            className="overflow-hidden border-t border-hairline bg-paper/70"
+          >
+            <div className="px-3.5 py-2.5 space-y-2 max-h-72 overflow-y-auto">
+              {recent.map((ev) => {
+                const isThoughtOpen = Boolean(expandedThoughtIds[ev.id]);
+                const durSec =
+                  typeof ev.durationMs === 'number' && ev.durationMs > 0
+                    ? `${(ev.durationMs / 1000).toFixed(1)}s`
+                    : null;
+
+                return (
+                  <div
+                    key={ev.id}
+                    className="rounded-lg border border-hairline bg-paper px-3 py-2 space-y-1 text-[11.5px]"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {ev.status === 'running' ? (
+                          <Loader2
+                            className="w-3 h-3 animate-spin text-signal-active shrink-0"
+                            aria-hidden="true"
+                          />
+                        ) : ev.kind === 'search' ? (
+                          <Search className="w-3 h-3 text-accent shrink-0" aria-hidden="true" />
+                        ) : ev.kind === 'thinking' ? (
+                          <Brain className="w-3 h-3 text-accent shrink-0" aria-hidden="true" />
+                        ) : (
+                          <GitBranch className="w-3 h-3 text-ink-muted shrink-0" aria-hidden="true" />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onOpenSubAgentChat?.(ev.agentName)}
+                          className="font-mono font-semibold text-ink hover:text-accent hover:underline truncate"
+                        >
+                          {ev.agentName}
+                        </button>
+                        {ev.targetAgent && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenSubAgentChat?.(ev.targetAgent!)}
+                            className="font-mono text-ink-muted hover:text-accent hover:underline truncate"
+                          >
+                            → {ev.targetAgent}
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {ev.model && (
+                          <span
+                            data-testid="activity-model-badge"
+                            title={ev.model}
+                            className="inline-flex items-center rounded border border-hairline bg-desk px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-secondary max-w-[165px] truncate"
+                          >
+                            {formatModelBadge(ev.model)}
+                          </span>
+                        )}
+                        <span className="font-mono tabular-nums text-[10.5px] text-ink-faint shrink-0">
+                          {ev.status === 'running' ? 'live' : durSec ?? ev.kind.replace('_', ' ')}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-ink-secondary leading-snug">{ev.title}</div>
+
+                    {ev.searchQuery && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <span className="inline-flex items-center gap-1 rounded bg-desk border border-hairline px-2 py-0.5 font-mono text-[10.5px] text-ink">
+                          <Search className="w-2.5 h-2.5 text-ink-muted" aria-hidden="true" />
+                          {ev.searchQuery}
+                        </span>
+                        {ev.provider && (
+                          <span className="font-mono text-[10px] text-ink-muted">
+                            via {ev.provider}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {ev.sources && ev.sources.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                        {ev.sources.slice(0, 3).map((src, idx) => (
+                          <a
+                            key={`${ev.id}-src-${idx}`}
+                            href={src.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded border border-hairline bg-desk px-1.5 py-0.5 font-mono text-[10px] text-ink-secondary hover:text-accent hover:border-hairline-strong transition-colors max-w-[180px] truncate"
+                          >
+                            <Globe className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                            <span className="truncate">{src.domain}</span>
+                          </a>
+                        ))}
+                      </div>
+                    )}
+
+                    {ev.thoughtText && (
+                      <div className="pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedThoughtIds((prev) => ({
+                              ...prev,
+                              [ev.id]: !prev[ev.id],
+                            }))
+                          }
+                          className="font-mono text-[10.5px] text-accent hover:underline"
+                        >
+                          {isThoughtOpen
+                            ? 'Hide thought process'
+                            : durSec
+                              ? `Thought for ${durSec} · Inspect`
+                              : 'Inspect thought process'}
+                        </button>
+                        {isThoughtOpen && (
+                          <p className="mt-1 rounded-md border border-hairline bg-desk px-2.5 py-2 text-[11.5px] text-ink-secondary leading-relaxed whitespace-pre-wrap">
+                            {ev.thoughtText}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+});
 
 const TopicPlanCard = memo(function TopicPlanCard({ msg }: { msg: ChatMessage }) {
   const [expanded, setExpanded] = useState(msg.stage !== 'done' && msg.stage !== 'stopped');
@@ -309,6 +617,7 @@ export const ChatPane = memo(function ChatPane({
   onRetryMessage,
   onOpenReport,
   onOpenOverview,
+  onOpenSubAgentChat,
   onOpenBoard,
   onOpenModelSettings,
   vaultDocumentCount = 0,
@@ -320,7 +629,6 @@ export const ChatPane = memo(function ChatPane({
   const [formError, setFormError] = useState<string | null>(null);
   const [showSearchSettings, setShowSearchSettings] = useState(false);
 
-  // Per-message Copy, Edit, Retry & Stop states
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
@@ -368,7 +676,6 @@ export const ChatPane = memo(function ChatPane({
     setEditDraft('');
   }, [session?.id, isDraftNewChat]);
 
-  // Reset invalid thinking selection cleanly to AUTO when switching models or catalog updates
   useEffect(() => {
     if (activeModelObj?.reasoningSupport && reasoningState.resetNeeded) {
       onChangeThinking('AUTO');
@@ -526,7 +833,6 @@ export const ChatPane = memo(function ChatPane({
 
   return (
     <section aria-label="Research chat" className="h-full flex flex-col bg-paper min-w-0">
-      {/* Clean Session Switcher Bar */}
       <div className="h-12 shrink-0 border-b border-hairline px-4 flex items-center justify-between gap-2 bg-paper">
         <CustomSelect
           id="session-select"
@@ -551,7 +857,6 @@ export const ChatPane = memo(function ChatPane({
         </motion.button>
       </div>
 
-      {/* Scrollable Chat Stream */}
       <div className="flex-1 min-h-0 overflow-y-auto px-5 py-6">
         {messages.length === 0 ? (
           <div className="h-full flex flex-col justify-center max-w-md mx-auto py-4 space-y-8">
@@ -812,6 +1117,16 @@ export const ChatPane = memo(function ChatPane({
 
                       <TopicPlanCard msg={msg} />
 
+                      {msg.id === messages[messages.length - 1]?.id && session && (
+                        <LiveCouncilActivityDrawer
+                          activities={session.liveActivities ?? []}
+                          members={session.members}
+                          isRunning={isMsgRunning}
+                          onOpenOverview={onOpenOverview}
+                          onOpenSubAgentChat={onOpenSubAgentChat}
+                        />
+                      )}
+
                       {msg.researchStats && (
                         <div className="pt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] text-ink-muted tabular-nums">
                           <span>{msg.researchStats.sourcesIndexed} sources</span>
@@ -885,7 +1200,6 @@ export const ChatPane = memo(function ChatPane({
                         </div>
                       )}
 
-                      {/* Assistant Message Controls: Open Report, Sub-Agents, Board, Copy, Stop / Retry */}
                       <div className="pt-1 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-[11.5px]">
                         <div className="flex flex-wrap items-center gap-3.5">
                           {msg.reportUpdated && (
@@ -898,10 +1212,14 @@ export const ChatPane = memo(function ChatPane({
                                 <FileText className="w-3.5 h-3.5" aria-hidden="true" />
                                 Open Report
                               </button>
-                              {onOpenOverview && (
+                              {(onOpenSubAgentChat || onOpenOverview) && (
                                 <button
                                   type="button"
-                                  onClick={onOpenOverview}
+                                  onClick={() =>
+                                    onOpenSubAgentChat
+                                      ? onOpenSubAgentChat('coordinator')
+                                      : onOpenOverview?.()
+                                  }
                                   className="text-ink-muted hover:text-ink transition-colors"
                                 >
                                   Sub-Agents
@@ -980,7 +1298,6 @@ export const ChatPane = memo(function ChatPane({
         )}
       </div>
 
-      {/* Elevated Tactile Bottom Composer */}
       <form onSubmit={handleSubmit} className="shrink-0 px-4 pb-4 pt-2 bg-paper space-y-2">
         {formError && (
           <div role="alert" className="text-[12px] text-signal-error px-1">
@@ -1009,7 +1326,6 @@ export const ChatPane = memo(function ChatPane({
             className="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-[13.5px] text-ink placeholder:text-ink-faint focus:outline-none leading-relaxed"
           />
 
-          {/* Row 1: Dedicated Fast / Deep Research Mode Bar with shared layoutId indicator */}
           <div className="px-3 py-2 border-t border-hairline bg-desk/70 flex items-center justify-between gap-2">
             <div
               role="group"
@@ -1069,7 +1385,6 @@ export const ChatPane = memo(function ChatPane({
             </span>
           </div>
 
-          {/* Row 2: Model, Thinking & Submit Controls */}
           <div className="px-3 pb-3 pt-2 border-t border-hairline flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
               <CustomSelect
@@ -1251,3 +1566,4 @@ export const ChatPane = memo(function ChatPane({
     </section>
   );
 });
+

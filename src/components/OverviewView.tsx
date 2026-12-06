@@ -1,39 +1,90 @@
-import { memo, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { memo, useMemo, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
   ArrowUpRight,
+  BookOpen,
+  Brain,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Cpu,
+  FileCheck2,
+  FileText,
   GitBranch,
+  Globe,
+  KeyRound,
+  Layers,
   Loader2,
-  MessageSquareText,
   Plus,
   RefreshCw,
+  Search,
   Send,
   ShieldCheck,
+  Sparkles,
   Zap,
 } from 'lucide-react';
 import type {
   CouncilMember,
   CouncilSession,
+  LlmProviderId,
+  LlmProviderStatus,
+  MemberRole,
   ModelCatalogEntry,
   NarratorAttentionItem,
   NarratorWorkstream,
+  ProviderKeySummary,
 } from '../council/types';
+import { formatEffortLabel } from '../council/reasoningSupport';
 import { COUNCIL_MOTION } from '../design/motion';
+import { AnimatedCounter } from './AnimatedCounter';
 import { ChessPieceIcon } from './ChessPieceIcon';
-import { SubAgentChatView } from './SubAgentChatView';
 import { LiveOrchestrationGraph } from './LiveOrchestrationGraph';
+
+type ActivityKind =
+  | 'delegation'
+  | 'thinking'
+  | 'search'
+  | 'read'
+  | 'draft'
+  | 'audit'
+  | 'handoff_report'
+  | 'synthesis'
+  | 'error';
+
+interface ActivityEventView {
+  id: string;
+  timestamp: string;
+  agentName: string;
+  role: MemberRole;
+  model: string;
+  kind: ActivityKind;
+  status: 'running' | 'done' | 'error';
+  title: string;
+  detail?: string;
+  thoughtText?: string;
+  searchQuery?: string;
+  provider?: string;
+  sources?: Array<{ title: string; url: string; domain: string }>;
+  targetAgent?: string;
+  sectionSlug?: string;
+  wordCount?: number;
+  citationCount?: number;
+  durationMs?: number;
+}
 
 interface OverviewViewProps {
   session: CouncilSession;
   models?: ModelCatalogEntry[];
+  llmProviders?: LlmProviderStatus[];
+  apiKeys?: ProviderKeySummary[];
   vaultDocumentCount?: number;
   onJumpToSeq: (seq: number) => void;
   onOpenPieceByName: (name: string) => void;
+  onOpenSubAgentChat?: (name: string) => void;
+  onOpenSources?: () => void;
   onRelayFeedback: (feedback: string, isDefault: boolean) => Promise<void>;
   onOpenSpawnModal?: () => void;
   onRunMonitorTick?: () => Promise<void>;
@@ -49,7 +100,14 @@ interface OverviewViewProps {
   allocateBusy?: boolean;
 }
 
-type StudioTab = 'studio' | 'map' | 'feed';
+type OverviewFilter = 'all' | 'feed' | 'topology' | 'models';
+
+const OVERVIEW_TABS: Array<{ id: OverviewFilter; label: string; icon: typeof Layers }> = [
+  { id: 'all', label: 'All', icon: Layers },
+  { id: 'feed', label: 'Live Feed', icon: Activity },
+  { id: 'topology', label: 'Topology', icon: GitBranch },
+  { id: 'models', label: 'Models & Keys', icon: Cpu },
+];
 
 const WS_STATE_STYLE: Record<NarratorWorkstream['state'], { label: string; color: string }> = {
   queued: { label: 'Queued', color: 'text-ink-muted' },
@@ -66,26 +124,77 @@ const ATT_SEVERITY_COLOR: Record<NarratorAttentionItem['severity'], string> = {
   low: 'text-ink-muted',
 };
 
-function shortModelLabel(modelId: string, modelMap: Map<string, string>): string {
-  const full = modelMap.get(modelId) || modelId;
-  return full.replace(/^Coarena\s*·\s*/i, '');
+const HANDOFF_BADGE: Record<
+  'assigned' | 'working' | 'submitted' | 'integrated',
+  { label: string; cls: string }
+> = {
+  assigned: { label: 'Assigned', cls: 'bg-desk text-ink-muted border-hairline' },
+  working: { label: 'Working', cls: 'bg-accent-tint text-signal-active border-hairline' },
+  submitted: { label: 'Report Sent', cls: 'bg-done-tint text-signal-done border-done-border' },
+  integrated: { label: 'Integrated', cls: 'bg-accent-tint text-accent border-hairline' },
+};
+
+const PROVIDER_DISPLAY: Record<LlmProviderId, string> = {
+  gemini: 'Gemini',
+  subq: 'SubQ.AI',
+  coarena: 'Coarena.ai',
+  crowllm: 'CrowLLM',
+};
+
+function shortModelLabel(modelId: string, modelMap: Map<string, ModelCatalogEntry>): string {
+  const entry = modelMap.get(modelId);
+  if (entry) return (entry.shortLabel || entry.label).replace(/^Coarena\s*·\s*/i, '');
+  return modelId.replace(/^(subq|coarena|crowllm):/i, '');
 }
 
-function lastStepCaption(member: CouncilMember, nowLine?: string): string {
-  if (member.state === 'working') return 'Thinking & executing…';
-  const last = member.conversation[member.conversation.length - 1];
-  if (last?.title) return last.title;
-  if (nowLine) return nowLine;
-  if (last?.text) return last.text.slice(0, 64);
-  return 'Ready';
+function inferProviderFromModel(
+  modelId: string,
+  modelMap: Map<string, ModelCatalogEntry>,
+): LlmProviderId {
+  const entry = modelMap.get(modelId);
+  if (entry?.provider) return entry.provider;
+  if (modelId.startsWith('subq:')) return 'subq';
+  if (modelId.startsWith('coarena:')) return 'coarena';
+  if (modelId.startsWith('crowllm:')) return 'crowllm';
+  return 'gemini';
+}
+
+function inferMemberHandoffStatus(
+  member: CouncilMember,
+  sessionStage: CouncilSession['orchestrationStage'],
+): 'assigned' | 'working' | 'submitted' | 'integrated' {
+  const explicit = (
+    member as { handoffStatus?: 'assigned' | 'working' | 'submitted' | 'integrated' }
+  ).handoffStatus;
+  if (explicit) return explicit;
+  if (member.state === 'working') return 'working';
+  if (sessionStage === 'done' && member.turnCount > 0) return 'integrated';
+  if (member.turnCount > 0) return 'submitted';
+  return 'assigned';
+}
+
+function formatDuration(ms?: number): string | null {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return null;
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function formatTimeShort(iso: string): string {
+  if (!iso) return '';
+  if (iso.length >= 19 && iso.includes('T')) return iso.slice(11, 19);
+  return iso;
 }
 
 export const OverviewView = memo(function OverviewView({
   session,
   models = [],
+  llmProviders = [],
+  apiKeys = [],
   vaultDocumentCount = 0,
   onJumpToSeq,
   onOpenPieceByName,
+  onOpenSubAgentChat,
+  onOpenSources,
   onRelayFeedback,
   onOpenSpawnModal,
   onRunMonitorTick,
@@ -100,9 +209,10 @@ export const OverviewView = memo(function OverviewView({
   wakeAllBusy,
   allocateBusy,
 }: OverviewViewProps) {
-  const [activeTab, setActiveTab] = useState<StudioTab>('studio');
-  const [selectedAgentName, setSelectedAgentName] = useState<string>('coordinator');
-  const [poolExpanded, setPoolExpanded] = useState(false);
+  const [sectionTab, setSectionTab] = useState<OverviewFilter>('all');
+  const [agentFilter, setAgentFilter] = useState<string>('all');
+  const [expandedThoughts, setExpandedThoughts] = useState<Record<string, boolean>>({});
+  const [expandedHandoffs, setExpandedHandoffs] = useState<Record<string, boolean>>({});
   const [prefsOpen, setPrefsOpen] = useState(false);
   const [feedbackText, setFeedbackText] = useState('');
   const [saveAsDefault, setSaveAsDefault] = useState(false);
@@ -114,76 +224,131 @@ export const OverviewView = memo(function OverviewView({
     [session.members],
   );
 
-  const memberByName = useMemo(() => {
-    const map = new Map<string, CouncilMember>();
-    for (const m of session.members) map.set(m.name, m);
-    return map;
-  }, [session.members]);
-
-  useEffect(() => {
-    if (!memberByName.has(selectedAgentName)) {
-      const coord = memberByName.get('coordinator');
-      setSelectedAgentName(coord?.name ?? session.members[0]?.name ?? 'coordinator');
-    }
-  }, [session.id, memberByName, session.members, selectedAgentName]);
-
-  const selectedMember = useMemo(
-    () =>
-      memberByName.get(selectedAgentName) ??
-      memberByName.get('coordinator') ??
-      session.members[0] ??
-      null,
-    [memberByName, selectedAgentName, session.members],
-  );
-
-  const modelNameMap = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const m of models) map.set(m.id, m.shortLabel || m.label);
+  const modelMap = useMemo(() => {
+    const map = new Map<string, ModelCatalogEntry>();
+    for (const m of models) map.set(m.id, m);
     return map;
   }, [models]);
 
-  const configuredModels = useMemo(() => models.filter((m) => m.available), [models]);
+  const apiKeyById = useMemo(() => {
+    const map = new Map<string, ProviderKeySummary>();
+    for (const k of apiKeys) map.set(k.id, k);
+    return map;
+  }, [apiKeys]);
 
-  const coordinatorMember = useMemo(
-    () => liveMembers.find((m) => m.name === 'coordinator') ?? null,
-    [liveMembers],
-  );
+  const activities = useMemo<ActivityEventView[]>(() => {
+    const raw = (session as { liveActivities?: ActivityEventView[] }).liveActivities;
+    if (Array.isArray(raw) && raw.length > 0) {
+      return raw;
+    }
 
-  const subAgentGroups = useMemo(() => {
-    const children = liveMembers.filter((m) => m.name !== 'coordinator');
-    const scouts = children.filter((m) => m.role === 'scout' || m.role === 'extractor');
-    const authors = children.filter((m) => m.role === 'author' || m.role === 'strategist');
-    const auditors = children.filter((m) => m.role === 'auditor');
-    const observers = children.filter((m) => m.role === 'monitor' || m.role === 'narrator');
-    return [
-      { id: 'scouts', label: 'Research Scouts', members: scouts },
-      { id: 'authors', label: 'Synthesis Authors', members: authors },
-      { id: 'auditors', label: 'Citation Auditor', members: auditors },
-      { id: 'observers', label: 'Council Observers', members: observers },
-    ].filter((g) => g.members.length > 0);
+    const fallback: ActivityEventView[] = [];
+    for (const m of session.members) {
+      for (const turn of m.conversation.slice(-6)) {
+        const kind: ActivityKind =
+          turn.kind === 'thinking'
+            ? 'thinking'
+            : turn.kind === 'search'
+              ? 'search'
+              : turn.kind === 'page_read'
+                ? 'read'
+                : turn.kind === 'audit_check'
+                  ? 'audit'
+                  : turn.kind === 'handoff'
+                    ? 'handoff_report'
+                    : turn.kind === 'dispatch'
+                      ? 'delegation'
+                      : turn.kind === 'error'
+                        ? 'error'
+                        : m.role === 'coordinator'
+                          ? 'synthesis'
+                          : 'draft';
+        fallback.push({
+          id: turn.id,
+          timestamp: turn.timestamp,
+          agentName: m.name,
+          role: m.role,
+          model: turn.model || m.model,
+          kind,
+          status: m.state === 'working' ? 'running' : kind === 'error' ? 'error' : 'done',
+          title: turn.title || turn.text.slice(0, 96),
+          detail: turn.text,
+          thoughtText: turn.thinkingText,
+          searchQuery: turn.searchQuery,
+          provider: turn.searchProvider,
+          sources: turn.searchResults?.map((s) => ({
+            title: s.title,
+            url: s.url,
+            domain: s.domain,
+          })),
+          targetAgent: turn.handoffTarget,
+          durationMs: turn.durationMs,
+        });
+      }
+    }
+
+    if (fallback.length === 0) {
+      for (const msg of session.board.slice(-12)) {
+        const member = session.members.find((m) => m.name === msg.author);
+        fallback.push({
+          id: `board-${msg.seq}`,
+          timestamp: msg.timestamp,
+          agentName: msg.author,
+          role: member?.role ?? 'coordinator',
+          model: member?.model ?? session.defaultModel,
+          kind: msg.author === 'coordinator' ? 'delegation' : 'handoff_report',
+          status: 'done',
+          title: `#${msg.seq} · #${msg.channel}`,
+          detail: msg.text,
+        });
+      }
+    }
+
+    return fallback.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+  }, [session]);
+
+  const filteredActivities = useMemo(() => {
+    const base =
+      agentFilter === 'all'
+        ? activities
+        : activities.filter(
+            (ev) => ev.agentName === agentFilter || ev.targetAgent === agentFilter,
+          );
+    return [...base].reverse();
+  }, [activities, agentFilter]);
+
+  const filterAgents = useMemo(() => {
+    const names = new Set<string>();
+    const ordered: Array<{ id: string; label: string }> = [{ id: 'all', label: 'All' }];
+    for (const m of liveMembers) {
+      if (m.role === 'narrator' || m.role === 'monitor') continue;
+      if (!names.has(m.name)) {
+        names.add(m.name);
+        ordered.push({
+          id: m.name,
+          label: m.name === 'coordinator' ? 'Coordinator' : m.name,
+        });
+      }
+    }
+    return ordered;
   }, [liveMembers]);
 
-  const evidenceCountByAgent = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const ev of session.evidence) {
-      counts.set(ev.retrievedBy, (counts.get(ev.retrievedBy) ?? 0) + 1);
-    }
-    return counts;
-  }, [session.evidence]);
-
   const { view } = session;
-  const verifiedCitations = session.citations.filter((c) => c.verdict === 'verified').length;
-  const flaggedCitations = session.citations.filter(
-    (c) => c.verdict === 'unsupported' || c.verdict === 'contradicted',
-  ).length;
   const workingCount = liveMembers.filter((m) => m.state === 'working').length;
-
-  const handleOpenSubAgent = (name: string) => {
-    if (memberByName.has(name)) {
-      setSelectedAgentName(name);
-      setActiveTab('studio');
-    }
-  };
+  const isPipelineLive =
+    workingCount > 0 ||
+    session.orchestrationStage === 'planning' ||
+    session.orchestrationStage === 'researching' ||
+    session.orchestrationStage === 'synthesizing' ||
+    session.orchestrationStage === 'auditing';
+  const liveSearchCount = useMemo(
+    () => activities.filter((a) => a.kind === 'search').length,
+    [activities],
+  );
+  const verifiedCitations = useMemo(
+    () => session.citations.filter((c) => c.verdict === 'verified').length,
+    [session.citations],
+  );
 
   const handleFeedbackSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -204,373 +369,738 @@ export const OverviewView = memo(function OverviewView({
     }
   };
 
-  const renderAgentTreeButton = (member: CouncilMember, isRoot = false) => {
-    const active = selectedMember?.name === member.name;
-    const isWorking = member.state === 'working';
-    const hasAuditFlag = member.role === 'auditor' && flaggedCitations > 0;
-    const evCount = evidenceCountByAgent.get(member.name) ?? 0;
-
-    return (
-      <button
-        key={member.name}
-        type="button"
-        onClick={() => setSelectedAgentName(member.name)}
-        aria-current={active ? 'true' : undefined}
-        data-agent-rail-item={member.name}
-        className={`w-full text-left rounded-lg px-2.5 py-2 transition-colors border ${
-          active
-            ? 'bg-paper border-hairline-strong shadow-xs'
-            : 'bg-transparent border-transparent hover:bg-paper/75 hover:border-hairline'
-        }`}
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <span
-              className={`w-5 h-5 rounded flex items-center justify-center shrink-0 ${
-                isWorking
-                  ? 'radar-ring bg-accent-tint text-signal-active'
-                  : active
-                    ? 'bg-ink text-paper'
-                    : 'bg-recessed text-ink-secondary'
-              }`}
-            >
-              <ChessPieceIcon piece={member.chessPiece} className="w-3 h-3" />
-            </span>
-            <span
-              className={`font-mono text-[12px] truncate ${
-                active ? 'font-semibold text-ink' : 'font-medium text-ink-secondary'
-              }`}
-            >
-              {member.name}
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0 font-mono tabular-nums text-[10.5px]">
-            {isWorking ? (
-              <Loader2 className="w-3 h-3 text-signal-active animate-spin" aria-label="Working" />
-            ) : hasAuditFlag ? (
-              <span className="text-signal-warn font-semibold">{flaggedCitations} flag</span>
-            ) : evCount > 0 ? (
-              <span className="text-ink-muted">{evCount} src</span>
-            ) : isRoot ? (
-              <span className="text-ink-muted">parent</span>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="mt-1 pl-7 flex items-center justify-between gap-2">
-          <span className="font-mono text-[10.5px] text-ink-muted truncate">
-            {shortModelLabel(member.model, modelNameMap)}
-          </span>
-        </div>
-        <div className="mt-0.5 pl-7 text-[11px] text-ink-faint truncate">
-          {lastStepCaption(member, view.now?.[member.name])}
-        </div>
-      </button>
-    );
-  };
+  const showModelsSection = sectionTab === 'all' || sectionTab === 'models';
+  const showFeedSection = sectionTab === 'all' || sectionTab === 'feed';
+  const showTopologySection = sectionTab === 'all' || sectionTab === 'topology';
 
   return (
     <div
       data-testid="overview-command-studio"
-      className="h-full min-h-0 flex flex-col bg-paper overflow-hidden"
+      className="h-full min-h-0 flex flex-col bg-desk overflow-y-auto"
     >
-      {/* Compact Two-Row Single-Elevation Command Strip */}
-      <header className="shrink-0 border-b border-hairline bg-paper px-4 sm:px-5 py-2.5 space-y-2">
-        {/* Row 1: Title + Single-Line Tabular Telemetry */}
-        <div className="flex items-baseline justify-between gap-4 min-w-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <h1 className="font-editorial text-[16.5px] sm:text-[17.5px] font-medium tracking-[-0.02em] text-ink truncate">
-              {view.goal.title}
-            </h1>
-            {workingCount > 0 && (
-              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-signal-active whitespace-nowrap shrink-0">
-                <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-                {workingCount} live
-              </span>
-            )}
-          </div>
-          <div className="hidden xl:flex items-center gap-2 text-[11px] font-mono tabular-nums text-ink-muted whitespace-nowrap shrink-0">
-            <span className="text-ink font-semibold">
-              {session.researchMode === 'fast' ? 'Fast' : 'Deep'}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="text-ink-secondary font-medium">
-              Phase {view.phase.index}/{view.phase.total} · {view.phase.label}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              <strong className="text-ink font-semibold">
-                {verifiedCitations}/{session.citations.length}
-              </strong>{' '}
-              verified
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              {session.evidence.length} src
-              {vaultDocumentCount > 0 ? ` (+${vaultDocumentCount} Vault)` : ''}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>{liveMembers.length} agents</span>
-            <span aria-hidden="true">·</span>
-            <span>{(session.report?.wordCount ?? 0).toLocaleString()}w</span>
-          </div>
-        </div>
+      <div className="max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
 
-        {/* Row 2: Segmented View Switcher with layoutId + Compact Action Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div
-            role="tablist"
-            aria-label="Orchestration views"
-            className="inline-flex items-center rounded-lg border border-hairline bg-desk p-0.5"
-          >
-            {(
-              [
-                { id: 'studio', label: 'Sub-Agent Studio', icon: MessageSquareText },
-                { id: 'map', label: 'Live Map', icon: GitBranch },
-                { id: 'feed', label: 'Execution Feed', icon: Activity },
-              ] as const
-            ).map((tab) => {
-              const Icon = tab.icon;
-              const isSelected = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isSelected}
-                  onClick={() => setActiveTab(tab.id)}
-                  data-testid={`overview-tab-${tab.id}`}
-                  className={`relative inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                    isSelected ? 'text-ink' : 'text-ink-muted hover:text-ink'
+        <section className="paper-sheet rounded-2xl p-5 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono uppercase tracking-[0.06em]">
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border ${
+                    isPipelineLive
+                      ? 'bg-accent-tint text-signal-active border-hairline'
+                      : 'bg-done-tint text-signal-done border-done-border'
                   }`}
                 >
-                  {isSelected && (
-                    <motion.span
-                      layoutId="overview-studio-tab"
-                      transition={COUNCIL_MOTION.springSnappy}
-                      className="absolute inset-0 rounded-md bg-elevated border border-hairline-strong shadow-xs"
-                      aria-hidden="true"
-                    />
+                  {isPipelineLive ? (
+                    <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <span className="w-1.5 h-1.5 rounded-full bg-signal-done" aria-hidden="true" />
                   )}
-                  <Icon className="relative z-10 w-3.5 h-3.5" aria-hidden="true" />
-                  <span className="relative z-10">{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            {onAllocateModels && (
-              <button
-                type="button"
-                onClick={() => void onAllocateModels()}
-                disabled={allocateBusy}
-                className="btn-subtle h-7 inline-flex items-center gap-1.5 px-2.5 text-[11.5px] font-medium rounded-lg disabled:opacity-50 whitespace-nowrap shrink-0"
-                title="Pull configured API-key models and assign optimal models across all sub-agents"
-              >
-                {allocateBusy ? (
-                  <Loader2 className="w-3 h-3 animate-spin text-accent" aria-hidden="true" />
-                ) : (
-                  <Cpu className="w-3 h-3 text-ink" aria-hidden="true" />
-                )}
-                Auto-Assign
-              </button>
-            )}
-            {onRunCitationAudit && (
-              <button
-                type="button"
-                onClick={() => void onRunCitationAudit()}
-                disabled={auditBusy}
-                className="btn-subtle h-7 inline-flex items-center gap-1.5 px-2.5 text-[11.5px] font-medium rounded-lg disabled:opacity-50 whitespace-nowrap shrink-0"
-              >
-                {auditBusy ? (
-                  <Loader2 className="w-3 h-3 animate-spin text-accent" aria-hidden="true" />
-                ) : (
-                  <ShieldCheck className="w-3 h-3 text-signal-done" aria-hidden="true" />
-                )}
-                Audit
-              </button>
-            )}
-            {onWakeAllPieces && (
-              <button
-                type="button"
-                onClick={() => void onWakeAllPieces()}
-                disabled={wakeAllBusy}
-                className="btn-subtle h-7 inline-flex items-center gap-1.5 px-2.5 text-[11.5px] font-medium rounded-lg disabled:opacity-50 whitespace-nowrap shrink-0"
-              >
-                {wakeAllBusy ? (
-                  <Loader2 className="w-3 h-3 animate-spin text-accent" aria-hidden="true" />
-                ) : (
-                  <Zap className="w-3 h-3 text-ink" aria-hidden="true" />
-                )}
-                Wake All
-              </button>
-            )}
-            {onOpenSpawnModal && (
-              <button
-                type="button"
-                onClick={onOpenSpawnModal}
-                className="btn-ink h-7 inline-flex items-center gap-1 px-2.5 text-[11.5px] font-medium rounded-lg whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-3 h-3" aria-hidden="true" />
-                Spawn
-              </button>
-            )}
-          </div>
-        </div>
-      </header>
-
-      {/* TAB 1: SUB-AGENT STUDIO */}
-      {activeTab === 'studio' && (
-        <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
-          <aside
-            aria-label="Sub-agent hierarchy"
-            className="w-full md:w-[244px] shrink-0 border-b md:border-b-0 md:border-r border-hairline bg-desk flex flex-col min-h-0 max-h-[260px] md:max-h-none"
-          >
-            <div className="shrink-0 border-b border-hairline px-3 py-2.5">
-              <button
-                type="button"
-                aria-expanded={poolExpanded}
-                onClick={() => setPoolExpanded((v) => !v)}
-                className="w-full flex items-center justify-between gap-2 text-left text-[11.5px] font-medium text-ink-secondary hover:text-ink transition-colors"
-              >
-                <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
-                  <Cpu className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
-                  <span className="truncate">
-                    Configured Model Pool ({configuredModels.length})
-                  </span>
+                  {isPipelineLive ? `Live · ${workingCount || 1} working` : 'Ready'}
                 </span>
-                {poolExpanded ? (
-                  <ChevronDown className="w-3.5 h-3.5 text-ink-faint shrink-0" aria-hidden="true" />
-                ) : (
-                  <ChevronRight className="w-3.5 h-3.5 text-ink-faint shrink-0" aria-hidden="true" />
-                )}
-              </button>
-
-              <AnimatePresence initial={false}>
-                {poolExpanded && (
-                  <motion.div
-                    initial={{ opacity: 0, height: 0 }}
-                    animate={{ opacity: 1, height: 'auto' }}
-                    exit={{ opacity: 0, height: 0 }}
-                    transition={{ duration: 0.16 }}
-                    className="overflow-hidden"
-                  >
-                    <div className="mt-2 pt-2 border-t border-hairline space-y-1.5">
-                      {configuredModels.length === 0 ? (
-                        <p className="text-[11px] text-signal-warn leading-snug">
-                          No API-key models available yet. Add a Gemini or Coarena API key in Sources &amp; Models.
-                        </p>
-                      ) : (
-                        <ul className="space-y-1">
-                          {configuredModels.map((m) => (
-                            <li
-                              key={m.id}
-                              className="flex items-center justify-between gap-2 text-[11px] font-mono text-ink-secondary"
-                            >
-                              <span className="truncate">{m.shortLabel || m.label}</span>
-                              <span className="text-ink-faint shrink-0">{m.provider || 'gemini'}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                      {onAllocateModels && (
-                        <button
-                          type="button"
-                          onClick={() => void onAllocateModels()}
-                          disabled={allocateBusy}
-                          className="btn-subtle w-full mt-1.5 py-1 px-2 rounded-md text-[11px] font-medium inline-flex items-center justify-center gap-1.5"
-                        >
-                          <RefreshCw
-                            className={`w-3 h-3 ${allocateBusy ? 'animate-spin' : ''}`}
-                            aria-hidden="true"
-                          />
-                          Re-allocate from API pool
-                        </button>
-                      )}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+                <span className="text-ink-muted">
+                  {session.researchMode === 'fast' ? 'Fast Mode' : 'Deep Research'} · Phase{' '}
+                  {view.phase.index}/{view.phase.total} · {view.phase.label}
+                </span>
+              </div>
+              <h1 className="font-editorial text-[22px] sm:text-[25px] font-medium tracking-[-0.024em] text-ink leading-tight">
+                {view.goal.title}
+              </h1>
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-2.5 space-y-3">
-              {coordinatorMember && (
-                <div className="space-y-1">
-                  <div className="px-2 text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-faint">
-                    Parent Orchestrator
-                  </div>
-                  {renderAgentTreeButton(coordinatorMember, true)}
-                </div>
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {onOpenSources && (
+                <motion.button
+                  type="button"
+                  whileTap={COUNCIL_MOTION.tactileTap}
+                  onClick={onOpenSources}
+                  className="btn-subtle h-8 inline-flex items-center gap-1.5 px-3 text-[11.5px] font-medium rounded-lg"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
+                  <span>API Keys &amp; Sources</span>
+                  <ArrowUpRight className="w-3 h-3 text-ink-muted" aria-hidden="true" />
+                </motion.button>
               )}
+              {onAllocateModels && (
+                <motion.button
+                  type="button"
+                  whileTap={COUNCIL_MOTION.tactileTap}
+                  onClick={() => void onAllocateModels()}
+                  disabled={allocateBusy}
+                  className="btn-subtle h-8 inline-flex items-center gap-1.5 px-2.5 text-[11.5px] font-medium rounded-lg disabled:opacity-50"
+                >
+                  {allocateBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" aria-hidden="true" />
+                  ) : (
+                    <Cpu className="w-3.5 h-3.5 text-ink" aria-hidden="true" />
+                  )}
+                  <span>Allocate Models</span>
+                </motion.button>
+              )}
+              {onRunCitationAudit && (
+                <motion.button
+                  type="button"
+                  whileTap={COUNCIL_MOTION.tactileTap}
+                  onClick={() => void onRunCitationAudit()}
+                  disabled={auditBusy}
+                  className="btn-subtle h-8 inline-flex items-center gap-1.5 px-2.5 text-[11.5px] font-medium rounded-lg disabled:opacity-50"
+                >
+                  {auditBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" aria-hidden="true" />
+                  ) : (
+                    <ShieldCheck className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
+                  )}
+                  <span>Audit</span>
+                </motion.button>
+              )}
+              {onWakeAllPieces && (
+                <motion.button
+                  type="button"
+                  whileTap={COUNCIL_MOTION.tactileTap}
+                  onClick={() => void onWakeAllPieces()}
+                  disabled={wakeAllBusy}
+                  className="btn-subtle h-8 inline-flex items-center gap-1.5 px-2.5 text-[11.5px] font-medium rounded-lg disabled:opacity-50"
+                >
+                  {wakeAllBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" aria-hidden="true" />
+                  ) : (
+                    <Zap className="w-3.5 h-3.5 text-ink" aria-hidden="true" />
+                  )}
+                  <span>Wake All</span>
+                </motion.button>
+              )}
+              {onRunMonitorTick && (
+                <motion.button
+                  type="button"
+                  whileTap={COUNCIL_MOTION.tactileTap}
+                  onClick={() => void onRunMonitorTick()}
+                  disabled={monitorBusy}
+                  className="btn-subtle h-8 inline-flex items-center gap-1.5 px-2.5 text-[11.5px] font-medium rounded-lg disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 text-ink-muted ${monitorBusy ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>Check Stall</span>
+                </motion.button>
+              )}
+              {onOpenSpawnModal && (
+                <motion.button
+                  type="button"
+                  whileTap={COUNCIL_MOTION.tactileTap}
+                  onClick={onOpenSpawnModal}
+                  className="btn-ink h-8 inline-flex items-center gap-1 px-3 text-[11.5px] font-medium rounded-lg"
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Spawn Piece</span>
+                </motion.button>
+              )}
+            </div>
+          </div>
 
-              {subAgentGroups.map((group) => (
-                <div key={group.id} className="space-y-1">
-                  <div className="px-2 text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-faint flex items-center justify-between">
-                    <span>{group.label}</span>
-                    <span className="tabular-nums">{group.members.length}</span>
-                  </div>
-                  <div className="ml-2 pl-2 border-l border-hairline space-y-0.5">
-                    {group.members.map((m) => renderAgentTreeButton(m))}
-                  </div>
-                </div>
-              ))}
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-3.5 border-t border-hairline">
+            <div className="rounded-xl border border-hairline bg-desk px-3 py-2">
+              <div className="text-[10px] font-mono uppercase tracking-[0.06em] text-ink-muted">
+                Active Pieces
+              </div>
+              <div className="mt-0.5 font-mono text-[17px] font-semibold text-ink tabular-nums">
+                <AnimatedCounter value={liveMembers.length} />
+              </div>
+            </div>
+            <div className="rounded-xl border border-hairline bg-desk px-3 py-2">
+              <div className="text-[10px] font-mono uppercase tracking-[0.06em] text-ink-muted">
+                Live Searches
+              </div>
+              <div className="mt-0.5 font-mono text-[17px] font-semibold text-ink tabular-nums">
+                <AnimatedCounter value={liveSearchCount} />
+              </div>
+            </div>
+            <div className="rounded-xl border border-hairline bg-desk px-3 py-2">
+              <div className="text-[10px] font-mono uppercase tracking-[0.06em] text-ink-muted">
+                Grounded Sources
+              </div>
+              <div className="mt-0.5 flex items-baseline gap-1 font-mono text-[17px] font-semibold text-ink tabular-nums">
+                <AnimatedCounter value={session.evidence.length} />
+                {vaultDocumentCount > 0 && (
+                  <span className="text-[10.5px] font-normal text-ink-muted">
+                    +{vaultDocumentCount} vault
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="rounded-xl border border-hairline bg-desk px-3 py-2">
+              <div className="text-[10px] font-mono uppercase tracking-[0.06em] text-ink-muted">
+                Verified Claims
+              </div>
+              <div className="mt-0.5 flex items-baseline gap-1 font-mono text-[17px] font-semibold text-ink tabular-nums">
+                <AnimatedCounter value={verifiedCitations} />
+                <span className="text-[11px] font-normal text-ink-muted">
+                  / {session.citations.length}
+                </span>
+              </div>
+            </div>
+            <div className="rounded-xl border border-hairline bg-desk px-3 py-2 col-span-2 sm:col-span-1">
+              <div className="text-[10px] font-mono uppercase tracking-[0.06em] text-ink-muted">
+                Manuscript Words
+              </div>
+              <div className="mt-0.5 font-mono text-[17px] font-semibold text-ink tabular-nums">
+                <AnimatedCounter value={session.report?.wordCount ?? 0} />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div
+              role="tablist"
+              aria-label="Overview sections"
+              className="inline-flex items-center p-1 rounded-xl bg-desk border border-hairline overflow-x-auto"
+            >
+              {OVERVIEW_TABS.map((tab) => {
+                const Icon = tab.icon;
+                const active = sectionTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-testid={`overview-tab-${tab.id}`}
+                    onClick={() => setSectionTab(tab.id)}
+                    className={`relative inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[12px] font-medium whitespace-nowrap transition-colors ${
+                      active ? 'text-ink' : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="overview-section-tab"
+                        transition={COUNCIL_MOTION.springSnappy}
+                        className="absolute inset-0 rounded-lg bg-elevated border border-hairline-strong shadow-xs"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <Icon className="w-3.5 h-3.5 relative z-10" aria-hidden="true" />
+                    <span className="relative z-10">{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {showModelsSection && (
+          <section
+            aria-label="Models, API keys, and piece allocation"
+            className="space-y-4"
+            data-testid="overview-models-keys-section"
+          >
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {(llmProviders.length > 0
+                ? llmProviders
+                : ([
+                    { id: 'subq', name: 'SubQ.AI' },
+                    { id: 'coarena', name: 'Coarena.ai' },
+                    { id: 'crowllm', name: 'CrowLLM' },
+                    { id: 'gemini', name: 'Gemini' },
+                  ] as Array<{ id: LlmProviderId; name: string }>).map(
+                    (stub) =>
+                      ({
+                        id: stub.id,
+                        name: stub.name,
+                        envVar: `${stub.id.toUpperCase()}_API_KEY`,
+                        consoleUrl: '',
+                        description: '',
+                        configured: false,
+                        keySource: 'none',
+                        maskedKey: null,
+                        modelCount: 0,
+                        freeModelCount: 0,
+                        rpmLimit: 20,
+                        rpmUsed: 0,
+                        remainingRpm: 20,
+                        inFlight: 0,
+                        concurrencyLimit: 3,
+                        limitSource: 'default',
+                        health: 'unconfigured',
+                      }) satisfies LlmProviderStatus,
+                  )
+              ).map((lp) => {
+                const keySummary = apiKeyById.get(lp.id);
+                const keySource = keySummary?.source ?? lp.keySource;
+                const maskedKey = keySummary?.maskedKey ?? lp.maskedKey;
+                const rpmPct =
+                  lp.rpmLimit > 0 ? Math.min(100, Math.round((lp.rpmUsed / lp.rpmLimit) * 100)) : 0;
+                const barCls =
+                  rpmPct >= 95
+                    ? 'bg-signal-error'
+                    : rpmPct >= 75
+                      ? 'bg-signal-warn'
+                      : 'bg-accent';
+                const statusBadge =
+                  keySource === 'vault'
+                    ? { label: 'Vault', cls: 'bg-done-tint text-signal-done border-done-border' }
+                    : keySource === 'env'
+                      ? { label: '.env', cls: 'bg-accent-tint text-accent border-hairline' }
+                      : { label: 'Add key', cls: 'bg-recessed text-ink-muted border-hairline' };
+
+                return (
+                  <button
+                    key={lp.id}
+                    type="button"
+                    onClick={onOpenSources}
+                    className="paper-sheet rounded-xl p-4 text-left hover:border-hairline-strong transition-all space-y-2.5 group"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-semibold text-ink group-hover:text-accent transition-colors">
+                        {lp.name}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded border font-mono text-[10px] font-medium ${statusBadge.cls}`}
+                      >
+                        {statusBadge.label}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 font-mono tabular-nums text-[11px] text-ink-muted">
+                      <span className="truncate">{maskedKey || 'Not configured'}</span>
+                      <span className="shrink-0 text-ink-secondary">{lp.modelCount}m</span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="h-1.5 w-full rounded-full bg-recessed overflow-hidden border border-hairline">
+                        <div className={`h-full rounded-full ${barCls}`} style={{ width: `${rpmPct}%` }} />
+                      </div>
+                      <div className="flex items-center justify-between font-mono tabular-nums text-[10px] text-ink-faint">
+                        <span>
+                          {lp.rpmUsed}/{lp.rpmLimit} RPM
+                        </span>
+                        <span>
+                          {lp.inFlight}/{lp.concurrencyLimit} active
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
 
-            {view.attention.length > 0 && (
-              <div className="shrink-0 border-t border-hairline px-3 py-2.5 bg-warn-tint/70 space-y-1">
-                <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-signal-warn">
-                  <span className="inline-flex items-center gap-1">
-                    <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
-                    {view.attention.length} Open Review Flag
-                  </span>
-                  {view.attention[0].refs.find((r) => r.seq)?.seq && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onJumpToSeq(view.attention[0].refs.find((r) => r.seq)!.seq!)
-                      }
-                      className="font-mono hover:underline"
-                    >
-                      #{view.attention[0].refs.find((r) => r.seq)!.seq}
-                    </button>
-                  )}
+            <div className="paper-sheet rounded-2xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-hairline flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-[13.5px] font-semibold text-ink">
+                    Active Piece → Model Allocation Ledger
+                  </h2>
+                  <p className="text-[11.5px] text-ink-muted mt-0.5">
+                    Parent Coordinator and Sub-Agent model assignments, thinking effort, and live report handoff state.
+                  </p>
                 </div>
-                <p className="text-[11px] text-ink-secondary line-clamp-2 leading-snug">
-                  {view.attention[0].short?.title || view.attention[0].title}
-                </p>
+                <span className="font-mono tabular-nums text-[11px] text-ink-muted">
+                  Default thinking: {formatEffortLabel(session.defaultThinkingLevel || 'AUTO')}
+                </span>
               </div>
-            )}
-          </aside>
 
-          <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-paper">
-            {selectedMember ? (
-              <SubAgentChatView
-                member={selectedMember}
-                allMembers={session.members}
-                models={models}
-                nowLine={view.now?.[selectedMember.name]}
-                onSelectAgent={handleOpenSubAgent}
-                onSwitchModel={onSwitchPieceModel}
-                onRunTurn={onRunPieceTurn}
-              />
-            ) : (
-              <div className="flex-1 flex items-center justify-center p-8 text-[13px] text-ink-muted">
-                Select a sub-agent to inspect its live thinking, search, and handoff stream.
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-[12.5px]">
+                  <thead>
+                    <tr className="border-b border-hairline bg-desk text-[10.5px] font-mono uppercase tracking-[0.05em] text-ink-muted">
+                      <th className="py-2 pl-5 pr-3 font-medium">Piece</th>
+                      <th className="py-2 px-3 font-medium">Role</th>
+                      <th className="py-2 px-3 font-medium">Assigned Model</th>
+                      <th className="py-2 px-3 font-medium">Provider</th>
+                      <th className="py-2 pl-3 pr-5 font-medium text-right">Handoff State</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-hairline">
+                    {liveMembers.map((member) => {
+                      const prov = inferProviderFromModel(member.model, modelMap);
+                      const handoff = inferMemberHandoffStatus(member, session.orchestrationStage);
+                      const hMeta = HANDOFF_BADGE[handoff];
+                      const isWorking = member.state === 'working';
+                      return (
+                        <tr
+                          key={member.name}
+                          onClick={() =>
+                            onOpenSubAgentChat
+                              ? onOpenSubAgentChat(member.name)
+                              : onOpenPieceByName(member.name)
+                          }
+                          className="hover:bg-desk/70 transition-colors cursor-pointer"
+                        >
+                          <td className="py-2.5 pl-5 pr-3 whitespace-nowrap">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`w-6 h-6 rounded-md flex items-center justify-center shrink-0 ${
+                                  isWorking
+                                    ? 'radar-ring bg-accent-tint text-signal-active'
+                                    : member.name === 'coordinator'
+                                      ? 'bg-ink text-paper'
+                                      : 'bg-recessed text-ink-secondary'
+                                }`}
+                              >
+                                <ChessPieceIcon piece={member.chessPiece} className="w-3.5 h-3.5" />
+                              </span>
+                              <span className="font-mono font-semibold text-ink">
+                                {member.name}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-ink-secondary whitespace-nowrap">
+                            {member.title}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-[11.5px] text-ink whitespace-nowrap">
+                            {shortModelLabel(member.model, modelMap)}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-[11px] whitespace-nowrap">
+                            <span
+                              className={
+                                prov === 'gemini' ? 'text-ink-muted' : 'text-accent font-medium'
+                              }
+                            >
+                              {PROVIDER_DISPLAY[prov]}
+                            </span>
+                          </td>
+                          <td className="py-2.5 pl-3 pr-5 text-right whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-mono text-[10.5px] font-medium ${hMeta.cls}`}
+                            >
+                              {handoff === 'working' && (
+                                <Loader2 className="w-2.5 h-2.5 animate-spin" aria-hidden="true" />
+                              )}
+                              {hMeta.label}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
-            )}
-          </div>
-        </div>
-      )}
+            </div>
+          </section>
+        )}
 
-      {/* TAB 2: LIVE MAP — Interactive LiveOrchestrationGraph with Flow Dashes & Spring Focus */}
-      {activeTab === 'map' && (
-        <div className="flex-1 min-h-0 overflow-y-auto bg-desk px-4 sm:px-6 py-5">
-          <div className="max-w-6xl mx-auto">
+        {showFeedSection && (
+          <section
+            aria-label="Live agent activity, thinking, and search inspector"
+            data-testid="live-activity-inspector"
+            className="paper-sheet rounded-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-hairline space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-[14.5px] font-semibold text-ink">
+                    Live Agent Activity, Thinking &amp; Search Inspector
+                  </h2>
+                  <p className="text-[12px] text-ink-muted mt-0.5">
+                    Real-time stream of coordinator delegations, model thought processes, live web &amp; scholarly searches, and sub-agent report handoffs.
+                  </p>
+                </div>
+                <span className="font-mono tabular-nums text-[11px] text-ink-muted">
+                  {filteredActivities.length} event{filteredActivities.length === 1 ? '' : 's'}
+                </span>
+              </div>
+
+              <div
+                role="group"
+                aria-label="Filter live activity by agent"
+                className="flex items-center gap-1 p-1 rounded-xl bg-desk border border-hairline overflow-x-auto"
+              >
+                {filterAgents.map((ag) => {
+                  const active = agentFilter === ag.id;
+                  return (
+                    <button
+                      key={ag.id}
+                      type="button"
+                      onClick={() => setAgentFilter(ag.id)}
+                      className={`relative px-2.5 py-1 rounded-lg font-mono text-[11.5px] whitespace-nowrap shrink-0 transition-colors ${
+                        active ? 'text-ink font-semibold' : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="overview-agent-filter"
+                          transition={COUNCIL_MOTION.springSnappy}
+                          className="absolute inset-0 rounded-lg bg-elevated border border-hairline-strong shadow-xs"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="relative z-10">{ag.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="divide-y divide-hairline max-h-[540px] overflow-y-auto">
+              {filteredActivities.length === 0 ? (
+                <div className="px-5 py-10 text-center text-[13px] text-ink-muted">
+                  No live activity events recorded for this filter yet.
+                </div>
+              ) : (
+                filteredActivities.map((ev) => {
+                  const durLabel = formatDuration(ev.durationMs);
+                  const isThoughtExpanded =
+                    expandedThoughts[ev.id] ?? (ev.kind === 'thinking' && ev.status === 'running');
+                  const isHandoffExpanded = Boolean(expandedHandoffs[ev.id]);
+
+                  const kindBadge: Record<ActivityKind, { label: string; cls: string }> = {
+                    delegation: {
+                      label: 'Delegation',
+                      cls: 'bg-accent-tint text-accent border-hairline',
+                    },
+                    thinking: {
+                      label: 'Thinking',
+                      cls: 'bg-desk text-ink border-hairline-strong',
+                    },
+                    search: {
+                      label: 'Search',
+                      cls: 'bg-accent-tint text-accent border-hairline',
+                    },
+                    read: { label: 'Read', cls: 'bg-desk text-ink-secondary border-hairline' },
+                    draft: { label: 'Draft', cls: 'bg-desk text-ink-secondary border-hairline' },
+                    audit: {
+                      label: 'Audit',
+                      cls: 'bg-warn-tint text-signal-warn border-warn-border',
+                    },
+                    handoff_report: {
+                      label: 'Report Delivered',
+                      cls: 'bg-done-tint text-signal-done border-done-border',
+                    },
+                    synthesis: {
+                      label: 'Synthesis',
+                      cls: 'bg-done-tint text-signal-done border-done-border',
+                    },
+                    error: {
+                      label: 'Error',
+                      cls: 'bg-error-tint text-signal-error border-error-border',
+                    },
+                  };
+
+                  const badge = kindBadge[ev.kind] ?? kindBadge.draft;
+
+                  return (
+                    <div
+                      key={ev.id}
+                      className={`px-5 py-3.5 space-y-2 transition-colors ${
+                        ev.kind === 'handoff_report'
+                          ? 'bg-done-tint/30 hover:bg-done-tint/50'
+                          : 'bg-paper hover:bg-desk/50'
+                      }`}
+                    >
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-mono text-[10.5px] font-medium ${badge.cls}`}
+                          >
+                            {ev.status === 'running' ? (
+                              <Loader2 className="w-2.5 h-2.5 animate-spin" aria-hidden="true" />
+                            ) : ev.kind === 'thinking' ? (
+                              <Brain className="w-2.5 h-2.5" aria-hidden="true" />
+                            ) : ev.kind === 'search' ? (
+                              <Search className="w-2.5 h-2.5" aria-hidden="true" />
+                            ) : ev.kind === 'handoff_report' ? (
+                              <FileCheck2 className="w-2.5 h-2.5" aria-hidden="true" />
+                            ) : ev.kind === 'synthesis' ? (
+                              <Sparkles className="w-2.5 h-2.5" aria-hidden="true" />
+                            ) : ev.kind === 'read' ? (
+                              <BookOpen className="w-2.5 h-2.5" aria-hidden="true" />
+                            ) : (
+                              <FileText className="w-2.5 h-2.5" aria-hidden="true" />
+                            )}
+                            {badge.label}
+                          </span>
+
+                          <button
+                            type="button"
+                            onClick={() => onOpenPieceByName(ev.agentName)}
+                            className="font-mono text-[12px] font-semibold text-ink hover:text-accent transition-colors"
+                          >
+                            {ev.agentName}
+                          </button>
+
+                          {ev.targetAgent && (
+                            <span className="inline-flex items-center gap-1 font-mono text-[11.5px] text-ink-muted">
+                              <ArrowRight className="w-3 h-3" aria-hidden="true" />
+                              <button
+                                type="button"
+                                onClick={() => onOpenPieceByName(ev.targetAgent!)}
+                                className="text-ink hover:text-accent transition-colors"
+                              >
+                                {ev.targetAgent}
+                              </button>
+                            </span>
+                          )}
+
+                          <span className="font-mono text-[10.5px] text-ink-faint">
+                            · {shortModelLabel(ev.model, modelMap)}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2 font-mono tabular-nums text-[10.5px] text-ink-faint shrink-0">
+                          {durLabel && <span>{durLabel}</span>}
+                          <span>{formatTimeShort(ev.timestamp)}</span>
+                        </div>
+                      </div>
+
+                      <div className="text-[13px] font-medium text-ink leading-snug">
+                        {ev.title}
+                      </div>
+
+                      {ev.searchQuery && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-desk px-2.5 py-1 font-mono text-[11.5px] text-ink">
+                            <Search className="w-3 h-3 text-accent shrink-0" aria-hidden="true" />
+                            <span>{ev.searchQuery}</span>
+                          </span>
+                          {ev.provider && (
+                            <span className="px-2 py-0.5 rounded border border-hairline bg-recessed font-mono text-[10.5px] text-ink-secondary">
+                              {ev.provider}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {ev.sources && ev.sources.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          {ev.sources.slice(0, 5).map((src, idx) => (
+                            <a
+                              key={`${ev.id}-s-${idx}`}
+                              href={src.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={src.title}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-desk hover:bg-paper hover:border-hairline-strong px-2 py-1 text-[11px] text-ink-secondary hover:text-accent transition-colors max-w-[260px]"
+                            >
+                              <Globe className="w-3 h-3 shrink-0 text-ink-muted" aria-hidden="true" />
+                              <span className="font-mono text-[10.5px] font-medium text-ink shrink-0">
+                                {src.domain}
+                              </span>
+                              <span className="truncate text-ink-muted">{src.title}</span>
+                            </a>
+                          ))}
+                        </div>
+                      )}
+
+                      {(ev.kind === 'thinking' || ev.thoughtText) && (
+                        <div className="rounded-xl border border-hairline bg-desk overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedThoughts((prev) => ({
+                                ...prev,
+                                [ev.id]: !isThoughtExpanded,
+                              }))
+                            }
+                            aria-expanded={isThoughtExpanded}
+                            className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left text-[11.5px] hover:bg-recessed/60 transition-colors"
+                          >
+                            <span className="inline-flex items-center gap-1.5 font-medium text-ink">
+                              {ev.status === 'running' ? (
+                                <span className="w-2 h-2 rounded-full bg-signal-active radar-ring" />
+                              ) : (
+                                <Brain className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
+                              )}
+                              <span>
+                                {ev.status === 'running'
+                                  ? 'Thinking…'
+                                  : durLabel
+                                    ? `Thought for ${durLabel}`
+                                    : 'Thought process'}
+                              </span>
+                            </span>
+                            {isThoughtExpanded ? (
+                              <ChevronDown className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                            ) : (
+                              <ChevronRight className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                            )}
+                          </button>
+
+                          <AnimatePresence initial={false}>
+                            {isThoughtExpanded && (
+                              <motion.div
+                                initial={{ opacity: 0, height: 0 }}
+                                animate={{ opacity: 1, height: 'auto' }}
+                                exit={{ opacity: 0, height: 0 }}
+                                transition={COUNCIL_MOTION.springDrawer}
+                                className="overflow-hidden border-t border-hairline"
+                              >
+                                <div className="px-3.5 py-2.5 text-[12px] text-ink-secondary leading-relaxed whitespace-pre-wrap bg-paper/70">
+                                  {ev.thoughtText || ev.detail || 'Reasoning in progress…'}
+                                </div>
+                              </motion.div>
+                            )}
+                          </AnimatePresence>
+                        </div>
+                      )}
+
+                      {ev.kind === 'handoff_report' && (
+                        <div className="rounded-xl border border-done-border bg-paper px-3.5 py-2.5 space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums text-[11px] text-ink-secondary">
+                              <CheckCircle2
+                                className="w-3.5 h-3.5 text-signal-done shrink-0"
+                                aria-hidden="true"
+                              />
+                              {ev.sectionSlug && (
+                                <span className="text-ink font-medium">{ev.sectionSlug}</span>
+                              )}
+                              {typeof ev.wordCount === 'number' && (
+                                <span>{ev.wordCount.toLocaleString()} words</span>
+                              )}
+                              {typeof ev.citationCount === 'number' && (
+                                <span>{ev.citationCount} citations</span>
+                              )}
+                            </div>
+                            {ev.detail && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedHandoffs((prev) => ({
+                                    ...prev,
+                                    [ev.id]: !isHandoffExpanded,
+                                  }))
+                                }
+                                className="font-mono text-[10.5px] text-accent hover:underline"
+                              >
+                                {isHandoffExpanded ? 'Hide summary' : 'Inspect handoff'}
+                              </button>
+                            )}
+                          </div>
+                          {ev.detail && (
+                            <p
+                              className={`text-[12px] text-ink-secondary leading-relaxed ${
+                                isHandoffExpanded ? 'whitespace-pre-wrap' : 'line-clamp-2'
+                              }`}
+                            >
+                              {ev.detail}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {ev.detail &&
+                        ev.kind !== 'thinking' &&
+                        ev.kind !== 'handoff_report' && (
+                          <p className="text-[12px] text-ink-secondary leading-relaxed line-clamp-3">
+                            {ev.detail}
+                          </p>
+                        )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </section>
+        )}
+
+        {showTopologySection && (
+          <div className="space-y-5">
             <LiveOrchestrationGraph
               session={session}
               models={models}
               onOpenPieceByName={onOpenPieceByName}
+              onFilterAgentFeed={(name) => setAgentFilter(name)}
               onJumpToSeq={onJumpToSeq}
               onOpenSpawnModal={onOpenSpawnModal}
               onRunMonitorTick={onRunMonitorTick}
@@ -583,78 +1113,10 @@ export const OverviewView = memo(function OverviewView({
               auditBusy={auditBusy}
               wakeAllBusy={wakeAllBusy}
             />
-          </div>
-        </div>
-      )}
 
-      {/* TAB 3: EXECUTION FEED */}
-      {activeTab === 'feed' && (
-        <div className="flex-1 min-h-0 overflow-y-auto bg-desk px-5 sm:px-7 py-5">
-          <div className="max-w-5xl mx-auto space-y-5">
-            {view.attention.length > 0 && (
-              <section
-                aria-labelledby="attention-heading"
-                className="rounded-xl border border-hairline bg-paper overflow-hidden"
-              >
-                <div className="px-5 py-3 border-b border-hairline flex items-baseline justify-between">
-                  <h2 id="attention-heading" className="text-[13.5px] font-semibold text-ink">
-                    Attention Queue
-                  </h2>
-                  <span className="text-[11.5px] font-mono tabular-nums text-ink-muted">
-                    {view.attention.length} open
-                  </span>
-                </div>
-                <div className="divide-y divide-hairline">
-                  {view.attention.map((item) => (
-                    <div
-                      key={item.id}
-                      className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex items-center gap-2 text-[11px] font-mono">
-                          <span className={`font-semibold ${ATT_SEVERITY_COLOR[item.severity]}`}>
-                            {item.severity} · {item.kind}
-                          </span>
-                          <span className="text-ink-muted">
-                            {item.refs
-                              .map((r) => (r.seq ? `#${r.seq}` : r.member))
-                              .filter(Boolean)
-                              .join(' · ')}
-                          </span>
-                        </div>
-                        <div className="text-[13.5px] font-medium text-ink">
-                          {item.short?.title || item.title}
-                        </div>
-                        <p className="text-[12.5px] text-ink-secondary">{item.why}</p>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {item.actions.map((act, idx) => (
-                          <button
-                            key={`${item.id}-act-${idx}`}
-                            type="button"
-                            onClick={() => {
-                              if (act.type === 'board_post') {
-                                onJumpToSeq(Number(act.target));
-                              } else if (act.type === 'open_conv') {
-                                handleOpenSubAgent(String(act.target));
-                              }
-                            }}
-                            className="btn-subtle inline-flex items-center gap-1 px-2.5 py-1.5 text-[11.5px] font-medium rounded-lg whitespace-nowrap shrink-0"
-                          >
-                            {act.label}
-                            <ArrowUpRight className="w-3 h-3 text-ink-muted" aria-hidden="true" />
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-              <section className="rounded-xl border border-hairline bg-paper overflow-hidden">
-                <div className="px-5 py-3 border-b border-hairline flex items-baseline justify-between">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <section className="paper-sheet rounded-2xl overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-hairline flex items-baseline justify-between">
                   <h2 className="text-[13.5px] font-semibold text-ink">Active Workstreams</h2>
                   <span className="text-[11px] font-mono tabular-nums text-ink-muted">
                     {view.workstreams.length} tracks
@@ -678,7 +1140,7 @@ export const OverviewView = memo(function OverviewView({
                               {ws.owners[0] && (
                                 <button
                                   type="button"
-                                  onClick={() => handleOpenSubAgent(ws.owners[0])}
+                                  onClick={() => onOpenPieceByName(ws.owners[0])}
                                   className="font-mono text-[11px] text-accent hover:underline whitespace-nowrap"
                                 >
                                   {ws.owners[0]}
@@ -689,7 +1151,7 @@ export const OverviewView = memo(function OverviewView({
                               {ws.short?.line || ws.note}
                             </p>
                           </div>
-                          <div className="flex items-center gap-2 font-mono tabular-nums text-[11.5px] shrink-0">
+                          <div className="flex items-center gap-2 font-mono tabular-nums text-[11px] shrink-0">
                             {ws.progress && (
                               <span className="text-ink-faint">
                                 {ws.progress.done}/{ws.progress.total}
@@ -704,65 +1166,82 @@ export const OverviewView = memo(function OverviewView({
                 </div>
               </section>
 
-              <section className="rounded-xl border border-hairline bg-paper overflow-hidden">
-                <div className="px-5 py-3 border-b border-hairline flex items-baseline justify-between">
-                  <h2 className="text-[13.5px] font-semibold text-ink">
-                    Recent Inter-Agent Handoffs
+              <section
+                aria-labelledby="attention-heading"
+                className="paper-sheet rounded-2xl overflow-hidden"
+              >
+                <div className="px-5 py-3.5 border-b border-hairline flex items-baseline justify-between">
+                  <h2 id="attention-heading" className="text-[13.5px] font-semibold text-ink">
+                    Attention Queue
                   </h2>
-                  {onRunMonitorTick && (
-                    <button
-                      type="button"
-                      onClick={() => void onRunMonitorTick()}
-                      disabled={monitorBusy}
-                      className="text-[11.5px] font-mono text-ink-muted hover:text-ink disabled:opacity-50"
-                    >
-                      {monitorBusy ? 'Checking…' : 'Check Stalls'}
-                    </button>
-                  )}
+                  <span className="text-[11px] font-mono tabular-nums text-ink-muted">
+                    {view.attention.length} open
+                  </span>
                 </div>
-                <div className="divide-y divide-hairline max-h-[380px] overflow-y-auto">
-                  {[...session.board].reverse().slice(0, 12).map((msg) => (
-                    <div key={msg.seq} className="px-5 py-3 space-y-1">
-                      <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenSubAgent(msg.author)}
-                            className="font-semibold text-ink hover:text-accent truncate"
-                          >
-                            {msg.author}
-                          </button>
-                          <span className="text-ink-faint">#{msg.channel}</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => onJumpToSeq(msg.seq)}
-                          className="text-accent hover:underline tabular-nums shrink-0"
-                        >
-                          #{msg.seq}
-                        </button>
-                      </div>
-                      <p className="text-[12px] text-ink-secondary line-clamp-2 leading-relaxed">
-                        {msg.text}
-                      </p>
+                <div className="divide-y divide-hairline">
+                  {view.attention.length === 0 ? (
+                    <div className="p-5 text-[12.5px] text-ink-muted flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-signal-done" aria-hidden="true" />
+                      <span>All active tracks nominal — no open flags.</span>
                     </div>
-                  ))}
+                  ) : (
+                    view.attention.map((item) => (
+                      <div
+                        key={item.id}
+                        className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2 text-[11px] font-mono">
+                            <AlertTriangle
+                              className={`w-3 h-3 shrink-0 ${ATT_SEVERITY_COLOR[item.severity]}`}
+                              aria-hidden="true"
+                            />
+                            <span className={`font-semibold ${ATT_SEVERITY_COLOR[item.severity]}`}>
+                              {item.severity} · {item.kind}
+                            </span>
+                          </div>
+                          <div className="text-[13px] font-medium text-ink">
+                            {item.short?.title || item.title}
+                          </div>
+                          <p className="text-[12px] text-ink-secondary">{item.why}</p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {item.actions.map((act, idx) => (
+                            <button
+                              key={`${item.id}-act-${idx}`}
+                              type="button"
+                              onClick={() => {
+                                if (act.type === 'board_post') {
+                                  onJumpToSeq(Number(act.target));
+                                } else if (act.type === 'open_conv') {
+                                  onOpenPieceByName(String(act.target));
+                                }
+                              }}
+                              className="btn-subtle inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg whitespace-nowrap shrink-0"
+                            >
+                              {act.label}
+                              <ArrowUpRight className="w-3 h-3 text-ink-muted" aria-hidden="true" />
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))
+                  )}
                 </div>
               </section>
             </div>
 
-            {/* Collapsible Narrator Overview Preferences */}
-            <section className="rounded-xl border border-hairline bg-paper overflow-hidden">
+            <section className="paper-sheet rounded-2xl overflow-hidden">
               <button
                 type="button"
                 aria-expanded={prefsOpen}
                 onClick={() => setPrefsOpen((v) => !v)}
-                className="w-full px-5 py-3 flex items-center justify-between gap-2 text-left hover:bg-desk/60 transition-colors"
+                className="w-full px-5 py-3.5 flex items-center justify-between gap-2 text-left hover:bg-desk/60 transition-colors"
               >
                 <span className="text-[13px] font-semibold text-ink">
                   Narrator Overview Preferences (prefs.md)
                 </span>
-                <span className="inline-flex items-center gap-2 text-[11.5px] font-mono text-ink-muted">
+                <span className="inline-flex items-center gap-2 text-[11px] font-mono text-ink-muted">
                   <span>
                     {session.prefs.length} rule{session.prefs.length === 1 ? '' : 's'}
                   </span>
@@ -812,7 +1291,7 @@ export const OverviewView = memo(function OverviewView({
                               type="checkbox"
                               checked={saveAsDefault}
                               onChange={(e) => setSaveAsDefault(e.target.checked)}
-                              className="rounded border-hairline-strong accent-[var(--c-accent)]"
+                              className="rounded border-hairline-strong accent-accent"
                             />
                             Apply as default across all councils
                           </label>
@@ -836,8 +1315,8 @@ export const OverviewView = memo(function OverviewView({
               </AnimatePresence>
             </section>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 });

@@ -224,7 +224,7 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
       className="flex-1 min-w-0 h-full overflow-y-auto px-4 sm:px-6 py-5 bg-desk"
     >
       <div className="max-w-[1280px] mx-auto paper-sheet rounded-2xl overflow-hidden flex flex-col">
-        {/* Matrix Header & Controls */}
+
         <div className="px-5 py-4 border-b border-hairline space-y-3 bg-paper">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 space-y-0.5">
@@ -288,7 +288,6 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
             </div>
           </div>
 
-          {/* Search Bar & Column Helper */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="relative flex-1 min-w-[220px] max-w-md">
               <Search
@@ -316,7 +315,6 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
             </div>
           </div>
 
-          {/* Crisp Animated Custom Column Creation Bar */}
           <AnimatePresence initial={false}>
             {showAddColumn && (
               <motion.form
@@ -407,7 +405,6 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
           )}
         </div>
 
-        {/* Structured Extraction Table with Sticky Header & Sticky Source Column */}
         <div className="overflow-auto max-h-[68vh]">
           {filteredRows.length === 0 ? (
             <div className="px-6 py-12 text-center space-y-2">
@@ -459,7 +456,7 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
                       data-testid={`matrix-row-${row.evidenceId}`}
                       className="group align-top hover:bg-desk/50 transition-colors"
                     >
-                      {/* Pinned Source Identification Cell */}
+
                       <td className="sticky left-0 z-10 bg-paper group-hover:bg-desk transition-colors py-3.5 pl-5 pr-4 border-r border-hairline sticky-col-shadow">
                         <div className="flex items-start gap-2.5">
                           <CitationBadge
@@ -521,7 +518,6 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
                         </div>
                       </td>
 
-                      {/* Extracted Data Cells */}
                       {activeMatrix.columns.map((col) => {
                         const cell: ExtractionMatrixCell = row.cells[col.id] ?? {
                           value: 'Not reported',

@@ -127,7 +127,6 @@ export const LeftRosterRail = memo(function LeftRosterRail({
           </span>
         </button>
 
-        {/* Inline Hover Micro-Action Strip */}
         <div className="pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 absolute right-2 top-2 flex items-center gap-1 bg-elevated border border-hairline-strong rounded-md px-1 py-0.5 shadow-sm">
           <button
             type="button"
@@ -171,7 +170,7 @@ export const LeftRosterRail = memo(function LeftRosterRail({
       transition={COUNCIL_MOTION.springDrawer}
       className="hidden md:flex shrink-0 bg-desk border-r border-hairline flex-col overflow-hidden select-none"
     >
-      {/* Rail Collapse Header */}
+
       <div className="h-11 px-2.5 border-b border-hairline flex items-center justify-between gap-2 shrink-0 bg-paper/60">
         {!collapsed && (
           <div className="min-w-0 flex items-center gap-2 pl-1">
@@ -198,7 +197,6 @@ export const LeftRosterRail = memo(function LeftRosterRail({
         </button>
       </div>
 
-      {/* Mini-Rail Mode */}
       {collapsed ? (
         <div className="flex-1 overflow-y-auto py-3 flex flex-col items-center gap-2">
           {allLivingPieces.map((member) => {
@@ -273,7 +271,7 @@ export const LeftRosterRail = memo(function LeftRosterRail({
           })}
         </div>
       ) : (
-        /* Expanded Tactile Rail Mode */
+
         <div className="flex-1 overflow-y-auto">
           {summaries && summaries.length > 1 && onSelectSession && (
             <div className="p-3.5 border-b border-hairline">
