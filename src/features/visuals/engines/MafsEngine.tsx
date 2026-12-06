@@ -165,8 +165,9 @@ export const MafsEngine: React.FC<VisualEngineProps<MafsVisualSpec>> = ({ spec }
             );
           })}
           {spec.points
-            .filter((p) => p.draggable)
-            .map((p, idx) => {
+            .map((p, idx) => ({ p, idx }))
+            .filter(({ p }) => p.draggable)
+            .map(({ p, idx }) => {
               const color = p.color || SWISS_PALETTE[(idx + 2) % SWISS_PALETTE.length];
               const coords = liveCoords[`pt-${idx}`] ?? [p.x, p.y];
               return (

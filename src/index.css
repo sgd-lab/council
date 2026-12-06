@@ -39,6 +39,7 @@
   --color-warn-border: var(--c-warn-border);
   --color-error-tint: var(--c-error-tint);
   --color-error-border: var(--c-error-border);
+  --color-backdrop: var(--c-backdrop);
 
   /* Legacy Semantic Aliases (bound to DESIGN.md tokens) */
   --color-cobalt: var(--c-accent);
@@ -95,6 +96,9 @@
   --c-shadow-sm: rgba(18, 23, 29, 0.04);
   --c-shadow-md: rgba(18, 23, 29, 0.08);
   --c-shadow-lg: rgba(18, 23, 29, 0.16);
+  --shadow-paper: 0 1px 2px var(--c-shadow-sm), 0 10px 26px -14px var(--c-shadow-md);
+  --shadow-elevated: 0 2px 6px var(--c-shadow-sm), 0 14px 32px -12px var(--c-shadow-md);
+  --shadow-popover: 0 4px 14px -2px var(--c-shadow-md), 0 20px 44px -12px var(--c-shadow-lg);
   color-scheme: light;
 }
 

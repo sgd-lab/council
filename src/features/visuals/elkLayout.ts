@@ -51,12 +51,14 @@ async function getElkWorkerInstance(): Promise<ElkInstance | null> {
   if (cachedElkInstance) return cachedElkInstance;
 
   try {
-    const elkApiMod = await import('elkjs/lib/elk-api.js');
-    const ELK = (elkApiMod.default ?? elkApiMod) as unknown as new (opts: {
+    const [{ default: elkApiDefault, ...elkApiRest }, { default: workerUrl }] = await Promise.all([
+      import('elkjs/lib/elk-api.js'),
+      import('elkjs/lib/elk-worker.min.js?url'),
+    ]);
+    const ELK = (elkApiDefault ?? elkApiRest) as unknown as new (opts: {
       workerFactory: () => Worker;
     }) => ElkInstance;
 
-    const workerUrl = new URL('elkjs/lib/elk-worker.min.js', import.meta.url);
     cachedElkInstance = new ELK({
       workerFactory: () => new Worker(workerUrl, { type: 'classic' }),
     });

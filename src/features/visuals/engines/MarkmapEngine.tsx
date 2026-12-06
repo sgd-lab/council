@@ -6,8 +6,7 @@ import 'katex/dist/katex.min.css';
 import { ChevronsDownUp, ChevronsUpDown, FileCode2, Maximize2 } from 'lucide-react';
 import type { MarkmapVisualSpec } from '../schemas';
 import type { VisualEngineProps } from '../registry';
-
-const SWISS_BRANCH_PALETTE = ['#111317', '#1D4ED8', '#0F766E', '#B45309', '#475569', '#6D28D9'];
+import { useVisualTheme } from '../visualTheme';
 
 interface MarkmapTreeNode {
   content: string;
@@ -54,6 +53,8 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const mmRef = useRef<Markmap | null>(null);
   const [selectedNote, setSelectedNote] = useState<{ heading: string; note: string } | null>(null);
+  const visualTheme = useVisualTheme();
+  const branchPalette = visualTheme.series;
 
   const transformer = useMemo(() => new Transformer(), []);
 
@@ -73,7 +74,7 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
       svgEl,
       {
         color: (node) =>
-          SWISS_BRANCH_PALETTE[(node.state?.depth ?? 0) % SWISS_BRANCH_PALETTE.length],
+          branchPalette[(node.state?.depth ?? 0) % branchPalette.length],
         paddingX: 16,
         spacingHorizontal: 72,
         spacingVertical: 8,
@@ -126,7 +127,7 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
       mm.destroy();
       mmRef.current = null;
     };
-  }, [parsedRoot, spec.initialExpandLevel, spec.notes]);
+  }, [parsedRoot, spec.initialExpandLevel, spec.notes, branchPalette]);
 
   const handleFit = useCallback(() => {
     void mmRef.current?.fit();
@@ -136,7 +137,8 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
     (level: number) => {
       const mm = mmRef.current;
       if (!mm) return;
-      const { root } = transformer.transform(spec.markdown);
+      const preRenderedMarkdown = renderInlineKatexInHtml(spec.markdown);
+      const { root } = transformer.transform(preRenderedMarkdown);
       hydrateKatexRecursive(root as MarkmapTreeNode);
       setFoldRecursive(root as MarkmapTreeNode, 0, level);
       void mm.setData(root);

@@ -3,8 +3,7 @@ import functionPlot, { type FunctionPlotDatum, type FunctionPlotOptions } from '
 import { RotateCcw } from 'lucide-react';
 import type { VisualEngineProps } from '../registry';
 import type { FunctionPlotVisualSpec } from '../schemas';
-
-const SWISS_PALETTE = ['#111317', '#1D4ED8', '#0F766E', '#B45309', '#6D28D9', '#BE123C'];
+import { useVisualTheme } from '../visualTheme';
 
 export const FunctionPlotEngine: React.FC<VisualEngineProps<FunctionPlotVisualSpec>> = ({
   spec,
@@ -12,6 +11,8 @@ export const FunctionPlotEngine: React.FC<VisualEngineProps<FunctionPlotVisualSp
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [resetNonce, setResetNonce] = useState(0);
   const [renderError, setRenderError] = useState<string | null>(null);
+  const visualTheme = useVisualTheme();
+  const palette = visualTheme.series;
 
   const height = spec.height ?? 340;
 
@@ -27,7 +28,7 @@ export const FunctionPlotEngine: React.FC<VisualEngineProps<FunctionPlotVisualSp
       try {
         el.innerHTML = '';
         const mappedData: FunctionPlotDatum[] = spec.data.map((item, idx) => {
-          const color = item.color || SWISS_PALETTE[idx % SWISS_PALETTE.length];
+          const color = item.color || palette[idx % palette.length];
           const datum: FunctionPlotDatum = {
             fnType: item.fnType,
             color,
@@ -100,7 +101,7 @@ export const FunctionPlotEngine: React.FC<VisualEngineProps<FunctionPlotVisualSp
       observer.disconnect();
       el.innerHTML = '';
     };
-  }, [spec, height, resetNonce]);
+  }, [spec, height, resetNonce, palette]);
 
   return (
     <div className="flex flex-col bg-paper">
@@ -108,7 +109,7 @@ export const FunctionPlotEngine: React.FC<VisualEngineProps<FunctionPlotVisualSp
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-desk px-4 py-2">
         <div className="flex flex-wrap items-center gap-3">
           {spec.data.map((item, idx) => {
-            const color = item.color || SWISS_PALETTE[idx % SWISS_PALETTE.length];
+            const color = item.color || palette[idx % palette.length];
             const formula =
               item.label ||
               (item.fnType === 'parametric'
