@@ -64,6 +64,8 @@ import {
   saveVisibleModelPreferences,
 } from './server/modelCatalog';
 import { isSafeExternalUrl, isValidPublicDomain } from './src/council/protocol';
+import { installCoarenaResilientFetch } from './server/coarenaFetchInterceptor';
+import { routedContinueChatResearch, routedStartChatResearch } from './server/councilRouter';
 
 const PORT = Number(process.env.PORT) || 3000;
 const faviconCache = new Map<string, { buf: Buffer; contentType: string; fetchedAt: number }>();
@@ -78,6 +80,7 @@ const ALLOWED_MEDIA_MIME = new Set([
 ]);
 
 async function startServer() {
+  installCoarenaResilientFetch();
   initCouncilEngine();
   // Warm live Gemini model catalog asynchronously on startup without blocking boot
   void refreshLiveModelCatalog(false).catch(() => {});
@@ -379,7 +382,7 @@ async function startServer() {
         res.status(400).json({ error: 'Please enter a topic or research prompt.' });
         return;
       }
-      const session = startChatResearchCouncil({
+      const session = routedStartChatResearch({
         prompt,
         model,
         thinkingLevel,
@@ -630,7 +633,7 @@ async function startServer() {
       const researchMode = req.body?.researchMode
         ? (String(req.body.researchMode).toLowerCase() as 'fast' | 'deep')
         : undefined;
-      const updated = continueChatResearch(session, {
+      const updated = routedContinueChatResearch(session, {
         prompt,
         model,
         thinkingLevel,
