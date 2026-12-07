@@ -2,11 +2,14 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { EvidenceRecord } from './types';
 import {
+  buildAuditManifest,
   buildFallbackExtractionMatrix,
   convertInlineMarkdownToLaTeX,
+  exportAuditProofBundleHtml,
   exportEvidenceToBibTeX,
   exportExtractionMatrixToCsv,
   exportReportToLaTeX,
+  exportReportToTypst,
   generateBibTeXKey,
   normalizeExtractionMatrix,
 } from './scholarlyExport';
@@ -206,5 +209,153 @@ describe('scholarlyExport (Method 3: BibTeX, LaTeX, CSV & Extraction Matrix)', (
     assert.equal(fallback.rows.length, 2);
     assert.equal(fallback.columns.length, 4);
     assert.ok(fallback.rows[0].cells.primary_metric.value.includes('12 mS/cm'));
+  });
+
+  it('emits LaTeX enumerate environments for ordered lists without dropping items', () => {
+    const tex = exportReportToLaTeX({
+      title: 'Ordered Lists Study',
+      evidence: SAMPLE_EVIDENCE,
+      report: {
+        title: 'Ordered Lists Study',
+        revision: 1,
+        updatedAt: '2026-12-01T10:05:00Z',
+        wordCount: 35,
+        markdown: [
+          '# Ordered Lists Study',
+          '',
+          '## 01. Protocol Steps',
+          '1. Synthesize sulfide powder [ev-1].',
+          '2. Calender solid separator membrane.',
+          '3. Measure impedance at 25C.',
+          '',
+          '- Control bullet A',
+          '- Control bullet B',
+        ].join('\n'),
+      },
+    });
+
+    assert.ok(tex.includes('\\begin{enumerate}'));
+    assert.ok(tex.includes('\\item Synthesize sulfide powder \\cite{wu2020'));
+    assert.ok(tex.includes('\\item Calender solid separator membrane.'));
+    assert.ok(tex.includes('\\item Measure impedance at 25C.'));
+    assert.ok(tex.includes('\\end{enumerate}'));
+    assert.ok(tex.includes('\\begin{itemize}'));
+    assert.ok(tex.includes('\\item Control bullet A'));
+    assert.ok(tex.includes('\\end{itemize}'));
+  });
+
+  it('emits typed BibTeX entries, Typst with inline SVG figures, and SHA-256 Audit Proof Bundle', () => {
+    const typedEvidence: EvidenceRecord[] = [
+      ...SAMPLE_EVIDENCE,
+      {
+        id: 'ev-4',
+        provider: 'openalex',
+        query: 'conference',
+        title: 'Graph Transformers for Grid Queues',
+        url: 'https://proceedings.neurips.cc/paper/2025',
+        retrievedBy: 'scout-1',
+        retrievedAt: '2026-12-01T10:03:00Z',
+        rawSnippet: 'Evaluated at NeurIPS.',
+        extractedFacts: [],
+        authors: ['Jane Doe'],
+        venue: 'Proceedings of NeurIPS Conference',
+        publicationYear: 2025,
+        epistemicTier: 1,
+      },
+      {
+        id: 'ev-5',
+        provider: 'google_search',
+        query: 'book',
+        title: 'Handbook of Grid Engineering',
+        url: 'https://mitpress.mit.edu/grid',
+        retrievedBy: 'scout-1',
+        retrievedAt: '2026-12-01T10:04:00Z',
+        rawSnippet: 'Published by MIT Press.',
+        extractedFacts: [],
+        authors: ['John Smith'],
+        venue: 'MIT Press',
+        publicationYear: 2023,
+        epistemicTier: 2,
+      },
+    ];
+
+    const { bibtex } = exportEvidenceToBibTeX(typedEvidence);
+    assert.match(bibtex, /@article\{/);
+    assert.match(bibtex, /@inproceedings\{/);
+    assert.match(bibtex, /@book\{/);
+    assert.match(bibtex, /@techreport\{/);
+
+    const session = {
+      id: 'council-phase2-test',
+      title: 'Battery & Grid Synthesis',
+      defaultModel: 'gemini-4-neon',
+      evidence: typedEvidence,
+      citations: [
+        {
+          id: 'chk-1',
+          sectionSlug: 'findings',
+          claimText: 'Sulfide electrolytes reach 12 mS/cm ionic conductivity.',
+          evidenceId: 'ev-1',
+          verdict: 'verified' as const,
+          auditor: 'auditor-1',
+          auditorNote: 'Exact match with snippet.',
+          checkedAt: '2026-12-06T12:00:00Z',
+        },
+        {
+          id: 'chk-2',
+          sectionSlug: 'findings',
+          claimText: 'Scaling exponent depends solely on batch size.',
+          evidenceId: 'ev-2',
+          verdict: 'partially_supported' as const,
+          auditor: 'auditor-1',
+          auditorNote: 'Source states manifold dimension, not batch size.',
+          checkedAt: '2026-12-06T12:01:00Z',
+        },
+      ],
+      report: {
+        title: 'Battery & Grid Synthesis',
+        revision: 3,
+        updatedAt: '2026-12-06T12:05:00Z',
+        wordCount: 60,
+        markdown: [
+          '# Battery & Grid Synthesis',
+          '',
+          '## 01. Findings',
+          'Sulfide cells reach 12 mS/cm [ev-1] while scaling follows power laws [ev-2] and grid queues grow [ev-4].',
+          '',
+          '```council-visual',
+          '{"kind":"echarts","title":"Conductivity Comparison","tabularData":{"columns":["Material","mS/cm"],"rows":[["Sulfide",12],["Oxide",1]]}}',
+          '```',
+        ].join('\n'),
+      },
+    };
+
+    const tex = exportReportToLaTeX(session, 'ieee');
+    assert.ok(tex.includes('\\bibliographystyle{IEEEtran}'));
+    assert.ok(tex.includes('\\bibliography{references}'));
+    assert.ok(tex.includes('\\includesvg'));
+    assert.ok(!tex.includes('Interactive figure available in digital dossier'));
+
+    const typst = exportReportToTypst(session, 'ieee');
+    assert.ok(typst.includes('#set page('));
+    assert.ok(typst.includes('[1]'));
+    assert.ok(typst.includes('#figure('));
+    assert.ok(typst.includes('image.decode('));
+    assert.ok(typst.includes('#heading(numbering: none)[References]'));
+
+    const manifest = buildAuditManifest(session);
+    assert.equal(manifest.version, '2.0');
+    assert.equal(manifest.reportSha256.length, 64);
+    assert.equal(manifest.summary.verified, 1);
+    assert.equal(manifest.summary.partiallySupported, 1);
+    // ev-4 is cited in markdown with no CitationCheck, so it must appear as unaudited
+    assert.equal(manifest.summary.unaudited, 1);
+    assert.equal(manifest.summary.totalClaims, 3);
+
+    const html = exportAuditProofBundleHtml(session, 'apa');
+    assert.ok(html.startsWith('<!DOCTYPE html>'));
+    assert.ok(html.includes('council-audit-manifest'));
+    assert.ok(html.includes('Partially Supported'));
+    assert.ok(html.includes(manifest.reportSha256.slice(0, 16)));
   });
 });

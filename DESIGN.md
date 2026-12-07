@@ -1,7 +1,7 @@
 ---
-version: "DESIGN.md Pro — Council Edition 1.0"
-name: "/council — Tactile Research Instrument"
-description: "A kinetic, editorial-grade research studio where warm archival paper (or obsidian telemetry in dark mode), deep slate-navy ink, tactile spring physics, and living chess-piece micro-interactions turn multi-agent research into an unmistakable, joyful instrument — zero early-2026 neon slop, zero late-2026 sterile wireframe slop."
+version: "DESIGN.md Pro — Council Edition 2.0"
+name: "Council — Tactile Research Instrument"
+description: "A kinetic, editorial-grade research studio where warm archival paper (or obsidian telemetry in dark mode), deep slate-navy ink, tactile spring physics, and the architectural Quorum Seal turn multi-agent research into an unmistakable, joyful instrument — zero early-2026 neon slop, zero late-2026 sterile wireframe slop."
 
 colors:
   light:

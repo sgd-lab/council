@@ -2,17 +2,9 @@ import { useContext, useMemo, useState } from 'react';
 import { Node, mergeAttributes } from '@tiptap/core';
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
 import { ExternalLink } from 'lucide-react';
-import {
-  parseCouncilChartSpec,
-  parseCouncilDiagramSpec,
-  parseCouncilFigureSpec,
-} from '../council/visualBlocks';
 import { extractCitationOrdinal, extractSourceLabel } from '../council/markdownBridge';
 import { isSafeExternalUrl } from '../council/protocol';
-import {
-  adaptLegacyChartToECharts,
-  adaptLegacyDiagramToReactFlow,
-} from '../features/visuals/schemas';
+import { parseCouncilFigureSpec } from '../features/visuals/schemas';
 import { VisualRenderer } from '../features/visuals/VisualRenderer';
 import { EvidenceRegistryContext } from './EvidenceCitationExtension';
 import { SiteLogo } from './SiteLogo';
@@ -34,50 +26,6 @@ function CouncilVisualNodeView({ node, updateAttributes }: NodeViewProps) {
           updateAttributes({ spec: repairedJson });
         }}
       />
-    </NodeViewWrapper>
-  );
-}
-
-function CouncilChartNodeView({ node }: NodeViewProps) {
-  const rawSpec = String(node.attrs?.spec ?? '');
-  const adapted = useMemo(() => {
-    const parsed = parseCouncilChartSpec(rawSpec);
-    return parsed.spec ? adaptLegacyChartToECharts(parsed.spec) : null;
-  }, [rawSpec]);
-
-  if (!adapted) return null;
-
-  return (
-    <NodeViewWrapper
-      as="figure"
-      data-visual-block="council-chart"
-      contentEditable={false}
-      onMouseDown={(e: { stopPropagation: () => void }) => e.stopPropagation()}
-      className="my-7 select-none not-prose"
-    >
-      <VisualRenderer spec={adapted} />
-    </NodeViewWrapper>
-  );
-}
-
-function CouncilDiagramNodeView({ node }: NodeViewProps) {
-  const rawSpec = String(node.attrs?.spec ?? '');
-  const adapted = useMemo(() => {
-    const parsed = parseCouncilDiagramSpec(rawSpec);
-    return parsed.spec ? adaptLegacyDiagramToReactFlow(parsed.spec) : null;
-  }, [rawSpec]);
-
-  if (!adapted) return null;
-
-  return (
-    <NodeViewWrapper
-      as="figure"
-      data-visual-block="council-diagram"
-      contentEditable={false}
-      onMouseDown={(e: { stopPropagation: () => void }) => e.stopPropagation()}
-      className="my-7 select-none not-prose"
-    >
-      <VisualRenderer spec={adapted} />
     </NodeViewWrapper>
   );
 }
@@ -175,66 +123,6 @@ export const CouncilVisualExtension = Node.create({
 
   addNodeView() {
     return ReactNodeViewRenderer(CouncilVisualNodeView);
-  },
-});
-
-export const CouncilChartExtension = Node.create({
-  name: 'councilChart',
-  group: 'block',
-  atom: true,
-  selectable: true,
-  draggable: false,
-
-  addAttributes() {
-    return {
-      spec: {
-        default: '',
-        parseHTML: (el) => el.getAttribute('data-spec') || '',
-        renderHTML: (attrs) => ({ 'data-spec': attrs.spec }),
-      },
-    };
-  },
-
-  parseHTML() {
-    return [{ tag: 'div[data-type="council-chart"]' }];
-  },
-
-  renderHTML({ HTMLAttributes }) {
-    return ['div', mergeAttributes(HTMLAttributes, { 'data-type': 'council-chart' })];
-  },
-
-  addNodeView() {
-    return ReactNodeViewRenderer(CouncilChartNodeView);
-  },
-});
-
-export const CouncilDiagramExtension = Node.create({
-  name: 'councilDiagram',
-  group: 'block',
-  atom: true,
-  selectable: true,
-  draggable: false,
-
-  addAttributes() {
-    return {
-      spec: {
-        default: '',
-        parseHTML: (el) => el.getAttribute('data-spec') || '',
-        renderHTML: (attrs) => ({ 'data-spec': attrs.spec }),
-      },
-    };
-  },
-
-  parseHTML() {
-    return [{ tag: 'div[data-type="council-diagram"]' }];
-  },
-
-  renderHTML({ HTMLAttributes }) {
-    return ['div', mergeAttributes(HTMLAttributes, { 'data-type': 'council-diagram' })];
-  },
-
-  addNodeView() {
-    return ReactNodeViewRenderer(CouncilDiagramNodeView);
   },
 });
 

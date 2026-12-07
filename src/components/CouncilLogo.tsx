@@ -5,34 +5,52 @@ interface CouncilLogoProps {
   className?: string;
 }
 
+/**
+ * The Quorum Seal / Tri-Arc C — an architectural 32×32 geometric emblem.
+ * Three precision faceted council arcs in a 270° open C formation convene
+ * around a central keystone diamond, breathing directly on the canvas.
+ */
 export const CouncilLogo: React.FC<CouncilLogoProps> = memo(({ compact = false, className = '' }) => (
   <div
-    className={`group inline-flex items-center gap-2.5 select-none whitespace-nowrap shrink-0 ${className}`}
-    aria-label="/council Research Workspace"
+    className={`group inline-flex items-center gap-2 select-none whitespace-nowrap shrink-0 ${className}`}
+    aria-label="Council Research Studio"
   >
-    <span
-      className="relative flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[6px] bg-ink text-paper shadow-sm transition-transform duration-150 group-hover:scale-[1.03]"
+    <svg
+      width={compact ? 24 : 25}
+      height={compact ? 24 : 25}
+      viewBox="0 0 32 32"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      className="block shrink-0"
       aria-hidden="true"
     >
-      <svg
-        width="17"
-        height="17"
-        viewBox="0 0 20 20"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-        className="block"
-      >
-        <path d="M4.25 14.75H15.75V16.25H4.25V14.75Z" fill="currentColor" fillOpacity="0.92" />
-        <path d="M5.25 13.25L4 6.5L7.65 9.1L10 4.5L12.35 9.1L16 6.5L14.75 13.25H5.25Z" fill="currentColor" />
-        <path d="M9.15 11.75L10.85 8.15H11.65L9.95 11.75H9.15Z" fill="var(--c-ink)" />
-        <rect x="9.1" y="2.2" width="1.8" height="1.8" rx="0.4" fill="var(--c-signal-active)" />
-      </svg>
-    </span>
+      {/* Top council arc (238° → 318°) */}
+      <path
+        d="M8.58 4.13A14 14 0 0 1 26.40 6.63L22.84 9.84A9.2 9.2 0 0 0 11.12 8.20Z"
+        fill="var(--c-ink)"
+      />
+      {/* Left spine arc (140° → 220°) */}
+      <path
+        d="M5.28 25.00A14 14 0 0 1 5.28 7.00L8.95 10.09A9.2 9.2 0 0 0 8.95 21.91Z"
+        fill="var(--c-ink)"
+      />
+      {/* Bottom accent arc (42° → 122°) */}
+      <path
+        d="M26.40 25.37A14 14 0 0 1 8.58 27.87L11.12 23.80A9.2 9.2 0 0 0 22.84 22.16Z"
+        fill="var(--c-accent)"
+      />
+      {/* Central evidence keystone diamond */}
+      <path
+        d="M16 11.4L20.6 16L16 20.6L11.4 16Z"
+        fill="var(--c-signal-active)"
+        className="origin-center transition-transform duration-300 ease-out group-hover:rotate-90"
+        style={{ transformBox: 'view-box' }}
+      />
+    </svg>
 
     {!compact && (
-      <span className="inline-flex items-baseline gap-[1px] font-editorial text-[19px] leading-none tracking-[-0.03em] text-ink">
-        <span className="font-mono text-[15px] font-normal text-ink-faint mr-[1.5px]">/</span>
-        <span className="font-semibold">council</span>
+      <span className="font-editorial font-semibold tracking-[-0.035em] text-[18.5px] leading-none text-ink">
+        Council
       </span>
     )}
   </div>

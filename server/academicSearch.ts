@@ -10,7 +10,10 @@ import {
 } from '../src/council/academicGraph';
 import type { EvidenceRecord } from '../src/council/types';
 
-const POLITE_USER_AGENT = 'CouncilDeepResearch/3.0 (mailto:research@council.local)';
+export function getPoliteUserAgent(): string {
+  const email = process.env.COUNCIL_CONTACT_EMAIL?.trim();
+  return email ? `CouncilDeepResearch/3.0 (mailto:${email})` : 'CouncilDeepResearch/3.0';
+}
 
 async function fetchJsonWithTimeout<T>(
   url: string,
@@ -28,7 +31,7 @@ async function fetchJsonWithTimeout<T>(
       method: 'GET',
       signal: controller.signal,
       headers: {
-        'User-Agent': POLITE_USER_AGENT,
+        'User-Agent': getPoliteUserAgent(),
         Accept: 'application/json',
         ...headers,
       },
@@ -59,7 +62,7 @@ async function fetchTextWithTimeout(
       method: 'GET',
       signal: controller.signal,
       headers: {
-        'User-Agent': POLITE_USER_AGENT,
+        'User-Agent': getPoliteUserAgent(),
         Accept: accept,
       },
     });
@@ -559,4 +562,483 @@ export async function verifyEvidenceDoisViaCrossref(
   );
 
   return { checked, retractedFound };
+}
+
+// ── Open-Access Full-Text Resolvers (Unpaywall, EuropePMC JATS XML, Semantic Scholar, arXiv, OpenAlex) ──
+
+export interface ResolvedAcademicMetadata {
+  title?: string;
+  authors?: string[];
+  year?: number;
+  venue?: string;
+  abstract?: string;
+  doi?: string;
+  arxivId?: string;
+  pmid?: string;
+  pmcid?: string;
+  landingUrl?: string;
+}
+
+export interface OpenAccessFullTextResolution {
+  source: 'arxiv' | 'europepmc' | 'unpaywall' | 'semanticscholar' | 'openalex' | 'direct';
+  pdfUrl?: string;
+  htmlUrl?: string;
+  landingUrl?: string;
+  jatsXml?: string;
+  fullTextMarkdown?: string;
+  metadata?: ResolvedAcademicMetadata;
+}
+
+export function normalizeArxivId(raw: string | undefined | null): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  const urlMatch = trimmed.match(/arxiv\.org\/(?:abs|pdf|html)\/([^\s?#]+?)(?:\.pdf)?$/i);
+  const candidate = (urlMatch ? urlMatch[1] : trimmed).replace(/^arxiv:\s*/i, '').trim();
+  if (/^\d{4}\.\d{4,5}(?:v\d+)?$/i.test(candidate) || /^[a-z-]+\/\d{7}(?:v\d+)?$/i.test(candidate)) {
+    return candidate;
+  }
+  return undefined;
+}
+
+export function resolveArxivFullTextUrls(arxivId: string): {
+  arxivId: string;
+  pdfUrl: string;
+  htmlUrl: string;
+  absUrl: string;
+} {
+  const cleanId = normalizeArxivId(arxivId) ?? arxivId.replace(/^arxiv:\s*/i, '').trim();
+  return {
+    arxivId: cleanId,
+    pdfUrl: `https://arxiv.org/pdf/${encodeURIComponent(cleanId)}.pdf`,
+    htmlUrl: `https://arxiv.org/html/${encodeURIComponent(cleanId)}`,
+    absUrl: `https://arxiv.org/abs/${encodeURIComponent(cleanId)}`,
+  };
+}
+
+export async function fetchArxivMetadataById(
+  arxivId: string,
+  signal?: AbortSignal,
+): Promise<ResolvedAcademicMetadata | null> {
+  const cleanId = normalizeArxivId(arxivId);
+  if (!cleanId) return null;
+  const xml = await fetchTextWithTimeout(
+    `https://export.arxiv.org/api/query?id_list=${encodeURIComponent(cleanId)}`,
+    9_000,
+    signal,
+  );
+  if (!xml) return null;
+  const papers = parseArxivAtomXml(xml, 1);
+  const paper = papers[0];
+  if (!paper) return null;
+  return {
+    title: paper.title,
+    authors: paper.authors,
+    year: paper.publicationYear,
+    venue: paper.venue ?? 'arXiv',
+    abstract: paper.abstract,
+    doi: paper.doi,
+    arxivId: cleanId,
+    landingUrl: `https://arxiv.org/abs/${cleanId}`,
+  };
+}
+
+export async function resolveUnpaywallOpenAccess(
+  doi: string,
+  signal?: AbortSignal,
+): Promise<{
+  pdfUrl?: string;
+  landingUrl?: string;
+  isOa: boolean;
+  metadata?: ResolvedAcademicMetadata;
+} | null> {
+  const cleanDoi = normalizeDoi(doi);
+  if (!cleanDoi) return null;
+  const email = process.env.COUNCIL_CONTACT_EMAIL?.trim() || 'unpaywall@council-research.org';
+  const data = await fetchJsonWithTimeout<{
+    is_oa?: boolean;
+    title?: string;
+    year?: number;
+    journal_name?: string;
+    doi_url?: string;
+    z_authors?: Array<{ given?: string; family?: string; name?: string }>;
+    best_oa_location?: { url_for_pdf?: string | null; url?: string | null; url_for_landing_page?: string | null } | null;
+    oa_locations?: Array<{ url_for_pdf?: string | null; url?: string | null }>;
+  }>(
+    `https://api.unpaywall.org/v2/${encodeURIComponent(cleanDoi)}?email=${encodeURIComponent(email)}`,
+    8_500,
+    signal,
+  );
+  if (!data) return null;
+
+  const pdfUrl =
+    data.best_oa_location?.url_for_pdf ||
+    (data.oa_locations ?? []).find((loc) => Boolean(loc.url_for_pdf))?.url_for_pdf ||
+    undefined;
+  const landingUrl =
+    data.best_oa_location?.url_for_landing_page ||
+    data.best_oa_location?.url ||
+    data.doi_url ||
+    `https://doi.org/${cleanDoi}`;
+
+  const authors = (data.z_authors ?? [])
+    .map((a) => (a.name ? a.name : `${a.given ?? ''} ${a.family ?? ''}`).trim())
+    .filter(Boolean)
+    .slice(0, 12);
+
+  return {
+    pdfUrl: pdfUrl && /^https?:\/\//i.test(pdfUrl) ? pdfUrl : undefined,
+    landingUrl,
+    isOa: Boolean(data.is_oa),
+    metadata: {
+      title: data.title?.trim(),
+      authors: authors.length > 0 ? authors : undefined,
+      year: typeof data.year === 'number' ? data.year : undefined,
+      venue: data.journal_name?.trim() || undefined,
+      doi: cleanDoi,
+      landingUrl,
+    },
+  };
+}
+
+export function parseJatsXmlToMarkdown(jatsXml: string): {
+  title?: string;
+  abstract?: string;
+  markdown: string;
+} {
+  const decodeEntities = (s: string) =>
+    s
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&nbsp;/g, ' ');
+
+  const stripTags = (s: string) =>
+    decodeEntities(s.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+
+  const titleMatch = jatsXml.match(/<article-title\b[^>]*>([\s\S]*?)<\/article-title>/i);
+  const title = titleMatch ? stripTags(titleMatch[1]) : undefined;
+
+  const absMatch = jatsXml.match(/<abstract\b[^>]*>([\s\S]*?)<\/abstract>/i);
+  const abstract = absMatch ? stripTags(absMatch[1]) : undefined;
+
+  const bodyMatch = jatsXml.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+  const bodyXml = bodyMatch ? bodyMatch[1] : '';
+
+  const sections: string[] = [];
+  if (title) sections.push(`# ${title}`);
+  if (abstract) sections.push(`## Abstract\n\n${abstract}`);
+
+  if (bodyXml) {
+    const secMatches = Array.from(bodyXml.matchAll(/<sec\b[^>]*>([\s\S]*?)<\/sec>/gi));
+    if (secMatches.length > 0) {
+      for (const sm of secMatches) {
+        const inner = sm[1];
+        const secTitleMatch = inner.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+        const secTitle = secTitleMatch ? stripTags(secTitleMatch[1]) : '';
+        const paragraphs = Array.from(inner.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi))
+          .map((pm) => stripTags(pm[1]))
+          .filter((p) => p.length > 10);
+        if (paragraphs.length > 0) {
+          sections.push(`${secTitle ? `## ${secTitle}\n\n` : ''}${paragraphs.join('\n\n')}`);
+        }
+      }
+    } else {
+      const paragraphs = Array.from(bodyXml.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi))
+        .map((pm) => stripTags(pm[1]))
+        .filter((p) => p.length > 10);
+      if (paragraphs.length > 0) {
+        sections.push(paragraphs.join('\n\n'));
+      }
+    }
+  }
+
+  return {
+    title,
+    abstract,
+    markdown: sections.join('\n\n').trim(),
+  };
+}
+
+export async function fetchEuropePmcFullTextXml(
+  params: { doi?: string; pmid?: string; pmcid?: string },
+  signal?: AbortSignal,
+): Promise<{
+  pmcid: string;
+  jatsXml: string;
+  markdown: string;
+  metadata?: ResolvedAcademicMetadata;
+} | null> {
+  let pmcid = params.pmcid?.trim().toUpperCase();
+  let meta: ResolvedAcademicMetadata | undefined;
+
+  if (!pmcid) {
+    const query = params.pmid
+      ? `EXT_ID:${params.pmid.trim()} AND SRC:MED`
+      : params.doi
+        ? `DOI:"${normalizeDoi(params.doi) ?? params.doi.trim()}"`
+        : '';
+    if (!query) return null;
+
+    const searchData = await fetchJsonWithTimeout<{
+      resultList?: {
+        result?: Array<{
+          pmcid?: string;
+          pmid?: string;
+          doi?: string;
+          title?: string;
+          authorString?: string;
+          pubYear?: string;
+          journalTitle?: string;
+          isOpenAccess?: string;
+          abstractText?: string;
+        }>;
+      };
+    }>(
+      `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(query)}&format=json&resultType=core&pageSize=1`,
+      8_500,
+      signal,
+    );
+
+    const hit = searchData?.resultList?.result?.[0];
+    if (!hit) return null;
+    meta = {
+      title: hit.title?.replace(/<[^>]+>/g, '').trim(),
+      authors: hit.authorString
+        ? hit.authorString.split(/,\s*/).map((a) => a.trim()).filter(Boolean).slice(0, 12)
+        : undefined,
+      year: hit.pubYear ? Number(hit.pubYear) || undefined : undefined,
+      venue: hit.journalTitle?.trim(),
+      abstract: hit.abstractText?.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+      doi: normalizeDoi(hit.doi) ?? params.doi,
+      pmid: hit.pmid ?? params.pmid,
+      pmcid: hit.pmcid,
+      landingUrl: hit.pmcid
+        ? `https://europepmc.org/article/PMC/${hit.pmcid.replace(/^PMC/i, '')}`
+        : hit.pmid
+          ? `https://pubmed.ncbi.nlm.nih.gov/${hit.pmid}/`
+          : undefined,
+    };
+    if (!hit.pmcid) return null;
+    pmcid = hit.pmcid.toUpperCase();
+  }
+
+  const normalizedPmcid = pmcid.startsWith('PMC') ? pmcid : `PMC${pmcid}`;
+  const jatsXml = await fetchTextWithTimeout(
+    `https://www.ebi.ac.uk/europepmc/webservices/rest/${encodeURIComponent(normalizedPmcid)}/fullTextXML`,
+    10_000,
+    signal,
+    'application/xml,text/xml',
+  );
+  if (!jatsXml || !/<article\b/i.test(jatsXml)) return null;
+
+  const parsed = parseJatsXmlToMarkdown(jatsXml);
+  if (parsed.markdown.length < 100) return null;
+
+  return {
+    pmcid: normalizedPmcid,
+    jatsXml,
+    markdown: parsed.markdown,
+    metadata: {
+      ...meta,
+      title: meta?.title || parsed.title,
+      abstract: meta?.abstract || parsed.abstract,
+      pmcid: normalizedPmcid,
+    },
+  };
+}
+
+export async function resolveSemanticScholarPaper(
+  identifier: string,
+  signal?: AbortSignal,
+): Promise<{
+  pdfUrl?: string;
+  landingUrl?: string;
+  metadata: ResolvedAcademicMetadata;
+} | null> {
+  const cleanId = identifier.trim();
+  if (!cleanId) return null;
+  const fields = 'title,abstract,year,venue,authors,externalIds,openAccessPdf,url';
+  const headers: Record<string, string> = {};
+  if (process.env.SEMANTIC_SCHOLAR_API_KEY?.trim()) {
+    headers['x-api-key'] = process.env.SEMANTIC_SCHOLAR_API_KEY.trim();
+  }
+  const data = await fetchJsonWithTimeout<{
+    title?: string;
+    abstract?: string;
+    year?: number;
+    venue?: string;
+    url?: string;
+    authors?: Array<{ name?: string }>;
+    externalIds?: { DOI?: string; ArXiv?: string; PubMed?: string; PubMedCentral?: string };
+    openAccessPdf?: { url?: string | null } | null;
+  }>(
+    `https://api.semanticscholar.org/graph/v1/paper/${encodeURIComponent(cleanId)}?fields=${fields}`,
+    8_500,
+    signal,
+    headers,
+  );
+  if (!data || !data.title) return null;
+
+  const pdfUrl =
+    data.openAccessPdf?.url && /^https?:\/\//i.test(data.openAccessPdf.url)
+      ? data.openAccessPdf.url
+      : undefined;
+
+  return {
+    pdfUrl,
+    landingUrl: data.url,
+    metadata: {
+      title: data.title.trim(),
+      authors: (data.authors ?? [])
+        .map((a) => a.name?.trim())
+        .filter((n): n is string => Boolean(n))
+        .slice(0, 12),
+      year: typeof data.year === 'number' ? data.year : undefined,
+      venue: data.venue?.trim() || undefined,
+      abstract: data.abstract?.trim() || undefined,
+      doi: normalizeDoi(data.externalIds?.DOI),
+      arxivId: normalizeArxivId(data.externalIds?.ArXiv),
+      pmid: data.externalIds?.PubMed,
+      pmcid: data.externalIds?.PubMedCentral,
+      landingUrl: data.url,
+    },
+  };
+}
+
+export async function resolveOpenAccessFullText(
+  params: { doi?: string; arxivId?: string; pmid?: string; url?: string },
+  signal?: AbortSignal,
+): Promise<OpenAccessFullTextResolution | null> {
+  const cleanDoi = normalizeDoi(params.doi);
+  const cleanArxiv = normalizeArxivId(params.arxivId);
+  const cleanPmid = params.pmid?.replace(/^pmid:\s*/i, '').trim();
+
+  // 1. arXiv direct OA PDF/HTML
+  if (cleanArxiv) {
+    const urls = resolveArxivFullTextUrls(cleanArxiv);
+    const meta = await fetchArxivMetadataById(cleanArxiv, signal);
+    return {
+      source: 'arxiv',
+      pdfUrl: urls.pdfUrl,
+      htmlUrl: urls.htmlUrl,
+      landingUrl: urls.absUrl,
+      metadata: meta ?? { arxivId: cleanArxiv, landingUrl: urls.absUrl },
+    };
+  }
+
+  // 2. EuropePMC full-text JATS XML (clean structured full text for biomedical/life-science OA)
+  if (cleanPmid || cleanDoi) {
+    const epmc = await fetchEuropePmcFullTextXml(
+      { doi: cleanDoi, pmid: cleanPmid },
+      signal,
+    );
+    if (epmc) {
+      return {
+        source: 'europepmc',
+        jatsXml: epmc.jatsXml,
+        fullTextMarkdown: epmc.markdown,
+        landingUrl: epmc.metadata?.landingUrl,
+        metadata: epmc.metadata,
+      };
+    }
+  }
+
+  // 3. Unpaywall OA PDF lookup by DOI
+  let mergedMeta: ResolvedAcademicMetadata = {
+    doi: cleanDoi,
+    pmid: cleanPmid,
+  };
+  if (cleanDoi) {
+    const upw = await resolveUnpaywallOpenAccess(cleanDoi, signal);
+    if (upw?.metadata) {
+      mergedMeta = { ...mergedMeta, ...upw.metadata };
+    }
+    if (upw?.pdfUrl) {
+      return {
+        source: 'unpaywall',
+        pdfUrl: upw.pdfUrl,
+        landingUrl: upw.landingUrl,
+        metadata: mergedMeta,
+      };
+    }
+  }
+
+  // 4. Semantic Scholar OA PDF lookup (supports DOI:, ARXIV:, PMID:)
+  const s2Id = cleanDoi
+    ? `DOI:${cleanDoi}`
+    : cleanPmid
+      ? `PMID:${cleanPmid}`
+      : undefined;
+  if (s2Id) {
+    const s2 = await resolveSemanticScholarPaper(s2Id, signal);
+    if (s2) {
+      mergedMeta = { ...mergedMeta, ...s2.metadata };
+      if (s2.metadata.arxivId && !s2.pdfUrl) {
+        const ax = resolveArxivFullTextUrls(s2.metadata.arxivId);
+        return {
+          source: 'arxiv',
+          pdfUrl: ax.pdfUrl,
+          htmlUrl: ax.htmlUrl,
+          landingUrl: ax.absUrl,
+          metadata: mergedMeta,
+        };
+      }
+      if (s2.pdfUrl) {
+        return {
+          source: 'semanticscholar',
+          pdfUrl: s2.pdfUrl,
+          landingUrl: s2.landingUrl,
+          metadata: mergedMeta,
+        };
+      }
+    }
+  }
+
+  // 5. OpenAlex OA PDF fallback
+  if (cleanDoi) {
+    const oaWork = await fetchJsonWithTimeout<OpenAlexWork>(
+      `https://api.openalex.org/works/https://doi.org/${encodeURIComponent(cleanDoi)}`,
+      8_000,
+      signal,
+    );
+    if (oaWork) {
+      const mapped = mapOpenAlexWorkToPaper(oaWork, 'seed', 0);
+      const pdfUrl =
+        oaWork.primary_location?.pdf_url ||
+        (oaWork.open_access?.oa_url && /\.pdf(?:$|[?#])/i.test(oaWork.open_access.oa_url)
+          ? oaWork.open_access.oa_url
+          : undefined);
+      if (mapped) {
+        mergedMeta = {
+          ...mergedMeta,
+          title: mergedMeta.title || mapped.title,
+          authors: mergedMeta.authors?.length ? mergedMeta.authors : mapped.authors,
+          year: mergedMeta.year ?? mapped.publicationYear,
+          venue: mergedMeta.venue || mapped.venue,
+          abstract: mergedMeta.abstract || mapped.abstract,
+          doi: cleanDoi,
+          landingUrl: mapped.url,
+        };
+      }
+      if (pdfUrl && /^https?:\/\//i.test(pdfUrl)) {
+        return {
+          source: 'openalex',
+          pdfUrl,
+          landingUrl: mergedMeta.landingUrl,
+          metadata: mergedMeta,
+        };
+      }
+    }
+  }
+
+  if (mergedMeta.title || mergedMeta.abstract) {
+    return {
+      source: 'direct',
+      landingUrl: mergedMeta.landingUrl || params.url,
+      metadata: mergedMeta,
+    };
+  }
+  return null;
 }

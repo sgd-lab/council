@@ -1,7 +1,14 @@
-import type { EvidenceRecord, ResearchTopicBranch } from './types';
+import type {
+  EvidenceExtractionMatrix,
+  EvidenceRecord,
+  ResearchTopicBranch,
+  VisualProvenance,
+} from './types';
 import type { ResearchMode } from './researchMode';
 import {
+  parseCouncilFigureSpec,
   parseVisualArtifactSpec,
+  upgradeLegacyVisualBlock,
   VISUAL_KINDS,
   type EChartsVisualSpec,
   type VisualArtifactSpec,
@@ -190,9 +197,186 @@ export function extractEChartsTabularData(
   return { columns, rows };
 }
 
+export interface VisualProvenanceContext {
+  evidence?: EvidenceRecord[];
+  matrix?: EvidenceExtractionMatrix;
+}
+
+function extractNumbersFromText(text: string): number[] {
+  const matches = text.match(/-?\d{1,3}(?:,\d{3})*(?:\.\d+)?|-?\d+(?:\.\d+)?/g) ?? [];
+  const nums: number[] = [];
+  for (const m of matches) {
+    const parsed = Number(m.replace(/,/g, ''));
+    if (Number.isFinite(parsed)) nums.push(parsed);
+  }
+  return nums;
+}
+
+function extractPlottedNumbersFromSpec(spec: VisualArtifactSpec): number[] {
+  const numbers: number[] = [];
+  const pushVal = (v: unknown) => {
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      numbers.push(v);
+    } else if (Array.isArray(v)) {
+      for (const item of v) pushVal(item);
+    } else if (v && typeof v === 'object' && 'value' in v) {
+      pushVal((v as { value?: unknown }).value);
+    }
+  };
+
+  if (spec.kind === 'echarts') {
+    const series = Array.isArray(spec.option.series)
+      ? (spec.option.series as Array<Record<string, unknown>>)
+      : spec.option.series && typeof spec.option.series === 'object'
+        ? [spec.option.series as Record<string, unknown>]
+        : [];
+    for (const s of series) {
+      if (Array.isArray(s.data)) {
+        pushVal(s.data);
+      }
+    }
+    if (numbers.length === 0 && spec.tabularData) {
+      for (const row of spec.tabularData.rows) {
+        for (let c = 1; c < row.length; c += 1) {
+          if (typeof row[c] === 'number') numbers.push(row[c] as number);
+        }
+      }
+    }
+  } else if (spec.kind === 'plotly') {
+    for (const trace of spec.data) {
+      for (const axisKey of ['x', 'y', 'z', 'values']) {
+        if (Array.isArray(trace[axisKey])) {
+          pushVal(trace[axisKey]);
+        }
+      }
+    }
+  } else if (spec.kind === 'reactflow') {
+    for (const node of spec.nodes) {
+      if (node.metric) {
+        numbers.push(...extractNumbersFromText(node.metric));
+      }
+    }
+  }
+
+  return numbers;
+}
+
+function matchesGroundedNumber(target: number, corpusNumbers: number[]): boolean {
+  const absTarget = Math.abs(target);
+  const tol = absTarget >= 100 ? absTarget * 0.01 : 0.05;
+  return corpusNumbers.some((n) => Math.abs(n - target) <= tol);
+}
+
+/**
+ * Verifies whether numeric values plotted in a visual specification are grounded
+ * in cited evidence snippets, extracted facts, or extraction matrix cells (or an
+ * explicit `dataRef`). Prevents unverified LLM-hallucinated chart numbers from
+ * masquerading as data-bound figures.
+ */
+export function verifyVisualNumericProvenance(
+  spec: VisualArtifactSpec,
+  context?: VisualProvenanceContext,
+): VisualProvenance {
+  const plottedNumbers = extractPlottedNumbersFromSpec(spec);
+  const totalNumericPoints = plottedNumbers.length;
+
+  // Preserve explicit pre-verified dataRef bindings (e.g. matrix:primary_metric, prisma:screening, vault:doc-1#p3)
+  if (spec.dataRef && spec.dataRef.trim()) {
+    const sourceLabel =
+      spec.provenance?.sourceLabel ||
+      (spec.sourceIds.length > 0
+        ? `${spec.dataRef.trim()} (${spec.sourceIds.slice(0, 3).join(', ')})`
+        : spec.dataRef.trim());
+    return {
+      status: 'data_bound',
+      dataRef: spec.dataRef.trim(),
+      sourceLabel,
+      verifiedNumericMatches: totalNumericPoints,
+      totalNumericPoints,
+    };
+  }
+
+  // If no numeric points exist (e.g. conceptual taxonomy / pure flow diagram without metrics)
+  if (totalNumericPoints === 0) {
+    if (spec.sourceIds.length > 0 && (spec.kind === 'reactflow' || spec.kind === 'markmap')) {
+      const evById = new Map((context?.evidence ?? []).map((e) => [e.id, e]));
+      const firstEv = evById.get(spec.sourceIds[0]);
+      return {
+        status: 'data_bound',
+        sourceLabel: firstEv ? `${firstEv.title.slice(0, 48)} [${firstEv.id}]` : spec.sourceIds.slice(0, 3).join(', '),
+        verifiedNumericMatches: 0,
+        totalNumericPoints: 0,
+      };
+    }
+    return {
+      status: 'illustrative_unverified',
+      verifiedNumericMatches: 0,
+      totalNumericPoints: 0,
+    };
+  }
+
+  const evidenceList = context?.evidence ?? [];
+  const matrix = context?.matrix;
+  if (evidenceList.length === 0 && !matrix) {
+    return {
+      status: 'illustrative_unverified',
+      verifiedNumericMatches: 0,
+      totalNumericPoints,
+    };
+  }
+
+  const citedSet = new Set(spec.sourceIds);
+  const relevantEvidence =
+    citedSet.size > 0
+      ? evidenceList.filter((ev) => citedSet.has(ev.id))
+      : evidenceList;
+
+  const corpusParts: string[] = [];
+  for (const ev of relevantEvidence) {
+    corpusParts.push(ev.title, ev.rawSnippet, ev.fullTextExcerpt ?? '', ...(ev.extractedFacts ?? []));
+  }
+  if (matrix) {
+    for (const row of matrix.rows) {
+      if (citedSet.size === 0 || citedSet.has(row.evidenceId)) {
+        for (const cell of Object.values(row.cells)) {
+          corpusParts.push(cell.value, cell.quote ?? '');
+        }
+      }
+    }
+  }
+
+  const corpusNumbers = extractNumbersFromText(corpusParts.join(' '));
+  let verifiedNumericMatches = 0;
+  for (const num of plottedNumbers) {
+    if (matchesGroundedNumber(num, corpusNumbers)) {
+      verifiedNumericMatches += 1;
+    }
+  }
+
+  const requiredMatches = totalNumericPoints <= 2 ? 1 : Math.ceil(totalNumericPoints * 0.5);
+  const isBound = verifiedNumericMatches >= requiredMatches;
+
+  const firstSource = relevantEvidence[0];
+  const sourceLabel = isBound
+    ? firstSource
+      ? `${firstSource.title.slice(0, 44)} [${spec.sourceIds.slice(0, 3).join(', ')}]`
+      : matrix
+        ? 'Extraction Matrix'
+        : spec.sourceIds.slice(0, 3).join(', ')
+    : undefined;
+
+  return {
+    status: isBound ? 'data_bound' : 'illustrative_unverified',
+    sourceLabel,
+    verifiedNumericMatches,
+    totalNumericPoints,
+  };
+}
+
 export function repairAndNormalizeVisualSpec(
   rawBody: string,
   validEvidenceIds: Set<string>,
+  provenanceContext?: VisualProvenanceContext,
 ): {
   spec: VisualArtifactSpec | null;
   repaired: boolean;
@@ -201,7 +385,7 @@ export function repairAndNormalizeVisualSpec(
 
   const direct = parseVisualArtifactSpec(rawBody);
   if (direct.spec) {
-    return enrichVisualSpec(direct.spec, validEvidenceIds, false);
+    return enrichVisualSpec(direct.spec, validEvidenceIds, false, provenanceContext);
   }
 
   const stripped = rawBody
@@ -291,7 +475,7 @@ export function repairAndNormalizeVisualSpec(
     return { spec: null, repaired: false, error: verified.error };
   }
 
-  return enrichVisualSpec(verified.spec, validEvidenceIds, true);
+  return enrichVisualSpec(verified.spec, validEvidenceIds, true, provenanceContext);
 }
 
 function stripUnsafeFunctionsFromObject(val: unknown): unknown {
@@ -315,6 +499,7 @@ function enrichVisualSpec(
   spec: VisualArtifactSpec,
   validEvidenceIds: Set<string>,
   repaired: boolean,
+  provenanceContext?: VisualProvenanceContext,
 ): { spec: VisualArtifactSpec | null; repaired: boolean; error?: string } {
   const isPureMathEngine =
     spec.kind === 'mafs' || spec.kind === 'function_plot' || spec.kind === 'r3f';
@@ -341,37 +526,143 @@ function enrichVisualSpec(
   }
 
   if (spec.kind === 'reactflow') {
+    const nextSpec: VisualArtifactSpec = {
+      ...spec,
+      sourceIds: groundedTop,
+      nodes: spec.nodes.map((n) => ({
+        ...n,
+        sourceIds:
+          validEvidenceIds.size > 0
+            ? n.sourceIds.filter((id) => validEvidenceIds.has(id))
+            : n.sourceIds,
+      })),
+    };
+    const provenance = verifyVisualNumericProvenance(nextSpec, provenanceContext);
     return {
-      spec: {
-        ...spec,
-        sourceIds: groundedTop,
-        nodes: spec.nodes.map((n) => ({
-          ...n,
-          sourceIds:
-            validEvidenceIds.size > 0
-              ? n.sourceIds.filter((id) => validEvidenceIds.has(id))
-              : n.sourceIds,
-        })),
-      },
+      spec: { ...nextSpec, provenance },
       repaired,
     };
   }
 
   if (spec.kind === 'echarts') {
     const autoTable = spec.tabularData ?? extractEChartsTabularData(spec.option) ?? undefined;
-    const enriched: EChartsVisualSpec = {
+    const baseEnriched: EChartsVisualSpec = {
       ...spec,
       sourceIds: groundedTop,
       ...(autoTable ? { tabularData: autoTable } : {}),
     };
+    const provenance = verifyVisualNumericProvenance(baseEnriched, provenanceContext);
+    const enriched: EChartsVisualSpec = {
+      ...baseEnriched,
+      provenance,
+    };
     return { spec: enriched, repaired };
   }
 
+  const baseSpec: VisualArtifactSpec = {
+    ...spec,
+    sourceIds: groundedTop,
+  };
+  const provenance = verifyVisualNumericProvenance(baseSpec, provenanceContext);
   return {
     spec: {
-      ...spec,
-      sourceIds: groundedTop,
+      ...baseSpec,
+      provenance,
     },
     repaired,
+  };
+}
+
+export function sanitizeVisualBlocksInMarkdown(
+  markdown: string,
+  validEvidenceIds: Set<string>,
+  allowedImageUrls?: Set<string>,
+  provenanceContext?: VisualProvenanceContext,
+): {
+  markdown: string;
+  keptVisuals: number;
+  keptCharts: number;
+  keptDiagrams: number;
+  keptFigures: number;
+  droppedBlocks: number;
+} {
+  const blockRegex =
+    /```(council-visual|council-chart|council-diagram|council-figure|mermaid)\s*\n([\s\S]*?)```/g;
+  let keptVisuals = 0;
+  let keptCharts = 0;
+  let keptDiagrams = 0;
+  let keptFigures = 0;
+  let droppedBlocks = 0;
+
+  const cleaned = markdown.replace(blockRegex, (_match, blockType: string, rawBody: string) => {
+    const trimmedBody = rawBody.trim();
+
+    if (blockType === 'council-visual') {
+      const repairedResult = repairAndNormalizeVisualSpec(
+        trimmedBody,
+        validEvidenceIds,
+        provenanceContext,
+      );
+      if (!repairedResult.spec) {
+        droppedBlocks += 1;
+        return '';
+      }
+      keptVisuals += 1;
+      return `\`\`\`council-visual\n${JSON.stringify(repairedResult.spec, null, 2)}\n\`\`\``;
+    }
+
+    if (blockType === 'council-chart' || blockType === 'council-diagram') {
+      const upgraded = upgradeLegacyVisualBlock(blockType, trimmedBody);
+      if (!upgraded) {
+        droppedBlocks += 1;
+        return '';
+      }
+      const enriched = enrichVisualSpec(upgraded, validEvidenceIds, true, provenanceContext);
+      if (!enriched.spec) {
+        droppedBlocks += 1;
+        return '';
+      }
+      if (blockType === 'council-chart') keptCharts += 1;
+      else keptDiagrams += 1;
+      return `\`\`\`council-visual\n${JSON.stringify(enriched.spec, null, 2)}\n\`\`\``;
+    }
+
+    if (blockType === 'mermaid') {
+      droppedBlocks += 1;
+      return '';
+    }
+
+    if (blockType === 'council-figure') {
+      const parsed = parseCouncilFigureSpec(trimmedBody);
+      if (!parsed.spec) {
+        droppedBlocks += 1;
+        return '';
+      }
+      if (
+        allowedImageUrls &&
+        allowedImageUrls.size > 0 &&
+        !allowedImageUrls.has(parsed.spec.imageUrl)
+      ) {
+        droppedBlocks += 1;
+        return '';
+      }
+      const validSourceId =
+        parsed.spec.sourceId && validEvidenceIds.has(parsed.spec.sourceId)
+          ? parsed.spec.sourceId
+          : undefined;
+      keptFigures += 1;
+      return `\`\`\`council-figure\n${JSON.stringify({ ...parsed.spec, sourceId: validSourceId }, null, 2)}\n\`\`\``;
+    }
+
+    return _match;
+  });
+
+  return {
+    markdown: cleaned.replace(/\n{3,}/g, '\n\n').trim(),
+    keptVisuals,
+    keptCharts,
+    keptDiagrams,
+    keptFigures,
+    droppedBlocks,
   };
 }

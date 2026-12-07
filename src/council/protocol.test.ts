@@ -6,6 +6,7 @@ import {
   evaluateMonitorTick,
   extractMarkdownHeadings,
   getSupportedThinkingLevels,
+  isPrivateOrReservedIp,
   isSafeExternalUrl,
   normalizeThinkingLevel,
   parseBoardAddressing,
@@ -238,11 +239,34 @@ test('validateNarratorView enforces refs, closed enums, single thread membership
   assert.equal(validateNarratorView(unsafeView).valid, false);
 });
 
-test('security guards block SSRF hosts, javascript URLs, bad slugs, and path traversal', () => {
+test('security guards block SSRF hosts (IPv4/IPv6/CGNAT/integer/octal), javascript URLs, bad slugs, and path traversal', () => {
   assert.equal(isSafeExternalUrl('https://www.iea.org/reports/energy'), true);
+  assert.equal(isSafeExternalUrl('https://8.8.8.8/dns-query'), true);
   assert.equal(isSafeExternalUrl('http://127.0.0.1:3000/api'), false);
   assert.equal(isSafeExternalUrl('http://169.254.169.254/latest/meta-data'), false);
+  assert.equal(isSafeExternalUrl('http://100.64.0.1/internal'), false);
+  assert.equal(isSafeExternalUrl('http://100.127.255.254/cgnat'), false);
+  assert.equal(isSafeExternalUrl('http://[::1]:3000/api'), false);
+  assert.equal(isSafeExternalUrl('http://[fc00::1]/ula'), false);
+  assert.equal(isSafeExternalUrl('http://[fd12:3456:789a::1]/ula'), false);
+  assert.equal(isSafeExternalUrl('http://[fe80::1]/link-local'), false);
+  assert.equal(isSafeExternalUrl('http://[::ffff:127.0.0.1]/mapped-loopback'), false);
+  assert.equal(isSafeExternalUrl('http://[::ffff:10.0.0.1]/mapped-private'), false);
+  assert.equal(isSafeExternalUrl('http://[::ffff:7f00:1]/mapped-hex'), false);
+  assert.equal(isSafeExternalUrl('http://2130706433/int-loopback'), false);
+  assert.equal(isSafeExternalUrl('http://0x7f000001/hex-loopback'), false);
+  assert.equal(isSafeExternalUrl('http://0177.0.0.1/octal-loopback'), false);
+  assert.equal(isSafeExternalUrl('http://127.1/short-loopback'), false);
+  assert.equal(isSafeExternalUrl('http://metadata.google.internal/computeMetadata/v1/'), false);
   assert.equal(isSafeExternalUrl('javascript:alert(1)'), false);
+
+  assert.equal(isPrivateOrReservedIp('100.64.10.20'), true);
+  assert.equal(isPrivateOrReservedIp('fc00::dead:beef'), true);
+  assert.equal(isPrivateOrReservedIp('fe80::1%eth0'), true);
+  assert.equal(isPrivateOrReservedIp('::ffff:127.0.0.1'), true);
+  assert.equal(isPrivateOrReservedIp('::1'), true);
+  assert.equal(isPrivateOrReservedIp('1.1.1.1'), false);
+  assert.equal(isPrivateOrReservedIp('2606:4700:4700::1111'), false);
 
   assert.equal(validateSafeSlug('Grid Capacity 2026!'), 'grid-capacity-2026');
   assert.equal(validateSafeSlug('   '), null);

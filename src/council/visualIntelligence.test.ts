@@ -5,6 +5,7 @@ import {
   formatVisualBlueprintsForPrompt,
   recommendVisualBlueprints,
   repairAndNormalizeVisualSpec,
+  verifyVisualNumericProvenance,
 } from './visualIntelligence';
 import type { EvidenceRecord, ResearchTopicBranch } from './types';
 
@@ -156,5 +157,58 @@ describe('visualIntelligence blueprint recommendation & auto-repair', () => {
 
     const res = repairAndNormalizeVisualSpec(ungrounded, new Set(['ev-1', 'ev-2']));
     assert.equal(res.spec, null);
+  });
+
+  it('enforces numeric provenance: data_bound when numbers match cited evidence, illustrative_unverified when fabricated', () => {
+    const groundedChart = JSON.stringify({
+      kind: 'echarts',
+      title: 'IEA Data Center Electricity Demand (2024-2030)',
+      unit: 'TWh',
+      sourceIds: ['ev-1'],
+      option: {
+        xAxis: { type: 'category', data: ['2024', '2026', '2030'] },
+        yAxis: { type: 'value' },
+        series: [{ name: 'Demand', type: 'bar', data: [415, 610, 945] }],
+      },
+    });
+
+    const boundRes = repairAndNormalizeVisualSpec(
+      groundedChart,
+      new Set(['ev-1']),
+      { evidence: SAMPLE_EVIDENCE },
+    );
+    assert.ok(boundRes.spec);
+    assert.equal(boundRes.spec.provenance?.status, 'data_bound');
+    assert.equal(boundRes.spec.provenance?.verifiedNumericMatches, 3);
+    assert.equal(boundRes.spec.provenance?.totalNumericPoints, 3);
+
+    const hallucinatedChart = JSON.stringify({
+      kind: 'echarts',
+      title: 'Fabricated Numbers Under Real Source ID',
+      unit: 'TWh',
+      sourceIds: ['ev-1'],
+      option: {
+        xAxis: { type: 'category', data: ['2024', '2026', '2030'] },
+        yAxis: { type: 'value' },
+        series: [{ name: 'Invented', type: 'bar', data: [123, 777, 1999] }],
+      },
+    });
+
+    const unverifiedRes = repairAndNormalizeVisualSpec(
+      hallucinatedChart,
+      new Set(['ev-1']),
+      { evidence: SAMPLE_EVIDENCE },
+    );
+    assert.ok(unverifiedRes.spec);
+    assert.equal(unverifiedRes.spec.provenance?.status, 'illustrative_unverified');
+    assert.equal(unverifiedRes.spec.provenance?.verifiedNumericMatches, 0);
+
+    // Explicit dataRef marks provenance as data_bound
+    const refChart = verifyVisualNumericProvenance({
+      ...unverifiedRes.spec,
+      dataRef: 'matrix:primary_metric',
+    });
+    assert.equal(refChart.status, 'data_bound');
+    assert.equal(refChart.dataRef, 'matrix:primary_metric');
   });
 });

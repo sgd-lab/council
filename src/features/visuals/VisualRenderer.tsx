@@ -1,14 +1,17 @@
 import React, { Suspense, useContext, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  AlertTriangle,
   BarChart3,
   Box,
   Check,
   Copy,
+  Database,
   GitFork,
   Layers,
   Maximize2,
   Network,
+  ShieldCheck,
   Sigma,
   TrendingUp,
   X,
@@ -16,7 +19,11 @@ import {
 import { EvidenceRegistryContext } from '../../components/EvidenceCitationExtension';
 import { CitationBadge } from '../../components/CitationBadge';
 import { COUNCIL_MOTION } from '../../design/motion';
-import { VISUAL_ENGINE_META, VISUAL_ENGINE_REGISTRY } from './registry';
+import {
+  isOptionalHeavyEngine,
+  VISUAL_ENGINE_META,
+  VISUAL_ENGINE_REGISTRY,
+} from './registry';
 import {
   parseVisualArtifactSpec,
   repairVisualSpecLocally,
@@ -119,6 +126,7 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
   const handleInspect = onInspectEvidence ?? evidenceCtx.onInspectEvidence;
   const [expandedModal, setExpandedModal] = useState(false);
   const [copiedSpec, setCopiedSpec] = useState(false);
+  const [heavyEngineUnlocked, setHeavyEngineUnlocked] = useState(false);
 
   useEffect(() => {
     if (!expandedModal) return;
@@ -196,10 +204,57 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
 
   const spec = parsedResult.spec;
   const meta = VISUAL_ENGINE_META[spec.kind];
+  const isHeavyGated = isOptionalHeavyEngine(spec.kind) && !heavyEngineUnlocked;
   const LazyEngine = VISUAL_ENGINE_REGISTRY[spec.kind];
   const expandedSpec = expandedModal
     ? ({ ...spec, height: Math.max(spec.height ?? 380, 520) } as VisualArtifactSpec)
     : spec;
+
+  const provenance = spec.provenance;
+  const isDataBound = provenance?.status === 'data_bound';
+  const showIllustrativeBadge =
+    provenance?.status === 'illustrative_unverified' ||
+    (!provenance && (spec.kind === 'echarts' || spec.kind === 'plotly'));
+
+  const renderEngineBody = (targetSpec: VisualArtifactSpec, skeletonHeight?: number) => {
+    if (isHeavyGated) {
+      return (
+        <div
+          data-testid="visual-heavy-engine-gate"
+          className="flex flex-col items-center justify-center gap-3 bg-recessed/60 px-6 py-10 text-center"
+          style={{ minHeight: Math.min(skeletonHeight ?? 260, 320) }}
+        >
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-paper px-3 py-1 font-mono text-[10.5px] uppercase tracking-[0.06em] text-ink-muted">
+            <Database className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+            <span>{meta.label} · {meta.payloadNote || 'Optional Heavy Engine'}</span>
+          </div>
+          <p className="m-0 max-w-md text-[12.5px] leading-relaxed text-ink-secondary">
+            This figure uses an optional scientific rendering engine that is deferred from the core publication bundle to keep the workspace fast.
+          </p>
+          <button
+            type="button"
+            onClick={() => setHeavyEngineUnlocked(true)}
+            data-testid="load-optional-engine-btn"
+            className="btn-ink inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
+          >
+            Load Optional Scientific Engine
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <VisualErrorBoundary
+        engineLabel={meta.label}
+        rawSpec={serializedForFallback}
+        onRepairSpec={onRepairSpec}
+      >
+        <Suspense fallback={<VisualLoadingSkeleton label={meta.label} height={skeletonHeight} />}>
+          <LazyEngine spec={targetSpec} onInspectEvidence={handleInspect} />
+        </Suspense>
+      </VisualErrorBoundary>
+    );
+  };
 
   return (
     <>
@@ -220,6 +275,33 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
                     <span aria-hidden="true">·</span>
                     <span className="normal-case">{spec.unit}</span>
                   </>
+                ) : null}
+                {isDataBound ? (
+                  <span
+                    data-testid="visual-provenance-badge"
+                    data-provenance="data_bound"
+                    className="ml-1 inline-flex items-center gap-1 rounded-full border border-signal-done/35 bg-signal-done/10 px-2 py-0.5 font-mono text-[10px] font-medium normal-case tracking-normal text-signal-done"
+                    title={
+                      provenance?.totalNumericPoints
+                        ? `${provenance.verifiedNumericMatches ?? 0}/${provenance.totalNumericPoints} plotted values verified against cited evidence`
+                        : 'Grounded in cited evidence'
+                    }
+                  >
+                    <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span className="truncate max-w-[220px]">
+                      Data Bound{provenance?.sourceLabel ? `: ${provenance.sourceLabel}` : ''}
+                    </span>
+                  </span>
+                ) : showIllustrativeBadge ? (
+                  <span
+                    data-testid="visual-provenance-badge"
+                    data-provenance="illustrative_unverified"
+                    className="ml-1 inline-flex items-center gap-1 rounded-full border border-signal-warn/40 bg-signal-warn/10 px-2 py-0.5 font-mono text-[10px] font-medium normal-case tracking-normal text-signal-warn"
+                    title="Numeric series could not be automatically matched to cited evidence snippets or extraction matrix rows"
+                  >
+                    <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>Illustrative / Unverified</span>
+                  </span>
                 ) : null}
               </div>
               <figcaption className="font-editorial text-[17.5px] font-medium leading-snug tracking-[-0.015em] text-ink">
@@ -267,15 +349,7 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
           </div>
         ) : null}
 
-        <VisualErrorBoundary
-          engineLabel={meta.label}
-          rawSpec={serializedForFallback}
-          onRepairSpec={onRepairSpec}
-        >
-          <Suspense fallback={<VisualLoadingSkeleton label={meta.label} height={spec.height} />}>
-            <LazyEngine spec={spec} onInspectEvidence={handleInspect} />
-          </Suspense>
-        </VisualErrorBoundary>
+        {renderEngineBody(spec, spec.height)}
 
         {showFooter ? <VisualSourceFooter sourceIds={spec.sourceIds} note={spec.note} /> : null}
       </div>
@@ -331,15 +405,7 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
                 </button>
               </div>
 
-              <VisualErrorBoundary
-                engineLabel={meta.label}
-                rawSpec={serializedForFallback}
-                onRepairSpec={onRepairSpec}
-              >
-                <Suspense fallback={<VisualLoadingSkeleton label={meta.label} height={520} />}>
-                  <LazyEngine spec={expandedSpec} onInspectEvidence={handleInspect} />
-                </Suspense>
-              </VisualErrorBoundary>
+              {renderEngineBody(expandedSpec, 520)}
 
               <VisualSourceFooter sourceIds={spec.sourceIds} note={spec.note} />
             </motion.div>

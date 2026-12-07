@@ -9,12 +9,18 @@ import {
   adaptLegacyChartToECharts,
   adaptLegacyDiagramToReactFlow,
   assertSafePureJson,
+  buildPrismaFlowSpec,
   parseVisualArtifactSpec,
   repairVisualSpecLocally,
 } from './schemas';
+import {
+  CORE_VISUAL_KINDS,
+  isOptionalHeavyEngine,
+  OPTIONAL_HEAVY_VISUAL_KINDS,
+} from './registry';
 import { computeFallbackLayeredLayout } from './elkLayout';
 import { buildVisualPlannerPrompt } from './plannerPrompt';
-import { sanitizeVisualBlocksInMarkdown } from '../../council/visualBlocks';
+import { sanitizeVisualBlocksInMarkdown } from '../../council/visualIntelligence';
 
 describe('safeMath zero-eval parser', () => {
   it('evaluates arithmetic, implicit multiplication, powers, constants, and functions accurately', () => {
@@ -242,5 +248,36 @@ describe('Legacy adapters, fallback layout, planner prompt, and Markdown sanitiz
     assert.ok(prompt.includes('function_plot'));
     assert.ok(prompt.includes('plotly'));
     assert.ok(prompt.includes('r3f'));
+  });
+
+  it('gates heavy optional engines (plotly, r3f) and generates a valid data-bound PRISMA 2020 flow spec', () => {
+    assert.equal(isOptionalHeavyEngine('plotly'), true);
+    assert.equal(isOptionalHeavyEngine('r3f'), true);
+    assert.equal(isOptionalHeavyEngine('echarts'), false);
+    assert.equal(isOptionalHeavyEngine('reactflow'), false);
+    assert.equal(isOptionalHeavyEngine('markmap'), false);
+    assert.deepEqual([...OPTIONAL_HEAVY_VISUAL_KINDS], ['plotly', 'r3f']);
+    assert.ok(CORE_VISUAL_KINDS.includes('echarts'));
+    assert.ok(!CORE_VISUAL_KINDS.includes('plotly'));
+
+    const prismaSpec = buildPrismaFlowSpec(
+      {
+        identified: 120,
+        deduplicated: 98,
+        screened: 98,
+        excluded: 72,
+        maybe: 6,
+        included: 20,
+        unscreened: 0,
+      },
+      { exclusionReasons: [{ reason: 'Out of date range', count: 40 }] },
+    );
+
+    const parsed = parseVisualArtifactSpec(prismaSpec);
+    assert.ok(parsed.spec && parsed.spec.kind === 'reactflow');
+    assert.equal(parsed.spec.direction, 'TB');
+    assert.equal(parsed.spec.provenance?.status, 'data_bound');
+    assert.equal(parsed.spec.nodes.length, 6); // includes prisma-maybe node
+    assert.ok(parsed.spec.nodes.some((n) => n.id === 'prisma-included' && n.metric === 'n = 20'));
   });
 });

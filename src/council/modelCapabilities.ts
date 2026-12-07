@@ -37,6 +37,7 @@ export interface ModelCatalogSnapshot {
   coarenaCount: number;
   crowllmConfigured: boolean;
   crowllmCount: number;
+  providerCounts?: Partial<Record<LlmProviderId, { configured: boolean; count: number }>>;
   modelsDevSource?: 'live_cache' | 'snapshot' | 'none';
   modelsDevUpdatedAt?: string | null;
   refreshError?: string;
@@ -123,7 +124,10 @@ const DEPRECATED_PREFIXES = [
 ];
 
 const EXCLUDED_MODALITIES_RE =
-  /(image|imagen|veo|omni|genie|lyria|tts|transcribe|translate|live|audio|embedding|aqa|bison|gecko|learnlm|robotics|computer-use|decision|nano-banana|whisper|dall-e|moderation|rerank|flux|sdxl)/i;
+  /(image|imagen|veo|omni|genie|lyria|tts|transcribe|translate|live|audio|embedding|embed|aqa|bison|gecko|learnlm|robotics|computer-use|decision|nano-banana|whisper|dall-e|moderation|rerank|flux|sdxl|sora|realtime|davinci|babbage|curie|text-search|text-similarity|code-search)/i;
+
+const PROVIDER_PREFIX_RE =
+  /^(gemini|openai|anthropic|openrouter|ollama|lmstudio|custom|subq|coarena|crowllm):/i;
 
 export function isCoarenaModelId(id: string): boolean {
   return id.startsWith('coarena:');
@@ -137,15 +141,63 @@ export function isCrowllmModelId(id: string): boolean {
   return id.startsWith('crowllm:');
 }
 
+export function isOpenAiModelId(id: string): boolean {
+  return id.startsWith('openai:') || /^(gpt-|o[134](?:-|$)|chatgpt-)/i.test(id);
+}
+
+export function isAnthropicModelId(id: string): boolean {
+  return id.startsWith('anthropic:') || /^claude-/i.test(id);
+}
+
+export function isOpenRouterModelId(id: string): boolean {
+  return id.startsWith('openrouter:');
+}
+
+export function isOllamaModelId(id: string): boolean {
+  return id.startsWith('ollama:');
+}
+
+export function isLmStudioModelId(id: string): boolean {
+  return id.startsWith('lmstudio:');
+}
+
+export function isCustomModelId(id: string): boolean {
+  return id.startsWith('custom:');
+}
+
 export function isOpenAiCompatModelId(id: string): boolean {
-  return isSubqModelId(id) || isCoarenaModelId(id) || isCrowllmModelId(id);
+  const provider = getProviderFromModelId(id);
+  return (
+    provider === 'openai' ||
+    provider === 'openrouter' ||
+    provider === 'ollama' ||
+    provider === 'lmstudio' ||
+    provider === 'custom' ||
+    provider === 'subq' ||
+    provider === 'coarena' ||
+    provider === 'crowllm'
+  );
+}
+
+export function isNonGeminiModelId(id: string): boolean {
+  return getProviderFromModelId(id) !== 'gemini';
 }
 
 export function getProviderFromModelId(id: string, explicit?: LlmProviderId): LlmProviderId {
   if (explicit) return explicit;
-  if (id.startsWith('subq:')) return 'subq';
-  if (id.startsWith('coarena:')) return 'coarena';
-  if (id.startsWith('crowllm:')) return 'crowllm';
+  const lower = id.toLowerCase();
+  if (lower.startsWith('openai:')) return 'openai';
+  if (lower.startsWith('anthropic:')) return 'anthropic';
+  if (lower.startsWith('openrouter:')) return 'openrouter';
+  if (lower.startsWith('ollama:')) return 'ollama';
+  if (lower.startsWith('lmstudio:')) return 'lmstudio';
+  if (lower.startsWith('custom:')) return 'custom';
+  if (lower.startsWith('subq:')) return 'subq';
+  if (lower.startsWith('coarena:')) return 'coarena';
+  if (lower.startsWith('crowllm:')) return 'crowllm';
+  if (lower.startsWith('gemini:')) return 'gemini';
+  if (lower.startsWith('claude-')) return 'anthropic';
+  if (/^(gpt-|o[134](?:-|$)|chatgpt-)/.test(lower)) return 'openai';
   return 'gemini';
 }
 
@@ -154,7 +206,7 @@ export function stripCoarenaPrefix(id: string): string {
 }
 
 export function stripProviderPrefix(id: string): string {
-  return id.replace(/^(subq|coarena|crowllm|gemini):/i, '').trim();
+  return id.replace(PROVIDER_PREFIX_RE, '').trim();
 }
 
 export function normalizeModelId(rawName?: string): string {
@@ -171,16 +223,12 @@ export function isEligibleCouncilTextModel(
   if (!id) return false;
   if (EXCLUDED_MODALITIES_RE.test(id)) return false;
 
-  if (
-    provider === 'coarena' ||
-    provider === 'subq' ||
-    provider === 'crowllm' ||
-    id.startsWith('coarena:') ||
-    id.startsWith('subq:') ||
-    id.startsWith('crowllm:')
-  ) {
-    const clean = id.replace(/^(coarena|subq|crowllm):/, '').trim();
-    return clean.length >= 2 && !EXCLUDED_MODALITIES_RE.test(clean);
+  const effectiveProvider = getProviderFromModelId(id, provider !== 'gemini' ? provider : undefined);
+  if (effectiveProvider !== 'gemini') {
+    const clean = id.replace(PROVIDER_PREFIX_RE, '').trim();
+    if (clean.length < 2 || EXCLUDED_MODALITIES_RE.test(clean)) return false;
+    if (effectiveProvider === 'openai' && /^ft:/.test(clean)) return false;
+    return true;
   }
 
   if (!id.startsWith('gemini-')) return false;
@@ -208,8 +256,10 @@ function inferTier(id: string): 'default' | 'fast' | 'deep' {
     lower.includes('lite') ||
     lower.includes('flash') ||
     lower.includes('mini') ||
+    lower.includes('nano') ||
     lower.includes('haiku') ||
-    lower.includes('snap')
+    lower.includes('snap') ||
+    /\b[1-8]b\b/i.test(lower)
   ) {
     return 'fast';
   }
@@ -219,23 +269,45 @@ function inferTier(id: string): 'default' | 'fast' | 'deep' {
 function inferPriority(id: string, provider: LlmProviderId = 'gemini'): number {
   const curated = CURATED_BY_ID.get(id);
   if (curated) return curated.priority;
-  if (provider === 'subq' || id.startsWith('subq:')) {
-    const lower = id.toLowerCase();
+  const effectiveProvider = getProviderFromModelId(id, provider);
+  const lower = id.toLowerCase();
+  if (effectiveProvider === 'anthropic') {
+    if (lower.includes('opus')) return 96;
+    if (lower.includes('sonnet')) return 94;
+    if (lower.includes('haiku')) return 84;
+    return 82;
+  }
+  if (effectiveProvider === 'openai') {
+    if (/(gpt-5|o3|o4)/.test(lower)) return 95;
+    if (lower.includes('gpt-4.1') || lower.includes('gpt-4o')) return 91;
+    if (lower.includes('mini') || lower.includes('nano')) return 84;
+    return 82;
+  }
+  if (effectiveProvider === 'openrouter') {
+    if (/:free$/i.test(lower)) return 87;
+    if (/(opus|sonnet|gpt-5|o3|o4|r1|reasoning|pro|flagship)/.test(lower)) return 89;
+    return 81;
+  }
+  if (effectiveProvider === 'ollama' || effectiveProvider === 'lmstudio') {
+    if (/(r1|qwq|deepseek|qwen3|llama3\.3|llama4|gemma3|mistral)/.test(lower)) return 86;
+    return 79;
+  }
+  if (effectiveProvider === 'custom') {
+    return 83;
+  }
+  if (effectiveProvider === 'subq') {
     if (lower.includes('savant')) return 92;
     return 84;
   }
-  if (provider === 'coarena' || id.startsWith('coarena:')) {
-    const lower = id.toLowerCase();
+  if (effectiveProvider === 'coarena') {
     if (/(opus|sonnet|gpt-5|gpt-6|o3|o4|r1|reasoning|pro|large|flagship)/.test(lower)) return 88;
     return 82;
   }
-  if (provider === 'crowllm' || id.startsWith('crowllm:')) {
-    const lower = id.toLowerCase();
+  if (effectiveProvider === 'crowllm') {
     if (/:free$/i.test(lower)) return 86;
     if (/(opus|sonnet|gpt-5|o3|o4|r1|reasoning|pro|large|flagship)/.test(lower)) return 85;
     return 80;
   }
-  const lower = id.toLowerCase();
   if (lower.startsWith('gemini-4')) return 84;
   if (lower.startsWith('gemini-3.5')) return 78;
   if (lower.startsWith('gemini-3.1-pro')) return 76;
@@ -305,10 +377,22 @@ export function clampVisibleModelIds(
 
 export function buildDynamicModelCatalog(params: {
   liveModels: RawLiveModel[];
+  openaiModels?: RawLiveModel[];
+  anthropicModels?: RawLiveModel[];
+  openrouterModels?: RawLiveModel[];
+  ollamaModels?: RawLiveModel[];
+  lmstudioModels?: RawLiveModel[];
+  customModels?: RawLiveModel[];
   subqModels?: RawLiveModel[];
   coarenaModels?: RawLiveModel[];
   crowllmModels?: RawLiveModel[];
   hasGeminiKey: boolean;
+  hasOpenaiKey?: boolean;
+  hasAnthropicKey?: boolean;
+  hasOpenrouterKey?: boolean;
+  hasOllama?: boolean;
+  hasLmstudio?: boolean;
+  hasCustom?: boolean;
   hasSubqKey?: boolean;
   hasCoarenaKey?: boolean;
   hasCrowllmKey?: boolean;
@@ -324,14 +408,17 @@ export function buildDynamicModelCatalog(params: {
   }) => { support: ReasoningSupport; override?: ReasoningOverrideEntry };
 }): ModelCatalogSnapshot {
   const now = params.lastRefreshedAt ?? new Date().toISOString();
+  const hasOpenaiKey = Boolean(params.hasOpenaiKey);
+  const hasAnthropicKey = Boolean(params.hasAnthropicKey);
+  const hasOpenrouterKey = Boolean(params.hasOpenrouterKey);
+  const hasOllama = Boolean(params.hasOllama);
+  const hasLmstudio = Boolean(params.hasLmstudio);
+  const hasCustom = Boolean(params.hasCustom);
   const hasSubqKey = Boolean(params.hasSubqKey);
   const hasCoarenaKey = Boolean(params.hasCoarenaKey);
   const hasCrowllmKey = Boolean(params.hasCrowllmKey);
-  const discoveredGeminiMap = new Map<string, RawLiveModel>();
-  const discoveredSubqMap = new Map<string, RawLiveModel>();
-  const discoveredCoarenaMap = new Map<string, RawLiveModel>();
-  const discoveredCrowllmMap = new Map<string, RawLiveModel>();
 
+  const discoveredGeminiMap = new Map<string, RawLiveModel>();
   for (const raw of params.liveModels) {
     const id = normalizeModelId(raw.name || raw.baseModelId);
     if (!isEligibleCouncilTextModel(id, raw.supportedActions, 'gemini')) continue;
@@ -340,35 +427,33 @@ export function buildDynamicModelCatalog(params: {
     }
   }
 
-  for (const raw of params.subqModels ?? []) {
-    const rawId = normalizeModelId(raw.name || raw.baseModelId);
-    if (!rawId) continue;
-    const namespaced = rawId.startsWith('subq:') ? rawId : `subq:${rawId}`;
-    if (!isEligibleCouncilTextModel(namespaced, undefined, 'subq')) continue;
-    if (!discoveredSubqMap.has(namespaced)) {
-      discoveredSubqMap.set(namespaced, raw);
+  const collectNamespaced = (
+    providerId: Exclude<LlmProviderId, 'gemini'>,
+    raws: RawLiveModel[] | undefined,
+  ): Map<string, RawLiveModel> => {
+    const map = new Map<string, RawLiveModel>();
+    const prefix = `${providerId}:`;
+    for (const raw of raws ?? []) {
+      const rawId = normalizeModelId(raw.name || raw.baseModelId);
+      if (!rawId) continue;
+      const namespaced = rawId.toLowerCase().startsWith(prefix) ? rawId : `${prefix}${rawId}`;
+      if (!isEligibleCouncilTextModel(namespaced, undefined, providerId)) continue;
+      if (!map.has(namespaced)) {
+        map.set(namespaced, raw);
+      }
     }
-  }
+    return map;
+  };
 
-  for (const raw of params.coarenaModels ?? []) {
-    const rawId = normalizeModelId(raw.name || raw.baseModelId);
-    if (!rawId) continue;
-    const namespaced = rawId.startsWith('coarena:') ? rawId : `coarena:${rawId}`;
-    if (!isEligibleCouncilTextModel(namespaced, undefined, 'coarena')) continue;
-    if (!discoveredCoarenaMap.has(namespaced)) {
-      discoveredCoarenaMap.set(namespaced, raw);
-    }
-  }
-
-  for (const raw of params.crowllmModels ?? []) {
-    const rawId = normalizeModelId(raw.name || raw.baseModelId);
-    if (!rawId) continue;
-    const namespaced = rawId.startsWith('crowllm:') ? rawId : `crowllm:${rawId}`;
-    if (!isEligibleCouncilTextModel(namespaced, undefined, 'crowllm')) continue;
-    if (!discoveredCrowllmMap.has(namespaced)) {
-      discoveredCrowllmMap.set(namespaced, raw);
-    }
-  }
+  const discoveredOpenaiMap = collectNamespaced('openai', params.openaiModels);
+  const discoveredAnthropicMap = collectNamespaced('anthropic', params.anthropicModels);
+  const discoveredOpenrouterMap = collectNamespaced('openrouter', params.openrouterModels);
+  const discoveredOllamaMap = collectNamespaced('ollama', params.ollamaModels);
+  const discoveredLmstudioMap = collectNamespaced('lmstudio', params.lmstudioModels);
+  const discoveredCustomMap = collectNamespaced('custom', params.customModels);
+  const discoveredSubqMap = collectNamespaced('subq', params.subqModels);
+  const discoveredCoarenaMap = collectNamespaced('coarena', params.coarenaModels);
+  const discoveredCrowllmMap = collectNamespaced('crowllm', params.crowllmModels);
 
   const combinedGeminiIds = new Set<string>([
     ...CURATED_MODEL_SEEDS.map((s) => s.id),
@@ -453,12 +538,13 @@ export function buildDynamicModelCatalog(params: {
     });
   }
 
-  const pushOpenAiEntries = (
-    providerId: 'subq' | 'coarena' | 'crowllm',
+  const pushExternalEntries = (
+    providerId: Exclude<LlmProviderId, 'gemini'>,
     providerLabel: string,
-    hasKey: boolean,
+    isConfigured: boolean,
     map: Map<string, RawLiveModel>,
   ) => {
+    const isLocal = providerId === 'ollama' || providerId === 'lmstudio';
     for (const [id, raw] of map.entries()) {
       const shortLabel = formatShortLabel(id, raw.displayName, providerId);
       const tier = inferTier(id);
@@ -466,11 +552,13 @@ export function buildDynamicModelCatalog(params: {
       const isFree =
         typeof raw.isFree === 'boolean'
           ? raw.isFree
-          : providerId === 'crowllm'
-            ? /:free$/i.test(id)
-            : providerId === 'coarena'
-              ? /:free$/i.test(id) || /flash|lite|mini|free/i.test(id)
-              : false;
+          : isLocal
+            ? true
+            : providerId === 'crowllm' || providerId === 'openrouter'
+              ? /:free$/i.test(id)
+              : providerId === 'coarena'
+                ? /:free$/i.test(id) || /flash|lite|mini|free/i.test(id)
+                : false;
       const reasoning = attachReasoning(providerId, id, raw.rawMeta, ['LOW', 'MEDIUM', 'HIGH'], 'AUTO');
       entries.push({
         id,
@@ -479,16 +567,18 @@ export function buildDynamicModelCatalog(params: {
         label: raw.displayName ? `${raw.displayName} (${providerLabel})` : `${shortLabel} (${providerLabel})`,
         description: raw.description?.trim() || `${providerLabel} model${ownerTag}`,
         tier,
-        requiresPaidKey: false,
+        requiresPaidKey: !isFree && !isLocal,
         isFree,
         supportedThinkingLevels: reasoning.supportedThinkingLevels,
         defaultThinkingLevel: reasoning.defaultThinkingLevel,
         ...(reasoning.reasoningSupport ? { reasoningSupport: reasoning.reasoningSupport } : {}),
         ...(reasoning.reasoningOverride ? { reasoningOverride: reasoning.reasoningOverride } : {}),
-        quotaRemaining: hasKey ? 100 : 0,
-        quotaResets: `Live ${providerLabel} API`,
-        quotaNote: `Verified live via ${providerLabel}${ownerTag}${raw.inputTokenLimit ? ` · ${Math.round(raw.inputTokenLimit / 1000)}k ctx` : ''}`,
-        available: hasKey,
+        quotaRemaining: isConfigured ? 100 : 0,
+        quotaResets: isLocal ? `Local ${providerLabel}` : `Live ${providerLabel} API`,
+        quotaNote: isLocal
+          ? `Local ${providerLabel} · $0 cost${raw.inputTokenLimit ? ` · ${Math.round(raw.inputTokenLimit / 1000)}k ctx` : ''}`
+          : `Verified via ${providerLabel}${ownerTag}${raw.inputTokenLimit ? ` · ${Math.round(raw.inputTokenLimit / 1000)}k ctx` : ''}`,
+        available: isConfigured,
         discoveredLive: true,
         inputTokenLimit: raw.inputTokenLimit,
         outputTokenLimit: raw.outputTokenLimit,
@@ -497,9 +587,15 @@ export function buildDynamicModelCatalog(params: {
     }
   };
 
-  pushOpenAiEntries('subq', 'SubQ.AI', hasSubqKey, discoveredSubqMap);
-  pushOpenAiEntries('coarena', 'Coarena.ai', hasCoarenaKey, discoveredCoarenaMap);
-  pushOpenAiEntries('crowllm', 'CrowLLM', hasCrowllmKey, discoveredCrowllmMap);
+  pushExternalEntries('openai', 'OpenAI', hasOpenaiKey, discoveredOpenaiMap);
+  pushExternalEntries('anthropic', 'Anthropic', hasAnthropicKey, discoveredAnthropicMap);
+  pushExternalEntries('openrouter', 'OpenRouter', hasOpenrouterKey, discoveredOpenrouterMap);
+  pushExternalEntries('ollama', 'Ollama', hasOllama, discoveredOllamaMap);
+  pushExternalEntries('lmstudio', 'LM Studio', hasLmstudio, discoveredLmstudioMap);
+  pushExternalEntries('custom', 'Custom', hasCustom, discoveredCustomMap);
+  pushExternalEntries('subq', 'SubQ.AI', hasSubqKey, discoveredSubqMap);
+  pushExternalEntries('coarena', 'Coarena.ai', hasCoarenaKey, discoveredCoarenaMap);
+  pushExternalEntries('crowllm', 'CrowLLM', hasCrowllmKey, discoveredCrowllmMap);
 
   entries.sort((a, b) => {
     const pDiff = inferPriority(b.id, b.provider) - inferPriority(a.id, a.provider);
@@ -521,9 +617,29 @@ export function buildDynamicModelCatalog(params: {
 
   const totalDiscovered =
     discoveredGeminiMap.size +
+    discoveredOpenaiMap.size +
+    discoveredAnthropicMap.size +
+    discoveredOpenrouterMap.size +
+    discoveredOllamaMap.size +
+    discoveredLmstudioMap.size +
+    discoveredCustomMap.size +
     discoveredSubqMap.size +
     discoveredCoarenaMap.size +
     discoveredCrowllmMap.size;
+
+  const providerCounts: Partial<Record<LlmProviderId, { configured: boolean; count: number }>> = {
+    gemini: { configured: params.hasGeminiKey, count: discoveredGeminiMap.size },
+    openai: { configured: hasOpenaiKey, count: discoveredOpenaiMap.size },
+    anthropic: { configured: hasAnthropicKey, count: discoveredAnthropicMap.size },
+    openrouter: { configured: hasOpenrouterKey, count: discoveredOpenrouterMap.size },
+    ollama: { configured: hasOllama, count: discoveredOllamaMap.size },
+    lmstudio: { configured: hasLmstudio, count: discoveredLmstudioMap.size },
+    custom: { configured: hasCustom, count: discoveredCustomMap.size },
+    subq: { configured: hasSubqKey, count: discoveredSubqMap.size },
+    coarena: { configured: hasCoarenaKey, count: discoveredCoarenaMap.size },
+    crowllm: { configured: hasCrowllmKey, count: discoveredCrowllmMap.size },
+  };
+
   return {
     models: entries,
     visibleModelIds,
@@ -538,6 +654,7 @@ export function buildDynamicModelCatalog(params: {
     coarenaCount: discoveredCoarenaMap.size,
     crowllmConfigured: hasCrowllmKey,
     crowllmCount: discoveredCrowllmMap.size,
+    providerCounts,
     modelsDevSource: params.modelsDevSource,
     modelsDevUpdatedAt: params.modelsDevUpdatedAt,
     refreshError: params.refreshError,

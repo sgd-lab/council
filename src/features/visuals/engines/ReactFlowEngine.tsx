@@ -15,8 +15,11 @@ import {
 import '@xyflow/react/dist/style.css';
 import { Download, FileCode2, Maximize2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import type { ReactFlowVisualSpec } from '../schemas';
+import { buildPrismaFlowSpec } from '../schemas';
 import type { VisualEngineProps } from '../registry';
 import { computeElkGraphLayout, type PositionedReactFlowNode } from '../elkLayout';
+
+export { buildPrismaFlowSpec };
 
 type RFNodeTone = 'primary' | 'accent' | 'neutral' | 'constraint' | 'outcome';
 

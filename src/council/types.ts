@@ -43,7 +43,24 @@ export type ThinkingLevelOption =
   | 'OFF'
   | (string & {});
 
-export type LlmProviderId = 'gemini' | 'subq' | 'coarena' | 'crowllm';
+/**
+ * Universal provider IDs. `ollama`, `lmstudio` are local (no key required, $0 cost);
+ * `custom` is any user-supplied OpenAI-compatible base URL (+ optional key).
+ */
+export type LlmProviderId =
+  | 'gemini'
+  | 'subq'
+  | 'coarena'
+  | 'crowllm'
+  | 'openai'
+  | 'anthropic'
+  | 'openrouter'
+  | 'ollama'
+  | 'lmstudio'
+  | 'custom';
+
+/** Wire protocol used to talk to a provider. */
+export type LlmProviderProtocol = 'gemini' | 'openai_compat' | 'anthropic';
 
 export type ApiKeyProviderId =
   | LlmProviderId
@@ -97,6 +114,16 @@ export interface ProviderKeySummary {
   defaultConcurrency: number;
   hasLimitOverride: boolean;
   updatedAt?: string;
+  /** False for local providers (ollama, lmstudio) and optional for custom. */
+  requiresKey?: boolean;
+  /** True for local runtimes (ollama, lmstudio). */
+  isLocal?: boolean;
+  /** True when the user can override baseUrl (ollama, lmstudio, custom, openai, openrouter). */
+  supportsCustomBaseUrl?: boolean;
+  /** User-saved base URL override (custom endpoints / non-default local ports). */
+  customBaseUrl?: string;
+  /** Built-in default base URL. */
+  defaultBaseUrl?: string;
 }
 
 export interface LlmProviderStatus {
@@ -121,6 +148,10 @@ export interface LlmProviderStatus {
   lastLatencyMs?: number;
   lastError?: string;
   health: 'healthy' | 'degraded' | 'cooldown' | 'unconfigured';
+  protocol?: LlmProviderProtocol;
+  requiresKey?: boolean;
+  isLocal?: boolean;
+  customBaseUrl?: string;
 }
 
 export interface KeyTestResult {
@@ -364,6 +395,8 @@ export interface EvidenceRecord {
   vaultDocId?: string;
   vaultPageNumber?: number;
   vaultChunkId?: string;
+  /** Normalized PDF highlight boxes for the cited vault chunk (page = vaultPageNumber). */
+  vaultBboxes?: PdfBbox[];
   doi?: string;
   authors?: string[];
   venue?: string;
@@ -377,9 +410,46 @@ export interface EvidenceRecord {
   citationHop?: number;
   citationRelation?: 'seed' | 'reference' | 'cited_by';
   citedFromEvidenceId?: string;
+  epistemicTier?: EpistemicTier;
+  epistemicTierLabel?: EpistemicTierLabel;
+  epistemicTierReason?: string;
+  citationStance?: CitationStanceSummary;
+  crossmarkChecked?: boolean;
+  retractionNote?: string;
+  tierBlocked?: boolean;
 }
 
-export type CitationVerdict = 'verified' | 'unsupported' | 'contradicted' | 'pending';
+export type CitationVerdict =
+  | 'verified'
+  | 'partially_supported'
+  | 'unsupported'
+  | 'contradicted'
+  | 'unaudited'
+  | 'pending';
+
+export type EpistemicTier = 1 | 2 | 3 | 4;
+
+export type EpistemicTierLabel =
+  | 'Tier 1: Peer-Reviewed / Official'
+  | 'Tier 2: Preprint / Working Paper'
+  | 'Tier 3: Reputable Press / Trade'
+  | 'Tier 4: Social / Blog / Unverified';
+
+export type CitationStance = 'supporting' | 'contrasting' | 'mentioning';
+
+export interface CitationStanceExcerpt {
+  stance: CitationStance;
+  fromTitle: string;
+  fromEvidenceId?: string;
+  quote: string;
+}
+
+export interface CitationStanceSummary {
+  supporting: number;
+  contrasting: number;
+  mentioning: number;
+  excerpts?: CitationStanceExcerpt[];
+}
 
 export interface CitationCheck {
   id: string;
@@ -460,6 +530,8 @@ export interface FinalReportDocument {
   revision: number;
   wordCount: number;
   editedByUser?: boolean;
+  truncated?: boolean;
+  truncationWarning?: string;
 }
 
 export type OrchestrationStage =
@@ -620,6 +692,8 @@ export interface ModelCatalogMeta {
   coarenaCount?: number;
   crowllmConfigured?: boolean;
   crowllmCount?: number;
+  /** Generic per-provider configured flag + discovered model count (all universal providers). */
+  providerCounts?: Partial<Record<LlmProviderId, { configured: boolean; count: number }>>;
   modelsDevSource?: 'live_cache' | 'snapshot' | 'none';
   modelsDevUpdatedAt?: string | null;
   refreshError?: string;
@@ -636,6 +710,10 @@ export interface ExtractionMatrixCell {
   value: string;
   quote?: string;
   confidence: 'high' | 'medium' | 'low' | 'not_reported';
+  humanVerified?: boolean;
+  editedAt?: string;
+  sourcePage?: number;
+  sourceBbox?: PdfBbox;
 }
 
 export interface ExtractionMatrixRow {
@@ -673,6 +751,26 @@ export interface StormBlindSpot {
   severity: 'high' | 'medium' | 'low';
   suggestedQuery?: string;
   addressedInGapFill?: boolean;
+  status?: 'open' | 'resolved' | 'dismissed';
+  dispatchedEvidenceIds?: string[];
+}
+
+export interface CustomStormPersona {
+  id: string;
+  personaName: string;
+  disciplineLens: string;
+  mandate: string;
+  model?: string;
+}
+
+export interface StormCritiquePatchProposal {
+  critiqueId?: string;
+  personaName: string;
+  targetSectionHeading?: string;
+  originalText: string;
+  proposedText: string;
+  rationale: string;
+  citationsUsed: string[];
 }
 
 export interface StormRoundtableData {
@@ -734,6 +832,16 @@ export interface CouncilSession {
   providerPolicy: ProviderRoutingPolicy;
   modelPolicy?: SessionModelPolicy;
   lastFailedPrompt?: string;
+  /** Hard USD budget cap for this session; null/undefined = unlimited. */
+  budgetCapUsd?: number | null;
+  /** Rolled-up token + USD usage ledger summary (full ledger persisted in usage.json). */
+  usageSummary?: SessionUsageSummary;
+  /** When true, Tier 4 (social/blog/unverified) sources are excluded from scholarly synthesis & flagged. */
+  blockTier4Sources?: boolean;
+  /** PRISMA 2020 systematic review screening state. */
+  prismaScreening?: PrismaScreeningState;
+  /** User-defined custom STORM reviewer personas with optional per-persona model overrides. */
+  customStormPersonas?: CustomStormPersona[];
 }
 
 export interface CouncilSummary {
@@ -748,6 +856,143 @@ export interface CouncilSummary {
   wordCount: number;
   verifiedCitations: number;
   totalCitations: number;
+  totalCostUsd?: number;
+  totalTokens?: number;
+  budgetCapUsd?: number | null;
+}
+
+// ---------------------------------------------------------------------------
+// Token & USD cost telemetry
+// ---------------------------------------------------------------------------
+
+export type CostPricingSource = 'table' | 'local_free' | 'unknown';
+
+export interface CostUsageRecord {
+  id: string;
+  timestamp: string;
+  provider: LlmProviderId;
+  model: string;
+  agentName?: string;
+  stage?: string;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  reasoningTokens?: number;
+  totalTokens: number;
+  estimatedCostUsd: number;
+  pricingSource: CostPricingSource;
+  /** True when token counts were estimated from character length (provider returned no usage). */
+  estimatedTokens?: boolean;
+  /** True when the provider reported output truncation (max tokens). */
+  truncated?: boolean;
+}
+
+export interface UsageBucket {
+  calls: number;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  costUsd: number;
+}
+
+export interface SessionUsageSummary {
+  totalCalls: number;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  totalCostUsd: number;
+  byProvider: Record<string, UsageBucket>;
+  byModel: Record<string, UsageBucket>;
+  byAgent: Record<string, UsageBucket>;
+  byStage: Record<string, UsageBucket>;
+  budgetCapUsd: number | null;
+  budgetExceeded: boolean;
+  budgetExceededAt?: string;
+  /** 0..1+ fraction of budget consumed (null when no cap). */
+  budgetUsedFraction: number | null;
+  updatedAt: string;
+  /** Most recent records (newest last, capped ~50) for live telemetry UI. */
+  recentRecords: CostUsageRecord[];
+}
+
+// ---------------------------------------------------------------------------
+// Global Library (shared by server/libraryDb.ts + KnowledgeVaultView/PdfPassageViewer)
+// ---------------------------------------------------------------------------
+
+/** Normalized PDF bounding box, 0..1 page coordinates, origin top-left. */
+export interface PdfBbox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** 1-based page number (optional when implied by the owning chunk). */
+  page?: number;
+}
+
+export interface LibraryCollection {
+  id: string;
+  name: string;
+  color?: string;
+  parentId?: string | null;
+  createdAt: string;
+  documentCount?: number;
+}
+
+export type LibraryDocumentKind =
+  | 'pdf'
+  | 'docx'
+  | 'xlsx'
+  | 'csv'
+  | 'markdown'
+  | 'text'
+  | 'html'
+  | 'pptx'
+  | 'image'
+  | 'other';
+
+export interface LibraryDocumentMetadata {
+  id: string;
+  sha256: string;
+  filename: string;
+  title: string;
+  authors: string[];
+  year?: number;
+  venue?: string;
+  doi?: string;
+  arxivId?: string;
+  pmid?: string;
+  sourceUrl?: string;
+  kind: LibraryDocumentKind;
+  mimeType: string;
+  sizeBytes: number;
+  pageCount: number;
+  wordCount: number;
+  executiveSummary?: string;
+  keyPoints: string[];
+  entities?: string[];
+  tags: string[];
+  collectionIds: string[];
+  linkedCouncilIds: string[];
+  ocrEngine?: string;
+  embeddingModel?: string;
+  /** True when the original binary is stored and streamable via /api/library/documents/:id/file. */
+  hasFile: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LibraryPassage {
+  chunkId: string;
+  docId: string;
+  pageNumber: number;
+  sectionHeading?: string;
+  text: string;
+  charStart?: number;
+  charEnd?: number;
+  bboxes?: PdfBbox[];
+  score?: number;
 }
 
 export interface SearchQueryResult {
@@ -774,5 +1019,159 @@ export interface SearchQueryResult {
     isOpenAccess?: boolean;
     isRetracted?: boolean;
     referencedWorkIds?: string[];
+  }>;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2: PRISMA Screening, Revisions, Inline Copilot, CSL, Provenance & Audit Manifest
+// ---------------------------------------------------------------------------
+
+export type PrismaDecision = 'include' | 'exclude' | 'maybe' | 'unscreened';
+
+export interface PrismaScreeningRecord {
+  evidenceId: string;
+  decision: PrismaDecision;
+  aiDecision?: PrismaDecision;
+  reason: string;
+  confidence?: number;
+  humanOverride?: boolean;
+  criteriaMatched?: string[];
+  updatedAt: string;
+}
+
+export interface PrismaCounts {
+  identified: number;
+  deduplicated: number;
+  screened: number;
+  excluded: number;
+  maybe: number;
+  included: number;
+  unscreened: number;
+}
+
+export interface PrismaScreeningState {
+  inclusionCriteria: string;
+  exclusionCriteria: string;
+  records: PrismaScreeningRecord[];
+  counts?: PrismaCounts;
+  updatedAt: string;
+}
+
+export interface ReportRevisionSnapshot {
+  id: string;
+  councilId: string;
+  revision: number;
+  markdown: string;
+  label: string;
+  author: string;
+  createdAt: string;
+  wordCount: number;
+  summary?: string;
+}
+
+export type CopilotActionKind =
+  | 'verify_claim'
+  | 'find_citations'
+  | 'tighten'
+  | 'counter_argument'
+  | 'check_units_scope'
+  | 'academic_tone';
+
+export interface CopilotAssistRequest {
+  action: CopilotActionKind;
+  selectedText: string;
+  surroundingContext?: string;
+  sectionHeading?: string;
+  customInstruction?: string;
+  model?: string;
+  scopedDocIds?: string[];
+}
+
+export interface CopilotAssistResult {
+  action: CopilotActionKind;
+  originalText: string;
+  proposedText: string;
+  rationale: string;
+  citationsUsed: string[];
+  verdict?: CitationVerdict;
+  supportingQuotes?: Array<{
+    evidenceId?: string;
+    docId?: string;
+    title: string;
+    quote: string;
+    pageNumber?: number;
+  }>;
+}
+
+export type CslStyleId =
+  | 'apa'
+  | 'ieee'
+  | 'nature'
+  | 'chicago'
+  | 'mla'
+  | 'vancouver'
+  | 'harvard';
+
+export interface VisualProvenance {
+  status: 'data_bound' | 'illustrative_unverified';
+  dataRef?: string;
+  sourceLabel?: string;
+  verifiedNumericMatches?: number;
+  totalNumericPoints?: number;
+}
+
+export interface AuditManifestClaimEntry {
+  checkId: string;
+  sectionSlug: string;
+  claimText: string;
+  evidenceId: string;
+  sourceTitle: string;
+  sourceUrl?: string;
+  doi?: string;
+  contentSha256: string;
+  epistemicTier?: EpistemicTier;
+  verdict: CitationVerdict;
+  auditor: string;
+  auditorNote: string;
+  verbatimQuote?: string;
+  pageNumber?: number;
+  bboxes?: PdfBbox[];
+  checkedAt: string;
+}
+
+export interface ResearchAuditManifest {
+  version: '2.0';
+  generatedAt: string;
+  councilId: string;
+  title: string;
+  reportRevision: number;
+  reportSha256: string;
+  model?: string;
+  summary: {
+    totalClaims: number;
+    verified: number;
+    partiallySupported: number;
+    contradicted: number;
+    unsupported: number;
+    unaudited: number;
+    evidenceCount: number;
+    retractedCount: number;
+    tierBreakdown: Record<EpistemicTier, number>;
+  };
+  claims: AuditManifestClaimEntry[];
+  sources: Array<{
+    evidenceId: string;
+    title: string;
+    url: string;
+    doi?: string;
+    authors?: string[];
+    publicationYear?: number;
+    venue?: string;
+    epistemicTier?: EpistemicTier;
+    epistemicTierReason?: string;
+    isRetracted?: boolean;
+    retractionNote?: string;
+    citationStance?: CitationStanceSummary;
+    contentSha256: string;
   }>;
 }

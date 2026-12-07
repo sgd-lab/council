@@ -21,6 +21,25 @@ export interface VisualEngineMeta {
   label: string;
   tier: 'Tier A' | 'Tier B';
   cognitiveRole: string;
+  optionalHeavy?: boolean;
+  payloadNote?: string;
+}
+
+export const CORE_VISUAL_KINDS: readonly VisualKind[] = [
+  'echarts',
+  'reactflow',
+  'markmap',
+  'mafs',
+  'function_plot',
+] as const;
+
+export const OPTIONAL_HEAVY_VISUAL_KINDS: readonly VisualKind[] = [
+  'plotly',
+  'r3f',
+] as const;
+
+export function isOptionalHeavyEngine(kind: VisualKind): boolean {
+  return kind === 'plotly' || kind === 'r3f';
 }
 
 export const VISUAL_ENGINE_META: Record<VisualKind, VisualEngineMeta> = {
@@ -28,7 +47,7 @@ export const VISUAL_ENGINE_META: Record<VisualKind, VisualEngineMeta> = {
     kind: 'reactflow',
     label: 'Architecture Graph',
     tier: 'Tier A',
-    cognitiveRole: 'Systems, causal loops & delivery flows (ELK Worker)',
+    cognitiveRole: 'Systems, causal loops, PRISMA & delivery flows (ELK Worker)',
   },
   markmap: {
     kind: 'markmap',
@@ -59,12 +78,16 @@ export const VISUAL_ENGINE_META: Record<VisualKind, VisualEngineMeta> = {
     label: 'Scientific Plot',
     tier: 'Tier B',
     cognitiveRole: 'Violins, 2D contours, ternary & 3D response surfaces',
+    optionalHeavy: true,
+    payloadNote: '~4.5 MB optional scientific engine',
   },
   r3f: {
     kind: 'r3f',
     label: '3D Spatial Model',
     tier: 'Tier B',
     cognitiveRole: 'Interactive 3D lattices, fields & physical simulations',
+    optionalHeavy: true,
+    payloadNote: '~950 KB optional WebGL 3D engine',
   },
 };
 

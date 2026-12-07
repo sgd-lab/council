@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import express from 'express';
 import multer from 'multer';
 import path from 'node:path';
@@ -44,6 +45,8 @@ import {
   runMonitorTickNow,
   runSessionMatrixExtraction,
   runSessionStormRoundtable,
+  setNextRunScopedDocIds,
+  setSessionScopedDocIds,
   stopChatResearch,
   subscribeToCouncilStream,
   switchPieceModel,
@@ -82,10 +85,30 @@ import {
 } from './server/llmProviderClient';
 import { flushAllPendingSaves } from './server/workspaceStore';
 import { isSafeExternalUrl, isValidPublicDomain } from './src/council/protocol';
+import { detectImageMagicBytes, safeFetchWithManualRedirects } from './server/ssrfGuard';
 import { installCoarenaResilientFetch } from './server/coarenaFetchInterceptor';
 import { routedContinueChatResearch, routedStartChatResearch } from './server/councilRouter';
+import { createLibraryRouter } from './server/routes/libraryRoutes';
+import { createProviderRouter } from './server/routes/providerRoutes';
+import { createPhase2Router } from './server/routes/phase2Routes';
+import { createExportRouter } from './server/routes/exportRoutes';
+import { closeLibraryDb, migrateAllLegacyVaultsOnStartup } from './server/libraryDb';
+import { closeRevisionsDb } from './server/revisionsDb';
 
 const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST?.trim() || '127.0.0.1';
+
+function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1';
+}
+
+function timingSafeTokenMatch(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
 const faviconCache = new Map<string, { buf: Buffer; contentType: string; fetchedAt: number }>();
 const mediaCache = new Map<string, { buf: Buffer; contentType: string; fetchedAt: number }>();
 const ALLOWED_MEDIA_MIME = new Set([
@@ -101,6 +124,7 @@ async function startServer() {
   installCoarenaResilientFetch();
   syncLlmRatePoliciesFromStore();
   initCouncilEngine();
+  migrateAllLegacyVaultsOnStartup();
 
   void syncModelsDevCache(false)
     .then(() => {
@@ -112,9 +136,47 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
 
+  const configuredToken = process.env.COUNCIL_API_TOKEN?.trim() || '';
+  const isExposedHost = !isLoopbackHost(HOST);
+  const enforceApiAuth = isExposedHost || Boolean(configuredToken);
+  const activeApiToken = configuredToken || (isExposedHost ? crypto.randomBytes(32).toString('hex') : '');
+
+  if (isExposedHost && !configuredToken) {
+    console.warn(
+      `[security] WARNING: Server is bound to non-loopback HOST="${HOST}" without COUNCIL_API_TOKEN. Enforcing ephemeral Bearer token auth on /api/* endpoints. Set COUNCIL_API_TOKEN in your environment for persistent remote access. Ephemeral token: ${activeApiToken}`,
+    );
+  } else if (isExposedHost && configuredToken) {
+    console.warn(
+      `[security] Server is bound to non-loopback HOST="${HOST}" with Bearer token auth enforced on /api/* endpoints.`,
+    );
+  }
+
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, timestamp: new Date().toISOString() });
   });
+
+  if (enforceApiAuth) {
+    app.use('/api', (req, res, next) => {
+      if (req.path === '/health') {
+        next();
+        return;
+      }
+      const authHeader = req.headers.authorization ?? '';
+      const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+      const headerToken = bearerMatch?.[1]?.trim() ?? '';
+      const queryToken =
+        req.method === 'GET' && typeof req.query.token === 'string' && req.path.endsWith('/stream')
+          ? req.query.token.trim()
+          : '';
+      const supplied = headerToken || queryToken;
+      if (!supplied || !timingSafeTokenMatch(supplied, activeApiToken)) {
+        res.setHeader('WWW-Authenticate', 'Bearer realm="council-api"');
+        res.status(401).json({ error: 'Unauthorized: valid Bearer token required.' });
+        return;
+      }
+      next();
+    });
+  }
 
   app.get('/api/favicon', async (req, res) => {
     const rawDomain = String(req.query.domain ?? '').trim().toLowerCase().replace(/^www\./, '');
@@ -151,12 +213,11 @@ async function startServer() {
 
     try {
       for (const candidateUrl of candidates) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 3000);
         try {
-          const upstream = await fetch(candidateUrl, {
-            signal: controller.signal,
-            redirect: 'follow',
+          const { response: upstream } = await safeFetchWithManualRedirects(candidateUrl, {
+            requirePublicDomain: true,
+            maxRedirects: 3,
+            timeoutMs: 3000,
             headers: {
               Accept: 'image/png,image/x-icon,image/vnd.microsoft.icon,image/webp,image/*;q=0.8',
               'User-Agent': 'Mozilla/5.0 (compatible; CouncilFaviconProxy/2.0)',
@@ -164,37 +225,14 @@ async function startServer() {
           });
           if (!upstream.ok) continue;
 
-          if (upstream.url) {
-            try {
-              const finalHost = new URL(upstream.url).hostname;
-              if (!isValidPublicDomain(finalHost)) continue;
-            } catch {
-              continue;
-            }
-          }
-
           const rawCt = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
           if (rawCt && !ALLOWED_FAVICON_MIME.has(rawCt)) continue;
 
           const buf = Buffer.from(await upstream.arrayBuffer());
           if (buf.length < 40 || buf.length > 200_000) continue;
 
-          const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
-          const isIco = buf[0] === 0x00 && buf[1] === 0x00 && (buf[2] === 0x01 || buf[2] === 0x02) && buf[3] === 0x00;
-          const isJpg = buf[0] === 0xff && buf[1] === 0xd8;
-          const isGif = buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46;
-          const isWebp = buf.length > 12 && buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WEBP';
-          if (!isPng && !isIco && !isJpg && !isGif && !isWebp) continue;
-
-          const contentType = isPng
-            ? 'image/png'
-            : isIco
-              ? 'image/x-icon'
-              : isJpg
-                ? 'image/jpeg'
-                : isGif
-                  ? 'image/gif'
-                  : 'image/webp';
+          const contentType = detectImageMagicBytes(buf, { allowIco: true });
+          if (!contentType) continue;
 
           if (faviconCache.size > 250) {
             const firstKey = faviconCache.keys().next().value;
@@ -208,8 +246,6 @@ async function startServer() {
           return;
         } catch {
 
-        } finally {
-          clearTimeout(timer);
         }
       }
       res.status(204).end();
@@ -225,9 +261,8 @@ async function startServer() {
       return;
     }
 
-    let currentUrl = rawUrl;
     try {
-      const parsed = new URL(currentUrl);
+      const parsed = new URL(rawUrl);
       if (!isValidPublicDomain(parsed.hostname)) {
         res.status(400).json({ error: 'Blocked private or non-public host.' });
         return;
@@ -247,41 +282,15 @@ async function startServer() {
     }
 
     try {
-      let upstream: Response | null = null;
-      for (let hop = 0; hop < 3; hop += 1) {
-        const parsedHop = new URL(currentUrl);
-        if (!isValidPublicDomain(parsedHop.hostname)) {
-          res.status(400).json({ error: 'Blocked redirect to non-public host.' });
-          return;
-        }
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 5000);
-        const hopRes = await fetch(currentUrl, {
-          redirect: 'manual',
-          signal: controller.signal,
-          headers: {
-            Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.1',
-            'User-Agent': 'Mozilla/5.0 (compatible; CouncilMediaProxy/2.0)',
-          },
-        }).finally(() => clearTimeout(timer));
-
-        if (hopRes.status >= 300 && hopRes.status < 400) {
-          const loc = hopRes.headers.get('location');
-          if (!loc) {
-            res.status(204).end();
-            return;
-          }
-          const next = new URL(loc, currentUrl).toString();
-          if (!isSafeExternalUrl(next)) {
-            res.status(400).json({ error: 'Blocked unsafe redirect URL.' });
-            return;
-          }
-          currentUrl = next;
-          continue;
-        }
-        upstream = hopRes;
-        break;
-      }
+      const { response: upstream } = await safeFetchWithManualRedirects(rawUrl, {
+        requirePublicDomain: true,
+        maxRedirects: 3,
+        timeoutMs: 5000,
+        headers: {
+          Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.1',
+          'User-Agent': 'Mozilla/5.0 (compatible; CouncilMediaProxy/2.0)',
+        },
+      });
 
       if (!upstream || !upstream.ok) {
         res.status(204).end();
@@ -307,12 +316,18 @@ async function startServer() {
         return;
       }
 
+      const verifiedMime = detectImageMagicBytes(buf, { allowIco: false });
+      if (!verifiedMime || !ALLOWED_MEDIA_MIME.has(verifiedMime)) {
+        res.status(204).end();
+        return;
+      }
+
       if (mediaCache.size > 60) {
         const firstKey = mediaCache.keys().next().value;
         if (firstKey) mediaCache.delete(firstKey);
       }
-      mediaCache.set(rawUrl, { buf, contentType: rawMime, fetchedAt: Date.now() });
-      res.setHeader('Content-Type', rawMime);
+      mediaCache.set(rawUrl, { buf, contentType: verifiedMime, fetchedAt: Date.now() });
+      res.setHeader('Content-Type', verifiedMime);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'public, max-age=3600');
       res.send(buf);
@@ -372,11 +387,13 @@ async function startServer() {
         return;
       }
       const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey : undefined;
+      const baseUrl = typeof req.body?.baseUrl === 'string' ? req.body.baseUrl : undefined;
       const rawRpm = req.body?.rpmLimit !== undefined ? Number(req.body.rpmLimit) : undefined;
       const rawConc =
         req.body?.concurrencyLimit !== undefined ? Number(req.body.concurrencyLimit) : undefined;
       const key = setProviderKey(providerId, {
         ...(apiKey !== undefined ? { apiKey } : {}),
+        ...(baseUrl !== undefined ? { baseUrl } : {}),
         ...(rawRpm !== undefined && Number.isFinite(rawRpm) ? { rpmLimit: rawRpm } : {}),
         ...(rawConc !== undefined && Number.isFinite(rawConc) ? { concurrencyLimit: rawConc } : {}),
       });
@@ -418,7 +435,8 @@ async function startServer() {
         return;
       }
       const candidateKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey : undefined;
-      const result = await testApiKeyConnection(providerId, candidateKey);
+      const candidateBaseUrl = typeof req.body?.baseUrl === 'string' ? req.body.baseUrl : undefined;
+      const result = await testApiKeyConnection(providerId, candidateKey, fetch, candidateBaseUrl);
       res.json(result);
     } catch (err) {
       res.status(500).json({
@@ -541,10 +559,14 @@ async function startServer() {
       const researchMode = req.body?.researchMode
         ? (String(req.body.researchMode).toLowerCase() as 'fast' | 'deep')
         : undefined;
+      const scopedDocIds = Array.isArray(req.body?.scopedDocIds)
+        ? req.body.scopedDocIds.map((id: unknown) => String(id).trim()).filter(Boolean)
+        : undefined;
       if (!prompt) {
         res.status(400).json({ error: 'Please enter a topic or research prompt.' });
         return;
       }
+      setNextRunScopedDocIds(scopedDocIds);
       const session = routedStartChatResearch({
         prompt,
         model,
@@ -789,6 +811,12 @@ async function startServer() {
       const researchMode = req.body?.researchMode
         ? (String(req.body.researchMode).toLowerCase() as 'fast' | 'deep')
         : undefined;
+      const scopedDocIds = Array.isArray(req.body?.scopedDocIds)
+        ? req.body.scopedDocIds.map((id: unknown) => String(id).trim()).filter(Boolean)
+        : undefined;
+      if (req.body?.scopedDocIds !== undefined) {
+        setSessionScopedDocIds(session.id, scopedDocIds);
+      }
       const updated = routedContinueChatResearch(session, {
         prompt,
         model,
@@ -978,7 +1006,10 @@ async function startServer() {
     }
     try {
       const focusPrompt = req.body?.focusPrompt ? String(req.body.focusPrompt).trim() : undefined;
-      const result = await runSessionStormRoundtable(session, focusPrompt);
+      const customPersonas = Array.isArray(req.body?.customPersonas)
+        ? req.body.customPersonas
+        : undefined;
+      const result = await runSessionStormRoundtable(session, focusPrompt, customPersonas);
       res.json(result);
     } catch (err) {
       res.status(500).json({
@@ -986,6 +1017,11 @@ async function startServer() {
       });
     }
   });
+
+  app.use(createProviderRouter());
+  app.use(createLibraryRouter());
+  app.use(createPhase2Router());
+  app.use(createExportRouter());
 
   const vaultUpload = multer({
     storage: multer.memoryStorage(),
@@ -1147,13 +1183,13 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/councils/:id/vault/documents/:docId', (req, res) => {
+  app.delete('/api/councils/:id/vault/documents/:docId', async (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
       res.status(404).json({ error: 'Council session not found.' });
       return;
     }
-    const removed = deleteVaultDocument(session.id, req.params.docId);
+    const removed = await deleteVaultDocument(session.id, req.params.docId);
     if (!removed) {
       res.status(404).json({ error: 'Vault document not found.' });
       return;
@@ -1270,8 +1306,9 @@ async function startServer() {
     });
   }
 
-  const httpServer = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`/council server listening on http://localhost:${PORT}`);
+  const httpServer = app.listen(PORT, HOST, () => {
+    const displayHost = HOST === '127.0.0.1' ? 'localhost' : HOST;
+    console.log(`/council server listening on http://${displayHost}:${PORT} (bound to ${HOST})`);
   });
 
   let shuttingDown = false;
@@ -1283,6 +1320,8 @@ async function startServer() {
       if (flushed > 0) {
         console.log(`/council flushed ${flushed} pending workspace save(s) on ${signal}.`);
       }
+      closeLibraryDb();
+      closeRevisionsDb();
     } catch (err) {
       console.error('Error flushing pending workspace saves:', err);
     }

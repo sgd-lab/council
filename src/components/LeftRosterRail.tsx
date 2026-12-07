@@ -13,6 +13,7 @@ import type { CouncilMember, CouncilSession, CouncilSummary } from '../council/t
 import { COUNCIL_MOTION } from '../design/motion';
 import { ChessPieceIcon, getStateMeta } from './ChessPieceIcon';
 import { AnimatedCounter } from './AnimatedCounter';
+import { CustomSelect } from './CustomSelect';
 
 interface LeftRosterRailProps {
   session: CouncilSession;
@@ -281,18 +282,21 @@ export const LeftRosterRail = memo(function LeftRosterRail({
               >
                 Active Workspace
               </label>
-              <select
+              <CustomSelect
                 id="council-session-select"
+                ariaLabel="Active workspace"
                 value={session.id}
-                onChange={(e) => onSelectSession(e.target.value)}
-                className="w-full bg-paper border border-hairline rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium text-ink focus:outline-none focus:border-accent"
-              >
-                {summaries.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.title}
-                  </option>
-                ))}
-              </select>
+                onChange={onSelectSession}
+                fullWidth
+                size="sm"
+                minMenuWidth="w-60"
+                searchable={summaries.length > 6}
+                searchPlaceholder="Find workspace…"
+                options={summaries.map((s) => ({
+                  value: s.id,
+                  label: s.title,
+                }))}
+              />
               <div className="mt-2 flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-ink-muted">
                 <span><AnimatedCounter value={session.sections.length} /> sections</span>
                 <span aria-hidden="true">·</span>

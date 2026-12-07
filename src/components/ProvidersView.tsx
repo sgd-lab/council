@@ -68,14 +68,26 @@ const SUB_TABS: Array<{ id: SourcesSubTab; label: string; icon: typeof KeyRound 
 ];
 
 const LLM_PROVIDER_LABELS: Record<LlmProviderId, string> = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
   gemini: 'Gemini',
+  openrouter: 'OpenRouter',
+  ollama: 'Ollama (Local)',
+  lmstudio: 'LM Studio (Local)',
+  custom: 'Custom Endpoint',
   subq: 'SubQ.AI',
   coarena: 'Coarena.ai',
   crowllm: 'CrowLLM',
 };
 
 const LLM_PROVIDER_TIER_HINT: Record<LlmProviderId, string> = {
+  openai: 'OpenAI API · GPT-4o, o3, o4-mini',
+  anthropic: 'Anthropic Messages API · Claude 3.7 / 4',
   gemini: 'Google AI Studio · Native SDK',
+  openrouter: 'OpenRouter · 300+ frontier & open models',
+  ollama: 'Local Runtime · Zero-cost private models (no key required)',
+  lmstudio: 'Local OpenAI-Compatible Server · Private on-device',
+  custom: 'Any OpenAI-Compatible Endpoint (vLLM, Groq, DeepSeek, Azure)',
   subq: 'SubQ Credits · Savant & Snap',
   coarena: 'Free Tier + Multi-Model Mesh',
   crowllm: 'Free + Aggregator Endpoint',
@@ -162,6 +174,13 @@ export const ProvidersView = memo(function ProvidersView({
 
   const [expandedKeyId, setExpandedKeyId] = useState<ApiKeyProviderId | null>(null);
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
+  const [baseUrlDrafts, setBaseUrlDrafts] = useState<Record<string, string>>({});
+  const [ollamaDiscovery, setOllamaDiscovery] = useState<{
+    loading: boolean;
+    reachable?: boolean;
+    models: Array<{ id: string; name?: string; sizeBytes?: number; parameterSize?: string }>;
+    error?: string;
+  }>({ loading: false, models: [] });
   const [keyVisible, setKeyVisible] = useState<Record<string, boolean>>({});
   const [keyBusyId, setKeyBusyId] = useState<string | null>(null);
   const [keyTestingId, setKeyTestingId] = useState<string | null>(null);
@@ -290,30 +309,58 @@ export const ProvidersView = memo(function ProvidersView({
     [providers],
   );
 
-  const handleSaveKey = async (providerId: ApiKeyProviderId) => {
+  const handleSaveKey = async (providerId: ApiKeyProviderId, entry?: ProviderKeySummary) => {
     const draft = (keyDrafts[providerId] ?? '').trim();
-    if (!draft) {
+    const baseUrl = (baseUrlDrafts[providerId] ?? entry?.customBaseUrl ?? '').trim();
+    const needsKey = entry?.requiresKey !== false;
+    if (!draft && needsKey && !baseUrl) {
       setVaultBanner({ kind: 'err', text: 'Paste an API key before saving.' });
       return;
     }
     setVaultBanner(null);
     setKeyBusyId(providerId);
     try {
-      const res = await councilClient.saveProviderKey(providerId, { apiKey: draft });
+      const payload: { apiKey?: string; customBaseUrl?: string } = {};
+      if (draft) payload.apiKey = draft;
+      if (entry?.supportsCustomBaseUrl && baseUrl) payload.customBaseUrl = baseUrl;
+      const res = await councilClient.saveProviderKey(providerId, payload);
       onSnapshotUpdated?.(res);
       setKeyDrafts((prev) => ({ ...prev, [providerId]: '' }));
       setVaultBanner({
         kind: 'ok',
-        text: `Saved ${res.key.name} key to vault (${res.key.maskedKey ?? 'configured'}). Live catalog refreshed.`,
+        text: `Saved ${res.key.name} configuration (${res.key.maskedKey ?? (baseUrl || 'configured')}). Live catalog refreshed.`,
       });
       setExpandedKeyId(null);
     } catch (err) {
       setVaultBanner({
         kind: 'err',
-        text: err instanceof Error ? err.message : 'Unable to save API key.',
+        text: err instanceof Error ? err.message : 'Unable to save provider configuration.',
       });
     } finally {
       setKeyBusyId(null);
+    }
+  };
+
+  const handleDiscoverOllama = async (baseUrl?: string) => {
+    setOllamaDiscovery((prev) => ({ ...prev, loading: true, error: undefined }));
+    try {
+      const res = await councilClient.getOllamaModels(baseUrl);
+      setOllamaDiscovery({
+        loading: false,
+        reachable: res.reachable,
+        models: res.models ?? [],
+        error: res.error,
+      });
+      if (res.reachable) {
+        await onRefreshCatalog(true).catch(() => {});
+      }
+    } catch (err) {
+      setOllamaDiscovery({
+        loading: false,
+        reachable: false,
+        models: [],
+        error: err instanceof Error ? err.message : 'Unable to reach Ollama daemon.',
+      });
     }
   };
 
@@ -343,16 +390,35 @@ export const ProvidersView = memo(function ProvidersView({
     }
   };
 
-  const handleTestKey = async (providerId: ApiKeyProviderId) => {
+  const handleTestKey = async (providerId: ApiKeyProviderId, entry?: ProviderKeySummary) => {
     setVaultBanner(null);
     setKeyTestingId(providerId);
     try {
       const draft = (keyDrafts[providerId] ?? '').trim();
-      const result = await councilClient.testProviderKey(
-        providerId,
-        draft ? { apiKey: draft } : {},
-      );
-      setKeyTestResults((prev) => ({ ...prev, [providerId]: result }));
+      const baseUrl = (baseUrlDrafts[providerId] ?? entry?.customBaseUrl ?? entry?.defaultBaseUrl ?? '').trim();
+      if (providerId === 'custom' && baseUrl) {
+        const res = await councilClient.testCustomProvider({
+          baseUrl,
+          apiKey: draft || undefined,
+        });
+        setKeyTestResults((prev) => ({
+          ...prev,
+          [providerId]: {
+            ok: res.ok,
+            providerId,
+            latencyMs: res.latencyMs,
+            message: res.message,
+            discoveredModels: res.models?.length,
+            sampleModels: res.models?.slice(0, 5),
+          },
+        }));
+      } else {
+        const result = await councilClient.testProviderKey(
+          providerId,
+          draft ? { apiKey: draft } : {},
+        );
+        setKeyTestResults((prev) => ({ ...prev, [providerId]: result }));
+      }
     } catch (err) {
       setKeyTestResults((prev) => ({
         ...prev,
@@ -516,14 +582,17 @@ export const ProvidersView = memo(function ProvidersView({
     const isTesting = keyTestingId === entry.id;
     const isBusy = keyBusyId === entry.id;
     const draft = keyDrafts[entry.id] ?? '';
+    const baseUrlDraft = baseUrlDrafts[entry.id] ?? entry.customBaseUrl ?? entry.defaultBaseUrl ?? '';
     const isShowingSecret = Boolean(keyVisible[entry.id]);
 
     const sourceBadge =
-      entry.source === 'vault'
-        ? { label: 'Vault', cls: 'bg-done-tint text-signal-done border-done-border' }
-        : entry.source === 'env'
-          ? { label: '.env', cls: 'bg-accent-tint text-accent border-hairline' }
-          : { label: 'Not set', cls: 'bg-recessed text-ink-muted border-hairline' };
+      entry.isLocal
+        ? { label: 'Local', cls: 'bg-done-tint text-signal-done border-done-border' }
+        : entry.source === 'vault'
+          ? { label: 'Vault', cls: 'bg-done-tint text-signal-done border-done-border' }
+          : entry.source === 'env'
+            ? { label: '.env', cls: 'bg-accent-tint text-accent border-hairline' }
+            : { label: 'Not set', cls: 'bg-recessed text-ink-muted border-hairline' };
 
     return (
       <div
@@ -602,6 +671,69 @@ export const ProvidersView = memo(function ProvidersView({
               className="overflow-hidden bg-desk border-t border-hairline"
             >
               <div className="px-5 py-4 space-y-3">
+                {entry.supportsCustomBaseUrl && (
+                  <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
+                    <div className="flex-1">
+                      <label htmlFor={`baseurl-input-${entry.id}`} className="block text-[10.5px] font-mono uppercase tracking-wider text-ink-muted mb-1">
+                        Endpoint Base URL {entry.isLocal ? '(Local Server)' : '(Optional Override)'}
+                      </label>
+                      <input
+                        id={`baseurl-input-${entry.id}`}
+                        type="url"
+                        spellCheck={false}
+                        value={baseUrlDraft}
+                        onChange={(e) =>
+                          setBaseUrlDrafts((prev) => ({ ...prev, [entry.id]: e.target.value }))
+                        }
+                        placeholder={entry.defaultBaseUrl || 'http://localhost:11434/v1'}
+                        className="w-full bg-paper border border-hairline-strong focus:border-accent rounded-xl px-3.5 py-2 font-mono text-[12px] text-ink placeholder:text-ink-faint focus:outline-none transition-colors"
+                      />
+                    </div>
+                    {entry.id === 'ollama' && (
+                      <button
+                        type="button"
+                        disabled={ollamaDiscovery.loading}
+                        onClick={() => void handleDiscoverOllama(baseUrlDraft || undefined)}
+                        className="btn-subtle sm:mt-5 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[12px] font-medium shrink-0 disabled:opacity-50"
+                      >
+                        {ollamaDiscovery.loading ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                        ) : (
+                          <RefreshCw className="w-3.5 h-3.5 text-ink-muted" />
+                        )}
+                        <span>Discover Local Models</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {entry.id === 'ollama' && (ollamaDiscovery.models.length > 0 || ollamaDiscovery.error) && (
+                  <div className="rounded-xl border border-hairline bg-paper p-3 space-y-2">
+                    {ollamaDiscovery.error ? (
+                      <p className="text-[11.5px] text-signal-error">{ollamaDiscovery.error}</p>
+                    ) : (
+                      <>
+                        <div className="text-[11px] font-mono text-ink-muted">
+                          Discovered {ollamaDiscovery.models.length} local Ollama model{ollamaDiscovery.models.length === 1 ? '' : 's'}:
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {ollamaDiscovery.models.map((m) => (
+                            <span
+                              key={m.id}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-desk border border-hairline font-mono text-[11px] text-ink"
+                            >
+                              <span>{m.name || m.id}</span>
+                              {m.parameterSize && (
+                                <span className="text-ink-muted text-[10px]">{m.parameterSize}</span>
+                              )}
+                            </span>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+
                 <div className="flex flex-col sm:flex-row gap-2">
                   <div className="relative flex-1">
                     <label htmlFor={`key-input-${entry.id}`} className="sr-only">
@@ -617,9 +749,11 @@ export const ProvidersView = memo(function ProvidersView({
                         setKeyDrafts((prev) => ({ ...prev, [entry.id]: e.target.value }))
                       }
                       placeholder={
-                        entry.configured
-                          ? `Paste new ${entry.envVar} to rotate vault key…`
-                          : `Paste ${entry.envVar}…`
+                        entry.requiresKey === false
+                          ? 'API key optional for local / custom server…'
+                          : entry.configured
+                            ? `Paste new ${entry.envVar} to rotate vault key…`
+                            : `Paste ${entry.envVar}…`
                       }
                       className="w-full bg-paper border border-hairline-strong focus:border-accent rounded-xl pl-3.5 pr-10 py-2 font-mono text-[12.5px] text-ink placeholder:text-ink-faint focus:outline-none transition-colors"
                     />
@@ -643,8 +777,8 @@ export const ProvidersView = memo(function ProvidersView({
                     <motion.button
                       type="button"
                       whileTap={COUNCIL_MOTION.tactileTap}
-                      disabled={isTesting || (!draft.trim() && !entry.configured)}
-                      onClick={() => void handleTestKey(entry.id)}
+                      disabled={isTesting || (!draft.trim() && !entry.configured && entry.requiresKey !== false && !baseUrlDraft.trim())}
+                      onClick={() => void handleTestKey(entry.id, entry)}
                       className="btn-subtle inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[12px] font-medium disabled:opacity-45"
                     >
                       {isTesting ? (
@@ -658,8 +792,8 @@ export const ProvidersView = memo(function ProvidersView({
                     <motion.button
                       type="button"
                       whileTap={COUNCIL_MOTION.tactileTap}
-                      disabled={isBusy || !draft.trim()}
-                      onClick={() => void handleSaveKey(entry.id)}
+                      disabled={isBusy || (!draft.trim() && !(entry.supportsCustomBaseUrl && baseUrlDraft.trim()))}
+                      onClick={() => void handleSaveKey(entry.id, entry)}
                       className="btn-ink inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[12px] font-medium disabled:opacity-45"
                     >
                       {isBusy ? (
@@ -667,7 +801,7 @@ export const ProvidersView = memo(function ProvidersView({
                       ) : (
                         <Check className="w-3.5 h-3.5" aria-hidden="true" />
                       )}
-                      <span>Save Key</span>
+                      <span>{entry.requiresKey === false ? 'Save Endpoint' : 'Save Key'}</span>
                     </motion.button>
 
                     {entry.source === 'vault' && (
@@ -994,12 +1128,18 @@ export const ProvidersView = memo(function ProvidersView({
                     <div
                       role="group"
                       aria-label="Filter by provider"
-                      className="inline-flex items-center p-0.5 rounded-lg bg-desk border border-hairline"
+                      className="inline-flex flex-wrap items-center p-0.5 rounded-lg bg-desk border border-hairline"
                     >
                       {(
                         [
                           { id: 'all', label: 'All' },
+                          { id: 'openai', label: 'OpenAI' },
+                          { id: 'anthropic', label: 'Anthropic' },
                           { id: 'gemini', label: 'Gemini' },
+                          { id: 'openrouter', label: 'OpenRouter' },
+                          { id: 'ollama', label: 'Ollama' },
+                          { id: 'lmstudio', label: 'LM Studio' },
+                          { id: 'custom', label: 'Custom' },
                           { id: 'subq', label: 'SubQ' },
                           { id: 'coarena', label: 'Coarena' },
                           { id: 'crowllm', label: 'CrowLLM' },

@@ -1,24 +1,55 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Hash, Search, X } from 'lucide-react';
+import {
+  BookOpen,
+  Compass,
+  FileText,
+  Folder,
+  Hash,
+  Keyboard,
+  MessageSquare,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Wrench,
+  X,
+} from 'lucide-react';
 import type { CouncilMember } from '../council/types';
 import { COUNCIL_MOTION } from '../design/motion';
 import { ChessPieceIcon, getStateMeta } from './ChessPieceIcon';
 
 export type CommandPaletteGroup =
-  | 'Views'
+  | 'Navigation'
+  | 'Library Files'
+  | 'Folders'
+  | 'Research Chats'
+  | 'Research Skills'
+  | 'Actions'
   | 'Theme'
+  | 'Views'
   | 'Chess Roster'
   | 'Channels'
-  | 'Actions'
   | 'Layout';
+
+export type CommandPaletteIconKind =
+  | 'file'
+  | 'scope'
+  | 'folder'
+  | 'chat'
+  | 'skill'
+  | 'nav'
+  | 'action'
+  | 'keyboard'
+  | 'reopen';
 
 export interface CommandPaletteAction {
   id: string;
   group: CommandPaletteGroup;
   label: string;
   hint?: string;
+  badge?: string;
   shortcut?: string;
+  icon?: CommandPaletteIconKind;
   piece?: CouncilMember['chessPiece'];
   pieceState?: CouncilMember['state'];
   channel?: boolean;
@@ -34,13 +65,50 @@ interface CommandPaletteProps {
 }
 
 const GROUP_ORDER: CommandPaletteGroup[] = [
+  'Navigation',
   'Views',
+  'Library Files',
+  'Folders',
+  'Research Chats',
+  'Research Skills',
   'Actions',
   'Theme',
   'Chess Roster',
   'Channels',
   'Layout',
 ];
+
+const DYNAMIC_GROUPS = new Set<CommandPaletteGroup>([
+  'Library Files',
+  'Folders',
+  'Research Chats',
+  'Research Skills',
+]);
+
+function CommandActionIcon({ icon }: { icon?: CommandPaletteIconKind }) {
+  switch (icon) {
+    case 'file':
+      return <FileText className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />;
+    case 'scope':
+      return <BookOpen className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />;
+    case 'folder':
+      return <Folder className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />;
+    case 'chat':
+      return <MessageSquare className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />;
+    case 'skill':
+      return <Sparkles className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />;
+    case 'nav':
+      return <Compass className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />;
+    case 'keyboard':
+      return <Keyboard className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />;
+    case 'reopen':
+      return <RotateCcw className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />;
+    case 'action':
+      return <Wrench className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />;
+    default:
+      return null;
+  }
+}
 
 export const CommandPalette = memo(function CommandPalette({
   open,
@@ -61,21 +129,30 @@ export const CommandPalette = memo(function CommandPalette({
             a.label.toLowerCase().includes(q) ||
             a.group.toLowerCase().includes(q) ||
             (a.hint && a.hint.toLowerCase().includes(q)) ||
+            (a.badge && a.badge.toLowerCase().includes(q)) ||
             (a.shortcut && a.shortcut.toLowerCase().includes(q)),
         );
 
-    const byGroup = new Map<CommandPaletteGroup, Array<{ action: CommandPaletteAction; flatIndex: number }>>();
+    const byGroup = new Map<
+      CommandPaletteGroup,
+      {
+        entries: Array<{ action: CommandPaletteAction; flatIndex: number }>;
+        totalInGroup: number;
+      }
+    >();
     const orderedFlat: CommandPaletteAction[] = [];
 
     for (const groupName of GROUP_ORDER) {
       const groupItems = matched.filter((a) => a.group === groupName);
       if (groupItems.length === 0) continue;
-      const entries = groupItems.map((action) => {
+      const cap = DYNAMIC_GROUPS.has(groupName) ? (q ? 10 : 5) : groupItems.length;
+      const sliced = groupItems.slice(0, cap);
+      const entries = sliced.map((action) => {
         const flatIndex = orderedFlat.length;
         orderedFlat.push(action);
         return { action, flatIndex };
       });
-      byGroup.set(groupName, entries);
+      byGroup.set(groupName, { entries, totalInGroup: groupItems.length });
     }
 
     return {
@@ -155,7 +232,7 @@ export const CommandPalette = memo(function CommandPalette({
                   setQuery(e.target.value);
                   setActiveIdx(0);
                 }}
-                placeholder="Jump to view, chess piece, channel, theme, or action…"
+                placeholder="Search library files, folders, chats, skills, or commands…"
                 aria-label="Search council commands"
                 className="flex-1 bg-transparent text-[13.5px] text-ink placeholder:text-ink-faint focus:outline-none"
               />
@@ -170,16 +247,21 @@ export const CommandPalette = memo(function CommandPalette({
               </button>
             </div>
 
-            <div className="max-h-[380px] overflow-y-auto py-1.5 bg-paper">
+            <div className="max-h-[420px] overflow-y-auto py-1.5 bg-paper">
               {grouped.length === 0 ? (
                 <div className="px-4 py-10 text-[13px] text-ink-muted text-center">
-                  No matching commands for “{query}”.
+                  No matching results for “{query}”.
                 </div>
               ) : (
-                grouped.map(([groupName, entries]) => (
+                grouped.map(([groupName, { entries, totalInGroup }]) => (
                   <div key={groupName} className="pb-1.5 last:pb-0">
-                    <div className="px-4 pt-2 pb-1 text-[10.5px] font-mono uppercase tracking-[0.07em] text-ink-faint">
-                      {groupName}
+                    <div className="px-4 pt-2 pb-1 flex items-center justify-between text-[10.5px] font-mono uppercase tracking-[0.07em] text-ink-faint">
+                      <span>{groupName}</span>
+                      {totalInGroup > entries.length && (
+                        <span>
+                          Showing {entries.length} of {totalInGroup}
+                        </span>
+                      )}
                     </div>
                     <div className="px-1.5 space-y-0.5">
                       {entries.map(({ action, flatIndex }) => {
@@ -210,6 +292,9 @@ export const CommandPalette = memo(function CommandPalette({
                                   <ChessPieceIcon piece={action.piece} className="w-3.5 h-3.5" />
                                 </span>
                               )}
+                              {!action.piece && action.icon && (
+                                <CommandActionIcon icon={action.icon} />
+                              )}
                               {action.channel && (
                                 <Hash className="w-3.5 h-3.5 text-ink-faint shrink-0" aria-hidden="true" />
                               )}
@@ -222,11 +307,16 @@ export const CommandPalette = memo(function CommandPalette({
                               )}
                               <span className="truncate font-medium">{action.label}</span>
                               {action.active && (
-                                <span className="font-mono text-[10px] text-accent">active</span>
+                                <span className="font-mono text-[10px] text-accent shrink-0">active</span>
                               )}
                             </span>
 
                             <span className="flex items-center gap-2 shrink-0">
+                              {action.badge && (
+                                <span className="px-1.5 py-0.5 rounded bg-desk border border-hairline font-mono text-[10px] text-ink-muted">
+                                  {action.badge}
+                                </span>
+                              )}
                               {action.hint && (
                                 <span className="font-mono text-[11px] text-ink-muted max-w-[170px] truncate">
                                   {action.hint}

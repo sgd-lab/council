@@ -414,3 +414,28 @@ test('LOCAL_REASONING_OVERLAY overrides stale models.dev reasoning_options: [] f
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+
+test('resolveReasoningSupport strips universal provider prefixes (anthropic:, openai:, ollama:, openrouter:)', () => {
+  const claude = resolveReasoningSupport({
+    providerId: 'anthropic',
+    modelId: 'anthropic:claude-sonnet-4-5',
+  });
+  assert.equal(claude.supported, true);
+  assert.equal(claude.mode, 'effort');
+  assert.ok(claude.levels.includes('high'));
+
+  const o3 = resolveReasoningSupport({
+    providerId: 'openai',
+    modelId: 'openai:o3',
+  });
+  assert.equal(o3.supported, true);
+  assert.equal(o3.mode, 'effort');
+
+  const ollamaR1 = resolveReasoningSupport({
+    providerId: 'ollama',
+    modelId: 'ollama:deepseek-r1',
+  });
+  assert.equal(ollamaR1.supported, true);
+  assert.equal(ollamaR1.mode, 'fixed');
+});

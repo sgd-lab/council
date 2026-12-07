@@ -5,13 +5,20 @@ import path from 'node:path';
 import test from 'node:test';
 import { LlmRateScheduler, parseDurationOrResetMs } from '../src/council/rateLimiter';
 import {
+  setProviderBaseUrl,
   setProviderKey,
   setProviderKeyStorePathForTests,
 } from './providerKeyStore';
 import {
+  ANTHROPIC_API_VERSION,
+  callAnthropicCompletion,
   callOpenAiCompatCompletion,
+  callUniversalNonGeminiCompletion,
+  discoverOllamaModels,
+  embedTexts,
   extractOpenAiThoughtAndText,
   testApiKeyConnection,
+  testCustomOpenAiEndpoint,
 } from './llmProviderClient';
 import {
   createCouncilSession,
@@ -379,4 +386,305 @@ test('executeResearchSearch deduplicates identical in-flight and 60s cached quer
     globalThis.fetch = origFetch;
     clearSearchQueryCache();
   }
+});
+
+test('callOpenAiCompatCompletion reports finishReason and truncated=true on finish_reason=length', async () => {
+  await withTempVault(async () => {
+    setProviderKey('subq', { apiKey: 'subq-trunc-test-key' });
+
+    const truncFetch = (async () =>
+      new Response(
+        JSON.stringify({
+          model: 'subq-snap-1',
+          choices: [
+            {
+              finish_reason: 'length',
+              message: { content: 'Partial output cut off mid-word for Quantum' },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch;
+
+    const rTrunc = await callOpenAiCompatCompletion({
+      model: 'subq:subq-snap-1',
+      systemInstruction: 'Write report.',
+      contents: 'Explain batteries.',
+      fetchImpl: truncFetch,
+    });
+    assert.equal(rTrunc.finishReason, 'length');
+    assert.equal(rTrunc.truncated, true);
+
+    const stopFetch = (async () =>
+      new Response(
+        JSON.stringify({
+          model: 'subq-snap-1',
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { content: 'Complete finished output.' },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch;
+
+    const rStop = await callOpenAiCompatCompletion({
+      model: 'subq:subq-snap-1',
+      systemInstruction: 'Write report.',
+      contents: 'Explain batteries.',
+      fetchImpl: stopFetch,
+    });
+    assert.equal(rStop.finishReason, 'stop');
+    assert.equal(rStop.truncated, false);
+  });
+});
+
+test('Anthropic Messages API adapter sends x-api-key + anthropic-version, supports extended thinking, extracts usage, and detects max_tokens truncation', async () => {
+  await withTempVault(async () => {
+    setProviderKey('anthropic', { apiKey: 'sk-ant-test-key-98765' });
+
+    const seenRequests: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      seenRequests.push({ url: String(input), headers, body });
+
+      if (seenRequests.length === 1) {
+        return new Response(
+          JSON.stringify({
+            model: 'claude-sonnet-4-5-20250929',
+            stop_reason: 'max_tokens',
+            content: [
+              { type: 'thinking', thinking: 'Checking thermodynamic bounds before answering.' },
+              { type: 'text', text: 'Partial synthesis cut off at token limit' },
+            ],
+            usage: {
+              input_tokens: 1200,
+              cache_read_input_tokens: 400,
+              output_tokens: 512,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      // Second call: test 400 fallback stripping thinking
+      if (seenRequests.length === 2) {
+        return new Response(
+          JSON.stringify({ error: { message: 'thinking not supported on this model' } }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          model: 'claude-haiku-4-5',
+          stop_reason: 'end_turn',
+          content: [{ type: 'text', text: 'Recovered without thinking.' }],
+          usage: { input_tokens: 100, output_tokens: 20 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const r1 = await callUniversalNonGeminiCompletion({
+      model: 'anthropic:claude-sonnet-4-5',
+      systemInstruction: 'Be rigorous.',
+      contents: 'Summarize solid-state electrolyte trade-offs.',
+      thinkingLevel: 'HIGH',
+      maxOutputTokens: 4096,
+      fetchImpl: mockFetch,
+    });
+
+    assert.equal(seenRequests[0].url, 'https://api.anthropic.com/v1/messages');
+    assert.equal(seenRequests[0].headers['x-api-key'], 'sk-ant-test-key-98765');
+    assert.equal(seenRequests[0].headers['anthropic-version'], ANTHROPIC_API_VERSION);
+    assert.deepEqual(seenRequests[0].body.thinking, { type: 'enabled', budget_tokens: 12000 });
+    assert.equal('temperature' in seenRequests[0].body, false);
+    assert.ok(Number(seenRequests[0].body.max_tokens) > 12000);
+
+    assert.equal(r1.provider, 'anthropic');
+    assert.equal(r1.usedModel, 'anthropic:claude-sonnet-4-5-20250929');
+    assert.equal(r1.thoughtText, 'Checking thermodynamic bounds before answering.');
+    assert.equal(r1.text, 'Partial synthesis cut off at token limit');
+    assert.equal(r1.finishReason, 'max_tokens');
+    assert.equal(r1.truncated, true);
+    assert.deepEqual(r1.usage, {
+      promptTokens: 1600,
+      completionTokens: 512,
+      cachedTokens: 400,
+      totalTokens: 2112,
+    });
+
+    // Test 400 retry without thinking
+    const r2 = await callAnthropicCompletion({
+      model: 'anthropic:claude-haiku-4-5',
+      systemInstruction: 'Brief.',
+      contents: 'Hi',
+      thinkingLevel: 'LOW',
+      fetchImpl: mockFetch,
+    });
+    assert.equal(r2.text, 'Recovered without thinking.');
+    assert.equal(r2.truncated, false);
+    assert.equal('thinking' in seenRequests[1].body, true);
+    assert.equal('thinking' in seenRequests[2].body, false);
+  });
+});
+
+test('Ollama works with NO API key, discovers models via /api/tags, and OpenRouter sends attribution headers + captures usage', async () => {
+  await withTempVault(async () => {
+    // 1. Ollama /api/tags live discovery
+    const tagsFetch = (async (input: RequestInfo | URL) => {
+      assert.equal(String(input), 'http://127.0.0.1:11434/api/tags');
+      return new Response(
+        JSON.stringify({
+          models: [
+            {
+              name: 'llama3.3:70b',
+              size: 42_000_000_000,
+              details: { family: 'llama', parameter_size: '70B' },
+            },
+            {
+              name: 'nomic-embed-text:latest',
+              size: 274_000_000,
+              details: { family: 'nomic-bert', parameter_size: '137M' },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const disc = await discoverOllamaModels(undefined, tagsFetch);
+    assert.equal(disc.reachable, true);
+    assert.equal(disc.models.length, 2);
+    assert.equal(disc.models[0].id, 'ollama:llama3.3:70b');
+    assert.equal(disc.models[0].parameterSize, '70B');
+
+    // 2. Ollama chat completion with ZERO API key configured
+    let ollamaHeaders: Record<string, string> = {};
+    let ollamaUrl = '';
+    const ollamaChatFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      ollamaUrl = String(input);
+      ollamaHeaders = (init?.headers ?? {}) as Record<string, string>;
+      return new Response(
+        JSON.stringify({
+          model: 'llama3.3:70b',
+          choices: [{ finish_reason: 'stop', message: { content: 'Local private reply.' } }],
+          usage: { prompt_tokens: 45, completion_tokens: 12, total_tokens: 57 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const ollamaRes = await callUniversalNonGeminiCompletion({
+      model: 'ollama:llama3.3:70b',
+      systemInstruction: 'Private research.',
+      contents: 'Hello local LLM.',
+      fetchImpl: ollamaChatFetch,
+    });
+    assert.equal(ollamaUrl, 'http://127.0.0.1:11434/v1/chat/completions');
+    assert.equal('Authorization' in ollamaHeaders, false);
+    assert.equal(ollamaRes.text, 'Local private reply.');
+    assert.equal(ollamaRes.usage?.totalTokens, 57);
+
+    // 3. OpenRouter headers + usage capture
+    setProviderKey('openrouter', { apiKey: 'sk-or-test-123456' });
+    let orHeaders: Record<string, string> = {};
+    const orFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      orHeaders = (init?.headers ?? {}) as Record<string, string>;
+      return new Response(
+        JSON.stringify({
+          model: 'anthropic/claude-sonnet-4.5',
+          choices: [{ finish_reason: 'stop', message: { content: 'Routed via OpenRouter.' } }],
+          usage: {
+            prompt_tokens: 500,
+            completion_tokens: 120,
+            prompt_tokens_details: { cached_tokens: 100 },
+            total_tokens: 620,
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const orRes = await callOpenAiCompatCompletion({
+      model: 'openrouter:anthropic/claude-sonnet-4.5',
+      systemInstruction: 'Analyze.',
+      contents: 'Test OpenRouter.',
+      fetchImpl: orFetch,
+    });
+    assert.ok(orHeaders['HTTP-Referer']);
+    assert.ok(orHeaders['X-Title']);
+    assert.equal(orRes.usage?.cachedTokens, 100);
+    assert.equal(orRes.usage?.totalTokens, 620);
+  });
+});
+
+test('Custom OpenAI-compatible endpoint test and provider-agnostic embedTexts (OpenAI & Ollama)', async () => {
+  await withTempVault(async () => {
+    setProviderBaseUrl('custom', 'http://10.0.0.5:8000/v1');
+
+    const customTestFetch = (async (input: RequestInfo | URL) => {
+      assert.equal(String(input), 'http://10.0.0.5:8000/v1/models');
+      return new Response(
+        JSON.stringify({ data: [{ id: 'vllm-qwen-72b' }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const customRes = await testCustomOpenAiEndpoint({
+      baseUrl: 'http://10.0.0.5:8000/v1',
+      fetchImpl: customTestFetch,
+    });
+    assert.equal(customRes.ok, true);
+    assert.deepEqual(customRes.models, ['vllm-qwen-72b']);
+
+    // embedTexts with OpenAI
+    setProviderKey('openai', { apiKey: 'sk-openai-embed-test' });
+    const openaiEmbedFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      assert.equal(String(input), 'https://api.openai.com/v1/embeddings');
+      const body = JSON.parse(String(init?.body ?? '{}')) as { model: string; input: string[] };
+      assert.equal(body.model, 'text-embedding-3-small');
+      assert.equal(body.input.length, 2);
+      return new Response(
+        JSON.stringify({
+          data: [
+            { index: 1, embedding: [0.3, 0.4] },
+            { index: 0, embedding: [0.1, 0.2] },
+          ],
+          usage: { prompt_tokens: 14, total_tokens: 14 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const embOpenAi = await embedTexts(['hello', 'world'], {
+      provider: 'openai',
+      fetchImpl: openaiEmbedFetch,
+    });
+    assert.equal(embOpenAi.provider, 'openai');
+    assert.equal(embOpenAi.dimensions, 2);
+    assert.deepEqual(embOpenAi.vectors, [
+      [0.1, 0.2],
+      [0.3, 0.4],
+    ]);
+
+    // embedTexts with local Ollama (/api/embed)
+    const ollamaEmbedFetch = (async (input: RequestInfo | URL) => {
+      assert.equal(String(input), 'http://127.0.0.1:11434/api/embed');
+      return new Response(
+        JSON.stringify({ embeddings: [[0.9, 0.1, 0.0]] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const embOllama = await embedTexts(['local pdf chunk'], {
+      provider: 'ollama',
+      fetchImpl: ollamaEmbedFetch,
+    });
+    assert.equal(embOllama.provider, 'ollama');
+    assert.equal(embOllama.dimensions, 3);
+    assert.deepEqual(embOllama.vectors, [[0.9, 0.1, 0.0]]);
+  });
 });

@@ -47,7 +47,13 @@ interface SubAgentChatViewProps {
 }
 
 const PROVIDER_SHORT: Record<string, string> = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
   gemini: 'Gemini',
+  openrouter: 'OpenRouter',
+  ollama: 'Ollama',
+  lmstudio: 'LM Studio',
+  custom: 'Custom',
   subq: 'SubQ',
   coarena: 'Coarena',
   crowllm: 'CrowLLM',

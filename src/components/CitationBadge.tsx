@@ -1,8 +1,13 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
-import { AlertCircle, ArrowUpRight, BookOpen, CheckCircle2 } from 'lucide-react';
+import { AlertCircle, AlertTriangle, ArrowUpRight, BookOpen, CheckCircle2, Info } from 'lucide-react';
 import type { CitationCheck, CitationVerdict, EvidenceRecord } from '../council/types';
+import {
+  getCitationStatusDisplay,
+  getEpistemicTierDisplay,
+  resolveEffectiveCitationVerdict,
+} from '../council/citationStatus';
 import { extractCitationOrdinal, extractSourceLabel } from '../council/markdownBridge';
 import { isSafeExternalUrl } from '../council/protocol';
 import { COUNCIL_MOTION } from '../design/motion';
@@ -17,52 +22,6 @@ export interface CitationBadgeProps {
   variant?: 'pill' | 'compact';
   onInspect: (evId: string) => void;
   className?: string;
-}
-
-function getVerificationDisplay(verdict: CitationVerdict | undefined, hasRecord: boolean) {
-  if (verdict === 'contradicted') {
-    return {
-      label: 'Source conflict',
-      tone: 'text-signal-error',
-      bg: 'bg-error-tint border-error-border text-signal-error',
-      summary: 'Another indexed source contradicts this claim. Open the dossier to compare.',
-      isAlert: true,
-    };
-  }
-  if (verdict === 'unsupported') {
-    return {
-      label: 'Needs second source',
-      tone: 'text-signal-warn',
-      bg: 'bg-warn-tint border-warn-border text-signal-warn',
-      summary: 'Auditor flagged a partial coverage gap and requested a corroborating source.',
-      isAlert: true,
-    };
-  }
-  if (verdict === 'pending') {
-    return {
-      label: 'Indexed source',
-      tone: 'text-ink-muted',
-      bg: 'bg-desk border-hairline text-ink-secondary',
-      summary: 'Retrieved from primary source; automated citation audit is pending.',
-      isAlert: false,
-    };
-  }
-  if (hasRecord) {
-    return {
-      label: 'Verified source',
-      tone: 'text-signal-done',
-      bg: 'bg-done-tint border-done-border text-signal-done',
-      summary: 'Claim verified directly against the retrieved primary source excerpt.',
-      isAlert: false,
-    };
-  }
-  return {
-    label: 'Unlinked reference',
-    tone: 'text-ink-muted',
-    bg: 'bg-desk border-hairline text-ink-secondary',
-    summary: 'Reference anchor not matched to an indexed evidence record yet.',
-    isAlert: false,
-  };
 }
 
 export const CitationBadge = memo(function CitationBadge({
@@ -90,8 +49,15 @@ export const CitationBadge = memo(function CitationBadge({
     };
   }, []);
 
-  const verdict = citationCheck?.verdict ?? explicitVerdict ?? (record ? 'verified' : undefined);
-  const verification = getVerificationDisplay(verdict, Boolean(record));
+  const hasExplicitVerdict = Boolean(citationCheck?.verdict || explicitVerdict);
+  const verdict = hasExplicitVerdict
+    ? resolveEffectiveCitationVerdict(citationCheck, explicitVerdict)
+    : record
+      ? 'unaudited'
+      : undefined;
+  const verification = getCitationStatusDisplay(verdict, Boolean(record));
+  const tierDisplay = getEpistemicTierDisplay(record?.epistemicTier);
+  const stance = record?.citationStance;
   const domainLabel = extractSourceLabel(record?.url, record?.title, record?.provider);
   const ordinal = extractCitationOrdinal(evId);
   const paddedOrdinal = ordinal.padStart(2, '0');
@@ -241,14 +207,65 @@ export const CitationBadge = memo(function CitationBadge({
                       <span
                         className={`inline-flex items-center gap-1 text-[11px] font-medium shrink-0 ${verification.tone}`}
                       >
-                        {verification.isAlert ? (
+                        {verification.icon === 'verified' ? (
+                          <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : verification.icon === 'partial' ? (
+                          <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : verification.icon === 'alert' ? (
                           <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
                         ) : (
-                          <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <Info className="w-3.5 h-3.5" aria-hidden="true" />
                         )}
                         {verification.label}
                       </span>
                     </div>
+
+                    {(tierDisplay ||
+                      record.isRetracted ||
+                      record.tierBlocked ||
+                      (stance && (stance.supporting > 0 || stance.contrasting > 0 || stance.mentioning > 0))) && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {tierDisplay && (
+                          <span
+                            title={record.epistemicTierReason || tierDisplay.label}
+                            data-testid="citation-tier-pill"
+                            className={`inline-flex items-center px-1.5 py-0.5 rounded-md border font-mono text-[10px] font-medium ${tierDisplay.bg}`}
+                          >
+                            {tierDisplay.label}
+                          </span>
+                        )}
+                        {record.tierBlocked && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-md border bg-error-tint border-error-border text-signal-error font-mono text-[10px] font-medium">
+                            Blocked (Scholarly Mode)
+                          </span>
+                        )}
+                        {record.isRetracted && (
+                          <span
+                            title={record.retractionNote || 'Retracted publication'}
+                            className="inline-flex items-center px-1.5 py-0.5 rounded-md border bg-error-tint border-error-border text-signal-error font-mono text-[10px] font-semibold"
+                          >
+                            Retracted
+                          </span>
+                        )}
+                        {stance && (stance.supporting > 0 || stance.contrasting > 0) && (
+                          <span
+                            data-testid="citation-stance-badges"
+                            className="inline-flex items-center gap-1 font-mono text-[10px] tabular-nums"
+                          >
+                            {stance.supporting > 0 && (
+                              <span className="px-1.5 py-0.5 rounded-md border bg-done-tint border-done-border text-signal-done">
+                                +{stance.supporting} support
+                              </span>
+                            )}
+                            {stance.contrasting > 0 && (
+                              <span className="px-1.5 py-0.5 rounded-md border bg-error-tint border-error-border text-signal-error">
+                                -{stance.contrasting} contrast
+                              </span>
+                            )}
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     <div className="text-[13.5px] font-semibold text-ink leading-snug">
                       {record.title}
@@ -287,12 +304,18 @@ export const CitationBadge = memo(function CitationBadge({
                       </p>
                     </div>
 
-                    {(verification.isAlert || citationCheck?.auditorNote) && (
+                    {(verification.isAlert ||
+                      !verification.isVerified ||
+                      citationCheck?.auditorNote) && (
                       <div
                         className={`rounded-lg border px-3 py-2 text-[11.5px] leading-snug ${verification.bg}`}
                       >
                         <span className="font-semibold">
-                          {verification.isAlert ? 'Auditor note: ' : 'Audit check: '}
+                          {verification.isAlert
+                            ? 'Auditor note: '
+                            : verification.isVerified
+                              ? 'Audit check: '
+                              : 'Audit status: '}
                         </span>
                         {citationCheck?.auditorNote || verification.summary}
                       </div>

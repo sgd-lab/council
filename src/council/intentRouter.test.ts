@@ -80,7 +80,7 @@ test('greetings and short messages route to chat without starting research', () 
 
 test('user resume + free Coarena model override routes to resume_or_configure with exact policy', () => {
   const prompt =
-    "okay it was steop controiue the research and for sub agents only use free models like slecet from these [ GPT-6 Luna, Gemini 3.8 Flash, DeepSeek V4.1 Flash 1017 and Ergo ] from provider Coarena.ai and don't use gemini api key models";
+    "okay it stopped, continue the research and for sub agents only use free models like select from these [ GPT-6 Luna, Gemini 3.8 Flash, DeepSeek V4.1 Flash 1017 and Ergo ] from provider Coarena.ai and don't use gemini api key models";
 
   const r = classifyChatIntent({
     prompt,
@@ -157,4 +157,34 @@ test('extractModelPolicyFromPrompt extracts sub-agent-only deepseek flash direct
   const stripped = stripModelDirectivesFromPrompt(prompt);
   assert.ok(!/deepseek\s+flash/i.test(stripped));
   assert.ok(stripped.includes('labor market effects'));
+});
+
+test('short 3-4 word research queries on a new session route to deep_research', () => {
+  for (const prompt of [
+    'Solid-state battery economics',
+    'Small modular reactor licensing',
+    'CRISPR off-target editing safety',
+  ]) {
+    const r = classifyChatIntent({
+      prompt,
+      hasExistingReport: false,
+      hasExistingEvidence: false,
+      lastRunStoppedWithError: false,
+      isNewSession: true,
+      catalog: CATALOG,
+    });
+    assert.equal(r.intent, 'deep_research', `Expected "${prompt}" to route to deep_research`);
+  }
+
+  for (const smalltalk of ['hi', 'how are you?', 'what can you do?', 'thank you']) {
+    const r = classifyChatIntent({
+      prompt: smalltalk,
+      hasExistingReport: false,
+      hasExistingEvidence: false,
+      lastRunStoppedWithError: false,
+      isNewSession: true,
+      catalog: CATALOG,
+    });
+    assert.equal(r.intent, 'chat', `Expected "${smalltalk}" to route to chat`);
+  }
 });

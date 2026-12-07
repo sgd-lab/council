@@ -160,7 +160,7 @@ export function classifyModelError(err: unknown): ClassifiedModelError {
 function normalizeModelToken(raw: string): string {
   return raw
     .toLowerCase()
-    .replace(/^(subq|coarena|crowllm|gemini):/, '')
+    .replace(/^(gemini|openai|anthropic|openrouter|ollama|lmstudio|custom|subq|coarena|crowllm):/, '')
     .replace(/[^a-z0-9]+/g, '');
 }
 
@@ -222,9 +222,18 @@ export function matchCatalogModelsByNames(
 
 export function getModelProvider(modelId: string, entry?: ModelCatalogEntry): LlmProviderId {
   if (entry?.provider) return entry.provider;
-  if (modelId.startsWith('subq:')) return 'subq';
-  if (modelId.startsWith('coarena:')) return 'coarena';
-  if (modelId.startsWith('crowllm:')) return 'crowllm';
+  const lower = modelId.toLowerCase();
+  if (lower.startsWith('openai:')) return 'openai';
+  if (lower.startsWith('anthropic:')) return 'anthropic';
+  if (lower.startsWith('openrouter:')) return 'openrouter';
+  if (lower.startsWith('ollama:')) return 'ollama';
+  if (lower.startsWith('lmstudio:')) return 'lmstudio';
+  if (lower.startsWith('custom:')) return 'custom';
+  if (lower.startsWith('subq:')) return 'subq';
+  if (lower.startsWith('coarena:')) return 'coarena';
+  if (lower.startsWith('crowllm:')) return 'crowllm';
+  if (lower.startsWith('claude-')) return 'anthropic';
+  if (/^(gpt-|o[134](?:-|$)|chatgpt-)/.test(lower)) return 'openai';
   return 'gemini';
 }
 
@@ -236,6 +245,12 @@ export function buildFallbackModelCandidates(params: {
   coarenaConfigured: boolean;
   subqConfigured?: boolean;
   crowllmConfigured?: boolean;
+  openaiConfigured?: boolean;
+  anthropicConfigured?: boolean;
+  openrouterConfigured?: boolean;
+  ollamaConfigured?: boolean;
+  lmstudioConfigured?: boolean;
+  customConfigured?: boolean;
   suggestedFreeModels?: string[];
   extraFallbacks?: string[];
   maxCandidates?: number;
@@ -254,7 +269,7 @@ export function buildFallbackModelCandidates(params: {
     entryById.set(m.id, m);
   }
 
-  const isProviderReady = (provider: LlmProviderId): boolean => {
+  const isProviderReady = (provider: LlmProviderId, entry?: ModelCatalogEntry): boolean => {
     if (blockedProviders.has(provider)) return false;
     switch (provider) {
       case 'coarena':
@@ -265,13 +280,25 @@ export function buildFallbackModelCandidates(params: {
         return Boolean(params.crowllmConfigured);
       case 'gemini':
         return params.geminiConfigured;
+      case 'openai':
+        return params.openaiConfigured !== undefined ? params.openaiConfigured : Boolean(entry?.available);
+      case 'anthropic':
+        return params.anthropicConfigured !== undefined ? params.anthropicConfigured : Boolean(entry?.available);
+      case 'openrouter':
+        return params.openrouterConfigured !== undefined ? params.openrouterConfigured : Boolean(entry?.available);
+      case 'ollama':
+        return params.ollamaConfigured !== undefined ? params.ollamaConfigured : Boolean(entry?.available);
+      case 'lmstudio':
+        return params.lmstudioConfigured !== undefined ? params.lmstudioConfigured : Boolean(entry?.available);
+      case 'custom':
+        return params.customConfigured !== undefined ? params.customConfigured : Boolean(entry?.available);
     }
   };
 
   const isAllowed = (id: string): boolean => {
     const entry = entryById.get(id);
     const provider = getModelProvider(id, entry);
-    if (!isProviderReady(provider)) return false;
+    if (!isProviderReady(provider, entry)) return false;
     if (allowedSet && !allowedSet.has(id)) return false;
     return true;
   };

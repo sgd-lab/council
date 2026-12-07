@@ -44,6 +44,7 @@ import {
 import { COUNCIL_MOTION } from '../design/motion';
 import { ChessPieceIcon } from './ChessPieceIcon';
 import { SiteLogo } from './SiteLogo';
+import { CustomSelect } from './CustomSelect';
 
 export interface LiveOrchestrationGraphProps {
   session: CouncilSession;
@@ -1321,22 +1322,26 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
                     </td>
                     <td className="px-3 py-2.5 font-mono text-[11px] text-ink-secondary whitespace-nowrap">
                       {onSwitchPieceModel && models.length > 0 && node.tier < 3 ? (
-                        <select
-                          aria-label={`Model for ${node.member.name}`}
+                        <CustomSelect
+                          ariaLabel={`Model for ${node.member.name}`}
                           value={node.member.model}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) => void onSwitchPieceModel(node.member.name, e.target.value)}
-                          className="max-w-[155px] bg-recessed border border-hairline rounded-lg px-2 py-1 text-[11px] text-ink focus:outline-none focus:border-accent"
-                        >
-                          {models.map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.shortLabel}
-                            </option>
-                          ))}
-                          {!models.some((m) => m.id === node.member.model) && (
-                            <option value={node.member.model}>{node.member.model}</option>
-                          )}
-                        </select>
+                          onChange={(val) => void onSwitchPieceModel(node.member.name, val)}
+                          size="xs"
+                          align="right"
+                          minMenuWidth="w-56"
+                          searchable={models.length > 6}
+                          searchPlaceholder="Filter models…"
+                          options={[
+                            ...models.map((m) => ({
+                              value: m.id,
+                              label: m.shortLabel,
+                              meta: m.provider,
+                            })),
+                            ...(!models.some((m) => m.id === node.member.model)
+                              ? [{ value: node.member.model, label: node.member.model }]
+                              : []),
+                          ]}
+                        />
                       ) : (
                         <span className="text-ink-muted">{node.member.model}</span>
                       )}

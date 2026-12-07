@@ -1,11 +1,124 @@
 import { z } from 'zod';
+import { isSafeExternalUrl } from '../../council/protocol';
+import type { PrismaCounts } from '../../council/types';
 import {
   EDITORIAL_CHART_PALETTE,
   isSlopPlaceholder,
   normalizeSourceIds,
 } from '../../council/visualPrimitives';
-import type { CouncilChartSpec, CouncilDiagramSpec } from '../../council/visualBlocks';
 import { isSafeMathExpression } from './safeMath';
+
+export interface CouncilFigureSpec {
+  imageUrl: string;
+  caption: string;
+  alt?: string;
+  sourceId?: string;
+  publisher?: string;
+}
+
+export interface LegacyChartSeries {
+  key: string;
+  label: string;
+  unit?: string;
+  renderAs?: 'bar' | 'line' | 'area';
+  color?: string;
+}
+
+export interface LegacyChartSpec {
+  type:
+    | 'bar'
+    | 'grouped_bar'
+    | 'stacked_bar'
+    | 'line'
+    | 'area'
+    | 'composed'
+    | 'scatter'
+    | 'radar'
+    | 'donut';
+  title: string;
+  subtitle?: string;
+  xKey: string;
+  xLabel?: string;
+  yLabel?: string;
+  unit?: string;
+  series: LegacyChartSeries[];
+  data: Array<Record<string, string | number>>;
+  sourceIds: string[];
+  note?: string;
+}
+
+export interface LegacyDiagramNode {
+  id: string;
+  label: string;
+  sublabel?: string;
+  metric?: string;
+  detail?: string;
+  lane?: string;
+  layer?: number;
+  tone?: 'primary' | 'accent' | 'neutral' | 'constraint' | 'outcome';
+  sourceIds?: string[];
+}
+
+export interface LegacyDiagramEdge {
+  from: string;
+  to: string;
+  label?: string;
+  dashed?: boolean;
+}
+
+export interface LegacyDiagramSpec {
+  kind: 'architecture' | 'flow' | 'pipeline' | 'comparison' | 'timeline';
+  title: string;
+  subtitle?: string;
+  direction?: 'LR' | 'TB';
+  nodes: LegacyDiagramNode[];
+  edges: LegacyDiagramEdge[];
+  sourceIds: string[];
+  note?: string;
+}
+
+export function parseCouncilFigureSpec(rawJson: string): {
+  spec: CouncilFigureSpec | null;
+  error?: string;
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch (err) {
+    return {
+      spec: null,
+      error: `Invalid JSON: ${err instanceof Error ? err.message : 'parse error'}`,
+    };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { spec: null, error: 'Figure spec must be an object' };
+  }
+  const obj = parsed as Record<string, unknown>;
+  const imageUrl = String(obj.imageUrl ?? obj.url ?? '').trim();
+  const caption = String(obj.caption ?? '').trim();
+  if (!imageUrl || !isSafeExternalUrl(imageUrl)) {
+    return { spec: null, error: 'Figure requires a valid https imageUrl' };
+  }
+  if (!caption || caption.length < 6 || isSlopPlaceholder(caption)) {
+    return { spec: null, error: 'Figure requires a descriptive caption' };
+  }
+
+  const rawSource = String(obj.sourceId ?? '').trim().replace(/^\[|\]$/g, '');
+  const sourceId = /^ev-\d+$/i.test(rawSource) ? rawSource.toLowerCase() : undefined;
+
+  return {
+    spec: {
+      imageUrl,
+      caption,
+      alt: typeof obj.alt === 'string' && obj.alt.trim() ? obj.alt.trim() : caption,
+      sourceId,
+      publisher:
+        typeof obj.publisher === 'string' && obj.publisher.trim()
+          ? obj.publisher.trim()
+          : undefined,
+    },
+  };
+}
 
 export const VISUAL_KINDS = [
   'reactflow',
@@ -54,6 +167,14 @@ const NonSlopTitleSchema = z
   .max(140)
   .refine((v) => !isSlopPlaceholder(v), 'Visual title cannot be a generic placeholder');
 
+export const VisualProvenanceSchema = z.object({
+  status: z.enum(['data_bound', 'illustrative_unverified']),
+  dataRef: z.string().trim().max(120).optional(),
+  sourceLabel: z.string().trim().max(140).optional(),
+  verifiedNumericMatches: z.number().int().min(0).optional(),
+  totalNumericPoints: z.number().int().min(0).optional(),
+});
+
 const BaseVisualFields = {
   id: z.string().trim().min(1).max(64).optional(),
   title: NonSlopTitleSchema,
@@ -61,6 +182,8 @@ const BaseVisualFields = {
   note: z.string().trim().max(320).optional(),
   sourceIds: SourceIdsSchema,
   height: z.number().int().min(220).max(760).optional(),
+  dataRef: z.string().trim().max(120).optional(),
+  provenance: VisualProvenanceSchema.optional(),
 };
 
 export const ReactFlowNodeToneSchema = z.enum([
@@ -442,7 +565,7 @@ export function repairVisualSpecLocally(rawText: string): string | null {
   return JSON.stringify(verified.spec, null, 2);
 }
 
-export function adaptLegacyChartToECharts(legacy: CouncilChartSpec): EChartsVisualSpec {
+export function adaptLegacyChartToECharts(legacy: LegacyChartSpec): EChartsVisualSpec {
   const categories = legacy.data.map((row) => String(row[legacy.xKey] ?? ''));
   const unitSuffix = legacy.unit ? ` ${legacy.unit}` : '';
 
@@ -634,7 +757,7 @@ export function adaptLegacyChartToECharts(legacy: CouncilChartSpec): EChartsVisu
   };
 }
 
-export function adaptLegacyDiagramToReactFlow(legacy: CouncilDiagramSpec): ReactFlowVisualSpec {
+export function adaptLegacyDiagramToReactFlow(legacy: LegacyDiagramSpec): ReactFlowVisualSpec {
   return {
     kind: 'reactflow',
     title: legacy.title,
@@ -661,5 +784,327 @@ export function adaptLegacyDiagramToReactFlow(legacy: CouncilDiagramSpec): React
       dashed: Boolean(e.dashed),
       animated: false,
     })),
+  };
+}
+
+const LEGACY_CHART_TYPES = new Set<LegacyChartSpec['type']>([
+  'bar',
+  'grouped_bar',
+  'stacked_bar',
+  'line',
+  'area',
+  'composed',
+  'scatter',
+  'radar',
+  'donut',
+]);
+
+const LEGACY_DIAGRAM_TONES = new Set<NonNullable<LegacyDiagramNode['tone']>>([
+  'primary',
+  'accent',
+  'neutral',
+  'constraint',
+  'outcome',
+]);
+
+/**
+ * Upgrades legacy `council-chart` or `council-diagram` JSON blocks from older saved
+ * sessions into the unified `VisualArtifactSpec` (`echarts` or `reactflow`) schema.
+ */
+export function upgradeLegacyVisualBlock(
+  blockType: 'council-chart' | 'council-diagram',
+  rawJson: string,
+): VisualArtifactSpec | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+
+  if (blockType === 'council-chart') {
+    const title = String(obj.title ?? '').trim();
+    if (!title || title.length < 4 || isSlopPlaceholder(title)) return null;
+    const rawType = String(obj.type ?? 'bar').trim().toLowerCase() as LegacyChartSpec['type'];
+    const type: LegacyChartSpec['type'] = LEGACY_CHART_TYPES.has(rawType) ? rawType : 'bar';
+    const xKey = String(obj.xKey ?? 'label').trim() || 'label';
+
+    const series: LegacyChartSeries[] = (Array.isArray(obj.series) ? obj.series : [])
+      .slice(0, 6)
+      .map((s, idx): LegacyChartSeries | null => {
+        if (!s || typeof s !== 'object') return null;
+        const sObj = s as Record<string, unknown>;
+        const key = String(sObj.key ?? '').trim();
+        const label = String(sObj.label ?? key).trim();
+        if (!key || !label || isSlopPlaceholder(label)) return null;
+        const renderAs: LegacyChartSeries['renderAs'] =
+          sObj.renderAs === 'bar' || sObj.renderAs === 'line' || sObj.renderAs === 'area'
+            ? sObj.renderAs
+            : undefined;
+        return {
+          key,
+          label,
+          unit: typeof sObj.unit === 'string' && sObj.unit.trim() ? sObj.unit.trim() : undefined,
+          renderAs,
+          color: EDITORIAL_CHART_PALETTE[idx % EDITORIAL_CHART_PALETTE.length],
+        };
+      })
+      .filter((s): s is LegacyChartSeries => Boolean(s));
+
+    if (series.length === 0) return null;
+
+    const data: Array<Record<string, string | number>> = [];
+    for (const row of (Array.isArray(obj.data) ? obj.data : []).slice(0, 24)) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+      const r = row as Record<string, unknown>;
+      const xValRaw = r[xKey] ?? r.label ?? r.name ?? r.x;
+      if (xValRaw === undefined || xValRaw === null) continue;
+      const xValStr = String(xValRaw).trim();
+      if (!xValStr || isSlopPlaceholder(xValStr)) continue;
+      const cleanRow: Record<string, string | number> = {
+        [xKey]: type === 'scatter' && Number.isFinite(Number(xValRaw)) ? Number(xValRaw) : xValStr,
+      };
+      let hasNum = false;
+      for (const s of series) {
+        const num = typeof r[s.key] === 'number' ? (r[s.key] as number) : Number(r[s.key]);
+        if (Number.isFinite(num)) {
+          cleanRow[s.key] = num;
+          hasNum = true;
+        }
+      }
+      if (hasNum) data.push(cleanRow);
+    }
+
+    if (data.length < 2) return null;
+
+    const adapted = adaptLegacyChartToECharts({
+      type,
+      title,
+      subtitle: typeof obj.subtitle === 'string' ? obj.subtitle.trim() || undefined : undefined,
+      xKey,
+      xLabel: typeof obj.xLabel === 'string' ? obj.xLabel.trim() || undefined : undefined,
+      yLabel: typeof obj.yLabel === 'string' ? obj.yLabel.trim() || undefined : undefined,
+      unit: typeof obj.unit === 'string' ? obj.unit.trim() || undefined : undefined,
+      series,
+      data,
+      sourceIds: normalizeSourceIds(obj.sourceIds ?? obj.sources),
+      note: typeof obj.note === 'string' ? obj.note.trim() || undefined : undefined,
+    });
+    return parseVisualArtifactSpec(adapted).spec;
+  }
+
+  const title = String(obj.title ?? '').trim();
+  if (!title || title.length < 4 || isSlopPlaceholder(title)) return null;
+  const rawNodes = Array.isArray(obj.nodes) ? obj.nodes : [];
+  const seen = new Set<string>();
+  const nodes: LegacyDiagramNode[] = [];
+  for (const rawNode of rawNodes.slice(0, 16)) {
+    if (!rawNode || typeof rawNode !== 'object') continue;
+    const n = rawNode as Record<string, unknown>;
+    const id = String(n.id ?? '').trim();
+    const label = String(n.label ?? '').trim();
+    if (!id || !label || seen.has(id) || isSlopPlaceholder(label)) continue;
+    seen.add(id);
+    const rawTone = String(n.tone ?? 'neutral').trim().toLowerCase() as NonNullable<
+      LegacyDiagramNode['tone']
+    >;
+    nodes.push({
+      id,
+      label,
+      sublabel: typeof n.sublabel === 'string' ? n.sublabel.trim() || undefined : undefined,
+      metric: typeof n.metric === 'string' ? n.metric.trim() || undefined : undefined,
+      detail: typeof n.detail === 'string' ? n.detail.trim() || undefined : undefined,
+      lane: typeof n.lane === 'string' ? n.lane.trim() || undefined : undefined,
+      tone: LEGACY_DIAGRAM_TONES.has(rawTone) ? rawTone : 'neutral',
+      sourceIds: normalizeSourceIds(n.sourceIds ?? n.sources),
+    });
+  }
+  if (nodes.length < 2) return null;
+
+  const rawEdges = Array.isArray(obj.edges) ? obj.edges : [];
+  const edges: LegacyDiagramEdge[] = [];
+  for (const rawEdge of rawEdges.slice(0, 32)) {
+    if (!rawEdge || typeof rawEdge !== 'object') continue;
+    const e = rawEdge as Record<string, unknown>;
+    const from = String(e.from ?? e.source ?? '').trim();
+    const to = String(e.to ?? e.target ?? '').trim();
+    if (!from || !to || from === to || !seen.has(from) || !seen.has(to)) continue;
+    const rawLabel = typeof e.label === 'string' ? e.label.trim() : '';
+    edges.push({
+      from,
+      to,
+      label: rawLabel && !isSlopPlaceholder(rawLabel) ? rawLabel : undefined,
+      dashed: Boolean(e.dashed),
+    });
+  }
+  if (edges.length < 1) return null;
+
+  const topSources = normalizeSourceIds(obj.sourceIds ?? obj.sources);
+  const nodeSources = nodes.flatMap((n) => n.sourceIds ?? []);
+  const adapted = adaptLegacyDiagramToReactFlow({
+    kind: 'architecture',
+    title,
+    subtitle: typeof obj.subtitle === 'string' ? obj.subtitle.trim() || undefined : undefined,
+    direction: obj.direction === 'TB' ? 'TB' : 'LR',
+    nodes,
+    edges,
+    sourceIds: Array.from(new Set([...topSources, ...nodeSources])),
+    note: typeof obj.note === 'string' ? obj.note.trim() || undefined : undefined,
+  });
+  return parseVisualArtifactSpec(adapted).spec;
+}
+
+
+/**
+ * Builds a publication-ready PRISMA 2020 Systematic Review Flow Diagram spec
+ * for ReactFlowEngine / VisualRenderer from PRISMA screening counts.
+ */
+export function buildPrismaFlowSpec(
+  counts: PrismaCounts,
+  options?: {
+    title?: string;
+    subtitle?: string;
+    exclusionReasons?: Array<{ reason: string; count: number }>;
+  },
+): ReactFlowVisualSpec {
+  const duplicatesRemoved = Math.max(0, counts.identified - counts.deduplicated);
+  const topExclusionDetail =
+    options?.exclusionReasons && options.exclusionReasons.length > 0
+      ? options.exclusionReasons
+          .slice(0, 4)
+          .map((r) => `${r.reason} (n=${r.count})`)
+          .join('; ')
+      : `Excluded during systematic screening (n=${counts.excluded})`;
+
+  const nodes: ReactFlowVisualSpec['nodes'] = [
+    {
+      id: 'prisma-identified',
+      label: 'Records Identified',
+      sublabel: 'Databases, registers & vault',
+      metric: `n = ${counts.identified}`,
+      lane: 'Identification',
+      tone: 'primary',
+      sourceIds: [],
+      position: { x: 0, y: 0 },
+    },
+    {
+      id: 'prisma-deduplicated',
+      label: 'Records After Deduplication',
+      sublabel: duplicatesRemoved > 0 ? `${duplicatesRemoved} duplicate(s) removed` : 'No duplicates removed',
+      metric: `n = ${counts.deduplicated}`,
+      lane: 'Identification',
+      tone: 'neutral',
+      sourceIds: [],
+      position: { x: 0, y: 0 },
+    },
+    {
+      id: 'prisma-screened',
+      label: 'Records Screened',
+      sublabel: counts.unscreened > 0 ? `${counts.unscreened} pending review` : 'All deduplicated records screened',
+      metric: `n = ${counts.screened}`,
+      lane: 'Screening',
+      tone: 'accent',
+      sourceIds: [],
+      position: { x: 0, y: 0 },
+    },
+    {
+      id: 'prisma-excluded',
+      label: 'Records Excluded',
+      sublabel: 'Failed inclusion/exclusion criteria',
+      metric: `n = ${counts.excluded}`,
+      detail: topExclusionDetail,
+      lane: 'Screening',
+      tone: 'constraint',
+      sourceIds: [],
+      position: { x: 0, y: 0 },
+    },
+    {
+      id: 'prisma-included',
+      label: 'Studies Included in Synthesis',
+      sublabel: 'Passed full screening criteria',
+      metric: `n = ${counts.included}`,
+      lane: 'Included',
+      tone: 'outcome',
+      sourceIds: [],
+      position: { x: 0, y: 0 },
+    },
+  ];
+
+  const edges: ReactFlowVisualSpec['edges'] = [
+    {
+      id: 'e-id-dedup',
+      source: 'prisma-identified',
+      target: 'prisma-deduplicated',
+      label: duplicatesRemoved > 0 ? `-${duplicatesRemoved} dup` : 'unique',
+      dashed: false,
+      animated: false,
+    },
+    {
+      id: 'e-dedup-screen',
+      source: 'prisma-deduplicated',
+      target: 'prisma-screened',
+      dashed: false,
+      animated: false,
+    },
+    {
+      id: 'e-screen-excl',
+      source: 'prisma-screened',
+      target: 'prisma-excluded',
+      label: `Excluded (${counts.excluded})`,
+      dashed: true,
+      animated: false,
+    },
+    {
+      id: 'e-screen-incl',
+      source: 'prisma-screened',
+      target: 'prisma-included',
+      label: `Included (${counts.included})`,
+      dashed: false,
+      animated: false,
+    },
+  ];
+
+  if (counts.maybe > 0) {
+    nodes.push({
+      id: 'prisma-maybe',
+      label: 'Awaiting Full-Text Resolution',
+      sublabel: 'Marked Maybe for human review',
+      metric: `n = ${counts.maybe}`,
+      lane: 'Screening',
+      tone: 'neutral',
+      sourceIds: [],
+      position: { x: 0, y: 0 },
+    });
+    edges.push({
+      id: 'e-screen-maybe',
+      source: 'prisma-screened',
+      target: 'prisma-maybe',
+      label: `Maybe (${counts.maybe})`,
+      dashed: true,
+      animated: false,
+    });
+  }
+
+  return {
+    kind: 'reactflow',
+    title: options?.title || 'PRISMA 2020 Systematic Screening Flow',
+    subtitle:
+      options?.subtitle ||
+      `Identified: ${counts.identified} · Screened: ${counts.screened} · Included: ${counts.included}`,
+    direction: 'TB',
+    height: 440,
+    sourceIds: [],
+    dataRef: 'prisma:screening',
+    provenance: {
+      status: 'data_bound',
+      dataRef: 'prisma:screening',
+      sourceLabel: 'PRISMA 2020 Screening Ledger',
+      verifiedNumericMatches: 5,
+      totalNumericPoints: 5,
+    },
+    nodes,
+    edges,
   };
 }

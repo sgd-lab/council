@@ -15,6 +15,8 @@ import {
 import { isAcademicProvider, type AcademicProviderId } from '../src/council/academicGraph';
 import { runAcademicSearchProvider } from './academicSearch';
 import { getResolvedApiKey } from './providerKeyStore';
+import { assertSafeResolvedUrl, safeFetchWithManualRedirects } from './ssrfGuard';
+import { extractPdfTextForResearch } from './documentParser';
 
 const providerMetrics = new Map<
   ResearchProviderId,
@@ -1472,45 +1474,62 @@ export async function deepReadPageAndImages(
   let response: Response | null = null;
 
   try {
-
-    for (let hop = 0; hop < 3; hop += 1) {
-      const parsed = new URL(currentUrl);
-      if (!isValidPublicDomain(parsed.hostname)) {
-        return { url: rawUrl };
-      }
-
-      const res = await fetchWithTimeout(
-        currentUrl,
-        {
-          method: 'GET',
-          redirect: 'manual',
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (compatible; CouncilResearchBot/2.0)',
-            Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
-          },
-        },
-        3_500,
-        signal,
-      );
-
-      if (res.status >= 300 && res.status < 400) {
-        const loc = res.headers.get('location');
-        if (!loc) return { url: rawUrl };
-        const nextUrl = new URL(loc, currentUrl).toString();
-        if (!isSafeExternalUrl(nextUrl)) return { url: rawUrl };
-        currentUrl = nextUrl;
-        continue;
-      }
-
-      response = res;
-      break;
-    }
+    const fetched = await safeFetchWithManualRedirects(rawUrl, {
+      requirePublicDomain: true,
+      maxRedirects: 3,
+      timeoutMs: 6_500,
+      signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; CouncilResearchBot/2.0)',
+        Accept: 'text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.1',
+      },
+    });
+    currentUrl = fetched.finalUrl;
+    response = fetched.response;
 
     if (!response || !response.ok) {
       return { url: rawUrl };
     }
 
     const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+    const looksLikePdf =
+      contentType.includes('application/pdf') ||
+      /\.pdf(?:$|[?#])/i.test(currentUrl) ||
+      /arxiv\.org\/pdf\//i.test(currentUrl);
+
+    if (looksLikePdf) {
+      const pdfReader = response.body?.getReader();
+      if (!pdfReader) return { url: rawUrl };
+      const pdfChunks: Uint8Array[] = [];
+      let pdfBytes = 0;
+      const MAX_PDF_BYTES = 8 * 1024 * 1024;
+      while (pdfBytes < MAX_PDF_BYTES) {
+        const { done, value } = await pdfReader.read();
+        if (done || !value) break;
+        pdfChunks.push(value);
+        pdfBytes += value.byteLength;
+      }
+      try {
+        await pdfReader.cancel();
+      } catch {
+        // ignore cancel errors
+      }
+      const pdfBuf = Buffer.concat(pdfChunks.map((c) => Buffer.from(c)));
+      if (pdfBuf.byteLength >= 5 && pdfBuf.subarray(0, 5).toString('ascii') === '%PDF-') {
+        try {
+          const extracted = await extractPdfTextForResearch(pdfBuf, 'research.pdf', 3_200);
+          return {
+            url: rawUrl,
+            fullTextExcerpt: extracted.text.length >= 60 ? extracted.text : undefined,
+            pageWordCount: extracted.wordCount > 0 ? extracted.wordCount : undefined,
+          };
+        } catch {
+          return { url: rawUrl };
+        }
+      }
+      return { url: rawUrl };
+    }
+
     if (!contentType.includes('text/html') && !contentType.includes('application/xhtml')) {
       return { url: rawUrl };
     }
@@ -1707,9 +1726,7 @@ export async function executeUrlExtract(params: {
   markdown: string;
   latencyMs: number;
 }> {
-  if (!isSafeExternalUrl(params.url)) {
-    throw new Error('Blocked unsafe or private network URL.');
-  }
+  await assertSafeResolvedUrl(params.url, { requirePublicDomain: true });
   const start = Date.now();
 
   if (params.provider === 'tinyfish' && isProviderConfigured('tinyfish')) {

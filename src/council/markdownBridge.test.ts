@@ -8,7 +8,7 @@ import {
 } from './markdownBridge';
 
 describe('markdownBridge visual block round-trip', () => {
-  it('parses council-chart, council-diagram, and council-figure fenced blocks into atomic HTML nodes', () => {
+  it('upgrades legacy council-chart and council-diagram fenced blocks into unified council-visual HTML nodes', () => {
     const chartJson = JSON.stringify({
       type: 'bar',
       title: 'Regional Queue Wait',
@@ -38,18 +38,18 @@ describe('markdownBridge visual block round-trip', () => {
     const md = `# Report\n\n\`\`\`council-chart\n${chartJson}\n\`\`\`\n\n\`\`\`council-diagram\n${diagramJson}\n\`\`\``;
     const html = markdownToTiptapHtml(md);
 
-    assert.ok(html.includes('data-type="council-chart"'));
-    assert.ok(html.includes('data-type="council-diagram"'));
+    const visualNodes = html.match(/data-type="council-visual"/g) ?? [];
+    assert.equal(visualNodes.length, 2);
     assert.ok(!html.includes('<pre><code class="language-council-chart">'));
+    assert.ok(!html.includes('<pre><code class="language-council-diagram">'));
   });
 
-  it('serializes councilChart, councilDiagram, and councilFigure Tiptap nodes back to fenced Markdown', () => {
+  it('serializes councilVisual and councilFigure Tiptap nodes back to fenced Markdown', () => {
     const out = tiptapJsonToMarkdown({
       type: 'doc',
       content: [
         { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Title' }] },
-        { type: 'councilChart', attrs: { spec: '{"type":"bar","title":"Test"}' } },
-        { type: 'councilDiagram', attrs: { spec: '{"kind":"flow","title":"Flow"}' } },
+        { type: 'councilVisual', attrs: { spec: '{"kind":"echarts","title":"Test"}' } },
         {
           type: 'councilFigure',
           attrs: { spec: '{"imageUrl":"https://example.org/a.png","caption":"Plate"}' },
@@ -57,8 +57,7 @@ describe('markdownBridge visual block round-trip', () => {
       ],
     });
 
-    assert.ok(out.includes('```council-chart\n{"type":"bar","title":"Test"}\n```'));
-    assert.ok(out.includes('```council-diagram\n{"kind":"flow","title":"Flow"}\n```'));
+    assert.ok(out.includes('```council-visual\n{"kind":"echarts","title":"Test"}\n```'));
     assert.ok(
       out.includes('```council-figure\n{"imageUrl":"https://example.org/a.png","caption":"Plate"}\n```'),
     );
@@ -198,5 +197,128 @@ describe('markdownBridge math, chemistry, and callout round-trip', () => {
         '$$\\mathrm{Li_2S + H_2O \\rightarrow 2\\,LiOH + H_2S\\uparrow}$$',
       ].join('\n'),
     );
+  });
+});
+
+describe('markdownBridge Phase 0 crash safety & Markdown fidelity', () => {
+  it('supports H1-H6 headings and #tag lines without infinite looping', () => {
+    const md = [
+      '#### Level Four Heading',
+      '##### Level Five Heading',
+      '###### Level Six Heading',
+      '',
+      '#research-tag starts a paragraph cleanly.',
+      '#######not-a-heading also terminates safely.',
+    ].join('\n');
+
+    const html = markdownToTiptapHtml(md);
+    assert.ok(html.includes('<h4>Level Four Heading</h4>'));
+    assert.ok(html.includes('<h5>Level Five Heading</h5>'));
+    assert.ok(html.includes('<h6>Level Six Heading</h6>'));
+    assert.ok(html.includes('<p>#research-tag starts a paragraph cleanly. #######not-a-heading also terminates safely.</p>'));
+
+    const back = tiptapJsonToMarkdown({
+      type: 'doc',
+      content: [
+        { type: 'heading', attrs: { level: 4 }, content: [{ type: 'text', text: 'Level Four' }] },
+        { type: 'heading', attrs: { level: 5 }, content: [{ type: 'text', text: 'Level Five' }] },
+        { type: 'heading', attrs: { level: 6 }, content: [{ type: 'text', text: 'Level Six' }] },
+      ],
+    });
+    assert.equal(back, '#### Level Four\n\n##### Level Five\n\n###### Level Six');
+  });
+
+  it('parses multi-citations like [ev-1, ev-2] into adjacent inline citation nodes', () => {
+    const html = markdownToTiptapHtml('Multiple sources agree [ev-1, ev-2, ev-12] on the cost curve.');
+    assert.ok(
+      html.includes(
+        '<span data-type="evidence-citation" data-ev-id="ev-1"></span>' +
+          '<span data-type="evidence-citation" data-ev-id="ev-2"></span>' +
+          '<span data-type="evidence-citation" data-ev-id="ev-12"></span>',
+      ),
+    );
+    assert.ok(!html.includes('[ev-1, ev-2'));
+  });
+
+  it('preserves nested list indentation, strikethrough, and standard Markdown images on round-trip', () => {
+    const md = [
+      '- Top bullet with ~~deprecated claim~~',
+      '  - Nested bullet',
+      '    1. Deep ordered one',
+      '    2. Deep ordered two',
+      '- Second top bullet',
+      '',
+      '![Grid queue curve](https://example.org/queue.png)',
+    ].join('\n');
+
+    const html = markdownToTiptapHtml(md);
+    assert.ok(html.includes('<s>deprecated claim</s>'));
+    assert.ok(html.includes('<ul><li><p>Top bullet with <s>deprecated claim</s></p><ul><li><p>Nested bullet</p><ol><li><p>Deep ordered one</p></li><li><p>Deep ordered two</p></li></ol></li></ul></li><li><p>Second top bullet</p></li></ul>'));
+    assert.ok(html.includes('<img src="https://example.org/queue.png" alt="Grid queue curve" />'));
+
+    const unsafeHtml = markdownToTiptapHtml('![Bad](javascript:alert(1))');
+    assert.ok(!unsafeHtml.includes('javascript:'));
+
+    const roundTripped = tiptapJsonToMarkdown({
+      type: 'doc',
+      content: [
+        {
+          type: 'bulletList',
+          content: [
+            {
+              type: 'listItem',
+              content: [
+                {
+                  type: 'paragraph',
+                  content: [
+                    { type: 'text', text: 'Top bullet with ' },
+                    { type: 'text', text: 'deprecated claim', marks: [{ type: 'strike' }] },
+                  ],
+                },
+                {
+                  type: 'bulletList',
+                  content: [
+                    {
+                      type: 'listItem',
+                      content: [
+                        { type: 'paragraph', content: [{ type: 'text', text: 'Nested bullet' }] },
+                        {
+                          type: 'orderedList',
+                          content: [
+                            {
+                              type: 'listItem',
+                              content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Deep ordered one' }] }],
+                            },
+                            {
+                              type: 'listItem',
+                              content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Deep ordered two' }] }],
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              type: 'listItem',
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Second top bullet' }] }],
+            },
+          ],
+        },
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'image',
+              attrs: { src: 'https://example.org/queue.png', alt: 'Grid queue curve' },
+            },
+          ],
+        },
+      ],
+    });
+
+    assert.equal(roundTripped, md);
   });
 });

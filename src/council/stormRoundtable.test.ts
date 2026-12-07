@@ -74,4 +74,56 @@ describe('stormRoundtable (Method 4: Multi-Perspective Peer-Review Debate)', () 
     assert.ok(synthBrief.includes('Unresolved Literature Tensions'));
     assert.ok(synthBrief.includes('Behind-the-meter FERC tariff litigation'));
   });
+
+  it('extracts readable text from object-shaped consensusPoints and never emits [object Object]', () => {
+    const normalized = normalizeStormRoundtable(
+      {
+        personas: [
+          {
+            personaName: 'Dr. Astrid Lindholm',
+            disciplineLens: 'Systems Engineering',
+            coreThesisChallenge: { summary: 'Sulfide cell yields remain below 80% on pilot lines.' },
+            keyCritiques: [{ point: { claim: 'Stack pressure above 5 MPa complicates pack design.' }, severity: 'high' }],
+            probingQuestions: [{ question: 'What defect rate is observed at 100 mAh/cm2?' }],
+            recommendedQueries: [{ query: 'sulfide solid state battery pilot line yield 2026' }],
+          },
+        ],
+        consensusPoints: [
+          { text: 'Dry-room dew point control drives 18-25% of sulfide capex.' },
+          { point: 'Oxide separators avoid H2S gas evolution at higher sintering energy cost.' },
+          { title: 'Commercial Timeline', summary: 'GWh-scale automotive shipments slip past 2028.' },
+          { claim: 'Polymer composites remain competitive for lower-voltage stationary storage.' },
+          '[object Object]',
+        ],
+      },
+      new Set(['ev-1']),
+    );
+
+    assert.equal(normalized.consensusPoints.length, 4);
+    assert.equal(
+      normalized.consensusPoints[0],
+      'Dry-room dew point control drives 18-25% of sulfide capex.',
+    );
+    assert.equal(
+      normalized.consensusPoints[1],
+      'Oxide separators avoid H2S gas evolution at higher sintering energy cost.',
+    );
+    assert.equal(
+      normalized.consensusPoints[2],
+      'Commercial Timeline: GWh-scale automotive shipments slip past 2028.',
+    );
+    assert.equal(
+      normalized.consensusPoints[3],
+      'Polymer composites remain competitive for lower-voltage stationary storage.',
+    );
+    assert.ok(normalized.consensusPoints.every((c) => !c.includes('[object Object]')));
+    assert.equal(
+      normalized.personas[0].probingQuestions[0],
+      'What defect rate is observed at 100 mAh/cm2?',
+    );
+    assert.equal(
+      normalized.personas[0].recommendedQueries[0],
+      'sulfide solid state battery pilot line yield 2026',
+    );
+  });
 });

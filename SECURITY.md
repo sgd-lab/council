@@ -1,13 +1,18 @@
 # Security Policy
 
-## Secret & API Key Boundaries
-- All provider credentials (`GEMINI_API_KEY`, `BRAVE_SEARCH_API_KEY`, `TAVILY_API_KEY`, `EXA_API_KEY`, `FIRECRAWL_API_KEY`, `TINYFISH_API_KEY`) must stay strictly server-side in environment variables (or Project Kestrel's AES-256-GCM vault).
-- Never commit `.env` files, API keys, or session secrets to Git.
+## Local-First Trust Model
+- **Loopback by Default:** Express binds to `127.0.0.1` (`HOST=127.0.0.1`) unless explicitly overridden.
+- **Optional Bearer Authentication:** When `COUNCIL_API_TOKEN` is set (or `HOST` is exposed beyond loopback), all `/api/*` endpoints enforce timing-safe Bearer token verification (`crypto.timingSafeEqual`).
 
-## Workspace & Network Safeguards
-- **Path Confinement:** All workspace reads/writes under `.council-workspaces/` normalize and validate resolved paths to prevent directory traversal.
-- **Outbound SSRF Protection:** URL extraction requests validate `http:` / `https:` schemes and reject loopback, link-local, and RFC1918 private network addresses.
-- **Safe HTML / Markdown Rendering:** Report prose and visual specs are sanitized via DOMPurify and validated against strict Zod schemas (`src/features/visuals/schemas.ts`).
+## Secret & API Key Boundaries
+- Provider credentials (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, search keys, etc.) remain strictly server-side—either via `.env` or encrypted at rest in `.council-workspaces/provider_keys.json` using **AES-256-GCM** (`server/providerKeyStore.ts`).
+- `.env*` and `.council-workspaces/` are gitignored; never commit API keys, local SQLite databases, or workspace directories.
+
+## Network, File & Rendering Safeguards
+- **DNS-Resolved SSRF Protection (`server/ssrfGuard.ts`):** All outbound URL/citation fetches resolve DNS prior to connection, validate `http:`/`https:` schemes, block loopback, link-local, RFC1918 private, and cloud metadata IPs, and inspect manual redirect hops.
+- **Image Magic-Byte Validation:** Remote figure fetches verify actual binary headers before serving or embedding.
+- **Workspace Path Confinement:** All workspace and Library file operations normalize and assert paths remain strictly inside `.council-workspaces/`.
+- **Safe Rendering:** Tiptap manuscripts, Markdown readers, and all 7 visualization engines enforce strict URL allowlists and Zod schema validation (`src/features/visuals/schemas.ts`) with zero raw `dangerouslySetInnerHTML` injection.
 
 ## Reporting a Vulnerability
-Please open a private security advisory on GitHub or contact the maintainers directly rather than posting exploit details in public issues.
+Please open a private security advisory on GitHub rather than posting exploit details in public issues.

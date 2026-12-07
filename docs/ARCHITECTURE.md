@@ -1,64 +1,84 @@
-# `/council` Architecture & Design System Guide
+# Council — Technical Architecture
 
-This document explains how `/council` works end-to-end—from its multi-agent orchestration engine and isolated workspace persistence to its Kestrel-compatible 3-theme design system and declarative motion layer.
+Council is a local-first, full-stack TypeScript application (**Express + Vite 8 + React 19 + Tiptap v3 + Node 24 `node:sqlite`**) built around strict separation of concerns between retrieval, synthesis, epistemic verification, and archival publication.
 
 ---
 
-## 1. Multi-Agent Chess Protocol
+## 1. System Topology
 
-`/council` adapts a shared-board multi-agent architecture specifically for deep research and long-form writing. Rather than letting one monolithic agent search, draft, and self-grade in a single prompt, responsibilities are separated by role:
+```text
+Browser UI (React 19 + Vite 8 + Tiptap v3 + 7 Lazy Visual Engines)
+       │  REST API + Server-Sent Events (/api/councils/:id/stream)
+       ▼
+Express Server (server.ts — 127.0.0.1 loopback default + optional Bearer auth)
+  ├── Orchestration & Grounding
+  │   ├── server/councilEngine.ts      Multi-agent loop, continuation guard, NLI audit
+  │   ├── server/llmProviderClient.ts  10 LLM providers + provider-agnostic embeddings
+  │   ├── server/researchMesh.ts       Web & academic search router + PDF/HTML deep read
+  │   └── server/academicSearch.ts     OpenAlex, arXiv, PubMed, Crossref, Semantic Scholar
+  ├── Epistemic Rigor & Scholarly Pipeline
+  │   ├── server/epistemicEngine.ts    Tier 1–4 classification, retractions, full-manuscript NLI
+  │   ├── server/scholarlyPipeline.ts  Full-text extraction matrix, PRISMA 2020, STORM roundtable
+  │   ├── server/copilotService.ts     6 inline selection copilot actions with tracked diffs
+  │   └── server/docxExporter.ts       Native .docx scholarly export
+  └── Local-First Persistence (.council-workspaces/)
+      ├── library.db (SQLite WAL)      Global collections, documents, pages, chunks, bboxes, FTS5
+      ├── revisions.db (SQLite WAL)    Immutable manuscript snapshots & diffs
+      ├── provider_keys.json           AES-256-GCM encrypted provider credentials
+      └── <council-id>/                state.json, board.jsonl, evidence.json, view.json
+```
 
-| Piece | Role | Primary Responsibility |
+---
+
+## 2. Multi-Agent Chess-Table Orchestration
+
+Council decouples retrieval, drafting, and auditing across distinct roles coordinated via an append-only `#seq`-ordered message board (`board.jsonl`):
+
+| Role | Identifier | Boundary & Responsibility |
 | :--- | :--- | :--- |
-| **King (`coordinator`)** | Council Chair | Decomposes the user's brief into non-overlapping workstreams, spawns pieces, resolves escalations, and never writes body prose inline. |
-| **Queen (`strategist`)** | Lead Strategist | Optional sub-chair for complex multi-chapter monographs; coordinates sharded scouts and shared glossary terms. |
-| **Knight (`scout-*`)** | Source Scout | Executes parallel discovery queries across the multi-provider search mesh and logs structured evidence + atomic claims. |
-| **Rook (`author-*`)** | Section Author | Holds exclusive write ownership over assigned manuscript sections (`sections/*.md`), drafting strictly from verified claims. |
-| **Bishop (`auditor-*`)** | Citation Auditor | Cross-checks claims against raw retrieved snippets and flags unsupported or contradictory statements back to Rooks/Scouts without editing their files. |
-| **Pawn (`extractor-*`)** | Sharded Extractor | Homogeneous worker pool for batch URL/document extraction; permanently retired (`kill`) when the batch completes. |
-| **Sentinel (`monitor`)** | Stall Monitor | Detects deadlocked boards (all live pieces waiting while work remains unfinished) and posts targeted `[stall]` wakeups citing exact `#seq` numbers. |
-| **Scribe (`narrator`)** | Overview Narrator | Silent observer that never posts to the board; maintains atomic `view.json` snapshots powering the Overview dashboard. |
-
-### Message Board & Addressing Rules
-- Every board post receives a strictly monotonic sequence number (`#seq`).
-- `@name` wakes a specific piece across any channel (a wakeup doorbell, never a passive CC).
-- `@#channel` wakes every member subscribed to that workstream channel (`#sources`, `#drafting`, `#verification`).
-- `@all` broadcasts a global rule or decision to all live pieces.
-- Workers park cleanly between turns so idle pieces consume zero tokens until explicitly addressed.
+| **Chair (King)** | `coordinator` | Decomposes the brief into non-overlapping tracks, allocates models, governs sign-off. |
+| **Strategist (Queen)** | `strategist` | Manages cross-section dependencies, shared terminology, and synthesis structure. |
+| **Scout (Knight)** | `scout-*` | Runs parallel queries across the retrieval mesh and extracts verbatim grounded snippets. |
+| **Author (Rook)** | `author-*` | Drafts isolated manuscript sections strictly from retrieved evidence records. |
+| **Auditor (Bishop)** | `auditor-*` | Runs adversarial claim-level NLI audits and flags `unsupported` / `contradicted` claims without silently editing prose. |
+| **Extractor (Pawn)** | `extractor-*` | Processes batch PDFs, tables, and matrix columns in parallel. |
+| **Monitor (Sentinel)** | `monitor` | Detects stalled runs and emits targeted wakeups referencing exact `#seq` IDs. |
+| **Narrator (Scribe)** | `narrator` | Maintains live `view.json` telemetry and attention queues. |
 
 ---
 
-## 2. Workspace Persistence & Server Architecture
+## 3. Epistemic Grounding & Citation Integrity
 
-The Express + Vite backend (`server.ts` + `server/*`) stores every council workspace on disk under `.council-workspaces/<councilId>/`:
-- `state.json` — Active session metadata, roster states, channels, and provider routing policy.
-- `board.jsonl` — Append-only `#seq` message log.
-- `evidence.json` & `citations.json` — Raw retrieved snippets, provider provenance, and citation audit verdicts.
-- `report.md` & `sections/*.md` — Isolated section drafts and the assembled publication manuscript.
-- `view.json` & `prefs.md` — Silent Narrator snapshot and relayed user overview preferences.
+1. **No Silent Rubber-Stamping:** `runAdversarialCitationAudit()` never defaults failed/aborted LLM checks to `'verified'`—failures are surfaced explicitly as `'unaudited'`.
+2. **Full-Manuscript NLI:** Chunked auditing covers 100% of manuscript claims with five statuses prioritized by severity (`contradicted > unsupported > partially_supported > unaudited > verified`) shared via [src/council/citationStatus.ts](../src/council/citationStatus.ts).
+3. **Source Tiering & Retractions:** `server/epistemicEngine.ts` classifies every source into **Tiers 1–4**, enforces the optional **Block Tier-4** scholarly guard, checks **Crossref Crossmark** & **OpenAlex** for retractions, and classifies citation stance (`supporting`, `contrasting`, `mentioning`).
+4. **Continuation Guard:** `server/llmProviderClient.ts` detects `MAX_TOKENS` / `length` truncation across providers and executes bounded continuation turns, flagging `report.truncated` if limits persist.
 
 ---
 
-## 3. Lazy-Loaded 7-Engine Visualization System (`src/features/visuals/`)
+## 4. Universal LLM Router & Cost Ledger
 
-To replace rigid static flowcharts without bloating initial page load, `/council` uses a typed `VisualArtifactSpec` registry (`src/features/visuals/registry.ts`) with strict `React.lazy()` code-splitting:
-- **Lightweight Core (lazy chunks):** `@xyflow/react` + `elkjs` (Web Worker layout) for interactive system/causal diagrams; `markmap` for hierarchical concept maps; tree-shaken `echarts` for quantitative charts and flows; `mafs` + `function-plot` for 2D math and physics.
-- **Deferred Scientific Engines (loaded only on demand):** `plotly.js-dist-min` for statistical distributions/3D surfaces and `@react-three/fiber` + `@react-three/drei` for interactive 3D spatial models.
-- Every visual renders inside `<VisualErrorBoundary>` so a malformed LLM spec degrades cleanly without crashing the report editor.
+- **10 Supported Providers:** `gemini`, `openai`, `anthropic` (native `/v1/messages`), `openrouter`, `ollama` (zero-key local + `/api/tags` discovery), `lmstudio`, `subq`, `coarena`, `crowllm`, and `custom` (OpenAI-compatible).
+- **Cost & Budget Control (`server/costLedger.ts`):** Tracks per-call input/output tokens and USD spend, streams `session.usageSummary` over SSE, and throws `BudgetExceededError` immediately when a user-configured cap is reached.
 
 ---
 
-## 4. Swiss Research Instrument UI & Declarative Motion
+## 5. Local SQLite Global Library (`server/libraryDb.ts`)
 
-### 3-Theme Kestrel Token Architecture (`src/index.css`)
-All surfaces, typography, hairlines, and semantic status colors map to CSS custom properties scoped by `[data-theme="light" | "sepia" | "dark"]`:
-- **`light` (Swiss Archival):** `#F5F6F8` desk, `#FFFFFF` paper, `#111317` ink, `#E4E7EC` hairlines, `#1D4ED8` cobalt accent.
-- **`sepia` (Archival Rag Paper):** `#F2EFE7` desk, `#FAF8F3` paper, `#1C1917` ink, `#DDD7C9` hairlines.
-- **`dark` (Calibrated Instrument Slate):** `#0B0F17` desk, `#101622` paper, `#E6ECF5` ink, `#1E293B` hairlines, `#3B82F6` cobalt accent.
+Uses Node's built-in `node:sqlite` (`DatabaseSync` with WAL mode):
+- **Tables:** `collections`, `documents`, `document_collections`, `council_documents`, `document_pages`, `document_chunks` (including normalized PDF bounding boxes `[x, y, w, h]` and `Float32Array` embedding BLOBs), `chunks_fts` (FTS5 `porter unicode61`).
+- **Parsers (`server/documentParser.ts`):** Local zero-key PDF extraction via `pdfjs-dist` with line-level bounding boxes, `mammoth` (DOCX), `xlsx` (spreadsheets), Markdown/CSV/JSON/text, image preview/OCR, and optional `DOCLING_API_URL` or vision OCR fallback for scanned pages.
+- **Importers (`server/importers.ts`):** Local read-only `zotero.sqlite` sync (via safe temp copy), Zotero Web API v3, DOI/arXiv/PMID/URL resolution, BibTeX/RIS parsing, and Unpaywall / Europe PMC JATS XML full-text retrieval.
 
-### Declarative Motion (`src/design/motion.json` & `src/design/motion.ts`)
-Rather than scattering ad-hoc durations across components, UI motion curves live in `src/design/motion.json` and wrap the app in `<MotionConfig reducedMotion="user">`:
-- **`arrive`** (`[0.16, 1, 0.3, 1]`, `180ms`): Drawers docking, modals opening, panel transitions.
-- **`exit`** (`[0.4, 0, 1, 1]`, `120ms`): Dismissing overlays and transient notices.
-- **`snap`** (`[0.34, 1.56, 0.64, 1]`, `220ms`): Active tab indicator and high-signal state confirmations.
-- **`squash`** (volume-preserving `scaleX` / `scaleY`, `240ms`): Subtle tactile settle for chess-piece state transitions.
+---
+
+## 6. Visualization & Export Architecture
+
+- **7 Lazy-Loaded Engines (`src/features/visuals/`):** `@xyflow/react` + `elkjs`, `echarts` (SVG + CSV export), `markmap`, `mafs`, `function-plot`, and opt-in `plotly.js-dist-min` / `three` (`@react-three/fiber`). All visual blocks validate against Zod schemas and carry numeric provenance (`data_bound` vs `illustrative_unverified`).
+- **Scholarly Exports (`src/council/cslFormatter.ts`, `src/council/scholarlyExport.ts`, `server/docxExporter.ts`):** APA 7, IEEE, Nature, Chicago, MLA 9, Vancouver, Harvard; `.docx`, `.tex`, `.typ`, `.md`, `.bib`, `.ris`, `.csl.json`, and SHA-256 self-contained `proof-bundle.html`.
+
+---
+
+## 7. Security Boundaries
+
+See [SECURITY.md](../SECURITY.md) for loopback-default binding, optional timing-safe Bearer authentication, AES-256-GCM key storage, and DNS-resolved SSRF protection.

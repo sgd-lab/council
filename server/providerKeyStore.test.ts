@@ -8,9 +8,12 @@ import {
   getApiKeySource,
   getProviderLimits,
   getResolvedApiKey,
+  getResolvedProviderBaseUrl,
+  isProviderConfiguredInStore,
   listProviderKeySummaries,
   maskApiKey,
   PROVIDER_KEY_DEFINITIONS,
+  setProviderBaseUrl,
   setProviderKey,
   setProviderKeyStorePathForTests,
   setProviderLimits,
@@ -89,6 +92,97 @@ test('vault keys override env keys, delete falls back to env, and summaries neve
     else process.env.SUBQ_API_KEY = prevSubq;
     if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevGemini;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('provider_keys.json is encrypted at rest with AES-256-GCM and auto-migrates legacy plaintext files', () => {
+  const { dir, vaultPath } = makeTempVaultPath();
+  const prevMaster = process.env.COUNCIL_MASTER_KEY;
+  delete process.env.COUNCIL_MASTER_KEY;
+  setProviderKeyStorePathForTests(vaultPath);
+
+  try {
+    // 1. Roundtrip encrypted storage using local .vault_key
+    const secretKey = 'sk-super-secret-roundtrip-987654321';
+    setProviderKey('tavily', { apiKey: secretKey, rpmLimit: 55 });
+
+    const onDiskRaw = fs.readFileSync(vaultPath, 'utf8');
+    assert.equal(onDiskRaw.includes(secretKey), false, 'Plaintext API key must never appear on disk');
+    const parsedEnv = JSON.parse(onDiskRaw) as Record<string, unknown>;
+    assert.equal(parsedEnv.encrypted, true);
+    assert.equal(parsedEnv.alg, 'aes-256-gcm');
+    assert.equal(fs.existsSync(path.join(dir, '.vault_key')), true);
+    assert.equal(getResolvedApiKey('tavily'), secretKey);
+    assert.equal(getProviderLimits('tavily').rpmLimit, 55);
+
+    // 2. Seamless auto-migration from legacy plaintext provider_keys.json
+    const legacySecret = 'legacy-plaintext-gemini-key-4242';
+    fs.writeFileSync(
+      vaultPath,
+      JSON.stringify(
+        {
+          version: 1,
+          providers: {
+            gemini: { apiKey: legacySecret, rpmLimit: 22, updatedAt: '2026-01-01T00:00:00.000Z' },
+          },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    assert.equal(fs.readFileSync(vaultPath, 'utf8').includes(legacySecret), true);
+
+    // Reading transparently decrypts/loads legacy plaintext AND re-encrypts on disk
+    assert.equal(getResolvedApiKey('gemini'), legacySecret);
+    const afterMigrationRaw = fs.readFileSync(vaultPath, 'utf8');
+    assert.equal(afterMigrationRaw.includes(legacySecret), false, 'Legacy plaintext file must be re-encrypted on read');
+    const migratedEnv = JSON.parse(afterMigrationRaw) as Record<string, unknown>;
+    assert.equal(migratedEnv.encrypted, true);
+    assert.equal(migratedEnv.alg, 'aes-256-gcm');
+    assert.equal(getResolvedApiKey('gemini'), legacySecret);
+
+    // 3. Explicit COUNCIL_MASTER_KEY env override roundtrip
+    process.env.COUNCIL_MASTER_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    const masterSecret = 'sk-master-key-protected-7777';
+    setProviderKey('exa', { apiKey: masterSecret });
+    assert.equal(fs.readFileSync(vaultPath, 'utf8').includes(masterSecret), false);
+    assert.equal(getResolvedApiKey('exa'), masterSecret);
+  } finally {
+    setProviderKeyStorePathForTests(null);
+    if (prevMaster === undefined) delete process.env.COUNCIL_MASTER_KEY;
+    else process.env.COUNCIL_MASTER_KEY = prevMaster;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('universal providers support no-key local Ollama/LM Studio and custom baseUrl persistence', () => {
+  const { dir, vaultPath } = makeTempVaultPath();
+  setProviderKeyStorePathForTests(vaultPath);
+  try {
+    // Ollama and LM Studio are configured by default with no API key required
+    assert.equal(isProviderConfiguredInStore('ollama'), true);
+    assert.equal(getResolvedProviderBaseUrl('ollama'), 'http://127.0.0.1:11434');
+    assert.equal(isProviderConfiguredInStore('lmstudio'), true);
+    assert.equal(getResolvedProviderBaseUrl('lmstudio'), 'http://127.0.0.1:1234/v1');
+
+    // Custom provider requires a baseUrl, key is optional
+    assert.equal(isProviderConfiguredInStore('custom'), false);
+    const savedCustom = setProviderBaseUrl('custom', 'https://vllm.lab.internal/v1/');
+    assert.equal(savedCustom.configured, true);
+    assert.equal(savedCustom.baseUrl, 'https://vllm.lab.internal/v1');
+    assert.equal(savedCustom.requiresKey, false);
+    assert.equal(getResolvedProviderBaseUrl('custom'), 'https://vllm.lab.internal/v1');
+
+    // Rejects invalid URL schemes
+    assert.throws(() => setProviderBaseUrl('custom', 'ftp://bad.example.com'), /Invalid base URL/i);
+
+    // Clearing custom baseUrl returns to unconfigured
+    const cleared = setProviderBaseUrl('custom', null);
+    assert.equal(cleared.configured, false);
+  } finally {
+    setProviderKeyStorePathForTests(null);
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

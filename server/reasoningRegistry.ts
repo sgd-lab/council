@@ -145,6 +145,84 @@ export const LOCAL_REASONING_OVERLAY: Record<string, Omit<ReasoningSupport, 'sou
     levels: [],
     default: null,
   },
+  'claude-opus-4-5': {
+    supported: true,
+    mode: 'effort',
+    levels: ['low', 'medium', 'high', 'max'],
+    default: 'high',
+  },
+  'claude-sonnet-4-5': {
+    supported: true,
+    mode: 'effort',
+    levels: ['low', 'medium', 'high', 'max'],
+    default: 'high',
+  },
+  'claude-opus-4-1': {
+    supported: true,
+    mode: 'effort',
+    levels: ['low', 'medium', 'high'],
+    default: 'high',
+  },
+  'claude-sonnet-4-0': {
+    supported: true,
+    mode: 'effort',
+    levels: ['low', 'medium', 'high'],
+    default: 'medium',
+  },
+  'claude-3-7-sonnet': {
+    supported: true,
+    mode: 'effort',
+    levels: ['low', 'medium', 'high'],
+    default: 'medium',
+  },
+  'claude-haiku-4-5': {
+    supported: true,
+    mode: 'effort',
+    levels: ['low', 'medium', 'high'],
+    default: 'low',
+  },
+  'gpt-5': {
+    supported: true,
+    mode: 'effort',
+    levels: ['minimal', 'low', 'medium', 'high'],
+    default: 'medium',
+  },
+  'gpt-5-mini': {
+    supported: true,
+    mode: 'effort',
+    levels: ['minimal', 'low', 'medium', 'high'],
+    default: 'low',
+  },
+  'o3': {
+    supported: true,
+    mode: 'effort',
+    levels: ['low', 'medium', 'high'],
+    default: 'medium',
+  },
+  'o4-mini': {
+    supported: true,
+    mode: 'effort',
+    levels: ['low', 'medium', 'high'],
+    default: 'medium',
+  },
+  'gpt-4o': {
+    supported: false,
+    mode: 'none',
+    levels: [],
+    default: null,
+  },
+  'gpt-4o-mini': {
+    supported: false,
+    mode: 'none',
+    levels: [],
+    default: null,
+  },
+  'qwq': {
+    supported: true,
+    mode: 'fixed',
+    levels: [],
+    default: null,
+  },
 };
 
 const EFFORT_CAPABLE_PROVIDERS = new Set([
@@ -156,6 +234,9 @@ const EFFORT_CAPABLE_PROVIDERS = new Set([
   'coarena',
   'crowllm',
   'openrouter',
+  'ollama',
+  'lmstudio',
+  'custom',
   'xai',
   'x-ai',
   'groq',
@@ -165,7 +246,7 @@ const EFFORT_CAPABLE_PROVIDERS = new Set([
 ]);
 
 const AGGREGATOR_PREFIX_RE =
-  /^(?:models\/|subq:|coarena:|crowllm:|openrouter:|openai\/|anthropic\/|google\/|deepseek\/|x-ai\/|xai\/|meta-llama\/|qwen\/|mistralai\/|z-ai\/|moonshotai\/|minimax\/|nvidia\/|cohere\/)/i;
+  /^(?:models\/|gemini:|openai:|anthropic:|openrouter:|ollama:|lmstudio:|custom:|subq:|coarena:|crowllm:|openai\/|anthropic\/|google\/|deepseek\/|x-ai\/|xai\/|meta-llama\/|qwen\/|mistralai\/|z-ai\/|moonshotai\/|minimax\/|nvidia\/|cohere\/)/i;
 
 const VARIANT_SUFFIX_RE = /:(?:free|thinking|exacto|extended|beta|nitro|floor|online)$/i;
 const DATE_SUFFIX_RE = /-(?:\d{4}-\d{2}-\d{2}|\d{8})$/;

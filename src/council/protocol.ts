@@ -71,26 +71,202 @@ export function validateSafeSlug(input: string): string | null {
   return normalized;
 }
 
+function parseIpv4Octets(ip: string): [number, number, number, number] | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return null;
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    nums.push(n);
+  }
+  return [nums[0], nums[1], nums[2], nums[3]];
+}
+
+function isPrivateOrReservedIpv4Octets(a: number, b: number, c: number, _d: number): boolean {
+  if (a === 0) return true; // 0.0.0.0/8 unspecified
+  if (a === 10) return true; // 10.0.0.0/8 RFC1918
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT RFC6598
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 RFC1918
+  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24 IETF protocol
+  if (a === 192 && b === 0 && c === 2) return true; // 192.0.2.0/24 TEST-NET-1
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 RFC1918
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 benchmark
+  if (a === 198 && b === 51 && c === 100) return true; // 198.51.100.0/24 TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true; // 203.0.113.0/24 TEST-NET-3
+  if (a >= 224) return true; // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved + broadcast
+  return false;
+}
+
+function expandIpv6ToGroups(rawIp: string): number[] | null {
+  let ip = rawIp.trim().toLowerCase();
+  if (ip.startsWith('[') && ip.endsWith(']')) {
+    ip = ip.slice(1, -1);
+  }
+  const zoneIdx = ip.indexOf('%');
+  if (zoneIdx !== -1) {
+    ip = ip.slice(0, zoneIdx);
+  }
+  if (!ip.includes(':')) return null;
+
+  // Handle embedded IPv4 tail (e.g. ::ffff:127.0.0.1)
+  const lastColon = ip.lastIndexOf(':');
+  const tail = ip.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    const octets = parseIpv4Octets(tail);
+    if (!octets) return null;
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    ip = `${ip.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const doubleColonParts = ip.split('::');
+  if (doubleColonParts.length > 2) return null;
+
+  const left = doubleColonParts[0] ? doubleColonParts[0].split(':') : [];
+  const right = doubleColonParts.length === 2 && doubleColonParts[1] ? doubleColonParts[1].split(':') : [];
+
+  let groupsStr: string[];
+  if (doubleColonParts.length === 2) {
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) return null;
+    groupsStr = [...left, ...Array(missing).fill('0'), ...right];
+  } else {
+    if (left.length !== 8) return null;
+    groupsStr = left;
+  }
+
+  const groups: number[] = [];
+  for (const g of groupsStr) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+    groups.push(Number.parseInt(g, 16));
+  }
+  return groups;
+}
+
+export function isPrivateOrReservedIp(rawIp: string): boolean {
+  const cleaned = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!cleaned) return true;
+
+  const ipv4 = parseIpv4Octets(cleaned);
+  if (ipv4) {
+    return isPrivateOrReservedIpv4Octets(ipv4[0], ipv4[1], ipv4[2], ipv4[3]);
+  }
+
+  const v6 = expandIpv6ToGroups(cleaned);
+  if (v6) {
+    const allZero = v6.every((g) => g === 0);
+    if (allZero) return true; // :: unspecified
+    if (v6.slice(0, 7).every((g) => g === 0) && v6[7] === 1) return true; // ::1 loopback
+
+    // IPv4-mapped ::ffff:0:0/96
+    if (v6.slice(0, 5).every((g) => g === 0) && v6[5] === 0xffff) {
+      const a = (v6[6] >> 8) & 0xff;
+      const b = v6[6] & 0xff;
+      const c = (v6[7] >> 8) & 0xff;
+      const d = v6[7] & 0xff;
+      return isPrivateOrReservedIpv4Octets(a, b, c, d);
+    }
+    // Deprecated IPv4-compatible ::/96
+    if (v6.slice(0, 6).every((g) => g === 0)) return true;
+    // NAT64 well-known prefix 64:ff9b::/96
+    if (v6[0] === 0x0064 && v6[1] === 0xff9b && v6.slice(2, 6).every((g) => g === 0)) {
+      const a = (v6[6] >> 8) & 0xff;
+      const b = v6[6] & 0xff;
+      const c = (v6[7] >> 8) & 0xff;
+      const d = v6[7] & 0xff;
+      return isPrivateOrReservedIpv4Octets(a, b, c, d);
+    }
+    // 6to4 2002::/16 (check embedded IPv4)
+    if (v6[0] === 0x2002) {
+      const a = (v6[1] >> 8) & 0xff;
+      const b = v6[1] & 0xff;
+      const c = (v6[2] >> 8) & 0xff;
+      const d = v6[2] & 0xff;
+      return isPrivateOrReservedIpv4Octets(a, b, c, d);
+    }
+    if (v6[0] === 0x2001 && v6[1] === 0x0000) return true; // Teredo
+    if (v6[0] === 0x2001 && v6[1] === 0x0db8) return true; // Documentation
+    if ((v6[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA private
+    if ((v6[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+    if ((v6[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local
+    if ((v6[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    return false;
+  }
+
+  return false;
+}
+
+function extractRawUrlHostname(rawUrl: string): string | null {
+  const match = rawUrl.trim().match(/^https?:\/\/([^/?#]+)/i);
+  if (!match) return null;
+  let authority = match[1];
+  const atIdx = authority.lastIndexOf('@');
+  if (atIdx !== -1) authority = authority.slice(atIdx + 1);
+  if (authority.startsWith('[')) {
+    const close = authority.indexOf(']');
+    return close !== -1 ? authority.slice(0, close + 1).toLowerCase() : authority.toLowerCase();
+  }
+  const colonIdx = authority.indexOf(':');
+  return (colonIdx !== -1 ? authority.slice(0, colonIdx) : authority).toLowerCase();
+}
+
+function isObfuscatedNumericHost(rawHost: string): boolean {
+  const cleaned = rawHost.trim().toLowerCase().replace(/\.$/, '');
+  if (!cleaned) return true;
+  if (cleaned.startsWith('[') && cleaned.endsWith(']')) return false;
+  if (/^\d+$/.test(cleaned)) return true; // integer IP e.g. 2130706433
+  if (/^0x[0-9a-f]+$/i.test(cleaned)) return true; // hex integer IP e.g. 0x7f000001
+  const parts = cleaned.split('.');
+  const isNumericPart = (p: string) => /^(?:\d+|0x[0-9a-f]+)$/i.test(p);
+  if (parts.length > 0 && parts.every(isNumericPart)) {
+    if (parts.length !== 4) return true; // shorthand IP like 127.1 or 10.0.1
+    // Reject octal (leading zero like 0177) or hex (0x7f) dotted octets
+    if (parts.some((p) => /^0x/i.test(p) || (p.length > 1 && p.startsWith('0')))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function isSafeExternalUrl(rawUrl: string): boolean {
   try {
+    const rawHost = extractRawUrlHostname(rawUrl);
+    if (!rawHost || isObfuscatedNumericHost(rawHost)) {
+      return false;
+    }
+
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       return false;
     }
-    const host = parsed.hostname.toLowerCase();
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    const unbracketed = host.replace(/^\[|\]$/g, '');
     if (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '::1' ||
-      host === '0.0.0.0' ||
-      host.endsWith('.local') ||
-      host.startsWith('169.254.') ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+      !unbracketed ||
+      unbracketed === 'localhost' ||
+      unbracketed.endsWith('.localhost') ||
+      unbracketed.endsWith('.local') ||
+      unbracketed.endsWith('.internal') ||
+      unbracketed.endsWith('.lan') ||
+      unbracketed.endsWith('.home') ||
+      unbracketed.endsWith('.arpa') ||
+      unbracketed === 'metadata.goog' ||
+      unbracketed === 'metadata.google.internal' ||
+      isObfuscatedNumericHost(unbracketed)
     ) {
       return false;
     }
+
+    if (unbracketed.includes(':') || parseIpv4Octets(unbracketed) !== null) {
+      if (isPrivateOrReservedIp(unbracketed)) {
+        return false;
+      }
+    }
+
     return true;
   } catch {
     return false;

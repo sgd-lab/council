@@ -109,36 +109,105 @@ export function selectStormPersonasForTopic(
   ];
 }
 
+function extractReadableText(item: unknown): string {
+  if (typeof item === 'string') {
+    const trimmed = item.trim();
+    return trimmed === '[object Object]' ? '' : trimmed;
+  }
+  if (typeof item === 'number' || typeof item === 'boolean') {
+    return String(item).trim();
+  }
+  if (!item || typeof item !== 'object') return '';
+
+  if (Array.isArray(item)) {
+    return item.map(extractReadableText).filter(Boolean).join('; ').trim();
+  }
+
+  const obj = item as Record<string, unknown>;
+  const titleVal = typeof obj.title === 'string' ? obj.title.trim() : '';
+  const detailKey = [
+    'text',
+    'point',
+    'summary',
+    'claim',
+    'description',
+    'statement',
+    'content',
+    'consensus',
+    'finding',
+  ].find((k) => typeof obj[k] === 'string' && (obj[k] as string).trim().length > 0);
+
+  if (titleVal && detailKey) {
+    const detailVal = (obj[detailKey] as string).trim();
+    if (detailVal.toLowerCase() !== titleVal.toLowerCase()) {
+      return detailVal.toLowerCase().startsWith(titleVal.toLowerCase())
+        ? detailVal
+        : `${titleVal}: ${detailVal}`;
+    }
+    return titleVal;
+  }
+
+  const preferredKeys = [
+    'text',
+    'point',
+    'summary',
+    'claim',
+    'title',
+    'question',
+    'query',
+    'statement',
+    'description',
+    'consensus',
+    'finding',
+    'content',
+    'value',
+    'label',
+    'name',
+  ];
+
+  for (const key of preferredKeys) {
+    const val = obj[key];
+    if (typeof val === 'string' && val.trim() && val.trim() !== '[object Object]') {
+      return val.trim();
+    }
+  }
+
+  const fallbackValues = Object.values(obj)
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0 && v.trim() !== '[object Object]')
+    .map((v) => v.trim());
+  return fallbackValues.join(' — ').trim();
+}
+
 export function normalizeStormRoundtable(
   raw: {
     focusPrompt?: string;
     personas?: Array<{
       id?: string;
-      personaName?: string;
-      disciplineLens?: string;
-      model?: string;
-      coreThesisChallenge?: string;
-      keyCritiques?: Array<{ point?: string; severity?: string; citedEvidenceIds?: string[] }>;
-      probingQuestions?: string[];
-      recommendedQueries?: string[];
+      personaName?: unknown;
+      disciplineLens?: unknown;
+      model?: unknown;
+      coreThesisChallenge?: unknown;
+      keyCritiques?: Array<{ point?: unknown; severity?: string; citedEvidenceIds?: unknown[] }>;
+      probingQuestions?: unknown[];
+      recommendedQueries?: unknown[];
     }>;
-    consensusPoints?: string[];
+    consensusPoints?: unknown[];
     unresolvedTensions?: Array<{
-      topic?: string;
-      positionA?: string;
-      positionB?: string;
-      evidenceIds?: string[];
+      topic?: unknown;
+      positionA?: unknown;
+      positionB?: unknown;
+      evidenceIds?: unknown[];
     }>;
     blindSpots?: Array<{
       id?: string;
-      title?: string;
-      description?: string;
-      raisedBy?: string;
+      title?: unknown;
+      description?: unknown;
+      raisedBy?: unknown;
       severity?: string;
-      suggestedQuery?: string;
+      suggestedQuery?: unknown;
       addressedInGapFill?: boolean;
     }>;
-    targetedFollowUpQueries?: string[];
+    targetedFollowUpQueries?: unknown[];
   },
   validEvidenceIds: Set<string>,
 ): StormRoundtableData {
@@ -149,59 +218,74 @@ export function normalizeStormRoundtable(
     return 'medium';
   };
 
-  const filterEvIds = (ids?: string[]) =>
+  const filterEvIds = (ids?: unknown[]) =>
     Array.from(
       new Set(
         (ids ?? [])
-          .map((id) => String(id).replace(/^\[|\]$/g, '').trim())
+          .map((id) => extractReadableText(id).replace(/^\[|\]$/g, '').trim())
           .filter((id) => validEvidenceIds.has(id)),
       ),
     );
 
   const personas: StormPersonaCritique[] = (raw.personas ?? [])
-    .filter((p) => Boolean(p?.personaName && p?.coreThesisChallenge))
-    .slice(0, 4)
-    .map((p, idx) => ({
-      id: p.id || `persona-${idx + 1}`,
-      personaName: String(p.personaName).trim().slice(0, 80),
-      disciplineLens: String(p.disciplineLens || 'Independent Peer Reviewer').trim().slice(0, 100),
-      model: String(p.model || 'configured-model').trim(),
-      coreThesisChallenge: String(p.coreThesisChallenge).trim().slice(0, 420),
-      keyCritiques: (p.keyCritiques ?? [])
-        .filter((c) => Boolean(c?.point?.trim()))
-        .slice(0, 4)
-        .map((c) => ({
-          point: String(c.point).trim().slice(0, 320),
-          severity: normalizeSeverity(c.severity),
-          citedEvidenceIds: filterEvIds(c.citedEvidenceIds),
-        })),
-      probingQuestions: (p.probingQuestions ?? [])
-        .map((q) => String(q).trim())
-        .filter(Boolean)
-        .slice(0, 3),
-      recommendedQueries: (p.recommendedQueries ?? [])
-        .map((q) => String(q).trim())
-        .filter((q) => q.length >= 6)
-        .slice(0, 2),
-    }));
+    .map((p, idx) => {
+      const personaName = extractReadableText(p?.personaName).slice(0, 80);
+      const coreThesisChallenge = extractReadableText(p?.coreThesisChallenge).slice(0, 420);
+      if (!personaName || !coreThesisChallenge) return null;
+      return {
+        id: p.id || `persona-${idx + 1}`,
+        personaName,
+        disciplineLens: (extractReadableText(p.disciplineLens) || 'Independent Peer Reviewer').slice(0, 100),
+        model: extractReadableText(p.model) || 'configured-model',
+        coreThesisChallenge,
+        keyCritiques: (p.keyCritiques ?? [])
+          .map((c) => {
+            const point = extractReadableText(c?.point ?? c).slice(0, 320);
+            if (!point) return null;
+            return {
+              point,
+              severity: normalizeSeverity(c?.severity),
+              citedEvidenceIds: filterEvIds(c?.citedEvidenceIds),
+            };
+          })
+          .filter((c): c is NonNullable<typeof c> => Boolean(c))
+          .slice(0, 4),
+        probingQuestions: (p.probingQuestions ?? [])
+          .map((q) => extractReadableText(q))
+          .filter(Boolean)
+          .slice(0, 3),
+        recommendedQueries: (p.recommendedQueries ?? [])
+          .map((q) => extractReadableText(q))
+          .filter((q) => q.length >= 6)
+          .slice(0, 2),
+      };
+    })
+    .filter((p): p is StormPersonaCritique => Boolean(p))
+    .slice(0, 4);
 
   const blindSpots: StormBlindSpot[] = (raw.blindSpots ?? [])
-    .filter((b) => Boolean(b?.title?.trim() && b?.description?.trim()))
-    .slice(0, 6)
-    .map((b, idx) => ({
-      id: b.id || `bs-${idx + 1}`,
-      title: String(b.title).trim().slice(0, 110),
-      description: String(b.description).trim().slice(0, 340),
-      raisedBy: String(b.raisedBy || personas[0]?.personaName || 'Peer Review Panel').trim().slice(0, 80),
-      severity: normalizeSeverity(b.severity),
-      suggestedQuery: b.suggestedQuery?.trim().slice(0, 140) || undefined,
-      addressedInGapFill: Boolean(b.addressedInGapFill),
-    }));
+    .map((b, idx): StormBlindSpot | null => {
+      const title = extractReadableText(b?.title).slice(0, 110);
+      const description = extractReadableText(b?.description).slice(0, 340);
+      if (!title || !description) return null;
+      const suggestedQuery = extractReadableText(b?.suggestedQuery).slice(0, 140) || undefined;
+      return {
+        id: b.id || `bs-${idx + 1}`,
+        title,
+        description,
+        raisedBy: (extractReadableText(b.raisedBy) || personas[0]?.personaName || 'Peer Review Panel').slice(0, 80),
+        severity: normalizeSeverity(b.severity),
+        suggestedQuery,
+        addressedInGapFill: Boolean(b.addressedInGapFill),
+      };
+    })
+    .filter((b): b is StormBlindSpot => Boolean(b))
+    .slice(0, 6);
 
   const querySet = new Set<string>();
   const targetedFollowUpQueries: string[] = [];
-  const pushQuery = (q?: string) => {
-    const clean = (q ?? '').trim();
+  const pushQuery = (q?: unknown) => {
+    const clean = extractReadableText(q);
     if (clean.length < 8) return;
     const key = clean.toLowerCase();
     if (querySet.has(key)) return;
@@ -220,18 +304,24 @@ export function normalizeStormRoundtable(
     focusPrompt: raw.focusPrompt?.trim() || undefined,
     personas,
     consensusPoints: (raw.consensusPoints ?? [])
-      .map((c) => String(c).trim())
+      .map((c) => extractReadableText(c))
       .filter(Boolean)
       .slice(0, 5),
     unresolvedTensions: (raw.unresolvedTensions ?? [])
-      .filter((t) => Boolean(t?.topic?.trim() && t?.positionA?.trim() && t?.positionB?.trim()))
-      .slice(0, 4)
-      .map((t) => ({
-        topic: String(t.topic).trim().slice(0, 120),
-        positionA: String(t.positionA).trim().slice(0, 260),
-        positionB: String(t.positionB).trim().slice(0, 260),
-        evidenceIds: filterEvIds(t.evidenceIds),
-      })),
+      .map((t) => {
+        const topic = extractReadableText(t?.topic).slice(0, 120);
+        const positionA = extractReadableText(t?.positionA).slice(0, 260);
+        const positionB = extractReadableText(t?.positionB).slice(0, 260);
+        if (!topic || !positionA || !positionB) return null;
+        return {
+          topic,
+          positionA,
+          positionB,
+          evidenceIds: filterEvIds(t?.evidenceIds),
+        };
+      })
+      .filter((t): t is NonNullable<typeof t> => Boolean(t))
+      .slice(0, 4),
     blindSpots,
     targetedFollowUpQueries: targetedFollowUpQueries.slice(0, 4),
   };

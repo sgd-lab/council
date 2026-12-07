@@ -366,6 +366,12 @@ export function parseDurationOrResetMs(
 
 export const DEFAULT_LLM_RATE_POLICIES: Record<LlmProviderId, ProviderRatePolicy> = {
   gemini: { rpm: 15, maxConcurrent: 4, windowMs: 60_000 },
+  openai: { rpm: 60, maxConcurrent: 6, windowMs: 60_000 },
+  anthropic: { rpm: 40, maxConcurrent: 4, windowMs: 60_000 },
+  openrouter: { rpm: 40, maxConcurrent: 5, windowMs: 60_000 },
+  ollama: { rpm: 120, maxConcurrent: 4, windowMs: 60_000 },
+  lmstudio: { rpm: 120, maxConcurrent: 4, windowMs: 60_000 },
+  custom: { rpm: 60, maxConcurrent: 4, windowMs: 60_000 },
   subq: { rpm: 30, maxConcurrent: 4, windowMs: 60_000 },
   coarena: { rpm: 20, maxConcurrent: 3, windowMs: 60_000 },
   crowllm: { rpm: 20, maxConcurrent: 3, windowMs: 60_000 },
@@ -399,12 +405,11 @@ export class LlmRateScheduler {
   private readonly buckets = new Map<LlmProviderId, LlmBucket>();
 
   constructor(overrides?: Partial<Record<LlmProviderId, Partial<ProviderRatePolicy>>>) {
-    this.policies = {
-      gemini: { ...DEFAULT_LLM_RATE_POLICIES.gemini },
-      subq: { ...DEFAULT_LLM_RATE_POLICIES.subq },
-      coarena: { ...DEFAULT_LLM_RATE_POLICIES.coarena },
-      crowllm: { ...DEFAULT_LLM_RATE_POLICIES.crowllm },
-    };
+    this.policies = Object.fromEntries(
+      (Object.entries(DEFAULT_LLM_RATE_POLICIES) as Array<[LlmProviderId, ProviderRatePolicy]>).map(
+        ([k, v]) => [k, { ...v }],
+      ),
+    ) as Record<LlmProviderId, ProviderRatePolicy>;
     if (overrides) {
       for (const [key, partial] of Object.entries(overrides)) {
         const id = key as LlmProviderId;

@@ -1,4 +1,5 @@
 import { isSafeExternalUrl } from './protocol';
+import { upgradeLegacyVisualBlock } from '../features/visuals/schemas';
 
 export interface TiptapMark {
   type: string;
@@ -205,10 +206,33 @@ function renderInlineMarkdownToHtml(text: string): string {
       }
     }
 
+    if (text[i] === '!' && text[i + 1] === '[') {
+      const imgMatch = text
+        .slice(i)
+        .match(/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/);
+      if (imgMatch) {
+        const [, alt, url, title] = imgMatch;
+        if (isSafeExternalUrl(url)) {
+          const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+          out += `<img src="${escapeHtml(url)}" alt="${escapeHtml(alt)}"${titleAttr} />`;
+        } else {
+          out += escapeHtml(alt || '');
+        }
+        i += imgMatch[0].length;
+        continue;
+      }
+    }
+
     if (text[i] === '[') {
-      const evMatch = text.slice(i).match(/^\[(ev-\d+)\]/);
+      const evMatch = text.slice(i).match(/^\[((?:ev-\d+)(?:\s*[,;]\s*ev-\d+)*)\]/i);
       if (evMatch) {
-        out += `<span data-type="evidence-citation" data-ev-id="${evMatch[1]}"></span>`;
+        const ids = evMatch[1]
+          .split(/\s*[,;]\s*/)
+          .map((id) => id.trim().toLowerCase())
+          .filter(Boolean);
+        out += ids
+          .map((id) => `<span data-type="evidence-citation" data-ev-id="${escapeHtml(id)}"></span>`)
+          .join('');
         i += evMatch[0].length;
         continue;
       }
@@ -222,6 +246,15 @@ function renderInlineMarkdownToHtml(text: string): string {
           out += escapeHtml(label);
         }
         i += linkMatch[0].length;
+        continue;
+      }
+    }
+
+    if (text[i] === '~' && text[i + 1] === '~') {
+      const end = text.indexOf('~~', i + 2);
+      if (end > i + 2) {
+        out += `<s>${renderInlineMarkdownToHtml(text.slice(i + 2, end))}</s>`;
+        i = end + 2;
         continue;
       }
     }
@@ -255,12 +288,85 @@ function isBlockMathStart(trimmed: string): boolean {
   return trimmed.startsWith('$$') || trimmed.startsWith('\\[');
 }
 
+const HEADING_RE = /^(#{1,6})\s+(.+)$/;
+const HORIZONTAL_RULE_RE = /^(-{3,}|\*{3,}|_{3,})$/;
+const LIST_ITEM_RE = /^([ \t]*)([-*•]|\d+\.)\s+(.*)$/;
+
+function measureIndent(rawIndent: string): number {
+  let count = 0;
+  for (const ch of rawIndent) {
+    count += ch === '\t' ? 2 : 1;
+  }
+  return count;
+}
+
+function parseListAtIndent(
+  lines: string[],
+  startIndex: number,
+  baseIndent: number,
+  listType: 'ul' | 'ol',
+): { html: string; nextIndex: number } {
+  const items: string[] = [];
+  let i = startIndex;
+
+  while (i < lines.length) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+    if (!trimmed || HORIZONTAL_RULE_RE.test(trimmed)) break;
+
+    const match = rawLine.match(LIST_ITEM_RE);
+    if (!match) break;
+
+    const indent = measureIndent(match[1]);
+    const itemType: 'ul' | 'ol' = /^\d+\.$/.test(match[2]) ? 'ol' : 'ul';
+
+    if (indent < baseIndent) break;
+    if (indent === baseIndent && itemType !== listType) break;
+
+    if (indent > baseIndent) {
+      const nested = parseListAtIndent(lines, i, indent, itemType);
+      if (items.length > 0) {
+        items[items.length - 1] = items[items.length - 1].replace(/<\/li>$/, `${nested.html}</li>`);
+      } else {
+        items.push(`<li>${nested.html}</li>`);
+      }
+      i = nested.nextIndex > i ? nested.nextIndex : i + 1;
+      continue;
+    }
+
+    let itemInner = `<p>${renderInlineMarkdownToHtml(match[3].trim())}</p>`;
+    i += 1;
+
+    while (i < lines.length) {
+      const nextRaw = lines[i];
+      const nextTrimmed = nextRaw.trim();
+      if (!nextTrimmed || HORIZONTAL_RULE_RE.test(nextTrimmed)) break;
+      const nextMatch = nextRaw.match(LIST_ITEM_RE);
+      if (!nextMatch) break;
+      const nextIndent = measureIndent(nextMatch[1]);
+      if (nextIndent <= baseIndent) break;
+      const nextType: 'ul' | 'ol' = /^\d+\.$/.test(nextMatch[2]) ? 'ol' : 'ul';
+      const nested = parseListAtIndent(lines, i, nextIndent, nextType);
+      itemInner += nested.html;
+      i = nested.nextIndex > i ? nested.nextIndex : i + 1;
+    }
+
+    items.push(`<li>${itemInner}</li>`);
+  }
+
+  return {
+    html: `<${listType}>${items.join('')}</${listType}>`,
+    nextIndex: i,
+  };
+}
+
 export function markdownToTiptapHtml(markdown: string): string {
   const lines = markdown.replace(/\r\n/g, '\n').split('\n');
   const htmlParts: string[] = [];
 
   let i = 0;
   while (i < lines.length) {
+    const loopStart = i;
     const trimmed = lines[i].trim();
 
     if (!trimmed) {
@@ -362,13 +468,12 @@ export function markdownToTiptapHtml(markdown: string): string {
             `<div data-report-block-math="true" data-latex="${escapeHtml(body)}"></div>`,
           );
         }
-      } else if (
-        lang === 'council-visual' ||
-        lang === 'council-chart' ||
-        lang === 'council-diagram' ||
-        lang === 'council-figure'
-      ) {
+      } else if (lang === 'council-visual' || lang === 'council-figure') {
         htmlParts.push(`<div data-type="${lang}" data-spec="${escapeHtml(body)}"></div>`);
+      } else if (lang === 'council-chart' || lang === 'council-diagram') {
+        const upgraded = upgradeLegacyVisualBlock(lang, body);
+        const serializedSpec = upgraded ? JSON.stringify(upgraded) : body;
+        htmlParts.push(`<div data-type="council-visual" data-spec="${escapeHtml(serializedSpec)}"></div>`);
       } else {
         const langAttr = lang ? ` class="language-${escapeHtml(lang)}"` : '';
         htmlParts.push(
@@ -378,13 +483,13 @@ export function markdownToTiptapHtml(markdown: string): string {
       continue;
     }
 
-    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+    if (HORIZONTAL_RULE_RE.test(trimmed)) {
       htmlParts.push('<hr />');
       i += 1;
       continue;
     }
 
-    const headingMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+    const headingMatch = trimmed.match(HEADING_RE);
     if (headingMatch) {
       const level = headingMatch[1].length;
       const content = headingMatch[2].replace(/\s*#+\s*$/, '').trim();
@@ -485,27 +590,13 @@ export function markdownToTiptapHtml(markdown: string): string {
       continue;
     }
 
-    if (/^[-*•]\s+/.test(trimmed)) {
-      const items: string[] = [];
-      while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
-        items.push(lines[i].trim().replace(/^[-*•]\s+/, ''));
-        i += 1;
-      }
-      htmlParts.push(
-        `<ul>${items.map((item) => `<li><p>${renderInlineMarkdownToHtml(item)}</p></li>`).join('')}</ul>`,
-      );
-      continue;
-    }
-
-    if (/^\d+\.\s+/.test(trimmed)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
-        items.push(lines[i].trim().replace(/^\d+\.\s+/, ''));
-        i += 1;
-      }
-      htmlParts.push(
-        `<ol>${items.map((item) => `<li><p>${renderInlineMarkdownToHtml(item)}</p></li>`).join('')}</ol>`,
-      );
+    const listStartMatch = lines[i].match(LIST_ITEM_RE);
+    if (listStartMatch) {
+      const baseIndent = measureIndent(listStartMatch[1]);
+      const listType: 'ul' | 'ol' = /^\d+\.$/.test(listStartMatch[2]) ? 'ol' : 'ul';
+      const parsedList = parseListAtIndent(lines, i, baseIndent, listType);
+      htmlParts.push(parsedList.html);
+      i = parsedList.nextIndex > i ? parsedList.nextIndex : i + 1;
       continue;
     }
 
@@ -513,18 +604,31 @@ export function markdownToTiptapHtml(markdown: string): string {
     while (
       i < lines.length &&
       lines[i].trim() &&
-      !lines[i].trim().startsWith('#') &&
+      !HEADING_RE.test(lines[i].trim()) &&
       !lines[i].trim().startsWith('>') &&
       !lines[i].trim().startsWith('```') &&
       !isBlockMathStart(lines[i].trim()) &&
-      !/^[-*•]\s+/.test(lines[i].trim()) &&
-      !/^\d+\.\s+/.test(lines[i].trim()) &&
-      !/^(-{3,}|\*{3,}|_{3,})$/.test(lines[i].trim())
+      !LIST_ITEM_RE.test(lines[i]) &&
+      !HORIZONTAL_RULE_RE.test(lines[i].trim()) &&
+      !(
+        lines[i].trim().includes('|') &&
+        i + 1 < lines.length &&
+        /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])
+      )
     ) {
       paraLines.push(lines[i].trim());
       i += 1;
     }
-    htmlParts.push(`<p>${renderInlineMarkdownToHtml(paraLines.join(' '))}</p>`);
+    if (paraLines.length === 0 && i < lines.length) {
+      paraLines.push(lines[i].trim());
+      i += 1;
+    }
+    if (paraLines.length > 0) {
+      htmlParts.push(`<p>${renderInlineMarkdownToHtml(paraLines.join(' '))}</p>`);
+    }
+    if (i <= loopStart) {
+      i = loopStart + 1;
+    }
   }
 
   return htmlParts.join('\n') || '<p></p>';
@@ -549,17 +653,32 @@ function serializeInlineNodes(nodes: TiptapNodeJSON[] | undefined): string {
         return '\n';
       }
 
+      if (node.type === 'image') {
+        const src = typeof node.attrs?.src === 'string' ? node.attrs.src.trim() : '';
+        const alt = typeof node.attrs?.alt === 'string' ? node.attrs.alt : '';
+        const title =
+          typeof node.attrs?.title === 'string' && node.attrs.title.trim()
+            ? ` "${node.attrs.title.trim()}"`
+            : '';
+        if (src && isSafeExternalUrl(src)) {
+          return `![${alt}](${src}${title})`;
+        }
+        return '';
+      }
+
       if (node.type === 'text') {
         let out = node.text ?? '';
         const marks = node.marks ?? [];
         const hasCode = marks.some((m) => m.type === 'code');
         const hasBold = marks.some((m) => m.type === 'bold');
         const hasItalic = marks.some((m) => m.type === 'italic');
+        const hasStrike = marks.some((m) => m.type === 'strike');
         const linkMark = marks.find((m) => m.type === 'link');
 
         if (hasCode) {
           out = `\`${out}\``;
         } else {
+          if (hasStrike) out = `~~${out}~~`;
           if (hasItalic) out = `*${out}*`;
           if (hasBold) out = `**${out}**`;
         }
@@ -616,15 +735,62 @@ function serializeTableNode(tableNode: TiptapNodeJSON): string {
   return [padRow(headerRow.cells), separator, ...bodyRows].join('\n');
 }
 
-function serializeBlockNode(node: TiptapNodeJSON): string {
+function serializeListItem(item: TiptapNodeJSON, marker: string, indentLevel: number): string {
+  const indent = '  '.repeat(indentLevel);
+  const children = item.content ?? [];
+  const lines: string[] = [];
+  let wroteFirstLine = false;
+
+  for (const child of children) {
+    if (child.type === 'bulletList' || child.type === 'orderedList') {
+      const nested = serializeBlockNode(child, indentLevel + 1);
+      if (nested) {
+        if (!wroteFirstLine) {
+          lines.push(`${indent}${marker}`);
+          wroteFirstLine = true;
+        }
+        lines.push(nested);
+      }
+      continue;
+    }
+
+    const blockText = serializeBlockNode(child, indentLevel);
+    if (!blockText) continue;
+
+    if (!wroteFirstLine) {
+      lines.push(`${indent}${marker} ${blockText}`);
+      wroteFirstLine = true;
+    } else {
+      lines.push(
+        blockText
+          .split('\n')
+          .map((l) => `${indent}  ${l}`)
+          .join('\n'),
+      );
+    }
+  }
+
+  return lines.length > 0 ? lines.join('\n') : `${indent}${marker}`;
+}
+
+function serializeBlockNode(node: TiptapNodeJSON, indentLevel = 0): string {
   switch (node.type) {
     case 'heading': {
-      const level = Math.min(3, Math.max(1, Number(node.attrs?.level ?? 2)));
+      const level = Math.min(6, Math.max(1, Number(node.attrs?.level ?? 2)));
       const text = serializeInlineNodes(node.content).trim();
       return text ? `${'#'.repeat(level)} ${text}` : '';
     }
     case 'paragraph': {
       return serializeInlineNodes(node.content).trimEnd();
+    }
+    case 'image': {
+      const src = typeof node.attrs?.src === 'string' ? node.attrs.src.trim() : '';
+      const alt = typeof node.attrs?.alt === 'string' ? node.attrs.alt : '';
+      const title =
+        typeof node.attrs?.title === 'string' && node.attrs.title.trim()
+          ? ` "${node.attrs.title.trim()}"`
+          : '';
+      return src && isSafeExternalUrl(src) ? `![${alt}](${src}${title})` : '';
     }
     case 'reportBlockMath': {
       const latex = String(node.attrs?.latex ?? '').trim();
@@ -634,7 +800,7 @@ function serializeBlockNode(node: TiptapNodeJSON): string {
     case 'blockquote': {
       const callout = typeof node.attrs?.callout === 'string' ? node.attrs.callout.trim() : '';
       const childBlocks = (node.content ?? [])
-        .map((child) => serializeBlockNode(child))
+        .map((child) => serializeBlockNode(child, 0))
         .filter(Boolean);
       const bodyLines = childBlocks
         .join('\n\n')
@@ -649,24 +815,12 @@ function serializeBlockNode(node: TiptapNodeJSON): string {
     }
     case 'bulletList': {
       return (node.content ?? [])
-        .map((item) => {
-          const text = (item.content ?? [])
-            .map((child) => serializeBlockNode(child))
-            .filter(Boolean)
-            .join(' ');
-          return `- ${text}`;
-        })
+        .map((item) => serializeListItem(item, '-', indentLevel))
         .join('\n');
     }
     case 'orderedList': {
       return (node.content ?? [])
-        .map((item, idx) => {
-          const text = (item.content ?? [])
-            .map((child) => serializeBlockNode(child))
-            .filter(Boolean)
-            .join(' ');
-          return `${idx + 1}. ${text}`;
-        })
+        .map((item, idx) => serializeListItem(item, `${idx + 1}.`, indentLevel))
         .join('\n');
     }
     case 'codeBlock': {
@@ -677,14 +831,6 @@ function serializeBlockNode(node: TiptapNodeJSON): string {
     case 'councilVisual': {
       const spec = String(node.attrs?.spec ?? '').trim();
       return spec ? `\`\`\`council-visual\n${spec}\n\`\`\`` : '';
-    }
-    case 'councilChart': {
-      const spec = String(node.attrs?.spec ?? '').trim();
-      return spec ? `\`\`\`council-chart\n${spec}\n\`\`\`` : '';
-    }
-    case 'councilDiagram': {
-      const spec = String(node.attrs?.spec ?? '').trim();
-      return spec ? `\`\`\`council-diagram\n${spec}\n\`\`\`` : '';
     }
     case 'councilFigure': {
       const spec = String(node.attrs?.spec ?? '').trim();
@@ -698,7 +844,7 @@ function serializeBlockNode(node: TiptapNodeJSON): string {
     }
     default: {
       if (node.content) {
-        return node.content.map(serializeBlockNode).filter(Boolean).join('\n\n');
+        return node.content.map((child) => serializeBlockNode(child, indentLevel)).filter(Boolean).join('\n\n');
       }
       return '';
     }
@@ -706,7 +852,7 @@ function serializeBlockNode(node: TiptapNodeJSON): string {
 }
 
 export function tiptapJsonToMarkdown(doc: TiptapNodeJSON): string {
-  const blocks = (doc.content ?? []).map(serializeBlockNode).filter((b) => b.length > 0);
+  const blocks = (doc.content ?? []).map((child) => serializeBlockNode(child, 0)).filter((b) => b.length > 0);
   return blocks.join('\n\n');
 }
 

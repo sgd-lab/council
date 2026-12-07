@@ -5,141 +5,228 @@
       .serif { font-family: "Fraunces", Georgia, "Times New Roman", serif; }
       .mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
     </style>
+    <filter id="cardShadow" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#12171D" flood-opacity="0.06"/>
+    </filter>
+    <filter id="barShadow" x="-6%" y="-15%" width="112%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#12171D" flood-opacity="0.18"/>
+    </filter>
   </defs>
 
-  <!-- Outer Window Frame -->
-  <rect x="0" y="0" width="1280" height="760" rx="12" fill="#F5F6F8" stroke="#D0D5DD" stroke-width="1.5"/>
+  <!-- Outer Application Window (Warm Alabaster Desk #F4F2EC) -->
+  <rect x="0" y="0" width="1280" height="760" rx="14" fill="#F4F2EC" stroke="#C5BEB0" stroke-width="1.5"/>
 
-  <!-- Top 3-Zone Editorial Header -->
-  <rect x="1" y="1" width="1278" height="54" rx="11" fill="#FFFFFF"/>
-  <rect x="1" y="42" width="1278" height="13" fill="#FFFFFF"/>
-  <line x1="1" y1="55" x2="1279" y2="55" stroke="#E4E7EC" stroke-width="1"/>
+  <!-- Left Navigation Rail (#FCFBF8, width 224) -->
+  <path d="M1 14 Q1 1 14 1 L224 1 L224 759 L14 759 Q1 759 1 746 Z" fill="#FCFBF8"/>
+  <line x1="224" y1="1" x2="224" y2="759" stroke="#DDD8CC" stroke-width="1"/>
 
-  <!-- Zone 1: Brand Lockup -->
-  <rect x="24" y="15" width="26" height="26" rx="6" fill="#111317"/>
-  <path d="M29 33H45V34.8H29V33Z" fill="#FFFFFF"/>
-  <path d="M30.2 31.4L28.8 23.8L33 26.8L37 21.6L41 26.8L45.2 23.8L43.8 31.4H30.2Z" fill="#FFFFFF"/>
-  <rect x="36.1" y="18.2" width="1.8" height="1.8" rx="0.4" fill="#E5A93C"/>
-  <text x="60" y="34" class="mono" font-size="15" fill="#8E97A9">/</text>
-  <text x="71" y="34" class="serif" font-size="19" font-weight="600" fill="#111317">council</text>
+  <!-- Brand Lockup: Council Quorum Seal + Fraunces Wordmark -->
+  <g transform="translate(18, 12) scale(0.75)">
+    <path d="M8.58 4.13A14 14 0 0 1 26.40 6.63L22.84 9.84A9.2 9.2 0 0 0 11.12 8.20Z" fill="#12171D"/>
+    <path d="M5.28 25.00A14 14 0 0 1 5.28 7.00L8.95 10.09A9.2 9.2 0 0 0 8.95 21.91Z" fill="#12171D"/>
+    <path d="M26.40 25.37A14 14 0 0 1 8.58 27.87L11.12 23.80A9.2 9.2 0 0 0 22.84 22.16Z" fill="#164E63"/>
+    <path d="M16 11.4L20.6 16L16 20.6L11.4 16Z" fill="#C2410C"/>
+  </g>
+  <text x="48" y="30" class="serif" font-size="18" font-weight="600" letter-spacing="-0.5" fill="#12171D">Council</text>
+  <rect x="192" y="15" width="20" height="20" rx="5" fill="#F4F2EC" stroke="#DDD8CC"/>
+  <line x1="199" y1="20" x2="199" y2="30" stroke="#626C7A" stroke-width="1.3"/>
+  <rect x="196" y="19" width="12" height="12" rx="2" fill="none" stroke="#626C7A" stroke-width="1.2"/>
 
-  <!-- Zone 2: 5 Workspace Tabs -->
-  <text x="430" y="33" class="sans" font-size="13" font-weight="600" fill="#111317">Report</text>
-  <rect x="428" y="53" width="46" height="2" rx="1" fill="#111317"/>
-  <text x="504" y="33" class="sans" font-size="13" font-weight="500" fill="#646D80">Vault</text>
-  <text x="540" y="33" class="mono" font-size="11" fill="#8E97A9">(2)</text>
-  <text x="582" y="33" class="sans" font-size="13" font-weight="500" fill="#646D80">Overview</text>
-  <text x="666" y="33" class="sans" font-size="13" font-weight="500" fill="#646D80">Board</text>
-  <text x="730" y="33" class="sans" font-size="13" font-weight="500" fill="#646D80">Sources</text>
+  <!-- Primary + Create Button -->
+  <rect x="16" y="54" width="192" height="32" rx="9" fill="#12171D"/>
+  <text x="28" y="74" class="sans" font-size="12.5" font-weight="600" fill="#FCFBF8">+  Create</text>
 
-  <!-- Zone 3: Cmd+K + Theme + New Research -->
-  <rect x="1028" y="14" width="44" height="28" rx="6" fill="#FFFFFF" stroke="#E4E7EC"/>
-  <text x="1040" y="32" class="mono" font-size="11.5" fill="#646D80">⌘K</text>
-  <rect x="1080" y="14" width="54" height="28" rx="6" fill="#FFFFFF" stroke="#E4E7EC"/>
-  <text x="1091" y="32" class="mono" font-size="11.5" fill="#646D80">light</text>
-  <rect x="1142" y="13" width="114" height="30" rx="7" fill="#111317"/>
-  <text x="1158" y="32" class="sans" font-size="12.5" font-weight="500" fill="#FFFFFF">New Research</text>
+  <!-- Rail Nav Items -->
+  <text x="28" y="112" class="sans" font-size="12.5" font-weight="500" fill="#3A434F">Home</text>
+  <text x="28" y="140" class="sans" font-size="12.5" font-weight="500" fill="#3A434F">Library</text>
+  <text x="198" y="140" class="mono" font-size="11" fill="#8E96A3" text-anchor="end">24</text>
+  <text x="28" y="168" class="sans" font-size="12.5" font-weight="500" fill="#3A434F">Search</text>
+  <rect x="176" y="155" width="32" height="18" rx="4" fill="#F4F2EC" stroke="#DDD8CC"/>
+  <text x="192" y="167" class="mono" font-size="10" fill="#626C7A" text-anchor="middle">⌘K</text>
 
-  <!-- Left Pane: Coordinator Chat & Sub-Agent Stream -->
-  <rect x="1" y="56" width="446" height="703" fill="#FFFFFF"/>
-  <line x1="447" y1="56" x2="447" y2="759" stroke="#E4E7EC" stroke-width="1"/>
+  <line x1="16" y1="186" x2="208" y2="186" stroke="#DDD8CC"/>
 
-  <!-- Session Selector Strip -->
-  <rect x="16" y="68" width="270" height="32" rx="7" fill="#F5F6F8" stroke="#E4E7EC"/>
-  <text x="28" y="88" class="sans" font-size="12" font-weight="500" fill="#111317">AI Data-Center Grid Capacity &amp; SMR De...</text>
-  <text x="388" y="88" class="sans" font-size="12" font-weight="500" fill="#646D80">+ New</text>
-  <line x1="1" y1="112" x2="447" y2="112" stroke="#E4E7EC" stroke-width="1"/>
+  <!-- Segmented Files | Chats -->
+  <rect x="16" y="198" width="192" height="28" rx="8" fill="#F4F2EC" stroke="#DDD8CC"/>
+  <rect x="19" y="201" width="93" height="22" rx="6" fill="#FFFFFF" stroke="#DDD8CC"/>
+  <text x="65" y="216" class="sans" font-size="11.5" font-weight="600" fill="#12171D" text-anchor="middle">Files</text>
+  <text x="159" y="216" class="sans" font-size="11.5" font-weight="500" fill="#626C7A" text-anchor="middle">Chats</text>
 
-  <!-- Council Chair Response -->
-  <text x="22" y="136" class="sans" font-size="12" font-weight="700" fill="#111317">Council Chair</text>
-  <text x="286" y="136" class="mono" font-size="10.5" fill="#8E97A9">gemini-4-hydrogen · High</text>
+  <!-- Folders & Docs -->
+  <text x="18" y="248" class="mono" font-size="10" fill="#8E96A3">FOLDERS</text>
+  <text x="26" y="270" class="sans" font-size="12" fill="#3A434F">Solid-State Review</text>
+  <text x="204" y="270" class="mono" font-size="10.5" fill="#8E96A3" text-anchor="end">12</text>
+  <text x="26" y="294" class="sans" font-size="12" fill="#3A434F">Grid &amp; Nuclear 2026</text>
+  <text x="204" y="294" class="mono" font-size="10.5" fill="#8E96A3" text-anchor="end">8</text>
 
-  <text x="22" y="164" class="sans" font-size="13" fill="#3F4654">Your full report <tspan font-weight="600" fill="#111317">AI Data-Center Grid Capacity &amp; SMR</tspan></text>
-  <text x="22" y="184" class="sans" font-size="13" fill="#3F4654"><tspan font-weight="600" fill="#111317">Deployment (2026–2030)</tspan> is ready on the right (10</text>
-  <text x="22" y="204" class="sans" font-size="13" fill="#3F4654">grounded sources · 6 pages · 4 verified figures).</text>
+  <text x="18" y="328" class="mono" font-size="10" fill="#8E96A3">DOCUMENTS</text>
+  <rect x="14" y="338" width="196" height="28" rx="7" fill="#E0F2F5"/>
+  <text x="24" y="356" class="sans" font-size="11.5" font-weight="600" fill="#164E63">Toyota Sulfide Yield 2026.pdf</text>
+  <text x="24" y="382" class="sans" font-size="11.5" fill="#3A434F">FERC Order 2023 Filing.pdf</text>
+  <text x="24" y="406" class="sans" font-size="11.5" fill="#3A434F">ENTSO-E Flex Load.xlsx</text>
+  <text x="24" y="430" class="sans" font-size="11.5" fill="#3A434F">PRISMA Protocol Notes.md</text>
 
-  <text x="22" y="236" class="sans" font-size="13" fill="#3F4654">The council explored three connected tracks—regional</text>
-  <text x="22" y="256" class="sans" font-size="13" fill="#3F4654">interconnection queues, European flexible-load peak</text>
-  <text x="22" y="276" class="sans" font-size="13" fill="#3F4654">shaving, and nuclear SMR timelines—anchored to one</text>
-  <text x="22" y="296" class="sans" font-size="13" fill="#3F4654">citation-audited central thesis.</text>
+  <!-- Rail Footer -->
+  <line x1="16" y1="654" x2="208" y2="654" stroke="#DDD8CC"/>
+  <text x="26" y="678" class="sans" font-size="12" fill="#626C7A">Usage &amp; Budget</text>
+  <text x="204" y="678" class="mono" font-size="10.5" fill="#164E63" text-anchor="end">$0.14</text>
+  <text x="26" y="704" class="sans" font-size="12" fill="#626C7A">Research Skills</text>
+  <text x="26" y="730" class="sans" font-size="12" fill="#626C7A">Settings</text>
 
-  <!-- Research Architecture Disclosure Bar -->
-  <rect x="22" y="324" width="402" height="38" rx="8" fill="#F5F6F8" stroke="#E4E7EC"/>
-  <text x="38" y="347" class="sans" font-size="12.5" font-weight="500" fill="#3F4654">&gt;  Research architecture · 3 tracks explored · 6 pieces</text>
+  <!-- Top Browser Tab Strip (#F4F2EC) -->
+  <rect x="225" y="1" width="1054" height="40" fill="#F4F2EC"/>
+  <line x1="225" y1="41" x2="1279" y2="41" stroke="#DDD8CC"/>
 
-  <text x="22" y="392" class="mono" font-size="11" fill="#8E97A9">10 sources  ·  6 pages read  ·  2 gap checks  ·  14s</text>
-  <text x="22" y="420" class="sans" font-size="12" font-weight="600" fill="#111317">Open Report</text>
-  <text x="114" y="420" class="sans" font-size="12" fill="#646D80">Sub-Agents</text>
-  <text x="196" y="420" class="sans" font-size="12" fill="#646D80">Board</text>
+  <!-- Tabs -->
+  <text x="248" y="25" class="sans" font-size="12" fill="#626C7A">Home</text>
+  <rect x="306" y="6" width="212" height="35" rx="8" fill="#FCFBF8" stroke="#DDD8CC"/>
+  <rect x="307" y="34" width="210" height="8" fill="#FCFBF8"/>
+  <circle cx="322" cy="23" r="3.5" fill="#15803D"/>
+  <text x="334" y="27" class="sans" font-size="12" font-weight="600" fill="#12171D">Solid-State EV Batteries…</text>
+  <text x="502" y="27" class="sans" font-size="12" fill="#8E96A3">×</text>
+  <text x="536" y="26" class="sans" font-size="12" fill="#626C7A">Library</text>
+  <text x="594" y="26" class="sans" font-size="15" fill="#626C7A">+</text>
 
-  <!-- Composer Box -->
-  <rect x="20" y="510" width="406" height="224" rx="12" fill="#FFFFFF" stroke="#CBD2DC"/>
-  <text x="36" y="540" class="sans" font-size="13" fill="#8E97A9">Ask to deepen a sub-topic, add a comparison table,</text>
-  <text x="36" y="560" class="sans" font-size="13" fill="#8E97A9">or refine the report...</text>
-  <line x1="21" y1="628" x2="425" y2="628" stroke="#E4E7EC"/>
-  <rect x="34" y="642" width="54" height="26" rx="6" fill="#F5F6F8"/>
-  <text x="48" y="659" class="sans" font-size="11.5" fill="#646D80">Fast</text>
-  <rect x="92" y="642" width="60" height="26" rx="6" fill="#111317"/>
-  <text x="108" y="659" class="sans" font-size="11.5" font-weight="500" fill="#FFFFFF">Deep</text>
-  <text x="164" y="659" class="mono" font-size="10.5" fill="#8E97A9">3 rounds · citation graph · charts</text>
+  <!-- Right Studio Mode Pills in Tab Bar -->
+  <rect x="972" y="9" width="216" height="24" rx="7" fill="#EAE6DC"/>
+  <rect x="975" y="11" width="54" height="20" rx="5" fill="#FFFFFF"/>
+  <text x="1002" y="25" class="sans" font-size="11" font-weight="600" fill="#12171D" text-anchor="middle">Report</text>
+  <text x="1056" y="25" class="sans" font-size="11" fill="#626C7A" text-anchor="middle">Matrix</text>
+  <text x="1108" y="25" class="sans" font-size="11" fill="#626C7A" text-anchor="middle">Review</text>
+  <text x="1158" y="25" class="sans" font-size="11" fill="#626C7A" text-anchor="middle">Trace</text>
+  <circle cx="1206" cy="21" r="4" fill="#15803D"/>
+  <rect x="1220" y="9" width="44" height="24" rx="7" fill="#FCFBF8" stroke="#DDD8CC"/>
+  <text x="1242" y="25" class="mono" font-size="10.5" fill="#3A434F" text-anchor="middle">☀</text>
 
-  <rect x="34" y="688" width="136" height="30" rx="7" fill="#F5F6F8" stroke="#E4E7EC"/>
-  <text x="46" y="707" class="sans" font-size="12" font-weight="500" fill="#111317">Gemini 4 Hydrogen</text>
-  <rect x="178" y="688" width="94" height="30" rx="7" fill="#F5F6F8" stroke="#E4E7EC"/>
-  <text x="190" y="707" class="sans" font-size="12" font-weight="500" fill="#111317">Think: High</text>
-  <rect x="344" y="688" width="68" height="30" rx="7" fill="#111317"/>
-  <text x="361" y="707" class="sans" font-size="12" font-weight="600" fill="#FFFFFF">Send ↑</text>
+  <!-- CENTER-LEFT CHAT PANE (#FCFBF8, x=225..640) -->
+  <rect x="225" y="42" width="415" height="717" fill="#FCFBF8"/>
+  <line x1="640" y1="42" x2="640" y2="759" stroke="#DDD8CC"/>
 
-  <!-- Right Pane: Archival Report Studio -->
-  <rect x="448" y="56" width="831" height="56" fill="#FFFFFF"/>
-  <line x1="448" y1="112" x2="1279" y2="112" stroke="#E4E7EC" stroke-width="1"/>
+  <!-- Chat Subheader -->
+  <text x="244" y="68" class="sans" font-size="13" font-weight="600" fill="#12171D">Solid-State EV Battery Readiness ▾</text>
+  <text x="614" y="68" class="sans" font-size="14" fill="#626C7A" text-anchor="end">+   ⋮</text>
+  <line x1="225" y1="84" x2="640" y2="84" stroke="#DDD8CC"/>
 
-  <!-- Report Surface Sub-Tabs -->
-  <rect x="470" y="68" width="90" height="30" rx="7" fill="#FFFFFF" stroke="#D0D5DD"/>
-  <text x="486" y="87" class="sans" font-size="12" font-weight="600" fill="#111317">Document</text>
-  <text x="580" y="87" class="sans" font-size="12" fill="#646D80">Matrix</text>
-  <text x="644" y="87" class="sans" font-size="12" fill="#646D80">Review</text>
-  <text x="710" y="87" class="sans" font-size="12" fill="#646D80">Markdown</text>
+  <!-- Assistant Message -->
+  <text x="244" y="116" class="mono" font-size="10.5" font-weight="600" fill="#12171D">Council Chair</text>
+  <text x="620" y="116" class="mono" font-size="10" fill="#8E96A3" text-anchor="end">Deep · 60 sources · 16/16 verified</text>
 
-  <text x="900" y="87" class="sans" font-size="12" fill="#646D80">Outline</text>
-  <text x="970" y="87" class="sans" font-size="12" fill="#646D80">Style</text>
-  <text x="1032" y="87" class="sans" font-size="12" fill="#646D80">Copy</text>
-  <rect x="1084" y="69" width="76" height="28" rx="6" fill="#FFFFFF" stroke="#E4E7EC"/>
-  <text x="1102" y="87" class="sans" font-size="12" font-weight="500" fill="#111317">Export</text>
-  <rect x="1168" y="69" width="54" height="28" rx="6" fill="#FFFFFF" stroke="#E4E7EC"/>
-  <text x="1183" y="87" class="sans" font-size="12" font-weight="500" fill="#111317">PDF</text>
+  <text x="244" y="142" class="sans" font-size="12.5" fill="#3A434F">Your report <tspan font-weight="600" fill="#12171D">Solid-State EV Commercialization (2026)</tspan></text>
+  <text x="244" y="162" class="sans" font-size="12.5" fill="#3A434F">is ready on the right. Every quantitative claim passed</text>
+  <text x="244" y="182" class="sans" font-size="12.5" fill="#3A434F">adversarial NLI citation verification across 20 papers.</text>
 
-  <!-- Paper Sheet -->
-  <rect x="492" y="138" width="744" height="600" rx="12" fill="#FFFFFF" stroke="#E4E7EC"/>
+  <!-- Collapsible Trace Pill -->
+  <rect x="244" y="202" width="376" height="34" rx="9" fill="#F4F2EC" stroke="#DDD8CC"/>
+  <text x="258" y="223" class="sans" font-size="11.5" font-weight="500" fill="#3A434F">Thought and looked up sources  ·  Worked 146s</text>
+  <text x="606" y="223" class="mono" font-size="10.5" fill="#164E63" text-anchor="end">Trace ↗</text>
 
-  <!-- Metadata Strip -->
-  <text x="540" y="180" class="mono" font-size="11.5" fill="#646D80">908 words  ·  5 min read  ·  10 grounded sources  ·  4 figures  ·  <tspan fill="#15803D" font-weight="600">4/5 verified</tspan></text>
-  <text x="1164" y="180" class="mono" font-size="11" fill="#8E97A9">Rev 1</text>
+  <!-- Metric Strip -->
+  <text x="244" y="260" class="mono" font-size="10.5" fill="#626C7A">60 sources · 20 papers · 24 matrix rows · 100% verified</text>
 
-  <!-- Editor Toolbar -->
-  <text x="540" y="228" class="mono" font-size="12" font-weight="600" fill="#3F4654">H1   H2   H3     B   I   &lt;&gt;     ≡   ⊞   ↶   ↷</text>
-  <rect x="984" y="208" width="92" height="28" rx="6" fill="#FFFFFF" stroke="#E4E7EC"/>
-  <text x="998" y="226" class="sans" font-size="11.5" font-weight="500" fill="#111317">Cite source</text>
-  <text x="1090" y="226" class="sans" font-size="11.5" fill="#8E97A9">Click to edit</text>
+  <!-- Pill Composer with Selected Report Excerpt Card -->
+  <rect x="240" y="542" width="384" height="200" rx="16" fill="#FFFFFF" stroke="#C5BEB0" filter="url(#cardShadow)"/>
 
-  <!-- Editorial Headline -->
-  <text x="540" y="294" class="serif" font-size="32" font-weight="600" fill="#111317">AI Data-Center Grid Capacity &amp;</text>
-  <text x="540" y="332" class="serif" font-size="32" font-weight="600" fill="#111317">SMR Deployment (2026–2030)</text>
-  <line x1="540" y1="354" x2="1188" y2="354" stroke="#E4E7EC"/>
+  <!-- Scoped File Chips -->
+  <rect x="254" y="554" width="166" height="22" rx="11" fill="#E0F2F5" stroke="#164E63" stroke-opacity="0.3"/>
+  <text x="266" y="569" class="sans" font-size="10.5" font-weight="600" fill="#164E63">Toyota Sulfide Yield… ×</text>
 
-  <!-- Central Thesis Box -->
-  <rect x="540" y="376" width="648" height="148" rx="10" fill="#F5F6F8" stroke="#E4E7EC"/>
-  <text x="564" y="408" class="serif" font-size="15" fill="#111317"><tspan font-weight="600">Central Thesis:</tspan> Frontier AI expansion through 2030 is governed by electrical</text>
-  <text x="564" y="432" class="serif" font-size="15" fill="#3F4654">grid delivery rather than silicon supply. Because commercial Small Modular</text>
-  <text x="564" y="456" class="serif" font-size="15" fill="#3F4654">Reactors (SMRs) do not reach fleet deployment until 2030–2033 across North</text>
-  <text x="564" y="480" class="serif" font-size="15" fill="#3F4654">America and Europe, operators must bridge the deficit through brownfield</text>
-  <text x="564" y="504" class="serif" font-size="15" fill="#3F4654">nuclear restarts, behind-the-meter co-location, and flexible compute load.</text>
+  <!-- Selected From Report Excerpt Card -->
+  <rect x="254" y="584" width="356" height="68" rx="10" fill="#F4F2EC" stroke="#DDD8CC"/>
+  <rect x="254" y="584" width="3" height="68" rx="1.5" fill="#164E63"/>
+  <text x="266" y="600" class="mono" font-size="9.5" font-weight="600" fill="#164E63">SELECTED FROM REPORT · YIELD ECONOMICS</text>
+  <text x="266" y="618" class="serif" font-size="11.5" fill="#3A434F">“Sulfide electrolytes show high ionic conductivity but</text>
+  <text x="266" y="633" class="serif" font-size="11.5" fill="#3A434F">limited electrochemical stability against Li-metal…”</text>
+  <text x="598" y="600" class="sans" font-size="12" fill="#8E96A3" text-anchor="end">×</text>
 
-  <!-- Section 01 -->
-  <text x="540" y="574" class="serif" font-size="22" font-weight="600" fill="#111317">01. Executive Summary &amp; Demand Trajectory</text>
-  <line x1="540" y1="588" x2="1188" y2="588" stroke="#EEF0F3"/>
-  <text x="540" y="618" class="serif" font-size="15" fill="#3F4654">Global AI infrastructure has entered a physical constraint regime defined less by</text>
-  <text x="540" y="642" class="serif" font-size="15" fill="#3F4654">accelerator yield than by firm electrical capacity. Under the International Energy</text>
-  <text x="540" y="666" class="serif" font-size="15" fill="#3F4654">Agency's 2026 Base Case, worldwide data-center electricity demand rises from</text>
-  <text x="540" y="690" class="serif" font-size="15" fill="#3F4654"><tspan font-weight="600" fill="#111317">415 TWh in 2024</tspan> to <tspan font-weight="600" fill="#111317">610 TWh in 2026</tspan> and <tspan font-weight="600" fill="#111317">945 TWh by 2030</tspan> <tspan class="mono" font-size="11.5" fill="#1D4ED8">[W1]</tspan>.</text>
+  <!-- Input Row -->
+  <circle cx="268" cy="674" r="13" fill="#F4F2EC" stroke="#DDD8CC"/>
+  <text x="268" y="679" class="sans" font-size="15" fill="#3A434F" text-anchor="middle">+</text>
+  <text x="292" y="678" class="sans" font-size="13" fill="#8E96A3">Ask anything about this report excerpt…</text>
+
+  <!-- Bottom Composer Controls -->
+  <rect x="254" y="704" width="114" height="26" rx="8" fill="#F4F2EC" stroke="#DDD8CC"/>
+  <text x="266" y="721" class="sans" font-size="11" font-weight="500" fill="#12171D">Gemini 4  ▾</text>
+  <rect x="374" y="704" width="84" height="26" rx="8" fill="#F4F2EC" stroke="#DDD8CC"/>
+  <text x="384" y="721" class="sans" font-size="11" fill="#3A434F">Think: High</text>
+  <rect x="464" y="704" width="96" height="26" rx="13" fill="#F4F2EC" stroke="#DDD8CC"/>
+  <rect x="512" y="706" width="46" height="22" rx="11" fill="#12171D"/>
+  <text x="488" y="721" class="sans" font-size="10.5" fill="#626C7A" text-anchor="middle">Fast</text>
+  <text x="535" y="721" class="sans" font-size="10.5" font-weight="600" fill="#FCFBF8" text-anchor="middle">Deep</text>
+  <circle cx="598" cy="717" r="13" fill="#12171D"/>
+  <text x="598" y="722" class="sans" font-size="13" font-weight="700" fill="#FCFBF8" text-anchor="middle">↑</text>
+
+  <!-- RIGHT REPORT STUDIO PANE (#F4F2EC desk + #FCFBF8 paper sheet, x=641..1279) -->
+  <rect x="641" y="42" width="638" height="717" fill="#F4F2EC"/>
+
+  <!-- Report Studio Toolbar -->
+  <rect x="641" y="42" width="638" height="42" fill="#FCFBF8"/>
+  <line x1="641" y1="84" x2="1279" y2="84" stroke="#DDD8CC"/>
+  <rect x="658" y="50" width="248" height="26" rx="8" fill="#F4F2EC" stroke="#DDD8CC"/>
+  <rect x="661" y="52" width="68" height="22" rx="6" fill="#FFFFFF"/>
+  <text x="695" y="67" class="sans" font-size="11" font-weight="600" fill="#12171D" text-anchor="middle">Document</text>
+  <text x="758" y="67" class="sans" font-size="11" fill="#626C7A" text-anchor="middle">Matrix</text>
+  <text x="814" y="67" class="sans" font-size="11" fill="#626C7A" text-anchor="middle">Review</text>
+  <text x="874" y="67" class="sans" font-size="11" fill="#626C7A" text-anchor="middle">Markdown</text>
+
+  <rect x="1162" y="50" width="96" height="26" rx="8" fill="#FCFBF8" stroke="#DDD8CC"/>
+  <text x="1210" y="67" class="sans" font-size="11" font-weight="500" fill="#12171D" text-anchor="middle">Export ▾</text>
+
+  <!-- Paper Manuscript Sheet -->
+  <rect x="670" y="102" width="582" height="638" rx="14" fill="#FCFBF8" stroke="#DDD8CC" filter="url(#cardShadow)"/>
+
+  <!-- Document Metadata -->
+  <text x="706" y="138" class="mono" font-size="10.5" fill="#626C7A">DEEP RESEARCH BRIEF  ·  1,253 WORDS  ·  60 SOURCES</text>
+  <rect x="1080" y="124" width="138" height="22" rx="11" fill="#DCFCE7"/>
+  <text x="1149" y="139" class="mono" font-size="10" font-weight="600" fill="#15803D" text-anchor="middle">100% Verified (16/16)</text>
+
+  <!-- Title -->
+  <text x="706" y="182" class="serif" font-size="26" font-weight="600" letter-spacing="-0.6" fill="#12171D">Solid-State EV Battery</text>
+  <text x="706" y="214" class="serif" font-size="26" font-weight="600" letter-spacing="-0.6" fill="#12171D">Commercialization Readiness (2026)</text>
+
+  <!-- Highlighted Text Selection + Floating Notion-Style Ask AI Bar -->
+  <rect x="704" y="330" width="510" height="24" rx="4" fill="#E0F2F5"/>
+  <rect x="704" y="356" width="440" height="24" rx="4" fill="#E0F2F5"/>
+
+  <!-- Floating Dark Ink Selection Bar -->
+  <rect x="726" y="256" width="466" height="62" rx="12" fill="#12171D" filter="url(#barShadow)"/>
+  <rect x="738" y="266" width="76" height="22" rx="6" fill="#FCFBF8"/>
+  <text x="776" y="281" class="sans" font-size="11" font-weight="600" fill="#12171D" text-anchor="middle">✦ Ask AI</text>
+  <text x="844" y="281" class="sans" font-size="11" fill="#EDEAE2" text-anchor="middle">Explain</text>
+  <text x="898" y="281" class="sans" font-size="11" fill="#EDEAE2" text-anchor="middle">Verify</text>
+  <text x="954" y="281" class="sans" font-size="11" fill="#EDEAE2" text-anchor="middle">Simplify</text>
+  <text x="1020" y="281" class="sans" font-size="11" fill="#EDEAE2" text-anchor="middle">Challenge</text>
+  <line x1="738" y1="295" x2="1180" y2="295" stroke="#2D3542" stroke-width="1"/>
+  <text x="742" y="310" class="mono" font-size="9.5" fill="#8E96A3">EDIT INLINE:</text>
+  <text x="826" y="310" class="sans" font-size="10.5" fill="#BDC4D0">Improve   ·   Cite   ·   Tighten   ·   Academic</text>
+
+  <!-- Manuscript Prose & Inline Citation Badges -->
+  <text x="706" y="347" class="serif" font-size="14.5" fill="#12171D">Sulfide solid electrolytes demonstrate high ionic conductivity</text>
+  <text x="706" y="373" class="serif" font-size="14.5" fill="#12171D">and scalable roll-to-roll manufacturing, yet limited stability</text>
+  <text x="706" y="401" class="serif" font-size="14.5" fill="#3A434F">against lithium metal electrodes persists across 2026 pilots</text>
+
+  <!-- Inline Citation Pill -->
+  <rect x="1116" y="386" width="102" height="20" rx="5" fill="#EAE6DC" stroke="#C5BEB0"/>
+  <text x="1167" y="400" class="mono" font-size="10" fill="#12171D" text-anchor="middle">iop.org | 2</text>
+
+  <text x="706" y="432" class="serif" font-size="14.5" fill="#3A434F">Idemitsu’s ¥21.3B pilot line targets 3 GWh/yr equivalent</text>
+  <text x="706" y="458" class="serif" font-size="14.5" fill="#3A434F">electrolyte output ahead of 2027–28 commercial packs</text>
+  <rect x="1064" y="443" width="128" height="20" rx="5" fill="#EAE6DC" stroke="#C5BEB0"/>
+  <text x="1128" y="457" class="mono" font-size="10" fill="#12171D" text-anchor="middle">wiley.com | 1</text>
+
+  <!-- Evidence-Bound Chart Block Preview -->
+  <rect x="706" y="492" width="510" height="214" rx="12" fill="#FFFFFF" stroke="#DDD8CC"/>
+  <text x="726" y="518" class="sans" font-size="12.5" font-weight="600" fill="#12171D">Pilot Capacity Trajectory (GWh/yr Equivalent)</text>
+  <rect x="1084" y="504" width="116" height="20" rx="10" fill="#E0F2F5"/>
+  <text x="1142" y="518" class="mono" font-size="9.5" font-weight="600" fill="#164E63" text-anchor="middle">DATA-BOUND</text>
+
+  <!-- Clean Editorial Bar Chart -->
+  <line x1="736" y1="670" x2="1192" y2="670" stroke="#DDD8CC"/>
+  <rect x="776" y="620" width="64" height="50" rx="5" fill="#164E63" fill-opacity="0.35"/>
+  <rect x="896" y="582" width="64" height="88" rx="5" fill="#164E63" fill-opacity="0.7"/>
+  <rect x="1016" y="544" width="64" height="126" rx="5" fill="#164E63"/>
+  <rect x="1114" y="564" width="56" height="106" rx="5" fill="#C2410C"/>
+  <text x="808" y="688" class="mono" font-size="10" fill="#626C7A" text-anchor="middle">2025</text>
+  <text x="928" y="688" class="mono" font-size="10" fill="#626C7A" text-anchor="middle">2026</text>
+  <text x="1048" y="688" class="mono" font-size="10" fill="#626C7A" text-anchor="middle">2027</text>
+  <text x="1142" y="688" class="mono" font-size="10" fill="#626C7A" text-anchor="middle">2028E</text>
 </svg>

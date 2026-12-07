@@ -1,0 +1,444 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  CostPricingSource,
+  CostUsageRecord,
+  LlmProviderId,
+  SessionUsageSummary,
+  UsageBucket,
+} from '../src/council/types';
+import { stripProviderPrefix } from '../src/council/modelCapabilities';
+import type { LlmTokenUsage } from './llmProviderClient';
+import { atomicWriteFile, getCouncilDir, resolveSafeChildPath } from './workspaceStore';
+
+export interface ModelPricingRule {
+  pattern: RegExp;
+  inputPer1M: number;
+  outputPer1M: number;
+  cachedInputPer1M: number;
+}
+
+export interface StoredUsageLedger {
+  version: 1;
+  councilId: string;
+  budgetCapUsd: number | null;
+  records: CostUsageRecord[];
+}
+
+export class BudgetExceededError extends Error {
+  readonly code = 'BUDGET_EXCEEDED';
+  readonly councilId: string;
+  readonly budgetCapUsd: number;
+  readonly totalCostUsd: number;
+
+  constructor(councilId: string, budgetCapUsd: number, totalCostUsd: number) {
+    super(
+      `Session budget cap of $${budgetCapUsd.toFixed(4)} exceeded (spent $${totalCostUsd.toFixed(4)}). Execution halted gracefully to prevent additional API spend.`,
+    );
+    this.name = 'BudgetExceededError';
+    this.councilId = councilId;
+    this.budgetCapUsd = budgetCapUsd;
+    this.totalCostUsd = totalCostUsd;
+  }
+}
+
+/**
+ * USD per 1,000,000 tokens (first match wins).
+ * Local providers (ollama, lmstudio) and `:free` endpoints always resolve to $0.
+ */
+export const MODEL_PRICING_TABLE: readonly ModelPricingRule[] = [
+  // Free-tier tagged models
+  { pattern: /:free$/i, inputPer1M: 0, outputPer1M: 0, cachedInputPer1M: 0 },
+
+  // Anthropic Claude
+  { pattern: /claude-opus-4[-.]5|claude-opus-5/i, inputPer1M: 5.0, outputPer1M: 25.0, cachedInputPer1M: 0.5 },
+  { pattern: /claude-opus-4/i, inputPer1M: 15.0, outputPer1M: 75.0, cachedInputPer1M: 1.5 },
+  { pattern: /claude-3-opus/i, inputPer1M: 15.0, outputPer1M: 75.0, cachedInputPer1M: 1.5 },
+  { pattern: /claude-(?:sonnet-4|3[-.]7-sonnet|3[-.]5-sonnet)/i, inputPer1M: 3.0, outputPer1M: 15.0, cachedInputPer1M: 0.3 },
+  { pattern: /claude-haiku-4[-.]5/i, inputPer1M: 1.0, outputPer1M: 5.0, cachedInputPer1M: 0.1 },
+  { pattern: /claude-3[-.]5-haiku/i, inputPer1M: 0.8, outputPer1M: 4.0, cachedInputPer1M: 0.08 },
+  { pattern: /claude-3-haiku/i, inputPer1M: 0.25, outputPer1M: 1.25, cachedInputPer1M: 0.03 },
+
+  // OpenAI
+  { pattern: /gpt-5-nano/i, inputPer1M: 0.05, outputPer1M: 0.4, cachedInputPer1M: 0.005 },
+  { pattern: /gpt-5-mini/i, inputPer1M: 0.25, outputPer1M: 2.0, cachedInputPer1M: 0.025 },
+  { pattern: /gpt-5/i, inputPer1M: 1.25, outputPer1M: 10.0, cachedInputPer1M: 0.125 },
+  { pattern: /gpt-4\.1-nano/i, inputPer1M: 0.1, outputPer1M: 0.4, cachedInputPer1M: 0.025 },
+  { pattern: /gpt-4\.1-mini/i, inputPer1M: 0.4, outputPer1M: 1.6, cachedInputPer1M: 0.1 },
+  { pattern: /gpt-4\.1/i, inputPer1M: 2.0, outputPer1M: 8.0, cachedInputPer1M: 0.5 },
+  { pattern: /gpt-4o-mini/i, inputPer1M: 0.15, outputPer1M: 0.6, cachedInputPer1M: 0.075 },
+  { pattern: /gpt-4o/i, inputPer1M: 2.5, outputPer1M: 10.0, cachedInputPer1M: 1.25 },
+  { pattern: /\bo4-mini\b|\bo3-mini\b/i, inputPer1M: 1.1, outputPer1M: 4.4, cachedInputPer1M: 0.275 },
+  { pattern: /\bo3\b/i, inputPer1M: 2.0, outputPer1M: 8.0, cachedInputPer1M: 0.5 },
+  { pattern: /\bo1-mini\b/i, inputPer1M: 1.1, outputPer1M: 4.4, cachedInputPer1M: 0.55 },
+  { pattern: /\bo1\b/i, inputPer1M: 15.0, outputPer1M: 60.0, cachedInputPer1M: 7.5 },
+  { pattern: /text-embedding-3-small/i, inputPer1M: 0.02, outputPer1M: 0, cachedInputPer1M: 0 },
+  { pattern: /text-embedding-3-large/i, inputPer1M: 0.13, outputPer1M: 0, cachedInputPer1M: 0 },
+
+  // Google Gemini
+  { pattern: /gemini-4-(?:carbon|neon|argon)/i, inputPer1M: 1.25, outputPer1M: 10.0, cachedInputPer1M: 0.3125 },
+  { pattern: /gemini-4-hydrogen/i, inputPer1M: 0.3, outputPer1M: 2.5, cachedInputPer1M: 0.075 },
+  { pattern: /gemini-(?:3\.5|3\.1|3|2\.5)-pro/i, inputPer1M: 1.25, outputPer1M: 10.0, cachedInputPer1M: 0.3125 },
+  { pattern: /gemini-(?:3\.1|3|2\.5)-flash-lite/i, inputPer1M: 0.1, outputPer1M: 0.4, cachedInputPer1M: 0.025 },
+  { pattern: /gemini-(?:3\.1|3|2\.5)-flash/i, inputPer1M: 0.3, outputPer1M: 2.5, cachedInputPer1M: 0.075 },
+  { pattern: /gemini-embedding|text-embedding-004/i, inputPer1M: 0.15, outputPer1M: 0, cachedInputPer1M: 0 },
+
+  // DeepSeek, Qwen, SubQ, Llama, Mistral
+  { pattern: /deepseek-r1|deepseek-reasoner/i, inputPer1M: 0.55, outputPer1M: 2.19, cachedInputPer1M: 0.14 },
+  { pattern: /deepseek-(?:v3|chat)/i, inputPer1M: 0.27, outputPer1M: 1.1, cachedInputPer1M: 0.07 },
+  { pattern: /subq-savant/i, inputPer1M: 1.5, outputPer1M: 6.0, cachedInputPer1M: 0.375 },
+  { pattern: /subq-snap/i, inputPer1M: 0.25, outputPer1M: 1.0, cachedInputPer1M: 0.06 },
+  { pattern: /qwen/i, inputPer1M: 0.3, outputPer1M: 1.2, cachedInputPer1M: 0.075 },
+  { pattern: /llama/i, inputPer1M: 0.2, outputPer1M: 0.6, cachedInputPer1M: 0.05 },
+  { pattern: /mistral/i, inputPer1M: 0.25, outputPer1M: 0.75, cachedInputPer1M: 0.06 },
+];
+
+const FALLBACK_UNKNOWN_PRICING = {
+  inputPer1M: 0.5,
+  outputPer1M: 1.5,
+  cachedInputPer1M: 0.125,
+};
+
+const MAX_RECENT_RECORDS = 50;
+const MAX_PERSISTED_RECORDS = 1000;
+
+let rootDirOverrideForTests: string | null = null;
+const ledgerCache = new Map<string, StoredUsageLedger>();
+
+export function setCostLedgerRootDirForTests(dir: string | null): void {
+  rootDirOverrideForTests = dir;
+  ledgerCache.clear();
+}
+
+export function clearSessionUsageCache(councilId?: string): void {
+  if (councilId) {
+    ledgerCache.delete(councilId);
+  } else {
+    ledgerCache.clear();
+  }
+}
+
+function getUsageFilePath(councilId: string): string {
+  if (rootDirOverrideForTests) {
+    const safeDir = resolveSafeChildPath(rootDirOverrideForTests, councilId);
+    return resolveSafeChildPath(safeDir, 'usage.json');
+  }
+  const dir = getCouncilDir(councilId);
+  return resolveSafeChildPath(dir, 'usage.json');
+}
+
+function roundUsd(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.round(value * 1_000_000) / 1_000_000;
+}
+
+export function estimateTokensFromChars(chars: number): number {
+  if (!Number.isFinite(chars) || chars <= 0) return 0;
+  return Math.max(1, Math.ceil(chars / 4));
+}
+
+export function lookupModelPricing(
+  provider: LlmProviderId,
+  model: string,
+): {
+  inputPer1M: number;
+  outputPer1M: number;
+  cachedInputPer1M: number;
+  pricingSource: CostPricingSource;
+} {
+  if (provider === 'ollama' || provider === 'lmstudio') {
+    return {
+      inputPer1M: 0,
+      outputPer1M: 0,
+      cachedInputPer1M: 0,
+      pricingSource: 'local_free',
+    };
+  }
+  const rawModel = stripProviderPrefix(model);
+  for (const rule of MODEL_PRICING_TABLE) {
+    if (rule.pattern.test(rawModel) || rule.pattern.test(model)) {
+      return {
+        inputPer1M: rule.inputPer1M,
+        outputPer1M: rule.outputPer1M,
+        cachedInputPer1M: rule.cachedInputPer1M,
+        pricingSource: 'table',
+      };
+    }
+  }
+  return {
+    ...FALLBACK_UNKNOWN_PRICING,
+    pricingSource: 'unknown',
+  };
+}
+
+export function estimateCallCostUsd(params: {
+  provider: LlmProviderId;
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens?: number;
+}): { estimatedCostUsd: number; pricingSource: CostPricingSource } {
+  const pricing = lookupModelPricing(params.provider, params.model);
+  if (pricing.pricingSource === 'local_free') {
+    return { estimatedCostUsd: 0, pricingSource: 'local_free' };
+  }
+  const prompt = Math.max(0, params.promptTokens);
+  const cached = Math.min(prompt, Math.max(0, params.cachedTokens ?? 0));
+  const uncachedPrompt = Math.max(0, prompt - cached);
+  const completion = Math.max(0, params.completionTokens);
+
+  const rawCost =
+    (uncachedPrompt * pricing.inputPer1M +
+      cached * pricing.cachedInputPer1M +
+      completion * pricing.outputPer1M) /
+    1_000_000;
+
+  return {
+    estimatedCostUsd: roundUsd(rawCost),
+    pricingSource: pricing.pricingSource,
+  };
+}
+
+function addToBucket(
+  buckets: Record<string, UsageBucket>,
+  key: string,
+  rec: CostUsageRecord,
+): void {
+  const existing = buckets[key] ?? {
+    calls: 0,
+    promptTokens: 0,
+    completionTokens: 0,
+    cachedTokens: 0,
+    totalTokens: 0,
+    costUsd: 0,
+  };
+  existing.calls += 1;
+  existing.promptTokens += rec.promptTokens;
+  existing.completionTokens += rec.completionTokens;
+  existing.cachedTokens += rec.cachedTokens;
+  existing.totalTokens += rec.totalTokens;
+  existing.costUsd = roundUsd(existing.costUsd + rec.estimatedCostUsd);
+  buckets[key] = existing;
+}
+
+export function normalizeBudgetCapUsd(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return roundUsd(num);
+}
+
+export function summarizeUsageLedger(
+  records: CostUsageRecord[],
+  budgetCapUsd: number | null,
+): SessionUsageSummary {
+  const byProvider: Record<string, UsageBucket> = {};
+  const byModel: Record<string, UsageBucket> = {};
+  const byAgent: Record<string, UsageBucket> = {};
+  const byStage: Record<string, UsageBucket> = {};
+
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let cachedTokens = 0;
+  let totalTokens = 0;
+  let totalCostUsd = 0;
+  let budgetExceededAt: string | undefined;
+
+  for (const rec of records) {
+    promptTokens += rec.promptTokens;
+    completionTokens += rec.completionTokens;
+    cachedTokens += rec.cachedTokens;
+    totalTokens += rec.totalTokens;
+    totalCostUsd = roundUsd(totalCostUsd + rec.estimatedCostUsd);
+
+    addToBucket(byProvider, rec.provider, rec);
+    addToBucket(byModel, rec.model, rec);
+    addToBucket(byAgent, rec.agentName || 'council', rec);
+    addToBucket(byStage, rec.stage || 'general', rec);
+
+    if (budgetCapUsd !== null && !budgetExceededAt && totalCostUsd >= budgetCapUsd) {
+      budgetExceededAt = rec.timestamp;
+    }
+  }
+
+  const budgetExceeded = budgetCapUsd !== null && totalCostUsd >= budgetCapUsd;
+  const budgetUsedFraction =
+    budgetCapUsd !== null && budgetCapUsd > 0
+      ? Math.round((totalCostUsd / budgetCapUsd) * 10_000) / 10_000
+      : null;
+
+  const updatedAt =
+    records.length > 0 ? records[records.length - 1].timestamp : new Date().toISOString();
+
+  return {
+    totalCalls: records.length,
+    promptTokens,
+    completionTokens,
+    cachedTokens,
+    totalTokens,
+    totalCostUsd,
+    byProvider,
+    byModel,
+    byAgent,
+    byStage,
+    budgetCapUsd,
+    budgetExceeded,
+    ...(budgetExceededAt ? { budgetExceededAt } : {}),
+    budgetUsedFraction,
+    updatedAt,
+    recentRecords: records.slice(-MAX_RECENT_RECORDS),
+  };
+}
+
+export function loadSessionUsageLedger(councilId: string): StoredUsageLedger {
+  const cached = ledgerCache.get(councilId);
+  if (cached) return cached;
+
+  let loaded: StoredUsageLedger = {
+    version: 1,
+    councilId,
+    budgetCapUsd: null,
+    records: [],
+  };
+
+  try {
+    const filePath = getUsageFilePath(councilId);
+    if (fs.existsSync(filePath)) {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<StoredUsageLedger>;
+      if (parsed && typeof parsed === 'object') {
+        loaded = {
+          version: 1,
+          councilId,
+          budgetCapUsd: normalizeBudgetCapUsd(parsed.budgetCapUsd),
+          records: Array.isArray(parsed.records) ? parsed.records : [],
+        };
+      }
+    }
+  } catch {
+  }
+
+  ledgerCache.set(councilId, loaded);
+  return loaded;
+}
+
+function persistLedger(ledger: StoredUsageLedger): void {
+  try {
+    const filePath = getUsageFilePath(ledger.councilId);
+    const trimmed: StoredUsageLedger = {
+      ...ledger,
+      records: ledger.records.slice(-MAX_PERSISTED_RECORDS),
+    };
+    atomicWriteFile(filePath, JSON.stringify(trimmed, null, 2));
+  } catch {
+    // Non-fatal if workspace directory was already removed mid-run
+  }
+}
+
+export function getSessionUsageSummary(
+  councilId: string,
+  fallbackCap?: number | null,
+): SessionUsageSummary {
+  const ledger = loadSessionUsageLedger(councilId);
+  const cap =
+    ledger.budgetCapUsd !== null
+      ? ledger.budgetCapUsd
+      : normalizeBudgetCapUsd(fallbackCap);
+  return summarizeUsageLedger(ledger.records, cap);
+}
+
+export function setSessionBudgetCap(
+  councilId: string,
+  budgetCapUsd: number | null,
+): SessionUsageSummary {
+  const ledger = loadSessionUsageLedger(councilId);
+  ledger.budgetCapUsd = normalizeBudgetCapUsd(budgetCapUsd);
+  persistLedger(ledger);
+  return summarizeUsageLedger(ledger.records, ledger.budgetCapUsd);
+}
+
+export function checkSessionBudgetOrThrow(
+  councilId: string,
+  overrideCap?: number | null,
+): void {
+  const ledger = loadSessionUsageLedger(councilId);
+  const effectiveCap =
+    overrideCap !== undefined
+      ? normalizeBudgetCapUsd(overrideCap)
+      : ledger.budgetCapUsd;
+  if (effectiveCap === null) return;
+  const summary = summarizeUsageLedger(ledger.records, effectiveCap);
+  if (summary.budgetExceeded) {
+    throw new BudgetExceededError(councilId, effectiveCap, summary.totalCostUsd);
+  }
+}
+
+export function recordSessionLlmUsage(params: {
+  councilId: string;
+  provider: LlmProviderId;
+  model: string;
+  agentName?: string;
+  stage?: string;
+  usage?: LlmTokenUsage;
+  promptChars?: number;
+  completionChars?: number;
+  truncated?: boolean;
+  budgetCapUsd?: number | null;
+}): { record: CostUsageRecord; summary: SessionUsageSummary } {
+  const ledger = loadSessionUsageLedger(params.councilId);
+  if (params.budgetCapUsd !== undefined && ledger.budgetCapUsd === null) {
+    ledger.budgetCapUsd = normalizeBudgetCapUsd(params.budgetCapUsd);
+  }
+
+  let promptTokens = params.usage?.promptTokens ?? 0;
+  let completionTokens = params.usage?.completionTokens ?? 0;
+  const cachedTokens = params.usage?.cachedTokens ?? 0;
+  const reasoningTokens = params.usage?.reasoningTokens;
+  let estimatedTokens = Boolean(params.usage?.estimated);
+
+  if (!params.usage || (promptTokens === 0 && completionTokens === 0)) {
+    promptTokens = estimateTokensFromChars(params.promptChars ?? 0);
+    completionTokens = estimateTokensFromChars(params.completionChars ?? 0);
+    estimatedTokens = true;
+  }
+
+  const totalTokens =
+    params.usage?.totalTokens && params.usage.totalTokens >= promptTokens + completionTokens
+      ? params.usage.totalTokens
+      : promptTokens + completionTokens;
+
+  const { estimatedCostUsd, pricingSource } = estimateCallCostUsd({
+    provider: params.provider,
+    model: params.model,
+    promptTokens,
+    completionTokens,
+    cachedTokens,
+  });
+
+  const record: CostUsageRecord = {
+    id: `use-${crypto.randomBytes(4).toString('hex')}`,
+    timestamp: new Date().toISOString(),
+    provider: params.provider,
+    model: params.model,
+    ...(params.agentName ? { agentName: params.agentName } : {}),
+    ...(params.stage ? { stage: params.stage } : {}),
+    promptTokens,
+    completionTokens,
+    cachedTokens,
+    ...(reasoningTokens ? { reasoningTokens } : {}),
+    totalTokens,
+    estimatedCostUsd,
+    pricingSource,
+    ...(estimatedTokens ? { estimatedTokens: true } : {}),
+    ...(params.truncated ? { truncated: true } : {}),
+  };
+
+  ledger.records.push(record);
+  if (ledger.records.length > MAX_PERSISTED_RECORDS) {
+    ledger.records = ledger.records.slice(-MAX_PERSISTED_RECORDS);
+  }
+  persistLedger(ledger);
+
+  const summary = summarizeUsageLedger(ledger.records, ledger.budgetCapUsd);
+  return { record, summary };
+}

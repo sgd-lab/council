@@ -1,0 +1,190 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  BudgetExceededError,
+  checkSessionBudgetOrThrow,
+  clearSessionUsageCache,
+  estimateCallCostUsd,
+  getSessionUsageSummary,
+  loadSessionUsageLedger,
+  recordSessionLlmUsage,
+  setCostLedgerRootDirForTests,
+  setSessionBudgetCap,
+} from './costLedger';
+
+function withTempLedgerRoot(fn: (root: string) => void | Promise<void>): Promise<void> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'council-cost-test-'));
+  setCostLedgerRootDirForTests(dir);
+  return Promise.resolve()
+    .then(() => fn(dir))
+    .finally(() => {
+      setCostLedgerRootDirForTests(null);
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+}
+
+test('estimateCallCostUsd computes accurate pricing for cloud models, cached tokens, :free, and $0 local models', () => {
+  // Local Ollama & LM Studio are always $0
+  const ollama = estimateCallCostUsd({
+    provider: 'ollama',
+    model: 'ollama:llama3.3:70b',
+    promptTokens: 50_000,
+    completionTokens: 10_000,
+  });
+  assert.equal(ollama.estimatedCostUsd, 0);
+  assert.equal(ollama.pricingSource, 'local_free');
+
+  const lmstudio = estimateCallCostUsd({
+    provider: 'lmstudio',
+    model: 'lmstudio:qwen2.5-32b',
+    promptTokens: 20_000,
+    completionTokens: 5_000,
+  });
+  assert.equal(lmstudio.estimatedCostUsd, 0);
+  assert.equal(lmstudio.pricingSource, 'local_free');
+
+  // :free tagged OpenRouter/CrowLLM model is $0
+  const freeOr = estimateCallCostUsd({
+    provider: 'openrouter',
+    model: 'openrouter:deepseek/deepseek-r1:free',
+    promptTokens: 100_000,
+    completionTokens: 20_000,
+  });
+  assert.equal(freeOr.estimatedCostUsd, 0);
+  assert.equal(freeOr.pricingSource, 'table');
+
+  // Anthropic Claude Sonnet 4.5 ($3/1M in, $15/1M out, $0.30/1M cached)
+  // 1M prompt (500k cached + 500k uncached) + 100k completion = 0.5*3 + 0.5*0.3 + 0.1*15 = 1.5 + 0.15 + 1.5 = $3.15
+  const claude = estimateCallCostUsd({
+    provider: 'anthropic',
+    model: 'anthropic:claude-sonnet-4-5',
+    promptTokens: 1_000_000,
+    cachedTokens: 500_000,
+    completionTokens: 100_000,
+  });
+  assert.equal(claude.pricingSource, 'table');
+  assert.equal(claude.estimatedCostUsd, 3.15);
+
+  // OpenAI GPT-5 ($1.25/1M in, $10/1M out)
+  // 200k prompt + 50k completion = 0.2*1.25 + 0.05*10 = 0.25 + 0.50 = $0.75
+  const gpt5 = estimateCallCostUsd({
+    provider: 'openai',
+    model: 'openai:gpt-5',
+    promptTokens: 200_000,
+    completionTokens: 50_000,
+  });
+  assert.equal(gpt5.pricingSource, 'table');
+  assert.equal(gpt5.estimatedCostUsd, 0.75);
+
+  // Unknown custom cloud model uses conservative fallback pricing
+  const unknown = estimateCallCostUsd({
+    provider: 'custom',
+    model: 'custom:proprietary-model-x',
+    promptTokens: 1_000_000,
+    completionTokens: 0,
+  });
+  assert.equal(unknown.pricingSource, 'unknown');
+  assert.equal(unknown.estimatedCostUsd, 0.5);
+});
+
+test('costLedger persists per-session usage.json, aggregates buckets, and enforces hard budget caps', async () => {
+  await withTempLedgerRoot((root) => {
+    const cid = 'budget-test-session';
+
+    // Set hard cap of $0.50
+    const initial = setSessionBudgetCap(cid, 0.5);
+    assert.equal(initial.budgetCapUsd, 0.5);
+    assert.equal(initial.budgetExceeded, false);
+    checkSessionBudgetOrThrow(cid); // should not throw
+
+    // Call 1: OpenAI gpt-4o ($2.5/1M in, $10/1M out) -> 100k in ($0.25) + 10k out ($0.10) = $0.35
+    const r1 = recordSessionLlmUsage({
+      councilId: cid,
+      provider: 'openai',
+      model: 'openai:gpt-4o',
+      agentName: 'coordinator',
+      stage: 'planning',
+      usage: {
+        promptTokens: 100_000,
+        completionTokens: 10_000,
+        cachedTokens: 0,
+        totalTokens: 110_000,
+      },
+    });
+    assert.equal(r1.record.estimatedCostUsd, 0.35);
+    assert.equal(r1.summary.totalCostUsd, 0.35);
+    assert.equal(r1.summary.budgetExceeded, false);
+    assert.equal(r1.summary.budgetUsedFraction, 0.7);
+    checkSessionBudgetOrThrow(cid); // still under $0.50
+
+    // Call 2: Local Ollama call adds tokens at $0 cost -> still under cap
+    const r2 = recordSessionLlmUsage({
+      councilId: cid,
+      provider: 'ollama',
+      model: 'ollama:qwen3:14b',
+      agentName: 'scout-1',
+      stage: 'researching',
+      promptChars: 4000,
+      completionChars: 800,
+    });
+    assert.equal(r2.record.estimatedTokens, true);
+    assert.equal(r2.record.estimatedCostUsd, 0);
+    assert.equal(r2.summary.totalCostUsd, 0.35);
+    assert.equal(r2.summary.byAgent['scout-1'].costUsd, 0);
+    assert.equal(r2.summary.byAgent['coordinator'].costUsd, 0.35);
+
+    // Call 3: Anthropic Claude Sonnet 4.5 ($3/1M in, $15/1M out) -> 50k in ($0.15) + 5k out ($0.075) = $0.225 -> total $0.575 >= $0.50
+    const r3 = recordSessionLlmUsage({
+      councilId: cid,
+      provider: 'anthropic',
+      model: 'anthropic:claude-sonnet-4-5',
+      agentName: 'author-1',
+      stage: 'synthesizing',
+      usage: {
+        promptTokens: 50_000,
+        completionTokens: 5_000,
+        cachedTokens: 0,
+        totalTokens: 55_000,
+      },
+      truncated: true,
+    });
+    assert.equal(r3.summary.totalCostUsd, 0.575);
+    assert.equal(r3.summary.budgetExceeded, true);
+    assert.ok(r3.summary.budgetExceededAt);
+    assert.equal(r3.summary.byProvider['anthropic'].calls, 1);
+
+    // Next check MUST throw BudgetExceededError
+    assert.throws(
+      () => checkSessionBudgetOrThrow(cid),
+      (err: unknown) =>
+        err instanceof BudgetExceededError &&
+        err.budgetCapUsd === 0.5 &&
+        err.totalCostUsd === 0.575,
+    );
+
+    // Verify usage.json persisted cleanly on disk and reloads after cache clear
+    const usageFile = path.join(root, cid, 'usage.json');
+    assert.equal(fs.existsSync(usageFile), true);
+    clearSessionUsageCache(cid);
+    const reloaded = loadSessionUsageLedger(cid);
+    assert.equal(reloaded.records.length, 3);
+    assert.equal(reloaded.budgetCapUsd, 0.5);
+
+    const summaryAfterReload = getSessionUsageSummary(cid);
+    assert.equal(summaryAfterReload.totalCostUsd, 0.575);
+    assert.equal(summaryAfterReload.budgetExceeded, true);
+
+    // Raising or clearing cap unblocks execution
+    const raised = setSessionBudgetCap(cid, 2.0);
+    assert.equal(raised.budgetExceeded, false);
+    checkSessionBudgetOrThrow(cid);
+
+    const cleared = setSessionBudgetCap(cid, null);
+    assert.equal(cleared.budgetCapUsd, null);
+    assert.equal(cleared.budgetUsedFraction, null);
+    checkSessionBudgetOrThrow(cid);
+  });
+});

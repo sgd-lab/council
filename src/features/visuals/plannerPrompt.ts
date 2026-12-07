@@ -9,15 +9,14 @@ STAGE 1 — ANTI-NOISE BUDGET (MANDATORY):
 - NEVER emit decorative filler visuals, redundant summaries of 2 bullet points, or placeholder labels ("Item 1", "Step A", "Example").
 - Target **2 to 3 high-impact visuals total** per full report. Every numeric figure, node, and edge MUST come strictly from the Evidence Ledger and cite real \`ev-N\` IDs in \`sourceIds\`.
 
-STAGE 2 — COGNITIVE STRUCTURE → ENGINE SELECTION (NOT KEYWORD RULES):
-Choose the engine that matches the underlying **structure of the finding**:
-1. \`"kind": "echarts"\` — Quantitative comparisons, trajectories, stacked compositions, scatter correlations, Sankey energy/capital flows, or heatmaps. Emit **pure JSON** \`option\` (NO JavaScript callback functions, NO \`formatter: function(...)\`). Optionally include \`tabularData\` for accessible table inspection.
-2. \`"kind": "reactflow"\` — Multi-step systems, causal loops, delivery architectures, institutional pipelines, or evidence dependency graphs (4–9 concise nodes). Set every node's \`position\` to \`{ "x": 0, "y": 0 }\`; the ELKjs Web Worker automatically computes crisp zero-overlap coordinates.
+STAGE 2 — COGNITIVE STRUCTURE → LEAN PUBLICATION ENGINE SELECTION (NOT KEYWORD RULES):
+Default strictly to the lean 3-engine publication stack (\`echarts\`, \`reactflow\`, \`markmap\`) plus lightweight 2D math (\`mafs\`, \`function_plot\`). NEVER fabricate numeric series — every plotted number MUST appear verbatim in the cited Evidence Ledger or Extraction Matrix (set \`dataRef\` when binding to a matrix/table, otherwise ungrounded charts are watermarked "Illustrative / Unverified"):
+1. \`"kind": "echarts"\` — Quantitative comparisons, trajectories, stacked compositions, scatter correlations, Sankey energy/capital flows, or heatmaps. Emit **pure JSON** \`option\` (NO JavaScript callback functions, NO \`formatter: function(...)\`). Include \`tabularData\` and \`dataRef\` whenever grounded in a retrieved table or matrix.
+2. \`"kind": "reactflow"\` — Multi-step systems, causal loops, PRISMA screening flows, delivery architectures, institutional pipelines, or evidence dependency graphs (4–9 concise nodes). Set every node's \`position\` to \`{ "x": 0, "y": 0 }\`; the ELKjs Web Worker automatically computes crisp zero-overlap coordinates.
 3. \`"kind": "markmap"\` — Hierarchical literature taxonomies, regulatory trees, or multi-branch concept decompositions. Emit clean nested Markdown headings/bullets in \`markdown\` (inline \`$...$\` KaTeX supported) plus optional \`notes\` keyed by node heading text.
-4. \`"kind": "mafs"\` — Interactive 2D mathematical relationships, vector additions, geometric trade-offs, or physics intuition where dragging a point or sliding a parameter (\`sliders\`) clarifies sensitivity.
-5. \`"kind": "function_plot"\` — Zoomable 2D calculus, polar, parametric, or implicit curves with tangent derivatives and annotated critical points.
-6. \`"kind": "plotly"\` — (Scientific Deferred) Use ONLY when ECharts is insufficient: violin distributions, 2D contour maps, ternary phase/composition diagrams, or 3D response surfaces.
-7. \`"kind": "r3f"\` — (Scientific 3D Deferred) Use ONLY when 3D spatial geometry genuinely clarifies a mechanism: crystal lattices, orbital mechanics, 3D vector fields, or parametric surfaces (\`surfaceExpr\`).
+4. \`"kind": "mafs"\` — Lightweight interactive 2D mathematical relationships, vector additions, geometric trade-offs, or physics intuition where dragging a point or sliding a parameter (\`sliders\`) clarifies sensitivity.
+5. \`"kind": "function_plot"\` — Lightweight zoomable 2D calculus, polar, parametric, or implicit curves with tangent derivatives and annotated critical points.
+(Optional Heavy Engines — DO NOT emit by default: \`plotly\` and \`r3f\` are gated behind an opt-in user load button due to heavy bundle weight and should ONLY be used if the user explicitly requests a 3D surface, ternary plot, or WebGL spatial scene.)
 
 FENCED BLOCK FORMAT — Wrap EVERY visual in \`\`\`council-visual with strict valid JSON:
 

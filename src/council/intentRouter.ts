@@ -17,7 +17,7 @@ const GREETING_OR_SMALLTALK_RE =
   /^(hi+|hey+|hello+|yo+|hola|salam|assalam\w*|good\s+(morning|afternoon|evening)|how\s+are\s+you|what'?s\s+up|thanks?|thank\s+you|thx|ok(ay)?|cool|nice|got\s+it|sounds\s+good|who\s+are\s+you|what\s+can\s+you\s+do)[!?. ]*$/i;
 
 const RESUME_OR_MODEL_CONFIG_RE =
-  /\b(continue|resume|keep\s+going|pick\s+up|finish\s+the\s+research|retry|restart|cont[a-z]{0,4}ue|controiue)\b.*\b(research|work|run|report|sub[\s-]?agents?|models?|stopped|step|steop)\b|\b(sub[\s-]?agents?|agents?)\b.*\b(only\s+use|use\s+free|select\s+from|slecet\s+from|switch\s+to|models?)\b|\bdon'?t\s+use\s+(gemini|coarena)\b/i;
+  /\b(continue|resume|keep\s+going|pick\s+up|finish\s+the\s+research|retry|restart)\b.*\b(research|work|run|report|sub[\s-]?agents?|models?|stopped|step)\b|\b(sub[\s-]?agents?|agents?)\b.*\b(only\s+use|use\s+free|select\s+from|switch\s+to|models?)\b|\bdon'?t\s+use\s+(gemini|coarena|subq|crowllm)\b/i;
 
 const EDIT_REPORT_RE =
   /\b(remove|delete|drop|cut|trim|shorten|expand|rewrite|rephrase|polish|edit|update|fix|change|replace|add|insert|append|include)\b.*\b(section|paragraph|chapter|table|chart|graph|diagram|visual|image|figure|summary|intro|conclusion|report|document|manuscript|bullet|heading|citation)\b|\b(make\s+(the\s+)?(report|document|summary|intro|section)\s+(shorter|longer|clearer|simpler|more\s+concise|more\s+detailed))\b/i;
@@ -277,11 +277,25 @@ export function classifyChatIntent(params: {
   const prompt = params.prompt.trim();
   const wordCount = prompt.split(/\s+/).filter(Boolean).length;
 
-  if (GREETING_OR_SMALLTALK_RE.test(prompt) || (wordCount <= 3 && !EXPLICIT_RESEARCH_RE.test(prompt) && !EDIT_REPORT_RE.test(prompt) && !VERIFY_AUDIT_RE.test(prompt) && !RESUME_OR_MODEL_CONFIG_RE.test(prompt))) {
+  const hasExplicitAction =
+    EXPLICIT_RESEARCH_RE.test(prompt) ||
+    EDIT_REPORT_RE.test(prompt) ||
+    VERIFY_AUDIT_RE.test(prompt) ||
+    RESUME_OR_MODEL_CONFIG_RE.test(prompt);
+
+  if (GREETING_OR_SMALLTALK_RE.test(prompt) || (wordCount <= 2 && !hasExplicitAction)) {
     return {
       intent: 'chat',
       confidence: 'high',
       reason: 'Short greeting or conversational message',
+    };
+  }
+
+  if (!params.isNewSession && wordCount <= 3 && !hasExplicitAction) {
+    return {
+      intent: 'chat',
+      confidence: 'high',
+      reason: 'Short conversational follow-up',
     };
   }
 
@@ -340,7 +354,7 @@ export function classifyChatIntent(params: {
     };
   }
 
-  if (params.isNewSession && wordCount >= 5) {
+  if (params.isNewSession && wordCount >= 3) {
     return {
       intent: 'deep_research',
       confidence: 'medium',

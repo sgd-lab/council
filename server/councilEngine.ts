@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Response } from 'express';
 import { ThinkingLevel, Type, type Content } from '@google/genai';
 import type {
@@ -9,6 +10,7 @@ import type {
   CitationVerdict,
   CouncilMember,
   CouncilSession,
+  CouncilSummary,
   EvidenceRecord,
   ManuscriptSection,
   MemberRole,
@@ -23,6 +25,7 @@ import type {
   ResearchProviderId,
   ResearchTopicBranch,
   SessionModelPolicy,
+  SessionUsageSummary,
   ThinkingLevelOption,
 } from '../src/council/types';
 import {
@@ -42,6 +45,7 @@ import {
   validateSafeSlug,
 } from '../src/council/protocol';
 import {
+  cancelPendingWorkspaceSave,
   deleteCouncilWorkspace,
   ensureSeedCouncil,
   listCouncilSummaries,
@@ -69,6 +73,7 @@ import {
 } from './researchMesh';
 import {
   getProviderFromModelId,
+  isNonGeminiModelId,
   isOpenAiCompatModelId,
 } from '../src/council/modelCapabilities';
 import {
@@ -83,10 +88,10 @@ import {
   getResearchModeProfile,
   normalizeResearchMode,
 } from '../src/council/researchMode';
-import { sanitizeVisualBlocksInMarkdown } from '../src/council/visualBlocks';
 import {
   formatVisualBlueprintsForPrompt,
   recommendVisualBlueprints,
+  sanitizeVisualBlocksInMarkdown,
 } from '../src/council/visualIntelligence';
 import { buildVisualPlannerPrompt } from '../src/features/visuals/plannerPrompt';
 import {
@@ -112,13 +117,37 @@ import {
   addCustomColumnWithLLM,
   extractEvidenceMatrixWithLLM,
   runStormPeerReviewWithLLM,
+  type StructuredModelCallParams,
+  type StructuredModelCallResult,
 } from './scholarlyPipeline';
+import {
+  classifyCitationStanceAcrossCorpus,
+  filterEvidenceByEpistemicPolicy,
+  runFullManuscriptClaimAudit,
+  verifyRetractionsForEvidence,
+} from './epistemicEngine';
+import {
+  deleteCouncilRevisions,
+  saveReportRevisionSnapshot,
+} from './revisionsDb';
 import { getActiveModelPolicy, runWithModelPolicy } from './coarenaFetchInterceptor';
 import {
   callOpenAiCompatCompletion,
+  callUniversalNonGeminiCompletion,
+  extractGeminiUsage,
   isLlmProviderConfigured,
+  isTruncatedFinishReason,
   llmRateScheduler,
+  type LlmTokenUsage,
 } from './llmProviderClient';
+import {
+  BudgetExceededError,
+  checkSessionBudgetOrThrow,
+  clearSessionUsageCache,
+  getSessionUsageSummary,
+  recordSessionLlmUsage,
+  setSessionBudgetCap,
+} from './costLedger';
 
 const DEFAULT_MODEL = 'gemini-4-hydrogen';
 const FAST_MODEL = 'gemini-3.1-flash-lite';
@@ -155,12 +184,82 @@ const monitorTimers = new Map<string, NodeJS.Timeout>();
 const pendingWakeQueues = new Map<string, Set<string>>();
 const activeRunControllers = new Map<string, AbortController>();
 
+interface ActiveTelemetryContext {
+  session: CouncilSession;
+  agentName?: string;
+  stage?: string;
+}
+
+const activeTelemetryStorage = new AsyncLocalStorage<ActiveTelemetryContext>();
+
+function runWithTelemetryContext<T>(
+  ctx: ActiveTelemetryContext,
+  fn: () => T,
+): T {
+  return activeTelemetryStorage.run(ctx, fn);
+}
+
+function hydrateSessionUsage(session: CouncilSession): CouncilSession {
+  const summary = getSessionUsageSummary(session.id, session.budgetCapUsd);
+  session.usageSummary = summary;
+  session.budgetCapUsd = summary.budgetCapUsd;
+  return session;
+}
+
+function checkActiveBudgetBeforeLlmCall(explicitSession?: CouncilSession): void {
+  const session = explicitSession ?? activeTelemetryStorage.getStore()?.session;
+  if (!session) return;
+  checkSessionBudgetOrThrow(session.id, session.budgetCapUsd);
+}
+
+function recordActiveLlmTelemetry(params: {
+  session?: CouncilSession;
+  agentName?: string;
+  stage?: string;
+  model: string;
+  usage?: LlmTokenUsage;
+  promptChars?: number;
+  completionChars?: number;
+  truncated?: boolean;
+}): void {
+  const ctx = activeTelemetryStorage.getStore();
+  const session = params.session ?? ctx?.session;
+  if (!session) return;
+  const provider = getProviderFromModelId(params.model);
+  const { summary } = recordSessionLlmUsage({
+    councilId: session.id,
+    provider,
+    model: params.model,
+    agentName: params.agentName ?? ctx?.agentName ?? 'coordinator',
+    stage: params.stage ?? ctx?.stage ?? session.orchestrationStage,
+    usage: params.usage,
+    promptChars: params.promptChars,
+    completionChars: params.completionChars,
+    truncated: params.truncated,
+    budgetCapUsd: session.budgetCapUsd,
+  });
+  session.usageSummary = summary;
+  session.budgetCapUsd = summary.budgetCapUsd;
+  broadcastSession(session);
+}
+
 function uid(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+function formatCurrentUtcDate(): string {
+  const now = new Date();
+  const human = now.toLocaleDateString('en-US', {
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+  return `${human} (${now.toISOString().slice(0, 10)} UTC)`;
 }
 
 function toSdkThinkingLevel(level: ThinkingLevelOption): ThinkingLevel | undefined {
@@ -201,6 +300,7 @@ export function initCouncilEngine(): void {
         }
       }
       if (changed) saveCouncilSession(loaded);
+      hydrateSessionUsage(loaded);
       sessions.set(loaded.id, loaded);
       if (loaded.monitor.cronActive && !loaded.monitor.dormant) {
         ensureMonitorTimer(loaded.id);
@@ -230,6 +330,9 @@ export function broadcastSession(
   session: CouncilSession,
   options?: { immediate?: boolean },
 ): void {
+  if (!sessions.has(session.id)) {
+    return;
+  }
   const clients = sseClients.get(session.id);
   const hasClients = Boolean(clients && clients.size > 0);
   if (hasClients) {
@@ -276,22 +379,117 @@ export function subscribeToCouncilStream(councilId: string, res: Response): () =
 
 export function getCouncilSession(councilId: string): CouncilSession | null {
   const cached = sessions.get(councilId);
-  if (cached) return cached;
+  if (cached) {
+    if (!cached.usageSummary) hydrateSessionUsage(cached);
+    return cached;
+  }
   const loaded = loadCouncilSession(councilId);
   if (loaded) {
+    hydrateSessionUsage(loaded);
     sessions.set(councilId, loaded);
     return loaded;
   }
   return null;
 }
 
-export function getAllCouncilSummaries() {
-  return listCouncilSummaries();
+export function getAllCouncilSummaries(): CouncilSummary[] {
+  return listCouncilSummaries().map((s) => {
+    const usage = getSessionUsageSummary(s.id);
+    return {
+      ...s,
+      totalCostUsd: usage.totalCostUsd,
+      totalTokens: usage.totalTokens,
+      budgetCapUsd: usage.budgetCapUsd,
+    };
+  });
+}
+
+export function renameCouncilSession(
+  councilId: string,
+  rawTitle: string,
+): { session: CouncilSession; summary: CouncilSummary } | null {
+  const session = getCouncilSession(councilId);
+  if (!session) return null;
+  const cleaned = rawTitle.trim().replace(/\s+/g, ' ').slice(0, 160);
+  if (!cleaned) {
+    throw new Error('Title cannot be empty.');
+  }
+  const prevTitle = session.title;
+  session.title = cleaned;
+  if (session.report && (!session.report.title || session.report.title === prevTitle)) {
+    session.report.title = cleaned;
+  }
+  if (session.view?.goal) {
+    session.view.goal.title = cleaned;
+  }
+  session.updatedAt = nowIso();
+  saveCouncilSession(session);
+  broadcastSession(session, { immediate: true });
+
+  const usage = getSessionUsageSummary(session.id, session.budgetCapUsd);
+  const verifiedCitations = session.citations.filter((c) => c.verdict === 'verified').length;
+  const summary: CouncilSummary = {
+    id: session.id,
+    title: session.title,
+    status: session.status,
+    orchestrationStage: session.orchestrationStage,
+    updatedAt: session.updatedAt,
+    memberCount: session.members.length,
+    boardSeq: session.boardSeq,
+    sectionCount: session.sections.length,
+    wordCount: session.report?.wordCount ?? countMarkdownWords(session.report?.markdown ?? ''),
+    verifiedCitations,
+    totalCitations: session.citations.length,
+    totalCostUsd: usage.totalCostUsd,
+    totalTokens: usage.totalTokens,
+    budgetCapUsd: usage.budgetCapUsd,
+  };
+  return { session, summary };
+}
+
+export function getCouncilUsage(councilId: string): SessionUsageSummary | null {
+  const session = getCouncilSession(councilId);
+  if (!session) return null;
+  const summary = getSessionUsageSummary(session.id, session.budgetCapUsd);
+  session.usageSummary = summary;
+  session.budgetCapUsd = summary.budgetCapUsd;
+  return summary;
+}
+
+export function updateCouncilBudgetCap(
+  councilId: string,
+  budgetCapUsd: number | null,
+): SessionUsageSummary | null {
+  const session = getCouncilSession(councilId);
+  if (!session) return null;
+  const summary = setSessionBudgetCap(session.id, budgetCapUsd);
+  session.budgetCapUsd = summary.budgetCapUsd;
+  session.usageSummary = summary;
+  session.updatedAt = nowIso();
+  broadcastSession(session, { immediate: true });
+  return summary;
 }
 
 export function removeCouncilSession(councilId: string): boolean {
+  abortActiveRun(councilId);
   stopMonitorTimer(councilId);
+
+  const pendingTimer = pendingBroadcastTimers.get(councilId);
+  if (pendingTimer) {
+    clearTimeout(pendingTimer);
+    pendingBroadcastTimers.delete(councilId);
+  }
+  pendingBroadcastSessions.delete(councilId);
+  pendingWakeQueues.delete(councilId);
+
   sessions.delete(councilId);
+  sessionScopedDocIdsMap.delete(councilId);
+  try {
+    deleteCouncilRevisions(councilId);
+  } catch {
+    // ignore revision DB cleanup errors
+  }
+  clearSessionUsageCache(councilId);
   const clients = sseClients.get(councilId);
   if (clients) {
     for (const res of clients) {
@@ -303,6 +501,7 @@ export function removeCouncilSession(councilId: string): boolean {
     }
     sseClients.delete(councilId);
   }
+  cancelPendingWorkspaceSave(councilId);
   return deleteCouncilWorkspace(councilId);
 }
 
@@ -1812,7 +2011,11 @@ export async function runMemberTurn(councilId: string, memberName: string): Prom
   if (activeTurnLocks.has(lockKey)) return;
   activeTurnLocks.add(lockKey);
 
+  return runWithTelemetryContext(
+    { session, agentName: member.name, stage: 'member_turn' },
+    async () => {
   try {
+    checkActiveBudgetBeforeLlmCall(session);
     member.state = 'working';
     member.turnCount += 1;
     member.lastError = undefined;
@@ -1835,10 +2038,10 @@ export async function runMemberTurn(councilId: string, memberName: string): Prom
 
     const turnPrompt = `You have been woken on the council board (head=#${session.boardSeq}).\nYour brief: ${member.brief}\n\nRecent visible board posts:\n${recentBoard || '(none)'}${evidenceSummary}\n\nExecute your assigned role now, then report concisely to the right @piece on the board.`;
 
-    if (isOpenAiCompatModelId(member.model) || !isLlmProviderConfigured('gemini')) {
+    if (isNonGeminiModelId(member.model) || !isLlmProviderConfigured('gemini')) {
       const memberProv = getProviderFromModelId(member.model);
       const targetModel =
-        isOpenAiCompatModelId(member.model) && isLlmProviderConfigured(memberProv)
+        isNonGeminiModelId(member.model) && isLlmProviderConfigured(memberProv)
           ? member.model
           : session.defaultModel;
       const turnRes = await callGeminiWithThinkingFallback({
@@ -1846,6 +2049,8 @@ export async function runMemberTurn(councilId: string, memberName: string): Prom
         thinkingLevel: 'LOW',
         maxOutputTokens: 1600,
         responseMimeType: 'application/json',
+        agentName: member.name,
+        stage: 'member_turn',
         systemInstruction: `${buildAgentSystemPrompt(member, session)}\n\nRespond strictly as JSON with keys: {"thinking": "2-3 sentence analytical reasoning", "searchQuery": "optional sharp web search query if you are a scout needing fresh facts, otherwise empty string", "boardPost": "concise @coordinator or @piece update citing [ev-N] IDs where available", "handoffSummary": "structured markdown bullets of key findings or verification notes"}.`,
         contents: turnPrompt,
       });
@@ -1975,6 +2180,7 @@ export async function runMemberTurn(councilId: string, memberName: string): Prom
       const maxSteps = 5;
 
       for (let step = 0; step < maxSteps; step++) {
+        checkActiveBudgetBeforeLlmCall(session);
         const stepStart = Date.now();
         const response = await ai.models.generateContent({
           model: member.model,
@@ -1983,6 +2189,15 @@ export async function runMemberTurn(councilId: string, memberName: string): Prom
             systemInstruction: buildAgentSystemPrompt(member, session),
             tools: [{ functionDeclarations: tools }],
           },
+        });
+        recordActiveLlmTelemetry({
+          session,
+          agentName: member.name,
+          stage: 'member_turn',
+          model: member.model,
+          usage: extractGeminiUsage(response),
+          promptChars: turnPrompt.length,
+          completionChars: (response.text ?? '').length,
         });
 
         const candidateContent = response.candidates?.[0]?.content;
@@ -2126,14 +2341,22 @@ export async function runMemberTurn(councilId: string, memberName: string): Prom
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     member.lastError = msg;
-    if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg)) {
+    if (err instanceof BudgetExceededError) {
+      postBoardInternal(
+        session,
+        'monitor-watchdog',
+        `@all [budget] Halted ${member.name}: spent $${err.totalCostUsd.toFixed(4)} >= budget cap $${err.budgetCapUsd.toFixed(4)}.`,
+        'main',
+        { skipWake: true },
+      );
+    } else if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg)) {
       member.quotaWarning = `Quota exhausted on ${member.model}. Switch to gemini-3.1-flash-lite.`;
     }
     appendConversation(member, {
       role: 'system',
       kind: 'error',
-      title: 'Turn error',
-      text: `Turn error: ${msg}`,
+      title: err instanceof BudgetExceededError ? 'Budget cap reached' : 'Turn error',
+      text: err instanceof BudgetExceededError ? msg : `Turn error: ${msg}`,
     });
     if (member.state === 'working') {
       member.state = 'waiting';
@@ -2146,11 +2369,13 @@ export async function runMemberTurn(councilId: string, memberName: string): Prom
     const queued = pendingWakeQueues.get(councilId);
     if (queued?.has(memberName)) {
       queued.delete(memberName);
-      if (member.turnCount < 6 && session.status !== 'done') {
+      if (member.turnCount < 6 && session.status !== 'done' && !session.usageSummary?.budgetExceeded) {
         scheduleMemberWake(councilId, memberName);
       }
     }
   }
+    },
+  );
 }
 
 export function triggerManualMemberRun(councilId: string, memberName: string): void {
@@ -2195,6 +2420,17 @@ export function updateReportMarkdown(
   };
   session.title = nextTitle;
   session.updatedAt = session.report.updatedAt;
+  try {
+    saveReportRevisionSnapshot({
+      councilId: session.id,
+      revision: session.report.revision,
+      markdown: cleanedMd,
+      label: `Manual Edit (rev ${session.report.revision})`,
+      author: 'user',
+    });
+  } catch {
+    // non-fatal revision snapshot error
+  }
   rebuildNarratorView(session);
   broadcastSession(session);
   return session;
@@ -2533,7 +2769,15 @@ function extractThoughtsFromResponse(response: {
   return thoughts || undefined;
 }
 
-async function callGeminiWithThinkingFallback(params: {
+function extractGeminiFinishReason(response: unknown): string | undefined {
+  const candidates = (
+    response as { candidates?: Array<{ finishReason?: string | null }> } | undefined
+  )?.candidates;
+  const raw = candidates?.[0]?.finishReason;
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
+}
+
+export interface ModelGenerationParams {
   model: string;
   thinkingLevel: ThinkingLevelOption;
   contents: string;
@@ -2543,21 +2787,107 @@ async function callGeminiWithThinkingFallback(params: {
   maxOutputTokens?: number;
   signal?: AbortSignal;
   isSubAgent?: boolean;
-}): Promise<{
+  agentName?: string;
+  stage?: string;
+}
+
+export interface ModelGenerationResult {
   text: string;
   usedModel: string;
   thinkingText?: string;
   durationMs: number;
   fallbackNote?: string;
-}> {
+  finishReason?: string;
+  truncated: boolean;
+  usage?: LlmTokenUsage;
+}
+
+export function stitchContinuationText(accumulated: string, continuation: string): string {
+  const cleanCont = continuation
+    .replace(/^```(?:markdown|md)?\s*\n/i, '')
+    .replace(/\n```\s*$/i, '');
+  if (!cleanCont.trim()) return accumulated;
+  if (!accumulated) return cleanCont;
+
+  const tailWindow = accumulated.slice(-160);
+  const maxOverlap = Math.min(tailWindow.length, cleanCont.length);
+  for (let len = maxOverlap; len >= 12; len -= 1) {
+    if (tailWindow.endsWith(cleanCont.slice(0, len))) {
+      return accumulated + cleanCont.slice(len);
+    }
+  }
+  const needsSpace =
+    !/[\s\n]$/.test(accumulated) &&
+    !/^[\s\n.,;:!?)\]]/.test(cleanCont) &&
+    !accumulated.endsWith('-') &&
+    !cleanCont.startsWith('-');
+  return needsSpace ? `${accumulated}${cleanCont.startsWith('#') ? '\n\n' : ''}${cleanCont}` : `${accumulated}${cleanCont}`;
+}
+
+export async function callWithBoundedContinuation(
+  params: ModelGenerationParams,
+  options?: {
+    maxContinuations?: number;
+    callModel?: (p: ModelGenerationParams) => Promise<ModelGenerationResult>;
+  },
+): Promise<ModelGenerationResult & { continuationsUsed: number }> {
+  const callModel = options?.callModel ?? callGeminiWithThinkingFallback;
+  const maxContinuations = Math.max(0, Math.min(4, options?.maxContinuations ?? 2));
+
+  const first = await callModel(params);
+  let combinedText = first.text;
+  let lastFinishReason = first.finishReason;
+  let truncated = first.truncated;
+  let totalDurationMs = first.durationMs;
+  const usedModel = first.usedModel;
+  const thinkingParts = first.thinkingText ? [first.thinkingText] : [];
+  let continuationsUsed = 0;
+
+  while (truncated && continuationsUsed < maxContinuations && !params.signal?.aborted) {
+    checkActiveBudgetBeforeLlmCall();
+    continuationsUsed += 1;
+    const tailSnippet = combinedText.slice(-2400);
+    const contRes = await callModel({
+      ...params,
+      model: usedModel,
+      contents: `${params.contents}\n\n---\nPARTIAL DRAFT ALREADY GENERATED (stopped mid-output due to token limit). Continue seamlessly from the EXACT cutoff point below without repeating any earlier headings, tables, or sentences. If the cutoff happened mid-word or mid-sentence, finish that word/sentence directly and complete the remaining sections.\n\nTRAILING END OF ALREADY-GENERATED DRAFT:\n${tailSnippet}`,
+    });
+    totalDurationMs += contRes.durationMs;
+    if (contRes.thinkingText) thinkingParts.push(contRes.thinkingText);
+    const beforeLen = combinedText.length;
+    combinedText = stitchContinuationText(combinedText, contRes.text);
+    lastFinishReason = contRes.finishReason;
+    truncated = contRes.truncated;
+    if (combinedText.length <= beforeLen) {
+      break;
+    }
+  }
+
+  return {
+    text: combinedText,
+    usedModel,
+    ...(thinkingParts.length > 0 ? { thinkingText: thinkingParts.join('\n\n') } : {}),
+    durationMs: totalDurationMs,
+    ...(first.fallbackNote ? { fallbackNote: first.fallbackNote } : {}),
+    ...(lastFinishReason ? { finishReason: lastFinishReason } : {}),
+    truncated,
+    continuationsUsed,
+  };
+}
+
+async function callGeminiWithThinkingFallback(
+  params: ModelGenerationParams,
+): Promise<ModelGenerationResult> {
+  checkActiveBudgetBeforeLlmCall();
   const startedAt = Date.now();
+  const promptChars = (params.systemInstruction?.length ?? 0) + (params.contents?.length ?? 0);
   const rawPolicy = getActiveModelPolicy();
   const activePolicy =
     params.isSubAgent && rawPolicy?.subAgentAllowedModelIds?.length
       ? { ...rawPolicy, allowedModelIds: rawPolicy.subAgentAllowedModelIds }
       : rawPolicy;
 
-  if (isOpenAiCompatModelId(params.model)) {
+  if (isNonGeminiModelId(params.model)) {
     const primaryProv = getProviderFromModelId(params.model);
     const catalog = getCachedModelCatalog().models;
     const candidates = buildFallbackModelCandidates({
@@ -2581,9 +2911,10 @@ async function callGeminiWithThinkingFallback(params: {
         abortErr.name = 'AbortError';
         throw abortErr;
       }
+      checkActiveBudgetBeforeLlmCall();
       try {
-        if (isOpenAiCompatModelId(candidate)) {
-          const res = await callOpenAiCompatCompletion({
+        if (isNonGeminiModelId(candidate)) {
+          const res = await callUniversalNonGeminiCompletion({
             model: candidate,
             contents: params.contents,
             systemInstruction: params.systemInstruction,
@@ -2592,11 +2923,23 @@ async function callGeminiWithThinkingFallback(params: {
             maxOutputTokens: params.maxOutputTokens,
             signal: params.signal,
           });
+          recordActiveLlmTelemetry({
+            model: res.usedModel,
+            agentName: params.agentName,
+            stage: params.stage,
+            usage: res.usage,
+            promptChars,
+            completionChars: res.text.length,
+            truncated: res.truncated,
+          });
           return {
             text: res.text,
             usedModel: res.usedModel,
             durationMs: res.durationMs,
             ...(res.thoughtText ? { thinkingText: res.thoughtText } : {}),
+            ...(res.finishReason ? { finishReason: res.finishReason } : {}),
+            truncated: res.truncated,
+            ...(res.usage ? { usage: res.usage } : {}),
             fallbackNote:
               candidate !== params.model
                 ? `${params.model} hit rate or tier limits; completed this step with ${res.usedModel}.`
@@ -2620,13 +2963,30 @@ async function callGeminiWithThinkingFallback(params: {
             ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
           },
         });
+        const finishReason = extractGeminiFinishReason(resp);
+        const text = (resp.text ?? '').trim();
+        const truncated = isTruncatedFinishReason(finishReason);
+        const usage = extractGeminiUsage(resp);
+        recordActiveLlmTelemetry({
+          model: candidate,
+          agentName: params.agentName,
+          stage: params.stage,
+          usage,
+          promptChars,
+          completionChars: text.length,
+          truncated,
+        });
         return {
-          text: (resp.text ?? '').trim(),
+          text,
           usedModel: candidate,
           durationMs: Date.now() - startedAt,
+          ...(finishReason ? { finishReason } : {}),
+          truncated,
+          ...(usage ? { usage } : {}),
           fallbackNote: `${params.model} unavailable; completed this step with ${candidate}.`,
         };
       } catch (err) {
+        if (err instanceof BudgetExceededError) throw err;
         lastErr = err;
         const classified = classifyModelError(err);
         if (classified.quarantineMs > 0) {
@@ -2670,6 +3030,7 @@ async function callGeminiWithThinkingFallback(params: {
       abortErr.name = 'AbortError';
       throw abortErr;
     }
+    checkActiveBudgetBeforeLlmCall();
     const candidate = candidates[i];
     const supportsThoughtStream = !isAutoThinking && /^gemini-(3|4)/i.test(candidate);
     await llmRateScheduler.acquireSlot('gemini', { signal: params.signal, maxWaitMs: 30_000 });
@@ -2698,19 +3059,36 @@ async function callGeminiWithThinkingFallback(params: {
           candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
         },
       );
+      const finishReason = extractGeminiFinishReason(resp);
+      const text = (resp.text ?? '').trim();
+      const truncated = isTruncatedFinishReason(finishReason);
+      const usage = extractGeminiUsage(resp);
       const durationMs = Date.now() - startedAt;
       llmRateScheduler.recordOutcome('gemini', durationMs, undefined);
+      recordActiveLlmTelemetry({
+        model: candidate,
+        agentName: params.agentName,
+        stage: params.stage,
+        usage,
+        promptChars,
+        completionChars: text.length,
+        truncated,
+      });
       return {
-        text: (resp.text ?? '').trim(),
+        text,
         usedModel: candidate,
         thinkingText,
         durationMs,
+        ...(finishReason ? { finishReason } : {}),
+        truncated,
+        ...(usage ? { usage } : {}),
         fallbackNote:
           candidate !== params.model
             ? `${params.model} hit quota or billing limits; completed this step with ${candidate}.`
             : undefined,
       };
     } catch (err) {
+      if (err instanceof BudgetExceededError) throw err;
       lastErr = err;
       const msg = err instanceof Error ? err.message : String(err);
       llmRateScheduler.recordOutcome('gemini', Date.now() - startedAt, msg);
@@ -2730,9 +3108,10 @@ async function callGeminiWithThinkingFallback(params: {
     }
   }
 
+  const catalogModels = getCachedModelCatalog().models;
   const crossCandidates = buildFallbackModelCandidates({
     primaryModel: params.model,
-    catalog: getCachedModelCatalog().models,
+    catalog: catalogModels,
     policy: {
       ...(activePolicy ?? {}),
       blockedProviders: Array.from(new Set([...(activePolicy?.blockedProviders ?? []), 'gemini'])),
@@ -2743,9 +3122,23 @@ async function callGeminiWithThinkingFallback(params: {
     crowllmConfigured: isLlmProviderConfigured('crowllm'),
     maxCandidates: 2,
   });
+
+  // Also include configured universal providers (openai, anthropic, openrouter, ollama, lmstudio, custom)
+  const blockedSet = new Set(activePolicy?.blockedProviders ?? []);
+  for (const m of catalogModels) {
+    if (crossCandidates.length >= 4) break;
+    const prov = m.provider ?? getProviderFromModelId(m.id);
+    if (prov === 'gemini' || blockedSet.has(prov)) continue;
+    if (!m.available || !isLlmProviderConfigured(prov)) continue;
+    if (!crossCandidates.includes(m.id)) {
+      crossCandidates.push(m.id);
+    }
+  }
+
   for (const fallbackId of crossCandidates) {
+    checkActiveBudgetBeforeLlmCall();
     try {
-      const res = await callOpenAiCompatCompletion({
+      const res = await callUniversalNonGeminiCompletion({
         model: fallbackId,
         contents: params.contents,
         systemInstruction: params.systemInstruction,
@@ -2754,14 +3147,27 @@ async function callGeminiWithThinkingFallback(params: {
         maxOutputTokens: params.maxOutputTokens,
         signal: params.signal,
       });
+      recordActiveLlmTelemetry({
+        model: res.usedModel,
+        agentName: params.agentName,
+        stage: params.stage,
+        usage: res.usage,
+        promptChars,
+        completionChars: res.text.length,
+        truncated: res.truncated,
+      });
       return {
         text: res.text,
         usedModel: res.usedModel,
         durationMs: res.durationMs,
         ...(res.thoughtText ? { thinkingText: res.thoughtText } : {}),
+        ...(res.finishReason ? { finishReason: res.finishReason } : {}),
+        truncated: res.truncated,
+        ...(res.usage ? { usage: res.usage } : {}),
         fallbackNote: `Gemini exhausted; seamlessly failed over to ${res.usedModel}.`,
       };
     } catch (err) {
+      if (err instanceof BudgetExceededError) throw err;
       lastErr = err;
     }
   }
@@ -2796,9 +3202,19 @@ export function polishAndVerifyReportMarkdown(
   out = out.replace(/\$\$([^\n$]+?)\$\$\s*([^\n])/g, '$$$1$$\n\n$2');
 
   if (evidenceCount > 0) {
-    out = out.replace(/\[ev-(\d+)\]/gi, (full, numStr: string) => {
-      const n = Number.parseInt(numStr, 10);
-      return n >= 1 && n <= evidenceCount ? `[ev-${n}]` : '';
+    // Handle both single [ev-1] and grouped [ev-1, ev-2] / [ev-1; ev-2] citations
+    out = out.replace(/\[(\s*ev-\d+(?:\s*[,;]\s*ev-\d+)*\s*)\]/gi, (_full, inner: string) => {
+      const validIds = inner
+        .split(/[,;]/)
+        .map((tok) => tok.trim().toLowerCase())
+        .filter((tok) => {
+          const m = /^ev-(\d+)$/.exec(tok);
+          if (!m) return false;
+          const n = Number.parseInt(m[1], 10);
+          return n >= 1 && n <= evidenceCount;
+        });
+      if (validIds.length === 0) return '';
+      return `[${Array.from(new Set(validIds)).join(', ')}]`;
     });
     out = out.replace(/(?<!\])\[(\d{1,3})\](?!\()/g, (full, numStr: string) => {
       const n = Number.parseInt(numStr, 10);
@@ -2837,15 +3253,13 @@ function splitMarkdownIntoSections(markdown: string, owner: string): ManuscriptS
     const headingLine = trimmed.split('\n')[0].replace(/^##\s+/, '').trim();
     if (/reference ledger|references|sources/i.test(headingLine)) continue;
     const slug = validateSafeSlug(headingLine) ?? `section-${order}`;
-    const evidenceIds = Array.from(
-      new Set((trimmed.match(/\[(ev-\d+)\]/g) ?? []).map((m) => m.slice(1, -1))),
-    );
+    const evidenceIds = extractCitedEvidenceIds(trimmed);
     sections.push({
       slug,
       title: headingLine,
       owner,
       order,
-      status: 'verified',
+      status: 'in_audit',
       content: trimmed,
       wordCount: countMarkdownWords(trimmed),
       evidenceIds,
@@ -2865,22 +3279,162 @@ function abortActiveRun(councilId: string): void {
   }
 }
 
+function computeSectionStatusFromChecks(
+  section: ManuscriptSection,
+  checks: CitationCheck[],
+): ManuscriptSection['status'] {
+  const secChecks = checks.filter(
+    (c) => c.sectionSlug === section.slug || section.evidenceIds.includes(c.evidenceId),
+  );
+  if (secChecks.length === 0) {
+    return section.evidenceIds.length === 0 ? 'verified' : 'in_audit';
+  }
+  const hasUnverifiedOrFlagged = secChecks.some(
+    (c) =>
+      c.verdict === 'unsupported' ||
+      c.verdict === 'contradicted' ||
+      c.verdict === 'unaudited' ||
+      c.verdict === 'pending',
+  );
+  return hasUnverifiedOrFlagged ? 'in_audit' : 'verified';
+}
+
 interface AdversarialAuditResult {
   audits: Array<{
     sectionSlug: string;
     claimText: string;
     evidenceId: string;
-    verdict: 'verified' | 'unsupported' | 'contradicted';
+    verdict: 'verified' | 'unsupported' | 'contradicted' | 'unaudited';
     auditorNote: string;
   }>;
 }
 
-async function runAdversarialCitationAudit(params: {
+interface ReportAuditChunk {
+  sectionSlug: string;
+  text: string;
+  citedIds: string[];
+}
+
+const AUDIT_MAX_CHUNK_CHARS = 7500;
+const AUDIT_MAX_IDS_PER_CHUNK = 16;
+
+export function extractCitedEvidenceIds(text: string): string[] {
+  const seen = new Set<string>();
+  const bracketRe = /\[(\s*ev-\d+(?:\s*[,;]\s*ev-\d+)*\s*)\]/gi;
+  let match: RegExpExecArray | null;
+  while ((match = bracketRe.exec(text)) !== null) {
+    const inner = match[1];
+    const parts = inner.split(/[,;]/);
+    for (const part of parts) {
+      const normalized = part.trim().toLowerCase();
+      if (/^ev-\d+$/.test(normalized)) {
+        seen.add(normalized);
+      }
+    }
+  }
+  return Array.from(seen);
+}
+
+export function splitReportIntoAuditChunks(reportMarkdown: string): ReportAuditChunk[] {
+  const rawParts = reportMarkdown
+    .split(/\n(?=##\s+)/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const nonRefParts = rawParts.filter((part) => {
+    const firstLine = part.split('\n')[0] ?? '';
+    return !/^##\s+(?:grounded\s+)?(?:reference\s+ledger|references|sources)\b/i.test(firstLine);
+  });
+  const candidateParts = nonRefParts.length > 0 ? nonRefParts : rawParts;
+
+  const chunks: ReportAuditChunk[] = [];
+
+  for (const part of candidateParts) {
+    const firstLine = part.split('\n')[0] ?? '';
+    const headingMatch = firstLine.match(/^##\s+(.+)$/);
+    const sectionSlug = headingMatch
+      ? (validateSafeSlug(headingMatch[1]) ?? 'report')
+      : 'executive-summary';
+
+    const partIds = extractCitedEvidenceIds(part);
+    if (partIds.length === 0) continue;
+
+    if (part.length <= AUDIT_MAX_CHUNK_CHARS && partIds.length <= AUDIT_MAX_IDS_PER_CHUNK) {
+      chunks.push({ sectionSlug, text: part, citedIds: partIds });
+      continue;
+    }
+
+    const paragraphs = part.split(/\n{2,}/).filter((p) => p.trim().length > 0);
+    let currentParas: string[] = [];
+    let currentLen = 0;
+    let currentIds = new Set<string>();
+
+    const flushCurrent = () => {
+      if (currentParas.length === 0) return;
+      const chunkText = currentParas.join('\n\n');
+      const ids = Array.from(currentIds);
+      if (ids.length > 0) {
+        if (ids.length <= AUDIT_MAX_IDS_PER_CHUNK) {
+          chunks.push({ sectionSlug, text: chunkText, citedIds: ids });
+        } else {
+          for (let i = 0; i < ids.length; i += AUDIT_MAX_IDS_PER_CHUNK) {
+            chunks.push({
+              sectionSlug,
+              text: chunkText.slice(0, AUDIT_MAX_CHUNK_CHARS),
+              citedIds: ids.slice(i, i + AUDIT_MAX_IDS_PER_CHUNK),
+            });
+          }
+        }
+      }
+      currentParas = [];
+      currentLen = 0;
+      currentIds = new Set<string>();
+    };
+
+    for (const para of paragraphs) {
+      const paraIds = extractCitedEvidenceIds(para);
+      const mergedIds = new Set(currentIds);
+      for (const id of paraIds) mergedIds.add(id);
+
+      const wouldOverflowChars = currentLen > 0 && currentLen + para.length + 2 > AUDIT_MAX_CHUNK_CHARS;
+      const wouldOverflowIds = currentIds.size > 0 && mergedIds.size > AUDIT_MAX_IDS_PER_CHUNK;
+
+      if (wouldOverflowChars || wouldOverflowIds) {
+        flushCurrent();
+      }
+
+      if (para.length > AUDIT_MAX_CHUNK_CHARS) {
+        for (let offset = 0; offset < para.length; offset += AUDIT_MAX_CHUNK_CHARS) {
+          const slice = para.slice(offset, offset + AUDIT_MAX_CHUNK_CHARS);
+          const sliceIds = extractCitedEvidenceIds(slice);
+          if (sliceIds.length === 0) continue;
+          for (let i = 0; i < sliceIds.length; i += AUDIT_MAX_IDS_PER_CHUNK) {
+            chunks.push({
+              sectionSlug,
+              text: slice,
+              citedIds: sliceIds.slice(i, i + AUDIT_MAX_IDS_PER_CHUNK),
+            });
+          }
+        }
+      } else {
+        currentParas.push(para);
+        currentLen += para.length + 2;
+        for (const id of paraIds) currentIds.add(id);
+      }
+    }
+    flushCurrent();
+  }
+
+  return chunks;
+}
+
+export async function runAdversarialCitationAudit(params: {
   session: CouncilSession;
   reportMarkdown: string;
   auditorName: string;
   auditorModel?: string;
   signal: AbortSignal;
+  callModel?: (p: ModelGenerationParams) => Promise<ModelGenerationResult>;
 }): Promise<{
   checks: CitationCheck[];
   thinkingText?: string;
@@ -2890,136 +3444,206 @@ async function runAdversarialCitationAudit(params: {
   const startedAt = Date.now();
   const { session, reportMarkdown, auditorName, signal } = params;
   const preferredModel = params.auditorModel || FAST_MODEL;
-  const citedIds = Array.from(
-    new Set((reportMarkdown.match(/\[(ev-\d+)\]/g) ?? []).map((m) => m.slice(1, -1))),
-  );
+  const callModel = params.callModel ?? callGeminiWithThinkingFallback;
+  const citedIds = extractCitedEvidenceIds(reportMarkdown);
   const evidenceMap = new Map(session.evidence.map((e) => [e.id, e]));
 
-  const fallbackChecks = (): CitationCheck[] =>
-    citedIds.slice(0, 16).map((evId, idx) => {
+  const buildUnauditedChecks = (ids: string[], reason: string, startIdx: number): CitationCheck[] =>
+    ids.map((evId, offset) => {
       const ev = evidenceMap.get(evId);
       const secMatch = session.sections.find((s) => s.evidenceIds.includes(evId));
       return {
-        id: `cit-${idx + 1}`,
+        id: `cit-${startIdx + offset + 1}`,
         sectionSlug: secMatch?.slug ?? 'report',
         claimText: ev ? `Inline citation referencing ${ev.title}` : `Reference to ${evId}`,
         evidenceId: evId,
-        verdict: ev ? 'verified' : 'unsupported',
+        verdict: ev ? 'unaudited' : 'unsupported',
         auditor: auditorName,
         auditorNote: ev
-          ? `Matched retrieved ${ev.provider} source (${ev.url || 'grounded snippet'}).`
+          ? `Audit did not run (${reason}): source [${evId}] exists in ledger (${ev.provider}), but claim was not adversarially verified.`
           : `Citation [${evId}] not found in indexed evidence ledger.`,
         checkedAt: nowIso(),
         boardSeq: session.boardSeq + 1,
       };
     });
 
-  if (citedIds.length === 0 || signal.aborted) {
+  if (citedIds.length === 0) {
     return {
-      checks: fallbackChecks(),
+      checks: [],
       durationMs: Date.now() - startedAt,
       usedModel: preferredModel,
     };
   }
 
-  try {
-    const snippetLedger = citedIds
-      .slice(0, 16)
+  if (signal.aborted) {
+    return {
+      checks: buildUnauditedChecks(citedIds, 'audit aborted before execution', 0),
+      durationMs: Date.now() - startedAt,
+      usedModel: preferredModel,
+    };
+  }
+
+  const chunks = splitReportIntoAuditChunks(reportMarkdown);
+  const effectiveChunks: ReportAuditChunk[] =
+    chunks.length > 0
+      ? chunks
+      : Array.from({ length: Math.ceil(citedIds.length / AUDIT_MAX_IDS_PER_CHUNK) }, (_, idx) => ({
+          sectionSlug: 'report',
+          text: reportMarkdown.slice(0, AUDIT_MAX_CHUNK_CHARS),
+          citedIds: citedIds.slice(idx * AUDIT_MAX_IDS_PER_CHUNK, (idx + 1) * AUDIT_MAX_IDS_PER_CHUNK),
+        }));
+
+  const allChecks: CitationCheck[] = [];
+  const auditedIds = new Set<string>();
+  const thinkingParts: string[] = [];
+  let lastUsedModel = preferredModel;
+
+  for (let chunkIdx = 0; chunkIdx < effectiveChunks.length; chunkIdx += 1) {
+    const chunk = effectiveChunks[chunkIdx];
+    if (signal.aborted) {
+      const remainingIds = chunk.citedIds.filter((id) => !auditedIds.has(id));
+      const fallback = buildUnauditedChecks(remainingIds, 'audit aborted mid-run', allChecks.length);
+      allChecks.push(...fallback);
+      for (const id of remainingIds) auditedIds.add(id);
+      continue;
+    }
+
+    const snippetLedger = chunk.citedIds
       .map((id) => {
         const ev = evidenceMap.get(id);
         if (!ev) return `[${id}] MISSING FROM EVIDENCE LEDGER`;
-        const excerpt = ev.fullTextExcerpt ? `\nDeep Page Excerpt: ${ev.fullTextExcerpt.slice(0, 480)}` : '';
-        return `[${id}] (${ev.provider}) "${ev.title}" (${ev.publishedDate || 'undated'}) — ${ev.url}\nVerbatim Snippet: ${ev.rawSnippet.slice(0, 360)}${excerpt}`;
+        const excerpt = ev.fullTextExcerpt ? `\nDeep Page Excerpt: ${ev.fullTextExcerpt.slice(0, 600)}` : '';
+        return `[${id}] (${ev.provider}) "${ev.title}" (${ev.publishedDate || 'undated'}) — ${ev.url}\nVerbatim Snippet: ${ev.rawSnippet.slice(0, 420)}${excerpt}`;
       })
       .join('\n\n');
 
-    const auditRes = await callGeminiWithThinkingFallback({
-      model: preferredModel,
-      thinkingLevel: 'LOW',
-      isSubAgent: true,
-      systemInstruction:
-        'You are the adversarial Bishop Citation Auditor. Extract up to 10 concrete factual claims with inline [ev-*] citations from the drafted report and check each claim strictly against the verbatim snippet and deep page excerpt. Mark "verified" only if the source substantiates the numbers/scope/dates; mark "unsupported" if the claim extrapolates beyond the source or cites a missing ID; mark "contradicted" if the source disagrees.',
-      contents: `Drafted Report Excerpt:\n${reportMarkdown.slice(0, 9000)}\n\nIndexed Verbatim Evidence Ledger:\n${snippetLedger}\n\nReturn structured JSON audit verdicts.`,
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          audits: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                sectionSlug: { type: Type.STRING },
-                claimText: { type: Type.STRING },
-                evidenceId: { type: Type.STRING },
-                verdict: { type: Type.STRING },
-                auditorNote: { type: Type.STRING },
+    try {
+      const auditRes = await callModel({
+        model: preferredModel,
+        thinkingLevel: 'LOW',
+        isSubAgent: true,
+        signal,
+        systemInstruction:
+          'You are the adversarial Bishop Citation Auditor. For EVERY cited [ev-*] reference in the provided report section, extract concrete factual claims and check each claim strictly against the verbatim snippet and deep page excerpt. Mark "verified" ONLY if the retrieved source text explicitly substantiates the numbers, scope, and dates; mark "unsupported" if the claim extrapolates beyond the source or cites a missing ID; mark "contradicted" if the source disagrees.',
+        contents: `Report Section (${chunkIdx + 1}/${effectiveChunks.length} · slug=${chunk.sectionSlug}):\n${chunk.text}\n\nIndexed Verbatim Evidence Ledger (${chunk.citedIds.length} cited source(s)):\n${snippetLedger}\n\nReturn structured JSON audit verdicts covering each cited [ev-*] claim in this section.`,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            audits: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  sectionSlug: { type: Type.STRING },
+                  claimText: { type: Type.STRING },
+                  evidenceId: { type: Type.STRING },
+                  verdict: { type: Type.STRING },
+                  auditorNote: { type: Type.STRING },
+                },
+                required: ['sectionSlug', 'claimText', 'evidenceId', 'verdict', 'auditorNote'],
               },
-              required: ['sectionSlug', 'claimText', 'evidenceId', 'verdict', 'auditorNote'],
             },
           },
+          required: ['audits'],
         },
-        required: ['audits'],
-      },
-    });
+      });
 
-    if (signal.aborted) {
-      return {
-        checks: fallbackChecks(),
-        thinkingText: auditRes.thinkingText,
-        durationMs: Date.now() - startedAt,
-        usedModel: auditRes.usedModel,
-      };
-    }
+      lastUsedModel = auditRes.usedModel || lastUsedModel;
+      if (auditRes.thinkingText) thinkingParts.push(auditRes.thinkingText);
 
-    const parsed = JSON.parse(auditRes.text) as AdversarialAuditResult;
-    if (!Array.isArray(parsed.audits) || parsed.audits.length === 0) {
-      return {
-        checks: fallbackChecks(),
-        thinkingText: auditRes.thinkingText,
-        durationMs: Date.now() - startedAt,
-        usedModel: auditRes.usedModel,
-      };
-    }
+      if (signal.aborted) {
+        const remainingIds = chunk.citedIds.filter((id) => !auditedIds.has(id));
+        const fallback = buildUnauditedChecks(remainingIds, 'audit aborted during section check', allChecks.length);
+        allChecks.push(...fallback);
+        for (const id of remainingIds) auditedIds.add(id);
+        continue;
+      }
 
-    const checks = parsed.audits.slice(0, 12).map((item, idx) => {
-      const normalizedEvId = item.evidenceId.replace(/^\[|\]$/g, '').trim();
-      const evExists = evidenceMap.has(normalizedEvId);
-      const rawVerdict = String(item.verdict ?? 'verified').toLowerCase();
-      const verdict: CitationVerdict = !evExists
-        ? 'unsupported'
-        : rawVerdict === 'contradicted' || rawVerdict === 'unsupported' || rawVerdict === 'verified'
-          ? (rawVerdict as CitationVerdict)
-          : 'verified';
-      const secMatch = session.sections.find(
-        (s) => s.slug === item.sectionSlug || s.evidenceIds.includes(normalizedEvId),
+      const parsed = JSON.parse(auditRes.text) as AdversarialAuditResult;
+      if (!Array.isArray(parsed.audits) || parsed.audits.length === 0) {
+        const uncoveredInChunk = chunk.citedIds.filter((id) => !auditedIds.has(id));
+        const fallback = buildUnauditedChecks(
+          uncoveredInChunk,
+          `auditor returned empty verdicts for section "${chunk.sectionSlug}"`,
+          allChecks.length,
+        );
+        allChecks.push(...fallback);
+        for (const id of uncoveredInChunk) auditedIds.add(id);
+        continue;
+      }
+
+      for (const item of parsed.audits) {
+        const normalizedEvId = String(item.evidenceId ?? '').replace(/^\[|\]$/g, '').trim();
+        if (!normalizedEvId) continue;
+        const evExists = evidenceMap.has(normalizedEvId);
+        const rawVerdict = String(item.verdict ?? '').trim().toLowerCase();
+        const verdict: CitationVerdict = !evExists
+          ? 'unsupported'
+          : rawVerdict === 'contradicted' || rawVerdict === 'unsupported' || rawVerdict === 'verified'
+            ? (rawVerdict as CitationVerdict)
+            : 'unaudited';
+        const secMatch = session.sections.find(
+          (s) => s.slug === item.sectionSlug || s.slug === chunk.sectionSlug || s.evidenceIds.includes(normalizedEvId),
+        );
+        allChecks.push({
+          id: `cit-${allChecks.length + 1}`,
+          sectionSlug: secMatch?.slug ?? (validateSafeSlug(item.sectionSlug) || chunk.sectionSlug || 'report'),
+          claimText: String(item.claimText ?? `Citation [${normalizedEvId}]`).slice(0, 220),
+          evidenceId: normalizedEvId,
+          verdict,
+          auditor: auditorName,
+          auditorNote:
+            verdict === 'unaudited'
+              ? `Audit returned unrecognized verdict "${rawVerdict || 'empty'}"; marked unaudited.`
+              : String(item.auditorNote ?? '').slice(0, 240),
+          checkedAt: nowIso(),
+          boardSeq: session.boardSeq + 1,
+        });
+        auditedIds.add(normalizedEvId);
+      }
+
+      const missedInChunk = chunk.citedIds.filter((id) => !auditedIds.has(id));
+      if (missedInChunk.length > 0) {
+        const fallback = buildUnauditedChecks(
+          missedInChunk,
+          `auditor omitted citation in section "${chunk.sectionSlug}"`,
+          allChecks.length,
+        );
+        allChecks.push(...fallback);
+        for (const id of missedInChunk) auditedIds.add(id);
+      }
+    } catch (err) {
+      if (err instanceof BudgetExceededError) throw err;
+      const errMsg = err instanceof Error ? err.message : 'LLM/JSON audit error';
+      const uncoveredInChunk = chunk.citedIds.filter((id) => !auditedIds.has(id));
+      const fallback = buildUnauditedChecks(
+        uncoveredInChunk,
+        `audit error on section "${chunk.sectionSlug}": ${errMsg.slice(0, 80)}`,
+        allChecks.length,
       );
-      return {
-        id: `cit-${idx + 1}`,
-        sectionSlug: secMatch?.slug ?? (validateSafeSlug(item.sectionSlug) || 'report'),
-        claimText: item.claimText.slice(0, 220),
-        evidenceId: normalizedEvId,
-        verdict,
-        auditor: auditorName,
-        auditorNote: item.auditorNote.slice(0, 240),
-        checkedAt: nowIso(),
-        boardSeq: session.boardSeq + 1,
-      };
-    });
-
-    return {
-      checks,
-      thinkingText: auditRes.thinkingText,
-      durationMs: Date.now() - startedAt,
-      usedModel: auditRes.usedModel,
-    };
-  } catch {
-    return {
-      checks: fallbackChecks(),
-      durationMs: Date.now() - startedAt,
-      usedModel: preferredModel,
-    };
+      allChecks.push(...fallback);
+      for (const id of uncoveredInChunk) auditedIds.add(id);
+    }
   }
+
+  const globallyUncovered = citedIds.filter((id) => !auditedIds.has(id));
+  if (globallyUncovered.length > 0) {
+    allChecks.push(
+      ...buildUnauditedChecks(
+        globallyUncovered,
+        'citation was not covered by any audit chunk',
+        allChecks.length,
+      ),
+    );
+  }
+
+  return {
+    checks: allChecks,
+    ...(thinkingParts.length > 0 ? { thinkingText: thinkingParts.join('\n\n') } : {}),
+    durationMs: Date.now() - startedAt,
+    usedModel: lastUsedModel,
+  };
 }
 
 interface GapFillCheckOutput {
@@ -3193,7 +3817,8 @@ async function critiqueScoutTrackGaps(params: {
       durationMs: Date.now() - startedAt,
       thinkingText: res.thinkingText,
     };
-  } catch {
+  } catch (err) {
+    if (err instanceof BudgetExceededError) throw err;
     return null;
   } finally {
     clearTimeout(timeout);
@@ -3273,7 +3898,8 @@ async function synthesizeScoutTrackBrief(params: {
       durationMs: Date.now() - startedAt,
       thinkingText: res.thinkingText,
     };
-  } catch {
+  } catch (err) {
+    if (err instanceof BudgetExceededError) throw err;
     return null;
   } finally {
     clearTimeout(timeout);
@@ -3302,6 +3928,7 @@ async function draftSpecialistChapter(params: {
   usedModel: string;
   durationMs: number;
   thinkingText?: string;
+  truncated?: boolean;
 } | null> {
   if (params.signal.aborted) return null;
   const startedAt = Date.now();
@@ -3329,7 +3956,7 @@ async function draftSpecialistChapter(params: {
     .join('\n');
 
   try {
-    const res = await callGeminiWithThinkingFallback({
+    const res = await callWithBoundedContinuation({
       model: params.authorMember.model,
       thinkingLevel: params.thinkingLevel,
       maxOutputTokens: 4200,
@@ -3366,6 +3993,7 @@ ${evidenceBlock}`,
       usedModel: res.usedModel,
       durationMs: Date.now() - startedAt,
       thinkingText: res.thinkingText,
+      truncated: res.truncated,
     };
   } catch {
     return null;
@@ -3381,6 +4009,7 @@ async function executeChatResearchPipeline(
   researchMode: ResearchMode,
   isFollowUp: boolean,
   controller: AbortController,
+  scopedDocIds?: string[],
 ): Promise<void> {
   const { signal } = controller;
   const modeProfile = getResearchModeProfile(researchMode);
@@ -3435,14 +4064,16 @@ async function executeChatResearchPipeline(
     session.lastFailedPrompt = userPrompt;
     setStage(
       'error',
-      `${selectedProvider.toUpperCase()} API key is not configured on the server yet. Add it in Sources > API Vault to run live multi-agent research and report synthesis.`,
+      selectedProvider === 'custom'
+        ? 'Custom LLM endpoint base URL is not configured yet. Add it in Settings > Providers to run live research.'
+        : `${selectedProvider.toUpperCase()} credentials are not configured on the server yet. Add them in Settings > Providers to run live multi-agent research and report synthesis.`,
       true,
     );
     return;
   }
 
   const fastHelperModel =
-    isOpenAiCompatModelId(model) && !isLlmProviderConfigured('gemini') ? model : FAST_MODEL;
+    isNonGeminiModelId(model) && !isLlmProviderConfigured('gemini') ? model : FAST_MODEL;
 
   try {
     const runStartMs = Date.now();
@@ -3514,7 +4145,7 @@ async function executeChatResearchPipeline(
       callGeminiWithThinkingFallback({
         model,
         thinkingLevel: planThinking,
-        systemInstruction: `You are the Council Chair (King) of an elite scientific & institutional deep-research laboratory running in ${modeProfile.label.toUpperCase()} mode (${modeProfile.scoutRounds}-round iterative scout architecture). ${trackCountInstruction} CRITICAL TITLE RULE: \`reportTitle\` MUST be a concise, clean, publication-grade 3–8 word editorial title naming the core subject (e.g. "Solid-State EV Battery Manufacturing Readiness (2026)"). NEVER echo conversational filler, commands, model instructions, or the raw prompt. Anchor every track to ONE \`mainThesis\`. Today is December 4, 2026.`,
+        systemInstruction: `You are the Council Chair (King) of an elite scientific & institutional deep-research laboratory running in ${modeProfile.label.toUpperCase()} mode (${modeProfile.scoutRounds}-round iterative scout architecture). ${trackCountInstruction} CRITICAL TITLE RULE: \`reportTitle\` MUST be a concise, clean, publication-grade 3–8 word editorial title naming the core subject (e.g. "Solid-State EV Battery Manufacturing Readiness (2026)"). NEVER echo conversational filler, commands, model instructions, or the raw prompt. Anchor every track to ONE \`mainThesis\`. Today is ${formatCurrentUtcDate()}.`,
         contents: `User Request: ${cleanResearchPrompt}${existingReportContext}\n\n${planJsonTemplate}`,
         responseMimeType: 'application/json',
         responseSchema: {
@@ -3576,6 +4207,7 @@ async function executeChatResearchPipeline(
         [userPrompt],
         session.evidence.length + 1,
         12,
+        scopedDocIds && scopedDocIds.length > 0 ? scopedDocIds : sessionScopedDocIdsMap.get(session.id),
       ).catch(() => [] as EvidenceRecord[]),
     ]);
 
@@ -4895,6 +5527,7 @@ async function executeChatResearchPipeline(
 
     const draftedChapters: DraftedChapterInput[] = [];
     const chapterSummariesForEditor: string[] = [];
+    let anyChapterTruncated = false;
 
     if (useChapterAuthors && chapterAuthorSpecList.length >= 2) {
       setStage(
@@ -5048,12 +5681,14 @@ async function executeChatResearchPipeline(
             authorName: chapterPiece.name,
             markdown: chapterDraft.markdown,
             wordCount: chapterWords,
+            truncated: Boolean(chapterDraft.truncated),
           };
         }),
       );
 
       for (const ch of chapterResults) {
         if (!ch) continue;
+        if (ch.truncated) anyChapterTruncated = true;
         chaptersDrafted += 1;
         draftedChapters.push({
           chapterNumber: ch.chapterNumber,
@@ -5117,7 +5752,7 @@ async function executeChatResearchPipeline(
       citationCount: session.evidence.length,
     });
 
-    let reportRes: Awaited<ReturnType<typeof callGeminiWithThinkingFallback>>;
+    let reportRes: Awaited<ReturnType<typeof callWithBoundedContinuation>>;
     let rawReport: string;
 
     if (assembleFromChapters) {
@@ -5147,7 +5782,7 @@ async function executeChatResearchPipeline(
         })
         .join('\n');
 
-      reportRes = await callGeminiWithThinkingFallback({
+      reportRes = await callWithBoundedContinuation({
         model: leadAuthor.model || planRes.usedModel,
         thinkingLevel: synthThinking,
         maxOutputTokens: modeProfile.maxOutputTokens,
@@ -5231,7 +5866,7 @@ ${referenceLedgerHints}`,
           ? `Update and deepen the existing Markdown report (${modeProfile.label} mode · target ${targetRangeLabel}) based on the user's follow-up instruction while preserving the central thesis, existing verified evidence, and structured visual blocks.\n\nUser Follow-Up Instruction: ${userPrompt}\n\nMain Thesis Anchor: ${plan.mainThesis}\n\nNew/Updated Research Tracks & Questions:\n${branchesOutline}${scoutBriefsBlock}${visualBlueprintsGuide ? `\n\n${visualBlueprintsGuide}` : ''}\n\nExisting Report Markdown:\n${session.report.markdown}\n\nAll Indexed Evidence Ledger (cite inline strictly as [ev-N]):\n${evidenceBlock || '(No external evidence returned)'}`
           : `Write a sharp, institutional Markdown research report (**${modeProfile.label} mode · target length: ${targetRangeLabel}**) synthesizing ALL explored tracks, sub-topics, and explicit Research Questions without losing sight of the central thesis.\n\nReport Title: ${polishedTitle}\nUser Request: ${userPrompt}\nMain Thesis Anchor: ${plan.mainThesis}\n\nExplored Research Tracks, Sub-Topics & Research Questions:\n${branchesOutline}${scoutBriefsBlock}${visualBlueprintsGuide ? `\n\n${visualBlueprintsGuide}` : ''}\n\nAll Indexed Evidence Ledger (${synthesisEvidence.length} sources — cite inline strictly as [ev-N]):\n${evidenceBlock || '(No external evidence returned)'}`;
 
-      reportRes = await callGeminiWithThinkingFallback({
+      reportRes = await callWithBoundedContinuation({
         model: leadAuthor.model || planRes.usedModel,
         thinkingLevel: synthThinking,
         maxOutputTokens: modeProfile.maxOutputTokens,
@@ -5279,6 +5914,10 @@ ${visualSchemaGuide}`,
       sanitized.keptVisuals + sanitized.keptCharts + sanitized.keptDiagrams;
     const wordCountCompiled = countMarkdownWords(cleanedReport);
 
+    let reportTruncated = Boolean(reportRes.truncated || anyChapterTruncated);
+    const buildTruncationWarning = () =>
+      `Output reached model token limit (${reportRes.finishReason || 'MAX_TOKENS'}) even after ${reportRes.continuationsUsed} automatic continuation pass${reportRes.continuationsUsed === 1 ? '' : 'es'}; review the end of the manuscript for completeness.`;
+
     const extractedH1 = cleanedReport.match(/^#\s+(.+)$/m)?.[1]?.trim();
     const finalTitle = (extractedH1 || polishedTitle || session.title).slice(0, 120);
     session.title = finalTitle;
@@ -5289,7 +5928,27 @@ ${visualSchemaGuide}`,
       revision: (session.report?.revision ?? 0) + 1,
       wordCount: wordCountCompiled,
       editedByUser: false,
+      ...(reportTruncated
+        ? { truncated: true, truncationWarning: buildTruncationWarning() }
+        : {}),
     };
+    try {
+      const epistemicFiltered = filterEvidenceByEpistemicPolicy(
+        session.evidence,
+        Boolean(session.blockTier4Sources),
+      );
+      session.evidence = classifyCitationStanceAcrossCorpus(epistemicFiltered.all);
+      saveReportRevisionSnapshot({
+        councilId: session.id,
+        revision: session.report.revision,
+        markdown: cleanedReport,
+        label: `Synthesis Complete (rev ${session.report.revision})`,
+        author: leadAuthor.name,
+        summary: `${wordCountCompiled.toLocaleString()} words synthesized from ${session.evidence.length} sources`,
+      });
+    } catch {
+      // non-fatal epistemic/revision hook
+    }
 
     const parsedSections = splitMarkdownIntoSections(cleanedReport, leadAuthor.name);
     if (parsedSections.length > 0) {
@@ -5382,7 +6041,7 @@ ${visualSchemaGuide}`,
       auditorModel: auditorPiece.model,
       signal,
     });
-    const auditedCitations = auditOutcome.checks;
+    let auditedCitations = auditOutcome.checks;
 
     auditorPiece.state = 'waiting';
     if (signal.aborted) {
@@ -5392,6 +6051,7 @@ ${visualSchemaGuide}`,
 
     session.citations = auditedCitations;
     const verifiedCount = auditedCitations.filter((c) => c.verdict === 'verified').length;
+    const unauditedCount = auditedCitations.filter((c) => c.verdict === 'unaudited').length;
     const flaggedCount = auditedCitations.filter(
       (c) => c.verdict === 'unsupported' || c.verdict === 'contradicted',
     ).length;
@@ -5399,18 +6059,14 @@ ${visualSchemaGuide}`,
     updateLiveActivity(session, auditAct.id, {
       status: 'done',
       model: auditOutcome.usedModel,
-      title: `Verified ${verifiedCount}/${auditedCitations.length} claims${flaggedCount > 0 ? ` (${flaggedCount} flagged)` : ''}`,
+      title: `Audited ${auditedCitations.length} claims (${verifiedCount} verified${flaggedCount > 0 ? `, ${flaggedCount} flagged` : ''}${unauditedCount > 0 ? `, ${unauditedCount} unaudited` : ''})`,
       thoughtText: auditOutcome.thinkingText,
       citationCount: auditedCitations.length,
       durationMs: auditOutcome.durationMs,
     });
 
     for (const sec of session.sections) {
-      const secChecks = auditedCitations.filter((c) => c.sectionSlug === sec.slug);
-      const hasFlag = secChecks.some(
-        (c) => c.verdict === 'unsupported' || c.verdict === 'contradicted',
-      );
-      sec.status = hasFlag ? 'in_audit' : 'verified';
+      sec.status = computeSectionStatusFromChecks(sec, auditedCitations);
     }
 
     appendConversation(auditorPiece, {
@@ -5491,7 +6147,7 @@ ${visualSchemaGuide}`,
       );
 
       try {
-        const remediationRes = await callGeminiWithThinkingFallback({
+        const remediationRes = await callWithBoundedContinuation({
           model: leadAuthor.model || planRes.usedModel,
           thinkingLevel: 'LOW',
           maxOutputTokens: modeProfile.maxOutputTokens,
@@ -5518,20 +6174,34 @@ ${visualSchemaGuide}`,
             session.evidence.length,
           );
           const remediatedWords = countMarkdownWords(polishedRemediated);
+          if (remediationRes.truncated) {
+            reportTruncated = true;
+          }
           session.report = {
             ...session.report,
             markdown: polishedRemediated,
             updatedAt: nowIso(),
             revision: session.report.revision + 1,
             wordCount: remediatedWords,
+            ...(reportTruncated
+              ? { truncated: true, truncationWarning: buildTruncationWarning() }
+              : { truncated: false, truncationWarning: undefined }),
           };
+          try {
+            saveReportRevisionSnapshot({
+              councilId: session.id,
+              revision: session.report.revision,
+              markdown: polishedRemediated,
+              label: `Post-Remediation (rev ${session.report.revision})`,
+              author: leadAuthor.name,
+              summary: `Remediated ${flaggedChecks.length} flagged claim(s)`,
+            });
+          } catch {
+            // non-fatal revision snapshot error
+          }
           const reSections = splitMarkdownIntoSections(polishedRemediated, leadAuthor.name);
           if (reSections.length > 0) {
-            session.sections = reSections.map((s) => ({ ...s, status: 'verified' }));
-          }
-          for (const check of flaggedChecks) {
-            check.verdict = 'verified';
-            check.auditorNote = `Remediated by ${leadAuthor.name}: ${check.auditorNote}`;
+            session.sections = reSections;
           }
           remediationApplied = true;
 
@@ -5541,20 +6211,69 @@ ${visualSchemaGuide}`,
             title: `Remediated ${flaggedChecks.length} flagged claim${flaggedChecks.length === 1 ? '' : 's'}`,
             model: remediationRes.usedModel,
             durationMs: remediationRes.durationMs,
-            handoffTarget: 'coordinator',
+            handoffTarget: auditorPiece.name,
             handoffArtifactTitle: `Remediated Manuscript (${remediatedWords.toLocaleString()} words)`,
             handoffReportMarkdown: flaggedChecks
               .map((c) => `- Tightened **[${c.evidenceId}]**: ${c.claimText.slice(0, 140)}`)
               .join('\n'),
-            text: `Applied surgical scope/citation remediation to ${flaggedChecks.length} claim(s) in ${(remediationRes.durationMs / 1000).toFixed(1)}s while preserving all grounded visuals.`,
+            text: `Applied surgical scope/citation remediation to ${flaggedChecks.length} claim(s) in ${(remediationRes.durationMs / 1000).toFixed(1)}s and submitted to ${auditorPiece.name} for genuine re-verification.`,
           });
           postBoardInternal(
             session,
             leadAuthor.name,
-            `@coordinator [done] Applied surgical remediation to ${flaggedChecks.length} flagged citation(s). Final report locked at ${remediatedWords} words.`,
+            `@${auditorPiece.name} [done] Applied surgical remediation to ${flaggedChecks.length} flagged citation(s) (${remediatedWords} words). Ready for re-audit.`,
             'drafting',
             { skipWake: true },
           );
+
+          // Genuinely re-run adversarial citation audit on the remediated draft (never rubber-stamp)
+          auditorPiece.state = 'working';
+          setStage(
+            'auditing',
+            `${auditorPiece.name} re-auditing remediated manuscript to verify corrected claims...`,
+          );
+          try {
+            const reAuditOutcome = await runAdversarialCitationAudit({
+              session,
+              reportMarkdown: polishedRemediated,
+              auditorName: auditorPiece.name,
+              auditorModel: auditorPiece.model,
+              signal,
+            });
+            auditedCitations = reAuditOutcome.checks;
+            session.citations = auditedCitations;
+            for (const sec of session.sections) {
+              sec.status = computeSectionStatusFromChecks(sec, auditedCitations);
+            }
+            const reVerified = auditedCitations.filter((c) => c.verdict === 'verified').length;
+            const reUnaudited = auditedCitations.filter((c) => c.verdict === 'unaudited').length;
+            const reFlagged = auditedCitations.filter(
+              (c) => c.verdict === 'unsupported' || c.verdict === 'contradicted',
+            ).length;
+            appendConversation(auditorPiece, {
+              role: 'assistant',
+              kind: 'audit_check',
+              title: `Post-remediation re-audit: ${reVerified}/${auditedCitations.length} verified${reFlagged > 0 ? `, ${reFlagged} flagged` : ''}${reUnaudited > 0 ? `, ${reUnaudited} unaudited` : ''}`,
+              model: reAuditOutcome.usedModel,
+              durationMs: reAuditOutcome.durationMs,
+              auditItems: auditedCitations.map((c) => ({
+                claimText: c.claimText,
+                evidenceId: c.evidenceId,
+                verdict: c.verdict,
+                note: c.auditorNote,
+              })),
+              text: `Completed post-remediation adversarial re-audit: ${reVerified} verified, ${reFlagged} flagged, ${reUnaudited} unaudited.`,
+            });
+            postBoardInternal(
+              session,
+              auditorPiece.name,
+              `@coordinator [done] Completed post-remediation re-audit: ${reVerified}/${auditedCitations.length} verified${reFlagged > 0 ? `, ${reFlagged} still flagged` : ''}${reUnaudited > 0 ? `, ${reUnaudited} unaudited` : ''}.`,
+              'verification',
+              { skipWake: true },
+            );
+          } finally {
+            auditorPiece.state = 'waiting';
+          }
         }
       } catch {
 
@@ -5564,6 +6283,7 @@ ${visualSchemaGuide}`,
     }
 
     const finalVerifiedCount = session.citations.filter((c) => c.verdict === 'verified').length;
+    const finalUnauditedCount = session.citations.filter((c) => c.verdict === 'unaudited').length;
     const elapsedMs = Date.now() - runStartMs;
     const scholarlyLine =
       academicPapersIndexed > 0
@@ -5573,31 +6293,40 @@ ${visualSchemaGuide}`,
       chaptersDrafted > 0
         ? ` · ${chaptersDrafted} parallel chapter${chaptersDrafted === 1 ? '' : 's'}`
         : '';
+    const truncationNotice = reportTruncated
+      ? `\n\n> [!WARNING]\n> **Truncation Warning:** ${session.report.truncationWarning}`
+      : '';
 
     if (coordinator) {
       appendConversation(coordinator, {
         role: 'assistant',
         kind: 'handoff',
-        title: 'Delivered verified publication to workspace',
+        title: reportTruncated
+          ? 'Delivered manuscript with truncation warning'
+          : 'Delivered audited publication to workspace',
         model: coordinator.model,
         durationMs: elapsedMs,
         handoffTarget: 'Report Studio',
         handoffArtifactTitle: `${finalTitle} (${session.report.wordCount.toLocaleString()} words)`,
-        handoffReportMarkdown: `Mode: **${modeProfile.label}** (${scoutRoundsCompleted} scout round${scoutRoundsCompleted === 1 ? '' : 's'}) · Assembled by **${leadAuthor.name}** (${modelNameById.get(leadAuthor.model) || leadAuthor.model})${chaptersDrafted > 0 ? ` from ${chaptersDrafted} parallel chapter authors` : ''} and audited by **${auditorPiece.name}** (${modelNameById.get(auditorPiece.model) || auditorPiece.model}).\n- Sources indexed: ${session.evidence.length} (${academicPapersIndexed} academic papers${citationGraphExpanded > 0 ? `, +${citationGraphExpanded} 1-hop citation graph` : ''}, ${totalDeepPagesRead} pages deep-read)\n- Citations verified: ${finalVerifiedCount}/${auditedCitations.length}${remediationApplied ? ' (surgical remediation applied)' : ''}\n- Interactive visuals: ${totalInteractiveVisuals}`,
-        text: `Delivered final audited report "${finalTitle}" in ${Math.round(elapsedMs / 1000)}s.`,
+        handoffReportMarkdown: `Mode: **${modeProfile.label}** (${scoutRoundsCompleted} scout round${scoutRoundsCompleted === 1 ? '' : 's'}) · Assembled by **${leadAuthor.name}** (${modelNameById.get(leadAuthor.model) || leadAuthor.model})${chaptersDrafted > 0 ? ` from ${chaptersDrafted} parallel chapter authors` : ''} and audited by **${auditorPiece.name}** (${modelNameById.get(auditorPiece.model) || auditorPiece.model}).\n- Sources indexed: ${session.evidence.length} (${academicPapersIndexed} academic papers${citationGraphExpanded > 0 ? `, +${citationGraphExpanded} 1-hop citation graph` : ''}, ${totalDeepPagesRead} pages deep-read)\n- Citations verified: ${finalVerifiedCount}/${auditedCitations.length}${finalUnauditedCount > 0 ? ` (${finalUnauditedCount} unaudited)` : ''}${remediationApplied ? ' (remediated & re-audited)' : ''}\n- Interactive visuals: ${totalInteractiveVisuals}${reportTruncated ? `\n- **Warning:** ${session.report.truncationWarning}` : ''}`,
+        text: reportTruncated
+          ? `Delivered report "${finalTitle}" in ${Math.round(elapsedMs / 1000)}s with truncation warning (hit token ceiling after continuation).`
+          : `Delivered final audited report "${finalTitle}" in ${Math.round(elapsedMs / 1000)}s.`,
       });
     }
 
     postBoardInternal(
       session,
       'coordinator',
-      `[done] Delivered final report "${finalTitle}" (${modeProfile.label} · ${session.report.wordCount} words, ${session.evidence.length} sources${scholarlyLine}${chaptersLine}, ${totalDeepPagesRead} pages read, ${finalVerifiedCount}/${auditedCitations.length} audited claims verified) in ${Math.round(elapsedMs / 1000)}s.`,
+      reportTruncated
+        ? `[warning] Report "${finalTitle}" reached output token limit even after bounded continuation (${session.report.wordCount} words, ${finalVerifiedCount}/${auditedCitations.length} verified). Manual review or follow-up continuation recommended.`
+        : `[done] Delivered final report "${finalTitle}" (${modeProfile.label} · ${session.report.wordCount} words, ${session.evidence.length} sources${scholarlyLine}${chaptersLine}, ${totalDeepPagesRead} pages read, ${finalVerifiedCount}/${auditedCitations.length} audited claims verified${finalUnauditedCount > 0 ? `, ${finalUnauditedCount} unaudited` : ''}) in ${Math.round(elapsedMs / 1000)}s.`,
       'main',
       { skipWake: true },
     );
 
     logMonitor(
-      `Run completed (${modeProfile.label}) in ${Math.round(elapsedMs / 1000)}s · ${scoutRoundsCompleted} rounds · ${session.evidence.length} sources (${academicPapersIndexed} papers, +${citationGraphExpanded} 1-hop) · ${totalDeepPagesRead} pages deep-read · ${chaptersDrafted} parallel chapters · ${finalVerifiedCount}/${auditedCitations.length} citations verified${remediationApplied ? ' · remediation applied' : ''}.`,
+      `Run ${reportTruncated ? 'finished with truncation warning' : 'completed'} (${modeProfile.label}) in ${Math.round(elapsedMs / 1000)}s · ${scoutRoundsCompleted} rounds · ${session.evidence.length} sources (${academicPapersIndexed} papers, +${citationGraphExpanded} 1-hop) · ${totalDeepPagesRead} pages deep-read · ${chaptersDrafted} parallel chapters · ${finalVerifiedCount}/${auditedCitations.length} citations verified${finalUnauditedCount > 0 ? ` · ${finalUnauditedCount} unaudited` : ''}${remediationApplied ? ' · remediation re-audited' : ''}.`,
     );
 
     const fallbackNotice =
@@ -5630,7 +6359,7 @@ ${visualSchemaGuide}`,
       visualsSummaryParts.length > 0 ? ` · ${visualsSummaryParts.join(', ')}` : '';
 
     const completionText =
-      `Your ${modeProfile.label.toLowerCase()} report **${finalTitle}** is ready on the right (${session.report.wordCount.toLocaleString()} words · ${session.evidence.length} sources${scholarlyLine} · ${totalDeepPagesRead} full pages read${chaptersLine} · ${finalVerifiedCount}/${auditedCitations.length} claims verified${remediationApplied ? ' · auto-remediated' : ''}${visualsLine}).\n\n` +
+      `Your ${modeProfile.label.toLowerCase()} report **${finalTitle}** is ready on the right (${session.report.wordCount.toLocaleString()} words · ${session.evidence.length} sources${scholarlyLine} · ${totalDeepPagesRead} full pages read${chaptersLine} · ${finalVerifiedCount}/${auditedCitations.length} claims verified${finalUnauditedCount > 0 ? ` · ${finalUnauditedCount} unaudited` : ''}${remediationApplied ? ' · remediated & re-audited' : ''}${visualsLine}).${truncationNotice}\n\n` +
       `**Tracks covered (${scoutRoundsCompleted} scout round${scoutRoundsCompleted === 1 ? '' : 's'}):** ${topicBranches.map((b) => b.topic).join(' · ')}.\n\n` +
       `Switch between **Document**, **Matrix** (structured source comparison + custom AI columns), and **Review** (multi-perspective peer critique) in the studio bar, or export as \`.md\`, \`.tex\`, \`.bib\`, \`.csv\`, or Print/PDF.${fallbackNotice}`;
 
@@ -5664,14 +6393,38 @@ ${visualSchemaGuide}`,
       handleStopped();
       return;
     }
+    if (err instanceof BudgetExceededError) {
+      resetWorkingPieces();
+      hydrateSessionUsage(session);
+      const notice = `Budget cap of $${err.budgetCapUsd.toFixed(4)} reached (spent $${err.totalCostUsd.toFixed(4)}). Research run halted gracefully so no additional API spend occurs. Increase or clear the budget cap in Council Trace or Settings to resume.`;
+      postBoardInternal(
+        session,
+        'monitor-watchdog',
+        `@all [budget] ${notice}`,
+        'main',
+        { skipWake: true },
+      );
+      logMonitor(notice);
+      recordLiveActivity(session, {
+        agentName: 'coordinator',
+        role: 'coordinator',
+        model,
+        kind: 'error',
+        status: 'error',
+        title: 'Budget cap reached — run halted gracefully',
+        detail: notice,
+      });
+      setStage('stopped', notice, true);
+      return;
+    }
     const rawMsg = err instanceof Error ? err.message : String(err);
     session.lastFailedPrompt = userPrompt;
     resetWorkingPieces();
     let friendly = `Research run stopped: ${rawMsg}`;
-    if (/403|API_KEY_INVALID|PERMISSION_DENIED/i.test(rawMsg)) {
-      friendly = `Gemini API authentication failed (${rawMsg}). Please verify your Gemini API key in Settings > Secrets.`;
+    if (/403|401|API_KEY_INVALID|PERMISSION_DENIED/i.test(rawMsg)) {
+      friendly = `Provider API authentication failed (${rawMsg}). Please verify your API key in Settings > Providers.`;
     } else if (/429|RESOURCE_EXHAUSTED/i.test(rawMsg)) {
-      friendly = `Gemini API quota reached (${rawMsg}). Switch to Gemini 4 Hydrogen or Gemini 3.1 Flash Lite, or attach a billing-enabled key in Settings > Secrets.`;
+      friendly = `Provider API quota reached (${rawMsg}). Switch models or configure another provider in Settings > Providers.`;
     }
     logMonitor(`Pipeline error: ${rawMsg}`);
     recordLiveActivity(session, {
@@ -5691,6 +6444,27 @@ ${visualSchemaGuide}`,
   }
 }
 
+const sessionScopedDocIdsMap = new Map<string, string[]>();
+let pendingNextRunScopedDocIds: string[] | undefined;
+
+export function setNextRunScopedDocIds(docIds?: string[]): void {
+  const clean = Array.isArray(docIds)
+    ? Array.from(new Set(docIds.map((s) => String(s).trim()).filter(Boolean)))
+    : [];
+  pendingNextRunScopedDocIds = clean.length > 0 ? clean : undefined;
+}
+
+export function setSessionScopedDocIds(councilId: string, docIds?: string[]): void {
+  const clean = Array.isArray(docIds)
+    ? Array.from(new Set(docIds.map((s) => String(s).trim()).filter(Boolean)))
+    : [];
+  if (clean.length > 0) {
+    sessionScopedDocIdsMap.set(councilId, clean);
+  } else {
+    sessionScopedDocIdsMap.delete(councilId);
+  }
+}
+
 function launchPipelineAsync(
   session: CouncilSession,
   prompt: string,
@@ -5699,6 +6473,7 @@ function launchPipelineAsync(
   thinkingLevel: ThinkingLevelOption,
   researchMode: ResearchMode,
   isFollowUp: boolean,
+  scopedDocIds?: string[],
 ): void {
   abortActiveRun(session.id);
   const controller = new AbortController();
@@ -5706,15 +6481,20 @@ function launchPipelineAsync(
 
   setTimeout(() => {
     runWithModelPolicy(session.modelPolicy, () =>
-      executeChatResearchPipeline(
-        session,
-        prompt,
-        assistantMsgId,
-        model,
-        thinkingLevel,
-        researchMode,
-        isFollowUp,
-        controller,
+      runWithTelemetryContext(
+        { session, agentName: 'coordinator', stage: 'research' },
+        () =>
+          executeChatResearchPipeline(
+            session,
+            prompt,
+            assistantMsgId,
+            model,
+            thinkingLevel,
+            researchMode,
+            isFollowUp,
+            controller,
+            scopedDocIds,
+          ),
       ),
     ).catch((err) => console.error('Chat research pipeline error:', err));
   }, 40);
@@ -5727,6 +6507,7 @@ export function startChatResearchCouncil(params: {
   providerMode?: ProviderRoutingMode;
   researchMode?: ResearchMode;
   modelPolicy?: SessionModelPolicy;
+  scopedDocIds?: string[];
 }): CouncilSession {
   const prompt = params.prompt.trim();
   if (!prompt) {
@@ -5782,6 +6563,15 @@ export function startChatResearchCouncil(params: {
   session.orchestrationStage = 'planning';
   broadcastSession(session, { immediate: true });
 
+  const effectiveScopedIds =
+    params.scopedDocIds && params.scopedDocIds.length > 0
+      ? params.scopedDocIds
+      : pendingNextRunScopedDocIds;
+  pendingNextRunScopedDocIds = undefined;
+  if (effectiveScopedIds && effectiveScopedIds.length > 0) {
+    sessionScopedDocIdsMap.set(session.id, effectiveScopedIds);
+  }
+
   launchPipelineAsync(
     session,
     prompt,
@@ -5790,6 +6580,7 @@ export function startChatResearchCouncil(params: {
     selectedThinking,
     selectedMode,
     false,
+    effectiveScopedIds,
   );
   return session;
 }
@@ -5802,6 +6593,7 @@ export function continueChatResearch(
     thinkingLevel?: ThinkingLevelOption;
     providerMode?: ProviderRoutingMode;
     researchMode?: ResearchMode;
+    scopedDocIds?: string[];
   },
 ): CouncilSession {
   const prompt = params.prompt.trim();
@@ -5853,6 +6645,14 @@ export function continueChatResearch(
   session.chat.push(userMsg, assistantMsg);
   broadcastSession(session, { immediate: true });
 
+  const effectiveScopedIds =
+    params.scopedDocIds && params.scopedDocIds.length > 0
+      ? params.scopedDocIds
+      : sessionScopedDocIdsMap.get(session.id);
+  if (params.scopedDocIds) {
+    setSessionScopedDocIds(session.id, params.scopedDocIds);
+  }
+
   launchPipelineAsync(
     session,
     prompt,
@@ -5861,6 +6661,7 @@ export function continueChatResearch(
     selectedThinking,
     selectedMode,
     true,
+    effectiveScopedIds,
   );
   return session;
 }
@@ -6100,13 +6901,17 @@ export async function runManualCitationAuditPass(session: CouncilSession): Promi
 
   try {
     const controller = new AbortController();
-    const auditOutcome = await runAdversarialCitationAudit({
-      session,
-      reportMarkdown,
-      auditorName: auditorPiece.name,
-      auditorModel: auditorPiece.model,
-      signal: controller.signal,
-    });
+    const auditOutcome = await runWithTelemetryContext(
+      { session, agentName: auditorPiece.name, stage: 'citation_audit' },
+      () =>
+        runAdversarialCitationAudit({
+          session,
+          reportMarkdown,
+          auditorName: auditorPiece.name,
+          auditorModel: auditorPiece.model,
+          signal: controller.signal,
+        }),
+    );
     const audited = auditOutcome.checks;
     session.citations = audited;
 
@@ -6116,11 +6921,7 @@ export async function runManualCitationAuditPass(session: CouncilSession): Promi
     ).length;
 
     for (const sec of session.sections) {
-      const secChecks = audited.filter((c) => c.sectionSlug === sec.slug);
-      const hasFlag = secChecks.some(
-        (c) => c.verdict === 'unsupported' || c.verdict === 'contradicted',
-      );
-      sec.status = hasFlag ? 'in_audit' : 'verified';
+      sec.status = computeSectionStatusFromChecks(sec, audited);
     }
 
     appendConversation(auditorPiece, {
@@ -6323,14 +7124,19 @@ export async function runSessionMatrixExtraction(
         }))
       : session.extractionMatrix?.columns;
 
-  const matrix = await extractEvidenceMatrixWithLLM({
-    topic: session.title,
-    mainThesis: session.view?.goal?.line,
-    evidence: session.evidence,
-    columns: formattedCols,
-    model: preferredModel,
-    callModel: (p) => callGeminiWithThinkingFallback(p),
-  });
+  const matrix = await runWithTelemetryContext(
+    { session, agentName: 'extractor', stage: 'matrix_extraction' },
+    () =>
+      extractEvidenceMatrixWithLLM({
+        topic: session.title,
+        mainThesis: session.view?.goal?.line,
+        evidence: session.evidence,
+        columns: formattedCols,
+        existingMatrix: session.extractionMatrix,
+        model: preferredModel,
+        callModel: (p) => callGeminiWithThinkingFallback(p),
+      }),
+  );
 
   session.extractionMatrix = matrix;
   session.updatedAt = nowIso();
@@ -6349,15 +7155,19 @@ export async function addSessionMatrixCustomColumn(
     session.defaultModel ||
     DEFAULT_MODEL;
 
-  const matrix = await addCustomColumnWithLLM({
-    existingMatrix: session.extractionMatrix,
-    topic: session.title,
-    evidence: session.evidence,
-    label: column.label,
-    description: column.description,
-    model: preferredModel,
-    callModel: (p) => callGeminiWithThinkingFallback(p),
-  });
+  const matrix = await runWithTelemetryContext(
+    { session, agentName: 'extractor', stage: 'matrix_column' },
+    () =>
+      addCustomColumnWithLLM({
+        existingMatrix: session.extractionMatrix,
+        topic: session.title,
+        evidence: session.evidence,
+        label: column.label,
+        description: column.description,
+        model: preferredModel,
+        callModel: (p) => callGeminiWithThinkingFallback(p),
+      }),
+  );
 
   session.extractionMatrix = matrix;
   session.updatedAt = nowIso();
@@ -6369,6 +7179,7 @@ export async function addSessionMatrixCustomColumn(
 export async function runSessionStormRoundtable(
   session: CouncilSession,
   focusPrompt?: string,
+  customPersonas?: import('../src/council/types').CustomStormPersona[],
 ): Promise<{ roundtable: import('../src/council/types').StormRoundtableData; session: CouncilSession }> {
   const liveCatalog = await refreshLiveModelCatalog();
   const exhaustedIds = liveCatalog.models
@@ -6407,17 +7218,22 @@ export async function runSessionStormRoundtable(
     .reverse()
     .find((m) => m.topicPlan?.branches?.length)?.topicPlan;
 
-  const roundtable = await runStormPeerReviewWithLLM({
-    topic: session.title,
-    mainThesis: lastTopicPlan?.mainThesis || session.view?.goal?.line || session.researchBrief,
-    branches: lastTopicPlan?.branches ?? [],
-    reportExcerpt: session.report.markdown,
-    evidence: session.evidence,
-    focusPrompt,
-    personaModels,
-    synthesisModel,
-    callModel: (p) => callGeminiWithThinkingFallback(p),
-  });
+  const roundtable = await runWithTelemetryContext(
+    { session, agentName: 'storm-panel', stage: 'storm_roundtable' },
+    () =>
+      runStormPeerReviewWithLLM({
+        topic: session.title,
+        mainThesis: lastTopicPlan?.mainThesis || session.view?.goal?.line || session.researchBrief,
+        branches: lastTopicPlan?.branches ?? [],
+        reportExcerpt: session.report.markdown,
+        evidence: session.evidence,
+        focusPrompt,
+        personaModels,
+        synthesisModel,
+        customPersonas: customPersonas && customPersonas.length > 0 ? customPersonas : session.customStormPersonas,
+        callModel: (p) => callGeminiWithThinkingFallback(p),
+      }),
+  );
 
   session.stormRoundtable = roundtable;
   session.updatedAt = nowIso();
@@ -6431,5 +7247,116 @@ export async function runSessionStormRoundtable(
   saveCouncilSession(session);
   broadcastSession(session);
   return { roundtable, session };
+}
+
+/**
+ * Shared telemetry-tracked model caller for Phase 2 routes (Epistemic Auditor, PRISMA, Matrix, STORM, Copilot).
+ */
+export async function callCouncilStructuredModel(
+  session: CouncilSession,
+  params: StructuredModelCallParams,
+  agentName = 'phase2-agent',
+  stage = 'phase2',
+): Promise<StructuredModelCallResult> {
+  return runWithModelPolicy(session.modelPolicy, () =>
+    runWithTelemetryContext({ session, agentName, stage }, () =>
+      callGeminiWithThinkingFallback(params),
+    ),
+  );
+}
+
+/**
+ * Persists a mutated CouncilSession and broadcasts it to all SSE subscribers.
+ */
+export function persistAndBroadcastSession(session: CouncilSession, immediate = true): CouncilSession {
+  session.updatedAt = nowIso();
+  rebuildNarratorView(session);
+  saveCouncilSession(session);
+  broadcastSession(session, { immediate });
+  return session;
+}
+
+/**
+ * Runs Phase 2 Epistemic Enrichment (Source Tiering, Crossmark/OpenAlex Retraction Check, Citation Stance) on a session.
+ */
+export async function enrichSessionEpistemicMetadata(
+  session: CouncilSession,
+  options?: { checkRetractions?: boolean; classifyStance?: boolean },
+): Promise<{
+  session: CouncilSession;
+  enrichedCount: number;
+  retractedCount: number;
+  tierBreakdown: Record<1 | 2 | 3 | 4, number>;
+}> {
+  let records = [...session.evidence];
+
+  if (options?.checkRetractions !== false) {
+    const ret = await verifyRetractionsForEvidence(records);
+    records = ret.evidence;
+  }
+
+  const filtered = filterEvidenceByEpistemicPolicy(records, Boolean(session.blockTier4Sources));
+  records = filtered.all;
+
+  if (options?.classifyStance !== false) {
+    records = classifyCitationStanceAcrossCorpus(records);
+  }
+
+  session.evidence = records;
+  persistAndBroadcastSession(session, true);
+  return {
+    session,
+    enrichedCount: records.length,
+    retractedCount: records.filter((e) => e.isRetracted).length,
+    tierBreakdown: filtered.tierBreakdown,
+  };
+}
+
+/**
+ * Runs Phase 2 Full-Manuscript Claim-Level NLI Audit across 100% of the report.
+ */
+export async function runSessionFullNliAudit(
+  session: CouncilSession,
+  modelOverride?: string,
+): Promise<{
+  session: CouncilSession;
+  checks: import('../src/council/types').CitationCheck[];
+  summary: import('./epistemicEngine').FullManuscriptAuditSummary;
+}> {
+  const markdown = session.report?.markdown?.trim() ?? '';
+  if (!markdown) {
+    throw new Error('No report content available to audit yet.');
+  }
+
+  const liveCatalog = await refreshLiveModelCatalog();
+  const preferredModel =
+    modelOverride ||
+    liveCatalog.models.find((m) => m.id === FAST_MODEL && m.available)?.id ||
+    session.defaultModel ||
+    DEFAULT_MODEL;
+
+  const result = await runFullManuscriptClaimAudit({
+    markdown,
+    evidence: session.evidence,
+    model: preferredModel,
+    blockTier4Sources: Boolean(session.blockTier4Sources),
+    callModel: (p) => callCouncilStructuredModel(session, p, 'epistemic-auditor', 'full_nli_audit'),
+  });
+
+  session.citations = result.checks;
+  postBoardInternal(
+    session,
+    'auditor-chief',
+    `Completed Full-Manuscript NLI Audit (${result.summary.total} claims: ${result.summary.verified} verified, ${result.summary.partiallySupported} partial, ${result.summary.contradicted} contradicted, ${result.summary.unsupported} unsupported, ${result.summary.unaudited} unaudited).`,
+    'verification',
+    { skipWake: true },
+  );
+  persistAndBroadcastSession(session, true);
+
+  return {
+    session,
+    checks: result.checks,
+    summary: result.summary,
+  };
 }
 

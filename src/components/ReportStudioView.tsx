@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowUpRight,
   BookOpen,
   BookOpenCheck,
@@ -14,20 +15,35 @@ import {
   Copy,
   Download,
   FileText,
+  History,
+  Info,
   ListTree,
   Loader2,
   Maximize2,
   Minimize2,
+  MoreHorizontal,
   Printer,
   RotateCcw,
   Save,
   Scale,
+  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Table2,
   X,
 } from 'lucide-react';
-import type { CitationCheck, CitationVerdict, CouncilSession, EvidenceRecord } from '../council/types';
+import type {
+  CouncilSession,
+  CslStyleId,
+  EvidenceRecord,
+  ModelCatalogEntry,
+} from '../council/types';
+import {
+  buildCitationStatusMaps,
+  getCitationStatusDisplay,
+  getEpistemicTierDisplay,
+} from '../council/citationStatus';
+import { buildFallbackExtractionMatrix } from '../council/scholarlyExport';
 import {
   countMarkdownWords,
   extractMarkdownHeadings,
@@ -38,9 +54,26 @@ import { councilClient } from '../council/client';
 import { COUNCIL_MOTION } from '../design/motion';
 import { COUNCIL_THEMES, type CouncilTheme } from '../design/theme';
 import { ExtractionMatrixPanel } from './ExtractionMatrixPanel';
-import { RichReportEditor } from './RichReportEditor';
+import type { LibraryPassageFocus } from './KnowledgeVaultView';
+import { RevisionHistoryDrawer } from './RevisionHistoryDrawer';
+import {
+  RichReportEditor,
+  type ReportExcerptActionMode,
+  type ReportExcerptPayload,
+} from './RichReportEditor';
+export type { ReportExcerptActionMode, ReportExcerptPayload };
 import { SiteLogo } from './SiteLogo';
 import { StormRoundtablePanel } from './StormRoundtablePanel';
+
+const CSL_STYLE_OPTIONS: Array<{ id: CslStyleId; label: string }> = [
+  { id: 'apa', label: 'APA 7' },
+  { id: 'ieee', label: 'IEEE' },
+  { id: 'nature', label: 'Nature' },
+  { id: 'chicago', label: 'Chicago' },
+  { id: 'mla', label: 'MLA 9' },
+  { id: 'vancouver', label: 'Vancouver' },
+  { id: 'harvard', label: 'Harvard' },
+];
 
 export type ReportSurfaceMode = 'document' | 'matrix' | 'review' | 'source';
 export type ReportFontStyle = 'serif' | 'sans';
@@ -50,9 +83,12 @@ export type RightPaneLayoutSize = 'split' | 'wide' | 'full';
 
 interface ReportStudioViewProps {
   session: CouncilSession;
+  models?: ModelCatalogEntry[];
+  scopedDocIds?: string[];
   layoutSize: RightPaneLayoutSize;
   onChangeLayoutSize: (size: RightPaneLayoutSize) => void;
   onSaveReport: (markdown: string, title?: string) => Promise<void>;
+  onSessionUpdated?: (session: CouncilSession) => void;
   surfaceMode?: ReportSurfaceMode;
   onChangeSurfaceMode?: (mode: ReportSurfaceMode) => void;
   theme?: CouncilTheme;
@@ -62,13 +98,18 @@ interface ReportStudioViewProps {
   onRunCitationAudit?: () => Promise<void>;
   auditBusy?: boolean;
   onOpenOverview?: () => void;
+  onOpenLibraryPassage?: (focus: LibraryPassageFocus) => void;
+  onAskChatWithExcerpt?: (payload: ReportExcerptPayload) => void;
 }
 
 export const ReportStudioView = memo(function ReportStudioView({
   session,
+  models = [],
+  scopedDocIds,
   layoutSize,
   onChangeLayoutSize,
   onSaveReport,
+  onSessionUpdated,
   surfaceMode: controlledSurfaceMode,
   onChangeSurfaceMode,
   theme,
@@ -78,6 +119,8 @@ export const ReportStudioView = memo(function ReportStudioView({
   onRunCitationAudit,
   auditBusy,
   onOpenOverview,
+  onOpenLibraryPassage,
+  onAskChatWithExcerpt,
 }: ReportStudioViewProps) {
   const [localSurfaceMode, setLocalSurfaceMode] = useState<ReportSurfaceMode>('document');
   const [localReadingMode, setLocalReadingMode] = useState(false);
@@ -98,11 +141,24 @@ export const ReportStudioView = memo(function ReportStudioView({
   const [textScale, setTextScale] = useState<ReportTextScale>('standard');
   const [widthMeasure, setWidthMeasure] = useState<ReportWidthMeasure>('focused');
   const [showOutline, setShowOutline] = useState(false);
-  const [showCustomize, setShowCustomize] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [showStyleSection, setShowStyleSection] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
+  const [cslStyle, setCslStyle] = useState<CslStyleId>('apa');
+  const [nliAuditBusy, setNliAuditBusy] = useState(false);
+  const [scholarlyToggleBusy, setScholarlyToggleBusy] = useState(false);
+  const [epistemicToast, setEpistemicToast] = useState<string | null>(null);
 
   const [draftMarkdown, setDraftMarkdown] = useState(session.report.markdown);
+  const [baseMarkdown, setBaseMarkdown] = useState(session.report.markdown);
+  const [syncedRevision, setSyncedRevision] = useState(session.report.revision);
+  const [pendingRemoteUpdate, setPendingRemoteUpdate] = useState<{
+    markdown: string;
+    revision: number;
+  } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<string | null>(null);
   const [savedToast, setSavedToast] = useState(false);
   const [copied, setCopied] = useState(false);
   const [inspectedEvidenceId, setInspectedEvidenceId] = useState<string | null>(null);
@@ -112,20 +168,51 @@ export const ReportStudioView = memo(function ReportStudioView({
 
   const editorContainerRef = useRef<HTMLDivElement>(null);
   const paperViewportRef = useRef<HTMLDivElement>(null);
-  const customizeRef = useRef<HTMLDivElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const exportMenuRef = useRef<HTMLDivElement>(null);
 
   const lastSyncedSessionRef = useRef<string>(session.id);
   const lastSyncedRevisionRef = useRef<number>(session.report.revision);
+  const draftMarkdownRef = useRef<string>(draftMarkdown);
+  const baseMarkdownRef = useRef<string>(baseMarkdown);
+  draftMarkdownRef.current = draftMarkdown;
+  baseMarkdownRef.current = baseMarkdown;
+
+  const normalizeForCompare = (md: string) => md.replace(/\r\n/g, '\n').replace(/[ \t]+$/gm, '').trim();
 
   useEffect(() => {
     const isNewSession = lastSyncedSessionRef.current !== session.id;
     const isNewRevision = lastSyncedRevisionRef.current !== session.report.revision;
-    if (isNewSession || isNewRevision) {
-      setDraftMarkdown(session.report.markdown);
+
+    if (isNewSession) {
       lastSyncedSessionRef.current = session.id;
       lastSyncedRevisionRef.current = session.report.revision;
+      setDraftMarkdown(session.report.markdown);
+      setBaseMarkdown(session.report.markdown);
+      setSyncedRevision(session.report.revision);
+      setPendingRemoteUpdate(null);
       setInspectedEvidenceId(null);
+      return;
+    }
+
+    if (isNewRevision) {
+      lastSyncedRevisionRef.current = session.report.revision;
+      const incomingNormalized = normalizeForCompare(session.report.markdown);
+      const draftNormalized = normalizeForCompare(draftMarkdownRef.current);
+      const baseNormalized = normalizeForCompare(baseMarkdownRef.current);
+      const currentlyDirty = draftNormalized !== baseNormalized;
+
+      if (!currentlyDirty || incomingNormalized === draftNormalized) {
+        setDraftMarkdown(session.report.markdown);
+        setBaseMarkdown(session.report.markdown);
+        setSyncedRevision(session.report.revision);
+        setPendingRemoteUpdate(null);
+      } else {
+        setPendingRemoteUpdate({
+          markdown: session.report.markdown,
+          revision: session.report.revision,
+        });
+      }
     }
   }, [session.id, session.report.markdown, session.report.revision]);
 
@@ -139,14 +226,14 @@ export const ReportStudioView = memo(function ReportStudioView({
   }, [inspectedEvidenceId]);
 
   useEffect(() => {
-    if (!showCustomize) return;
+    if (!showMoreMenu) return;
     const handleOutside = (e: MouseEvent) => {
-      if (customizeRef.current && !customizeRef.current.contains(e.target as Node)) {
-        setShowCustomize(false);
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setShowMoreMenu(false);
       }
     };
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowCustomize(false);
+      if (e.key === 'Escape') setShowMoreMenu(false);
     };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleKey);
@@ -154,7 +241,7 @@ export const ReportStudioView = memo(function ReportStudioView({
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleKey);
     };
-  }, [showCustomize]);
+  }, [showMoreMenu]);
 
   useEffect(() => {
     if (!showExportMenu) return;
@@ -174,28 +261,16 @@ export const ReportStudioView = memo(function ReportStudioView({
     };
   }, [showExportMenu]);
 
-  const normalizeForCompare = (md: string) => md.replace(/\r\n/g, '\n').replace(/[ \t]+$/gm, '').trim();
-  const isDirty = normalizeForCompare(draftMarkdown) !== normalizeForCompare(session.report.markdown);
+  const isDirty = normalizeForCompare(draftMarkdown) !== normalizeForCompare(baseMarkdown);
   const headings = useMemo(() => extractMarkdownHeadings(draftMarkdown), [draftMarkdown]);
   const evidenceMap = useMemo(
     () => new Map(session.evidence.map((e) => [e.id, e])),
     [session.evidence],
   );
-  const verdictMap = useMemo(() => {
-    const map = new Map<string, CitationVerdict>();
-    for (const c of session.citations) {
-      map.set(c.evidenceId, c.verdict);
-    }
-    return map;
-  }, [session.citations]);
-
-  const citationMap = useMemo(() => {
-    const map = new Map<string, CitationCheck>();
-    for (const c of session.citations) {
-      map.set(c.evidenceId, c);
-    }
-    return map;
-  }, [session.citations]);
+  const { verdictMap, citationMap } = useMemo(
+    () => buildCitationStatusMaps(session.citations),
+    [session.citations],
+  );
 
   const citedEvidence = useMemo(() => {
     const ids = Array.from(new Set(draftMarkdown.match(/ev-\d+/g) ?? []));
@@ -228,7 +303,7 @@ export const ReportStudioView = memo(function ReportStudioView({
       ? Math.round((verifiedCitations / session.citations.length) * 100)
       : null;
   const visualFigureCount = useMemo(
-    () => (draftMarkdown.match(/```(?:council-visual|council-chart|council-diagram|council-figure)\b/g) ?? []).length,
+    () => (draftMarkdown.match(/```(?:council-visual|council-figure)\b/g) ?? []).length,
     [draftMarkdown],
   );
   const updatedLabel = useMemo(() => {
@@ -244,11 +319,158 @@ export const ReportStudioView = memo(function ReportStudioView({
     setSaving(true);
     try {
       await onSaveReport(draftMarkdown);
+      setBaseMarkdown(draftMarkdown);
+      setPendingRemoteUpdate(null);
       setSavedToast(true);
       setTimeout(() => setSavedToast(false), 2200);
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleApplyRemoteUpdate = () => {
+    if (!pendingRemoteUpdate) return;
+    setDraftMarkdown(pendingRemoteUpdate.markdown);
+    setBaseMarkdown(pendingRemoteUpdate.markdown);
+    setSyncedRevision(pendingRemoteUpdate.revision);
+    setPendingRemoteUpdate(null);
+  };
+
+  const handleKeepMyDraft = () => {
+    setPendingRemoteUpdate(null);
+  };
+
+  const triggerDownloadUrl = (url: string, filename: string) => {
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const handleExportFormat = async (
+    kind:
+      | 'docx'
+      | 'typst'
+      | 'tex'
+      | 'md'
+      | 'bib'
+      | 'ris'
+      | 'csl-json'
+      | 'proof-html'
+      | 'proof-json'
+      | 'csv',
+    filename: string,
+  ) => {
+    setShowExportMenu(false);
+    if (exportingFormat) return;
+    setExportingFormat(kind);
+    try {
+      if (isDirty) {
+        await onSaveReport(draftMarkdown);
+        setBaseMarkdown(draftMarkdown);
+        setPendingRemoteUpdate(null);
+      }
+      const url =
+        kind === 'csv'
+          ? councilClient.getExportUrl(session.id, 'csv')
+          : councilClient.getPublicationExportUrl(session.id, kind, cslStyle);
+      triggerDownloadUrl(url, filename);
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
+  const handleToggleScholarlyMode = async () => {
+    if (scholarlyToggleBusy) return;
+    setScholarlyToggleBusy(true);
+    try {
+      const nextValue = !Boolean(session.blockTier4Sources);
+      const res = await councilClient.updateEpistemicSettings(session.id, {
+        blockTier4Sources: nextValue,
+      });
+      onSessionUpdated?.(res.session);
+      setEpistemicToast(
+        nextValue
+          ? 'Scholarly Mode enabled: Tier-4 social/blog sources blocked from synthesis.'
+          : 'Scholarly Mode disabled: all source tiers permitted.',
+      );
+      setTimeout(() => setEpistemicToast(null), 3200);
+    } catch (err) {
+      setEpistemicToast(
+        err instanceof Error ? err.message : 'Unable to update Scholarly Mode setting.',
+      );
+    } finally {
+      setScholarlyToggleBusy(false);
+    }
+  };
+
+  const handleRunFullNliAudit = async () => {
+    if (nliAuditBusy || auditBusy) return;
+    setNliAuditBusy(true);
+    try {
+      if (isDirty) {
+        await onSaveReport(draftMarkdown);
+        setBaseMarkdown(draftMarkdown);
+        setPendingRemoteUpdate(null);
+      }
+      const res = await councilClient.runFullNliAudit(session.id);
+      onSessionUpdated?.(res.session);
+      setEpistemicToast(
+        `Full NLI audit complete: ${res.summary.verified} verified, ${res.summary.partiallySupported} partial, ${res.summary.contradicted} conflicts, ${res.summary.unsupported} unsupported.`,
+      );
+      setTimeout(() => setEpistemicToast(null), 4500);
+    } catch (err) {
+      if (onRunCitationAudit) {
+        await onRunCitationAudit();
+      } else {
+        setEpistemicToast(err instanceof Error ? err.message : 'Full NLI audit failed.');
+      }
+    } finally {
+      setNliAuditBusy(false);
+    }
+  };
+
+  const handleInsertTableIntoManuscript = (markdownTable: string) => {
+    setDraftMarkdown((prev) => `${prev.trimEnd()}\n${markdownTable}`);
+    setSurfaceMode('document');
+    setEpistemicToast('Inserted Extraction Matrix table into active manuscript draft.');
+    setTimeout(() => setEpistemicToast(null), 3000);
+  };
+
+  const handleBuildMatrixMarkdownForSlash = (): string | null => {
+    const matrix =
+      session.extractionMatrix &&
+      session.extractionMatrix.columns.length > 0 &&
+      session.extractionMatrix.rows.length > 0
+        ? session.extractionMatrix
+        : buildFallbackExtractionMatrix(session.evidence);
+    if (!matrix || matrix.columns.length === 0) return null;
+    const headers = ['Source', ...matrix.columns.map((c) => c.label.replace(/\|/g, '\\|'))];
+    const divider = headers.map(() => '---');
+    const lines = [`| ${headers.join(' | ')} |`, `| ${divider.join(' | ')} |`];
+    for (const row of matrix.rows.slice(0, 12)) {
+      const ev = evidenceMap.get(row.evidenceId);
+      const sourceLabel = `${(ev?.title ?? row.evidenceId).replace(/\|/g, '\\|')} [${row.evidenceId}]`;
+      const cells = matrix.columns.map((col) =>
+        (row.cells[col.id]?.value ?? 'Not reported').replace(/\|/g, '\\|').replace(/\r?\n/g, ' '),
+      );
+      lines.push(`| ${[sourceLabel, ...cells].join(' | ')} |`);
+    }
+    return `\n${lines.join('\n')}\n`;
+  };
+
+  const handleApplyStormPatch = (originalText: string, proposedText: string) => {
+    setDraftMarkdown((prev) => {
+      const trimmedOrig = originalText.trim();
+      if (trimmedOrig && prev.includes(trimmedOrig)) {
+        return prev.replace(trimmedOrig, proposedText.trim());
+      }
+      return `${prev.trimEnd()}\n\n${proposedText.trim()}\n`;
+    });
+    setSurfaceMode('document');
   };
 
   const handleCopyMarkdown = async () => {
@@ -264,7 +486,7 @@ export const ReportStudioView = memo(function ReportStudioView({
     setActiveHeadingText(headingText);
     const container = editorContainerRef.current;
     if (!container) return;
-    const nodes = container.querySelectorAll('h1, h2, h3');
+    const nodes = container.querySelectorAll('h1, h2, h3, h4, h5, h6');
     for (const node of Array.from(nodes)) {
       if (node.textContent?.trim().toLowerCase() === headingText.trim().toLowerCase()) {
         node.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -321,7 +543,7 @@ export const ReportStudioView = memo(function ReportStudioView({
     const container = editorContainerRef.current;
     if (!container) return;
     const viewportTop = el.getBoundingClientRect().top + 96;
-    const nodes = Array.from(container.querySelectorAll('h1, h2, h3'));
+    const nodes = Array.from(container.querySelectorAll('h1, h2, h3, h4, h5, h6'));
     let current: string | null = null;
     for (const node of nodes) {
       if (node.getBoundingClientRect().top <= viewportTop) {
@@ -433,7 +655,10 @@ export const ReportStudioView = memo(function ReportStudioView({
       )}
 
       {!readingMode && (
-        <div className="print-hide h-12 shrink-0 border-b border-hairline px-4 flex items-center justify-between gap-3 bg-paper relative z-30">
+        <div
+          data-testid="report-studio-toolbar"
+          className="print-hide h-11 shrink-0 border-b border-hairline px-3.5 flex items-center justify-between gap-2 bg-paper relative z-30"
+        >
           {surfaceMode === 'document' && readProgress > 0.5 && (
             <div
               aria-hidden="true"
@@ -447,6 +672,7 @@ export const ReportStudioView = memo(function ReportStudioView({
             </div>
           )}
 
+          {/* Left: Crisp 4-pill surface switcher */}
           <div
             role="tablist"
             aria-label="Report studio surface"
@@ -469,7 +695,7 @@ export const ReportStudioView = memo(function ReportStudioView({
                   type="button"
                   data-testid={`report-surface-${id}`}
                   onClick={() => setSurfaceMode(id)}
-                  className={`relative inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium rounded-[6px] transition-colors whitespace-nowrap shrink-0 ${
+                  className={`relative inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] font-medium rounded-[6px] transition-colors whitespace-nowrap shrink-0 ${
                     active ? 'text-ink' : 'text-ink-muted hover:text-ink'
                   }`}
                 >
@@ -488,7 +714,8 @@ export const ReportStudioView = memo(function ReportStudioView({
             })}
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          {/* Right: Compact muscle-memory cluster — Save (when dirty), History, Export ▾, More ⋯, Expand */}
+          <div className="flex items-center gap-1 shrink-0">
             <AnimatePresence>
               {isDirty && (
                 <motion.div
@@ -496,290 +723,78 @@ export const ReportStudioView = memo(function ReportStudioView({
                   animate={{ opacity: 1, x: 0 }}
                   exit={{ opacity: 0, x: 6 }}
                   transition={COUNCIL_MOTION.springSnappy}
-                  className="flex items-center gap-1.5 mr-1"
+                  className="flex items-center gap-1 mr-0.5"
                 >
                   <button
                     type="button"
-                    onClick={() => setDraftMarkdown(session.report.markdown)}
+                    onClick={() => {
+                      setDraftMarkdown(baseMarkdown);
+                      setPendingRemoteUpdate(null);
+                    }}
                     title="Revert unsaved edits"
-                    className="inline-flex items-center gap-1 px-2 py-1 text-[12px] text-ink-muted hover:text-ink rounded-lg hover:bg-recessed transition-colors whitespace-nowrap"
+                    aria-label="Revert unsaved edits"
+                    className="p-1.5 text-ink-muted hover:text-ink rounded-lg hover:bg-recessed transition-colors"
                   >
                     <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span className="hidden sm:inline">Revert</span>
                   </button>
                   <motion.button
                     type="button"
                     whileTap={COUNCIL_MOTION.tactileTap}
                     onClick={handleSave}
                     disabled={saving}
-                    className="btn-ink inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-lg disabled:opacity-50 whitespace-nowrap"
+                    className="btn-ink inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] font-medium rounded-lg disabled:opacity-50 whitespace-nowrap"
                   >
                     <Save className="w-3.5 h-3.5" aria-hidden="true" />
-                    {saving ? 'Saving…' : 'Save'}
+                    <span>{saving ? 'Saving…' : 'Save'}</span>
                   </motion.button>
                 </motion.div>
               )}
             </AnimatePresence>
 
             {savedToast && !isDirty && (
-              <span className="inline-flex items-center gap-1 text-[12px] font-medium text-signal-done px-2 whitespace-nowrap">
+              <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-signal-done px-1.5 whitespace-nowrap">
                 <Check className="w-3.5 h-3.5" aria-hidden="true" />
                 Saved
               </span>
             )}
 
-            {surfaceMode === 'document' && onRunCitationAudit && session.evidence.length > 0 && (
-              <motion.button
-                type="button"
-                whileTap={COUNCIL_MOTION.tactileTap}
-                onClick={() => void onRunCitationAudit()}
-                disabled={auditBusy}
-                title="Run adversarial citation audit"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg text-ink-secondary hover:text-ink hover:bg-recessed transition-colors whitespace-nowrap disabled:opacity-50"
-              >
-                {auditBusy ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-signal-done" aria-hidden="true" />
-                ) : (
-                  <ShieldCheck className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
-                )}
-                <span className="hidden 2xl:inline">{auditBusy ? 'Auditing…' : 'Audit'}</span>
-              </motion.button>
-            )}
-
-            {surfaceMode === 'document' && headings.length > 0 && (
+            {surfaceMode === 'document' && (
               <button
                 type="button"
-                onClick={() => setShowOutline((v) => !v)}
-                aria-pressed={showOutline}
-                title="Toggle document outline"
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg transition-colors whitespace-nowrap ${
-                  showOutline
+                onClick={() => setShowHistoryDrawer((v) => !v)}
+                aria-pressed={showHistoryDrawer}
+                aria-label="Version history"
+                data-testid="report-history-btn"
+                title="Version history, snapshots & diffs"
+                className={`p-1.5 rounded-lg transition-colors ${
+                  showHistoryDrawer
                     ? 'bg-ink text-paper'
                     : 'text-ink-secondary hover:text-ink hover:bg-recessed'
                 }`}
               >
-                <ListTree className="w-3.5 h-3.5" aria-hidden="true" />
-                <span className="hidden xl:inline">Outline</span>
+                <History className="w-4 h-4" aria-hidden="true" />
               </button>
             )}
-
-            {surfaceMode === 'document' && (
-              <motion.button
-                type="button"
-                whileTap={COUNCIL_MOTION.tactileTap}
-                onClick={() => setReadingMode(true)}
-                aria-label="Enter distraction-free reading mode"
-                title="Distraction-free Reading Mode"
-                data-testid="enter-reading-mode-btn"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg text-ink-secondary hover:text-ink hover:bg-recessed transition-colors whitespace-nowrap"
-              >
-                <BookOpenCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                <span className="hidden xl:inline">Read</span>
-              </motion.button>
-            )}
-
-            {surfaceMode === 'document' && (
-              <div ref={customizeRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() => setShowCustomize((v) => !v)}
-                  aria-expanded={showCustomize}
-                  aria-label="Customize report layout and typography"
-                  data-testid="report-style-btn"
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg transition-colors whitespace-nowrap ${
-                    showCustomize
-                      ? 'bg-ink text-paper'
-                      : 'text-ink-secondary hover:text-ink hover:bg-recessed'
-                  }`}
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span className="hidden xl:inline">Style</span>
-                </button>
-
-                <AnimatePresence>
-                  {showCustomize && (
-                    <motion.div
-                      initial={COUNCIL_MOTION.popoverSpring.initial}
-                      animate={COUNCIL_MOTION.popoverSpring.animate}
-                      exit={COUNCIL_MOTION.popoverSpring.exit}
-                      transition={COUNCIL_MOTION.popoverSpring.transition}
-                      data-testid="report-style-popover"
-                      className="absolute right-0 top-10 z-40 w-72 popover-surface rounded-xl p-4 space-y-4"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-[12.5px] font-semibold text-ink">
-                          Reading &amp; Page Style
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setShowCustomize(false)}
-                          aria-label="Close appearance menu"
-                          className="text-ink-muted hover:text-ink p-0.5 rounded"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-
-                      {onChangeTheme && (
-                        <div className="space-y-1.5">
-                          <div className="text-[11px] font-medium text-ink-muted">Paper Theme</div>
-                          <div className="grid grid-cols-3 gap-1.5">
-                            {COUNCIL_THEMES.map((t) => {
-                              const active = theme === t.id;
-                              return (
-                                <button
-                                  key={t.id}
-                                  type="button"
-                                  onClick={() => onChangeTheme(t.id)}
-                                  className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-[11.5px] font-medium transition-all ${
-                                    active
-                                      ? 'border-accent bg-accent-tint text-ink'
-                                      : 'border-hairline bg-recessed text-ink-secondary hover:border-hairline-strong hover:text-ink'
-                                  }`}
-                                >
-                                  <span
-                                    className="w-3.5 h-3.5 rounded-full border border-hairline-strong shrink-0"
-                                    style={{ backgroundColor: t.swatchBg }}
-                                    aria-hidden="true"
-                                  />
-                                  <span className="truncate">{t.label}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-
-                      <div className="space-y-1.5">
-                        <div className="text-[11px] font-medium text-ink-muted">Typography</div>
-                        <div className="grid grid-cols-2 gap-1 p-0.5 bg-desk border border-hairline rounded-lg">
-                          <button
-                            type="button"
-                            onClick={() => setFontStyle('serif')}
-                            className={`py-1.5 text-[12px] font-medium rounded-md transition-all font-editorial ${
-                              fontStyle === 'serif'
-                                ? 'bg-elevated text-ink shadow-xs'
-                                : 'text-ink-muted hover:text-ink'
-                            }`}
-                          >
-                            Editorial Serif
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setFontStyle('sans')}
-                            className={`py-1.5 text-[12px] font-medium rounded-md transition-all ${
-                              fontStyle === 'sans'
-                                ? 'bg-elevated text-ink shadow-xs'
-                                : 'text-ink-muted hover:text-ink'
-                            }`}
-                          >
-                            Swiss Sans
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <div className="text-[11px] font-medium text-ink-muted">Text Size</div>
-                        <div className="grid grid-cols-3 gap-1 p-0.5 bg-desk border border-hairline rounded-lg">
-                          {(['compact', 'standard', 'large'] as const).map((sz) => (
-                            <button
-                              key={sz}
-                              type="button"
-                              onClick={() => setTextScale(sz)}
-                              className={`py-1.5 text-[11.5px] font-medium rounded-md capitalize transition-all ${
-                                textScale === sz
-                                  ? 'bg-elevated text-ink shadow-xs'
-                                  : 'text-ink-muted hover:text-ink'
-                              }`}
-                            >
-                              {sz}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <div className="text-[11px] font-medium text-ink-muted">Page Width</div>
-                        <div className="grid grid-cols-3 gap-1 p-0.5 bg-desk border border-hairline rounded-lg">
-                          {(['focused', 'wide', 'full'] as const).map((w) => (
-                            <button
-                              key={w}
-                              type="button"
-                              onClick={() => setWidthMeasure(w)}
-                              className={`py-1.5 text-[11.5px] font-medium rounded-md capitalize transition-all ${
-                                widthMeasure === w
-                                  ? 'bg-elevated text-ink shadow-xs'
-                                  : 'text-ink-muted hover:text-ink'
-                              }`}
-                            >
-                              {w}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <div className="text-[11px] font-medium text-ink-muted">Panel Size</div>
-                        <div className="grid grid-cols-3 gap-1 p-0.5 bg-desk border border-hairline rounded-lg">
-                          {(
-                            [
-                              { id: 'split', label: '50 / 50' },
-                              { id: 'wide', label: 'Wide' },
-                              { id: 'full', label: 'Full' },
-                            ] as const
-                          ).map((p) => (
-                            <button
-                              key={p.id}
-                              type="button"
-                              onClick={() => onChangeLayoutSize(p.id)}
-                              className={`py-1.5 text-[11.5px] font-medium rounded-md transition-all ${
-                                layoutSize === p.id
-                                  ? 'bg-elevated text-ink shadow-xs'
-                                  : 'text-ink-muted hover:text-ink'
-                              }`}
-                            >
-                              {p.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={handleCopyMarkdown}
-              aria-label="Copy Markdown"
-              title="Copy Markdown"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium text-ink-secondary hover:text-ink hover:bg-recessed rounded-lg transition-colors whitespace-nowrap"
-            >
-              {copied ? (
-                <Check className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
-              ) : (
-                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-              )}
-              <span className="hidden xl:inline">{copied ? 'Copied' : 'Copy'}</span>
-            </button>
 
             <div ref={exportMenuRef} className="relative">
               <motion.button
                 type="button"
                 whileTap={COUNCIL_MOTION.tactileTap}
-                onClick={() => setShowExportMenu((v) => !v)}
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  setShowExportMenu((v) => !v);
+                }}
                 aria-expanded={showExportMenu}
                 aria-haspopup="menu"
                 aria-label="Export report and scholarly formats"
                 data-testid="report-export-btn"
-                className={`btn-subtle inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px] font-medium rounded-lg whitespace-nowrap shrink-0 ${
+                className={`btn-subtle inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded-lg whitespace-nowrap shrink-0 ${
                   showExportMenu ? 'bg-ink text-paper border-ink' : ''
                 }`}
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Export</span>
-                <ChevronDown className="w-3 h-3 opacity-75" aria-hidden="true" />
+                <ChevronDown className="w-3 h-3 opacity-70" aria-hidden="true" />
               </motion.button>
 
               <AnimatePresence>
@@ -791,78 +806,507 @@ export const ReportStudioView = memo(function ReportStudioView({
                     animate={COUNCIL_MOTION.popoverSpring.animate}
                     exit={COUNCIL_MOTION.popoverSpring.exit}
                     transition={COUNCIL_MOTION.popoverSpring.transition}
-                    className="absolute right-0 top-10 z-40 w-60 popover-surface rounded-xl p-1.5 space-y-0.5"
+                    className="absolute right-0 top-10 z-40 w-80 max-h-[78vh] overflow-y-auto popover-surface rounded-xl p-2 space-y-1.5"
                   >
+                    {isDirty && (
+                      <div className="px-2.5 py-1.5 rounded-lg bg-desk border border-hairline text-[11px] text-ink-secondary">
+                        Unsaved draft edits will be auto-saved before exporting.
+                      </div>
+                    )}
+
+                    {/* Quick Print / Copy actions */}
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setShowExportMenu(false);
+                          window.print();
+                        }}
+                        data-testid="report-print-btn"
+                        className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-desk hover:bg-recessed border border-hairline text-[11.5px] font-medium text-ink transition-colors"
+                      >
+                        <Printer className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                        <span>Print / PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          void handleCopyMarkdown();
+                        }}
+                        className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-desk hover:bg-recessed border border-hairline text-[11.5px] font-medium text-ink transition-colors"
+                      >
+                        {copied ? (
+                          <Check className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                        )}
+                        <span>{copied ? 'Copied' : 'Copy MD'}</span>
+                      </button>
+                    </div>
+
+                    {/* CSL Citation Style Selector */}
+                    <div className="px-2 py-1.5 rounded-lg bg-desk border border-hairline space-y-1.5">
+                      <div className="flex items-center justify-between text-[10.5px] font-mono uppercase tracking-[0.05em] text-ink-muted">
+                        <span>CSL Citation Style</span>
+                        <span className="text-accent font-semibold">
+                          {CSL_STYLE_OPTIONS.find((s) => s.id === cslStyle)?.label}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1" data-testid="csl-style-selector">
+                        {CSL_STYLE_OPTIONS.map((opt) => {
+                          const active = cslStyle === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              data-testid={`csl-style-${opt.id}`}
+                              onClick={() => setCslStyle(opt.id)}
+                              className={`px-2 py-0.5 rounded-md text-[11px] font-medium border transition-colors ${
+                                active
+                                  ? 'bg-ink text-paper border-ink'
+                                  : 'bg-paper text-ink-secondary border-hairline hover:border-hairline-strong hover:text-ink'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="px-2 pt-1 text-[10px] font-mono uppercase tracking-[0.06em] text-ink-faint">
+                      Publication Manuscripts
+                    </div>
                     {(
                       [
                         {
-                          format: 'md' as const,
-                          label: 'Markdown Report',
-                          ext: '.md',
-                          desc: 'Full report with citations',
-                          filename: `${session.id}-report.md`,
+                          kind: 'docx' as const,
+                          label: 'Microsoft Word',
+                          ext: '.docx',
+                          desc: `Native headings, tables & ${cslStyle.toUpperCase()} refs`,
+                          filename: `${session.id}-${cslStyle}.docx`,
                         },
                         {
-                          format: 'tex' as const,
+                          kind: 'typst' as const,
+                          label: 'Typst Publication',
+                          ext: '.typ',
+                          desc: `Academic Typst source + SVG figures`,
+                          filename: `${session.id}-${cslStyle}.typ`,
+                        },
+                        {
+                          kind: 'tex' as const,
                           label: 'LaTeX Manuscript',
                           ext: '.tex',
-                          desc: 'Publication TeX + equations',
-                          filename: `${session.id}-manuscript.tex`,
+                          desc: `Publication TeX + figures & BibTeX link`,
+                          filename: `${session.id}-${cslStyle}.tex`,
                         },
                         {
-                          format: 'bib' as const,
-                          label: 'BibTeX Bibliography',
-                          ext: '.bib',
-                          desc: 'DOIs, arXiv & verified refs',
-                          filename: `${session.id}-references.bib`,
+                          kind: 'md' as const,
+                          label: 'Formatted Markdown',
+                          ext: '.md',
+                          desc: `CSL-formatted inline citations + refs`,
+                          filename: `${session.id}-${cslStyle}.md`,
                         },
-                        {
-                          format: 'csv' as const,
-                          label: 'Evidence Matrix',
-                          ext: '.csv',
-                          desc: 'Structured extraction table',
-                          filename: `${session.id}-matrix.csv`,
-                        },
-                      ]
+                      ] as const
                     ).map((item) => (
-                      <a
-                        key={item.format}
+                      <button
+                        key={item.kind}
+                        type="button"
                         role="menuitem"
-                        href={councilClient.getExportUrl(session.id, item.format)}
-                        download={item.filename}
-                        onClick={() => setShowExportMenu(false)}
-                        data-testid={`export-format-${item.format}`}
-                        className="flex items-start justify-between gap-2 px-2.5 py-2 rounded-lg hover:bg-recessed transition-colors"
+                        disabled={Boolean(exportingFormat)}
+                        onClick={() => void handleExportFormat(item.kind, item.filename)}
+                        data-testid={`export-format-${item.kind}`}
+                        className="w-full text-left flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-recessed transition-colors disabled:opacity-50"
                       >
                         <div className="min-w-0">
                           <div className="text-[12.5px] font-medium text-ink leading-snug">
                             {item.label}
                           </div>
-                          <div className="text-[11px] text-ink-muted leading-snug">
-                            {item.desc}
-                          </div>
+                          <div className="text-[11px] text-ink-muted leading-snug">{item.desc}</div>
                         </div>
                         <span className="font-mono text-[11px] text-ink-secondary shrink-0 pt-0.5">
                           {item.ext}
                         </span>
-                      </a>
+                      </button>
+                    ))}
+
+                    <div className="px-2 pt-1.5 border-t border-hairline text-[10px] font-mono uppercase tracking-[0.06em] text-ink-faint">
+                      References &amp; Verifiable Dossier
+                    </div>
+                    {(
+                      [
+                        {
+                          kind: 'proof-html' as const,
+                          label: 'Audit Proof Bundle (HTML)',
+                          ext: '.html',
+                          desc: 'Offline verifiable claim-to-quote dossier',
+                          filename: `${session.id}-proof-bundle.html`,
+                        },
+                        {
+                          kind: 'proof-json' as const,
+                          label: 'Audit Manifest (JSON)',
+                          ext: '.json',
+                          desc: 'Cryptographic SHA-256 claim audit ledger',
+                          filename: `${session.id}-audit.json`,
+                        },
+                        {
+                          kind: 'bib' as const,
+                          label: 'BibTeX Bibliography',
+                          ext: '.bib',
+                          desc: 'Typed @article/@inproceedings/@techreport',
+                          filename: `${session.id}-references.bib`,
+                        },
+                        {
+                          kind: 'ris' as const,
+                          label: 'RIS Reference File',
+                          ext: '.ris',
+                          desc: 'Zotero / EndNote / Mendeley standard',
+                          filename: `${session.id}-references.ris`,
+                        },
+                        {
+                          kind: 'csl-json' as const,
+                          label: 'CSL-JSON Bibliography',
+                          ext: '.csl.json',
+                          desc: 'CSL-JSON v1.0 structured citations',
+                          filename: `${session.id}-references.csl.json`,
+                        },
+                        {
+                          kind: 'csv' as const,
+                          label: 'Evidence Matrix',
+                          ext: '.csv',
+                          desc: 'Structured extraction table',
+                          filename: `${session.id}-matrix.csv`,
+                        },
+                      ] as const
+                    ).map((item) => (
+                      <button
+                        key={item.kind}
+                        type="button"
+                        role="menuitem"
+                        disabled={Boolean(exportingFormat)}
+                        onClick={() => void handleExportFormat(item.kind, item.filename)}
+                        data-testid={`export-format-${item.kind}`}
+                        className="w-full text-left flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-recessed transition-colors disabled:opacity-50"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[12.5px] font-medium text-ink leading-snug">
+                            {item.label}
+                          </div>
+                          <div className="text-[11px] text-ink-muted leading-snug">{item.desc}</div>
+                        </div>
+                        <span className="font-mono text-[11px] text-ink-secondary shrink-0 pt-0.5">
+                          {item.ext}
+                        </span>
+                      </button>
                     ))}
                   </motion.div>
                 )}
               </AnimatePresence>
             </div>
 
-            <button
-              type="button"
-              onClick={() => window.print()}
-              aria-label="Print or save PDF"
-              title="Print or save as PDF"
-              data-testid="report-print-btn"
-              className="btn-subtle inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg whitespace-nowrap shrink-0"
-            >
-              <Printer className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden xl:inline">PDF</span>
-            </button>
+            {/* ⋯ More Popover: Audit, Scholarly Mode, Outline, Reading Mode, Citations Dossier, Page Style */}
+            <div ref={moreMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowExportMenu(false);
+                  setShowMoreMenu((v) => !v);
+                }}
+                aria-expanded={showMoreMenu}
+                aria-haspopup="menu"
+                aria-label="More studio actions and reading options"
+                data-testid="report-more-btn"
+                title="More actions, NLI Audit, Outline, Reading Mode & Page Style"
+                className={`p-1.5 rounded-lg transition-colors relative ${
+                  showMoreMenu
+                    ? 'bg-ink text-paper'
+                    : 'text-ink-secondary hover:text-ink hover:bg-recessed'
+                }`}
+              >
+                <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+                {(nliAuditBusy || auditBusy) && (
+                  <span
+                    className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-signal-active animate-pulse"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+
+              <AnimatePresence>
+                {showMoreMenu && (
+                  <motion.div
+                    role="menu"
+                    aria-label="Report studio actions"
+                    initial={COUNCIL_MOTION.popoverSpring.initial}
+                    animate={COUNCIL_MOTION.popoverSpring.animate}
+                    exit={COUNCIL_MOTION.popoverSpring.exit}
+                    transition={COUNCIL_MOTION.popoverSpring.transition}
+                    data-testid="report-more-popover"
+                    className="absolute right-0 top-10 z-40 w-76 max-h-[80vh] overflow-y-auto popover-surface rounded-xl p-2 space-y-1"
+                  >
+                    <div className="px-2 pt-0.5 pb-1 text-[10px] font-mono uppercase tracking-[0.07em] text-ink-faint">
+                      Verification &amp; Epistemics
+                    </div>
+
+                    {session.evidence.length > 0 && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setShowMoreMenu(false);
+                          void handleRunFullNliAudit();
+                        }}
+                        disabled={nliAuditBusy || auditBusy}
+                        data-testid="run-full-nli-audit-btn"
+                        className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[12.5px] font-medium text-ink hover:bg-recessed transition-colors disabled:opacity-50 text-left"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          {nliAuditBusy || auditBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-signal-done" aria-hidden="true" />
+                          ) : (
+                            <ShieldCheck className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
+                          )}
+                          <span>{nliAuditBusy || auditBusy ? 'Running NLI Audit…' : 'Run Full NLI Audit'}</span>
+                        </span>
+                        <span className="font-mono text-[10.5px] text-ink-muted">
+                          {session.evidence.length} src
+                        </span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={Boolean(session.blockTier4Sources)}
+                      disabled={scholarlyToggleBusy}
+                      data-testid="scholarly-mode-toggle"
+                      onClick={() => void handleToggleScholarlyMode()}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[12.5px] font-medium text-ink hover:bg-recessed transition-colors disabled:opacity-50 text-left"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <ShieldAlert
+                          className={`w-3.5 h-3.5 ${
+                            session.blockTier4Sources ? 'text-signal-done' : 'text-ink-muted'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span>Block Tier-4 Scholarly Mode</span>
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
+                          session.blockTier4Sources
+                            ? 'bg-done-tint text-signal-done border border-done-border'
+                            : 'bg-desk text-ink-muted border border-hairline'
+                        }`}
+                      >
+                        {session.blockTier4Sources ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+
+                    <div className="my-1 border-t border-hairline" />
+
+                    <div className="px-2 pt-0.5 pb-1 text-[10px] font-mono uppercase tracking-[0.07em] text-ink-faint">
+                      View &amp; Navigation
+                    </div>
+
+                    {surfaceMode === 'document' && headings.length > 0 && (
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={showOutline}
+                        onClick={() => {
+                          setShowOutline((v) => !v);
+                          setShowMoreMenu(false);
+                        }}
+                        className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <ListTree className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                          <span>Document Outline</span>
+                        </span>
+                        <span className="font-mono text-[10.5px] text-ink-muted">
+                          {showOutline ? 'Shown' : 'Hidden'}
+                        </span>
+                      </button>
+                    )}
+
+                    {surfaceMode === 'document' && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="enter-reading-mode-btn"
+                        onClick={() => {
+                          setShowMoreMenu(false);
+                          setReadingMode(true);
+                        }}
+                        className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <BookOpenCheck className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                          <span>Reading Mode</span>
+                        </span>
+                        <span className="font-mono text-[10.5px] text-ink-muted">Focus</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowMoreMenu(false);
+                        if (surfaceMode !== 'document') {
+                          setSurfaceMode('document');
+                        }
+                        if (citedEvidence.length > 0) {
+                          setInspectedEvidenceId(citedEvidence[0].id);
+                        } else {
+                          jumpToReferences();
+                        }
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <BookOpen className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                        <span>Citations Dossier</span>
+                      </span>
+                      <span className="font-mono text-[10.5px] text-ink-muted tabular-nums">
+                        {citedEvidence.length}
+                      </span>
+                    </button>
+
+                    <div className="my-1 border-t border-hairline" />
+
+                    {/* Collapsible Reading & Page Style inside More menu */}
+                    <button
+                      type="button"
+                      data-testid="report-style-btn"
+                      onClick={() => setShowStyleSection((v) => !v)}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <SlidersHorizontal className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                        <span>Typography &amp; Page Style</span>
+                      </span>
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 text-ink-muted transition-transform ${
+                          showStyleSection ? 'rotate-180' : ''
+                        }`}
+                        aria-hidden="true"
+                      />
+                    </button>
+
+                    {showStyleSection && (
+                      <div
+                        data-testid="report-style-popover"
+                        className="mt-1 p-2.5 rounded-lg bg-desk border border-hairline space-y-3"
+                      >
+                        {onChangeTheme && (
+                          <div className="space-y-1">
+                            <div className="text-[10.5px] font-medium text-ink-muted">Paper Theme</div>
+                            <div className="grid grid-cols-3 gap-1">
+                              {COUNCIL_THEMES.map((t) => {
+                                const active = theme === t.id;
+                                return (
+                                  <button
+                                    key={t.id}
+                                    type="button"
+                                    onClick={() => onChangeTheme(t.id)}
+                                    className={`flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-medium transition-all ${
+                                      active
+                                        ? 'border-accent bg-accent-tint text-ink'
+                                        : 'border-hairline bg-paper text-ink-secondary hover:border-hairline-strong hover:text-ink'
+                                    }`}
+                                  >
+                                    <span
+                                      className="w-3 h-3 rounded-full border border-hairline-strong shrink-0"
+                                      style={{ backgroundColor: t.swatchBg }}
+                                      aria-hidden="true"
+                                    />
+                                    <span className="truncate">{t.label}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="space-y-1">
+                          <div className="text-[10.5px] font-medium text-ink-muted">Typography</div>
+                          <div className="grid grid-cols-2 gap-1 p-0.5 bg-paper border border-hairline rounded-md">
+                            <button
+                              type="button"
+                              onClick={() => setFontStyle('serif')}
+                              className={`py-1 text-[11.5px] font-medium rounded transition-all font-editorial ${
+                                fontStyle === 'serif'
+                                  ? 'bg-elevated text-ink shadow-xs'
+                                  : 'text-ink-muted hover:text-ink'
+                              }`}
+                            >
+                              Editorial Serif
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setFontStyle('sans')}
+                              className={`py-1 text-[11.5px] font-medium rounded transition-all ${
+                                fontStyle === 'sans'
+                                  ? 'bg-elevated text-ink shadow-xs'
+                                  : 'text-ink-muted hover:text-ink'
+                              }`}
+                            >
+                              Swiss Sans
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="space-y-1">
+                            <div className="text-[10.5px] font-medium text-ink-muted">Text Size</div>
+                            <div className="grid grid-cols-3 gap-0.5 p-0.5 bg-paper border border-hairline rounded-md">
+                              {(['compact', 'standard', 'large'] as const).map((sz) => (
+                                <button
+                                  key={sz}
+                                  type="button"
+                                  onClick={() => setTextScale(sz)}
+                                  className={`py-1 text-[10.5px] font-medium rounded transition-all ${
+                                    textScale === sz
+                                      ? 'bg-elevated text-ink shadow-xs'
+                                      : 'text-ink-muted hover:text-ink'
+                                  }`}
+                                >
+                                  {sz === 'compact' ? 'S' : sz === 'standard' ? 'M' : 'L'}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <div className="text-[10.5px] font-medium text-ink-muted">Width</div>
+                            <div className="grid grid-cols-3 gap-0.5 p-0.5 bg-paper border border-hairline rounded-md">
+                              {(['focused', 'wide', 'full'] as const).map((w) => (
+                                <button
+                                  key={w}
+                                  type="button"
+                                  onClick={() => setWidthMeasure(w)}
+                                  className={`py-1 text-[10.5px] font-medium rounded capitalize transition-all ${
+                                    widthMeasure === w
+                                      ? 'bg-elevated text-ink shadow-xs'
+                                      : 'text-ink-muted hover:text-ink'
+                                  }`}
+                                >
+                                  {w === 'focused' ? 'Std' : w === 'wide' ? 'Wide' : 'Full'}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
 
             <button
               type="button"
@@ -872,12 +1316,88 @@ export const ReportStudioView = memo(function ReportStudioView({
               className="hidden lg:inline-flex p-1.5 text-ink-secondary hover:text-ink hover:bg-recessed rounded-lg transition-colors"
             >
               {layoutSize === 'full' ? (
-                <Minimize2 className="w-3.5 h-3.5" />
+                <Minimize2 className="w-4 h-4" />
               ) : (
-                <Maximize2 className="w-3.5 h-3.5" />
+                <Maximize2 className="w-4 h-4" />
               )}
             </button>
           </div>
+        </div>
+      )}
+
+      <AnimatePresence>
+        {epistemicToast && (
+          <motion.div
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={COUNCIL_MOTION.springSnappy}
+            role="status"
+            className="print-hide shrink-0 border-b border-hairline bg-paper px-4 py-2 flex items-center justify-between gap-2 text-[12px] text-ink"
+          >
+            <span>{epistemicToast}</span>
+            <button
+              type="button"
+              onClick={() => setEpistemicToast(null)}
+              aria-label="Dismiss notification"
+              className="text-ink-muted hover:text-ink"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {pendingRemoteUpdate && (
+          <motion.div
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={COUNCIL_MOTION.springSnappy}
+            role="status"
+            data-testid="pending-remote-update-banner"
+            className="print-hide shrink-0 border-b border-warn-border bg-warn-tint px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-[12px]"
+          >
+            <div className="flex items-center gap-2 text-ink min-w-0">
+              <AlertCircle className="w-3.5 h-3.5 text-signal-warn shrink-0" aria-hidden="true" />
+              <span className="font-medium">
+                New council revision (Rev {pendingRemoteUpdate.revision}) available — your unsaved draft was preserved.
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="apply-remote-update-btn"
+                onClick={handleApplyRemoteUpdate}
+                className="btn-ink px-2.5 py-1 text-[11.5px] font-medium rounded-md"
+              >
+                Apply Update
+              </button>
+              <button
+                type="button"
+                data-testid="keep-my-draft-btn"
+                onClick={handleKeepMyDraft}
+                className="btn-subtle px-2.5 py-1 text-[11.5px] font-medium rounded-md"
+              >
+                Keep My Draft
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {session.report.truncated && (
+        <div
+          role="alert"
+          data-testid="report-truncated-banner"
+          className="print-hide shrink-0 border-b border-warn-border bg-warn-tint px-4 py-2 flex items-center gap-2 text-[12px] text-signal-warn"
+        >
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            {session.report.truncationWarning ||
+              'This report reached the model output limit and may be incomplete.'}
+          </span>
         </div>
       )}
 
@@ -1014,7 +1534,15 @@ export const ReportStudioView = memo(function ReportStudioView({
                     {verifiedPct !== null && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="text-signal-done font-medium">
+                        <span
+                          className={`font-medium ${
+                            verifiedCitations === session.citations.length && verifiedCitations > 0
+                              ? 'text-signal-done'
+                              : verifiedCitations > 0
+                                ? 'text-signal-warn'
+                                : 'text-ink-muted'
+                          }`}
+                        >
                           {verifiedPct}% citations verified ({verifiedCitations}/{session.citations.length})
                         </span>
                       </>
@@ -1038,7 +1566,7 @@ export const ReportStudioView = memo(function ReportStudioView({
 
                 <RichReportEditor
                   sessionId={session.id}
-                  revision={session.report.revision}
+                  revision={syncedRevision}
                   markdown={draftMarkdown}
                   evidence={session.evidence}
                   verdictMap={verdictMap}
@@ -1047,9 +1575,12 @@ export const ReportStudioView = memo(function ReportStudioView({
                   fontStyle={fontStyle}
                   textScale={textScale}
                   hideToolbar={readingMode}
+                  scopedDocIds={scopedDocIds}
                   onChangeMarkdown={setDraftMarkdown}
                   onInspectEvidence={(id) => setInspectedEvidenceId(id)}
                   onSaveShortcut={handleSave}
+                  onRequestInsertMatrix={handleBuildMatrixMarkdownForSlash}
+                  onAskChatWithExcerpt={onAskChatWithExcerpt}
                   editorContainerRef={editorContainerRef}
                 />
 
@@ -1096,6 +1627,7 @@ export const ReportStudioView = memo(function ReportStudioView({
                         const num = extractCitationOrdinal(ev.id).padStart(2, '0');
                         const isSelected = inspectedEvidenceId === ev.id;
                         const verdict = verdictMap.get(ev.id);
+                        const statusDisplay = getCitationStatusDisplay(verdict, true);
                         const snippetOpen = Boolean(expandedRefSnippets[ev.id]);
                         const hasSafeUrl = Boolean(ev.url && isSafeExternalUrl(ev.url));
                         return (
@@ -1143,34 +1675,47 @@ export const ReportStudioView = memo(function ReportStudioView({
                                     <span className="px-1.5 py-0.5 rounded bg-desk border border-hairline font-mono text-[10px] text-ink-secondary">
                                       {ev.provider}
                                     </span>
-                                    {verdict && (
-                                      <span
-                                        className={`inline-flex items-center gap-1 font-mono text-[10.5px] font-medium ${
-                                          verdict === 'verified'
-                                            ? 'text-signal-done'
-                                            : verdict === 'contradicted'
-                                              ? 'text-signal-error'
-                                              : verdict === 'unsupported'
-                                                ? 'text-signal-warn'
-                                                : 'text-ink-muted'
-                                        }`}
-                                      >
-                                        {verdict === 'verified' ? (
-                                          <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
-                                        ) : (
-                                          <AlertCircle className="w-3 h-3" aria-hidden="true" />
-                                        )}
-                                        <span>
-                                          {verdict === 'verified'
-                                            ? 'Verified'
-                                            : verdict === 'contradicted'
-                                              ? 'Conflict'
-                                              : verdict === 'unsupported'
-                                                ? 'Needs 2nd source'
-                                                : 'Indexed'}
+                                    <span
+                                      className={`inline-flex items-center gap-1 font-mono text-[10.5px] font-medium ${statusDisplay.tone}`}
+                                    >
+                                      {statusDisplay.icon === 'verified' ? (
+                                        <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                                      ) : statusDisplay.icon === 'partial' ? (
+                                        <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                                      ) : statusDisplay.icon === 'alert' ? (
+                                        <AlertCircle className="w-3 h-3" aria-hidden="true" />
+                                      ) : (
+                                        <Info className="w-3 h-3" aria-hidden="true" />
+                                      )}
+                                      <span>{statusDisplay.shortLabel}</span>
+                                    </span>
+                                    {(() => {
+                                      const tier = getEpistemicTierDisplay(ev.epistemicTier);
+                                      return tier ? (
+                                        <span
+                                          title={ev.epistemicTierReason || tier.label}
+                                          className={`px-1.5 py-0.5 rounded border font-mono text-[9.5px] font-medium ${tier.bg}`}
+                                        >
+                                          {tier.label}
                                         </span>
-                                      </span>
-                                    )}
+                                      ) : null;
+                                    })()}
+                                    {ev.citationStance &&
+                                      (ev.citationStance.supporting > 0 ||
+                                        ev.citationStance.contrasting > 0) && (
+                                        <span className="inline-flex items-center gap-1 font-mono text-[9.5px] tabular-nums">
+                                          {ev.citationStance.supporting > 0 && (
+                                            <span className="text-signal-done">
+                                              +{ev.citationStance.supporting} support
+                                            </span>
+                                          )}
+                                          {ev.citationStance.contrasting > 0 && (
+                                            <span className="text-signal-error">
+                                              -{ev.citationStance.contrasting} contrast
+                                            </span>
+                                          )}
+                                        </span>
+                                      )}
                                   </div>
                                 </div>
                               </div>
@@ -1217,11 +1762,17 @@ export const ReportStudioView = memo(function ReportStudioView({
               session={session}
               onInspectEvidence={(id) => setInspectedEvidenceId(id)}
               onOpenOverview={onOpenOverview}
+              onOpenLibraryPassage={onOpenLibraryPassage}
+              onInsertTableIntoManuscript={handleInsertTableIntoManuscript}
+              onSessionUpdated={onSessionUpdated}
             />
           ) : surfaceMode === 'review' ? (
             <StormRoundtablePanel
               session={session}
+              models={models}
               onInspectEvidence={(id) => setInspectedEvidenceId(id)}
+              onApplyManuscriptPatch={handleApplyStormPatch}
+              onSessionUpdated={onSessionUpdated}
             />
           ) : (
             <div className="flex-1 min-w-0 h-full flex flex-col bg-paper">
@@ -1249,6 +1800,25 @@ export const ReportStudioView = memo(function ReportStudioView({
               />
             </div>
           )}
+
+          <AnimatePresence>
+            {showHistoryDrawer && (
+              <RevisionHistoryDrawer
+                councilId={session.id}
+                currentMarkdown={draftMarkdown}
+                onClose={() => setShowHistoryDrawer(false)}
+                onRestored={(nextSession, snap) => {
+                  setDraftMarkdown(snap.markdown);
+                  setBaseMarkdown(snap.markdown);
+                  setSyncedRevision(nextSession.report.revision);
+                  setPendingRemoteUpdate(null);
+                  onSessionUpdated?.(nextSession);
+                  setEpistemicToast(`Restored "${snap.label}" (Rev ${snap.revision}).`);
+                  setTimeout(() => setEpistemicToast(null), 3200);
+                }}
+              />
+            )}
+          </AnimatePresence>
 
           <AnimatePresence>
             {inspectedEvidence && (
@@ -1339,37 +1909,107 @@ export const ReportStudioView = memo(function ReportStudioView({
                         </>
                       )}
                       <span aria-hidden="true">·</span>
-                      <span
-                        className={`inline-flex items-center gap-1 font-medium ${
-                          verdictMap.get(inspectedEvidence.id) === 'contradicted'
-                            ? 'text-signal-error'
-                            : verdictMap.get(inspectedEvidence.id) === 'unsupported'
-                              ? 'text-signal-warn'
-                              : verdictMap.get(inspectedEvidence.id) === 'pending'
-                                ? 'text-ink-secondary'
-                                : 'text-signal-done'
-                        }`}
-                      >
-                        {verdictMap.get(inspectedEvidence.id) === 'contradicted' ||
-                        verdictMap.get(inspectedEvidence.id) === 'unsupported' ||
-                        verdictMap.get(inspectedEvidence.id) === 'pending' ? (
-                          <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                        ) : (
-                          <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        )}
-                        {verdictMap.get(inspectedEvidence.id) === 'contradicted'
-                          ? 'Source conflict'
-                          : verdictMap.get(inspectedEvidence.id) === 'unsupported'
-                            ? 'Needs second source'
-                            : verdictMap.get(inspectedEvidence.id) === 'pending'
-                              ? 'Indexed source'
-                              : 'Verified source'}
-                      </span>
+                      {(() => {
+                        const dossierStatus = getCitationStatusDisplay(
+                          verdictMap.get(inspectedEvidence.id),
+                          true,
+                        );
+                        return (
+                          <span
+                            data-testid="dossier-verdict-badge"
+                            className={`inline-flex items-center gap-1 font-medium ${dossierStatus.tone}`}
+                          >
+                            {dossierStatus.icon === 'verified' ? (
+                              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            ) : dossierStatus.icon === 'partial' ? (
+                              <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                            ) : dossierStatus.icon === 'alert' ? (
+                              <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                            ) : (
+                              <Info className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
+                            {dossierStatus.label}
+                          </span>
+                        );
+                      })()}
                     </div>
+
+                    {(() => {
+                      const tierDisplay = getEpistemicTierDisplay(inspectedEvidence.epistemicTier);
+                      const stance = inspectedEvidence.citationStance;
+                      if (
+                        !tierDisplay &&
+                        !inspectedEvidence.tierBlocked &&
+                        !inspectedEvidence.isRetracted &&
+                        !(stance && (stance.supporting > 0 || stance.contrasting > 0))
+                      ) {
+                        return null;
+                      }
+                      return (
+                        <div
+                          data-testid="dossier-epistemic-badges"
+                          className="flex flex-wrap items-center gap-1.5"
+                        >
+                          {tierDisplay && (
+                            <span
+                              title={inspectedEvidence.epistemicTierReason || tierDisplay.label}
+                              className={`inline-flex items-center px-2 py-0.5 rounded-md border font-mono text-[10.5px] font-medium ${tierDisplay.bg}`}
+                            >
+                              {tierDisplay.label}
+                            </span>
+                          )}
+                          {inspectedEvidence.tierBlocked && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md border bg-error-tint border-error-border text-signal-error font-mono text-[10.5px] font-medium">
+                              Blocked in Scholarly Mode
+                            </span>
+                          )}
+                          {stance && stance.supporting > 0 && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md border bg-done-tint border-done-border text-signal-done font-mono text-[10.5px] tabular-nums">
+                              +{stance.supporting} support
+                            </span>
+                          )}
+                          {stance && stance.contrasting > 0 && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md border bg-error-tint border-error-border text-signal-error font-mono text-[10.5px] tabular-nums">
+                              -{stance.contrasting} contrast
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     <h3 className="font-editorial text-[18px] font-semibold text-ink leading-snug">
                       {inspectedEvidence.title}
                     </h3>
+
+                    {inspectedEvidence.vaultDocId && onOpenLibraryPassage && (
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          data-testid="open-pdf-passage-btn"
+                          onClick={() =>
+                            onOpenLibraryPassage({
+                              docId: inspectedEvidence.vaultDocId!,
+                              page: inspectedEvidence.vaultPageNumber ?? 1,
+                              bboxes: inspectedEvidence.vaultBboxes,
+                              text:
+                                inspectedEvidence.rawSnippet ||
+                                inspectedEvidence.fullTextExcerpt ||
+                                undefined,
+                              title: inspectedEvidence.title,
+                            })
+                          }
+                          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/45 text-[12px] font-medium text-ink transition-colors"
+                        >
+                          <BookOpen className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                          <span>
+                            Open Highlighted Passage in PDF Reader
+                            {inspectedEvidence.vaultPageNumber
+                              ? ` · p.${inspectedEvidence.vaultPageNumber}`
+                              : ''}
+                          </span>
+                        </button>
+                      </div>
+                    )}
 
                     {(inspectedEvidence.authors?.length ||
                       inspectedEvidence.venue ||
@@ -1420,20 +2060,24 @@ export const ReportStudioView = memo(function ReportStudioView({
                       </div>
                     )}
 
-                    {citationMap.get(inspectedEvidence.id)?.auditorNote && (
-                      <div
-                        className={`rounded-xl border px-3.5 py-2.5 text-[12px] leading-relaxed ${
-                          verdictMap.get(inspectedEvidence.id) === 'contradicted'
-                            ? 'bg-error-tint border-error-border text-signal-error'
-                            : verdictMap.get(inspectedEvidence.id) === 'unsupported'
-                              ? 'bg-warn-tint border-warn-border text-signal-warn'
-                              : 'bg-done-tint border-done-border text-signal-done'
-                        }`}
-                      >
-                        <span className="font-semibold">Auditor review: </span>
-                        {citationMap.get(inspectedEvidence.id)?.auditorNote}
-                      </div>
-                    )}
+                    {(() => {
+                      const dossierStatus = getCitationStatusDisplay(
+                        verdictMap.get(inspectedEvidence.id),
+                        true,
+                      );
+                      const note = citationMap.get(inspectedEvidence.id)?.auditorNote;
+                      if (!note && dossierStatus.isVerified) return null;
+                      return (
+                        <div
+                          className={`rounded-xl border px-3.5 py-2.5 text-[12px] leading-relaxed ${dossierStatus.bg}`}
+                        >
+                          <span className="font-semibold">
+                            {note ? 'Auditor review: ' : 'Audit status: '}
+                          </span>
+                          {note || dossierStatus.summary}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div className="space-y-1.5">

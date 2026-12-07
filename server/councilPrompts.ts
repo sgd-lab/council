@@ -14,8 +14,16 @@ export function buildAgentSystemPrompt(member: CouncilMember, session: CouncilSe
     .map((c) => `- #${c.name}${c.archived ? ' [archived]' : ''}: ${c.topic}`)
     .join('\n');
 
+  const utcDate = new Date().toLocaleDateString('en-US', {
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+  const utcIso = new Date().toISOString().slice(0, 10);
+
   const baseContext = `You are "${member.name}" (${member.chessPiece} / ${member.role}) in the /council multi-agent research & editorial studio for "${session.title}".
-Current date context: December 3, 2026.
+Current date context: ${utcDate} (${utcIso} UTC).
 Research brief: ${session.researchBrief}
 
 Active channels:

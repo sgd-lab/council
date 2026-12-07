@@ -2,18 +2,11 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import Plotly, { type PlotlyConfig } from 'plotly.js-dist-min';
 import type { VisualEngineProps } from '../registry';
 import type { PlotlyVisualSpec } from '../schemas';
-
-const SWISS_PLOTLY_COLORWAY = [
-  '#111317',
-  '#1D4ED8',
-  '#0F766E',
-  '#B45309',
-  '#6D28D9',
-  '#BE123C',
-];
+import { useVisualTheme } from '../visualTheme';
 
 export const PlotlyEngine: React.FC<VisualEngineProps<PlotlyVisualSpec>> = ({ spec }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const tokens = useVisualTheme();
   const height = spec.height ?? (spec.plotType === 'surface' || spec.plotType === 'scatter3d' ? 420 : 360);
 
   const mergedLayout = useMemo<Record<string, unknown>>(() => {
@@ -23,38 +16,40 @@ export const PlotlyEngine: React.FC<VisualEngineProps<PlotlyVisualSpec>> = ({ sp
     const baseLayout: Record<string, unknown> = {
       autosize: true,
       height,
-      paper_bgcolor: '#FFFFFF',
-      plot_bgcolor: '#FAFBFD',
-      colorway: SWISS_PLOTLY_COLORWAY,
+      paper_bgcolor: 'rgba(0,0,0,0)',
+      plot_bgcolor: tokens.desk,
+      colorway: tokens.series,
       font: {
-        family: '"Inter", system-ui, -apple-system, sans-serif',
+        family: tokens.fontSans,
         size: 11.5,
-        color: '#3F4654',
+        color: tokens.inkSecondary,
       },
       margin: is3D
         ? { l: 16, r: 16, t: 18, b: 16 }
         : { l: 54, r: 24, t: 24, b: 48 },
       hoverlabel: {
-        bgcolor: '#FFFFFF',
-        bordercolor: '#E4E7EC',
+        bgcolor: tokens.paper,
+        bordercolor: tokens.hairlineStrong,
         font: {
-          family: '"Inter", system-ui, -apple-system, sans-serif',
+          family: tokens.fontSans,
           size: 11.5,
-          color: '#111317',
+          color: tokens.ink,
         },
       },
       xaxis: {
-        gridcolor: '#ECEFF3',
-        linecolor: '#D0D5DD',
-        zerolinecolor: '#CBD5E1',
+        gridcolor: tokens.hairline,
+        linecolor: tokens.hairlineStrong,
+        zerolinecolor: tokens.hairlineStrong,
+        tickfont: { color: tokens.inkMuted },
         ...(typeof userLayout.xaxis === 'object' && userLayout.xaxis !== null
           ? (userLayout.xaxis as Record<string, unknown>)
           : {}),
       },
       yaxis: {
-        gridcolor: '#ECEFF3',
-        linecolor: '#D0D5DD',
-        zerolinecolor: '#CBD5E1',
+        gridcolor: tokens.hairline,
+        linecolor: tokens.hairlineStrong,
+        zerolinecolor: tokens.hairlineStrong,
+        tickfont: { color: tokens.inkMuted },
         ...(typeof userLayout.yaxis === 'object' && userLayout.yaxis !== null
           ? (userLayout.yaxis as Record<string, unknown>)
           : {}),
@@ -68,10 +63,25 @@ export const PlotlyEngine: React.FC<VisualEngineProps<PlotlyVisualSpec>> = ({ sp
           ? (userLayout.scene as Record<string, unknown>)
           : {};
       baseLayout.scene = {
-        bgcolor: '#FAFBFD',
-        xaxis: { gridcolor: '#E4E7EC', backgroundcolor: '#FAFBFD', showbackground: true },
-        yaxis: { gridcolor: '#E4E7EC', backgroundcolor: '#FAFBFD', showbackground: true },
-        zaxis: { gridcolor: '#E4E7EC', backgroundcolor: '#FAFBFD', showbackground: true },
+        bgcolor: tokens.desk,
+        xaxis: {
+          gridcolor: tokens.hairline,
+          backgroundcolor: tokens.desk,
+          color: tokens.inkSecondary,
+          showbackground: true,
+        },
+        yaxis: {
+          gridcolor: tokens.hairline,
+          backgroundcolor: tokens.desk,
+          color: tokens.inkSecondary,
+          showbackground: true,
+        },
+        zaxis: {
+          gridcolor: tokens.hairline,
+          backgroundcolor: tokens.desk,
+          color: tokens.inkSecondary,
+          showbackground: true,
+        },
         ...existingScene,
       };
     }
@@ -79,7 +89,7 @@ export const PlotlyEngine: React.FC<VisualEngineProps<PlotlyVisualSpec>> = ({ sp
     delete baseLayout.title;
 
     return baseLayout;
-  }, [spec.layout, spec.plotType, height]);
+  }, [spec.layout, spec.plotType, height, tokens]);
 
   const config = useMemo<PlotlyConfig>(
     () => ({
@@ -121,7 +131,7 @@ export const PlotlyEngine: React.FC<VisualEngineProps<PlotlyVisualSpec>> = ({ sp
   }, [spec.data, mergedLayout, config]);
 
   return (
-    <div className="w-full bg-white px-2 py-2">
+    <div className="w-full bg-paper px-2 py-2">
       <div ref={containerRef} className="w-full" style={{ height }} />
     </div>
   );

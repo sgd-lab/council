@@ -19,9 +19,9 @@ import {
   TooltipComponent,
   VisualMapComponent,
 } from 'echarts/components';
-import { CanvasRenderer } from 'echarts/renderers';
+import { CanvasRenderer, SVGRenderer } from 'echarts/renderers';
 import type { EChartsCoreOption, EChartsType } from 'echarts/core';
-import { BarChart3, Download, Table2 } from 'lucide-react';
+import { BarChart3, Download, FileCode2, FileSpreadsheet, Table2 } from 'lucide-react';
 import type { EChartsVisualSpec } from '../schemas';
 import type { VisualEngineProps } from '../registry';
 import { buildEChartsSwissTheme } from '../echartsTheme';
@@ -45,6 +45,7 @@ echarts.use([
   DatasetComponent,
   TitleComponent,
   CanvasRenderer,
+  SVGRenderer,
 ]);
 
 function ensureSwissTheme(themeId: 'light' | 'sepia' | 'dark'): string {
@@ -177,6 +178,53 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
     a.click();
   }, [spec.title, visualTheme.paper]);
 
+  const handleExportSvg = useCallback(() => {
+    const el = containerRef.current;
+    const width = el?.clientWidth || 720;
+    const height = spec.height ?? 320;
+    const offscreen = document.createElement('div');
+    offscreen.style.width = `${width}px`;
+    offscreen.style.height = `${height}px`;
+    const themeName = ensureSwissTheme(visualTheme.theme);
+    const svgChart = echarts.init(offscreen, themeName, {
+      renderer: 'svg',
+      ssr: true,
+      width,
+      height,
+    });
+    svgChart.setOption({ ...resolvedOption, animation: false }, true);
+    const svgStr = svgChart.renderToSVGString();
+    svgChart.dispose();
+    if (!svgStr) return;
+    const blob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${spec.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 42)}.svg`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, [resolvedOption, spec.height, spec.title, visualTheme.theme]);
+
+  const handleExportCsv = useCallback(() => {
+    if (!tableData) return;
+    const esc = (v: string | number) => {
+      const s = String(v ?? '').replace(/\r?\n/g, ' ').trim();
+      const safe = /^[=+@]/.test(s) || (/^-/.test(s) && !/^-\d/.test(s)) ? `'${s}` : s;
+      return /[",]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+    };
+    const csv = [
+      tableData.columns.map(esc).join(','),
+      ...tableData.rows.map((r) => r.map(esc).join(',')),
+    ].join('\n');
+    const blob = new Blob([`\uFEFF${csv}\n`], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${spec.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 42)}.csv`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, [spec.title, tableData]);
+
   return (
     <div className="bg-paper">
       <div className="px-4 py-2 bg-desk border-b border-hairline flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -214,14 +262,38 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
           )}
 
           {viewMode === 'chart' && (
+            <>
+              <button
+                type="button"
+                onClick={handleExportSvg}
+                className="btn-subtle inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
+                title="Download vector SVG for publication"
+                data-testid="echarts-download-svg-btn"
+              >
+                <FileCode2 className="w-3 h-3" aria-hidden="true" />
+                SVG
+              </button>
+              <button
+                type="button"
+                onClick={handleExportPng}
+                className="btn-subtle inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
+                title="Download high-resolution PNG"
+              >
+                <Download className="w-3 h-3" aria-hidden="true" />
+                PNG
+              </button>
+            </>
+          )}
+          {tableData && (
             <button
               type="button"
-              onClick={handleExportPng}
+              onClick={handleExportCsv}
               className="btn-subtle inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
-              title="Download high-resolution PNG"
+              title="Download underlying data as CSV"
+              data-testid="echarts-download-csv-btn"
             >
-              <Download className="w-3 h-3" aria-hidden="true" />
-              PNG
+              <FileSpreadsheet className="w-3 h-3" aria-hidden="true" />
+              CSV
             </button>
           )}
         </div>

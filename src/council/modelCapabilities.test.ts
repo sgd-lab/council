@@ -3,8 +3,12 @@ import assert from 'node:assert/strict';
 import {
   buildDynamicModelCatalog,
   clampVisibleModelIds,
+  getProviderFromModelId,
   isEligibleCouncilTextModel,
+  isNonGeminiModelId,
+  isOpenAiCompatModelId,
   MAX_VISIBLE_CHAT_MODELS,
+  stripProviderPrefix,
 } from './modelCapabilities';
 import { deriveCleanTopicTitle, isValidPublicDomain } from './protocol';
 
@@ -100,4 +104,41 @@ test('buildDynamicModelCatalog ingests Coarena.ai models with coarena: namespace
   assert.ok(r1);
   assert.equal(r1.provider, 'coarena');
   assert.equal(r1.available, true);
+});
+
+test('universal provider helpers resolve OpenAI, Anthropic, OpenRouter, Ollama, LM Studio, and Custom models', () => {
+  assert.equal(getProviderFromModelId('openai:gpt-5'), 'openai');
+  assert.equal(getProviderFromModelId('gpt-4o'), 'openai');
+  assert.equal(getProviderFromModelId('anthropic:claude-sonnet-4-5'), 'anthropic');
+  assert.equal(getProviderFromModelId('claude-opus-4-5'), 'anthropic');
+  assert.equal(getProviderFromModelId('openrouter:deepseek/deepseek-r1:free'), 'openrouter');
+  assert.equal(getProviderFromModelId('ollama:llama3.3:70b'), 'ollama');
+  assert.equal(getProviderFromModelId('lmstudio:qwen2.5-32b'), 'lmstudio');
+  assert.equal(getProviderFromModelId('custom:my-vllm-model'), 'custom');
+
+  assert.equal(isNonGeminiModelId('anthropic:claude-sonnet-4-5'), true);
+  assert.equal(isOpenAiCompatModelId('anthropic:claude-sonnet-4-5'), false);
+  assert.equal(isOpenAiCompatModelId('ollama:llama3.3:70b'), true);
+  assert.equal(stripProviderPrefix('ollama:llama3.3:70b'), 'llama3.3:70b');
+  assert.equal(stripProviderPrefix('anthropic:claude-sonnet-4-5'), 'claude-sonnet-4-5');
+
+  const snapshot = buildDynamicModelCatalog({
+    liveModels: [],
+    hasGeminiKey: false,
+    hasOpenaiKey: true,
+    openaiModels: [{ name: 'gpt-5', displayName: 'GPT-5' }],
+    hasAnthropicKey: true,
+    anthropicModels: [{ name: 'claude-sonnet-4-5', displayName: 'Claude Sonnet 4.5' }],
+    hasOllama: true,
+    ollamaModels: [{ name: 'llama3.3:70b', displayName: 'Llama 3.3 70B' }],
+  });
+
+  const gpt5 = snapshot.models.find((m) => m.id === 'openai:gpt-5');
+  const claude = snapshot.models.find((m) => m.id === 'anthropic:claude-sonnet-4-5');
+  const llama = snapshot.models.find((m) => m.id === 'ollama:llama3.3:70b');
+  assert.ok(gpt5 && gpt5.available && gpt5.provider === 'openai');
+  assert.ok(claude && claude.available && claude.provider === 'anthropic');
+  assert.ok(llama && llama.available && llama.isFree === true && llama.provider === 'ollama');
+  assert.equal(snapshot.providerCounts?.ollama?.count, 1);
+  assert.equal(snapshot.providerCounts?.anthropic?.count, 1);
 });

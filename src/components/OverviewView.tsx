@@ -135,7 +135,13 @@ const HANDOFF_BADGE: Record<
 };
 
 const PROVIDER_DISPLAY: Record<LlmProviderId, string> = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
   gemini: 'Gemini',
+  openrouter: 'OpenRouter',
+  ollama: 'Ollama',
+  lmstudio: 'LM Studio',
+  custom: 'Custom',
   subq: 'SubQ.AI',
   coarena: 'Coarena.ai',
   crowllm: 'CrowLLM',
@@ -144,7 +150,7 @@ const PROVIDER_DISPLAY: Record<LlmProviderId, string> = {
 function shortModelLabel(modelId: string, modelMap: Map<string, ModelCatalogEntry>): string {
   const entry = modelMap.get(modelId);
   if (entry) return (entry.shortLabel || entry.label).replace(/^Coarena\s*·\s*/i, '');
-  return modelId.replace(/^(subq|coarena|crowllm):/i, '');
+  return modelId.replace(/^(openai|anthropic|openrouter|ollama|lmstudio|custom|subq|coarena|crowllm):/i, '');
 }
 
 function inferProviderFromModel(
@@ -153,6 +159,12 @@ function inferProviderFromModel(
 ): LlmProviderId {
   const entry = modelMap.get(modelId);
   if (entry?.provider) return entry.provider;
+  if (modelId.startsWith('openai:')) return 'openai';
+  if (modelId.startsWith('anthropic:')) return 'anthropic';
+  if (modelId.startsWith('openrouter:')) return 'openrouter';
+  if (modelId.startsWith('ollama:')) return 'ollama';
+  if (modelId.startsWith('lmstudio:')) return 'lmstudio';
+  if (modelId.startsWith('custom:')) return 'custom';
   if (modelId.startsWith('subq:')) return 'subq';
   if (modelId.startsWith('coarena:')) return 'coarena';
   if (modelId.startsWith('crowllm:')) return 'crowllm';
