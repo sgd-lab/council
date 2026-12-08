@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 140" width="540" height="140" fill="none" role="img" aria-label="Council">
+  <title>Council — Vernier Caliper Elevation</title>
+  <style><![CDATA[
+    svg {
+      --ink: #12171D;
+      --ink-muted: #626C7A;
+      --accent: #164E63;
+      --signal: #C2410C;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --ink: #F3F4F6;
+        --ink-muted: #9CA3AF;
+        --accent: #38BDF8;
+        --signal: #FB923C;
+      }
+    }
+    .datum { opacity:0; animation: datumLife 7.2s ease-in-out infinite; }
+    .axis-x { stroke:var(--ink-muted); stroke-width:0.26; opacity:0.75; stroke-dasharray:34; stroke-dashoffset:34; animation: axisDraw 7.2s cubic-bezier(0.22,1,0.36,1) infinite; }
+    .axis-y { stroke:var(--ink-muted); stroke-width:0.26; opacity:0.75; stroke-dasharray:34; stroke-dashoffset:34; animation: axisDraw 7.2s cubic-bezier(0.22,1,0.36,1) infinite; }
+    .caliper-bar { stroke:var(--accent); stroke-width:0.30; opacity:0.92; }
+    .arc-wall { fill:none; stroke-linecap:butt; stroke-dasharray:16.20 72.88; stroke-dashoffset:0; stroke-width:0; opacity:0; }
+    .wall-left { stroke:var(--ink); animation: wallLeft 7.2s cubic-bezier(0.16,1,0.3,1) infinite; }
+    .wall-top { stroke:var(--ink); animation: wallTop 7.2s cubic-bezier(0.16,1,0.3,1) infinite; }
+    .wall-bottom { stroke:var(--accent); animation: wallBottom 7.2s cubic-bezier(0.16,1,0.3,1) infinite; }
+    .keystone { fill:var(--signal); transform-origin:16px 16px; opacity:0; animation: keystoneSnap 7.2s cubic-bezier(0.16,1,0.3,1) infinite; }
+    .wordmark { font-family:'Fraunces','Iowan Old Style',Georgia,serif; font-size:66px; font-weight:600; letter-spacing:-0.04em; fill:var(--ink); opacity:0; animation: wordmarkUp 7.2s cubic-bezier(0.16,1,0.3,1) infinite; }
+    .rule-underline { stroke:var(--signal); stroke-width:2.2; stroke-dasharray:52; stroke-dashoffset:52; animation: ruleSweep 7.2s cubic-bezier(0.22,1,0.36,1) infinite; }
+    @keyframes datumLife { 0%{opacity:0} 5%{opacity:1} 30%{opacity:0.95} 40%,100%{opacity:0} }
+    @keyframes axisDraw { 0%{stroke-dashoffset:34} 11%,42%{stroke-dashoffset:0} 43%,100%{stroke-dashoffset:34} }
+    @keyframes wallLeft { 0%,5%{stroke-width:0;opacity:0} 6%{opacity:1} 19%,90%{stroke-width:4.8;opacity:1} 97%,100%{stroke-width:0;opacity:0} }
+    @keyframes wallTop { 0%,9%{stroke-width:0;opacity:0} 10%{opacity:1} 23%,90%{stroke-width:4.8;opacity:1} 97%,100%{stroke-width:0;opacity:0} }
+    @keyframes wallBottom { 0%,13%{stroke-width:0;opacity:0} 14%{opacity:1} 27%,90%{stroke-width:4.8;opacity:1} 97%,100%{stroke-width:0;opacity:0} }
+    @keyframes keystoneSnap { 0%,19%{opacity:0;transform:scale(0.05) rotate(45deg)} 21%{opacity:1} 32%,90%{opacity:1;transform:scale(1) rotate(0deg)} 97%,100%{opacity:0;transform:scale(0.85) rotate(0deg)} }
+    @keyframes wordmarkUp { 0%,20%{opacity:0;transform:translateY(14px)} 33%,90%{opacity:1;transform:translateY(0)} 97%,100%{opacity:0;transform:translateY(0)} }
+    @keyframes ruleSweep { 0%,24%{stroke-dashoffset:52;opacity:0} 25%{opacity:1} 35%,90%{stroke-dashoffset:0;opacity:1} 97%,100%{stroke-dashoffset:52;opacity:0} }
+    @media (prefers-reduced-motion: reduce) { .datum,.axis-x,.axis-y,.wall-left,.wall-top,.wall-bottom,.keystone,.wordmark,.rule-underline{animation:none!important} .datum{opacity:0} .wall-left,.wall-top,.wall-bottom{stroke-width:4.8;opacity:1} .keystone,.wordmark{opacity:1;transform:none} .rule-underline{stroke-dashoffset:0;opacity:1} }
+  ]]></style>
+  <defs><clipPath id="v2-curtain"><rect x="0" y="18" width="320" height="92"/></clipPath></defs>
+  <g transform="translate(86, 14) scale(3.5)">
+    <g class="datum">
+      <line class="axis-x" x1="-1" y1="16" x2="33" y2="16"/>
+      <line class="axis-y" x1="16" y1="-1" x2="16" y2="33"/>
+      <line class="caliper-bar" x1="2" y1="0.3" x2="30" y2="0.3"/>
+      <line class="caliper-bar" x1="2" y1="-0.7" x2="2" y2="1.3"/>
+      <line class="caliper-bar" x1="30" y1="-0.7" x2="30" y2="1.3"/>
+      <circle cx="16" cy="16" r="9.2" stroke="var(--accent)" stroke-width="0.26" stroke-dasharray="0.9 1.1" opacity="0.65"/>
+    </g>
+    <circle class="arc-wall wall-left" cx="16" cy="16" r="11.6" transform="rotate(140 16 16)"/>
+    <circle class="arc-wall wall-top" cx="16" cy="16" r="11.6" transform="rotate(238 16 16)"/>
+    <circle class="arc-wall wall-bottom" cx="16" cy="16" r="11.6" transform="rotate(42 16 16)"/>
+    <path class="keystone" d="M16 11.4L20.6 16L16 20.6L11.4 16Z"/>
+  </g>
+  <g transform="translate(222, 0)">
+    <g clip-path="url(#v2-curtain)">
+      <text class="wordmark" x="0" y="92">Council</text>
+    </g>
+    <line class="rule-underline" x1="4" y1="106" x2="56" y2="106"/>
+  </g>
+</svg>
