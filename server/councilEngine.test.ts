@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
   callWithBoundedContinuation,
+  continueChatResearch,
   createCouncilSession,
   extractCitedEvidenceIds,
   getCouncilUsage,
@@ -12,7 +13,9 @@ import {
   renameCouncilSession,
   runAdversarialCitationAudit,
   splitReportIntoAuditChunks,
+  stopChatResearch,
   updateCouncilBudgetCap,
+  type ChatMessageWithRoutingMeta,
 } from './councilEngine';
 import { getCouncilDir, scheduleCouncilSessionSave } from './workspaceStore';
 import { buildAgentSystemPrompt } from './councilPrompts';
@@ -416,3 +419,220 @@ test('renameCouncilSession and updateCouncilBudgetCap persist updates cleanly', 
     removeCouncilSession(session.id);
   }
 });
+
+async function waitForAssistantStage(
+  session: { chat: ChatMessageWithRoutingMeta[] },
+  assistantMsgId: string,
+  timeoutMs = 1500,
+): Promise<ChatMessageWithRoutingMeta | undefined> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const msg = session.chat.find((m) => m.id === assistantMsgId);
+    if (msg && (msg.stage === 'done' || msg.stage === 'error' || msg.stage === 'stopped')) {
+      return msg;
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  return session.chat.find((m) => m.id === assistantMsgId);
+}
+
+test('continueChatResearch routes casual question to chat_qa with 0 sub-agents and untouched report', async () => {
+  const session = createCouncilSession({
+    title: 'Grid Storage Report',
+    researchBrief: 'Grid storage economics 2026',
+    autoRun: false,
+    skipPresetWorkers: true,
+  });
+  const baseReport = [
+    '# Grid Storage Report',
+    '',
+    '## 01. LFP Economics',
+    'Utility-scale LFP battery packs reached $115/kWh installed in 2026 [ev-1].',
+    '',
+    '## 02. Long-Duration Storage',
+    'Iron-air storage targets 100-hour multi-day resilience [ev-2].',
+  ].join('\n');
+  session.report = {
+    title: 'Grid Storage Report',
+    markdown: baseReport,
+    updatedAt: new Date().toISOString(),
+    revision: 1,
+    wordCount: 25,
+    editedByUser: false,
+  };
+
+  try {
+    const memberCountBefore = session.members.length;
+    continueChatResearch(session, {
+      prompt: 'By the way, what was the LFP installed cost per kWh?',
+      depsOverride: {
+        broadcastSession: () => {},
+        callModel: async () => ({
+          text: 'The report notes utility-scale LFP packs reached $115/kWh installed in 2026 [ev-1].',
+          usedModel: 'mock-model',
+          durationMs: 8,
+          truncated: false,
+        }),
+      },
+    });
+    const lastMsg = session.chat[session.chat.length - 1] as ChatMessageWithRoutingMeta;
+    const finished = await waitForAssistantStage(session, lastMsg.id);
+    assert.equal(finished?.stage, 'done');
+    assert.equal(finished?.routingMeta?.intent, 'chat_qa');
+    assert.equal(finished?.routingMeta?.subAgentsUsed, 0);
+    assert.equal(finished?.routingMeta?.updatedReport, false);
+    assert.equal(session.report.markdown, baseReport);
+    assert.equal(session.report.revision, 1);
+    assert.equal(session.members.length, memberCountBefore);
+  } finally {
+    removeCouncilSession(session.id);
+  }
+});
+
+test('continueChatResearch routes diagram/image edit to report_edit and preserves untouched sections', async () => {
+  const session = createCouncilSession({
+    title: 'Grid Storage Report',
+    researchBrief: 'Grid storage economics 2026',
+    autoRun: false,
+    skipPresetWorkers: true,
+  });
+  const baseReport = [
+    '# Grid Storage Report',
+    '',
+    '## 01. LFP Economics',
+    'Utility-scale LFP battery packs reached $115/kWh installed in 2026 [ev-1].',
+    '',
+    '## 02. Long-Duration Storage',
+    'Iron-air storage targets 100-hour multi-day resilience [ev-2].',
+  ].join('\n');
+  session.report = {
+    title: 'Grid Storage Report',
+    markdown: baseReport,
+    updatedAt: new Date().toISOString(),
+    revision: 1,
+    wordCount: 25,
+    editedByUser: false,
+  };
+
+  try {
+    continueChatResearch(session, {
+      prompt: 'Add a chart comparing LFP vs iron-air cost in section 2',
+      depsOverride: {
+        broadcastSession: () => {},
+        saveRevisionSnapshot: () => ({
+          id: 'rev-1',
+          councilId: session.id,
+          revision: 2,
+          markdown: session.report.markdown,
+          wordCount: 30,
+          label: 'edit',
+          author: 'coordinator',
+          createdAt: new Date().toISOString(),
+        }),
+        callModel: async () => ({
+          text: `\`\`\`council-visual\n${JSON.stringify({
+            kind: 'echarts',
+            title: 'Storage Cost Comparison',
+            option: {
+              xAxis: { type: 'category', data: ['LFP', 'Iron-Air'] },
+              yAxis: { type: 'value' },
+              series: [{ type: 'bar', data: [115, 20] }],
+            },
+          })}\n\`\`\``,
+          usedModel: 'mock-model',
+          durationMs: 11,
+          truncated: false,
+        }),
+      },
+    });
+    const lastMsg = session.chat[session.chat.length - 1] as ChatMessageWithRoutingMeta;
+    const finished = await waitForAssistantStage(session, lastMsg.id);
+    assert.equal(finished?.stage, 'done');
+    assert.equal(finished?.routingMeta?.intent, 'report_edit');
+    assert.equal(finished?.routingMeta?.updatedReport, true);
+    assert.equal(finished?.routingMeta?.subAgentsUsed, 0);
+    assert.ok(session.report.markdown.includes('```council-visual'));
+    assert.ok(session.report.markdown.includes('Utility-scale LFP battery packs reached $115/kWh'));
+    assert.equal(session.report.revision, 2);
+  } finally {
+    removeCouncilSession(session.id);
+  }
+});
+
+test('continueChatResearch routes targeted topic append and explicit multi-topic N-agent prompts accurately', async () => {
+  const session = createCouncilSession({
+    title: 'Grid Storage Report',
+    researchBrief: 'Grid storage economics 2026',
+    autoRun: false,
+    skipPresetWorkers: true,
+  });
+  const baseReport = [
+    '# Grid Storage Report',
+    '',
+    '## 01. LFP Economics',
+    'Utility-scale LFP battery packs reached $115/kWh installed in 2026 [ev-1].',
+    '',
+    '## 02. Long-Duration Storage',
+    'Iron-air storage targets 100-hour multi-day resilience [ev-2].',
+  ].join('\n');
+  session.report = {
+    title: 'Grid Storage Report',
+    markdown: baseReport,
+    updatedAt: new Date().toISOString(),
+    revision: 1,
+    wordCount: 25,
+    editedByUser: false,
+  };
+
+  try {
+    continueChatResearch(session, {
+      prompt: 'Research pumped hydro storage siting and add it to the report',
+      depsOverride: {
+        broadcastSession: () => {},
+        saveRevisionSnapshot: () => ({
+          id: 'rev-2',
+          councilId: session.id,
+          revision: 2,
+          markdown: session.report.markdown,
+          wordCount: 40,
+          label: 'append',
+          author: 'coordinator',
+          createdAt: new Date().toISOString(),
+        }),
+        runScoutSearch: async ({ agent }) => [
+          {
+            title: `Pumped Hydro Note ${agent.index}`,
+            url: `https://example.org/hydro-${agent.index}`,
+            snippet: 'Closed-loop pumped hydro delivers 80% round-trip efficiency.',
+            provider: 'brave',
+          },
+        ],
+        callModel: async () => ({
+          text: '## 03. Pumped Hydro Storage Siting\nClosed-loop pumped hydro delivers 80% round-trip efficiency [ev-1].',
+          usedModel: 'mock-model',
+          durationMs: 14,
+          truncated: false,
+        }),
+      },
+    });
+    const appendMsg = session.chat[session.chat.length - 1] as ChatMessageWithRoutingMeta;
+    const finishedAppend = await waitForAssistantStage(session, appendMsg.id);
+    assert.equal(finishedAppend?.stage, 'done');
+    assert.equal(finishedAppend?.routingMeta?.intent, 'targeted_research_append');
+    assert.equal(finishedAppend?.routingMeta?.updatedReport, true);
+    assert.ok((finishedAppend?.routingMeta?.subAgentsUsed ?? 0) >= 3);
+    assert.ok(session.report.markdown.includes('## 01. LFP Economics'));
+    assert.ok(session.report.markdown.includes('## 03. Pumped Hydro Storage Siting'));
+
+    continueChatResearch(session, {
+      prompt:
+        'Spawn 20 sub-agents to write an exhaustive multi-topic report from scratch covering: 1. Grid; 2. Nuclear; 3. Storage; 4. Cooling.',
+    });
+    const fullMsg = session.chat[session.chat.length - 1] as ChatMessageWithRoutingMeta;
+    assert.equal(fullMsg.routingMeta?.intent, 'full_deep_research');
+    stopChatResearch(session);
+  } finally {
+    removeCouncilSession(session.id);
+  }
+});
+

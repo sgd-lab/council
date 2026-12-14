@@ -9,12 +9,14 @@ import {
   expandAcademicCitationGraph,
   verifyEvidenceDoisViaCrossref,
 } from '../../academicSearch';
+import { BudgetExceededError } from '../../costLedger';
 import { extractHostname, nowIso } from '../engineUtils';
 import {
   critiqueScoutTrackGaps,
   runDeepReadPool,
   synthesizeScoutTrackBrief,
 } from '../scoutExecution';
+import { executeBoundedWaves } from '../waveExecutor';
 import {
   appendConversation,
   postBoardInternal,
@@ -320,65 +322,80 @@ export async function runScoutStage(
     const roundTasks: ParallelBatchTask[] = [];
     const evMapNow = new Map(session.evidence.map((e) => [e.id, e]));
 
-    await Promise.all(
-      validBranches.map(async (branch, idx) => {
+    let critiqueBudgetErr: BudgetExceededError | null = null;
+    await executeBoundedWaves({
+      items: validBranches.map((branch, idx) => ({ branch, idx })),
+      getItemId: ({ idx }) => `${topicBranches[idx]?.id ?? `branch-${idx + 1}`}-r${round}-critique`,
+      getInitialModel: ({ idx }) => scoutByBranchId.get(topicBranches[idx]?.id ?? '')?.model ?? model,
+      concurrency: 6,
+      timeoutMs: 26_000,
+      maxRetries: 1,
+      signal,
+      execute: async ({ item: { branch, idx }, signal: waveSignal }) => {
         const tb = topicBranches[idx];
         const scoutMember = scoutByBranchId.get(tb.id);
-        if (!scoutMember || signal.aborted) return;
+        if (!scoutMember || waveSignal.aborted || signal.aborted) return;
 
         const branchEv = (branchCollectedIds.get(tb.id) ?? [])
           .map((id) => evMapNow.get(id))
           .filter((e): e is EvidenceRecord => Boolean(e));
 
-        const critiqueRes = await critiqueScoutTrackGaps({
-          scoutMember,
-          branchTitle: branch.topic,
-          subtopics: branch.subtopics,
-          researchQuestions: tb.researchQuestions ?? branch.subtopics,
-          mainThesis: plan.mainThesis,
-          evidence: branchEv,
-          roundNumber: round,
-          maxFollowUpQueries: modeProfile.followUpQueriesPerScout,
-          thinkingLevel: scoutThinking,
-          signal,
-        });
-
-        if (!critiqueRes) return;
-        const c = critiqueRes.critique;
-
-        appendConversation(scoutMember, {
-          role: 'assistant',
-          kind: 'thinking',
-          title: `Round ${round}/${modeProfile.scoutRounds} · Self-critique & gap analysis`,
-          model: critiqueRes.usedModel,
-          durationMs: critiqueRes.durationMs,
-          thinkingText: `${critiqueRes.thinkingText || c.thinkingSummary}\nAnswered: ${c.answeredQuestions.join('; ') || 'Partial'}\nGaps to dig deeper: ${c.remainingGaps.join('; ') || 'Verification & counter-evidence'}`,
-          text: `Identified ${c.remainingGaps.length} remaining gap${c.remainingGaps.length === 1 ? '' : 's'}; launching ${c.followUpWebQueries.length + (c.followUpAcademicQuery ? 1 : 0)} targeted Round ${round} queries.`,
-        });
-
-        c.followUpWebQueries.forEach((fq, fqIdx) => {
-          roundTasks.push({
-            id: `${tb.id}-r${round}-w${fqIdx + 1}`,
-            query: fq,
-            branchId: tb.id,
-            assignedScout: scoutMember.name,
-            maxResults: modeProfile.maxResultsPerQuery,
+        try {
+          const critiqueRes = await critiqueScoutTrackGaps({
+            scoutMember,
+            branchTitle: branch.topic,
+            subtopics: branch.subtopics,
+            researchQuestions: tb.researchQuestions ?? branch.subtopics,
+            mainThesis: plan.mainThesis,
+            evidence: branchEv,
+            roundNumber: round,
+            maxFollowUpQueries: modeProfile.followUpQueriesPerScout,
+            thinkingLevel: scoutThinking,
+            signal: waveSignal,
           });
-        });
 
-        if (c.followUpAcademicQuery) {
-          const engine = academicEngines[(idx + round) % academicEngines.length];
-          roundTasks.push({
-            id: `${tb.id}-r${round}-a1`,
-            query: c.followUpAcademicQuery,
-            branchId: tb.id,
-            assignedScout: scoutMember.name,
-            preferredProvider: engine,
-            maxResults: 5,
+          if (!critiqueRes) return;
+          const c = critiqueRes.critique;
+
+          appendConversation(scoutMember, {
+            role: 'assistant',
+            kind: 'thinking',
+            title: `Round ${round}/${modeProfile.scoutRounds} · Self-critique & gap analysis`,
+            model: critiqueRes.usedModel,
+            durationMs: critiqueRes.durationMs,
+            thinkingText: `${critiqueRes.thinkingText || c.thinkingSummary}\nAnswered: ${c.answeredQuestions.join('; ') || 'Partial'}\nGaps to dig deeper: ${c.remainingGaps.join('; ') || 'Verification & counter-evidence'}`,
+            text: `Identified ${c.remainingGaps.length} remaining gap${c.remainingGaps.length === 1 ? '' : 's'}; launching ${c.followUpWebQueries.length + (c.followUpAcademicQuery ? 1 : 0)} targeted Round ${round} queries.`,
           });
+
+          c.followUpWebQueries.forEach((fq, fqIdx) => {
+            roundTasks.push({
+              id: `${tb.id}-r${round}-w${fqIdx + 1}`,
+              query: fq,
+              branchId: tb.id,
+              assignedScout: scoutMember.name,
+              maxResults: modeProfile.maxResultsPerQuery,
+            });
+          });
+
+          if (c.followUpAcademicQuery) {
+            const engine = academicEngines[(idx + round) % academicEngines.length];
+            roundTasks.push({
+              id: `${tb.id}-r${round}-a1`,
+              query: c.followUpAcademicQuery,
+              branchId: tb.id,
+              assignedScout: scoutMember.name,
+              preferredProvider: engine,
+              maxResults: 5,
+            });
+          }
+        } catch (err) {
+          if (err instanceof BudgetExceededError) {
+            critiqueBudgetErr = err;
+          }
         }
-      }),
-    );
+      },
+    });
+    if (critiqueBudgetErr) throw critiqueBudgetErr;
 
     if (signal.aborted) {
       handleStopped();
@@ -584,8 +601,16 @@ export async function runScoutStage(
     );
   }
 
-  await Promise.all(
-    validBranches.map(async (branch, idx) => {
+  let briefBudgetErr: BudgetExceededError | null = null;
+  await executeBoundedWaves({
+    items: validBranches.map((branch, idx) => ({ branch, idx })),
+    getItemId: ({ idx }) => `${topicBranches[idx]?.id ?? `branch-${idx + 1}`}-brief`,
+    getInitialModel: ({ idx }) => scoutByBranchId.get(topicBranches[idx]?.id ?? '')?.model ?? model,
+    concurrency: 6,
+    timeoutMs: 32_000,
+    maxRetries: 1,
+    signal,
+    execute: async ({ item: { branch, idx }, signal: waveSignal }) => {
       const tb = topicBranches[idx];
       const scoutMember = scoutByBranchId.get(tb.id);
       const ids = branchCollectedIds.get(tb.id) ?? [];
@@ -605,19 +630,27 @@ export async function runScoutStage(
         )
         .join('\n');
 
-      const synthesized =
-        modeProfile.runScoutSynthesis && !signal.aborted
-          ? await synthesizeScoutTrackBrief({
-              scoutMember,
-              branchTitle: branch.topic,
-              subtopics: branch.subtopics,
-              researchQuestions: tb.researchQuestions,
-              mainThesis: plan.mainThesis,
-              evidence: branchEv,
-              thinkingLevel: scoutThinking,
-              signal,
-            })
-          : null;
+      let synthesized: Awaited<ReturnType<typeof synthesizeScoutTrackBrief>> = null;
+      if (modeProfile.runScoutSynthesis && !signal.aborted && !waveSignal.aborted) {
+        try {
+          synthesized = await synthesizeScoutTrackBrief({
+            scoutMember,
+            branchTitle: branch.topic,
+            subtopics: branch.subtopics,
+            researchQuestions: tb.researchQuestions,
+            mainThesis: plan.mainThesis,
+            evidence: branchEv,
+            thinkingLevel: scoutThinking,
+            signal: waveSignal,
+          });
+        } catch (err) {
+          if (err instanceof BudgetExceededError) {
+            briefBudgetErr = err;
+            return;
+          }
+          synthesized = null;
+        }
+      }
 
       if (synthesized) {
         metrics.scoutBriefsCount += 1;
@@ -702,8 +735,9 @@ export async function runScoutStage(
         citationCount: ids.length,
         durationMs: synthesized?.durationMs,
       });
-    }),
-  );
+    },
+  });
+  if (briefBudgetErr) throw briefBudgetErr;
 
   if (coordinator) {
     appendConversation(coordinator, {

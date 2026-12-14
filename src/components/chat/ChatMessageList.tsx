@@ -451,6 +451,20 @@ export const ChatMessageList = memo(function ChatMessageList({
 
                       <div className="pt-1 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-[11.5px]">
                         <div className="flex flex-wrap items-center gap-3.5">
+                          {msg.routingMeta && (
+                            <span
+                              data-testid={`chat-intent-badge-${msg.routingMeta.intent}`}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-desk border border-hairline font-mono text-[10px] text-ink-secondary"
+                            >
+                              {msg.routingMeta.intent === 'chat_qa'
+                                ? 'Chat Reply'
+                                : msg.routingMeta.intent === 'report_edit'
+                                  ? 'Report Updated'
+                                  : msg.routingMeta.intent === 'targeted_research_append'
+                                    ? `Targeted Research${msg.routingMeta.subAgentsUsed > 0 ? ` · ${msg.routingMeta.subAgentsUsed} agents` : ''}`
+                                    : `Deep Research${msg.routingMeta.partsCompleted > 1 ? ` · ${msg.routingMeta.partsCompleted} parts` : ''}${msg.routingMeta.subAgentsUsed > 0 ? ` · ${msg.routingMeta.subAgentsUsed} agents` : ''}`}
+                            </span>
+                          )}
                           {msg.reportUpdated && (
                             <>
                               <button

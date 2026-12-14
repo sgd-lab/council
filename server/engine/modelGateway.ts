@@ -34,6 +34,186 @@ import {
   toSdkThinkingLevel,
 } from './engineUtils';
 
+const DEFAULT_MODEL_TIMEOUT_MS = 90_000;
+const DEFAULT_SUBAGENT_TIMEOUT_MS = 45_000;
+const DEFAULT_TRANSIENT_RETRIES = 2;
+const DEFAULT_RETRY_BASE_DELAY_MS = 600;
+const MAX_RETRY_DELAY_MS = 8_000;
+
+export function parseJsonObjectSafely<
+  T extends object = Record<string, unknown>,
+>(rawText: string): T | null {
+  if (!rawText || typeof rawText !== 'string') return null;
+  const cleaned = rawText
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/```(?:json)?\s*([\s\S]*?)```/gi, '$1')
+    .trim();
+  if (!cleaned) return null;
+
+  const tryParse = (candidate: string): T | null => {
+    try {
+      const val = JSON.parse(candidate) as unknown;
+      return val && typeof val === 'object' && !Array.isArray(val) ? (val as T) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const direct = tryParse(cleaned);
+  if (direct) return direct;
+
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    const sliced = cleaned.slice(firstBrace, lastBrace + 1);
+    const extracted = tryParse(sliced);
+    if (extracted) return extracted;
+    const repaired = sliced.replace(/,\s*([}\]])/g, '$1');
+    const parsedRepaired = tryParse(repaired);
+    if (parsedRepaired) return parsedRepaired;
+  }
+
+  return null;
+}
+
+export function isTransientModelError(err: unknown): boolean {
+  if (err instanceof BudgetExceededError) return false;
+  if (err instanceof Error && err.name === 'AbortError') return false;
+  if (err instanceof Error && err.name === 'TimeoutError') return true;
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (
+    /(429|500|502|503|504|RESOURCE_EXHAUSTED|INTERNAL|UNAVAILABLE|DEADLINE_EXCEEDED|OVERLOADED|rate[ _-]?limit|too many requests|temporarily unavailable|timeout|timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed|network error)/i.test(
+      msg,
+    )
+  ) {
+    return true;
+  }
+  const classified = classifyModelError(err);
+  return classified.retryable;
+}
+
+function createAbortError(message = 'Model generation aborted.'): Error {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+function createTimeoutError(timeoutMs: number, label?: string): Error {
+  const err = new Error(
+    `${label ? `${label} ` : 'Model call '}timed out after ${timeoutMs}ms.`,
+  );
+  err.name = 'TimeoutError';
+  return err;
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  if (signal?.aborted) return Promise.reject(createAbortError());
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export async function runWithTimeoutGuard<T>(
+  fn: (attemptSignal: AbortSignal) => Promise<T>,
+  options: {
+    timeoutMs: number;
+    parentSignal?: AbortSignal;
+    label?: string;
+  },
+): Promise<T> {
+  const { timeoutMs, parentSignal, label } = options;
+  if (parentSignal?.aborted) {
+    throw createAbortError();
+  }
+  const boundedTimeoutMs = Math.max(50, timeoutMs);
+  const ctrl = new AbortController();
+  let timedOut = false;
+
+  const onParentAbort = () => {
+    ctrl.abort();
+  };
+  parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+      reject(createTimeoutError(boundedTimeoutMs, label));
+    }, boundedTimeoutMs);
+  });
+
+  try {
+    return await Promise.race([fn(ctrl.signal), timeoutPromise]);
+  } catch (err) {
+    if (timedOut) {
+      throw createTimeoutError(boundedTimeoutMs, label);
+    }
+    if (parentSignal?.aborted) {
+      throw createAbortError();
+    }
+    throw err;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    parentSignal?.removeEventListener('abort', onParentAbort);
+  }
+}
+
+export async function callWithTransientRetry<T>(
+  fn: (attempt: number, attemptSignal: AbortSignal) => Promise<T>,
+  options?: {
+    maxRetries?: number;
+    baseDelayMs?: number;
+    maxDelayMs?: number;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    label?: string;
+    isRetryable?: (err: unknown) => boolean;
+  },
+): Promise<T> {
+  const maxRetries = Math.max(0, Math.min(5, options?.maxRetries ?? DEFAULT_TRANSIENT_RETRIES));
+  const baseDelayMs = Math.max(10, options?.baseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS);
+  const maxDelayMs = Math.max(baseDelayMs, options?.maxDelayMs ?? MAX_RETRY_DELAY_MS);
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_MODEL_TIMEOUT_MS;
+  const signal = options?.signal;
+  const isRetryable = options?.isRetryable ?? isTransientModelError;
+
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
+    checkActiveBudgetBeforeLlmCall();
+    try {
+      return await runWithTimeoutGuard((attemptSignal) => fn(attempt, attemptSignal), {
+        timeoutMs,
+        parentSignal: signal,
+        label: options?.label,
+      });
+    } catch (err) {
+      if (err instanceof BudgetExceededError) throw err;
+      if (signal?.aborted) throw createAbortError();
+      lastErr = err;
+      if (attempt >= maxRetries || !isRetryable(err)) {
+        throw err;
+      }
+      const expDelay = Math.min(maxDelayMs, baseDelayMs * Math.pow(2, attempt));
+      const jitter = Math.floor(Math.random() * Math.min(250, Math.max(10, Math.round(expDelay * 0.25))));
+      await sleepWithAbort(expDelay + jitter, signal);
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Model generation failed.');
+}
+
 function extractThoughtsFromResponse(response: {
   candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
 }): string | undefined {
@@ -67,6 +247,9 @@ export interface ModelGenerationParams {
   isSubAgent?: boolean;
   agentName?: string;
   stage?: string;
+  timeoutMs?: number;
+  maxRetries?: number;
+  retryBaseDelayMs?: number;
 }
 
 export interface ModelGenerationResult {
@@ -99,7 +282,9 @@ export function stitchContinuationText(accumulated: string, continuation: string
     !/^[\s\n.,;:!?)\]]/.test(cleanCont) &&
     !accumulated.endsWith('-') &&
     !cleanCont.startsWith('-');
-  return needsSpace ? `${accumulated}${cleanCont.startsWith('#') ? '\n\n' : ''}${cleanCont}` : `${accumulated}${cleanCont}`;
+  return needsSpace
+    ? `${accumulated}${cleanCont.startsWith('#') ? '\n\n' : ''}${cleanCont}`
+    : `${accumulated}${cleanCont}`;
 }
 
 export async function callWithBoundedContinuation(
@@ -125,19 +310,29 @@ export async function callWithBoundedContinuation(
     checkActiveBudgetBeforeLlmCall();
     continuationsUsed += 1;
     const tailSnippet = combinedText.slice(-2400);
-    const contRes = await callModel({
-      ...params,
-      model: usedModel,
-      contents: `${params.contents}\n\n---\nPARTIAL DRAFT ALREADY GENERATED (stopped mid-output due to token limit). Continue seamlessly from the EXACT cutoff point below without repeating any earlier headings, tables, or sentences. If the cutoff happened mid-word or mid-sentence, finish that word/sentence directly and complete the remaining sections.\n\nTRAILING END OF ALREADY-GENERATED DRAFT:\n${tailSnippet}`,
-    });
-    totalDurationMs += contRes.durationMs;
-    if (contRes.thinkingText) thinkingParts.push(contRes.thinkingText);
-    const beforeLen = combinedText.length;
-    combinedText = stitchContinuationText(combinedText, contRes.text);
-    lastFinishReason = contRes.finishReason;
-    truncated = contRes.truncated;
-    if (combinedText.length <= beforeLen) {
-      break;
+    try {
+      const contRes = await callModel({
+        ...params,
+        model: usedModel,
+        contents: `${params.contents}\n\n---\nPARTIAL DRAFT ALREADY GENERATED (stopped mid-output due to token limit). Continue seamlessly from the EXACT cutoff point below without repeating any earlier headings, tables, or sentences. If the cutoff happened mid-word or mid-sentence, finish that word/sentence directly and complete the remaining sections.\n\nTRAILING END OF ALREADY-GENERATED DRAFT:\n${tailSnippet}`,
+      });
+      totalDurationMs += contRes.durationMs;
+      if (contRes.thinkingText) thinkingParts.push(contRes.thinkingText);
+      const beforeLen = combinedText.length;
+      combinedText = stitchContinuationText(combinedText, contRes.text);
+      lastFinishReason = contRes.finishReason;
+      truncated = contRes.truncated;
+      if (combinedText.length <= beforeLen) {
+        break;
+      }
+    } catch (err) {
+      if (err instanceof BudgetExceededError) throw err;
+      if (params.signal?.aborted) throw err;
+      if (combinedText.trim().length > 0) {
+        truncated = true;
+        break;
+      }
+      throw err;
     }
   }
 
@@ -159,6 +354,10 @@ export async function callGeminiWithThinkingFallback(
   checkActiveBudgetBeforeLlmCall();
   const startedAt = Date.now();
   const promptChars = (params.systemInstruction?.length ?? 0) + (params.contents?.length ?? 0);
+  const perCallTimeoutMs =
+    params.timeoutMs ?? (params.isSubAgent ? DEFAULT_SUBAGENT_TIMEOUT_MS : DEFAULT_MODEL_TIMEOUT_MS);
+  const perCandidateRetries = params.maxRetries ?? DEFAULT_TRANSIENT_RETRIES;
+  const retryBaseDelayMs = params.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
   const rawPolicy = getActiveModelPolicy();
   const activePolicy =
     params.isSubAgent && rawPolicy?.subAgentAllowedModelIds?.length
@@ -185,22 +384,30 @@ export async function callGeminiWithThinkingFallback(
     let lastErr: unknown;
     for (const candidate of candidates) {
       if (params.signal?.aborted) {
-        const abortErr = new Error('Model generation aborted.');
-        abortErr.name = 'AbortError';
-        throw abortErr;
+        throw createAbortError();
       }
       checkActiveBudgetBeforeLlmCall();
       try {
         if (isNonGeminiModelId(candidate)) {
-          const res = await callUniversalNonGeminiCompletion({
-            model: candidate,
-            contents: params.contents,
-            systemInstruction: params.systemInstruction,
-            thinkingLevel: params.thinkingLevel,
-            jsonMode: params.responseMimeType === 'application/json',
-            maxOutputTokens: params.maxOutputTokens,
-            signal: params.signal,
-          });
+          const res = await callWithTransientRetry(
+            (_attempt, attemptSignal) =>
+              callUniversalNonGeminiCompletion({
+                model: candidate,
+                contents: params.contents,
+                systemInstruction: params.systemInstruction,
+                thinkingLevel: params.thinkingLevel,
+                jsonMode: params.responseMimeType === 'application/json',
+                maxOutputTokens: params.maxOutputTokens,
+                signal: attemptSignal,
+              }),
+            {
+              maxRetries: perCandidateRetries,
+              baseDelayMs: retryBaseDelayMs,
+              timeoutMs: perCallTimeoutMs,
+              signal: params.signal,
+              label: `Model ${candidate}`,
+            },
+          );
           recordActiveLlmTelemetry({
             model: res.usedModel,
             agentName: params.agentName,
@@ -230,17 +437,27 @@ export async function callGeminiWithThinkingFallback(
           String(params.thinkingLevel).toUpperCase() === 'AUTO'
             ? undefined
             : toSdkThinkingLevel(normalizeThinkingLevel(candidate, params.thinkingLevel));
-        const resp = await ai.models.generateContent({
-          model: candidate,
-          contents: params.contents,
-          config: {
-            systemInstruction: params.systemInstruction,
-            ...(sdkLvl ? { thinkingConfig: { thinkingLevel: sdkLvl } } : {}),
-            ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
-            ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
-            ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
+        const resp = await callWithTransientRetry(
+          () =>
+            ai.models.generateContent({
+              model: candidate,
+              contents: params.contents,
+              config: {
+                systemInstruction: params.systemInstruction,
+                ...(sdkLvl ? { thinkingConfig: { thinkingLevel: sdkLvl } } : {}),
+                ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
+                ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
+                ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
+              },
+            }),
+          {
+            maxRetries: perCandidateRetries,
+            baseDelayMs: retryBaseDelayMs,
+            timeoutMs: perCallTimeoutMs,
+            signal: params.signal,
+            label: `Gemini ${candidate}`,
           },
-        });
+        );
         const finishReason = extractGeminiFinishReason(resp);
         const text = (resp.text ?? '').trim();
         const truncated = isTruncatedFinishReason(finishReason);
@@ -265,12 +482,13 @@ export async function callGeminiWithThinkingFallback(
         };
       } catch (err) {
         if (err instanceof BudgetExceededError) throw err;
+        if (params.signal?.aborted) throw createAbortError();
         lastErr = err;
         const classified = classifyModelError(err);
         if (classified.quarantineMs > 0) {
           quarantineModel(candidate, classified.reason, classified.quarantineMs, classified.kind);
         }
-        if (!classified.retryable) throw err;
+        if (!classified.retryable && !isTransientModelError(err)) throw err;
       }
     }
     throw lastErr instanceof Error ? lastErr : new Error('Model generation failed.');
@@ -279,7 +497,9 @@ export async function callGeminiWithThinkingFallback(
   const ai = getGeminiClient();
   const isAutoThinking = String(params.thinkingLevel ?? 'AUTO').trim().toUpperCase() === 'AUTO';
   const buildConfig = (modelId: string, lvl: ThinkingLevelOption, includeThoughts: boolean) => {
-    const sdkLevel = isAutoThinking ? undefined : toSdkThinkingLevel(normalizeThinkingLevel(modelId, lvl));
+    const sdkLevel = isAutoThinking
+      ? undefined
+      : toSdkThinkingLevel(normalizeThinkingLevel(modelId, lvl));
     return {
       systemInstruction: params.systemInstruction,
       ...(sdkLevel
@@ -304,34 +524,49 @@ export async function callGeminiWithThinkingFallback(
   let lastErr: unknown;
   for (let i = 0; i < candidates.length; i += 1) {
     if (params.signal?.aborted) {
-      const abortErr = new Error('Model generation aborted.');
-      abortErr.name = 'AbortError';
-      throw abortErr;
+      throw createAbortError();
     }
     checkActiveBudgetBeforeLlmCall();
     const candidate = candidates[i];
     const supportsThoughtStream = !isAutoThinking && /^gemini-(3|4)/i.test(candidate);
     await llmRateScheduler.acquireSlot('gemini', { signal: params.signal, maxWaitMs: 30_000 });
     try {
-      let resp;
-      try {
-        resp = await ai.models.generateContent({
-          model: candidate,
-          contents: params.contents,
-          config: buildConfig(candidate, params.thinkingLevel, supportsThoughtStream),
-        });
-      } catch (thoughtErr) {
-        const msg = thoughtErr instanceof Error ? thoughtErr.message : String(thoughtErr);
-        if (supportsThoughtStream && /includeThoughts|thinkingConfig|400|INVALID_ARGUMENT/i.test(msg)) {
-          resp = await ai.models.generateContent({
-            model: candidate,
-            contents: params.contents,
-            config: buildConfig(candidate, params.thinkingLevel, false),
-          });
-        } else {
-          throw thoughtErr;
-        }
-      }
+      const resp = await callWithTransientRetry(
+        async () => {
+          try {
+            return await ai.models.generateContent({
+              model: candidate,
+              contents: params.contents,
+              config: buildConfig(candidate, params.thinkingLevel, supportsThoughtStream),
+            });
+          } catch (thoughtErr) {
+            const msg = thoughtErr instanceof Error ? thoughtErr.message : String(thoughtErr);
+            if (
+              supportsThoughtStream &&
+              /includeThoughts|thinkingConfig|400|INVALID_ARGUMENT/i.test(msg)
+            ) {
+              return await ai.models.generateContent({
+                model: candidate,
+                contents: params.contents,
+                config: buildConfig(candidate, params.thinkingLevel, false),
+              });
+            }
+            throw thoughtErr;
+          }
+        },
+        {
+          maxRetries: perCandidateRetries,
+          baseDelayMs: retryBaseDelayMs,
+          timeoutMs: perCallTimeoutMs,
+          signal: params.signal,
+          label: `Gemini ${candidate}`,
+          isRetryable: (err) => {
+            const msg = err instanceof Error ? err.message : String(err ?? '');
+            if (isDailyQuotaErrorMessage(msg)) return false;
+            return isTransientModelError(err);
+          },
+        },
+      );
       const thinkingText = extractThoughtsFromResponse(
         resp as unknown as {
           candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
@@ -367,6 +602,7 @@ export async function callGeminiWithThinkingFallback(
       };
     } catch (err) {
       if (err instanceof BudgetExceededError) throw err;
+      if (params.signal?.aborted) throw createAbortError();
       lastErr = err;
       const msg = err instanceof Error ? err.message : String(err);
       llmRateScheduler.recordOutcome('gemini', Date.now() - startedAt, msg);
@@ -376,7 +612,10 @@ export async function callGeminiWithThinkingFallback(
         llmRateScheduler.markRateLimited('gemini', 20_000);
       }
       if (
-        /(403|429|404|PERMISSION_DENIED|RESOURCE_EXHAUSTED|NOT_FOUND|quota|billing)/i.test(msg)
+        /(403|429|404|500|502|503|504|PERMISSION_DENIED|RESOURCE_EXHAUSTED|NOT_FOUND|INTERNAL|UNAVAILABLE|DEADLINE_EXCEEDED|quota|billing|timeout|timed out|ECONNRESET|ETIMEDOUT|fetch failed)/i.test(
+          msg,
+        ) ||
+        isTransientModelError(err)
       ) {
         continue;
       }
@@ -413,17 +652,30 @@ export async function callGeminiWithThinkingFallback(
   }
 
   for (const fallbackId of crossCandidates) {
+    if (params.signal?.aborted) {
+      throw createAbortError();
+    }
     checkActiveBudgetBeforeLlmCall();
     try {
-      const res = await callUniversalNonGeminiCompletion({
-        model: fallbackId,
-        contents: params.contents,
-        systemInstruction: params.systemInstruction,
-        thinkingLevel: params.thinkingLevel,
-        jsonMode: params.responseMimeType === 'application/json',
-        maxOutputTokens: params.maxOutputTokens,
-        signal: params.signal,
-      });
+      const res = await callWithTransientRetry(
+        (_attempt, attemptSignal) =>
+          callUniversalNonGeminiCompletion({
+            model: fallbackId,
+            contents: params.contents,
+            systemInstruction: params.systemInstruction,
+            thinkingLevel: params.thinkingLevel,
+            jsonMode: params.responseMimeType === 'application/json',
+            maxOutputTokens: params.maxOutputTokens,
+            signal: attemptSignal,
+          }),
+        {
+          maxRetries: perCandidateRetries,
+          baseDelayMs: retryBaseDelayMs,
+          timeoutMs: perCallTimeoutMs,
+          signal: params.signal,
+          label: `Fallback ${fallbackId}`,
+        },
+      );
       recordActiveLlmTelemetry({
         model: res.usedModel,
         agentName: params.agentName,
@@ -445,6 +697,7 @@ export async function callGeminiWithThinkingFallback(
       };
     } catch (err) {
       if (err instanceof BudgetExceededError) throw err;
+      if (params.signal?.aborted) throw createAbortError();
       lastErr = err;
     }
   }

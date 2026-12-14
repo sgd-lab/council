@@ -10,8 +10,12 @@ import {
   extractEvidenceMatrixWithLLM,
   runStormPeerReviewWithLLM,
 } from '../../scholarlyPipeline';
+import { BudgetExceededError } from '../../costLedger';
 import { extractHostname } from '../engineUtils';
-import { callGeminiWithThinkingFallback } from '../modelGateway';
+import {
+  callGeminiWithThinkingFallback,
+  parseJsonObjectSafely,
+} from '../modelGateway';
 import {
   runDeepReadPool,
   type GapFillCheckOutput,
@@ -108,7 +112,9 @@ export async function runCritiqueAndMatrixStage(
         );
         saveCouncilSession(session);
       }
-    } catch {} finally {
+    } catch (err) {
+      if (err instanceof BudgetExceededError) throw err;
+    } finally {
       if (coordinator) coordinator.state = 'waiting';
     }
   }
@@ -149,9 +155,14 @@ export async function runCritiqueAndMatrixStage(
       });
 
       if (!signal.aborted) {
-        const gapParsed = JSON.parse(gapRes.text) as GapFillCheckOutput;
-        const rawGapQueries = (gapParsed.verificationQueries ?? [])
-          .map((q) => q.trim())
+        const gapParsed =
+          parseJsonObjectSafely<GapFillCheckOutput>(gapRes.text) ?? {
+            needsGapFill: false,
+            gapSummary: 'Coverage check completed with fallback defaults.',
+            verificationQueries: [],
+          };
+        const rawGapQueries = (Array.isArray(gapParsed.verificationQueries) ? gapParsed.verificationQueries : [])
+          .map((q) => String(q).trim())
           .filter((q) => q.length > 6);
         const mergedGapSet = new Set<string>();
         const gapQueries: string[] = [];
@@ -261,7 +272,9 @@ export async function runCritiqueAndMatrixStage(
           }
         }
       }
-    } catch {} finally {
+    } catch (err) {
+      if (err instanceof BudgetExceededError) throw err;
+    } finally {
       if (coordinator) coordinator.state = 'waiting';
     }
   }
@@ -291,7 +304,8 @@ export async function runCritiqueAndMatrixStage(
           });
         }
         saveCouncilSession(session);
-      } catch {
+      } catch (err) {
+        if (err instanceof BudgetExceededError) throw err;
         session.extractionMatrix = buildFallbackExtractionMatrix(session.evidence);
       }
     } else {

@@ -74,7 +74,28 @@ import {
   updateLiveActivity,
 } from './engine/narratorAndActivity';
 import { runMemberTurnWithDeps } from './engine/memberTools';
-import { executeChatResearchPipeline } from './engine/chatResearchPipeline';
+import {
+  executeChatResearchPipeline,
+  type ChatResearchPipelineOptions,
+} from './engine/chatResearchPipeline';
+import {
+  classifyChatIntent,
+  normalizeChatRoutingMode,
+  type ChatMessageRoutingMeta,
+  type ChatRouteIntent,
+  type ChatRoutingMode,
+  type ClassifiedChatIntent,
+} from './engine/chatIntentRouter';
+import {
+  applySurgicalSectionUpdate,
+  attachRoutingMeta,
+  handleChatQa,
+  handleReportEdit,
+  handleTargetedResearchAppend,
+  validateAndNormalizeVisualBlock,
+  type ChatMessageWithRoutingMeta,
+  type ReportUpdateDeps,
+} from './engine/reportUpdateHandler';
 import {
   addSessionMatrixCustomColumn as addSessionMatrixCustomColumnImpl,
   callCouncilStructuredModel,
@@ -97,6 +118,19 @@ export {
   exportManuscriptMarkdown,
   exportSessionScholarly,
   callCouncilStructuredModel,
+  classifyChatIntent,
+  normalizeChatRoutingMode,
+  applySurgicalSectionUpdate,
+  validateAndNormalizeVisualBlock,
+  handleChatQa,
+  handleReportEdit,
+  handleTargetedResearchAppend,
+  type ChatMessageRoutingMeta,
+  type ChatRouteIntent,
+  type ChatRoutingMode,
+  type ClassifiedChatIntent,
+  type ChatMessageWithRoutingMeta,
+  type ReportUpdateDeps,
 };
 export {
   parseAndEnsureResearchPlan,
@@ -1046,6 +1080,7 @@ function launchPipelineAsync(
   researchMode: ResearchMode,
   isFollowUp: boolean,
   scopedDocIds?: string[],
+  pipelineOptions?: ChatResearchPipelineOptions,
 ): void {
   abortActiveRun(session.id);
   const controller = new AbortController();
@@ -1055,8 +1090,8 @@ function launchPipelineAsync(
     runWithModelPolicy(session.modelPolicy, () =>
       runWithTelemetryContext(
         { session, agentName: 'coordinator', stage: 'research' },
-        () =>
-          executeChatResearchPipeline(
+        async () => {
+          await executeChatResearchPipeline(
             session,
             prompt,
             assistantMsgId,
@@ -1072,10 +1107,127 @@ function launchPipelineAsync(
               activeRunControllers,
             },
             scopedDocIds,
-          ),
+            pipelineOptions,
+          );
+          const msg = session.chat.find((m) => m.id === assistantMsgId) as
+            | ChatMessageWithRoutingMeta
+            | undefined;
+          if (msg && !msg.routingMeta) {
+            const subAgentsUsed = Math.max(
+              pipelineOptions?.subAgentCount ?? 0,
+              session.members.filter(
+                (m) => m.state !== 'killed' && !isSystemObserver(m.name) && m.role !== 'coordinator',
+              ).length,
+            );
+            const partsCompleted = Math.max(
+              1,
+              msg.researchStats?.chaptersDrafted ?? session.sections.length ?? 1,
+            );
+            attachRoutingMeta(msg, {
+              intent: pipelineOptions?.targetedResearchMode
+                ? 'targeted_research_append'
+                : 'full_deep_research',
+              updatedReport: Boolean(msg.reportUpdated || session.report.markdown.trim().length > 0),
+              subAgentsUsed,
+              partsCompleted: msg.stage === 'done' ? partsCompleted : 0,
+            });
+            broadcastSession(session, { immediate: true });
+          }
+        },
       ),
     ).catch((err) => console.error('Chat research pipeline error:', err));
   }, 40);
+}
+
+function launchChatIntentAsync(
+  session: CouncilSession,
+  prompt: string,
+  assistantMsgId: string,
+  model: string,
+  thinkingLevel: ThinkingLevelOption,
+  classification: ClassifiedChatIntent,
+  depsOverride?: ReportUpdateDeps,
+): void {
+  abortActiveRun(session.id);
+  const controller = new AbortController();
+  activeRunControllers.set(session.id, controller);
+
+  const deps: ReportUpdateDeps = {
+    broadcastSession,
+    getModelCatalog,
+    ...depsOverride,
+  };
+
+  setTimeout(() => {
+    runWithModelPolicy(session.modelPolicy, () =>
+      runWithTelemetryContext(
+        { session, agentName: 'coordinator', stage: classification.intent },
+        async () => {
+          try {
+            if (classification.intent === 'chat_qa') {
+              await handleChatQa({
+                session,
+                prompt,
+                assistantMsgId,
+                model,
+                thinkingLevel,
+                classification,
+                signal: controller.signal,
+                deps,
+              });
+            } else if (classification.intent === 'report_edit') {
+              await handleReportEdit({
+                session,
+                prompt,
+                assistantMsgId,
+                model,
+                thinkingLevel,
+                classification,
+                signal: controller.signal,
+                deps,
+              });
+            } else if (classification.intent === 'targeted_research_append') {
+              await handleTargetedResearchAppend({
+                session,
+                prompt,
+                assistantMsgId,
+                model,
+                thinkingLevel,
+                classification,
+                signal: controller.signal,
+                deps,
+              });
+            }
+          } finally {
+            if (activeRunControllers.get(session.id) === controller) {
+              activeRunControllers.delete(session.id);
+            }
+          }
+        },
+      ),
+    ).catch((err) => console.error('Chat intent handler error:', err));
+  }, 20);
+}
+
+function getInitialStatusTextForIntent(
+  classification: ClassifiedChatIntent,
+  selectedMode: ResearchMode,
+  isFollowUp: boolean,
+): string {
+  if (classification.intent === 'chat_qa') {
+    return 'Council Chair is replying...';
+  }
+  if (classification.intent === 'report_edit') {
+    return 'Chief Editor is applying your update to the report...';
+  }
+  if (classification.intent === 'targeted_research_append') {
+    return classification.targetedKind === 'recheck_verify'
+      ? 'Dispatching focused verification scouts to recheck and update the target section...'
+      : 'Dispatching focused research scouts to investigate and append the new section...';
+  }
+  return isFollowUp
+    ? `${getResearchModeProfile(selectedMode).label} mode · Council Chair is analyzing your research directive and dispatching sub-agents...`
+    : `${getResearchModeProfile(selectedMode).label} mode · Council Chair is structuring research tracks and anchoring your thesis...`;
 }
 
 export function startChatResearchCouncil(params: {
@@ -1086,6 +1238,10 @@ export function startChatResearchCouncil(params: {
   researchMode?: ResearchMode;
   modelPolicy?: SessionModelPolicy;
   scopedDocIds?: string[];
+  chatMode?: ChatRoutingMode;
+  subAgentCount?: number;
+  pinnedModel?: string;
+  depsOverride?: ReportUpdateDeps;
 }): CouncilSession {
   const prompt = params.prompt.trim();
   if (!prompt) {
@@ -1096,8 +1252,18 @@ export function startChatResearchCouncil(params: {
   const selectedModel = params.model && catalogIds.has(params.model) ? params.model : DEFAULT_MODEL;
   const selectedThinking = normalizeThinkingLevel(selectedModel, params.thinkingLevel);
   const selectedMode = normalizeResearchMode(params.researchMode);
+  const chatMode = normalizeChatRoutingMode(params.chatMode);
 
-  const initialTitle = deriveCleanTopicTitle(prompt);
+  const classification = classifyChatIntent({
+    prompt,
+    hasExistingReport: false,
+    explicitMode: chatMode,
+    subAgentCount: params.subAgentCount,
+    pinnedModel: params.pinnedModel,
+  });
+
+  const initialTitle =
+    classification.intent === 'chat_qa' ? 'New Council Chat' : deriveCleanTopicTitle(prompt);
   const session = createCouncilSession({
     title: initialTitle,
     researchBrief: prompt,
@@ -1117,7 +1283,7 @@ export function startChatResearchCouncil(params: {
   }
 
   const ts = nowIso();
-  const userMsg: ChatMessage = {
+  const userMsg: ChatMessageWithRoutingMeta = {
     id: uid('chat'),
     role: 'user',
     text: prompt,
@@ -1125,16 +1291,24 @@ export function startChatResearchCouncil(params: {
     model: selectedModel,
     thinkingLevel: selectedThinking,
     researchMode: selectedMode,
+    chatMode,
   };
-  const assistantMsg: ChatMessage = {
+  const assistantMsg: ChatMessageWithRoutingMeta = {
     id: uid('chat'),
     role: 'assistant',
-    text: `${getResearchModeProfile(selectedMode).label} mode · Council Chair is structuring research tracks and anchoring your thesis...`,
+    text: getInitialStatusTextForIntent(classification, selectedMode, false),
     timestamp: ts,
     model: selectedModel,
     thinkingLevel: selectedThinking,
     researchMode: selectedMode,
     stage: 'planning',
+    reportUpdated: false,
+    routingMeta: {
+      intent: classification.intent,
+      updatedReport: false,
+      subAgentsUsed: 0,
+      partsCompleted: 0,
+    },
   };
 
   session.chat.push(userMsg, assistantMsg);
@@ -1150,6 +1324,19 @@ export function startChatResearchCouncil(params: {
     sessionScopedDocIdsMap.set(session.id, effectiveScopedIds);
   }
 
+  if (classification.intent === 'chat_qa') {
+    launchChatIntentAsync(
+      session,
+      prompt,
+      assistantMsg.id,
+      selectedModel,
+      selectedThinking,
+      classification,
+      params.depsOverride,
+    );
+    return session;
+  }
+
   launchPipelineAsync(
     session,
     prompt,
@@ -1159,6 +1346,11 @@ export function startChatResearchCouncil(params: {
     selectedMode,
     false,
     effectiveScopedIds,
+    {
+      targetedResearchMode: false,
+      subAgentCount: classification.requestedSubAgentCount ?? params.subAgentCount,
+      pinnedModel: classification.requestedPinnedModel ?? params.pinnedModel,
+    },
   );
   return session;
 }
@@ -1172,6 +1364,10 @@ export function continueChatResearch(
     providerMode?: ProviderRoutingMode;
     researchMode?: ResearchMode;
     scopedDocIds?: string[];
+    chatMode?: ChatRoutingMode;
+    subAgentCount?: number;
+    pinnedModel?: string;
+    depsOverride?: ReportUpdateDeps;
   },
 ): CouncilSession {
   const prompt = params.prompt.trim();
@@ -1186,6 +1382,17 @@ export function continueChatResearch(
     params.thinkingLevel ?? session.defaultThinkingLevel,
   );
   const selectedMode = normalizeResearchMode(params.researchMode ?? session.researchMode);
+  const chatMode = normalizeChatRoutingMode(params.chatMode);
+  const hasExistingReport = session.report.markdown.trim().length > 80;
+
+  const classification = classifyChatIntent({
+    prompt,
+    hasExistingReport,
+    explicitMode: chatMode,
+    messageHistory: session.chat.map((m) => ({ role: m.role, text: m.text })),
+    subAgentCount: params.subAgentCount,
+    pinnedModel: params.pinnedModel,
+  });
 
   session.defaultModel = selectedModel;
   session.defaultThinkingLevel = selectedThinking;
@@ -1200,7 +1407,7 @@ export function continueChatResearch(
   session.orchestrationStage = 'planning';
 
   const ts = nowIso();
-  const userMsg: ChatMessage = {
+  const userMsg: ChatMessageWithRoutingMeta = {
     id: uid('chat'),
     role: 'user',
     text: prompt,
@@ -1208,16 +1415,24 @@ export function continueChatResearch(
     model: selectedModel,
     thinkingLevel: selectedThinking,
     researchMode: selectedMode,
+    chatMode,
   };
-  const assistantMsg: ChatMessage = {
+  const assistantMsg: ChatMessageWithRoutingMeta = {
     id: uid('chat'),
     role: 'assistant',
-    text: `${getResearchModeProfile(selectedMode).label} mode · Council Chair is analyzing your follow-up instruction and dispatching scouts...`,
+    text: getInitialStatusTextForIntent(classification, selectedMode, true),
     timestamp: ts,
     model: selectedModel,
     thinkingLevel: selectedThinking,
     researchMode: selectedMode,
     stage: 'planning',
+    reportUpdated: false,
+    routingMeta: {
+      intent: classification.intent,
+      updatedReport: false,
+      subAgentsUsed: 0,
+      partsCompleted: 0,
+    },
   };
 
   session.chat.push(userMsg, assistantMsg);
@@ -1231,6 +1446,23 @@ export function continueChatResearch(
     setSessionScopedDocIds(session.id, params.scopedDocIds);
   }
 
+  if (
+    classification.intent === 'chat_qa' ||
+    classification.intent === 'report_edit' ||
+    classification.intent === 'targeted_research_append'
+  ) {
+    launchChatIntentAsync(
+      session,
+      prompt,
+      assistantMsg.id,
+      selectedModel,
+      selectedThinking,
+      classification,
+      params.depsOverride,
+    );
+    return session;
+  }
+
   launchPipelineAsync(
     session,
     prompt,
@@ -1240,6 +1472,11 @@ export function continueChatResearch(
     selectedMode,
     true,
     effectiveScopedIds,
+    {
+      targetedResearchMode: false,
+      subAgentCount: classification.requestedSubAgentCount ?? params.subAgentCount,
+      pinnedModel: classification.requestedPinnedModel ?? params.pinnedModel,
+    },
   );
   return session;
 }

@@ -1,5 +1,6 @@
 import { deriveCleanTopicTitle } from '../../src/council/protocol';
 import { stripModelDirectivesFromPrompt } from '../../src/council/intentRouter';
+import { parseJsonObjectSafely } from './modelGateway';
 
 export interface ResearchPlanSchemaOutput {
   reportTitle: string;
@@ -41,9 +42,86 @@ function slugifyTrackTopic(raw: string, fallbackIndex: number): string {
 }
 
 function toTitleCaseClause(raw: string): string {
-  const trimmed = raw.replace(/^[\s:;,\-–—]+|[\s.,;!?]+$/g, '').trim();
+  const trimmed = raw
+    .replace(/^\s*(?:\d+[.)]\s*|[-*•]\s*|part\s+\d+[:.\-\s]*)/i, '')
+    .replace(/^[\s:;,\-–—]+|[\s.,;!?]+$/g, '')
+    .trim();
   if (!trimmed) return '';
   return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+}
+
+export function extractTopicClausesFromPrompt(cleanPrompt: string): {
+  subjectPrefix: string;
+  clauses: string[];
+} {
+  const trimmed = cleanPrompt.trim();
+  if (!trimmed) return { subjectPrefix: '', clauses: [] };
+
+  const numberedMatches = trimmed
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter((line) => /^(?:\d+[.)]\s+|[-*•]\s+|part\s+\d+[:.\-\s]+)/i.test(line));
+
+  if (numberedMatches.length >= 2) {
+    const firstLine = trimmed.split(/\n+/)[0]?.trim() ?? '';
+    const subjectPrefix = /^(?:\d+[.)]\s+|[-*•]\s+|part\s+\d+[:.\-\s]+)/i.test(firstLine)
+      ? ''
+      : firstLine.replace(/[:;]+$/, '').trim();
+    const clauses = numberedMatches
+      .map((line) => toTitleCaseClause(line))
+      .filter((c) => c.length >= 4);
+    if (clauses.length >= 2) {
+      return { subjectPrefix, clauses };
+    }
+  }
+
+  const inlineNumbered = trimmed.split(/(?:^|\s)\(\d+\)\s+|\s+\d+[.)]\s+/).map((p) => p.trim()).filter(Boolean);
+  if (inlineNumbered.length >= 3) {
+    const subjectPrefix = inlineNumbered[0].replace(/[:;]+$/, '').trim();
+    const clauses = inlineNumbered
+      .slice(1)
+      .map((c) => toTitleCaseClause(c))
+      .filter((c) => c.length >= 4);
+    if (clauses.length >= 2) {
+      return { subjectPrefix, clauses };
+    }
+  }
+
+  const colonIdx = trimmed.indexOf(':');
+  if (colonIdx > 8 && colonIdx < trimmed.length - 10) {
+    const subjectPrefix = trimmed
+      .slice(0, colonIdx)
+      .replace(/^(analyze|investigate|research|evaluate|compare|examine|study|assess|review|explore)\s+/i, '')
+      .trim();
+    const afterColon = trimmed.slice(colonIdx + 1).trim();
+    const clauses = afterColon
+      .split(/;\s*|\n+|,\s*(?:and\s+)?|\s+and\s+(?=[A-Z0-9])/i)
+      .map((c) => toTitleCaseClause(c))
+      .filter((c) => c.length >= 4 && c.split(/\s+/).length <= 24);
+    if (clauses.length >= 2) {
+      return { subjectPrefix, clauses };
+    }
+  }
+
+  const semicolonParts = trimmed
+    .replace(/^(analyze|investigate|research|evaluate|compare|examine|study|assess|review|explore)\s+/i, '')
+    .split(/;\s*|\n+/)
+    .map((c) => toTitleCaseClause(c))
+    .filter((c) => c.length >= 5 && c.split(/\s+/).length <= 24);
+  if (semicolonParts.length >= 2) {
+    return { subjectPrefix: '', clauses: semicolonParts };
+  }
+
+  const commaParts = trimmed
+    .replace(/^(analyze|investigate|research|evaluate|compare|examine|study|assess|review|explore)\s+/i, '')
+    .split(/,\s*(?:and\s+)?/i)
+    .map((c) => toTitleCaseClause(c))
+    .filter((c) => c.length >= 5 && c.split(/\s+/).length <= 20);
+  if (commaParts.length >= 2) {
+    return { subjectPrefix: '', clauses: commaParts };
+  }
+
+  return { subjectPrefix: '', clauses: [] };
 }
 
 function buildDeterministicFallbackBranches(
@@ -52,33 +130,8 @@ function buildDeterministicFallbackBranches(
   maxTracks: number,
   questionsPerTrack: number,
 ): ResearchPlanSchemaOutput['branches'] {
-  const targetCount = Math.max(2, Math.min(maxTracks, 4));
-  let subjectPrefix = cleanTopic;
-  let clauseCandidates: string[] = [];
-
-  const colonIdx = cleanPrompt.indexOf(':');
-  if (colonIdx > 8 && colonIdx < cleanPrompt.length - 10) {
-    subjectPrefix = cleanPrompt
-      .slice(0, colonIdx)
-      .replace(/^(analyze|investigate|research|evaluate|compare|examine|study|assess|review|explore)\s+/i, '')
-      .trim();
-    const afterColon = cleanPrompt.slice(colonIdx + 1).trim();
-    clauseCandidates = afterColon
-      .split(/;|,\s*(?:and\s+)?|\s+and\s+/i)
-      .map((c) => toTitleCaseClause(c))
-      .filter((c) => c.length >= 4 && c.split(/\s+/).length <= 12);
-  }
-
-  if (clauseCandidates.length < 2) {
-    const commaParts = cleanPrompt
-      .replace(/^(analyze|investigate|research|evaluate|compare|examine|study|assess|review|explore)\s+/i, '')
-      .split(/;|,\s*(?:and\s+)?/i)
-      .map((c) => toTitleCaseClause(c))
-      .filter((c) => c.length >= 5 && c.split(/\s+/).length <= 12);
-    if (commaParts.length >= 2) {
-      clauseCandidates = commaParts;
-    }
-  }
+  const targetCount = Math.max(1, Math.min(maxTracks, 24));
+  const { subjectPrefix, clauses: clauseCandidates } = extractTopicClausesFromPrompt(cleanPrompt);
 
   if (clauseCandidates.length >= 2) {
     const coreSubject = subjectPrefix.length >= 6 ? subjectPrefix.slice(0, 80) : cleanTopic;
@@ -164,32 +217,9 @@ export function parseAndEnsureResearchPlan(
 ): ResearchPlanSchemaOutput {
   const cleanPrompt = stripModelDirectivesFromPrompt(userPrompt) || userPrompt.trim();
   const cleanTopic = deriveCleanTopicTitle(cleanPrompt);
+  const effectiveMaxTracks = Math.max(1, maxTracks);
 
-  let parsedObj: Record<string, unknown> | null = null;
-  const cleanedRaw = rawText
-    .replace(/<think>[\s\S]*?<\/think>/gi, '')
-    .replace(/```(?:json)?\s*([\s\S]*?)```/gi, '$1')
-    .trim();
-
-  const tryParseJson = (candidate: string): Record<string, unknown> | null => {
-    try {
-      const val = JSON.parse(candidate) as unknown;
-      return val && typeof val === 'object' && !Array.isArray(val)
-        ? (val as Record<string, unknown>)
-        : null;
-    } catch {
-      return null;
-    }
-  };
-
-  parsedObj = tryParseJson(cleanedRaw);
-  if (!parsedObj) {
-    const firstBrace = cleanedRaw.indexOf('{');
-    const lastBrace = cleanedRaw.lastIndexOf('}');
-    if (firstBrace >= 0 && lastBrace > firstBrace) {
-      parsedObj = tryParseJson(cleanedRaw.slice(firstBrace, lastBrace + 1));
-    }
-  }
+  const parsedObj = parseJsonObjectSafely<Record<string, unknown>>(rawText);
 
   const root =
     parsedObj &&
@@ -302,10 +332,16 @@ export function parseAndEnsureResearchPlan(
     });
   }
 
+  const minAcceptedBranches = effectiveMaxTracks === 1 ? 1 : 2;
   const finalBranches =
-    normalizedBranches.length >= 2
-      ? normalizedBranches.slice(0, maxTracks)
-      : buildDeterministicFallbackBranches(cleanPrompt, cleanTopic, maxTracks, questionsPerTrack);
+    normalizedBranches.length >= minAcceptedBranches
+      ? normalizedBranches.slice(0, effectiveMaxTracks)
+      : buildDeterministicFallbackBranches(
+          cleanPrompt,
+          cleanTopic,
+          effectiveMaxTracks,
+          questionsPerTrack,
+        );
 
   return {
     reportTitle: rawReportTitle.trim().length >= 4 ? rawReportTitle.trim() : cleanTopic,

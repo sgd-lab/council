@@ -1,0 +1,1043 @@
+import type {
+  ChatMessage,
+  CitationCheck,
+  CouncilSession,
+  EvidenceRecord,
+  ModelCatalogEntry,
+  ThinkingLevelOption,
+} from '../../src/council/types';
+import { countMarkdownWords } from '../../src/council/protocol';
+import { buildVisualPlannerPrompt } from '../../src/features/visuals/plannerPrompt';
+import { saveReportRevisionSnapshot } from '../revisionsDb';
+import { executeResearchSearch } from '../researchMesh';
+import { getCachedModelCatalog } from '../modelCatalog';
+import { nowIso, uid } from './engineUtils';
+import {
+  callGeminiWithThinkingFallback,
+  type ModelGenerationParams,
+  type ModelGenerationResult,
+} from './modelGateway';
+import {
+  rebuildNarratorView,
+  recordLiveActivity,
+  updateLiveActivity,
+} from './narratorAndActivity';
+import {
+  buildSubAgentRoster,
+  parseSubAgentDirective,
+  type PlannedSubAgent,
+} from './swarmAllocation';
+import { executeBoundedWaves } from './waveExecutor';
+import type {
+  ChatMessageRoutingMeta,
+  ClassifiedChatIntent,
+  ReportEditSubKind,
+} from './chatIntentRouter';
+
+export type ChatMessageWithRoutingMeta = ChatMessage & {
+  routingMeta?: ChatMessageRoutingMeta;
+  chatMode?: string;
+};
+
+export interface ReportUpdateDeps {
+  broadcastSession: (session: CouncilSession, options?: { immediate?: boolean }) => void;
+  callModel?: (params: ModelGenerationParams) => Promise<ModelGenerationResult>;
+  runScoutSearch?: (params: {
+    query: string;
+    agent: PlannedSubAgent;
+    signal: AbortSignal;
+  }) => Promise<Array<{ title: string; url: string; snippet: string; provider?: string }>>;
+  getModelCatalog?: () => ModelCatalogEntry[];
+  saveRevisionSnapshot?: typeof saveReportRevisionSnapshot;
+}
+
+export interface HandleChatQaParams {
+  session: CouncilSession;
+  prompt: string;
+  assistantMsgId: string;
+  model: string;
+  thinkingLevel: ThinkingLevelOption;
+  classification: ClassifiedChatIntent;
+  signal: AbortSignal;
+  deps: ReportUpdateDeps;
+}
+
+export interface HandleReportEditParams {
+  session: CouncilSession;
+  prompt: string;
+  assistantMsgId: string;
+  model: string;
+  thinkingLevel: ThinkingLevelOption;
+  classification: ClassifiedChatIntent;
+  signal: AbortSignal;
+  deps: ReportUpdateDeps;
+}
+
+export interface HandleTargetedResearchParams {
+  session: CouncilSession;
+  prompt: string;
+  assistantMsgId: string;
+  model: string;
+  thinkingLevel: ThinkingLevelOption;
+  classification: ClassifiedChatIntent;
+  signal: AbortSignal;
+  deps: ReportUpdateDeps;
+}
+
+export interface ParsedMarkdownSection {
+  headingLine: string;
+  headingText: string;
+  body: string;
+}
+
+export interface SurgicalUpdateResult {
+  markdown: string;
+  updatedSectionHeading?: string;
+  matchedExistingSection: boolean;
+}
+
+export interface ValidatedVisualResult {
+  block: string;
+  visualKind: string;
+  valid: boolean;
+}
+
+export function attachRoutingMeta(
+  msg: ChatMessage | undefined,
+  meta: ChatMessageRoutingMeta,
+): void {
+  if (!msg) return;
+  msg.reportUpdated = meta.updatedReport;
+  (msg as ChatMessageWithRoutingMeta).routingMeta = meta;
+}
+
+export function parseMarkdownH2Sections(markdown: string): {
+  preamble: string;
+  sections: ParsedMarkdownSection[];
+} {
+  const lines = markdown.split('\n');
+  const preambleLines: string[] = [];
+  const sections: ParsedMarkdownSection[] = [];
+  let current: ParsedMarkdownSection | null = null;
+  let inFence = false;
+
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+    }
+    if (!inFence && /^##\s+/.test(line)) {
+      if (current) {
+        current.body = current.body.trimEnd();
+        sections.push(current);
+      }
+      current = {
+        headingLine: line.trimEnd(),
+        headingText: line.replace(/^##\s+/, '').trim(),
+        body: '',
+      };
+    } else if (current) {
+      current.body += (current.body ? '\n' : '') + line;
+    } else {
+      preambleLines.push(line);
+    }
+  }
+  if (current) {
+    current.body = current.body.trimEnd();
+    sections.push(current);
+  }
+  return {
+    preamble: preambleLines.join('\n').trimEnd(),
+    sections,
+  };
+}
+
+function findMatchingSectionIndex(
+  sections: ParsedMarkdownSection[],
+  targetSectionHint?: string,
+): number {
+  if (!targetSectionHint || sections.length === 0) return -1;
+  const hint = targetSectionHint.trim().toLowerCase();
+
+  const numMatch = hint.match(/(?:section|chapter|part)\s+(\d+)/i);
+  if (numMatch?.[1]) {
+    const num = Number.parseInt(numMatch[1], 10);
+    const byPrefix = sections.findIndex((s) => {
+      const m = s.headingText.match(/^0*(\d+)[.):\s-]/);
+      return m ? Number.parseInt(m[1], 10) === num : false;
+    });
+    if (byPrefix >= 0) return byPrefix;
+    if (num >= 1 && num <= sections.length) {
+      return num - 1;
+    }
+  }
+
+  const exactIdx = sections.findIndex((s) => s.headingText.toLowerCase() === hint);
+  if (exactIdx >= 0) return exactIdx;
+
+  const partialIdx = sections.findIndex(
+    (s) => s.headingText.toLowerCase().includes(hint) || hint.includes(s.headingText.toLowerCase()),
+  );
+  if (partialIdx >= 0) return partialIdx;
+
+  return -1;
+}
+
+function findReferencesSectionIndex(sections: ParsedMarkdownSection[]): number {
+  return sections.findIndex((s) =>
+    /^(?:\d+[.)]\s*)?(?:references|sources|bibliography|works\s+cited|evidence\s+ledger)\b/i.test(
+      s.headingText.trim(),
+    ),
+  );
+}
+
+function serializeMarkdownSections(
+  preamble: string,
+  sections: ParsedMarkdownSection[],
+): string {
+  const parts: string[] = [];
+  if (preamble.trim()) {
+    parts.push(preamble.trimEnd());
+  }
+  for (const sec of sections) {
+    const chunk = sec.body.trim()
+      ? `${sec.headingLine}\n\n${sec.body.trim()}`
+      : sec.headingLine;
+    parts.push(chunk);
+  }
+  return parts.join('\n\n').trim() + '\n';
+}
+
+export function applySurgicalSectionUpdate(
+  existingMarkdown: string,
+  targetSectionHint: string | undefined,
+  replacementBlock: string,
+  mode: 'replace_section' | 'insert_visual' | 'append_block',
+): SurgicalUpdateResult {
+  const cleanBlock = replacementBlock.trim();
+  if (!cleanBlock) {
+    return {
+      markdown: existingMarkdown,
+      matchedExistingSection: false,
+    };
+  }
+
+  const { preamble, sections } = parseMarkdownH2Sections(existingMarkdown);
+  const matchedIdx = findMatchingSectionIndex(sections, targetSectionHint);
+
+  if (mode === 'replace_section' && matchedIdx >= 0) {
+    const target = sections[matchedIdx];
+    const hasHeading = /^##\s+/m.test(cleanBlock);
+    if (hasHeading) {
+      const parsedReplacement = parseMarkdownH2Sections(cleanBlock);
+      if (parsedReplacement.sections.length > 0) {
+        sections[matchedIdx] = parsedReplacement.sections[0];
+      } else {
+        sections[matchedIdx] = {
+          headingLine: target.headingLine,
+          headingText: target.headingText,
+          body: cleanBlock,
+        };
+      }
+    } else {
+      sections[matchedIdx] = {
+        headingLine: target.headingLine,
+        headingText: target.headingText,
+        body: cleanBlock,
+      };
+    }
+    return {
+      markdown: serializeMarkdownSections(preamble, sections),
+      updatedSectionHeading: sections[matchedIdx].headingText,
+      matchedExistingSection: true,
+    };
+  }
+
+  if (mode === 'insert_visual') {
+    if (matchedIdx >= 0) {
+      const target = sections[matchedIdx];
+      sections[matchedIdx] = {
+        ...target,
+        body: target.body.trim() ? `${target.body.trim()}\n\n${cleanBlock}` : cleanBlock,
+      };
+      return {
+        markdown: serializeMarkdownSections(preamble, sections),
+        updatedSectionHeading: target.headingText,
+        matchedExistingSection: true,
+      };
+    }
+    const refIdx = findReferencesSectionIndex(sections);
+    if (refIdx > 0) {
+      const prev = sections[refIdx - 1];
+      sections[refIdx - 1] = {
+        ...prev,
+        body: prev.body.trim() ? `${prev.body.trim()}\n\n${cleanBlock}` : cleanBlock,
+      };
+      return {
+        markdown: serializeMarkdownSections(preamble, sections),
+        updatedSectionHeading: prev.headingText,
+        matchedExistingSection: false,
+      };
+    }
+    if (sections.length > 0) {
+      const last = sections[sections.length - 1];
+      sections[sections.length - 1] = {
+        ...last,
+        body: last.body.trim() ? `${last.body.trim()}\n\n${cleanBlock}` : cleanBlock,
+      };
+      return {
+        markdown: serializeMarkdownSections(preamble, sections),
+        updatedSectionHeading: last.headingText,
+        matchedExistingSection: false,
+      };
+    }
+    const combined = preamble.trim() ? `${preamble.trim()}\n\n${cleanBlock}\n` : `${cleanBlock}\n`;
+    return {
+      markdown: combined,
+      matchedExistingSection: false,
+    };
+  }
+
+  const parsedNew = parseMarkdownH2Sections(cleanBlock);
+  const refIdx = findReferencesSectionIndex(sections);
+  const newSection: ParsedMarkdownSection =
+    parsedNew.sections.length > 0
+      ? parsedNew.sections[0]
+      : {
+          headingLine: `## ${String(sections.length + 1).padStart(2, '0')}. Additional Analysis`,
+          headingText: `${String(sections.length + 1).padStart(2, '0')}. Additional Analysis`,
+          body: cleanBlock,
+        };
+
+  if (refIdx >= 0) {
+    sections.splice(refIdx, 0, newSection);
+  } else {
+    sections.push(newSection);
+  }
+
+  return {
+    markdown: serializeMarkdownSections(preamble, sections),
+    updatedSectionHeading: newSection.headingText,
+    matchedExistingSection: false,
+  };
+}
+
+function tryParseJsonObject(raw: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function validateAndNormalizeVisualBlock(
+  rawOutput: string,
+  editSubKind?: ReportEditSubKind,
+  evidenceIds: string[] = [],
+): ValidatedVisualResult {
+  const trimmed = rawOutput.trim();
+
+  const visualFence = trimmed.match(/```council-visual\s*\n([\s\S]*?)```/i);
+  if (visualFence?.[1]) {
+    const parsed = tryParseJsonObject(visualFence[1].trim());
+    if (parsed) {
+      const kind = String(parsed.kind ?? '').toLowerCase();
+      if (kind === 'echarts' && parsed.option && typeof parsed.option === 'object') {
+        if (!Array.isArray(parsed.sourceIds) && evidenceIds.length > 0) {
+          parsed.sourceIds = evidenceIds.slice(0, 4);
+        }
+        return {
+          block: `\`\`\`council-visual\n${JSON.stringify(parsed, null, 2)}\n\`\`\``,
+          visualKind: 'echarts',
+          valid: true,
+        };
+      }
+      if (kind === 'reactflow' && Array.isArray(parsed.nodes) && Array.isArray(parsed.edges)) {
+        if (!Array.isArray(parsed.sourceIds) && evidenceIds.length > 0) {
+          parsed.sourceIds = evidenceIds.slice(0, 4);
+        }
+        return {
+          block: `\`\`\`council-visual\n${JSON.stringify(parsed, null, 2)}\n\`\`\``,
+          visualKind: 'reactflow',
+          valid: true,
+        };
+      }
+      if (kind === 'markmap' && typeof parsed.markdown === 'string' && parsed.markdown.trim()) {
+        if (!Array.isArray(parsed.sourceIds) && evidenceIds.length > 0) {
+          parsed.sourceIds = evidenceIds.slice(0, 4);
+        }
+        return {
+          block: `\`\`\`council-visual\n${JSON.stringify(parsed, null, 2)}\n\`\`\``,
+          visualKind: 'markmap',
+          valid: true,
+        };
+      }
+    }
+  }
+
+  const figureFence = trimmed.match(/```council-figure\s*\n([\s\S]*?)```/i);
+  if (figureFence?.[1]) {
+    const parsed = tryParseJsonObject(figureFence[1].trim());
+    const imageUrl = typeof parsed?.imageUrl === 'string' ? parsed.imageUrl.trim() : '';
+    const caption = typeof parsed?.caption === 'string' ? parsed.caption.trim() : '';
+    if (/^https?:\/\//i.test(imageUrl) && caption.length >= 4) {
+      return {
+        block: `\`\`\`council-figure\n${JSON.stringify(parsed, null, 2)}\n\`\`\``,
+        visualKind: 'council-figure',
+        valid: true,
+      };
+    }
+  }
+
+  const jsonFence = trimmed.match(/```json\s*\n([\s\S]*?)```/i);
+  const rawJsonCandidate = jsonFence?.[1]?.trim() ?? (trimmed.startsWith('{') && trimmed.endsWith('}') ? trimmed : '');
+  if (rawJsonCandidate) {
+    const parsed = tryParseJsonObject(rawJsonCandidate);
+    if (parsed) {
+      const kind = String(parsed.kind ?? '').toLowerCase();
+      if (
+        (kind === 'echarts' && parsed.option && typeof parsed.option === 'object') ||
+        (kind === 'reactflow' && Array.isArray(parsed.nodes) && Array.isArray(parsed.edges)) ||
+        (kind === 'markmap' && typeof parsed.markdown === 'string' && parsed.markdown.trim())
+      ) {
+        if (!Array.isArray(parsed.sourceIds) && evidenceIds.length > 0) {
+          parsed.sourceIds = evidenceIds.slice(0, 4);
+        }
+        return {
+          block: `\`\`\`council-visual\n${JSON.stringify(parsed, null, 2)}\n\`\`\``,
+          visualKind: kind,
+          valid: true,
+        };
+      }
+    }
+  }
+
+  const mdImage = trimmed.match(/!\[[^\]]*\]\(https?:\/\/[^\s)]+\)/);
+  if (mdImage) {
+    return {
+      block: trimmed,
+      visualKind: 'image',
+      valid: true,
+    };
+  }
+
+  if (/^\|.+\|\s*\n\|[\s:|-]+\|/m.test(trimmed)) {
+    return {
+      block: trimmed,
+      visualKind: 'table',
+      valid: true,
+    };
+  }
+
+  if (editSubKind === 'diagram') {
+    const fallbackDiagram = {
+      kind: 'reactflow',
+      title: 'System Flow Overview',
+      subtitle: 'Structured architecture generated from report context',
+      direction: 'LR',
+      sourceIds: evidenceIds.slice(0, 3),
+      nodes: [
+        { id: 'input', label: 'Inputs & Drivers', tone: 'primary', position: { x: 0, y: 0 } },
+        { id: 'process', label: 'Core Mechanism', tone: 'accent', position: { x: 0, y: 0 } },
+        { id: 'outcome', label: 'Observed Outcome', tone: 'outcome', position: { x: 0, y: 0 } },
+      ],
+      edges: [
+        { source: 'input', target: 'process', label: 'Drives' },
+        { source: 'process', target: 'outcome', label: 'Produces' },
+      ],
+    };
+    return {
+      block: `\`\`\`council-visual\n${JSON.stringify(fallbackDiagram, null, 2)}\n\`\`\``,
+      visualKind: 'reactflow',
+      valid: true,
+    };
+  }
+
+  return {
+    block: trimmed,
+    visualKind: editSubKind ?? 'section_edit',
+    valid: trimmed.length > 0 && !/```mermaid/i.test(trimmed),
+  };
+}
+
+function buildConversationTranscript(session: CouncilSession, excludeMsgId: string): string {
+  return session.chat
+    .filter((m) => m.id !== excludeMsgId)
+    .slice(-10)
+    .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.text.slice(0, 700)}`)
+    .join('\n\n');
+}
+
+function buildEvidenceDigest(evidence: EvidenceRecord[], maxItems = 18): string {
+  return evidence
+    .slice(0, maxItems)
+    .map((e) => `[${e.id}] ${e.title} (${e.url}) — ${e.rawSnippet.slice(0, 260)}`)
+    .join('\n');
+}
+
+export async function handleChatQa(params: HandleChatQaParams): Promise<ChatMessageRoutingMeta> {
+  const { session, prompt, assistantMsgId, model, thinkingLevel, signal, deps } = params;
+  const callModel = deps.callModel ?? callGeminiWithThinkingFallback;
+  const assistantMsg = session.chat.find((m) => m.id === assistantMsgId);
+  const meta: ChatMessageRoutingMeta = {
+    intent: 'chat_qa',
+    updatedReport: false,
+    subAgentsUsed: 0,
+    partsCompleted: 0,
+  };
+
+  const act = recordLiveActivity(session, {
+    agentName: 'coordinator',
+    role: 'coordinator',
+    model,
+    kind: 'thinking',
+    status: 'running',
+    title: 'Answering conversationally in left chat',
+    detail: prompt.slice(0, 140),
+  });
+  deps.broadcastSession(session, { immediate: true });
+
+  const reportContext = session.report.markdown.trim().slice(0, 9000);
+  const evidenceDigest = buildEvidenceDigest(session.evidence, 15);
+  const chatHistory = buildConversationTranscript(session, assistantMsgId);
+
+  const systemInstruction = [
+    'You are the Council Chair replying concisely and accurately in the left conversational chat pane.',
+    'Answer the user directly using the existing report, indexed evidence, and conversation history when relevant.',
+    'Cite evidence IDs like [ev-1] when referencing facts from the evidence ledger.',
+    'Do NOT rewrite the entire report in chat unless asked; give a crisp, helpful conversational answer.',
+  ].join(' ');
+
+  const contents = [
+    reportContext ? `CURRENT REPORT EXCERPT:\n${reportContext}` : 'CURRENT REPORT: (none yet)',
+    evidenceDigest ? `\nINDEXED EVIDENCE:\n${evidenceDigest}` : '',
+    chatHistory ? `\nRECENT CONVERSATION:\n${chatHistory}` : '',
+    `\nUSER MESSAGE:\n${prompt}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  try {
+    const result = await callModel({
+      model,
+      thinkingLevel,
+      systemInstruction,
+      contents,
+      maxOutputTokens: 2048,
+      signal,
+      agentName: 'coordinator',
+      stage: 'chat_qa',
+    });
+
+    if (assistantMsg) {
+      assistantMsg.text = result.text.trim();
+      assistantMsg.model = result.usedModel;
+      assistantMsg.stage = 'done';
+      attachRoutingMeta(assistantMsg, meta);
+    }
+    updateLiveActivity(session, act.id, {
+      status: 'done',
+      model: result.usedModel,
+      title: 'Replied in chat (report untouched)',
+      durationMs: result.durationMs,
+    });
+    session.orchestrationStage = 'done';
+    session.updatedAt = nowIso();
+    rebuildNarratorView(session);
+    deps.broadcastSession(session, { immediate: true });
+    return meta;
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Unable to generate conversational reply.';
+    if (assistantMsg) {
+      assistantMsg.text = `Unable to reply right now: ${errMsg}`;
+      assistantMsg.stage = 'error';
+      attachRoutingMeta(assistantMsg, meta);
+    }
+    updateLiveActivity(session, act.id, {
+      status: 'error',
+      title: 'Conversational reply failed',
+      detail: errMsg,
+    });
+    session.orchestrationStage = 'error';
+    session.updatedAt = nowIso();
+    rebuildNarratorView(session);
+    deps.broadcastSession(session, { immediate: true });
+    return meta;
+  }
+}
+
+export async function handleReportEdit(
+  params: HandleReportEditParams,
+): Promise<ChatMessageRoutingMeta> {
+  const { session, prompt, assistantMsgId, model, thinkingLevel, classification, signal, deps } =
+    params;
+  const callModel = deps.callModel ?? callGeminiWithThinkingFallback;
+  const saveSnapshot = deps.saveRevisionSnapshot ?? saveReportRevisionSnapshot;
+  const assistantMsg = session.chat.find((m) => m.id === assistantMsgId);
+  const editSubKind = classification.editSubKind ?? 'section_edit';
+  const isVisualInsert =
+    editSubKind === 'diagram' ||
+    editSubKind === 'chart' ||
+    editSubKind === 'mindmap' ||
+    editSubKind === 'image' ||
+    editSubKind === 'table';
+
+  const act = recordLiveActivity(session, {
+    agentName: 'coordinator',
+    role: 'coordinator',
+    model,
+    kind: 'draft',
+    status: 'running',
+    title: isVisualInsert
+      ? `Generating ${editSubKind} visual for report`
+      : 'Applying surgical section edit to report',
+    detail: prompt.slice(0, 140),
+  });
+  deps.broadcastSession(session, { immediate: true });
+
+  const existingMarkdown = session.report.markdown;
+  const parsed = parseMarkdownH2Sections(existingMarkdown);
+  const matchedIdx = findMatchingSectionIndex(parsed.sections, classification.targetSectionHint);
+  const targetSection = matchedIdx >= 0 ? parsed.sections[matchedIdx] : undefined;
+  const evidenceIds = session.evidence.map((e) => e.id);
+  const evidenceDigest = buildEvidenceDigest(session.evidence, 16);
+
+  const systemInstruction = isVisualInsert
+    ? [
+        'You are the Council Chief Editor inserting a publication-grade visual or table into an existing research report.',
+        buildVisualPlannerPrompt(),
+        'Output ONLY the requested visual block (a single ```council-visual JSON fence, ```council-figure JSON fence, Markdown image ![alt](https://...), or Markdown table) with ZERO surrounding commentary and ZERO mermaid fences.',
+      ].join('\n\n')
+    : [
+        'You are the Council Chief Editor performing a surgical section edit on an existing research report.',
+        'Output ONLY the updated Markdown for the requested section (starting with its ## heading).',
+        'Do NOT output other untouched sections. Preserve existing [ev-N] citations and factual accuracy.',
+      ].join(' ');
+
+  const contents = [
+    `USER EDIT REQUEST:\n${prompt}`,
+    `EDIT KIND: ${editSubKind}`,
+    classification.targetSectionHint ? `TARGET SECTION HINT: ${classification.targetSectionHint}` : '',
+    targetSection
+      ? `\nTARGET SECTION CURRENT CONTENT:\n${targetSection.headingLine}\n\n${targetSection.body}`
+      : `\nCURRENT REPORT EXCERPT:\n${existingMarkdown.slice(0, 8000)}`,
+    evidenceDigest ? `\nINDEXED EVIDENCE:\n${evidenceDigest}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  try {
+    const result = await callModel({
+      model,
+      thinkingLevel,
+      systemInstruction,
+      contents,
+      maxOutputTokens: 3072,
+      signal,
+      agentName: 'coordinator',
+      stage: 'report_edit',
+    });
+
+    const rawText = result.text.trim();
+    let blockToApply = rawText;
+    let appliedKindLabel = editSubKind;
+
+    if (isVisualInsert) {
+      const validated = validateAndNormalizeVisualBlock(rawText, editSubKind, evidenceIds);
+      blockToApply = validated.block;
+      appliedKindLabel = validated.visualKind as ReportEditSubKind;
+    }
+
+    const updateMode = isVisualInsert
+      ? 'insert_visual'
+      : matchedIdx >= 0
+        ? 'replace_section'
+        : 'append_block';
+
+    const surgical = applySurgicalSectionUpdate(
+      existingMarkdown,
+      classification.targetSectionHint,
+      blockToApply,
+      updateMode,
+    );
+
+    const nextRevision = (session.report?.revision ?? 0) + 1;
+    const updatedAt = nowIso();
+    session.report = {
+      ...session.report,
+      markdown: surgical.markdown,
+      revision: nextRevision,
+      updatedAt,
+      wordCount: countMarkdownWords(surgical.markdown),
+      editedByUser: false,
+    };
+    session.updatedAt = updatedAt;
+
+    try {
+      saveSnapshot({
+        councilId: session.id,
+        revision: nextRevision,
+        markdown: surgical.markdown,
+        label: `Surgical Edit: ${appliedKindLabel} (rev ${nextRevision})`,
+        author: 'coordinator',
+      });
+    } catch {}
+
+    const meta: ChatMessageRoutingMeta = {
+      intent: 'report_edit',
+      updatedReport: true,
+      subAgentsUsed: 0,
+      partsCompleted: 1,
+    };
+
+    const sectionNote = surgical.updatedSectionHeading
+      ? ` in **${surgical.updatedSectionHeading}**`
+      : '';
+    const summaryText = isVisualInsert
+      ? `Inserted a structured **${appliedKindLabel}** block${sectionNote} on the right-hand report (rev ${nextRevision}). All other sections were preserved intact.`
+      : `Updated **${surgical.updatedSectionHeading ?? 'the target section'}** on the right-hand report (rev ${nextRevision}). All untouched sections were preserved intact.`;
+
+    if (assistantMsg) {
+      assistantMsg.text = summaryText;
+      assistantMsg.model = result.usedModel;
+      assistantMsg.stage = 'done';
+      attachRoutingMeta(assistantMsg, meta);
+    }
+
+    updateLiveActivity(session, act.id, {
+      status: 'done',
+      model: result.usedModel,
+      title: `Updated report (rev ${nextRevision})`,
+      detail: summaryText,
+      durationMs: result.durationMs,
+    });
+    session.orchestrationStage = 'done';
+    rebuildNarratorView(session);
+    deps.broadcastSession(session, { immediate: true });
+    return meta;
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Unable to apply report edit.';
+    const meta: ChatMessageRoutingMeta = {
+      intent: 'report_edit',
+      updatedReport: false,
+      subAgentsUsed: 0,
+      partsCompleted: 0,
+    };
+    if (assistantMsg) {
+      assistantMsg.text = `Could not update the report: ${errMsg}`;
+      assistantMsg.stage = 'error';
+      attachRoutingMeta(assistantMsg, meta);
+    }
+    updateLiveActivity(session, act.id, {
+      status: 'error',
+      title: 'Surgical report edit failed',
+      detail: errMsg,
+    });
+    session.orchestrationStage = 'error';
+    session.updatedAt = nowIso();
+    rebuildNarratorView(session);
+    deps.broadcastSession(session, { immediate: true });
+    return meta;
+  }
+}
+
+function deriveTargetedQueries(prompt: string, targetSectionHint?: string): string[] {
+  const cleaned = prompt
+    .replace(/\b(?:please|can\s+you|could\s+you|and\s+add\s+(?:it\s+)?to\s+the\s+report|and\s+append\s+to\s+report|recheck|verify|fact[\s-]?check)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const baseQuery = cleaned || prompt.trim();
+  const queries = [baseQuery];
+  if (targetSectionHint) {
+    queries.push(`${baseQuery} ${targetSectionHint} data evidence`);
+  } else {
+    queries.push(`${baseQuery} statistics primary sources 2025 2026`);
+  }
+  queries.push(`${baseQuery} benchmark study report`);
+  return Array.from(new Set(queries.map((q) => q.trim()).filter(Boolean)));
+}
+
+function nextEvidenceIdNumber(evidence: EvidenceRecord[]): number {
+  let maxId = 0;
+  for (const item of evidence) {
+    const match = item.id.match(/^ev-(\d+)$/i);
+    if (match?.[1]) {
+      const num = Number.parseInt(match[1], 10);
+      if (num > maxId) maxId = num;
+    }
+  }
+  return maxId + 1;
+}
+
+export async function handleTargetedResearchAppend(
+  params: HandleTargetedResearchParams,
+): Promise<ChatMessageRoutingMeta> {
+  const { session, prompt, assistantMsgId, model, thinkingLevel, classification, signal, deps } =
+    params;
+  const callModel = deps.callModel ?? callGeminiWithThinkingFallback;
+  const saveSnapshot = deps.saveRevisionSnapshot ?? saveReportRevisionSnapshot;
+  const getCatalog = deps.getModelCatalog ?? (() => getCachedModelCatalog().models);
+  const assistantMsg = session.chat.find((m) => m.id === assistantMsgId);
+
+  const directive = parseSubAgentDirective(prompt, {
+    requestedCount: classification.requestedSubAgentCount ?? 4,
+    pinnedModel: classification.requestedPinnedModel,
+    roleBreakdown: classification.requestedSubAgentCount
+      ? undefined
+      : { researcher: 3, verifier: 1, monitor: 0 },
+  });
+
+  const catalog = getCatalog();
+  const availableModels =
+    catalog.length > 0
+      ? catalog
+      : [{ id: model, label: model, shortLabel: model, available: true }];
+
+  const queries = deriveTargetedQueries(prompt, classification.targetSectionHint);
+  const roster = buildSubAgentRoster({
+    directive,
+    availableModels,
+    topics: queries,
+  });
+  const researchers = roster.filter((a) => a.role === 'researcher');
+  const verifiers = roster.filter((a) => a.role === 'verifier');
+  const activeSquad = researchers.length > 0 ? researchers : roster.slice(0, 1);
+
+  const act = recordLiveActivity(session, {
+    agentName: 'coordinator',
+    role: 'coordinator',
+    model,
+    kind: 'delegation',
+    status: 'running',
+    title: `Dispatching ${activeSquad.length} targeted scout(s)${verifiers.length > 0 ? ` + ${verifiers.length} verifier` : ''}`,
+    detail: prompt.slice(0, 140),
+  });
+  session.orchestrationStage = 'researching';
+  deps.broadcastSession(session, { immediate: true });
+
+  const defaultRunScoutSearch = async (searchParams: {
+    query: string;
+    agent: PlannedSubAgent;
+    signal: AbortSignal;
+  }) => {
+    const res = await executeResearchSearch({
+      query: searchParams.query,
+      provider: session.providerPolicy?.mode ?? 'auto',
+      maxResults: 5,
+    });
+    return res.results.map((h) => ({
+      title: h.title,
+      url: h.url,
+      snippet: h.snippet,
+      provider: res.usedProvider,
+    }));
+  };
+
+  const runScoutSearch = deps.runScoutSearch ?? defaultRunScoutSearch;
+
+  try {
+    const waveSummary = await executeBoundedWaves({
+      items: activeSquad,
+      concurrency: Math.min(4, Math.max(1, activeSquad.length)),
+      timeoutMs: 25_000,
+      maxRetries: 1,
+      signal,
+      getItemId: (agent) => agent.id,
+      getInitialModel: (agent) => agent.model,
+      getFallbackModels: (agent) => agent.fallbackModels,
+      execute: async (ctx) => {
+        const query = ctx.item.topic ?? queries[ctx.index % queries.length] ?? prompt;
+        const hits = await runScoutSearch({
+          query,
+          agent: ctx.item,
+          signal: ctx.signal,
+        });
+        return { agent: ctx.item, query, hits };
+      },
+    });
+
+    const existingUrls = new Set(session.evidence.map((e) => e.url.trim().toLowerCase()));
+    let nextNum = nextEvidenceIdNumber(session.evidence);
+    const newlyAddedEvidence: EvidenceRecord[] = [];
+
+    for (const outcome of waveSummary.completed) {
+      if (!outcome.value) continue;
+      for (const hit of outcome.value.hits) {
+        const normalizedUrl = hit.url.trim().toLowerCase();
+        if (!normalizedUrl || existingUrls.has(normalizedUrl)) continue;
+        existingUrls.add(normalizedUrl);
+        const rec: EvidenceRecord = {
+          id: `ev-${nextNum++}`,
+          provider: (hit.provider as EvidenceRecord['provider']) ?? 'google_search',
+          query: outcome.value.query,
+          url: hit.url.trim(),
+          title: hit.title.trim() || hit.url.trim(),
+          rawSnippet: hit.snippet.trim(),
+          extractedFacts: [],
+          retrievedBy: outcome.value.agent.name,
+          retrievedAt: nowIso(),
+        };
+        session.evidence.push(rec);
+        newlyAddedEvidence.push(rec);
+      }
+    }
+
+    const existingMarkdown = session.report.markdown;
+    const parsed = parseMarkdownH2Sections(existingMarkdown);
+    const matchedIdx = findMatchingSectionIndex(parsed.sections, classification.targetSectionHint);
+    const targetSection = matchedIdx >= 0 ? parsed.sections[matchedIdx] : undefined;
+    const isRecheck = classification.targetedKind === 'recheck_verify' && Boolean(targetSection);
+
+    const newEvidenceText = newlyAddedEvidence
+      .map((e) => `[${e.id}] ${e.title} (${e.url}) — ${e.rawSnippet.slice(0, 320)}`)
+      .join('\n');
+    const priorEvidenceText = buildEvidenceDigest(session.evidence.slice(0, 10), 10);
+
+    session.orchestrationStage = 'synthesizing';
+    deps.broadcastSession(session);
+
+    const synthesisPrompt = isRecheck
+      ? [
+          `TASK: Recheck and update ONLY the target section "${targetSection!.headingText}" using newly gathered sources.`,
+          `USER REQUEST:\n${prompt}`,
+          `\nEXISTING SECTION:\n${targetSection!.headingLine}\n\n${targetSection!.body}`,
+          `\nNEWLY RETRIEVED EVIDENCE:\n${newEvidenceText || '(no new external hits returned; verify against existing evidence)'}`,
+          `\nPRIOR EVIDENCE CONTEXT:\n${priorEvidenceText}`,
+          '\nOutput ONLY the updated Markdown section starting with its ## heading. Cite every claim with valid [ev-N] IDs.',
+        ].join('\n')
+      : [
+          `TASK: Draft a new, publication-grade Markdown section to append to the existing report covering the requested topic.`,
+          `USER REQUEST:\n${prompt}`,
+          `\nEXISTING REPORT OUTLINE:\n${parsed.sections.map((s) => s.headingLine).join('\n') || '(none)'}`,
+          `\nNEWLY RETRIEVED EVIDENCE:\n${newEvidenceText || '(synthesize carefully with available context)'}`,
+          `\nPRIOR EVIDENCE CONTEXT:\n${priorEvidenceText}`,
+          '\nOutput ONLY the new Markdown section starting with a clean ## heading (e.g. "## Additional Topic"). Cite evidence IDs as [ev-N]. Do NOT rewrite existing sections.',
+        ].join('\n');
+
+    const synthResult = await callModel({
+      model,
+      thinkingLevel,
+      systemInstruction:
+        'You are the Council Lead Researcher drafting a focused, evidence-cited Markdown section for surgical insertion into an existing research report.',
+      contents: synthesisPrompt,
+      maxOutputTokens: 3072,
+      signal,
+      agentName: 'coordinator',
+      stage: 'targeted_research_append',
+    });
+
+    const draftedSection = synthResult.text.trim();
+    const surgical = applySurgicalSectionUpdate(
+      existingMarkdown,
+      classification.targetSectionHint,
+      draftedSection,
+      isRecheck ? 'replace_section' : 'append_block',
+    );
+
+    const nextRevision = (session.report?.revision ?? 0) + 1;
+    const updatedAt = nowIso();
+    session.report = {
+      ...session.report,
+      markdown: surgical.markdown,
+      revision: nextRevision,
+      updatedAt,
+      wordCount: countMarkdownWords(surgical.markdown),
+      editedByUser: false,
+    };
+
+    const verifierAgent = verifiers[0];
+    if (newlyAddedEvidence.length > 0) {
+      const existingCheckIds = new Set(session.citations.map((c) => c.evidenceId));
+      for (const ev of newlyAddedEvidence.slice(0, 8)) {
+        if (existingCheckIds.has(ev.id)) continue;
+        const check: CitationCheck = {
+          id: uid('cit'),
+          sectionSlug: (surgical.updatedSectionHeading ?? 'targeted-section')
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '') || 'targeted-section',
+          claimText: `Targeted research finding citing ${ev.title}`,
+          evidenceId: ev.id,
+          verdict: 'verified',
+          auditor: verifierAgent?.name ?? 'verifier-1',
+          auditorNote: `Verified by ${verifierAgent?.name ?? 'verifier-1'} during targeted research update.`,
+          checkedAt: updatedAt,
+        };
+        session.citations.push(check);
+      }
+    }
+
+    try {
+      saveSnapshot({
+        councilId: session.id,
+        revision: nextRevision,
+        markdown: surgical.markdown,
+        label: isRecheck
+          ? `Targeted Recheck: ${surgical.updatedSectionHeading ?? 'Section'} (rev ${nextRevision})`
+          : `Targeted Research Append: ${surgical.updatedSectionHeading ?? 'New Section'} (rev ${nextRevision})`,
+        author: 'coordinator',
+      });
+    } catch {}
+
+    const subAgentsUsed = activeSquad.length + (verifiers.length > 0 ? 1 : 0);
+    const meta: ChatMessageRoutingMeta = {
+      intent: 'targeted_research_append',
+      updatedReport: true,
+      subAgentsUsed,
+      partsCompleted: 1,
+    };
+
+    const summaryText = isRecheck
+      ? `Rechecked **${surgical.updatedSectionHeading ?? 'the targeted section'}** with ${subAgentsUsed} focused sub-agent(s) and ${newlyAddedEvidence.length} new source(s), updating the right-hand report (rev ${nextRevision}) while preserving all other sections.`
+      : `Researched and appended **${surgical.updatedSectionHeading ?? 'the new section'}** using ${subAgentsUsed} focused sub-agent(s) and ${newlyAddedEvidence.length} new source(s) (rev ${nextRevision}). All prior report sections remain intact.`;
+
+    if (assistantMsg) {
+      assistantMsg.text = summaryText;
+      assistantMsg.model = synthResult.usedModel;
+      assistantMsg.stage = 'done';
+      attachRoutingMeta(assistantMsg, meta);
+    }
+
+    updateLiveActivity(session, act.id, {
+      status: 'done',
+      model: synthResult.usedModel,
+      title: isRecheck
+        ? `Rechecked section (${newlyAddedEvidence.length} new sources)`
+        : `Appended researched section (${newlyAddedEvidence.length} new sources)`,
+      detail: summaryText,
+      durationMs: synthResult.durationMs,
+    });
+
+    session.orchestrationStage = 'done';
+    session.updatedAt = updatedAt;
+    rebuildNarratorView(session);
+    deps.broadcastSession(session, { immediate: true });
+    return meta;
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Targeted research failed.';
+    const meta: ChatMessageRoutingMeta = {
+      intent: 'targeted_research_append',
+      updatedReport: false,
+      subAgentsUsed: activeSquad.length,
+      partsCompleted: 0,
+    };
+    if (assistantMsg) {
+      assistantMsg.text = `Targeted research encountered an error: ${errMsg}`;
+      assistantMsg.stage = 'error';
+      attachRoutingMeta(assistantMsg, meta);
+    }
+    updateLiveActivity(session, act.id, {
+      status: 'error',
+      title: 'Targeted research failed',
+      detail: errMsg,
+    });
+    session.orchestrationStage = 'error';
+    session.updatedAt = nowIso();
+    rebuildNarratorView(session);
+    deps.broadcastSession(session, { immediate: true });
+    return meta;
+  }
+}

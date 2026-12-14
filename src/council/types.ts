@@ -520,6 +520,12 @@ export interface ChatMessage {
     stormBlindSpotsCount?: number;
   };
   reportUpdated?: boolean;
+  routingMeta?: {
+    intent: 'chat_qa' | 'report_edit' | 'targeted_research_append' | 'full_deep_research';
+    updatedReport: boolean;
+    subAgentsUsed: number;
+    partsCompleted: number;
+  };
   stage?: 'planning' | 'researching' | 'synthesizing' | 'auditing' | 'done' | 'stopped' | 'error';
 }
 

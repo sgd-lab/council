@@ -1,10 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeSessionDelta } from '../../council/sseDelta';
-import type { CouncilSession, CouncilSummary } from '../../council/types';
+import type { CouncilMember, CouncilSession, CouncilSummary } from '../../council/types';
 import {
   applyDeltaPacket,
   applySnapshotPacket,
+  resolveInitialActiveId,
+  selectPreferredSessionId,
+  shouldSubscribeToSession,
 } from './useSessionSubscription';
 import {
   buildHashForTab,
@@ -15,6 +18,11 @@ import {
   parseHashRoute,
   updateSummariesFromSession,
 } from './workspaceNavigation';
+import {
+  MAX_VISIBLE_ROSTER_CHIPS,
+  summarizeSwarmProgress,
+} from '../chat/LiveCouncilActivityDrawer';
+import type { LiveActivityLike } from '../chat/types';
 
 function makeMockSession(overrides: Partial<CouncilSession> = {}): CouncilSession {
   return {
@@ -135,6 +143,90 @@ describe('workspaceNavigation helpers', () => {
     assert.equal(next[0].title, 'Updated Title');
     assert.equal(next[0].boardSeq, 9);
     assert.equal(next[0].wordCount, 450);
+  });
+});
+
+describe('empty-session default state and subscription guards', () => {
+  it('defaults activeId to empty string with no ai-grid-2026 fallback', () => {
+    assert.equal(resolveInitialActiveId(null), '');
+    assert.equal(resolveInitialActiveId(undefined), '');
+    assert.equal(resolveInitialActiveId('   '), '');
+    assert.equal(resolveInitialActiveId('session-99'), 'session-99');
+  });
+
+  it('selects first actual session or stays empty when workspace has 0 sessions', () => {
+    assert.equal(selectPreferredSessionId([], null), '');
+    assert.equal(selectPreferredSessionId([], 'ai-grid-2026'), '');
+    assert.equal(
+      selectPreferredSessionId([{ id: 'first-real' }, { id: 'ai-grid-2026' }], null),
+      'first-real',
+    );
+    assert.equal(
+      selectPreferredSessionId([{ id: 'first-real' }, { id: 'second-real' }], 'second-real'),
+      'second-real',
+    );
+    assert.equal(
+      selectPreferredSessionId([{ id: 'first-real' }], 'missing-route-id'),
+      'first-real',
+    );
+  });
+
+  it('skips fetching and SSE subscription when activeId is empty or draft', () => {
+    assert.equal(shouldSubscribeToSession('', false), false);
+    assert.equal(shouldSubscribeToSession('  ', false), false);
+    assert.equal(shouldSubscribeToSession('council-1', true), false);
+    assert.equal(shouldSubscribeToSession('council-1', false), true);
+  });
+});
+
+describe('multi-part and large-swarm progress summarization', () => {
+  it('summarizes Part/Wave progress and windows 100 and 1,000 sub-agent rosters cleanly', () => {
+    const makeMembers = (count: number): CouncilMember[] =>
+      Array.from({ length: count }, (_, idx) => ({
+        name: `scout-${idx + 1}`,
+        role: 'scout',
+        chessPiece: 'knight',
+        model: 'gemini-2.5-pro',
+        state: idx < 6 ? 'working' : 'waiting',
+        handoffStatus: idx >= 6 && idx < 24 ? 'submitted' : 'none',
+        turnCount: idx < 24 ? 1 : 0,
+        channels: ['main'],
+        ownedSections: [],
+      })) as unknown as CouncilMember[];
+
+    const activities: LiveActivityLike[] = [
+      {
+        id: 'act-1',
+        timestamp: '2026-01-01T00:00:00.000Z',
+        agentName: 'coordinator',
+        role: 'coordinator',
+        model: 'gemini-2.5-pro',
+        kind: 'delegation',
+        status: 'running',
+        title: 'Part 2/5 — Wave 4/17 executing scouts',
+      },
+    ];
+
+    const summary100 = summarizeSwarmProgress({
+      members: makeMembers(100),
+      activities,
+    });
+    assert.equal(summary100.totalAgents, 100);
+    assert.equal(summary100.activeAgents, 6);
+    assert.equal(summary100.completedAgents, 18);
+    assert.equal(summary100.visibleRoster.length, MAX_VISIBLE_ROSTER_CHIPS);
+    assert.equal(summary100.hiddenRosterCount, 100 - MAX_VISIBLE_ROSTER_CHIPS);
+    assert.equal(summary100.visibleRoster[0].state, 'working');
+    assert.equal(summary100.compactLabel, 'Part 2/5 · 100 agents · Wave 4/17');
+
+    const summary1000 = summarizeSwarmProgress({
+      members: makeMembers(1000),
+      activities: [],
+    });
+    assert.equal(summary1000.totalAgents, 1000);
+    assert.equal(summary1000.visibleRoster.length, MAX_VISIBLE_ROSTER_CHIPS);
+    assert.equal(summary1000.hiddenRosterCount, 1000 - MAX_VISIBLE_ROSTER_CHIPS);
+    assert.equal(summary1000.waveProgress?.total, Math.ceil(1000 / 6));
   });
 });
 

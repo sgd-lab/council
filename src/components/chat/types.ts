@@ -39,6 +39,36 @@ export type ChatMentionItem =
   | { kind: 'folder'; id: string; label: string; docIds: string[]; count: number }
   | { kind: 'doc'; id: string; label: string; badge: string; doc: LibraryDocument };
 
+export type ChatRoutingMode = 'auto' | 'chat' | 'edit_report' | 'research';
+
+export type ChatRoutingIntent =
+  | 'chat_qa'
+  | 'report_edit'
+  | 'targeted_research_append'
+  | 'full_deep_research';
+
+export interface ChatMessageRoutingMeta {
+  intent: ChatRoutingIntent;
+  updatedReport: boolean;
+  subAgentsUsed: number;
+  partsCompleted: number;
+}
+
+export interface SendChatPromptOptions {
+  chatMode?: ChatRoutingMode;
+}
+
+export interface MultiPartProgressInfo {
+  current: number;
+  total: number;
+  title?: string;
+}
+
+export interface WaveProgressInfo {
+  current: number;
+  total: number;
+}
+
 export interface LiveActivityLike {
   id: string;
   timestamp: string;
@@ -78,16 +108,18 @@ export interface ChatPaneProps {
   selectedThinking: ThinkingLevelOption;
   selectedProvider: ProviderRoutingMode;
   researchMode: ResearchMode;
+  chatMode?: ChatRoutingMode;
   submitting: boolean;
   onChangeModel: (model: string) => void;
   onChangeThinking: (level: ThinkingLevelOption) => void;
   onChangeProvider: (provider: ProviderRoutingMode) => void;
   onChangeResearchMode: (mode: ResearchMode) => void;
+  onChangeChatMode?: (mode: ChatRoutingMode) => void;
   onSelectSession: (id: string) => void;
   onRenameSession?: (id: string, title: string) => Promise<void>;
   onDeleteSession?: (id: string) => Promise<void>;
   onStartNewChat: () => void;
-  onSendPrompt: (prompt: string) => Promise<void>;
+  onSendPrompt: (prompt: string, opts?: SendChatPromptOptions) => Promise<void>;
   onStopRun: () => Promise<void>;
   onEditMessage: (messageId: string, prompt: string) => Promise<void>;
   onRetryMessage: (messageId: string) => Promise<void>;

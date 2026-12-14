@@ -22,13 +22,25 @@ import {
 import { stripModelDirectivesFromPrompt } from '../../../src/council/intentRouter';
 import { calibrateThinkingForMode } from '../../../src/council/researchMode';
 import { isAcademicProvider } from '../../../src/council/academicGraph';
-import { refreshLiveModelCatalog } from '../../modelCatalog';
+import {
+  getCachedModelCatalog,
+  refreshLiveModelCatalog,
+} from '../../modelCatalog';
+import { BudgetExceededError } from '../../costLedger';
 import {
   ALL_RESEARCH_PROVIDERS,
   formatCurrentUtcDate,
 } from '../engineUtils';
 import { parseAndEnsureResearchPlan } from '../researchPlan';
-import { callGeminiWithThinkingFallback } from '../modelGateway';
+import {
+  callGeminiWithThinkingFallback,
+  type ModelGenerationResult,
+} from '../modelGateway';
+import { buildMultiPartResearchPlan } from '../multiPartPlanner';
+import {
+  buildSubAgentRoster,
+  parseSubAgentDirective,
+} from '../swarmAllocation';
 import {
   appendConversation,
   postBoardInternal,
@@ -64,6 +76,30 @@ export async function runPlanningStage(
     handleStopped,
   } = ctx;
 
+  const cleanResearchPrompt = stripModelDirectivesFromPrompt(userPrompt) || userPrompt;
+  const subAgentDirective = parseSubAgentDirective(userPrompt, {
+    requestedCount: ctx.explicitSubAgentCount,
+    pinnedModel: ctx.explicitPinnedModel,
+  });
+
+  const liveCatalog = await refreshLiveModelCatalog().catch(() => getCachedModelCatalog());
+  const multiPartPlan = buildMultiPartResearchPlan({
+    prompt: cleanResearchPrompt,
+    availableModels: liveCatalog.models,
+    explicitDirective: {
+      requestedCount: ctx.explicitSubAgentCount,
+      pinnedModel: ctx.explicitPinnedModel,
+    },
+    researchMode,
+    targetedResearchMode: ctx.targetedResearchMode,
+  });
+
+  const effectiveMaxTracks = ctx.targetedResearchMode
+    ? Math.max(1, Math.min(3, modeProfile.maxTracks))
+    : multiPartPlan.isMultiPart
+      ? Math.max(modeProfile.maxTracks, Math.min(12, multiPartPlan.parts.length))
+      : modeProfile.maxTracks;
+
   if (coordinator) coordinator.state = 'working';
   const planThinking = calibrateThinkingForMode(researchMode, thinkingLevel, 'plan');
   const planAct = recordLiveActivity(session, {
@@ -72,15 +108,15 @@ export async function runPlanningStage(
     model,
     kind: 'thinking',
     status: 'running',
-    title: `Structuring ${modeProfile.maxTracks} research tracks & thesis`,
-    detail: `Planning ${modeProfile.label} investigation across web [${activePool.join(', ')}] + academic [${academicEngines.join(', ')}].`,
+    title: `Structuring ${effectiveMaxTracks} research tracks & thesis`,
+    detail: `Planning ${modeProfile.label} investigation (${multiPartPlan.parts.length} part${multiPartPlan.parts.length === 1 ? '' : 's'} · ${subAgentDirective.requestedCount} sub-agents) across web [${activePool.join(', ')}] + academic [${academicEngines.join(', ')}].`,
   });
   logMonitor(
-    `Phase 1 (${modeProfile.label}): Coordinator planning ${modeProfile.maxTracks} tracks × ${modeProfile.questionsPerTrack} questions with ${model} (${planThinking}). Engines: web [${activePool.join(', ')}] + academic [${academicEngines.join(', ')}].`,
+    `Phase 1 (${modeProfile.label}): Coordinator planning ${effectiveMaxTracks} tracks × ${modeProfile.questionsPerTrack} questions (${multiPartPlan.parts.length} part(s), ${subAgentDirective.requestedCount} sub-agents) with ${model} (${planThinking}). Engines: web [${activePool.join(', ')}] + academic [${academicEngines.join(', ')}].`,
   );
   setStage(
     'planning',
-    `${modeProfile.label} mode (${modeProfile.estimatedTurnaround}) · Council Chair decomposing brief into ${modeProfile.maxTracks} sub-topics & ${modeProfile.maxTracks * modeProfile.questionsPerTrack} research questions...`,
+    `${modeProfile.label} mode (${modeProfile.estimatedTurnaround}) · Council Chair decomposing brief into ${effectiveMaxTracks} sub-topics & ${effectiveMaxTracks * modeProfile.questionsPerTrack} research questions...`,
   );
 
   const existingReportContext =
@@ -90,10 +126,9 @@ export async function runPlanningStage(
 
   const trackCountInstruction =
     researchMode === 'fast'
-      ? `Decompose the user request into exactly ${modeProfile.maxTracks} crisp, disjoint high-signal sub-topic tracks. Each track MUST specify: (a) ${modeProfile.questionsPerTrack} concrete, falsifiable \`researchQuestions\` that scouts must answer, (b) ${modeProfile.queriesPerTrack} precision web \`searchQueries\`, and (c) ${modeProfile.academicQueriesPerTrack} concise scholarly keyword \`academicQueries\` for OpenAlex/arXiv/PubMed/Crossref.`
-      : `Decompose the user request into 4 to ${modeProfile.maxTracks} sharply scoped, disjoint deep-research tracks suitable for a multi-chapter scientific/analytical monograph. Each track MUST specify: (a) ${modeProfile.questionsPerTrack} concrete, falsifiable \`researchQuestions\` (covering quantitative benchmarks, theoretical/mathematical mechanics, empirical comparisons, and failure modes/counter-evidence), (b) ${modeProfile.queriesPerTrack} distinct precision web \`searchQueries\`, and (c) ${modeProfile.academicQueriesPerTrack} clean scholarly \`academicQueries\` optimized for OpenAlex, arXiv, PubMed, and Crossref.`;
+      ? `Decompose the user request into exactly ${effectiveMaxTracks} crisp, disjoint high-signal sub-topic tracks. Each track MUST specify: (a) ${modeProfile.questionsPerTrack} concrete, falsifiable \`researchQuestions\` that scouts must answer, (b) ${modeProfile.queriesPerTrack} precision web \`searchQueries\`, and (c) ${modeProfile.academicQueriesPerTrack} concise scholarly keyword \`academicQueries\` for OpenAlex/arXiv/PubMed/Crossref.`
+      : `Decompose the user request into ${Math.min(4, effectiveMaxTracks)} to ${effectiveMaxTracks} sharply scoped, disjoint deep-research tracks suitable for a multi-chapter scientific/analytical monograph. Each track MUST specify: (a) ${modeProfile.questionsPerTrack} concrete, falsifiable \`researchQuestions\` (covering quantitative benchmarks, theoretical/mathematical mechanics, empirical comparisons, and failure modes/counter-evidence), (b) ${modeProfile.queriesPerTrack} distinct precision web \`searchQueries\`, and (c) ${modeProfile.academicQueriesPerTrack} clean scholarly \`academicQueries\` optimized for OpenAlex, arXiv, PubMed, and Crossref.`;
 
-  const cleanResearchPrompt = stripModelDirectivesFromPrompt(userPrompt) || userPrompt;
   const planJsonTemplate = [
     'Return ONLY a single valid JSON object with EXACT top-level keys:',
     '{',
@@ -111,13 +146,17 @@ export async function runPlanningStage(
     '    }',
     '  ]',
     '}',
-    `The "branches" array MUST contain ${researchMode === 'fast' ? modeProfile.maxTracks : `between 3 and ${modeProfile.maxTracks}`} non-empty objects.`,
+    `The "branches" array MUST contain ${researchMode === 'fast' ? effectiveMaxTracks : `between ${Math.min(3, effectiveMaxTracks)} and ${effectiveMaxTracks}`} non-empty objects.`,
   ].join('\n');
 
   const [planRes, vaultEvidencePreload] = await Promise.all([
     callGeminiWithThinkingFallback({
       model,
       thinkingLevel: planThinking,
+      timeoutMs: 60_000,
+      signal,
+      agentName: 'coordinator',
+      stage: 'planning',
       systemInstruction: `You are the Council Chair (King) of an elite scientific & institutional deep-research laboratory running in ${modeProfile.label.toUpperCase()} mode (${modeProfile.scoutRounds}-round iterative scout architecture). ${trackCountInstruction} CRITICAL TITLE RULE: \`reportTitle\` MUST be a concise, clean, publication-grade 3–8 word editorial title naming the core subject (e.g. "Solid-State EV Battery Manufacturing Readiness (2026)"). NEVER echo conversational filler, commands, model instructions, or the raw prompt. Anchor every track to ONE \`mainThesis\`. Today is ${formatCurrentUtcDate()}.`,
       contents: `User Request: ${cleanResearchPrompt}${existingReportContext}\n\n${planJsonTemplate}`,
       responseMimeType: 'application/json',
@@ -174,6 +213,15 @@ export async function runPlanningStage(
         },
         required: ['reportTitle', 'mainThesis', 'thinkingSummary', 'branches'],
       },
+    }).catch((err): ModelGenerationResult => {
+      if (err instanceof BudgetExceededError || signal.aborted) throw err;
+      return {
+        text: '',
+        usedModel: model,
+        durationMs: 0,
+        truncated: false,
+        fallbackNote: 'Used deterministic multi-topic decomposition after transient planner error.',
+      };
     }),
     retrieveVaultEvidenceForCouncil(
       session.id,
@@ -209,17 +257,17 @@ export async function runPlanningStage(
   const plan = parseAndEnsureResearchPlan(
     planRes.text,
     cleanResearchPrompt,
-    modeProfile.maxTracks,
+    effectiveMaxTracks,
     modeProfile.questionsPerTrack,
   );
 
-  const validBranches = plan.branches.slice(0, modeProfile.maxTracks);
+  const validBranches = plan.branches.slice(0, effectiveMaxTracks);
   const polishedTitle =
     plan.reportTitle?.trim() && plan.reportTitle.trim().length >= 4
       ? plan.reportTitle.trim().replace(/^["']|["']$/g, '').slice(0, 100)
       : deriveCleanTopicTitle(userPrompt);
 
-  if (!isFollowUp) {
+  if (!isFollowUp && !ctx.targetedResearchMode) {
     session.title = polishedTitle;
     session.report.title = polishedTitle;
   }
@@ -260,17 +308,26 @@ export async function runPlanningStage(
     };
   }
 
-  const liveCatalog = await refreshLiveModelCatalog();
   const exhaustedIds = liveCatalog.models
     .filter((m) => isGeminiModelExhausted(m.id))
     .map((m) => m.id);
+
+  const plannedRoster = buildSubAgentRoster({
+    directive: subAgentDirective,
+    availableModels: liveCatalog.models.filter((m) => !exhaustedIds.includes(m.id)),
+    topics: validBranches.map((b) => b.topic),
+  });
 
   const existingAuthor = session.members.find((m) => m.role === 'author' && m.state !== 'killed');
   const existingAuditor = session.members.find((m) => m.role === 'auditor' && m.state !== 'killed');
   const plannedAuthorName = existingAuthor?.name ?? 'author-chief';
   const plannedAuditorName = existingAuditor?.name ?? 'auditor-chief';
 
-  const useChapterAuthors = modeProfile.useParallelChapterAuthors && !isFollowUp && validBranches.length >= 2;
+  const useChapterAuthors =
+    modeProfile.useParallelChapterAuthors &&
+    !isFollowUp &&
+    !ctx.targetedResearchMode &&
+    validBranches.length >= 2;
   const chapterAuthorSpecList = useChapterAuthors
     ? validBranches.map((branch, idx) => ({
         branchId: topicBranches[idx].id,
@@ -313,6 +370,30 @@ export async function runPlanningStage(
   const assignmentByAgent = new Map(
     allocationPlan.assignmentList.map((a) => [a.agentName, a]),
   );
+  const researcherRoster = plannedRoster.filter((r) => r.role === 'researcher');
+  if (subAgentDirective.modelPolicy === 'pinned_single' && subAgentDirective.pinnedModel) {
+    for (const [agentName, entry] of assignmentByAgent.entries()) {
+      assignmentByAgent.set(agentName, {
+        ...entry,
+        model: subAgentDirective.pinnedModel,
+        rationale: `Pinned single-model directive (${subAgentDirective.pinnedModel})`,
+      });
+    }
+  } else if (researcherRoster.length > 0) {
+    topicBranches.forEach((tb, idx) => {
+      const planned = researcherRoster[idx % researcherRoster.length];
+      const existing = assignmentByAgent.get(tb.assignedScout);
+      if (existing && planned?.model) {
+        assignmentByAgent.set(tb.assignedScout, {
+          ...existing,
+          model: planned.model,
+          rationale: planned.cycled
+            ? `Round-robin scarcity cycling (${planned.model})`
+            : existing.rationale,
+        });
+      }
+    });
+  }
   const modelNameById = new Map(
     liveCatalog.models.map((m) => [m.id, m.shortLabel || m.label]),
   );
@@ -492,5 +573,8 @@ export async function runPlanningStage(
     branchCollectedIds,
     referencedWorkIdsByEvId,
     round1Tasks,
+    multiPartPlan,
+    subAgentDirective,
+    plannedRoster,
   };
 }

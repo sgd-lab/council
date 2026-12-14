@@ -16,12 +16,15 @@ import {
   ArrowUp,
   ArrowUpRight,
   BookOpen,
+  Compass,
   FileText,
   Link2,
   Loader2,
   Maximize2,
+  MessageSquare,
   Minimize2,
   Paperclip,
+  PencilLine,
   Plus,
   Quote,
   SlidersHorizontal,
@@ -52,10 +55,50 @@ import { ChatAtMentionPopover, ChatSkillsPopover } from './MentionAndSkillPopove
 import { useChatAutocomplete } from './useChatAutocomplete';
 import type {
   ChatPaneSkillInput,
+  ChatRoutingMode,
   LargePasteState,
   QuotedExcerpt,
   QuotedQuickActionMode,
 } from './types';
+
+interface ChatModeOption {
+  id: ChatRoutingMode;
+  label: string;
+  hint: string;
+  placeholder: string;
+  Icon: typeof Sparkles;
+}
+
+const CHAT_MODE_OPTIONS: ReadonlyArray<ChatModeOption> = [
+  {
+    id: 'auto',
+    label: 'Auto',
+    hint: 'Smart routing: chat, edit report, or research automatically',
+    placeholder: 'Ask a question, update the report, add a diagram, or research a new topic…',
+    Icon: Sparkles,
+  },
+  {
+    id: 'chat',
+    label: 'Chat',
+    hint: 'Fast conversational reply — never modifies the report',
+    placeholder: 'Ask a question about the report or topic (chat reply only)…',
+    Icon: MessageSquare,
+  },
+  {
+    id: 'edit_report',
+    label: 'Edit Report',
+    hint: 'Update report text, or add a diagram, chart, or image',
+    placeholder: 'Update a section, tighten prose, or add a diagram, chart, or image…',
+    Icon: PencilLine,
+  },
+  {
+    id: 'research',
+    label: 'Research',
+    hint: 'Deep or targeted multi-agent research',
+    placeholder: 'Research a new topic or run deep multi-agent verification…',
+    Icon: Compass,
+  },
+];
 
 export interface ChatComposerProps {
   draft: string;
@@ -82,6 +125,8 @@ export interface ChatComposerProps {
   onOpenModelSettings: () => void;
   researchMode: ResearchMode;
   onChangeResearchMode: (mode: ResearchMode) => void;
+  chatMode: ChatRoutingMode;
+  onChangeChatMode: (mode: ChatRoutingMode) => void;
   vaultDocumentCount: number;
   vaultUploading: boolean;
   onUploadVaultFiles?: (files: File[]) => Promise<void>;
@@ -138,6 +183,8 @@ export const ChatComposer = memo(function ChatComposer({
   onOpenModelSettings,
   researchMode,
   onChangeResearchMode,
+  chatMode,
+  onChangeChatMode,
   vaultDocumentCount,
   vaultUploading,
   onUploadVaultFiles,
@@ -430,6 +477,52 @@ export const ChatComposer = memo(function ChatComposer({
         </AnimatePresence>
 
         <div onPaste={onComposerPaste} className="pill-composer rounded-2xl">
+          <div className="px-3 pt-2 pb-1.5 flex flex-wrap items-center justify-between gap-1.5 border-b border-hairline/60">
+            <div
+              role="radiogroup"
+              aria-label="Chat routing mode"
+              data-testid="chat-mode-selector"
+              className="inline-flex flex-wrap items-center gap-0.5 rounded-xl bg-desk border border-hairline p-0.5 max-w-full"
+            >
+              {CHAT_MODE_OPTIONS.map(({ id, label, hint, Icon }) => {
+                const active = chatMode === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    data-testid={`chat-mode-pill-${id}`}
+                    title={hint}
+                    onClick={() => {
+                      if (chatMode !== id) onChangeChatMode(id);
+                    }}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors border ${
+                      active
+                        ? 'bg-paper text-ink border-hairline-strong shadow-2xs'
+                        : 'border-transparent text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-3 h-3 shrink-0 ${active ? 'text-accent' : 'text-ink-faint'}`}
+                      aria-hidden="true"
+                    />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <span className="hidden xl:inline font-mono text-[10px] text-ink-faint whitespace-nowrap">
+              {chatMode === 'chat'
+                ? 'Report untouched'
+                : chatMode === 'edit_report'
+                  ? 'Surgical edit'
+                  : chatMode === 'research'
+                    ? 'Multi-agent'
+                    : 'Smart routing'}
+            </span>
+          </div>
+
           {scopedDocIds.length > 0 && (
             <div
               data-testid="chat-scoped-docs-pill"
@@ -761,7 +854,8 @@ export const ChatComposer = memo(function ChatComposer({
               placeholder={
                 quotedExcerpt
                   ? 'Ask anything about this report excerpt…'
-                  : 'Ask anything, type / for skills, or @ to scope a file…'
+                  : (CHAT_MODE_OPTIONS.find((o) => o.id === chatMode)?.placeholder ??
+                    'Ask a question, update the report, add a diagram, or research a new topic…')
               }
               className={`flex-1 min-w-0 resize-none bg-transparent py-1.5 text-[14px] text-ink placeholder:text-ink-faint focus:outline-none leading-relaxed transition-[max-height] duration-150 ${
                 composerExpanded ? 'max-h-[420px]' : 'max-h-[200px]'

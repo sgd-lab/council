@@ -51,9 +51,14 @@ import { AppOverlays } from './components/app/AppOverlays';
 import { SessionSplitWorkspace } from './components/app/SessionSplitWorkspace';
 import { useCommandPaletteActions } from './components/app/useCommandPaletteActions';
 import { useCouncilSessionActions } from './components/app/useCouncilSessionActions';
-import { useSessionSubscription } from './components/app/useSessionSubscription';
+import {
+  resolveInitialActiveId,
+  selectPreferredSessionId,
+  useSessionSubscription,
+} from './components/app/useSessionSubscription';
 import { useWorkspaceKeyboardShortcuts } from './components/app/useWorkspaceKeyboardShortcuts';
 import { useWorkspaceTabs } from './components/app/useWorkspaceTabs';
+import type { SendChatPromptOptions } from './components/chat/types';
 import {
   formatCitedQuoteAsManuscriptAction,
   makeDraftSessionTab,
@@ -96,7 +101,9 @@ export default function App() {
   const [mobileFocus, setMobileFocus] = useState<'chat' | 'workspace'>('chat');
 
   const [summaries, setSummaries] = useState<CouncilSummary[]>([]);
-  const [activeId, setActiveId] = useState<string>(() => initialRoute.councilId ?? 'ai-grid-2026');
+  const [activeId, setActiveId] = useState<string>(() =>
+    resolveInitialActiveId(initialRoute.councilId),
+  );
   const [isDraftNewChat, setIsDraftNewChat] = useState(false);
   const [session, setSession] = useState<CouncilSession | null>(null);
   const [sseStatus, setSseStatus] = useState<'connected' | 'reconnecting' | 'idle'>('idle');
@@ -262,16 +269,8 @@ export default function App() {
         setSummaries(councilsRes.councils);
         applyProvidersSnapshot(providersRes);
 
-        if (councilsRes.councils.length > 0) {
-          const fromHash =
-            initialRoute.councilId &&
-            councilsRes.councils.some((c) => c.id === initialRoute.councilId)
-              ? initialRoute.councilId
-              : null;
-          const preferred =
-            fromHash ??
-            councilsRes.councils.find((c) => c.id === 'ai-grid-2026')?.id ??
-            councilsRes.councils[0].id;
+        const preferred = selectPreferredSessionId(councilsRes.councils, initialRoute.councilId);
+        if (preferred) {
           setActiveId(preferred);
 
           setTabs((prev) =>
@@ -283,6 +282,10 @@ export default function App() {
               return t;
             }),
           );
+        } else {
+          setActiveId('');
+          setSession(null);
+          setSessionUsage(null);
         }
 
         await refreshLibrary();
@@ -1066,7 +1069,9 @@ export default function App() {
             onRenameSession={actions.handleRenameSession}
             onDeleteSession={actions.handleDeleteSession}
             onStartNewChat={handleStartNewChat}
-            onSendChatPrompt={(prompt) => actions.handleSendChatPrompt(prompt)}
+            onSendChatPrompt={(prompt: string, opts?: SendChatPromptOptions) =>
+              actions.handleSendChatPrompt(prompt, opts)
+            }
             onStopRun={actions.handleStopRun}
             onEditMessage={actions.handleEditMessage}
             onRetryMessage={actions.handleRetryMessage}

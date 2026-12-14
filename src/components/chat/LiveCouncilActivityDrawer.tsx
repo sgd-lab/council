@@ -13,7 +13,139 @@ import type { CouncilMember } from '../../council/types';
 import { COUNCIL_MOTION } from '../../design/motion';
 import { ChessPieceIcon } from '../ChessPieceIcon';
 import { formatModelBadge } from './chatHelpers';
-import type { LiveActivityLike } from './types';
+import type {
+  LiveActivityLike,
+  MultiPartProgressInfo,
+  WaveProgressInfo,
+} from './types';
+
+export const MAX_VISIBLE_ROSTER_CHIPS = 12;
+
+export interface SwarmProgressSummary {
+  totalAgents: number;
+  activeAgents: number;
+  completedAgents: number;
+  visibleRoster: CouncilMember[];
+  hiddenRosterCount: number;
+  partProgress: MultiPartProgressInfo | null;
+  waveProgress: WaveProgressInfo | null;
+  compactLabel: string | null;
+  completionPct: number;
+}
+
+const PART_PROGRESS_RE = /\bpart\s+(\d+)\s*(?:\/|of)\s*(\d+)\b/i;
+const WAVE_PROGRESS_RE = /\bwave\s+(\d+)\s*(?:\/|of)\s*(\d+)\b/i;
+
+function parseRatioFromActivities(
+  activities: ReadonlyArray<LiveActivityLike>,
+  pattern: RegExp,
+): { current: number; total: number } | null {
+  for (let i = activities.length - 1; i >= 0; i -= 1) {
+    const ev = activities[i];
+    const haystack = `${ev.title ?? ''} ${ev.detail ?? ''}`;
+    const match = pattern.exec(haystack);
+    if (match) {
+      const current = Number.parseInt(match[1], 10);
+      const total = Number.parseInt(match[2], 10);
+      if (Number.isFinite(current) && Number.isFinite(total) && total > 0 && current >= 0) {
+        return { current: Math.min(current, total), total };
+      }
+    }
+  }
+  return null;
+}
+
+export function summarizeSwarmProgress(params: {
+  members: ReadonlyArray<CouncilMember>;
+  activities: ReadonlyArray<LiveActivityLike>;
+  partProgress?: MultiPartProgressInfo | null;
+  waveProgress?: WaveProgressInfo | null;
+  maxVisibleRoster?: number;
+}): SwarmProgressSummary {
+  const maxVisible = Math.max(1, params.maxVisibleRoster ?? MAX_VISIBLE_ROSTER_CHIPS);
+  const liveRoster = params.members.filter(
+    (m) => m.state !== 'killed' && m.role !== 'narrator' && m.role !== 'monitor',
+  );
+  const totalAgents = liveRoster.length;
+  let activeAgents = 0;
+  let completedAgents = 0;
+  for (const m of liveRoster) {
+    if (m.state === 'working') {
+      activeAgents += 1;
+    } else if (
+      m.handoffStatus === 'submitted' ||
+      m.handoffStatus === 'integrated' ||
+      m.turnCount > 0
+    ) {
+      completedAgents += 1;
+    }
+  }
+
+  const prioritized = [...liveRoster].sort((a, b) => {
+    const rank = (m: CouncilMember) => {
+      if (m.state === 'working') return 0;
+      if (m.handoffStatus === 'submitted' || m.handoffStatus === 'integrated') return 1;
+      if (m.turnCount > 0) return 2;
+      return 3;
+    };
+    return rank(a) - rank(b);
+  });
+
+  const visibleRoster = prioritized.slice(0, maxVisible);
+  const hiddenRosterCount = Math.max(0, totalAgents - visibleRoster.length);
+
+  const partProgress =
+    params.partProgress && params.partProgress.total > 0
+      ? params.partProgress
+      : parseRatioFromActivities(params.activities, PART_PROGRESS_RE);
+
+  const parsedWave =
+    params.waveProgress && params.waveProgress.total > 0
+      ? params.waveProgress
+      : parseRatioFromActivities(params.activities, WAVE_PROGRESS_RE);
+
+  const waveProgress =
+    parsedWave ??
+    (totalAgents > MAX_VISIBLE_ROSTER_CHIPS
+      ? {
+          total: Math.ceil(totalAgents / 6),
+          current: Math.min(
+            Math.ceil(totalAgents / 6),
+            Math.max(1, Math.ceil((completedAgents + activeAgents) / 6)),
+          ),
+        }
+      : null);
+
+  const segments: string[] = [];
+  if (partProgress) {
+    segments.push(`Part ${partProgress.current}/${partProgress.total}`);
+  }
+  if (totalAgents > 0) {
+    segments.push(`${totalAgents} ${totalAgents === 1 ? 'agent' : 'agents'}`);
+  }
+  if (waveProgress) {
+    segments.push(`Wave ${waveProgress.current}/${waveProgress.total}`);
+  }
+
+  const completionPct =
+    totalAgents > 0
+      ? Math.min(100, Math.round((completedAgents / totalAgents) * 100))
+      : partProgress && partProgress.total > 0
+        ? Math.min(100, Math.round((partProgress.current / partProgress.total) * 100))
+        : 0;
+
+  return {
+    totalAgents,
+    activeAgents,
+    completedAgents,
+    visibleRoster,
+    hiddenRosterCount,
+    partProgress,
+    waveProgress,
+    compactLabel: segments.length > 0 ? segments.join(' · ') : null,
+    completionPct,
+  };
+}
 
 export interface LiveCouncilActivityDrawerProps {
   activities: LiveActivityLike[];
@@ -21,6 +153,8 @@ export interface LiveCouncilActivityDrawerProps {
   isRunning: boolean;
   elapsedSec?: number;
   sourceCount?: number;
+  partProgress?: MultiPartProgressInfo | null;
+  waveProgress?: WaveProgressInfo | null;
   onOpenOverview?: () => void;
   onOpenSubAgentChat?: (agentName: string) => void;
 }
@@ -31,6 +165,8 @@ export const LiveCouncilActivityDrawer = memo(function LiveCouncilActivityDrawer
   isRunning,
   elapsedSec,
   sourceCount,
+  partProgress,
+  waveProgress,
   onOpenOverview,
   onOpenSubAgentChat,
 }: LiveCouncilActivityDrawerProps) {
@@ -41,15 +177,18 @@ export const LiveCouncilActivityDrawer = memo(function LiveCouncilActivityDrawer
     if (isRunning) setExpanded(true);
   }, [isRunning]);
 
-  const liveRoster = useMemo(
+  const summary = useMemo(
     () =>
-      members.filter(
-        (m) => m.state !== 'killed' && m.role !== 'narrator' && m.role !== 'monitor',
-      ),
-    [members],
+      summarizeSwarmProgress({
+        members,
+        activities,
+        partProgress,
+        waveProgress,
+      }),
+    [members, activities, partProgress, waveProgress],
   );
 
-  if (activities.length === 0 && liveRoster.length === 0) return null;
+  if (activities.length === 0 && summary.totalAgents === 0) return null;
 
   const recent = activities.slice(-12);
   const runningCount = activities.filter((a) => a.status === 'running').length;
@@ -81,9 +220,10 @@ export const LiveCouncilActivityDrawer = memo(function LiveCouncilActivityDrawer
               ? 'Thinking and looking up sources…'
               : 'Thought and looked up sources'}
           </span>
-          {(workedLabel || (sourceCount && sourceCount > 0) || searchCount > 0) && (
-            <span className="font-mono tabular-nums text-[11px] text-ink-faint shrink-0">
+          {(summary.compactLabel || workedLabel || (sourceCount && sourceCount > 0) || searchCount > 0) && (
+            <span className="font-mono tabular-nums text-[11px] text-ink-faint shrink-0 truncate max-w-[260px]">
               {[
+                summary.compactLabel,
                 workedLabel,
                 sourceCount && sourceCount > 0
                   ? `${sourceCount} src`
@@ -125,12 +265,49 @@ export const LiveCouncilActivityDrawer = memo(function LiveCouncilActivityDrawer
             className="overflow-hidden"
           >
             <div className="ml-1.5 pl-4 py-2 border-l border-hairline space-y-3">
-              {liveRoster.length > 0 && (
+              {(summary.partProgress || summary.waveProgress || summary.totalAgents > MAX_VISIBLE_ROSTER_CHIPS) && (
+                <div
+                  data-testid="chat-multipart-wave-progress"
+                  className="rounded-xl border border-hairline bg-desk/70 px-3 py-2 space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+                    <div className="flex flex-wrap items-center gap-1.5 text-ink">
+                      {summary.partProgress && (
+                        <span className="px-1.5 py-0.5 rounded bg-paper border border-hairline text-accent font-medium">
+                          Part {summary.partProgress.current}/{summary.partProgress.total}
+                        </span>
+                      )}
+                      {summary.totalAgents > 0 && (
+                        <span className="text-ink-secondary">
+                          {summary.totalAgents} {summary.totalAgents === 1 ? 'agent' : 'agents'}
+                        </span>
+                      )}
+                      {summary.waveProgress && (
+                        <span className="text-ink-muted">
+                          · Wave {summary.waveProgress.current}/{summary.waveProgress.total}
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-ink-muted">
+                      {summary.activeAgents > 0 ? `${summary.activeAgents} active · ` : ''}
+                      {summary.completedAgents}/{summary.totalAgents} done
+                    </span>
+                  </div>
+                  <div className="h-1 w-full rounded-full bg-paper overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-accent transition-[width] duration-300"
+                      style={{ width: `${Math.max(isRunning ? 8 : 0, summary.completionPct)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {summary.visibleRoster.length > 0 && (
                 <div
                   data-testid="chat-subagent-roster-strip"
                   className="flex flex-wrap items-center gap-1.5"
                 >
-                  {liveRoster.map((m) => {
+                  {summary.visibleRoster.map((m) => {
                     const isWorking = m.state === 'working';
                     const dotClass = isWorking
                       ? 'bg-signal-active'
@@ -157,6 +334,18 @@ export const LiveCouncilActivityDrawer = memo(function LiveCouncilActivityDrawer
                       </button>
                     );
                   })}
+                  {summary.hiddenRosterCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={onOpenOverview}
+                      data-testid="chat-subagent-roster-overflow"
+                      title={`View all ${summary.totalAgents} scheduled sub-agents in Trace`}
+                      className="inline-flex items-center gap-1 rounded-full border border-hairline bg-paper hover:bg-desk px-2.5 py-0.5 font-mono text-[10.5px] text-ink-secondary hover:text-accent transition-colors"
+                    >
+                      <span>+{summary.hiddenRosterCount} more</span>
+                      {onOpenOverview && <ArrowUpRight className="w-3 h-3" aria-hidden="true" />}
+                    </button>
+                  )}
                 </div>
               )}
 

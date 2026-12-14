@@ -36,6 +36,7 @@ import {
 import type {
   ChatPaneProps,
   ChatPaneSkillInput,
+  ChatRoutingMode,
   LargePasteState,
   QuotedQuickActionMode,
 } from './chat/types';
@@ -52,11 +53,13 @@ export const ChatPane = memo(function ChatPane({
   selectedThinking,
   selectedProvider,
   researchMode,
+  chatMode,
   submitting,
   onChangeModel,
   onChangeThinking,
   onChangeProvider,
   onChangeResearchMode,
+  onChangeChatMode,
   onSelectSession,
   onRenameSession,
   onDeleteSession,
@@ -94,6 +97,9 @@ export const ChatPane = memo(function ChatPane({
   onInsertIntoManuscript,
   onProposeManuscriptPatch,
 }: ChatPaneProps) {
+  const [internalChatMode, setInternalChatMode] = useState<ChatRoutingMode>('auto');
+  const activeChatMode: ChatRoutingMode = chatMode ?? internalChatMode;
+  const handleChangeChatMode = onChangeChatMode ?? setInternalChatMode;
   const [copiedChatMd, setCopiedChatMd] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [plusMenuView, setPlusMenuView] = useState<'menu' | 'scope'>('menu');
@@ -345,7 +351,7 @@ export const ChatPane = memo(function ChatPane({
     setFormError(null);
     onClearQuotedExcerpt?.();
     try {
-      await onSendPrompt(fullPrompt);
+      await onSendPrompt(fullPrompt, { chatMode: activeChatMode });
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to send prompt.');
     }
@@ -355,7 +361,7 @@ export const ChatPane = memo(function ChatPane({
     e?.preventDefault();
     const cleaned = draft.trim();
     if (!cleaned) {
-      setFormError('Enter a topic or multi-topic research question first.');
+      setFormError('Enter a question, report edit, or research brief first.');
       return;
     }
     const finalPrompt = quotedExcerpt
@@ -369,7 +375,7 @@ export const ChatPane = memo(function ChatPane({
       onClearQuotedExcerpt?.();
     }
     try {
-      await onSendPrompt(finalPrompt);
+      await onSendPrompt(finalPrompt, { chatMode: activeChatMode });
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to send prompt.');
       setDraft(cleaned);
@@ -592,6 +598,8 @@ export const ChatPane = memo(function ChatPane({
         onOpenModelSettings={onOpenModelSettings}
         researchMode={researchMode}
         onChangeResearchMode={onChangeResearchMode}
+        chatMode={activeChatMode}
+        onChangeChatMode={handleChangeChatMode}
         vaultDocumentCount={vaultDocumentCount}
         vaultUploading={vaultUploading}
         onUploadVaultFiles={onUploadVaultFiles}

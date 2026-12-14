@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import type { CouncilSession, CouncilSummary } from '../../council/types';
 import { COUNCIL_MOTION } from '../../design/motion';
+import { summarizeSwarmProgress } from './LiveCouncilActivityDrawer';
 
 export interface ChatHeaderBarProps {
   session: CouncilSession | null;
@@ -136,6 +137,23 @@ export const ChatHeaderBar = memo(function ChatHeaderBar({
         .slice(0, 5),
     [summaries],
   );
+
+  const isSessionActive = Boolean(
+    session &&
+      !isDraftNewChat &&
+      (session.orchestrationStage === 'planning' ||
+        session.orchestrationStage === 'researching' ||
+        session.orchestrationStage === 'synthesizing' ||
+        session.orchestrationStage === 'auditing'),
+  );
+
+  const swarmProgress = useMemo(() => {
+    if (!session || isDraftNewChat) return null;
+    return summarizeSwarmProgress({
+      members: session.members,
+      activities: session.liveActivities ?? [],
+    });
+  }, [session, isDraftNewChat]);
 
   const handleInlineRenameSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -477,7 +495,30 @@ export const ChatHeaderBar = memo(function ChatHeaderBar({
         )}
       </div>
 
-      <div className="flex items-center gap-0.5 shrink-0">
+      <div className="flex items-center gap-1.5 shrink-0">
+        {swarmProgress?.compactLabel &&
+          (isSessionActive ||
+            swarmProgress.partProgress !== null ||
+            swarmProgress.waveProgress !== null) && (
+            <span
+              data-testid="chat-header-progress-pill"
+              title={
+                swarmProgress.activeAgents > 0
+                  ? `${swarmProgress.compactLabel} (${swarmProgress.activeAgents} active, ${swarmProgress.completedAgents}/${swarmProgress.totalAgents} done)`
+                  : swarmProgress.compactLabel
+              }
+              className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-hairline bg-desk font-mono tabular-nums text-[10.5px] text-ink-secondary max-w-[230px] truncate"
+            >
+              {isSessionActive && (
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-accent animate-pulse shrink-0"
+                  aria-hidden="true"
+                />
+              )}
+              <span className="truncate">{swarmProgress.compactLabel}</span>
+            </span>
+          )}
+
         <motion.button
           type="button"
           whileTap={COUNCIL_MOTION.tactileTap}

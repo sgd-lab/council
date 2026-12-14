@@ -25,6 +25,7 @@ import {
   recordLiveActivity,
 } from './narratorAndActivity';
 import type {
+  ChatResearchPipelineOptions,
   PipelineContext,
   PipelineDeps,
 } from './pipeline/types';
@@ -33,6 +34,8 @@ import { runScoutStage } from './pipeline/scoutStage';
 import { runCritiqueAndMatrixStage } from './pipeline/critiqueAndMatrixStage';
 import { runSynthesisStage } from './pipeline/synthesisStage';
 import { runAuditAndFinalizeStage } from './pipeline/auditAndFinalizeStage';
+
+export type { ChatResearchPipelineOptions } from './pipeline/types';
 
 export async function executeChatResearchPipeline(
   session: CouncilSession,
@@ -45,6 +48,7 @@ export async function executeChatResearchPipeline(
   controller: AbortController,
   deps: PipelineDeps,
   scopedDocIds?: string[],
+  options?: ChatResearchPipelineOptions,
 ): Promise<void> {
   const { signal } = controller;
   const modeProfile = getResearchModeProfile(researchMode);
@@ -93,7 +97,8 @@ export async function executeChatResearchPipeline(
     return;
   }
 
-  const selectedProvider = getProviderFromModelId(model);
+  const effectiveModel = options?.pinnedModel?.trim() || model;
+  const selectedProvider = getProviderFromModelId(effectiveModel);
   const hasModelCredentials = isLlmProviderConfigured(selectedProvider);
   if (!hasModelCredentials) {
     session.lastFailedPrompt = userPrompt;
@@ -108,17 +113,22 @@ export async function executeChatResearchPipeline(
   }
 
   const fastHelperModel =
-    isNonGeminiModelId(model) && !isLlmProviderConfigured('gemini') ? model : FAST_MODEL;
+    isNonGeminiModelId(effectiveModel) && !isLlmProviderConfigured('gemini')
+      ? effectiveModel
+      : FAST_MODEL;
 
   const ctx: PipelineContext = {
     session,
     userPrompt,
     assistantMsg,
-    model,
+    model: effectiveModel,
     thinkingLevel,
     researchMode,
     modeProfile,
     isFollowUp,
+    targetedResearchMode: Boolean(options?.targetedResearchMode),
+    explicitSubAgentCount: options?.subAgentCount,
+    explicitPinnedModel: options?.pinnedModel?.trim() || undefined,
     controller,
     signal,
     scopedDocIds,

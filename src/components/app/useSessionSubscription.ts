@@ -27,6 +27,27 @@ export interface StreamReductionResult {
   needsResync: boolean;
 }
 
+export function resolveInitialActiveId(routeCouncilId: string | null | undefined): string {
+  const trimmed = typeof routeCouncilId === 'string' ? routeCouncilId.trim() : '';
+  return trimmed;
+}
+
+export function selectPreferredSessionId(
+  councils: ReadonlyArray<{ id: string }>,
+  routeCouncilId: string | null | undefined,
+): string {
+  if (councils.length === 0) return '';
+  const trimmed = resolveInitialActiveId(routeCouncilId);
+  if (trimmed && councils.some((c) => c.id === trimmed)) {
+    return trimmed;
+  }
+  return councils[0].id;
+}
+
+export function shouldSubscribeToSession(activeId: string, isDraftNewChat: boolean): boolean {
+  return activeId.trim().length > 0 && !isDraftNewChat;
+}
+
 export function applySnapshotPacket(
   packet: SessionSnapshotPacket,
 ): StreamReductionResult {
@@ -91,8 +112,14 @@ export function useSessionSubscription({
   setLoadError,
 }: UseSessionSubscriptionOptions) {
   useEffect(() => {
-    if (!activeId || isDraftNewChat) {
+    const trimmedId = activeId.trim();
+    if (!shouldSubscribeToSession(trimmedId, isDraftNewChat)) {
       setSseStatus('idle');
+      if (!trimmedId) {
+        setSession(null);
+        setSessionUsage(null);
+        setLoadError(null);
+      }
       return;
     }
     let cancelled = false;
@@ -112,7 +139,7 @@ export function useSessionSubscription({
       if (cancelled || resyncInFlight) return;
       resyncInFlight = true;
       councilClient
-        .getCouncil(activeId)
+        .getCouncil(trimmedId)
         .then((fresh) => {
           if (!cancelled) {
             streamState = { session: fresh, lastSeq: null };
@@ -126,7 +153,7 @@ export function useSessionSubscription({
     };
 
     councilClient
-      .getCouncil(activeId)
+      .getCouncil(trimmedId)
       .then((data) => {
         if (!cancelled) {
           streamState = { session: data, lastSeq: streamState.lastSeq };
@@ -155,13 +182,13 @@ export function useSessionSubscription({
       });
 
     councilClient
-      .getUsage(activeId)
+      .getUsage(trimmedId)
       .then((u) => {
         if (!cancelled) setSessionUsage(u);
       })
       .catch(() => {});
 
-    const streamUrl = `/api/councils/${encodeURIComponent(activeId)}/stream`;
+    const streamUrl = `/api/councils/${encodeURIComponent(trimmedId)}/stream`;
     const es = new EventSource(streamUrl);
 
     const handleSnapshot = (evt: Event) => {

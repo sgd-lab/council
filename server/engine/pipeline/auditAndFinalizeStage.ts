@@ -4,6 +4,7 @@ import {
 } from '../../../src/council/protocol';
 import { sanitizeVisualBlocksInMarkdown } from '../../../src/council/visualIntelligence';
 import { saveReportRevisionSnapshot } from '../../revisionsDb';
+import { BudgetExceededError } from '../../costLedger';
 import { nowIso } from '../engineUtils';
 import { callWithBoundedContinuation } from '../modelGateway';
 import {
@@ -89,13 +90,24 @@ export async function runAuditAndFinalizeStage(
     `${auditorPiece.name} (${modelNameById.get(auditorPiece.model) || auditorPiece.model}) adversarially auditing ${citedIds.length} inline citations against primary sources...`,
   );
 
-  const auditOutcome = await runAdversarialCitationAudit({
-    session,
-    reportMarkdown: cleanedReport,
-    auditorName: auditorPiece.name,
-    auditorModel: auditorPiece.model,
-    signal,
-  });
+  let auditOutcome: Awaited<ReturnType<typeof runAdversarialCitationAudit>>;
+  try {
+    auditOutcome = await runAdversarialCitationAudit({
+      session,
+      reportMarkdown: cleanedReport,
+      auditorName: auditorPiece.name,
+      auditorModel: auditorPiece.model,
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof BudgetExceededError) throw err;
+    auditOutcome = {
+      checks: [],
+      usedModel: auditorPiece.model,
+      durationMs: 0,
+      thinkingText: 'Audit pass deferred due to transient model error; manuscript preserved intact.',
+    };
+  }
   let auditedCitations = auditOutcome.checks;
 
   auditorPiece.state = 'waiting';

@@ -23,6 +23,7 @@ import {
   filterEvidenceByEpistemicPolicy,
 } from '../../epistemicEngine';
 import { saveReportRevisionSnapshot } from '../../revisionsDb';
+import { BudgetExceededError } from '../../costLedger';
 import { nowIso } from '../engineUtils';
 import { callWithBoundedContinuation } from '../modelGateway';
 import {
@@ -30,6 +31,8 @@ import {
   splitMarkdownIntoSections,
 } from '../auditAndPolish';
 import { draftSpecialistChapter } from '../scoutExecution';
+import { executeBoundedWaves } from '../waveExecutor';
+import { mergeTargetedResearchIntoManuscript } from '../multiPartPlanner';
 import {
   appendConversation,
   postBoardInternal,
@@ -42,6 +45,10 @@ import type {
   ScoutStageResult,
   SynthesisStageResult,
 } from './types';
+
+const MAX_SYNTHESIS_EVIDENCE_CHARS = 34_000;
+const MAX_SCOUT_BRIEFS_CHARS = 12_000;
+const MAX_CHAPTER_SUMMARIES_CHARS = 10_000;
 
 export async function runSynthesisStage(
   ctx: PipelineContext,
@@ -163,7 +170,17 @@ export async function runSynthesisStage(
     return `[${ev.id}] (${providerTag}${ev.publishedDate ? ` · ${ev.publishedDate}` : ''}) "${ev.title}" — ${ev.url}${academicLine}\nSnippet: ${ev.rawSnippet.slice(0, 380)}${deepPart}${imgPart}`;
   };
 
-  const evidenceBlock = synthesisEvidence.map(formatEvidenceLedgerEntry).join('\n\n');
+  const boundedEvidenceEntries: string[] = [];
+  let evidenceCharCount = 0;
+  for (const ev of synthesisEvidence) {
+    const entry = formatEvidenceLedgerEntry(ev);
+    if (evidenceCharCount + entry.length > MAX_SYNTHESIS_EVIDENCE_CHARS && boundedEvidenceEntries.length >= 6) {
+      break;
+    }
+    boundedEvidenceEntries.push(entry);
+    evidenceCharCount += entry.length;
+  }
+  const evidenceBlock = boundedEvidenceEntries.join('\n\n');
 
   const branchesOutline = topicBranches
     .map((b, idx) => {
@@ -184,10 +201,12 @@ export async function runSynthesisStage(
   });
   const visualBlueprintsGuide = formatVisualBlueprintsForPrompt(recommendedBlueprints);
   const stormCritiqueBrief = formatStormCritiqueForSynthesis(session.stormRoundtable);
-  const scoutBriefsBlock =
-    scoutBriefSections.length > 0 || stormCritiqueBrief
-      ? `\n\nSpecialist Scout Analytical Briefs (synthesize and reconcile these track memos):\n${[...scoutBriefSections, stormCritiqueBrief].filter(Boolean).join('\n\n')}`
-      : '';
+  const rawScoutBriefsCombined = [...scoutBriefSections, stormCritiqueBrief]
+    .filter(Boolean)
+    .join('\n\n');
+  const scoutBriefsBlock = rawScoutBriefsCombined
+    ? `\n\nSpecialist Scout Analytical Briefs (synthesize and reconcile these track memos):\n${rawScoutBriefsCombined.slice(0, MAX_SCOUT_BRIEFS_CHARS)}`
+    : '';
 
   const targetRangeLabel = `${modeProfile.targetWordsMin.toLocaleString()}–${modeProfile.targetWordsMax.toLocaleString()} words`;
   const chapterTargetLabel = `${modeProfile.chapterTargetWordsMin.toLocaleString()}–${modeProfile.chapterTargetWordsMax.toLocaleString()} words each`;
@@ -201,7 +220,7 @@ export async function runSynthesisStage(
   if (useChapterAuthors && chapterAuthorSpecList.length >= 2) {
     setStage(
       'synthesizing',
-      `Verified ${session.evidence.length} sources (${metrics.academicPapersIndexed} academic papers · ${metrics.totalDeepPagesRead} pages read). Spawning ${chapterAuthorSpecList.length} specialist chapter authors in parallel...`,
+      `Verified ${session.evidence.length} sources (${metrics.academicPapersIndexed} academic papers · ${metrics.totalDeepPagesRead} pages read). Spawning ${chapterAuthorSpecList.length} specialist chapter authors in bounded waves...`,
     );
 
     if (coordinator) {
@@ -210,16 +229,31 @@ export async function runSynthesisStage(
         kind: 'dispatch',
         title: `Dispatched ${chapterAuthorSpecList.length} parallel specialist chapter authors`,
         model: coordinator.model,
-        text: `Assigned dedicated chapter authors (${chapterAuthorSpecList.map((c) => c.name).join(', ')}) to draft ${chapterTargetLabel} chapters in parallel before ${leadAuthor.name} assembles the final monograph.`,
+        text: `Assigned dedicated chapter authors (${chapterAuthorSpecList.map((c) => c.name).join(', ')}) to draft ${chapterTargetLabel} chapters in bounded waves before ${leadAuthor.name} assembles the final monograph.`,
       });
     }
 
     const chapterEvidenceById = new Map(session.evidence.map((e) => [e.id, e]));
-    const chapterResults = await Promise.all(
-      validBranches.map(async (branch, idx) => {
+    let chapterBudgetErr: BudgetExceededError | null = null;
+
+    const chapterWaveSummary = await executeBoundedWaves({
+      items: validBranches.map((branch, idx) => ({ branch, idx })),
+      getItemId: ({ idx }) => chapterAuthorSpecList[idx]?.name ?? `chapter-${idx + 1}`,
+      getInitialModel: ({ idx }) => {
+        const spec = chapterAuthorSpecList[idx];
+        return (spec ? assignmentByAgent.get(spec.name)?.model : undefined) || leadAuthor.model || planRes.usedModel;
+      },
+      concurrency: 4,
+      timeoutMs: 110_000,
+      maxRetries: 1,
+      signal,
+      onWaveComplete: () => {
+        saveCouncilSession(session);
+      },
+      execute: async ({ item: { branch, idx }, signal: waveSignal }) => {
         const tb = topicBranches[idx];
         const spec = chapterAuthorSpecList[idx];
-        if (!spec || signal.aborted) return null;
+        if (!spec || signal.aborted || waveSignal.aborted) return null;
 
         const chAlloc = assignmentByAgent.get(spec.name);
         const chapterPiece = deps.addPieceToCouncil(session, {
@@ -266,25 +300,35 @@ export async function runSynthesisStage(
           text: `Draft ${modeProfile.chapterTargetWordsMin}–${modeProfile.chapterTargetWordsMax} words covering ${tb.researchQuestions?.length ?? branch.subtopics.length} research questions using ${chapterEvidence.length} curated sources${assignedBlueprint ? ` + 1 ${assignedBlueprint.engine} visual` : ''}.`,
         });
 
-        const chapterDraft = await draftSpecialistChapter({
-          chapterNumber: idx + 1,
-          authorMember: chapterPiece,
-          branchTitle: branch.topic,
-          subtopics: branch.subtopics,
-          researchQuestions: tb.researchQuestions ?? branch.subtopics,
-          mainThesis: plan.mainThesis,
-          reportTitle: polishedTitle,
-          scoutBriefMarkdown: scoutBriefByBranchId.get(tb.id) ?? '',
-          evidence: chapterEvidence,
-          visualBlueprintPrompt: assignedBlueprint
-            ? formatVisualBlueprintsForPrompt([assignedBlueprint])
-            : undefined,
-          visualSchemaGuide,
-          targetWordsMin: modeProfile.chapterTargetWordsMin,
-          targetWordsMax: modeProfile.chapterTargetWordsMax,
-          thinkingLevel: chapterThinking,
-          signal,
-        });
+        let chapterDraft: Awaited<ReturnType<typeof draftSpecialistChapter>> = null;
+        try {
+          chapterDraft = await draftSpecialistChapter({
+            chapterNumber: idx + 1,
+            authorMember: chapterPiece,
+            branchTitle: branch.topic,
+            subtopics: branch.subtopics,
+            researchQuestions: tb.researchQuestions ?? branch.subtopics,
+            mainThesis: plan.mainThesis,
+            reportTitle: polishedTitle,
+            scoutBriefMarkdown: scoutBriefByBranchId.get(tb.id) ?? '',
+            evidence: chapterEvidence,
+            visualBlueprintPrompt: assignedBlueprint
+              ? formatVisualBlueprintsForPrompt([assignedBlueprint])
+              : undefined,
+            visualSchemaGuide,
+            targetWordsMin: modeProfile.chapterTargetWordsMin,
+            targetWordsMax: modeProfile.chapterTargetWordsMax,
+            thinkingLevel: chapterThinking,
+            signal: waveSignal,
+          });
+        } catch (err) {
+          chapterPiece.state = 'waiting';
+          if (err instanceof BudgetExceededError) {
+            chapterBudgetErr = err;
+            return null;
+          }
+          return null;
+        }
 
         chapterPiece.state = 'waiting';
         if (!chapterDraft || !chapterDraft.markdown || chapterDraft.markdown.length < 180) {
@@ -352,8 +396,13 @@ export async function runSynthesisStage(
           wordCount: chapterWords,
           truncated: Boolean(chapterDraft.truncated),
         };
-      }),
-    );
+      },
+    });
+    if (chapterBudgetErr) throw chapterBudgetErr;
+
+    const chapterResults = chapterWaveSummary.outcomes
+      .sort((a, b) => a.index - b.index)
+      .map((o) => o.value ?? null);
 
     for (const ch of chapterResults) {
       if (!ch) continue;
@@ -483,7 +532,7 @@ User Request: ${userPrompt}
 Main Thesis Anchor: ${plan.mainThesis}
 
 Completed Specialist Chapters Already Assembled (${draftedChapters.length} chapters · ${totalDraftedChapterWords.toLocaleString()} words):
-${chapterSummariesForEditor.join('\n\n')}
+${chapterSummariesForEditor.join('\n\n').slice(0, MAX_CHAPTER_SUMMARIES_CHARS)}
 
 Scout Track Briefs:
 ${scoutBriefsBlock || '(Included in chapters above)'}
@@ -494,7 +543,7 @@ ${evidenceBlock}
 
 Complete Verified Reference Entries for ## Grounded Reference Ledger:
 ${referenceLedgerHints}`,
-    });
+    }, { maxContinuations: 3 });
 
     if (signal.aborted) {
       handleStopped();
@@ -529,19 +578,75 @@ ${referenceLedgerHints}`,
       chapters: draftedChapters,
       closingSectionMarkdown,
     });
+  } else if (ctx.targetedResearchMode && session.report.markdown && session.report.markdown.trim().length > 0) {
+    reportRes = await callWithBoundedContinuation(
+      {
+        model: leadAuthor.model || planRes.usedModel,
+        thinkingLevel: synthThinking,
+        maxOutputTokens: Math.min(4800, modeProfile.maxOutputTokens),
+        timeoutMs: 90_000,
+        signal,
+        isSubAgent: true,
+        agentName: leadAuthor.name,
+        stage: 'targeted_append_synthesis',
+        systemInstruction: `You are a Specialist Research Author drafting ONLY a new self-contained Markdown section to be appended into an existing institutional research report.
+Strict Rules:
+1. Start directly with an H2 heading (\`## ${polishedTitle}\`) and structured \`###\` subsections (DO NOT output an H1 title or a Reference Ledger, and DO NOT repeat earlier sections of the existing report).
+2. Ground every factual claim and quantitative benchmark with inline \`[ev-N]\` citations strictly from the provided Evidence Ledger.
+3. Include at least 1 aligned GitHub-Flavored Markdown comparison table with explicit units, years, and \`[ev-N]\` citations.
+4. Output ONLY clean Markdown (never wrap in a \`\`\`markdown fence).`,
+        contents: `Targeted Research Request: ${userPrompt}
+Section Title: ${polishedTitle}
+Main Thesis Anchor: ${plan.mainThesis}
+
+Researched Tracks & Questions:
+${branchesOutline}${scoutBriefsBlock}
+
+Indexed Evidence Ledger (${synthesisEvidence.length} sources — cite inline strictly as [ev-N]):
+${evidenceBlock || '(No external evidence returned)'}`,
+      },
+      { maxContinuations: 2 },
+    );
+
+    if (signal.aborted) {
+      handleStopped();
+      return null;
+    }
+
+    const newSectionMarkdown = reportRes.text
+      .replace(/^```(?:markdown|md)?\s*\n/i, '')
+      .replace(/\n```\s*$/i, '')
+      .trim();
+
+    const merged = mergeTargetedResearchIntoManuscript({
+      existingManuscript: session.report.markdown,
+      existingEvidence: session.evidence,
+      newPartTitle: polishedTitle,
+      newPartMarkdown: newSectionMarkdown,
+      newEvidence: [],
+    });
+    rawReport = merged.manuscript;
   } else {
-    const synthPrompt =
+    const existingContextForFollowUp =
       isFollowUp && session.report.markdown
-        ? `Update and deepen the existing Markdown report (${modeProfile.label} mode · target ${targetRangeLabel}) based on the user's follow-up instruction while preserving the central thesis, existing verified evidence, and structured visual blocks.\n\nUser Follow-Up Instruction: ${userPrompt}\n\nMain Thesis Anchor: ${plan.mainThesis}\n\nNew/Updated Research Tracks & Questions:\n${branchesOutline}${scoutBriefsBlock}${visualBlueprintsGuide ? `\n\n${visualBlueprintsGuide}` : ''}\n\nExisting Report Markdown:\n${session.report.markdown}\n\nAll Indexed Evidence Ledger (cite inline strictly as [ev-N]):\n${evidenceBlock || '(No external evidence returned)'}`
+        ? session.report.markdown.slice(0, 28_000)
+        : '';
+    const synthPrompt =
+      isFollowUp && existingContextForFollowUp
+        ? `Update and deepen the existing Markdown report (${modeProfile.label} mode · target ${targetRangeLabel}) based on the user's follow-up instruction while preserving the central thesis, existing verified evidence, and structured visual blocks.\n\nUser Follow-Up Instruction: ${userPrompt}\n\nMain Thesis Anchor: ${plan.mainThesis}\n\nNew/Updated Research Tracks & Questions:\n${branchesOutline}${scoutBriefsBlock}${visualBlueprintsGuide ? `\n\n${visualBlueprintsGuide}` : ''}\n\nExisting Report Markdown:\n${existingContextForFollowUp}\n\nAll Indexed Evidence Ledger (cite inline strictly as [ev-N]):\n${evidenceBlock || '(No external evidence returned)'}`
         : `Write a sharp, institutional Markdown research report (**${modeProfile.label} mode · target length: ${targetRangeLabel}**) synthesizing ALL explored tracks, sub-topics, and explicit Research Questions without losing sight of the central thesis.\n\nReport Title: ${polishedTitle}\nUser Request: ${userPrompt}\nMain Thesis Anchor: ${plan.mainThesis}\n\nExplored Research Tracks, Sub-Topics & Research Questions:\n${branchesOutline}${scoutBriefsBlock}${visualBlueprintsGuide ? `\n\n${visualBlueprintsGuide}` : ''}\n\nAll Indexed Evidence Ledger (${synthesisEvidence.length} sources — cite inline strictly as [ev-N]):\n${evidenceBlock || '(No external evidence returned)'}`;
 
-    reportRes = await callWithBoundedContinuation({
-      model: leadAuthor.model || planRes.usedModel,
-      thinkingLevel: synthThinking,
-      maxOutputTokens: modeProfile.maxOutputTokens,
-      signal,
-      isSubAgent: true,
-      systemInstruction: `You are the Chief Research Analyst of an institutional Swiss research lab writing a flagship, publication-grade Markdown intelligence dossier (${modeProfile.label} mode · target **${targetRangeLabel}**, Nature / Brookings / McKinsey / IEEE rigor).
+    reportRes = await callWithBoundedContinuation(
+      {
+        model: leadAuthor.model || planRes.usedModel,
+        thinkingLevel: synthThinking,
+        maxOutputTokens: modeProfile.maxOutputTokens,
+        timeoutMs: 110_000,
+        signal,
+        isSubAgent: true,
+        agentName: leadAuthor.name,
+        stage: 'synthesis',
+        systemInstruction: `You are the Chief Research Analyst of an institutional Swiss research lab writing a flagship, publication-grade Markdown intelligence dossier (${modeProfile.label} mode · target **${targetRangeLabel}**, Nature / Brookings / McKinsey / IEEE rigor).
 Mandatory depth, structure & analytical rigor:
 1. Begin with a crisp H1 title (# ${polishedTitle}) followed immediately by a \`> [!IMPORTANT]\` Key Quantitative Takeaways callout box summarizing the central thesis and top 3–4 retrieved figures with inline \`[ev-N]\` citations.
 2. **## 01. Executive Summary & Synthesis Matrix**: Distill highest-signal empirical findings with concrete numbers, dates, and contrasts, plus a compact Executive Comparison Table with aligned columns, explicit units, years, and \`[ev-N]\` citations.
@@ -557,8 +662,10 @@ Mandatory depth, structure & analytical rigor:
 7. **Inline Citations & Reference Ledger**: Cite verifiable facts inline using exact bracketed IDs like [ev-1], [ev-2] matching ONLY the provided Evidence Ledger. Never fabricate IDs, URLs, or numbers. End with \`## Grounded Reference Ledger\` listing every cited [ev-N].
 8. BANNED PHRASING: Never use "In conclusion", "delve into", "it is worth noting", "tapestry", "landscape", or raw agent chatter. Output ONLY clean Markdown.
 ${visualSchemaGuide}`,
-      contents: synthPrompt,
-    });
+        contents: synthPrompt,
+      },
+      { maxContinuations: 3 },
+    );
 
     if (signal.aborted) {
       handleStopped();

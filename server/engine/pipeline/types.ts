@@ -20,6 +20,17 @@ import type {
   callWithBoundedContinuation,
   ModelGenerationResult,
 } from '../modelGateway';
+import type { MultiPartResearchPlan } from '../multiPartPlanner';
+import type {
+  ParsedSubAgentDirective,
+  PlannedSubAgent,
+} from '../swarmAllocation';
+
+export interface ChatResearchPipelineOptions {
+  targetedResearchMode?: boolean;
+  subAgentCount?: number;
+  pinnedModel?: string;
+}
 
 export interface PipelineMetrics {
   runStartMs: number;
@@ -64,6 +75,9 @@ export interface PipelineContext {
   researchMode: ResearchMode;
   modeProfile: ReturnType<typeof getResearchModeProfile>;
   isFollowUp: boolean;
+  targetedResearchMode?: boolean;
+  explicitSubAgentCount?: number;
+  explicitPinnedModel?: string;
   controller: AbortController;
   signal: AbortSignal;
   scopedDocIds?: string[];
@@ -108,6 +122,9 @@ export interface PlanningStageResult {
   branchCollectedIds: Map<string, string[]>;
   referencedWorkIdsByEvId: Map<string, string[]>;
   round1Tasks: ParallelBatchTask[];
+  multiPartPlan?: MultiPartResearchPlan;
+  subAgentDirective?: ParsedSubAgentDirective;
+  plannedRoster?: PlannedSubAgent[];
 }
 
 export interface ScoutStageResult {

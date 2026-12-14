@@ -36,6 +36,7 @@ import {
   initCouncilEngine,
   killPiece,
   manageCouncilChannel,
+  normalizeChatRoutingMode,
   postUserBoardMessage,
   reallocateCouncilSubAgentModels,
   relayOverviewFeedback,
@@ -47,6 +48,7 @@ import {
   runSessionStormRoundtable,
   setNextRunScopedDocIds,
   setSessionScopedDocIds,
+  startChatResearchCouncil,
   stopChatResearch,
   subscribeToCouncilStream,
   switchPieceModel,
@@ -87,7 +89,6 @@ import { flushAllPendingSaves } from './server/workspaceStore';
 import { isSafeExternalUrl, isValidPublicDomain } from './src/council/protocol';
 import { detectImageMagicBytes, safeFetchWithManualRedirects } from './server/ssrfGuard';
 import { installCoarenaResilientFetch } from './server/coarenaFetchInterceptor';
-import { routedContinueChatResearch, routedStartChatResearch } from './server/councilRouter';
 import { createLibraryRouter } from './server/routes/libraryRoutes';
 import { createProviderRouter } from './server/routes/providerRoutes';
 import { createPhase2Router } from './server/routes/phase2Routes';
@@ -601,17 +602,31 @@ async function startServer() {
       const scopedDocIds = Array.isArray(req.body?.scopedDocIds)
         ? req.body.scopedDocIds.map((id: unknown) => String(id).trim()).filter(Boolean)
         : undefined;
+      const chatMode =
+        req.body?.chatMode !== undefined ? normalizeChatRoutingMode(req.body.chatMode) : undefined;
+      const rawSubAgentCount = Number(req.body?.subAgentCount);
+      const subAgentCount =
+        Number.isFinite(rawSubAgentCount) && rawSubAgentCount >= 1
+          ? Math.floor(rawSubAgentCount)
+          : undefined;
+      const pinnedModel =
+        typeof req.body?.pinnedModel === 'string' && req.body.pinnedModel.trim()
+          ? req.body.pinnedModel.trim()
+          : undefined;
       if (!prompt) {
         res.status(400).json({ error: 'Please enter a topic or research prompt.' });
         return;
       }
       setNextRunScopedDocIds(scopedDocIds);
-      const session = routedStartChatResearch({
+      const session = startChatResearchCouncil({
         prompt,
         model,
         thinkingLevel,
         providerMode,
         researchMode,
+        chatMode,
+        subAgentCount,
+        pinnedModel,
       });
       res.status(201).json(session);
     } catch (err) {
@@ -852,15 +867,30 @@ async function startServer() {
       const scopedDocIds = Array.isArray(req.body?.scopedDocIds)
         ? req.body.scopedDocIds.map((id: unknown) => String(id).trim()).filter(Boolean)
         : undefined;
+      const chatMode =
+        req.body?.chatMode !== undefined ? normalizeChatRoutingMode(req.body.chatMode) : undefined;
+      const rawSubAgentCount = Number(req.body?.subAgentCount);
+      const subAgentCount =
+        Number.isFinite(rawSubAgentCount) && rawSubAgentCount >= 1
+          ? Math.floor(rawSubAgentCount)
+          : undefined;
+      const pinnedModel =
+        typeof req.body?.pinnedModel === 'string' && req.body.pinnedModel.trim()
+          ? req.body.pinnedModel.trim()
+          : undefined;
       if (req.body?.scopedDocIds !== undefined) {
         setSessionScopedDocIds(session.id, scopedDocIds);
       }
-      const updated = routedContinueChatResearch(session, {
+      const updated = continueChatResearch(session, {
         prompt,
         model,
         thinkingLevel,
         providerMode,
         researchMode,
+        scopedDocIds,
+        chatMode,
+        subAgentCount,
+        pinnedModel,
       });
       res.json(updated);
     } catch (err) {

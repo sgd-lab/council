@@ -13,7 +13,10 @@ import { extractHostname } from './engineUtils';
 import {
   callGeminiWithThinkingFallback,
   callWithBoundedContinuation,
+  parseJsonObjectSafely,
 } from './modelGateway';
+
+const MAX_CHAPTER_EVIDENCE_CHARS = 24_000;
 
 export interface GapFillCheckOutput {
   needsGapFill: boolean;
@@ -137,7 +140,7 @@ export async function critiqueScoutTrackGaps(params: {
   const ctrl = new AbortController();
   const onParentAbort = () => ctrl.abort();
   params.signal.addEventListener('abort', onParentAbort, { once: true });
-  const timeout = setTimeout(() => ctrl.abort(), 18_000);
+  const timeout = setTimeout(() => ctrl.abort(), 22_000);
 
   try {
     const compactSources = params.evidence
@@ -154,15 +157,20 @@ export async function critiqueScoutTrackGaps(params: {
       model: params.scoutMember.model,
       thinkingLevel: params.thinkingLevel,
       maxOutputTokens: 900,
+      timeoutMs: 20_000,
       signal: ctrl.signal,
       responseMimeType: 'application/json',
       isSubAgent: true,
+      agentName: params.scoutMember.name,
+      stage: 'scout_critique',
       systemInstruction:
         'You are an autonomous Research Scout running an iterative multi-round search loop. Audit your collected evidence against every assigned Research Question. Identify unanswered questions, missing primary empirical metrics, missing peer-reviewed papers, or unexamined counter-evidence. Generate laser-focused next-round queries that do NOT duplicate earlier searches.',
       contents: `Round ${params.roundNumber} Self-Critique\nTrack: ${params.branchTitle}\nSub-topics: ${params.subtopics.join(', ')}\nNorth-Star Thesis: ${params.mainThesis}\n\nAssigned Research Questions:\n${params.researchQuestions.map((q, i) => `Q${i + 1}: ${q}`).join('\n')}\n\nEvidence Retrieved So Far (${params.evidence.length} total):\n${compactSources || '(None yet)'}\n\nReturn strict JSON: {"thinkingSummary":"2 sentences explaining what is covered vs what critical proof/data is still missing","answeredQuestions":["briefly list answered Qs"],"remainingGaps":["specific missing numbers, proofs, counter-evidence, or primary papers"],"followUpWebQueries":["1 to ${params.maxFollowUpQueries} targeted non-overlapping web search queries"],"followUpAcademicQuery":"optional 1 concise keyword-focused scholarly query for OpenAlex/arXiv/PubMed"}.`,
     });
 
-    const parsed = JSON.parse(res.text) as Partial<ScoutGapCritiqueOutput>;
+    const parsed = parseJsonObjectSafely<Partial<ScoutGapCritiqueOutput>>(res.text);
+    if (!parsed) return null;
+
     return {
       critique: {
         thinkingSummary: String(parsed.thinkingSummary ?? 'Evaluated track coverage and identified follow-up leads.').trim(),
@@ -216,7 +224,7 @@ export async function synthesizeScoutTrackBrief(params: {
   const scoutCtrl = new AbortController();
   const onParentAbort = () => scoutCtrl.abort();
   params.signal.addEventListener('abort', onParentAbort, { once: true });
-  const timeout = setTimeout(() => scoutCtrl.abort(), 24_000);
+  const timeout = setTimeout(() => scoutCtrl.abort(), 28_000);
 
   try {
     const compactSources = params.evidence
@@ -238,15 +246,20 @@ export async function synthesizeScoutTrackBrief(params: {
       model: params.scoutMember.model,
       thinkingLevel: params.thinkingLevel ?? 'LOW',
       maxOutputTokens: 1600,
+      timeoutMs: 26_000,
       signal: scoutCtrl.signal,
       responseMimeType: 'application/json',
       isSubAgent: true,
+      agentName: params.scoutMember.name,
+      stage: 'scout_brief',
       systemInstruction:
         'You are a specialist Research Scout sub-agent reporting directly to the Council Coordinator and Specialist Chapter Authors. Act as a high-density evidence compressor: distill ONLY verified facts, mathematical/empirical metrics, primary peer-reviewed paper findings, and source contradictions from your retrieved evidence into a crisp JSON dossier. Cite exact [ev-N] IDs inside every finding and metric. Never invent numbers or equations.',
       contents: `Track: ${params.branchTitle}\nSub-topics: ${params.subtopics.join(', ')}${questionsLine}\nNorth-Star Thesis: ${params.mainThesis}\n\nRetrieved Sources (${params.evidence.length} total):\n${compactSources}\n\nReturn strict JSON: {"thinkingSummary": "2 sentences", "keyFindings": ["4-7 sharp evidence-backed findings answering the research questions with [ev-N]"], "quantitativeMetrics": ["3-6 concrete metrics/equations/benchmarks with units, years, and [ev-N]"], "contradictionsOrGaps": ["1-3 divergences across papers/sources or methodological caveats with [ev-N]"], "visualSuggestion": "1 concise chart, architecture graph, or mathematical plot idea grounded in these exact numbers"}.`,
     });
 
-    const parsed = JSON.parse(res.text) as Partial<ScoutBriefOutput>;
+    const parsed = parseJsonObjectSafely<Partial<ScoutBriefOutput>>(res.text);
+    if (!parsed) return null;
+
     return {
       brief: {
         thinkingSummary: String(parsed.thinkingSummary ?? 'Synthesized retrieved track sources.').trim(),
@@ -301,35 +314,44 @@ export async function draftSpecialistChapter(params: {
   const startedAt = Date.now();
   const chapterNumStr = String(params.chapterNumber + 1).padStart(2, '0');
 
-  const evidenceBlock = params.evidence
-    .slice(0, 22)
-    .map((ev) => {
-      const deepPart = ev.fullTextExcerpt
-        ? `\nFull-Page Excerpt: ${ev.fullTextExcerpt.slice(0, 750)}`
-        : '';
-      const imgPart = ev.imageUrl
-        ? `\nVerified Source Image URL: ${ev.imageUrl} (Caption: ${ev.imageCaption || ev.title})`
-        : '';
-      const academicLine = ev.doi || ev.authors?.length
-        ? `\nScholarly Metadata: ${ev.authors?.slice(0, 4).join(', ') || 'Authors listed'}${ev.publicationYear ? ` (${ev.publicationYear})` : ''}${ev.venue ? ` · ${ev.venue}` : ''}${typeof ev.citationCount === 'number' ? ` · ${ev.citationCount} citations` : ''}${ev.doi ? ` · DOI: ${ev.doi}` : ''}${ev.citationHop ? ` · Citation-Graph Hop ${ev.citationHop} (${ev.citationRelation})` : ''}`
-        : '';
-      const providerTag = ev.provider === 'vault_rag' ? 'KNOWLEDGE VAULT PRIMARY DOC' : ev.provider;
-      return `[${ev.id}] (${providerTag}${ev.publishedDate ? ` · ${ev.publishedDate}` : ''}) "${ev.title}" — ${ev.url}${academicLine}\nSnippet: ${ev.rawSnippet.slice(0, 420)}${deepPart}${imgPart}`;
-    })
-    .join('\n\n');
+  const evidenceLines: string[] = [];
+  let evidenceChars = 0;
+  for (const ev of params.evidence.slice(0, 24)) {
+    const deepPart = ev.fullTextExcerpt
+      ? `\nFull-Page Excerpt: ${ev.fullTextExcerpt.slice(0, 750)}`
+      : '';
+    const imgPart = ev.imageUrl
+      ? `\nVerified Source Image URL: ${ev.imageUrl} (Caption: ${ev.imageCaption || ev.title})`
+      : '';
+    const academicLine = ev.doi || ev.authors?.length
+      ? `\nScholarly Metadata: ${ev.authors?.slice(0, 4).join(', ') || 'Authors listed'}${ev.publicationYear ? ` (${ev.publicationYear})` : ''}${ev.venue ? ` · ${ev.venue}` : ''}${typeof ev.citationCount === 'number' ? ` · ${ev.citationCount} citations` : ''}${ev.doi ? ` · DOI: ${ev.doi}` : ''}${ev.citationHop ? ` · Citation-Graph Hop ${ev.citationHop} (${ev.citationRelation})` : ''}`
+      : '';
+    const providerTag = ev.provider === 'vault_rag' ? 'KNOWLEDGE VAULT PRIMARY DOC' : ev.provider;
+    const entry = `[${ev.id}] (${providerTag}${ev.publishedDate ? ` · ${ev.publishedDate}` : ''}) "${ev.title}" — ${ev.url}${academicLine}\nSnippet: ${ev.rawSnippet.slice(0, 420)}${deepPart}${imgPart}`;
+    if (evidenceChars + entry.length > MAX_CHAPTER_EVIDENCE_CHARS && evidenceLines.length >= 4) {
+      break;
+    }
+    evidenceLines.push(entry);
+    evidenceChars += entry.length;
+  }
+  const evidenceBlock = evidenceLines.join('\n\n');
 
   const questionsBlock = params.researchQuestions
     .map((q, idx) => `${idx + 1}. ${q}`)
     .join('\n');
 
   try {
-    const res = await callWithBoundedContinuation({
-      model: params.authorMember.model,
-      thinkingLevel: params.thinkingLevel,
-      maxOutputTokens: 4200,
-      signal: params.signal,
-      isSubAgent: true,
-      systemInstruction: `You are a Specialist Research Author drafting **Chapter ${chapterNumStr}** of a flagship institutional research monograph ("${params.reportTitle}") at Nature / Brookings / McKinsey / IEEE editorial standard.
+    const res = await callWithBoundedContinuation(
+      {
+        model: params.authorMember.model,
+        thinkingLevel: params.thinkingLevel,
+        maxOutputTokens: 4200,
+        timeoutMs: 90_000,
+        signal: params.signal,
+        isSubAgent: true,
+        agentName: params.authorMember.name,
+        stage: 'chapter_draft',
+        systemInstruction: `You are a Specialist Research Author drafting **Chapter ${chapterNumStr}** of a flagship institutional research monograph ("${params.reportTitle}") at Nature / Brookings / McKinsey / IEEE editorial standard.
 Target chapter length: **${params.targetWordsMin.toLocaleString()}–${params.targetWordsMax.toLocaleString()} words** — dense, quantitative, scientifically rigorous.
 Strict Chapter Rules:
 1. Start directly with \`## ${chapterNumStr}. ${params.branchTitle}\` (DO NOT output an H1 title or a Reference Ledger).
@@ -340,7 +362,7 @@ Strict Chapter Rules:
 6. Cite every verifiable fact inline strictly as \`[ev-N]\` matching ONLY the provided Chapter Evidence Ledger.
 7. NEVER use generic AI filler ("In conclusion", "delve into", "it is worth noting", "tapestry", "landscape") or leak agent meta-chatter. Output ONLY clean Markdown.
 ${params.visualBlueprintPrompt ? params.visualSchemaGuide : ''}`,
-      contents: `North-Star Thesis: ${params.mainThesis}
+        contents: `North-Star Thesis: ${params.mainThesis}
 Chapter Track: ${params.branchTitle}
 Sub-topics: ${params.subtopics.join(' · ')}
 
@@ -348,12 +370,14 @@ Research Questions This Chapter MUST Answer Thoroughly:
 ${questionsBlock}
 
 Scout Analytical Dossier:
-${params.scoutBriefMarkdown || '(Use primary evidence below)'}
+${params.scoutBriefMarkdown.slice(0, 6000) || '(Use primary evidence below)'}
 ${params.visualBlueprintPrompt ? `\nChapter Visual Blueprint:\n${params.visualBlueprintPrompt}` : ''}
 
-Chapter Evidence Ledger (${params.evidence.length} sources — cite inline strictly as [ev-N]):
+Chapter Evidence Ledger (${evidenceLines.length} of ${params.evidence.length} sources — cite inline strictly as [ev-N]):
 ${evidenceBlock}`,
-    });
+      },
+      { maxContinuations: 3 },
+    );
 
     return {
       markdown: res.text.replace(/^```(?:markdown|md)?\s*\n/i, '').replace(/\n```\s*$/i, '').trim(),
@@ -362,7 +386,8 @@ ${evidenceBlock}`,
       thinkingText: res.thinkingText,
       truncated: res.truncated,
     };
-  } catch {
+  } catch (err) {
+    if (err instanceof BudgetExceededError) throw err;
     return null;
   }
 }

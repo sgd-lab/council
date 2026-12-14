@@ -22,6 +22,7 @@ import type {
 } from '../../council/types';
 import type { ReportSurfaceMode } from '../ReportStudioView';
 import type { StudioPanelMode, WorkspaceTab } from '../WorkspaceTabBar';
+import type { ChatRoutingMode } from '../chat/types';
 import { makeSessionTab } from './workspaceNavigation';
 
 interface UseCouncilSessionActionsOptions {
@@ -231,20 +232,28 @@ export function useCouncilSessionActions({
   );
 
   const handleSendChatPrompt = useCallback(
-    async (prompt: string, opts?: { forceNew?: boolean; scopedDocIds?: string[] }) => {
+    async (
+      prompt: string,
+      opts?: { forceNew?: boolean; scopedDocIds?: string[]; chatMode?: ChatRoutingMode },
+    ) => {
       setChatSubmitting(true);
       try {
         const effectiveScope = opts?.scopedDocIds ?? scopedDocIds;
         const scopePayload = effectiveScope.length > 0 ? effectiveScope : undefined;
+        const chatModePayload: ChatRoutingMode = opts?.chatMode ?? 'auto';
+        const requestBody: Parameters<typeof councilClient.continueChat>[1] & {
+          chatMode: ChatRoutingMode;
+        } = {
+          prompt,
+          model: selectedModel,
+          thinkingLevel: selectedThinking,
+          providerMode: selectedProvider,
+          researchMode: selectedResearchMode,
+          scopedDocIds: scopePayload,
+          chatMode: chatModePayload,
+        };
         if (opts?.forceNew || isDraftNewChat || !session) {
-          const created = await councilClient.startChatResearch({
-            prompt,
-            model: selectedModel,
-            thinkingLevel: selectedThinking,
-            providerMode: selectedProvider,
-            researchMode: selectedResearchMode,
-            scopedDocIds: scopePayload,
-          });
+          const created = await councilClient.startChatResearch(requestBody);
           setIsDraftNewChat(false);
           setActiveId(created.id);
           setSession(created);
@@ -263,14 +272,7 @@ export function useCouncilSessionActions({
           setActiveTabId(nextTab.id);
           await refreshSummaries();
         } else {
-          const updated = await councilClient.continueChat(session.id, {
-            prompt,
-            model: selectedModel,
-            thinkingLevel: selectedThinking,
-            providerMode: selectedProvider,
-            researchMode: selectedResearchMode,
-            scopedDocIds: scopePayload,
-          });
+          const updated = await councilClient.continueChat(session.id, requestBody);
           setSession(updated);
           openOrFocusTab(makeSessionTab(updated.id, updated.title));
           await refreshSummaries();
