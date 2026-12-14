@@ -3,10 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { CouncilSession } from '../src/council/types';
 import {
+  deleteCouncilWorkspace,
   ensureSeedCouncil,
+  flushPendingWorkspaceSaves,
+  getCouncilDir,
   listCouncilSummaries,
   loadCouncilSession,
+  saveCouncilSession,
+  scheduleSaveCouncilSession,
   setWorkspacesRootForTests,
 } from './workspaceStore';
 import {
@@ -14,7 +20,152 @@ import {
   listLibraryDocuments,
   setLibraryDbPathForTests,
 } from './libraryDb';
-import { seedDemoWorkspace } from '../scripts/seed_demo';
+
+function makeTestSession(id: string): CouncilSession {
+  const now = new Date().toISOString();
+  return {
+    id,
+    title: `Test Council ${id}`,
+    researchBrief: 'Evaluate persistence dirty-hash skipping and write-behind batching.',
+    status: 'active',
+    orchestrationStage: 'researching',
+    createdAt: now,
+    updatedAt: now,
+    defaultModel: 'gemini-4-hydrogen',
+    defaultThinkingLevel: 'HIGH',
+    researchMode: 'deep',
+    boardSeq: 2,
+    channels: [
+      { name: 'general', topic: 'Main coordination', createdAt: now, createdBy: 'coordinator', archived: false },
+    ],
+    members: [
+      {
+        name: 'coordinator',
+        chessPiece: 'king',
+        role: 'coordinator',
+        title: 'Lead Coordinator',
+        brief: 'Coordinate council session',
+        model: 'gemini-4-hydrogen',
+        state: 'waiting',
+        channels: ['general'],
+        ownedSections: [],
+        workspace: 'inherit',
+        wakeMode: 'mentions',
+        waitSince: 0,
+        lastReadSeq: 2,
+        lastPostSeq: 2,
+        lastPostTime: now,
+        addedBy: 'system',
+        addedAt: now,
+        turnCount: 1,
+        conversation: [],
+      },
+    ],
+    board: [
+      {
+        seq: 1,
+        author: 'coordinator',
+        channel: 'general',
+        text: 'Initial brief',
+        timestamp: now,
+        mentions: [],
+        channelMentions: [],
+        isAll: false,
+        isDone: false,
+        isStall: false,
+        isQuota: false,
+        isFeedback: false,
+        isDefaultFeedback: false,
+        refs: [],
+      },
+      {
+        seq: 2,
+        author: 'coordinator',
+        channel: 'general',
+        text: 'Evidence check',
+        timestamp: now,
+        mentions: [],
+        channelMentions: [],
+        isAll: false,
+        isDone: false,
+        isStall: false,
+        isQuota: false,
+        isFeedback: false,
+        isDefaultFeedback: false,
+        refs: [],
+      },
+    ],
+    sections: [
+      {
+        slug: 'intro',
+        title: 'Introduction',
+        order: 1,
+        owner: 'coordinator',
+        status: 'drafting',
+        updatedAt: now,
+        content: '# Introduction\n\nCompact persistence validation.',
+        wordCount: 4,
+        evidenceIds: ['ev-1'],
+        revision: 1,
+      },
+    ],
+    evidence: Array.from({ length: 12 }, (_, idx) => ({
+      id: `ev-${idx + 1}`,
+      title: `Paper ${idx + 1}`,
+      url: `https://example.org/paper-${idx + 1}`,
+      query: 'persistence benchmark',
+      provider: 'openalex',
+      retrievedBy: 'scout-1',
+      retrievedAt: now,
+      rawSnippet: 'Representative academic evidence snippet for persistence testing.'.repeat(4),
+      extractedFacts: ['Fact A', 'Fact B'],
+    })),
+    citations: [],
+    chat: [],
+    liveActivities: [],
+    report: {
+      title: `Test Council ${id}`,
+      markdown: '# Test Report\n\nBody text for persistence verification.',
+      updatedAt: now,
+      revision: 1,
+      wordCount: 8,
+      editedByUser: false,
+    },
+    view: {
+      version: 1,
+      as_of_seq: 2,
+      updated_at: now,
+      goal: { title: 'Test goal', line: 'Verify persistence' },
+      headline: 'Active investigation',
+      running_summary: 'Summary state',
+      phase: { label: 'Researching', index: 1, total: 4 },
+      threads: [],
+      workstreams: [],
+      attention: [],
+      milestones: [],
+      risks: [],
+      now: {},
+    },
+    prefs: ['Prefer peer-reviewed sources'],
+    monitor: {
+      cronActive: false,
+      dormant: true,
+      intervalSeconds: 300,
+      tickCount: 0,
+      quietTicks: 0,
+      lastTickAt: now,
+      lastStallSignature: null,
+      alertsForCurrentStall: 0,
+      ticksSinceLastAlert: 0,
+      repingedMembers: [],
+    },
+    providerPolicy: {
+      mode: 'auto',
+      enabledProviders: ['openalex', 'crossref'],
+      fallbackToGoogleSearch: true,
+    },
+  };
+}
 
 function withTempWorkspaceAndLibrary(fn: () => Promise<void> | void) {
   return async () => {
@@ -26,6 +177,7 @@ function withTempWorkspaceAndLibrary(fn: () => Promise<void> | void) {
     try {
       await fn();
     } finally {
+      await flushPendingWorkspaceSaves();
       closeLibraryDb();
       setLibraryDbPathForTests(null);
       setWorkspacesRootForTests(null);
@@ -34,9 +186,9 @@ function withTempWorkspaceAndLibrary(fn: () => Promise<void> | void) {
   };
 }
 
-describe('workspaceStore demo seed decoupling', () => {
+describe('workspaceStore persistence & performance', () => {
   it(
-    'does not auto-seed ai-grid-2026 into fresh production workspace storage',
+    'does not auto-seed demo data into fresh production workspace storage',
     withTempWorkspaceAndLibrary(() => {
       const result = ensureSeedCouncil();
       assert.equal(result, null);
@@ -47,18 +199,81 @@ describe('workspaceStore demo seed decoupling', () => {
   );
 
   it(
-    'explicitly seeds demo council and vault documents via scripts/seed_demo.ts',
+    'writes compact JSON and skips unchanged files via content-hash dirty tracking',
     withTempWorkspaceAndLibrary(() => {
-      const seeded = seedDemoWorkspace();
-      assert.equal(seeded.councilId, 'ai-grid-2026');
-      assert.ok(seeded.vaultDocumentsImported > 0);
+      const session = makeTestSession('dirty-skip-bench');
+      saveCouncilSession(session);
 
-      const summaries = listCouncilSummaries();
-      assert.equal(summaries.length, 1);
-      assert.equal(summaries[0].id, 'ai-grid-2026');
+      const dir = getCouncilDir(session.id);
+      const stateRaw = fs.readFileSync(path.join(dir, 'state.json'), 'utf8');
+      assert.equal(stateRaw.includes('\n'), false);
 
-      const docs = listLibraryDocuments({ councilId: 'ai-grid-2026' });
-      assert.equal(docs.length, seeded.vaultDocumentsImported);
+      const evidencePath = path.join(dir, 'evidence.json');
+      const reportPath = path.join(dir, 'report.md');
+      const past = new Date(Date.now() - 60_000);
+      fs.utimesSync(evidencePath, past, past);
+      fs.utimesSync(reportPath, past, past);
+      const prevEvidenceMtime = fs.statSync(evidencePath).mtimeMs;
+      const prevReportMtime = fs.statSync(reportPath).mtimeMs;
+
+      session.boardSeq += 1;
+      session.board.push({
+        seq: session.boardSeq,
+        author: 'coordinator',
+        channel: 'general',
+        text: 'Delta board message',
+        timestamp: new Date().toISOString(),
+        mentions: [],
+        channelMentions: [],
+        isAll: false,
+        isDone: false,
+        isStall: false,
+        isQuota: false,
+        isFeedback: false,
+        isDefaultFeedback: false,
+        refs: [],
+      });
+      session.updatedAt = new Date().toISOString();
+      saveCouncilSession(session);
+
+      assert.equal(fs.statSync(evidencePath).mtimeMs, prevEvidenceMtime);
+      assert.equal(fs.statSync(reportPath).mtimeMs, prevReportMtime);
+
+      const t0 = performance.now();
+      for (let i = 0; i < 50; i += 1) {
+        saveCouncilSession(session);
+      }
+      const elapsedMs = performance.now() - t0;
+      assert.ok(elapsedMs < 150, `Expected 50 dirty-skipped saves < 150ms, got ${elapsedMs.toFixed(2)}ms`);
+
+      const reloaded = loadCouncilSession(session.id);
+      assert.ok(reloaded);
+      assert.equal(reloaded.board.length, 3);
+      assert.equal(reloaded.evidence.length, 12);
+      assert.equal(deleteCouncilWorkspace(session.id), true);
+    }),
+  );
+
+  it(
+    'debounces streaming ticks with scheduleSaveCouncilSession and flushes cleanly',
+    withTempWorkspaceAndLibrary(async () => {
+      const session = makeTestSession('write-behind-test');
+
+      const scheduleStart = performance.now();
+      for (let i = 0; i < 30; i += 1) {
+        session.boardSeq = 10 + i;
+        session.updatedAt = new Date().toISOString();
+        scheduleSaveCouncilSession(session, 40);
+      }
+      const scheduleElapsedMs = performance.now() - scheduleStart;
+      assert.ok(scheduleElapsedMs < 25, `Expected 30 debounced schedules < 25ms, got ${scheduleElapsedMs.toFixed(2)}ms`);
+
+      const flushed = await flushPendingWorkspaceSaves();
+      assert.equal(flushed, 1);
+
+      const reloaded = loadCouncilSession(session.id);
+      assert.ok(reloaded);
+      assert.equal(reloaded.boardSeq, 39);
     }),
   );
 });

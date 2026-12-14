@@ -119,12 +119,7 @@ export function parseCouncilFigureSpec(rawJson: string): {
   };
 }
 
-export const VISUAL_KINDS = [
-  'reactflow',
-  'markmap',
-  'echarts',
-  'plotly',
-] as const;
+export const VISUAL_KINDS = ['reactflow', 'markmap', 'echarts'] as const;
 
 export type VisualKind = (typeof VISUAL_KINDS)[number];
 
@@ -293,39 +288,15 @@ export const EChartsVisualSpecSchema = z.object({
     .optional(),
 });
 
-export const PlotlyVisualSpecSchema = z.object({
-  kind: z.literal('plotly'),
-  ...BaseVisualFields,
-  plotType: z
-    .enum(['violin', 'contour', 'surface', 'scatter3d', 'ternary', 'box', 'heatmap'])
-    .optional()
-    .default('surface'),
-  data: z
-    .array(
-      z
-        .record(z.string(), z.unknown())
-        .refine((t) => assertSafePureJson(t), 'Plotly trace must be pure JSON'),
-    )
-    .min(1)
-    .max(12),
-  layout: z
-    .record(z.string(), z.unknown())
-    .refine((l) => assertSafePureJson(l), 'Plotly layout must be pure JSON')
-    .optional()
-    .default({}),
-});
-
 export const VisualArtifactSpecSchema = z.discriminatedUnion('kind', [
   ReactFlowVisualSpecSchema,
   MarkmapVisualSpecSchema,
   EChartsVisualSpecSchema,
-  PlotlyVisualSpecSchema,
 ]);
 
 export type ReactFlowVisualSpec = z.infer<typeof ReactFlowVisualSpecSchema>;
 export type MarkmapVisualSpec = z.infer<typeof MarkmapVisualSpecSchema>;
 export type EChartsVisualSpec = z.infer<typeof EChartsVisualSpecSchema>;
-export type PlotlyVisualSpec = z.infer<typeof PlotlyVisualSpecSchema>;
 export type VisualArtifactSpec = z.infer<typeof VisualArtifactSpecSchema>;
 
 export interface VisualParseResult {
@@ -643,10 +614,6 @@ const LEGACY_DIAGRAM_TONES = new Set<NonNullable<LegacyDiagramNode['tone']>>([
   'outcome',
 ]);
 
-/**
- * Upgrades legacy `council-chart` or `council-diagram` JSON blocks from older saved
- * sessions into the unified `VisualArtifactSpec` (`echarts` or `reactflow`) schema.
- */
 export function upgradeLegacyVisualBlock(
   blockType: 'council-chart' | 'council-diagram',
   rawJson: string,
@@ -793,10 +760,6 @@ export function upgradeLegacyVisualBlock(
 }
 
 
-/**
- * Builds a publication-ready PRISMA 2020 Systematic Review Flow Diagram spec
- * for ReactFlowEngine / VisualRenderer from PRISMA screening counts.
- */
 export function buildPrismaFlowSpec(
   counts: PrismaCounts,
   options?: {

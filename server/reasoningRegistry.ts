@@ -16,24 +16,14 @@ import {
   type ModelsDevSnapshotModel,
 } from '../scripts/update_models_dev_snapshot';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export const MODELS_DEV_URL = 'https://models.dev/api.json';
 export const MODELS_DEV_TTL_MS = 24 * 60 * 60 * 1000;
 export const MODELS_DEV_TIMEOUT_MS = 8_000;
 
-const DEFAULT_CACHE_PATH = path.resolve(
-  process.cwd(),
-  '.council-workspaces',
-  'cache',
-  'models_dev.json',
-);
-const DEFAULT_OVERRIDES_PATH = path.resolve(
-  process.cwd(),
-  '.council-workspaces',
-  'model_reasoning_overrides.json',
-);
+const DEFAULT_CACHE_PATH = path.resolve(process.cwd(), '.council-workspaces', 'cache', 'models_dev.json');
+const DEFAULT_OVERRIDES_PATH = path.resolve(process.cwd(), '.council-workspaces', 'model_reasoning_overrides.json');
 const DEFAULT_SNAPSHOT_PATH = path.resolve(__dirname, 'data', 'models_dev_snapshot.json');
 
 export interface ModelsDevMeta {
@@ -54,200 +44,50 @@ export interface ResolveReasoningSupportInput {
   userOverride?: ReasoningOverrideEntry;
 }
 
-export const LOCAL_REASONING_OVERLAY: Record<string, Omit<ReasoningSupport, 'source'>> = {
-  'gemini-4-hydrogen': {
-    supported: true,
-    mode: 'effort',
-    levels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
-    default: 'high',
-  },
-  'gemini-4-neon': {
-    supported: true,
-    mode: 'effort',
-    levels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
-    default: 'high',
-  },
-  'gemini-4-carbon': {
-    supported: true,
-    mode: 'effort',
-    levels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
-    default: 'high',
-  },
-  'gemini-4-argon': {
-    supported: true,
-    mode: 'effort',
-    levels: ['low', 'medium', 'high'],
-    default: 'high',
-  },
-  'gemini-3.1-pro-preview': {
-    supported: true,
-    mode: 'effort',
-    levels: ['low', 'medium', 'high'],
-    default: 'high',
-  },
-  'gemini-3-flash-preview': {
-    supported: true,
-    mode: 'effort',
-    levels: ['minimal', 'low', 'medium', 'high'],
-    default: 'high',
-  },
-  'gemini-3.1-flash-lite': {
-    supported: true,
-    mode: 'effort',
-    levels: ['minimal', 'low', 'medium', 'high'],
-    default: 'minimal',
-  },
-  'gemini-2.5-pro': {
-    supported: true,
-    mode: 'effort',
-    levels: ['low', 'medium', 'high'],
-    default: 'high',
-  },
-  'gemini-2.5-flash': {
-    supported: true,
-    mode: 'effort',
-    levels: ['minimal', 'low', 'medium', 'high'],
-    default: 'medium',
-  },
-  'subq-savant-1.4': {
-    supported: true,
-    mode: 'effort',
-    levels: ['low', 'high', 'max'],
-    default: 'high',
-  },
-  'subq-savant-latest': {
-    supported: true,
-    mode: 'effort',
-    levels: ['low', 'high', 'max'],
-    default: 'high',
-  },
-  'subq-snap-1.3': {
-    supported: false,
-    mode: 'none',
-    levels: [],
-    default: null,
-  },
-  'subq-snap-latest': {
-    supported: false,
-    mode: 'none',
-    levels: [],
-    default: null,
-  },
-  'deepseek-r1': {
-    supported: true,
-    mode: 'fixed',
-    levels: [],
-    default: null,
-  },
-  'deepseek-reasoner': {
-    supported: true,
-    mode: 'fixed',
-    levels: [],
-    default: null,
-  },
-  'claude-opus-4-5': {
-    supported: true,
-    mode: 'effort',
-    levels: ['low', 'medium', 'high', 'max'],
-    default: 'high',
-  },
-  'claude-sonnet-4-5': {
-    supported: true,
-    mode: 'effort',
-    levels: ['low', 'medium', 'high', 'max'],
-    default: 'high',
-  },
-  'claude-opus-4-1': {
-    supported: true,
-    mode: 'effort',
-    levels: ['low', 'medium', 'high'],
-    default: 'high',
-  },
-  'claude-sonnet-4-0': {
-    supported: true,
-    mode: 'effort',
-    levels: ['low', 'medium', 'high'],
-    default: 'medium',
-  },
-  'claude-3-7-sonnet': {
-    supported: true,
-    mode: 'effort',
-    levels: ['low', 'medium', 'high'],
-    default: 'medium',
-  },
-  'claude-haiku-4-5': {
-    supported: true,
-    mode: 'effort',
-    levels: ['low', 'medium', 'high'],
-    default: 'low',
-  },
-  'gpt-5': {
-    supported: true,
-    mode: 'effort',
-    levels: ['minimal', 'low', 'medium', 'high'],
-    default: 'medium',
-  },
-  'gpt-5-mini': {
-    supported: true,
-    mode: 'effort',
-    levels: ['minimal', 'low', 'medium', 'high'],
-    default: 'low',
-  },
-  'o3': {
-    supported: true,
-    mode: 'effort',
-    levels: ['low', 'medium', 'high'],
-    default: 'medium',
-  },
-  'o4-mini': {
-    supported: true,
-    mode: 'effort',
-    levels: ['low', 'medium', 'high'],
-    default: 'medium',
-  },
-  'gpt-4o': {
-    supported: false,
-    mode: 'none',
-    levels: [],
-    default: null,
-  },
-  'gpt-4o-mini': {
-    supported: false,
-    mode: 'none',
-    levels: [],
-    default: null,
-  },
-  'qwq': {
-    supported: true,
-    mode: 'fixed',
-    levels: [],
-    default: null,
-  },
-};
+type OverlayEntry = Omit<ReasoningSupport, 'source'>;
+
+const LV_5 = ['minimal', 'low', 'medium', 'high', 'xhigh'];
+const LV_4 = ['minimal', 'low', 'medium', 'high'];
+const LV_3 = ['low', 'medium', 'high'];
+const LV_4M = ['low', 'medium', 'high', 'max'];
+const LV_SUBQ = ['low', 'high', 'max'];
+
+const eff = (levels: string[], def: string): OverlayEntry => ({
+  supported: true,
+  mode: 'effort',
+  levels,
+  default: def,
+});
+const FIXED_ENTRY: OverlayEntry = { supported: true, mode: 'fixed', levels: [], default: null };
+const NONE_ENTRY: OverlayEntry = { supported: false, mode: 'none', levels: [], default: null };
+
+const OVERLAY_GROUPS: Array<[string[], OverlayEntry]> = [
+  [['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon'], eff(LV_5, 'high')],
+  [['gemini-4-argon', 'gemini-3.1-pro-preview', 'gemini-2.5-pro', 'claude-opus-4-1'], eff(LV_3, 'high')],
+  [['gemini-3-flash-preview'], eff(LV_4, 'high')],
+  [['gemini-3.1-flash-lite'], eff(LV_4, 'minimal')],
+  [['gemini-2.5-flash', 'gpt-5'], eff(LV_4, 'medium')],
+  [['gpt-5-mini'], eff(LV_4, 'low')],
+  [['subq-savant-1.4', 'subq-savant-latest'], eff(LV_SUBQ, 'high')],
+  [['subq-snap-1.3', 'subq-snap-latest', 'gpt-4o', 'gpt-4o-mini'], NONE_ENTRY],
+  [['deepseek-r1', 'deepseek-reasoner', 'qwq'], FIXED_ENTRY],
+  [['claude-opus-4-5', 'claude-sonnet-4-5'], eff(LV_4M, 'high')],
+  [['claude-sonnet-4-0', 'claude-3-7-sonnet', 'o3', 'o4-mini'], eff(LV_3, 'medium')],
+  [['claude-haiku-4-5'], eff(LV_3, 'low')],
+];
+
+export const LOCAL_REASONING_OVERLAY: Record<string, OverlayEntry> = Object.fromEntries(
+  OVERLAY_GROUPS.flatMap(([ids, cfg]) => ids.map((id) => [id, cfg])),
+);
 
 const EFFORT_CAPABLE_PROVIDERS = new Set([
-  'openai',
-  'google',
-  'gemini',
-  'anthropic',
-  'subq',
-  'coarena',
-  'crowllm',
-  'openrouter',
-  'ollama',
-  'lmstudio',
-  'custom',
-  'xai',
-  'x-ai',
-  'groq',
-  'together',
-  'fireworks',
-  'cerebras',
+  'openai', 'google', 'gemini', 'anthropic', 'subq', 'coarena', 'crowllm',
+  'openrouter', 'ollama', 'lmstudio', 'custom', 'xai', 'x-ai', 'groq',
+  'together', 'fireworks', 'cerebras',
 ]);
 
 const AGGREGATOR_PREFIX_RE =
   /^(?:models\/|gemini:|openai:|anthropic:|openrouter:|ollama:|lmstudio:|custom:|subq:|coarena:|crowllm:|openai\/|anthropic\/|google\/|deepseek\/|x-ai\/|xai\/|meta-llama\/|qwen\/|mistralai\/|z-ai\/|moonshotai\/|minimax\/|nvidia\/|cohere\/)/i;
-
 const VARIANT_SUFFIX_RE = /:(?:free|thinking|exacto|extended|beta|nitro|floor|online)$/i;
 const DATE_SUFFIX_RE = /-(?:\d{4}-\d{2}-\d{2}|\d{8})$/;
 
@@ -264,12 +104,10 @@ let cachePathOverride: string | null = null;
 let overridesPathOverride: string | null = null;
 let snapshotPathOverride: string | null = null;
 
-let liveCacheData: ModelsDevSnapshot | null = null;
 let liveCacheIndex: SnapshotIndex | null = null;
 let liveCacheLoadedFromDisk = false;
 let liveCacheMtimeMs: number | null = null;
 
-let snapshotData: ModelsDevSnapshot | null = null;
 let snapshotIndex: SnapshotIndex | null = null;
 let snapshotLoaded = false;
 
@@ -288,27 +126,36 @@ export function configureReasoningRegistryPathsForTests(paths: {
 }
 
 export function resetReasoningRegistryMemoryForTests(): void {
-  liveCacheData = null;
   liveCacheIndex = null;
   liveCacheLoadedFromDisk = false;
   liveCacheMtimeMs = null;
-  snapshotData = null;
   snapshotIndex = null;
   snapshotLoaded = false;
   inFlightSync = null;
   lastSyncError = undefined;
 }
 
-function getCachePath(): string {
-  return cachePathOverride ?? DEFAULT_CACHE_PATH;
+const getCachePath = () => cachePathOverride ?? DEFAULT_CACHE_PATH;
+const getOverridesPath = () => overridesPathOverride ?? DEFAULT_OVERRIDES_PATH;
+const getSnapshotPath = () => snapshotPathOverride ?? DEFAULT_SNAPSHOT_PATH;
+
+function supportOf(
+  mode: ReasoningMode,
+  source: ReasoningSource,
+  levels: string[] = [],
+  def: string | null = null,
+): ReasoningSupport {
+  return {
+    supported: mode !== 'none',
+    mode,
+    levels: mode === 'toggle' ? ['off', 'on'] : levels,
+    default: mode === 'toggle' ? (def ?? 'on') : mode === 'effort' ? def : null,
+    source,
+  };
 }
 
-function getOverridesPath(): string {
-  return overridesPathOverride ?? DEFAULT_OVERRIDES_PATH;
-}
-
-function getSnapshotPath(): string {
-  return snapshotPathOverride ?? DEFAULT_SNAPSHOT_PATH;
+function hasExplicitReasoningOptions(entry: ModelsDevSnapshotModel): boolean {
+  return 'reasoning_options' in entry && entry.reasoning_options !== undefined;
 }
 
 function buildIndex(data: ModelsDevSnapshot): SnapshotIndex {
@@ -316,6 +163,10 @@ function buildIndex(data: ModelsDevSnapshot): SnapshotIndex {
   const byModelId = new Map<string, ModelsDevSnapshotModel>();
   const byCanonicalId = new Map<string, ModelsDevSnapshotModel>();
   let modelCount = 0;
+
+  const setPreferExplicit = (map: Map<string, ModelsDevSnapshotModel>, key: string, model: ModelsDevSnapshotModel) => {
+    if (!map.has(key) || hasExplicitReasoningOptions(model)) map.set(key, model);
+  };
 
   const providerEntries = Object.entries(data.providers ?? {});
   for (const [providerKey, provider] of providerEntries) {
@@ -326,19 +177,10 @@ function buildIndex(data: ModelsDevSnapshot): SnapshotIndex {
       const idLower = (model.id || modelKey).toLowerCase();
       byProviderAndModel.set(`${pKey}::${keyLower}`, model);
       byProviderAndModel.set(`${pKey}::${idLower}`, model);
-
-      if (!byModelId.has(keyLower) || hasExplicitReasoningOptions(model)) {
-        byModelId.set(keyLower, model);
-      }
-      if (!byModelId.has(idLower) || hasExplicitReasoningOptions(model)) {
-        byModelId.set(idLower, model);
-      }
-
+      setPreferExplicit(byModelId, keyLower, model);
+      setPreferExplicit(byModelId, idLower, model);
       if (model.canonical_model_id) {
-        const canonLower = model.canonical_model_id.toLowerCase();
-        if (!byCanonicalId.has(canonLower) || hasExplicitReasoningOptions(model)) {
-          byCanonicalId.set(canonLower, model);
-        }
+        setPreferExplicit(byCanonicalId, model.canonical_model_id.toLowerCase(), model);
       }
     }
   }
@@ -353,44 +195,35 @@ function buildIndex(data: ModelsDevSnapshot): SnapshotIndex {
   };
 }
 
-function hasExplicitReasoningOptions(entry: ModelsDevSnapshotModel): boolean {
-  return 'reasoning_options' in entry && entry.reasoning_options !== undefined;
+function loadIndexFromFile(filePath: string): { index: SnapshotIndex; mtimeMs: number } | null {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const stat = fs.statSync(filePath);
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as ModelsDevSnapshot;
+    if (parsed && typeof parsed === 'object' && parsed.providers) {
+      return { index: buildIndex(parsed), mtimeMs: stat.mtimeMs };
+    }
+  } catch {
+  }
+  return null;
 }
 
 function ensureLiveCacheLoaded(): SnapshotIndex | null {
   if (liveCacheLoadedFromDisk) return liveCacheIndex;
   liveCacheLoadedFromDisk = true;
-  const cachePath = getCachePath();
-  try {
-    if (!fs.existsSync(cachePath)) return null;
-    const stat = fs.statSync(cachePath);
-    const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8')) as ModelsDevSnapshot;
-    if (parsed && typeof parsed === 'object' && parsed.providers) {
-      liveCacheData = parsed;
-      liveCacheIndex = buildIndex(parsed);
-      liveCacheMtimeMs = stat.mtimeMs;
-      return liveCacheIndex;
-    }
-  } catch {
+  const loaded = loadIndexFromFile(getCachePath());
+  if (loaded) {
+    liveCacheIndex = loaded.index;
+    liveCacheMtimeMs = loaded.mtimeMs;
   }
-  return null;
+  return liveCacheIndex;
 }
 
 function ensureSnapshotLoaded(): SnapshotIndex | null {
   if (snapshotLoaded) return snapshotIndex;
   snapshotLoaded = true;
-  const snapPath = getSnapshotPath();
-  try {
-    if (!fs.existsSync(snapPath)) return null;
-    const parsed = JSON.parse(fs.readFileSync(snapPath, 'utf8')) as ModelsDevSnapshot;
-    if (parsed && typeof parsed === 'object' && parsed.providers) {
-      snapshotData = parsed;
-      snapshotIndex = buildIndex(parsed);
-      return snapshotIndex;
-    }
-  } catch {
-  }
-  return null;
+  snapshotIndex = loadIndexFromFile(getSnapshotPath())?.index ?? null;
+  return snapshotIndex;
 }
 
 function isAllowedModelsDevUrl(url: string): boolean {
@@ -404,11 +237,11 @@ function isAllowedModelsDevUrl(url: string): boolean {
 }
 
 export function getModelsDevMeta(): ModelsDevMeta {
+  const base = { syncing: Boolean(inFlightSync), ...(lastSyncError ? { lastError: lastSyncError } : {}) };
   const live = ensureLiveCacheLoaded();
   if (live) {
     const syncedAtMs = live.generatedAt ? Date.parse(live.generatedAt) : liveCacheMtimeMs;
-    const ageMs =
-      syncedAtMs && Number.isFinite(syncedAtMs) ? Math.max(0, Date.now() - syncedAtMs) : null;
+    const ageMs = syncedAtMs && Number.isFinite(syncedAtMs) ? Math.max(0, Date.now() - syncedAtMs) : null;
     return {
       source: 'live_cache',
       lastSyncedAt: live.generatedAt ?? (liveCacheMtimeMs ? new Date(liveCacheMtimeMs).toISOString() : null),
@@ -416,34 +249,18 @@ export function getModelsDevMeta(): ModelsDevMeta {
       stale: ageMs !== null ? ageMs > MODELS_DEV_TTL_MS : false,
       providerCount: live.providerCount,
       modelCount: live.modelCount,
-      syncing: Boolean(inFlightSync),
-      ...(lastSyncError ? { lastError: lastSyncError } : {}),
+      ...base,
     };
   }
-
   const snap = ensureSnapshotLoaded();
-  if (snap) {
-    return {
-      source: 'snapshot',
-      lastSyncedAt: snap.generatedAt,
-      cacheAgeMs: null,
-      stale: true,
-      providerCount: snap.providerCount,
-      modelCount: snap.modelCount,
-      syncing: Boolean(inFlightSync),
-      ...(lastSyncError ? { lastError: lastSyncError } : {}),
-    };
-  }
-
   return {
-    source: 'none',
-    lastSyncedAt: null,
+    source: snap ? 'snapshot' : 'none',
+    lastSyncedAt: snap?.generatedAt ?? null,
     cacheAgeMs: null,
     stale: true,
-    providerCount: 0,
-    modelCount: 0,
-    syncing: Boolean(inFlightSync),
-    ...(lastSyncError ? { lastError: lastSyncError } : {}),
+    providerCount: snap?.providerCount ?? 0,
+    modelCount: snap?.modelCount ?? 0,
+    ...base,
   };
 }
 
@@ -452,12 +269,8 @@ export async function syncModelsDevCache(
   fetchImpl: typeof fetch = fetch,
 ): Promise<ModelsDevMeta> {
   if (inFlightSync) return inFlightSync;
-
   const currentMeta = getModelsDevMeta();
-  if (!force && currentMeta.source === 'live_cache' && !currentMeta.stale) {
-    return currentMeta;
-  }
-
+  if (!force && currentMeta.source === 'live_cache' && !currentMeta.stale) return currentMeta;
   if (!isAllowedModelsDevUrl(MODELS_DEV_URL)) {
     lastSyncError = 'Blocked unsafe models.dev URL';
     return getModelsDevMeta();
@@ -472,17 +285,10 @@ export async function syncModelsDevCache(
         headers: { Accept: 'application/json' },
         signal: controller.signal,
       });
-      if (!res.ok) {
-        throw new Error(`models.dev HTTP ${res.status}`);
-      }
-      const raw = (await res.json()) as unknown;
-      const compact = compactModelsDevPayload(raw);
-      const cachePath = getCachePath();
-      if (!cachePathOverride) {
-        ensureRootDir();
-      }
-      atomicWriteFile(cachePath, JSON.stringify(compact, null, 2));
-      liveCacheData = compact;
+      if (!res.ok) throw new Error(`models.dev HTTP ${res.status}`);
+      const compact = compactModelsDevPayload((await res.json()) as unknown);
+      if (!cachePathOverride) ensureRootDir();
+      atomicWriteFile(getCachePath(), JSON.stringify(compact, null, 2));
       liveCacheIndex = buildIndex(compact);
       liveCacheLoadedFromDisk = true;
       liveCacheMtimeMs = Date.now();
@@ -503,9 +309,7 @@ export function normalizeModelIdCandidates(modelId: string): string[] {
   const candidates: string[] = [];
   const add = (val: string) => {
     const cleaned = val.trim().toLowerCase();
-    if (cleaned && !candidates.includes(cleaned)) {
-      candidates.push(cleaned);
-    }
+    if (cleaned && !candidates.includes(cleaned)) candidates.push(cleaned);
   };
 
   const initial = modelId.trim().toLowerCase();
@@ -520,26 +324,19 @@ export function normalizeModelIdCandidates(modelId: string): string[] {
     add(stripped);
   }
 
-  const currentSnapshot = [...candidates];
-  for (const c of currentSnapshot) {
+  for (const c of [...candidates]) {
     const noVariant = c.replace(VARIANT_SUFFIX_RE, '');
     if (noVariant !== c) {
       add(noVariant);
-      const noPrefixVariant = noVariant.replace(AGGREGATOR_PREFIX_RE, '');
-      add(noPrefixVariant);
+      add(noVariant.replace(AGGREGATOR_PREFIX_RE, ''));
     }
   }
 
-  const afterVariant = [...candidates];
-  for (const c of afterVariant) {
+  for (const c of [...candidates]) {
     const noDate = c.replace(DATE_SUFFIX_RE, '');
-    if (noDate !== c) {
-      add(noDate);
-    }
+    if (noDate !== c) add(noDate);
     const noShortDate = c.replace(/-\d{4}$/, '');
-    if (noShortDate !== c && noShortDate.length >= 6) {
-      add(noShortDate);
-    }
+    if (noShortDate !== c && noShortDate.length >= 6) add(noShortDate);
   }
 
   return candidates;
@@ -577,62 +374,15 @@ export function parseReasoningOptionsField(
   source: ReasoningSource,
   providerId: string,
 ): ReasoningSupport | null {
-  if (reasoningFlag === false) {
-    return {
-      supported: false,
-      mode: 'none',
-      levels: [],
-      default: null,
-      source,
-    };
-  }
+  if (reasoningFlag === false) return supportOf('none', source);
 
   if (Array.isArray(reasoningOptions)) {
-    if (reasoningOptions.length === 0) {
-      if (reasoningFlag === true) {
-        return {
-          supported: true,
-          mode: 'fixed',
-          levels: [],
-          default: null,
-          source,
-        };
-      }
-      return {
-        supported: false,
-        mode: 'none',
-        levels: [],
-        default: null,
-        source,
-      };
-    }
-
     const levels = normalizeEffortList(reasoningOptions);
-    if (levels.length === 0) {
-      return reasoningFlag === true
-        ? { supported: true, mode: 'fixed', levels: [], default: null, source }
-        : { supported: false, mode: 'none', levels: [], default: null, source };
+    if (levels.length === 0) return supportOf(reasoningFlag === true ? 'fixed' : 'none', source);
+    if (levels.length === 2 && levels.includes('on') && levels.includes('off')) {
+      return supportOf('toggle', source);
     }
-
-    const isToggleOnly =
-      levels.length === 2 && levels.includes('on') && levels.includes('off');
-    if (isToggleOnly) {
-      return {
-        supported: true,
-        mode: 'toggle',
-        levels: ['off', 'on'],
-        default: 'on',
-        source,
-      };
-    }
-
-    return {
-      supported: true,
-      mode: 'effort',
-      levels,
-      default: pickDefaultEffort(levels),
-      source,
-    };
+    return supportOf('effort', source, levels, pickDefaultEffort(levels));
   }
 
   if (reasoningOptions && typeof reasoningOptions === 'object') {
@@ -646,77 +396,42 @@ export function parseReasoningOptionsField(
           ? obj.options
           : undefined;
 
-    if (rawType === 'none') {
-      return { supported: false, mode: 'none', levels: [], default: null, source };
-    }
-    if (rawType === 'fixed') {
-      return { supported: true, mode: 'fixed', levels: [], default: null, source };
-    }
+    if (rawType === 'none' || rawType === 'fixed') return supportOf(rawType, source);
     if (rawType === 'toggle' || rawType === 'boolean') {
       const def =
         typeof obj.default === 'boolean'
-          ? obj.default
-            ? 'on'
-            : 'off'
+          ? obj.default ? 'on' : 'off'
           : typeof obj.default === 'string' && normalizeEffortToken(obj.default) === 'off'
             ? 'off'
             : 'on';
-      return {
-        supported: true,
-        mode: 'toggle',
-        levels: ['off', 'on'],
-        default: def,
-        source,
-      };
+      return supportOf('toggle', source, [], def);
     }
     if (rawType === 'effort' || rawValues !== undefined) {
-      if (rawValues && rawValues.length === 0) {
-        return { supported: true, mode: 'fixed', levels: [], default: null, source };
-      }
-      const levels = rawValues ? normalizeEffortList(rawValues) : ['low', 'medium', 'high'];
-      return {
-        supported: true,
-        mode: 'effort',
-        levels,
-        default: pickDefaultEffort(levels, obj.default),
-        source,
-      };
+      if (rawValues && rawValues.length === 0) return supportOf('fixed', source);
+      const levels = rawValues ? normalizeEffortList(rawValues) : [...LV_3];
+      return supportOf('effort', source, levels, pickDefaultEffort(levels, obj.default));
     }
   }
 
   if (reasoningFlag === true && reasoningOptions === undefined) {
-    const p = providerId.trim().toLowerCase();
-    if (EFFORT_CAPABLE_PROVIDERS.has(p)) {
-      return {
-        supported: true,
-        mode: 'effort',
-        levels: ['low', 'medium', 'high'],
-        default: 'medium',
-        source,
-      };
-    }
-    return {
-      supported: true,
-      mode: 'fixed',
-      levels: [],
-      default: null,
-      source,
-    };
+    return EFFORT_CAPABLE_PROVIDERS.has(providerId.trim().toLowerCase())
+      ? supportOf('effort', source, [...LV_3], 'medium')
+      : supportOf('fixed', source);
   }
 
   return null;
 }
 
 function parseProviderApiReasoning(
-  rawProviderMeta: Record<string, unknown> | undefined,
+  rawMeta: Record<string, unknown> | undefined,
   providerId: string,
 ): ReasoningSupport | null {
-  if (!rawProviderMeta || typeof rawProviderMeta !== 'object') return null;
+  if (!rawMeta || typeof rawMeta !== 'object') return null;
 
-  if ('reasoning_options' in rawProviderMeta && rawProviderMeta.reasoning_options !== undefined) {
+  if ('reasoning_options' in rawMeta && rawMeta.reasoning_options !== undefined) {
     const parsed = parseReasoningOptionsField(
-      rawProviderMeta.reasoning_options,
-      typeof rawProviderMeta.reasoning === 'boolean' ? rawProviderMeta.reasoning : true,
+      rawMeta.reasoning_options,
+      typeof rawMeta.reasoning === 'boolean' ? rawMeta.reasoning : true,
       'provider_api',
       providerId,
     );
@@ -724,116 +439,49 @@ function parseProviderApiReasoning(
   }
 
   const explicitArray =
-    (Array.isArray(rawProviderMeta.thinking_levels) && rawProviderMeta.thinking_levels) ||
-    (Array.isArray(rawProviderMeta.supportedThinkingLevels) &&
-      rawProviderMeta.supportedThinkingLevels) ||
-    (Array.isArray(rawProviderMeta.reasoning_effort) && rawProviderMeta.reasoning_effort) ||
+    (Array.isArray(rawMeta.thinking_levels) && rawMeta.thinking_levels) ||
+    (Array.isArray(rawMeta.supportedThinkingLevels) && rawMeta.supportedThinkingLevels) ||
+    (Array.isArray(rawMeta.reasoning_effort) && rawMeta.reasoning_effort) ||
     null;
 
   if (explicitArray) {
     if (explicitArray.length === 0) {
-      return {
-        supported: rawProviderMeta.reasoning === true,
-        mode: rawProviderMeta.reasoning === true ? 'fixed' : 'none',
-        levels: [],
-        default: null,
-        source: 'provider_api',
-      };
+      return supportOf(rawMeta.reasoning === true ? 'fixed' : 'none', 'provider_api');
     }
     const levels = normalizeEffortList(explicitArray);
-    if (levels.length > 0) {
-      return {
-        supported: true,
-        mode: 'effort',
-        levels,
-        default: pickDefaultEffort(levels),
-        source: 'provider_api',
-      };
-    }
+    if (levels.length > 0) return supportOf('effort', 'provider_api', levels, pickDefaultEffort(levels));
   }
 
-  if (Array.isArray(rawProviderMeta.supported_parameters)) {
-    const params = rawProviderMeta.supported_parameters
+  if (Array.isArray(rawMeta.supported_parameters)) {
+    const params = rawMeta.supported_parameters
       .filter((p): p is string => typeof p === 'string')
       .map((p) => p.trim().toLowerCase());
-    if (params.includes('reasoning_effort')) {
-      return {
-        supported: true,
-        mode: 'effort',
-        levels: ['low', 'medium', 'high'],
-        default: 'medium',
-        source: 'provider_api',
-      };
-    }
-    if (params.includes('enable_thinking')) {
-      return {
-        supported: true,
-        mode: 'toggle',
-        levels: ['off', 'on'],
-        default: 'on',
-        source: 'provider_api',
-      };
-    }
+    if (params.includes('reasoning_effort')) return supportOf('effort', 'provider_api', [...LV_3], 'medium');
+    if (params.includes('enable_thinking')) return supportOf('toggle', 'provider_api');
     if (params.includes('reasoning') || params.includes('include_reasoning')) {
-      return {
-        supported: true,
-        mode: 'effort',
-        levels: ['low', 'medium', 'high'],
-        default: 'medium',
-        source: 'provider_api',
-      };
+      return supportOf('effort', 'provider_api', [...LV_3], 'medium');
     }
   }
 
-  if (rawProviderMeta.capabilities && typeof rawProviderMeta.capabilities === 'object') {
-    const caps = rawProviderMeta.capabilities as Record<string, unknown>;
-    if (caps.reasoning === false || caps.thinking === false) {
-      return {
-        supported: false,
-        mode: 'none',
-        levels: [],
-        default: null,
-        source: 'provider_api',
-      };
-    }
+  if (rawMeta.capabilities && typeof rawMeta.capabilities === 'object') {
+    const caps = rawMeta.capabilities as Record<string, unknown>;
+    if (caps.reasoning === false || caps.thinking === false) return supportOf('none', 'provider_api');
     if (Array.isArray(caps.reasoning_effort) && caps.reasoning_effort.length > 0) {
       const levels = normalizeEffortList(caps.reasoning_effort);
-      if (levels.length > 0) {
-        return {
-          supported: true,
-          mode: 'effort',
-          levels,
-          default: pickDefaultEffort(levels),
-          source: 'provider_api',
-        };
-      }
+      if (levels.length > 0) return supportOf('effort', 'provider_api', levels, pickDefaultEffort(levels));
     }
     if (caps.reasoning === true || caps.thinking === true) {
-      return {
-        supported: true,
-        mode: 'effort',
-        levels: ['low', 'medium', 'high'],
-        default: 'medium',
-        source: 'provider_api',
-      };
+      return supportOf('effort', 'provider_api', [...LV_3], 'medium');
     }
   }
 
-  if (typeof rawProviderMeta.reasoning === 'boolean') {
-    if (rawProviderMeta.reasoning === false) {
-      return {
-        supported: false,
-        mode: 'none',
-        levels: [],
-        default: null,
-        source: 'provider_api',
-      };
-    }
-    return parseReasoningOptionsField(undefined, true, 'provider_api', providerId);
+  if (typeof rawMeta.reasoning === 'boolean') {
+    return rawMeta.reasoning
+      ? parseReasoningOptionsField(undefined, true, 'provider_api', providerId)
+      : supportOf('none', 'provider_api');
   }
-
-  if (rawProviderMeta.reasoning && typeof rawProviderMeta.reasoning === 'object') {
-    return parseReasoningOptionsField(rawProviderMeta.reasoning, true, 'provider_api', providerId);
+  if (rawMeta.reasoning && typeof rawMeta.reasoning === 'object') {
+    return parseReasoningOptionsField(rawMeta.reasoning, true, 'provider_api', providerId);
   }
 
   return null;
@@ -844,34 +492,18 @@ function lookupInIndex(
   providerId: string,
   candidates: string[],
 ): ModelsDevSnapshotModel | null {
-  const providerAliases = [providerId.trim().toLowerCase()];
-  if (providerAliases[0] === 'gemini') providerAliases.push('google');
-  if (providerAliases[0] === 'xai') providerAliases.push('x-ai');
-
-  for (const p of providerAliases) {
+  const base = providerId.trim().toLowerCase();
+  const aliases = base === 'gemini' ? [base, 'google'] : base === 'xai' ? [base, 'x-ai'] : [base];
+  for (const p of aliases) {
     for (const c of candidates) {
       const hit = index.byProviderAndModel.get(`${p}::${c}`);
       if (hit) return hit;
     }
   }
-
-  for (const c of candidates) {
-    const hit = index.byModelId.get(c);
-    if (hit) return hit;
-  }
-
-  for (const c of candidates) {
-    const hit = index.byCanonicalId.get(c);
-    if (hit) return hit;
-  }
-
-  return null;
-}
-
-function lookupLocalOverlay(candidates: string[]): Omit<ReasoningSupport, 'source'> | null {
-  for (const c of candidates) {
-    if (Object.prototype.hasOwnProperty.call(LOCAL_REASONING_OVERLAY, c)) {
-      return LOCAL_REASONING_OVERLAY[c];
+  for (const map of [index.byModelId, index.byCanonicalId]) {
+    for (const c of candidates) {
+      const hit = map.get(c);
+      if (hit) return hit;
     }
   }
   return null;
@@ -879,50 +511,15 @@ function lookupLocalOverlay(candidates: string[]): Omit<ReasoningSupport, 'sourc
 
 function resolveUserOverride(override: ReasoningOverrideEntry): ReasoningSupport | null {
   if (!override || override.mode === 'auto') return null;
-
-  if (override.mode === 'none') {
-    return {
-      supported: false,
-      mode: 'none',
-      levels: [],
-      default: null,
-      source: 'user_override',
-    };
+  if (override.mode === 'none' || override.mode === 'fixed' || override.mode === 'toggle') {
+    return supportOf(override.mode, 'user_override');
   }
-  if (override.mode === 'fixed') {
-    return {
-      supported: true,
-      mode: 'fixed',
-      levels: [],
-      default: null,
-      source: 'user_override',
-    };
-  }
-  if (override.mode === 'toggle') {
-    return {
-      supported: true,
-      mode: 'toggle',
-      levels: ['off', 'on'],
-      default: 'on',
-      source: 'user_override',
-    };
-  }
-  const levels =
-    override.levels && override.levels.length > 0
-      ? normalizeEffortList(override.levels)
-      : ['low', 'medium', 'high'];
-  return {
-    supported: true,
-    mode: 'effort',
-    levels,
-    default: pickDefaultEffort(levels),
-    source: 'user_override',
-  };
+  const levels = override.levels && override.levels.length > 0 ? normalizeEffortList(override.levels) : [...LV_3];
+  return supportOf('effort', 'user_override', levels, pickDefaultEffort(levels));
 }
 
 export function resolveReasoningSupport(input: ResolveReasoningSupportInput): ReasoningSupport {
   const { providerId, modelId, rawProviderMeta } = input;
-
   const effectiveOverride = input.userOverride ?? getReasoningOverride(modelId);
   if (effectiveOverride && effectiveOverride.mode !== 'auto') {
     const fromOverride = resolveUserOverride(effectiveOverride);
@@ -933,53 +530,26 @@ export function resolveReasoningSupport(input: ResolveReasoningSupportInput): Re
   if (fromProviderApi) return fromProviderApi;
 
   const candidates = normalizeModelIdCandidates(modelId);
-
-  const overlayHit = lookupLocalOverlay(candidates);
-  if (overlayHit) {
-    return {
-      ...overlayHit,
-      levels: [...overlayHit.levels],
-      source: 'snapshot',
-    };
-  }
-
-  const liveIndex = ensureLiveCacheLoaded();
-  if (liveIndex) {
-    const liveHit = lookupInIndex(liveIndex, providerId, candidates);
-    if (liveHit) {
-      const parsed = parseReasoningOptionsField(
-        liveHit.reasoning_options,
-        liveHit.reasoning,
-        'models_dev',
-        providerId,
-      );
-      if (parsed) {
-        return parsed;
-      }
+  for (const c of candidates) {
+    if (Object.prototype.hasOwnProperty.call(LOCAL_REASONING_OVERLAY, c)) {
+      const hit = LOCAL_REASONING_OVERLAY[c];
+      return { ...hit, levels: [...hit.levels], source: 'snapshot' };
     }
   }
 
-  const snapIndex = ensureSnapshotLoaded();
-  if (snapIndex) {
-    const snapHit = lookupInIndex(snapIndex, providerId, candidates);
-    if (snapHit) {
-      const parsed = parseReasoningOptionsField(
-        snapHit.reasoning_options,
-        snapHit.reasoning,
-        'snapshot',
-        providerId,
-      );
-      if (parsed) return parsed;
-    }
+  const sources: Array<[SnapshotIndex | null, ReasoningSource]> = [
+    [ensureLiveCacheLoaded(), 'models_dev'],
+    [ensureSnapshotLoaded(), 'snapshot'],
+  ];
+  for (const [index, source] of sources) {
+    if (!index) continue;
+    const hit = lookupInIndex(index, providerId, candidates);
+    if (!hit) continue;
+    const parsed = parseReasoningOptionsField(hit.reasoning_options, hit.reasoning, source, providerId);
+    if (parsed) return parsed;
   }
 
-  return {
-    supported: false,
-    mode: 'none',
-    levels: [],
-    default: null,
-    source: 'unknown',
-  };
+  return supportOf('none', 'unknown');
 }
 
 interface OverridesFileSchema {
@@ -1013,9 +583,7 @@ export function saveReasoningOverride(
   filePath = getOverridesPath(),
 ): Record<string, ReasoningOverrideEntry> {
   const key = modelId.trim();
-  if (!key) {
-    throw new Error('modelId is required for reasoning override');
-  }
+  if (!key) throw new Error('modelId is required for reasoning override');
   const overrides = loadReasoningOverrides(filePath);
   if (entry.mode === 'auto') {
     delete overrides[key];
@@ -1027,14 +595,7 @@ export function saveReasoningOverride(
       updatedAt: entry.updatedAt ?? new Date().toISOString(),
     };
   }
-
-  if (!overridesPathOverride && filePath === DEFAULT_OVERRIDES_PATH) {
-    ensureRootDir();
-  }
-  const payload: OverridesFileSchema = {
-    version: 1,
-    overrides,
-  };
-  atomicWriteFile(filePath, JSON.stringify(payload, null, 2));
+  if (!overridesPathOverride && filePath === DEFAULT_OVERRIDES_PATH) ensureRootDir();
+  atomicWriteFile(filePath, JSON.stringify({ version: 1, overrides } satisfies OverridesFileSchema, null, 2));
   return overrides;
 }

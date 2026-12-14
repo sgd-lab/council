@@ -231,14 +231,6 @@ function extractPlottedNumbersFromSpec(spec: VisualArtifactSpec): number[] {
         }
       }
     }
-  } else if (spec.kind === 'plotly') {
-    for (const trace of spec.data) {
-      for (const axisKey of ['x', 'y', 'z', 'values']) {
-        if (Array.isArray(trace[axisKey])) {
-          pushVal(trace[axisKey]);
-        }
-      }
-    }
   } else if (spec.kind === 'reactflow') {
     for (const node of spec.nodes) {
       if (node.metric) {
@@ -256,12 +248,6 @@ function matchesGroundedNumber(target: number, corpusNumbers: number[]): boolean
   return corpusNumbers.some((n) => Math.abs(n - target) <= tol);
 }
 
-/**
- * Verifies whether numeric values plotted in a visual specification are grounded
- * in cited evidence snippets, extracted facts, or extraction matrix cells (or an
- * explicit `dataRef`). Prevents unverified LLM-hallucinated chart numbers from
- * masquerading as data-bound figures.
- */
 export function verifyVisualNumericProvenance(
   spec: VisualArtifactSpec,
   context?: VisualProvenanceContext,
@@ -269,7 +255,6 @@ export function verifyVisualNumericProvenance(
   const plottedNumbers = extractPlottedNumbersFromSpec(spec);
   const totalNumericPoints = plottedNumbers.length;
 
-  // Preserve explicit pre-verified dataRef bindings (e.g. matrix:primary_metric, prisma:screening, vault:doc-1#p3)
   if (spec.dataRef && spec.dataRef.trim()) {
     const sourceLabel =
       spec.provenance?.sourceLabel ||
@@ -285,7 +270,6 @@ export function verifyVisualNumericProvenance(
     };
   }
 
-  // If no numeric points exist (e.g. conceptual taxonomy / pure flow diagram without metrics)
   if (totalNumericPoints === 0) {
     if (spec.sourceIds.length > 0 && (spec.kind === 'reactflow' || spec.kind === 'markmap')) {
       const evById = new Map((context?.evidence ?? []).map((e) => [e.id, e]));

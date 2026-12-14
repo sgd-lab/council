@@ -14,6 +14,7 @@ import {
 } from '../src/council/rateLimiter';
 import { isAcademicProvider, type AcademicProviderId } from '../src/council/academicGraph';
 import { runAcademicSearchProvider } from './academicSearch';
+import { FastCoalescingCache } from './fastCache';
 import { getResolvedApiKey } from './providerKeyStore';
 import { assertSafeResolvedUrl, safeFetchWithManualRedirects } from './ssrfGuard';
 import { extractPdfTextForResearch } from './documentParser';
@@ -1009,14 +1010,13 @@ async function invokeProviderAdapter(
   }
 }
 
-const SEARCH_CACHE_TTL_MS = 60_000;
-const SEARCH_CACHE_MAX_ENTRIES = 120;
-const searchQueryCache = new Map<string, { expiresAt: number; result: SearchQueryResult }>();
-const inFlightSearchQueries = new Map<string, Promise<SearchQueryResult>>();
+const searchQueryCache = new FastCoalescingCache<SearchQueryResult>({
+  maxEntries: 300,
+  ttlMs: 5 * 60_000,
+});
 
 export function clearSearchQueryCache(): void {
   searchQueryCache.clear();
-  inFlightSearchQueries.clear();
 }
 
 function buildSearchCacheKey(
@@ -1157,6 +1157,7 @@ export async function executeResearchSearch(params: {
   maxResults?: number;
   preferredGroundingModel?: string;
   signal?: AbortSignal;
+  bypassCache?: boolean;
   onRateWait?: (info: { provider: ResearchProviderId; waitMs: number; reason: string }) => void;
 }): Promise<SearchQueryResult> {
   const query = params.query.trim();
@@ -1184,169 +1185,136 @@ export async function executeResearchSearch(params: {
   const configuredMap = getConfiguredProvidersMap();
   const requestedProvider: ProviderRoutingMode = params.provider ?? policy.mode;
   const cacheKey = buildSearchCacheKey(requestedProvider, query, maxResults);
-  const nowMs = Date.now();
-  const cached = searchQueryCache.get(cacheKey);
-  if (cached && cached.expiresAt > nowMs) {
-    return cached.result;
-  }
-  const existingInFlight = inFlightSearchQueries.get(cacheKey);
-  if (existingInFlight) {
-    return existingInFlight;
-  }
 
-  const runPromise = (async (): Promise<SearchQueryResult> => {
+  return searchQueryCache.getOrFetch(
+    cacheKey,
+    async (): Promise<SearchQueryResult> => {
+      const pool =
+        requestedProvider !== 'auto'
+          ? configuredMap[requestedProvider]
+            ? [requestedProvider]
+            : policy.fallbackToGoogleSearch && configuredMap.google_search
+              ? (['google_search'] as ResearchProviderId[])
+              : [requestedProvider]
+          : getActiveParallelPool(policy, configuredMap);
 
-  const pool =
-    requestedProvider !== 'auto'
-      ? configuredMap[requestedProvider]
-        ? [requestedProvider]
-        : policy.fallbackToGoogleSearch && configuredMap.google_search
-          ? (['google_search'] as ResearchProviderId[])
-          : [requestedProvider]
-      : getActiveParallelPool(policy, configuredMap);
+      const preferred =
+        requestedProvider === 'auto'
+          ? selectAutoProvider(query, policy, configuredMap)
+          : requestedProvider;
 
-  const preferred =
-    requestedProvider === 'auto'
-      ? selectAutoProvider(query, policy, configuredMap)
-      : requestedProvider;
+      let fallbackUsed =
+        requestedProvider !== 'auto' && !configuredMap[requestedProvider] && pool[0] === 'google_search';
+      let fallbackReason = fallbackUsed
+        ? `${requestedProvider} API key not set in Secrets; routed to Google Search Grounding.`
+        : undefined;
 
-  let fallbackUsed =
-    requestedProvider !== 'auto' && !configuredMap[requestedProvider] && pool[0] === 'google_search';
-  let fallbackReason = fallbackUsed
-    ? `${requestedProvider} API key not set in Secrets; routed to Google Search Grounding.`
-    : undefined;
+      const failedThisQuery = new Set<ResearchProviderId>();
+      let lastError: unknown;
 
-  const failedThisQuery = new Set<ResearchProviderId>();
-  let lastError: unknown;
+      for (let attempt = 0; attempt < Math.max(2, pool.length + 1); attempt += 1) {
+        const remainingCandidates = pool.filter((p) => !failedThisQuery.has(p));
+        if (remainingCandidates.length === 0) {
+          break;
+        }
 
-  for (let attempt = 0; attempt < Math.max(2, pool.length + 1); attempt += 1) {
-    const remainingCandidates = pool.filter((p) => !failedThisQuery.has(p));
-    if (remainingCandidates.length === 0) {
-      break;
-    }
+        const chosen = await researchScheduler.acquireWithWait(remainingCandidates, {
+          preferred: failedThisQuery.has(preferred) ? undefined : preferred,
+          preferExact: requestedProvider !== 'auto',
+          signal: params.signal,
+          onWait: params.onRateWait,
+        });
 
-    const chosen = await researchScheduler.acquireWithWait(remainingCandidates, {
-      preferred: failedThisQuery.has(preferred) ? undefined : preferred,
-      preferExact: requestedProvider !== 'auto',
-      signal: params.signal,
-      onWait: params.onRateWait,
-    });
+        try {
+          const { results, latencyMs } = await invokeProviderAdapter(
+            chosen,
+            query,
+            maxResults,
+            params.signal,
+            params.preferredGroundingModel,
+          );
+          const safeResults = results.filter((r) => !r.url || isSafeExternalUrl(r.url));
+          if (safeResults.length === 0 && !isAcademicProvider(chosen)) {
+            failedThisQuery.add(chosen);
+            fallbackUsed = true;
+            fallbackReason = `${chosen} returned 0 usable results; trying next engine.`;
+            continue;
+          }
+          return {
+            requestedProvider,
+            usedProvider: chosen,
+            fallbackUsed: fallbackUsed || (requestedProvider !== 'auto' && chosen !== requestedProvider),
+            fallbackReason,
+            latencyMs,
+            query,
+            results: safeResults,
+          };
+        } catch (err) {
+          lastError = err;
+          const isDailyExhausted = err instanceof DailyQuotaExhaustedError;
+          const isRateErr =
+            !isDailyExhausted &&
+            (err instanceof ProviderRateLimitError ||
+              (err instanceof Error &&
+                /429|rate.?limit/i.test(err.message) &&
+                !isDailyQuotaErrorMessage(err.message)));
 
-    try {
-      const { results, latencyMs } = await invokeProviderAdapter(
-        chosen,
-        query,
-        maxResults,
-        params.signal,
-        params.preferredGroundingModel,
-      );
-      const safeResults = results.filter((r) => !r.url || isSafeExternalUrl(r.url));
-      if (safeResults.length === 0 && !isAcademicProvider(chosen)) {
-        failedThisQuery.add(chosen);
-        fallbackUsed = true;
-        fallbackReason = `${chosen} returned 0 usable results; trying next engine.`;
-        continue;
-      }
-      const queryResult: SearchQueryResult = {
-        requestedProvider,
-        usedProvider: chosen,
-        fallbackUsed: fallbackUsed || (requestedProvider !== 'auto' && chosen !== requestedProvider),
-        fallbackReason,
-        latencyMs,
-        query,
-        results: safeResults,
-      };
-      if (searchQueryCache.size >= SEARCH_CACHE_MAX_ENTRIES) {
-        const firstKey = searchQueryCache.keys().next().value;
-        if (firstKey) searchQueryCache.delete(firstKey);
-      }
-      searchQueryCache.set(cacheKey, {
-        expiresAt: Date.now() + SEARCH_CACHE_TTL_MS,
-        result: queryResult,
-      });
-      return queryResult;
-    } catch (err) {
-      lastError = err;
-      const isDailyExhausted = err instanceof DailyQuotaExhaustedError;
-      const isRateErr =
-        !isDailyExhausted &&
-        (err instanceof ProviderRateLimitError ||
-          (err instanceof Error &&
-            /429|rate.?limit/i.test(err.message) &&
-            !isDailyQuotaErrorMessage(err.message)));
+          if (isRateErr) {
+            const hasOtherProvider = pool.some((p) => p !== chosen && !failedThisQuery.has(p));
+            if (hasOtherProvider) {
+              failedThisQuery.add(chosen);
+              fallbackUsed = true;
+              fallbackReason = `${chosen} hit rate limit; spilled over in parallel.`;
+              continue;
+            }
+            failedThisQuery.add(chosen);
+            fallbackUsed = true;
+            fallbackReason = `${chosen} hit rate limit; escalating to keyless web fallback.`;
+            break;
+          }
 
-      if (isRateErr) {
-
-        const hasOtherProvider = pool.some((p) => p !== chosen && !failedThisQuery.has(p));
-        if (hasOtherProvider) {
           failedThisQuery.add(chosen);
           fallbackUsed = true;
-          fallbackReason = `${chosen} hit rate limit; spilled over in parallel.`;
-          continue;
+          fallbackReason = `${chosen} unavailable (${err instanceof Error ? err.message.slice(0, 140) : 'error'}); switched engine.`;
+
+          if (failedThisQuery.size >= pool.length) {
+            if (
+              !pool.includes('google_search') &&
+              policy.fallbackToGoogleSearch &&
+              configuredMap.google_search
+            ) {
+              pool.push('google_search');
+              continue;
+            }
+            break;
+          }
+        } finally {
+          researchScheduler.release(chosen);
         }
-
-        failedThisQuery.add(chosen);
-        fallbackUsed = true;
-        fallbackReason = `${chosen} hit rate limit; escalating to keyless web fallback.`;
-        break;
       }
 
-      failedThisQuery.add(chosen);
-      fallbackUsed = true;
-      fallbackReason = `${chosen} unavailable (${err instanceof Error ? err.message.slice(0, 140) : 'error'}); switched engine.`;
-
-      if (failedThisQuery.size >= pool.length) {
-        if (
-          !pool.includes('google_search') &&
-          policy.fallbackToGoogleSearch &&
-          configuredMap.google_search
-        ) {
-          pool.push('google_search');
-          continue;
+      if (!isAcademicProvider(requestedProvider)) {
+        const fallbackStart = Date.now();
+        const keylessResults = await runKeylessWebFallbackSearch(query, maxResults, params.signal);
+        if (keylessResults.length > 0) {
+          return {
+            requestedProvider,
+            usedProvider: 'context_dev',
+            fallbackUsed: true,
+            fallbackReason:
+              fallbackReason ||
+              'Primary web search engines unavailable; grounded via built-in keyless web fallback (DuckDuckGo + Wikipedia).',
+            latencyMs: Date.now() - fallbackStart,
+            query,
+            results: keylessResults,
+          };
         }
-        break;
       }
-    } finally {
-      researchScheduler.release(chosen);
-    }
-  }
 
-  if (!isAcademicProvider(requestedProvider)) {
-    const fallbackStart = Date.now();
-    const keylessResults = await runKeylessWebFallbackSearch(query, maxResults, params.signal);
-    if (keylessResults.length > 0) {
-      const queryResult: SearchQueryResult = {
-        requestedProvider,
-        usedProvider: 'context_dev',
-        fallbackUsed: true,
-        fallbackReason:
-          fallbackReason ||
-          'Primary web search engines unavailable; grounded via built-in keyless web fallback (DuckDuckGo + Wikipedia).',
-        latencyMs: Date.now() - fallbackStart,
-        query,
-        results: keylessResults,
-      };
-      if (searchQueryCache.size >= SEARCH_CACHE_MAX_ENTRIES) {
-        const firstKey = searchQueryCache.keys().next().value;
-        if (firstKey) searchQueryCache.delete(firstKey);
-      }
-      searchQueryCache.set(cacheKey, {
-        expiresAt: Date.now() + SEARCH_CACHE_TTL_MS,
-        result: queryResult,
-      });
-      return queryResult;
-    }
-  }
-
-  throw lastError instanceof Error ? lastError : new Error('All research providers failed.');
-  })();
-
-  inFlightSearchQueries.set(cacheKey, runPromise);
-  try {
-    return await runPromise;
-  } finally {
-    inFlightSearchQueries.delete(cacheKey);
-  }
+      throw lastError instanceof Error ? lastError : new Error('All research providers failed.');
+    },
+    { bypassCache: params.bypassCache },
+  );
 }
 
 export interface ParallelBatchTask {
@@ -1525,7 +1493,7 @@ export async function deepReadPageAndImages(
       try {
         await pdfReader.cancel();
       } catch {
-        // ignore cancel errors
+        void 0;
       }
       const pdfBuf = Buffer.concat(pdfChunks.map((c) => Buffer.from(c)));
       if (pdfBuf.byteLength >= 5 && pdfBuf.subarray(0, 5).toString('ascii') === '%PDF-') {

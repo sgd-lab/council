@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import express from 'express';
 import multer from 'multer';
 import path from 'node:path';
@@ -85,7 +86,7 @@ import {
   syncLlmRatePoliciesFromStore,
   testApiKeyConnection,
 } from './server/llmProviderClient';
-import { flushAllPendingSaves } from './server/workspaceStore';
+import { flushAllPendingSaves, flushPendingWorkspaceSaves } from './server/workspaceStore';
 import { isSafeExternalUrl, isValidPublicDomain } from './src/council/protocol';
 import { detectImageMagicBytes, safeFetchWithManualRedirects } from './server/ssrfGuard';
 import { installCoarenaResilientFetch } from './server/coarenaFetchInterceptor';
@@ -132,6 +133,113 @@ const ALLOWED_MEDIA_MIME = new Set([
   'image/avif',
 ]);
 
+const COMPRESSIBLE_MIME_RE =
+  /^(?:text\/|application\/(?:json|javascript|xml|xhtml\+xml|x-javascript|wasm)|image\/svg\+xml)/i;
+const MIN_COMPRESS_BYTES = 1024;
+
+function createCompressionMiddleware(): express.RequestHandler {
+  return (req, res, next) => {
+    if (req.method === 'HEAD' || req.path.endsWith('/stream')) {
+      next();
+      return;
+    }
+    const acceptEncoding = String(req.headers['accept-encoding'] ?? '');
+    const encoding: 'br' | 'gzip' | null = /\bbr\b/i.test(acceptEncoding)
+      ? 'br'
+      : /\bgzip\b/i.test(acceptEncoding)
+        ? 'gzip'
+        : null;
+    if (!encoding) {
+      next();
+      return;
+    }
+
+    const origWrite = res.write.bind(res);
+    const origEnd = res.end.bind(res);
+    const origFlushHeaders = res.flushHeaders?.bind(res);
+    const chunks: Buffer[] = [];
+    let bypassed = false;
+
+    const shouldBypass = (): boolean => {
+      if (bypassed) return true;
+      if (res.statusCode === 204 || res.statusCode === 304) return true;
+      if (res.getHeader('content-encoding')) return true;
+      const ct = String(res.getHeader('content-type') ?? '').toLowerCase();
+      if (ct.includes('text/event-stream')) return true;
+      if (ct && !COMPRESSIBLE_MIME_RE.test(ct.split(';')[0].trim())) return true;
+      return false;
+    };
+
+    const flushBypassed = () => {
+      if (bypassed) return;
+      bypassed = true;
+      for (const c of chunks) {
+        origWrite(c);
+      }
+      chunks.length = 0;
+    };
+
+    if (origFlushHeaders) {
+      res.flushHeaders = () => {
+        flushBypassed();
+        return origFlushHeaders();
+      };
+    }
+
+    res.write = ((chunk: unknown, enc?: BufferEncoding, cb?: (err?: Error | null) => void) => {
+      if (bypassed || shouldBypass()) {
+        flushBypassed();
+        return origWrite(chunk as never, enc as never, cb as never);
+      }
+      if (chunk !== undefined && chunk !== null) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), typeof enc === 'string' ? enc : 'utf8'));
+      }
+      if (typeof enc === 'function') (enc as () => void)();
+      else if (typeof cb === 'function') cb(null);
+      return true;
+    }) as typeof res.write;
+
+    res.end = ((chunk?: unknown, enc?: BufferEncoding, cb?: () => void) => {
+      if (bypassed || shouldBypass()) {
+        flushBypassed();
+        return origEnd(chunk as never, enc as never, cb as never);
+      }
+      if (chunk !== undefined && chunk !== null && typeof chunk !== 'function') {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), typeof enc === 'string' ? enc : 'utf8'));
+      }
+      const callback = typeof chunk === 'function' ? (chunk as () => void) : typeof enc === 'function' ? (enc as () => void) : cb;
+      const body = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+      chunks.length = 0;
+
+      const ct = String(res.getHeader('content-type') ?? '').toLowerCase();
+      const canCompress =
+        body.length >= MIN_COMPRESS_BYTES &&
+        !res.getHeader('content-encoding') &&
+        !ct.includes('text/event-stream') &&
+        (!ct || COMPRESSIBLE_MIME_RE.test(ct.split(';')[0].trim()));
+
+      if (!canCompress) {
+        return origEnd(body, callback);
+      }
+
+      try {
+        const compressed =
+          encoding === 'br'
+            ? zlib.brotliCompressSync(body, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
+            : zlib.gzipSync(body, { level: 6 });
+        res.setHeader('Content-Encoding', encoding);
+        res.vary('Accept-Encoding');
+        res.setHeader('Content-Length', String(compressed.length));
+        return origEnd(compressed, callback);
+      } catch {
+        return origEnd(body, callback);
+      }
+    }) as typeof res.end;
+
+    next();
+  };
+}
+
 async function startServer() {
   const airGapConfig = parseAirGapConfig(process.argv, process.env);
   const airGapStatus = installAirGapGuard({
@@ -160,6 +268,8 @@ async function startServer() {
   }
 
   const app = express();
+  app.set('etag', 'weak');
+  app.use(createCompressionMiddleware());
   app.use(express.json({ limit: '2mb' }));
 
   const configuredToken = process.env.COUNCIL_API_TOKEN?.trim() || '';
@@ -1371,8 +1481,21 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        etag: true,
+        setHeaders: (res, filePath) => {
+          const rel = path.relative(distDir, filePath).replace(/\\/g, '/');
+          if (rel.startsWith('assets/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (rel === 'index.html') {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      }),
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
@@ -1383,11 +1506,13 @@ async function startServer() {
   });
 
   let shuttingDown = false;
-  const gracefulShutdown = (signal: string) => {
+  const gracefulShutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
     try {
-      const flushed = flushAllPendingSaves();
+      const flushedAsync = await flushPendingWorkspaceSaves();
+      const flushedSync = flushAllPendingSaves();
+      const flushed = flushedAsync + flushedSync;
       if (flushed > 0) {
         console.log(`/council flushed ${flushed} pending workspace save(s) on ${signal}.`);
       }
@@ -1402,8 +1527,8 @@ async function startServer() {
     setTimeout(() => process.exit(0), 3000).unref();
   };
 
-  process.once('SIGINT', () => gracefulShutdown('SIGINT'));
-  process.once('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.once('SIGINT', () => void gracefulShutdown('SIGINT'));
+  process.once('SIGTERM', () => void gracefulShutdown('SIGTERM'));
 }
 
 startServer().catch((err) => {

@@ -2,7 +2,6 @@ import React, { type ComponentType, type LazyExoticComponent } from 'react';
 import type {
   EChartsVisualSpec,
   MarkmapVisualSpec,
-  PlotlyVisualSpec,
   ReactFlowVisualSpec,
   VisualArtifactSpec,
   VisualKind,
@@ -16,10 +15,8 @@ export interface VisualEngineProps<TSpec extends VisualArtifactSpec = VisualArti
 export interface VisualEngineMeta {
   kind: VisualKind;
   label: string;
-  tier: 'Tier A' | 'Tier B';
+  tier: 'Tier A';
   cognitiveRole: string;
-  optionalHeavy?: boolean;
-  payloadNote?: string;
 }
 
 export const CORE_VISUAL_KINDS: readonly VisualKind[] = [
@@ -27,14 +24,6 @@ export const CORE_VISUAL_KINDS: readonly VisualKind[] = [
   'reactflow',
   'markmap',
 ] as const;
-
-export const OPTIONAL_HEAVY_VISUAL_KINDS: readonly VisualKind[] = [
-  'plotly',
-] as const;
-
-export function isOptionalHeavyEngine(kind: VisualKind): boolean {
-  return kind === 'plotly';
-}
 
 export const VISUAL_ENGINE_META: Record<VisualKind, VisualEngineMeta> = {
   reactflow: {
@@ -54,14 +43,6 @@ export const VISUAL_ENGINE_META: Record<VisualKind, VisualEngineMeta> = {
     label: 'Data Figure',
     tier: 'Tier A',
     cognitiveRole: 'Quantitative comparisons, time series, Sankey & heatmaps',
-  },
-  plotly: {
-    kind: 'plotly',
-    label: 'Scientific Plot',
-    tier: 'Tier B',
-    cognitiveRole: 'Violins, 2D contours, ternary & 3D response surfaces',
-    optionalHeavy: true,
-    payloadNote: '~4.5 MB optional scientific engine',
   },
 };
 
@@ -87,12 +68,6 @@ export const VISUAL_ENGINE_REGISTRY: Record<
     const mod = await import('./engines/EChartsEngine');
     return {
       default: mod.EChartsEngine as ComponentType<VisualEngineProps<EChartsVisualSpec>> as AnyVisualEngineComponent,
-    };
-  }),
-  plotly: React.lazy(async () => {
-    const mod = await import('./engines/PlotlyEngine');
-    return {
-      default: mod.PlotlyEngine as ComponentType<VisualEngineProps<PlotlyVisualSpec>> as AnyVisualEngineComponent,
     };
   }),
 };

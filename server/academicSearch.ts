@@ -9,10 +9,68 @@ import {
   type AcademicProviderId,
 } from '../src/council/academicGraph';
 import type { EvidenceRecord } from '../src/council/types';
+import { academicSearchCache, metadataLookupCache, oaTextCache } from './fastCache';
+
+const fetchImplIds = new WeakMap<typeof fetch, number>();
+let nextFetchImplId = 1;
+
+function getFetchImplTag(fetchImpl: typeof fetch): number {
+  if (fetchImpl === fetch) return 0;
+  let id = fetchImplIds.get(fetchImpl);
+  if (id === undefined) {
+    id = nextFetchImplId++;
+    fetchImplIds.set(fetchImpl, id);
+  }
+  return id;
+}
+
+function cachedAcademicSearch<T>(
+  provider: string,
+  cleanQuery: string,
+  limit: number,
+  fetchImpl: typeof fetch,
+  fetcher: () => Promise<T[]>,
+  bypassCache = false,
+): Promise<T[]> {
+  const key = `${provider}:${getFetchImplTag(fetchImpl)}:${limit}:${cleanQuery.toLowerCase().replace(/\s+/g, ' ')}`;
+  return academicSearchCache.getOrFetch(key, fetcher, {
+    bypassCache,
+    shouldCache: (items) => Array.isArray(items) && items.length > 0,
+  }) as Promise<T[]>;
+}
 
 export function getPoliteUserAgent(): string {
   const email = process.env.COUNCIL_CONTACT_EMAIL?.trim();
   return email ? `CouncilDeepResearch/3.0 (mailto:${email})` : 'CouncilDeepResearch/3.0';
+}
+
+async function fetchWithTimeoutRaw(
+  url: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+  headers?: Record<string, string>,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Response | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onParentAbort = () => controller.abort();
+  signal?.addEventListener('abort', onParentAbort, { once: true });
+  try {
+    const res = await fetchImpl(url, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: {
+        'User-Agent': getPoliteUserAgent(),
+        ...headers,
+      },
+    });
+    return res.ok ? res : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onParentAbort);
+  }
 }
 
 async function fetchJsonWithTimeout<T>(
@@ -22,28 +80,18 @@ async function fetchJsonWithTimeout<T>(
   headers?: Record<string, string>,
   fetchImpl: typeof fetch = fetch,
 ): Promise<T | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const onParentAbort = () => controller.abort();
-  signal?.addEventListener('abort', onParentAbort, { once: true });
-
+  const res = await fetchWithTimeoutRaw(
+    url,
+    timeoutMs,
+    signal,
+    { Accept: 'application/json', ...headers },
+    fetchImpl,
+  );
+  if (!res) return null;
   try {
-    const res = await fetchImpl(url, {
-      method: 'GET',
-      signal: controller.signal,
-      headers: {
-        'User-Agent': getPoliteUserAgent(),
-        Accept: 'application/json',
-        ...headers,
-      },
-    });
-    if (!res.ok) return null;
     return (await res.json()) as T;
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener('abort', onParentAbort);
   }
 }
 
@@ -52,28 +100,14 @@ async function fetchTextWithTimeout(
   timeoutMs: number,
   signal?: AbortSignal,
   accept = 'application/atom+xml,application/xml,text/xml',
+  fetchImpl: typeof fetch = fetch,
 ): Promise<string | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const onParentAbort = () => controller.abort();
-  signal?.addEventListener('abort', onParentAbort, { once: true });
-
+  const res = await fetchWithTimeoutRaw(url, timeoutMs, signal, { Accept: accept }, fetchImpl);
+  if (!res) return null;
   try {
-    const res = await fetch(url, {
-      method: 'GET',
-      signal: controller.signal,
-      headers: {
-        'User-Agent': getPoliteUserAgent(),
-        Accept: accept,
-      },
-    });
-    if (!res.ok) return null;
     return await res.text();
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener('abort', onParentAbort);
   }
 }
 
@@ -165,35 +199,46 @@ export async function searchOpenAlex(
   maxResults = 6,
   signal?: AbortSignal,
   fetchImpl: typeof fetch = fetch,
+  bypassCache = false,
 ): Promise<AcademicPaperResult[]> {
   const cleanQuery = query.trim().slice(0, 220);
   if (!cleanQuery) return [];
   const limit = Math.min(100, Math.max(1, Math.floor(maxResults)));
-  const params = new URLSearchParams({
-    search: cleanQuery,
-    'per-page': String(limit),
-    filter: 'is_retracted:false',
-    select:
-      'id,doi,display_name,publication_year,publication_date,cited_by_count,is_retracted,abstract_inverted_index,referenced_works,open_access,primary_location,authorships',
-  });
-  const data = await fetchJsonWithTimeout<{ results?: OpenAlexWork[] }>(
-    `https://api.openalex.org/works?${params.toString()}`,
-    9_500,
-    signal,
-    undefined,
+  return cachedAcademicSearch(
+    'openalex',
+    cleanQuery,
+    limit,
     fetchImpl,
+    async () => {
+      const params = new URLSearchParams({
+        search: cleanQuery,
+        'per-page': String(limit),
+        filter: 'is_retracted:false',
+        select:
+          'id,doi,display_name,publication_year,publication_date,cited_by_count,is_retracted,abstract_inverted_index,referenced_works,open_access,primary_location,authorships',
+      });
+      const data = await fetchJsonWithTimeout<{ results?: OpenAlexWork[] }>(
+        `https://api.openalex.org/works?${params.toString()}`,
+        9_500,
+        signal,
+        undefined,
+        fetchImpl,
+      );
+      if (!data?.results) return [];
+      return data.results
+        .map((w) => mapOpenAlexWorkToPaper(w, 'seed', 0))
+        .filter((p): p is AcademicPaperResult => Boolean(p))
+        .slice(0, limit);
+    },
+    bypassCache,
   );
-  if (!data?.results) return [];
-  return data.results
-    .map((w) => mapOpenAlexWorkToPaper(w, 'seed', 0))
-    .filter((p): p is AcademicPaperResult => Boolean(p))
-    .slice(0, limit);
 }
 
 export async function searchArxiv(
   query: string,
   maxResults = 6,
   signal?: AbortSignal,
+  bypassCache = false,
 ): Promise<AcademicPaperResult[]> {
   const cleanQuery = query
     .replace(/[^\w\s-]/g, ' ')
@@ -202,131 +247,148 @@ export async function searchArxiv(
     .slice(0, 180);
   if (!cleanQuery) return [];
   const limit = Math.min(100, Math.max(1, Math.floor(maxResults)));
-  const params = new URLSearchParams({
-    search_query: `all:${cleanQuery}`,
-    start: '0',
-    max_results: String(limit),
-    sortBy: 'relevance',
-    sortOrder: 'descending',
-  });
-  const xml = await fetchTextWithTimeout(
-    `https://export.arxiv.org/api/query?${params.toString()}`,
-    9_500,
-    signal,
+  return cachedAcademicSearch(
+    'arxiv',
+    cleanQuery,
+    limit,
+    fetch,
+    async () => {
+      const params = new URLSearchParams({
+        search_query: `all:${cleanQuery}`,
+        start: '0',
+        max_results: String(limit),
+        sortBy: 'relevance',
+        sortOrder: 'descending',
+      });
+      const xml = await fetchTextWithTimeout(
+        `https://export.arxiv.org/api/query?${params.toString()}`,
+        9_500,
+        signal,
+      );
+      if (!xml) return [];
+      return parseArxivAtomXml(xml, limit);
+    },
+    bypassCache,
   );
-  if (!xml) return [];
-  return parseArxivAtomXml(xml, limit);
 }
 
 export async function searchPubMed(
   query: string,
   maxResults = 6,
   signal?: AbortSignal,
+  bypassCache = false,
 ): Promise<AcademicPaperResult[]> {
   const cleanQuery = query.trim().slice(0, 200);
   if (!cleanQuery) return [];
   const limit = Math.min(100, Math.max(1, Math.floor(maxResults)));
-  const searchParams = new URLSearchParams({
-    db: 'pubmed',
-    term: cleanQuery,
-    retmax: String(limit),
-    retmode: 'json',
-    sort: 'relevance',
-  });
-  const searchData = await fetchJsonWithTimeout<{ esearchresult?: { idlist?: string[] } }>(
-    `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?${searchParams.toString()}`,
-    8_500,
-    signal,
-  );
-  const ids = (searchData?.esearchresult?.idlist ?? []).slice(0, limit);
-  if (ids.length === 0) return [];
+  return cachedAcademicSearch(
+    'pubmed',
+    cleanQuery,
+    limit,
+    fetch,
+    async () => {
+      const searchParams = new URLSearchParams({
+        db: 'pubmed',
+        term: cleanQuery,
+        retmax: String(limit),
+        retmode: 'json',
+        sort: 'relevance',
+      });
+      const searchData = await fetchJsonWithTimeout<{ esearchresult?: { idlist?: string[] } }>(
+        `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?${searchParams.toString()}`,
+        8_500,
+        signal,
+      );
+      const ids = (searchData?.esearchresult?.idlist ?? []).slice(0, limit);
+      if (ids.length === 0) return [];
 
-  const summaryParams = new URLSearchParams({
-    db: 'pubmed',
-    id: ids.join(','),
-    retmode: 'json',
-  });
-  const summaryData = await fetchJsonWithTimeout<{
-    result?: Record<
-      string,
-      {
-        uid?: string;
-        title?: string;
-        pubdate?: string;
-        fulljournalname?: string;
-        source?: string;
-        authors?: Array<{ name?: string }>;
-        articleids?: Array<{ idtype?: string; value?: string }>;
-        pubtype?: string[];
-      }
-    >;
-  }>(
-    `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?${summaryParams.toString()}`,
-    8_500,
-    signal,
-  );
+      const summaryParams = new URLSearchParams({
+        db: 'pubmed',
+        id: ids.join(','),
+        retmode: 'json',
+      });
+      const [summaryData, efetchXml] = await Promise.all([
+        fetchJsonWithTimeout<{
+          result?: Record<
+            string,
+            {
+              uid?: string;
+              title?: string;
+              pubdate?: string;
+              fulljournalname?: string;
+              source?: string;
+              authors?: Array<{ name?: string }>;
+              articleids?: Array<{ idtype?: string; value?: string }>;
+              pubtype?: string[];
+            }
+          >;
+        }>(
+          `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?${summaryParams.toString()}`,
+          8_500,
+          signal,
+        ),
+        fetchTextWithTimeout(
+          `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=${ids.join(',')}&retmode=xml`,
+          7_500,
+          signal,
+        ).catch(() => null),
+      ]);
 
-  const abstractByPmid = new Map<string, string>();
-  try {
-    const efetchXml = await fetchTextWithTimeout(
-      `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=${ids.join(',')}&retmode=xml`,
-      7_500,
-      signal,
-    );
-    if (efetchXml) {
-      const articles = efetchXml.match(/<PubmedArticle\b[^>]*>[\s\S]*?<\/PubmedArticle>/gi) ?? [];
-      for (const art of articles) {
-        const pmid = art.match(/<PMID[^>]*>(\d+)<\/PMID>/i)?.[1];
-        const absParts = Array.from(art.matchAll(/<AbstractText[^>]*>([\s\S]*?)<\/AbstractText>/gi))
-          .map((m) => m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
-          .filter(Boolean);
-        if (pmid && absParts.length > 0) {
-          abstractByPmid.set(pmid, absParts.join(' ').slice(0, 1500));
+      const abstractByPmid = new Map<string, string>();
+      if (efetchXml) {
+        const articles = efetchXml.match(/<PubmedArticle\b[^>]*>[\s\S]*?<\/PubmedArticle>/gi) ?? [];
+        for (const art of articles) {
+          const pmid = art.match(/<PMID[^>]*>(\d+)<\/PMID>/i)?.[1];
+          const absParts = Array.from(art.matchAll(/<AbstractText[^>]*>([\s\S]*?)<\/AbstractText>/gi))
+            .map((m) => m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
+            .filter(Boolean);
+          if (pmid && absParts.length > 0) {
+            abstractByPmid.set(pmid, absParts.join(' ').slice(0, 1500));
+          }
         }
       }
-    }
-  } catch {
 
-  }
+      const results: AcademicPaperResult[] = [];
+      for (const pmid of ids) {
+        const item = summaryData?.result?.[pmid];
+        if (!item?.title) continue;
+        const title = item.title.replace(/<[^>]+>/g, '').replace(/\.$/, '').trim();
+        const doiRaw = item.articleids?.find((a) => a.idtype === 'doi')?.value;
+        const doi = normalizeDoi(doiRaw);
+        const authors = (item.authors ?? [])
+          .map((a) => a.name?.trim())
+          .filter((n): n is string => Boolean(n))
+          .slice(0, 8);
+        const yearMatch = (item.pubdate ?? '').match(/\b(19|20)\d{2}\b/);
+        const publicationYear = yearMatch ? Number(yearMatch[0]) : undefined;
+        const venue = item.fulljournalname || item.source || 'PubMed';
+        const isRetracted = (item.pubtype ?? []).some((t) => /retracted/i.test(t)) || /\bretracted\b/i.test(title);
+        const abstract =
+          abstractByPmid.get(pmid) ||
+          `${title}. Published in ${venue}${publicationYear ? ` (${publicationYear})` : ''}. Indexed in PubMed (PMID: ${pmid}).`;
 
-  const results: AcademicPaperResult[] = [];
-  for (const pmid of ids) {
-    const item = summaryData?.result?.[pmid];
-    if (!item?.title) continue;
-    const title = item.title.replace(/<[^>]+>/g, '').replace(/\.$/, '').trim();
-    const doiRaw = item.articleids?.find((a) => a.idtype === 'doi')?.value;
-    const doi = normalizeDoi(doiRaw);
-    const authors = (item.authors ?? [])
-      .map((a) => a.name?.trim())
-      .filter((n): n is string => Boolean(n))
-      .slice(0, 8);
-    const yearMatch = (item.pubdate ?? '').match(/\b(19|20)\d{2}\b/);
-    const publicationYear = yearMatch ? Number(yearMatch[0]) : undefined;
-    const venue = item.fulljournalname || item.source || 'PubMed';
-    const isRetracted = (item.pubtype ?? []).some((t) => /retracted/i.test(t)) || /\bretracted\b/i.test(title);
-    const abstract =
-      abstractByPmid.get(pmid) ||
-      `${title}. Published in ${venue}${publicationYear ? ` (${publicationYear})` : ''}. Indexed in PubMed (PMID: ${pmid}).`;
+        results.push({
+          provider: 'pubmed',
+          title,
+          url: `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`,
+          abstract,
+          authors,
+          venue,
+          publicationYear,
+          publishedDate: item.pubdate,
+          doi,
+          pmid,
+          isOpenAccess: false,
+          isRetracted,
+          citationHop: 0,
+          citationRelation: 'seed',
+        });
+      }
 
-    results.push({
-      provider: 'pubmed',
-      title,
-      url: `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`,
-      abstract,
-      authors,
-      venue,
-      publicationYear,
-      publishedDate: item.pubdate,
-      doi,
-      pmid,
-      isOpenAccess: false,
-      isRetracted,
-      citationHop: 0,
-      citationRelation: 'seed',
-    });
-  }
-
-  return results;
+      return results;
+    },
+    bypassCache,
+  );
 }
 
 export async function searchCrossref(
@@ -334,75 +396,85 @@ export async function searchCrossref(
   maxResults = 6,
   signal?: AbortSignal,
   fetchImpl: typeof fetch = fetch,
+  bypassCache = false,
 ): Promise<AcademicPaperResult[]> {
   const cleanQuery = query.trim().slice(0, 200);
   if (!cleanQuery) return [];
   const limit = Math.min(100, Math.max(1, Math.floor(maxResults)));
-  const params = new URLSearchParams({
-    query: cleanQuery,
-    rows: String(limit),
-    select: 'DOI,title,author,container-title,published,is-referenced-by-count,abstract,URL,update-to',
-  });
-  const data = await fetchJsonWithTimeout<{
-    message?: {
-      items?: Array<{
-        DOI?: string;
-        title?: string[];
-        author?: Array<{ given?: string; family?: string; name?: string }>;
-        'container-title'?: string[];
-        published?: { 'date-parts'?: number[][] };
-        'is-referenced-by-count'?: number;
-        abstract?: string;
-        URL?: string;
-        'update-to'?: Array<{ type?: string; label?: string }>;
-      }>;
-    };
-  }>(`https://api.crossref.org/works?${params.toString()}`, 9_000, signal, undefined, fetchImpl);
+  return cachedAcademicSearch(
+    'crossref',
+    cleanQuery,
+    limit,
+    fetchImpl,
+    async () => {
+      const params = new URLSearchParams({
+        query: cleanQuery,
+        rows: String(limit),
+        select: 'DOI,title,author,container-title,published,is-referenced-by-count,abstract,URL,update-to',
+      });
+      const data = await fetchJsonWithTimeout<{
+        message?: {
+          items?: Array<{
+            DOI?: string;
+            title?: string[];
+            author?: Array<{ given?: string; family?: string; name?: string }>;
+            'container-title'?: string[];
+            published?: { 'date-parts'?: number[][] };
+            'is-referenced-by-count'?: number;
+            abstract?: string;
+            URL?: string;
+            'update-to'?: Array<{ type?: string; label?: string }>;
+          }>;
+        };
+      }>(`https://api.crossref.org/works?${params.toString()}`, 9_000, signal, undefined, fetchImpl);
 
-  const items = data?.message?.items ?? [];
-  const results: AcademicPaperResult[] = [];
+      const items = data?.message?.items ?? [];
+      const results: AcademicPaperResult[] = [];
 
-  for (const item of items) {
-    const title = (item.title?.[0] ?? '').replace(/<[^>]+>/g, '').trim();
-    const doi = normalizeDoi(item.DOI);
-    if (!title || !doi) continue;
+      for (const item of items) {
+        const title = (item.title?.[0] ?? '').replace(/<[^>]+>/g, '').trim();
+        const doi = normalizeDoi(item.DOI);
+        if (!title || !doi) continue;
 
-    const authors = (item.author ?? [])
-      .map((a) => (a.name ? a.name : `${a.given ?? ''} ${a.family ?? ''}`).trim())
-      .filter(Boolean)
-      .slice(0, 8);
-    const venue = item['container-title']?.[0]?.trim();
-    const dateParts = item.published?.['date-parts']?.[0];
-    const publicationYear = dateParts?.[0];
-    const publishedDate = dateParts
-      ? dateParts.map((n, i) => (i === 0 ? String(n) : String(n).padStart(2, '0'))).join('-')
-      : undefined;
-    const isRetracted =
-      (item['update-to'] ?? []).some((u) => /retract/i.test(`${u.type ?? ''} ${u.label ?? ''}`)) ||
-      /\bretracted\b/i.test(title);
-    const cleanedAbstract = item.abstract
-      ? item.abstract.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1500)
-      : `${title}${venue ? ` — ${venue}` : ''}${publicationYear ? ` (${publicationYear})` : ''}. Verified DOI: ${doi} (${item['is-referenced-by-count'] ?? 0} citations).`;
+        const authors = (item.author ?? [])
+          .map((a) => (a.name ? a.name : `${a.given ?? ''} ${a.family ?? ''}`).trim())
+          .filter(Boolean)
+          .slice(0, 8);
+        const venue = item['container-title']?.[0]?.trim();
+        const dateParts = item.published?.['date-parts']?.[0];
+        const publicationYear = dateParts?.[0];
+        const publishedDate = dateParts
+          ? dateParts.map((n, i) => (i === 0 ? String(n) : String(n).padStart(2, '0'))).join('-')
+          : undefined;
+        const isRetracted =
+          (item['update-to'] ?? []).some((u) => /retract/i.test(`${u.type ?? ''} ${u.label ?? ''}`)) ||
+          /\bretracted\b/i.test(title);
+        const cleanedAbstract = item.abstract
+          ? item.abstract.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1500)
+          : `${title}${venue ? ` — ${venue}` : ''}${publicationYear ? ` (${publicationYear})` : ''}. Verified DOI: ${doi} (${item['is-referenced-by-count'] ?? 0} citations).`;
 
-    results.push({
-      provider: 'crossref',
-      title,
-      url: item.URL || `https://doi.org/${doi}`,
-      abstract: cleanedAbstract,
-      authors,
-      venue,
-      publicationYear,
-      publishedDate,
-      doi,
-      citationCount: item['is-referenced-by-count'] ?? 0,
-      isOpenAccess: false,
-      isRetracted,
-      citationHop: 0,
-      citationRelation: 'seed',
-    });
-  }
+        results.push({
+          provider: 'crossref',
+          title,
+          url: item.URL || `https://doi.org/${doi}`,
+          abstract: cleanedAbstract,
+          authors,
+          venue,
+          publicationYear,
+          publishedDate,
+          doi,
+          citationCount: item['is-referenced-by-count'] ?? 0,
+          isOpenAccess: false,
+          isRetracted,
+          citationHop: 0,
+          citationRelation: 'seed',
+        });
+      }
 
-  return results.slice(0, limit);
+      return results.slice(0, limit);
+    },
+    bypassCache,
+  );
 }
 
 export type ExtendedAcademicProviderId =
@@ -423,103 +495,113 @@ export async function searchSemanticScholar(
   maxResults = 20,
   signal?: AbortSignal,
   fetchImpl: typeof fetch = fetch,
+  bypassCache = false,
 ): Promise<ExtendedAcademicPaperResult[]> {
   const cleanQuery = query.trim().slice(0, 220);
   if (!cleanQuery) return [];
   const limit = Math.min(100, Math.max(1, Math.floor(maxResults)));
-  const fields =
-    'paperId,title,abstract,year,venue,authors,citationCount,isOpenAccess,openAccessPdf,externalIds,url,publicationDate';
-  const params = new URLSearchParams({
-    query: cleanQuery,
-    limit: String(limit),
-    fields,
-  });
-  const headers: Record<string, string> = {};
-  if (process.env.SEMANTIC_SCHOLAR_API_KEY?.trim()) {
-    headers['x-api-key'] = process.env.SEMANTIC_SCHOLAR_API_KEY.trim();
-  }
-  const data = await fetchJsonWithTimeout<{
-    data?: Array<{
-      paperId?: string;
-      title?: string;
-      abstract?: string | null;
-      year?: number | null;
-      venue?: string | null;
-      url?: string | null;
-      publicationDate?: string | null;
-      citationCount?: number | null;
-      isOpenAccess?: boolean | null;
-      openAccessPdf?: { url?: string | null } | null;
-      authors?: Array<{ name?: string | null }>;
-      externalIds?: {
-        DOI?: string;
-        ArXiv?: string;
-        PubMed?: string;
-        PubMedCentral?: string;
-      };
-    }>;
-  }>(
-    `https://api.semanticscholar.org/graph/v1/paper/search?${params.toString()}`,
-    9_500,
-    signal,
-    headers,
+  return cachedAcademicSearch(
+    'semantic_scholar',
+    cleanQuery,
+    limit,
     fetchImpl,
+    async () => {
+      const fields =
+        'paperId,title,abstract,year,venue,authors,citationCount,isOpenAccess,openAccessPdf,externalIds,url,publicationDate';
+      const params = new URLSearchParams({
+        query: cleanQuery,
+        limit: String(limit),
+        fields,
+      });
+      const headers: Record<string, string> = {};
+      if (process.env.SEMANTIC_SCHOLAR_API_KEY?.trim()) {
+        headers['x-api-key'] = process.env.SEMANTIC_SCHOLAR_API_KEY.trim();
+      }
+      const data = await fetchJsonWithTimeout<{
+        data?: Array<{
+          paperId?: string;
+          title?: string;
+          abstract?: string | null;
+          year?: number | null;
+          venue?: string | null;
+          url?: string | null;
+          publicationDate?: string | null;
+          citationCount?: number | null;
+          isOpenAccess?: boolean | null;
+          openAccessPdf?: { url?: string | null } | null;
+          authors?: Array<{ name?: string | null }>;
+          externalIds?: {
+            DOI?: string;
+            ArXiv?: string;
+            PubMed?: string;
+            PubMedCentral?: string;
+          };
+        }>;
+      }>(
+        `https://api.semanticscholar.org/graph/v1/paper/search?${params.toString()}`,
+        9_500,
+        signal,
+        headers,
+        fetchImpl,
+      );
+
+      const items = data?.data ?? [];
+      const results: ExtendedAcademicPaperResult[] = [];
+      for (const item of items) {
+        const title = (item.title ?? '').trim();
+        if (!title || title.length < 4) continue;
+        const doi = normalizeDoi(item.externalIds?.DOI);
+        const arxivId = normalizeArxivId(item.externalIds?.ArXiv);
+        const pmid = item.externalIds?.PubMed?.trim() || undefined;
+        const pmcid = item.externalIds?.PubMedCentral?.trim() || undefined;
+        const oaPdf =
+          item.openAccessPdf?.url && /^https?:\/\//i.test(item.openAccessPdf.url)
+            ? item.openAccessPdf.url
+            : undefined;
+        const url =
+          oaPdf ||
+          (item.url && /^https?:\/\//i.test(item.url) ? item.url : undefined) ||
+          (doi ? `https://doi.org/${doi}` : undefined) ||
+          (item.paperId ? `https://www.semanticscholar.org/paper/${item.paperId}` : '');
+        if (!url) continue;
+
+        const authors = (item.authors ?? [])
+          .map((a) => a.name?.trim())
+          .filter((n): n is string => Boolean(n))
+          .slice(0, 8);
+        const venue = item.venue?.trim() || undefined;
+        const publicationYear = typeof item.year === 'number' ? item.year : undefined;
+        const citationCount = typeof item.citationCount === 'number' ? item.citationCount : 0;
+        const abstract =
+          item.abstract?.replace(/\s+/g, ' ').trim().slice(0, 1500) ||
+          `${title}${venue ? ` (${venue}${publicationYear ? `, ${publicationYear}` : ''})` : ''}. Indexed in Semantic Scholar with ${citationCount} citations.`;
+
+        results.push({
+          provider: 'semantic_scholar',
+          title,
+          url,
+          abstract,
+          authors,
+          venue,
+          publicationYear,
+          publishedDate: item.publicationDate || (publicationYear ? String(publicationYear) : undefined),
+          doi,
+          arxivId,
+          pmid,
+          pmcid,
+          semanticScholarId: item.paperId,
+          citationCount,
+          isOpenAccess: Boolean(item.isOpenAccess || oaPdf),
+          isRetracted: /\bretracted\b/i.test(title),
+          citationHop: 0,
+          citationRelation: 'seed',
+        });
+      }
+
+      return results.slice(0, limit);
+    },
+    bypassCache,
   );
-
-  const items = data?.data ?? [];
-  const results: ExtendedAcademicPaperResult[] = [];
-  for (const item of items) {
-    const title = (item.title ?? '').trim();
-    if (!title || title.length < 4) continue;
-    const doi = normalizeDoi(item.externalIds?.DOI);
-    const arxivId = normalizeArxivId(item.externalIds?.ArXiv);
-    const pmid = item.externalIds?.PubMed?.trim() || undefined;
-    const pmcid = item.externalIds?.PubMedCentral?.trim() || undefined;
-    const oaPdf =
-      item.openAccessPdf?.url && /^https?:\/\//i.test(item.openAccessPdf.url)
-        ? item.openAccessPdf.url
-        : undefined;
-    const url =
-      oaPdf ||
-      (item.url && /^https?:\/\//i.test(item.url) ? item.url : undefined) ||
-      (doi ? `https://doi.org/${doi}` : undefined) ||
-      (item.paperId ? `https://www.semanticscholar.org/paper/${item.paperId}` : '');
-    if (!url) continue;
-
-    const authors = (item.authors ?? [])
-      .map((a) => a.name?.trim())
-      .filter((n): n is string => Boolean(n))
-      .slice(0, 8);
-    const venue = item.venue?.trim() || undefined;
-    const publicationYear = typeof item.year === 'number' ? item.year : undefined;
-    const citationCount = typeof item.citationCount === 'number' ? item.citationCount : 0;
-    const abstract =
-      item.abstract?.replace(/\s+/g, ' ').trim().slice(0, 1500) ||
-      `${title}${venue ? ` (${venue}${publicationYear ? `, ${publicationYear}` : ''})` : ''}. Indexed in Semantic Scholar with ${citationCount} citations.`;
-
-    results.push({
-      provider: 'semantic_scholar',
-      title,
-      url,
-      abstract,
-      authors,
-      venue,
-      publicationYear,
-      publishedDate: item.publicationDate || (publicationYear ? String(publicationYear) : undefined),
-      doi,
-      arxivId,
-      pmid,
-      pmcid,
-      semanticScholarId: item.paperId,
-      citationCount,
-      isOpenAccess: Boolean(item.isOpenAccess || oaPdf),
-      isRetracted: /\bretracted\b/i.test(title),
-      citationHop: 0,
-      citationRelation: 'seed',
-    });
-  }
-
-  return results.slice(0, limit);
 }
 
 export async function searchEuropePmc(
@@ -527,100 +609,110 @@ export async function searchEuropePmc(
   maxResults = 20,
   signal?: AbortSignal,
   fetchImpl: typeof fetch = fetch,
+  bypassCache = false,
 ): Promise<ExtendedAcademicPaperResult[]> {
   const cleanQuery = query.trim().slice(0, 220);
   if (!cleanQuery) return [];
   const limit = Math.min(100, Math.max(1, Math.floor(maxResults)));
-  const params = new URLSearchParams({
-    query: cleanQuery,
-    format: 'json',
-    resultType: 'core',
-    pageSize: String(limit),
-  });
-  const data = await fetchJsonWithTimeout<{
-    resultList?: {
-      result?: Array<{
-        id?: string;
-        pmid?: string;
-        pmcid?: string;
-        doi?: string;
-        title?: string;
-        authorString?: string;
-        pubYear?: string;
-        firstPublicationDate?: string;
-        journalTitle?: string;
-        citedByCount?: number;
-        isOpenAccess?: string;
-        abstractText?: string;
-        pubTypeList?: { pubType?: string[] };
-        fullTextUrlList?: {
-          fullTextUrl?: Array<{ url?: string; documentStyle?: string; availabilityCode?: string }>;
-        };
-      }>;
-    };
-  }>(
-    `https://www.ebi.ac.uk/europepmc/webservices/rest/search?${params.toString()}`,
-    9_500,
-    signal,
-    undefined,
+  return cachedAcademicSearch(
+    'europe_pmc',
+    cleanQuery,
+    limit,
     fetchImpl,
+    async () => {
+      const params = new URLSearchParams({
+        query: cleanQuery,
+        format: 'json',
+        resultType: 'core',
+        pageSize: String(limit),
+      });
+      const data = await fetchJsonWithTimeout<{
+        resultList?: {
+          result?: Array<{
+            id?: string;
+            pmid?: string;
+            pmcid?: string;
+            doi?: string;
+            title?: string;
+            authorString?: string;
+            pubYear?: string;
+            firstPublicationDate?: string;
+            journalTitle?: string;
+            citedByCount?: number;
+            isOpenAccess?: string;
+            abstractText?: string;
+            pubTypeList?: { pubType?: string[] };
+            fullTextUrlList?: {
+              fullTextUrl?: Array<{ url?: string; documentStyle?: string; availabilityCode?: string }>;
+            };
+          }>;
+        };
+      }>(
+        `https://www.ebi.ac.uk/europepmc/webservices/rest/search?${params.toString()}`,
+        9_500,
+        signal,
+        undefined,
+        fetchImpl,
+      );
+
+      const items = data?.resultList?.result ?? [];
+      const results: ExtendedAcademicPaperResult[] = [];
+      for (const item of items) {
+        const title = (item.title ?? '').replace(/<[^>]+>/g, '').replace(/\.$/, '').trim();
+        if (!title || title.length < 4) continue;
+        const doi = normalizeDoi(item.doi);
+        const pmid = item.pmid?.trim() || undefined;
+        const pmcid = item.pmcid?.trim() || undefined;
+        const oaUrl = (item.fullTextUrlList?.fullTextUrl ?? []).find(
+          (u) => u.url && /^https?:\/\//i.test(u.url) && (u.availabilityCode === 'OA' || u.documentStyle === 'pdf'),
+        )?.url;
+        const url =
+          oaUrl ||
+          (pmcid ? `https://europepmc.org/article/PMC/${pmcid.replace(/^PMC/i, '')}` : undefined) ||
+          (pmid ? `https://pubmed.ncbi.nlm.nih.gov/${pmid}/` : undefined) ||
+          (doi ? `https://doi.org/${doi}` : '');
+        if (!url) continue;
+
+        const authors = item.authorString
+          ? item.authorString
+              .split(/,\s*/)
+              .map((a) => a.trim())
+              .filter(Boolean)
+              .slice(0, 8)
+          : [];
+        const publicationYear = item.pubYear ? Number(item.pubYear) || undefined : undefined;
+        const venue = item.journalTitle?.trim() || 'Europe PMC';
+        const pubTypes = item.pubTypeList?.pubType ?? [];
+        const isRetracted =
+          pubTypes.some((t) => /retracted/i.test(t)) || /\bretracted\b/i.test(title);
+        const abstract = item.abstractText
+          ? item.abstractText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1500)
+          : `${title}. Published in ${venue}${publicationYear ? ` (${publicationYear})` : ''}. Indexed in Europe PMC.`;
+
+        results.push({
+          provider: 'europe_pmc',
+          title,
+          url,
+          abstract,
+          authors,
+          venue,
+          publicationYear,
+          publishedDate: item.firstPublicationDate || item.pubYear,
+          doi,
+          pmid,
+          pmcid,
+          citationCount: typeof item.citedByCount === 'number' ? item.citedByCount : 0,
+          isOpenAccess: item.isOpenAccess === 'Y' || Boolean(oaUrl),
+          isRetracted,
+          citationHop: 0,
+          citationRelation: 'seed',
+        });
+      }
+
+      return results.slice(0, limit);
+    },
+    bypassCache,
   );
-
-  const items = data?.resultList?.result ?? [];
-  const results: ExtendedAcademicPaperResult[] = [];
-  for (const item of items) {
-    const title = (item.title ?? '').replace(/<[^>]+>/g, '').replace(/\.$/, '').trim();
-    if (!title || title.length < 4) continue;
-    const doi = normalizeDoi(item.doi);
-    const pmid = item.pmid?.trim() || undefined;
-    const pmcid = item.pmcid?.trim() || undefined;
-    const oaUrl = (item.fullTextUrlList?.fullTextUrl ?? []).find(
-      (u) => u.url && /^https?:\/\//i.test(u.url) && (u.availabilityCode === 'OA' || u.documentStyle === 'pdf'),
-    )?.url;
-    const url =
-      oaUrl ||
-      (pmcid ? `https://europepmc.org/article/PMC/${pmcid.replace(/^PMC/i, '')}` : undefined) ||
-      (pmid ? `https://pubmed.ncbi.nlm.nih.gov/${pmid}/` : undefined) ||
-      (doi ? `https://doi.org/${doi}` : '');
-    if (!url) continue;
-
-    const authors = item.authorString
-      ? item.authorString
-          .split(/,\s*/)
-          .map((a) => a.trim())
-          .filter(Boolean)
-          .slice(0, 8)
-      : [];
-    const publicationYear = item.pubYear ? Number(item.pubYear) || undefined : undefined;
-    const venue = item.journalTitle?.trim() || 'Europe PMC';
-    const pubTypes = item.pubTypeList?.pubType ?? [];
-    const isRetracted =
-      pubTypes.some((t) => /retracted/i.test(t)) || /\bretracted\b/i.test(title);
-    const abstract = item.abstractText
-      ? item.abstractText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1500)
-      : `${title}. Published in ${venue}${publicationYear ? ` (${publicationYear})` : ''}. Indexed in Europe PMC.`;
-
-    results.push({
-      provider: 'europe_pmc',
-      title,
-      url,
-      abstract,
-      authors,
-      venue,
-      publicationYear,
-      publishedDate: item.firstPublicationDate || item.pubYear,
-      doi,
-      pmid,
-      pmcid,
-      citationCount: typeof item.citedByCount === 'number' ? item.citedByCount : 0,
-      isOpenAccess: item.isOpenAccess === 'Y' || Boolean(oaUrl),
-      isRetracted,
-      citationHop: 0,
-      citationRelation: 'seed',
-    });
-  }
-
-  return results.slice(0, limit);
 }
 
 export async function searchCoreApi(
@@ -628,89 +720,99 @@ export async function searchCoreApi(
   maxResults = 20,
   signal?: AbortSignal,
   fetchImpl: typeof fetch = fetch,
+  bypassCache = false,
 ): Promise<ExtendedAcademicPaperResult[]> {
   const cleanQuery = query.trim().slice(0, 220);
   if (!cleanQuery) return [];
   const limit = Math.min(100, Math.max(1, Math.floor(maxResults)));
-  const params = new URLSearchParams({
-    q: cleanQuery,
-    limit: String(limit),
-  });
-  const headers: Record<string, string> = {};
-  if (process.env.CORE_API_KEY?.trim()) {
-    headers.Authorization = `Bearer ${process.env.CORE_API_KEY.trim()}`;
-  }
-  const data = await fetchJsonWithTimeout<{
-    results?: Array<{
-      id?: number | string;
-      title?: string;
-      abstract?: string | null;
-      yearPublished?: number | null;
-      publishedDate?: string | null;
-      doi?: string | null;
-      downloadUrl?: string | null;
-      sourceFulltextUrls?: string[] | null;
-      links?: Array<{ type?: string; url?: string }>;
-      authors?: Array<{ name?: string | null }>;
-      journals?: Array<{ title?: string | null }>;
-      publisher?: string | null;
-      citationCount?: number | null;
-    }>;
-  }>(
-    `https://api.core.ac.uk/v3/search/works?${params.toString()}`,
-    9_500,
-    signal,
-    headers,
+  return cachedAcademicSearch(
+    'core',
+    cleanQuery,
+    limit,
     fetchImpl,
+    async () => {
+      const params = new URLSearchParams({
+        q: cleanQuery,
+        limit: String(limit),
+      });
+      const headers: Record<string, string> = {};
+      if (process.env.CORE_API_KEY?.trim()) {
+        headers.Authorization = `Bearer ${process.env.CORE_API_KEY.trim()}`;
+      }
+      const data = await fetchJsonWithTimeout<{
+        results?: Array<{
+          id?: number | string;
+          title?: string;
+          abstract?: string | null;
+          yearPublished?: number | null;
+          publishedDate?: string | null;
+          doi?: string | null;
+          downloadUrl?: string | null;
+          sourceFulltextUrls?: string[] | null;
+          links?: Array<{ type?: string; url?: string }>;
+          authors?: Array<{ name?: string | null }>;
+          journals?: Array<{ title?: string | null }>;
+          publisher?: string | null;
+          citationCount?: number | null;
+        }>;
+      }>(
+        `https://api.core.ac.uk/v3/search/works?${params.toString()}`,
+        9_500,
+        signal,
+        headers,
+        fetchImpl,
+      );
+
+      const items = data?.results ?? [];
+      const results: ExtendedAcademicPaperResult[] = [];
+      for (const item of items) {
+        const title = (item.title ?? '').replace(/\s+/g, ' ').trim();
+        if (!title || title.length < 4) continue;
+        const doi = normalizeDoi(item.doi);
+        const downloadUrl =
+          item.downloadUrl && /^https?:\/\//i.test(item.downloadUrl) ? item.downloadUrl : undefined;
+        const fulltextUrl = (item.sourceFulltextUrls ?? []).find((u) => /^https?:\/\//i.test(u));
+        const displayLink = (item.links ?? []).find((l) => l.url && /^https?:\/\//i.test(l.url))?.url;
+        const url =
+          downloadUrl ||
+          fulltextUrl ||
+          displayLink ||
+          (doi ? `https://doi.org/${doi}` : undefined) ||
+          (item.id !== undefined ? `https://core.ac.uk/works/${item.id}` : '');
+        if (!url) continue;
+
+        const authors = (item.authors ?? [])
+          .map((a) => a.name?.trim())
+          .filter((n): n is string => Boolean(n))
+          .slice(0, 8);
+        const publicationYear = typeof item.yearPublished === 'number' ? item.yearPublished : undefined;
+        const venue = item.journals?.[0]?.title?.trim() || item.publisher?.trim() || 'CORE Open Access';
+        const abstract =
+          item.abstract?.replace(/\s+/g, ' ').trim().slice(0, 1500) ||
+          `${title}${venue ? ` — ${venue}` : ''}${publicationYear ? ` (${publicationYear})` : ''}. Open-access work indexed in CORE.`;
+
+        results.push({
+          provider: 'core',
+          title,
+          url,
+          abstract,
+          authors,
+          venue,
+          publicationYear,
+          publishedDate: item.publishedDate || (publicationYear ? String(publicationYear) : undefined),
+          doi,
+          citationCount: typeof item.citationCount === 'number' ? item.citationCount : 0,
+          isOpenAccess: Boolean(downloadUrl || fulltextUrl),
+          isRetracted: /\bretracted\b/i.test(title),
+          citationHop: 0,
+          citationRelation: 'seed',
+        });
+      }
+
+      return results.slice(0, limit);
+    },
+    bypassCache,
   );
-
-  const items = data?.results ?? [];
-  const results: ExtendedAcademicPaperResult[] = [];
-  for (const item of items) {
-    const title = (item.title ?? '').replace(/\s+/g, ' ').trim();
-    if (!title || title.length < 4) continue;
-    const doi = normalizeDoi(item.doi);
-    const downloadUrl =
-      item.downloadUrl && /^https?:\/\//i.test(item.downloadUrl) ? item.downloadUrl : undefined;
-    const fulltextUrl = (item.sourceFulltextUrls ?? []).find((u) => /^https?:\/\//i.test(u));
-    const displayLink = (item.links ?? []).find((l) => l.url && /^https?:\/\//i.test(l.url))?.url;
-    const url =
-      downloadUrl ||
-      fulltextUrl ||
-      displayLink ||
-      (doi ? `https://doi.org/${doi}` : undefined) ||
-      (item.id !== undefined ? `https://core.ac.uk/works/${item.id}` : '');
-    if (!url) continue;
-
-    const authors = (item.authors ?? [])
-      .map((a) => a.name?.trim())
-      .filter((n): n is string => Boolean(n))
-      .slice(0, 8);
-    const publicationYear = typeof item.yearPublished === 'number' ? item.yearPublished : undefined;
-    const venue = item.journals?.[0]?.title?.trim() || item.publisher?.trim() || 'CORE Open Access';
-    const abstract =
-      item.abstract?.replace(/\s+/g, ' ').trim().slice(0, 1500) ||
-      `${title}${venue ? ` — ${venue}` : ''}${publicationYear ? ` (${publicationYear})` : ''}. Open-access work indexed in CORE.`;
-
-    results.push({
-      provider: 'core',
-      title,
-      url,
-      abstract,
-      authors,
-      venue,
-      publicationYear,
-      publishedDate: item.publishedDate || (publicationYear ? String(publicationYear) : undefined),
-      doi,
-      citationCount: typeof item.citationCount === 'number' ? item.citationCount : 0,
-      isOpenAccess: Boolean(downloadUrl || fulltextUrl),
-      isRetracted: /\bretracted\b/i.test(title),
-      citationHop: 0,
-      citationRelation: 'seed',
-    });
-  }
-
-  return results.slice(0, limit);
 }
 
 export async function runAcademicSearchProvider(
@@ -719,22 +821,23 @@ export async function runAcademicSearchProvider(
   maxResults = 6,
   signal?: AbortSignal,
   fetchImpl: typeof fetch = fetch,
+  bypassCache = false,
 ): Promise<AcademicPaperResult[]> {
   switch (provider) {
     case 'openalex':
-      return searchOpenAlex(query, maxResults, signal, fetchImpl);
+      return searchOpenAlex(query, maxResults, signal, fetchImpl, bypassCache);
     case 'arxiv':
-      return searchArxiv(query, maxResults, signal);
+      return searchArxiv(query, maxResults, signal, bypassCache);
     case 'pubmed':
-      return searchPubMed(query, maxResults, signal);
+      return searchPubMed(query, maxResults, signal, bypassCache);
     case 'crossref':
-      return searchCrossref(query, maxResults, signal, fetchImpl);
+      return searchCrossref(query, maxResults, signal, fetchImpl, bypassCache);
     case 'semantic_scholar':
-      return (await searchSemanticScholar(query, maxResults, signal, fetchImpl)) as unknown as AcademicPaperResult[];
+      return (await searchSemanticScholar(query, maxResults, signal, fetchImpl, bypassCache)) as unknown as AcademicPaperResult[];
     case 'europe_pmc':
-      return (await searchEuropePmc(query, maxResults, signal, fetchImpl)) as unknown as AcademicPaperResult[];
+      return (await searchEuropePmc(query, maxResults, signal, fetchImpl, bypassCache)) as unknown as AcademicPaperResult[];
     case 'core':
-      return (await searchCoreApi(query, maxResults, signal, fetchImpl)) as unknown as AcademicPaperResult[];
+      return (await searchCoreApi(query, maxResults, signal, fetchImpl, bypassCache)) as unknown as AcademicPaperResult[];
   }
 }
 
@@ -1026,8 +1129,6 @@ export async function verifyEvidenceDoisViaCrossref(
   return { checked, retractedFound };
 }
 
-// ── Open-Access Full-Text Resolvers (Unpaywall, EuropePMC JATS XML, Semantic Scholar, arXiv, OpenAlex) ──
-
 export interface ResolvedAcademicMetadata {
   title?: string;
   authors?: string[];
@@ -1083,25 +1184,30 @@ export async function fetchArxivMetadataById(
 ): Promise<ResolvedAcademicMetadata | null> {
   const cleanId = normalizeArxivId(arxivId);
   if (!cleanId) return null;
-  const xml = await fetchTextWithTimeout(
-    `https://export.arxiv.org/api/query?id_list=${encodeURIComponent(cleanId)}`,
-    9_000,
-    signal,
-  );
-  if (!xml) return null;
-  const papers = parseArxivAtomXml(xml, 1);
-  const paper = papers[0];
-  if (!paper) return null;
-  return {
-    title: paper.title,
-    authors: paper.authors,
-    year: paper.publicationYear,
-    venue: paper.venue ?? 'arXiv',
-    abstract: paper.abstract,
-    doi: paper.doi,
-    arxivId: cleanId,
-    landingUrl: `https://arxiv.org/abs/${cleanId}`,
-  };
+  return (await metadataLookupCache.getOrFetch(
+    `arxiv-meta:${cleanId.toLowerCase()}`,
+    async () => {
+      const xml = await fetchTextWithTimeout(
+        `https://export.arxiv.org/api/query?id_list=${encodeURIComponent(cleanId)}`,
+        9_000,
+        signal,
+      );
+      if (!xml) return null;
+      const paper = parseArxivAtomXml(xml, 1)[0];
+      if (!paper) return null;
+      return {
+        title: paper.title,
+        authors: paper.authors,
+        year: paper.publicationYear,
+        venue: paper.venue ?? 'arXiv',
+        abstract: paper.abstract,
+        doi: paper.doi,
+        arxivId: cleanId,
+        landingUrl: `https://arxiv.org/abs/${cleanId}`,
+      };
+    },
+    { shouldCache: (v) => v !== null },
+  )) as ResolvedAcademicMetadata | null;
 }
 
 export async function resolveUnpaywallOpenAccess(
@@ -1115,51 +1221,62 @@ export async function resolveUnpaywallOpenAccess(
 } | null> {
   const cleanDoi = normalizeDoi(doi);
   if (!cleanDoi) return null;
-  const email = process.env.COUNCIL_CONTACT_EMAIL?.trim() || 'unpaywall@council-research.org';
-  const data = await fetchJsonWithTimeout<{
-    is_oa?: boolean;
-    title?: string;
-    year?: number;
-    journal_name?: string;
-    doi_url?: string;
-    z_authors?: Array<{ given?: string; family?: string; name?: string }>;
-    best_oa_location?: { url_for_pdf?: string | null; url?: string | null; url_for_landing_page?: string | null } | null;
-    oa_locations?: Array<{ url_for_pdf?: string | null; url?: string | null }>;
-  }>(
-    `https://api.unpaywall.org/v2/${encodeURIComponent(cleanDoi)}?email=${encodeURIComponent(email)}`,
-    8_500,
-    signal,
-  );
-  if (!data) return null;
+  return (await metadataLookupCache.getOrFetch(
+    `unpaywall:${cleanDoi.toLowerCase()}`,
+    async () => {
+      const email = process.env.COUNCIL_CONTACT_EMAIL?.trim() || 'unpaywall@council-research.org';
+      const data = await fetchJsonWithTimeout<{
+        is_oa?: boolean;
+        title?: string;
+        year?: number;
+        journal_name?: string;
+        doi_url?: string;
+        z_authors?: Array<{ given?: string; family?: string; name?: string }>;
+        best_oa_location?: { url_for_pdf?: string | null; url?: string | null; url_for_landing_page?: string | null } | null;
+        oa_locations?: Array<{ url_for_pdf?: string | null; url?: string | null }>;
+      }>(
+        `https://api.unpaywall.org/v2/${encodeURIComponent(cleanDoi)}?email=${encodeURIComponent(email)}`,
+        8_500,
+        signal,
+      );
+      if (!data) return null;
 
-  const pdfUrl =
-    data.best_oa_location?.url_for_pdf ||
-    (data.oa_locations ?? []).find((loc) => Boolean(loc.url_for_pdf))?.url_for_pdf ||
-    undefined;
-  const landingUrl =
-    data.best_oa_location?.url_for_landing_page ||
-    data.best_oa_location?.url ||
-    data.doi_url ||
-    `https://doi.org/${cleanDoi}`;
+      const pdfUrl =
+        data.best_oa_location?.url_for_pdf ||
+        (data.oa_locations ?? []).find((loc) => Boolean(loc.url_for_pdf))?.url_for_pdf ||
+        undefined;
+      const landingUrl =
+        data.best_oa_location?.url_for_landing_page ||
+        data.best_oa_location?.url ||
+        data.doi_url ||
+        `https://doi.org/${cleanDoi}`;
 
-  const authors = (data.z_authors ?? [])
-    .map((a) => (a.name ? a.name : `${a.given ?? ''} ${a.family ?? ''}`).trim())
-    .filter(Boolean)
-    .slice(0, 12);
+      const authors = (data.z_authors ?? [])
+        .map((a) => (a.name ? a.name : `${a.given ?? ''} ${a.family ?? ''}`).trim())
+        .filter(Boolean)
+        .slice(0, 12);
 
-  return {
-    pdfUrl: pdfUrl && /^https?:\/\//i.test(pdfUrl) ? pdfUrl : undefined,
-    landingUrl,
-    isOa: Boolean(data.is_oa),
-    metadata: {
-      title: data.title?.trim(),
-      authors: authors.length > 0 ? authors : undefined,
-      year: typeof data.year === 'number' ? data.year : undefined,
-      venue: data.journal_name?.trim() || undefined,
-      doi: cleanDoi,
-      landingUrl,
+      return {
+        pdfUrl: pdfUrl && /^https?:\/\//i.test(pdfUrl) ? pdfUrl : undefined,
+        landingUrl,
+        isOa: Boolean(data.is_oa),
+        metadata: {
+          title: data.title?.trim(),
+          authors: authors.length > 0 ? authors : undefined,
+          year: typeof data.year === 'number' ? data.year : undefined,
+          venue: data.journal_name?.trim() || undefined,
+          doi: cleanDoi,
+          landingUrl,
+        },
+      };
     },
-  };
+    { shouldCache: (v) => v !== null },
+  )) as {
+    pdfUrl?: string;
+    landingUrl?: string;
+    isOa: boolean;
+    metadata?: ResolvedAcademicMetadata;
+  } | null;
 }
 
 export function parseJatsXmlToMarkdown(jatsXml: string): {
@@ -1232,83 +1349,95 @@ export async function fetchEuropePmcFullTextXml(
   markdown: string;
   metadata?: ResolvedAcademicMetadata;
 } | null> {
-  let pmcid = params.pmcid?.trim().toUpperCase();
-  let meta: ResolvedAcademicMetadata | undefined;
+  const key = `epmc-xml:${(params.pmcid ?? '').trim().toUpperCase()}:${(params.pmid ?? '').trim()}:${(normalizeDoi(params.doi) ?? '').toLowerCase()}`;
+  return (await oaTextCache.getOrFetch(
+    key,
+    async () => {
+      let pmcid = params.pmcid?.trim().toUpperCase();
+      let meta: ResolvedAcademicMetadata | undefined;
 
-  if (!pmcid) {
-    const query = params.pmid
-      ? `EXT_ID:${params.pmid.trim()} AND SRC:MED`
-      : params.doi
-        ? `DOI:"${normalizeDoi(params.doi) ?? params.doi.trim()}"`
-        : '';
-    if (!query) return null;
+      if (!pmcid) {
+        const query = params.pmid
+          ? `EXT_ID:${params.pmid.trim()} AND SRC:MED`
+          : params.doi
+            ? `DOI:"${normalizeDoi(params.doi) ?? params.doi.trim()}"`
+            : '';
+        if (!query) return null;
 
-    const searchData = await fetchJsonWithTimeout<{
-      resultList?: {
-        result?: Array<{
-          pmcid?: string;
-          pmid?: string;
-          doi?: string;
-          title?: string;
-          authorString?: string;
-          pubYear?: string;
-          journalTitle?: string;
-          isOpenAccess?: string;
-          abstractText?: string;
-        }>;
+        const searchData = await fetchJsonWithTimeout<{
+          resultList?: {
+            result?: Array<{
+              pmcid?: string;
+              pmid?: string;
+              doi?: string;
+              title?: string;
+              authorString?: string;
+              pubYear?: string;
+              journalTitle?: string;
+              isOpenAccess?: string;
+              abstractText?: string;
+            }>;
+          };
+        }>(
+          `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(query)}&format=json&resultType=core&pageSize=1`,
+          8_500,
+          signal,
+        );
+
+        const hit = searchData?.resultList?.result?.[0];
+        if (!hit) return null;
+        meta = {
+          title: hit.title?.replace(/<[^>]+>/g, '').trim(),
+          authors: hit.authorString
+            ? hit.authorString.split(/,\s*/).map((a) => a.trim()).filter(Boolean).slice(0, 12)
+            : undefined,
+          year: hit.pubYear ? Number(hit.pubYear) || undefined : undefined,
+          venue: hit.journalTitle?.trim(),
+          abstract: hit.abstractText?.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+          doi: normalizeDoi(hit.doi) ?? params.doi,
+          pmid: hit.pmid ?? params.pmid,
+          pmcid: hit.pmcid,
+          landingUrl: hit.pmcid
+            ? `https://europepmc.org/article/PMC/${hit.pmcid.replace(/^PMC/i, '')}`
+            : hit.pmid
+              ? `https://pubmed.ncbi.nlm.nih.gov/${hit.pmid}/`
+              : undefined,
+        };
+        if (!hit.pmcid) return null;
+        pmcid = hit.pmcid.toUpperCase();
+      }
+
+      const normalizedPmcid = pmcid.startsWith('PMC') ? pmcid : `PMC${pmcid}`;
+      const jatsXml = await fetchTextWithTimeout(
+        `https://www.ebi.ac.uk/europepmc/webservices/rest/${encodeURIComponent(normalizedPmcid)}/fullTextXML`,
+        10_000,
+        signal,
+        'application/xml,text/xml',
+      );
+      if (!jatsXml || !/<article\b/i.test(jatsXml)) return null;
+
+      const parsed = parseJatsXmlToMarkdown(jatsXml);
+      if (parsed.markdown.length < 100) return null;
+
+      return {
+        pmcid: normalizedPmcid,
+        jatsXml,
+        markdown: parsed.markdown,
+        metadata: {
+          ...meta,
+          title: meta?.title || parsed.title,
+          abstract: meta?.abstract || parsed.abstract,
+          pmcid: normalizedPmcid,
+        },
       };
-    }>(
-      `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(query)}&format=json&resultType=core&pageSize=1`,
-      8_500,
-      signal,
-    );
-
-    const hit = searchData?.resultList?.result?.[0];
-    if (!hit) return null;
-    meta = {
-      title: hit.title?.replace(/<[^>]+>/g, '').trim(),
-      authors: hit.authorString
-        ? hit.authorString.split(/,\s*/).map((a) => a.trim()).filter(Boolean).slice(0, 12)
-        : undefined,
-      year: hit.pubYear ? Number(hit.pubYear) || undefined : undefined,
-      venue: hit.journalTitle?.trim(),
-      abstract: hit.abstractText?.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
-      doi: normalizeDoi(hit.doi) ?? params.doi,
-      pmid: hit.pmid ?? params.pmid,
-      pmcid: hit.pmcid,
-      landingUrl: hit.pmcid
-        ? `https://europepmc.org/article/PMC/${hit.pmcid.replace(/^PMC/i, '')}`
-        : hit.pmid
-          ? `https://pubmed.ncbi.nlm.nih.gov/${hit.pmid}/`
-          : undefined,
-    };
-    if (!hit.pmcid) return null;
-    pmcid = hit.pmcid.toUpperCase();
-  }
-
-  const normalizedPmcid = pmcid.startsWith('PMC') ? pmcid : `PMC${pmcid}`;
-  const jatsXml = await fetchTextWithTimeout(
-    `https://www.ebi.ac.uk/europepmc/webservices/rest/${encodeURIComponent(normalizedPmcid)}/fullTextXML`,
-    10_000,
-    signal,
-    'application/xml,text/xml',
-  );
-  if (!jatsXml || !/<article\b/i.test(jatsXml)) return null;
-
-  const parsed = parseJatsXmlToMarkdown(jatsXml);
-  if (parsed.markdown.length < 100) return null;
-
-  return {
-    pmcid: normalizedPmcid,
-    jatsXml,
-    markdown: parsed.markdown,
-    metadata: {
-      ...meta,
-      title: meta?.title || parsed.title,
-      abstract: meta?.abstract || parsed.abstract,
-      pmcid: normalizedPmcid,
     },
-  };
+    { shouldCache: (v) => v !== null },
+  )) as {
+    pmcid: string;
+    jatsXml: string;
+    markdown: string;
+    metadata?: ResolvedAcademicMetadata;
+  } | null;
 }
 
 export async function resolveSemanticScholarPaper(
@@ -1321,52 +1450,62 @@ export async function resolveSemanticScholarPaper(
 } | null> {
   const cleanId = identifier.trim();
   if (!cleanId) return null;
-  const fields = 'title,abstract,year,venue,authors,externalIds,openAccessPdf,url';
-  const headers: Record<string, string> = {};
-  if (process.env.SEMANTIC_SCHOLAR_API_KEY?.trim()) {
-    headers['x-api-key'] = process.env.SEMANTIC_SCHOLAR_API_KEY.trim();
-  }
-  const data = await fetchJsonWithTimeout<{
-    title?: string;
-    abstract?: string;
-    year?: number;
-    venue?: string;
-    url?: string;
-    authors?: Array<{ name?: string }>;
-    externalIds?: { DOI?: string; ArXiv?: string; PubMed?: string; PubMedCentral?: string };
-    openAccessPdf?: { url?: string | null } | null;
-  }>(
-    `https://api.semanticscholar.org/graph/v1/paper/${encodeURIComponent(cleanId)}?fields=${fields}`,
-    8_500,
-    signal,
-    headers,
-  );
-  if (!data || !data.title) return null;
+  return (await metadataLookupCache.getOrFetch(
+    `s2-paper:${cleanId.toLowerCase()}`,
+    async () => {
+      const fields = 'title,abstract,year,venue,authors,externalIds,openAccessPdf,url';
+      const headers: Record<string, string> = {};
+      if (process.env.SEMANTIC_SCHOLAR_API_KEY?.trim()) {
+        headers['x-api-key'] = process.env.SEMANTIC_SCHOLAR_API_KEY.trim();
+      }
+      const data = await fetchJsonWithTimeout<{
+        title?: string;
+        abstract?: string;
+        year?: number;
+        venue?: string;
+        url?: string;
+        authors?: Array<{ name?: string }>;
+        externalIds?: { DOI?: string; ArXiv?: string; PubMed?: string; PubMedCentral?: string };
+        openAccessPdf?: { url?: string | null } | null;
+      }>(
+        `https://api.semanticscholar.org/graph/v1/paper/${encodeURIComponent(cleanId)}?fields=${fields}`,
+        8_500,
+        signal,
+        headers,
+      );
+      if (!data || !data.title) return null;
 
-  const pdfUrl =
-    data.openAccessPdf?.url && /^https?:\/\//i.test(data.openAccessPdf.url)
-      ? data.openAccessPdf.url
-      : undefined;
+      const pdfUrl =
+        data.openAccessPdf?.url && /^https?:\/\//i.test(data.openAccessPdf.url)
+          ? data.openAccessPdf.url
+          : undefined;
 
-  return {
-    pdfUrl,
-    landingUrl: data.url,
-    metadata: {
-      title: data.title.trim(),
-      authors: (data.authors ?? [])
-        .map((a) => a.name?.trim())
-        .filter((n): n is string => Boolean(n))
-        .slice(0, 12),
-      year: typeof data.year === 'number' ? data.year : undefined,
-      venue: data.venue?.trim() || undefined,
-      abstract: data.abstract?.trim() || undefined,
-      doi: normalizeDoi(data.externalIds?.DOI),
-      arxivId: normalizeArxivId(data.externalIds?.ArXiv),
-      pmid: data.externalIds?.PubMed,
-      pmcid: data.externalIds?.PubMedCentral,
-      landingUrl: data.url,
+      return {
+        pdfUrl,
+        landingUrl: data.url,
+        metadata: {
+          title: data.title.trim(),
+          authors: (data.authors ?? [])
+            .map((a) => a.name?.trim())
+            .filter((n): n is string => Boolean(n))
+            .slice(0, 12),
+          year: typeof data.year === 'number' ? data.year : undefined,
+          venue: data.venue?.trim() || undefined,
+          abstract: data.abstract?.trim() || undefined,
+          doi: normalizeDoi(data.externalIds?.DOI),
+          arxivId: normalizeArxivId(data.externalIds?.ArXiv),
+          pmid: data.externalIds?.PubMed,
+          pmcid: data.externalIds?.PubMedCentral,
+          landingUrl: data.url,
+        },
+      };
     },
-  };
+    { shouldCache: (v) => v !== null },
+  )) as {
+    pdfUrl?: string;
+    landingUrl?: string;
+    metadata: ResolvedAcademicMetadata;
+  } | null;
 }
 
 export async function resolveOpenAccessFullText(
@@ -1376,131 +1515,133 @@ export async function resolveOpenAccessFullText(
   const cleanDoi = normalizeDoi(params.doi);
   const cleanArxiv = normalizeArxivId(params.arxivId);
   const cleanPmid = params.pmid?.replace(/^pmid:\s*/i, '').trim();
+  const cacheKey = `oa-ft:${cleanArxiv ?? ''}:${cleanDoi ?? ''}:${cleanPmid ?? ''}:${params.url ?? ''}`;
 
-  // 1. arXiv direct OA PDF/HTML
-  if (cleanArxiv) {
-    const urls = resolveArxivFullTextUrls(cleanArxiv);
-    const meta = await fetchArxivMetadataById(cleanArxiv, signal);
-    return {
-      source: 'arxiv',
-      pdfUrl: urls.pdfUrl,
-      htmlUrl: urls.htmlUrl,
-      landingUrl: urls.absUrl,
-      metadata: meta ?? { arxivId: cleanArxiv, landingUrl: urls.absUrl },
-    };
-  }
-
-  // 2. EuropePMC full-text JATS XML (clean structured full text for biomedical/life-science OA)
-  if (cleanPmid || cleanDoi) {
-    const epmc = await fetchEuropePmcFullTextXml(
-      { doi: cleanDoi, pmid: cleanPmid },
-      signal,
-    );
-    if (epmc) {
-      return {
-        source: 'europepmc',
-        jatsXml: epmc.jatsXml,
-        fullTextMarkdown: epmc.markdown,
-        landingUrl: epmc.metadata?.landingUrl,
-        metadata: epmc.metadata,
-      };
-    }
-  }
-
-  // 3. Unpaywall OA PDF lookup by DOI
-  let mergedMeta: ResolvedAcademicMetadata = {
-    doi: cleanDoi,
-    pmid: cleanPmid,
-  };
-  if (cleanDoi) {
-    const upw = await resolveUnpaywallOpenAccess(cleanDoi, signal);
-    if (upw?.metadata) {
-      mergedMeta = { ...mergedMeta, ...upw.metadata };
-    }
-    if (upw?.pdfUrl) {
-      return {
-        source: 'unpaywall',
-        pdfUrl: upw.pdfUrl,
-        landingUrl: upw.landingUrl,
-        metadata: mergedMeta,
-      };
-    }
-  }
-
-  // 4. Semantic Scholar OA PDF lookup (supports DOI:, ARXIV:, PMID:)
-  const s2Id = cleanDoi
-    ? `DOI:${cleanDoi}`
-    : cleanPmid
-      ? `PMID:${cleanPmid}`
-      : undefined;
-  if (s2Id) {
-    const s2 = await resolveSemanticScholarPaper(s2Id, signal);
-    if (s2) {
-      mergedMeta = { ...mergedMeta, ...s2.metadata };
-      if (s2.metadata.arxivId && !s2.pdfUrl) {
-        const ax = resolveArxivFullTextUrls(s2.metadata.arxivId);
+  return (await oaTextCache.getOrFetch(
+    cacheKey,
+    async () => {
+      if (cleanArxiv) {
+        const urls = resolveArxivFullTextUrls(cleanArxiv);
+        const meta = await fetchArxivMetadataById(cleanArxiv, signal);
         return {
           source: 'arxiv',
-          pdfUrl: ax.pdfUrl,
-          htmlUrl: ax.htmlUrl,
-          landingUrl: ax.absUrl,
-          metadata: mergedMeta,
+          pdfUrl: urls.pdfUrl,
+          htmlUrl: urls.htmlUrl,
+          landingUrl: urls.absUrl,
+          metadata: meta ?? { arxivId: cleanArxiv, landingUrl: urls.absUrl },
         };
       }
-      if (s2.pdfUrl) {
-        return {
-          source: 'semanticscholar',
-          pdfUrl: s2.pdfUrl,
-          landingUrl: s2.landingUrl,
-          metadata: mergedMeta,
-        };
-      }
-    }
-  }
 
-  // 5. OpenAlex OA PDF fallback
-  if (cleanDoi) {
-    const oaWork = await fetchJsonWithTimeout<OpenAlexWork>(
-      `https://api.openalex.org/works/https://doi.org/${encodeURIComponent(cleanDoi)}`,
-      8_000,
-      signal,
-    );
-    if (oaWork) {
-      const mapped = mapOpenAlexWorkToPaper(oaWork, 'seed', 0);
-      const pdfUrl =
-        oaWork.primary_location?.pdf_url ||
-        (oaWork.open_access?.oa_url && /\.pdf(?:$|[?#])/i.test(oaWork.open_access.oa_url)
-          ? oaWork.open_access.oa_url
-          : undefined);
-      if (mapped) {
-        mergedMeta = {
-          ...mergedMeta,
-          title: mergedMeta.title || mapped.title,
-          authors: mergedMeta.authors?.length ? mergedMeta.authors : mapped.authors,
-          year: mergedMeta.year ?? mapped.publicationYear,
-          venue: mergedMeta.venue || mapped.venue,
-          abstract: mergedMeta.abstract || mapped.abstract,
-          doi: cleanDoi,
-          landingUrl: mapped.url,
-        };
+      if (cleanPmid || cleanDoi) {
+        const epmc = await fetchEuropePmcFullTextXml(
+          { doi: cleanDoi, pmid: cleanPmid },
+          signal,
+        );
+        if (epmc) {
+          return {
+            source: 'europepmc',
+            jatsXml: epmc.jatsXml,
+            fullTextMarkdown: epmc.markdown,
+            landingUrl: epmc.metadata?.landingUrl,
+            metadata: epmc.metadata,
+          };
+        }
       }
-      if (pdfUrl && /^https?:\/\//i.test(pdfUrl)) {
+
+      let mergedMeta: ResolvedAcademicMetadata = {
+        doi: cleanDoi,
+        pmid: cleanPmid,
+      };
+      if (cleanDoi) {
+        const upw = await resolveUnpaywallOpenAccess(cleanDoi, signal);
+        if (upw?.metadata) {
+          mergedMeta = { ...mergedMeta, ...upw.metadata };
+        }
+        if (upw?.pdfUrl) {
+          return {
+            source: 'unpaywall',
+            pdfUrl: upw.pdfUrl,
+            landingUrl: upw.landingUrl,
+            metadata: mergedMeta,
+          };
+        }
+      }
+
+      const s2Id = cleanDoi
+        ? `DOI:${cleanDoi}`
+        : cleanPmid
+          ? `PMID:${cleanPmid}`
+          : undefined;
+      if (s2Id) {
+        const s2 = await resolveSemanticScholarPaper(s2Id, signal);
+        if (s2) {
+          mergedMeta = { ...mergedMeta, ...s2.metadata };
+          if (s2.metadata.arxivId && !s2.pdfUrl) {
+            const ax = resolveArxivFullTextUrls(s2.metadata.arxivId);
+            return {
+              source: 'arxiv',
+              pdfUrl: ax.pdfUrl,
+              htmlUrl: ax.htmlUrl,
+              landingUrl: ax.absUrl,
+              metadata: mergedMeta,
+            };
+          }
+          if (s2.pdfUrl) {
+            return {
+              source: 'semanticscholar',
+              pdfUrl: s2.pdfUrl,
+              landingUrl: s2.landingUrl,
+              metadata: mergedMeta,
+            };
+          }
+        }
+      }
+
+      if (cleanDoi) {
+        const oaWork = await fetchJsonWithTimeout<OpenAlexWork>(
+          `https://api.openalex.org/works/https://doi.org/${encodeURIComponent(cleanDoi)}`,
+          8_000,
+          signal,
+        );
+        if (oaWork) {
+          const mapped = mapOpenAlexWorkToPaper(oaWork, 'seed', 0);
+          const pdfUrl =
+            oaWork.primary_location?.pdf_url ||
+            (oaWork.open_access?.oa_url && /\.pdf(?:$|[?#])/i.test(oaWork.open_access.oa_url)
+              ? oaWork.open_access.oa_url
+              : undefined);
+          if (mapped) {
+            mergedMeta = {
+              ...mergedMeta,
+              title: mergedMeta.title || mapped.title,
+              authors: mergedMeta.authors?.length ? mergedMeta.authors : mapped.authors,
+              year: mergedMeta.year ?? mapped.publicationYear,
+              venue: mergedMeta.venue || mapped.venue,
+              abstract: mergedMeta.abstract || mapped.abstract,
+              doi: cleanDoi,
+              landingUrl: mapped.url,
+            };
+          }
+          if (pdfUrl && /^https?:\/\//i.test(pdfUrl)) {
+            return {
+              source: 'openalex',
+              pdfUrl,
+              landingUrl: mergedMeta.landingUrl,
+              metadata: mergedMeta,
+            };
+          }
+        }
+      }
+
+      if (mergedMeta.title || mergedMeta.abstract) {
         return {
-          source: 'openalex',
-          pdfUrl,
-          landingUrl: mergedMeta.landingUrl,
+          source: 'direct',
+          landingUrl: mergedMeta.landingUrl || params.url,
           metadata: mergedMeta,
         };
       }
-    }
-  }
-
-  if (mergedMeta.title || mergedMeta.abstract) {
-    return {
-      source: 'direct',
-      landingUrl: mergedMeta.landingUrl || params.url,
-      metadata: mergedMeta,
-    };
-  }
-  return null;
+      return null;
+    },
+    { shouldCache: (v) => v !== null },
+  )) as OpenAccessFullTextResolution | null;
 }

@@ -44,11 +44,8 @@ import {
   type StudioPanelMode,
 } from './components/WorkspaceTabBar';
 import { LeftNavigationRail } from './components/LeftNavigationRail';
-import { HomeLaunchpadView } from './components/HomeLaunchpadView';
-import { SettingsWorkspaceView } from './components/SettingsWorkspaceView';
 import type { CouncilTraceSubView } from './components/CouncilTraceView';
 import { AppOverlays } from './components/app/AppOverlays';
-import { SessionSplitWorkspace } from './components/app/SessionSplitWorkspace';
 import { useCommandPaletteActions } from './components/app/useCommandPaletteActions';
 import { useCouncilSessionActions } from './components/app/useCouncilSessionActions';
 import {
@@ -73,9 +70,21 @@ import { WorkspaceViewFallback } from './components/app/WorkspaceViewFallback';
 
 export type { StudioMode };
 
-const KnowledgeVaultView = lazy(() =>
-  import('./components/KnowledgeVaultView').then((m) => ({ default: m.KnowledgeVaultView })),
-);
+const loadHomeLaunchpadView = () =>
+  import('./components/HomeLaunchpadView').then((m) => ({ default: m.HomeLaunchpadView }));
+const loadSettingsWorkspaceView = () =>
+  import('./components/SettingsWorkspaceView').then((m) => ({ default: m.SettingsWorkspaceView }));
+const loadKnowledgeVaultView = () =>
+  import('./components/KnowledgeVaultView').then((m) => ({ default: m.KnowledgeVaultView }));
+const loadSessionSplitWorkspace = () =>
+  import('./components/app/SessionSplitWorkspace').then((m) => ({
+    default: m.SessionSplitWorkspace,
+  }));
+
+const HomeLaunchpadView = lazy(loadHomeLaunchpadView);
+const SettingsWorkspaceView = lazy(loadSettingsWorkspaceView);
+const KnowledgeVaultView = lazy(loadKnowledgeVaultView);
+const SessionSplitWorkspace = lazy(loadSessionSplitWorkspace);
 
 export default function App() {
   const initialRoute = useMemo(() => parseHashRoute(), []);
@@ -181,6 +190,25 @@ export default function App() {
   useEffect(() => {
     applyCouncilTheme(theme);
   }, [theme]);
+
+  useEffect(() => {
+    const prefetch = () => {
+      void loadHomeLaunchpadView();
+      void loadSessionSplitWorkspace();
+      void loadSettingsWorkspaceView();
+      void loadKnowledgeVaultView();
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(prefetch, { timeout: 2000 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(prefetch, 1200);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const {
     tabs,
@@ -952,71 +980,75 @@ export default function App() {
         )}
 
         {activeTab.kind === 'home' ? (
-          <HomeLaunchpadView
-            summaries={summaries}
-            documents={libraryDocuments}
-            collections={libraryCollections}
-            skills={researchSkills}
-            models={visibleChatModels}
-            totalModelCount={models.length}
-            selectedModel={selectedModel}
-            selectedThinking={selectedThinking}
-            selectedProvider={selectedProvider}
-            researchMode={selectedResearchMode}
-            onChangeModel={actions.handleModelChange}
-            onChangeThinking={actions.handleThinkingChange}
-            onChangeProvider={actions.handleProviderChange}
-            onChangeResearchMode={setSelectedResearchMode}
-            onOpenModelSettings={handleOpenProvidersSettings}
-            scopedDocIds={scopedDocIds}
-            onScopedDocIdsChange={setScopedDocIds}
-            vaultUploading={vaultUploading}
-            submitting={chatSubmitting}
-            onLaunchPrompt={handleLaunchFromHome}
-            onSelectSession={handleSelectSession}
-            onUploadFiles={actions.handleChatVaultUpload}
-            onOpenLibrary={handleOpenLibraryTab}
-            onOpenImportModal={() => setImportModalOpen(true)}
-            onStartNewResearch={handleStartNewChat}
-            onChatWithDocument={handleChatWithDocument}
-            onChatWithFolder={handleChatWithFolder}
-            onOpenDocument={handleOpenDocumentTab}
-            onQuickImportIdentifier={actions.handleQuickImportIdentifier}
-          />
+          <Suspense fallback={<WorkspaceViewFallback label="Home Launchpad" />}>
+            <HomeLaunchpadView
+              summaries={summaries}
+              documents={libraryDocuments}
+              collections={libraryCollections}
+              skills={researchSkills}
+              models={visibleChatModels}
+              totalModelCount={models.length}
+              selectedModel={selectedModel}
+              selectedThinking={selectedThinking}
+              selectedProvider={selectedProvider}
+              researchMode={selectedResearchMode}
+              onChangeModel={actions.handleModelChange}
+              onChangeThinking={actions.handleThinkingChange}
+              onChangeProvider={actions.handleProviderChange}
+              onChangeResearchMode={setSelectedResearchMode}
+              onOpenModelSettings={handleOpenProvidersSettings}
+              scopedDocIds={scopedDocIds}
+              onScopedDocIdsChange={setScopedDocIds}
+              vaultUploading={vaultUploading}
+              submitting={chatSubmitting}
+              onLaunchPrompt={handleLaunchFromHome}
+              onSelectSession={handleSelectSession}
+              onUploadFiles={actions.handleChatVaultUpload}
+              onOpenLibrary={handleOpenLibraryTab}
+              onOpenImportModal={() => setImportModalOpen(true)}
+              onStartNewResearch={handleStartNewChat}
+              onChatWithDocument={handleChatWithDocument}
+              onChatWithFolder={handleChatWithFolder}
+              onOpenDocument={handleOpenDocumentTab}
+              onQuickImportIdentifier={actions.handleQuickImportIdentifier}
+            />
+          </Suspense>
         ) : activeTab.kind === 'settings' ? (
-          <SettingsWorkspaceView
-            section={activeTab.settingsSection ?? 'preferences'}
-            onChangeSection={handleOpenSettingsSection}
-            theme={theme}
-            onChangeTheme={setTheme}
-            readingMode={readingMode}
-            onChangeReadingMode={setReadingMode}
-            blockTier4Default={blockTier4Default}
-            onToggleBlockTier4Default={handleToggleBlockTier4Default}
-            skills={researchSkills}
-            onUseSkill={handleUseSkill}
-            onSaveCustomSkill={handleSaveCustomSkill}
-            onDeleteCustomSkill={handleDeleteCustomSkill}
-            usage={liveUsage}
-            budgetUsd={liveBudgetCap}
-            currentCostUsd={liveCostUsd}
-            onSetBudget={actions.handleSetBudget}
-            session={session}
-            providers={providers}
-            llmProviders={llmProviders}
-            apiKeys={apiKeys}
-            models={models}
-            catalogMeta={catalogMeta}
-            catalogRefreshing={catalogRefreshing}
-            onRefreshCatalog={refreshCatalog}
-            onSnapshotUpdated={applyProvidersSnapshot}
-            onModelsUpdated={handleModelsUpdated}
-            onUpdateVisibleModels={actions.handleUpdateVisibleModels}
-            onUpdatePolicy={actions.handleUpdateProviderPolicy}
-            libraryDocCount={libraryDocCount}
-            onOpenImportModal={() => setImportModalOpen(true)}
-            onOpenLibrary={handleOpenLibraryTab}
-          />
+          <Suspense fallback={<WorkspaceViewFallback label="Workspace Settings" />}>
+            <SettingsWorkspaceView
+              section={activeTab.settingsSection ?? 'preferences'}
+              onChangeSection={handleOpenSettingsSection}
+              theme={theme}
+              onChangeTheme={setTheme}
+              readingMode={readingMode}
+              onChangeReadingMode={setReadingMode}
+              blockTier4Default={blockTier4Default}
+              onToggleBlockTier4Default={handleToggleBlockTier4Default}
+              skills={researchSkills}
+              onUseSkill={handleUseSkill}
+              onSaveCustomSkill={handleSaveCustomSkill}
+              onDeleteCustomSkill={handleDeleteCustomSkill}
+              usage={liveUsage}
+              budgetUsd={liveBudgetCap}
+              currentCostUsd={liveCostUsd}
+              onSetBudget={actions.handleSetBudget}
+              session={session}
+              providers={providers}
+              llmProviders={llmProviders}
+              apiKeys={apiKeys}
+              models={models}
+              catalogMeta={catalogMeta}
+              catalogRefreshing={catalogRefreshing}
+              onRefreshCatalog={refreshCatalog}
+              onSnapshotUpdated={applyProvidersSnapshot}
+              onModelsUpdated={handleModelsUpdated}
+              onUpdateVisibleModels={actions.handleUpdateVisibleModels}
+              onUpdatePolicy={actions.handleUpdateProviderPolicy}
+              libraryDocCount={libraryDocCount}
+              onOpenImportModal={() => setImportModalOpen(true)}
+              onOpenLibrary={handleOpenLibraryTab}
+            />
+          </Suspense>
         ) : activeTab.kind === 'library' || activeTab.kind === 'pdf' ? (
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
             <Suspense fallback={<WorkspaceViewFallback label="Global Library" />}>
@@ -1034,106 +1066,108 @@ export default function App() {
             </Suspense>
           </div>
         ) : (
-          <SessionSplitWorkspace
-            splitContainerRef={splitContainerRef}
-            isDraggingSplit={isDraggingSplit}
-            setIsDraggingSplit={setIsDraggingSplit}
-            effectiveFullWidth={effectiveFullWidth}
-            studioOpen={studioOpen}
-            chatWidthPct={chatWidthPct}
-            setChatWidthPct={setChatWidthPct}
-            mobileFocus={mobileFocus}
-            layoutSize={layoutSize}
-            onChangeLayoutSize={handleLayoutSizeChange}
-            readingMode={readingMode}
-            setReadingMode={setReadingMode}
-            loadError={loadError}
-            isDraftNewChat={isDraftNewChat}
-            session={session}
-            setSession={setSession}
-            summaries={summaries}
-            visibleChatModels={visibleChatModels}
-            models={models}
-            llmProviders={llmProviders}
-            apiKeys={apiKeys}
-            selectedModel={selectedModel}
-            selectedThinking={selectedThinking}
-            selectedProvider={selectedProvider}
-            selectedResearchMode={selectedResearchMode}
-            chatSubmitting={chatSubmitting}
-            onChangeModel={actions.handleModelChange}
-            onChangeThinking={actions.handleThinkingChange}
-            onChangeProvider={actions.handleProviderChange}
-            onChangeResearchMode={setSelectedResearchMode}
-            onSelectSession={handleSelectSession}
-            onRenameSession={actions.handleRenameSession}
-            onDeleteSession={actions.handleDeleteSession}
-            onStartNewChat={handleStartNewChat}
-            onSendChatPrompt={(prompt: string, opts?: SendChatPromptOptions) =>
-              actions.handleSendChatPrompt(prompt, opts)
-            }
-            onStopRun={actions.handleStopRun}
-            onEditMessage={actions.handleEditMessage}
-            onRetryMessage={actions.handleRetryMessage}
-            onOpenReport={handleOpenReport}
-            onOpenTraceOverview={handleOpenTraceOverview}
-            onOpenSubAgentChat={handleOpenSubAgentChat}
-            onOpenTraceBoard={handleOpenTraceBoard}
-            onOpenProvidersSettings={handleOpenProvidersSettings}
-            libraryDocCount={libraryDocCount}
-            vaultUploading={vaultUploading}
-            onUploadVaultFiles={actions.handleChatVaultUpload}
-            onOpenLibraryTab={handleOpenLibraryTab}
-            scopedDocIds={scopedDocIds}
-            onScopedDocIdsChange={setScopedDocIds}
-            libraryDocuments={libraryDocuments}
-            libraryCollections={libraryCollections}
-            onOpenDocumentTab={handleOpenDocumentTab}
-            onQuickImportIdentifier={actions.handleQuickImportIdentifier}
-            onOpenImportModal={() => setImportModalOpen(true)}
-            onRunCitationAudit={actions.handleRunCitationAudit}
-            onOpenShortcuts={() => setShortcutsOpen(true)}
-            chatPaneSkills={chatPaneSkills}
-            quotedExcerpt={quotedExcerpt}
-            onClearQuotedExcerpt={() => setQuotedExcerpt(null)}
-            onInsertIntoManuscript={handleInsertIntoManuscript}
-            onProposeManuscriptPatch={handleProposeManuscriptPatch}
-            studioPanelMode={studioPanelMode}
-            setStudioPanelMode={setStudioPanelMode}
-            reportSurfaceMode={reportSurfaceMode}
-            setReportSurfaceMode={setReportSurfaceMode}
-            traceSubView={traceSubView}
-            setTraceSubView={setTraceSubView}
-            selectedChannel={selectedChannel}
-            setSelectedChannel={setSelectedChannel}
-            highlightedSeq={highlightedSeq}
-            activeSubAgentMember={activeSubAgentMember}
-            liveUsage={liveUsage}
-            onSetBudget={actions.handleSetBudget}
-            onJumpToSeq={handleJumpToSeq}
-            onOpenPieceByName={handleOpenPieceByName}
-            onRelayFeedback={actions.handleRelayFeedback}
-            onPostMessage={actions.handlePostMessage}
-            onCreateChannel={actions.handleCreateChannel}
-            onSendDirectSubAgentMessage={actions.handleSendDirectSubAgentMessage}
-            onOpenSpawnModal={handleOpenSpawnModal}
-            onRunMonitorTick={actions.handleRunMonitorTick}
-            onRunTurn={actions.handleRunTurn}
-            onSwitchModel={actions.handleSwitchModel}
-            onWakeAllPieces={actions.handleWakeAllPieces}
-            onAllocateModels={actions.handleAllocateModels}
-            monitorBusy={monitorBusy}
-            auditBusy={auditBusy}
-            wakeAllBusy={wakeAllBusy}
-            allocateBusy={allocateBusy}
-            onSaveReport={actions.handleSaveReport}
-            theme={theme}
-            setTheme={setTheme}
-            onOpenLibraryPassage={handleOpenLibraryPassage}
-            onAskChatWithExcerpt={handleAskChatWithExcerpt}
-            pendingManuscriptAction={pendingManuscriptAction}
-            onConsumePendingChatAction={() => setPendingManuscriptAction(null)}
-          />
+          <Suspense fallback={<WorkspaceViewFallback label="Research Workspace" />}>
+            <SessionSplitWorkspace
+              splitContainerRef={splitContainerRef}
+              isDraggingSplit={isDraggingSplit}
+              setIsDraggingSplit={setIsDraggingSplit}
+              effectiveFullWidth={effectiveFullWidth}
+              studioOpen={studioOpen}
+              chatWidthPct={chatWidthPct}
+              setChatWidthPct={setChatWidthPct}
+              mobileFocus={mobileFocus}
+              layoutSize={layoutSize}
+              onChangeLayoutSize={handleLayoutSizeChange}
+              readingMode={readingMode}
+              setReadingMode={setReadingMode}
+              loadError={loadError}
+              isDraftNewChat={isDraftNewChat}
+              session={session}
+              setSession={setSession}
+              summaries={summaries}
+              visibleChatModels={visibleChatModels}
+              models={models}
+              llmProviders={llmProviders}
+              apiKeys={apiKeys}
+              selectedModel={selectedModel}
+              selectedThinking={selectedThinking}
+              selectedProvider={selectedProvider}
+              selectedResearchMode={selectedResearchMode}
+              chatSubmitting={chatSubmitting}
+              onChangeModel={actions.handleModelChange}
+              onChangeThinking={actions.handleThinkingChange}
+              onChangeProvider={actions.handleProviderChange}
+              onChangeResearchMode={setSelectedResearchMode}
+              onSelectSession={handleSelectSession}
+              onRenameSession={actions.handleRenameSession}
+              onDeleteSession={actions.handleDeleteSession}
+              onStartNewChat={handleStartNewChat}
+              onSendChatPrompt={(prompt: string, opts?: SendChatPromptOptions) =>
+                actions.handleSendChatPrompt(prompt, opts)
+              }
+              onStopRun={actions.handleStopRun}
+              onEditMessage={actions.handleEditMessage}
+              onRetryMessage={actions.handleRetryMessage}
+              onOpenReport={handleOpenReport}
+              onOpenTraceOverview={handleOpenTraceOverview}
+              onOpenSubAgentChat={handleOpenSubAgentChat}
+              onOpenTraceBoard={handleOpenTraceBoard}
+              onOpenProvidersSettings={handleOpenProvidersSettings}
+              libraryDocCount={libraryDocCount}
+              vaultUploading={vaultUploading}
+              onUploadVaultFiles={actions.handleChatVaultUpload}
+              onOpenLibraryTab={handleOpenLibraryTab}
+              scopedDocIds={scopedDocIds}
+              onScopedDocIdsChange={setScopedDocIds}
+              libraryDocuments={libraryDocuments}
+              libraryCollections={libraryCollections}
+              onOpenDocumentTab={handleOpenDocumentTab}
+              onQuickImportIdentifier={actions.handleQuickImportIdentifier}
+              onOpenImportModal={() => setImportModalOpen(true)}
+              onRunCitationAudit={actions.handleRunCitationAudit}
+              onOpenShortcuts={() => setShortcutsOpen(true)}
+              chatPaneSkills={chatPaneSkills}
+              quotedExcerpt={quotedExcerpt}
+              onClearQuotedExcerpt={() => setQuotedExcerpt(null)}
+              onInsertIntoManuscript={handleInsertIntoManuscript}
+              onProposeManuscriptPatch={handleProposeManuscriptPatch}
+              studioPanelMode={studioPanelMode}
+              setStudioPanelMode={setStudioPanelMode}
+              reportSurfaceMode={reportSurfaceMode}
+              setReportSurfaceMode={setReportSurfaceMode}
+              traceSubView={traceSubView}
+              setTraceSubView={setTraceSubView}
+              selectedChannel={selectedChannel}
+              setSelectedChannel={setSelectedChannel}
+              highlightedSeq={highlightedSeq}
+              activeSubAgentMember={activeSubAgentMember}
+              liveUsage={liveUsage}
+              onSetBudget={actions.handleSetBudget}
+              onJumpToSeq={handleJumpToSeq}
+              onOpenPieceByName={handleOpenPieceByName}
+              onRelayFeedback={actions.handleRelayFeedback}
+              onPostMessage={actions.handlePostMessage}
+              onCreateChannel={actions.handleCreateChannel}
+              onSendDirectSubAgentMessage={actions.handleSendDirectSubAgentMessage}
+              onOpenSpawnModal={handleOpenSpawnModal}
+              onRunMonitorTick={actions.handleRunMonitorTick}
+              onRunTurn={actions.handleRunTurn}
+              onSwitchModel={actions.handleSwitchModel}
+              onWakeAllPieces={actions.handleWakeAllPieces}
+              onAllocateModels={actions.handleAllocateModels}
+              monitorBusy={monitorBusy}
+              auditBusy={auditBusy}
+              wakeAllBusy={wakeAllBusy}
+              allocateBusy={allocateBusy}
+              onSaveReport={actions.handleSaveReport}
+              theme={theme}
+              setTheme={setTheme}
+              onOpenLibraryPassage={handleOpenLibraryPassage}
+              onAskChatWithExcerpt={handleAskChatWithExcerpt}
+              pendingManuscriptAction={pendingManuscriptAction}
+              onConsumePendingChatAction={() => setPendingManuscriptAction(null)}
+            />
+          </Suspense>
         )}
       </div>
 

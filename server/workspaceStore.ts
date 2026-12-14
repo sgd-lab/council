@@ -1,4 +1,6 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import type {
   AgentActivityEvent,
@@ -16,9 +18,44 @@ import { countMarkdownWords, normalizeThinkingLevel, validateSafeSlug } from '..
 
 const DEFAULT_WORKSPACES_ROOT = path.resolve(process.cwd(), '.council-workspaces');
 let customWorkspacesRootForTests: string | null = null;
+const lastWrittenHash = new Map<string, string>();
+const ensuredDirs = new Set<string>();
+let atomicWriteSeq = 0;
+
+function computeFastHash(content: string): string {
+  return crypto.createHash('sha1').update(content).digest('base64');
+}
+
+function clearCachesForPrefix(dirPath: string): void {
+  const prefix = dirPath.endsWith(path.sep) ? dirPath : `${dirPath}${path.sep}`;
+  for (const key of lastWrittenHash.keys()) {
+    if (key === dirPath || key.startsWith(prefix)) {
+      lastWrittenHash.delete(key);
+    }
+  }
+  for (const dir of ensuredDirs) {
+    if (dir === dirPath || dir.startsWith(prefix)) {
+      ensuredDirs.delete(dir);
+    }
+  }
+}
+
+function ensureDirSyncCached(dir: string): void {
+  if (ensuredDirs.has(dir)) return;
+  fs.mkdirSync(dir, { recursive: true });
+  ensuredDirs.add(dir);
+}
+
+async function ensureDirAsyncCached(dir: string): Promise<void> {
+  if (ensuredDirs.has(dir)) return;
+  await fsPromises.mkdir(dir, { recursive: true });
+  ensuredDirs.add(dir);
+}
 
 export function setWorkspacesRootForTests(dirPath: string | null): void {
   customWorkspacesRootForTests = dirPath ? path.resolve(dirPath) : null;
+  lastWrittenHash.clear();
+  ensuredDirs.clear();
 }
 
 export function getWorkspacesRoot(): string {
@@ -30,7 +67,7 @@ function getDefaultPrefsPath(): string {
 }
 
 export function ensureRootDir(): void {
-  fs.mkdirSync(getWorkspacesRoot(), { recursive: true });
+  ensureDirSyncCached(getWorkspacesRoot());
 }
 
 export function resolveSafeChildPath(baseDir: string, ...segments: string[]): string {
@@ -42,11 +79,8 @@ export function resolveSafeChildPath(baseDir: string, ...segments: string[]): st
   return resolvedTarget;
 }
 
-let atomicWriteSeq = 0;
-
 export function atomicWriteFile(filePath: string, content: string): void {
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true });
+  ensureDirSyncCached(path.dirname(filePath));
   atomicWriteSeq = (atomicWriteSeq + 1) % 1_000_000;
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${atomicWriteSeq}.tmp`;
   fs.writeFileSync(tmpPath, content, 'utf8');
@@ -54,7 +88,6 @@ export function atomicWriteFile(filePath: string, content: string): void {
     fs.renameSync(tmpPath, filePath);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
-
     if (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
       try {
         fs.writeFileSync(filePath, content, 'utf8');
@@ -62,7 +95,7 @@ export function atomicWriteFile(filePath: string, content: string): void {
         try {
           fs.unlinkSync(tmpPath);
         } catch {
-
+          void 0;
         }
       }
       return;
@@ -70,8 +103,30 @@ export function atomicWriteFile(filePath: string, content: string): void {
     try {
       fs.unlinkSync(tmpPath);
     } catch {
-
+      void 0;
     }
+    throw err;
+  }
+}
+
+export async function atomicWriteFileAsync(filePath: string, content: string): Promise<void> {
+  await ensureDirAsyncCached(path.dirname(filePath));
+  atomicWriteSeq = (atomicWriteSeq + 1) % 1_000_000;
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${atomicWriteSeq}.tmp`;
+  await fsPromises.writeFile(tmpPath, content, 'utf8');
+  try {
+    await fsPromises.rename(tmpPath, filePath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
+      try {
+        await fsPromises.writeFile(filePath, content, 'utf8');
+      } finally {
+        await fsPromises.unlink(tmpPath).catch(() => undefined);
+      }
+      return;
+    }
+    await fsPromises.unlink(tmpPath).catch(() => undefined);
     throw err;
   }
 }
@@ -100,33 +155,26 @@ export function loadDefaultPrefs(): string[] {
     .filter(Boolean);
 }
 
-export function saveCouncilSession(session: CouncilSession): void {
-  ensureRootDir();
+function collectSessionWriteEntries(
+  session: CouncilSession,
+): { sectionsDir: string; entries: Array<{ filePath: string; content: string }> } {
   const dir = getCouncilDir(session.id);
   const sectionsDir = resolveSafeChildPath(dir, 'sections');
-  fs.mkdirSync(sectionsDir, { recursive: true });
+  const entries: Array<{ filePath: string; content: string }> = [];
 
   for (const section of session.sections) {
     const safeSlug = validateSafeSlug(section.slug);
     if (!safeSlug) continue;
-    const secPath = resolveSafeChildPath(sectionsDir, `${safeSlug}.md`);
-    atomicWriteFile(secPath, section.content);
+    entries.push({
+      filePath: resolveSafeChildPath(sectionsDir, `${safeSlug}.md`),
+      content: section.content,
+    });
   }
 
   const jsonl = session.board.map((m) => JSON.stringify(m)).join('\n') + (session.board.length ? '\n' : '');
-  atomicWriteFile(resolveSafeChildPath(dir, 'board.jsonl'), jsonl);
-
-  atomicWriteFile(resolveSafeChildPath(dir, 'view.json'), JSON.stringify(session.view, null, 2));
-
   const prefsBody = session.prefs.map((p) => `- ${p}`).join('\n') + (session.prefs.length ? '\n' : '');
-  atomicWriteFile(resolveSafeChildPath(dir, 'prefs.md'), prefsBody);
-
-  atomicWriteFile(resolveSafeChildPath(dir, 'evidence.json'), JSON.stringify(session.evidence, null, 2));
-  atomicWriteFile(resolveSafeChildPath(dir, 'citations.json'), JSON.stringify(session.citations, null, 2));
-  atomicWriteFile(resolveSafeChildPath(dir, 'chat.json'), JSON.stringify(session.chat ?? [], null, 2));
   const cappedActivities = (session.liveActivities ?? []).slice(-80);
-  atomicWriteFile(resolveSafeChildPath(dir, 'activities.json'), JSON.stringify(cappedActivities, null, 2));
-  atomicWriteFile(resolveSafeChildPath(dir, 'report.md'), session.report?.markdown ?? '');
+  const reportMarkdown = session.report?.markdown ?? '';
 
   const statePayload = {
     id: session.id,
@@ -147,7 +195,7 @@ export function saveCouncilSession(session: CouncilSession): void {
       title: session.report?.title ?? session.title,
       updatedAt: session.report?.updatedAt ?? session.updatedAt,
       revision: session.report?.revision ?? 1,
-      wordCount: session.report?.wordCount ?? countMarkdownWords(session.report?.markdown ?? ''),
+      wordCount: session.report?.wordCount ?? countMarkdownWords(reportMarkdown),
       editedByUser: Boolean(session.report?.editedByUser),
       ...(session.report?.truncated ? { truncated: true } : {}),
       ...(session.report?.truncationWarning
@@ -159,35 +207,114 @@ export function saveCouncilSession(session: CouncilSession): void {
     ...(session.modelPolicy ? { modelPolicy: session.modelPolicy } : {}),
     ...(session.lastFailedPrompt ? { lastFailedPrompt: session.lastFailedPrompt } : {}),
   };
-  atomicWriteFile(resolveSafeChildPath(dir, 'state.json'), JSON.stringify(statePayload, null, 2));
+
+  entries.push(
+    { filePath: resolveSafeChildPath(dir, 'board.jsonl'), content: jsonl },
+    { filePath: resolveSafeChildPath(dir, 'view.json'), content: JSON.stringify(session.view) },
+    { filePath: resolveSafeChildPath(dir, 'prefs.md'), content: prefsBody },
+    { filePath: resolveSafeChildPath(dir, 'evidence.json'), content: JSON.stringify(session.evidence) },
+    { filePath: resolveSafeChildPath(dir, 'citations.json'), content: JSON.stringify(session.citations) },
+    { filePath: resolveSafeChildPath(dir, 'chat.json'), content: JSON.stringify(session.chat ?? []) },
+    { filePath: resolveSafeChildPath(dir, 'activities.json'), content: JSON.stringify(cappedActivities) },
+    { filePath: resolveSafeChildPath(dir, 'report.md'), content: reportMarkdown },
+    { filePath: resolveSafeChildPath(dir, 'state.json'), content: JSON.stringify(statePayload) },
+  );
 
   if (session.extractionMatrix) {
-    atomicWriteFile(
-      resolveSafeChildPath(dir, 'matrix.json'),
-      JSON.stringify(session.extractionMatrix, null, 2),
-    );
+    entries.push({
+      filePath: resolveSafeChildPath(dir, 'matrix.json'),
+      content: JSON.stringify(session.extractionMatrix),
+    });
   }
   if (session.stormRoundtable) {
-    atomicWriteFile(
-      resolveSafeChildPath(dir, 'storm.json'),
-      JSON.stringify(session.stormRoundtable, null, 2),
-    );
+    entries.push({
+      filePath: resolveSafeChildPath(dir, 'storm.json'),
+      content: JSON.stringify(session.stormRoundtable),
+    });
   }
+
+  return { sectionsDir, entries };
+}
+
+export function saveCouncilSession(session: CouncilSession): void {
+  ensureRootDir();
+  const { sectionsDir, entries } = collectSessionWriteEntries(session);
+  ensureDirSyncCached(sectionsDir);
+
+  for (const { filePath, content } of entries) {
+    const hash = computeFastHash(content);
+    if (lastWrittenHash.get(filePath) === hash) continue;
+    atomicWriteFile(filePath, content);
+    lastWrittenHash.set(filePath, hash);
+  }
+}
+
+async function saveCouncilSessionAsync(session: CouncilSession): Promise<void> {
+  await ensureDirAsyncCached(getWorkspacesRoot());
+  const { sectionsDir, entries } = collectSessionWriteEntries(session);
+  await ensureDirAsyncCached(sectionsDir);
+
+  const dirty: Array<{ filePath: string; content: string; hash: string }> = [];
+  for (const { filePath, content } of entries) {
+    const hash = computeFastHash(content);
+    if (lastWrittenHash.get(filePath) === hash) continue;
+    dirty.push({ filePath, content, hash });
+  }
+  if (dirty.length === 0) return;
+
+  await Promise.all(
+    dirty.map(async ({ filePath, content, hash }) => {
+      await atomicWriteFileAsync(filePath, content);
+      lastWrittenHash.set(filePath, hash);
+    }),
+  );
 }
 
 const pendingSaveTimers = new Map<string, NodeJS.Timeout>();
 const pendingSaveSessions = new Map<string, CouncilSession>();
+const inFlightAsyncSaves = new Map<string, Promise<void>>();
 
-export function scheduleCouncilSessionSave(
-  session: CouncilSession,
-  options?: { immediate?: boolean },
-): void {
+function dispatchAsyncSave(session: CouncilSession): Promise<void> {
+  const prev = inFlightAsyncSaves.get(session.id) ?? Promise.resolve();
+  const next = prev
+    .catch(() => undefined)
+    .then(() => saveCouncilSessionAsync(session))
+    .catch((err) => {
+      console.error(`Async workspace save failed for ${session.id}:`, err);
+    });
+  const tracked = next.finally(() => {
+    if (inFlightAsyncSaves.get(session.id) === tracked) {
+      inFlightAsyncSaves.delete(session.id);
+    }
+  });
+  inFlightAsyncSaves.set(session.id, tracked);
+  return tracked;
+}
+
+export function scheduleSaveCouncilSession(session: CouncilSession, delayMs = 80): void {
   const existing = pendingSaveTimers.get(session.id);
   if (existing) {
     clearTimeout(existing);
     pendingSaveTimers.delete(session.id);
   }
 
+  pendingSaveSessions.set(session.id, session);
+  const effectiveDelay = Math.max(0, Math.floor(delayMs));
+  const timer = setTimeout(() => {
+    pendingSaveTimers.delete(session.id);
+    const latest = pendingSaveSessions.get(session.id);
+    pendingSaveSessions.delete(session.id);
+    if (latest) {
+      void dispatchAsyncSave(latest);
+    }
+  }, effectiveDelay);
+  pendingSaveTimers.set(session.id, timer);
+}
+
+export function scheduleCouncilSessionSave(
+  session: CouncilSession,
+  options?: { immediate?: boolean },
+): void {
   const isTerminal =
     options?.immediate ||
     session.orchestrationStage === 'done' ||
@@ -196,25 +323,12 @@ export function scheduleCouncilSessionSave(
     session.orchestrationStage === 'idle';
 
   if (isTerminal) {
-    pendingSaveSessions.delete(session.id);
+    cancelPendingWorkspaceSave(session.id);
     saveCouncilSession(session);
     return;
   }
 
-  pendingSaveSessions.set(session.id, session);
-  const timer = setTimeout(() => {
-    pendingSaveTimers.delete(session.id);
-    const latest = pendingSaveSessions.get(session.id);
-    pendingSaveSessions.delete(session.id);
-    if (latest) {
-      try {
-        saveCouncilSession(latest);
-      } catch (err) {
-        console.error(`Deferred workspace save failed for ${session.id}:`, err);
-      }
-    }
-  }, 450);
-  pendingSaveTimers.set(session.id, timer);
+  scheduleSaveCouncilSession(session, 80);
 }
 
 export function cancelPendingWorkspaceSave(councilId: string): boolean {
@@ -229,6 +343,28 @@ export function cancelPendingWorkspaceSave(councilId: string): boolean {
     cancelled = true;
   }
   return cancelled;
+}
+
+export async function flushPendingWorkspaceSaves(): Promise<number> {
+  for (const timer of pendingSaveTimers.values()) {
+    clearTimeout(timer);
+  }
+  pendingSaveTimers.clear();
+
+  const queued = Array.from(pendingSaveSessions.values());
+  pendingSaveSessions.clear();
+
+  const promises: Promise<void>[] = [];
+  for (const session of queued) {
+    promises.push(dispatchAsyncSave(session));
+  }
+  for (const inFlight of inFlightAsyncSaves.values()) {
+    promises.push(inFlight);
+  }
+  if (promises.length > 0) {
+    await Promise.all(promises);
+  }
+  return queued.length;
 }
 
 export function flushAllPendingSaves(): number {
@@ -262,6 +398,11 @@ export function loadCouncilSession(councilId: string): CouncilSession | null {
 
   try {
     const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    const readJson = <T>(filename: string, fallback: T): T => {
+      const p = resolveSafeChildPath(dir, filename);
+      return fs.existsSync(p) ? (JSON.parse(fs.readFileSync(p, 'utf8')) as T) : fallback;
+    };
+
     const boardPath = resolveSafeChildPath(dir, 'board.jsonl');
     const board: BoardMessage[] = fs.existsSync(boardPath)
       ? fs
@@ -271,18 +412,9 @@ export function loadCouncilSession(councilId: string): CouncilSession | null {
           .map((l) => JSON.parse(l) as BoardMessage)
       : [];
 
-    const viewPath = resolveSafeChildPath(dir, 'view.json');
-    const view: NarratorView = JSON.parse(fs.readFileSync(viewPath, 'utf8'));
-
-    const evidencePath = resolveSafeChildPath(dir, 'evidence.json');
-    const evidence: EvidenceRecord[] = fs.existsSync(evidencePath)
-      ? JSON.parse(fs.readFileSync(evidencePath, 'utf8'))
-      : [];
-
-    const citationsPath = resolveSafeChildPath(dir, 'citations.json');
-    const citations: CitationCheck[] = fs.existsSync(citationsPath)
-      ? JSON.parse(fs.readFileSync(citationsPath, 'utf8'))
-      : [];
+    const view = JSON.parse(fs.readFileSync(resolveSafeChildPath(dir, 'view.json'), 'utf8')) as NarratorView;
+    const evidence = readJson<EvidenceRecord[]>('evidence.json', []);
+    const citations = readJson<CitationCheck[]>('citations.json', []);
 
     const prefsPath = resolveSafeChildPath(dir, 'prefs.md');
     const prefs: string[] = fs.existsSync(prefsPath)
@@ -303,15 +435,8 @@ export function loadCouncilSession(councilId: string): CouncilSession | null {
       },
     );
 
-    const chatPath = resolveSafeChildPath(dir, 'chat.json');
-    const chat: ChatMessage[] = fs.existsSync(chatPath)
-      ? JSON.parse(fs.readFileSync(chatPath, 'utf8'))
-      : [];
-
-    const activitiesPath = resolveSafeChildPath(dir, 'activities.json');
-    const liveActivities: AgentActivityEvent[] = fs.existsSync(activitiesPath)
-      ? (JSON.parse(fs.readFileSync(activitiesPath, 'utf8')) as AgentActivityEvent[]).slice(-80)
-      : [];
+    const chat = readJson<ChatMessage[]>('chat.json', []);
+    const liveActivities = readJson<AgentActivityEvent[]>('activities.json', []).slice(-80);
 
     const reportPath = resolveSafeChildPath(dir, 'report.md');
     let reportMarkdown = fs.existsSync(reportPath) ? fs.readFileSync(reportPath, 'utf8') : '';
@@ -333,16 +458,8 @@ export function loadCouncilSession(councilId: string): CouncilSession | null {
     };
 
     const defaultModel = state.defaultModel || 'gemini-4-hydrogen';
-
-    const matrixPath = resolveSafeChildPath(dir, 'matrix.json');
-    const extractionMatrix = fs.existsSync(matrixPath)
-      ? JSON.parse(fs.readFileSync(matrixPath, 'utf8'))
-      : undefined;
-
-    const stormPath = resolveSafeChildPath(dir, 'storm.json');
-    const stormRoundtable = fs.existsSync(stormPath)
-      ? JSON.parse(fs.readFileSync(stormPath, 'utf8'))
-      : undefined;
+    const extractionMatrix = readJson('matrix.json', undefined);
+    const stormRoundtable = readJson('storm.json', undefined);
 
     return {
       id: state.id,
@@ -410,7 +527,9 @@ export function listCouncilSummaries(): CouncilSummary[] {
 }
 
 export function deleteCouncilWorkspace(councilId: string): boolean {
+  cancelPendingWorkspaceSave(councilId);
   const dir = getCouncilDir(councilId);
+  clearCachesForPrefix(dir);
   if (!fs.existsSync(dir)) return false;
   fs.rmSync(dir, { recursive: true, force: true });
   return true;

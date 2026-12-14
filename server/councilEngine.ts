@@ -35,25 +35,15 @@ import {
   loadDefaultPrefs,
   saveCouncilSession,
   scheduleCouncilSessionSave,
+  scheduleSaveCouncilSession,
 } from './workspaceStore';
 import { isProviderConfigured } from './researchMesh';
-import {
-  getResearchModeProfile,
-  normalizeResearchMode,
-} from '../src/council/researchMode';
+import { getResearchModeProfile, normalizeResearchMode } from '../src/council/researchMode';
 import { getCachedModelCatalog } from './modelCatalog';
-import {
-  deleteCouncilRevisions,
-  saveReportRevisionSnapshot,
-} from './revisionsDb';
+import { deleteCouncilRevisions, saveReportRevisionSnapshot } from './revisionsDb';
 import { runWithModelPolicy } from './coarenaFetchInterceptor';
 import { isLlmProviderConfigured } from './llmProviderClient';
-import {
-  clearSessionUsageCache,
-  getSessionUsageSummary,
-  setSessionBudgetCap,
-} from './costLedger';
-import type { StructuredModelCallParams } from './scholarlyPipeline';
+import { clearSessionUsageCache, getSessionUsageSummary, setSessionBudgetCap } from './costLedger';
 import { createSseSessionHub } from './engine/sseDiff';
 import {
   ALL_RESEARCH_PROVIDERS,
@@ -74,10 +64,7 @@ import {
   updateLiveActivity,
 } from './engine/narratorAndActivity';
 import { runMemberTurnWithDeps } from './engine/memberTools';
-import {
-  executeChatResearchPipeline,
-  type ChatResearchPipelineOptions,
-} from './engine/chatResearchPipeline';
+import { executeChatResearchPipeline, type ChatResearchPipelineOptions } from './engine/chatResearchPipeline';
 import {
   classifyChatIntent,
   normalizeChatRoutingMode,
@@ -102,7 +89,6 @@ import {
   enrichSessionEpistemicMetadata as enrichSessionEpistemicMetadataImpl,
   exportManuscriptMarkdown,
   exportSessionScholarly,
-  persistAndBroadcastSession as persistAndBroadcastSessionImpl,
   reallocateCouncilSubAgentModels as reallocateCouncilSubAgentModelsImpl,
   runManualCitationAuditPass as runManualCitationAuditPassImpl,
   runSessionFullNliAudit as runSessionFullNliAuditImpl,
@@ -132,10 +118,7 @@ export {
   type ChatMessageWithRoutingMeta,
   type ReportUpdateDeps,
 };
-export {
-  parseAndEnsureResearchPlan,
-  type ResearchPlanSchemaOutput,
-} from './engine/researchPlan';
+export { parseAndEnsureResearchPlan, type ResearchPlanSchemaOutput } from './engine/researchPlan';
 export {
   stitchContinuationText,
   callWithBoundedContinuation,
@@ -158,39 +141,77 @@ const activeRunControllers = new Map<string, AbortController>();
 const sessionScopedDocIdsMap = new Map<string, string[]>();
 let pendingNextRunScopedDocIds: string[] | undefined;
 
+const DEFAULT_CHANNELS = ['main', 'sources', 'drafting', 'verification'] as const;
+
 export function getModelCatalog(): ModelCatalogEntry[] {
   return getCachedModelCatalog().models;
+}
+
+function resolveCatalogModel(model: string | undefined, fallback: string): string {
+  if (!model) return fallback;
+  return getModelCatalog().some((m) => m.id === model) ? model : fallback;
+}
+
+function cleanDocIds(docIds?: string[]): string[] {
+  return Array.isArray(docIds) ? Array.from(new Set(docIds.map((s) => String(s).trim()).filter(Boolean))) : [];
+}
+
+function makeSystemMember(
+  name: string,
+  chessPiece: CouncilMember['chessPiece'],
+  role: MemberRole,
+  title: string,
+  brief: string,
+  model: string,
+  ts: string,
+  addedBy: string,
+  wakeMode: CouncilMember['wakeMode'],
+  conversation: AgentTurnEntry[] = [],
+): CouncilMember {
+  return {
+    name,
+    chessPiece,
+    role,
+    title,
+    brief,
+    state: 'waiting',
+    model,
+    channels: [...DEFAULT_CHANNELS],
+    ownedSections: [],
+    workspace: 'inherit',
+    wakeMode,
+    waitSince: 0,
+    lastReadSeq: 0,
+    lastPostSeq: null,
+    lastPostTime: null,
+    addedBy,
+    addedAt: ts,
+    turnCount: 0,
+    conversation,
+  };
 }
 
 export function initCouncilEngine(): void {
   ensureSeedCouncil();
   for (const summary of listCouncilSummaries()) {
     const loaded = loadCouncilSession(summary.id);
-    if (loaded) {
-      let changed = false;
-      for (const m of loaded.members) {
-        if (m.state === 'working') {
-          m.state = 'stopped';
-          changed = true;
-        }
-      }
-      if (changed) saveCouncilSession(loaded);
-      hydrateSessionUsage(loaded);
-      sessions.set(loaded.id, loaded);
-      if (loaded.monitor.cronActive && !loaded.monitor.dormant) {
-        ensureMonitorTimer(loaded.id);
+    if (!loaded) continue;
+    let changed = false;
+    for (const m of loaded.members) {
+      if (m.state === 'working') {
+        m.state = 'stopped';
+        changed = true;
       }
     }
+    if (changed) saveCouncilSession(loaded);
+    hydrateSessionUsage(loaded);
+    sessions.set(loaded.id, loaded);
+    if (loaded.monitor.cronActive && !loaded.monitor.dormant) ensureMonitorTimer(loaded.id);
   }
 }
 
-export function broadcastSession(
-  session: CouncilSession,
-  options?: { immediate?: boolean },
-): void {
-  if (!sessions.has(session.id)) {
-    return;
-  }
+export function broadcastSession(session: CouncilSession, options?: { immediate?: boolean }): void {
+  if (!sessions.has(session.id)) return;
   sseHub.scheduleBroadcast(session, { immediate: options?.immediate, debounceMs: 120 });
   scheduleCouncilSessionSave(session, options);
 }
@@ -201,10 +222,7 @@ export function subscribeToCouncilStream(
   options?: { legacy?: boolean },
 ): () => void {
   const session = getCouncilSession(councilId);
-  if (!session) {
-    return () => {};
-  }
-  return sseHub.registerClient(session, res, options);
+  return session ? sseHub.registerClient(session, res, options) : () => {};
 }
 
 export function getCouncilSession(councilId: string): CouncilSession | null {
@@ -214,23 +232,16 @@ export function getCouncilSession(councilId: string): CouncilSession | null {
     return cached;
   }
   const loaded = loadCouncilSession(councilId);
-  if (loaded) {
-    hydrateSessionUsage(loaded);
-    sessions.set(councilId, loaded);
-    return loaded;
-  }
-  return null;
+  if (!loaded) return null;
+  hydrateSessionUsage(loaded);
+  sessions.set(councilId, loaded);
+  return loaded;
 }
 
 export function getAllCouncilSummaries(): CouncilSummary[] {
   return listCouncilSummaries().map((s) => {
     const usage = getSessionUsageSummary(s.id);
-    return {
-      ...s,
-      totalCostUsd: usage.totalCostUsd,
-      totalTokens: usage.totalTokens,
-      budgetCapUsd: usage.budgetCapUsd,
-    };
+    return { ...s, totalCostUsd: usage.totalCostUsd, totalTokens: usage.totalTokens, budgetCapUsd: usage.budgetCapUsd };
   });
 }
 
@@ -241,40 +252,35 @@ export function renameCouncilSession(
   const session = getCouncilSession(councilId);
   if (!session) return null;
   const cleaned = rawTitle.trim().replace(/\s+/g, ' ').slice(0, 160);
-  if (!cleaned) {
-    throw new Error('Title cannot be empty.');
-  }
+  if (!cleaned) throw new Error('Title cannot be empty.');
   const prevTitle = session.title;
   session.title = cleaned;
-  if (session.report && (!session.report.title || session.report.title === prevTitle)) {
-    session.report.title = cleaned;
-  }
-  if (session.view?.goal) {
-    session.view.goal.title = cleaned;
-  }
+  if (session.report && (!session.report.title || session.report.title === prevTitle)) session.report.title = cleaned;
+  if (session.view?.goal) session.view.goal.title = cleaned;
   session.updatedAt = nowIso();
   saveCouncilSession(session);
   broadcastSession(session, { immediate: true });
 
   const usage = getSessionUsageSummary(session.id, session.budgetCapUsd);
-  const verifiedCitations = session.citations.filter((c) => c.verdict === 'verified').length;
-  const summary: CouncilSummary = {
-    id: session.id,
-    title: session.title,
-    status: session.status,
-    orchestrationStage: session.orchestrationStage,
-    updatedAt: session.updatedAt,
-    memberCount: session.members.length,
-    boardSeq: session.boardSeq,
-    sectionCount: session.sections.length,
-    wordCount: session.report?.wordCount ?? countMarkdownWords(session.report?.markdown ?? ''),
-    verifiedCitations,
-    totalCitations: session.citations.length,
-    totalCostUsd: usage.totalCostUsd,
-    totalTokens: usage.totalTokens,
-    budgetCapUsd: usage.budgetCapUsd,
+  return {
+    session,
+    summary: {
+      id: session.id,
+      title: session.title,
+      status: session.status,
+      orchestrationStage: session.orchestrationStage,
+      updatedAt: session.updatedAt,
+      memberCount: session.members.length,
+      boardSeq: session.boardSeq,
+      sectionCount: session.sections.length,
+      wordCount: session.report?.wordCount ?? countMarkdownWords(session.report?.markdown ?? ''),
+      verifiedCitations: session.citations.filter((c) => c.verdict === 'verified').length,
+      totalCitations: session.citations.length,
+      totalCostUsd: usage.totalCostUsd,
+      totalTokens: usage.totalTokens,
+      budgetCapUsd: usage.budgetCapUsd,
+    },
   };
-  return { session, summary };
 }
 
 export function getCouncilUsage(councilId: string): SessionUsageSummary | null {
@@ -286,10 +292,7 @@ export function getCouncilUsage(councilId: string): SessionUsageSummary | null {
   return summary;
 }
 
-export function updateCouncilBudgetCap(
-  councilId: string,
-  budgetCapUsd: number | null,
-): SessionUsageSummary | null {
+export function updateCouncilBudgetCap(councilId: string, budgetCapUsd: number | null): SessionUsageSummary | null {
   const session = getCouncilSession(councilId);
   if (!session) return null;
   const summary = setSessionBudgetCap(session.id, budgetCapUsd);
@@ -335,15 +338,11 @@ export function createCouncilSession(params: {
 }): CouncilSession {
   const title = params.title.trim();
   const researchBrief = params.researchBrief.trim();
-  if (!title || !researchBrief) {
-    throw new Error('Title and research brief are required.');
-  }
+  if (!title || !researchBrief) throw new Error('Title and research brief are required.');
 
-  const slugBase = validateSafeSlug(title.slice(0, 28)) ?? 'council';
-  const id = `${slugBase}-${Date.now().toString(36).slice(-4)}`;
+  const id = `${validateSafeSlug(title.slice(0, 28)) ?? 'council'}-${Date.now().toString(36).slice(-4)}`;
   const ts = nowIso();
-  const catalogIds = new Set(getModelCatalog().map((m) => m.id));
-  const selectedModel = params.model && catalogIds.has(params.model) ? params.model : DEFAULT_MODEL;
+  const selectedModel = resolveCatalogModel(params.model, DEFAULT_MODEL);
   const selectedThinking = normalizeThinkingLevel(selectedModel, params.thinkingLevel);
 
   const policy: ProviderRoutingPolicy = params.providerPolicy ?? {
@@ -370,97 +369,48 @@ export function createCouncilSession(params: {
       { name: 'verification', topic: 'Citation verification and defect reports', createdBy: 'coordinator', createdAt: ts, archived: false },
     ],
     members: [
-      {
-        name: 'coordinator',
-        chessPiece: 'king',
-        role: 'coordinator',
-        title: 'Council Chair',
-        brief: 'Decompose the research brief into isolated workstreams and oversee completion.',
-        state: 'waiting',
-        model: selectedModel,
-        channels: ['main', 'sources', 'drafting', 'verification'],
-        ownedSections: [],
-        workspace: 'inherit',
-        wakeMode: 'mentions',
-        waitSince: 0,
-        lastReadSeq: 0,
-        lastPostSeq: null,
-        lastPostTime: null,
-        addedBy: 'user',
-        addedAt: ts,
-        turnCount: 0,
-        conversation: [
-          {
-            id: uid('turn'),
-            timestamp: ts,
-            role: 'user',
-            text: `New Council Brief: ${researchBrief}`,
-          },
-        ],
-      },
-      {
-        name: 'narrator',
-        chessPiece: 'scribe',
-        role: 'narrator',
-        title: 'Overview Narrator',
-        brief: 'Maintain atomic view.json and prefs.md from the shared board. Never call post_message.',
-        state: 'waiting',
-        model: FAST_MODEL,
-        channels: ['main', 'sources', 'drafting', 'verification'],
-        ownedSections: [],
-        workspace: 'inherit',
-        wakeMode: 'any',
-        waitSince: 0,
-        lastReadSeq: 0,
-        lastPostSeq: null,
-        lastPostTime: null,
-        addedBy: 'coordinator',
-        addedAt: ts,
-        turnCount: 0,
-        conversation: [],
-      },
-      {
-        name: 'monitor',
-        chessPiece: 'sentinel',
-        role: 'monitor',
-        title: 'Stall Monitor',
-        brief: 'Watch the council on a daemon timer and post only to break a stall.',
-        state: 'waiting',
-        model: FAST_MODEL,
-        channels: ['main', 'sources', 'drafting', 'verification'],
-        ownedSections: [],
-        workspace: 'inherit',
-        wakeMode: 'mentions',
-        waitSince: 0,
-        lastReadSeq: 0,
-        lastPostSeq: null,
-        lastPostTime: null,
-        addedBy: 'coordinator',
-        addedAt: ts,
-        turnCount: 0,
-        conversation: [
-          {
-            id: uid('turn'),
-            timestamp: ts,
-            role: 'system',
-            text: 'Daemon timer armed (*/3 * * * *). Monitoring board health.',
-          },
-        ],
-      },
+      makeSystemMember(
+        'coordinator',
+        'king',
+        'coordinator',
+        'Council Chair',
+        'Decompose the research brief into isolated workstreams and oversee completion.',
+        selectedModel,
+        ts,
+        'user',
+        'mentions',
+        [{ id: uid('turn'), timestamp: ts, role: 'user', text: `New Council Brief: ${researchBrief}` }],
+      ),
+      makeSystemMember(
+        'narrator',
+        'scribe',
+        'narrator',
+        'Overview Narrator',
+        'Maintain atomic view.json and prefs.md from the shared board. Never call post_message.',
+        FAST_MODEL,
+        ts,
+        'coordinator',
+        'any',
+      ),
+      makeSystemMember(
+        'monitor',
+        'sentinel',
+        'monitor',
+        'Stall Monitor',
+        'Watch the council on a daemon timer and post only to break a stall.',
+        FAST_MODEL,
+        ts,
+        'coordinator',
+        'mentions',
+        [{ id: uid('turn'), timestamp: ts, role: 'system', text: 'Daemon timer armed (*/3 * * * *). Monitoring board health.' }],
+      ),
     ],
     board: [],
     sections: [],
     evidence: [],
     citations: [],
     chat: [],
-    report: {
-      title,
-      markdown: '',
-      updatedAt: ts,
-      revision: 0,
-      wordCount: 0,
-      editedByUser: false,
-    },
+    report: { title, markdown: '', updatedAt: ts, revision: 0, wordCount: 0, editedByUser: false },
     view: {
       version: 1,
       as_of_seq: 0,
@@ -474,11 +424,7 @@ export function createCouncilSession(params: {
       attention: [],
       milestones: [],
       risks: [],
-      now: {
-        coordinator: 'Decomposing research brief',
-        monitor: 'Timer armed (180s)',
-        narrator: 'Standing by at #0',
-      },
+      now: { coordinator: 'Decomposing research brief', monitor: 'Timer armed (180s)', narrator: 'Standing by at #0' },
     },
     prefs: loadDefaultPrefs(),
     monitor: {
@@ -499,20 +445,8 @@ export function createCouncilSession(params: {
   sessions.set(session.id, session);
   ensureMonitorTimer(session.id);
 
-  postBoardInternal(
-    session,
-    'coordinator',
-    '@narrator You are this council narrator. Never call post_message. Maintain view.json and prefs.md.',
-    'main',
-    { skipWake: true },
-  );
-  postBoardInternal(
-    session,
-    'coordinator',
-    '@monitor You are this council stall monitor. Run on a daemon timer and post only to break a stall.',
-    'main',
-    { skipWake: true },
-  );
+  postBoardInternal(session, 'coordinator', '@narrator You are this council narrator. Never call post_message. Maintain view.json and prefs.md.', 'main', { skipWake: true });
+  postBoardInternal(session, 'coordinator', '@monitor You are this council stall monitor. Run on a daemon timer and post only to break a stall.', 'main', { skipWake: true });
 
   if (!params.skipPresetWorkers) {
     const preset = params.preset ?? 'balanced';
@@ -525,7 +459,6 @@ export function createCouncilSession(params: {
       addedBy: 'coordinator',
       skipWake: !params.autoRun,
     });
-
     if (preset === 'deep_investigation') {
       addPieceToCouncil(session, {
         name: 'scout-counter',
@@ -537,7 +470,6 @@ export function createCouncilSession(params: {
         skipWake: !params.autoRun,
       });
     }
-
     addPieceToCouncil(session, {
       name: 'author-lead',
       role: 'author',
@@ -548,7 +480,6 @@ export function createCouncilSession(params: {
       addedBy: 'coordinator',
       skipWake: true,
     });
-
     addPieceToCouncil(session, {
       name: 'auditor',
       role: 'auditor',
@@ -564,11 +495,8 @@ export function createCouncilSession(params: {
   broadcastSession(session);
 
   if (!params.skipPresetWorkers && params.autoRun && isProviderConfigured('google_search')) {
-    const preset = params.preset ?? 'balanced';
     scheduleMemberWake(session.id, 'scout-primary');
-    if (preset === 'deep_investigation') {
-      scheduleMemberWake(session.id, 'scout-counter');
-    }
+    if ((params.preset ?? 'balanced') === 'deep_investigation') scheduleMemberWake(session.id, 'scout-counter');
   }
 
   return session;
@@ -600,55 +528,38 @@ export function addPieceToCouncil(
 
   const adder = params.addedBy || 'coordinator';
   const adderMember = session.members.find((m) => m.name === adder);
-  const channels =
-    params.channels && params.channels.length > 0
-      ? params.channels.map((c) => validateSafeSlug(c) ?? 'main')
-      : adderMember && adder !== 'coordinator'
-        ? [...adderMember.channels]
-        : ['main'];
+  const channels = params.channels?.length
+    ? params.channels.map((c) => validateSafeSlug(c) ?? 'main')
+    : adderMember && adder !== 'coordinator'
+      ? [...adderMember.channels]
+      : ['main'];
 
-  const normalizedOwned = (params.ownedSections ?? [])
-    .map((s) => validateSafeSlug(s))
-    .filter((s): s is string => Boolean(s));
-
+  const normalizedOwned = (params.ownedSections ?? []).map((s) => validateSafeSlug(s)).filter((s): s is string => Boolean(s));
   for (const slug of normalizedOwned) {
-    const existingOwner = session.members.find(
-      (m) => m.state !== 'killed' && m.ownedSections.includes(slug),
-    );
+    const existingOwner = session.members.find((m) => m.state !== 'killed' && m.ownedSections.includes(slug));
     if (existingOwner) {
       throw new Error(`Section "${slug}" is already owned by "${existingOwner.name}". Keep section ownership disjoint.`);
     }
   }
 
-  let forkedHistory: AgentTurnEntry[] = [];
-  if (params.fork) {
-    const source = session.members.find((m) => m.name === params.fork);
-    if (source) {
-      forkedHistory = source.conversation.slice(-12).map((e) => ({ ...e, id: uid('fork') }));
-    }
-  }
+  const forkedSource = params.fork ? session.members.find((m) => m.name === params.fork) : undefined;
+  const forkedHistory: AgentTurnEntry[] = forkedSource
+    ? forkedSource.conversation.slice(-12).map((e) => ({ ...e, id: uid('fork') }))
+    : [];
 
-  const spawnSpecs: Array<{ name: string; groupPrefix?: string; brief: string }> = [];
-  if (params.tasks && params.tasks.length > 0) {
-    params.tasks.forEach((taskSlice, idx) => {
-      spawnSpecs.push({
+  const spawnSpecs: Array<{ name: string; groupPrefix?: string; brief: string }> = params.tasks?.length
+    ? params.tasks.map((taskSlice, idx) => ({
         name: `${baseName}-${idx + 1}`,
         groupPrefix: baseName,
         brief: `${params.brief}\nAssigned slice: ${taskSlice}`,
-      });
-    });
-  } else if (params.n && params.n > 1) {
-    const count = Math.min(params.n, 6);
-    for (let i = 1; i <= count; i++) {
-      spawnSpecs.push({
-        name: `${baseName}-${i}`,
-        groupPrefix: baseName,
-        brief: `${params.brief} (Shard ${i} of ${count})`,
-      });
-    }
-  } else {
-    spawnSpecs.push({ name: baseName, brief: params.brief });
-  }
+      }))
+    : params.n && params.n > 1
+      ? Array.from({ length: Math.min(params.n, 6) }, (_, idx) => ({
+          name: `${baseName}-${idx + 1}`,
+          groupPrefix: baseName,
+          brief: `${params.brief} (Shard ${idx + 1} of ${Math.min(params.n!, 6)})`,
+        }))
+      : [{ name: baseName, brief: params.brief }];
 
   const created: CouncilMember[] = [];
   for (const spec of spawnSpecs) {
@@ -660,7 +571,6 @@ export function addPieceToCouncil(
           : `Piece "${spec.name}" already exists.`,
       );
     }
-
     const parentAgent = params.parentAgent || adder;
     const assignedModel = params.model || session.defaultModel;
     const member: CouncilMember = {
@@ -703,10 +613,7 @@ export function addPieceToCouncil(
 
     session.members.push(member);
     created.push(member);
-
-    postBoardInternal(session, adder, `@${member.name} ${spec.brief}`, channels[0], {
-      skipWake: params.skipWake,
-    });
+    postBoardInternal(session, adder, `@${member.name} ${spec.brief}`, channels[0], { skipWake: params.skipWake });
     member.waitSince = session.boardSeq;
     member.lastReadSeq = session.boardSeq;
   }
@@ -715,51 +622,28 @@ export function addPieceToCouncil(
 }
 
 export function killPiece(session: CouncilSession, targetName: string): CouncilMember[] {
-  const matched = session.members.filter(
-    (m) => m.state !== 'killed' && (m.name === targetName || m.groupPrefix === targetName),
-  );
-  if (matched.length === 0) {
-    throw new Error(`No live piece named "${targetName}".`);
-  }
+  const matched = session.members.filter((m) => m.state !== 'killed' && (m.name === targetName || m.groupPrefix === targetName));
+  if (matched.length === 0) throw new Error(`No live piece named "${targetName}".`);
   for (const m of matched) {
-    if (m.name === 'coordinator') {
-      throw new Error('Cannot kill the Council Chair (coordinator).');
-    }
+    if (m.name === 'coordinator') throw new Error('Cannot kill the Council Chair (coordinator).');
     m.state = 'killed';
-    appendConversation(m, {
-      role: 'system',
-      text: 'Piece permanently retired via council{action:"kill"}.',
-    });
+    appendConversation(m, { role: 'system', text: 'Piece permanently retired via council{action:"kill"}.' });
   }
   rebuildNarratorView(session);
   broadcastSession(session);
   return matched;
 }
 
-export function switchPieceModel(
-  session: CouncilSession,
-  targetName: string,
-  newModel: string,
-): CouncilMember {
+export function switchPieceModel(session: CouncilSession, targetName: string, newModel: string): CouncilMember {
   const member = session.members.find((m) => m.name === targetName);
-  if (!member || member.state === 'killed') {
-    throw new Error(`Piece "${targetName}" not found or already killed.`);
-  }
-  if (member.state === 'working') {
-    throw new Error(`Wait for "${targetName}" to finish its current turn before switching model.`);
-  }
-  const catalog = getModelCatalog();
-  const valid = catalog.find((c) => c.id === newModel);
-  if (!valid) {
-    throw new Error(`Unsupported model "${newModel}".`);
-  }
+  if (!member || member.state === 'killed') throw new Error(`Piece "${targetName}" not found or already killed.`);
+  if (member.state === 'working') throw new Error(`Wait for "${targetName}" to finish its current turn before switching model.`);
+  const valid = getModelCatalog().find((c) => c.id === newModel);
+  if (!valid) throw new Error(`Unsupported model "${newModel}".`);
   member.model = valid.id;
   member.quotaWarning = undefined;
   member.lastError = undefined;
-  appendConversation(member, {
-    role: 'system',
-    text: `Model switched to ${valid.id}. Conversation history preserved.`,
-  });
+  appendConversation(member, { role: 'system', text: `Model switched to ${valid.id}. Conversation history preserved.` });
   rebuildNarratorView(session);
   broadcastSession(session);
   return member;
@@ -767,13 +651,7 @@ export function switchPieceModel(
 
 export function manageCouncilChannel(
   session: CouncilSession,
-  params: {
-    op: 'create' | 'list' | 'subscribe' | 'unsubscribe' | 'archive';
-    channel?: string;
-    topic?: string;
-    name?: string;
-    actor?: string;
-  },
+  params: { op: 'create' | 'list' | 'subscribe' | 'unsubscribe' | 'archive'; channel?: string; topic?: string; name?: string; actor?: string },
 ) {
   if (params.op === 'list') {
     return session.channels.map((c) => ({
@@ -785,9 +663,7 @@ export function manageCouncilChannel(
   if (!chName) throw new Error('Valid channel name required.');
 
   if (params.op === 'create') {
-    if (session.channels.some((c) => c.name === chName)) {
-      throw new Error(`Channel #${chName} already exists.`);
-    }
+    if (session.channels.some((c) => c.name === chName)) throw new Error(`Channel #${chName} already exists.`);
     const ch = {
       name: chName,
       topic: params.topic?.trim() || `Work area #${chName}`,
@@ -831,27 +707,17 @@ export function postUserBoardMessage(
 ): BoardMessage {
   const text = params.text.trim();
   if (!text) throw new Error('Message cannot be empty.');
-  const author = params.asAuthor || 'coordinator';
-  return postBoardInternal(session, author, text, params.channel);
+  return postBoardInternal(session, params.asAuthor || 'coordinator', text, params.channel);
 }
 
-export function relayOverviewFeedback(
-  session: CouncilSession,
-  feedback: string,
-  isDefault: boolean,
-): BoardMessage {
+export function relayOverviewFeedback(session: CouncilSession, feedback: string, isDefault: boolean): BoardMessage {
   const cleaned = feedback.trim().replace(/@([a-z0-9-]+)/gi, '$1');
   if (!cleaned) throw new Error('Feedback text is required.');
   const prefix = isDefault ? '@narrator user feedback (default):' : '@narrator user feedback:';
-  return postBoardInternal(session, 'coordinator', `${prefix} ${cleaned}`, 'main', {
-    skipWake: true,
-  });
+  return postBoardInternal(session, 'coordinator', `${prefix} ${cleaned}`, 'main', { skipWake: true });
 }
 
-export function updateCouncilProviderPolicy(
-  session: CouncilSession,
-  policy: ProviderRoutingPolicy,
-): CouncilSession {
+export function updateCouncilProviderPolicy(session: CouncilSession, policy: ProviderRoutingPolicy): CouncilSession {
   session.providerPolicy = policy;
   session.updatedAt = nowIso();
   broadcastSession(session);
@@ -868,7 +734,6 @@ export function runMonitorTickNow(session: CouncilSession): {
 
   const lastSeqAtTick = session.boardSeq;
   const decision = evaluateMonitorTick(session, session.monitor.lastTickAt);
-
   const monitorMember = session.members.find((m) => isMonitorName(m.name));
   if (monitorMember) {
     monitorMember.lastReadSeq = session.boardSeq;
@@ -877,54 +742,32 @@ export function runMonitorTickNow(session: CouncilSession): {
   }
 
   let alertPost: BoardMessage | undefined;
-
   if (decision.action === 'go_dormant') {
     session.monitor.dormant = true;
     session.monitor.cronActive = false;
     stopMonitorTimer(session.id);
-    if (monitorMember) {
-      appendConversation(monitorMember, {
-        role: 'assistant',
-        text: `Going dormant: ${decision.reason}`,
-      });
-    }
+    if (monitorMember) appendConversation(monitorMember, { role: 'assistant', text: `Going dormant: ${decision.reason}` });
   } else if (decision.action === 'post_alert' && decision.message && decision.target) {
     const sameSig = session.monitor.lastStallSignature === decision.stallSignature;
     session.monitor.lastStallSignature = decision.stallSignature ?? null;
-    session.monitor.alertsForCurrentStall = sameSig
-      ? session.monitor.alertsForCurrentStall + 1
-      : 1;
+    session.monitor.alertsForCurrentStall = sameSig ? session.monitor.alertsForCurrentStall + 1 : 1;
     session.monitor.ticksSinceLastAlert = 0;
-
     if (decision.repingedMember && !session.monitor.repingedMembers.includes(decision.repingedMember)) {
       session.monitor.repingedMembers.push(decision.repingedMember);
     }
-
     const targetMember = session.members.find((m) => m.name === decision.target);
-    if (targetMember && targetMember.name !== 'coordinator') {
-      targetMember.state = 'stalled';
-    }
+    if (targetMember && targetMember.name !== 'coordinator') targetMember.state = 'stalled';
     session.status = 'stalled';
-
     if (monitorMember) {
-      appendConversation(monitorMember, {
-        role: 'assistant',
-        text: `Alert posted to ${decision.target}: ${decision.message}`,
-      });
+      appendConversation(monitorMember, { role: 'assistant', text: `Alert posted to ${decision.target}: ${decision.message}` });
     }
-
     alertPost = postBoardInternal(session, monitorMember?.name || 'monitor', decision.message, 'main', {
       skipWake: !isProviderConfigured('google_search'),
     });
   } else {
-    if (session.boardSeq === lastSeqAtTick) {
-      session.monitor.quietTicks += 1;
-    }
+    if (session.boardSeq === lastSeqAtTick) session.monitor.quietTicks += 1;
     if (monitorMember) {
-      appendConversation(monitorMember, {
-        role: 'system',
-        text: `Tick #${session.monitor.tickCount}: ${decision.reason}`,
-      });
+      appendConversation(monitorMember, { role: 'system', text: `Tick #${session.monitor.tickCount}: ${decision.reason}` });
     }
   }
 
@@ -956,14 +799,7 @@ function stopMonitorTimer(councilId: string): void {
 }
 
 function scheduleMemberWake(councilId: string, memberName: string): void {
-  if (
-    !isLlmProviderConfigured('gemini') &&
-    !isLlmProviderConfigured('subq') &&
-    !isLlmProviderConfigured('coarena') &&
-    !isLlmProviderConfigured('crowllm')
-  ) {
-    return;
-  }
+  if (!(['gemini', 'subq', 'coarena', 'crowllm'] as const).some((p) => isLlmProviderConfigured(p))) return;
   const lockKey = `${councilId}:${memberName}`;
   if (activeTurnLocks.has(lockKey)) {
     let q = pendingWakeQueues.get(councilId);
@@ -974,11 +810,8 @@ function scheduleMemberWake(councilId: string, memberName: string): void {
     q.add(memberName);
     return;
   }
-
   setTimeout(() => {
-    runMemberTurn(councilId, memberName).catch((err) => {
-      console.error(`Agent turn error [${councilId}/${memberName}]:`, err);
-    });
+    runMemberTurn(councilId, memberName).catch((err) => console.error(`Agent turn error [${councilId}/${memberName}]:`, err));
   }, 120);
 }
 
@@ -1006,35 +839,26 @@ export function updateSessionModelSettings(
   model: string,
   thinkingLevel?: ThinkingLevelOption,
 ): CouncilSession {
-  const catalog = getModelCatalog();
-  const validModel = catalog.find((c) => c.id === model)?.id ?? session.defaultModel;
-  const normalizedLevel = normalizeThinkingLevel(validModel, thinkingLevel ?? session.defaultThinkingLevel);
+  const validModel = resolveCatalogModel(model, session.defaultModel);
   session.defaultModel = validModel;
-  session.defaultThinkingLevel = normalizedLevel;
+  session.defaultThinkingLevel = normalizeThinkingLevel(validModel, thinkingLevel ?? session.defaultThinkingLevel);
   for (const m of session.members) {
-    if (m.state !== 'killed' && !isSystemObserver(m.name)) {
-      m.model = validModel;
-    }
+    if (m.state !== 'killed' && !isSystemObserver(m.name)) m.model = validModel;
   }
   session.updatedAt = nowIso();
   broadcastSession(session);
   return session;
 }
 
-export function updateReportMarkdown(
-  session: CouncilSession,
-  markdown: string,
-  title?: string,
-): CouncilSession {
-  const cleanedMd = markdown;
-  const firstH1 = cleanedMd.match(/^#\s+(.+)$/m)?.[1]?.trim();
+export function updateReportMarkdown(session: CouncilSession, markdown: string, title?: string): CouncilSession {
+  const firstH1 = markdown.match(/^#\s+(.+)$/m)?.[1]?.trim();
   const nextTitle = (title?.trim() || firstH1 || session.report.title || session.title).slice(0, 140);
   session.report = {
     title: nextTitle,
-    markdown: cleanedMd,
+    markdown,
     updatedAt: nowIso(),
     revision: (session.report?.revision ?? 0) + 1,
-    wordCount: countMarkdownWords(cleanedMd),
+    wordCount: countMarkdownWords(markdown),
     editedByUser: true,
   };
   session.title = nextTitle;
@@ -1043,7 +867,7 @@ export function updateReportMarkdown(
     saveReportRevisionSnapshot({
       councilId: session.id,
       revision: session.report.revision,
-      markdown: cleanedMd,
+      markdown,
       label: `Manual Edit (rev ${session.report.revision})`,
       author: 'user',
     });
@@ -1054,21 +878,14 @@ export function updateReportMarkdown(
 }
 
 export function setNextRunScopedDocIds(docIds?: string[]): void {
-  const clean = Array.isArray(docIds)
-    ? Array.from(new Set(docIds.map((s) => String(s).trim()).filter(Boolean)))
-    : [];
+  const clean = cleanDocIds(docIds);
   pendingNextRunScopedDocIds = clean.length > 0 ? clean : undefined;
 }
 
 export function setSessionScopedDocIds(councilId: string, docIds?: string[]): void {
-  const clean = Array.isArray(docIds)
-    ? Array.from(new Set(docIds.map((s) => String(s).trim()).filter(Boolean)))
-    : [];
-  if (clean.length > 0) {
-    sessionScopedDocIdsMap.set(councilId, clean);
-  } else {
-    sessionScopedDocIdsMap.delete(councilId);
-  }
+  const clean = cleanDocIds(docIds);
+  if (clean.length > 0) sessionScopedDocIdsMap.set(councilId, clean);
+  else sessionScopedDocIdsMap.delete(councilId);
 }
 
 function launchPipelineAsync(
@@ -1088,56 +905,45 @@ function launchPipelineAsync(
 
   setTimeout(() => {
     runWithModelPolicy(session.modelPolicy, () =>
-      runWithTelemetryContext(
-        { session, agentName: 'coordinator', stage: 'research' },
-        async () => {
-          await executeChatResearchPipeline(
-            session,
-            prompt,
-            assistantMsgId,
-            model,
-            thinkingLevel,
-            researchMode,
-            isFollowUp,
-            controller,
-            {
-              broadcastSession,
-              addPieceToCouncil,
-              getScopedDocIds: (id) => sessionScopedDocIdsMap.get(id),
-              activeRunControllers,
-            },
-            scopedDocIds,
-            pipelineOptions,
+      runWithTelemetryContext({ session, agentName: 'coordinator', stage: 'research' }, async () => {
+        await executeChatResearchPipeline(
+          session,
+          prompt,
+          assistantMsgId,
+          model,
+          thinkingLevel,
+          researchMode,
+          isFollowUp,
+          controller,
+          { broadcastSession, addPieceToCouncil, getScopedDocIds: (id) => sessionScopedDocIdsMap.get(id), activeRunControllers },
+          scopedDocIds,
+          pipelineOptions,
+        );
+        const msg = session.chat.find((m) => m.id === assistantMsgId) as ChatMessageWithRoutingMeta | undefined;
+        if (msg && !msg.routingMeta) {
+          const subAgentsUsed = Math.max(
+            pipelineOptions?.subAgentCount ?? 0,
+            session.members.filter((m) => m.state !== 'killed' && !isSystemObserver(m.name) && m.role !== 'coordinator').length,
           );
-          const msg = session.chat.find((m) => m.id === assistantMsgId) as
-            | ChatMessageWithRoutingMeta
-            | undefined;
-          if (msg && !msg.routingMeta) {
-            const subAgentsUsed = Math.max(
-              pipelineOptions?.subAgentCount ?? 0,
-              session.members.filter(
-                (m) => m.state !== 'killed' && !isSystemObserver(m.name) && m.role !== 'coordinator',
-              ).length,
-            );
-            const partsCompleted = Math.max(
-              1,
-              msg.researchStats?.chaptersDrafted ?? session.sections.length ?? 1,
-            );
-            attachRoutingMeta(msg, {
-              intent: pipelineOptions?.targetedResearchMode
-                ? 'targeted_research_append'
-                : 'full_deep_research',
-              updatedReport: Boolean(msg.reportUpdated || session.report.markdown.trim().length > 0),
-              subAgentsUsed,
-              partsCompleted: msg.stage === 'done' ? partsCompleted : 0,
-            });
-            broadcastSession(session, { immediate: true });
-          }
-        },
-      ),
+          const partsCompleted = Math.max(1, msg.researchStats?.chaptersDrafted ?? session.sections.length ?? 1);
+          attachRoutingMeta(msg, {
+            intent: pipelineOptions?.targetedResearchMode ? 'targeted_research_append' : 'full_deep_research',
+            updatedReport: Boolean(msg.reportUpdated || session.report.markdown.trim().length > 0),
+            subAgentsUsed,
+            partsCompleted: msg.stage === 'done' ? partsCompleted : 0,
+          });
+          broadcastSession(session, { immediate: true });
+        }
+      }),
     ).catch((err) => console.error('Chat research pipeline error:', err));
   }, 40);
 }
+
+const INTENT_HANDLERS = {
+  chat_qa: handleChatQa,
+  report_edit: handleReportEdit,
+  targeted_research_append: handleTargetedResearchAppend,
+} as const;
 
 function launchChatIntentAsync(
   session: CouncilSession,
@@ -1151,60 +957,20 @@ function launchChatIntentAsync(
   abortActiveRun(session.id);
   const controller = new AbortController();
   activeRunControllers.set(session.id, controller);
-
-  const deps: ReportUpdateDeps = {
-    broadcastSession,
-    getModelCatalog,
-    ...depsOverride,
-  };
+  const deps: ReportUpdateDeps = { broadcastSession, getModelCatalog, ...depsOverride };
 
   setTimeout(() => {
     runWithModelPolicy(session.modelPolicy, () =>
-      runWithTelemetryContext(
-        { session, agentName: 'coordinator', stage: classification.intent },
-        async () => {
-          try {
-            if (classification.intent === 'chat_qa') {
-              await handleChatQa({
-                session,
-                prompt,
-                assistantMsgId,
-                model,
-                thinkingLevel,
-                classification,
-                signal: controller.signal,
-                deps,
-              });
-            } else if (classification.intent === 'report_edit') {
-              await handleReportEdit({
-                session,
-                prompt,
-                assistantMsgId,
-                model,
-                thinkingLevel,
-                classification,
-                signal: controller.signal,
-                deps,
-              });
-            } else if (classification.intent === 'targeted_research_append') {
-              await handleTargetedResearchAppend({
-                session,
-                prompt,
-                assistantMsgId,
-                model,
-                thinkingLevel,
-                classification,
-                signal: controller.signal,
-                deps,
-              });
-            }
-          } finally {
-            if (activeRunControllers.get(session.id) === controller) {
-              activeRunControllers.delete(session.id);
-            }
+      runWithTelemetryContext({ session, agentName: 'coordinator', stage: classification.intent }, async () => {
+        try {
+          const handler = INTENT_HANDLERS[classification.intent as keyof typeof INTENT_HANDLERS];
+          if (handler) {
+            await handler({ session, prompt, assistantMsgId, model, thinkingLevel, classification, signal: controller.signal, deps });
           }
-        },
-      ),
+        } finally {
+          if (activeRunControllers.get(session.id) === controller) activeRunControllers.delete(session.id);
+        }
+      }),
     ).catch((err) => console.error('Chat intent handler error:', err));
   }, 20);
 }
@@ -1214,12 +980,8 @@ function getInitialStatusTextForIntent(
   selectedMode: ResearchMode,
   isFollowUp: boolean,
 ): string {
-  if (classification.intent === 'chat_qa') {
-    return 'Council Chair is replying...';
-  }
-  if (classification.intent === 'report_edit') {
-    return 'Chief Editor is applying your update to the report...';
-  }
+  if (classification.intent === 'chat_qa') return 'Council Chair is replying...';
+  if (classification.intent === 'report_edit') return 'Chief Editor is applying your update to the report...';
   if (classification.intent === 'targeted_research_append') {
     return classification.targetedKind === 'recheck_verify'
       ? 'Dispatching focused verification scouts to recheck and update the target section...'
@@ -1228,6 +990,33 @@ function getInitialStatusTextForIntent(
   return isFollowUp
     ? `${getResearchModeProfile(selectedMode).label} mode · Council Chair is analyzing your research directive and dispatching sub-agents...`
     : `${getResearchModeProfile(selectedMode).label} mode · Council Chair is structuring research tracks and anchoring your thesis...`;
+}
+
+function createChatTurnMessages(
+  prompt: string,
+  model: string,
+  thinkingLevel: ThinkingLevelOption,
+  researchMode: ResearchMode,
+  chatMode: ChatRoutingMode,
+  classification: ClassifiedChatIntent,
+  isFollowUp: boolean,
+): [ChatMessageWithRoutingMeta, ChatMessageWithRoutingMeta] {
+  const ts = nowIso();
+  return [
+    { id: uid('chat'), role: 'user', text: prompt, timestamp: ts, model, thinkingLevel, researchMode, chatMode },
+    {
+      id: uid('chat'),
+      role: 'assistant',
+      text: getInitialStatusTextForIntent(classification, researchMode, isFollowUp),
+      timestamp: ts,
+      model,
+      thinkingLevel,
+      researchMode,
+      stage: 'planning',
+      reportUpdated: false,
+      routingMeta: { intent: classification.intent, updatedReport: false, subAgentsUsed: 0, partsCompleted: 0 },
+    },
+  ];
 }
 
 export function startChatResearchCouncil(params: {
@@ -1244,12 +1033,9 @@ export function startChatResearchCouncil(params: {
   depsOverride?: ReportUpdateDeps;
 }): CouncilSession {
   const prompt = params.prompt.trim();
-  if (!prompt) {
-    throw new Error('Please enter a research topic or prompt.');
-  }
+  if (!prompt) throw new Error('Please enter a research topic or prompt.');
 
-  const catalogIds = new Set(getModelCatalog().map((m) => m.id));
-  const selectedModel = params.model && catalogIds.has(params.model) ? params.model : DEFAULT_MODEL;
+  const selectedModel = resolveCatalogModel(params.model, DEFAULT_MODEL);
   const selectedThinking = normalizeThinkingLevel(selectedModel, params.thinkingLevel);
   const selectedMode = normalizeResearchMode(params.researchMode);
   const chatMode = normalizeChatRoutingMode(params.chatMode);
@@ -1262,96 +1048,37 @@ export function startChatResearchCouncil(params: {
     pinnedModel: params.pinnedModel,
   });
 
-  const initialTitle =
-    classification.intent === 'chat_qa' ? 'New Council Chat' : deriveCleanTopicTitle(prompt);
   const session = createCouncilSession({
-    title: initialTitle,
+    title: classification.intent === 'chat_qa' ? 'New Council Chat' : deriveCleanTopicTitle(prompt),
     researchBrief: prompt,
     model: selectedModel,
     thinkingLevel: selectedThinking,
-    providerPolicy: {
-      mode: params.providerMode ?? 'auto',
-      enabledProviders: [...ALL_RESEARCH_PROVIDERS],
-      fallbackToGoogleSearch: true,
-    },
+    providerPolicy: { mode: params.providerMode ?? 'auto', enabledProviders: [...ALL_RESEARCH_PROVIDERS], fallbackToGoogleSearch: true },
     autoRun: false,
     skipPresetWorkers: true,
   });
   session.researchMode = selectedMode;
-  if (params.modelPolicy) {
-    session.modelPolicy = params.modelPolicy;
-  }
+  if (params.modelPolicy) session.modelPolicy = params.modelPolicy;
 
-  const ts = nowIso();
-  const userMsg: ChatMessageWithRoutingMeta = {
-    id: uid('chat'),
-    role: 'user',
-    text: prompt,
-    timestamp: ts,
-    model: selectedModel,
-    thinkingLevel: selectedThinking,
-    researchMode: selectedMode,
-    chatMode,
-  };
-  const assistantMsg: ChatMessageWithRoutingMeta = {
-    id: uid('chat'),
-    role: 'assistant',
-    text: getInitialStatusTextForIntent(classification, selectedMode, false),
-    timestamp: ts,
-    model: selectedModel,
-    thinkingLevel: selectedThinking,
-    researchMode: selectedMode,
-    stage: 'planning',
-    reportUpdated: false,
-    routingMeta: {
-      intent: classification.intent,
-      updatedReport: false,
-      subAgentsUsed: 0,
-      partsCompleted: 0,
-    },
-  };
-
+  const [userMsg, assistantMsg] = createChatTurnMessages(prompt, selectedModel, selectedThinking, selectedMode, chatMode, classification, false);
   session.chat.push(userMsg, assistantMsg);
   session.orchestrationStage = 'planning';
   broadcastSession(session, { immediate: true });
 
-  const effectiveScopedIds =
-    params.scopedDocIds && params.scopedDocIds.length > 0
-      ? params.scopedDocIds
-      : pendingNextRunScopedDocIds;
+  const effectiveScopedIds = params.scopedDocIds?.length ? params.scopedDocIds : pendingNextRunScopedDocIds;
   pendingNextRunScopedDocIds = undefined;
-  if (effectiveScopedIds && effectiveScopedIds.length > 0) {
-    sessionScopedDocIdsMap.set(session.id, effectiveScopedIds);
-  }
+  if (effectiveScopedIds?.length) sessionScopedDocIdsMap.set(session.id, effectiveScopedIds);
 
   if (classification.intent === 'chat_qa') {
-    launchChatIntentAsync(
-      session,
-      prompt,
-      assistantMsg.id,
-      selectedModel,
-      selectedThinking,
-      classification,
-      params.depsOverride,
-    );
+    launchChatIntentAsync(session, prompt, assistantMsg.id, selectedModel, selectedThinking, classification, params.depsOverride);
     return session;
   }
 
-  launchPipelineAsync(
-    session,
-    prompt,
-    assistantMsg.id,
-    selectedModel,
-    selectedThinking,
-    selectedMode,
-    false,
-    effectiveScopedIds,
-    {
-      targetedResearchMode: false,
-      subAgentCount: classification.requestedSubAgentCount ?? params.subAgentCount,
-      pinnedModel: classification.requestedPinnedModel ?? params.pinnedModel,
-    },
-  );
+  launchPipelineAsync(session, prompt, assistantMsg.id, selectedModel, selectedThinking, selectedMode, false, effectiveScopedIds, {
+    targetedResearchMode: false,
+    subAgentCount: classification.requestedSubAgentCount ?? params.subAgentCount,
+    pinnedModel: classification.requestedPinnedModel ?? params.pinnedModel,
+  });
   return session;
 }
 
@@ -1371,23 +1098,16 @@ export function continueChatResearch(
   },
 ): CouncilSession {
   const prompt = params.prompt.trim();
-  if (!prompt) {
-    throw new Error('Message cannot be empty.');
-  }
+  if (!prompt) throw new Error('Message cannot be empty.');
 
-  const catalogIds = new Set(getModelCatalog().map((m) => m.id));
-  const selectedModel = params.model && catalogIds.has(params.model) ? params.model : session.defaultModel;
-  const selectedThinking = normalizeThinkingLevel(
-    selectedModel,
-    params.thinkingLevel ?? session.defaultThinkingLevel,
-  );
+  const selectedModel = resolveCatalogModel(params.model, session.defaultModel);
+  const selectedThinking = normalizeThinkingLevel(selectedModel, params.thinkingLevel ?? session.defaultThinkingLevel);
   const selectedMode = normalizeResearchMode(params.researchMode ?? session.researchMode);
   const chatMode = normalizeChatRoutingMode(params.chatMode);
-  const hasExistingReport = session.report.markdown.trim().length > 80;
 
   const classification = classifyChatIntent({
     prompt,
-    hasExistingReport,
+    hasExistingReport: session.report.markdown.trim().length > 80,
     explicitMode: chatMode,
     messageHistory: session.chat.map((m) => ({ role: m.role, text: m.text })),
     subAgentCount: params.subAgentCount,
@@ -1397,106 +1117,37 @@ export function continueChatResearch(
   session.defaultModel = selectedModel;
   session.defaultThinkingLevel = selectedThinking;
   session.researchMode = selectedMode;
-  if (params.providerMode) {
-    session.providerPolicy = {
-      ...session.providerPolicy,
-      mode: params.providerMode,
-    };
-  }
+  if (params.providerMode) session.providerPolicy = { ...session.providerPolicy, mode: params.providerMode };
   session.status = 'active';
   session.orchestrationStage = 'planning';
 
-  const ts = nowIso();
-  const userMsg: ChatMessageWithRoutingMeta = {
-    id: uid('chat'),
-    role: 'user',
-    text: prompt,
-    timestamp: ts,
-    model: selectedModel,
-    thinkingLevel: selectedThinking,
-    researchMode: selectedMode,
-    chatMode,
-  };
-  const assistantMsg: ChatMessageWithRoutingMeta = {
-    id: uid('chat'),
-    role: 'assistant',
-    text: getInitialStatusTextForIntent(classification, selectedMode, true),
-    timestamp: ts,
-    model: selectedModel,
-    thinkingLevel: selectedThinking,
-    researchMode: selectedMode,
-    stage: 'planning',
-    reportUpdated: false,
-    routingMeta: {
-      intent: classification.intent,
-      updatedReport: false,
-      subAgentsUsed: 0,
-      partsCompleted: 0,
-    },
-  };
-
+  const [userMsg, assistantMsg] = createChatTurnMessages(prompt, selectedModel, selectedThinking, selectedMode, chatMode, classification, true);
   session.chat.push(userMsg, assistantMsg);
   broadcastSession(session, { immediate: true });
 
-  const effectiveScopedIds =
-    params.scopedDocIds && params.scopedDocIds.length > 0
-      ? params.scopedDocIds
-      : sessionScopedDocIdsMap.get(session.id);
-  if (params.scopedDocIds) {
-    setSessionScopedDocIds(session.id, params.scopedDocIds);
-  }
+  const effectiveScopedIds = params.scopedDocIds?.length ? params.scopedDocIds : sessionScopedDocIdsMap.get(session.id);
+  if (params.scopedDocIds) setSessionScopedDocIds(session.id, params.scopedDocIds);
 
-  if (
-    classification.intent === 'chat_qa' ||
-    classification.intent === 'report_edit' ||
-    classification.intent === 'targeted_research_append'
-  ) {
-    launchChatIntentAsync(
-      session,
-      prompt,
-      assistantMsg.id,
-      selectedModel,
-      selectedThinking,
-      classification,
-      params.depsOverride,
-    );
+  if (classification.intent in INTENT_HANDLERS) {
+    launchChatIntentAsync(session, prompt, assistantMsg.id, selectedModel, selectedThinking, classification, params.depsOverride);
     return session;
   }
 
-  launchPipelineAsync(
-    session,
-    prompt,
-    assistantMsg.id,
-    selectedModel,
-    selectedThinking,
-    selectedMode,
-    true,
-    effectiveScopedIds,
-    {
-      targetedResearchMode: false,
-      subAgentCount: classification.requestedSubAgentCount ?? params.subAgentCount,
-      pinnedModel: classification.requestedPinnedModel ?? params.pinnedModel,
-    },
-  );
+  launchPipelineAsync(session, prompt, assistantMsg.id, selectedModel, selectedThinking, selectedMode, true, effectiveScopedIds, {
+    targetedResearchMode: false,
+    subAgentCount: classification.requestedSubAgentCount ?? params.subAgentCount,
+    pinnedModel: classification.requestedPinnedModel ?? params.pinnedModel,
+  });
   return session;
 }
 
 export function stopChatResearch(session: CouncilSession): CouncilSession {
   abortActiveRun(session.id);
-  for (const m of session.members) {
-    if (m.state === 'working') m.state = 'waiting';
-  }
+  for (const m of session.members) if (m.state === 'working') m.state = 'waiting';
   const lastAssistant = [...session.chat].reverse().find((m) => m.role === 'assistant');
-  if (
-    lastAssistant &&
-    (lastAssistant.stage === 'planning' ||
-      lastAssistant.stage === 'researching' ||
-      lastAssistant.stage === 'synthesizing' ||
-      lastAssistant.stage === 'auditing')
-  ) {
+  if (lastAssistant && (lastAssistant.stage === 'planning' || lastAssistant.stage === 'researching' || lastAssistant.stage === 'synthesizing' || lastAssistant.stage === 'auditing')) {
     lastAssistant.stage = 'stopped';
-    lastAssistant.text =
-      'Research run stopped. You can edit your message above and resend, or click Retry to resume.';
+    lastAssistant.text = 'Research run stopped. You can edit your message above and resend, or click Retry to resume.';
   }
   session.orchestrationStage = 'stopped';
   session.updatedAt = nowIso();
@@ -1508,45 +1159,22 @@ export function stopChatResearch(session: CouncilSession): CouncilSession {
 export function editChatMessageAndResend(
   session: CouncilSession,
   messageId: string,
-  params: {
-    prompt: string;
-    model?: string;
-    thinkingLevel?: ThinkingLevelOption;
-    providerMode?: ProviderRoutingMode;
-    researchMode?: ResearchMode;
-  },
+  params: { prompt: string; model?: string; thinkingLevel?: ThinkingLevelOption; providerMode?: ProviderRoutingMode; researchMode?: ResearchMode },
 ): CouncilSession {
   const prompt = params.prompt.trim();
-  if (!prompt) {
-    throw new Error('Edited message cannot be empty.');
-  }
-
+  if (!prompt) throw new Error('Edited message cannot be empty.');
   const idx = session.chat.findIndex((m) => m.id === messageId && m.role === 'user');
-  if (idx === -1) {
-    throw new Error('User message not found.');
-  }
+  if (idx === -1) throw new Error('User message not found.');
 
   abortActiveRun(session.id);
-
-  const catalogIds = new Set(getModelCatalog().map((m) => m.id));
-  const selectedModel = params.model && catalogIds.has(params.model) ? params.model : session.defaultModel;
-  const selectedThinking = normalizeThinkingLevel(
-    selectedModel,
-    params.thinkingLevel ?? session.defaultThinkingLevel,
-  );
-  const selectedMode = normalizeResearchMode(
-    params.researchMode ?? session.chat[idx]?.researchMode ?? session.researchMode,
-  );
+  const selectedModel = resolveCatalogModel(params.model, session.defaultModel);
+  const selectedThinking = normalizeThinkingLevel(selectedModel, params.thinkingLevel ?? session.defaultThinkingLevel);
+  const selectedMode = normalizeResearchMode(params.researchMode ?? session.chat[idx]?.researchMode ?? session.researchMode);
 
   session.defaultModel = selectedModel;
   session.defaultThinkingLevel = selectedThinking;
   session.researchMode = selectedMode;
-  if (params.providerMode) {
-    session.providerPolicy = {
-      ...session.providerPolicy,
-      mode: params.providerMode,
-    };
-  }
+  if (params.providerMode) session.providerPolicy = { ...session.providerPolicy, mode: params.providerMode };
 
   const isFirstTurn = idx === 0;
   if (isFirstTurn) {
@@ -1581,38 +1209,21 @@ export function editChatMessageAndResend(
   rebuildNarratorView(session);
   broadcastSession(session, { immediate: true });
 
-  launchPipelineAsync(
-    session,
-    prompt,
-    newAssistantMsg.id,
-    selectedModel,
-    selectedThinking,
-    selectedMode,
-    !isFirstTurn,
-  );
+  launchPipelineAsync(session, prompt, newAssistantMsg.id, selectedModel, selectedThinking, selectedMode, !isFirstTurn);
   return session;
 }
 
 export function retryChatMessage(
   session: CouncilSession,
   messageId: string,
-  params?: {
-    model?: string;
-    thinkingLevel?: ThinkingLevelOption;
-    providerMode?: ProviderRoutingMode;
-    researchMode?: ResearchMode;
-  },
+  params?: { model?: string; thinkingLevel?: ThinkingLevelOption; providerMode?: ProviderRoutingMode; researchMode?: ResearchMode },
 ): CouncilSession {
   let userIdx = session.chat.findIndex((m) => m.id === messageId && m.role === 'user');
   if (userIdx === -1) {
     const assistIdx = session.chat.findIndex((m) => m.id === messageId && m.role === 'assistant');
-    if (assistIdx > 0 && session.chat[assistIdx - 1]?.role === 'user') {
-      userIdx = assistIdx - 1;
-    }
+    if (assistIdx > 0 && session.chat[assistIdx - 1]?.role === 'user') userIdx = assistIdx - 1;
   }
-  if (userIdx === -1) {
-    throw new Error('Message to retry was not found.');
-  }
+  if (userIdx === -1) throw new Error('Message to retry was not found.');
 
   const userMsg = session.chat[userIdx];
   return editChatMessageAndResend(session, userMsg.id, {
@@ -1624,75 +1235,45 @@ export function retryChatMessage(
   });
 }
 
-export async function wakeAllCouncilPieces(
-  session: CouncilSession,
-  directive?: string,
-) {
-  return wakeAllCouncilPiecesImpl(
-    session,
-    { broadcastSession, triggerManualMemberRun },
-    directive,
-  );
-}
+export const wakeAllCouncilPieces = (session: CouncilSession, directive?: string) =>
+  wakeAllCouncilPiecesImpl(session, { broadcastSession, triggerManualMemberRun }, directive);
 
-export async function runManualCitationAuditPass(session: CouncilSession) {
-  return runManualCitationAuditPassImpl(session, {
-    broadcastSession,
-    addPieceToCouncil,
-  });
-}
+export const runManualCitationAuditPass = (session: CouncilSession) =>
+  runManualCitationAuditPassImpl(session, { broadcastSession, addPieceToCouncil });
 
-export async function reallocateCouncilSubAgentModels(
-  session: CouncilSession,
-  preferredModel?: string,
-) {
-  return reallocateCouncilSubAgentModelsImpl(session, broadcastSession, preferredModel);
-}
+export const reallocateCouncilSubAgentModels = (session: CouncilSession, preferredModel?: string) =>
+  reallocateCouncilSubAgentModelsImpl(session, broadcastSession, preferredModel);
 
-export async function runSessionMatrixExtraction(
+export const runSessionMatrixExtraction = (
   session: CouncilSession,
   customColumns?: Array<{ id?: string; label: string; description?: string; isCustom?: boolean }>,
-) {
-  return runSessionMatrixExtractionImpl(session, broadcastSession, customColumns);
-}
+) => runSessionMatrixExtractionImpl(session, broadcastSession, customColumns);
 
-export async function addSessionMatrixCustomColumn(
-  session: CouncilSession,
-  column: { label: string; description?: string },
-) {
-  return addSessionMatrixCustomColumnImpl(session, broadcastSession, column);
-}
+export const addSessionMatrixCustomColumn = (session: CouncilSession, column: { label: string; description?: string }) =>
+  addSessionMatrixCustomColumnImpl(session, broadcastSession, column);
 
-export async function runSessionStormRoundtable(
+export const runSessionStormRoundtable = (
   session: CouncilSession,
   focusPrompt?: string,
   customPersonas?: CustomStormPersona[],
-) {
-  return runSessionStormRoundtableImpl(session, broadcastSession, focusPrompt, customPersonas);
-}
+) => runSessionStormRoundtableImpl(session, broadcastSession, focusPrompt, customPersonas);
 
 export function persistAndBroadcastSession(session: CouncilSession, immediate = true): CouncilSession {
-  return persistAndBroadcastSessionImpl(session, broadcastSession, immediate);
+  session.updatedAt = nowIso();
+  rebuildNarratorView(session);
+  if (immediate) saveCouncilSession(session);
+  else scheduleSaveCouncilSession(session);
+  broadcastSession(session, { immediate });
+  return session;
 }
 
-export async function enrichSessionEpistemicMetadata(
+export const enrichSessionEpistemicMetadata = (
   session: CouncilSession,
   options?: { checkRetractions?: boolean; classifyStance?: boolean },
-) {
-  return enrichSessionEpistemicMetadataImpl(session, broadcastSession, options);
-}
+) => enrichSessionEpistemicMetadataImpl(session, broadcastSession, options);
 
-export async function runSessionFullNliAudit(
-  session: CouncilSession,
-  modelOverride?: string,
-) {
-  return runSessionFullNliAuditImpl(session, broadcastSession, modelOverride);
-}
+export const runSessionFullNliAudit = (session: CouncilSession, modelOverride?: string) =>
+  runSessionFullNliAuditImpl(session, broadcastSession, modelOverride);
 
 setTelemetryBroadcastCallback((session) => broadcastSession(session));
-setBoardRuntimeCallbacks({
-  broadcastSession,
-  ensureMonitorTimer,
-  stopMonitorTimer,
-  scheduleMemberWake,
-});
+setBoardRuntimeCallbacks({ broadcastSession, ensureMonitorTimer, stopMonitorTimer, scheduleMemberWake });
