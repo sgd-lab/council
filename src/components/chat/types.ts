@@ -1,0 +1,122 @@
+import type {
+  CouncilSession,
+  CouncilSummary,
+  ModelCatalogEntry,
+  ProviderRoutingMode,
+  ResearchMode,
+  ThinkingLevelOption,
+} from '../../council/types';
+import type { ResearchSkill } from '../../council/researchSkills';
+import type { LibraryCollection, LibraryDocument } from '../../council/client';
+import type { ChatManuscriptActionPayload } from '../../council/manuscriptPatch';
+
+export interface ChatPaneSkillInput {
+  id: string;
+  slug?: string;
+  slashCommand?: string;
+  title?: string;
+  label?: string;
+  description: string;
+  promptTemplate: string;
+  badge?: string;
+  recommendedMode?: ResearchMode;
+}
+
+export interface QuotedExcerpt {
+  id: string;
+  text: string;
+  sectionHeading?: string;
+}
+
+export type QuotedQuickActionMode = 'explain' | 'verify' | 'simplify' | 'challenge';
+
+export interface LargePasteState {
+  text: string;
+  charCount: number;
+}
+
+export type ChatMentionItem =
+  | { kind: 'folder'; id: string; label: string; docIds: string[]; count: number }
+  | { kind: 'doc'; id: string; label: string; badge: string; doc: LibraryDocument };
+
+export interface LiveActivityLike {
+  id: string;
+  timestamp: string;
+  agentName: string;
+  role: string;
+  model: string;
+  kind:
+    | 'delegation'
+    | 'thinking'
+    | 'search'
+    | 'read'
+    | 'draft'
+    | 'audit'
+    | 'handoff_report'
+    | 'synthesis'
+    | 'error';
+  status: 'running' | 'done' | 'error';
+  title: string;
+  detail?: string;
+  thoughtText?: string;
+  searchQuery?: string;
+  provider?: string;
+  sources?: Array<{ title: string; url: string; domain: string }>;
+  targetAgent?: string;
+  wordCount?: number;
+  citationCount?: number;
+  durationMs?: number;
+}
+
+export interface ChatPaneProps {
+  session: CouncilSession | null;
+  isDraftNewChat: boolean;
+  summaries: CouncilSummary[];
+  models: ModelCatalogEntry[];
+  totalModelCount?: number;
+  selectedModel: string;
+  selectedThinking: ThinkingLevelOption;
+  selectedProvider: ProviderRoutingMode;
+  researchMode: ResearchMode;
+  submitting: boolean;
+  onChangeModel: (model: string) => void;
+  onChangeThinking: (level: ThinkingLevelOption) => void;
+  onChangeProvider: (provider: ProviderRoutingMode) => void;
+  onChangeResearchMode: (mode: ResearchMode) => void;
+  onSelectSession: (id: string) => void;
+  onRenameSession?: (id: string, title: string) => Promise<void>;
+  onDeleteSession?: (id: string) => Promise<void>;
+  onStartNewChat: () => void;
+  onSendPrompt: (prompt: string) => Promise<void>;
+  onStopRun: () => Promise<void>;
+  onEditMessage: (messageId: string, prompt: string) => Promise<void>;
+  onRetryMessage: (messageId: string) => Promise<void>;
+  onOpenReport: () => void;
+  onOpenOverview?: () => void;
+  onOpenSubAgentChat?: (agentName: string) => void;
+  onOpenBoard: () => void;
+  onOpenModelSettings: () => void;
+  vaultDocumentCount?: number;
+  vaultUploading?: boolean;
+  onUploadVaultFiles?: (files: File[]) => Promise<void>;
+  onOpenVault?: () => void;
+  scopedDocIds?: string[];
+  onScopedDocIdsChange?: (ids: string[]) => void;
+  onClearScopedDocs?: () => void;
+  documents?: LibraryDocument[];
+  collections?: LibraryCollection[];
+  onOpenDocument?: (doc: LibraryDocument) => void;
+  onQuickImportIdentifier?: (identifier: string) => Promise<void>;
+  hideSessionDrawer?: boolean;
+  onOpenImportModal?: () => void;
+  onRunCitationAudit?: () => Promise<void> | void;
+  onExportReport?: () => void;
+  onDeleteCurrentSession?: () => Promise<void> | void;
+  onOpenShortcuts?: () => void;
+  onInvokeSkill?: (skill: ResearchSkill) => void;
+  researchSkills?: Array<ResearchSkill | ChatPaneSkillInput>;
+  quotedExcerpt?: QuotedExcerpt | null;
+  onClearQuotedExcerpt?: () => void;
+  onInsertIntoManuscript?: (payload: ChatManuscriptActionPayload) => void;
+  onProposeManuscriptPatch?: (payload: ChatManuscriptActionPayload) => void;
+}

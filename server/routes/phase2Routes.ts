@@ -4,8 +4,10 @@ import type {
   CustomStormPersona,
   EvidenceRecord,
   ExtractionMatrixCell,
+  ExtractionMatrixColumn,
   PrismaDecision,
 } from '../../src/council/types';
+import { DEFAULT_MATRIX_COLUMNS } from '../../src/council/scholarlyExport';
 import {
   callCouncilStructuredModel,
   enrichSessionEpistemicMetadata,
@@ -21,6 +23,7 @@ import {
 import {
   deleteMatrixColumn,
   editMatrixCell,
+  extractColumnsForSinglePaper,
   overridePrismaDecision,
   proposeStormCritiquePatchWithLLM,
   reextractMatrixSliceWithLLM,
@@ -28,6 +31,34 @@ import {
   runPrismaScreeningWithLLM,
   updateStormBlindSpotStatus,
 } from '../scholarlyPipeline';
+import {
+  getExtractionQueueStore,
+  type ExtractionQueueCellStatus,
+  type PaperColumnExtractionOutput,
+} from '../extractionQueue';
+import {
+  createInitialPrisma2020State,
+  deduplicatePrismaRecords,
+  detectPrismaConflicts,
+  isValidExclusionReasonCode,
+  recordPrismaStageDecision,
+  type Prisma2020State,
+  type PrismaExclusionReasonCode,
+  type PrismaStage,
+} from '../prismaEngine';
+import {
+  rankActiveLearningCandidates,
+  type ActiveLearningLabel,
+} from '../activeLearningScreener';
+import {
+  evaluateRiskOfBias,
+  isValidRiskOfBiasTool,
+  listRiskOfBiasTemplates,
+  summarizeRiskOfBias,
+  type RiskOfBiasAssessment,
+  type RiskOfBiasDomainInput,
+  type RiskOfBiasTool,
+} from '../riskOfBias';
 import {
   getReportRevisionById,
   listReportRevisions,
@@ -38,6 +69,56 @@ import { executeResearchSearch } from '../researchMesh';
 
 export function createPhase2Router(): express.Router {
   const router = express.Router();
+  const prisma2020ByCouncil = new Map<string, Prisma2020State>();
+  const robByCouncil = new Map<string, Map<string, RiskOfBiasAssessment>>();
+
+  function getOrInitPrisma2020State(session: NonNullable<ReturnType<typeof getCouncilSession>>): Prisma2020State {
+    const existing = prisma2020ByCouncil.get(session.id);
+    if (existing && existing.deduplication.identifiedCount === session.evidence.length) {
+      return existing;
+    }
+    const fresh = createInitialPrisma2020State(session.evidence, session.prismaScreening);
+    prisma2020ByCouncil.set(session.id, fresh);
+    return fresh;
+  }
+
+  function launchBackgroundExtractionJob(
+    session: NonNullable<ReturnType<typeof getCouncilSession>>,
+    jobId: string,
+    concurrency?: number,
+  ): void {
+    const store = getExtractionQueueStore();
+    void store
+      .runJob({
+        jobId,
+        evidence: session.evidence,
+        concurrency,
+        extractor: async ({ evidence, columns, model, signal }) => {
+          const out = await extractColumnsForSinglePaper({
+            topic: session.title,
+            evidence,
+            columns,
+            model,
+            signal,
+            callModel: (p) => callCouncilStructuredModel(session, p, 'extractor', 'matrix_queue'),
+            maxRetries: 0,
+            throwOnError: true,
+          });
+          return out as Record<string, PaperColumnExtractionOutput>;
+        },
+      })
+      .then(() => {
+        const built = store.buildMatrixFromJob(
+          jobId,
+          session.evidence.map((e) => e.id),
+        );
+        if (built) {
+          session.extractionMatrix = built;
+          persistAndBroadcastSession(session, true);
+        }
+      })
+      .catch(() => undefined);
+  }
 
   // -------------------------------------------------------------------------
   // 1. Epistemic Rigor Routes (Tiering, Retraction/Crossmark, Stance, NLI Audit)
@@ -546,6 +627,375 @@ export function createPhase2Router(): express.Router {
         error: err instanceof Error ? err.message : 'Inline copilot assist failed.',
       });
     }
+  });
+
+  router.post('/api/councils/:id/extraction-jobs', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const rawCols = Array.isArray(req.body?.columns)
+      ? (req.body.columns as ExtractionMatrixColumn[])
+      : session.extractionMatrix?.columns ?? [...DEFAULT_MATRIX_COLUMNS];
+    const evidenceIds = Array.isArray(req.body?.evidenceIds)
+      ? new Set(req.body.evidenceIds.map((x: unknown) => String(x).trim()).filter(Boolean))
+      : null;
+    const activeEvidence = session.evidence.filter(
+      (e) => !e.isRetracted && !e.tierBlocked && (!evidenceIds || evidenceIds.has(e.id)),
+    );
+    if (activeEvidence.length === 0) {
+      res.status(400).json({ error: 'No eligible evidence records to extract.' });
+      return;
+    }
+    const model = req.body?.model ? String(req.body.model).trim() : session.defaultModel;
+    const concurrency =
+      typeof req.body?.concurrency === 'number' ? req.body.concurrency : undefined;
+    const maxRetries = typeof req.body?.maxRetries === 'number' ? req.body.maxRetries : undefined;
+    const store = getExtractionQueueStore();
+    const job = store.createJob({
+      councilId: session.id,
+      evidence: activeEvidence,
+      columns: rawCols,
+      existingMatrix: session.extractionMatrix,
+      model,
+      concurrency,
+      maxRetries,
+    });
+    if (req.body?.autoStart !== false) {
+      launchBackgroundExtractionJob(session, job.id, concurrency);
+    }
+    res.status(201).json({ job: store.getJobStatus(job.id) ?? job });
+  });
+
+  router.get('/api/councils/:id/extraction-jobs', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const jobs = getExtractionQueueStore().listJobsForCouncil(session.id);
+    res.json({ jobs });
+  });
+
+  router.get('/api/councils/:id/extraction-jobs/:jobId', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const store = getExtractionQueueStore();
+    const job = store.getJobStatus(req.params.jobId);
+    if (!job || job.councilId !== session.id) {
+      res.status(404).json({ error: 'Extraction job not found.' });
+      return;
+    }
+    const includeCells = req.query.includeCells === 'true';
+    const rawStatus = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+    const statusFilter =
+      rawStatus === 'pending' ||
+      rawStatus === 'running' ||
+      rawStatus === 'completed' ||
+      rawStatus === 'extraction_failed'
+        ? (rawStatus as ExtractionQueueCellStatus)
+        : undefined;
+    const cells = includeCells ? store.getJobCells(job.id, statusFilter) : undefined;
+    const matrix =
+      req.query.includeMatrix === 'true'
+        ? store.buildMatrixFromJob(
+            job.id,
+            session.evidence.map((e) => e.id),
+          ) ?? undefined
+        : undefined;
+    res.json({ job, ...(cells ? { cells } : {}), ...(matrix ? { matrix } : {}) });
+  });
+
+  router.post('/api/councils/:id/extraction-jobs/:jobId/pause', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const store = getExtractionQueueStore();
+    const existing = store.getJobStatus(req.params.jobId);
+    if (!existing || existing.councilId !== session.id) {
+      res.status(404).json({ error: 'Extraction job not found.' });
+      return;
+    }
+    const job = store.pauseJob(req.params.jobId);
+    res.json({ job });
+  });
+
+  router.post('/api/councils/:id/extraction-jobs/:jobId/resume', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const store = getExtractionQueueStore();
+    const existing = store.getJobStatus(req.params.jobId);
+    if (!existing || existing.councilId !== session.id) {
+      res.status(404).json({ error: 'Extraction job not found.' });
+      return;
+    }
+    const concurrency =
+      typeof req.body?.concurrency === 'number' ? req.body.concurrency : undefined;
+    store.recoverStaleRunningCells(existing.id);
+    store.setJobState(existing.id, 'queued', null);
+    launchBackgroundExtractionJob(session, existing.id, concurrency);
+    res.json({ job: store.getJobStatus(existing.id) ?? existing });
+  });
+
+  router.post('/api/councils/:id/extraction-jobs/:jobId/cancel', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const store = getExtractionQueueStore();
+    const existing = store.getJobStatus(req.params.jobId);
+    if (!existing || existing.councilId !== session.id) {
+      res.status(404).json({ error: 'Extraction job not found.' });
+      return;
+    }
+    const job = store.cancelJob(req.params.jobId);
+    res.json({ job });
+  });
+
+  router.post('/api/councils/:id/extraction-jobs/:jobId/retry-failed', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const store = getExtractionQueueStore();
+    const existing = store.getJobStatus(req.params.jobId);
+    if (!existing || existing.councilId !== session.id) {
+      res.status(404).json({ error: 'Extraction job not found.' });
+      return;
+    }
+    const evidenceId = req.body?.evidenceId ? String(req.body.evidenceId).trim() : undefined;
+    const columnId = req.body?.columnId ? String(req.body.columnId).trim() : undefined;
+    const retriedCount = store.resetFailedCellsForRetry(existing.id, { evidenceId, columnId });
+    const concurrency =
+      typeof req.body?.concurrency === 'number' ? req.body.concurrency : undefined;
+    if (retriedCount > 0 && req.body?.autoStart !== false) {
+      launchBackgroundExtractionJob(session, existing.id, concurrency);
+    }
+    res.json({ job: store.getJobStatus(existing.id) ?? existing, retriedCount });
+  });
+
+  router.post('/api/councils/:id/prisma/deduplicate', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const deduplication = deduplicatePrismaRecords(session.evidence);
+    const prev = prisma2020ByCouncil.get(session.id);
+    const nextState = prev
+      ? {
+          ...prev,
+          deduplication,
+          updatedAt: new Date().toISOString(),
+        }
+      : createInitialPrisma2020State(session.evidence, session.prismaScreening);
+    prisma2020ByCouncil.set(session.id, nextState);
+    res.json({ deduplication: nextState.deduplication, counts: nextState.counts });
+  });
+
+  router.post('/api/councils/:id/prisma/stage-decision', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const evidenceId = String(req.body?.evidenceId ?? '').trim();
+    const rawStage = String(req.body?.stage ?? 'title_abstract').trim().toLowerCase();
+    const rawDecision = String(req.body?.decision ?? '').trim().toLowerCase();
+    if (!evidenceId || (rawStage !== 'title_abstract' && rawStage !== 'full_text')) {
+      res.status(400).json({ error: 'evidenceId and stage (title_abstract | full_text) are required.' });
+      return;
+    }
+    if (
+      rawDecision !== 'include' &&
+      rawDecision !== 'exclude' &&
+      rawDecision !== 'maybe' &&
+      rawDecision !== 'unscreened'
+    ) {
+      res.status(400).json({ error: 'decision must be include | exclude | maybe | unscreened.' });
+      return;
+    }
+    const reviewerId = req.body?.reviewerId ? String(req.body.reviewerId).trim() : 'human';
+    const rawCode = req.body?.exclusionReasonCode
+      ? String(req.body.exclusionReasonCode).trim()
+      : undefined;
+    const exclusionReasonCode: PrismaExclusionReasonCode | undefined =
+      rawCode && isValidExclusionReasonCode(rawCode) ? rawCode : undefined;
+    const reason = req.body?.reason !== undefined ? String(req.body.reason) : undefined;
+
+    const current = getOrInitPrisma2020State(session);
+    const updated = recordPrismaStageDecision(current, {
+      evidenceId,
+      stage: rawStage as PrismaStage,
+      decision: rawDecision as PrismaDecision,
+      reviewerId,
+      exclusionReasonCode,
+      reason,
+    });
+    prisma2020ByCouncil.set(session.id, updated);
+
+    if (reviewerId === 'human') {
+      session.prismaScreening = overridePrismaDecision(session.prismaScreening, session.evidence, {
+        evidenceId,
+        decision: rawDecision as PrismaDecision,
+        reason,
+      });
+      persistAndBroadcastSession(session, true);
+    }
+
+    const conflicts = detectPrismaConflicts(updated, {
+      stage: rawStage as PrismaStage,
+      reviewerA: 'human',
+      reviewerB: 'model',
+    });
+    res.json({ state: updated, counts: updated.counts, conflicts });
+  });
+
+  router.get('/api/councils/:id/prisma/conflicts', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const state = getOrInitPrisma2020State(session);
+    const stageRaw = String(req.query.stage ?? 'title_abstract').trim().toLowerCase();
+    const stage: PrismaStage = stageRaw === 'full_text' ? 'full_text' : 'title_abstract';
+    const reviewerA = String(req.query.reviewerA ?? 'human').trim() || 'human';
+    const reviewerB = String(req.query.reviewerB ?? 'model').trim() || 'model';
+    const conflicts = detectPrismaConflicts(state, { stage, reviewerA, reviewerB });
+    res.json({ conflicts });
+  });
+
+  router.get('/api/councils/:id/prisma/counts', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const state = getOrInitPrisma2020State(session);
+    res.json({ counts: state.counts, deduplication: state.deduplication, state });
+  });
+
+  router.post('/api/councils/:id/prisma/active-learning/rank', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    let labels: ActiveLearningLabel[] = [];
+    if (Array.isArray(req.body?.labels)) {
+      labels = req.body.labels
+        .filter(
+          (item: Record<string, unknown>) =>
+            typeof item?.evidenceId === 'string' &&
+            (item?.label === 'include' || item?.label === 'exclude'),
+        )
+        .map((item: Record<string, unknown>) => ({
+          evidenceId: String(item.evidenceId),
+          label: item.label as 'include' | 'exclude',
+          labeledAt: typeof item.labeledAt === 'string' ? item.labeledAt : undefined,
+        }));
+    } else {
+      const state = getOrInitPrisma2020State(session);
+      for (const id of state.deduplication.canonicalIds) {
+        const rec = state.records[id];
+        if (!rec) continue;
+        if (rec.titleAbstract.decision === 'include' || rec.titleAbstract.decision === 'exclude') {
+          labels.push({
+            evidenceId: id,
+            label: rec.titleAbstract.decision,
+            labeledAt: rec.titleAbstract.updatedAt,
+          });
+        }
+      }
+    }
+
+    const embeddings =
+      req.body?.embeddings && typeof req.body.embeddings === 'object'
+        ? (req.body.embeddings as Record<string, number[]>)
+        : undefined;
+    const targetRecall =
+      typeof req.body?.targetRecall === 'number' ? req.body.targetRecall : undefined;
+    const consecutiveIrrelevantThreshold =
+      typeof req.body?.consecutiveIrrelevantThreshold === 'number'
+        ? req.body.consecutiveIrrelevantThreshold
+        : undefined;
+
+    const ranking = rankActiveLearningCandidates({
+      evidence: session.evidence,
+      labels,
+      embeddings,
+      targetRecall,
+      consecutiveIrrelevantThreshold,
+    });
+    res.json({ ranking });
+  });
+
+  router.get('/api/councils/:id/rob/templates', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    res.json({ templates: listRiskOfBiasTemplates() });
+  });
+
+  router.get('/api/councils/:id/rob', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const rawTool = String(req.query.tool ?? 'rob2').trim();
+    const tool: RiskOfBiasTool = isValidRiskOfBiasTool(rawTool) ? rawTool : 'rob2';
+    const store = robByCouncil.get(session.id) ?? new Map<string, RiskOfBiasAssessment>();
+    const assessments = Array.from(store.values()).filter((a) => a.tool === tool);
+    const summary = summarizeRiskOfBias(assessments, tool);
+    res.json({ assessments, summary });
+  });
+
+  router.put('/api/councils/:id/rob/:evidenceId', (req, res) => {
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const rawTool = String(req.body?.tool ?? 'rob2').trim();
+    if (!isValidRiskOfBiasTool(rawTool)) {
+      res.status(400).json({ error: 'tool must be rob2 | robins_i | nos_cohort | nos_case_control.' });
+      return;
+    }
+    const domains =
+      req.body?.domains && typeof req.body.domains === 'object'
+        ? (req.body.domains as Record<string, RiskOfBiasDomainInput>)
+        : {};
+    const assessment = evaluateRiskOfBias({
+      evidenceId: req.params.evidenceId,
+      tool: rawTool,
+      domains,
+      notes: req.body?.notes !== undefined ? String(req.body.notes) : undefined,
+      assessor: req.body?.assessor !== undefined ? String(req.body.assessor) : undefined,
+    });
+    let store = robByCouncil.get(session.id);
+    if (!store) {
+      store = new Map<string, RiskOfBiasAssessment>();
+      robByCouncil.set(session.id, store);
+    }
+    store.set(`${rawTool}::${assessment.evidenceId}`, assessment);
+    const allForTool = Array.from(store.values()).filter((a) => a.tool === rawTool);
+    const summary = summarizeRiskOfBias(allForTool, rawTool);
+    res.json({ assessment, summary });
   });
 
   return router;

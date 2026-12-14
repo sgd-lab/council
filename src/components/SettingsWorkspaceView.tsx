@@ -37,6 +37,7 @@ import {
   type ResearchSkillCategory,
 } from '../council/researchSkills';
 import { COUNCIL_THEMES, type CouncilTheme } from '../design/theme';
+import { SETTINGS_SHORTCUTS, formatShortcutKeys } from '../design/keyboard';
 import type { SettingsSectionId } from './WorkspaceTabBar';
 
 const ProvidersView = lazy(() =>
@@ -89,19 +90,6 @@ export interface SettingsWorkspaceViewProps {
   onOpenImportModal: () => void;
   onOpenLibrary: () => void;
 }
-
-const SHORTCUTS: Array<{ keys: string; label: string }> = [
-  { keys: '⌘K / Ctrl+K', label: 'Open Command Palette & Search' },
-  { keys: 'Ctrl+T', label: 'Open new Home tab' },
-  { keys: 'Ctrl+W', label: 'Close active tab' },
-  { keys: '1', label: 'Studio Manuscript view' },
-  { keys: '2', label: 'Evidence Extraction Matrix' },
-  { keys: '3', label: 'Peer Review Roundtable' },
-  { keys: '4', label: 'Global Library & PDF Reader' },
-  { keys: '5', label: 'Council Trace & Cost Telemetry' },
-  { keys: '/', label: 'Focus search inside workspace' },
-  { keys: 'Esc', label: 'Close modal, drawer, or reading mode' },
-];
 
 function formatNumber(n?: number | null): string {
   if (!Number.isFinite(n ?? NaN) || !n) return '0';
@@ -378,13 +366,13 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                 <h2 className="text-[14px] font-semibold text-ink">Keyboard Shortcuts</h2>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {SHORTCUTS.map((s) => (
+                {SETTINGS_SHORTCUTS.map((s) => (
                   <div
-                    key={s.keys}
+                    key={s.id}
                     className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-desk/60 border border-hairline/70"
                   >
                     <span className="text-[12.5px] text-ink-secondary">{s.label}</span>
-                    <kbd className="kbd-keycap shrink-0">{s.keys}</kbd>
+                    <kbd className="kbd-keycap shrink-0">{formatShortcutKeys(s.keys)}</kbd>
                   </div>
                 ))}
               </div>

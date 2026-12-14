@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "Council Web Clipper",
+  "version": "0.3.0",
+  "description": "Clip scholarly articles, authenticated PDFs, and highlights into your local Council Research Studio library.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:3000/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Council Web Clipper"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

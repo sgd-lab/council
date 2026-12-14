@@ -13,6 +13,7 @@ import {
   runPrismaScreeningWithLLM,
   runStormPeerReviewWithLLM,
   updateStormBlindSpotStatus,
+  type AuditedExtractionMatrixCell,
   type StructuredModelCaller,
 } from './scholarlyPipeline';
 
@@ -272,5 +273,203 @@ describe('scholarlyPipeline — Closed-Loop Multi-Model STORM', () => {
     assert.ok(patch.originalText.includes('450 Wh/kg'));
     assert.ok(patch.proposedText.includes('unverified'));
     assert.deepEqual(patch.citationsUsed, ['ev-1']);
+  });
+
+  it('produces 0 fake Not reported matrix cells on forced 429 and 500 API errors', async () => {
+    const evidence = [
+      makeEv({ id: 'ev-1', fullTextExcerpt: 'Study A reported 480 Wh/kg.' }),
+      makeEv({ id: 'ev-2', fullTextExcerpt: 'Study B reported 510 Wh/kg.' }),
+    ];
+    const columns: ExtractionMatrixColumn[] = [
+      { id: 'energy_density', label: 'Energy Density', description: 'Wh/kg' },
+      { id: 'cycle_life', label: 'Cycle Life', description: 'Cycles' },
+    ];
+
+    let attempt = 0;
+    const failingCaller: StructuredModelCaller = async () => {
+      attempt += 1;
+      throw new Error(attempt === 1 ? 'HTTP 429 Too Many Requests' : 'HTTP 500 Internal Server Error');
+    };
+
+    const matrix = await extractEvidenceMatrixWithLLM({
+      topic: 'Solid-State Batteries',
+      evidence,
+      columns,
+      model: 'test-model',
+      callModel: failingCaller,
+    });
+
+    assert.equal(matrix.rows.length, 2);
+    for (const row of matrix.rows) {
+      for (const col of columns) {
+        const cell = row.cells[col.id] as AuditedExtractionMatrixCell;
+        assert.equal(cell.status, 'extraction_failed');
+        assert.notEqual(cell.value, 'Not reported');
+        assert.equal(cell.value, '');
+        assert.match(cell.error ?? '', /HTTP (429|500)/);
+      }
+    }
+  });
+
+  it('produces 0 fabricated STORM critiques or fake consensus on forced 429 and 500 errors', async () => {
+    const evidence = [makeEv({ id: 'ev-1', rawSnippet: 'Prototype reached 450 Wh/kg.' })];
+
+    let callIdx = 0;
+    const allFailCaller: StructuredModelCaller = async () => {
+      callIdx += 1;
+      throw new Error(callIdx % 2 === 1 ? 'HTTP 429 rate limit exceeded' : 'HTTP 500 upstream failure');
+    };
+
+    const allFailed = await runStormPeerReviewWithLLM({
+      topic: 'Solid-State Batteries',
+      mainThesis: 'Commercial cells will reach 450 Wh/kg.',
+      branches: [{ topic: 'Chemistry', subtopics: ['Sulfide'] }],
+      evidence,
+      personaModels: ['model-a', 'model-b', 'model-c'],
+      synthesisModel: 'synth-model',
+      callModel: allFailCaller,
+    });
+
+    assert.equal(allFailed.status, 'failed');
+    assert.equal(allFailed.personas.length, 0);
+    assert.equal(allFailed.consensusPoints.length, 0);
+    assert.equal(allFailed.blindSpots.length, 0);
+    assert.equal(allFailed.unresolvedTensions.length, 0);
+    assert.equal(allFailed.failedPersonas?.length, 3);
+    assert.match(allFailed.error ?? '', /HTTP (429|500)/);
+
+    const synthFailCaller: StructuredModelCaller = async (params) => {
+      if (params.systemInstruction.includes('Peer-Review Panel Chair')) {
+        throw new Error('HTTP 500 synthesis unavailable');
+      }
+      return {
+        text: JSON.stringify({
+          coreThesisChallenge: 'Real critique from persona.',
+          keyCritiques: [{ point: 'Small sample size', severity: 'high', citedEvidenceIds: ['ev-1'] }],
+          probingQuestions: ['What is the sample size?'],
+          recommendedQueries: ['solid state battery sample size benchmark'],
+        }),
+        usedModel: params.model,
+        durationMs: 5,
+      };
+    };
+
+    const synthFailed = await runStormPeerReviewWithLLM({
+      topic: 'Solid-State Batteries',
+      mainThesis: 'Commercial cells will reach 450 Wh/kg.',
+      branches: [{ topic: 'Chemistry', subtopics: ['Sulfide'] }],
+      evidence,
+      personaModels: ['model-a'],
+      synthesisModel: 'synth-model',
+      callModel: synthFailCaller,
+    });
+
+    assert.equal(synthFailed.status, 'failed');
+    assert.equal(synthFailed.consensusPoints.length, 0);
+    assert.equal(synthFailed.blindSpots.length, 0);
+    assert.match(synthFailed.error ?? '', /Synthesis failed: HTTP 500/);
+  });
+
+  it('extracts >20 papers without any 20-paper truncation cap', async () => {
+    const evidence = Array.from({ length: 35 }, (_, idx) =>
+      makeEv({
+        id: `ev-${idx + 1}`,
+        title: `Study ${idx + 1}`,
+        fullTextExcerpt: `Study ${idx + 1} achieved ${300 + idx} Wh/kg.`,
+      }),
+    );
+    const columns: ExtractionMatrixColumn[] = [
+      { id: 'energy_density', label: 'Energy Density', description: 'Wh/kg' },
+    ];
+    const mockCaller: StructuredModelCaller = async (params) => {
+      const m = params.contents.match(/\[(ev-\d+)\]/);
+      const evId = m ? m[1] : 'ev-0';
+      return {
+        text: JSON.stringify({
+          cells: [{ columnId: 'energy_density', value: `val-${evId}`, quote: `Study ${evId}`, confidence: 'high' }],
+        }),
+        usedModel: 'test-model',
+        durationMs: 1,
+      };
+    };
+
+    const matrix = await extractEvidenceMatrixWithLLM({
+      topic: 'Solid-State Batteries',
+      evidence,
+      columns,
+      model: 'test-model',
+      concurrency: 6,
+      callModel: mockCaller,
+    });
+
+    assert.equal(matrix.rows.length, 35);
+    assert.ok(matrix.rows.some((r) => r.evidenceId === 'ev-35' && r.cells.energy_density.value === 'val-ev-35'));
+  });
+
+  it('binds STORM 2.0 personas to CONSORT/STROBE/PRISMA/NEURIPS_REPRODUCIBILITY and preserves manuscriptParagraphRef and counterEvidenceChunkRef anchors', async () => {
+    const seenSystems: string[] = [];
+    const mockCaller: StructuredModelCaller = async (params) => {
+      seenSystems.push(params.systemInstruction);
+      if (params.systemInstruction.includes('Peer-Review Panel Chair')) {
+        return {
+          text: JSON.stringify({
+            consensusPoints: ['Allocation concealment needs audit.'],
+            unresolvedTensions: [],
+            blindSpots: [],
+            targetedFollowUpQueries: ['consort allocation concealment'],
+          }),
+          usedModel: params.model,
+          durationMs: 2,
+        };
+      }
+      return {
+        text: JSON.stringify({
+          coreThesisChallenge: 'Primary endpoint lacks intention-to-treat denominator.',
+          keyCritiques: [
+            {
+              point: 'Missing ITT denominator in Paragraph 2 contradicts trial appendix.',
+              severity: 'high',
+              citedEvidenceIds: ['ev-1'],
+              manuscriptParagraphRef: 'P2',
+              counterEvidenceChunkRef: 'ev-1#c1',
+              checklistItem: 'CONSORT-16 Intention-to-treat denominator & attrition',
+            },
+          ],
+          probingQuestions: ['What was the dropout rate per arm?'],
+          recommendedQueries: ['intention to treat attrition phase 3'],
+        }),
+        usedModel: params.model,
+        durationMs: 2,
+      };
+    };
+
+    const storm = await runStormPeerReviewWithLLM({
+      topic: 'Phase III Clinical Trial of Gene Therapy',
+      mainThesis: 'Therapy improves survival by 40%.',
+      branches: [{ topic: 'Clinical', subtopics: ['Phase III'] }],
+      reportExcerpt: 'First paragraph introduces the clinical trial background and motivation.\n\nSecond paragraph claims a 40% survival improvement without reporting attrition.',
+      evidence: [makeEv({ id: 'ev-1', rawSnippet: 'Appendix reports 28% attrition in treatment arm.' })],
+      personaModels: ['model-a'],
+      synthesisModel: 'synth-model',
+      reportingStandards: ['CONSORT', 'STROBE', 'PRISMA', 'NEURIPS_REPRODUCIBILITY'],
+      callModel: mockCaller,
+    });
+
+    assert.equal(storm.status, 'completed');
+    assert.ok(storm.reportingStandardsApplied?.includes('CONSORT'));
+    assert.ok(seenSystems.some((s) => s.includes('CONSORT')));
+    assert.ok(storm.personas.length >= 3);
+    for (const p of storm.personas) {
+      assert.ok(
+        p.reportingStandard === 'CONSORT' ||
+          p.reportingStandard === 'STROBE' ||
+          p.reportingStandard === 'PRISMA' ||
+          p.reportingStandard === 'NEURIPS_REPRODUCIBILITY',
+      );
+      for (const c of p.keyCritiques) {
+        assert.equal(c.manuscriptParagraphRef, 'P2');
+        assert.equal(c.counterEvidenceChunkRef, 'ev-1#c1');
+      }
+    }
   });
 });

@@ -12,6 +12,7 @@ import {
   buildPrismaFlowSpec,
   parseVisualArtifactSpec,
   repairVisualSpecLocally,
+  VISUAL_KINDS,
 } from './schemas';
 import {
   CORE_VISUAL_KINDS,
@@ -41,7 +42,9 @@ describe('safeMath zero-eval parser', () => {
 });
 
 describe('VisualArtifactSpec Zod validation & security guards', () => {
-  it('validates all 7 engine specs cleanly', () => {
+  it('validates active publication engine specs and rejects removed engines', () => {
+    assert.deepEqual([...VISUAL_KINDS], ['reactflow', 'markmap', 'echarts', 'plotly']);
+
     const reactflow = parseVisualArtifactSpec({
       kind: 'reactflow',
       title: 'Grid Bottleneck to SMR Bridge',
@@ -75,22 +78,6 @@ describe('VisualArtifactSpec Zod validation & security guards', () => {
     });
     assert.ok(echarts.spec && echarts.spec.kind === 'echarts');
 
-    const mafs = parseVisualArtifactSpec({
-      kind: 'mafs',
-      title: 'Damped Cooling Oscillation Model',
-      sliders: [{ id: 'k', label: 'Damping', min: 0.1, max: 2, initial: 0.4 }],
-      functions: [{ expr: 'exp(-k * x) * cos(2 * x)', label: 'T(x)' }],
-      vectors: [{ tip: [2, 1.5], label: 'Gradient', draggable: true }],
-    });
-    assert.ok(mafs.spec && mafs.spec.kind === 'mafs');
-
-    const fnPlot = parseVisualArtifactSpec({
-      kind: 'function_plot',
-      title: 'Marginal Cooling Load Derivative',
-      data: [{ fn: 'x^2 - 2*x', derivative: { fn: '2*x - 2' } }],
-    });
-    assert.ok(fnPlot.spec && fnPlot.spec.kind === 'function_plot');
-
     const plotly = parseVisualArtifactSpec({
       kind: 'plotly',
       title: 'Regional Queue Wait Distribution',
@@ -100,18 +87,26 @@ describe('VisualArtifactSpec Zod validation & security guards', () => {
     });
     assert.ok(plotly.spec && plotly.spec.kind === 'plotly');
 
-    const r3f = parseVisualArtifactSpec({
+    const removedMafs = parseVisualArtifactSpec({
+      kind: 'mafs',
+      title: 'Damped Cooling Oscillation Model',
+      functions: [{ expr: 'cos(x)' }],
+    });
+    assert.equal(removedMafs.spec, null);
+
+    const removedFnPlot = parseVisualArtifactSpec({
+      kind: 'function_plot',
+      title: 'Marginal Cooling Load Derivative',
+      data: [{ fn: 'x^2' }],
+    });
+    assert.equal(removedFnPlot.spec, null);
+
+    const removedR3f = parseVisualArtifactSpec({
       kind: 'r3f',
       title: '3D Reactor Core Fuel Assembly Geometry',
-      sceneType: 'lattice',
-      nodes: [
-        { id: 'c1', label: 'Core Center', position: [0, 0, 0], shape: 'cylinder' },
-        { id: 'c2', label: 'Moderator Ring', position: [1.5, 0, 0], shape: 'torus' },
-      ],
-      links: [{ from: 'c1', to: 'c2' }],
-      surfaceExpr: '0.3 * sin(x) * cos(z)',
+      nodes: [{ id: 'c1', label: 'Core Center', position: [0, 0, 0] }],
     });
-    assert.ok(r3f.spec && r3f.spec.kind === 'r3f');
+    assert.equal(removedR3f.spec, null);
   });
 
   it('blocks JS callbacks, script injection, and placeholder slop', () => {
@@ -237,28 +232,26 @@ describe('Legacy adapters, fallback layout, planner prompt, and Markdown sanitiz
     assert.ok(res.markdown.includes('Global Data-Center Demand'));
   });
 
-  it('includes both Stage 1 anti-noise budget and Stage 2 engine matrix in planner prompt', () => {
+  it('includes both Stage 1 anti-noise budget and Stage 2 core engine matrix without removed engines', () => {
     const prompt = buildVisualPlannerPrompt();
     assert.ok(prompt.includes('STAGE 1'));
     assert.ok(prompt.includes('STAGE 2'));
     assert.ok(prompt.includes('reactflow'));
     assert.ok(prompt.includes('markmap'));
     assert.ok(prompt.includes('echarts'));
-    assert.ok(prompt.includes('mafs'));
-    assert.ok(prompt.includes('function_plot'));
     assert.ok(prompt.includes('plotly'));
-    assert.ok(prompt.includes('r3f'));
+    assert.ok(!prompt.includes('"kind": "mafs"'));
+    assert.ok(!prompt.includes('"kind": "function_plot"'));
+    assert.ok(!prompt.includes('"kind": "r3f"'));
   });
 
-  it('gates heavy optional engines (plotly, r3f) and generates a valid data-bound PRISMA 2020 flow spec', () => {
+  it('gates optional heavy plotly engine and generates a valid data-bound PRISMA 2020 flow spec', () => {
     assert.equal(isOptionalHeavyEngine('plotly'), true);
-    assert.equal(isOptionalHeavyEngine('r3f'), true);
     assert.equal(isOptionalHeavyEngine('echarts'), false);
     assert.equal(isOptionalHeavyEngine('reactflow'), false);
     assert.equal(isOptionalHeavyEngine('markmap'), false);
-    assert.deepEqual([...OPTIONAL_HEAVY_VISUAL_KINDS], ['plotly', 'r3f']);
-    assert.ok(CORE_VISUAL_KINDS.includes('echarts'));
-    assert.ok(!CORE_VISUAL_KINDS.includes('plotly'));
+    assert.deepEqual([...OPTIONAL_HEAVY_VISUAL_KINDS], ['plotly']);
+    assert.deepEqual([...CORE_VISUAL_KINDS], ['echarts', 'reactflow', 'markmap']);
 
     const prismaSpec = buildPrismaFlowSpec(
       {
@@ -277,7 +270,7 @@ describe('Legacy adapters, fallback layout, planner prompt, and Markdown sanitiz
     assert.ok(parsed.spec && parsed.spec.kind === 'reactflow');
     assert.equal(parsed.spec.direction, 'TB');
     assert.equal(parsed.spec.provenance?.status, 'data_bound');
-    assert.equal(parsed.spec.nodes.length, 6); // includes prisma-maybe node
+    assert.equal(parsed.spec.nodes.length, 6);
     assert.ok(parsed.spec.nodes.some((n) => n.id === 'prisma-included' && n.metric === 'n = 20'));
   });
 });

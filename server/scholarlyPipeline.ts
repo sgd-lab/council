@@ -13,6 +13,7 @@ import type {
   ResearchTopicBranch,
   StormBlindSpot,
   StormCritiquePatchProposal,
+  StormPersonaCritique,
   StormRoundtableData,
   ThinkingLevelOption,
 } from '../src/council/types';
@@ -27,6 +28,12 @@ import {
 } from '../src/council/stormRoundtable';
 import { normalizeDoi } from '../src/council/academicGraph';
 import { getLibraryDocumentDetail } from './libraryDb';
+import {
+  isTransientExtractionError,
+  type ExtractionJobStatus,
+  type ExtractionQueueStore,
+  type PaperColumnExtractionOutput,
+} from './extractionQueue';
 
 export interface StructuredModelCallParams {
   model: string;
@@ -49,6 +56,118 @@ export interface StructuredModelCallResult {
 export type StructuredModelCaller = (
   params: StructuredModelCallParams,
 ) => Promise<StructuredModelCallResult>;
+
+export type ExtractionCellStatus = 'extracted' | 'not_reported' | 'extraction_failed';
+
+export interface AuditedExtractionMatrixCell extends ExtractionMatrixCell {
+  status?: ExtractionCellStatus;
+  error?: string;
+}
+
+export type StormReportingStandard =
+  | 'CONSORT'
+  | 'STROBE'
+  | 'PRISMA'
+  | 'NEURIPS_REPRODUCIBILITY';
+
+export interface StormReportingStandardSpec {
+  id: StormReportingStandard;
+  title: string;
+  focus: string;
+  requiredChecks: string[];
+}
+
+export const STORM_REPORTING_STANDARDS: Record<
+  StormReportingStandard,
+  StormReportingStandardSpec
+> = {
+  CONSORT: {
+    id: 'CONSORT',
+    title: 'CONSORT 2010/2025 (Randomized Trials)',
+    focus: 'Randomization, allocation concealment, blinding, sample size power, intention-to-treat, and harms reporting.',
+    requiredChecks: [
+      'CONSORT-7a Sample size determination',
+      'CONSORT-8a Sequence generation & allocation concealment',
+      'CONSORT-12a Statistical methods & primary endpoints',
+      'CONSORT-16 Intention-to-treat denominator & attrition',
+      'CONSORT-19 Harms and adverse events',
+    ],
+  },
+  STROBE: {
+    id: 'STROBE',
+    title: 'STROBE (Observational Studies)',
+    focus: 'Cohort/case-control eligibility, confounder adjustment, selection bias, missing data handling, and sensitivity analyses.',
+    requiredChecks: [
+      'STROBE-6 Eligibility criteria & follow-up',
+      'STROBE-9 Bias mitigation strategies',
+      'STROBE-12 Confounding control & missing data',
+      'STROBE-16 Unadjusted vs adjusted estimates with 95% CIs',
+      'STROBE-19 Limitations & direction of potential bias',
+    ],
+  },
+  PRISMA: {
+    id: 'PRISMA',
+    title: 'PRISMA 2020 (Systematic Reviews & Meta-Analyses)',
+    focus: 'Search strategy reproducibility, deduplication, dual screening, risk-of-bias appraisal, heterogeneity, and publication bias.',
+    requiredChecks: [
+      'PRISMA-7 Full search strategies & databases',
+      'PRISMA-8 Selection process & dual-reviewer conflict resolution',
+      'PRISMA-11 Study risk of bias assessment',
+      'PRISMA-13 Synthesis methods & heterogeneity (I^2)',
+      'PRISMA-16 Study selection flow & exclusion reasons',
+    ],
+  },
+  NEURIPS_REPRODUCIBILITY: {
+    id: 'NEURIPS_REPRODUCIBILITY',
+    title: 'NeurIPS ML Reproducibility Checklist',
+    focus: 'Compute budgets, hyperparameter search, random seeds & error bars, dataset leakage, ablation completeness, and code/artifact availability.',
+    requiredChecks: [
+      'NEURIPS-1 Theoretical assumptions & proof limitations',
+      'NEURIPS-2 Dataset splits, leakage checks & licensing',
+      'NEURIPS-3 Hyperparameter tuning & compute budget',
+      'NEURIPS-4 Statistical significance, seeds & variance bars',
+      'NEURIPS-5 Code, weights & reproducible execution scripts',
+    ],
+  },
+};
+
+export interface Storm20CritiqueItem {
+  point: string;
+  severity: 'high' | 'medium' | 'low';
+  citedEvidenceIds: string[];
+  manuscriptParagraphRef: string;
+  counterEvidenceChunkRef: string;
+  reportingStandard?: StormReportingStandard;
+  checklistItem?: string;
+}
+
+export interface Storm20PersonaCritique extends StormPersonaCritique {
+  reportingStandard?: StormReportingStandard;
+  keyCritiques: Storm20CritiqueItem[];
+}
+
+export interface Storm20CustomPersona extends CustomStormPersona {
+  reportingStandard?: StormReportingStandard;
+}
+
+export type StormExecutionStatus = 'completed' | 'partial_failure' | 'failed';
+
+export interface StormFailedPersona {
+  id: string;
+  personaName: string;
+  disciplineLens: string;
+  model: string;
+  reportingStandard?: StormReportingStandard;
+  error: string;
+}
+
+export interface AuditedStormRoundtableData extends StormRoundtableData {
+  personas: Storm20PersonaCritique[];
+  reportingStandardsApplied?: StormReportingStandard[];
+  status?: StormExecutionStatus;
+  error?: string;
+  failedPersonas?: StormFailedPersona[];
+}
 
 interface ResolvedFullTextPassage {
   text: string;
@@ -255,10 +374,26 @@ async function runWithConcurrency<T, R>(
   return results;
 }
 
-/**
- * Per-paper full-text extraction for a set of columns.
- */
-async function extractColumnsForSinglePaper(params: {
+function waitBackoff(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('Aborted'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('Aborted'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export async function extractColumnsForSinglePaper(params: {
   topic: string;
   mainThesis?: string;
   evidence: EvidenceRecord;
@@ -266,26 +401,34 @@ async function extractColumnsForSinglePaper(params: {
   model: string;
   signal?: AbortSignal;
   callModel: StructuredModelCaller;
-}): Promise<Record<string, ExtractionMatrixCell>> {
+  maxRetries?: number;
+  baseBackoffMs?: number;
+  throwOnError?: boolean;
+}): Promise<Record<string, AuditedExtractionMatrixCell>> {
   const resolved = resolveFullTextForEvidence(params.evidence, params.columns, 12000);
   const columnsSpec = params.columns
     .map((c) => `- id="${c.id}" | Label: "${c.label}" | Extract: ${c.description}`)
     .join('\n');
 
-  try {
-    const res = await params.callModel({
-      model: params.model,
-      thinkingLevel: 'LOW',
-      maxOutputTokens: 2200,
-      signal: params.signal,
-      systemInstruction: `You are an Elicit-grade systematic review data extraction specialist.
+  const maxRetries = Math.max(0, Math.min(6, params.maxRetries ?? 2));
+  const baseBackoffMs = Math.max(0, params.baseBackoffMs ?? 40);
+  let attempt = 0;
+
+  while (true) {
+    try {
+      const res = await params.callModel({
+        model: params.model,
+        thinkingLevel: 'LOW',
+        maxOutputTokens: 2200,
+        signal: params.signal,
+        systemInstruction: `You are an Elicit-grade systematic review data extraction specialist.
 Extract concise, high-precision empirical values for ONE paper across the requested columns using the full source text provided.
 Rules:
 1. NEVER invent numbers, sample sizes, or metrics not explicitly present in the source text. If absent, set value="Not reported" and confidence="not_reported".
 2. Keep each cell value concise (5–28 words) with exact SI/financial units, sample sizes, and timeframes wherever stated.
 3. Provide a verbatim supporting quote (<= 160 chars) copied directly from the source text whenever confidence is high or medium.
 4. Use ONLY the exact \`columnId\` values listed.`,
-      contents: `Research Topic: ${params.topic}
+        contents: `Research Topic: ${params.topic}
 ${params.mainThesis ? `Central Thesis: ${params.mainThesis}\n` : ''}
 Columns to Extract (${params.columns.length}):
 ${columnsSpec}
@@ -295,62 +438,100 @@ Full Text / Indexed Passages:
 ${resolved.body}
 
 Return JSON with extracted \`cells\`.`,
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          cells: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                columnId: { type: Type.STRING },
-                value: { type: Type.STRING },
-                quote: { type: Type.STRING },
-                confidence: { type: Type.STRING },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            cells: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  columnId: { type: Type.STRING },
+                  value: { type: Type.STRING },
+                  quote: { type: Type.STRING },
+                  confidence: { type: Type.STRING },
+                },
+                required: ['columnId', 'value', 'confidence'],
               },
-              required: ['columnId', 'value', 'confidence'],
             },
           },
+          required: ['cells'],
         },
-        required: ['cells'],
-      },
-    });
+      });
 
-    const parsed = JSON.parse(res.text) as {
-      cells?: Array<{ columnId: string; value: string; quote?: string; confidence?: string }>;
-    };
-
-    const out: Record<string, ExtractionMatrixCell> = {};
-    for (const c of parsed.cells ?? []) {
-      const colId = String(c.columnId || '').trim();
-      if (!colId) continue;
-      const val = String(c.value || '').trim() || 'Not reported';
-      const conf = normalizeCellConfidence(c.confidence, val);
-      const quote = c.quote?.trim().slice(0, 220) || undefined;
-      const loc = locateQuotePassage(quote, resolved);
-      out[colId] = {
-        value: val,
-        quote,
-        confidence: conf,
-        sourcePage: loc.sourcePage,
-        sourceBbox: loc.sourceBbox,
+      const parsed = JSON.parse(res.text) as {
+        cells?: Array<{ columnId: string; value: string; quote?: string; confidence?: string }>;
       };
-    }
 
-    for (const col of params.columns) {
-      if (!out[col.id]) {
-        out[col.id] = { value: 'Not reported', confidence: 'not_reported' };
+      const out: Record<string, AuditedExtractionMatrixCell> = {};
+      for (const c of parsed.cells ?? []) {
+        const colId = String(c.columnId || '').trim();
+        if (!colId) continue;
+        const val = String(c.value || '').trim() || 'Not reported';
+        const conf = normalizeCellConfidence(c.confidence, val);
+        const quote = c.quote?.trim().slice(0, 220) || undefined;
+        const loc = locateQuotePassage(quote, resolved);
+        out[colId] = {
+          value: val,
+          quote,
+          confidence: conf,
+          sourcePage: loc.sourcePage,
+          sourceBbox: loc.sourceBbox,
+          status: conf === 'not_reported' ? 'not_reported' : 'extracted',
+        };
       }
+
+      for (const col of params.columns) {
+        if (!out[col.id]) {
+          out[col.id] = {
+            value: 'Not reported',
+            confidence: 'not_reported',
+            status: 'not_reported',
+          };
+        }
+      }
+      return out;
+    } catch (err) {
+      if ((err as { code?: string })?.code === 'BUDGET_EXCEEDED') {
+        throw err;
+      }
+      if (params.throwOnError) {
+        throw err;
+      }
+      if (!params.signal?.aborted && attempt < maxRetries && isTransientExtractionError(err)) {
+        attempt += 1;
+        try {
+          await waitBackoff(Math.min(4000, baseBackoffMs * Math.pow(2, attempt - 1)), params.signal);
+          continue;
+        } catch {
+          break;
+        }
+      }
+      const errorMessage = (err instanceof Error ? err.message : String(err)).slice(0, 240);
+      const failed: Record<string, AuditedExtractionMatrixCell> = {};
+      for (const col of params.columns) {
+        failed[col.id] = {
+          value: '',
+          confidence: 'not_reported',
+          status: 'extraction_failed',
+          error: errorMessage,
+        };
+      }
+      return failed;
     }
-    return out;
-  } catch {
-    const fallback: Record<string, ExtractionMatrixCell> = {};
-    for (const col of params.columns) {
-      fallback[col.id] = { value: 'Not reported', confidence: 'not_reported' };
-    }
-    return fallback;
   }
+
+  const aborted: Record<string, AuditedExtractionMatrixCell> = {};
+  for (const col of params.columns) {
+    aborted[col.id] = {
+      value: '',
+      confidence: 'not_reported',
+      status: 'extraction_failed',
+      error: 'Extraction aborted.',
+    };
+  }
+  return aborted;
 }
 
 function buildCompactEvidenceForAnalysis(evidence: EvidenceRecord[], maxItems = 20): string {
@@ -364,11 +545,6 @@ function buildCompactEvidenceForAnalysis(evidence: EvidenceRecord[], maxItems = 
     .join('\n\n');
 }
 
-/**
- * Elicit-Grade Full-Text Extraction Matrix:
- * Runs per-paper full-text targeted extraction with bounded concurrency of 3,
- * pulling full chunks from SQLite libraryDb for vault docs or fullTextExcerpt for OA/web papers.
- */
 export async function extractEvidenceMatrixWithLLM(params: {
   topic: string;
   mainThesis?: string;
@@ -379,35 +555,84 @@ export async function extractEvidenceMatrixWithLLM(params: {
   signal?: AbortSignal;
   callModel: StructuredModelCaller;
   concurrency?: number;
+  maxRetries?: number;
+  baseBackoffMs?: number;
+  queueStore?: ExtractionQueueStore;
+  councilId?: string;
+  jobId?: string;
+  onProgress?: (status: ExtractionJobStatus) => void;
 }): Promise<EvidenceExtractionMatrix> {
   const activeEvidence = params.evidence.filter((e) => !e.isRetracted && !e.tierBlocked);
   if (activeEvidence.length === 0) {
     return buildFallbackExtractionMatrix([]);
   }
 
-  const prioritized = [...activeEvidence]
-    .sort((a, b) => {
-      const score = (e: EvidenceRecord) =>
-        (e.provider === 'vault_rag' ? 50 : 0) +
-        (e.doi ? 30 : 0) +
-        (e.fullTextExcerpt ? 20 : 0) +
-        Math.min(25, Math.log10((e.citationCount ?? 0) + 1) * 10);
-      return score(b) - score(a);
-    })
-    .slice(0, 20);
+  const prioritized = [...activeEvidence].sort((a, b) => {
+    const score = (e: EvidenceRecord) =>
+      (e.provider === 'vault_rag' ? 50 : 0) +
+      (e.doi ? 30 : 0) +
+      (e.fullTextExcerpt ? 20 : 0) +
+      Math.min(25, Math.log10((e.citationCount ?? 0) + 1) * 10);
+    return score(b) - score(a);
+  });
 
   const columns =
     params.columns && params.columns.length > 0 ? params.columns : [...DEFAULT_MATRIX_COLUMNS];
+
+  const concurrency = Math.max(1, Math.min(16, params.concurrency ?? 4));
+
+  if (params.queueStore) {
+    const jobId =
+      params.jobId && params.queueStore.getJobRow(params.jobId)
+        ? params.jobId
+        : params.queueStore.createJob({
+            id: params.jobId,
+            councilId: params.councilId ?? 'default',
+            evidence: prioritized,
+            columns,
+            existingMatrix: params.existingMatrix,
+            model: params.model,
+            concurrency,
+            maxRetries: params.maxRetries ?? 3,
+          }).id;
+
+    await params.queueStore.runJob({
+      jobId,
+      evidence: prioritized,
+      concurrency,
+      maxRetries: params.maxRetries ?? 3,
+      baseBackoffMs: params.baseBackoffMs ?? 40,
+      signal: params.signal,
+      onProgress: params.onProgress,
+      extractor: async ({ evidence: ev, columns: cols, model, signal }) => {
+        const res = await extractColumnsForSinglePaper({
+          topic: params.topic,
+          mainThesis: params.mainThesis,
+          evidence: ev,
+          columns: cols,
+          model,
+          signal,
+          callModel: params.callModel,
+          maxRetries: 0,
+          throwOnError: true,
+        });
+        return res as Record<string, PaperColumnExtractionOutput>;
+      },
+    });
+
+    const built = params.queueStore.buildMatrixFromJob(
+      jobId,
+      prioritized.map((e) => e.id),
+    );
+    if (built) return built;
+  }
 
   const existingRowMap = new Map(
     (params.existingMatrix?.rows ?? []).map((r) => [r.evidenceId, r]),
   );
 
-  const concurrency = Math.max(1, Math.min(5, params.concurrency ?? 3));
-
   const rows = await runWithConcurrency(prioritized, concurrency, async (ev) => {
     const existingRow = existingRowMap.get(ev.id);
-    // Preserve human-verified cells so re-extraction never clobbers manual researcher edits
     const colsToExtract = columns.filter((col) => !existingRow?.cells[col.id]?.humanVerified);
 
     let extractedCells: Record<string, ExtractionMatrixCell> = {};
@@ -420,6 +645,8 @@ export async function extractEvidenceMatrixWithLLM(params: {
         model: params.model,
         signal: params.signal,
         callModel: params.callModel,
+        maxRetries: params.maxRetries ?? 2,
+        baseBackoffMs: params.baseBackoffMs ?? 40,
       });
     }
 
@@ -442,7 +669,6 @@ export async function extractEvidenceMatrixWithLLM(params: {
     };
   });
 
-  // Preserve sourcePage/sourceBbox/humanVerified metadata cleanly
   const normalized = normalizeExtractionMatrix(
     { columns, rows },
     activeEvidence,
@@ -455,17 +681,28 @@ export async function extractEvidenceMatrixWithLLM(params: {
     rows: normalized.rows.map((row) => {
       const rich = richRowsByEvId.get(row.evidenceId);
       if (!rich) return row;
-      const merged: Record<string, ExtractionMatrixCell> = {};
+      const merged: Record<string, AuditedExtractionMatrixCell> = {};
       for (const col of normalized.columns) {
         const baseCell = row.cells[col.id];
-        const richCell = rich[col.id];
-        merged[col.id] = {
-          ...baseCell,
-          humanVerified: richCell?.humanVerified,
-          editedAt: richCell?.editedAt,
-          sourcePage: richCell?.sourcePage,
-          sourceBbox: richCell?.sourceBbox,
-        };
+        const richCell = rich[col.id] as AuditedExtractionMatrixCell | undefined;
+        if (richCell?.status === 'extraction_failed') {
+          merged[col.id] = {
+            value: '',
+            confidence: 'not_reported',
+            status: 'extraction_failed',
+            error: richCell.error,
+          };
+        } else {
+          merged[col.id] = {
+            ...baseCell,
+            humanVerified: richCell?.humanVerified,
+            editedAt: richCell?.editedAt,
+            sourcePage: richCell?.sourcePage,
+            sourceBbox: richCell?.sourceBbox,
+            ...(richCell?.status ? { status: richCell.status } : {}),
+            ...(richCell?.error ? { error: richCell.error } : {}),
+          };
+        }
       }
       return { evidenceId: row.evidenceId, cells: merged };
     }),
@@ -995,9 +1232,88 @@ export function overridePrismaDecision(
   };
 }
 
-// ---------------------------------------------------------------------------
-// Closed-Loop Multi-Model STORM Peer Review
-// ---------------------------------------------------------------------------
+export function assignReportingStandardForPersona(
+  persona: Pick<Storm20CustomPersona, 'disciplineLens' | 'mandate' | 'reportingStandard'>,
+  topic: string,
+  index: number,
+): StormReportingStandard {
+  if (persona.reportingStandard && STORM_REPORTING_STANDARDS[persona.reportingStandard]) {
+    return persona.reportingStandard;
+  }
+  const combined = `${topic} ${persona.disciplineLens} ${persona.mandate}`.toLowerCase();
+  if (/\b(prisma|systematic review|meta-analysis|screening|literature synthesis|publication bias)\b/.test(combined)) {
+    return 'PRISMA';
+  }
+  if (/\b(rct|randomized|clinical trial|biostat|phase i|phase ii|phase iii|fda|ema|drug|patient|cancer|oncology|crispr|therapy)\b/.test(combined)) {
+    return 'CONSORT';
+  }
+  if (/\b(cohort|case-control|observational|epidemiolog|confound|registry|population|longitudinal)\b/.test(combined)) {
+    return 'STROBE';
+  }
+  if (/\b(neural|transformer|llm|benchmark|algorithm|ml|ai|compute|scaling|ablation|reproducib|model|theorem|optimization)\b/.test(combined)) {
+    return 'NEURIPS_REPRODUCIBILITY';
+  }
+  const rotation: StormReportingStandard[] = [
+    'PRISMA',
+    'STROBE',
+    'NEURIPS_REPRODUCIBILITY',
+    'CONSORT',
+  ];
+  return rotation[index % rotation.length];
+}
+
+function indexManuscriptParagraphs(
+  reportExcerpt: string | undefined,
+  mainThesis: string,
+): { formatted: string; refs: string[] } {
+  const sourceText = (reportExcerpt || '').trim();
+  const rawParagraphs = sourceText
+    ? sourceText
+        .split(/\r?\n\s*\r?\n/)
+        .map((p) => p.replace(/\s+/g, ' ').trim())
+        .filter((p) => p.length >= 20)
+        .slice(0, 12)
+    : [];
+
+  if (rawParagraphs.length === 0) {
+    return {
+      formatted: `[P1] ${mainThesis.slice(0, 500)}`,
+      refs: ['P1'],
+    };
+  }
+
+  const refs: string[] = [];
+  const lines = rawParagraphs.map((para, idx) => {
+    const ref = `P${idx + 1}`;
+    refs.push(ref);
+    return `[${ref}] ${para.slice(0, 420)}`;
+  });
+
+  return { formatted: lines.join('\n'), refs };
+}
+
+function buildAnchoredEvidenceBlock(
+  evidence: EvidenceRecord[],
+  maxItems = 22,
+): { formatted: string; validChunkRefs: Set<string>; defaultChunkByEvId: Map<string, string> } {
+  const validChunkRefs = new Set<string>();
+  const defaultChunkByEvId = new Map<string, string>();
+  const lines: string[] = [];
+
+  for (const ev of evidence.slice(0, maxItems)) {
+    const chunkRef = `${ev.id}#c1`;
+    validChunkRefs.add(chunkRef);
+    defaultChunkByEvId.set(ev.id, chunkRef);
+    const body = (ev.fullTextExcerpt || ev.rawSnippet).slice(0, 900).replace(/\s+/g, ' ');
+    lines.push(`${formatEvidenceHeader(ev)}\nChunkRef [${chunkRef}]: ${body}`);
+  }
+
+  return {
+    formatted: lines.join('\n\n'),
+    validChunkRefs,
+    defaultChunkByEvId,
+  };
+}
 
 export async function runStormPeerReviewWithLLM(params: {
   topic: string;
@@ -1009,25 +1325,49 @@ export async function runStormPeerReviewWithLLM(params: {
   focusPrompt?: string;
   personaModels: string[];
   synthesisModel: string;
-  customPersonas?: CustomStormPersona[];
+  customPersonas?: Storm20CustomPersona[];
+  reportingStandards?: StormReportingStandard[];
   signal?: AbortSignal;
   callModel: StructuredModelCaller;
-}): Promise<StormRoundtableData> {
+}): Promise<AuditedStormRoundtableData> {
   const activeEvidence = params.evidence.filter((e) => !e.isRetracted && !e.tierBlocked);
   const validIds = new Set(activeEvidence.map((e) => e.id));
 
-  const personaBlueprints: CustomStormPersona[] =
+  const personaBlueprints: Array<Storm20CustomPersona & { reportingStandard: StormReportingStandard }> =
     params.customPersonas && params.customPersonas.length > 0
-      ? params.customPersonas.map((p, idx) => ({
-          id: p.id || `custom-persona-${idx + 1}`,
-          personaName: p.personaName.trim() || `Reviewer ${idx + 1}`,
-          disciplineLens: p.disciplineLens.trim() || 'Interdisciplinary Peer Review',
-          mandate: p.mandate.trim() || 'Interrogate methodology, evidence grounding, and unstated assumptions.',
-          model: p.model?.trim() || undefined,
-        }))
-      : selectStormPersonasForTopic(params.topic, params.branches);
+      ? params.customPersonas.map((p, idx) => {
+          const explicitStd =
+            p.reportingStandard ??
+            (params.reportingStandards && params.reportingStandards.length > 0
+              ? params.reportingStandards[idx % params.reportingStandards.length]
+              : undefined);
+          return {
+            id: p.id || `custom-persona-${idx + 1}`,
+            personaName: p.personaName.trim() || `Reviewer ${idx + 1}`,
+            disciplineLens: p.disciplineLens.trim() || 'Interdisciplinary Peer Review',
+            mandate:
+              p.mandate.trim() ||
+              'Interrogate methodology, evidence grounding, and unstated assumptions.',
+            model: p.model?.trim() || undefined,
+            reportingStandard: assignReportingStandardForPersona(
+              { ...p, reportingStandard: explicitStd },
+              params.topic,
+              idx,
+            ),
+          };
+        })
+      : selectStormPersonasForTopic(params.topic, params.branches).map((bp, idx) => ({
+          ...bp,
+          reportingStandard:
+            params.reportingStandards && params.reportingStandards.length > 0
+              ? params.reportingStandards[idx % params.reportingStandards.length]
+              : assignReportingStandardForPersona(bp, params.topic, idx),
+        }));
 
-  const evidenceBlock = buildCompactEvidenceForAnalysis(activeEvidence, 22);
+  const indexedManuscript = indexManuscriptParagraphs(params.reportExcerpt, params.mainThesis);
+  const anchoredEvidence = buildAnchoredEvidenceBlock(activeEvidence, 22);
+  const defaultParagraphRef = indexedManuscript.refs[0] ?? 'P1';
+  const defaultChunkRef = activeEvidence[0] ? `${activeEvidence[0].id}#c1` : 'ledger#unanchored';
 
   const personaCritiques = await Promise.all(
     personaBlueprints.map(async (bp, idx) => {
@@ -1035,26 +1375,34 @@ export async function runStormPeerReviewWithLLM(params: {
         bp.model ||
         params.personaModels[idx % Math.max(1, params.personaModels.length)] ||
         params.synthesisModel;
+      const standardSpec = STORM_REPORTING_STANDARDS[bp.reportingStandard];
       try {
         const res = await params.callModel({
           model: assignedModel,
           thinkingLevel: 'LOW',
-          maxOutputTokens: 1600,
+          maxOutputTokens: 1800,
           signal: params.signal,
           systemInstruction: `You are ${bp.personaName}, an adversarial scientific peer reviewer specializing in "${bp.disciplineLens}".
+Reporting Standard Binding: ${standardSpec.title} (${standardSpec.id})
+Standard Focus: ${standardSpec.focus}
+Mandatory Checklist Items: ${standardSpec.requiredChecks.join(' | ')}
 Your strict review mandate: ${bp.mandate}
-Critically interrogate the research thesis, scout briefs, and evidence ledger from your discipline's perspective.
+Critically interrogate the research thesis, manuscript paragraphs, and evidence ledger strictly under ${standardSpec.id}.
 Rules:
 1. Be constructive, rigorous, and quantitative — cite ONLY real evidence IDs present in the ledger (e.g. ev-1, ev-4).
-2. Surface unchallenged assumptions, unit/scope mismatches, direct contradictions between sources, methodological blind spots, or missing counter-evidence.
-3. Propose 1–2 concrete web/academic search queries that would empirically test or close your biggest blind spot.`,
+2. Every critique MUST anchor to a specific \`manuscriptParagraphRef\` (e.g. "P1", "P2") and a \`counterEvidenceChunkRef\` (e.g. "ev-1#c1") from the ledger.
+3. Map each critique to a concrete \`checklistItem\` from ${standardSpec.id} where applicable.
+4. Propose 1–2 concrete web/academic search queries that would empirically test or close your biggest blind spot.`,
           contents: `Topic: ${params.topic}
 Main Thesis Under Review: ${params.mainThesis}
+Assigned Reporting Standard: ${standardSpec.id} (${standardSpec.title})
 ${params.focusPrompt ? `Specific Review Focus Requested: ${params.focusPrompt}\n` : ''}
 ${params.scoutBriefsSummary ? `Scout Dossiers:\n${params.scoutBriefsSummary.slice(0, 3200)}\n` : ''}
-${params.reportExcerpt ? `Current Manuscript Excerpt:\n${params.reportExcerpt.slice(0, 2400)}\n` : ''}
+Indexed Manuscript Paragraphs:
+${indexedManuscript.formatted}
+
 Evidence Ledger (${activeEvidence.length} sources):
-${evidenceBlock}
+${anchoredEvidence.formatted}
 
 Return structured JSON.`,
           responseMimeType: 'application/json',
@@ -1070,8 +1418,17 @@ Return structured JSON.`,
                     point: { type: Type.STRING },
                     severity: { type: Type.STRING },
                     citedEvidenceIds: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    manuscriptParagraphRef: { type: Type.STRING },
+                    counterEvidenceChunkRef: { type: Type.STRING },
+                    checklistItem: { type: Type.STRING },
                   },
-                  required: ['point', 'severity', 'citedEvidenceIds'],
+                  required: [
+                    'point',
+                    'severity',
+                    'citedEvidenceIds',
+                    'manuscriptParagraphRef',
+                    'counterEvidenceChunkRef',
+                  ],
                 },
               },
               probingQuestions: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -1083,57 +1440,127 @@ Return structured JSON.`,
 
         const parsed = JSON.parse(res.text) as {
           coreThesisChallenge: string;
-          keyCritiques: Array<{ point: string; severity: string; citedEvidenceIds: string[] }>;
+          keyCritiques: Array<{
+            point: string;
+            severity: string;
+            citedEvidenceIds: string[];
+            manuscriptParagraphRef?: string;
+            counterEvidenceChunkRef?: string;
+            checklistItem?: string;
+          }>;
           probingQuestions: string[];
           recommendedQueries: string[];
         };
 
+        const enrichedCritiques: Storm20CritiqueItem[] = (parsed.keyCritiques ?? []).map((c) => {
+          const validCited = (c.citedEvidenceIds ?? []).filter((id) => validIds.has(id));
+          const rawPara = (c.manuscriptParagraphRef || '').trim();
+          const manuscriptParagraphRef = rawPara || defaultParagraphRef;
+          const rawChunk = (c.counterEvidenceChunkRef || '').trim();
+          const fallbackChunk =
+            (validCited[0] ? anchoredEvidence.defaultChunkByEvId.get(validCited[0]) : undefined) ??
+            defaultChunkRef;
+          const counterEvidenceChunkRef = rawChunk || fallbackChunk;
+          const sevLow = String(c.severity ?? '').toLowerCase();
+          const severity: 'high' | 'medium' | 'low' =
+            sevLow === 'high' || sevLow === 'critical'
+              ? 'high'
+              : sevLow === 'low'
+                ? 'low'
+                : 'medium';
+          return {
+            point: String(c.point || '').trim(),
+            severity,
+            citedEvidenceIds: validCited,
+            manuscriptParagraphRef,
+            counterEvidenceChunkRef,
+            reportingStandard: bp.reportingStandard,
+            checklistItem: c.checklistItem?.trim() || undefined,
+          };
+        });
+
         return {
-          id: bp.id,
-          personaName: bp.personaName,
-          disciplineLens: bp.disciplineLens,
-          model: res.usedModel || assignedModel,
-          coreThesisChallenge: parsed.coreThesisChallenge,
-          keyCritiques: parsed.keyCritiques ?? [],
-          probingQuestions: parsed.probingQuestions ?? [],
-          recommendedQueries: parsed.recommendedQueries ?? [],
+          ok: true as const,
+          persona: {
+            id: bp.id,
+            personaName: bp.personaName,
+            disciplineLens: bp.disciplineLens,
+            reportingStandard: bp.reportingStandard,
+            model: res.usedModel || assignedModel,
+            coreThesisChallenge: parsed.coreThesisChallenge,
+            keyCritiques: enrichedCritiques,
+            probingQuestions: parsed.probingQuestions ?? [],
+            recommendedQueries: parsed.recommendedQueries ?? [],
+          },
         };
-      } catch {
+      } catch (err) {
+        if ((err as { code?: string })?.code === 'BUDGET_EXCEEDED') {
+          throw err;
+        }
+        const errorMessage = (err instanceof Error ? err.message : String(err)).slice(0, 240);
         return {
-          id: bp.id,
-          personaName: bp.personaName,
-          disciplineLens: bp.disciplineLens,
-          model: assignedModel,
-          coreThesisChallenge: `Evaluate ${bp.disciplineLens.toLowerCase()} boundary conditions and verify primary-source assumptions for "${params.topic}".`,
-          keyCritiques: [
-            {
-              point: `Cross-check quantitative projections against independent peer-reviewed baselines within ${bp.disciplineLens.toLowerCase()}.`,
-              severity: 'medium',
-              citedEvidenceIds: activeEvidence.slice(0, 2).map((e) => e.id),
-            },
-          ],
-          probingQuestions: [`Which primary assumption breaks first under ${bp.disciplineLens.toLowerCase()} scrutiny?`],
-          recommendedQueries: [`${params.topic.slice(0, 60)} critique limitations empirical study`],
+          ok: false as const,
+          failedPersona: {
+            id: bp.id,
+            personaName: bp.personaName,
+            disciplineLens: bp.disciplineLens,
+            model: assignedModel,
+            reportingStandard: bp.reportingStandard,
+            error: errorMessage,
+          },
         };
       }
     }),
   );
 
-  const critiquesDigest = personaCritiques
+  const completedPersonas = personaCritiques
+    .filter((entry): entry is Extract<typeof entry, { ok: true }> => entry.ok)
+    .map((entry) => entry.persona);
+
+  const failedPersonas: StormFailedPersona[] = personaCritiques
+    .filter((entry): entry is Extract<typeof entry, { ok: false }> => !entry.ok)
+    .map((entry) => entry.failedPersona);
+
+  const reportingStandardsApplied = Array.from(
+    new Set(personaBlueprints.map((p) => p.reportingStandard)),
+  );
+
+  if (completedPersonas.length === 0) {
+    const errorSummary = failedPersonas
+      .map((p) => `${p.personaName} (${p.model}): ${p.error}`)
+      .join('; ')
+      .slice(0, 480);
+    return {
+      generatedAt: new Date().toISOString(),
+      focusPrompt: params.focusPrompt,
+      personas: [],
+      reportingStandardsApplied,
+      consensusPoints: [],
+      unresolvedTensions: [],
+      blindSpots: [],
+      targetedFollowUpQueries: [],
+      status: 'failed',
+      error: errorSummary || 'All STORM peer-review personas failed to execute.',
+      failedPersonas,
+    };
+  }
+
+  const critiquesDigest = completedPersonas
     .map(
       (p) =>
-        `Reviewer: ${p.personaName} (${p.disciplineLens} · ${p.model})\nCore Challenge: ${p.coreThesisChallenge}\nCritiques:\n${p.keyCritiques.map((c) => `- [${c.severity}] ${c.point} (${c.citedEvidenceIds.join(', ')})`).join('\n')}\nRecommended Queries: ${p.recommendedQueries.join(' | ')}`,
+        `Reviewer: ${p.personaName} (${p.disciplineLens} · ${p.reportingStandard} · ${p.model})\nCore Challenge: ${p.coreThesisChallenge}\nCritiques:\n${p.keyCritiques.map((c) => `- [${c.severity}] [${c.manuscriptParagraphRef} vs ${c.counterEvidenceChunkRef}] ${c.point} (${c.citedEvidenceIds.join(', ')})`).join('\n')}\nRecommended Queries: ${p.recommendedQueries.join(' | ')}`,
     )
     .join('\n\n');
 
   let normalized: StormRoundtableData;
+  let synthesisError: string | undefined;
   try {
     const synthRes = await params.callModel({
       model: params.synthesisModel,
       thinkingLevel: 'LOW',
       maxOutputTokens: 2000,
       signal: params.signal,
-      systemInstruction: `You are the Peer-Review Panel Chair reconciling critiques from ${personaCritiques.length} independent scientific reviewers (Stanford STORM roundtable).
+      systemInstruction: `You are the Peer-Review Panel Chair reconciling critiques from ${completedPersonas.length} independent scientific reviewers (Stanford STORM 2.0 roundtable bound to ${reportingStandardsApplied.join(', ')}).
 Synthesize:
 1. \`consensusPoints\`: 2–4 high-confidence findings where the reviewers and evidence agree.
 2. \`unresolvedTensions\`: 2–3 genuine disagreements in the literature or between reviewers (specifying Position A vs. Position B and valid evidenceIds).
@@ -1204,7 +1631,7 @@ Return structured JSON.`,
     normalized = normalizeStormRoundtable(
       {
         focusPrompt: params.focusPrompt,
-        personas: personaCritiques,
+        personas: completedPersonas,
         consensusPoints: parsedSynth.consensusPoints,
         unresolvedTensions: parsedSynth.unresolvedTensions,
         blindSpots: parsedSynth.blindSpots,
@@ -1212,30 +1639,71 @@ Return structured JSON.`,
       },
       validIds,
     );
-  } catch {
+  } catch (err) {
+    if ((err as { code?: string })?.code === 'BUDGET_EXCEEDED') {
+      throw err;
+    }
+    synthesisError = (err instanceof Error ? err.message : String(err)).slice(0, 240);
     normalized = normalizeStormRoundtable(
       {
         focusPrompt: params.focusPrompt,
-        personas: personaCritiques,
-        consensusPoints: [
-          `Primary retrieved sources support the core structural framing of "${params.topic}".`,
-        ],
+        personas: completedPersonas,
+        consensusPoints: [],
         unresolvedTensions: [],
-        blindSpots: personaCritiques.map((p, idx) => ({
-          id: `bs-${idx + 1}`,
-          title: `${p.disciplineLens} Verification Needed`,
-          description: p.coreThesisChallenge,
-          raisedBy: p.personaName,
-          severity: 'medium',
-          suggestedQuery: p.recommendedQueries[0],
-        })),
+        blindSpots: [],
+        targetedFollowUpQueries: [],
       },
       validIds,
     );
   }
 
+  const completedById = new Map(completedPersonas.map((p) => [p.id, p]));
+  const storm20Personas: Storm20PersonaCritique[] = normalized.personas.map((p) => {
+    const rich = completedById.get(p.id);
+    const std = rich?.reportingStandard ?? 'PRISMA';
+    return {
+      ...p,
+      reportingStandard: std,
+      keyCritiques: p.keyCritiques.map((c, idx) => {
+        const richCrit = rich?.keyCritiques[idx];
+        const fallbackChunk =
+          (c.citedEvidenceIds[0]
+            ? anchoredEvidence.defaultChunkByEvId.get(c.citedEvidenceIds[0])
+            : undefined) ?? defaultChunkRef;
+        return {
+          ...c,
+          manuscriptParagraphRef: richCrit?.manuscriptParagraphRef || defaultParagraphRef,
+          counterEvidenceChunkRef: richCrit?.counterEvidenceChunkRef || fallbackChunk,
+          reportingStandard: richCrit?.reportingStandard ?? std,
+          checklistItem: richCrit?.checklistItem,
+        };
+      }),
+    };
+  });
+
+  const errorParts: string[] = [];
+  if (failedPersonas.length > 0) {
+    errorParts.push(
+      failedPersonas.map((p) => `${p.personaName} (${p.model}): ${p.error}`).join('; '),
+    );
+  }
+  if (synthesisError) {
+    errorParts.push(`Synthesis failed: ${synthesisError}`);
+  }
+
+  const status: StormExecutionStatus = synthesisError
+    ? 'failed'
+    : failedPersonas.length > 0
+      ? 'partial_failure'
+      : 'completed';
+
   return {
     ...normalized,
+    personas: storm20Personas,
+    reportingStandardsApplied,
+    status,
+    ...(errorParts.length > 0 ? { error: errorParts.join(' | ').slice(0, 480) } : {}),
+    ...(failedPersonas.length > 0 ? { failedPersonas } : {}),
     blindSpots: normalized.blindSpots.map((bs) => ({
       ...bs,
       status: bs.status ?? 'open',

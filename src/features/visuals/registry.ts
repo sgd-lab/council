@@ -1,11 +1,8 @@
 import React, { type ComponentType, type LazyExoticComponent } from 'react';
 import type {
   EChartsVisualSpec,
-  FunctionPlotVisualSpec,
-  MafsVisualSpec,
   MarkmapVisualSpec,
   PlotlyVisualSpec,
-  R3FVisualSpec,
   ReactFlowVisualSpec,
   VisualArtifactSpec,
   VisualKind,
@@ -29,17 +26,14 @@ export const CORE_VISUAL_KINDS: readonly VisualKind[] = [
   'echarts',
   'reactflow',
   'markmap',
-  'mafs',
-  'function_plot',
 ] as const;
 
 export const OPTIONAL_HEAVY_VISUAL_KINDS: readonly VisualKind[] = [
   'plotly',
-  'r3f',
 ] as const;
 
 export function isOptionalHeavyEngine(kind: VisualKind): boolean {
-  return kind === 'plotly' || kind === 'r3f';
+  return kind === 'plotly';
 }
 
 export const VISUAL_ENGINE_META: Record<VisualKind, VisualEngineMeta> = {
@@ -61,18 +55,6 @@ export const VISUAL_ENGINE_META: Record<VisualKind, VisualEngineMeta> = {
     tier: 'Tier A',
     cognitiveRole: 'Quantitative comparisons, time series, Sankey & heatmaps',
   },
-  mafs: {
-    kind: 'mafs',
-    label: 'Interactive 2D Model',
-    tier: 'Tier A',
-    cognitiveRole: 'Vectors, coordinate planes & parameter sensitivity',
-  },
-  function_plot: {
-    kind: 'function_plot',
-    label: 'Calculus Plot',
-    tier: 'Tier A',
-    cognitiveRole: 'Zoomable explicit, parametric, polar & implicit curves',
-  },
   plotly: {
     kind: 'plotly',
     label: 'Scientific Plot',
@@ -80,14 +62,6 @@ export const VISUAL_ENGINE_META: Record<VisualKind, VisualEngineMeta> = {
     cognitiveRole: 'Violins, 2D contours, ternary & 3D response surfaces',
     optionalHeavy: true,
     payloadNote: '~4.5 MB optional scientific engine',
-  },
-  r3f: {
-    kind: 'r3f',
-    label: '3D Spatial Model',
-    tier: 'Tier B',
-    cognitiveRole: 'Interactive 3D lattices, fields & physical simulations',
-    optionalHeavy: true,
-    payloadNote: '~950 KB optional WebGL 3D engine',
   },
 };
 
@@ -115,28 +89,10 @@ export const VISUAL_ENGINE_REGISTRY: Record<
       default: mod.EChartsEngine as ComponentType<VisualEngineProps<EChartsVisualSpec>> as AnyVisualEngineComponent,
     };
   }),
-  mafs: React.lazy(async () => {
-    const mod = await import('./engines/MafsEngine');
-    return {
-      default: mod.MafsEngine as ComponentType<VisualEngineProps<MafsVisualSpec>> as AnyVisualEngineComponent,
-    };
-  }),
-  function_plot: React.lazy(async () => {
-    const mod = await import('./engines/FunctionPlotEngine');
-    return {
-      default: mod.FunctionPlotEngine as ComponentType<VisualEngineProps<FunctionPlotVisualSpec>> as AnyVisualEngineComponent,
-    };
-  }),
   plotly: React.lazy(async () => {
     const mod = await import('./engines/PlotlyEngine');
     return {
       default: mod.PlotlyEngine as ComponentType<VisualEngineProps<PlotlyVisualSpec>> as AnyVisualEngineComponent,
-    };
-  }),
-  r3f: React.lazy(async () => {
-    const mod = await import('./engines/R3FEngine');
-    return {
-      default: mod.R3FEngine as ComponentType<VisualEngineProps<R3FVisualSpec>> as AnyVisualEngineComponent,
     };
   }),
 };

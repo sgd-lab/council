@@ -14,6 +14,13 @@ import {
   exportReportToLaTeX,
   exportReportToTypst,
 } from '../../src/council/scholarlyExport';
+import { runStatisticalForensics } from '../statisticalForensics';
+import {
+  buildCouncilPack,
+  type CouncilPackDiscoveryQuery,
+  type CouncilPackModelLedgerEntry,
+  type CouncilPackSourceDigest,
+} from '../councilPack';
 
 function safeFileSlug(raw: string): string {
   return (
@@ -186,6 +193,81 @@ export function createExportRouter(): Router {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to generate formatted export',
+      });
+    }
+  });
+
+  router.post('/api/councils/:id/forensics', (req: Request, res: Response) => {
+    try {
+      const session = getCouncilSession(req.params.id);
+      if (!session) {
+        res.status(404).json({ error: 'Council session not found' });
+        return;
+      }
+      const body = (req.body ?? {}) as {
+        markdown?: string;
+        alpha?: number;
+        grimItems?: number;
+        grimTolerance?: number;
+        pValueTolerance?: number;
+        percentageTolerance?: number;
+      };
+      const report = runStatisticalForensics({
+        markdown: typeof body.markdown === 'string' ? body.markdown : session.report?.markdown || '',
+        matrix: session.extractionMatrix,
+        alpha: typeof body.alpha === 'number' ? body.alpha : undefined,
+        grimItems: typeof body.grimItems === 'number' ? body.grimItems : undefined,
+        grimTolerance: typeof body.grimTolerance === 'number' ? body.grimTolerance : undefined,
+        pValueTolerance: typeof body.pValueTolerance === 'number' ? body.pValueTolerance : undefined,
+        percentageTolerance:
+          typeof body.percentageTolerance === 'number' ? body.percentageTolerance : undefined,
+      });
+      res.json(report);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to run statistical forensics',
+      });
+    }
+  });
+
+  router.post('/api/councils/:id/export/councilpack', (req: Request, res: Response) => {
+    try {
+      const session = getCouncilSession(req.params.id);
+      if (!session) {
+        res.status(404).json({ error: 'Council session not found' });
+        return;
+      }
+      const body = (req.body ?? {}) as {
+        discoveryQueries?: CouncilPackDiscoveryQuery[];
+        modelLedger?: CouncilPackModelLedgerEntry[];
+        nliClaimAudit?: unknown;
+        sourceDigests?: CouncilPackSourceDigest[];
+        alpha?: number;
+        grimItems?: number;
+      };
+      const forensicsReport = runStatisticalForensics({
+        markdown: session.report?.markdown || '',
+        matrix: session.extractionMatrix,
+        alpha: typeof body.alpha === 'number' ? body.alpha : undefined,
+        grimItems: typeof body.grimItems === 'number' ? body.grimItems : undefined,
+      });
+      const bundle = buildCouncilPack({
+        session,
+        forensicsReport,
+        discoveryQueries: Array.isArray(body.discoveryQueries) ? body.discoveryQueries : undefined,
+        modelLedger: Array.isArray(body.modelLedger) ? body.modelLedger : undefined,
+        nliClaimAudit: body.nliClaimAudit,
+        sourceDigests: Array.isArray(body.sourceDigests) ? body.sourceDigests : undefined,
+      });
+      const slug = safeFileSlug(session.report?.title || session.title || session.id);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      if (String(req.query.download ?? '') === '1') {
+        res.setHeader('Content-Disposition', `attachment; filename="${slug}.councilpack.json"`);
+      }
+      res.json(bundle);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to generate .councilpack bundle',
       });
     }
   });

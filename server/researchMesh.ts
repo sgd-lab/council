@@ -17,6 +17,19 @@ import { runAcademicSearchProvider } from './academicSearch';
 import { getResolvedApiKey } from './providerKeyStore';
 import { assertSafeResolvedUrl, safeFetchWithManualRedirects } from './ssrfGuard';
 import { extractPdfTextForResearch } from './documentParser';
+import {
+  runIterativeDiscovery,
+  type DiscoveredPaper,
+  type IterativeDiscoveryOptions,
+  type IterativeDiscoveryResult,
+} from './iterativeDiscovery';
+import {
+  exportDiscoveryReplayManifest,
+  replayDiscoveryRun,
+  type DiscoveryReplayExecutor,
+  type DiscoveryReplayManifest,
+  type DiscoveryReplayVerificationResult,
+} from './discoveryAuditLog';
 
 const providerMetrics = new Map<
   ResearchProviderId,
@@ -1151,7 +1164,7 @@ export async function executeResearchSearch(params: {
     throw new Error('Search query cannot be empty.');
   }
   const rawMax = Number(params.maxResults ?? 5);
-  const maxResults = Math.min(Math.max(Number.isFinite(rawMax) ? Math.floor(rawMax) : 5, 1), 8);
+  const maxResults = Math.min(Math.max(Number.isFinite(rawMax) ? Math.floor(rawMax) : 5, 1), 100);
   const policy: ProviderRoutingPolicy = params.policy ?? {
     mode: params.provider ?? 'auto',
     enabledProviders: [
@@ -1850,3 +1863,73 @@ export async function executeUrlExtract(params: {
     latencyMs: Date.now() - start,
   };
 }
+
+export interface IterativeDiscoveryMeshResult {
+  discovery: IterativeDiscoveryResult;
+  searchResult: SearchQueryResult;
+}
+
+function mapDiscoveredPaperToMeshItem(paper: DiscoveredPaper): SearchQueryResult['results'][number] {
+  const bestPassages = paper.topPassages.map((p) => p.text.slice(0, 320));
+  const snippetSource =
+    bestPassages[0] || paper.abstract || `${paper.title} (${paper.venue ?? paper.primaryProvider})`;
+  const facts = bestPassages.length > 0
+    ? bestPassages.slice(0, 3)
+    : paper.abstract
+      ? [paper.abstract.slice(0, 320)]
+      : [];
+
+  return {
+    title: paper.title,
+    url: paper.openAccessUrl || paper.url,
+    snippet: snippetSource.slice(0, 900),
+    publishedDate:
+      paper.publishedDate ?? (paper.publicationYear ? String(paper.publicationYear) : undefined),
+    facts,
+    doi: paper.doi,
+    authors: paper.authors,
+    venue: paper.venue,
+    publicationYear: paper.publicationYear,
+    citationCount: paper.citationCount,
+    openAlexId: paper.openAlexId,
+    arxivId: paper.arxivId,
+    pmid: paper.pmid,
+    isOpenAccess: paper.isOpenAccess,
+    isRetracted: paper.isRetracted,
+    referencedWorkIds: paper.referencedIds,
+  };
+}
+
+export async function executeIterativeAcademicDiscovery(
+  query: string,
+  options: IterativeDiscoveryOptions = {},
+): Promise<IterativeDiscoveryMeshResult> {
+  const start = Date.now();
+  const discovery = await runIterativeDiscovery(query, options);
+  const latencyMs = Date.now() - start;
+
+  const searchResult: SearchQueryResult = {
+    requestedProvider: 'openalex',
+    usedProvider: 'openalex',
+    fallbackUsed: false,
+    latencyMs,
+    query: discovery.prompt,
+    results: discovery.papers.map(mapDiscoveredPaperToMeshItem),
+  };
+
+  return {
+    discovery,
+    searchResult,
+  };
+}
+
+export {
+  exportDiscoveryReplayManifest,
+  replayDiscoveryRun,
+  type DiscoveryReplayExecutor,
+  type DiscoveryReplayManifest,
+  type DiscoveryReplayVerificationResult,
+  type IterativeDiscoveryOptions,
+  type IterativeDiscoveryResult,
+};
+

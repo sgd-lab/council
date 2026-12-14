@@ -1,0 +1,243 @@
+import type { CouncilSession, CouncilSummary } from '../../council/types';
+import type {
+  SettingsSectionId,
+  StudioPanelMode,
+  WorkspaceTab,
+} from '../WorkspaceTabBar';
+
+export type StudioMode = 'studio' | 'library' | 'evidence' | 'trace';
+
+export interface ToastNotice {
+  id: number;
+  message: string;
+  action?: { label: string; onClick: () => void };
+}
+
+export interface ParsedHashRoute {
+  kind: 'home' | 'library' | 'settings' | 'session' | null;
+  councilId: string | null;
+  mode: StudioMode | null;
+  settingsSection: SettingsSectionId | null;
+}
+
+export const VALID_MODES = new Set<StudioMode>(['studio', 'library', 'evidence', 'trace']);
+
+export const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionId>([
+  'preferences',
+  'skills',
+  'usage',
+  'providers',
+  'connectors',
+]);
+
+export const TABS_STORAGE_KEY = 'council.workspaceTabs.v1';
+export const TIER4_DEFAULT_KEY = 'council.blockTier4Default.v1';
+
+export const HOME_TAB: WorkspaceTab = { id: 'home', kind: 'home', title: 'Home' };
+
+export function makeSessionTab(councilId: string, title?: string): WorkspaceTab {
+  return {
+    id: `session:${councilId}`,
+    kind: 'session',
+    title: title || 'Research Session',
+    councilId,
+  };
+}
+
+export function makeDraftSessionTab(): WorkspaceTab {
+  return {
+    id: 'session:draft',
+    kind: 'session',
+    title: 'New Research',
+  };
+}
+
+export function makeLibraryTab(): WorkspaceTab {
+  return { id: 'library', kind: 'library', title: 'Library' };
+}
+
+export function makePdfTab(doc: { id: string; title?: string; filename?: string }): WorkspaceTab {
+  return {
+    id: `pdf:${doc.id}`,
+    kind: 'pdf',
+    title: doc.title || doc.filename || 'Document',
+    docId: doc.id,
+  };
+}
+
+export function makeSettingsTab(section: SettingsSectionId): WorkspaceTab {
+  const titles: Record<SettingsSectionId, string> = {
+    preferences: 'Settings',
+    skills: 'Research Skills',
+    usage: 'Usage & Budget',
+    providers: 'Providers & Models',
+    connectors: 'Connectors & Search',
+  };
+  return {
+    id: `settings:${section}`,
+    kind: 'settings',
+    title: titles[section],
+    settingsSection: section,
+  };
+}
+
+export function parseHashRoute(hashOverride?: string): ParsedHashRoute {
+  const rawHash =
+    typeof hashOverride === 'string'
+      ? hashOverride
+      : typeof window !== 'undefined'
+        ? window.location.hash
+        : '';
+  const raw = rawHash.replace(/^#\/?/, '').trim();
+  if (!raw) return { kind: null, councilId: null, mode: null, settingsSection: null };
+  const parts = raw.split('/').filter(Boolean);
+  const first = parts[0]?.toLowerCase();
+  if (first === 'home') {
+    return { kind: 'home', councilId: null, mode: null, settingsSection: null };
+  }
+  if (first === 'library') {
+    return { kind: 'library', councilId: null, mode: 'library', settingsSection: null };
+  }
+  if (first === 'settings') {
+    const sec = (parts[1]?.toLowerCase() ?? 'preferences') as SettingsSectionId;
+    return {
+      kind: 'settings',
+      councilId: null,
+      mode: null,
+      settingsSection: VALID_SETTINGS_SECTIONS.has(sec) ? sec : 'preferences',
+    };
+  }
+  if (parts.length >= 2) {
+    const cid = decodeURIComponent(parts[0]);
+    const maybeMode = parts[1].toLowerCase() as StudioMode;
+    return {
+      kind: maybeMode === 'library' ? 'library' : 'session',
+      councilId: cid || null,
+      mode: VALID_MODES.has(maybeMode) ? maybeMode : null,
+      settingsSection: null,
+    };
+  }
+  if (parts.length === 1) {
+    const single = parts[0].toLowerCase() as StudioMode;
+    if (VALID_MODES.has(single)) {
+      return {
+        kind: single === 'library' ? 'library' : 'session',
+        councilId: null,
+        mode: single,
+        settingsSection: null,
+      };
+    }
+    return {
+      kind: 'session',
+      councilId: decodeURIComponent(parts[0]),
+      mode: null,
+      settingsSection: null,
+    };
+  }
+  return { kind: null, councilId: null, mode: null, settingsSection: null };
+}
+
+export function buildHashForTab(
+  activeTab: WorkspaceTab,
+  studioPanelMode: StudioPanelMode,
+): string {
+  if (activeTab.kind === 'library') {
+    return '#/library';
+  }
+  if (activeTab.kind === 'pdf' && activeTab.docId) {
+    return '#/library';
+  }
+  if (activeTab.kind === 'settings') {
+    return `#/settings/${activeTab.settingsSection ?? 'preferences'}`;
+  }
+  if (activeTab.kind === 'session') {
+    const mode: StudioMode =
+      studioPanelMode === 'matrix'
+        ? 'evidence'
+        : studioPanelMode === 'trace'
+          ? 'trace'
+          : 'studio';
+    return activeTab.councilId
+      ? `#/${encodeURIComponent(activeTab.councilId)}/${mode}`
+      : `#/${mode}`;
+  }
+  return '#/home';
+}
+
+export function loadSavedTabs(): { tabs: WorkspaceTab[]; activeTabId: string } | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(TABS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { tabs?: WorkspaceTab[]; activeTabId?: string };
+    if (!Array.isArray(parsed.tabs) || parsed.tabs.length === 0) return null;
+    const valid = parsed.tabs.filter(
+      (t): t is WorkspaceTab =>
+        Boolean(t) &&
+        typeof t.id === 'string' &&
+        typeof t.kind === 'string' &&
+        typeof t.title === 'string',
+    );
+    if (valid.length === 0) return null;
+    const active =
+      typeof parsed.activeTabId === 'string' && valid.some((t) => t.id === parsed.activeTabId)
+        ? parsed.activeTabId
+        : valid[0].id;
+    return { tabs: valid, activeTabId: active };
+  } catch {
+    return null;
+  }
+}
+
+export interface CitedPdfQuotePayload {
+  docId: string;
+  title: string;
+  page: number;
+  quote: string;
+  note?: string;
+}
+
+export function formatCitedQuoteAsManuscriptAction(payload: CitedPdfQuotePayload): {
+  id: string;
+  messageId: string;
+  mode: 'insert';
+  content: string;
+  title: string;
+} {
+  const cleanQuote = payload.quote.trim();
+  const cleanNote = payload.note?.trim();
+  const pageLabel = `p. ${payload.page}`;
+  const header = `${payload.title} (${pageLabel})`;
+  const quoted = `> "${cleanQuote}"\n>\n> — *${header}*`;
+  const content = cleanNote ? `${quoted}\n\n${cleanNote}` : quoted;
+  return {
+    id: `pdf-quote-${payload.docId}-p${payload.page}-${Date.now()}`,
+    messageId: `pdf-${payload.docId}`,
+    mode: 'insert',
+    content,
+    title: header,
+  };
+}
+
+export function updateSummariesFromSession(
+  prev: CouncilSummary[],
+  updated: CouncilSession,
+): CouncilSummary[] {
+  return prev.map((item) =>
+    item.id === updated.id
+      ? {
+          ...item,
+          title: updated.title,
+          status: updated.status,
+          orchestrationStage: updated.orchestrationStage,
+          updatedAt: updated.updatedAt,
+          memberCount: updated.members.filter((m) => m.state !== 'killed').length,
+          boardSeq: updated.boardSeq,
+          wordCount: updated.report.wordCount,
+          totalCostUsd: updated.usageSummary?.totalCostUsd ?? item.totalCostUsd,
+          totalTokens: updated.usageSummary?.totalTokens ?? item.totalTokens,
+          budgetCapUsd: updated.budgetCapUsd ?? item.budgetCapUsd,
+        }
+      : item,
+  );
+}

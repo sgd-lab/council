@@ -32,8 +32,6 @@ const PROCESS_CAUSAL_REGEX =
   /\b(pipeline|architecture|bottleneck|queue|licensing|workflow|transition|pathway|mechanism|supply chain|grid|protocol|lifecycle|deployment|interconnection|stage|phase|bridge|causal)\b/i;
 const TAXONOMY_REGEX =
   /\b(taxonomy|framework|comparison|across|landscape|categories|pillars|approaches|vendors|regions|strategies|mechanisms|regimes|ecosystem)\b/i;
-const MATH_SENSITIVITY_REGEX =
-  /\b(exponential|logarithmic|scaling law|sensitivity|elasticity|curve|derivative|equation|formula|decay|growth rate|threshold|optimization|pareto)\b/i;
 
 function scoreEvidenceQuantDensity(ev: EvidenceRecord): {
   quantHits: number;
@@ -109,16 +107,7 @@ export function recommendVisualBlueprints(params: {
   }
 
   if (blueprints.length < maxBlueprints) {
-    if (MATH_SENSITIVITY_REGEX.test(prompt) && mode === 'deep') {
-      blueprints.push({
-        engine: 'mafs',
-        chartSubtype: 'interactive 2D parameterized sensitivity curve with slider',
-        purpose: 'Let the reader manipulate key rate/elasticity parameters grounded in retrieved ranges',
-        suggestedTitle: 'Interactive Parameter Sensitivity Model',
-        recommendedSourceIds: evidence.slice(0, 3).map((e) => e.id),
-        rationale: 'Prompt involves mathematical scaling or sensitivity dynamics.',
-      });
-    } else if (branches.length >= 2 || TAXONOMY_REGEX.test(prompt)) {
+    if (branches.length >= 2 || TAXONOMY_REGEX.test(prompt)) {
       const topIds = evidence.slice(0, 6).map((e) => e.id);
       blueprints.push({
         engine: 'markmap',
@@ -501,9 +490,6 @@ function enrichVisualSpec(
   repaired: boolean,
   provenanceContext?: VisualProvenanceContext,
 ): { spec: VisualArtifactSpec | null; repaired: boolean; error?: string } {
-  const isPureMathEngine =
-    spec.kind === 'mafs' || spec.kind === 'function_plot' || spec.kind === 'r3f';
-
   let candidateSources = [...spec.sourceIds];
   if (spec.kind === 'reactflow') {
     for (const n of spec.nodes) {
@@ -517,7 +503,7 @@ function enrichVisualSpec(
       ? candidateSources.filter((id) => validEvidenceIds.has(id))
       : candidateSources;
 
-  if (validEvidenceIds.size > 0 && groundedTop.length === 0 && !isPureMathEngine) {
+  if (validEvidenceIds.size > 0 && groundedTop.length === 0) {
     return {
       spec: null,
       repaired,

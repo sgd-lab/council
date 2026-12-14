@@ -1,10 +1,5 @@
-import { Type } from '@google/genai';
 import type {
-  CitationCheck,
-  CitationStance,
-  CitationStanceExcerpt,
   CitationStanceSummary,
-  CitationVerdict,
   EpistemicTier,
   EpistemicTierLabel,
   EvidenceRecord,
@@ -12,6 +7,56 @@ import type {
 import { normalizeDoi } from '../src/council/academicGraph';
 import { getPoliteUserAgent } from './academicSearch';
 import type { StructuredModelCaller } from './scholarlyPipeline';
+import {
+  extractClaimsFromMarkdown,
+  formatRetractionWatchNote,
+  getDefaultRetractionWatchIndex,
+  normalizePmid,
+  runHybridClaimVerification,
+  verifyPubMedRetractionAndErratum,
+  type EvidenceChunkLoader,
+  type GranularCitationCheck,
+  type GranularVerdict,
+  type RetractionWatchIndex,
+} from './verification';
+
+export {
+  createLibraryChunkLoader,
+  createRetractionWatchIndex,
+  detectFactualSignals,
+  evaluateClaimLocally,
+  extractClaimsFromMarkdown,
+  extractNumericMentions,
+  formatRetractionWatchNote,
+  getDefaultRetractionWatchIndex,
+  linearizeTable,
+  loadRetractionWatchFromCsv,
+  loadRetractionWatchFromFile,
+  loadRetractionWatchFromJson,
+  mapGranularToLegacyVerdict,
+  normalizeGranularVerdict,
+  normalizePmid,
+  parseCsvTablesFromText,
+  parseMarkdownTablesFromText,
+  parsePubMedRetractionXml,
+  RetractionWatchIndex,
+  retrieveEvidenceContextForClaim,
+  runHybridClaimVerification,
+  splitIntoSentences,
+  verifyPubMedRetractionAndErratum,
+  type EvidenceChunkLoader,
+  type ExtractedClaim,
+  type GranularCitationCheck,
+  type GranularVerdict,
+  type LoadedDocumentSource,
+  type LocalVerificationAssessment,
+  type PubMedRetractionCheckResult,
+  type RetrievedChunk,
+  type RetrievedEvidenceContext,
+  type RetrievedTable,
+  type RetractionWatchEntry,
+  type VerificationPath,
+} from './verification';
 
 export const EPISTEMIC_TIER_LABELS: Record<EpistemicTier, EpistemicTierLabel> = {
   1: 'Tier 1: Peer-Reviewed / Official',
@@ -212,11 +257,9 @@ export interface EpistemicTierClassification {
   tier: EpistemicTier;
   label: EpistemicTierLabel;
   reason: string;
+  classificationKind?: 'user_unclassified';
 }
 
-/**
- * Deterministic + heuristic Epistemic Source Tiering (T1–T4).
- */
 export function classifyEpistemicTier(
   evidence: Pick<
     EvidenceRecord,
@@ -233,7 +276,6 @@ export function classifyEpistemicTier(
     }
   })();
 
-  // 1. Explicit Tier 4 social media / unverified blogs take precedence even if scraped via web search
   if (
     matchesDomainList(hostname, TIER4_SOCIAL_AND_BLOG_DOMAINS) ||
     (hostname === 'linkedin.com' && (pathLower.startsWith('/posts') || pathLower.startsWith('/feed'))) ||
@@ -247,7 +289,6 @@ export function classifyEpistemicTier(
     };
   }
 
-  // 2. Preprints (Tier 2) — check before generic DOI so arXiv/bioRxiv DOIs land in Tier 2
   if (
     evidence.provider === 'arxiv' ||
     Boolean(evidence.arxivId) ||
@@ -268,7 +309,6 @@ export function classifyEpistemicTier(
     };
   }
 
-  // 3. Tier 1: Peer-reviewed academic / official government / regulatory / primary datasets
   if (
     evidence.provider === 'pubmed' ||
     Boolean(evidence.pmid) ||
@@ -294,16 +334,15 @@ export function classifyEpistemicTier(
     };
   }
 
-  // 4. User-curated local library documents (vault_rag)
   if (evidence.provider === 'vault_rag') {
     return {
-      tier: 1,
-      label: EPISTEMIC_TIER_LABELS[1],
-      reason: 'Primary document from user Knowledge Library.',
+      tier: 3,
+      label: EPISTEMIC_TIER_LABELS[3],
+      reason: 'User-uploaded library document (user_unclassified: lacks verified peer-reviewed DOI or journal metadata).',
+      classificationKind: 'user_unclassified',
     };
   }
 
-  // 5. Tier 3: Reputable journalism & industry trade press
   if (matchesDomainList(hostname, TIER3_PRESS_AND_TRADE_DOMAINS)) {
     return {
       tier: 3,
@@ -312,7 +351,6 @@ export function classifyEpistemicTier(
     };
   }
 
-  // Heuristic blog-spam detection for unknown domains
   if (
     /\b(reddit|facebook post|tweet|blog post|forum thread)\b/i.test(
       `${evidence.title} ${evidence.rawSnippet.slice(0, 180)}`,
@@ -326,7 +364,6 @@ export function classifyEpistemicTier(
     };
   }
 
-  // Default: Tier 3 general web / industry source
   return {
     tier: 3,
     label: EPISTEMIC_TIER_LABELS[3],
@@ -336,10 +373,6 @@ export function classifyEpistemicTier(
   };
 }
 
-/**
- * Classifies all evidence records and applies the `blockTier4Sources` policy.
- * When `blockTier4Sources` is true, Tier 4 records are marked `tierBlocked: true` and excluded from `allowed`.
- */
 export function filterEvidenceByEpistemicPolicy(
   evidence: EvidenceRecord[],
   blockTier4Sources: boolean,
@@ -375,10 +408,6 @@ export function filterEvidenceByEpistemicPolicy(
 
   return { allowed, blocked, all, tierBreakdown };
 }
-
-// ---------------------------------------------------------------------------
-// Retraction & Crossmark Verification (Crossref + OpenAlex)
-// ---------------------------------------------------------------------------
 
 export interface RetractionCheckResult {
   doi: string;
@@ -444,21 +473,22 @@ interface OpenAlexRetractionResponse {
   title?: string;
 }
 
-/**
- * Verifies a single DOI against Crossref Crossmark / update-to / updated-by AND OpenAlex `is_retracted`.
- */
 export async function verifyDoiRetractionAndCrossmark(
   rawDoi: string,
   options?: {
     fetchImpl?: typeof fetch;
     signal?: AbortSignal;
     timeoutMs?: number;
+    retractionWatchIndex?: RetractionWatchIndex;
   },
 ): Promise<RetractionCheckResult> {
   const doi = normalizeDoi(rawDoi);
   if (!doi) {
     return { doi: rawDoi, crossmarkChecked: false, isRetracted: false };
   }
+
+  const rwIndex = options?.retractionWatchIndex ?? getDefaultRetractionWatchIndex();
+  const rwHit = rwIndex.lookup({ doi });
 
   const fetchImpl = options?.fetchImpl ?? fetch;
   const timeoutMs = options?.timeoutMs ?? 6000;
@@ -479,9 +509,14 @@ export async function verifyDoiRetractionAndCrossmark(
     ),
   ]);
 
-  const checked = Boolean(crossref || openalex);
+  const checked = Boolean(crossref || openalex || rwHit);
   const notes: string[] = [];
   let isRetracted = false;
+
+  if (rwHit) {
+    isRetracted = true;
+    notes.push(formatRetractionWatchNote(rwHit));
+  }
 
   if (crossref?.message) {
     const msg = crossref.message;
@@ -531,9 +566,6 @@ export async function verifyDoiRetractionAndCrossmark(
   };
 }
 
-/**
- * Runs retraction & Crossmark verification across all evidence records with DOIs (bounded concurrency).
- */
 export async function verifyRetractionsForEvidence(
   evidence: EvidenceRecord[],
   options?: {
@@ -541,46 +573,79 @@ export async function verifyRetractionsForEvidence(
     signal?: AbortSignal;
     concurrency?: number;
     timeoutMs?: number;
+    retractionWatchIndex?: RetractionWatchIndex;
   },
 ): Promise<{ evidence: EvidenceRecord[]; checkedCount: number; retractedCount: number }> {
   const concurrency = Math.max(1, Math.min(6, options?.concurrency ?? 4));
+  const rwIndex = options?.retractionWatchIndex ?? getDefaultRetractionWatchIndex();
   const updated = [...evidence];
   const targets: number[] = [];
 
   for (let i = 0; i < updated.length; i++) {
     const ev = updated[i];
-    if (ev.doi && !ev.crossmarkChecked) {
+    const hasIdentifier = Boolean(ev.doi || normalizePmid(ev.pmid));
+    if (hasIdentifier && !ev.crossmarkChecked) {
       targets.push(i);
     }
   }
 
   let cursor = 0;
   let checkedCount = 0;
-  let retractedCount = 0;
 
   async function worker() {
     while (cursor < targets.length) {
       if (options?.signal?.aborted) break;
       const idx = targets[cursor++];
       const ev = updated[idx];
-      if (!ev.doi) continue;
-      const res = await verifyDoiRetractionAndCrossmark(ev.doi, {
-        fetchImpl: options?.fetchImpl,
-        signal: options?.signal,
-        timeoutMs: options?.timeoutMs,
-      });
-      if (res.crossmarkChecked) {
+      const pmid = normalizePmid(ev.pmid);
+      const notes: string[] = [];
+      let checked = false;
+      let isRetracted = Boolean(ev.isRetracted);
+
+      const rwHit = rwIndex.lookup({ doi: ev.doi, pmid });
+      if (rwHit) {
+        checked = true;
+        isRetracted = true;
+        notes.push(formatRetractionWatchNote(rwHit));
+      }
+
+      if (ev.doi) {
+        const res = await verifyDoiRetractionAndCrossmark(ev.doi, {
+          fetchImpl: options?.fetchImpl,
+          signal: options?.signal,
+          timeoutMs: options?.timeoutMs,
+          retractionWatchIndex: rwIndex,
+        });
+        if (res.crossmarkChecked) checked = true;
+        if (res.isRetracted) isRetracted = true;
+        if (res.retractionNote) notes.push(res.retractionNote);
+      }
+
+      if (pmid && (!ev.doi || !isRetracted)) {
+        const pmRes = await verifyPubMedRetractionAndErratum(pmid, {
+          fetchImpl: options?.fetchImpl,
+          signal: options?.signal,
+          timeoutMs: options?.timeoutMs,
+        });
+        if (pmRes.checked) checked = true;
+        if (pmRes.isRetracted) isRetracted = true;
+        if (pmRes.note) notes.push(pmRes.note);
+      }
+
+      if (checked) {
         checkedCount += 1;
       }
-      const isRetracted = Boolean(ev.isRetracted || res.isRetracted);
-      if (isRetracted) {
-        retractedCount += 1;
-      }
+
+      const mergedNote =
+        notes.length > 0
+          ? Array.from(new Set(notes)).join('; ')
+          : ev.retractionNote;
+
       updated[idx] = {
         ...ev,
-        crossmarkChecked: ev.crossmarkChecked || res.crossmarkChecked,
+        crossmarkChecked: ev.crossmarkChecked || checked,
         isRetracted,
-        retractionNote: res.retractionNote ?? ev.retractionNote,
+        retractionNote: mergedNote,
       };
     }
   }
@@ -594,184 +659,40 @@ export async function verifyRetractionsForEvidence(
   };
 }
 
-// ---------------------------------------------------------------------------
-// Open Citation-Stance Classifier (Support / Contrast / Mention)
-// ---------------------------------------------------------------------------
+export type CitationStanceAuditStatus = 'unaudited' | 'verified_nli' | 'verified_external';
 
-const CONTRAST_PATTERNS = [
-  /\bcontradict(?:s|ed|ing|ion)?\b/i,
-  /\brefut(?:e|es|ed|ing|ation)\b/i,
-  /\bdisput(?:e|es|ed|ing)\b/i,
-  /\bchalleng(?:e|es|ed|ing)\b/i,
-  /\binconsistent with\b/i,
-  /\bcontrary to\b/i,
-  /\bfailed to replicate\b/i,
-  /\bdid not replicate\b/i,
-  /\boverestimat(?:e|es|ed|ing)\b/i,
-  /\bunderestimat(?:e|es|ed|ing)\b/i,
-  /\bdisagre(?:e|es|ed|ing|ement)\b/i,
-  /\bdiverg(?:e|es|ed|ing)\b/i,
-  /\bin contrast to\b/i,
-  /\bcasts? doubt\b/i,
-  /\bflawed\b/i,
-  /\bretracted\b/i,
-  /\boppos(?:e|es|ed|ing)\b/i,
-  /\bhowever,\b/i,
-  /\bwhereas\b/i,
-];
-
-const SUPPORT_PATTERNS = [
-  /\bconfirm(?:s|ed|ing|ation)?\b/i,
-  /\bcorroborat(?:e|es|ed|ing|ion)\b/i,
-  /\bconsistent with\b/i,
-  /\bin line with\b/i,
-  /\breplicat(?:e|es|ed|ing)\b/i,
-  /\bvalidat(?:e|es|ed|ing)\b/i,
-  /\bsupport(?:s|ed|ing)?\b/i,
-  /\bagre(?:e|es|ed|ing) with\b/i,
-  /\baligns? with\b/i,
-  /\breproduc(?:e|es|ed|ing)\b/i,
-  /\breinforc(?:e|es|ed|ing)\b/i,
-  /\bsubstantiat(?:e|es|ed|ing)\b/i,
-  /\bverif(?:y|ies|ied)\b/i,
-];
-
-export function classifySentenceStance(sentence: string): CitationStance {
-  const contrastHits = CONTRAST_PATTERNS.filter((re) => re.test(sentence)).length;
-  const supportHits = SUPPORT_PATTERNS.filter((re) => re.test(sentence)).length;
-  if (contrastHits > 0 && contrastHits >= supportHits) return 'contrasting';
-  if (supportHits > 0 && supportHits > contrastHits) return 'supporting';
-  return 'mentioning';
+export interface AuditedCitationStanceSummary extends CitationStanceSummary {
+  status: CitationStanceAuditStatus;
+  note?: string;
 }
 
-function extractTargetMatchers(ev: EvidenceRecord): RegExp[] {
-  const matchers: RegExp[] = [];
-  if (ev.doi) {
-    const cleanDoi = normalizeDoi(ev.doi) ?? ev.doi;
-    const escaped = cleanDoi.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    matchers.push(new RegExp(escaped, 'i'));
-  }
-  const firstAuthor = ev.authors?.[0]?.trim();
-  if (firstAuthor) {
-    const parts = firstAuthor.split(/\s+/).filter(Boolean);
-    const surname = parts[parts.length - 1]?.replace(/[^a-zA-Z-]/g, '');
-    if (surname && surname.length >= 3) {
-      const escapedSurname = surname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (ev.publicationYear) {
-        matchers.push(new RegExp(`\\b${escapedSurname}\\b[^.]{0,45}\\b${ev.publicationYear}\\b`, 'i'));
-      } else {
-        matchers.push(new RegExp(`\\b${escapedSurname}\\s+et\\s+al\\.?\\b`, 'i'));
-      }
-    }
-  }
-  // Distinct 4+ word title phrase (excluding generic stop phrases)
-  const titleWords = (ev.title || '')
-    .replace(/[^a-zA-Z0-9\s-]/g, ' ')
-    .split(/\s+/)
-    .filter((w) => w.length >= 4);
-  if (titleWords.length >= 3) {
-    const phrase = titleWords.slice(0, 4).join('\\s+');
-    try {
-      matchers.push(new RegExp(phrase, 'i'));
-    } catch {
-      // ignore invalid regex
-    }
-  }
-  return matchers;
+function isVerifiedCitationStance(
+  stance: EvidenceRecord['citationStance'],
+): stance is AuditedCitationStanceSummary {
+  if (!stance) return false;
+  const status = (stance as AuditedCitationStanceSummary).status;
+  return status === 'verified_nli' || status === 'verified_external';
 }
 
-function splitIntoSentences(text: string): string[] {
-  return text
-    .replace(/\s+/g, ' ')
-    .split(/(?<=[.!?])\s+(?=[A-Z0-9([])/)
-    .map((s) => s.trim())
-    .filter((s) => s.length >= 25 && s.length <= 600);
-}
-
-/**
- * Computes Support / Contrast / Mention counts & excerpts for each evidence record
- * by analyzing citing relationships and cross-corpus excerpts.
- */
 export function classifyCitationStanceAcrossCorpus(evidence: EvidenceRecord[]): EvidenceRecord[] {
-  const corpusSentences = evidence.map((ev) => ({
-    ev,
-    sentences: splitIntoSentences(
-      [ev.fullTextExcerpt || '', ev.rawSnippet || '', ...(ev.extractedFacts || [])].join(' '),
-    ),
-  }));
-
   return evidence.map((target) => {
-    const matchers = extractTargetMatchers(target);
-    let supporting = 0;
-    let contrasting = 0;
-    let mentioning = 0;
-    const excerpts: CitationStanceExcerpt[] = [];
-
-    for (const source of corpusSentences) {
-      if (source.ev.id === target.id) continue;
-
-      const isDirectGraphEdge = source.ev.citedFromEvidenceId === target.id;
-      let matchedInSource = false;
-
-      for (const sentence of source.sentences) {
-        const mentionsTarget =
-          matchers.some((re) => re.test(sentence)) ||
-          sentence.includes(`[${target.id}]`) ||
-          sentence.includes(target.id);
-        if (!mentionsTarget) continue;
-
-        matchedInSource = true;
-        const stance = classifySentenceStance(sentence);
-        if (stance === 'supporting') supporting += 1;
-        else if (stance === 'contrasting') contrasting += 1;
-        else mentioning += 1;
-
-        excerpts.push({
-          stance,
-          fromTitle: source.ev.title,
-          fromEvidenceId: source.ev.id,
-          quote: sentence.slice(0, 220),
-        });
-        break; // count at most 1 stance excerpt per citing document
-      }
-
-      if (!matchedInSource && isDirectGraphEdge && source.sentences.length > 0) {
-        const fallbackSentence = source.sentences[0];
-        const stance = classifySentenceStance(fallbackSentence);
-        if (stance === 'supporting') supporting += 1;
-        else if (stance === 'contrasting') contrasting += 1;
-        else mentioning += 1;
-
-        excerpts.push({
-          stance,
-          fromTitle: source.ev.title,
-          fromEvidenceId: source.ev.id,
-          quote: fallbackSentence.slice(0, 220),
-        });
-      }
+    if (isVerifiedCitationStance(target.citationStance)) {
+      return target;
     }
-
-    // Sort excerpts so contrasting appears first, then supporting, then mentioning
-    const order: Record<CitationStance, number> = { contrasting: 0, supporting: 1, mentioning: 2 };
-    excerpts.sort((a, b) => order[a.stance] - order[b.stance]);
-
-    const citationStance: CitationStanceSummary = {
-      supporting,
-      contrasting,
-      mentioning,
-      excerpts: excerpts.slice(0, 5),
+    const unauditedStance: AuditedCitationStanceSummary = {
+      supporting: 0,
+      contrasting: 0,
+      mentioning: 0,
+      excerpts: [],
+      status: 'unaudited',
+      note: 'Citation stance is unaudited without verified NLI or external stance data.',
     };
-
     return {
       ...target,
-      citationStance,
+      citationStance: unauditedStance,
     };
   });
 }
-
-// ---------------------------------------------------------------------------
-// Full-Manuscript Claim-Level NLI / Entailment Auditor
-// ---------------------------------------------------------------------------
 
 export interface AtomicClaimPair {
   sectionSlug: string;
@@ -780,93 +701,13 @@ export interface AtomicClaimPair {
   evidenceId: string;
 }
 
-function slugifyHeading(heading: string): string {
-  return (
-    heading
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '')
-      .slice(0, 64) || 'section'
-  );
-}
-
-/**
- * Extracts atomic (claimText, evidenceId) pairs across 100% of a Markdown manuscript
- * without any 9,000-char or 16-source truncation.
- */
 export function extractAtomicClaimsFromMarkdown(markdown: string): AtomicClaimPair[] {
-  const lines = markdown.split(/\r?\n/);
-  let currentHeading = 'Executive Overview';
-  let currentSlug = 'executive-overview';
-  let buffer: string[] = [];
-  const pairs: AtomicClaimPair[] = [];
-  const seenKeys = new Set<string>();
-
-  const flushBuffer = () => {
-    const paragraph = buffer.join(' ').trim();
-    buffer = [];
-    if (!paragraph || !/\[ev-\d+/i.test(paragraph)) return;
-
-    // Split paragraph into sentences while preserving abbreviations reasonably
-    const sentences = paragraph
-      .split(/(?<=[.!?])\s+(?=[A-Z0-9"'(])/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    for (const sentence of sentences) {
-      const citationMatches = Array.from(sentence.matchAll(/\[(ev-\d+(?:\s*,\s*ev-\d+)*)\]/gi));
-      if (citationMatches.length === 0) continue;
-
-      const evIds = new Set<string>();
-      for (const m of citationMatches) {
-        for (const id of m[1].split(',').map((s) => s.trim().toLowerCase())) {
-          if (/^ev-\d+$/.test(id)) evIds.add(id);
-        }
-      }
-
-      const cleanClaim = sentence.replace(/\s+/g, ' ').slice(0, 360);
-      for (const evidenceId of evIds) {
-        const key = `${currentSlug}::${evidenceId}::${cleanClaim.slice(0, 80).toLowerCase()}`;
-        if (seenKeys.has(key)) continue;
-        seenKeys.add(key);
-        pairs.push({
-          sectionSlug: currentSlug,
-          sectionTitle: currentHeading,
-          claimText: cleanClaim,
-          evidenceId,
-        });
-      }
-    }
-  };
-
-  let inFence = false;
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (/^```/.test(trimmed)) {
-      inFence = !inFence;
-      flushBuffer();
-      continue;
-    }
-    if (inFence) continue;
-
-    const headingMatch = trimmed.match(/^#{1,4}\s+(.+)$/);
-    if (headingMatch) {
-      flushBuffer();
-      currentHeading = headingMatch[1].trim();
-      currentSlug = slugifyHeading(currentHeading);
-      continue;
-    }
-
-    if (!trimmed) {
-      flushBuffer();
-      continue;
-    }
-
-    buffer.push(trimmed.replace(/^[-*+]\s+/, ''));
-  }
-  flushBuffer();
-
-  return pairs;
+  return extractClaimsFromMarkdown(markdown, { includeUncited: false }).map((claim) => ({
+    sectionSlug: claim.sectionSlug,
+    sectionTitle: claim.sectionTitle,
+    claimText: claim.claimText,
+    evidenceId: claim.evidenceId,
+  }));
 }
 
 export interface FullManuscriptAuditSummary {
@@ -876,14 +717,36 @@ export interface FullManuscriptAuditSummary {
   contradicted: number;
   unsupported: number;
   unaudited: number;
+  uncitedClaims: number;
+  fastPathResolved: number;
+  llmEscalated: number;
+  granularBreakdown: Record<GranularVerdict, number>;
 }
 
 export interface FullManuscriptAuditResult {
-  checks: CitationCheck[];
+  checks: GranularCitationCheck[];
   summary: FullManuscriptAuditSummary;
+  usedModel: string;
+  durationMs: number;
+  thinkingText?: string;
 }
 
-function summarizeChecks(checks: CitationCheck[]): FullManuscriptAuditSummary {
+function summarizeChecks(
+  checks: GranularCitationCheck[],
+  fastPathResolved: number,
+  llmEscalated: number,
+): FullManuscriptAuditSummary {
+  const granularBreakdown: Record<GranularVerdict, number> = {
+    supported: 0,
+    numeric_mismatch: 0,
+    scope_overclaim: 0,
+    contradicted: 0,
+    unsupported: 0,
+    retracted: 0,
+    uncited_claim: 0,
+    unaudited: 0,
+  };
+
   const summary: FullManuscriptAuditSummary = {
     total: checks.length,
     verified: 0,
@@ -891,33 +754,25 @@ function summarizeChecks(checks: CitationCheck[]): FullManuscriptAuditSummary {
     contradicted: 0,
     unsupported: 0,
     unaudited: 0,
+    uncitedClaims: 0,
+    fastPathResolved,
+    llmEscalated,
+    granularBreakdown,
   };
+
   for (const c of checks) {
+    granularBreakdown[c.granularVerdict] += 1;
+    if (c.granularVerdict === 'uncited_claim') summary.uncitedClaims += 1;
     if (c.verdict === 'verified') summary.verified += 1;
     else if (c.verdict === 'partially_supported') summary.partiallySupported += 1;
     else if (c.verdict === 'contradicted') summary.contradicted += 1;
     else if (c.verdict === 'unsupported') summary.unsupported += 1;
     else summary.unaudited += 1;
   }
+
   return summary;
 }
 
-function normalizeAuditVerdict(raw?: string): CitationVerdict {
-  const v = String(raw || '')
-    .trim()
-    .toLowerCase();
-  if (v === 'verified' || v === 'supported') return 'verified';
-  if (v === 'partially_supported' || v === 'partial') return 'partially_supported';
-  if (v === 'contradicted' || v === 'refuted') return 'contradicted';
-  if (v === 'unsupported') return 'unsupported';
-  return 'unaudited';
-}
-
-/**
- * Full-Manuscript Claim-Level NLI / Entailment Auditor.
- * Audits 100% of cited claims across every section in bounded batches.
- * NEVER rubber-stamps `verified` on LLM error — returns `unaudited` with explicit reason.
- */
 export async function runFullManuscriptClaimAudit(params: {
   markdown: string;
   evidence: EvidenceRecord[];
@@ -927,13 +782,26 @@ export async function runFullManuscriptClaimAudit(params: {
   auditorName?: string;
   maxClaimsPerBatch?: number;
   blockTier4Sources?: boolean;
+  boardSeq?: number;
+  includeUncitedClaims?: boolean;
+  enableLocalFastPath?: boolean;
+  chunkLoader?: EvidenceChunkLoader;
+  maxContextChars?: number;
 }): Promise<FullManuscriptAuditResult> {
+  const startedAt = Date.now();
   const auditorName = params.auditorName || 'epistemic-auditor';
-  const atomicClaims = extractAtomicClaimsFromMarkdown(params.markdown);
+  const extractedClaims = extractClaimsFromMarkdown(params.markdown, {
+    includeUncited: params.includeUncitedClaims ?? true,
+  });
   const checkedAt = new Date().toISOString();
 
-  if (atomicClaims.length === 0) {
-    return { checks: [], summary: summarizeChecks([]) };
+  if (extractedClaims.length === 0) {
+    return {
+      checks: [],
+      summary: summarizeChecks([], 0, 0),
+      usedModel: params.model,
+      durationMs: Date.now() - startedAt,
+    };
   }
 
   const evidenceById = new Map<string, EvidenceRecord>();
@@ -941,216 +809,31 @@ export async function runFullManuscriptClaimAudit(params: {
     evidenceById.set(ev.id.toLowerCase(), ev);
   }
 
-  const deterministicChecks: CitationCheck[] = [];
-  const llmQueue: AtomicClaimPair[] = [];
+  const hybrid = await runHybridClaimVerification({
+    claims: extractedClaims,
+    evidenceById,
+    model: params.model,
+    callModel: params.callModel,
+    auditorName,
+    checkedAt,
+    signal: params.signal,
+    maxClaimsPerBatch: params.maxClaimsPerBatch,
+    blockTier4Sources: params.blockTier4Sources,
+    classifyTier: (ev) => classifyEpistemicTier(ev).tier,
+    chunkLoader: params.chunkLoader,
+    enableLocalFastPath: params.enableLocalFastPath ?? true,
+    maxContextChars: params.maxContextChars,
+  });
 
-  for (let i = 0; i < atomicClaims.length; i++) {
-    const pair = atomicClaims[i];
-    const ev = evidenceById.get(pair.evidenceId.toLowerCase());
-    if (!ev) {
-      deterministicChecks.push({
-        id: `chk-${i + 1}`,
-        sectionSlug: pair.sectionSlug,
-        claimText: pair.claimText,
-        evidenceId: pair.evidenceId,
-        verdict: 'unsupported',
-        auditor: auditorName,
-        auditorNote: `Cited source [${pair.evidenceId}] does not exist in the session evidence ledger.`,
-        checkedAt,
-      });
-      continue;
-    }
+  const allChecks = hybrid.checks.map((check) =>
+    params.boardSeq !== undefined ? { ...check, boardSeq: params.boardSeq } : check,
+  );
 
-    if (ev.isRetracted) {
-      deterministicChecks.push({
-        id: `chk-${i + 1}`,
-        sectionSlug: pair.sectionSlug,
-        claimText: pair.claimText,
-        evidenceId: ev.id,
-        verdict: 'contradicted',
-        auditor: auditorName,
-        auditorNote: `Cited source [${ev.id}] is RETRACTED${ev.retractionNote ? ` (${ev.retractionNote})` : ''}. Remove or replace this citation.`,
-        checkedAt,
-      });
-      continue;
-    }
-
-    const tier = ev.epistemicTier ?? classifyEpistemicTier(ev).tier;
-    if (params.blockTier4Sources && tier === 4) {
-      deterministicChecks.push({
-        id: `chk-${i + 1}`,
-        sectionSlug: pair.sectionSlug,
-        claimText: pair.claimText,
-        evidenceId: ev.id,
-        verdict: 'unsupported',
-        auditor: auditorName,
-        auditorNote: `Cited source [${ev.id}] is a blocked Tier-4 social/unverified source (${ev.epistemicTierReason || ev.url}).`,
-        checkedAt,
-      });
-      continue;
-    }
-
-    llmQueue.push(pair);
-  }
-
-  const batchSize = Math.max(4, Math.min(20, params.maxClaimsPerBatch ?? 12));
-  const batches: AtomicClaimPair[][] = [];
-  for (let i = 0; i < llmQueue.length; i += batchSize) {
-    batches.push(llmQueue.slice(i, i + batchSize));
-  }
-
-  const llmChecks: CitationCheck[] = [];
-  let batchIdx = 0;
-
-  async function processBatch(batch: AtomicClaimPair[], bIndex: number): Promise<CitationCheck[]> {
-    if (params.signal?.aborted) {
-      return batch.map((pair, idx) => ({
-        id: `chk-b${bIndex}-${idx + 1}`,
-        sectionSlug: pair.sectionSlug,
-        claimText: pair.claimText,
-        evidenceId: pair.evidenceId,
-        verdict: 'unaudited',
-        auditor: auditorName,
-        auditorNote: 'Audit aborted before verification completed.',
-        checkedAt,
-      }));
-    }
-
-    const uniqueEvIds = Array.from(new Set(batch.map((p) => p.evidenceId.toLowerCase())));
-    const sourcesContext = uniqueEvIds
-      .map((id) => {
-        const ev = evidenceById.get(id);
-        if (!ev) return `[${id}] (missing)`;
-        const excerpt = (ev.fullTextExcerpt || ev.rawSnippet || '').slice(0, 1400).replace(/\s+/g, ' ');
-        const facts = (ev.extractedFacts || []).slice(0, 6).join(' | ');
-        return `[${ev.id}] "${ev.title}" (${ev.venue || ev.url})\nExcerpt: ${excerpt}${facts ? `\nKey Facts: ${facts}` : ''}`;
-      })
-      .join('\n\n');
-
-    const claimsPayload = batch
-      .map((p, idx) => `${idx}: [${p.evidenceId}] (Section: ${p.sectionTitle}) "${p.claimText}"`)
-      .join('\n');
-
-    try {
-      const res = await params.callModel({
-        model: params.model,
-        thinkingLevel: 'LOW',
-        maxOutputTokens: 3200,
-        signal: params.signal,
-        systemInstruction: `You are a strict scientific NLI (Natural Language Inference) claim-entailment auditor.
-For EVERY numbered (claim, cited evidence) pair, judge whether the provided evidence excerpt actually entails the claim.
-Verdicts (MUST be one of these exact strings):
-- "verified": The source excerpt directly entails the claim's numbers, entities, scope, and direction.
-- "partially_supported": The source supports the general idea, but the claim drifts in scope, units, timeframe, certainty, or omits a key caveat.
-- "contradicted": The source states the opposite or reports conflicting figures/findings.
-- "unsupported": The source excerpt does not contain or mention this claim at all.
-- "unaudited": Insufficient excerpt text to determine entailment.
-
-Rules:
-1. NEVER default to "verified" when uncertain.
-2. Provide a concise, specific \`auditorNote\` quoting or contrasting the relevant evidence.
-3. Return one entry per claim index \`claimIndex\`.`,
-        contents: `Claims to Audit (${batch.length}):
-${claimsPayload}
-
-Cited Source Excerpts:
-${sourcesContext}
-
-Return JSON with \`results\` array.`,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            results: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  claimIndex: { type: Type.INTEGER },
-                  verdict: { type: Type.STRING },
-                  auditorNote: { type: Type.STRING },
-                },
-                required: ['claimIndex', 'verdict', 'auditorNote'],
-              },
-            },
-          },
-          required: ['results'],
-        },
-      });
-
-      const parsed = JSON.parse(res.text) as {
-        results?: Array<{ claimIndex: number; verdict?: string; auditorNote?: string }>;
-      };
-      const byIndex = new Map<number, { verdict: CitationVerdict; auditorNote: string }>();
-      for (const item of parsed.results ?? []) {
-        if (typeof item.claimIndex === 'number') {
-          byIndex.set(item.claimIndex, {
-            verdict: normalizeAuditVerdict(item.verdict),
-            auditorNote: (item.auditorNote || '').trim() || 'Evaluated by claim-level NLI auditor.',
-          });
-        }
-      }
-
-      return batch.map((pair, idx) => {
-        const judged = byIndex.get(idx);
-        if (!judged) {
-          return {
-            id: `chk-b${bIndex}-${idx + 1}`,
-            sectionSlug: pair.sectionSlug,
-            claimText: pair.claimText,
-            evidenceId: pair.evidenceId,
-            verdict: 'unaudited',
-            auditor: res.usedModel || auditorName,
-            auditorNote: 'Auditor response omitted this claim; marked unaudited (never rubber-stamped).',
-            checkedAt,
-          };
-        }
-        return {
-          id: `chk-b${bIndex}-${idx + 1}`,
-          sectionSlug: pair.sectionSlug,
-          claimText: pair.claimText,
-          evidenceId: pair.evidenceId,
-          verdict: judged.verdict,
-          auditor: res.usedModel || auditorName,
-          auditorNote: judged.auditorNote,
-          checkedAt,
-        };
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return batch.map((pair, idx) => ({
-        id: `chk-b${bIndex}-${idx + 1}`,
-        sectionSlug: pair.sectionSlug,
-        claimText: pair.claimText,
-        evidenceId: pair.evidenceId,
-        verdict: 'unaudited',
-        auditor: auditorName,
-        auditorNote: `Audit call failed (${msg.slice(0, 120)}); marked unaudited.`,
-        checkedAt,
-      }));
-    }
-  }
-
-  // Run batches with bounded concurrency of 2
-  const concurrency = Math.min(2, batches.length);
-  const resultsPerBatch: CitationCheck[][] = new Array(batches.length);
-
-  async function batchWorker() {
-    while (batchIdx < batches.length) {
-      const current = batchIdx++;
-      resultsPerBatch[current] = await processBatch(batches[current], current + 1);
-    }
-  }
-
-  await Promise.all(Array.from({ length: concurrency }, () => batchWorker()));
-
-  for (const batchResult of resultsPerBatch) {
-    if (batchResult) llmChecks.push(...batchResult);
-  }
-
-  const allChecks = [...deterministicChecks, ...llmChecks];
   return {
     checks: allChecks,
-    summary: summarizeChecks(allChecks),
+    summary: summarizeChecks(allChecks, hybrid.fastPathResolved, hybrid.llmEscalated),
+    usedModel: hybrid.usedModel,
+    durationMs: Date.now() - startedAt,
+    ...(hybrid.thinkingParts.length > 0 ? { thinkingText: hybrid.thinkingParts.join('\n\n') } : {}),
   };
 }

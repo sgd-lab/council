@@ -3,23 +3,31 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import {
   batchDeleteLibraryDocuments,
   closeLibraryDb,
   computeSha256,
+  createDocumentAnnotation,
   createLibraryCollection,
+  deleteDocumentAnnotation,
   deleteLibraryCollection,
   deleteLibraryDocument,
+  exportDocumentAnnotations,
   getLibraryDb,
   getLibraryDocumentDetail,
   getLibraryDocumentFile,
+  getVectorCacheStats,
   hybridSearchLibrary,
+  invalidateVectorCache,
   listAllLibraryTags,
+  listDocumentAnnotations,
   listLibraryCollections,
   listLibraryDocuments,
   setDocumentCouncilLink,
   setLibraryDbPathForTests,
   storeRawLibraryFile,
+  updateDocumentAnnotation,
   updateLibraryCollection,
   updateLibraryDocumentMetadata,
   upsertLibraryDocument,
@@ -124,14 +132,12 @@ test(
       ],
     });
 
-    // Lexical FTS5 search
     const lex = hybridSearchLibrary({ query: 'ionic conductivity dendrite' });
     assert.equal(lex.hits.length >= 1, true);
     assert.equal(lex.hits[0].docId, doc1.id);
     assert.equal(lex.hits[0].pageNumber, 1);
     assert.deepEqual(lex.hits[0].bbox, { x: 0.1, y: 0.2, w: 0.75, h: 0.08, page: 1 });
 
-    // Hybrid FTS5 + Float32 Vector search
     const hyb = hybridSearchLibrary({
       query: 'transformer lead times',
       queryEmbedding: [0.01, 0.99, 0.04, 0.0],
@@ -140,7 +146,6 @@ test(
     assert.equal(hyb.hits[0].docId, doc2.id);
     assert.equal(hyb.hits[0].vectorScore > 0.95, true);
 
-    // File resolution check
     const fileInfo = getLibraryDocumentFile(doc1.id);
     assert.ok(fileInfo);
     assert.equal(fs.existsSync(fileInfo.filePath), true);
@@ -192,27 +197,22 @@ test(
       chunks: [],
     });
 
-    // Collections filter + counts
     const colls = listLibraryCollections();
     const childColl = colls.find((c) => c.id === child.id);
     assert.equal(childColl?.documentCount, 1);
     assert.equal(listLibraryDocuments({ collectionId: child.id }).length, 1);
     assert.equal(listLibraryDocuments({ collectionId: '__unfiled__' }).length, 1);
 
-    // Rename collection
     const renamed = updateLibraryCollection(child.id, { name: 'Solid-State Batteries' });
     assert.equal(renamed?.name, 'Solid-State Batteries');
 
-    // Tags list + filter
     assert.deepEqual(listAllLibraryTags(), ['2026', 'batteries', 'grid']);
     assert.equal(listLibraryDocuments({ tag: 'batteries' }).length, 1);
 
-    // Link d1 to second council too
     const linked = setDocumentCouncilLink(d1.id, 'council-beta', true);
     assert.equal(linked?.linkedCouncilIds.includes('council-alpha'), true);
     assert.equal(linked?.linkedCouncilIds.includes('council-beta'), true);
 
-    // Update metadata & title re-indexes FTS5
     const updated = updateLibraryDocumentMetadata(d1.id, {
       title: 'Updated Sulfide Monograph',
       tags: ['batteries', 'monograph'],
@@ -221,11 +221,9 @@ test(
     const titleHit = hybridSearchLibrary({ query: 'Monograph' });
     assert.equal(titleHit.hits[0]?.docId, d1.id);
 
-    // Delete collection does not delete doc
     assert.equal(deleteLibraryCollection(child.id), true);
     assert.ok(getLibraryDocumentDetail(d1.id));
 
-    // Batch delete
     const deletedCount = batchDeleteLibraryDocuments([d1.id, d2.id]);
     assert.equal(deletedCount, 2);
     assert.equal(listLibraryDocuments().length, 0);
@@ -272,5 +270,228 @@ test(
     assert.equal(docs.length, count);
     const search = hybridSearchLibrary({ query: 'grid inertia', councilId: 'parallel-council', topK: 15 });
     assert.equal(search.hits.length, count);
+  }),
+);
+
+test(
+  'PDF annotations CRUD, Markdown export, Zotero JSON export, and cascade delete work end-to-end',
+  withTempLibraryDb(() => {
+    const doc = upsertLibraryDocument({
+      sha256: computeSha256('annotated-paper'),
+      filename: 'annotated.pdf',
+      title: 'Solid-State Electrolyte Interface Mechanics',
+      authors: ['Ada Lovelace', 'Grace Hopper'],
+      year: 2026,
+      doi: '10.1038/s41560-026-99999-z',
+      kind: 'pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 2048,
+      pages: [{ pageNumber: 1, text: 'Interface impedance dropped 60%.', wordCount: 4 }],
+      chunks: [],
+    });
+
+    const created = createDocumentAnnotation(doc.id, {
+      page: 3,
+      rects: [{ x: 0.12, y: 0.34, w: 0.55, h: 0.04, page: 3 }],
+      quote: 'Interface impedance dropped 60% after thermal annealing.',
+      note: 'Key quantitative result for Section 4.',
+      color: 'green',
+      tags: ['Key-Finding', 'Impedance'],
+      linkedClaimIds: ['claim-1', 'ev-4'],
+    });
+
+    assert.ok(created.id.startsWith('ann-'));
+    assert.equal(created.docId, doc.id);
+    assert.equal(created.page, 3);
+    assert.deepEqual(created.tags, ['key-finding', 'impedance']);
+    assert.deepEqual(created.linkedClaimIds, ['claim-1', 'ev-4']);
+
+    const list1 = listDocumentAnnotations(doc.id);
+    assert.equal(list1.length, 1);
+    assert.equal(list1[0].id, created.id);
+
+    const patched = updateDocumentAnnotation(doc.id, created.id, {
+      note: 'Updated synthesis note.',
+      color: 'blue',
+      tags: ['verified'],
+    });
+    assert.ok(patched);
+    assert.equal(patched.note, 'Updated synthesis note.');
+    assert.equal(patched.color, 'blue');
+    assert.deepEqual(patched.tags, ['verified']);
+
+    const mdExport = exportDocumentAnnotations(doc.id, 'markdown');
+    assert.ok(mdExport);
+    assert.equal(mdExport.format, 'markdown');
+    assert.ok(mdExport.content.includes('# Annotations: Solid-State Electrolyte Interface Mechanics'));
+    assert.ok(mdExport.content.includes('Interface impedance dropped 60%'));
+    assert.ok(mdExport.content.includes('Updated synthesis note.'));
+    assert.ok(mdExport.content.includes('`#verified`'));
+
+    const zoteroExport = exportDocumentAnnotations(doc.id, 'zotero');
+    assert.ok(zoteroExport);
+    assert.equal(zoteroExport.format, 'zotero');
+    assert.equal(zoteroExport.items?.length, 1);
+    assert.equal(zoteroExport.items?.[0].itemType, 'annotation');
+    assert.equal(zoteroExport.items?.[0].annotationColor, '#2ea8e5');
+    assert.equal(zoteroExport.items?.[0].annotationPosition.pageIndex, 2);
+    const parsedZotero = JSON.parse(zoteroExport.content) as { items: Array<{ annotationText: string }> };
+    assert.equal(parsedZotero.items[0].annotationText, 'Interface impedance dropped 60% after thermal annealing.');
+
+    assert.equal(deleteDocumentAnnotation(doc.id, created.id), true);
+    assert.equal(listDocumentAnnotations(doc.id).length, 0);
+
+    createDocumentAnnotation(doc.id, {
+      page: 1,
+      rects: [{ x: 0.1, y: 0.1, w: 0.2, h: 0.05 }],
+      quote: 'Cascade delete check',
+    });
+    assert.equal(deleteLibraryDocument(doc.id), true);
+    assert.equal(listDocumentAnnotations(doc.id).length, 0);
+  }),
+);
+
+test(
+  '50,000-chunk hybrid vector+BM25+rerank latency benchmark stays under 300ms p95 and 500MB RSS',
+  withTempLibraryDb(() => {
+    const db = getLibraryDb();
+    const totalChunks = 50_000;
+    const dim = 384;
+    const now = new Date().toISOString();
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(
+        `INSERT INTO documents (
+          id, sha256, filename, title, kind, mime_type, size_bytes, page_count, word_count,
+          embedding_model, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        'bench-doc-1',
+        computeSha256('bench-50k'),
+        'bench_50k.pdf',
+        'Large Scale Energy Corpus Benchmark',
+        'pdf',
+        'application/pdf',
+        10_000_000,
+        500,
+        500_000,
+        'bench-384',
+        'ready',
+        now,
+        now,
+      );
+
+      const insertChunk = db.prepare(
+        `INSERT INTO document_chunks (
+          id, doc_id, page_number, section_heading, chunk_index, text, token_estimate,
+          char_start, char_end, is_table_chunk, bbox_json, embedding_blob, embedding_dim, embedding_model
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const insertFts = db.prepare(
+        `INSERT INTO document_chunks_fts (chunk_id, doc_id, doc_title, section_heading, text)
+         VALUES (?, ?, ?, ?, ?)`,
+      );
+
+      const baseVec = new Float32Array(dim);
+      for (let j = 0; j < dim; j += 1) {
+        baseVec[j] = ((j * 31) % 97) / 97 - 0.5;
+      }
+      const nearVec = new Float32Array(dim);
+      for (let j = 0; j < dim; j += 1) {
+        nearVec[j] = j < 8 ? 0.65 : ((j * 17) % 53) / 106;
+      }
+      const targetVec = new Float32Array(dim);
+      for (let j = 0; j < dim; j += 1) {
+        targetVec[j] = j < 16 ? 1.0 : 0.01;
+      }
+
+      const baseBytes = new Uint8Array(baseVec.buffer, baseVec.byteOffset, baseVec.byteLength);
+      const nearBytes = new Uint8Array(nearVec.buffer, nearVec.byteOffset, nearVec.byteLength);
+      const targetBytes = new Uint8Array(targetVec.buffer, targetVec.byteOffset, targetVec.byteLength);
+      const targetIndex = 41_234;
+
+      for (let i = 0; i < totalChunks; i += 1) {
+        const chunkId = `bench-doc-1#c${i}`;
+        const isTarget = i === targetIndex;
+        const isNear = !isTarget && i % 100 === 0;
+        const text = isTarget
+          ? 'Solid-state sulfide electrolyte achieved 28.4 mS/cm room-temperature ionic conductivity with zero lithium dendrite penetration.'
+          : isNear
+            ? `Comparative electrolyte screening sample ${i} reporting baseline conductivity and cycling stability.`
+            : `Background corpus passage ${i} discussing regional transmission capacity factor and seasonal load balancing metrics.`;
+        insertChunk.run(
+          chunkId,
+          'bench-doc-1',
+          (i % 500) + 1,
+          isTarget ? 'Ionic Conductivity' : isNear ? 'Screening' : 'Background',
+          i,
+          text,
+          24,
+          0,
+          text.length,
+          0,
+          null,
+          isTarget ? targetBytes : isNear ? nearBytes : baseBytes,
+          dim,
+          'bench-384',
+        );
+        insertFts.run(
+          chunkId,
+          'bench-doc-1',
+          'Large Scale Energy Corpus Benchmark',
+          isTarget ? 'Ionic Conductivity' : isNear ? 'Screening' : 'Background',
+          text,
+        );
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    invalidateVectorCache();
+
+    const queryEmbedding = Array.from({ length: dim }, (_, j) => (j < 16 ? 1.0 : 0.01));
+
+    const warmup = hybridSearchLibrary({
+      query: 'sulfide electrolyte 28.4 mS/cm ionic conductivity dendrite',
+      queryEmbedding,
+      topK: 8,
+      rerank: true,
+    });
+    assert.equal(warmup.totalIndexedChunks, totalChunks);
+    assert.equal(warmup.usedVectorSearch, true);
+    assert.equal(warmup.reranked, true);
+    assert.equal(warmup.hits[0]?.chunkId, 'bench-doc-1#c41234');
+
+    const cacheStats = getVectorCacheStats();
+    assert.equal(cacheStats.totalVectors, totalChunks);
+    assert.equal(cacheStats.totalBytes, totalChunks * dim * 4);
+
+    const latenciesMs: number[] = [];
+    for (let run = 0; run < 20; run += 1) {
+      const t0 = performance.now();
+      const res = hybridSearchLibrary({
+        query: 'sulfide electrolyte 28.4 mS/cm ionic conductivity dendrite',
+        queryEmbedding,
+        topK: 8,
+        rerank: true,
+      });
+      latenciesMs.push(performance.now() - t0);
+      assert.equal(res.hits[0]?.chunkId, 'bench-doc-1#c41234');
+    }
+
+    latenciesMs.sort((a, b) => a - b);
+    const p50 = latenciesMs[Math.floor(latenciesMs.length * 0.5)];
+    const p95 = latenciesMs[Math.min(latenciesMs.length - 1, Math.floor(latenciesMs.length * 0.95))];
+    const rssMb = process.memoryUsage().rss / (1024 * 1024);
+
+    console.log(
+      `[50k-benchmark] chunks=${totalChunks} dim=${dim} p50=${p50.toFixed(2)}ms p95=${p95.toFixed(2)}ms rss=${rssMb.toFixed(1)}MB`,
+    );
+
+    assert.ok(p95 < 300, `Expected p95 < 300ms, got ${p95.toFixed(2)}ms`);
+    assert.ok(rssMb < 500, `Expected RSS < 500MB, got ${rssMb.toFixed(1)}MB`);
   }),
 );

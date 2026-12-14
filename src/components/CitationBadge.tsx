@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { createContext, memo, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { AlertCircle, AlertTriangle, ArrowUpRight, BookOpen, CheckCircle2, Info } from 'lucide-react';
@@ -13,6 +13,16 @@ import { isSafeExternalUrl } from '../council/protocol';
 import { COUNCIL_MOTION } from '../design/motion';
 import { SiteLogo } from './SiteLogo';
 
+export interface LiveCitationDisplayEntry {
+  displayLabel: string;
+  displayNumber?: number;
+}
+
+export const LiveCitationContext = createContext<ReadonlyMap<
+  string,
+  LiveCitationDisplayEntry
+> | null>(null);
+
 export interface CitationBadgeProps {
   evId: string;
   record?: EvidenceRecord;
@@ -20,9 +30,13 @@ export interface CitationBadgeProps {
   verdict?: CitationVerdict;
   active?: boolean;
   variant?: 'pill' | 'compact';
+  displayLabel?: string;
+  displayNumber?: number;
   onInspect: (evId: string) => void;
   className?: string;
 }
+
+const NUMERIC_DISPLAY_LABEL_RE = /^(?:\[\d+\]|\(\d+\)|\^\d+|\d+)$/;
 
 export const CitationBadge = memo(function CitationBadge({
   evId,
@@ -31,9 +45,16 @@ export const CitationBadge = memo(function CitationBadge({
   verdict: explicitVerdict,
   active = false,
   variant = 'compact',
+  displayLabel,
+  displayNumber,
   onInspect,
   className = '',
 }: CitationBadgeProps) {
+  const liveCitationMap = useContext(LiveCitationContext);
+  const liveEntry = liveCitationMap?.get(evId);
+  const effectiveDisplayLabel = displayLabel ?? liveEntry?.displayLabel;
+  const effectiveDisplayNumber = displayNumber ?? liveEntry?.displayNumber;
+
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState<{
     top: number;
@@ -61,6 +82,20 @@ export const CitationBadge = memo(function CitationBadge({
   const domainLabel = extractSourceLabel(record?.url, record?.title, record?.provider);
   const ordinal = extractCitationOrdinal(evId);
   const paddedOrdinal = ordinal.padStart(2, '0');
+  const trimmedDisplayLabel = effectiveDisplayLabel?.trim() || undefined;
+  const resolvedCompactText =
+    trimmedDisplayLabel ??
+    (effectiveDisplayNumber !== undefined ? `[${effectiveDisplayNumber}]` : `[${paddedOrdinal}]`);
+  const isNumericDisplay =
+    trimmedDisplayLabel !== undefined && NUMERIC_DISPLAY_LABEL_RE.test(trimmedDisplayLabel);
+  const pillNumberText = isNumericDisplay
+    ? trimmedDisplayLabel
+    : effectiveDisplayNumber !== undefined
+      ? String(effectiveDisplayNumber)
+      : ordinal;
+  const ariaRefLabel =
+    trimmedDisplayLabel ??
+    (effectiveDisplayNumber !== undefined ? String(effectiveDisplayNumber) : paddedOrdinal);
 
   const clearCloseTimer = () => {
     if (closeTimerRef.current) {
@@ -116,6 +151,8 @@ export const CitationBadge = memo(function CitationBadge({
         ref={triggerRef}
         type="button"
         data-citation-id={evId}
+        data-citation-display={trimmedDisplayLabel}
+        data-citation-number={effectiveDisplayNumber}
         data-testid={`citation-badge-${evId}`}
         onMouseEnter={openPopover}
         onMouseLeave={scheduleClose}
@@ -133,27 +170,36 @@ export const CitationBadge = memo(function CitationBadge({
         }}
         aria-label={
           record
-            ? `Source ${paddedOrdinal}: ${record.title} (${domainLabel})`
+            ? `Source ${ariaRefLabel}: ${record.title} (${domainLabel})`
             : `Inspect citation ${evId}`
         }
         className={triggerClassName}
       >
         {variant === 'pill' ? (
-          <>
-            <SiteLogo url={record?.url} label={domainLabel} size="xs" />
-            <span className="max-w-[114px] truncate tracking-[-0.005em]">{domainLabel}</span>
-            <span
-              className={`font-mono text-[10px] tabular-nums pl-1 border-l ${
-                active
-                  ? 'border-paper/25 text-paper/85'
-                  : 'border-hairline-strong text-ink-muted group-hover:border-paper/25 group-hover:text-paper/80'
-              }`}
-            >
-              {ordinal}
-            </span>
-          </>
+          trimmedDisplayLabel && !isNumericDisplay ? (
+            <>
+              <SiteLogo url={record?.url} label={domainLabel} size="xs" />
+              <span className="max-w-[180px] truncate tracking-[-0.005em]">
+                {trimmedDisplayLabel}
+              </span>
+            </>
+          ) : (
+            <>
+              <SiteLogo url={record?.url} label={domainLabel} size="xs" />
+              <span className="max-w-[114px] truncate tracking-[-0.005em]">{domainLabel}</span>
+              <span
+                className={`font-mono text-[10px] tabular-nums pl-1 border-l ${
+                  active
+                    ? 'border-paper/25 text-paper/85'
+                    : 'border-hairline-strong text-ink-muted group-hover:border-paper/25 group-hover:text-paper/80'
+                }`}
+              >
+                {pillNumberText}
+              </span>
+            </>
+          )
         ) : (
-          <span>[{paddedOrdinal}]</span>
+          <span>{resolvedCompactText}</span>
         )}
       </button>
 

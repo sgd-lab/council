@@ -3,7 +3,6 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
   BarChart3,
-  Box,
   Check,
   Copy,
   Database,
@@ -12,8 +11,6 @@ import {
   Maximize2,
   Network,
   ShieldCheck,
-  Sigma,
-  TrendingUp,
   X,
 } from 'lucide-react';
 import { EvidenceRegistryContext } from '../../components/EvidenceCitationExtension';
@@ -40,14 +37,8 @@ function EngineIcon({ kind }: { kind: VisualKind }) {
       return <GitFork className="h-3.5 w-3.5 text-accent" aria-hidden="true" />;
     case 'echarts':
       return <BarChart3 className="h-3.5 w-3.5 text-accent" aria-hidden="true" />;
-    case 'mafs':
-      return <Sigma className="h-3.5 w-3.5 text-accent" aria-hidden="true" />;
-    case 'function_plot':
-      return <TrendingUp className="h-3.5 w-3.5 text-accent" aria-hidden="true" />;
     case 'plotly':
       return <Layers className="h-3.5 w-3.5 text-accent" aria-hidden="true" />;
-    case 'r3f':
-      return <Box className="h-3.5 w-3.5 text-accent" aria-hidden="true" />;
   }
 }
 

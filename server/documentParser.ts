@@ -29,6 +29,17 @@ export interface ParsedPageWithSpans extends LibraryPageRecord {
   isLikelyScanned?: boolean;
 }
 
+export type ScannedPageOcrStatus = 'complete' | 'partial' | 'failed' | 'not_needed';
+
+export interface ScannedPageOcrResult {
+  pages: Map<number, string>;
+  status: Exclude<ScannedPageOcrStatus, 'not_needed'>;
+  warnings: string[];
+  processedPages: number[];
+  failedPages: number[];
+  skippedPages: number[];
+}
+
 export interface ParsedDocumentOutput {
   title: string;
   authors: string[];
@@ -49,20 +60,20 @@ export interface ParsedDocumentOutput {
   chunks: LibraryChunkRecord[];
   ocrEngine: string;
   scannedPageNumbers: number[];
+  ocrStatus?: ScannedPageOcrStatus;
+  ocrWarnings?: string[];
 }
 
 export interface ParseDocumentOptions {
   filename: string;
   mimeType?: string;
   docId: string;
-  /** Optional per-page scanned OCR callback (only called when a PDF page has <30 chars of text). */
   scannedPageOcrFallback?: (params: {
     buffer: Buffer;
     filename: string;
     mimeType: string;
     scannedPages: number[];
-  }) => Promise<Map<number, string> | null>;
-  /** Optional image OCR callback when parsing raw image files. */
+  }) => Promise<Map<number, string> | ScannedPageOcrResult | null>;
   imageOcrFallback?: (params: {
     buffer: Buffer;
     filename: string;
@@ -262,7 +273,97 @@ function attachBboxesToChunks(
   });
 }
 
-// ── Optional Docling Sidecar ──────────────────────────────────────────────────
+interface DoclingPagePayload {
+  pageNumber?: number;
+  page_no?: number;
+  page?: number;
+  heading?: string;
+  md_content?: string;
+  text_content?: string;
+  text?: string;
+}
+
+interface DoclingConvertResponse {
+  document?: {
+    md_content?: string;
+    text_content?: string;
+    name?: string;
+    pages?: DoclingPagePayload[];
+  };
+  md_content?: string;
+  text_content?: string;
+  pages?: DoclingPagePayload[];
+}
+
+function buildDoclingPagesFromResponse(
+  data: DoclingConvertResponse,
+  filename: string,
+): ParsedPageWithSpans[] {
+  const fallbackTitle = deriveDocumentTitleFromFilename(filename);
+  const rawPages = Array.isArray(data.document?.pages)
+    ? data.document.pages
+    : Array.isArray(data.pages)
+      ? data.pages
+      : null;
+
+  if (rawPages && rawPages.length > 0) {
+    const structured: ParsedPageWithSpans[] = [];
+    for (let i = 0; i < rawPages.length; i += 1) {
+      const p = rawPages[i];
+      const text = String(p.md_content ?? p.text_content ?? p.text ?? '').trim();
+      if (!text) continue;
+      const pageNumber =
+        Number.isFinite(p.pageNumber) && (p.pageNumber ?? 0) > 0
+          ? Math.floor(p.pageNumber!)
+          : Number.isFinite(p.page_no) && (p.page_no ?? 0) > 0
+            ? Math.floor(p.page_no!)
+            : Number.isFinite(p.page) && (p.page ?? 0) > 0
+              ? Math.floor(p.page!)
+              : structured.length + 1;
+      const firstLine = text.split('\n').map((l) => l.replace(/^#+\s*/, '').trim()).find((l) => l.length >= 4);
+      structured.push({
+        pageNumber,
+        heading: p.heading?.trim() || firstLine?.slice(0, 90) || `Page ${pageNumber}`,
+        text,
+        wordCount: countWords(text),
+        hasTables: /\btable\s+\d+\b/i.test(text) || /\|.+\|/.test(text),
+        hasFigures: /\b(fig\.|figure)\s+\d+\b/i.test(text),
+        isLikelyScanned: false,
+      });
+    }
+    if (structured.length > 0) {
+      structured.sort((a, b) => a.pageNumber - b.pageNumber);
+      return structured;
+    }
+  }
+
+  const md = data.document?.md_content || data.md_content || data.document?.text_content || data.text_content || '';
+  if (!md.trim()) return [];
+
+  const splitByBreak = md
+    .split(/\f|<!--\s*page[\s_-]*break\s*-->/i)
+    .map((chunk) => chunk.trim())
+    .filter((chunk) => chunk.length > 0);
+
+  if (splitByBreak.length > 1) {
+    return splitByBreak.map((pageText, idx) => {
+      const pageNumber = idx + 1;
+      const firstLine = pageText.split('\n').map((l) => l.replace(/^#+\s*/, '').trim()).find((l) => l.length >= 4);
+      return {
+        pageNumber,
+        heading: firstLine?.slice(0, 90) || `Page ${pageNumber}`,
+        text: pageText,
+        wordCount: countWords(pageText),
+        hasTables: /\btable\s+\d+\b/i.test(pageText) || /\|.+\|/.test(pageText),
+        hasFigures: /\b(fig\.|figure)\s+\d+\b/i.test(pageText),
+        isLikelyScanned: false,
+      };
+    });
+  }
+
+  const parsed = parsePlainDocumentIntoPages(md, 'markdown', fallbackTitle);
+  return parsed.pages.map((p) => ({ ...p, isLikelyScanned: false }));
+}
 
 async function tryParseWithDoclingSidecar(
   buffer: Buffer,
@@ -284,16 +385,12 @@ async function tryParseWithDoclingSidecar(
       signal: controller.signal,
     });
     if (!res.ok) return null;
-    const data = (await res.json()) as {
-      document?: { md_content?: string; text_content?: string; name?: string };
-      md_content?: string;
-    };
-    const md = data.document?.md_content || data.md_content || data.document?.text_content || '';
-    if (!md.trim()) return null;
-    const parsed = parsePlainDocumentIntoPages(md, 'markdown', deriveDocumentTitleFromFilename(filename));
+    const data = (await res.json()) as DoclingConvertResponse;
+    const pages = buildDoclingPagesFromResponse(data, filename);
+    if (pages.length === 0) return null;
     return {
       title: data.document?.name,
-      pages: parsed.pages.map((p) => ({ ...p })),
+      pages,
     };
   } catch {
     return null;
@@ -302,7 +399,27 @@ async function tryParseWithDoclingSidecar(
   }
 }
 
-// ── Local PDF Parsing via pdfjs-dist (legacy Node build) ──────────────────────
+function mergeDoclingPagesWithLocalSpans(
+  doclingPages: ParsedPageWithSpans[],
+  localPages: ParsedPageWithSpans[] | undefined,
+): ParsedPageWithSpans[] {
+  if (!localPages || localPages.length === 0) return doclingPages;
+  const localByPageNum = new Map<number, ParsedPageWithSpans>();
+  for (const lp of localPages) {
+    localByPageNum.set(lp.pageNumber, lp);
+  }
+
+  return doclingPages.map((dp, idx) => {
+    const matchedLocal = localByPageNum.get(dp.pageNumber) ?? (doclingPages.length === localPages.length ? localPages[idx] : undefined);
+    if (!matchedLocal) return dp;
+    return {
+      ...dp,
+      width: dp.width ?? matchedLocal.width,
+      height: dp.height ?? matchedLocal.height,
+      lineSpans: dp.lineSpans && dp.lineSpans.length > 0 ? dp.lineSpans : matchedLocal.lineSpans,
+    };
+  });
+}
 
 interface PdfJsTextItemLike {
   str?: string;
@@ -310,6 +427,362 @@ interface PdfJsTextItemLike {
   height?: number;
   transform?: number[];
   hasEOL?: boolean;
+}
+
+export interface PositionedTextItem {
+  str: string;
+  x0: number;
+  x1: number;
+  yTop: number;
+  yBottom: number;
+  fontH: number;
+}
+
+interface VisualLineSegment {
+  items: PositionedTextItem[];
+  yMid: number;
+  avgH: number;
+  x0: number;
+  x1: number;
+  yTop: number;
+  yBottom: number;
+  text: string;
+}
+
+interface DetectedColumnGutter {
+  gutterX: number;
+  gutterLeft: number;
+  gutterRight: number;
+  overlapTop: number;
+  overlapBottom: number;
+}
+
+interface OrderedLineBlock {
+  region: 'full_top' | 'left_col' | 'right_col' | 'full_mid' | 'full_bottom' | 'single';
+  lines: VisualLineSegment[];
+}
+
+function finalizeVisualSegment(items: PositionedTextItem[]): VisualLineSegment | null {
+  if (items.length === 0) return null;
+  const sorted = [...items].sort((a, b) => a.x0 - b.x0);
+  let lineText = '';
+  let prevX1 = -1;
+  let x0 = Infinity;
+  let x1 = -Infinity;
+  let yTop = Infinity;
+  let yBottom = -Infinity;
+  let fontSum = 0;
+
+  for (const it of sorted) {
+    if (prevX1 >= 0 && it.x0 - prevX1 > it.fontH * 0.2 && !lineText.endsWith(' ') && !it.str.startsWith(' ')) {
+      lineText += ' ';
+    }
+    lineText += it.str;
+    prevX1 = Math.max(prevX1, it.x1);
+    x0 = Math.min(x0, it.x0);
+    x1 = Math.max(x1, it.x1);
+    yTop = Math.min(yTop, it.yTop);
+    yBottom = Math.max(yBottom, it.yBottom);
+    fontSum += it.fontH;
+  }
+
+  const cleaned = lineText.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return null;
+  return {
+    items: sorted,
+    yMid: (yTop + yBottom) / 2,
+    avgH: fontSum / sorted.length,
+    x0,
+    x1,
+    yTop,
+    yBottom,
+    text: cleaned,
+  };
+}
+
+function buildVisualLineSegments(
+  positioned: PositionedTextItem[],
+  pageW: number,
+): VisualLineSegment[] {
+  if (positioned.length === 0) return [];
+  const sortedItems = [...positioned].sort((a, b) => {
+    const aMid = (a.yTop + a.yBottom) / 2;
+    const bMid = (b.yTop + b.yBottom) / 2;
+    return aMid - bMid || a.x0 - b.x0;
+  });
+
+  const baselineRows: Array<{ items: PositionedTextItem[]; yMid: number; avgH: number }> = [];
+  for (const item of sortedItems) {
+    const itemMid = (item.yTop + item.yBottom) / 2;
+    let bestRow: (typeof baselineRows)[number] | null = null;
+    let bestDist = Infinity;
+
+    for (let i = baselineRows.length - 1; i >= Math.max(0, baselineRows.length - 12); i -= 1) {
+      const candidate = baselineRows[i];
+      const dist = Math.abs(candidate.yMid - itemMid);
+      if (dist <= Math.max(candidate.avgH, item.fontH) * 0.55 && dist < bestDist) {
+        bestRow = candidate;
+        bestDist = dist;
+      }
+    }
+
+    if (!bestRow) {
+      baselineRows.push({ items: [item], yMid: itemMid, avgH: item.fontH });
+    } else {
+      bestRow.items.push(item);
+      const count = bestRow.items.length;
+      bestRow.avgH = (bestRow.avgH * (count - 1) + item.fontH) / count;
+      bestRow.yMid = (bestRow.yMid * (count - 1) + itemMid) / count;
+    }
+  }
+
+  const segments: VisualLineSegment[] = [];
+  for (const row of baselineRows) {
+    const rowItems = [...row.items].sort((a, b) => a.x0 - b.x0);
+    let currentRun: PositionedTextItem[] = [rowItems[0]];
+    let runX1 = rowItems[0].x1;
+    let runFontH = rowItems[0].fontH;
+
+    for (let i = 1; i < rowItems.length; i += 1) {
+      const next = rowItems[i];
+      const gap = next.x0 - runX1;
+      const splitThreshold = Math.max(Math.max(runFontH, next.fontH) * 1.35, pageW * 0.018);
+      if (gap > splitThreshold) {
+        const seg = finalizeVisualSegment(currentRun);
+        if (seg) segments.push(seg);
+        currentRun = [next];
+        runX1 = next.x1;
+        runFontH = next.fontH;
+      } else {
+        currentRun.push(next);
+        runX1 = Math.max(runX1, next.x1);
+        runFontH = Math.max(runFontH, next.fontH);
+      }
+    }
+
+    const tail = finalizeVisualSegment(currentRun);
+    if (tail) segments.push(tail);
+  }
+
+  return segments;
+}
+
+function detectTwoColumnGutter(
+  segments: VisualLineSegment[],
+  pageW: number,
+): DetectedColumnGutter | null {
+  if (segments.length < 4 || pageW <= 0) return null;
+  const minCandidateX = pageW * 0.35;
+  const maxCandidateX = pageW * 0.65;
+  const steps = 120;
+  const minGutterWidth = Math.max(8, pageW * 0.015);
+
+  let best: (DetectedColumnGutter & { score: number }) | null = null;
+
+  for (let i = 0; i <= steps; i += 1) {
+    const x = minCandidateX + ((maxCandidateX - minCandidateX) * i) / steps;
+    const left: VisualLineSegment[] = [];
+    const right: VisualLineSegment[] = [];
+    const spanning: VisualLineSegment[] = [];
+
+    for (const seg of segments) {
+      if (seg.x1 <= x) left.push(seg);
+      else if (seg.x0 >= x) right.push(seg);
+      else spanning.push(seg);
+    }
+
+    if (left.length < 2 || right.length < 2) continue;
+
+    let leftTop = Infinity;
+    let leftBottom = -Infinity;
+    for (const s of left) {
+      if (s.yTop < leftTop) leftTop = s.yTop;
+      if (s.yBottom > leftBottom) leftBottom = s.yBottom;
+    }
+
+    let rightTop = Infinity;
+    let rightBottom = -Infinity;
+    for (const s of right) {
+      if (s.yTop < rightTop) rightTop = s.yTop;
+      if (s.yBottom > rightBottom) rightBottom = s.yBottom;
+    }
+
+    const overlapTop = Math.max(leftTop, rightTop);
+    const overlapBottom = Math.min(leftBottom, rightBottom);
+    if (overlapBottom <= overlapTop) continue;
+
+    const avgH =
+      (left.reduce((sum, s) => sum + s.avgH, 0) + right.reduce((sum, s) => sum + s.avgH, 0)) /
+      (left.length + right.length);
+
+    const leftInOverlap = left.filter((s) => s.yBottom >= overlapTop - avgH && s.yTop <= overlapBottom + avgH);
+    const rightInOverlap = right.filter((s) => s.yBottom >= overlapTop - avgH && s.yTop <= overlapBottom + avgH);
+    if (leftInOverlap.length < 2 || rightInOverlap.length < 2) continue;
+
+    const gutterLeft = Math.max(...leftInOverlap.map((s) => s.x1));
+    const gutterRight = Math.min(...rightInOverlap.map((s) => s.x0));
+    const gutterWidth = gutterRight - gutterLeft;
+    if (gutterWidth < minGutterWidth) continue;
+
+    const spanningInOverlap = spanning.filter((s) => s.yBottom > overlapTop && s.yTop < overlapBottom).length;
+    if (spanningInOverlap > Math.floor((leftInOverlap.length + rightInOverlap.length) * 0.25)) continue;
+
+    const score =
+      (leftInOverlap.length + rightInOverlap.length) * 12 +
+      gutterWidth * 1.5 -
+      spanningInOverlap * 20 -
+      Math.abs(x - pageW * 0.5) * 0.08;
+
+    if (!best || score > best.score) {
+      best = {
+        gutterX: (gutterLeft + gutterRight) / 2,
+        gutterLeft,
+        gutterRight,
+        overlapTop,
+        overlapBottom,
+        score,
+      };
+    }
+  }
+
+  if (!best) return null;
+  return {
+    gutterX: best.gutterX,
+    gutterLeft: best.gutterLeft,
+    gutterRight: best.gutterRight,
+    overlapTop: best.overlapTop,
+    overlapBottom: best.overlapBottom,
+  };
+}
+
+function orderVisualLineSegments(
+  segments: VisualLineSegment[],
+  pageW: number,
+): OrderedLineBlock[] {
+  if (segments.length === 0) return [];
+  const sortTopToBottom = (list: VisualLineSegment[]) =>
+    [...list].sort((a, b) => a.yTop - b.yTop || a.x0 - b.x0);
+
+  const gutter = detectTwoColumnGutter(segments, pageW);
+  if (!gutter) {
+    return [{ region: 'single', lines: sortTopToBottom(segments) }];
+  }
+
+  const avgH = segments.reduce((sum, s) => sum + s.avgH, 0) / segments.length;
+  const isSpanning = (s: VisualLineSegment) => s.x0 < gutter.gutterX && s.x1 > gutter.gutterX;
+
+  const topSpans = segments.filter((s) => isSpanning(s) && s.yBottom <= gutter.overlapTop + avgH);
+  const bottomSpans = segments.filter((s) => isSpanning(s) && s.yTop >= gutter.overlapBottom - avgH);
+
+  const topBoundaryY = topSpans.length > 0 ? Math.max(...topSpans.map((s) => s.yBottom)) : -Infinity;
+  const bottomBoundaryY = bottomSpans.length > 0 ? Math.min(...bottomSpans.map((s) => s.yTop)) : Infinity;
+
+  const topFull: VisualLineSegment[] = [];
+  const bottomFull: VisualLineSegment[] = [];
+  const middle: VisualLineSegment[] = [];
+
+  for (const seg of segments) {
+    if (seg.yBottom <= topBoundaryY + avgH * 0.25) {
+      topFull.push(seg);
+    } else if (seg.yTop >= bottomBoundaryY - avgH * 0.25) {
+      bottomFull.push(seg);
+    } else {
+      middle.push(seg);
+    }
+  }
+
+  const blocks: OrderedLineBlock[] = [];
+  if (topFull.length > 0) {
+    blocks.push({ region: 'full_top', lines: sortTopToBottom(topFull) });
+  }
+
+  const midSorted = sortTopToBottom(middle);
+  let bandLeft: VisualLineSegment[] = [];
+  let bandRight: VisualLineSegment[] = [];
+  let bandSpan: VisualLineSegment[] = [];
+
+  const flushColumns = () => {
+    if (bandLeft.length > 0) {
+      blocks.push({ region: 'left_col', lines: sortTopToBottom(bandLeft) });
+      bandLeft = [];
+    }
+    if (bandRight.length > 0) {
+      blocks.push({ region: 'right_col', lines: sortTopToBottom(bandRight) });
+      bandRight = [];
+    }
+  };
+
+  const flushSpan = () => {
+    if (bandSpan.length > 0) {
+      blocks.push({ region: 'full_mid', lines: sortTopToBottom(bandSpan) });
+      bandSpan = [];
+    }
+  };
+
+  for (const seg of midSorted) {
+    if (isSpanning(seg)) {
+      flushColumns();
+      bandSpan.push(seg);
+    } else {
+      flushSpan();
+      if (seg.x1 <= gutter.gutterX) bandLeft.push(seg);
+      else bandRight.push(seg);
+    }
+  }
+  flushColumns();
+  flushSpan();
+
+  if (bottomFull.length > 0) {
+    blocks.push({ region: 'full_bottom', lines: sortTopToBottom(bottomFull) });
+  }
+
+  return blocks;
+}
+
+export function layoutPageTextItems(
+  positioned: PositionedTextItem[],
+  pageW: number,
+  pageH: number,
+  pageNum: number,
+): { text: string; lineSpans: TextLineSpan[] } {
+  const segments = buildVisualLineSegments(positioned, pageW);
+  const orderedBlocks = orderVisualLineSegments(segments, pageW);
+  const lineSpans: TextLineSpan[] = [];
+  let assembled = '';
+
+  for (const block of orderedBlocks) {
+    let prevLineBottom = -1;
+    for (let i = 0; i < block.lines.length; i += 1) {
+      const line = block.lines[i];
+      if (assembled.length > 0) {
+        if (i === 0) {
+          assembled += '\n\n';
+        } else {
+          const gap = prevLineBottom >= 0 ? line.yTop - prevLineBottom : 0;
+          assembled += gap > line.avgH * 0.85 ? '\n\n' : '\n';
+        }
+      }
+      const charStart = assembled.length;
+      assembled += line.text;
+      const charEnd = assembled.length;
+      prevLineBottom = line.yBottom;
+
+      lineSpans.push({
+        text: line.text,
+        charStart,
+        charEnd,
+        bbox: {
+          x: clamp01(line.x0 / pageW),
+          y: clamp01(line.yTop / pageH),
+          w: clamp01((line.x1 - line.x0) / pageW),
+          h: clamp01((line.yBottom - line.yTop) / pageH),
+          page: pageNum,
+        },
+      });
+    }
+  }
+
+  return { text: assembled.trim(), lineSpans };
 }
 
 let pdfjsPromise: Promise<typeof import('pdfjs-dist/legacy/build/pdf.mjs')> | null = null;
@@ -381,7 +854,7 @@ export async function parsePdfBufferLocally(
         if (y >= 1900 && y <= 2100) metaYear = y;
       }
     } catch {
-      // metadata optional
+      metaTitle = undefined;
     }
 
     const pages: ParsedPageWithSpans[] = [];
@@ -396,16 +869,7 @@ export async function parsePdfBufferLocally(
       const textContent = await page.getTextContent();
       const rawItems = (textContent.items ?? []) as PdfJsTextItemLike[];
 
-      interface PositionedItem {
-        str: string;
-        x0: number;
-        x1: number;
-        yTop: number;
-        yBottom: number;
-        fontH: number;
-      }
-
-      const positioned: PositionedItem[] = [];
+      const positioned: PositionedTextItem[] = [];
       for (const item of rawItems) {
         if (typeof item.str !== 'string') continue;
         const text = item.str;
@@ -429,92 +893,7 @@ export async function parsePdfBufferLocally(
         });
       }
 
-      // Group items into visual lines by vertical proximity
-      const lines: Array<{
-        items: PositionedItem[];
-        yMid: number;
-        avgH: number;
-        x0: number;
-        x1: number;
-        yTop: number;
-        yBottom: number;
-      }> = [];
-
-      for (const p of positioned) {
-        const yMid = (p.yTop + p.yBottom) / 2;
-        let targetLine: (typeof lines)[number] | null = null;
-        for (let i = lines.length - 1; i >= Math.max(0, lines.length - 6); i -= 1) {
-          const candidate = lines[i];
-          if (Math.abs(candidate.yMid - yMid) <= Math.max(candidate.avgH, p.fontH) * 0.55) {
-            targetLine = candidate;
-            break;
-          }
-        }
-        if (!targetLine) {
-          lines.push({
-            items: [p],
-            yMid,
-            avgH: p.fontH,
-            x0: p.x0,
-            x1: p.x1,
-            yTop: p.yTop,
-            yBottom: p.yBottom,
-          });
-        } else {
-          targetLine.items.push(p);
-          targetLine.x0 = Math.min(targetLine.x0, p.x0);
-          targetLine.x1 = Math.max(targetLine.x1, p.x1);
-          targetLine.yTop = Math.min(targetLine.yTop, p.yTop);
-          targetLine.yBottom = Math.max(targetLine.yBottom, p.yBottom);
-          targetLine.avgH =
-            targetLine.items.reduce((s, it) => s + it.fontH, 0) / targetLine.items.length;
-        }
-      }
-
-      lines.sort((a, b) => a.yTop - b.yTop || a.x0 - b.x0);
-
-      const lineSpans: TextLineSpan[] = [];
-      let assembled = '';
-      let prevLineBottom = -1;
-
-      for (const line of lines) {
-        line.items.sort((a, b) => a.x0 - b.x0);
-        let lineText = '';
-        let prevX1 = -1;
-        for (const it of line.items) {
-          if (prevX1 >= 0 && it.x0 - prevX1 > it.fontH * 0.2 && !lineText.endsWith(' ') && !it.str.startsWith(' ')) {
-            lineText += ' ';
-          }
-          lineText += it.str;
-          prevX1 = Math.max(prevX1, it.x1);
-        }
-        const cleanedLine = lineText.replace(/\s+/g, ' ').trim();
-        if (!cleanedLine) continue;
-
-        if (assembled.length > 0) {
-          const gap = prevLineBottom >= 0 ? line.yTop - prevLineBottom : 0;
-          assembled += gap > line.avgH * 0.85 ? '\n\n' : '\n';
-        }
-        const charStart = assembled.length;
-        assembled += cleanedLine;
-        const charEnd = assembled.length;
-        prevLineBottom = line.yBottom;
-
-        lineSpans.push({
-          text: cleanedLine,
-          charStart,
-          charEnd,
-          bbox: {
-            x: clamp01(line.x0 / pageW),
-            y: clamp01(line.yTop / pageH),
-            w: clamp01((line.x1 - line.x0) / pageW),
-            h: clamp01((line.yBottom - line.yTop) / pageH),
-            page: pageNum,
-          },
-        });
-      }
-
-      const trimmedText = assembled.trim();
+      const { text: trimmedText, lineSpans } = layoutPageTextItems(positioned, pageW, pageH, pageNum);
       const isLikelyScanned = trimmedText.length < 30;
       if (isLikelyScanned) {
         scannedPageNumbers.push(pageNum);
@@ -869,32 +1248,55 @@ export async function parseDocumentBuffer(
   let year: number | undefined;
   let ocrEngine = 'local-parser';
   let scannedPageNumbers: number[] = [];
+  let ocrStatus: ScannedPageOcrStatus = 'not_needed';
+  let ocrWarnings: string[] = [];
 
   if (kind === 'pdf') {
     const doclingResult = await tryParseWithDoclingSidecar(buffer, options.filename, canonicalMime);
-    const localPdf = await parsePdfBufferLocally(buffer, options.filename);
-    authors = localPdf.authors;
-    year = localPdf.year;
-    title = localPdf.title || doclingResult?.title;
-    scannedPageNumbers = localPdf.scannedPageNumbers;
+    let localPdf: Awaited<ReturnType<typeof parsePdfBufferLocally>> | null = null;
+    let localPdfError: unknown = null;
 
-    if (doclingResult && doclingResult.pages.length > 0 && localPdf.scannedPageNumbers.length === localPdf.pages.length) {
-      pages = doclingResult.pages;
-      ocrEngine = 'docling-sidecar';
-    } else {
-      pages = localPdf.pages;
-      ocrEngine = 'pdfjs-local';
+    try {
+      localPdf = await parsePdfBufferLocally(buffer, options.filename);
+    } catch (err) {
+      localPdfError = err;
     }
 
-    // Per-page vision OCR fallback ONLY for scanned pages (<30 chars text layer), ONLY when callback is supplied
+    if (doclingResult && doclingResult.pages.length > 0) {
+      authors = localPdf?.authors ?? [];
+      year = localPdf?.year;
+      title = doclingResult.title || localPdf?.title;
+      pages = mergeDoclingPagesWithLocalSpans(doclingResult.pages, localPdf?.pages);
+      scannedPageNumbers = [];
+      ocrEngine = 'docling-sidecar';
+    } else if (localPdf) {
+      authors = localPdf.authors;
+      year = localPdf.year;
+      title = localPdf.title;
+      pages = localPdf.pages;
+      scannedPageNumbers = localPdf.scannedPageNumbers;
+      ocrEngine = 'pdfjs-local';
+    } else {
+      throw localPdfError instanceof Error ? localPdfError : new Error(`Failed to parse PDF "${options.filename}".`);
+    }
+
     if (scannedPageNumbers.length > 0 && options.scannedPageOcrFallback) {
       try {
-        const ocrMap = await options.scannedPageOcrFallback({
+        const ocrRaw = await options.scannedPageOcrFallback({
           buffer,
           filename: options.filename,
           mimeType: canonicalMime,
           scannedPages: scannedPageNumbers,
         });
+
+        const isStructured = ocrRaw !== null && !(ocrRaw instanceof Map);
+        const ocrMap = isStructured ? ocrRaw.pages : ocrRaw;
+
+        if (isStructured) {
+          ocrStatus = ocrRaw.status;
+          ocrWarnings = [...ocrRaw.warnings];
+        }
+
         if (ocrMap && ocrMap.size > 0) {
           for (const page of pages) {
             const ocrText = ocrMap.get(page.pageNumber);
@@ -904,10 +1306,43 @@ export async function parseDocumentBuffer(
               page.isLikelyScanned = false;
             }
           }
-          ocrEngine = 'pdfjs-local+vision-ocr';
+          if (!isStructured) {
+            const missingPages = scannedPageNumbers.filter((p) => !ocrMap.has(p));
+            if (missingPages.length > 0) {
+              ocrStatus = 'partial';
+              ocrWarnings.push(
+                `OCR did not return text for ${missingPages.length} scanned page(s): [${missingPages.join(', ')}].`,
+              );
+            } else {
+              ocrStatus = 'complete';
+            }
+          }
+          ocrEngine = ocrStatus === 'partial' ? 'pdfjs-local+vision-ocr-partial' : 'pdfjs-local+vision-ocr';
+        } else if (!isStructured) {
+          ocrStatus = 'failed';
+          ocrWarnings.push(
+            `OCR produced no text for ${scannedPageNumbers.length} scanned page(s): [${scannedPageNumbers.join(', ')}].`,
+          );
         }
-      } catch {
-        // Non-fatal: keep digital pages & placeholder notice for scanned pages
+
+        if (isStructured && (ocrRaw.skippedPages.length > 0 || ocrRaw.failedPages.length > 0)) {
+          const skippedSet = new Set(ocrRaw.skippedPages);
+          const failedSet = new Set(ocrRaw.failedPages);
+          for (const page of pages) {
+            if (skippedSet.has(page.pageNumber)) {
+              page.text = `[Page ${page.pageNumber} of "${options.filename}" was skipped due to OCR page safety limit.]`;
+              page.wordCount = countWords(page.text);
+            } else if (failedSet.has(page.pageNumber) && page.isLikelyScanned) {
+              page.text = `[Page ${page.pageNumber} of "${options.filename}" failed OCR transcription.]`;
+              page.wordCount = countWords(page.text);
+            }
+          }
+        }
+      } catch (err) {
+        ocrStatus = 'failed';
+        ocrWarnings.push(
+          `Scanned-page OCR failed for "${options.filename}": ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
     }
   } else if (kind === 'docx') {
@@ -964,7 +1399,6 @@ export async function parseDocumentBuffer(
       ocrEngine = 'image-stored-no-ocr';
     }
   } else {
-    // Markdown, CSV, JSON, plain text, or fallback
     const rawText = buffer.toString('utf8');
     const parsed = parsePlainDocumentIntoPages(
       rawText,
@@ -1002,17 +1436,15 @@ export async function parseDocumentBuffer(
     chunks,
     ocrEngine,
     scannedPageNumbers,
+    ocrStatus,
+    ocrWarnings,
   };
 }
 
-/**
- * Fast PDF text extractor used by server/researchMesh.ts when deep-reading PDF URLs
- * discovered during web/academic research runs.
- */
 export async function extractPdfTextForResearch(
   buffer: Buffer,
   filename = 'paper.pdf',
-  maxChars = 4_000,
+  maxChars = 32_000,
 ): Promise<{ text: string; wordCount: number; pageCount: number; title?: string }> {
   const parsed = await parsePdfBufferLocally(buffer, filename);
   const joined = parsed.pages

@@ -1,0 +1,279 @@
+import { useEffect, useRef } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { Check, ChevronDown, Copy, Download, Printer } from 'lucide-react';
+import type { CslStyleId } from '../../council/types';
+import { COUNCIL_MOTION } from '../../design/motion';
+import { CSL_STYLE_OPTIONS, type ExportFormatKind } from './studioTypes';
+
+interface StudioExportMenuProps {
+  sessionId: string;
+  open: boolean;
+  onToggle: () => void;
+  onClose: () => void;
+  isDirty: boolean;
+  copied: boolean;
+  onCopyMarkdown: () => void;
+  cslStyle: CslStyleId;
+  onChangeCslStyle: (style: CslStyleId) => void;
+  exportingFormat: string | null;
+  onExportFormat: (kind: ExportFormatKind, filename: string) => void;
+}
+
+export function StudioExportMenu({
+  sessionId,
+  open,
+  onToggle,
+  onClose,
+  isDirty,
+  copied,
+  onCopyMarkdown,
+  cslStyle,
+  onChangeCslStyle,
+  exportingFormat,
+  onExportFormat,
+}: StudioExportMenuProps) {
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        onClose();
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [open, onClose]);
+
+  const publicationItems = [
+    {
+      kind: 'docx' as const,
+      label: 'Microsoft Word',
+      ext: '.docx',
+      desc: `Native headings, tables & ${cslStyle.toUpperCase()} refs`,
+      filename: `${sessionId}-${cslStyle}.docx`,
+    },
+    {
+      kind: 'typst' as const,
+      label: 'Typst Publication',
+      ext: '.typ',
+      desc: 'Academic Typst source + SVG figures',
+      filename: `${sessionId}-${cslStyle}.typ`,
+    },
+    {
+      kind: 'tex' as const,
+      label: 'LaTeX Manuscript',
+      ext: '.tex',
+      desc: 'Publication TeX + figures & BibTeX link',
+      filename: `${sessionId}-${cslStyle}.tex`,
+    },
+    {
+      kind: 'md' as const,
+      label: 'Formatted Markdown',
+      ext: '.md',
+      desc: 'CSL-formatted inline citations + refs',
+      filename: `${sessionId}-${cslStyle}.md`,
+    },
+  ] as const;
+
+  const dossierItems = [
+    {
+      kind: 'proof-html' as const,
+      label: 'Audit Proof Bundle (HTML)',
+      ext: '.html',
+      desc: 'Offline verifiable claim-to-quote dossier',
+      filename: `${sessionId}-proof-bundle.html`,
+    },
+    {
+      kind: 'proof-json' as const,
+      label: 'Audit Manifest (JSON)',
+      ext: '.json',
+      desc: 'Cryptographic SHA-256 claim audit ledger',
+      filename: `${sessionId}-audit.json`,
+    },
+    {
+      kind: 'bib' as const,
+      label: 'BibTeX Bibliography',
+      ext: '.bib',
+      desc: 'Typed @article/@inproceedings/@techreport',
+      filename: `${sessionId}-references.bib`,
+    },
+    {
+      kind: 'ris' as const,
+      label: 'RIS Reference File',
+      ext: '.ris',
+      desc: 'Zotero / EndNote / Mendeley standard',
+      filename: `${sessionId}-references.ris`,
+    },
+    {
+      kind: 'csl-json' as const,
+      label: 'CSL-JSON Bibliography',
+      ext: '.csl.json',
+      desc: 'CSL-JSON v1.0 structured citations',
+      filename: `${sessionId}-references.csl.json`,
+    },
+    {
+      kind: 'csv' as const,
+      label: 'Evidence Matrix',
+      ext: '.csv',
+      desc: 'Structured extraction table',
+      filename: `${sessionId}-matrix.csv`,
+    },
+  ] as const;
+
+  return (
+    <div ref={menuRef} className="relative">
+      <motion.button
+        type="button"
+        whileTap={COUNCIL_MOTION.tactileTap}
+        onClick={onToggle}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        aria-label="Export report and scholarly formats"
+        data-testid="report-export-btn"
+        className={`btn-subtle inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded-lg whitespace-nowrap shrink-0 ${
+          open ? 'bg-ink text-paper border-ink' : ''
+        }`}
+      >
+        <Download className="w-3.5 h-3.5" aria-hidden="true" />
+        <span>Export</span>
+        <ChevronDown className="w-3 h-3 opacity-70" aria-hidden="true" />
+      </motion.button>
+
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            role="menu"
+            aria-label="Scholarly export formats"
+            initial={COUNCIL_MOTION.popoverSpring.initial}
+            animate={COUNCIL_MOTION.popoverSpring.animate}
+            exit={COUNCIL_MOTION.popoverSpring.exit}
+            transition={COUNCIL_MOTION.popoverSpring.transition}
+            className="absolute right-0 top-10 z-40 w-80 max-h-[78vh] overflow-y-auto popover-surface rounded-xl p-2 space-y-1.5"
+          >
+            {isDirty && (
+              <div className="px-2.5 py-1.5 rounded-lg bg-desk border border-hairline text-[11px] text-ink-secondary">
+                Unsaved draft edits will be auto-saved before exporting.
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onClose();
+                  window.print();
+                }}
+                data-testid="report-print-btn"
+                className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-desk hover:bg-recessed border border-hairline text-[11.5px] font-medium text-ink transition-colors"
+              >
+                <Printer className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                <span>Print / PDF</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={onCopyMarkdown}
+                className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-desk hover:bg-recessed border border-hairline text-[11.5px] font-medium text-ink transition-colors"
+              >
+                {copied ? (
+                  <Check className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                )}
+                <span>{copied ? 'Copied' : 'Copy MD'}</span>
+              </button>
+            </div>
+
+            <div className="px-2 py-1.5 rounded-lg bg-desk border border-hairline space-y-1.5">
+              <div className="flex items-center justify-between text-[10.5px] font-mono uppercase tracking-[0.05em] text-ink-muted">
+                <span>CSL Citation Style</span>
+                <span className="text-accent font-semibold">
+                  {CSL_STYLE_OPTIONS.find((s) => s.id === cslStyle)?.label}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1" data-testid="csl-style-selector">
+                {CSL_STYLE_OPTIONS.map((opt) => {
+                  const active = cslStyle === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`csl-style-${opt.id}`}
+                      onClick={() => onChangeCslStyle(opt.id)}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-medium border transition-colors ${
+                        active
+                          ? 'bg-ink text-paper border-ink'
+                          : 'bg-paper text-ink-secondary border-hairline hover:border-hairline-strong hover:text-ink'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="px-2 pt-1 text-[10px] font-mono uppercase tracking-[0.06em] text-ink-faint">
+              Publication Manuscripts
+            </div>
+            {publicationItems.map((item) => (
+              <button
+                key={item.kind}
+                type="button"
+                role="menuitem"
+                disabled={Boolean(exportingFormat)}
+                onClick={() => onExportFormat(item.kind, item.filename)}
+                data-testid={`export-format-${item.kind}`}
+                className="w-full text-left flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-recessed transition-colors disabled:opacity-50"
+              >
+                <div className="min-w-0">
+                  <div className="text-[12.5px] font-medium text-ink leading-snug">
+                    {item.label}
+                  </div>
+                  <div className="text-[11px] text-ink-muted leading-snug">{item.desc}</div>
+                </div>
+                <span className="font-mono text-[11px] text-ink-secondary shrink-0 pt-0.5">
+                  {item.ext}
+                </span>
+              </button>
+            ))}
+
+            <div className="px-2 pt-1.5 border-t border-hairline text-[10px] font-mono uppercase tracking-[0.06em] text-ink-faint">
+              References &amp; Verifiable Dossier
+            </div>
+            {dossierItems.map((item) => (
+              <button
+                key={item.kind}
+                type="button"
+                role="menuitem"
+                disabled={Boolean(exportingFormat)}
+                onClick={() => onExportFormat(item.kind, item.filename)}
+                data-testid={`export-format-${item.kind}`}
+                className="w-full text-left flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-recessed transition-colors disabled:opacity-50"
+              >
+                <div className="min-w-0">
+                  <div className="text-[12.5px] font-medium text-ink leading-snug">
+                    {item.label}
+                  </div>
+                  <div className="text-[11px] text-ink-muted leading-snug">{item.desc}</div>
+                </div>
+                <span className="font-mono text-[11px] text-ink-secondary shrink-0 pt-0.5">
+                  {item.ext}
+                </span>
+              </button>
+            ))}
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

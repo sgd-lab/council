@@ -1,0 +1,290 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { CouncilSession } from '../../council/types';
+import {
+  clearManuscriptDraft,
+  createDebouncedManuscriptAutosave,
+  MANUSCRIPT_AUTOSAVE_DEBOUNCE_MS,
+  normalizeManuscriptForCompare,
+  resolveRestoredManuscriptDraft,
+  type DebouncedAutosaveController,
+} from '../../council/manuscriptAutosave';
+import {
+  applyManuscriptPatch,
+  buildManuscriptPatchProposal,
+  insertContentIntoManuscript,
+  type ChatManuscriptActionPayload,
+} from '../../council/manuscriptPatch';
+import type { InlineDiffProposal } from '../InlineDiffBanner';
+import type {
+  AutosaveStatus,
+  PendingChatPatch,
+  PendingRemoteUpdate,
+  ReportSurfaceMode,
+} from './studioTypes';
+
+interface UseStudioDraftStateParams {
+  session: CouncilSession;
+  onSaveReport: (markdown: string, title?: string) => Promise<void>;
+  setSurfaceMode: (mode: ReportSurfaceMode) => void;
+  showToast: (message: string, durationMs?: number) => void;
+  onResetSessionSelection: () => void;
+  pendingChatAction?: ChatManuscriptActionPayload | null;
+  onConsumePendingChatAction?: () => void;
+}
+
+export function useStudioDraftState({
+  session,
+  onSaveReport,
+  setSurfaceMode,
+  showToast,
+  onResetSessionSelection,
+  pendingChatAction,
+  onConsumePendingChatAction,
+}: UseStudioDraftStateParams) {
+  const initialRecovery = useMemo(
+    () => resolveRestoredManuscriptDraft(session.id, session.report.markdown),
+    [],
+  );
+  const [draftMarkdown, setDraftMarkdown] = useState(initialRecovery.markdown);
+  const [baseMarkdown, setBaseMarkdown] = useState(session.report.markdown);
+  const [syncedRevision, setSyncedRevision] = useState(session.report.revision);
+  const [autosaveStatus, setAutosaveStatus] = useState<AutosaveStatus>(
+    initialRecovery.restored ? 'restored' : 'idle',
+  );
+  const [pendingChatPatch, setPendingChatPatch] = useState<PendingChatPatch | null>(null);
+  const [pendingRemoteUpdate, setPendingRemoteUpdate] = useState<PendingRemoteUpdate | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [savedToast, setSavedToast] = useState(false);
+
+  const autosaveControllerRef = useRef<DebouncedAutosaveController | null>(null);
+  const lastConsumedActionIdRef = useRef<string | null>(null);
+  const lastSyncedSessionRef = useRef<string>(session.id);
+  const lastSyncedRevisionRef = useRef<number>(session.report.revision);
+  const draftMarkdownRef = useRef<string>(draftMarkdown);
+  const baseMarkdownRef = useRef<string>(baseMarkdown);
+  draftMarkdownRef.current = draftMarkdown;
+  baseMarkdownRef.current = baseMarkdown;
+
+  useEffect(() => {
+    const controller = createDebouncedManuscriptAutosave({
+      delayMs: MANUSCRIPT_AUTOSAVE_DEBOUNCE_MS,
+      onSaved: () => {
+        setAutosaveStatus('saved');
+      },
+    });
+    autosaveControllerRef.current = controller;
+    const handleBeforeUnload = () => {
+      controller.flush();
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      controller.flush();
+      autosaveControllerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const isNewSession = lastSyncedSessionRef.current !== session.id;
+    const isNewRevision = lastSyncedRevisionRef.current !== session.report.revision;
+
+    if (isNewSession) {
+      autosaveControllerRef.current?.flush();
+      lastSyncedSessionRef.current = session.id;
+      lastSyncedRevisionRef.current = session.report.revision;
+      const recovered = resolveRestoredManuscriptDraft(session.id, session.report.markdown);
+      setDraftMarkdown(recovered.markdown);
+      setBaseMarkdown(session.report.markdown);
+      setSyncedRevision(session.report.revision);
+      setAutosaveStatus(recovered.restored ? 'restored' : 'idle');
+      setPendingChatPatch(null);
+      setPendingRemoteUpdate(null);
+      onResetSessionSelection();
+      return;
+    }
+
+    if (isNewRevision) {
+      lastSyncedRevisionRef.current = session.report.revision;
+      const incomingNormalized = normalizeManuscriptForCompare(session.report.markdown);
+      const draftNormalized = normalizeManuscriptForCompare(draftMarkdownRef.current);
+      const baseNormalized = normalizeManuscriptForCompare(baseMarkdownRef.current);
+      const currentlyDirty = draftNormalized !== baseNormalized;
+
+      if (!currentlyDirty || incomingNormalized === draftNormalized) {
+        setDraftMarkdown(session.report.markdown);
+        setBaseMarkdown(session.report.markdown);
+        setSyncedRevision(session.report.revision);
+        setPendingRemoteUpdate(null);
+        autosaveControllerRef.current?.cancel();
+        clearManuscriptDraft(session.id);
+        setAutosaveStatus('idle');
+      } else {
+        setPendingRemoteUpdate({
+          markdown: session.report.markdown,
+          revision: session.report.revision,
+        });
+      }
+    }
+  }, [session.id, session.report.markdown, session.report.revision]);
+
+  const isDirty =
+    normalizeManuscriptForCompare(draftMarkdown) !==
+    normalizeManuscriptForCompare(baseMarkdown);
+
+  useEffect(() => {
+    const controller = autosaveControllerRef.current;
+    if (!controller) return;
+    if (!isDirty) {
+      controller.cancel();
+      clearManuscriptDraft(session.id);
+      setAutosaveStatus('idle');
+      return;
+    }
+    setAutosaveStatus((prev) => (prev === 'restored' ? 'restored' : 'saving'));
+    controller.schedule({
+      sessionId: session.id,
+      markdown: draftMarkdown,
+      baseRevision: syncedRevision,
+      savedAt: Date.now(),
+    });
+  }, [session.id, draftMarkdown, isDirty, syncedRevision]);
+
+  useEffect(() => {
+    if (!pendingChatAction) return;
+    if (lastConsumedActionIdRef.current === pendingChatAction.id) return;
+    lastConsumedActionIdRef.current = pendingChatAction.id;
+
+    if (pendingChatAction.mode === 'insert') {
+      setDraftMarkdown((prev) =>
+        insertContentIntoManuscript(
+          prev,
+          pendingChatAction.content,
+          pendingChatAction.sectionHeading,
+        ),
+      );
+      setSurfaceMode('document');
+      showToast('Inserted response into active manuscript draft.', 3000);
+    } else {
+      const patch = buildManuscriptPatchProposal(draftMarkdownRef.current, pendingChatAction);
+      setPendingChatPatch({
+        source: 'copilot',
+        title: pendingChatAction.title || 'Proposed Patch from Council Chat',
+        subtitle: pendingChatAction.sectionHeading
+          ? `Section: ${pendingChatAction.sectionHeading}`
+          : patch.strategy === 'replace'
+            ? 'Replacing quoted manuscript passage'
+            : 'Appending proposed content to manuscript',
+        originalText: patch.originalText,
+        proposedText: patch.proposedText,
+        rationale:
+          'Review the tracked word-level diff before applying this chat response to the manuscript.',
+        sectionHeading: pendingChatAction.sectionHeading,
+      });
+      setSurfaceMode('document');
+    }
+    onConsumePendingChatAction?.();
+  }, [pendingChatAction, onConsumePendingChatAction]);
+
+  const clearLocalAutosave = () => {
+    autosaveControllerRef.current?.cancel();
+    clearManuscriptDraft(session.id);
+    setAutosaveStatus('idle');
+  };
+
+  const ensureSavedBeforeAction = async () => {
+    if (!isDirty) return;
+    await onSaveReport(draftMarkdown);
+    setBaseMarkdown(draftMarkdown);
+    setPendingRemoteUpdate(null);
+    clearLocalAutosave();
+  };
+
+  const handleSave = async () => {
+    if (saving || !isDirty) return;
+    setSaving(true);
+    try {
+      await onSaveReport(draftMarkdown);
+      setBaseMarkdown(draftMarkdown);
+      setPendingRemoteUpdate(null);
+      clearLocalAutosave();
+      setSavedToast(true);
+      setTimeout(() => setSavedToast(false), 2200);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRevertDraft = () => {
+    setDraftMarkdown(baseMarkdown);
+    setPendingRemoteUpdate(null);
+    clearLocalAutosave();
+  };
+
+  const handleApplyRemoteUpdate = () => {
+    if (!pendingRemoteUpdate) return;
+    setDraftMarkdown(pendingRemoteUpdate.markdown);
+    setBaseMarkdown(pendingRemoteUpdate.markdown);
+    setSyncedRevision(pendingRemoteUpdate.revision);
+    setPendingRemoteUpdate(null);
+    clearLocalAutosave();
+  };
+
+  const handleKeepMyDraft = () => {
+    setPendingRemoteUpdate(null);
+  };
+
+  const handleAcceptChatPatch = (proposal: InlineDiffProposal) => {
+    const sectionHeading = pendingChatPatch?.sectionHeading;
+    setDraftMarkdown((prev) =>
+      applyManuscriptPatch(prev, proposal.originalText, proposal.proposedText, sectionHeading),
+    );
+    setPendingChatPatch(null);
+    showToast('Applied chat patch to active manuscript draft.', 3000);
+  };
+
+  const handleApplyStormPatch = (originalText: string, proposedText: string) => {
+    setDraftMarkdown((prev) => {
+      const trimmedOrig = originalText.trim();
+      if (trimmedOrig && prev.includes(trimmedOrig)) {
+        return prev.replace(trimmedOrig, proposedText.trim());
+      }
+      return `${prev.trimEnd()}\n\n${proposedText.trim()}\n`;
+    });
+    setSurfaceMode('document');
+  };
+
+  const handleInsertTableIntoManuscript = (markdownTable: string) => {
+    setDraftMarkdown((prev) => `${prev.trimEnd()}\n${markdownTable}`);
+    setSurfaceMode('document');
+    showToast('Inserted Extraction Matrix table into active manuscript draft.', 3000);
+  };
+
+  const handleRestoreSnapshot = (nextSession: CouncilSession, markdown: string) => {
+    setDraftMarkdown(markdown);
+    setBaseMarkdown(markdown);
+    setSyncedRevision(nextSession.report.revision);
+    setPendingRemoteUpdate(null);
+  };
+
+  return {
+    draftMarkdown,
+    setDraftMarkdown,
+    syncedRevision,
+    autosaveStatus,
+    isDirty,
+    saving,
+    savedToast,
+    pendingChatPatch,
+    setPendingChatPatch,
+    pendingRemoteUpdate,
+    handleSave,
+    handleRevertDraft,
+    handleApplyRemoteUpdate,
+    handleKeepMyDraft,
+    handleAcceptChatPatch,
+    handleApplyStormPatch,
+    handleInsertTableIntoManuscript,
+    handleRestoreSnapshot,
+    ensureSavedBeforeAction,
+  };
+}

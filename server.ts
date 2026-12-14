@@ -92,8 +92,19 @@ import { createLibraryRouter } from './server/routes/libraryRoutes';
 import { createProviderRouter } from './server/routes/providerRoutes';
 import { createPhase2Router } from './server/routes/phase2Routes';
 import { createExportRouter } from './server/routes/exportRoutes';
+import { createSyncRouter } from './server/routes/syncRoutes';
+import { createClipperRouter } from './server/routes/clipperRoutes';
+import { createWordAddinRouter } from './server/routes/wordAddinRoutes';
 import { closeLibraryDb, migrateAllLegacyVaultsOnStartup } from './server/libraryDb';
 import { closeRevisionsDb } from './server/revisionsDb';
+import {
+  disableAirGapMode,
+  enableAirGapMode,
+  getAirGapStatus,
+  installAirGapGuard,
+  isAirGapEnabled,
+  parseAirGapConfig,
+} from './server/airGapGuard';
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST?.trim() || '127.0.0.1';
@@ -121,17 +132,31 @@ const ALLOWED_MEDIA_MIME = new Set([
 ]);
 
 async function startServer() {
+  const airGapConfig = parseAirGapConfig(process.argv, process.env);
+  const airGapStatus = installAirGapGuard({
+    enabled: airGapConfig.enabled,
+    argv: process.argv,
+    env: process.env,
+  });
+  if (airGapStatus.enabled) {
+    console.warn(
+      `[security] Air-gap mode ACTIVE (source=${airGapStatus.source}). All non-loopback outbound network egress is blocked.`,
+    );
+  }
+
   installCoarenaResilientFetch();
   syncLlmRatePoliciesFromStore();
   initCouncilEngine();
   migrateAllLegacyVaultsOnStartup();
 
-  void syncModelsDevCache(false)
-    .then(() => {
-      rebuildCachedModelCatalog();
-    })
-    .catch(() => {});
-  void refreshLiveModelCatalog(false).catch(() => {});
+  if (!isAirGapEnabled()) {
+    void syncModelsDevCache(false)
+      .then(() => {
+        rebuildCachedModelCatalog();
+      })
+      .catch(() => {});
+    void refreshLiveModelCatalog(false).catch(() => {});
+  }
 
   const app = express();
   app.use(express.json({ limit: '2mb' }));
@@ -177,6 +202,20 @@ async function startServer() {
       next();
     });
   }
+
+  app.get('/api/system/air-gap', (_req, res) => {
+    res.json(getAirGapStatus());
+  });
+
+  app.post('/api/system/air-gap', (req, res) => {
+    const enabled = req.body?.enabled;
+    if (typeof enabled !== 'boolean') {
+      res.status(400).json({ error: 'Body field "enabled" (boolean) is required.' });
+      return;
+    }
+    const nextStatus = enabled ? enableAirGapMode('runtime') : disableAirGapMode();
+    res.json(nextStatus);
+  });
 
   app.get('/api/favicon', async (req, res) => {
     const rawDomain = String(req.query.domain ?? '').trim().toLowerCase().replace(/^www\./, '');
@@ -635,9 +674,8 @@ async function startServer() {
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
 
-    res.write(`event: state\ndata: ${JSON.stringify(session)}\n\n`);
-
-    const unsubscribe = subscribeToCouncilStream(session.id, res);
+    const legacy = req.query?.legacy === '1' || req.query?.legacy === 'true';
+    const unsubscribe = subscribeToCouncilStream(session.id, res, { legacy });
     const keepAlive = setInterval(() => {
       try {
         res.write(': keepalive\n\n');
@@ -1022,6 +1060,9 @@ async function startServer() {
   app.use(createLibraryRouter());
   app.use(createPhase2Router());
   app.use(createExportRouter());
+  app.use(createSyncRouter());
+  app.use(createClipperRouter({ apiToken: activeApiToken || undefined }));
+  app.use(createWordAddinRouter());
 
   const vaultUpload = multer({
     storage: multer.memoryStorage(),

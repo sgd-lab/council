@@ -6,8 +6,21 @@ import type {
   CopilotAssistResult,
   EvidenceRecord,
 } from '../src/council/types';
-import { hybridSearchLibrary } from './libraryDb';
+import { hybridSearchLibraryAsync } from './libraryDb';
+import { embedTexts } from './llmProviderClient';
 import type { StructuredModelCaller } from './scholarlyPipeline';
+
+async function embedCopilotQuerySafe(query: string): Promise<number[] | undefined> {
+  const clean = query.trim();
+  if (!clean) return undefined;
+  try {
+    const res = await embedTexts([clean.slice(0, 4000)]);
+    const vec = res.vectors[0];
+    return Array.isArray(vec) && vec.length > 0 ? vec : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 const ACTION_INSTRUCTIONS: Record<CopilotActionKind, string> = {
   verify_claim:
@@ -63,11 +76,6 @@ function normalizeVerdict(raw?: string): CitationVerdict | undefined {
   return undefined;
 }
 
-/**
- * Grounded Inline Writing Copilot for Tiptap v3.
- * Pulls context from BOTH the session Evidence Ledger and SQLite Library chunks.
- * Never mutates the manuscript directly; returns a structured proposal for Accept/Reject diff review.
- */
 export async function runInlineCopilotAssist(params: {
   councilId: string;
   topic: string;
@@ -76,6 +84,7 @@ export async function runInlineCopilotAssist(params: {
   model: string;
   signal?: AbortSignal;
   callModel: StructuredModelCaller;
+  embedQuery?: (text: string) => Promise<number[] | undefined>;
 }): Promise<CopilotAssistResult> {
   const { request } = params;
   const selectedText = request.selectedText.trim();
@@ -99,7 +108,6 @@ export async function runInlineCopilotAssist(params: {
     })
     .join('\n\n');
 
-  // Pull grounded passages from SQLite Library chunks
   let libraryHits: Array<{
     docId: string;
     title: string;
@@ -107,11 +115,16 @@ export async function runInlineCopilotAssist(params: {
     text: string;
   }> = [];
   try {
-    const search = hybridSearchLibrary({
-      query: selectedText.slice(0, 320),
+    const queryText = selectedText.slice(0, 320);
+    const embedFn = params.embedQuery ?? embedCopilotQuerySafe;
+    const queryEmbedding = await embedFn(queryText);
+    const search = await hybridSearchLibraryAsync({
+      query: queryText,
+      queryEmbedding,
       councilId: request.scopedDocIds?.length ? undefined : params.councilId,
       scopedDocIds: request.scopedDocIds,
       topK: 5,
+      rerank: true,
     });
     libraryHits = search.hits.map((h) => ({
       docId: h.docId,
@@ -120,7 +133,7 @@ export async function runInlineCopilotAssist(params: {
       text: (h.text || h.snippet || '').slice(0, 700).replace(/\s+/g, ' '),
     }));
   } catch {
-    // Library DB may be empty or uninitialized in isolated unit tests
+    void 0;
   }
 
   const libraryContext = libraryHits

@@ -20,6 +20,7 @@ async function fetchJsonWithTimeout<T>(
   timeoutMs: number,
   signal?: AbortSignal,
   headers?: Record<string, string>,
+  fetchImpl: typeof fetch = fetch,
 ): Promise<T | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -27,7 +28,7 @@ async function fetchJsonWithTimeout<T>(
   signal?.addEventListener('abort', onParentAbort, { once: true });
 
   try {
-    const res = await fetch(url, {
+    const res = await fetchImpl(url, {
       method: 'GET',
       signal: controller.signal,
       headers: {
@@ -163,12 +164,14 @@ export async function searchOpenAlex(
   query: string,
   maxResults = 6,
   signal?: AbortSignal,
+  fetchImpl: typeof fetch = fetch,
 ): Promise<AcademicPaperResult[]> {
   const cleanQuery = query.trim().slice(0, 220);
   if (!cleanQuery) return [];
+  const limit = Math.min(100, Math.max(1, Math.floor(maxResults)));
   const params = new URLSearchParams({
     search: cleanQuery,
-    'per-page': String(Math.min(12, Math.max(3, maxResults))),
+    'per-page': String(limit),
     filter: 'is_retracted:false',
     select:
       'id,doi,display_name,publication_year,publication_date,cited_by_count,is_retracted,abstract_inverted_index,referenced_works,open_access,primary_location,authorships',
@@ -177,12 +180,14 @@ export async function searchOpenAlex(
     `https://api.openalex.org/works?${params.toString()}`,
     9_500,
     signal,
+    undefined,
+    fetchImpl,
   );
   if (!data?.results) return [];
   return data.results
     .map((w) => mapOpenAlexWorkToPaper(w, 'seed', 0))
     .filter((p): p is AcademicPaperResult => Boolean(p))
-    .slice(0, maxResults);
+    .slice(0, limit);
 }
 
 export async function searchArxiv(
@@ -196,10 +201,11 @@ export async function searchArxiv(
     .trim()
     .slice(0, 180);
   if (!cleanQuery) return [];
+  const limit = Math.min(100, Math.max(1, Math.floor(maxResults)));
   const params = new URLSearchParams({
     search_query: `all:${cleanQuery}`,
     start: '0',
-    max_results: String(Math.min(10, Math.max(3, maxResults))),
+    max_results: String(limit),
     sortBy: 'relevance',
     sortOrder: 'descending',
   });
@@ -209,7 +215,7 @@ export async function searchArxiv(
     signal,
   );
   if (!xml) return [];
-  return parseArxivAtomXml(xml, maxResults);
+  return parseArxivAtomXml(xml, limit);
 }
 
 export async function searchPubMed(
@@ -219,10 +225,11 @@ export async function searchPubMed(
 ): Promise<AcademicPaperResult[]> {
   const cleanQuery = query.trim().slice(0, 200);
   if (!cleanQuery) return [];
+  const limit = Math.min(100, Math.max(1, Math.floor(maxResults)));
   const searchParams = new URLSearchParams({
     db: 'pubmed',
     term: cleanQuery,
-    retmax: String(Math.min(10, Math.max(3, maxResults))),
+    retmax: String(limit),
     retmode: 'json',
     sort: 'relevance',
   });
@@ -231,7 +238,7 @@ export async function searchPubMed(
     8_500,
     signal,
   );
-  const ids = (searchData?.esearchresult?.idlist ?? []).slice(0, maxResults);
+  const ids = (searchData?.esearchresult?.idlist ?? []).slice(0, limit);
   if (ids.length === 0) return [];
 
   const summaryParams = new URLSearchParams({
@@ -326,12 +333,14 @@ export async function searchCrossref(
   query: string,
   maxResults = 6,
   signal?: AbortSignal,
+  fetchImpl: typeof fetch = fetch,
 ): Promise<AcademicPaperResult[]> {
   const cleanQuery = query.trim().slice(0, 200);
   if (!cleanQuery) return [];
+  const limit = Math.min(100, Math.max(1, Math.floor(maxResults)));
   const params = new URLSearchParams({
     query: cleanQuery,
-    rows: String(Math.min(10, Math.max(3, maxResults))),
+    rows: String(limit),
     select: 'DOI,title,author,container-title,published,is-referenced-by-count,abstract,URL,update-to',
   });
   const data = await fetchJsonWithTimeout<{
@@ -348,7 +357,7 @@ export async function searchCrossref(
         'update-to'?: Array<{ type?: string; label?: string }>;
       }>;
     };
-  }>(`https://api.crossref.org/works?${params.toString()}`, 9_000, signal);
+  }>(`https://api.crossref.org/works?${params.toString()}`, 9_000, signal, undefined, fetchImpl);
 
   const items = data?.message?.items ?? [];
   const results: AcademicPaperResult[] = [];
@@ -393,24 +402,339 @@ export async function searchCrossref(
     });
   }
 
-  return results;
+  return results.slice(0, limit);
+}
+
+export type ExtendedAcademicProviderId =
+  | AcademicProviderId
+  | 'semantic_scholar'
+  | 'europe_pmc'
+  | 'core';
+
+export interface ExtendedAcademicPaperResult extends Omit<AcademicPaperResult, 'provider'> {
+  provider: ExtendedAcademicProviderId;
+  semanticScholarId?: string;
+  pmcid?: string;
+  coCitationCount?: number;
+}
+
+export async function searchSemanticScholar(
+  query: string,
+  maxResults = 20,
+  signal?: AbortSignal,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ExtendedAcademicPaperResult[]> {
+  const cleanQuery = query.trim().slice(0, 220);
+  if (!cleanQuery) return [];
+  const limit = Math.min(100, Math.max(1, Math.floor(maxResults)));
+  const fields =
+    'paperId,title,abstract,year,venue,authors,citationCount,isOpenAccess,openAccessPdf,externalIds,url,publicationDate';
+  const params = new URLSearchParams({
+    query: cleanQuery,
+    limit: String(limit),
+    fields,
+  });
+  const headers: Record<string, string> = {};
+  if (process.env.SEMANTIC_SCHOLAR_API_KEY?.trim()) {
+    headers['x-api-key'] = process.env.SEMANTIC_SCHOLAR_API_KEY.trim();
+  }
+  const data = await fetchJsonWithTimeout<{
+    data?: Array<{
+      paperId?: string;
+      title?: string;
+      abstract?: string | null;
+      year?: number | null;
+      venue?: string | null;
+      url?: string | null;
+      publicationDate?: string | null;
+      citationCount?: number | null;
+      isOpenAccess?: boolean | null;
+      openAccessPdf?: { url?: string | null } | null;
+      authors?: Array<{ name?: string | null }>;
+      externalIds?: {
+        DOI?: string;
+        ArXiv?: string;
+        PubMed?: string;
+        PubMedCentral?: string;
+      };
+    }>;
+  }>(
+    `https://api.semanticscholar.org/graph/v1/paper/search?${params.toString()}`,
+    9_500,
+    signal,
+    headers,
+    fetchImpl,
+  );
+
+  const items = data?.data ?? [];
+  const results: ExtendedAcademicPaperResult[] = [];
+  for (const item of items) {
+    const title = (item.title ?? '').trim();
+    if (!title || title.length < 4) continue;
+    const doi = normalizeDoi(item.externalIds?.DOI);
+    const arxivId = normalizeArxivId(item.externalIds?.ArXiv);
+    const pmid = item.externalIds?.PubMed?.trim() || undefined;
+    const pmcid = item.externalIds?.PubMedCentral?.trim() || undefined;
+    const oaPdf =
+      item.openAccessPdf?.url && /^https?:\/\//i.test(item.openAccessPdf.url)
+        ? item.openAccessPdf.url
+        : undefined;
+    const url =
+      oaPdf ||
+      (item.url && /^https?:\/\//i.test(item.url) ? item.url : undefined) ||
+      (doi ? `https://doi.org/${doi}` : undefined) ||
+      (item.paperId ? `https://www.semanticscholar.org/paper/${item.paperId}` : '');
+    if (!url) continue;
+
+    const authors = (item.authors ?? [])
+      .map((a) => a.name?.trim())
+      .filter((n): n is string => Boolean(n))
+      .slice(0, 8);
+    const venue = item.venue?.trim() || undefined;
+    const publicationYear = typeof item.year === 'number' ? item.year : undefined;
+    const citationCount = typeof item.citationCount === 'number' ? item.citationCount : 0;
+    const abstract =
+      item.abstract?.replace(/\s+/g, ' ').trim().slice(0, 1500) ||
+      `${title}${venue ? ` (${venue}${publicationYear ? `, ${publicationYear}` : ''})` : ''}. Indexed in Semantic Scholar with ${citationCount} citations.`;
+
+    results.push({
+      provider: 'semantic_scholar',
+      title,
+      url,
+      abstract,
+      authors,
+      venue,
+      publicationYear,
+      publishedDate: item.publicationDate || (publicationYear ? String(publicationYear) : undefined),
+      doi,
+      arxivId,
+      pmid,
+      pmcid,
+      semanticScholarId: item.paperId,
+      citationCount,
+      isOpenAccess: Boolean(item.isOpenAccess || oaPdf),
+      isRetracted: /\bretracted\b/i.test(title),
+      citationHop: 0,
+      citationRelation: 'seed',
+    });
+  }
+
+  return results.slice(0, limit);
+}
+
+export async function searchEuropePmc(
+  query: string,
+  maxResults = 20,
+  signal?: AbortSignal,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ExtendedAcademicPaperResult[]> {
+  const cleanQuery = query.trim().slice(0, 220);
+  if (!cleanQuery) return [];
+  const limit = Math.min(100, Math.max(1, Math.floor(maxResults)));
+  const params = new URLSearchParams({
+    query: cleanQuery,
+    format: 'json',
+    resultType: 'core',
+    pageSize: String(limit),
+  });
+  const data = await fetchJsonWithTimeout<{
+    resultList?: {
+      result?: Array<{
+        id?: string;
+        pmid?: string;
+        pmcid?: string;
+        doi?: string;
+        title?: string;
+        authorString?: string;
+        pubYear?: string;
+        firstPublicationDate?: string;
+        journalTitle?: string;
+        citedByCount?: number;
+        isOpenAccess?: string;
+        abstractText?: string;
+        pubTypeList?: { pubType?: string[] };
+        fullTextUrlList?: {
+          fullTextUrl?: Array<{ url?: string; documentStyle?: string; availabilityCode?: string }>;
+        };
+      }>;
+    };
+  }>(
+    `https://www.ebi.ac.uk/europepmc/webservices/rest/search?${params.toString()}`,
+    9_500,
+    signal,
+    undefined,
+    fetchImpl,
+  );
+
+  const items = data?.resultList?.result ?? [];
+  const results: ExtendedAcademicPaperResult[] = [];
+  for (const item of items) {
+    const title = (item.title ?? '').replace(/<[^>]+>/g, '').replace(/\.$/, '').trim();
+    if (!title || title.length < 4) continue;
+    const doi = normalizeDoi(item.doi);
+    const pmid = item.pmid?.trim() || undefined;
+    const pmcid = item.pmcid?.trim() || undefined;
+    const oaUrl = (item.fullTextUrlList?.fullTextUrl ?? []).find(
+      (u) => u.url && /^https?:\/\//i.test(u.url) && (u.availabilityCode === 'OA' || u.documentStyle === 'pdf'),
+    )?.url;
+    const url =
+      oaUrl ||
+      (pmcid ? `https://europepmc.org/article/PMC/${pmcid.replace(/^PMC/i, '')}` : undefined) ||
+      (pmid ? `https://pubmed.ncbi.nlm.nih.gov/${pmid}/` : undefined) ||
+      (doi ? `https://doi.org/${doi}` : '');
+    if (!url) continue;
+
+    const authors = item.authorString
+      ? item.authorString
+          .split(/,\s*/)
+          .map((a) => a.trim())
+          .filter(Boolean)
+          .slice(0, 8)
+      : [];
+    const publicationYear = item.pubYear ? Number(item.pubYear) || undefined : undefined;
+    const venue = item.journalTitle?.trim() || 'Europe PMC';
+    const pubTypes = item.pubTypeList?.pubType ?? [];
+    const isRetracted =
+      pubTypes.some((t) => /retracted/i.test(t)) || /\bretracted\b/i.test(title);
+    const abstract = item.abstractText
+      ? item.abstractText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1500)
+      : `${title}. Published in ${venue}${publicationYear ? ` (${publicationYear})` : ''}. Indexed in Europe PMC.`;
+
+    results.push({
+      provider: 'europe_pmc',
+      title,
+      url,
+      abstract,
+      authors,
+      venue,
+      publicationYear,
+      publishedDate: item.firstPublicationDate || item.pubYear,
+      doi,
+      pmid,
+      pmcid,
+      citationCount: typeof item.citedByCount === 'number' ? item.citedByCount : 0,
+      isOpenAccess: item.isOpenAccess === 'Y' || Boolean(oaUrl),
+      isRetracted,
+      citationHop: 0,
+      citationRelation: 'seed',
+    });
+  }
+
+  return results.slice(0, limit);
+}
+
+export async function searchCoreApi(
+  query: string,
+  maxResults = 20,
+  signal?: AbortSignal,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ExtendedAcademicPaperResult[]> {
+  const cleanQuery = query.trim().slice(0, 220);
+  if (!cleanQuery) return [];
+  const limit = Math.min(100, Math.max(1, Math.floor(maxResults)));
+  const params = new URLSearchParams({
+    q: cleanQuery,
+    limit: String(limit),
+  });
+  const headers: Record<string, string> = {};
+  if (process.env.CORE_API_KEY?.trim()) {
+    headers.Authorization = `Bearer ${process.env.CORE_API_KEY.trim()}`;
+  }
+  const data = await fetchJsonWithTimeout<{
+    results?: Array<{
+      id?: number | string;
+      title?: string;
+      abstract?: string | null;
+      yearPublished?: number | null;
+      publishedDate?: string | null;
+      doi?: string | null;
+      downloadUrl?: string | null;
+      sourceFulltextUrls?: string[] | null;
+      links?: Array<{ type?: string; url?: string }>;
+      authors?: Array<{ name?: string | null }>;
+      journals?: Array<{ title?: string | null }>;
+      publisher?: string | null;
+      citationCount?: number | null;
+    }>;
+  }>(
+    `https://api.core.ac.uk/v3/search/works?${params.toString()}`,
+    9_500,
+    signal,
+    headers,
+    fetchImpl,
+  );
+
+  const items = data?.results ?? [];
+  const results: ExtendedAcademicPaperResult[] = [];
+  for (const item of items) {
+    const title = (item.title ?? '').replace(/\s+/g, ' ').trim();
+    if (!title || title.length < 4) continue;
+    const doi = normalizeDoi(item.doi);
+    const downloadUrl =
+      item.downloadUrl && /^https?:\/\//i.test(item.downloadUrl) ? item.downloadUrl : undefined;
+    const fulltextUrl = (item.sourceFulltextUrls ?? []).find((u) => /^https?:\/\//i.test(u));
+    const displayLink = (item.links ?? []).find((l) => l.url && /^https?:\/\//i.test(l.url))?.url;
+    const url =
+      downloadUrl ||
+      fulltextUrl ||
+      displayLink ||
+      (doi ? `https://doi.org/${doi}` : undefined) ||
+      (item.id !== undefined ? `https://core.ac.uk/works/${item.id}` : '');
+    if (!url) continue;
+
+    const authors = (item.authors ?? [])
+      .map((a) => a.name?.trim())
+      .filter((n): n is string => Boolean(n))
+      .slice(0, 8);
+    const publicationYear = typeof item.yearPublished === 'number' ? item.yearPublished : undefined;
+    const venue = item.journals?.[0]?.title?.trim() || item.publisher?.trim() || 'CORE Open Access';
+    const abstract =
+      item.abstract?.replace(/\s+/g, ' ').trim().slice(0, 1500) ||
+      `${title}${venue ? ` — ${venue}` : ''}${publicationYear ? ` (${publicationYear})` : ''}. Open-access work indexed in CORE.`;
+
+    results.push({
+      provider: 'core',
+      title,
+      url,
+      abstract,
+      authors,
+      venue,
+      publicationYear,
+      publishedDate: item.publishedDate || (publicationYear ? String(publicationYear) : undefined),
+      doi,
+      citationCount: typeof item.citationCount === 'number' ? item.citationCount : 0,
+      isOpenAccess: Boolean(downloadUrl || fulltextUrl),
+      isRetracted: /\bretracted\b/i.test(title),
+      citationHop: 0,
+      citationRelation: 'seed',
+    });
+  }
+
+  return results.slice(0, limit);
 }
 
 export async function runAcademicSearchProvider(
-  provider: AcademicProviderId,
+  provider: ExtendedAcademicProviderId,
   query: string,
   maxResults = 6,
   signal?: AbortSignal,
+  fetchImpl: typeof fetch = fetch,
 ): Promise<AcademicPaperResult[]> {
   switch (provider) {
     case 'openalex':
-      return searchOpenAlex(query, maxResults, signal);
+      return searchOpenAlex(query, maxResults, signal, fetchImpl);
     case 'arxiv':
       return searchArxiv(query, maxResults, signal);
     case 'pubmed':
       return searchPubMed(query, maxResults, signal);
     case 'crossref':
-      return searchCrossref(query, maxResults, signal);
+      return searchCrossref(query, maxResults, signal, fetchImpl);
+    case 'semantic_scholar':
+      return (await searchSemanticScholar(query, maxResults, signal, fetchImpl)) as unknown as AcademicPaperResult[];
+    case 'europe_pmc':
+      return (await searchEuropePmc(query, maxResults, signal, fetchImpl)) as unknown as AcademicPaperResult[];
+    case 'core':
+      return (await searchCoreApi(query, maxResults, signal, fetchImpl)) as unknown as AcademicPaperResult[];
   }
 }
 
@@ -420,79 +744,208 @@ export async function expandAcademicCitationGraph(params: {
   existingUrls: Set<string>;
   existingDois: Set<string>;
   maxExpandedPapers?: number;
+  maxHops?: 1 | 2;
+  includeCoCitations?: boolean;
+  maxSeeds?: number;
   signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
 }): Promise<{
   expanded: AcademicPaperResult[];
   seedsCrawled: number;
   backwardCount: number;
   forwardCount: number;
+  coCitationCount: number;
+  hop2Count: number;
 }> {
   const {
     seedEvidence,
     queryTerms,
     existingUrls,
     existingDois,
-    maxExpandedPapers = 12,
+    maxExpandedPapers = 50,
+    maxHops = 2,
+    includeCoCitations = true,
+    maxSeeds = 10,
     signal,
+    fetchImpl = fetch,
   } = params;
 
   const openAlexSeeds = seedEvidence
     .filter((ev) => Boolean(ev.openAlexId) && !ev.isRetracted)
     .sort((a, b) => (b.citationCount ?? 0) - (a.citationCount ?? 0))
-    .slice(0, 6);
+    .slice(0, Math.max(1, maxSeeds));
 
   if (openAlexSeeds.length === 0 || signal?.aborted) {
-    return { expanded: [], seedsCrawled: 0, backwardCount: 0, forwardCount: 0 };
+    return {
+      expanded: [],
+      seedsCrawled: 0,
+      backwardCount: 0,
+      forwardCount: 0,
+      coCitationCount: 0,
+      hop2Count: 0,
+    };
   }
 
   const seedOpenAlexIds = new Set(openAlexSeeds.map((s) => s.openAlexId!));
-  const backwardIds: Array<{ workId: string; fromEvId: string }> = [];
+  const selectFields =
+    'id,doi,display_name,publication_year,publication_date,cited_by_count,is_retracted,abstract_inverted_index,referenced_works,open_access,primary_location,authorships';
+
+  const fetchOpenAlexBatchByIds = async (
+    idToOrigin: Map<string, string>,
+    relation: 'reference' | 'cited_by',
+    hop: number,
+  ): Promise<AcademicPaperResult[]> => {
+    const ids = Array.from(idToOrigin.keys());
+    if (ids.length === 0 || signal?.aborted) return [];
+    const batchSize = 50;
+    const batches: string[][] = [];
+    for (let i = 0; i < ids.length; i += batchSize) {
+      batches.push(ids.slice(i, i + batchSize));
+    }
+    const results = await Promise.all(
+      batches.map(async (batch) => {
+        if (signal?.aborted) return [] as AcademicPaperResult[];
+        const idFilter = batch.join('|');
+        const url = `https://api.openalex.org/works?filter=openalex:${encodeURIComponent(idFilter)},is_retracted:false&per-page=${batch.length}&sort=cited_by_count:desc&select=${selectFields}`;
+        const data = await fetchJsonWithTimeout<{ results?: OpenAlexWork[] }>(
+          url,
+          9_500,
+          signal,
+          undefined,
+          fetchImpl,
+        );
+        if (!data?.results) return [];
+        return data.results
+          .map((w) => {
+            const oid = normalizeOpenAlexId(w.id);
+            return mapOpenAlexWorkToPaper(w, relation, hop, oid ? idToOrigin.get(oid) : openAlexSeeds[0].id);
+          })
+          .filter((p): p is AcademicPaperResult => Boolean(p));
+      }),
+    );
+    return results.flat();
+  };
+
+  const hop1BackwardMap = new Map<string, string>();
+  const backwardRefFreq = new Map<string, number>();
   for (const seed of openAlexSeeds) {
-    for (const refId of (seed.referencedWorkIds ?? []).slice(0, 4)) {
-      if (!seedOpenAlexIds.has(refId)) {
-        backwardIds.push({ workId: refId, fromEvId: seed.id });
+    for (const refId of (seed.referencedWorkIds ?? []).slice(0, 12)) {
+      if (seedOpenAlexIds.has(refId)) continue;
+      backwardRefFreq.set(refId, (backwardRefFreq.get(refId) ?? 0) + 1);
+      if (!hop1BackwardMap.has(refId) && hop1BackwardMap.size < 60) {
+        hop1BackwardMap.set(refId, seed.id);
       }
     }
   }
-  const uniqueBackwardMap = new Map<string, string>();
-  for (const item of backwardIds) {
-    if (!uniqueBackwardMap.has(item.workId)) {
-      uniqueBackwardMap.set(item.workId, item.fromEvId);
-    }
-    if (uniqueBackwardMap.size >= 16) break;
-  }
 
-  const selectFields =
-    'id,doi,display_name,publication_year,publication_date,cited_by_count,is_retracted,abstract_inverted_index,open_access,primary_location,authorships';
+  const hop1BackwardPromise = fetchOpenAlexBatchByIds(hop1BackwardMap, 'reference', 1);
 
-  const backwardPromise = (async (): Promise<AcademicPaperResult[]> => {
-    if (uniqueBackwardMap.size === 0 || signal?.aborted) return [];
-    const idFilter = Array.from(uniqueBackwardMap.keys()).join('|');
-    const url = `https://api.openalex.org/works?filter=openalex:${encodeURIComponent(idFilter)},is_retracted:false&per-page=16&sort=cited_by_count:desc&select=${selectFields}`;
-    const data = await fetchJsonWithTimeout<{ results?: OpenAlexWork[] }>(url, 9_500, signal);
-    if (!data?.results) return [];
-    return data.results
-      .map((w) => {
-        const oid = normalizeOpenAlexId(w.id);
-        return mapOpenAlexWorkToPaper(w, 'reference', 1, oid ? uniqueBackwardMap.get(oid) : openAlexSeeds[0].id);
-      })
-      .filter((p): p is AcademicPaperResult => Boolean(p));
-  })();
-
-  const forwardPromises = openAlexSeeds.slice(0, 3).map(async (seed) => {
+  const forwardPerSeed = Math.min(25, Math.max(8, Math.ceil(maxExpandedPapers / 3)));
+  const hop1ForwardPromises = openAlexSeeds.slice(0, 6).map(async (seed) => {
     if (signal?.aborted) return [] as AcademicPaperResult[];
-    const url = `https://api.openalex.org/works?filter=cites:${encodeURIComponent(seed.openAlexId!)},is_retracted:false&per-page=6&sort=publication_year:desc,cited_by_count:desc&select=${selectFields}`;
-    const data = await fetchJsonWithTimeout<{ results?: OpenAlexWork[] }>(url, 9_000, signal);
+    const url = `https://api.openalex.org/works?filter=cites:${encodeURIComponent(seed.openAlexId!)},is_retracted:false&per-page=${forwardPerSeed}&sort=publication_year:desc,cited_by_count:desc&select=${selectFields}`;
+    const data = await fetchJsonWithTimeout<{ results?: OpenAlexWork[] }>(
+      url,
+      9_000,
+      signal,
+      undefined,
+      fetchImpl,
+    );
     if (!data?.results) return [];
     return data.results
       .map((w) => mapOpenAlexWorkToPaper(w, 'cited_by', 1, seed.id))
       .filter((p): p is AcademicPaperResult => Boolean(p));
   });
 
-  const [backwardPapers, ...forwardBatches] = await Promise.all([backwardPromise, ...forwardPromises]);
-  const forwardPapers = forwardBatches.flat();
+  const [hop1BackwardPapers, ...hop1ForwardBatches] = await Promise.all([
+    hop1BackwardPromise,
+    ...hop1ForwardPromises,
+  ]);
+  const hop1ForwardPapers = hop1ForwardBatches.flat();
+  const hop1All = deduplicateAcademicPapers([...hop1BackwardPapers, ...hop1ForwardPapers]);
 
-  const merged = deduplicateAcademicPapers([...backwardPapers, ...forwardPapers]).filter((p) => {
+  const seenOpenAlexIds = new Set<string>(seedOpenAlexIds);
+  for (const p of hop1All) {
+    if (p.openAlexId) seenOpenAlexIds.add(p.openAlexId);
+  }
+
+  const coCitationFreq = new Map<string, number>();
+  for (const [refId, freq] of backwardRefFreq.entries()) {
+    if (freq >= 2) {
+      coCitationFreq.set(refId, (coCitationFreq.get(refId) ?? 0) + freq);
+    }
+  }
+
+  const hop2Papers: AcademicPaperResult[] = [];
+  const coCitedWorkIds = new Set<string>();
+
+  if (maxHops >= 2 && !signal?.aborted && hop1All.length > 0) {
+    const rankedHop1 = [...hop1All]
+      .filter((p) => Boolean(p.openAlexId) && !p.isRetracted)
+      .sort((a, b) => scoreAcademicCandidate(b, queryTerms) - scoreAcademicCandidate(a, queryTerms));
+
+    const hop2Seeds = rankedHop1.slice(0, 8);
+    const hop2BackwardMap = new Map<string, string>();
+
+    const citingRefCounts = new Map<string, { count: number; fromId: string }>();
+    for (const citing of hop1ForwardPapers) {
+      for (const refId of citing.referencedWorkIds ?? []) {
+        if (seenOpenAlexIds.has(refId)) continue;
+        const prev = citingRefCounts.get(refId);
+        if (prev) {
+          prev.count += 1;
+        } else {
+          citingRefCounts.set(refId, { count: 1, fromId: citing.citedFromEvidenceId ?? openAlexSeeds[0].id });
+        }
+      }
+    }
+
+    if (includeCoCitations) {
+      const topCoCited = Array.from(citingRefCounts.entries())
+        .filter(([, meta]) => meta.count >= 2)
+        .sort((a, b) => b[1].count - a[1].count)
+        .slice(0, 35);
+      for (const [workId, meta] of topCoCited) {
+        coCitationFreq.set(workId, (coCitationFreq.get(workId) ?? 0) + meta.count);
+        coCitedWorkIds.add(workId);
+        hop2BackwardMap.set(workId, meta.fromId);
+      }
+    }
+
+    for (const h1 of hop2Seeds) {
+      for (const refId of (h1.referencedWorkIds ?? []).slice(0, 6)) {
+        if (seenOpenAlexIds.has(refId) || hop2BackwardMap.has(refId)) continue;
+        if (hop2BackwardMap.size >= 60) break;
+        hop2BackwardMap.set(refId, h1.citedFromEvidenceId ?? openAlexSeeds[0].id);
+      }
+    }
+
+    const hop2BackwardPromise = fetchOpenAlexBatchByIds(hop2BackwardMap, 'reference', 2);
+
+    const hop2ForwardPromises = hop2Seeds.slice(0, 4).map(async (h1) => {
+      if (signal?.aborted || !h1.openAlexId) return [] as AcademicPaperResult[];
+      const url = `https://api.openalex.org/works?filter=cites:${encodeURIComponent(h1.openAlexId)},is_retracted:false&per-page=12&sort=cited_by_count:desc&select=${selectFields}`;
+      const data = await fetchJsonWithTimeout<{ results?: OpenAlexWork[] }>(
+        url,
+        9_000,
+        signal,
+        undefined,
+        fetchImpl,
+      );
+      if (!data?.results) return [];
+      return data.results
+        .map((w) => mapOpenAlexWorkToPaper(w, 'cited_by', 2, h1.citedFromEvidenceId ?? openAlexSeeds[0].id))
+        .filter((p): p is AcademicPaperResult => Boolean(p));
+    });
+
+    const [hop2Backward, ...hop2ForwardBatches] = await Promise.all([
+      hop2BackwardPromise,
+      ...hop2ForwardPromises,
+    ]);
+    hop2Papers.push(...hop2Backward, ...hop2ForwardBatches.flat());
+  }
+
+  const merged = deduplicateAcademicPapers([...hop1All, ...hop2Papers]).filter((p) => {
     if (p.isRetracted) return false;
     const normUrl = p.url.trim().toLowerCase();
     if (existingUrls.has(normUrl)) return false;
@@ -501,14 +954,23 @@ export async function expandAcademicCitationGraph(params: {
     return true;
   });
 
-  merged.sort((a, b) => scoreAcademicCandidate(b, queryTerms) - scoreAcademicCandidate(a, queryTerms));
-  const top = merged.slice(0, maxExpandedPapers);
+  const scoreWithCoCitation = (p: AcademicPaperResult) => {
+    const base = scoreAcademicCandidate(p, queryTerms);
+    const coFreq = p.openAlexId ? coCitationFreq.get(p.openAlexId) ?? 0 : 0;
+    const coBonus = coFreq > 0 ? Math.min(18, coFreq * 4.5) : 0;
+    return base + coBonus;
+  };
+
+  merged.sort((a, b) => scoreWithCoCitation(b) - scoreWithCoCitation(a));
+  const top = merged.slice(0, Math.max(1, maxExpandedPapers));
 
   return {
     expanded: top,
     seedsCrawled: openAlexSeeds.length,
     backwardCount: top.filter((p) => p.citationRelation === 'reference').length,
     forwardCount: top.filter((p) => p.citationRelation === 'cited_by').length,
+    coCitationCount: top.filter((p) => p.openAlexId && (coCitedWorkIds.has(p.openAlexId) || (coCitationFreq.get(p.openAlexId) ?? 0) >= 2)).length,
+    hop2Count: top.filter((p) => p.citationHop === 2).length,
   };
 }
 

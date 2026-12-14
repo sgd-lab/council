@@ -1,32 +1,18 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
-  BookOpen,
   Check,
-  CheckCircle2,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   Download,
   FilePlus2,
   Filter,
   GitBranch,
-  HelpCircle,
   Loader2,
-  Lock,
-  Pencil,
   Plus,
-  Quote,
   RefreshCw,
   Search,
-  Sparkles,
+  ShieldCheck,
   Table2,
-  Trash2,
   X,
-  XCircle,
 } from 'lucide-react';
 import type {
   CouncilSession,
@@ -39,20 +25,46 @@ import type {
   PrismaScreeningRecord,
   PrismaScreeningState,
 } from '../council/types';
-import {
-  buildCitationStatusMaps,
-  getEpistemicTierDisplay,
-} from '../council/citationStatus';
+import { buildCitationStatusMaps } from '../council/citationStatus';
 import { buildFallbackExtractionMatrix } from '../council/scholarlyExport';
-import { extractSourceLabel } from '../council/markdownBridge';
 import { councilClient } from '../council/client';
 import { COUNCIL_MOTION } from '../design/motion';
-import { VisualRenderer } from '../features/visuals/VisualRenderer';
-import type { VisualArtifactSpec } from '../features/visuals/schemas';
 import type { LibraryPassageFocus } from './KnowledgeVaultView';
-import { SiteLogo } from './SiteLogo';
-import { CitationBadge } from './CitationBadge';
 import { CustomSelect } from './CustomSelect';
+import { ExtractionQueueBar } from './matrix/ExtractionQueueBar';
+import { Prisma2020Panel } from './matrix/Prisma2020Panel';
+import { RiskOfBiasPanel } from './matrix/RiskOfBiasPanel';
+import { VirtualizedMatrixGrid } from './matrix/VirtualizedMatrixGrid';
+import {
+  cancelExtractionJob,
+  createExtractionJob,
+  getExtractionJob,
+  getPrisma2020Counts,
+  getPrismaConflicts,
+  listExtractionJobs,
+  pauseExtractionJob,
+  rankActiveLearningCandidates,
+  resumeExtractionJob,
+  retryFailedExtractionCells,
+  runPrismaDeduplicate,
+  updatePrismaStageDecision,
+} from './matrix/matrixApi';
+import { useMatrixKeyboardTriage, type TriageDecisionKey } from './matrix/matrixKeyboard';
+import {
+  CONFIDENCE_RANK,
+  type ActiveLearningCandidate,
+  type ActiveLearningRankingResult,
+  type EditingCellState,
+  type ExtractionCellWithStatus,
+  type ExtractionJobStatus,
+  type MatrixRowEntry,
+  type MatrixSubMode,
+  type Prisma2020Counts,
+  type PrismaConflictReport,
+  type PrismaDeduplicationResult,
+  type PrismaExclusionReasonCode,
+  type PrismaStage,
+} from './matrix/matrixTypes';
 
 interface ExtractionMatrixPanelProps {
   session: CouncilSession;
@@ -63,45 +75,24 @@ interface ExtractionMatrixPanelProps {
   onSessionUpdated?: (session: CouncilSession) => void;
 }
 
-const CONFIDENCE_LABEL: Record<ExtractionMatrixCell['confidence'], string> = {
-  high: 'High',
-  medium: 'Medium',
-  low: 'Low',
-  not_reported: 'Not reported',
-};
-
-const CONFIDENCE_TONE: Record<ExtractionMatrixCell['confidence'], string> = {
-  high: 'text-signal-done',
-  medium: 'text-ink-secondary',
-  low: 'text-signal-warn',
-  not_reported: 'text-ink-faint',
-};
-
-const CONFIDENCE_RANK: Record<ExtractionMatrixCell['confidence'], number> = {
-  high: 3,
-  medium: 2,
-  low: 1,
-  not_reported: 0,
-};
-
 function sanitizeCellForMarkdown(text: string): string {
   return text.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').trim() || '—';
 }
 
 function buildMatrixMarkdownTable(
   matrix: EvidenceExtractionMatrix,
-  rows: Array<{ row: EvidenceExtractionMatrix['rows'][number]; evidence: EvidenceRecord }>,
+  rows: MatrixRowEntry[],
 ): string {
   const headers = ['Source', ...matrix.columns.map((c) => sanitizeCellForMarkdown(c.label))];
   const divider = headers.map(() => '---');
-  const lines = [
-    `| ${headers.join(' | ')} |`,
-    `| ${divider.join(' | ')} |`,
-  ];
+  const lines = [`| ${headers.join(' | ')} |`, `| ${divider.join(' | ')} |`];
   for (const { row, evidence } of rows) {
     const sourceCell = `${sanitizeCellForMarkdown(evidence.title)} [${evidence.id}]`;
     const cells = matrix.columns.map((col) => {
-      const cell = row.cells[col.id];
+      const cell = row.cells[col.id] as ExtractionCellWithStatus | undefined;
+      if (cell?.status === 'extraction_failed') {
+        return 'Extraction failed';
+      }
       return sanitizeCellForMarkdown(cell?.value ?? 'Not reported');
     });
     lines.push(`| ${[sourceCell, ...cells].join(' | ')} |`);
@@ -139,79 +130,6 @@ function computePrismaCounts(
   };
 }
 
-function buildPrismaFlowSpec(counts: PrismaCounts, sourceIds: string[]): VisualArtifactSpec {
-  return {
-    kind: 'reactflow',
-    title: 'PRISMA 2020 Systematic Screening Flow',
-    subtitle: `${counts.identified} identified · ${counts.screened} screened · ${counts.included} included`,
-    sourceIds: sourceIds.slice(0, 6),
-    direction: 'TB',
-    nodes: [
-      {
-        id: 'identified',
-        label: 'Records Identified',
-        sublabel: 'Web, Scholarly DBs & Library',
-        metric: `n = ${counts.identified}`,
-        tone: 'primary',
-        sourceIds: [],
-        position: { x: 0, y: 0 },
-      },
-      {
-        id: 'deduplicated',
-        label: 'Records After Deduplication',
-        sublabel: 'Unique evidence records',
-        metric: `n = ${counts.deduplicated}`,
-        tone: 'neutral',
-        sourceIds: [],
-        position: { x: 0, y: 120 },
-      },
-      {
-        id: 'screened',
-        label: 'Records Screened',
-        sublabel: 'Title, abstract & full-text criteria',
-        metric: `n = ${counts.screened}`,
-        tone: 'accent',
-        sourceIds: [],
-        position: { x: 0, y: 240 },
-      },
-      {
-        id: 'excluded',
-        label: 'Records Excluded',
-        sublabel: 'Failed inclusion / matched exclusion',
-        metric: `n = ${counts.excluded}`,
-        tone: 'constraint',
-        sourceIds: [],
-        position: { x: 280, y: 240 },
-      },
-      {
-        id: 'maybe',
-        label: 'Pending / Maybe Review',
-        sublabel: 'Flagged for secondary check',
-        metric: `n = ${counts.maybe + counts.unscreened}`,
-        tone: 'neutral',
-        sourceIds: [],
-        position: { x: 280, y: 360 },
-      },
-      {
-        id: 'included',
-        label: 'Studies Included in Synthesis',
-        sublabel: 'Approved for final manuscript',
-        metric: `n = ${counts.included}`,
-        tone: 'outcome',
-        sourceIds: [],
-        position: { x: 0, y: 360 },
-      },
-    ],
-    edges: [
-      { id: 'e-id-dedup', source: 'identified', target: 'deduplicated', dashed: false, animated: false },
-      { id: 'e-dedup-screen', source: 'deduplicated', target: 'screened', dashed: false, animated: false },
-      { id: 'e-screen-excl', source: 'screened', target: 'excluded', label: 'Excluded', dashed: true, animated: false },
-      { id: 'e-screen-maybe', source: 'screened', target: 'maybe', label: 'Needs review', dashed: true, animated: false },
-      { id: 'e-screen-incl', source: 'screened', target: 'included', label: 'Included', dashed: false, animated: true },
-    ],
-  };
-}
-
 export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
   session,
   onInspectEvidence,
@@ -220,7 +138,7 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
   onInsertTableIntoManuscript,
   onSessionUpdated,
 }: ExtractionMatrixPanelProps) {
-  const [subMode, setSubMode] = useState<'matrix' | 'prisma'>('matrix');
+  const [subMode, setSubMode] = useState<MatrixSubMode>('matrix');
   const [localMatrix, setLocalMatrix] = useState<EvidenceExtractionMatrix | null>(
     session.extractionMatrix ?? null,
   );
@@ -241,18 +159,18 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
   const [addingColumn, setAddingColumn] = useState(false);
   const [extractingAll, setExtractingAll] = useState(false);
   const [reextractingKey, setReextractingKey] = useState<string | null>(null);
-  const [editingCell, setEditingCell] = useState<{
-    evidenceId: string;
-    columnId: string;
-    value: string;
-    confidence: ExtractionMatrixCell['confidence'];
-  } | null>(null);
+  const [editingCell, setEditingCell] = useState<EditingCellState | null>(null);
   const [savingCell, setSavingCell] = useState(false);
   const [insertedToast, setInsertedToast] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [expandedCells, setExpandedCells] = useState<Record<string, boolean>>({});
+  const [activeRowIndex, setActiveRowIndex] = useState(0);
 
-  // PRISMA state
+  const [activeJob, setActiveJob] = useState<ExtractionJobStatus | null>(null);
+  const [queueBusy, setQueueBusy] = useState<'start' | 'pause' | 'resume' | 'cancel' | 'retry' | null>(
+    null,
+  );
+
   const [inclusionCriteria, setInclusionCriteria] = useState(
     session.prismaScreening?.inclusionCriteria ??
       'Peer-reviewed empirical studies, primary regulatory filings, or quantitative benchmarks published within scope.',
@@ -262,9 +180,14 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
       'Unverified social media posts, opinion blogs without primary data, duplicate press releases, or out-of-scope geographies.',
   );
   const [screeningBusy, setScreeningBusy] = useState(false);
-  const [showPrismaDiagram, setShowPrismaDiagram] = useState(true);
-  const [editingReasonId, setEditingReasonId] = useState<string | null>(null);
-  const [reasonDraft, setReasonDraft] = useState('');
+  const [dedupBusy, setDedupBusy] = useState(false);
+  const [rankingBusy, setRankingBusy] = useState(false);
+  const [prismaStage, setPrismaStage] = useState<PrismaStage>('title_abstract');
+  const [prisma2020Counts, setPrisma2020Counts] = useState<Prisma2020Counts | null>(null);
+  const [deduplication, setDeduplication] = useState<PrismaDeduplicationResult | null>(null);
+  const [conflictReport, setConflictReport] = useState<PrismaConflictReport | null>(null);
+  const [activeLearning, setActiveLearning] = useState<ActiveLearningRankingResult | null>(null);
+  const [sortByActiveLearning, setSortByActiveLearning] = useState(false);
 
   useEffect(() => {
     setLocalMatrix(session.extractionMatrix ?? null);
@@ -292,7 +215,70 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
     setEditingCell(null);
     setErrorMessage(null);
     setExpandedCells({});
+    setActiveRowIndex(0);
+    setActiveJob(null);
+    setPrisma2020Counts(null);
+    setDeduplication(null);
+    setConflictReport(null);
+    setActiveLearning(null);
   }, [session.id]);
+
+  useEffect(() => {
+    if (session.evidence.length === 0) return;
+    let cancelled = false;
+    listExtractionJobs(session.id)
+      .then((res) => {
+        if (cancelled || !res.jobs?.length) return;
+        setActiveJob(res.jobs[0]);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [session.id, session.evidence.length]);
+
+  useEffect(() => {
+    if (!activeJob || (activeJob.status !== 'running' && activeJob.status !== 'queued')) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      getExtractionJob(session.id, activeJob.id)
+        .then((res) => {
+          if (cancelled) return;
+          setActiveJob(res.job);
+          if (res.matrix) {
+            setLocalMatrix(res.matrix);
+          }
+        })
+        .catch(() => {});
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeJob, session.id]);
+
+  useEffect(() => {
+    if (subMode !== 'prisma' || session.evidence.length === 0) return;
+    let cancelled = false;
+    getPrisma2020Counts(session.id)
+      .then((res) => {
+        if (cancelled) return;
+        setPrisma2020Counts(res.counts);
+        setDeduplication(res.deduplication);
+      })
+      .catch(() => {});
+    getPrismaConflicts(session.id, { stage: prismaStage })
+      .then((res) => {
+        if (cancelled) return;
+        setConflictReport(res.conflicts);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [subMode, prismaStage, session.id, session.evidence.length]);
 
   const activeMatrix = useMemo<EvidenceExtractionMatrix>(() => {
     if (localMatrix && localMatrix.columns.length > 0 && localMatrix.rows.length > 0) {
@@ -308,17 +294,49 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
     return { evidenceMap: evMap, citationMap: citMap, verdictMap: vMap };
   }, [session.evidence, session.citations]);
 
-  const filteredRows = useMemo(() => {
+  const prismaRecordMap = useMemo(() => {
+    const map = new Map<string, PrismaScreeningRecord>();
+    for (const rec of localPrisma?.records ?? []) {
+      map.set(rec.evidenceId, rec);
+    }
+    return map;
+  }, [localPrisma]);
+
+  const decisionMap = useMemo(() => {
+    const map = new Map<string, PrismaDecision>();
+    for (const rec of localPrisma?.records ?? []) {
+      map.set(rec.evidenceId, rec.decision);
+    }
+    return map;
+  }, [localPrisma]);
+
+  const priorityMap = useMemo(() => {
+    const map = new Map<string, ActiveLearningCandidate>();
+    for (const item of activeLearning?.rankedCandidates ?? []) {
+      map.set(item.evidenceId, item);
+    }
+    return map;
+  }, [activeLearning]);
+
+  const failedCellCount = useMemo(() => {
+    let failed = 0;
+    for (const row of activeMatrix.rows) {
+      for (const col of activeMatrix.columns) {
+        const cell = row.cells[col.id] as ExtractionCellWithStatus | undefined;
+        if (cell?.status === 'extraction_failed') failed++;
+      }
+    }
+    return failed;
+  }, [activeMatrix]);
+
+  const filteredRows = useMemo<MatrixRowEntry[]>(() => {
     const q = searchQuery.trim().toLowerCase();
     let joined = activeMatrix.rows
       .map((row) => ({
         row,
         evidence: evidenceMap.get(row.evidenceId),
       }))
-      .filter(
-        (entry): entry is { row: EvidenceExtractionMatrix['rows'][number]; evidence: EvidenceRecord } =>
-          Boolean(entry.evidence),
-      );
+      .filter((entry): entry is MatrixRowEntry => Boolean(entry.evidence));
 
     if (tierFilter !== 'all') {
       joined = joined.filter(({ evidence }) => evidence.epistemicTier === tierFilter);
@@ -380,51 +398,247 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
           dir
         );
       });
+    } else if (sortByActiveLearning && priorityMap.size > 0) {
+      joined = [...joined].sort((a, b) => {
+        const pa = priorityMap.get(a.evidence.id);
+        const pb = priorityMap.get(b.evidence.id);
+        if (pa && pb) return pa.rank - pb.rank;
+        if (pa) return -1;
+        if (pb) return 1;
+        return 0;
+      });
     }
 
     return joined;
-  }, [activeMatrix, evidenceMap, verdictMap, searchQuery, tierFilter, flaggedOnly, confidenceFilter, sortBy]);
+  }, [
+    activeMatrix,
+    evidenceMap,
+    verdictMap,
+    searchQuery,
+    tierFilter,
+    flaggedOnly,
+    confidenceFilter,
+    sortBy,
+    sortByActiveLearning,
+    priorityMap,
+  ]);
 
-  const toggleSort = (key: string) => {
+  const prismaCounts = useMemo(
+    () =>
+      localPrisma?.counts ??
+      computePrismaCounts(session.evidence.length, localPrisma?.records ?? []),
+    [localPrisma, session.evidence.length],
+  );
+
+  const handlePrismaOverride = useCallback(
+    async (
+      evidenceId: string,
+      decision: PrismaDecision,
+      reason?: string,
+      stage: PrismaStage = prismaStage,
+      exclusionReasonCode?: PrismaExclusionReasonCode,
+    ) => {
+      setErrorMessage(null);
+      try {
+        const [legacyRes, stageRes] = await Promise.allSettled([
+          councilClient.updatePrismaDecision(session.id, {
+            evidenceId,
+            decision,
+            reason,
+          }),
+          updatePrismaStageDecision(session.id, {
+            evidenceId,
+            stage,
+            decision,
+            exclusionReasonCode,
+            reason,
+          }),
+        ]);
+        if (legacyRes.status === 'fulfilled') {
+          setLocalPrisma(legacyRes.value.prismaScreening);
+          onSessionUpdated?.(legacyRes.value.session);
+        }
+        if (stageRes.status === 'fulfilled') {
+          setPrisma2020Counts(stageRes.value.counts);
+          setConflictReport(stageRes.value.conflicts);
+        }
+        if (legacyRes.status === 'rejected' && stageRes.status === 'rejected') {
+          throw legacyRes.reason;
+        }
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Unable to update screening decision.',
+        );
+      }
+    },
+    [onSessionUpdated, prismaStage, session.id],
+  );
+
+  const keyboardRowIds = useMemo(() => {
+    if (subMode === 'matrix') {
+      return filteredRows.map((entry) => entry.evidence.id);
+    }
+    if (subMode === 'prisma') {
+      if (sortByActiveLearning && priorityMap.size > 0) {
+        return [...session.evidence]
+          .sort((a, b) => {
+            const pa = priorityMap.get(a.id);
+            const pb = priorityMap.get(b.id);
+            if (pa && pb) return pa.rank - pb.rank;
+            if (pa) return -1;
+            if (pb) return 1;
+            return 0;
+          })
+          .map((ev) => ev.id);
+      }
+      return session.evidence.map((ev) => ev.id);
+    }
+    return [];
+  }, [filteredRows, priorityMap, session.evidence, sortByActiveLearning, subMode]);
+
+  const handleKeyboardTriage = useCallback(
+    (evidenceId: string, decision: TriageDecisionKey) => {
+      void handlePrismaOverride(evidenceId, decision);
+    },
+    [handlePrismaOverride],
+  );
+
+  useMatrixKeyboardTriage({
+    enabled: (subMode === 'matrix' || subMode === 'prisma') && !editingCell && !showAddColumn,
+    rowIds: keyboardRowIds,
+    activeIndex: activeRowIndex,
+    autoAdvance: true,
+    onActiveIndexChange: setActiveRowIndex,
+    onTriageDecision: handleKeyboardTriage,
+  });
+
+  const toggleSort = useCallback((key: string) => {
     setSortBy((prev) => {
       if (!prev || prev.key !== key) return { key, dir: 'asc' };
       if (prev.dir === 'asc') return { key, dir: 'desc' };
       return null;
     });
-  };
+  }, []);
 
-  const toggleQuote = (cellKey: string) => {
+  const toggleQuote = useCallback((cellKey: string) => {
     setExpandedCells((prev) => ({ ...prev, [cellKey]: !prev[cellKey] }));
-  };
+  }, []);
 
-  const handleOpenCellSource = (evidence: EvidenceRecord, cell: ExtractionMatrixCell) => {
-    if (evidence.vaultDocId && onOpenLibraryPassage) {
-      onOpenLibraryPassage({
-        docId: evidence.vaultDocId,
-        page: cell.sourcePage ?? evidence.vaultPageNumber ?? 1,
-        bboxes: cell.sourceBbox ? [cell.sourceBbox] : evidence.vaultBboxes,
-        text: cell.quote || evidence.rawSnippet || undefined,
-        title: evidence.title,
+  const handleOpenCellSource = useCallback(
+    (evidence: EvidenceRecord, cell: ExtractionMatrixCell) => {
+      if (evidence.vaultDocId && onOpenLibraryPassage) {
+        onOpenLibraryPassage({
+          docId: evidence.vaultDocId,
+          page: cell.sourcePage ?? evidence.vaultPageNumber ?? 1,
+          bboxes: cell.sourceBbox ? [cell.sourceBbox] : evidence.vaultBboxes,
+          text: cell.quote || evidence.rawSnippet || undefined,
+          title: evidence.title,
+        });
+        return;
+      }
+      onInspectEvidence(evidence.id);
+    },
+    [onInspectEvidence, onOpenLibraryPassage],
+  );
+
+  const handleStartQueue = useCallback(async () => {
+    if (queueBusy || session.evidence.length === 0) return;
+    setQueueBusy('start');
+    setErrorMessage(null);
+    try {
+      const res = await createExtractionJob(session.id, {
+        columns: activeMatrix.columns,
+        autoStart: true,
       });
-      return;
+      setActiveJob(res.job);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to start extraction queue.');
+    } finally {
+      setQueueBusy(null);
     }
-    onInspectEvidence(evidence.id);
-  };
+  }, [activeMatrix.columns, queueBusy, session.evidence.length, session.id]);
 
-  const handleExtractAll = async () => {
+  const handlePauseQueue = useCallback(async () => {
+    if (!activeJob || queueBusy) return;
+    setQueueBusy('pause');
+    try {
+      const res = await pauseExtractionJob(session.id, activeJob.id);
+      setActiveJob(res.job);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to pause queue.');
+    } finally {
+      setQueueBusy(null);
+    }
+  }, [activeJob, queueBusy, session.id]);
+
+  const handleResumeQueue = useCallback(async () => {
+    if (!activeJob || queueBusy) return;
+    setQueueBusy('resume');
+    try {
+      const res = await resumeExtractionJob(session.id, activeJob.id);
+      setActiveJob(res.job);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to resume queue.');
+    } finally {
+      setQueueBusy(null);
+    }
+  }, [activeJob, queueBusy, session.id]);
+
+  const handleCancelQueue = useCallback(async () => {
+    if (!activeJob || queueBusy) return;
+    setQueueBusy('cancel');
+    try {
+      const res = await cancelExtractionJob(session.id, activeJob.id);
+      setActiveJob(res.job);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to cancel queue.');
+    } finally {
+      setQueueBusy(null);
+    }
+  }, [activeJob, queueBusy, session.id]);
+
+  const handleRetryAllFailed = useCallback(async () => {
+    if (queueBusy) return;
+    setQueueBusy('retry');
+    setErrorMessage(null);
+    try {
+      if (activeJob) {
+        const res = await retryFailedExtractionCells(session.id, activeJob.id);
+        setActiveJob(res.job);
+      } else {
+        const res = await councilClient.extractMatrix(session.id);
+        setLocalMatrix(res.matrix);
+        onSessionUpdated?.(res.session);
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to retry failed cells.');
+    } finally {
+      setQueueBusy(null);
+    }
+  }, [activeJob, onSessionUpdated, queueBusy, session.id]);
+
+  const handleExtractAll = useCallback(async () => {
     if (extractingAll || session.evidence.length === 0) return;
     setExtractingAll(true);
     setErrorMessage(null);
     try {
-      const res = await councilClient.extractMatrix(session.id);
-      setLocalMatrix(res.matrix);
-      onSessionUpdated?.(res.session);
+      if (session.evidence.length >= 25) {
+        const jobRes = await createExtractionJob(session.id, {
+          columns: activeMatrix.columns,
+          autoStart: true,
+        });
+        setActiveJob(jobRes.job);
+      } else {
+        const res = await councilClient.extractMatrix(session.id);
+        setLocalMatrix(res.matrix);
+        onSessionUpdated?.(res.session);
+      }
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to extract evidence matrix.');
     } finally {
       setExtractingAll(false);
     }
-  };
+  }, [activeMatrix.columns, extractingAll, onSessionUpdated, session.evidence.length, session.id]);
 
   const handleAddColumn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -455,36 +669,42 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
     }
   };
 
-  const handleDeleteColumn = async (columnId: string) => {
-    setErrorMessage(null);
-    try {
-      const res = await councilClient.deleteMatrixColumn(session.id, columnId);
-      setLocalMatrix(res.matrix);
-      onSessionUpdated?.(res.session);
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to delete column.');
-    }
-  };
+  const handleDeleteColumn = useCallback(
+    async (columnId: string) => {
+      setErrorMessage(null);
+      try {
+        const res = await councilClient.deleteMatrixColumn(session.id, columnId);
+        setLocalMatrix(res.matrix);
+        onSessionUpdated?.(res.session);
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Unable to delete column.');
+      }
+    },
+    [onSessionUpdated, session.id],
+  );
 
-  const handleMoveColumn = async (columnId: string, delta: -1 | 1) => {
-    const ids = activeMatrix.columns.map((c) => c.id);
-    const idx = ids.indexOf(columnId);
-    const nextIdx = idx + delta;
-    if (idx < 0 || nextIdx < 0 || nextIdx >= ids.length) return;
-    const reordered = [...ids];
-    const [moved] = reordered.splice(idx, 1);
-    reordered.splice(nextIdx, 0, moved);
-    setErrorMessage(null);
-    try {
-      const res = await councilClient.reorderMatrixColumns(session.id, reordered);
-      setLocalMatrix(res.matrix);
-      onSessionUpdated?.(res.session);
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to reorder columns.');
-    }
-  };
+  const handleMoveColumn = useCallback(
+    async (columnId: string, delta: -1 | 1) => {
+      const ids = activeMatrix.columns.map((c) => c.id);
+      const idx = ids.indexOf(columnId);
+      const nextIdx = idx + delta;
+      if (idx < 0 || nextIdx < 0 || nextIdx >= ids.length) return;
+      const reordered = [...ids];
+      const [moved] = reordered.splice(idx, 1);
+      reordered.splice(nextIdx, 0, moved);
+      setErrorMessage(null);
+      try {
+        const res = await councilClient.reorderMatrixColumns(session.id, reordered);
+        setLocalMatrix(res.matrix);
+        onSessionUpdated?.(res.session);
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Unable to reorder columns.');
+      }
+    },
+    [activeMatrix.columns, onSessionUpdated, session.id],
+  );
 
-  const handleSaveCellEdit = async () => {
+  const handleSaveCellEdit = useCallback(async () => {
     if (!editingCell || savingCell) return;
     setSavingCell(true);
     setErrorMessage(null);
@@ -504,23 +724,38 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
     } finally {
       setSavingCell(false);
     }
-  };
+  }, [editingCell, onSessionUpdated, savingCell, session.id]);
 
-  const handleReextractCell = async (evidenceId: string, columnId: string) => {
-    const key = `${evidenceId}:${columnId}`;
-    if (reextractingKey) return;
-    setReextractingKey(key);
-    setErrorMessage(null);
-    try {
-      const res = await councilClient.reextractMatrix(session.id, { evidenceId, columnId });
-      setLocalMatrix(res.matrix);
-      onSessionUpdated?.(res.session);
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to re-extract cell.');
-    } finally {
-      setReextractingKey(null);
-    }
-  };
+  const handleRetryCell = useCallback(
+    async (evidenceId: string, columnId: string) => {
+      const key = `${evidenceId}:${columnId}`;
+      if (reextractingKey) return;
+      setReextractingKey(key);
+      setErrorMessage(null);
+      try {
+        if (activeJob && activeJob.failedCells > 0) {
+          const retryRes = await retryFailedExtractionCells(session.id, activeJob.id, {
+            evidenceId,
+            columnId,
+          });
+          setActiveJob(retryRes.job);
+          const refreshed = await getExtractionJob(session.id, activeJob.id);
+          if (refreshed.matrix) {
+            setLocalMatrix(refreshed.matrix);
+          }
+        } else {
+          const res = await councilClient.reextractMatrix(session.id, { evidenceId, columnId });
+          setLocalMatrix(res.matrix);
+          onSessionUpdated?.(res.session);
+        }
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Unable to re-extract cell.');
+      } finally {
+        setReextractingKey(null);
+      }
+    },
+    [activeJob, onSessionUpdated, reextractingKey, session.id],
+  );
 
   const handleInsertTable = () => {
     if (!onInsertTableIntoManuscript) return;
@@ -530,32 +765,7 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
     setTimeout(() => setInsertedToast(false), 2200);
   };
 
-  // PRISMA handlers
-  const prismaRecordMap = useMemo(() => {
-    const map = new Map<string, PrismaScreeningRecord>();
-    for (const rec of localPrisma?.records ?? []) {
-      map.set(rec.evidenceId, rec);
-    }
-    return map;
-  }, [localPrisma]);
-
-  const prismaCounts = useMemo(
-    () =>
-      localPrisma?.counts ??
-      computePrismaCounts(session.evidence.length, localPrisma?.records ?? []),
-    [localPrisma, session.evidence.length],
-  );
-
-  const prismaFlowSpec = useMemo(
-    () =>
-      buildPrismaFlowSpec(
-        prismaCounts,
-        session.evidence.map((e) => e.id),
-      ),
-    [prismaCounts, session.evidence],
-  );
-
-  const handleRunPrismaScreening = async () => {
+  const handleRunPrismaScreening = useCallback(async () => {
     if (screeningBusy || session.evidence.length === 0) return;
     setScreeningBusy(true);
     setErrorMessage(null);
@@ -571,27 +781,44 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
     } finally {
       setScreeningBusy(false);
     }
-  };
+  }, [exclusionCriteria, inclusionCriteria, onSessionUpdated, screeningBusy, session.evidence.length, session.id]);
 
-  const handlePrismaOverride = async (
-    evidenceId: string,
-    decision: PrismaDecision,
-    reason?: string,
-  ) => {
+  const handleRunDeduplicate = useCallback(async () => {
+    if (dedupBusy) return;
+    setDedupBusy(true);
     setErrorMessage(null);
     try {
-      const res = await councilClient.updatePrismaDecision(session.id, {
-        evidenceId,
-        decision,
-        reason,
-      });
-      setLocalPrisma(res.prismaScreening);
-      onSessionUpdated?.(res.session);
-      setEditingReasonId(null);
+      const res = await runPrismaDeduplicate(session.id);
+      setDeduplication(res.deduplication);
+      setPrisma2020Counts(res.counts);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to update screening decision.');
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to run deduplication.');
+    } finally {
+      setDedupBusy(false);
     }
-  };
+  }, [dedupBusy, session.id]);
+
+  const handleRunActiveLearningRank = useCallback(async () => {
+    if (rankingBusy) return;
+    setRankingBusy(true);
+    setErrorMessage(null);
+    try {
+      const labels = (localPrisma?.records ?? [])
+        .filter((r): r is PrismaScreeningRecord & { decision: 'include' | 'exclude' } =>
+          r.decision === 'include' || r.decision === 'exclude',
+        )
+        .map((r) => ({ evidenceId: r.evidenceId, label: r.decision }));
+      const res = await rankActiveLearningCandidates(session.id, { labels });
+      setActiveLearning(res.ranking);
+      setSortByActiveLearning(true);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Unable to rank candidates with active learning.',
+      );
+    } finally {
+      setRankingBusy(false);
+    }
+  }, [localPrisma, rankingBusy, session.id]);
 
   if (session.evidence.length === 0) {
     return (
@@ -608,7 +835,7 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
               Evidence Matrix awaits primary sources
             </h2>
             <p className="text-[13px] text-ink-secondary leading-relaxed">
-              Send a research prompt in the left chat studio to harvest papers, regulatory filings, and web sources into a structured extraction table and PRISMA screening ledger.
+              Send a research prompt in the left chat studio to harvest papers, regulatory filings, and web sources into a structured extraction table, PRISMA 2020 screening ledger, and Risk-of-Bias appraisal.
             </p>
           </div>
           <div className="pt-1 flex items-center justify-center gap-2">
@@ -645,13 +872,16 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
       className="flex-1 min-w-0 h-full overflow-y-auto px-4 sm:px-6 py-5 bg-desk"
     >
       <div className="max-w-[1320px] mx-auto paper-sheet rounded-2xl overflow-hidden flex flex-col">
-        {/* Top Header */}
         <div className="px-5 py-4 border-b border-hairline space-y-3 bg-paper">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-3">
                 <h2 className="font-editorial text-[19px] font-semibold text-ink leading-snug">
-                  {subMode === 'matrix' ? 'Evidence Extraction Matrix' : 'PRISMA 2020 Screening'}
+                  {subMode === 'matrix'
+                    ? 'Evidence Extraction Matrix'
+                    : subMode === 'prisma'
+                      ? 'PRISMA 2020 Screening'
+                      : 'Risk-of-Bias Appraisal'}
                 </h2>
 
                 <div
@@ -662,7 +892,8 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
                   {(
                     [
                       { id: 'matrix' as const, label: 'Extraction Matrix', icon: Table2 },
-                      { id: 'prisma' as const, label: 'PRISMA Screening', icon: GitBranch },
+                      { id: 'prisma' as const, label: 'PRISMA 2020', icon: GitBranch },
+                      { id: 'rob' as const, label: 'Risk of Bias', icon: ShieldCheck },
                     ] as const
                   ).map(({ id, label, icon: Icon }) => {
                     const active = subMode === id;
@@ -702,16 +933,14 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
                   <>
                     <span aria-hidden="true">·</span>
                     <span className="text-signal-done font-medium">
-                      {prismaCounts.included} included
+                      {prisma2020Counts?.studiesIncluded ?? prismaCounts.included} included
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span className="text-signal-error">{prismaCounts.excluded} excluded</span>
-                    {prismaCounts.maybe > 0 && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="text-signal-warn">{prismaCounts.maybe} maybe</span>
-                      </>
-                    )}
+                    <span className="text-signal-error">
+                      {(prisma2020Counts?.recordsExcludedTitleAbstract ?? prismaCounts.excluded) +
+                        (prisma2020Counts?.reportsExcludedFullText ?? 0)}{' '}
+                      excluded
+                    </span>
                   </>
                 )}
                 {activeMatrix.model && (
@@ -793,6 +1022,17 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
 
           {subMode === 'matrix' && (
             <>
+              <ExtractionQueueBar
+                job={activeJob}
+                failedCellCount={failedCellCount}
+                busyAction={queueBusy}
+                onStartQueue={() => void handleStartQueue()}
+                onPauseQueue={() => void handlePauseQueue()}
+                onResumeQueue={() => void handleResumeQueue()}
+                onCancelQueue={() => void handleCancelQueue()}
+                onRetryAllFailed={() => void handleRetryAllFailed()}
+              />
+
               <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <div className="relative flex-1 min-w-[200px] max-w-sm">
                   <Search
@@ -813,7 +1053,6 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
                   />
                 </div>
 
-                {/* Faceted filters */}
                 <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
                   <Filter className="w-3.5 h-3.5 text-ink-faint mr-0.5" aria-hidden="true" />
                   <CustomSelect<'all' | ExtractionMatrixCell['confidence']>
@@ -902,7 +1141,8 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
                           htmlFor="matrix-new-column-desc"
                           className="block text-[11.5px] font-medium text-ink-secondary"
                         >
-                          Extraction Prompt <span className="text-ink-faint font-normal">(optional)</span>
+                          Extraction Prompt{' '}
+                          <span className="text-ink-faint font-normal">(optional)</span>
                         </label>
                         <input
                           id="matrix-new-column-desc"
@@ -922,7 +1162,9 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
                           data-testid="matrix-submit-column-btn"
                           className="btn-ink inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[12px] font-medium rounded-lg disabled:opacity-50 whitespace-nowrap"
                         >
-                          {addingColumn && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                          {addingColumn && (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                          )}
                           <span>{addingColumn ? 'Extracting…' : 'Extract Column'}</span>
                         </button>
                         <button
@@ -955,597 +1197,79 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
           )}
         </div>
 
-        {/* Sub-mode Body */}
         {subMode === 'matrix' ? (
-          <div className="overflow-auto max-h-[68vh]">
-            {filteredRows.length === 0 ? (
-              <div className="px-6 py-12 text-center space-y-2">
-                <p className="text-[13px] text-ink-muted">
-                  No sources match the active filters.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    setConfidenceFilter('all');
-                    setTierFilter('all');
-                    setFlaggedOnly(false);
-                  }}
-                  className="btn-subtle px-3 py-1.5 text-[12px] font-medium rounded-lg"
-                >
-                  Clear filters
-                </button>
-              </div>
-            ) : (
-              <table className="w-full border-collapse text-left min-w-[760px]">
-                <thead className="sticky top-0 z-20">
-                  <tr className="border-b border-hairline bg-desk">
-                    <th
-                      scope="col"
-                      className="sticky left-0 z-30 bg-desk py-2.5 pl-5 pr-4 text-[11px] font-semibold uppercase tracking-[0.04em] text-ink-secondary w-[276px] min-w-[244px] border-r border-hairline sticky-col-shadow"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => toggleSort('__source')}
-                        className="inline-flex items-center gap-1.5 hover:text-ink transition-colors"
-                      >
-                        <span>Source &amp; Authority</span>
-                        {sortBy?.key === '__source' ? (
-                          sortBy.dir === 'asc' ? (
-                            <ArrowUp className="w-3 h-3 text-accent" />
-                          ) : (
-                            <ArrowDown className="w-3 h-3 text-accent" />
-                          )
-                        ) : (
-                          <ArrowUpDown className="w-3 h-3 opacity-45" />
-                        )}
-                      </button>
-                    </th>
-                    {activeMatrix.columns.map((col, colIdx) => (
-                      <th
-                        key={col.id}
-                        scope="col"
-                        className="py-2.5 px-3.5 text-[11px] font-semibold uppercase tracking-[0.04em] text-ink-secondary min-w-[195px] border-l border-hairline bg-desk"
-                      >
-                        <div className="flex items-center justify-between gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => toggleSort(col.id)}
-                            title={col.description || `Sort by ${col.label}`}
-                            className="inline-flex items-center gap-1 text-ink hover:text-accent transition-colors text-left min-w-0"
-                          >
-                            <span className="truncate">{col.label}</span>
-                            {sortBy?.key === col.id ? (
-                              sortBy.dir === 'asc' ? (
-                                <ArrowUp className="w-3 h-3 text-accent shrink-0" />
-                              ) : (
-                                <ArrowDown className="w-3 h-3 text-accent shrink-0" />
-                              )
-                            ) : (
-                              <ArrowUpDown className="w-3 h-3 opacity-40 shrink-0" />
-                            )}
-                          </button>
-
-                          <div className="inline-flex items-center gap-0.5 shrink-0">
-                            <button
-                              type="button"
-                              disabled={colIdx === 0}
-                              onClick={() => void handleMoveColumn(col.id, -1)}
-                              title="Move column left"
-                              aria-label={`Move ${col.label} left`}
-                              className="p-0.5 text-ink-faint hover:text-ink disabled:opacity-25 rounded"
-                            >
-                              <ChevronLeft className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={colIdx === activeMatrix.columns.length - 1}
-                              onClick={() => void handleMoveColumn(col.id, 1)}
-                              title="Move column right"
-                              aria-label={`Move ${col.label} right`}
-                              className="p-0.5 text-ink-faint hover:text-ink disabled:opacity-25 rounded"
-                            >
-                              <ChevronRight className="w-3 h-3" />
-                            </button>
-                            {col.isCustom && (
-                              <button
-                                type="button"
-                                onClick={() => void handleDeleteColumn(col.id)}
-                                title={`Delete custom column ${col.label}`}
-                                aria-label={`Delete custom column ${col.label}`}
-                                className="p-0.5 text-ink-faint hover:text-signal-error rounded"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-hairline bg-paper">
-                  {filteredRows.map(({ row, evidence }) => {
-                    const domain = extractSourceLabel(evidence.url, evidence.title, evidence.provider);
-                    const tierDisplay = getEpistemicTierDisplay(evidence.epistemicTier);
-                    const stance = evidence.citationStance;
-                    return (
-                      <tr
-                        key={row.evidenceId}
-                        data-testid={`matrix-row-${row.evidenceId}`}
-                        className="group align-top hover:bg-desk/50 transition-colors"
-                      >
-                        <td className="sticky left-0 z-10 bg-paper group-hover:bg-desk transition-colors py-3.5 pl-5 pr-4 border-r border-hairline sticky-col-shadow">
-                          <div className="flex items-start gap-2.5">
-                            <CitationBadge
-                              evId={evidence.id}
-                              variant="compact"
-                              record={evidence}
-                              citationCheck={citationMap.get(evidence.id)}
-                              verdict={verdictMap.get(evidence.id)}
-                              onInspect={onInspectEvidence}
-                              className="mt-0.5 shrink-0"
-                            />
-                            <div className="min-w-0 space-y-1">
-                              <button
-                                type="button"
-                                onClick={() => onInspectEvidence(evidence.id)}
-                                className="text-left text-[12.5px] font-medium text-ink hover:text-accent leading-snug transition-colors"
-                              >
-                                {evidence.title}
-                              </button>
-                              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-ink-muted">
-                                <SiteLogo url={evidence.url} label={domain} size="xs" />
-                                <span>{domain}</span>
-                                {(evidence.publicationYear || evidence.publishedDate) && (
-                                  <>
-                                    <span aria-hidden="true">·</span>
-                                    <span className="font-mono tabular-nums">
-                                      {evidence.publicationYear ?? evidence.publishedDate}
-                                    </span>
-                                  </>
-                                )}
-                              </div>
-                              {(tierDisplay || (stance && (stance.supporting > 0 || stance.contrasting > 0))) && (
-                                <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                                  {tierDisplay && (
-                                    <span
-                                      className={`inline-flex px-1.5 py-0.5 rounded border font-mono text-[9.5px] font-medium ${tierDisplay.bg}`}
-                                    >
-                                      {tierDisplay.code}
-                                    </span>
-                                  )}
-                                  {stance && stance.supporting > 0 && (
-                                    <span className="font-mono text-[9.5px] text-signal-done">
-                                      +{stance.supporting}
-                                    </span>
-                                  )}
-                                  {stance && stance.contrasting > 0 && (
-                                    <span className="font-mono text-[9.5px] text-signal-error">
-                                      -{stance.contrasting}
-                                    </span>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        </td>
-
-                        {activeMatrix.columns.map((col) => {
-                          const cell: ExtractionMatrixCell = row.cells[col.id] ?? {
-                            value: 'Not reported',
-                            confidence: 'not_reported',
-                          };
-                          const cellKey = `${row.evidenceId}:${col.id}`;
-                          const hasQuote = Boolean(cell.quote && cell.quote.trim().length > 0);
-                          const isExpanded = Boolean(expandedCells[cellKey]);
-                          const isNotReported = cell.confidence === 'not_reported';
-                          const isEditingThis =
-                            editingCell?.evidenceId === row.evidenceId &&
-                            editingCell?.columnId === col.id;
-                          const isReextracting = reextractingKey === cellKey;
-
-                          return (
-                            <td
-                              key={col.id}
-                              className="py-3.5 px-4 border-l border-hairline text-[12.5px] leading-relaxed group/cell"
-                            >
-                              {isEditingThis ? (
-                                <div className="space-y-2">
-                                  <textarea
-                                    rows={3}
-                                    value={editingCell.value}
-                                    onChange={(e) =>
-                                      setEditingCell((prev) =>
-                                        prev ? { ...prev, value: e.target.value } : prev,
-                                      )
-                                    }
-                                    autoFocus
-                                    className="w-full px-2.5 py-1.5 text-[12px] text-ink bg-desk border border-accent rounded-lg focus:outline-none"
-                                  />
-                                  <div className="flex items-center justify-between gap-1.5">
-                                    <CustomSelect<ExtractionMatrixCell['confidence']>
-                                      ariaLabel="Cell confidence"
-                                      value={editingCell.confidence}
-                                      onChange={(val) =>
-                                        setEditingCell((prev) =>
-                                          prev ? { ...prev, confidence: val } : prev,
-                                        )
-                                      }
-                                      size="xs"
-                                      minMenuWidth="w-36"
-                                      options={[
-                                        { value: 'high', label: 'High' },
-                                        { value: 'medium', label: 'Medium' },
-                                        { value: 'low', label: 'Low' },
-                                        { value: 'not_reported', label: 'Not reported' },
-                                      ]}
-                                    />
-                                    <div className="flex items-center gap-1">
-                                      <button
-                                        type="button"
-                                        onClick={() => setEditingCell(null)}
-                                        className="px-2 py-1 text-[11px] text-ink-muted hover:text-ink rounded"
-                                      >
-                                        Cancel
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={savingCell}
-                                        onClick={() => void handleSaveCellEdit()}
-                                        className="btn-ink px-2.5 py-1 text-[11px] font-medium rounded-md disabled:opacity-50"
-                                      >
-                                        {savingCell ? 'Saving…' : 'Lock'}
-                                      </button>
-                                    </div>
-                                  </div>
-                                </div>
-                              ) : (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenCellSource(evidence, cell)}
-                                    title={
-                                      evidence.vaultDocId
-                                        ? 'Click to jump to highlighted PDF passage'
-                                        : 'Click to inspect supporting source dossier'
-                                    }
-                                    className={`text-left w-full hover:text-accent transition-colors ${
-                                      isNotReported ? 'text-ink-faint italic' : 'text-ink-secondary'
-                                    }`}
-                                  >
-                                    {cell.value}
-                                  </button>
-
-                                  <div className="mt-1.5 flex items-center justify-between gap-1.5 text-[11px]">
-                                    <div className="flex items-center gap-1.5">
-                                      <span className={`font-mono ${CONFIDENCE_TONE[cell.confidence]}`}>
-                                        {CONFIDENCE_LABEL[cell.confidence]}
-                                      </span>
-                                      {cell.humanVerified && (
-                                        <span
-                                          title="Human-verified and locked"
-                                          data-testid={`matrix-cell-locked-${row.evidenceId}-${col.id}`}
-                                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-done-tint border border-done-border text-signal-done font-mono text-[9.5px]"
-                                        >
-                                          <Lock className="w-2.5 h-2.5" aria-hidden="true" />
-                                          Verified
-                                        </span>
-                                      )}
-                                      {cell.sourcePage && (
-                                        <span className="font-mono text-[10px] text-ink-faint">
-                                          p.{cell.sourcePage}
-                                        </span>
-                                      )}
-                                    </div>
-
-                                    <div className="inline-flex items-center gap-1">
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setEditingCell({
-                                            evidenceId: row.evidenceId,
-                                            columnId: col.id,
-                                            value: cell.value,
-                                            confidence: cell.confidence,
-                                          })
-                                        }
-                                        title="Edit & lock cell value"
-                                        aria-label={`Edit cell ${col.label} for ${evidence.id}`}
-                                        className="p-1 text-ink-faint hover:text-ink rounded opacity-60 group-hover/cell:opacity-100 transition-opacity"
-                                      >
-                                        <Pencil className="w-3 h-3" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={Boolean(reextractingKey)}
-                                        onClick={() => void handleReextractCell(row.evidenceId, col.id)}
-                                        title="Re-extract single cell from full text"
-                                        aria-label={`Re-extract cell ${col.label} for ${evidence.id}`}
-                                        className="p-1 text-ink-faint hover:text-accent rounded opacity-60 group-hover/cell:opacity-100 transition-opacity disabled:opacity-40"
-                                      >
-                                        <RefreshCw
-                                          className={`w-3 h-3 ${isReextracting ? 'animate-spin text-accent' : ''}`}
-                                        />
-                                      </button>
-                                      {hasQuote && (
-                                        <button
-                                          type="button"
-                                          onClick={() => toggleQuote(cellKey)}
-                                          aria-expanded={isExpanded}
-                                          data-testid={`matrix-quote-toggle-${row.evidenceId}-${col.id}`}
-                                          className="inline-flex items-center gap-0.5 text-ink-muted hover:text-ink transition-colors whitespace-nowrap"
-                                        >
-                                          <Quote className="w-3 h-3" aria-hidden="true" />
-                                          {isExpanded ? (
-                                            <ChevronDown className="w-3 h-3" aria-hidden="true" />
-                                          ) : (
-                                            <ChevronRight className="w-3 h-3" aria-hidden="true" />
-                                          )}
-                                        </button>
-                                      )}
-                                    </div>
-                                  </div>
-
-                                  <AnimatePresence initial={false}>
-                                    {hasQuote && isExpanded && (
-                                      <motion.div
-                                        initial={{ opacity: 0, height: 0 }}
-                                        animate={{ opacity: 1, height: 'auto' }}
-                                        exit={{ opacity: 0, height: 0 }}
-                                        transition={COUNCIL_MOTION.springTactile}
-                                        className="overflow-hidden"
-                                      >
-                                        <blockquote className="mt-2 pt-2 border-t border-hairline font-editorial text-[12px] text-ink-secondary leading-relaxed space-y-1.5">
-                                          <p>“{cell.quote}”</p>
-                                          <button
-                                            type="button"
-                                            onClick={() => handleOpenCellSource(evidence, cell)}
-                                            className="inline-flex items-center gap-1 font-sans text-[11px] font-medium text-accent hover:underline"
-                                          >
-                                            <BookOpen className="w-3 h-3" aria-hidden="true" />
-                                            {evidence.vaultDocId
-                                              ? 'Jump to PDF passage'
-                                              : 'Open Source Dossier'}
-                                          </button>
-                                        </blockquote>
-                                      </motion.div>
-                                    )}
-                                  </AnimatePresence>
-                                </>
-                              )}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
-          </div>
+          <VirtualizedMatrixGrid
+            matrix={activeMatrix}
+            rows={filteredRows}
+            citationMap={citationMap}
+            verdictMap={verdictMap}
+            decisionMap={decisionMap}
+            priorityMap={priorityMap}
+            activeRowIndex={activeRowIndex}
+            sortBy={sortBy}
+            editingCell={editingCell}
+            savingCell={savingCell}
+            reextractingKey={reextractingKey}
+            expandedCells={expandedCells}
+            onSelectRow={setActiveRowIndex}
+            onToggleSort={toggleSort}
+            onMoveColumn={(colId, delta) => void handleMoveColumn(colId, delta)}
+            onDeleteColumn={(colId) => void handleDeleteColumn(colId)}
+            onInspectEvidence={onInspectEvidence}
+            onOpenCellSource={handleOpenCellSource}
+            onStartEditCell={setEditingCell}
+            onChangeEditCell={setEditingCell}
+            onCancelEditCell={() => setEditingCell(null)}
+            onSaveEditCell={() => void handleSaveCellEdit()}
+            onRetryCell={(evId, colId) => void handleRetryCell(evId, colId)}
+            onToggleQuote={toggleQuote}
+            onQuickTriage={(evId, decision) => void handlePrismaOverride(evId, decision)}
+            onClearFilters={() => {
+              setSearchQuery('');
+              setConfidenceFilter('all');
+              setTierFilter('all');
+              setFlaggedOnly(false);
+            }}
+          />
+        ) : subMode === 'prisma' ? (
+          <Prisma2020Panel
+            evidence={session.evidence}
+            citationMap={citationMap}
+            verdictMap={verdictMap}
+            prismaRecordMap={prismaRecordMap}
+            prismaCounts={prismaCounts}
+            prisma2020Counts={prisma2020Counts}
+            deduplication={deduplication}
+            conflictReport={conflictReport}
+            activeLearning={activeLearning}
+            priorityMap={priorityMap}
+            activeStage={prismaStage}
+            activeRowIndex={activeRowIndex}
+            sortByActiveLearning={sortByActiveLearning}
+            inclusionCriteria={inclusionCriteria}
+            exclusionCriteria={exclusionCriteria}
+            screeningBusy={screeningBusy}
+            dedupBusy={dedupBusy}
+            rankingBusy={rankingBusy}
+            onChangeInclusionCriteria={setInclusionCriteria}
+            onChangeExclusionCriteria={setExclusionCriteria}
+            onChangeStage={setPrismaStage}
+            onToggleSortByActiveLearning={() => setSortByActiveLearning((v) => !v)}
+            onSelectRow={setActiveRowIndex}
+            onRunAiScreening={() => void handleRunPrismaScreening()}
+            onRunDeduplicate={() => void handleRunDeduplicate()}
+            onRunActiveLearningRank={() => void handleRunActiveLearningRank()}
+            onStageDecision={({ evidenceId, stage, decision, exclusionReasonCode, reason }) =>
+              void handlePrismaOverride(evidenceId, decision, reason, stage, exclusionReasonCode)
+            }
+            onInspectEvidence={onInspectEvidence}
+          />
         ) : (
-          /* PRISMA Systematic Review Screening sub-mode */
-          <div className="p-5 space-y-5 bg-paper" data-testid="prisma-screening-view">
-            {/* Criteria + AI Screen bar */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label
-                  htmlFor="prisma-inclusion-input"
-                  className="block text-[11.5px] font-semibold text-ink-secondary"
-                >
-                  Inclusion Criteria
-                </label>
-                <textarea
-                  id="prisma-inclusion-input"
-                  rows={2}
-                  value={inclusionCriteria}
-                  onChange={(e) => setInclusionCriteria(e.target.value)}
-                  className="w-full px-3 py-2 text-[12.5px] text-ink bg-desk border border-hairline rounded-xl focus:outline-none focus:bg-paper focus:border-accent"
-                />
-              </div>
-              <div className="space-y-1">
-                <label
-                  htmlFor="prisma-exclusion-input"
-                  className="block text-[11.5px] font-semibold text-ink-secondary"
-                >
-                  Exclusion Criteria
-                </label>
-                <textarea
-                  id="prisma-exclusion-input"
-                  rows={2}
-                  value={exclusionCriteria}
-                  onChange={(e) => setExclusionCriteria(e.target.value)}
-                  className="w-full px-3 py-2 text-[12.5px] text-ink bg-desk border border-hairline rounded-xl focus:outline-none focus:bg-paper focus:border-accent"
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2 font-mono text-[11.5px] tabular-nums">
-                <span className="px-2.5 py-1 rounded-lg bg-desk border border-hairline text-ink">
-                  Identified: {prismaCounts.identified}
-                </span>
-                <span className="px-2.5 py-1 rounded-lg bg-desk border border-hairline text-ink-secondary">
-                  Screened: {prismaCounts.screened}
-                </span>
-                <span className="px-2.5 py-1 rounded-lg bg-done-tint border border-done-border text-signal-done font-medium">
-                  Included: {prismaCounts.included}
-                </span>
-                <span className="px-2.5 py-1 rounded-lg bg-error-tint border border-error-border text-signal-error">
-                  Excluded: {prismaCounts.excluded}
-                </span>
-                <span className="px-2.5 py-1 rounded-lg bg-warn-tint border border-warn-border text-signal-warn">
-                  Maybe: {prismaCounts.maybe}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowPrismaDiagram((v) => !v)}
-                  className="btn-subtle px-2.5 py-1.5 text-[12px] font-medium rounded-lg"
-                >
-                  {showPrismaDiagram ? 'Hide Flow Diagram' : 'Show PRISMA Diagram'}
-                </button>
-                <motion.button
-                  type="button"
-                  whileTap={COUNCIL_MOTION.tactileTap}
-                  disabled={screeningBusy}
-                  data-testid="prisma-screen-ai-btn"
-                  onClick={() => void handleRunPrismaScreening()}
-                  className="btn-ink inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[12px] font-medium rounded-lg disabled:opacity-50"
-                >
-                  {screeningBusy ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                  )}
-                  <span>{screeningBusy ? 'Screening papers…' : 'Screen Papers with AI'}</span>
-                </motion.button>
-              </div>
-            </div>
-
-            {showPrismaDiagram && (
-              <div className="rounded-xl border border-hairline overflow-hidden bg-desk">
-                <VisualRenderer
-                  spec={prismaFlowSpec}
-                  onInspectEvidence={onInspectEvidence}
-                  showFooter={false}
-                />
-              </div>
-            )}
-
-            {/* Per-row Screening Decisions */}
-            <div className="overflow-x-auto rounded-xl border border-hairline">
-              <table className="w-full border-collapse text-left min-w-[680px]">
-                <thead>
-                  <tr className="border-b border-hairline bg-desk text-[11px] font-semibold uppercase tracking-[0.04em] text-ink-muted">
-                    <th className="py-2.5 px-4">Study / Source</th>
-                    <th className="py-2.5 px-3 w-[230px]">Decision</th>
-                    <th className="py-2.5 px-4">Rationale</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-hairline bg-paper">
-                  {session.evidence.map((ev) => {
-                    const rec = prismaRecordMap.get(ev.id);
-                    const decision: PrismaDecision = rec?.decision ?? 'unscreened';
-                    const isEditingReason = editingReasonId === ev.id;
-                    return (
-                      <tr key={ev.id} className="align-top text-[12.5px]">
-                        <td className="py-3 px-4 space-y-1">
-                          <div className="flex items-start gap-2">
-                            <CitationBadge
-                              evId={ev.id}
-                              variant="compact"
-                              record={ev}
-                              citationCheck={citationMap.get(ev.id)}
-                              verdict={verdictMap.get(ev.id)}
-                              onInspect={onInspectEvidence}
-                              className="mt-0.5 shrink-0"
-                            />
-                            <div className="min-w-0">
-                              <div className="font-medium text-ink leading-snug">{ev.title}</div>
-                              <div className="text-[11px] text-ink-muted">
-                                {extractSourceLabel(ev.url, ev.title, ev.provider)}
-                                {ev.publicationYear ? ` · ${ev.publicationYear}` : ''}
-                              </div>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="py-3 px-3">
-                          <div className="inline-flex items-center p-0.5 rounded-lg bg-desk border border-hairline gap-0.5">
-                            {(
-                              [
-                                { id: 'include' as const, label: 'Include', Icon: CheckCircle2, activeCls: 'bg-done-tint text-signal-done border-done-border' },
-                                { id: 'maybe' as const, label: 'Maybe', Icon: HelpCircle, activeCls: 'bg-warn-tint text-signal-warn border-warn-border' },
-                                { id: 'exclude' as const, label: 'Exclude', Icon: XCircle, activeCls: 'bg-error-tint text-signal-error border-error-border' },
-                              ] as const
-                            ).map(({ id, label, Icon, activeCls }) => {
-                              const active = decision === id;
-                              return (
-                                <button
-                                  key={id}
-                                  type="button"
-                                  data-testid={`prisma-decision-${ev.id}-${id}`}
-                                  onClick={() =>
-                                    void handlePrismaOverride(ev.id, id, rec?.reason)
-                                  }
-                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
-                                    active
-                                      ? activeCls
-                                      : 'border-transparent text-ink-muted hover:text-ink'
-                                  }`}
-                                >
-                                  <Icon className="w-3 h-3" aria-hidden="true" />
-                                  {label}
-                                </button>
-                              );
-                            })}
-                          </div>
-                          {rec?.humanOverride && (
-                            <div className="mt-1 font-mono text-[10px] text-accent">
-                              Human override
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 text-ink-secondary">
-                          {isEditingReason ? (
-                            <div className="flex items-center gap-1.5">
-                              <input
-                                type="text"
-                                value={reasonDraft}
-                                onChange={(e) => setReasonDraft(e.target.value)}
-                                className="flex-1 px-2.5 py-1 text-[12px] bg-desk border border-accent rounded-lg text-ink focus:outline-none"
-                                placeholder="Reason for inclusion/exclusion…"
-                              />
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void handlePrismaOverride(
-                                    ev.id,
-                                    decision === 'unscreened' ? 'maybe' : decision,
-                                    reasonDraft.trim(),
-                                  )
-                                }
-                                className="btn-ink px-2.5 py-1 text-[11px] rounded-md"
-                              >
-                                Save
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditingReasonId(null)}
-                                className="p-1 text-ink-muted hover:text-ink"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="flex items-start justify-between gap-2">
-                              <span className="leading-relaxed">
-                                {rec?.reason || 'Not screened yet.'}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingReasonId(ev.id);
-                                  setReasonDraft(rec?.reason ?? '');
-                                }}
-                                title="Edit screening reason"
-                                className="p-1 text-ink-faint hover:text-ink rounded shrink-0"
-                              >
-                                <Pencil className="w-3 h-3" />
-                              </button>
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <RiskOfBiasPanel
+            councilId={session.id}
+            evidence={session.evidence}
+            onInspectEvidence={onInspectEvidence}
+          />
         )}
       </div>
     </div>

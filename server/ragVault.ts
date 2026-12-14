@@ -13,7 +13,7 @@ import {
 } from '../src/council/ragCore';
 import { getGeminiClient, isProviderConfigured } from './researchMesh';
 import { embedTexts } from './llmProviderClient';
-import { parseDocumentBuffer } from './documentParser';
+import { parseDocumentBuffer, type ScannedPageOcrResult } from './documentParser';
 import {
   computeSha256,
   findChunksMissingEmbeddings,
@@ -126,70 +126,209 @@ async function embedSingleQuerySafe(query: string): Promise<number[] | undefined
   }
 }
 
-async function runGeminiScannedPagesOcr(params: {
+const DEFAULT_OCR_BATCH_SIZE = 10;
+const DEFAULT_OCR_MAX_PAGES = 200;
+const MAX_GEMINI_INLINE_BYTES = 18 * 1024 * 1024;
+
+function readPositiveIntEnv(name: string, fallback: number): number {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export interface ScannedPagesOcrParams {
   buffer: Buffer;
   filename: string;
   mimeType: string;
   scannedPages: number[];
-}): Promise<Map<number, string> | null> {
-  if (!isProviderConfigured('google_search')) return null;
-  if (params.buffer.byteLength > 18 * 1024 * 1024) return null;
-  const targetPages = params.scannedPages.slice(0, 12);
-  if (targetPages.length === 0) return null;
+}
 
-  try {
-    const ai = getGeminiClient();
-    const { response } = await generateContentWithFallback(ai, {
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              inlineData: {
-                data: params.buffer.toString('base64'),
-                mimeType: params.mimeType,
-              },
-            },
-            {
-              text: `Transcribe ONLY the scanned/image pages [${targetPages.join(', ')}] of "${params.filename}" verbatim in clean Markdown. Return JSON with pages: [{ pageNumber, text }]. Never invent numbers or text.`,
-            },
-          ],
-        },
-      ],
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            pages: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  pageNumber: { type: Type.INTEGER },
-                  text: { type: Type.STRING },
-                },
-                required: ['pageNumber', 'text'],
-              },
+export interface ScannedPagesOcrOptions {
+  batchSize?: number;
+  maxPages?: number;
+  transcribeBatch?: (batchPages: number[]) => Promise<Map<number, string>>;
+}
+
+async function transcribeScannedPageBatchWithGemini(
+  params: ScannedPagesOcrParams,
+  batchPages: number[],
+): Promise<Map<number, string>> {
+  const ai = getGeminiClient();
+  const { response } = await generateContentWithFallback(ai, {
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          {
+            inlineData: {
+              data: params.buffer.toString('base64'),
+              mimeType: params.mimeType,
             },
           },
-          required: ['pages'],
-        },
+          {
+            text: `Transcribe ONLY the scanned/image pages [${batchPages.join(', ')}] of "${params.filename}" verbatim in clean Markdown. Return JSON with pages: [{ pageNumber, text }]. Never invent numbers or text.`,
+          },
+        ],
       },
-    });
-    const parsed = JSON.parse(response.text?.trim() || '{}') as {
-      pages?: Array<{ pageNumber: number; text: string }>;
-    };
-    const out = new Map<number, string>();
-    for (const p of parsed.pages ?? []) {
-      if (Number.isFinite(p.pageNumber) && typeof p.text === 'string' && p.text.trim()) {
-        out.set(Math.floor(p.pageNumber), p.text.trim());
-      }
+    ],
+    config: {
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          pages: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                pageNumber: { type: Type.INTEGER },
+                text: { type: Type.STRING },
+              },
+              required: ['pageNumber', 'text'],
+            },
+          },
+        },
+        required: ['pages'],
+      },
+    },
+  });
+
+  const parsed = JSON.parse(response.text?.trim() || '{}') as {
+    pages?: Array<{ pageNumber: number; text: string }>;
+  };
+  const batchOut = new Map<number, string>();
+  for (const p of parsed.pages ?? []) {
+    if (Number.isFinite(p.pageNumber) && typeof p.text === 'string' && p.text.trim()) {
+      batchOut.set(Math.floor(p.pageNumber), p.text.trim());
     }
-    return out;
-  } catch {
-    return null;
   }
+  return batchOut;
+}
+
+export async function runGeminiScannedPagesOcr(
+  params: ScannedPagesOcrParams,
+  options: ScannedPagesOcrOptions = {},
+): Promise<ScannedPageOcrResult> {
+  const normalizedPages = Array.from(
+    new Set(
+      params.scannedPages
+        .filter((p) => Number.isFinite(p) && p >= 1)
+        .map((p) => Math.floor(p)),
+    ),
+  ).sort((a, b) => a - b);
+
+  if (normalizedPages.length === 0) {
+    return {
+      pages: new Map<number, string>(),
+      status: 'complete',
+      warnings: [],
+      processedPages: [],
+      failedPages: [],
+      skippedPages: [],
+    };
+  }
+
+  const warnings: string[] = [];
+
+  if (!options.transcribeBatch) {
+    if (!isProviderConfigured('google_search')) {
+      const warning = `Gemini OCR skipped for "${params.filename}": google_search provider is not configured (${normalizedPages.length} scanned page(s) unprocessed).`;
+      console.warn(`[vault-rag] ${warning}`);
+      return {
+        pages: new Map<number, string>(),
+        status: 'failed',
+        warnings: [warning],
+        processedPages: [],
+        failedPages: normalizedPages,
+        skippedPages: [],
+      };
+    }
+
+    if (params.buffer.byteLength > MAX_GEMINI_INLINE_BYTES) {
+      const warning = `Gemini OCR skipped for "${params.filename}": file size ${(params.buffer.byteLength / (1024 * 1024)).toFixed(1)} MB exceeds 18 MB inline limit (${normalizedPages.length} scanned page(s) unprocessed).`;
+      console.warn(`[vault-rag] ${warning}`);
+      return {
+        pages: new Map<number, string>(),
+        status: 'failed',
+        warnings: [warning],
+        processedPages: [],
+        failedPages: normalizedPages,
+        skippedPages: [],
+      };
+    }
+  }
+
+  const effectiveBatchSize = Math.max(
+    1,
+    Math.floor(options.batchSize ?? readPositiveIntEnv('VAULT_OCR_BATCH_SIZE', DEFAULT_OCR_BATCH_SIZE)),
+  );
+  const effectiveMaxPages = Math.max(
+    1,
+    Math.floor(options.maxPages ?? readPositiveIntEnv('VAULT_OCR_MAX_PAGES', DEFAULT_OCR_MAX_PAGES)),
+  );
+
+  const pagesToProcess = normalizedPages.slice(0, effectiveMaxPages);
+  const skippedPages = normalizedPages.slice(effectiveMaxPages);
+
+  if (skippedPages.length > 0) {
+    warnings.push(
+      `OCR safety limit (${effectiveMaxPages} pages) reached for "${params.filename}"; ${skippedPages.length} page(s) skipped: [${skippedPages.join(', ')}].`,
+    );
+  }
+
+  const out = new Map<number, string>();
+  const processedPages: number[] = [];
+  const failedPages: number[] = [];
+  const runBatch = options.transcribeBatch ?? ((batch: number[]) => transcribeScannedPageBatchWithGemini(params, batch));
+
+  for (let offset = 0; offset < pagesToProcess.length; offset += effectiveBatchSize) {
+    const batchPages = pagesToProcess.slice(offset, offset + effectiveBatchSize);
+    try {
+      const batchResult = await runBatch(batchPages);
+      const missingInBatch: number[] = [];
+      for (const pageNum of batchPages) {
+        const text = batchResult.get(pageNum)?.trim();
+        if (text) {
+          out.set(pageNum, text);
+          processedPages.push(pageNum);
+        } else {
+          failedPages.push(pageNum);
+          missingInBatch.push(pageNum);
+        }
+      }
+      if (missingInBatch.length > 0) {
+        warnings.push(
+          `OCR batch [${batchPages[0]}..${batchPages[batchPages.length - 1]}] for "${params.filename}" returned no text for page(s): [${missingInBatch.join(', ')}].`,
+        );
+      }
+    } catch (err) {
+      failedPages.push(...batchPages);
+      warnings.push(
+        `OCR batch [${batchPages[0]}..${batchPages[batchPages.length - 1]}] failed for "${params.filename}": ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  const status: ScannedPageOcrResult['status'] =
+    failedPages.length === 0 && skippedPages.length === 0
+      ? 'complete'
+      : out.size === 0
+        ? 'failed'
+        : 'partial';
+
+  if (warnings.length > 0) {
+    console.warn(`[vault-rag] Scanned-page OCR ${status} for "${params.filename}": ${warnings.join(' | ')}`);
+  }
+
+  return {
+    pages: out,
+    status,
+    warnings,
+    processedPages,
+    failedPages,
+    skippedPages,
+  };
 }
 
 async function runGeminiImageOcr(params: {

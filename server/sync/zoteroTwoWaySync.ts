@@ -1,0 +1,1640 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import {
+  computeSha256,
+  createDocumentAnnotation,
+  getLibraryDb,
+  listDocumentAnnotations,
+  listLibraryDocuments,
+  normalizeTags,
+  updateLibraryDocumentMetadata,
+  upsertLibraryDocument,
+  type LibraryDocumentFull,
+  type PdfAnnotationRecord,
+} from '../libraryDb';
+import {
+  CanonicalIdentityRegistry,
+  computeCanonicalKey,
+  extractAllIdentityAliases,
+  normalizeArxivId,
+  normalizeDoi,
+  normalizePmid,
+  normalizeYear,
+  normalizeZoteroKey,
+} from './canonicalKey';
+
+export type ZoteroConflictPolicy = 'local_wins' | 'remote_wins' | 'manual';
+export type ZoteroSyncDirection = 'bidirectional' | 'pull' | 'push';
+
+export interface ZoteroCreator {
+  creatorType?: string;
+  firstName?: string;
+  lastName?: string;
+  name?: string;
+}
+
+export interface ZoteroTag {
+  tag: string;
+  type?: number;
+}
+
+export interface ZoteroSyncItem {
+  key: string;
+  version: number;
+  data: {
+    itemType: string;
+    title: string;
+    creators?: ZoteroCreator[];
+    date?: string;
+    publicationTitle?: string;
+    DOI?: string;
+    url?: string;
+    abstractNote?: string;
+    extra?: string;
+    tags?: ZoteroTag[];
+    collections?: string[];
+    dateModified?: string;
+  };
+}
+
+export interface ZoteroSyncAnnotation {
+  key: string;
+  version: number;
+  parentItem: string;
+  data: {
+    itemType: 'annotation' | 'note';
+    annotationType?: 'highlight' | 'note';
+    annotationText?: string;
+    annotationComment?: string;
+    annotationColor?: string;
+    annotationPageLabel?: string;
+    note?: string;
+    tags?: ZoteroTag[];
+    dateModified?: string;
+  };
+}
+
+export interface ZoteroWriteItem {
+  key?: string;
+  version?: number;
+  data: ZoteroSyncItem['data'];
+}
+
+export interface ZoteroWriteAnnotation {
+  key?: string;
+  version?: number;
+  parentItem: string;
+  data: ZoteroSyncAnnotation['data'];
+}
+
+export interface ZoteroWriteResult {
+  status: number;
+  libraryVersion: number;
+  successful: Record<string, { key: string; version: number }>;
+  failed: Record<string, { code: number; message: string }>;
+  conflict: boolean;
+}
+
+export interface ZoteroApiClient {
+  getLibraryVersion(): Promise<number>;
+  fetchItems(params?: {
+    sinceVersion?: number;
+    limit?: number;
+    start?: number;
+  }): Promise<{ items: ZoteroSyncItem[]; libraryVersion: number }>;
+  fetchAnnotations(params?: {
+    sinceVersion?: number;
+    parentKeys?: string[];
+  }): Promise<{ annotations: ZoteroSyncAnnotation[]; libraryVersion: number }>;
+  upsertItems(
+    items: ZoteroWriteItem[],
+    ifUnmodifiedSinceVersion?: number,
+  ): Promise<ZoteroWriteResult>;
+  upsertAnnotations(
+    annotations: ZoteroWriteAnnotation[],
+    ifUnmodifiedSinceVersion?: number,
+  ): Promise<ZoteroWriteResult>;
+}
+
+export interface ZoteroConflictRecord {
+  canonicalKey: string;
+  docId: string;
+  zoteroKey: string;
+  reason: 'both_modified' | 'version_mismatch_412';
+  resolution: ZoteroConflictPolicy;
+  localVersionHash: string;
+  remoteVersionHash: string;
+}
+
+export interface ZoteroSyncStateRow {
+  canonical_key: string;
+  doc_id: string;
+  zotero_key: string;
+  zotero_version: number;
+  local_hash: string;
+  remote_hash: string;
+  aliases_json: string;
+  last_synced_at: string;
+}
+
+export interface ZoteroTwoWaySyncOptions {
+  client: ZoteroApiClient;
+  conflictPolicy?: ZoteroConflictPolicy;
+  direction?: ZoteroSyncDirection;
+  councilId?: string | null;
+  collectionId?: string | null;
+  batchSize?: number;
+}
+
+export interface ZoteroTwoWaySyncResult {
+  ok: true;
+  direction: ZoteroSyncDirection;
+  conflictPolicy: ZoteroConflictPolicy;
+  libraryVersionBefore: number;
+  libraryVersionAfter: number;
+  pulledNew: number;
+  pushedNew: number;
+  updatedLocal: number;
+  updatedRemote: number;
+  annotationsPulled: number;
+  annotationsPushed: number;
+  skippedUnchanged: number;
+  duplicatesPrevented: number;
+  totalCanonicalKeys: number;
+  conflicts: ZoteroConflictRecord[];
+  syncedAt: string;
+}
+
+export interface ZoteroLocalSnapshot {
+  version: number;
+  exportedAt: string;
+  items: ZoteroSyncItem[];
+  annotations: ZoteroSyncAnnotation[];
+}
+
+const ZOTERO_HEX_MAP: Record<string, string> = {
+  yellow: '#ffd400',
+  green: '#5fb236',
+  blue: '#2ea8e5',
+  pink: '#ff6666',
+  purple: '#a28ae5',
+  orange: '#f19837',
+};
+
+const HEX_TO_COLOR_NAME: Record<string, string> = {
+  '#ffd400': 'yellow',
+  '#5fb236': 'green',
+  '#2ea8e5': 'blue',
+  '#ff6666': 'pink',
+  '#a28ae5': 'purple',
+  '#f19837': 'orange',
+};
+
+export function ensureZoteroSyncStateTable(): void {
+  const db = getLibraryDb();
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS sync_zotero_state (
+      canonical_key TEXT PRIMARY KEY,
+      doc_id TEXT NOT NULL,
+      zotero_key TEXT NOT NULL,
+      zotero_version INTEGER NOT NULL DEFAULT 0,
+      local_hash TEXT NOT NULL,
+      remote_hash TEXT NOT NULL,
+      aliases_json TEXT NOT NULL DEFAULT '[]',
+      last_synced_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sync_zotero_doc ON sync_zotero_state(doc_id);
+    CREATE INDEX IF NOT EXISTS idx_sync_zotero_key ON sync_zotero_state(zotero_key);
+  `);
+}
+
+export function listZoteroSyncStates(): ZoteroSyncStateRow[] {
+  ensureZoteroSyncStateTable();
+  const db = getLibraryDb();
+  return db
+    .prepare(
+      `SELECT canonical_key, doc_id, zotero_key, zotero_version, local_hash, remote_hash, aliases_json, last_synced_at
+       FROM sync_zotero_state`,
+    )
+    .all() as unknown as ZoteroSyncStateRow[];
+}
+
+function saveZoteroSyncState(row: ZoteroSyncStateRow): void {
+  ensureZoteroSyncStateTable();
+  const db = getLibraryDb();
+  db.prepare(
+    `INSERT INTO sync_zotero_state (
+      canonical_key, doc_id, zotero_key, zotero_version, local_hash, remote_hash, aliases_json, last_synced_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(canonical_key) DO UPDATE SET
+      doc_id = excluded.doc_id,
+      zotero_key = excluded.zotero_key,
+      zotero_version = excluded.zotero_version,
+      local_hash = excluded.local_hash,
+      remote_hash = excluded.remote_hash,
+      aliases_json = excluded.aliases_json,
+      last_synced_at = excluded.last_synced_at`,
+  ).run(
+    row.canonical_key,
+    row.doc_id,
+    row.zotero_key,
+    row.zotero_version,
+    row.local_hash,
+    row.remote_hash,
+    row.aliases_json,
+    row.last_synced_at,
+  );
+}
+
+function listAllAnnotationsGroupedByDocId(): Map<string, PdfAnnotationRecord[]> {
+  const db = getLibraryDb();
+  const map = new Map<string, PdfAnnotationRecord[]>();
+  const rows = db
+    .prepare(
+      `SELECT id, doc_id, page, rects_json, quote, note, color, tags_json, linked_claim_ids_json, created_at, updated_at
+       FROM annotations
+       ORDER BY doc_id ASC, page ASC, created_at ASC`,
+    )
+    .all() as Array<{
+    id: string;
+    doc_id: string;
+    page: number;
+    rects_json: string;
+    quote: string;
+    note: string;
+    color: string;
+    tags_json: string;
+    linked_claim_ids_json: string;
+    created_at: string;
+    updated_at: string;
+  }>;
+
+  for (const row of rows) {
+    let rects: PdfAnnotationRecord['rects'] = [];
+    let tags: string[] = [];
+    let linkedClaimIds: string[] = [];
+    try {
+      rects = JSON.parse(row.rects_json || '[]');
+    } catch {
+      rects = [];
+    }
+    try {
+      tags = JSON.parse(row.tags_json || '[]');
+    } catch {
+      tags = [];
+    }
+    try {
+      linkedClaimIds = JSON.parse(row.linked_claim_ids_json || '[]');
+    } catch {
+      linkedClaimIds = [];
+    }
+    const list = map.get(row.doc_id) ?? [];
+    list.push({
+      id: row.id,
+      docId: row.doc_id,
+      page: row.page,
+      rects,
+      quote: row.quote,
+      note: row.note,
+      color: row.color,
+      tags,
+      linkedClaimIds,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    });
+    map.set(row.doc_id, list);
+  }
+  return map;
+}
+
+function parseExtraFields(extra?: string): {
+  pmid?: string;
+  arxivId?: string;
+  canonicalKey?: string;
+} {
+  if (!extra) return {};
+  const result: { pmid?: string; arxivId?: string; canonicalKey?: string } = {};
+  for (const rawLine of extra.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const pmidMatch = line.match(/^PMID:\s*(.+)$/i);
+    if (pmidMatch) {
+      const normalized = normalizePmid(pmidMatch[1]);
+      if (normalized) result.pmid = normalized;
+    }
+    const arxivMatch = line.match(/^arXiv:\s*(.+)$/i);
+    if (arxivMatch) {
+      const normalized = normalizeArxivId(arxivMatch[1]);
+      if (normalized) result.arxivId = normalized;
+    }
+    const ckMatch = line.match(/^Council-Canonical-Key:\s*(.+)$/i);
+    if (ckMatch) {
+      result.canonicalKey = ckMatch[1].trim();
+    }
+  }
+  return result;
+}
+
+function formatExtraFields(params: {
+  pmid?: string | null;
+  arxivId?: string | null;
+  canonicalKey: string;
+}): string {
+  const lines: string[] = [];
+  if (params.pmid) lines.push(`PMID: ${params.pmid}`);
+  if (params.arxivId) lines.push(`arXiv: ${params.arxivId}`);
+  lines.push(`Council-Canonical-Key: ${params.canonicalKey}`);
+  return lines.join('\n');
+}
+
+function creatorsToAuthors(creators?: ZoteroCreator[]): string[] {
+  if (!Array.isArray(creators)) return [];
+  return creators
+    .map((c) => {
+      if (c.name && c.name.trim()) return c.name.trim();
+      return `${c.firstName ?? ''} ${c.lastName ?? ''}`.trim();
+    })
+    .filter(Boolean);
+}
+
+function authorsToCreators(authors: string[]): ZoteroCreator[] {
+  return authors
+    .map((author) => author.trim())
+    .filter(Boolean)
+    .map((author) => {
+      if (author.includes(',')) {
+        const [lastName, ...rest] = author.split(',');
+        return {
+          creatorType: 'author',
+          firstName: rest.join(',').trim(),
+          lastName: lastName.trim(),
+        };
+      }
+      const parts = author.split(/\s+/);
+      if (parts.length === 1) {
+        return { creatorType: 'author', name: parts[0] };
+      }
+      const lastName = parts.pop() as string;
+      return {
+        creatorType: 'author',
+        firstName: parts.join(' '),
+        lastName,
+      };
+    });
+}
+
+function normalizeColorFromZotero(raw?: string): string {
+  if (!raw) return 'yellow';
+  const lower = raw.trim().toLowerCase();
+  return HEX_TO_COLOR_NAME[lower] ?? lower;
+}
+
+function colorToZoteroHex(raw?: string): string {
+  if (!raw) return '#ffd400';
+  const lower = raw.trim().toLowerCase();
+  return ZOTERO_HEX_MAP[lower] ?? (lower.startsWith('#') ? lower : '#ffd400');
+}
+
+function annotationFingerprint(input: {
+  page: number;
+  quote: string;
+  note: string;
+  color: string;
+}): string {
+  const page = Number.isFinite(input.page) && input.page >= 1 ? Math.floor(input.page) : 1;
+  const quote = input.quote.trim().replace(/\s+/g, ' ').toLowerCase();
+  const note = input.note.trim().replace(/\s+/g, ' ').toLowerCase();
+  const color = normalizeColorFromZotero(input.color);
+  return `${page}|${quote}|${note}|${color}`;
+}
+
+function zoteroAnnotationToNormalized(ann: ZoteroSyncAnnotation): {
+  page: number;
+  quote: string;
+  note: string;
+  color: string;
+  tags: string[];
+} {
+  const pageRaw = Number.parseInt(ann.data.annotationPageLabel ?? '1', 10);
+  const page = Number.isFinite(pageRaw) && pageRaw >= 1 ? pageRaw : 1;
+  const quote = (ann.data.annotationText ?? '').trim();
+  const note = (ann.data.annotationComment ?? ann.data.note ?? '').trim();
+  const color = normalizeColorFromZotero(ann.data.annotationColor);
+  const tags = normalizeTags((ann.data.tags ?? []).map((t) => t.tag));
+  return { page, quote, note, color, tags };
+}
+
+function computeDocFingerprintHash(
+  doc: LibraryDocumentFull,
+  annotations: PdfAnnotationRecord[],
+): string {
+  const payload = {
+    title: doc.title.trim(),
+    authors: doc.authors.map((a) => a.trim()),
+    year: doc.year ?? null,
+    venue: (doc.venue ?? '').trim(),
+    doi: normalizeDoi(doc.doi) ?? null,
+    arxivId: normalizeArxivId(doc.arxivId) ?? null,
+    pmid: normalizePmid(doc.pmid) ?? null,
+    summary: (doc.executiveSummary ?? '').trim(),
+    tags: normalizeTags(doc.tags).sort(),
+    annotations: annotations
+      .map((a) =>
+        annotationFingerprint({
+          page: a.page,
+          quote: a.quote,
+          note: a.note,
+          color: a.color,
+        }),
+      )
+      .sort(),
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
+function computeRemoteFingerprintHash(
+  item: ZoteroSyncItem,
+  annotations: ZoteroSyncAnnotation[],
+): string {
+  const extra = parseExtraFields(item.data.extra);
+  const payload = {
+    title: (item.data.title ?? '').trim(),
+    authors: creatorsToAuthors(item.data.creators),
+    year: normalizeYear(item.data.date) ?? null,
+    venue: (item.data.publicationTitle ?? '').trim(),
+    doi: normalizeDoi(item.data.DOI) ?? null,
+    arxivId: extra.arxivId ?? normalizeArxivId(item.data.url) ?? null,
+    pmid: extra.pmid ?? normalizePmid(item.data.url) ?? null,
+    summary: (item.data.abstractNote ?? '').trim(),
+    tags: normalizeTags((item.data.tags ?? []).map((t) => t.tag)).sort(),
+    annotations: annotations
+      .map((a) => {
+        const n = zoteroAnnotationToNormalized(a);
+        return annotationFingerprint(n);
+      })
+      .sort(),
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
+function buildZoteroWriteItem(
+  doc: LibraryDocumentFull,
+  canonicalKey: string,
+  existingZoteroKey?: string,
+  existingVersion?: number,
+): ZoteroWriteItem {
+  const writeItem: ZoteroWriteItem = {
+    data: {
+      itemType: 'journalArticle',
+      title: doc.title,
+      creators: authorsToCreators(doc.authors),
+      date: doc.year ? String(doc.year) : '',
+      publicationTitle: doc.venue ?? '',
+      DOI: normalizeDoi(doc.doi) ?? '',
+      url: doc.sourceUrl ?? '',
+      abstractNote: doc.executiveSummary ?? '',
+      extra: formatExtraFields({
+        pmid: doc.pmid,
+        arxivId: doc.arxivId,
+        canonicalKey,
+      }),
+      tags: normalizeTags(doc.tags).map((tag) => ({ tag })),
+    },
+  };
+  if (existingZoteroKey) {
+    writeItem.key = existingZoteroKey;
+  }
+  if (typeof existingVersion === 'number') {
+    writeItem.version = existingVersion;
+  }
+  return writeItem;
+}
+
+function buildZoteroWriteAnnotation(
+  ann: PdfAnnotationRecord,
+  parentKey: string,
+): ZoteroWriteAnnotation {
+  return {
+    parentItem: parentKey,
+    data: {
+      itemType: 'annotation',
+      annotationType: ann.quote ? 'highlight' : 'note',
+      annotationText: ann.quote,
+      annotationComment: ann.note,
+      annotationColor: colorToZoteroHex(ann.color),
+      annotationPageLabel: String(ann.page),
+      tags: normalizeTags(ann.tags).map((tag) => ({ tag })),
+    },
+  };
+}
+
+function extractCanonicalInputFromDoc(doc: LibraryDocumentFull, zoteroKey?: string) {
+  return {
+    doi: doc.doi,
+    pmid: doc.pmid,
+    arxivId: doc.arxivId,
+    zoteroKey,
+    title: doc.title,
+    year: doc.year,
+    sourceUrl: doc.sourceUrl,
+  };
+}
+
+function extractCanonicalInputFromZoteroItem(item: ZoteroSyncItem) {
+  const extra = parseExtraFields(item.data.extra);
+  return {
+    canonicalKey: extra.canonicalKey,
+    doi: item.data.DOI,
+    pmid: extra.pmid,
+    arxivId: extra.arxivId,
+    zoteroKey: item.key,
+    title: item.data.title,
+    year: normalizeYear(item.data.date),
+    sourceUrl: item.data.url,
+  };
+}
+
+export class HttpZoteroApiClient implements ZoteroApiClient {
+  private readonly baseUrl: string;
+  private readonly headers: Record<string, string>;
+
+  public constructor(params: {
+    userId?: string;
+    groupId?: string;
+    apiKey?: string;
+    baseUrl?: string;
+  }) {
+    if (params.baseUrl) {
+      this.baseUrl = params.baseUrl.replace(/\/+$/g, '');
+    } else if (params.groupId) {
+      this.baseUrl = `https://api.zotero.org/groups/${encodeURIComponent(params.groupId)}`;
+    } else if (params.userId) {
+      this.baseUrl = `https://api.zotero.org/users/${encodeURIComponent(params.userId)}`;
+    } else {
+      throw new Error('Zotero userId, groupId, or baseUrl is required.');
+    }
+    this.headers = {
+      'Zotero-API-Version': '3',
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    };
+    if (params.apiKey?.trim()) {
+      this.headers['Zotero-API-Key'] = params.apiKey.trim();
+    }
+  }
+
+  public async getLibraryVersion(): Promise<number> {
+    const res = await fetch(`${this.baseUrl}/items?limit=1&format=versions`, {
+      headers: this.headers,
+    });
+    if (!res.ok) {
+      throw new Error(`Zotero Web API version check failed with HTTP ${res.status}.`);
+    }
+    const headerVal = Number.parseInt(res.headers.get('Last-Modified-Version') ?? '0', 10);
+    return Number.isFinite(headerVal) ? headerVal : 0;
+  }
+
+  public async fetchItems(params?: {
+    sinceVersion?: number;
+    limit?: number;
+    start?: number;
+  }): Promise<{ items: ZoteroSyncItem[]; libraryVersion: number }> {
+    const query = new URLSearchParams({
+      format: 'json',
+      limit: String(Math.min(100, Math.max(1, params?.limit ?? 100))),
+      start: String(Math.max(0, params?.start ?? 0)),
+    });
+    if (params?.sinceVersion && params.sinceVersion > 0) {
+      query.set('since', String(params.sinceVersion));
+    }
+    const res = await fetch(`${this.baseUrl}/items/top?${query.toString()}`, {
+      headers: this.headers,
+    });
+    if (!res.ok) {
+      throw new Error(`Zotero fetchItems failed with HTTP ${res.status}.`);
+    }
+    const libraryVersion = Number.parseInt(res.headers.get('Last-Modified-Version') ?? '0', 10) || 0;
+    const raw = (await res.json()) as ZoteroSyncItem[];
+    const items = raw.filter(
+      (i) => i.data && i.data.itemType !== 'attachment' && i.data.itemType !== 'note' && i.data.itemType !== 'annotation',
+    );
+    return { items, libraryVersion };
+  }
+
+  public async fetchAnnotations(params?: {
+    sinceVersion?: number;
+    parentKeys?: string[];
+  }): Promise<{ annotations: ZoteroSyncAnnotation[]; libraryVersion: number }> {
+    const query = new URLSearchParams({
+      format: 'json',
+      itemType: 'annotation || note',
+      limit: '100',
+    });
+    if (params?.sinceVersion && params.sinceVersion > 0) {
+      query.set('since', String(params.sinceVersion));
+    }
+    const res = await fetch(`${this.baseUrl}/items?${query.toString()}`, {
+      headers: this.headers,
+    });
+    if (!res.ok) {
+      throw new Error(`Zotero fetchAnnotations failed with HTTP ${res.status}.`);
+    }
+    const libraryVersion = Number.parseInt(res.headers.get('Last-Modified-Version') ?? '0', 10) || 0;
+    const raw = (await res.json()) as Array<{
+      key: string;
+      version: number;
+      data: ZoteroSyncAnnotation['data'] & { parentItem?: string };
+    }>;
+    const allowedParents = params?.parentKeys ? new Set(params.parentKeys) : null;
+    const annotations: ZoteroSyncAnnotation[] = [];
+    for (const entry of raw) {
+      const parentItem = entry.data?.parentItem ?? '';
+      if (!parentItem) continue;
+      if (allowedParents && !allowedParents.has(parentItem)) continue;
+      annotations.push({
+        key: entry.key,
+        version: entry.version,
+        parentItem,
+        data: entry.data,
+      });
+    }
+    return { annotations, libraryVersion };
+  }
+
+  public async upsertItems(
+    items: ZoteroWriteItem[],
+    ifUnmodifiedSinceVersion?: number,
+  ): Promise<ZoteroWriteResult> {
+    const headers: Record<string, string> = { ...this.headers };
+    if (typeof ifUnmodifiedSinceVersion === 'number' && ifUnmodifiedSinceVersion >= 0) {
+      headers['If-Unmodified-Since-Version'] = String(ifUnmodifiedSinceVersion);
+    }
+    const body = items.map((item) => ({
+      ...(item.key ? { key: item.key } : {}),
+      ...(typeof item.version === 'number' ? { version: item.version } : {}),
+      ...item.data,
+    }));
+    const res = await fetch(`${this.baseUrl}/items`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+    const libraryVersion = Number.parseInt(res.headers.get('Last-Modified-Version') ?? '0', 10) || 0;
+    if (res.status === 412) {
+      return {
+        status: 412,
+        libraryVersion,
+        successful: {},
+        failed: {},
+        conflict: true,
+      };
+    }
+    if (!res.ok) {
+      throw new Error(`Zotero upsertItems failed with HTTP ${res.status}.`);
+    }
+    const json = (await res.json()) as {
+      successful?: Record<string, { key: string; version: number }>;
+      failed?: Record<string, { code: number; message: string }>;
+    };
+    return {
+      status: res.status,
+      libraryVersion,
+      successful: json.successful ?? {},
+      failed: json.failed ?? {},
+      conflict: false,
+    };
+  }
+
+  public async upsertAnnotations(
+    annotations: ZoteroWriteAnnotation[],
+    ifUnmodifiedSinceVersion?: number,
+  ): Promise<ZoteroWriteResult> {
+    const headers: Record<string, string> = { ...this.headers };
+    if (typeof ifUnmodifiedSinceVersion === 'number' && ifUnmodifiedSinceVersion >= 0) {
+      headers['If-Unmodified-Since-Version'] = String(ifUnmodifiedSinceVersion);
+    }
+    const body = annotations.map((ann) => ({
+      ...(ann.key ? { key: ann.key } : {}),
+      ...(typeof ann.version === 'number' ? { version: ann.version } : {}),
+      parentItem: ann.parentItem,
+      ...ann.data,
+    }));
+    const res = await fetch(`${this.baseUrl}/items`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+    const libraryVersion = Number.parseInt(res.headers.get('Last-Modified-Version') ?? '0', 10) || 0;
+    if (res.status === 412) {
+      return {
+        status: 412,
+        libraryVersion,
+        successful: {},
+        failed: {},
+        conflict: true,
+      };
+    }
+    if (!res.ok) {
+      throw new Error(`Zotero upsertAnnotations failed with HTTP ${res.status}.`);
+    }
+    const json = (await res.json()) as {
+      successful?: Record<string, { key: string; version: number }>;
+      failed?: Record<string, { code: number; message: string }>;
+    };
+    return {
+      status: res.status,
+      libraryVersion,
+      successful: json.successful ?? {},
+      failed: json.failed ?? {},
+      conflict: false,
+    };
+  }
+}
+
+export class InMemoryZoteroApiClient implements ZoteroApiClient {
+  private libraryVersion = 1;
+  private keyCounter = 0;
+  private readonly items = new Map<string, ZoteroSyncItem>();
+  private readonly annotations = new Map<string, ZoteroSyncAnnotation>();
+
+  public constructor(seed?: {
+    items?: ZoteroSyncItem[];
+    annotations?: ZoteroSyncAnnotation[];
+    libraryVersion?: number;
+  }) {
+    if (typeof seed?.libraryVersion === 'number') {
+      this.libraryVersion = seed.libraryVersion;
+    }
+    for (const item of seed?.items ?? []) {
+      const normalizedKey = normalizeZoteroKey(item.key) ?? this.nextKey();
+      this.items.set(normalizedKey, {
+        ...item,
+        key: normalizedKey,
+        version: item.version || this.libraryVersion,
+        data: { ...item.data },
+      });
+    }
+    for (const ann of seed?.annotations ?? []) {
+      const normalizedKey = normalizeZoteroKey(ann.key) ?? this.nextKey();
+      this.annotations.set(normalizedKey, {
+        ...ann,
+        key: normalizedKey,
+        version: ann.version || this.libraryVersion,
+        data: { ...ann.data },
+      });
+    }
+  }
+
+  private nextKey(): string {
+    this.keyCounter += 1;
+    return `ZOT${String(this.keyCounter).padStart(5, '0')}`;
+  }
+
+  public getAllItemsSnapshot(): ZoteroSyncItem[] {
+    return Array.from(this.items.values());
+  }
+
+  public getAllAnnotationsSnapshot(): ZoteroSyncAnnotation[] {
+    return Array.from(this.annotations.values());
+  }
+
+  public mutateItemDirect(key: string, mutator: (item: ZoteroSyncItem) => void): void {
+    const normalizedKey = normalizeZoteroKey(key) ?? key;
+    const existing = this.items.get(normalizedKey);
+    if (!existing) throw new Error(`Zotero item ${key} not found.`);
+    this.libraryVersion += 1;
+    mutator(existing);
+    existing.version = this.libraryVersion;
+    existing.data.dateModified = new Date().toISOString();
+  }
+
+  public async getLibraryVersion(): Promise<number> {
+    return this.libraryVersion;
+  }
+
+  public async fetchItems(params?: {
+    sinceVersion?: number;
+    limit?: number;
+    start?: number;
+  }): Promise<{ items: ZoteroSyncItem[]; libraryVersion: number }> {
+    const all = Array.from(this.items.values()).filter(
+      (i) => !params?.sinceVersion || i.version > params.sinceVersion,
+    );
+    const start = Math.max(0, params?.start ?? 0);
+    const limit = params?.limit ? Math.max(1, params.limit) : all.length;
+    return {
+      items: all.slice(start, start + limit).map((i) => ({ ...i, data: { ...i.data } })),
+      libraryVersion: this.libraryVersion,
+    };
+  }
+
+  public async fetchAnnotations(params?: {
+    sinceVersion?: number;
+    parentKeys?: string[];
+  }): Promise<{ annotations: ZoteroSyncAnnotation[]; libraryVersion: number }> {
+    const allowedParents = params?.parentKeys ? new Set(params.parentKeys) : null;
+    const list = Array.from(this.annotations.values()).filter((a) => {
+      if (params?.sinceVersion && a.version <= params.sinceVersion) return false;
+      if (allowedParents && !allowedParents.has(a.parentItem)) return false;
+      return true;
+    });
+    return {
+      annotations: list.map((a) => ({ ...a, data: { ...a.data } })),
+      libraryVersion: this.libraryVersion,
+    };
+  }
+
+  public async upsertItems(
+    items: ZoteroWriteItem[],
+    ifUnmodifiedSinceVersion?: number,
+  ): Promise<ZoteroWriteResult> {
+    if (
+      typeof ifUnmodifiedSinceVersion === 'number' &&
+      ifUnmodifiedSinceVersion < this.libraryVersion
+    ) {
+      return {
+        status: 412,
+        libraryVersion: this.libraryVersion,
+        successful: {},
+        failed: {},
+        conflict: true,
+      };
+    }
+
+    const successful: Record<string, { key: string; version: number }> = {};
+    const failed: Record<string, { code: number; message: string }> = {};
+
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const write = items[idx];
+      const existing = write.key ? this.items.get(normalizeZoteroKey(write.key) ?? write.key) : undefined;
+      if (existing && typeof write.version === 'number' && write.version < existing.version) {
+        failed[String(idx)] = {
+          code: 412,
+          message: `Item ${existing.key} version mismatch (${write.version} < ${existing.version}).`,
+        };
+        continue;
+      }
+      this.libraryVersion += 1;
+      const key = existing ? existing.key : (normalizeZoteroKey(write.key) ?? this.nextKey());
+      const stored: ZoteroSyncItem = {
+        key,
+        version: this.libraryVersion,
+        data: {
+          ...write.data,
+          dateModified: new Date().toISOString(),
+        },
+      };
+      this.items.set(key, stored);
+      successful[String(idx)] = { key, version: stored.version };
+    }
+
+    return {
+      status: Object.keys(failed).length > 0 && Object.keys(successful).length === 0 ? 412 : 200,
+      libraryVersion: this.libraryVersion,
+      successful,
+      failed,
+      conflict: Object.keys(failed).length > 0,
+    };
+  }
+
+  public async upsertAnnotations(
+    annotations: ZoteroWriteAnnotation[],
+    ifUnmodifiedSinceVersion?: number,
+  ): Promise<ZoteroWriteResult> {
+    if (
+      typeof ifUnmodifiedSinceVersion === 'number' &&
+      ifUnmodifiedSinceVersion < this.libraryVersion
+    ) {
+      return {
+        status: 412,
+        libraryVersion: this.libraryVersion,
+        successful: {},
+        failed: {},
+        conflict: true,
+      };
+    }
+
+    const successful: Record<string, { key: string; version: number }> = {};
+    const failed: Record<string, { code: number; message: string }> = {};
+
+    for (let idx = 0; idx < annotations.length; idx += 1) {
+      const write = annotations[idx];
+      const existing = write.key
+        ? this.annotations.get(normalizeZoteroKey(write.key) ?? write.key)
+        : undefined;
+      this.libraryVersion += 1;
+      const key = existing ? existing.key : (normalizeZoteroKey(write.key) ?? this.nextKey());
+      const stored: ZoteroSyncAnnotation = {
+        key,
+        version: this.libraryVersion,
+        parentItem: write.parentItem,
+        data: {
+          ...write.data,
+          dateModified: new Date().toISOString(),
+        },
+      };
+      this.annotations.set(key, stored);
+      successful[String(idx)] = { key, version: stored.version };
+    }
+
+    return {
+      status: 200,
+      libraryVersion: this.libraryVersion,
+      successful,
+      failed,
+      conflict: false,
+    };
+  }
+}
+
+function upsertRemoteItemIntoCouncil(params: {
+  item: ZoteroSyncItem;
+  canonicalKey: string;
+  existingDoc?: LibraryDocumentFull;
+  councilId?: string | null;
+  collectionId?: string | null;
+}): LibraryDocumentFull {
+  const { item, canonicalKey, existingDoc, councilId, collectionId } = params;
+  const extra = parseExtraFields(item.data.extra);
+  const title = (item.data.title || existingDoc?.title || 'Untitled Zotero Item').trim();
+  const authors = creatorsToAuthors(item.data.creators);
+  const year = normalizeYear(item.data.date);
+  const venue = item.data.publicationTitle?.trim() || null;
+  const doi = normalizeDoi(item.data.DOI);
+  const arxivId = extra.arxivId ?? normalizeArxivId(item.data.url);
+  const pmid = extra.pmid ?? normalizePmid(item.data.url);
+  const summary = (item.data.abstractNote ?? '').trim();
+  const remoteTags = normalizeTags((item.data.tags ?? []).map((t) => t.tag));
+
+  if (existingDoc) {
+    const mergedTags = normalizeTags([...existingDoc.tags, ...remoteTags]);
+    const updated = updateLibraryDocumentMetadata(existingDoc.id, {
+      title,
+      authors: authors.length > 0 ? authors : existingDoc.authors,
+      year: year ?? existingDoc.year ?? null,
+      venue: venue ?? existingDoc.venue ?? null,
+      doi: doi ?? existingDoc.doi ?? null,
+      tags: mergedTags,
+    });
+    if (summary && summary !== (existingDoc.executiveSummary ?? '')) {
+      const db = getLibraryDb();
+      db.prepare('UPDATE documents SET executive_summary = ?, updated_at = ? WHERE id = ?').run(
+        summary,
+        new Date().toISOString(),
+        existingDoc.id,
+      );
+      if (updated) {
+        updated.executiveSummary = summary;
+      }
+    }
+    return updated ?? existingDoc;
+  }
+
+  const textBody = [title, authors.join(', '), venue ?? '', summary].filter(Boolean).join('\n\n');
+  const sha256 = computeSha256(`council-sync:${canonicalKey}`);
+  const wordCount = textBody.split(/\s+/).filter(Boolean).length;
+  const docId = `doc-zot-${crypto.createHash('sha1').update(canonicalKey).digest('hex').slice(0, 12)}`;
+  const created = upsertLibraryDocument({
+    id: docId,
+    sha256,
+    filename: `${item.key}.zotero.txt`,
+    title,
+    authors,
+    year,
+    venue,
+    doi,
+    arxivId,
+    pmid,
+    sourceUrl: item.data.url ?? null,
+    kind: 'other',
+    mimeType: 'text/plain',
+    sizeBytes: Buffer.byteLength(textBody, 'utf8'),
+    executiveSummary: summary,
+    tags: remoteTags,
+    collectionIds: collectionId ? [collectionId] : [],
+    councilId: councilId ?? null,
+    pages: [
+      {
+        pageNumber: 1,
+        text: textBody,
+        wordCount,
+      },
+    ],
+    chunks: [
+      {
+        id: `chunk-${crypto.createHash('sha1').update(canonicalKey).digest('hex').slice(0, 12)}`,
+        docId,
+        docTitle: title,
+        pageNumber: 1,
+        sectionHeading: 'Metadata',
+        chunkIndex: 0,
+        text: textBody,
+        tokenEstimate: Math.max(1, Math.ceil(wordCount * 1.3)),
+        charStart: 0,
+        charEnd: textBody.length,
+      },
+    ],
+  });
+  return created;
+}
+
+function mergeRemoteAnnotationsIntoCouncil(
+  docId: string,
+  existingAnnotations: PdfAnnotationRecord[],
+  remoteAnnotations: ZoteroSyncAnnotation[],
+): { pulledCount: number; updatedList: PdfAnnotationRecord[] } {
+  const existingFingerprints = new Set<string>(
+    existingAnnotations.map((a) =>
+      annotationFingerprint({ page: a.page, quote: a.quote, note: a.note, color: a.color }),
+    ),
+  );
+  const nextList = [...existingAnnotations];
+  let pulledCount = 0;
+
+  for (const remoteAnn of remoteAnnotations) {
+    const normalized = zoteroAnnotationToNormalized(remoteAnn);
+    if (!normalized.quote && !normalized.note) continue;
+    const fp = annotationFingerprint(normalized);
+    if (existingFingerprints.has(fp)) continue;
+    const created = createDocumentAnnotation(docId, {
+      page: normalized.page,
+      rects: [],
+      quote: normalized.quote,
+      note: normalized.note,
+      color: normalized.color,
+      tags: normalized.tags,
+    });
+    existingFingerprints.add(fp);
+    nextList.push(created);
+    pulledCount += 1;
+  }
+
+  return { pulledCount, updatedList: nextList };
+}
+
+export async function runZoteroTwoWaySync(
+  options: ZoteroTwoWaySyncOptions,
+): Promise<ZoteroTwoWaySyncResult> {
+  ensureZoteroSyncStateTable();
+  const conflictPolicy: ZoteroConflictPolicy = options.conflictPolicy ?? 'manual';
+  const direction: ZoteroSyncDirection = options.direction ?? 'bidirectional';
+  const batchSize = Math.max(1, Math.min(50, options.batchSize ?? 50));
+
+  const registry = new CanonicalIdentityRegistry();
+  const states = listZoteroSyncStates();
+  const stateByCanonical = new Map<string, ZoteroSyncStateRow>();
+  const stateByDocId = new Map<string, ZoteroSyncStateRow>();
+  const stateByZoteroKey = new Map<string, ZoteroSyncStateRow>();
+
+  for (const st of states) {
+    let aliases: string[] = [];
+    try {
+      aliases = JSON.parse(st.aliases_json || '[]');
+    } catch {
+      aliases = [];
+    }
+    const res = registry.register(
+      { canonicalKey: st.canonical_key, zoteroKey: st.zotero_key },
+      st.doc_id,
+    );
+    for (const a of aliases) {
+      registry.register({ canonicalKey: a, zoteroKey: st.zotero_key }, st.doc_id);
+    }
+    stateByCanonical.set(res.canonicalKey, st);
+    stateByDocId.set(st.doc_id, st);
+    stateByZoteroKey.set(st.zotero_key, st);
+  }
+
+  const localDocs = listLibraryDocuments();
+  const annotationsByDocId = listAllAnnotationsGroupedByDocId();
+  const localByCanonical = new Map<string, LibraryDocumentFull>();
+  let duplicatesPrevented = 0;
+
+  for (const doc of localDocs) {
+    const priorState = stateByDocId.get(doc.id);
+    const resolved = registry.register(
+      extractCanonicalInputFromDoc(doc, priorState?.zotero_key),
+      doc.id,
+    );
+    if (localByCanonical.has(resolved.canonicalKey)) {
+      duplicatesPrevented += 1;
+      continue;
+    }
+    localByCanonical.set(resolved.canonicalKey, doc);
+    if (priorState) {
+      stateByCanonical.set(resolved.canonicalKey, priorState);
+    }
+  }
+
+  const libraryVersionBefore = await options.client.getLibraryVersion();
+  const { items: remoteItems, libraryVersion: fetchedVersion } = await options.client.fetchItems();
+  const { annotations: remoteAnnotationsAll } = await options.client.fetchAnnotations();
+  let currentRemoteLibraryVersion = Math.max(libraryVersionBefore, fetchedVersion);
+
+  const remoteAnnotationsByParent = new Map<string, ZoteroSyncAnnotation[]>();
+  for (const ann of remoteAnnotationsAll) {
+    const list = remoteAnnotationsByParent.get(ann.parentItem) ?? [];
+    list.push(ann);
+    remoteAnnotationsByParent.set(ann.parentItem, list);
+  }
+
+  const remoteByCanonical = new Map<string, ZoteroSyncItem>();
+  for (const item of remoteItems) {
+    const resolved = registry.register(extractCanonicalInputFromZoteroItem(item));
+    if (remoteByCanonical.has(resolved.canonicalKey)) {
+      duplicatesPrevented += 1;
+      continue;
+    }
+    if (resolved.mergedFromKeys.length > 0) {
+      for (const oldKey of resolved.mergedFromKeys) {
+        const movedLocal = localByCanonical.get(oldKey);
+        if (movedLocal && !localByCanonical.has(resolved.canonicalKey)) {
+          localByCanonical.set(resolved.canonicalKey, movedLocal);
+          localByCanonical.delete(oldKey);
+        }
+        const movedState = stateByCanonical.get(oldKey);
+        if (movedState && !stateByCanonical.has(resolved.canonicalKey)) {
+          stateByCanonical.set(resolved.canonicalKey, movedState);
+          stateByCanonical.delete(oldKey);
+        }
+      }
+    }
+    remoteByCanonical.set(resolved.canonicalKey, item);
+  }
+
+  const allKeys = Array.from(
+    new Set<string>([...localByCanonical.keys(), ...remoteByCanonical.keys()]),
+  ).sort();
+
+  let pulledNew = 0;
+  let pushedNew = 0;
+  let updatedLocal = 0;
+  let updatedRemote = 0;
+  let annotationsPulled = 0;
+  let annotationsPushed = 0;
+  let skippedUnchanged = 0;
+  const conflicts: ZoteroConflictRecord[] = [];
+
+  const pendingPushItems: Array<{
+    canonicalKey: string;
+    doc: LibraryDocumentFull;
+    localAnns: PdfAnnotationRecord[];
+    remoteItem?: ZoteroSyncItem;
+    remoteAnns: ZoteroSyncAnnotation[];
+    writeItem: ZoteroWriteItem;
+    isNew: boolean;
+    expectedVersion?: number;
+  }> = [];
+
+  const pendingAnnotationPushes: Array<{
+    canonicalKey: string;
+    zoteroKey: string;
+    writeAnnotations: ZoteroWriteAnnotation[];
+  }> = [];
+
+  const nowIso = new Date().toISOString();
+
+  for (const canonicalKey of allKeys) {
+    const localDoc = localByCanonical.get(canonicalKey);
+    const remoteItem = remoteByCanonical.get(canonicalKey);
+    const prevState =
+      stateByCanonical.get(canonicalKey) ??
+      (localDoc ? stateByDocId.get(localDoc.id) : undefined) ??
+      (remoteItem ? stateByZoteroKey.get(remoteItem.key) : undefined);
+
+    if (remoteItem && !localDoc) {
+      if (direction === 'push') {
+        skippedUnchanged += 1;
+        continue;
+      }
+      const createdDoc = upsertRemoteItemIntoCouncil({
+        item: remoteItem,
+        canonicalKey,
+        councilId: options.councilId,
+        collectionId: options.collectionId,
+      });
+      const rAnns = remoteAnnotationsByParent.get(remoteItem.key) ?? [];
+      const { pulledCount, updatedList } = mergeRemoteAnnotationsIntoCouncil(
+        createdDoc.id,
+        [],
+        rAnns,
+      );
+      annotationsPulled += pulledCount;
+      annotationsByDocId.set(createdDoc.id, updatedList);
+      localByCanonical.set(canonicalKey, createdDoc);
+      pulledNew += 1;
+
+      const localHash = computeDocFingerprintHash(createdDoc, updatedList);
+      const remoteHash = computeRemoteFingerprintHash(remoteItem, rAnns);
+      saveZoteroSyncState({
+        canonical_key: canonicalKey,
+        doc_id: createdDoc.id,
+        zotero_key: remoteItem.key,
+        zotero_version: remoteItem.version,
+        local_hash: localHash,
+        remote_hash: remoteHash,
+        aliases_json: JSON.stringify(registry.getAliases(canonicalKey)),
+        last_synced_at: nowIso,
+      });
+      continue;
+    }
+
+    if (localDoc && !remoteItem) {
+      if (direction === 'pull') {
+        skippedUnchanged += 1;
+        continue;
+      }
+      const localAnns = annotationsByDocId.get(localDoc.id) ?? [];
+      pendingPushItems.push({
+        canonicalKey,
+        doc: localDoc,
+        localAnns,
+        remoteAnns: [],
+        writeItem: buildZoteroWriteItem(localDoc, canonicalKey),
+        isNew: true,
+      });
+      continue;
+    }
+
+    if (localDoc && remoteItem) {
+      const localAnns = annotationsByDocId.get(localDoc.id) ?? [];
+      const remoteAnns = remoteAnnotationsByParent.get(remoteItem.key) ?? [];
+      const localHash = computeDocFingerprintHash(localDoc, localAnns);
+      const remoteHash = computeRemoteFingerprintHash(remoteItem, remoteAnns);
+
+      const localChanged = prevState ? localHash !== prevState.local_hash : localHash !== remoteHash;
+      const remoteChanged = prevState ? remoteHash !== prevState.remote_hash : localHash !== remoteHash;
+
+      if (!localChanged && !remoteChanged) {
+        skippedUnchanged += 1;
+        if (!prevState || prevState.canonical_key !== canonicalKey) {
+          saveZoteroSyncState({
+            canonical_key: canonicalKey,
+            doc_id: localDoc.id,
+            zotero_key: remoteItem.key,
+            zotero_version: remoteItem.version,
+            local_hash: localHash,
+            remote_hash: remoteHash,
+            aliases_json: JSON.stringify(registry.getAliases(canonicalKey)),
+            last_synced_at: nowIso,
+          });
+        }
+        continue;
+      }
+
+      if (localChanged && remoteChanged) {
+        conflicts.push({
+          canonicalKey,
+          docId: localDoc.id,
+          zoteroKey: remoteItem.key,
+          reason: 'both_modified',
+          resolution: conflictPolicy,
+          localVersionHash: localHash,
+          remoteVersionHash: remoteHash,
+        });
+
+        if (conflictPolicy === 'manual') {
+          continue;
+        }
+        if (conflictPolicy === 'remote_wins') {
+          if (direction !== 'push') {
+            const updatedDoc = upsertRemoteItemIntoCouncil({
+              item: remoteItem,
+              canonicalKey,
+              existingDoc: localDoc,
+            });
+            const { pulledCount, updatedList } = mergeRemoteAnnotationsIntoCouncil(
+              updatedDoc.id,
+              localAnns,
+              remoteAnns,
+            );
+            annotationsPulled += pulledCount;
+            annotationsByDocId.set(updatedDoc.id, updatedList);
+            updatedLocal += 1;
+            const nextLocalHash = computeDocFingerprintHash(updatedDoc, updatedList);
+            saveZoteroSyncState({
+              canonical_key: canonicalKey,
+              doc_id: updatedDoc.id,
+              zotero_key: remoteItem.key,
+              zotero_version: remoteItem.version,
+              local_hash: nextLocalHash,
+              remote_hash: remoteHash,
+              aliases_json: JSON.stringify(registry.getAliases(canonicalKey)),
+              last_synced_at: nowIso,
+            });
+          }
+          continue;
+        }
+        if (direction !== 'pull') {
+          pendingPushItems.push({
+            canonicalKey,
+            doc: localDoc,
+            localAnns,
+            remoteItem,
+            remoteAnns,
+            writeItem: buildZoteroWriteItem(localDoc, canonicalKey, remoteItem.key, remoteItem.version),
+            isNew: false,
+            expectedVersion: remoteItem.version,
+          });
+        }
+        continue;
+      }
+
+      if (remoteChanged && !localChanged) {
+        if (direction === 'push') {
+          skippedUnchanged += 1;
+          continue;
+        }
+        const updatedDoc = upsertRemoteItemIntoCouncil({
+          item: remoteItem,
+          canonicalKey,
+          existingDoc: localDoc,
+        });
+        const { pulledCount, updatedList } = mergeRemoteAnnotationsIntoCouncil(
+          updatedDoc.id,
+          localAnns,
+          remoteAnns,
+        );
+        annotationsPulled += pulledCount;
+        annotationsByDocId.set(updatedDoc.id, updatedList);
+        updatedLocal += 1;
+        const nextLocalHash = computeDocFingerprintHash(updatedDoc, updatedList);
+        saveZoteroSyncState({
+          canonical_key: canonicalKey,
+          doc_id: updatedDoc.id,
+          zotero_key: remoteItem.key,
+          zotero_version: remoteItem.version,
+          local_hash: nextLocalHash,
+          remote_hash: remoteHash,
+          aliases_json: JSON.stringify(registry.getAliases(canonicalKey)),
+          last_synced_at: nowIso,
+        });
+        continue;
+      }
+
+      if (localChanged && !remoteChanged) {
+        if (direction === 'pull') {
+          skippedUnchanged += 1;
+          continue;
+        }
+        pendingPushItems.push({
+          canonicalKey,
+          doc: localDoc,
+          localAnns,
+          remoteItem,
+          remoteAnns,
+          writeItem: buildZoteroWriteItem(
+            localDoc,
+            canonicalKey,
+            remoteItem.key,
+            prevState?.zotero_version ?? remoteItem.version,
+          ),
+          isNew: false,
+          expectedVersion: prevState?.zotero_version ?? remoteItem.version,
+        });
+      }
+    }
+  }
+
+  for (let i = 0; i < pendingPushItems.length; i += batchSize) {
+    const batch = pendingPushItems.slice(i, i + batchSize);
+    const writeItems = batch.map((b) => b.writeItem);
+    let writeRes = await options.client.upsertItems(writeItems, currentRemoteLibraryVersion);
+
+    if (writeRes.conflict && writeRes.status === 412) {
+      const latestVersion = Math.max(writeRes.libraryVersion, await options.client.getLibraryVersion());
+      currentRemoteLibraryVersion = latestVersion;
+      if (conflictPolicy === 'local_wins') {
+        const retriedItems = batch.map((b) => ({
+          ...b.writeItem,
+          ...(b.remoteItem ? { version: latestVersion } : {}),
+        }));
+        writeRes = await options.client.upsertItems(retriedItems, latestVersion);
+      } else {
+        for (const entry of batch) {
+          conflicts.push({
+            canonicalKey: entry.canonicalKey,
+            docId: entry.doc.id,
+            zoteroKey: entry.remoteItem?.key ?? '',
+            reason: 'version_mismatch_412',
+            resolution: conflictPolicy,
+            localVersionHash: computeDocFingerprintHash(entry.doc, entry.localAnns),
+            remoteVersionHash: entry.remoteItem
+              ? computeRemoteFingerprintHash(entry.remoteItem, entry.remoteAnns)
+              : '',
+          });
+        }
+        continue;
+      }
+    }
+
+    currentRemoteLibraryVersion = Math.max(currentRemoteLibraryVersion, writeRes.libraryVersion);
+
+    for (let idx = 0; idx < batch.length; idx += 1) {
+      const entry = batch[idx];
+      const ok = writeRes.successful[String(idx)];
+      if (!ok) {
+        if (writeRes.failed[String(idx)]?.code === 412) {
+          conflicts.push({
+            canonicalKey: entry.canonicalKey,
+            docId: entry.doc.id,
+            zoteroKey: entry.remoteItem?.key ?? '',
+            reason: 'version_mismatch_412',
+            resolution: conflictPolicy,
+            localVersionHash: computeDocFingerprintHash(entry.doc, entry.localAnns),
+            remoteVersionHash: entry.remoteItem
+              ? computeRemoteFingerprintHash(entry.remoteItem, entry.remoteAnns)
+              : '',
+          });
+        }
+        continue;
+      }
+
+      if (entry.isNew) {
+        pushedNew += 1;
+      } else {
+        updatedRemote += 1;
+      }
+
+      const existingRemoteAnnFps = new Set<string>(
+        entry.remoteAnns.map((a) => annotationFingerprint(zoteroAnnotationToNormalized(a))),
+      );
+      const missingRemoteAnns = entry.localAnns
+        .filter(
+          (a) =>
+            !existingRemoteAnnFps.has(
+              annotationFingerprint({ page: a.page, quote: a.quote, note: a.note, color: a.color }),
+            ),
+        )
+        .map((a) => buildZoteroWriteAnnotation(a, ok.key));
+
+      if (missingRemoteAnns.length > 0) {
+        pendingAnnotationPushes.push({
+          canonicalKey: entry.canonicalKey,
+          zoteroKey: ok.key,
+          writeAnnotations: missingRemoteAnns,
+        });
+      }
+
+      const nextRemoteItem: ZoteroSyncItem = {
+        key: ok.key,
+        version: ok.version,
+        data: entry.writeItem.data,
+      };
+      const combinedRemoteAnns: ZoteroSyncAnnotation[] = [
+        ...entry.remoteAnns,
+        ...missingRemoteAnns.map((wa, aIdx) => ({
+          key: `PENDING_${aIdx}`,
+          version: ok.version,
+          parentItem: ok.key,
+          data: wa.data,
+        })),
+      ];
+      const localHash = computeDocFingerprintHash(entry.doc, entry.localAnns);
+      const remoteHash = computeRemoteFingerprintHash(nextRemoteItem, combinedRemoteAnns);
+      const aliases = Array.from(
+        new Set([...registry.getAliases(entry.canonicalKey), `zotero:${ok.key}`]),
+      ).sort();
+
+      saveZoteroSyncState({
+        canonical_key: entry.canonicalKey,
+        doc_id: entry.doc.id,
+        zotero_key: ok.key,
+        zotero_version: ok.version,
+        local_hash: localHash,
+        remote_hash: remoteHash,
+        aliases_json: JSON.stringify(aliases),
+        last_synced_at: nowIso,
+      });
+    }
+  }
+
+  const allPendingAnns: ZoteroWriteAnnotation[] = [];
+  for (const group of pendingAnnotationPushes) {
+    allPendingAnns.push(...group.writeAnnotations);
+  }
+  for (let i = 0; i < allPendingAnns.length; i += batchSize) {
+    const batch = allPendingAnns.slice(i, i + batchSize);
+    const annRes = await options.client.upsertAnnotations(batch, currentRemoteLibraryVersion);
+    currentRemoteLibraryVersion = Math.max(currentRemoteLibraryVersion, annRes.libraryVersion);
+    annotationsPushed += Object.keys(annRes.successful).length;
+  }
+
+  return {
+    ok: true,
+    direction,
+    conflictPolicy,
+    libraryVersionBefore,
+    libraryVersionAfter: currentRemoteLibraryVersion,
+    pulledNew,
+    pushedNew,
+    updatedLocal,
+    updatedRemote,
+    annotationsPulled,
+    annotationsPushed,
+    skippedUnchanged,
+    duplicatesPrevented,
+    totalCanonicalKeys: registry.size(),
+    conflicts,
+    syncedAt: nowIso,
+  };
+}
+
+export function exportCouncilLibraryToZoteroSnapshot(): ZoteroLocalSnapshot {
+  const docs = listLibraryDocuments();
+  const states = listZoteroSyncStates();
+  const stateByDocId = new Map<string, ZoteroSyncStateRow>();
+  for (const st of states) {
+    stateByDocId.set(st.doc_id, st);
+  }
+
+  const items: ZoteroSyncItem[] = [];
+  const annotations: ZoteroSyncAnnotation[] = [];
+  let version = 1;
+
+  for (let idx = 0; idx < docs.length; idx += 1) {
+    const doc = docs[idx];
+    const st = stateByDocId.get(doc.id);
+    const canonicalKey =
+      st?.canonical_key ??
+      computeCanonicalKey(extractCanonicalInputFromDoc(doc, st?.zotero_key));
+    const zoteroKey = st?.zotero_key ?? `CL${crypto.createHash('sha1').update(canonicalKey).digest('hex').slice(0, 6).toUpperCase()}`;
+    const writeItem = buildZoteroWriteItem(doc, canonicalKey, zoteroKey, st?.zotero_version ?? 1);
+    items.push({
+      key: zoteroKey,
+      version: st?.zotero_version ?? 1,
+      data: writeItem.data,
+    });
+    version = Math.max(version, st?.zotero_version ?? 1);
+
+    const docAnns = listDocumentAnnotations(doc.id);
+    for (let aIdx = 0; aIdx < docAnns.length; aIdx += 1) {
+      const ann = docAnns[aIdx];
+      const wa = buildZoteroWriteAnnotation(ann, zoteroKey);
+      annotations.push({
+        key: `CA${crypto.createHash('sha1').update(`${zoteroKey}:${ann.id}`).digest('hex').slice(0, 6).toUpperCase()}`,
+        version: 1,
+        parentItem: zoteroKey,
+        data: wa.data,
+      });
+    }
+  }
+
+  return {
+    version,
+    exportedAt: new Date().toISOString(),
+    items,
+    annotations,
+  };
+}
+
+export async function syncZoteroLocalSnapshotFile(params: {
+  snapshotPath: string;
+  conflictPolicy?: ZoteroConflictPolicy;
+  direction?: ZoteroSyncDirection;
+  councilId?: string | null;
+  collectionId?: string | null;
+}): Promise<ZoteroTwoWaySyncResult & { snapshotPath: string }> {
+  let seed: ZoteroLocalSnapshot = {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    items: [],
+    annotations: [],
+  };
+  if (fs.existsSync(params.snapshotPath)) {
+    const raw = fs.readFileSync(params.snapshotPath, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<ZoteroLocalSnapshot>;
+    seed = {
+      version: typeof parsed.version === 'number' ? parsed.version : 1,
+      exportedAt: parsed.exportedAt ?? new Date().toISOString(),
+      items: Array.isArray(parsed.items) ? parsed.items : [],
+      annotations: Array.isArray(parsed.annotations) ? parsed.annotations : [],
+    };
+  }
+  const client = new InMemoryZoteroApiClient({
+    items: seed.items,
+    annotations: seed.annotations,
+    libraryVersion: seed.version,
+  });
+  const result = await runZoteroTwoWaySync({
+    client,
+    conflictPolicy: params.conflictPolicy,
+    direction: params.direction,
+    councilId: params.councilId,
+    collectionId: params.collectionId,
+  });
+  const updatedSnapshot: ZoteroLocalSnapshot = {
+    version: result.libraryVersionAfter,
+    exportedAt: result.syncedAt,
+    items: client.getAllItemsSnapshot(),
+    annotations: client.getAllAnnotationsSnapshot(),
+  };
+  fs.writeFileSync(params.snapshotPath, JSON.stringify(updatedSnapshot, null, 2), 'utf8');
+  return {
+    ...result,
+    snapshotPath: params.snapshotPath,
+  };
+}
+
+export function getZoteroSyncAliasesForDoc(doc: LibraryDocumentFull): string[] {
+  return extractAllIdentityAliases(extractCanonicalInputFromDoc(doc));
+}

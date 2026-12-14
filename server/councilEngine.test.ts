@@ -95,15 +95,14 @@ test('runAdversarialCitationAudit NEVER rubber-stamps verified on LLM error or m
       query: 'test',
       url: 'https://example.org/paper-1',
       title: 'Paper 1',
-      rawSnippet: 'Battery density reached 350 Wh/kg in pilot cells.',
+      rawSnippet: 'Electrochemical reduction over copper-bismuth membranes lowers overpotential under ambient conditions.',
       extractedFacts: [],
       retrievedBy: 'scout-1',
       retrievedAt: new Date().toISOString(),
     };
     session.evidence = [ev1];
-    const reportMarkdown = '# Report\n\n## 01. Findings\nPilot cells hit 350 Wh/kg [ev-1] while unindexed [ev-99] was cited.';
+    const reportMarkdown = '# Report\n\n## 01. Findings\nCopper-bismuth electrochemical reduction membranes accelerate industrial decarbonization pathways [ev-1] while unindexed [ev-99] was cited.';
 
-    // 1. LLM throws error -> existing ev-1 MUST be 'unaudited', missing ev-99 MUST be 'unsupported'
     const ctrl = new AbortController();
     const onError = await runAdversarialCitationAudit({
       session,
@@ -117,11 +116,10 @@ test('runAdversarialCitationAudit NEVER rubber-stamps verified on LLM error or m
     const c1 = onError.checks.find((c) => c.evidenceId === 'ev-1');
     const c99 = onError.checks.find((c) => c.evidenceId === 'ev-99');
     assert.equal(c1?.verdict, 'unaudited');
-    assert.match(c1?.auditorNote ?? '', /Audit did not run/i);
+    assert.match(c1?.auditorNote ?? '', /Audit call failed/i);
     assert.equal(c99?.verdict, 'unsupported');
     assert.equal(onError.checks.some((c) => c.verdict === 'verified'), false);
 
-    // 2. Malformed JSON response -> MUST also mark 'unaudited' (never 'verified')
     const onBadJson = await runAdversarialCitationAudit({
       session,
       reportMarkdown,
@@ -155,18 +153,23 @@ test('runAdversarialCitationAudit chunks across entire report beyond 9,000 chars
       query: 'test',
       url: `https://example.org/p-${idx + 1}`,
       title: `Study ${idx + 1}`,
-      rawSnippet: `Empirical metric ${idx + 1} observed.`,
+      rawSnippet: 'Electrochemical reduction over copper-bismuth membranes lowers overpotential under ambient conditions.',
       extractedFacts: [],
       retrievedBy: 'scout-1',
       retrievedAt: new Date().toISOString(),
     }));
 
     const filler = 'Detailed quantitative methodology and sensitivity analysis across laboratory cohorts. '.repeat(35);
+    const makeClaims = (start: number, end: number) =>
+      Array.from(
+        { length: end - start + 1 },
+        (_, i) => `Copper-bismuth electrochemical reduction membranes accelerate industrial decarbonization pathways [ev-${start + i}].`,
+      ).join(' ');
     const sectionsMd = [
       '# Long Monograph',
-      `## 01. Early Evidence\n${filler}\nClaims: [ev-1] [ev-2] [ev-3] [ev-4] [ev-5] [ev-6] [ev-7] [ev-8] [ev-9] [ev-10].`,
-      `## 02. Middle Evidence\n${filler}\n${filler}\nClaims: [ev-11] [ev-12] [ev-13] [ev-14] [ev-15].`,
-      `## 03. Late Evidence Past 9000 Chars\n${filler}\nClaims: [ev-16] [ev-17] [ev-18] [ev-19] [ev-20].`,
+      `## 01. Early Evidence\n${filler}\n${makeClaims(1, 10)}`,
+      `## 02. Middle Evidence\n${filler}\n${filler}\n${makeClaims(11, 15)}`,
+      `## 03. Late Evidence Past 9000 Chars\n${filler}\n${makeClaims(16, 20)}`,
     ].join('\n\n');
 
     assert.ok(sectionsMd.length > 10_000, 'Test fixture report must exceed 9,000 chars');
@@ -181,15 +184,16 @@ test('runAdversarialCitationAudit chunks across entire report beyond 9,000 chars
       signal: new AbortController().signal,
       callModel: async (p) => {
         calls += 1;
-        const ids = Array.from(new Set((p.contents.match(/\[(ev-\d+)\]/g) ?? []).map((m) => m.slice(1, -1))));
+        const claimLines = p.contents
+          .split('\n')
+          .map((line) => line.match(/^(\d+):\s*\[(ev-\d+)\]/))
+          .filter((m): m is RegExpMatchArray => Boolean(m));
         return {
           text: JSON.stringify({
-            audits: ids.map((id) => ({
-              sectionSlug: 'report',
-              claimText: `Verified claim for ${id}`,
-              evidenceId: id,
-              verdict: id === 'ev-20' ? 'contradicted' : 'verified',
-              auditorNote: id === 'ev-20' ? 'Source reports opposite sign.' : 'Matched verbatim.',
+            results: claimLines.map((m) => ({
+              claimIndex: Number(m[1]),
+              verdict: m[2] === 'ev-20' ? 'contradicted' : 'verified',
+              auditorNote: m[2] === 'ev-20' ? 'Source reports opposite sign.' : 'Matched verbatim.',
             })),
           }),
           usedModel: 'mock-auditor',
@@ -199,7 +203,7 @@ test('runAdversarialCitationAudit chunks across entire report beyond 9,000 chars
       },
     });
 
-    assert.ok(calls >= 3, 'Should invoke auditor across all chunks');
+    assert.ok(calls >= 2, 'Should invoke unified auditor across multiple batches');
     const ev20 = result.checks.find((c) => c.evidenceId === 'ev-20');
     assert.equal(ev20?.verdict, 'contradicted', 'Citation #20 past 9,000 chars MUST be genuinely audited');
     assert.equal(new Set(result.checks.map((c) => c.evidenceId)).size, 20);
@@ -368,10 +372,8 @@ test('runAdversarialCitationAudit audits every ID unpacked from grouped [ev-1, e
       signal: new AbortController().signal,
       callModel: async () => ({
         text: JSON.stringify({
-          audits: ['ev-1', 'ev-2', 'ev-3'].map((id) => ({
-            sectionSlug: '01-synthesis',
-            claimText: `Claim citing ${id}`,
-            evidenceId: id,
+          results: [0, 1, 2].map((idx) => ({
+            claimIndex: idx,
             verdict: 'verified',
             auditorNote: 'Verified.',
           })),

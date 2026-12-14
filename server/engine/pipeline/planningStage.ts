@@ -1,0 +1,496 @@
+import { Type } from '@google/genai';
+import type {
+  CouncilMember,
+  EvidenceRecord,
+  ResearchProviderId,
+  ResearchTopicBranch,
+} from '../../../src/council/types';
+import {
+  deriveCleanTopicTitle,
+  isNarratorName,
+  validateSafeSlug,
+} from '../../../src/council/protocol';
+import { retrieveVaultEvidenceForCouncil } from '../../ragVault';
+import {
+  isGeminiModelExhausted,
+  type ParallelBatchTask,
+} from '../../researchMesh';
+import {
+  allocateSubAgentModels,
+  type SubAgentAllocationPlan,
+} from '../../../src/council/subAgentAllocator';
+import { stripModelDirectivesFromPrompt } from '../../../src/council/intentRouter';
+import { calibrateThinkingForMode } from '../../../src/council/researchMode';
+import { isAcademicProvider } from '../../../src/council/academicGraph';
+import { refreshLiveModelCatalog } from '../../modelCatalog';
+import {
+  ALL_RESEARCH_PROVIDERS,
+  formatCurrentUtcDate,
+} from '../engineUtils';
+import { parseAndEnsureResearchPlan } from '../researchPlan';
+import { callGeminiWithThinkingFallback } from '../modelGateway';
+import {
+  appendConversation,
+  postBoardInternal,
+  recordLiveActivity,
+  updateLiveActivity,
+} from '../narratorAndActivity';
+import type {
+  PipelineContext,
+  PlanningStageResult,
+} from './types';
+
+export async function runPlanningStage(
+  ctx: PipelineContext,
+): Promise<PlanningStageResult | null> {
+  const {
+    session,
+    userPrompt,
+    assistantMsg,
+    model,
+    thinkingLevel,
+    researchMode,
+    modeProfile,
+    isFollowUp,
+    signal,
+    scopedDocIds,
+    coordinator,
+    monitor,
+    activePool,
+    academicEngines,
+    deps,
+    logMonitor,
+    setStage,
+    handleStopped,
+  } = ctx;
+
+  if (coordinator) coordinator.state = 'working';
+  const planThinking = calibrateThinkingForMode(researchMode, thinkingLevel, 'plan');
+  const planAct = recordLiveActivity(session, {
+    agentName: 'coordinator',
+    role: 'coordinator',
+    model,
+    kind: 'thinking',
+    status: 'running',
+    title: `Structuring ${modeProfile.maxTracks} research tracks & thesis`,
+    detail: `Planning ${modeProfile.label} investigation across web [${activePool.join(', ')}] + academic [${academicEngines.join(', ')}].`,
+  });
+  logMonitor(
+    `Phase 1 (${modeProfile.label}): Coordinator planning ${modeProfile.maxTracks} tracks × ${modeProfile.questionsPerTrack} questions with ${model} (${planThinking}). Engines: web [${activePool.join(', ')}] + academic [${academicEngines.join(', ')}].`,
+  );
+  setStage(
+    'planning',
+    `${modeProfile.label} mode (${modeProfile.estimatedTurnaround}) · Council Chair decomposing brief into ${modeProfile.maxTracks} sub-topics & ${modeProfile.maxTracks * modeProfile.questionsPerTrack} research questions...`,
+  );
+
+  const existingReportContext =
+    isFollowUp && session.report.markdown
+      ? `\nExisting Report Context (preserve coherence with the core publication and expand/update as requested):\n${session.report.markdown.slice(0, 3400)}`
+      : '';
+
+  const trackCountInstruction =
+    researchMode === 'fast'
+      ? `Decompose the user request into exactly ${modeProfile.maxTracks} crisp, disjoint high-signal sub-topic tracks. Each track MUST specify: (a) ${modeProfile.questionsPerTrack} concrete, falsifiable \`researchQuestions\` that scouts must answer, (b) ${modeProfile.queriesPerTrack} precision web \`searchQueries\`, and (c) ${modeProfile.academicQueriesPerTrack} concise scholarly keyword \`academicQueries\` for OpenAlex/arXiv/PubMed/Crossref.`
+      : `Decompose the user request into 4 to ${modeProfile.maxTracks} sharply scoped, disjoint deep-research tracks suitable for a multi-chapter scientific/analytical monograph. Each track MUST specify: (a) ${modeProfile.questionsPerTrack} concrete, falsifiable \`researchQuestions\` (covering quantitative benchmarks, theoretical/mathematical mechanics, empirical comparisons, and failure modes/counter-evidence), (b) ${modeProfile.queriesPerTrack} distinct precision web \`searchQueries\`, and (c) ${modeProfile.academicQueriesPerTrack} clean scholarly \`academicQueries\` optimized for OpenAlex, arXiv, PubMed, and Crossref.`;
+
+  const cleanResearchPrompt = stripModelDirectivesFromPrompt(userPrompt) || userPrompt;
+  const planJsonTemplate = [
+    'Return ONLY a single valid JSON object with EXACT top-level keys:',
+    '{',
+    '  "reportTitle": "3-8 word clean publication title",',
+    '  "mainThesis": "single unifying thesis sentence",',
+    '  "thinkingSummary": "2-3 sentence decomposition strategy",',
+    '  "branches": [',
+    '    {',
+    '      "slug": "short-kebab-slug",',
+    '      "topic": "Track / chapter title",',
+    '      "subtopics": ["subtopic 1", "subtopic 2"],',
+    '      "researchQuestions": ["concrete question 1", "concrete question 2"],',
+    '      "searchQueries": ["precision web query 1", "precision web query 2"],',
+    '      "academicQueries": ["clean scholarly keyword query"]',
+    '    }',
+    '  ]',
+    '}',
+    `The "branches" array MUST contain ${researchMode === 'fast' ? modeProfile.maxTracks : `between 3 and ${modeProfile.maxTracks}`} non-empty objects.`,
+  ].join('\n');
+
+  const [planRes, vaultEvidencePreload] = await Promise.all([
+    callGeminiWithThinkingFallback({
+      model,
+      thinkingLevel: planThinking,
+      systemInstruction: `You are the Council Chair (King) of an elite scientific & institutional deep-research laboratory running in ${modeProfile.label.toUpperCase()} mode (${modeProfile.scoutRounds}-round iterative scout architecture). ${trackCountInstruction} CRITICAL TITLE RULE: \`reportTitle\` MUST be a concise, clean, publication-grade 3–8 word editorial title naming the core subject (e.g. "Solid-State EV Battery Manufacturing Readiness (2026)"). NEVER echo conversational filler, commands, model instructions, or the raw prompt. Anchor every track to ONE \`mainThesis\`. Today is ${formatCurrentUtcDate()}.`,
+      contents: `User Request: ${cleanResearchPrompt}${existingReportContext}\n\n${planJsonTemplate}`,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          reportTitle: {
+            type: Type.STRING,
+            description: 'Clean 3–8 word publication-grade editorial title naming the research subject (never raw prompt wording).',
+          },
+          mainThesis: {
+            type: Type.STRING,
+            description: 'Single unifying north-star thesis anchoring all topics, research questions, and chapters.',
+          },
+          thinkingSummary: {
+            type: Type.STRING,
+            description: '2-3 sentence summary of your decomposition strategy, core questions, quantitative benchmarks sought, and how sub-topics reinforce the thesis.',
+          },
+          branches: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                slug: { type: Type.STRING, description: 'Short kebab-case branch slug (e.g. grid-queues)' },
+                topic: { type: Type.STRING, description: 'Primary sub-topic / chapter title' },
+                subtopics: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: '2-4 specific sub-topics or metrics to investigate under this branch',
+                },
+                researchQuestions: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: '2-4 explicit, concrete research questions that the track scout must investigate and answer with evidence',
+                },
+                searchQueries: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: '2-3 sharp, non-redundant web search queries (quantitative data, architecture/mechanics, counter-evidence/2026 update)',
+                },
+                academicQueries: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: '1-2 concise keyword-rich scholarly queries for OpenAlex, arXiv, PubMed, or Crossref (no punctuation noise)',
+                },
+                providerHint: {
+                  type: Type.STRING,
+                  description: 'Optional preferred provider: google_search, tavily, perplexity, xai, tinyfish, brave, exa, firecrawl, openalex, arxiv, pubmed, or crossref',
+                },
+              },
+              required: ['slug', 'topic', 'subtopics', 'researchQuestions', 'searchQueries'],
+            },
+          },
+        },
+        required: ['reportTitle', 'mainThesis', 'thinkingSummary', 'branches'],
+      },
+    }),
+    retrieveVaultEvidenceForCouncil(
+      session.id,
+      [userPrompt],
+      session.evidence.length + 1,
+      12,
+      scopedDocIds && scopedDocIds.length > 0 ? scopedDocIds : deps.getScopedDocIds(session.id),
+    ).catch(() => [] as EvidenceRecord[]),
+  ]);
+
+  if (signal.aborted) {
+    handleStopped();
+    return null;
+  }
+
+  let vaultInjectedCount = 0;
+  const existingVaultChunkIds = new Set(
+    session.evidence.map((e) => e.vaultChunkId).filter((id): id is string => Boolean(id)),
+  );
+  for (const vRec of vaultEvidencePreload) {
+    if (vRec.vaultChunkId && existingVaultChunkIds.has(vRec.vaultChunkId)) continue;
+    if (vRec.vaultChunkId) existingVaultChunkIds.add(vRec.vaultChunkId);
+    const assignedId = `ev-${session.evidence.length + 1}`;
+    session.evidence.push({ ...vRec, id: assignedId });
+    vaultInjectedCount += 1;
+  }
+  if (vaultInjectedCount > 0) {
+    logMonitor(
+      `Knowledge Vault RAG grounded ${vaultInjectedCount} primary document passage(s) from uploaded workspace reports.`,
+    );
+  }
+
+  const plan = parseAndEnsureResearchPlan(
+    planRes.text,
+    cleanResearchPrompt,
+    modeProfile.maxTracks,
+    modeProfile.questionsPerTrack,
+  );
+
+  const validBranches = plan.branches.slice(0, modeProfile.maxTracks);
+  const polishedTitle =
+    plan.reportTitle?.trim() && plan.reportTitle.trim().length >= 4
+      ? plan.reportTitle.trim().replace(/^["']|["']$/g, '').slice(0, 100)
+      : deriveCleanTopicTitle(userPrompt);
+
+  if (!isFollowUp) {
+    session.title = polishedTitle;
+    session.report.title = polishedTitle;
+  }
+
+  const runSuffix = Date.now().toString(36).slice(-2);
+  const topicBranches: ResearchTopicBranch[] = validBranches.map((b, i) => {
+    const safeSlug = validateSafeSlug(b.slug)?.slice(0, 14) ?? `track-${i + 1}`;
+    const scoutSlug = `scout-${safeSlug}-${runSuffix}`;
+    const questions =
+      Array.isArray(b.researchQuestions) && b.researchQuestions.length > 0
+        ? b.researchQuestions.map((q) => q.trim()).filter(Boolean).slice(0, modeProfile.questionsPerTrack)
+        : (b.subtopics ?? []).slice(0, modeProfile.questionsPerTrack).map((st) => `What verified evidence explains ${st} within ${b.topic}?`);
+    return {
+      id: `branch-${i + 1}`,
+      topic: b.topic,
+      subtopics: (b.subtopics ?? []).slice(0, 4),
+      researchQuestions: questions,
+      assignedScout: scoutSlug,
+      providerHint: ALL_RESEARCH_PROVIDERS.includes(String(b.providerHint ?? '') as ResearchProviderId)
+        ? (b.providerHint as ResearchProviderId)
+        : undefined,
+      roundsCompleted: 0,
+      totalRounds: modeProfile.scoutRounds,
+      status: 'planned',
+    };
+  });
+
+  const totalPlannedQuestions = topicBranches.reduce(
+    (sum, tb) => sum + (tb.researchQuestions?.length ?? 0),
+    0,
+  );
+
+  if (assistantMsg) {
+    assistantMsg.thinkingSummary = plan.thinkingSummary;
+    assistantMsg.topicPlan = {
+      mainThesis: plan.mainThesis,
+      branches: topicBranches,
+    };
+  }
+
+  const liveCatalog = await refreshLiveModelCatalog();
+  const exhaustedIds = liveCatalog.models
+    .filter((m) => isGeminiModelExhausted(m.id))
+    .map((m) => m.id);
+
+  const existingAuthor = session.members.find((m) => m.role === 'author' && m.state !== 'killed');
+  const existingAuditor = session.members.find((m) => m.role === 'auditor' && m.state !== 'killed');
+  const plannedAuthorName = existingAuthor?.name ?? 'author-chief';
+  const plannedAuditorName = existingAuditor?.name ?? 'auditor-chief';
+
+  const useChapterAuthors = modeProfile.useParallelChapterAuthors && !isFollowUp && validBranches.length >= 2;
+  const chapterAuthorSpecList = useChapterAuthors
+    ? validBranches.map((branch, idx) => ({
+        branchId: topicBranches[idx].id,
+        name: `author-ch${idx + 1}-${runSuffix}`,
+        role: 'author' as const,
+        title: `Ch.${idx + 2} Author · ${branch.topic.slice(0, 24)}`,
+      }))
+    : [];
+
+  const allocationPlan: SubAgentAllocationPlan = allocateSubAgentModels({
+    catalog: liveCatalog.models,
+    geminiConfigured: liveCatalog.geminiConfigured,
+    subqConfigured: liveCatalog.subqConfigured,
+    coarenaConfigured: liveCatalog.coarenaConfigured,
+    crowllmConfigured: liveCatalog.crowllmConfigured,
+    preferredCoordinatorModel: model,
+    exhaustedModelIds: exhaustedIds,
+    modelPolicy: session.modelPolicy,
+    subAgents: [
+      { name: 'coordinator', role: 'coordinator', title: 'Council Chair' },
+      ...validBranches.map((branch, idx) => ({
+        name: topicBranches[idx].assignedScout,
+        role: 'scout' as const,
+        title: `${branch.topic.slice(0, 32)} Scout`,
+      })),
+      ...chapterAuthorSpecList.map((ch) => ({
+        name: ch.name,
+        role: ch.role,
+        title: ch.title,
+      })),
+      { name: plannedAuthorName, role: 'author', title: existingAuthor?.title ?? 'Chief Synthesis Author' },
+      { name: plannedAuditorName, role: 'auditor', title: existingAuditor?.title ?? 'Citation Auditor' },
+      ...(monitor ? [{ name: monitor.name, role: 'monitor' as const, title: monitor.title }] : []),
+      ...session.members
+        .filter((m) => isNarratorName(m.name) && m.state !== 'killed')
+        .map((m) => ({ name: m.name, role: 'narrator' as const, title: m.title })),
+    ],
+  });
+
+  const assignmentByAgent = new Map(
+    allocationPlan.assignmentList.map((a) => [a.agentName, a]),
+  );
+  const modelNameById = new Map(
+    liveCatalog.models.map((m) => [m.id, m.shortLabel || m.label]),
+  );
+
+  if (coordinator) {
+    const coordAlloc = assignmentByAgent.get('coordinator');
+    if (coordAlloc) {
+      coordinator.model = coordAlloc.model;
+      coordinator.modelRationale = coordAlloc.rationale;
+    }
+    const questionsBreakdown = topicBranches
+      .map(
+        (tb, i) =>
+          `Track ${i + 1} (${tb.topic}): ${(tb.researchQuestions ?? []).map((q, qi) => `Q${qi + 1}: ${q}`).join(' | ')}`,
+      )
+      .join('\n');
+    appendConversation(coordinator, {
+      role: 'assistant',
+      kind: 'thinking',
+      title: `Decomposed into ${topicBranches.length} sub-topics & ${totalPlannedQuestions} research questions`,
+      model: planRes.usedModel,
+      durationMs: planRes.durationMs,
+      thinkingText: `${planRes.thinkingText || plan.thinkingSummary}\n\n${questionsBreakdown}`,
+      text: `Title: "${polishedTitle}". Mapped ${topicBranches.length} tracks (${totalPlannedQuestions} questions) across web [${activePool.join(', ')}] + academic [${academicEngines.join(', ')}].`,
+    });
+    appendConversation(coordinator, {
+      role: 'assistant',
+      kind: 'model_selection',
+      title: `Assigned models from configured API pool (${allocationPlan.availablePool.length} callable)`,
+      model: coordinator.model,
+      text: allocationPlan.summary,
+      modelPool: allocationPlan.availablePool.map((m) => ({
+        id: m.id,
+        shortLabel: m.shortLabel,
+        provider: m.provider,
+        tier: m.tier,
+      })),
+      modelAssignments: allocationPlan.assignmentList.map((a) => ({
+        agentName: a.agentName,
+        role: a.role,
+        model: a.model,
+        shortLabel: a.shortLabel,
+        provider: a.provider,
+        rationale: a.rationale,
+      })),
+    });
+    coordinator.state = 'waiting';
+  }
+
+  postBoardInternal(
+    session,
+    'coordinator',
+    `Research plan locked for "${polishedTitle}" (${topicBranches.length} tracks · ${totalPlannedQuestions} research questions · ${modeProfile.scoutRounds} scout rounds · academic DBs: ${academicEngines.join(', ')}). Thesis: ${plan.mainThesis}`,
+    'main',
+    { skipWake: true },
+  );
+  updateLiveActivity(session, planAct.id, {
+    status: 'done',
+    model: planRes.usedModel,
+    title: `Planned ${topicBranches.length} tracks (${totalPlannedQuestions} research questions)`,
+    thoughtText: planRes.thinkingText || plan.thinkingSummary,
+    durationMs: planRes.durationMs,
+  });
+
+  const scoutByBranchId = new Map<string, CouncilMember>();
+  const branchCollectedIds = new Map<string, string[]>();
+  const referencedWorkIdsByEvId = new Map<string, string[]>();
+  const round1Tasks: ParallelBatchTask[] = [];
+  const allowedProviders = new Set<ResearchProviderId>(ALL_RESEARCH_PROVIDERS);
+
+  validBranches.forEach((branch, idx) => {
+    const tb = topicBranches[idx];
+    tb.status = 'researching';
+    branchCollectedIds.set(tb.id, []);
+
+    const scoutAlloc = assignmentByAgent.get(tb.assignedScout);
+    const scoutModel = scoutAlloc?.model || planRes.usedModel;
+    const webQueries = (branch.searchQueries ?? [branch.topic]).slice(0, modeProfile.queriesPerTrack);
+    const academicQueries = (
+      branch.academicQueries && branch.academicQueries.length > 0
+        ? branch.academicQueries
+        : [branch.topic, ...(branch.subtopics ?? []).slice(0, 1)]
+    ).slice(0, modeProfile.academicQueriesPerTrack);
+
+    const created = deps.addPieceToCouncil(session, {
+      name: tb.assignedScout,
+      role: 'scout',
+      title: `${branch.topic.slice(0, 32)} Scout`,
+      brief: `Investigate "${branch.topic}" across ${modeProfile.scoutRounds} iterative rounds answering: ${(tb.researchQuestions ?? []).join(' | ')}. Anchor to thesis: "${plan.mainThesis}".`,
+      model: scoutModel,
+      modelRationale: scoutAlloc?.rationale,
+      parentAgent: 'coordinator',
+      channels: ['sources'],
+      addedBy: 'coordinator',
+      skipWake: true,
+    });
+    const scoutMember = created[0];
+    scoutMember.state = 'working';
+    scoutByBranchId.set(tb.id, scoutMember);
+
+    recordLiveActivity(session, {
+      agentName: 'coordinator',
+      role: 'coordinator',
+      model: coordinator?.model || planRes.usedModel,
+      kind: 'delegation',
+      status: 'done',
+      title: `Delegated "${branch.topic}" to ${scoutMember.name}`,
+      detail: `${webQueries.length} web + ${academicQueries.length} academic queries covering: ${(tb.researchQuestions ?? []).slice(0, 2).join(' · ')}`,
+      targetAgent: scoutMember.name,
+    });
+
+    appendConversation(scoutMember, {
+      role: 'assistant',
+      kind: 'thinking',
+      title: `Round 1/${modeProfile.scoutRounds} · Planning web + academic retrieval`,
+      model: scoutModel,
+      thinkingText: `Assigned by coordinator (${modeProfile.label} mode) using ${modelNameById.get(scoutModel) || scoutModel}.\nResearch Questions:\n${(tb.researchQuestions ?? []).map((q, qi) => `Q${qi + 1}: ${q}`).join('\n')}\nWeb Queries: ${webQueries.join('; ')}\nAcademic Queries (${academicEngines.join(', ')}): ${academicQueries.join('; ')}`,
+      text: `Launching Round 1/${modeProfile.scoutRounds}: ${webQueries.length} web + ${academicQueries.length} academic database queries for "${branch.topic}".`,
+    });
+
+    webQueries.forEach((q, qIdx) => {
+      const preferred =
+        branch.providerHint &&
+        allowedProviders.has(branch.providerHint as ResearchProviderId) &&
+        !isAcademicProvider(branch.providerHint)
+          ? (branch.providerHint as ResearchProviderId)
+          : undefined;
+      round1Tasks.push({
+        id: `${tb.id}-r1-w${qIdx + 1}`,
+        query: q,
+        branchId: tb.id,
+        assignedScout: scoutMember.name,
+        preferredProvider: preferred,
+        maxResults: modeProfile.maxResultsPerQuery,
+      });
+    });
+
+    academicQueries.forEach((aq, aIdx) => {
+      const engine = academicEngines[(idx + aIdx) % academicEngines.length];
+      round1Tasks.push({
+        id: `${tb.id}-r1-a${aIdx + 1}`,
+        query: aq,
+        branchId: tb.id,
+        assignedScout: scoutMember.name,
+        preferredProvider: engine,
+        maxResults: Math.min(6, modeProfile.maxResultsPerQuery),
+      });
+    });
+  });
+
+  const scoutMentions = topicBranches.map((tb) => `@${tb.assignedScout}`).join(' ');
+  if (scoutMentions) {
+    postBoardInternal(
+      session,
+      'coordinator',
+      `${scoutMentions} Dispatched Round 1/${modeProfile.scoutRounds} (${round1Tasks.length} parallel web + academic queries across [${[...activePool, ...academicEngines].join(', ')}]${vaultInjectedCount > 0 ? ` + ${vaultInjectedCount} Knowledge Vault passages` : ''}).`,
+      'main',
+      { skipWake: true },
+    );
+  }
+
+  return {
+    plan,
+    planRes,
+    validBranches,
+    polishedTitle,
+    topicBranches,
+    allocationPlan,
+    assignmentByAgent,
+    modelNameById,
+    plannedAuthorName,
+    plannedAuditorName,
+    useChapterAuthors,
+    chapterAuthorSpecList,
+    vaultInjectedCount,
+    scoutByBranchId,
+    branchCollectedIds,
+    referencedWorkIdsByEvId,
+    round1Tasks,
+  };
+}

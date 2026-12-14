@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<OfficeApp
+  xmlns="http://schemas.microsoft.com/office/appforoffice/1.1"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0"
+  xmlns:ov="http://schemas.microsoft.com/office/taskpaneappversionoverrides"
+  xsi:type="TaskPaneApp">
+  <Id>8e4b6c2a-91d4-4c7a-a92e-7b2f4d18c301</Id>
+  <Version>0.3.0.0</Version>
+  <ProviderName>Council Research Studio</ProviderName>
+  <DefaultLocale>en-US</DefaultLocale>
+  <DisplayName DefaultValue="Council Research Studio"/>
+  <Description DefaultValue="Insert live CSL citations, synchronize references, and audit selected paragraphs against Council NLI and statistical forensics."/>
+  <SupportUrl DefaultValue="http://127.0.0.1:3000/"/>
+  <AppDomains>
+    <AppDomain>http://127.0.0.1:3000</AppDomain>
+    <AppDomain>http://localhost:3000</AppDomain>
+  </AppDomains>
+  <Hosts>
+    <Host Name="Document"/>
+  </Hosts>
+  <DefaultSettings>
+    <SourceLocation DefaultValue="http://127.0.0.1:3000/word-addin/taskpane.html"/>
+  </DefaultSettings>
+  <Permissions>ReadWriteDocument</Permissions>
+  <VersionOverrides xmlns="http://schemas.microsoft.com/office/taskpaneappversionoverrides" xsi:type="VersionOverridesV1_0">
+    <Hosts>
+      <Host xsi:type="Document">
+        <DesktopFormFactor>
+          <ExtensionPoint xsi:type="PrimaryCommandSurface">
+            <OfficeTab id="TabHome">
+              <Group id="CouncilStudioGroup">
+                <Label resid="Council.GroupLabel"/>
+                <Control xsi:type="Button" id="Council.OpenTaskpaneButton">
+                  <Label resid="Council.ButtonLabel"/>
+                  <Supertip>
+                    <Title resid="Council.ButtonLabel"/>
+                    <Description resid="Council.ButtonTooltip"/>
+                  </Supertip>
+                  <Action xsi:type="ShowTaskpane">
+                    <TaskpaneId>CouncilWordTaskpane</TaskpaneId>
+                    <SourceLocation resid="Council.TaskpaneUrl"/>
+                  </Action>
+                </Control>
+              </Group>
+            </OfficeTab>
+          </ExtensionPoint>
+        </DesktopFormFactor>
+      </Host>
+    </Hosts>
+    <Resources>
+      <bt:Urls>
+        <bt:Url id="Council.TaskpaneUrl" DefaultValue="http://127.0.0.1:3000/word-addin/taskpane.html"/>
+      </bt:Urls>
+      <bt:ShortStrings>
+        <bt:String id="Council.GroupLabel" DefaultValue="Council"/>
+        <bt:String id="Council.ButtonLabel" DefaultValue="Council Studio"/>
+      </bt:ShortStrings>
+      <bt:LongStrings>
+        <bt:String id="Council.ButtonTooltip" DefaultValue="Open Council Research Studio to insert CSL citations, refresh references, and verify selected paragraphs."/>
+      </bt:LongStrings>
+    </Resources>
+  </VersionOverrides>
+</OfficeApp>

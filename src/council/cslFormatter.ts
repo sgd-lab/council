@@ -211,7 +211,7 @@ function getParsedAuthors(ev: EvidenceRecord): ParsedAuthorName[] {
   return [{ family: fallback, given: '', initials: '', initialsNoDots: '', isCorporate: true }];
 }
 
-function formatSingleInlineCitation(
+export function formatSingleInlineCitation(
   ev: EvidenceRecord,
   style: CslStyleId,
   refNum: number,
@@ -267,7 +267,7 @@ function formatSingleInlineCitation(
   }
 }
 
-function formatCitationGroup(
+export function formatCitationGroup(
   evList: Array<{ ev: EvidenceRecord; refNum: number }>,
   style: CslStyleId,
 ): string {

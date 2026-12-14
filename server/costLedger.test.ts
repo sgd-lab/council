@@ -188,3 +188,72 @@ test('costLedger persists per-session usage.json, aggregates buckets, and enforc
     checkSessionBudgetOrThrow(cid);
   });
 });
+
+test('costLedger tracks exact cumulative USD, tokens, and BudgetExceededError hard caps across 1,500 calls past 1,000-record truncation', async () => {
+  await withTempLedgerRoot(() => {
+    const cid = 'high-volume-1500-calls';
+    const totalCallsToRun = 1500;
+    const perCallPromptTokens = 400;
+    const perCallCompletionTokens = 100;
+    const expectedPerCallUsd = 0.002;
+    const expectedTotalUsd = totalCallsToRun * expectedPerCallUsd;
+    const hardCapUsd = 2.5;
+
+    setSessionBudgetCap(cid, hardCapUsd);
+
+    for (let i = 0; i < totalCallsToRun; i += 1) {
+      recordSessionLlmUsage({
+        councilId: cid,
+        provider: 'openai',
+        model: 'openai:gpt-4o',
+        agentName: i % 2 === 0 ? 'scout-1' : 'author-1',
+        stage: 'researching',
+        usage: {
+          promptTokens: perCallPromptTokens,
+          completionTokens: perCallCompletionTokens,
+          cachedTokens: 0,
+          totalTokens: perCallPromptTokens + perCallCompletionTokens,
+        },
+      });
+    }
+
+    const liveSummary = getSessionUsageSummary(cid);
+    assert.equal(liveSummary.totalCalls, totalCallsToRun);
+    assert.equal(liveSummary.promptTokens, totalCallsToRun * perCallPromptTokens);
+    assert.equal(liveSummary.completionTokens, totalCallsToRun * perCallCompletionTokens);
+    assert.equal(
+      liveSummary.totalTokens,
+      totalCallsToRun * (perCallPromptTokens + perCallCompletionTokens),
+    );
+    assert.ok(Math.abs(liveSummary.totalCostUsd - expectedTotalUsd) < 0.001);
+    assert.equal(liveSummary.budgetExceeded, true);
+    assert.equal(liveSummary.recentRecords.length, 50);
+
+    assert.throws(
+      () => checkSessionBudgetOrThrow(cid),
+      (err: unknown) =>
+        err instanceof BudgetExceededError &&
+        err.budgetCapUsd === hardCapUsd &&
+        Math.abs(err.totalCostUsd - expectedTotalUsd) < 0.001,
+    );
+
+    clearSessionUsageCache(cid);
+    const reloadedLedger = loadSessionUsageLedger(cid);
+    assert.equal(reloadedLedger.records.length, 1000);
+
+    const reloadedSummary = getSessionUsageSummary(cid);
+    assert.equal(reloadedSummary.totalCalls, totalCallsToRun);
+    assert.equal(reloadedSummary.promptTokens, totalCallsToRun * perCallPromptTokens);
+    assert.equal(reloadedSummary.completionTokens, totalCallsToRun * perCallCompletionTokens);
+    assert.ok(Math.abs(reloadedSummary.totalCostUsd - expectedTotalUsd) < 0.001);
+    assert.equal(reloadedSummary.budgetExceeded, true);
+
+    assert.throws(
+      () => checkSessionBudgetOrThrow(cid),
+      (err: unknown) =>
+        err instanceof BudgetExceededError &&
+        err.budgetCapUsd === hardCapUsd &&
+        Math.abs(err.totalCostUsd - expectedTotalUsd) < 0.001,
+    );
+  });
+});

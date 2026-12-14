@@ -1,0 +1,695 @@
+import type { EvidenceRecord } from '../../../src/council/types';
+import {
+  countMarkdownWords,
+  extractMarkdownHeadings,
+  validateSafeSlug,
+} from '../../../src/council/protocol';
+import { saveCouncilSession } from '../../workspaceStore';
+import { calibrateThinkingForMode } from '../../../src/council/researchMode';
+import {
+  formatVisualBlueprintsForPrompt,
+  recommendVisualBlueprints,
+  sanitizeVisualBlocksInMarkdown,
+} from '../../../src/council/visualIntelligence';
+import { buildVisualPlannerPrompt } from '../../../src/features/visuals/plannerPrompt';
+import {
+  assembleMonographMarkdown,
+  isAcademicProvider,
+  type DraftedChapterInput,
+} from '../../../src/council/academicGraph';
+import { formatStormCritiqueForSynthesis } from '../../../src/council/stormRoundtable';
+import {
+  classifyCitationStanceAcrossCorpus,
+  filterEvidenceByEpistemicPolicy,
+} from '../../epistemicEngine';
+import { saveReportRevisionSnapshot } from '../../revisionsDb';
+import { nowIso } from '../engineUtils';
+import { callWithBoundedContinuation } from '../modelGateway';
+import {
+  polishAndVerifyReportMarkdown,
+  splitMarkdownIntoSections,
+} from '../auditAndPolish';
+import { draftSpecialistChapter } from '../scoutExecution';
+import {
+  appendConversation,
+  postBoardInternal,
+  recordLiveActivity,
+  updateLiveActivity,
+} from '../narratorAndActivity';
+import type {
+  PipelineContext,
+  PlanningStageResult,
+  ScoutStageResult,
+  SynthesisStageResult,
+} from './types';
+
+export async function runSynthesisStage(
+  ctx: PipelineContext,
+  planned: PlanningStageResult,
+  scouted: ScoutStageResult,
+): Promise<SynthesisStageResult | null> {
+  const {
+    session,
+    userPrompt,
+    thinkingLevel,
+    researchMode,
+    modeProfile,
+    isFollowUp,
+    signal,
+    coordinator,
+    fastHelperModel,
+    metrics,
+    deps,
+    setStage,
+    handleStopped,
+  } = ctx;
+
+  const {
+    plan,
+    planRes,
+    validBranches,
+    polishedTitle,
+    topicBranches,
+    assignmentByAgent,
+    modelNameById,
+    plannedAuthorName,
+    plannedAuditorName,
+    useChapterAuthors,
+    chapterAuthorSpecList,
+    branchCollectedIds,
+  } = planned;
+
+  const { scoutBriefSections, scoutBriefByBranchId } = scouted;
+
+  const authorAlloc = assignmentByAgent.get(plannedAuthorName);
+  const auditorAlloc = assignmentByAgent.get(plannedAuditorName);
+
+  let leadAuthor = session.members.find((m) => m.role === 'author' && m.state !== 'killed');
+  if (!leadAuthor) {
+    leadAuthor = deps.addPieceToCouncil(session, {
+      name: plannedAuthorName,
+      role: 'author',
+      title: 'Chief Synthesis Author',
+      brief: `Compile all council evidence into the publication-grade Markdown report with source-grounded interactive charts and diagrams for "${session.title}".`,
+      model: authorAlloc?.model || planRes.usedModel,
+      modelRationale: authorAlloc?.rationale,
+      parentAgent: 'coordinator',
+      channels: ['drafting'],
+      addedBy: 'coordinator',
+      skipWake: true,
+    })[0];
+  } else if (authorAlloc) {
+    leadAuthor.model = authorAlloc.model;
+    leadAuthor.modelRationale = authorAlloc.rationale;
+    leadAuthor.parentAgent = leadAuthor.parentAgent || 'coordinator';
+  }
+
+  let auditorPiece = session.members.find((m) => m.role === 'auditor' && m.state !== 'killed');
+  if (!auditorPiece) {
+    auditorPiece = deps.addPieceToCouncil(session, {
+      name: plannedAuditorName,
+      role: 'auditor',
+      title: 'Citation Auditor',
+      brief: 'Adversarially verify inline [ev-*] citations against raw retrieved evidence snippets and full-page excerpts.',
+      model: auditorAlloc?.model || fastHelperModel,
+      modelRationale: auditorAlloc?.rationale,
+      parentAgent: 'coordinator',
+      channels: ['verification', 'drafting'],
+      addedBy: 'coordinator',
+      skipWake: true,
+    })[0];
+  } else if (auditorAlloc) {
+    auditorPiece.model = auditorAlloc.model;
+    auditorPiece.modelRationale = auditorAlloc.rationale;
+    auditorPiece.parentAgent = auditorPiece.parentAgent || 'coordinator';
+  }
+
+  const maxSynthesisSources = researchMode === 'deep' ? 40 : 28;
+  const activeEvidence = session.evidence.filter((e) => !e.isRetracted);
+  const vaultEvidence = activeEvidence.filter((e) => e.provider === 'vault_rag');
+  const academicEvidence = activeEvidence
+    .filter((e) => isAcademicProvider(e.provider) || Boolean(e.doi))
+    .sort((a, b) => (b.citationCount ?? 0) - (a.citationCount ?? 0));
+  const deepReadWeb = activeEvidence.filter(
+    (e) => e.provider !== 'vault_rag' && !isAcademicProvider(e.provider) && Boolean(e.fullTextExcerpt),
+  );
+  const otherWeb = activeEvidence.filter(
+    (e) => e.provider !== 'vault_rag' && !isAcademicProvider(e.provider) && !e.fullTextExcerpt,
+  );
+  const prioritizedMap = new Map<string, EvidenceRecord>();
+  for (const rec of [
+    ...vaultEvidence,
+    ...academicEvidence.slice(0, researchMode === 'deep' ? 18 : 10),
+    ...deepReadWeb.slice(-16),
+    ...otherWeb.slice(-10),
+  ]) {
+    prioritizedMap.set(rec.id, rec);
+    if (prioritizedMap.size >= maxSynthesisSources) break;
+  }
+  const synthesisEvidence = Array.from(prioritizedMap.values());
+
+  const formatEvidenceLedgerEntry = (ev: EvidenceRecord) => {
+    const deepPart = ev.fullTextExcerpt
+      ? `\nFull-Page Excerpt: ${ev.fullTextExcerpt.slice(0, 680)}`
+      : '';
+    const imgPart = ev.imageUrl
+      ? `\nVerified Source Image URL: ${ev.imageUrl} (Caption: ${ev.imageCaption || ev.title})`
+      : '';
+    const academicLine =
+      ev.doi || ev.authors?.length || typeof ev.citationCount === 'number'
+        ? `\nScholarly Metadata: ${ev.authors?.slice(0, 4).join(', ') || 'Authors listed'}${ev.publicationYear ? ` (${ev.publicationYear})` : ''}${ev.venue ? ` · ${ev.venue}` : ''}${typeof ev.citationCount === 'number' ? ` · ${ev.citationCount} citations` : ''}${ev.doi ? ` · DOI: ${ev.doi}` : ''}${ev.citationHop ? ` · Citation-Graph Hop ${ev.citationHop} (${ev.citationRelation ?? 'linked'})` : ''}`
+        : '';
+    const providerTag = ev.provider === 'vault_rag' ? 'KNOWLEDGE VAULT PRIMARY DOC' : ev.provider;
+    return `[${ev.id}] (${providerTag}${ev.publishedDate ? ` · ${ev.publishedDate}` : ''}) "${ev.title}" — ${ev.url}${academicLine}\nSnippet: ${ev.rawSnippet.slice(0, 380)}${deepPart}${imgPart}`;
+  };
+
+  const evidenceBlock = synthesisEvidence.map(formatEvidenceLedgerEntry).join('\n\n');
+
+  const branchesOutline = topicBranches
+    .map((b, idx) => {
+      const qLines =
+        b.researchQuestions && b.researchQuestions.length > 0
+          ? `\n   Research Questions: ${b.researchQuestions.map((q, qi) => `Q${qi + 1}: ${q}`).join(' | ')}`
+          : '';
+      return `${idx + 1}. ${b.topic}\n   Sub-topics: ${b.subtopics.join(' · ')}${qLines}`;
+    })
+    .join('\n');
+
+  const visualSchemaGuide = buildVisualPlannerPrompt();
+  const recommendedBlueprints = recommendVisualBlueprints({
+    prompt: userPrompt,
+    branches: topicBranches,
+    evidence: synthesisEvidence,
+    mode: researchMode,
+  });
+  const visualBlueprintsGuide = formatVisualBlueprintsForPrompt(recommendedBlueprints);
+  const stormCritiqueBrief = formatStormCritiqueForSynthesis(session.stormRoundtable);
+  const scoutBriefsBlock =
+    scoutBriefSections.length > 0 || stormCritiqueBrief
+      ? `\n\nSpecialist Scout Analytical Briefs (synthesize and reconcile these track memos):\n${[...scoutBriefSections, stormCritiqueBrief].filter(Boolean).join('\n\n')}`
+      : '';
+
+  const targetRangeLabel = `${modeProfile.targetWordsMin.toLocaleString()}–${modeProfile.targetWordsMax.toLocaleString()} words`;
+  const chapterTargetLabel = `${modeProfile.chapterTargetWordsMin.toLocaleString()}–${modeProfile.chapterTargetWordsMax.toLocaleString()} words each`;
+  const synthThinking = calibrateThinkingForMode(researchMode, thinkingLevel, 'synthesize');
+  const chapterThinking = calibrateThinkingForMode(researchMode, thinkingLevel, 'chapter');
+
+  const draftedChapters: DraftedChapterInput[] = [];
+  const chapterSummariesForEditor: string[] = [];
+  let anyChapterTruncated = false;
+
+  if (useChapterAuthors && chapterAuthorSpecList.length >= 2) {
+    setStage(
+      'synthesizing',
+      `Verified ${session.evidence.length} sources (${metrics.academicPapersIndexed} academic papers · ${metrics.totalDeepPagesRead} pages read). Spawning ${chapterAuthorSpecList.length} specialist chapter authors in parallel...`,
+    );
+
+    if (coordinator) {
+      appendConversation(coordinator, {
+        role: 'assistant',
+        kind: 'dispatch',
+        title: `Dispatched ${chapterAuthorSpecList.length} parallel specialist chapter authors`,
+        model: coordinator.model,
+        text: `Assigned dedicated chapter authors (${chapterAuthorSpecList.map((c) => c.name).join(', ')}) to draft ${chapterTargetLabel} chapters in parallel before ${leadAuthor.name} assembles the final monograph.`,
+      });
+    }
+
+    const chapterEvidenceById = new Map(session.evidence.map((e) => [e.id, e]));
+    const chapterResults = await Promise.all(
+      validBranches.map(async (branch, idx) => {
+        const tb = topicBranches[idx];
+        const spec = chapterAuthorSpecList[idx];
+        if (!spec || signal.aborted) return null;
+
+        const chAlloc = assignmentByAgent.get(spec.name);
+        const chapterPiece = deps.addPieceToCouncil(session, {
+          name: spec.name,
+          role: 'author',
+          title: spec.title,
+          brief: `Draft Chapter ${String(idx + 2).padStart(2, '0')} ("${branch.topic}") answering all ${tb.researchQuestions?.length ?? 0} assigned research questions with empirical citations, Markdown tables, and grounded visuals.`,
+          model: chAlloc?.model || leadAuthor.model || planRes.usedModel,
+          modelRationale: chAlloc?.rationale,
+          parentAgent: 'coordinator',
+          channels: ['drafting'],
+          addedBy: 'coordinator',
+          skipWake: true,
+        })[0];
+
+        chapterPiece.state = 'working';
+        const branchIds = branchCollectedIds.get(tb.id) ?? [];
+        const branchEvMap = new Map<string, EvidenceRecord>();
+        for (const rec of vaultEvidence) branchEvMap.set(rec.id, rec);
+        for (const id of branchIds) {
+          const rec = chapterEvidenceById.get(id);
+          if (rec && !rec.isRetracted) branchEvMap.set(rec.id, rec);
+        }
+        if (branchEvMap.size < 6) {
+          for (const rec of synthesisEvidence) {
+            branchEvMap.set(rec.id, rec);
+            if (branchEvMap.size >= 14) break;
+          }
+        }
+        const chapterEvidence = Array.from(branchEvMap.values());
+        const assignedBlueprint =
+          recommendedBlueprints.length > idx + 1
+            ? recommendedBlueprints[idx + 1]
+            : idx === 0 && recommendedBlueprints.length === 1
+              ? recommendedBlueprints[0]
+              : undefined;
+
+        appendConversation(chapterPiece, {
+          role: 'user',
+          kind: 'dispatch',
+          title: `Assigned Chapter ${String(idx + 2).padStart(2, '0')}: ${branch.topic}`,
+          parentAgent: 'coordinator',
+          model: chapterPiece.model,
+          text: `Draft ${modeProfile.chapterTargetWordsMin}–${modeProfile.chapterTargetWordsMax} words covering ${tb.researchQuestions?.length ?? branch.subtopics.length} research questions using ${chapterEvidence.length} curated sources${assignedBlueprint ? ` + 1 ${assignedBlueprint.engine} visual` : ''}.`,
+        });
+
+        const chapterDraft = await draftSpecialistChapter({
+          chapterNumber: idx + 1,
+          authorMember: chapterPiece,
+          branchTitle: branch.topic,
+          subtopics: branch.subtopics,
+          researchQuestions: tb.researchQuestions ?? branch.subtopics,
+          mainThesis: plan.mainThesis,
+          reportTitle: polishedTitle,
+          scoutBriefMarkdown: scoutBriefByBranchId.get(tb.id) ?? '',
+          evidence: chapterEvidence,
+          visualBlueprintPrompt: assignedBlueprint
+            ? formatVisualBlueprintsForPrompt([assignedBlueprint])
+            : undefined,
+          visualSchemaGuide,
+          targetWordsMin: modeProfile.chapterTargetWordsMin,
+          targetWordsMax: modeProfile.chapterTargetWordsMax,
+          thinkingLevel: chapterThinking,
+          signal,
+        });
+
+        chapterPiece.state = 'waiting';
+        if (!chapterDraft || !chapterDraft.markdown || chapterDraft.markdown.length < 180) {
+          appendConversation(chapterPiece, {
+            role: 'assistant',
+            kind: 'processing',
+            title: 'Chapter draft deferred to Chief Editor',
+            model: chapterPiece.model,
+            text: `Could not complete standalone chapter for "${branch.topic}"; Chief Editor will synthesize directly from scout dossier.`,
+          });
+          return null;
+        }
+
+        const chapterWords = countMarkdownWords(chapterDraft.markdown);
+        if (chapterDraft.thinkingText) {
+          appendConversation(chapterPiece, {
+            role: 'assistant',
+            kind: 'thinking',
+            title: `Structured Chapter ${String(idx + 2).padStart(2, '0')} (${chapterWords.toLocaleString()} words)`,
+            model: chapterDraft.usedModel,
+            durationMs: chapterDraft.durationMs,
+            thinkingText: chapterDraft.thinkingText,
+            text: `Drafted "${branch.topic}" (${chapterWords.toLocaleString()} words) anchored to ${chapterEvidence.length} track sources.`,
+          });
+        }
+        appendConversation(chapterPiece, {
+          role: 'assistant',
+          kind: 'handoff',
+          title: `Submitted Chapter ${String(idx + 2).padStart(2, '0')} to ${leadAuthor.name}`,
+          model: chapterDraft.usedModel,
+          durationMs: chapterDraft.durationMs,
+          handoffTarget: leadAuthor.name,
+          handoffArtifactTitle: `Ch.${String(idx + 2).padStart(2, '0')}: ${branch.topic} (${chapterWords.toLocaleString()} words)`,
+          handoffReportMarkdown: chapterDraft.markdown.slice(0, 1400),
+          text: `Delivered ${chapterWords.toLocaleString()}-word chapter manuscript to ${leadAuthor.name} for monograph assembly.`,
+        });
+        postBoardInternal(
+          session,
+          chapterPiece.name,
+          `@${leadAuthor.name} [done] Completed Chapter ${String(idx + 2).padStart(2, '0')} "${branch.topic}" (${chapterWords.toLocaleString()} words).`,
+          'drafting',
+          { skipWake: true },
+        );
+        recordLiveActivity(session, {
+          agentName: chapterPiece.name,
+          role: 'author',
+          model: chapterDraft.usedModel,
+          kind: 'handoff_report',
+          status: 'done',
+          title: `Submitted Chapter ${String(idx + 2).padStart(2, '0')} "${branch.topic}" to coordinator`,
+          detail: `Drafted ${chapterWords.toLocaleString()} words anchored to ${chapterEvidence.length} primary sources.`,
+          thoughtText: chapterDraft.thinkingText,
+          targetAgent: 'coordinator',
+          sectionSlug: validateSafeSlug(branch.topic) ?? `chapter-${idx + 2}`,
+          wordCount: chapterWords,
+          citationCount: chapterEvidence.length,
+          durationMs: chapterDraft.durationMs,
+        });
+
+        return {
+          chapterNumber: idx + 1,
+          topic: branch.topic,
+          authorName: chapterPiece.name,
+          markdown: chapterDraft.markdown,
+          wordCount: chapterWords,
+          truncated: Boolean(chapterDraft.truncated),
+        };
+      }),
+    );
+
+    for (const ch of chapterResults) {
+      if (!ch) continue;
+      if (ch.truncated) anyChapterTruncated = true;
+      metrics.chaptersDrafted += 1;
+      draftedChapters.push({
+        chapterNumber: ch.chapterNumber,
+        topic: ch.topic,
+        authorName: ch.authorName,
+        markdown: ch.markdown,
+      });
+      const headingsInCh = extractMarkdownHeadings(ch.markdown)
+        .slice(0, 6)
+        .map((h) => h.text)
+        .join(' · ');
+      const citedInCh = Array.from(
+        new Set((ch.markdown.match(/\[(ev-\d+)\]/g) ?? []).map((m) => m.slice(1, -1))),
+      );
+      chapterSummariesForEditor.push(
+        `Chapter ${String(ch.chapterNumber + 1).padStart(2, '0')} — ${ch.topic} (${ch.wordCount.toLocaleString()} words | Subsections: ${headingsInCh || 'Deep analysis'} | Cited: ${citedInCh.slice(0, 14).map((id) => `[${id}]`).join(', ')})\nExcerpt: ${ch.markdown.slice(0, 520).replace(/\n+/g, ' ')}`,
+      );
+    }
+    saveCouncilSession(session);
+  }
+
+  if (signal.aborted) {
+    handleStopped();
+    return null;
+  }
+
+  leadAuthor.state = 'working';
+  const assembleFromChapters = draftedChapters.length >= 2;
+  const totalDraftedChapterWords = draftedChapters.reduce(
+    (sum, ch) => sum + countMarkdownWords(ch.markdown),
+    0,
+  );
+
+  appendConversation(leadAuthor, {
+    role: 'user',
+    kind: 'dispatch',
+    title: assembleFromChapters
+      ? `Received ${draftedChapters.length} specialist chapters (${totalDraftedChapterWords.toLocaleString()} words)`
+      : 'Received evidence dossiers from coordinator',
+    parentAgent: 'coordinator',
+    model: leadAuthor.model,
+    text: assembleFromChapters
+      ? `Write Executive Summary & Synthesis Matrix, Counter-Evidence & Risks, Strategic Recommendations, and Grounded Reference Ledger to assemble "${polishedTitle}" around ${draftedChapters.length} completed chapters (${session.evidence.length} sources · ${metrics.academicPapersIndexed} papers).`
+      : `Synthesize ${session.evidence.length} verified sources (${metrics.academicPapersIndexed} academic papers · ${metrics.totalDeepPagesRead} full pages read) across ${topicBranches.length} tracks into "${polishedTitle}" with grounded visuals and inline [ev-*] citations.`,
+  });
+  setStage(
+    'synthesizing',
+    assembleFromChapters
+      ? `Drafted ${draftedChapters.length} specialist chapters (${totalDraftedChapterWords.toLocaleString()} words). ${leadAuthor.name} (${modelNameById.get(leadAuthor.model) || leadAuthor.model}) assembling executive synthesis & reference ledger...`
+      : `Verified ${session.evidence.length} sources (${metrics.academicPapersIndexed} papers · ${metrics.totalDeepPagesRead} pages read). ${leadAuthor.name} (${modelNameById.get(leadAuthor.model) || leadAuthor.model}) synthesizing report...`,
+  );
+  const synthAct = recordLiveActivity(session, {
+    agentName: 'coordinator',
+    role: 'coordinator',
+    model: leadAuthor.model || planRes.usedModel,
+    kind: 'synthesis',
+    status: 'running',
+    title: assembleFromChapters
+      ? `Integrating ${draftedChapters.length} specialist chapters into "${polishedTitle}"`
+      : `Synthesizing ${session.evidence.length} grounded sources into "${polishedTitle}"`,
+    citationCount: session.evidence.length,
+  });
+
+  let reportRes: Awaited<ReturnType<typeof callWithBoundedContinuation>>;
+  let rawReport: string;
+
+  if (assembleFromChapters) {
+    const execVisualBlueprint =
+      recommendedBlueprints.length > 0
+        ? formatVisualBlueprintsForPrompt([recommendedBlueprints[0]])
+        : '';
+    const allChapterCitedIds = Array.from(
+      new Set(
+        draftedChapters.flatMap((c) =>
+          (c.markdown.match(/\[(ev-\d+)\]/g) ?? []).map((m) => m.slice(1, -1)),
+        ),
+      ),
+    );
+    const ledgerIdsNeeded = Array.from(
+      new Set([...allChapterCitedIds, ...synthesisEvidence.map((e) => e.id)]),
+    );
+    const fullLedgerMap = new Map(session.evidence.map((e) => [e.id, e]));
+    const referenceLedgerHints = ledgerIdsNeeded
+      .map((id) => fullLedgerMap.get(id))
+      .filter((e): e is EvidenceRecord => e !== undefined && !e.isRetracted)
+      .map((ev) => {
+        const auth = ev.authors?.length ? `${ev.authors.slice(0, 3).join(', ')}` : '';
+        const yr = ev.publicationYear ? ` (${ev.publicationYear})` : ev.publishedDate ? ` (${ev.publishedDate})` : '';
+        const doiStr = ev.doi ? ` · DOI: https://doi.org/${ev.doi}` : '';
+        return `- [${ev.id}] ${auth ? `${auth}${yr} — ` : ''}"${ev.title}"${ev.venue ? ` · *${ev.venue}*` : ''}${doiStr} — ${ev.url}`;
+      })
+      .join('\n');
+
+    reportRes = await callWithBoundedContinuation({
+      model: leadAuthor.model || planRes.usedModel,
+      thinkingLevel: synthThinking,
+      maxOutputTokens: modeProfile.maxOutputTokens,
+      signal,
+      isSubAgent: true,
+      systemInstruction: `You are the Chief Editor of an institutional scientific research monograph ("${polishedTitle}").
+Your ${draftedChapters.length} specialist chapter authors have ALREADY drafted Chapters 02–${String(draftedChapters.length + 1).padStart(2, '0')} (${totalDraftedChapterWords.toLocaleString()} words). DO NOT rewrite those chapters.
+Your job is to output TWO crisp editorial sections separated by the exact line \`===CLOSING_SECTIONS===\`:
+
+PART 1 (BEFORE \`===CLOSING_SECTIONS===\`) — Executive Opening (target 650–950 words, Nature / Brookings / McKinsey / IEEE editorial standard):
+1. Start with \`# ${polishedTitle}\` followed immediately by a crisp \`> [!IMPORTANT]\` Key Quantitative Takeaways callout box summarizing the central thesis and top 3–4 retrieved figures with \`[ev-N]\` citations.
+2. Write \`## 01. Executive Summary & Synthesis Matrix\`:
+   - Synthesize decisive empirical findings, explicit **Evidence Reconciliation** where studies diverge (never smooth over contradictions), clean KaTeX equations (block \`$$...$$\` on own lines using standard \`\\mathrm{...}\`, inline \`$...$\`), and cross-track interactions with \`[ev-N]\` citations.
+   - BANNED: "In conclusion", "delve into", "it is worth noting", "tapestry", "landscape", duplicate headings, or leaked agent chatter.
+   - Include a rich **Executive Cross-Track Comparison Table** (GitHub-Flavored Markdown) comparing every track/region/method side by side with concrete numbers and citations.
+   - ${execVisualBlueprint ? 'Include **1 executive-level `council-visual` JSON block** following the Executive Visual Blueprint below (NEVER emit `mermaid`).' : 'Keep prose crisp and quantitative.'}
+
+Then output a single line containing ONLY:
+===CLOSING_SECTIONS===
+
+PART 2 (AFTER \`===CLOSING_SECTIONS===\`) — Closing Synthesis & Reference Ledger (target 700–1,000 words):
+1. \`## Counter-Evidence, Methodological Limits & Structural Risks\`: Explicitly reconcile conflicting peer-reviewed studies, statistical/physical failure modes, citation-graph caveats, and what assumptions break first (cite \`[ev-N]\`).
+2. \`## Decision-Ready Strategic Recommendations\`: Concrete horizon-segmented recommendations (Near-term, Medium-term, Long-term) with measurable quantitative triggers and citations.
+3. \`## Grounded Reference Ledger\`: Clean scholarly bibliography listing every cited \`[ev-N]\` with authors, year, venue, DOI link (when available), and source URL matching ONLY the verified ledger below.
+Output ONLY clean Markdown (never wrap your entire response in a \`\`\`markdown fence).
+${execVisualBlueprint ? visualSchemaGuide : ''}`,
+      contents: `Report Title: ${polishedTitle}
+User Request: ${userPrompt}
+Main Thesis Anchor: ${plan.mainThesis}
+
+Completed Specialist Chapters Already Assembled (${draftedChapters.length} chapters · ${totalDraftedChapterWords.toLocaleString()} words):
+${chapterSummariesForEditor.join('\n\n')}
+
+Scout Track Briefs:
+${scoutBriefsBlock || '(Included in chapters above)'}
+${execVisualBlueprint ? `\nExecutive Visual Blueprint:\n${execVisualBlueprint}` : ''}
+
+Top Evidence Ledger for Executive Synthesis (cite inline as [ev-N]):
+${evidenceBlock}
+
+Complete Verified Reference Entries for ## Grounded Reference Ledger:
+${referenceLedgerHints}`,
+    });
+
+    if (signal.aborted) {
+      handleStopped();
+      return null;
+    }
+
+    const cleanedFraming = reportRes.text
+      .replace(/^```(?:markdown|md)?\s*\n/i, '')
+      .replace(/\n```\s*$/i, '')
+      .trim();
+
+    let executiveSectionMarkdown = cleanedFraming;
+    let closingSectionMarkdown = '';
+    const markerIdx = cleanedFraming.indexOf('===CLOSING_SECTIONS===');
+    if (markerIdx !== -1) {
+      executiveSectionMarkdown = cleanedFraming.slice(0, markerIdx).trim();
+      closingSectionMarkdown = cleanedFraming
+        .slice(markerIdx + '===CLOSING_SECTIONS==='.length)
+        .trim();
+    } else {
+      const counterIdx = cleanedFraming.search(/^##\s+(?:\d+\.\s+)?Counter-Evidence/im);
+      if (counterIdx !== -1) {
+        executiveSectionMarkdown = cleanedFraming.slice(0, counterIdx).trim();
+        closingSectionMarkdown = cleanedFraming.slice(counterIdx).trim();
+      }
+    }
+
+    rawReport = assembleMonographMarkdown({
+      title: polishedTitle,
+      mainThesis: plan.mainThesis,
+      executiveSectionMarkdown,
+      chapters: draftedChapters,
+      closingSectionMarkdown,
+    });
+  } else {
+    const synthPrompt =
+      isFollowUp && session.report.markdown
+        ? `Update and deepen the existing Markdown report (${modeProfile.label} mode · target ${targetRangeLabel}) based on the user's follow-up instruction while preserving the central thesis, existing verified evidence, and structured visual blocks.\n\nUser Follow-Up Instruction: ${userPrompt}\n\nMain Thesis Anchor: ${plan.mainThesis}\n\nNew/Updated Research Tracks & Questions:\n${branchesOutline}${scoutBriefsBlock}${visualBlueprintsGuide ? `\n\n${visualBlueprintsGuide}` : ''}\n\nExisting Report Markdown:\n${session.report.markdown}\n\nAll Indexed Evidence Ledger (cite inline strictly as [ev-N]):\n${evidenceBlock || '(No external evidence returned)'}`
+        : `Write a sharp, institutional Markdown research report (**${modeProfile.label} mode · target length: ${targetRangeLabel}**) synthesizing ALL explored tracks, sub-topics, and explicit Research Questions without losing sight of the central thesis.\n\nReport Title: ${polishedTitle}\nUser Request: ${userPrompt}\nMain Thesis Anchor: ${plan.mainThesis}\n\nExplored Research Tracks, Sub-Topics & Research Questions:\n${branchesOutline}${scoutBriefsBlock}${visualBlueprintsGuide ? `\n\n${visualBlueprintsGuide}` : ''}\n\nAll Indexed Evidence Ledger (${synthesisEvidence.length} sources — cite inline strictly as [ev-N]):\n${evidenceBlock || '(No external evidence returned)'}`;
+
+    reportRes = await callWithBoundedContinuation({
+      model: leadAuthor.model || planRes.usedModel,
+      thinkingLevel: synthThinking,
+      maxOutputTokens: modeProfile.maxOutputTokens,
+      signal,
+      isSubAgent: true,
+      systemInstruction: `You are the Chief Research Analyst of an institutional Swiss research lab writing a flagship, publication-grade Markdown intelligence dossier (${modeProfile.label} mode · target **${targetRangeLabel}**, Nature / Brookings / McKinsey / IEEE rigor).
+Mandatory depth, structure & analytical rigor:
+1. Begin with a crisp H1 title (# ${polishedTitle}) followed immediately by a \`> [!IMPORTANT]\` Key Quantitative Takeaways callout box summarizing the central thesis and top 3–4 retrieved figures with inline \`[ev-N]\` citations.
+2. **## 01. Executive Summary & Synthesis Matrix**: Distill highest-signal empirical findings with concrete numbers, dates, and contrasts, plus a compact Executive Comparison Table with aligned columns, explicit units, years, and \`[ev-N]\` citations.
+3. **Dedicated Deep-Dive Numbered H2 Sections (## 02., ## 03., ...)** — ONE full analytical chapter per explored track (**${chapterTargetLabel}**):
+   - Break each chapter into structured H3 sub-analyses with logical transitions (no duplicate headings, no raw agent chatter), answering EVERY Research Question with primary empirical metrics, peer-reviewed findings (authors, years, citation counts, DOIs), and explicit **Evidence Reconciliation / Contradictions** whenever sources disagree.
+   - For math and chemistry equations: ALWAYS put display equations on their own block lines wrapped in \`$$...$$\` using clean standard KaTeX LaTeX (e.g., \`$$\\mathrm{Li_2S + H_2O \\rightarrow 2\\,LiOH + H_2S\\uparrow}$$\`; prefer \`\\mathrm{...}\` over \`\\ce{...}\`, NEVER put unescaped \`$\` or Markdown bold inside math), and inline math in \`$...$\`.
+   - Include at least **${researchMode === 'fast' ? '1' : '2'} aligned GitHub-Flavored Markdown comparison table${researchMode === 'fast' ? '' : 's'}** with explicit units and years.
+4. **High-Craft Grounded Multi-Engine Visuals (Follow Tailored Visual Blueprints)**:
+   - Follow the Tailored Visual Blueprints below to emit ${modeProfile.visualCountMax === 1 ? '1 high-impact' : `1 to ${modeProfile.visualCountMax} complementary`} \`\`\`council-visual JSON spec(s) (\`echarts\` / \`reactflow\` / \`markmap\`) populated strictly with retrieved numbers (NEVER emit \`\`\`mermaid, NEVER fabricate dummy data).
+   - Optionally include 1 \`council-figure\` ONLY if a \`Verified Source Image URL\` is in the ledger.
+5. **Counter-Evidence, Caveats & Structural Risks**: Explicitly reconcile where primary sources diverge, methodological limits, policy/supply-chain failure modes, and what assumptions break first.
+6. **Decision-Ready Strategic Recommendations**: Concrete actions segmented by horizon with clear quantitative triggers.
+7. **Inline Citations & Reference Ledger**: Cite verifiable facts inline using exact bracketed IDs like [ev-1], [ev-2] matching ONLY the provided Evidence Ledger. Never fabricate IDs, URLs, or numbers. End with \`## Grounded Reference Ledger\` listing every cited [ev-N].
+8. BANNED PHRASING: Never use "In conclusion", "delve into", "it is worth noting", "tapestry", "landscape", or raw agent chatter. Output ONLY clean Markdown.
+${visualSchemaGuide}`,
+      contents: synthPrompt,
+    });
+
+    if (signal.aborted) {
+      handleStopped();
+      return null;
+    }
+
+    rawReport = reportRes.text
+      .replace(/^```(?:markdown|md)?\s*\n/i, '')
+      .replace(/\n```\s*$/i, '')
+      .trim();
+  }
+
+  const validEvidenceIds = new Set(session.evidence.map((e) => e.id));
+  const allowedImageUrls = new Set(
+    session.evidence.map((e) => e.imageUrl).filter((u): u is string => Boolean(u)),
+  );
+  const sanitized = sanitizeVisualBlocksInMarkdown(rawReport, validEvidenceIds, allowedImageUrls);
+  const cleanedReport = polishAndVerifyReportMarkdown(sanitized.markdown, session.evidence.length);
+
+  leadAuthor.state = 'waiting';
+  const totalInteractiveVisuals =
+    sanitized.keptVisuals + sanitized.keptCharts + sanitized.keptDiagrams;
+  const wordCountCompiled = countMarkdownWords(cleanedReport);
+
+  const reportTruncated = Boolean(reportRes.truncated || anyChapterTruncated);
+  const buildTruncationWarning = () =>
+    `Output reached model token limit (${reportRes.finishReason || 'MAX_TOKENS'}) even after ${reportRes.continuationsUsed} automatic continuation pass${reportRes.continuationsUsed === 1 ? '' : 'es'}; review the end of the manuscript for completeness.`;
+
+  const extractedH1 = cleanedReport.match(/^#\s+(.+)$/m)?.[1]?.trim();
+  const finalTitle = (extractedH1 || polishedTitle || session.title).slice(0, 120);
+  session.title = finalTitle;
+  session.report = {
+    title: finalTitle,
+    markdown: cleanedReport,
+    updatedAt: nowIso(),
+    revision: (session.report?.revision ?? 0) + 1,
+    wordCount: wordCountCompiled,
+    editedByUser: false,
+    ...(reportTruncated
+      ? { truncated: true, truncationWarning: buildTruncationWarning() }
+      : {}),
+  };
+  try {
+    const epistemicFiltered = filterEvidenceByEpistemicPolicy(
+      session.evidence,
+      Boolean(session.blockTier4Sources),
+    );
+    session.evidence = classifyCitationStanceAcrossCorpus(epistemicFiltered.all);
+    saveReportRevisionSnapshot({
+      councilId: session.id,
+      revision: session.report.revision,
+      markdown: cleanedReport,
+      label: `Synthesis Complete (rev ${session.report.revision})`,
+      author: leadAuthor.name,
+      summary: `${wordCountCompiled.toLocaleString()} words synthesized from ${session.evidence.length} sources`,
+    });
+  } catch {}
+
+  const parsedSections = splitMarkdownIntoSections(cleanedReport, leadAuthor.name);
+  if (parsedSections.length > 0) {
+    session.sections = parsedSections;
+    leadAuthor.ownedSections = parsedSections.map((s) => s.slug);
+  }
+
+  const citedIds = Array.from(
+    new Set((cleanedReport.match(/\[(ev-\d+)\]/g) ?? []).map((m) => m.slice(1, -1))),
+  );
+
+  if (reportRes.thinkingText) {
+    appendConversation(leadAuthor, {
+      role: 'assistant',
+      kind: 'thinking',
+      title: 'Structured report & grounded visual design',
+      model: reportRes.usedModel,
+      durationMs: reportRes.durationMs,
+      thinkingText: reportRes.thinkingText,
+      text: `Planned ${parsedSections.length} sections and ${totalInteractiveVisuals} interactive data visuals anchored to ${citedIds.length} distinct inline citations.`,
+    });
+  }
+  appendConversation(leadAuthor, {
+    role: 'assistant',
+    kind: 'processing',
+    title: 'Sanitized visual specs & locked sections',
+    model: reportRes.usedModel,
+    durationMs: reportRes.durationMs,
+    text: `Compiled ${wordCountCompiled.toLocaleString()} words across ${parsedSections.length} sections (${totalInteractiveVisuals} grounded interactive visuals, ${sanitized.keptFigures} source figure${sanitized.droppedBlocks > 0 ? `; stripped ${sanitized.droppedBlocks} ungrounded block(s)` : ''}).`,
+  });
+  appendConversation(leadAuthor, {
+    role: 'assistant',
+    kind: 'handoff',
+    title: `Submitted manuscript to ${auditorPiece.name} & coordinator`,
+    model: reportRes.usedModel,
+    handoffTarget: auditorPiece.name,
+    handoffArtifactTitle: `${finalTitle} (${wordCountCompiled.toLocaleString()} words)`,
+    handoffReportMarkdown: parsedSections
+      .slice(0, 6)
+      .map((s) => `- **${s.title}** (${s.wordCount}w · ${s.evidenceIds.map((id) => `[${id}]`).join(' ')})`)
+      .join('\n'),
+    text: `Handed off ${wordCountCompiled.toLocaleString()}-word manuscript with ${citedIds.length} inline citations to ${auditorPiece.name} for adversarial verification.`,
+  });
+
+  postBoardInternal(
+    session,
+    leadAuthor.name,
+    `@${auditorPiece.name} [done] Compiled full Markdown report "${finalTitle}" (${session.report.wordCount} words, ${citedIds.length} inline citations, ${totalInteractiveVisuals} interactive visuals). Ready for adversarial audit.`,
+    'drafting',
+    { skipWake: true },
+  );
+  updateLiveActivity(session, synthAct.id, {
+    status: 'done',
+    model: reportRes.usedModel,
+    title: `Synthesized "${finalTitle}" (${wordCountCompiled.toLocaleString()} words)`,
+    detail: `Integrated ${parsedSections.length} structured sections, ${citedIds.length} inline citations, and ${totalInteractiveVisuals} grounded visuals.`,
+    thoughtText: reportRes.thinkingText,
+    wordCount: wordCountCompiled,
+    citationCount: citedIds.length,
+    durationMs: reportRes.durationMs,
+  });
+
+  return {
+    leadAuthor,
+    auditorPiece,
+    finalTitle,
+    cleanedReport,
+    citedIds,
+    reportRes,
+    sanitized,
+    totalInteractiveVisuals,
+    reportTruncated,
+    validEvidenceIds,
+    allowedImageUrls,
+    buildTruncationWarning,
+  };
+}

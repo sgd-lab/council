@@ -13,13 +13,24 @@ import type {
   NarratorView,
 } from '../src/council/types';
 import { countMarkdownWords, normalizeThinkingLevel, validateSafeSlug } from '../src/council/protocol';
-import { buildOrMigrateAiGridSeedCouncil } from './fixtures/aiGridSeed';
 
-const WORKSPACES_ROOT = path.resolve(process.cwd(), '.council-workspaces');
-const DEFAULT_PREFS_PATH = path.join(WORKSPACES_ROOT, 'default_prefs.md');
+const DEFAULT_WORKSPACES_ROOT = path.resolve(process.cwd(), '.council-workspaces');
+let customWorkspacesRootForTests: string | null = null;
+
+export function setWorkspacesRootForTests(dirPath: string | null): void {
+  customWorkspacesRootForTests = dirPath ? path.resolve(dirPath) : null;
+}
+
+export function getWorkspacesRoot(): string {
+  return customWorkspacesRootForTests ?? DEFAULT_WORKSPACES_ROOT;
+}
+
+function getDefaultPrefsPath(): string {
+  return path.join(getWorkspacesRoot(), 'default_prefs.md');
+}
 
 export function ensureRootDir(): void {
-  fs.mkdirSync(WORKSPACES_ROOT, { recursive: true });
+  fs.mkdirSync(getWorkspacesRoot(), { recursive: true });
 }
 
 export function resolveSafeChildPath(baseDir: string, ...segments: string[]): string {
@@ -70,19 +81,20 @@ export function getCouncilDir(councilId: string): string {
   if (!safeId) {
     throw new Error(`Invalid council id: ${councilId}`);
   }
-  return resolveSafeChildPath(WORKSPACES_ROOT, safeId);
+  return resolveSafeChildPath(getWorkspacesRoot(), safeId);
 }
 
 export function saveDefaultPrefs(prefs: string[]): void {
   ensureRootDir();
   const body = prefs.map((line) => `- ${line}`).join('\n') + (prefs.length ? '\n' : '');
-  atomicWriteFile(DEFAULT_PREFS_PATH, body);
+  atomicWriteFile(getDefaultPrefsPath(), body);
 }
 
 export function loadDefaultPrefs(): string[] {
-  if (!fs.existsSync(DEFAULT_PREFS_PATH)) return [];
+  const prefsPath = getDefaultPrefsPath();
+  if (!fs.existsSync(prefsPath)) return [];
   return fs
-    .readFileSync(DEFAULT_PREFS_PATH, 'utf8')
+    .readFileSync(prefsPath, 'utf8')
     .split('\n')
     .map((line) => line.replace(/^-\s*/, '').trim())
     .filter(Boolean);
@@ -372,7 +384,7 @@ export function loadCouncilSession(councilId: string): CouncilSession | null {
 
 export function listCouncilSummaries(): CouncilSummary[] {
   ensureRootDir();
-  const entries = fs.readdirSync(WORKSPACES_ROOT, { withFileTypes: true });
+  const entries = fs.readdirSync(getWorkspacesRoot(), { withFileTypes: true });
   const summaries: CouncilSummary[] = [];
 
   for (const entry of entries) {
@@ -403,10 +415,8 @@ export function deleteCouncilWorkspace(councilId: string): boolean {
   fs.rmSync(dir, { recursive: true, force: true });
   return true;
 }
-export function ensureSeedCouncil(): CouncilSession {
-  return buildOrMigrateAiGridSeedCouncil({
-    loadCouncilSession,
-    saveCouncilSession,
-    loadDefaultPrefs,
-  });
+
+export function ensureSeedCouncil(): CouncilSession | null {
+  ensureRootDir();
+  return null;
 }

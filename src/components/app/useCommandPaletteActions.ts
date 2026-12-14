@@ -1,0 +1,402 @@
+import { useMemo } from 'react';
+import type { Dispatch, SetStateAction } from 'react';
+import type { LibraryCollection, LibraryDocument } from '../../council/client';
+import type { ResearchSkill } from '../../council/researchSkills';
+import type { CouncilSession, CouncilSummary } from '../../council/types';
+import { formatShortcutKeys, KEYBOARD_SHORTCUTS } from '../../design/keyboard';
+import { COUNCIL_THEMES, type CouncilTheme } from '../../design/theme';
+import type { CommandPaletteAction } from '../CommandPalette';
+import type { CouncilTraceSubView } from '../CouncilTraceView';
+import type { ReportSurfaceMode } from '../ReportStudioView';
+import type {
+  SettingsSectionId,
+  StudioPanelMode,
+  WorkspaceTab,
+} from '../WorkspaceTabBar';
+import type { StudioMode } from './workspaceNavigation';
+
+interface UseCommandPaletteActionsOptions {
+  activeTab: WorkspaceTab;
+  studioPanelMode: StudioPanelMode;
+  libraryDocCount: number;
+  libraryDocuments: LibraryDocument[];
+  libraryCollections: LibraryCollection[];
+  scopedDocIds: string[];
+  summaries: CouncilSummary[];
+  researchSkills: ResearchSkill[];
+  closedTabs: WorkspaceTab[];
+  session: CouncilSession | null;
+  liveCostUsd: number;
+  providerCount: number;
+  modelCount: number;
+  theme: CouncilTheme;
+  readingMode: boolean;
+  setTheme: Dispatch<SetStateAction<CouncilTheme>>;
+  setReadingMode: Dispatch<SetStateAction<boolean>>;
+  setShortcutsOpen: Dispatch<SetStateAction<boolean>>;
+  setImportModalOpen: Dispatch<SetStateAction<boolean>>;
+  setShowSpawnModal: Dispatch<SetStateAction<boolean>>;
+  setInspectedPieceName: Dispatch<SetStateAction<string | null>>;
+  handleOpenHomeTab: () => void;
+  handleOpenLibraryTab: () => void;
+  handleOpenSettingsSection: (section: SettingsSectionId) => void;
+  handleOpenDocumentTab: (doc: LibraryDocument) => void;
+  handleToggleScopeDocument: (doc: LibraryDocument) => void;
+  handleChatWithFolder: (collection: LibraryCollection) => void;
+  handleSelectSession: (id: string) => void;
+  handleUseSkill: (skill: ResearchSkill) => void;
+  handleReopenClosedTab: () => void;
+  navigateToMode: (
+    mode: StudioMode,
+    opts?: { reportMode?: ReportSurfaceMode; traceSub?: CouncilTraceSubView },
+  ) => void;
+  handleStartNewChat: () => void;
+  handleWakeAllPieces: () => Promise<void>;
+  handleRunCitationAudit: () => Promise<void>;
+  handleAllocateModels: () => Promise<void>;
+  showToast: (message: string, action?: { label: string; onClick: () => void }) => void;
+}
+
+export function useCommandPaletteActions({
+  activeTab,
+  studioPanelMode,
+  libraryDocCount,
+  libraryDocuments,
+  libraryCollections,
+  scopedDocIds,
+  summaries,
+  researchSkills,
+  closedTabs,
+  session,
+  liveCostUsd,
+  providerCount,
+  modelCount,
+  theme,
+  readingMode,
+  setTheme,
+  setReadingMode,
+  setShortcutsOpen,
+  setImportModalOpen,
+  setShowSpawnModal,
+  setInspectedPieceName,
+  handleOpenHomeTab,
+  handleOpenLibraryTab,
+  handleOpenSettingsSection,
+  handleOpenDocumentTab,
+  handleToggleScopeDocument,
+  handleChatWithFolder,
+  handleSelectSession,
+  handleUseSkill,
+  handleReopenClosedTab,
+  navigateToMode,
+  handleStartNewChat,
+  handleWakeAllPieces,
+  handleRunCitationAudit,
+  handleAllocateModels,
+  showToast,
+}: UseCommandPaletteActionsOptions): CommandPaletteAction[] {
+  return useMemo<CommandPaletteAction[]>(() => {
+    const list: CommandPaletteAction[] = [
+      {
+        id: 'tab-home',
+        group: 'Navigation',
+        icon: 'nav',
+        label: 'Home · Research Launchpad',
+        hint: 'Quick actions, recent reports & skills',
+        active: activeTab.kind === 'home',
+        onSelect: handleOpenHomeTab,
+      },
+      {
+        id: 'mode-studio',
+        group: 'Navigation',
+        icon: 'nav',
+        label: 'Studio · Manuscript & Review',
+        hint: 'Editorial manuscript, figures & peer review',
+        shortcut: '1',
+        active: activeTab.kind === 'session' && studioPanelMode === 'document',
+        onSelect: () => navigateToMode('studio', { reportMode: 'document' }),
+      },
+      {
+        id: 'mode-evidence',
+        group: 'Navigation',
+        icon: 'nav',
+        label: 'Evidence · Extraction Matrix & Audit',
+        hint: 'Structured evidence ledger, academic sources & CSV',
+        shortcut: '2',
+        active: activeTab.kind === 'session' && studioPanelMode === 'matrix',
+        onSelect: () => navigateToMode('evidence'),
+      },
+      {
+        id: 'mode-review',
+        group: 'Navigation',
+        icon: 'nav',
+        label: 'Studio · Peer Review Roundtable',
+        hint: 'Multi-perspective adversarial audit',
+        shortcut: '3',
+        active: activeTab.kind === 'session' && studioPanelMode === 'review',
+        onSelect: () => navigateToMode('studio', { reportMode: 'review' }),
+      },
+      {
+        id: 'mode-library',
+        group: 'Navigation',
+        icon: 'nav',
+        label: 'Global Library & PDF Reader',
+        hint: `${libraryDocCount} indexed documents · Zotero / DOI / BibTeX`,
+        shortcut: '4',
+        active: activeTab.kind === 'library',
+        onSelect: handleOpenLibraryTab,
+      },
+      {
+        id: 'mode-trace',
+        group: 'Navigation',
+        icon: 'nav',
+        label: 'Council Trace · Graph, Board & Cost',
+        hint: session
+          ? `#${session.boardSeq} transmissions · $${liveCostUsd.toFixed(2)}`
+          : 'Live orchestration trace',
+        shortcut: '5',
+        active: activeTab.kind === 'session' && studioPanelMode === 'trace',
+        onSelect: () => navigateToMode('trace', { traceSub: 'overview' }),
+      },
+      {
+        id: 'open-shortcuts',
+        group: 'Actions',
+        icon: 'keyboard',
+        label: 'Keyboard Shortcuts',
+        hint: 'View all workspace hotkeys',
+        shortcut: '?',
+        onSelect: () => setShortcutsOpen(true),
+      },
+      ...(closedTabs.length > 0
+        ? [
+            {
+              id: 'reopen-closed-tab',
+              group: 'Actions' as const,
+              icon: 'reopen' as const,
+              label: `Reopen Closed Tab (${closedTabs[0].title})`,
+              hint: `${closedTabs.length} closed`,
+              shortcut: formatShortcutKeys(
+                KEYBOARD_SHORTCUTS.find((s) => s.action === 'reopen_tab')?.keys ?? ['Alt+Shift+T'],
+              ),
+              onSelect: handleReopenClosedTab,
+            },
+          ]
+        : []),
+      {
+        id: 'open-settings',
+        group: 'Actions',
+        icon: 'action',
+        label: 'Settings · Providers, Skills & Budget',
+        hint: `${providerCount} search engines · ${modelCount} models · Ollama / OpenAI / Claude`,
+        shortcut: '7',
+        onSelect: () => handleOpenSettingsSection('providers'),
+      },
+      {
+        id: 'open-import',
+        group: 'Actions',
+        icon: 'action',
+        label: 'Import DOI, Zotero, BibTeX or Files',
+        hint: 'Add papers to Global Library',
+        onSelect: () => setImportModalOpen(true),
+      },
+      ...COUNCIL_THEMES.map((t) => ({
+        id: `theme-${t.id}`,
+        group: 'Theme' as const,
+        label: `${t.label} — ${t.folioName}`,
+        swatchColor: t.swatchBg,
+        active: theme === t.id,
+        onSelect: () => setTheme(t.id),
+      })),
+      {
+        id: 'action-new-research',
+        group: 'Actions',
+        icon: 'action',
+        label: 'Start New Research Session',
+        hint: 'Open fresh multi-agent research studio',
+        onSelect: handleStartNewChat,
+      },
+      {
+        id: 'action-reading-mode',
+        group: 'Layout',
+        label: readingMode ? 'Exit Reading Mode' : 'Enter Distraction-Free Reading Mode',
+        hint: 'Full archival paper focus',
+        onSelect: () => {
+          navigateToMode('studio', { reportMode: 'document' });
+          setReadingMode((r) => !r);
+        },
+      },
+    ];
+
+    for (const doc of libraryDocuments) {
+      const docTitle = doc.title || doc.filename;
+      const isScoped = scopedDocIds.includes(doc.id);
+      const ext = doc.filename.includes('.')
+        ? doc.filename.slice(doc.filename.lastIndexOf('.') + 1).toUpperCase()
+        : 'DOC';
+      const docBadge = doc.year ? String(doc.year) : ext;
+      const authorHint = Array.isArray(doc.authors)
+        ? doc.authors.slice(0, 2).join(', ')
+        : typeof doc.authors === 'string' && doc.authors.trim()
+          ? doc.authors
+          : doc.filename;
+      list.push(
+        {
+          id: `lib-read-${doc.id}`,
+          group: 'Library Files',
+          icon: 'file',
+          label: `Read: ${docTitle}`,
+          hint: authorHint,
+          badge: docBadge,
+          onSelect: () => handleOpenDocumentTab(doc),
+        },
+        {
+          id: `lib-scope-${doc.id}`,
+          group: 'Library Files',
+          icon: 'scope',
+          label: `Scope to Chat: ${docTitle}`,
+          hint: isScoped
+            ? 'Currently scoped — click to remove'
+            : 'Ground active chat in this document',
+          badge: isScoped ? 'Scoped' : undefined,
+          active: isScoped,
+          onSelect: () => {
+            handleToggleScopeDocument(doc);
+            showToast(
+              isScoped
+                ? `Removed "${docTitle}" from chat scope.`
+                : `Scoped "${docTitle}" to chat.`,
+            );
+          },
+        },
+      );
+    }
+
+    for (const col of libraryCollections) {
+      const count = libraryDocuments.filter((d) => d.collectionIds?.includes(col.id)).length;
+      list.push({
+        id: `folder-${col.id}`,
+        group: 'Folders',
+        icon: 'folder',
+        label: `Chat with folder: ${col.name}`,
+        badge: `${count} doc${count === 1 ? '' : 's'}`,
+        onSelect: () => handleChatWithFolder(col),
+      });
+    }
+
+    const sortedChats = [...summaries].sort(
+      (a, b) => Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || ''),
+    );
+    for (const s of sortedChats) {
+      list.push({
+        id: `chat-${s.id}`,
+        group: 'Research Chats',
+        icon: 'chat',
+        label: `Open chat: ${s.title}`,
+        hint: s.wordCount > 0 ? `${s.wordCount.toLocaleString()} words` : s.status,
+        active: activeTab.kind === 'session' && activeTab.councilId === s.id,
+        onSelect: () => handleSelectSession(s.id),
+      });
+    }
+
+    for (const skill of researchSkills) {
+      list.push({
+        id: `skill-${skill.id}`,
+        group: 'Research Skills',
+        icon: 'skill',
+        label: `Run /${skill.slug} — ${skill.title}`,
+        hint: skill.description,
+        badge: skill.badge,
+        onSelect: () => handleUseSkill(skill),
+      });
+    }
+
+    if (session) {
+      list.push(
+        {
+          id: 'action-wake-all',
+          group: 'Actions',
+          icon: 'action',
+          label: 'Wake All Council Pieces',
+          hint: 'Run eligible specialists in parallel',
+          onSelect: () => void handleWakeAllPieces(),
+        },
+        {
+          id: 'action-citation-audit',
+          group: 'Actions',
+          icon: 'action',
+          label: 'Run Citation Audit Pass',
+          hint: 'Verify manuscript claims against sources',
+          onSelect: () => void handleRunCitationAudit(),
+        },
+        {
+          id: 'action-spawn-piece',
+          group: 'Actions',
+          icon: 'action',
+          label: 'Spawn New Chess Piece',
+          hint: 'Add Scout, Author, Auditor, or Pawn',
+          onSelect: () => setShowSpawnModal(true),
+        },
+        {
+          id: 'action-allocate-models',
+          group: 'Actions',
+          icon: 'action',
+          label: 'Auto-Allocate Sub-Agent Models',
+          hint: 'Assign configured models by role',
+          onSelect: () => void handleAllocateModels(),
+        },
+      );
+
+      for (const m of session.members) {
+        list.push({
+          id: `piece-${m.name}`,
+          group: 'Chess Roster',
+          label: m.name,
+          hint: `${m.role} · ${m.model}`,
+          piece: m.chessPiece,
+          pieceState: m.state,
+          onSelect: () => setInspectedPieceName(m.name),
+        });
+      }
+    }
+
+    return list;
+  }, [
+    activeTab.kind,
+    activeTab.councilId,
+    studioPanelMode,
+    libraryDocCount,
+    libraryDocuments,
+    libraryCollections,
+    scopedDocIds,
+    summaries,
+    researchSkills,
+    closedTabs,
+    session,
+    liveCostUsd,
+    providerCount,
+    modelCount,
+    theme,
+    readingMode,
+    setTheme,
+    setReadingMode,
+    setShortcutsOpen,
+    setImportModalOpen,
+    setShowSpawnModal,
+    setInspectedPieceName,
+    handleOpenHomeTab,
+    handleOpenLibraryTab,
+    handleOpenSettingsSection,
+    handleOpenDocumentTab,
+    handleToggleScopeDocument,
+    handleChatWithFolder,
+    handleSelectSession,
+    handleUseSkill,
+    handleReopenClosedTab,
+    navigateToMode,
+    handleStartNewChat,
+    handleWakeAllPieces,
+    handleRunCitationAudit,
+    handleAllocateModels,
+    showToast,
+  ]);
+}

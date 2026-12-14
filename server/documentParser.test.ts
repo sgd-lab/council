@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import zlib from 'node:zlib';
 import * as XLSX from 'xlsx';
 import {
@@ -299,4 +300,175 @@ test('parseDocumentBuffer parses CSV locally and extracts structured tables', as
   assert.equal(parsed.tables.length >= 1, true);
   assert.equal(parsed.tables[0].headers[0], 'Model');
   assert.equal(parsed.chunks.length >= 1, true);
+});
+
+test('parseDocumentBuffer preserves 2-column reading order with full-width header, abstract, and footnote', async () => {
+  const prevDocling = process.env.DOCLING_API_URL;
+  delete process.env.DOCLING_API_URL;
+  try {
+    const pdfBuf = buildSyntheticMultiPagePdf([
+      [
+        { x: 64, y: 742, size: 15, text: 'Deterministic Two-Column Reading Order Across Scientific Articles' },
+        { x: 64, y: 710, size: 10, text: 'Abstract: Full-width summary spanning across the central gutter before both columns.' },
+        { x: 54, y: 650, size: 10, text: 'LEFT_COL_LINE_1 introduction text' },
+        { x: 332, y: 650, size: 10, text: 'RIGHT_COL_LINE_1 experimental setup' },
+        { x: 54, y: 630, size: 10, text: 'LEFT_COL_LINE_2 background theory' },
+        { x: 332, y: 630, size: 10, text: 'RIGHT_COL_LINE_2 ablation metrics' },
+        { x: 54, y: 610, size: 10, text: 'LEFT_COL_LINE_3 method overview' },
+        { x: 332, y: 610, size: 10, text: 'RIGHT_COL_LINE_3 final discussion' },
+        { x: 54, y: 590, size: 10, text: 'LEFT_COL_LINE_4 equation summary' },
+        { x: 332, y: 590, size: 10, text: 'RIGHT_COL_LINE_4 concluding remark' },
+        { x: 54, y: 72, size: 9, text: 'Footnote: Full-width funding acknowledgment spanning the entire page width at bottom.' },
+      ],
+    ]);
+
+    const parsed = await parseDocumentBuffer(pdfBuf, {
+      docId: 'doc-two-col-test',
+      filename: 'two_column_paper.pdf',
+      mimeType: 'application/pdf',
+    });
+
+    assert.equal(parsed.ocrEngine, 'pdfjs-local');
+    assert.equal(parsed.pages.length, 1);
+
+    const text = parsed.pages[0].text;
+    const expectedSequence = [
+      'Deterministic Two-Column Reading Order',
+      'Abstract: Full-width summary',
+      'LEFT_COL_LINE_1',
+      'LEFT_COL_LINE_2',
+      'LEFT_COL_LINE_3',
+      'LEFT_COL_LINE_4',
+      'RIGHT_COL_LINE_1',
+      'RIGHT_COL_LINE_2',
+      'RIGHT_COL_LINE_3',
+      'RIGHT_COL_LINE_4',
+      'Footnote: Full-width funding acknowledgment',
+    ];
+
+    let prevIdx = -1;
+    for (const marker of expectedSequence) {
+      const idx = text.indexOf(marker);
+      assert.equal(idx > prevIdx, true, `Expected "${marker}" (${idx}) to appear after previous index (${prevIdx})`);
+      prevIdx = idx;
+    }
+
+    const spans = parsed.pages[0].lineSpans ?? [];
+    const leftSpan = spans.find((s) => s.text.includes('LEFT_COL_LINE_1'));
+    const rightSpan = spans.find((s) => s.text.includes('RIGHT_COL_LINE_1'));
+    const titleSpan = spans.find((s) => s.text.includes('Deterministic Two-Column'));
+    const footSpan = spans.find((s) => s.text.includes('Footnote: Full-width'));
+
+    assert.ok(leftSpan);
+    assert.ok(rightSpan);
+    assert.ok(titleSpan);
+    assert.ok(footSpan);
+    assert.equal(leftSpan.bbox.x + leftSpan.bbox.w < 0.52, true);
+    assert.equal(rightSpan.bbox.x > 0.48, true);
+    assert.equal(titleSpan.bbox.x < 0.45 && titleSpan.bbox.x + titleSpan.bbox.w > 0.55, true);
+    assert.equal(footSpan.bbox.x < 0.45 && footSpan.bbox.x + footSpan.bbox.w > 0.55, true);
+    assert.equal(titleSpan.bbox.y < leftSpan.bbox.y && leftSpan.bbox.y < footSpan.bbox.y, true);
+  } finally {
+    if (prevDocling !== undefined) process.env.DOCLING_API_URL = prevDocling;
+  }
+});
+
+test('parseDocumentBuffer dispatches digital PDFs to Docling when DOCLING_API_URL is configured and preserves local bbox fidelity', async () => {
+  const prevDocling = process.env.DOCLING_API_URL;
+  let shouldFail = false;
+  let requestCount = 0;
+
+  const server = http.createServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/v1/convert/file') {
+      requestCount += 1;
+      req.resume();
+      req.on('end', () => {
+        if (shouldFail) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'sidecar unavailable' }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            document: {
+              name: 'Docling Parsed Digital Paper',
+              md_content:
+                '# Docling Parsed Digital Paper\n\nPilot manufacturing reached 420 Wh/kg energy density at 800 cycles.\f# Section 2: Cost Analysis\n\nCell pack cost fell to $94 USD per kWh.',
+            },
+          }),
+        );
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+
+  try {
+    process.env.DOCLING_API_URL = `http://127.0.0.1:${port}`;
+    const digitalPdf = buildSyntheticMultiPagePdf([
+      [
+        { x: 72, y: 720, size: 14, text: 'Digital Paper Page One' },
+        { x: 72, y: 680, size: 11, text: 'Pilot manufacturing reached 420 Wh/kg energy density at 800 cycles.' },
+      ],
+      [
+        { x: 72, y: 720, size: 14, text: 'Section 2: Cost Analysis' },
+        { x: 72, y: 680, size: 11, text: 'Cell pack cost fell to $94 USD per kWh.' },
+      ],
+    ]);
+
+    const parsed = await parseDocumentBuffer(digitalPdf, {
+      docId: 'doc-docling-digital',
+      filename: 'digital_paper.pdf',
+      mimeType: 'application/pdf',
+    });
+
+    assert.equal(requestCount, 1);
+    assert.equal(parsed.ocrEngine, 'docling-sidecar');
+    assert.equal(parsed.title, 'Docling Parsed Digital Paper');
+    assert.equal(parsed.pages.length, 2);
+    assert.match(parsed.pages[0].text, /Docling Parsed Digital Paper/);
+    assert.equal((parsed.pages[0].lineSpans?.length ?? 0) >= 2, true);
+    assert.equal(parsed.chunks.length >= 2, true);
+    for (const chunk of parsed.chunks) {
+      assert.ok(chunk.bboxes && chunk.bboxes.length > 0);
+    }
+
+    shouldFail = true;
+    const fallback = await parseDocumentBuffer(digitalPdf, {
+      docId: 'doc-docling-fallback',
+      filename: 'digital_paper.pdf',
+      mimeType: 'application/pdf',
+    });
+    assert.equal(requestCount, 2);
+    assert.equal(fallback.ocrEngine, 'pdfjs-local');
+    assert.match(fallback.pages[0].text, /420 Wh\/kg/);
+  } finally {
+    if (prevDocling === undefined) delete process.env.DOCLING_API_URL;
+    else process.env.DOCLING_API_URL = prevDocling;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('extractPdfTextForResearch uses 32,000 default char cap instead of 4,000', async () => {
+  const repeatedLine = 'Quantitative benchmark measurement alpha-beta-gamma-delta 98.7 percent accuracy across 100 trials.';
+  const pages: Array<Array<{ x: number; y: number; size: number; text: string }>> = [];
+  for (let p = 0; p < 4; p += 1) {
+    const lines: Array<{ x: number; y: number; size: number; text: string }> = [];
+    for (let l = 0; l < 18; l += 1) {
+      lines.push({ x: 40, y: 740 - l * 32, size: 10, text: `Page ${p + 1} Line ${l + 1} ${repeatedLine}` });
+    }
+    pages.push(lines);
+  }
+  const pdfBuf = buildSyntheticMultiPagePdf(pages);
+  const extracted = await extractPdfTextForResearch(pdfBuf, 'long_research_paper.pdf');
+  assert.equal(extracted.pageCount, 4);
+  assert.equal(extracted.text.length > 4_500, true);
+  assert.equal(extracted.text.length <= 32_000, true);
+  assert.match(extracted.text, /Page 4 Line 18/);
 });

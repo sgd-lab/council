@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Council Research Studio — Word Add-in</title>
+    <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+    <style>
+      :root {
+        --bg: #faf9f6;
+        --surface: #ffffff;
+        --border: #d8d3c8;
+        --ink: #12171d;
+        --muted: #5a6472;
+        --accent: #164e63;
+        --accent-hover: #0e3a4a;
+        --danger: #9f1239;
+        --warn: #b45309;
+        --ok: #166534;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 16px;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif;
+        font-size: 13px;
+        line-height: 1.45;
+      }
+      header {
+        border-bottom: 1px solid var(--border);
+        padding-bottom: 10px;
+        margin-bottom: 14px;
+      }
+      .eyebrow {
+        font-size: 10px;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--accent);
+        font-weight: 600;
+      }
+      h1 {
+        margin: 2px 0 0;
+        font-family: Georgia, 'Times New Roman', serif;
+        font-size: 19px;
+        font-weight: 600;
+      }
+      .controls {
+        display: grid;
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+      .row {
+        display: flex;
+        gap: 6px;
+      }
+      input[type='search'],
+      select {
+        width: 100%;
+        padding: 7px 9px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--ink);
+        font-size: 12.5px;
+      }
+      button {
+        padding: 7px 11px;
+        border: 1px solid var(--accent);
+        background: var(--accent);
+        color: #ffffff;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      button:hover {
+        background: var(--accent-hover);
+      }
+      button.secondary {
+        background: var(--surface);
+        color: var(--ink);
+        border-color: var(--border);
+      }
+      button.secondary:hover {
+        border-color: var(--ink);
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      .toolbar {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+        margin-bottom: 12px;
+      }
+      .status {
+        font-size: 11.5px;
+        color: var(--muted);
+        padding: 6px 8px;
+        border-left: 2px solid var(--accent);
+        background: #f3f1eb;
+        margin-bottom: 12px;
+      }
+      .section-title {
+        font-size: 10.5px;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: var(--muted);
+        margin: 12px 0 6px;
+        font-weight: 600;
+      }
+      .results {
+        display: grid;
+        gap: 6px;
+        max-height: 260px;
+        overflow-y: auto;
+      }
+      .item {
+        display: flex;
+        gap: 8px;
+        align-items: flex-start;
+        padding: 8px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        cursor: pointer;
+      }
+      .item.selected {
+        border-color: var(--accent);
+        background: #f0f6f8;
+      }
+      .item-title {
+        font-family: Georgia, serif;
+        font-size: 12.5px;
+        font-weight: 600;
+      }
+      .item-meta {
+        font-size: 11px;
+        color: var(--muted);
+        margin-top: 2px;
+      }
+      .audit-panel {
+        border: 1px solid var(--border);
+        background: var(--surface);
+        padding: 10px;
+        display: grid;
+        gap: 8px;
+      }
+      .badge {
+        display: inline-block;
+        padding: 1px 6px;
+        font-size: 10.5px;
+        font-weight: 600;
+        text-transform: uppercase;
+      }
+      .badge-ok {
+        color: var(--ok);
+        background: #dcfce7;
+      }
+      .badge-warn {
+        color: var(--warn);
+        background: #fef3c7;
+      }
+      .badge-err {
+        color: var(--danger);
+        background: #ffe4e6;
+      }
+      .finding {
+        border-top: 1px solid #ece8df;
+        padding-top: 6px;
+        font-size: 11.5px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="eyebrow">Council Research Studio</div>
+      <h1>Word Citation &amp; Audit Bridge</h1>
+    </header>
+
+    <section class="controls">
+      <div class="row">
+        <input id="council-search-input" type="search" placeholder="Search Council library by title, author, DOI..." />
+        <button id="council-search-btn" type="button">Search</button>
+      </div>
+      <div class="row">
+        <select id="council-style-select" aria-label="CSL Citation Style">
+          <option value="apa">APA 7th Edition</option>
+          <option value="ieee">IEEE</option>
+          <option value="nature">Nature</option>
+          <option value="chicago">Chicago 17th (Author-Date)</option>
+          <option value="mla">MLA 9th Edition</option>
+          <option value="vancouver">Vancouver (ICMJE)</option>
+          <option value="harvard">Harvard</option>
+        </select>
+      </div>
+    </section>
+
+    <section class="toolbar">
+      <button id="council-insert-btn" type="button">Insert Citation</button>
+      <button id="council-refresh-btn" class="secondary" type="button">Refresh Bibliography</button>
+      <button id="council-audit-btn" class="secondary" type="button" style="grid-column: span 2">
+        Audit Selection (NLI + Forensics)
+      </button>
+    </section>
+
+    <div id="council-status" class="status">Ready. Connect to local Council at 127.0.0.1:3000.</div>
+
+    <div class="section-title">Library Sources</div>
+    <div id="council-results" class="results"></div>
+
+    <div class="section-title">Selection Audit Report</div>
+    <div id="council-audit-output" class="audit-panel">
+      <div class="item-meta">Select text in Word and click Audit Selection to verify claims and statistics.</div>
+    </div>
+
+    <script type="module" src="./taskpane.ts"></script>
+  </body>
+</html>

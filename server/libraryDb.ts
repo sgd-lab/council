@@ -1,7 +1,18 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import {
+  DEFAULT_PAGE_SIZE,
+  EncryptedPageStore,
+  type EncryptedPageFlushResult,
+  type EncryptedPageStoreStats,
+  isEncryptedPageStoreFile,
+  isLegacyEncryptedFile,
+  resolveWorkspaceEncryptionKey,
+  tryApplySqlCipherPragmas,
+} from './encryptedPageStore';
 import type {
   LibraryCollection,
   LibraryDocumentKind,
@@ -26,7 +37,78 @@ import {
   type VaultSearchHit,
 } from '../src/council/ragCore';
 import { getCouncilDir, resolveSafeChildPath } from './workspaceStore';
-import { buildSeedVaultForAiGrid } from './fixtures/aiGridSeed';
+import {
+  rerankCandidates,
+  rerankLocalSync,
+  type RerankCandidate,
+  type RerankOptions,
+  type RerankerProviderId,
+} from './reranker';
+
+export type AnnotationColor = 'yellow' | 'green' | 'blue' | 'pink' | 'purple' | 'orange' | string;
+
+export interface PdfAnnotationRecord {
+  id: string;
+  docId: string;
+  page: number;
+  rects: PdfBbox[];
+  quote: string;
+  note: string;
+  color: AnnotationColor;
+  tags: string[];
+  linkedClaimIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreatePdfAnnotationInput {
+  page: number;
+  rects: PdfBbox[];
+  quote?: string;
+  note?: string;
+  color?: AnnotationColor;
+  tags?: string[];
+  linkedClaimIds?: string[];
+}
+
+export interface UpdatePdfAnnotationInput {
+  page?: number;
+  rects?: PdfBbox[];
+  quote?: string;
+  note?: string;
+  color?: AnnotationColor;
+  tags?: string[];
+  linkedClaimIds?: string[];
+}
+
+export interface ZoteroAnnotationExportItem {
+  key: string;
+  itemType: 'annotation';
+  annotationType: 'highlight' | 'note';
+  annotationText: string;
+  annotationComment: string;
+  annotationColor: string;
+  annotationPageLabel: string;
+  annotationSortIndex: string;
+  annotationPosition: {
+    pageIndex: number;
+    rects: Array<[number, number, number, number]>;
+  };
+  tags: Array<{ tag: string }>;
+  dateAdded: string;
+  dateModified: string;
+  linkedClaimIds?: string[];
+}
+
+export interface DocumentAnnotationsExportResult {
+  format: 'markdown' | 'zotero';
+  docId: string;
+  docTitle: string;
+  filename: string;
+  contentType: string;
+  content: string;
+  items?: ZoteroAnnotationExportItem[];
+}
 
 export interface LibraryPageRecord extends VaultOcrPage {
   width?: number;
@@ -73,6 +155,7 @@ export interface LibrarySearchHit extends VaultSearchHit {
   bboxes?: PdfBbox[];
   bbox?: PdfBbox;
   score: number;
+  rerankScore?: number;
 }
 
 export interface UpsertLibraryDocumentInput {
@@ -118,8 +201,12 @@ export interface ListLibraryDocumentsFilter {
 
 const DEFAULT_DB_PATH = path.resolve(process.cwd(), '.council-workspaces', 'library.db');
 let customDbPathForTests: string | null = null;
+let customEncryptionKeyForTests: Buffer | string | null = null;
 let dbInstance: DatabaseSync | null = null;
 let dbInstancePath: string | null = null;
+let encryptedPageStore: EncryptedPageStore | null = null;
+let encryptedWorkingFilePath: string | null = null;
+let activeEncryptionMode: 'plaintext' | 'page-store' | 'sqlcipher' = 'plaintext';
 
 export function getLibraryDbPath(): string {
   return customDbPathForTests ?? DEFAULT_DB_PATH;
@@ -135,16 +222,300 @@ export function setLibraryDbPathForTests(dbPath: string | null): void {
   customDbPathForTests = dbPath ? path.resolve(dbPath) : null;
 }
 
+export function setLibraryEncryptionKeyForTests(key: Buffer | string | null): void {
+  closeLibraryDb();
+  customEncryptionKeyForTests = key;
+}
+
+export function getLibraryEncryptionStatus(): {
+  encrypted: boolean;
+  mode: 'plaintext' | 'page-store' | 'sqlcipher';
+  stats: EncryptedPageStoreStats | null;
+} {
+  return {
+    encrypted: activeEncryptionMode !== 'plaintext',
+    mode: activeEncryptionMode,
+    stats: encryptedPageStore ? encryptedPageStore.getStats() : null,
+  };
+}
+
+export function flushLibraryDb(): EncryptedPageFlushResult | null {
+  if (!dbInstance || !encryptedPageStore || !encryptedWorkingFilePath) {
+    return null;
+  }
+  try {
+    dbInstance.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch {
+    void 0;
+  }
+  encryptedPageStore.syncFromFile(encryptedWorkingFilePath);
+  return encryptedPageStore.flush();
+}
+
+function shouldUseEncryptedLibraryStorage(targetPath: string): boolean {
+  if (customEncryptionKeyForTests !== null) return true;
+  if (process.env.COUNCIL_ENCRYPT_LIBRARY === '1' || process.env.COUNCIL_ENCRYPT_WORKSPACE === '1') {
+    return true;
+  }
+  if (process.env.COUNCIL_DB_ENCRYPTION_KEY?.trim()) return true;
+  if (isEncryptedPageStoreFile(targetPath) || isLegacyEncryptedFile(targetPath)) return true;
+  return false;
+}
+
+function removeTempWorkingFiles(workingPath: string): void {
+  for (const suffix of ['', '-wal', '-shm']) {
+    try {
+      fs.unlinkSync(`${workingPath}${suffix}`);
+    } catch {
+      void 0;
+    }
+  }
+}
+
+interface VectorDimBucket {
+  dim: number;
+  count: number;
+  chunkIds: string[];
+  docIds: string[];
+  vectors: Float32Array;
+}
+
+const vectorCacheByDim = new Map<number, VectorDimBucket>();
+let vectorCacheDbPath: string | null = null;
+
+export function invalidateVectorCache(): void {
+  vectorCacheByDim.clear();
+  vectorCacheDbPath = null;
+}
+
+export function getVectorCacheStats(): {
+  dbPath: string | null;
+  dimensions: number[];
+  totalVectors: number;
+  totalBytes: number;
+} {
+  const dimensions: number[] = [];
+  let totalVectors = 0;
+  let totalBytes = 0;
+  for (const [dim, bucket] of vectorCacheByDim.entries()) {
+    dimensions.push(dim);
+    totalVectors += bucket.count;
+    totalBytes += bucket.vectors.byteLength;
+  }
+  return {
+    dbPath: vectorCacheDbPath,
+    dimensions,
+    totalVectors,
+    totalBytes,
+  };
+}
+
+function getOrLoadVectorBucket(db: DatabaseSync, dim: number): VectorDimBucket {
+  const currentPath = getLibraryDbPath();
+  if (vectorCacheDbPath !== currentPath) {
+    vectorCacheByDim.clear();
+    vectorCacheDbPath = currentPath;
+  }
+  const existing = vectorCacheByDim.get(dim);
+  if (existing) return existing;
+
+  const countRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM document_chunks WHERE embedding_dim = ? AND embedding_blob IS NOT NULL')
+    .get(dim) as { cnt: number };
+  const expectedCount = Number(countRow?.cnt) || 0;
+  if (expectedCount === 0) {
+    const empty: VectorDimBucket = {
+      dim,
+      count: 0,
+      chunkIds: [],
+      docIds: [],
+      vectors: new Float32Array(0),
+    };
+    vectorCacheByDim.set(dim, empty);
+    return empty;
+  }
+
+  const vectors = new Float32Array(expectedCount * dim);
+  const chunkIds = new Array<string>(expectedCount);
+  const docIds = new Array<string>(expectedCount);
+  const stmt = db.prepare(
+    'SELECT id, doc_id, embedding_blob FROM document_chunks WHERE embedding_dim = ? AND embedding_blob IS NOT NULL',
+  );
+  const expectedBytes = dim * 4;
+  let written = 0;
+
+  for (const rawRow of stmt.iterate(dim)) {
+    const row = rawRow as { id: string; doc_id: string; embedding_blob: Uint8Array | null };
+    const blob = row.embedding_blob;
+    if (!blob || blob.byteLength !== expectedBytes) continue;
+    if (written >= expectedCount) break;
+    const offset = written * dim;
+    let normSq = 0;
+    if (blob.byteOffset % 4 === 0) {
+      const src = new Float32Array(blob.buffer, blob.byteOffset, dim);
+      for (let j = 0; j < dim; j += 1) {
+        const v = src[j];
+        normSq += v * v;
+      }
+      if (normSq > 0) {
+        const invNorm = 1 / Math.sqrt(normSq);
+        for (let j = 0; j < dim; j += 1) {
+          vectors[offset + j] = src[j] * invNorm;
+        }
+      }
+    } else {
+      const dv = new DataView(blob.buffer, blob.byteOffset, expectedBytes);
+      for (let j = 0; j < dim; j += 1) {
+        const v = dv.getFloat32(j * 4, true);
+        vectors[offset + j] = v;
+        normSq += v * v;
+      }
+      if (normSq > 0) {
+        const invNorm = 1 / Math.sqrt(normSq);
+        for (let j = 0; j < dim; j += 1) {
+          vectors[offset + j] *= invNorm;
+        }
+      }
+    }
+    chunkIds[written] = row.id;
+    docIds[written] = row.doc_id;
+    written += 1;
+  }
+
+  const finalBucket: VectorDimBucket = {
+    dim,
+    count: written,
+    chunkIds: written === expectedCount ? chunkIds : chunkIds.slice(0, written),
+    docIds: written === expectedCount ? docIds : docIds.slice(0, written),
+    vectors: written === expectedCount ? vectors : vectors.subarray(0, written * dim),
+  };
+  vectorCacheByDim.set(dim, finalBucket);
+  return finalBucket;
+}
+
+function scanTopKVectors(
+  bucket: VectorDimBucket,
+  queryEmbedding: number[],
+  allowedDocSet: Set<string> | null,
+  topK: number,
+  minCosine: number,
+): Array<{ id: string; score: number }> {
+  const { dim, count, chunkIds, docIds, vectors } = bucket;
+  if (count === 0 || dim === 0 || queryEmbedding.length !== dim) return [];
+
+  const qNorm = new Float32Array(dim);
+  let qNormSq = 0;
+  for (let j = 0; j < dim; j += 1) {
+    const v = Number.isFinite(queryEmbedding[j]) ? queryEmbedding[j] : 0;
+    qNorm[j] = v;
+    qNormSq += v * v;
+  }
+  if (qNormSq <= 0) return [];
+  const invQNorm = 1 / Math.sqrt(qNormSq);
+  for (let j = 0; j < dim; j += 1) {
+    qNorm[j] *= invQNorm;
+  }
+
+  const topScores = new Float64Array(topK);
+  const topIndices = new Int32Array(topK);
+  let filled = 0;
+  let minIdx = 0;
+  let minVal = minCosine;
+
+  const dim4 = dim - (dim & 3);
+
+  for (let i = 0; i < count; i += 1) {
+    if (allowedDocSet && !allowedDocSet.has(docIds[i])) continue;
+    const base = i * dim;
+    let dot = 0;
+    let j = 0;
+    for (; j < dim4; j += 4) {
+      dot +=
+        vectors[base + j] * qNorm[j] +
+        vectors[base + j + 1] * qNorm[j + 1] +
+        vectors[base + j + 2] * qNorm[j + 2] +
+        vectors[base + j + 3] * qNorm[j + 3];
+    }
+    for (; j < dim; j += 1) {
+      dot += vectors[base + j] * qNorm[j];
+    }
+
+    if (dot <= minVal) continue;
+
+    if (filled < topK) {
+      topScores[filled] = dot;
+      topIndices[filled] = i;
+      filled += 1;
+      if (filled === topK) {
+        let localMin = topScores[0];
+        let localMinIdx = 0;
+        for (let k = 1; k < topK; k += 1) {
+          if (topScores[k] < localMin) {
+            localMin = topScores[k];
+            localMinIdx = k;
+          }
+        }
+        minVal = localMin;
+        minIdx = localMinIdx;
+      }
+    } else {
+      topScores[minIdx] = dot;
+      topIndices[minIdx] = i;
+      let localMin = topScores[0];
+      let localMinIdx = 0;
+      for (let k = 1; k < topK; k += 1) {
+        if (topScores[k] < localMin) {
+          localMin = topScores[k];
+          localMinIdx = k;
+        }
+      }
+      minVal = localMin;
+      minIdx = localMinIdx;
+    }
+  }
+
+  const out: Array<{ id: string; score: number }> = new Array(filled);
+  for (let k = 0; k < filled; k += 1) {
+    out[k] = {
+      id: chunkIds[topIndices[k]],
+      score: Math.min(1, Math.max(0, topScores[k])),
+    };
+  }
+  out.sort((a, b) => b.score - a.score);
+  return out;
+}
+
 export function closeLibraryDb(): void {
+  invalidateVectorCache();
+  if (dbInstance && encryptedPageStore && encryptedWorkingFilePath) {
+    try {
+      flushLibraryDb();
+    } catch {
+      void 0;
+    }
+  }
   if (dbInstance) {
     try {
       dbInstance.close();
     } catch {
-      // ignore close errors during teardown
+      void 0;
     }
     dbInstance = null;
     dbInstancePath = null;
   }
+  if (encryptedPageStore) {
+    try {
+      encryptedPageStore.close();
+    } catch {
+      void 0;
+    }
+    encryptedPageStore = null;
+  }
+  if (encryptedWorkingFilePath) {
+    removeTempWorkingFiles(encryptedWorkingFilePath);
+    encryptedWorkingFilePath = null;
+  }
+  activeEncryptionMode = 'plaintext';
 }
 
 function encodeEmbedding(vec: number[] | undefined): Uint8Array | null {
@@ -154,16 +525,6 @@ function encodeEmbedding(vec: number[] | undefined): Uint8Array | null {
     f32[i] = Number.isFinite(vec[i]) ? vec[i] : 0;
   }
   return new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength);
-}
-
-function decodeEmbedding(blob: Uint8Array | Buffer | null | undefined): number[] | undefined {
-  if (!blob || blob.byteLength < 4 || blob.byteLength % 4 !== 0) return undefined;
-  const f32 = new Float32Array(blob.buffer, blob.byteOffset, blob.byteLength / 4);
-  const out = new Array<number>(f32.length);
-  for (let i = 0; i < f32.length; i += 1) {
-    out[i] = f32[i];
-  }
-  return out;
 }
 
 function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
@@ -180,12 +541,15 @@ function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
   try {
     const result = fn();
     db.exec('COMMIT');
+    if (encryptedPageStore) {
+      flushLibraryDb();
+    }
     return result;
   } catch (err) {
     try {
       db.exec('ROLLBACK');
     } catch {
-      // already rolled back
+      void 0;
     }
     throw err;
   }
@@ -336,6 +700,22 @@ function initSchema(db: DatabaseSync): void {
       council_id TEXT PRIMARY KEY,
       migrated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS annotations (
+      id TEXT PRIMARY KEY,
+      doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+      page INTEGER NOT NULL,
+      rects_json TEXT NOT NULL DEFAULT '[]',
+      quote TEXT NOT NULL DEFAULT '',
+      note TEXT NOT NULL DEFAULT '',
+      color TEXT NOT NULL DEFAULT 'yellow',
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      linked_claim_ids_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_annotations_doc_id ON annotations(doc_id);
   `);
 }
 
@@ -346,11 +726,73 @@ export function getLibraryDb(): DatabaseSync {
   }
   closeLibraryDb();
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  const db = new DatabaseSync(targetPath);
-  initSchema(db);
-  dbInstance = db;
-  dbInstancePath = targetPath;
-  return db;
+
+  if (!shouldUseEncryptedLibraryStorage(targetPath)) {
+    const db = new DatabaseSync(targetPath);
+    initSchema(db);
+    dbInstance = db;
+    dbInstancePath = targetPath;
+    activeEncryptionMode = 'plaintext';
+    return db;
+  }
+
+  const masterKey = resolveWorkspaceEncryptionKey(path.dirname(targetPath), customEncryptionKeyForTests);
+  const existingPageOrLegacy = isEncryptedPageStoreFile(targetPath) || isLegacyEncryptedFile(targetPath);
+
+  if (!existingPageOrLegacy) {
+    const probeDb = new DatabaseSync(':memory:');
+    const sqlCipherProbe = tryApplySqlCipherPragmas(probeDb, masterKey, DEFAULT_PAGE_SIZE);
+    probeDb.close();
+    if (sqlCipherProbe.active) {
+      const db = new DatabaseSync(targetPath);
+      tryApplySqlCipherPragmas(db, masterKey, DEFAULT_PAGE_SIZE);
+      initSchema(db);
+      dbInstance = db;
+      dbInstancePath = targetPath;
+      activeEncryptionMode = 'sqlcipher';
+      return db;
+    }
+  }
+
+  const store = new EncryptedPageStore({
+    filePath: targetPath,
+    masterKey,
+    pageSize: DEFAULT_PAGE_SIZE,
+  });
+
+  const workingPath = path.join(
+    os.tmpdir(),
+    `council-libdb-${process.pid}-${crypto.randomBytes(8).toString('hex')}.db`,
+  );
+
+  try {
+    const isFreshStore = store.getLogicalSize() === 0;
+    if (!isFreshStore) {
+      store.materializeToFile(workingPath);
+    }
+    const db = new DatabaseSync(workingPath);
+    if (isFreshStore) {
+      db.exec(`PRAGMA page_size = ${store.getPageSize()};`);
+    }
+    initSchema(db);
+    dbInstance = db;
+    dbInstancePath = targetPath;
+    encryptedPageStore = store;
+    encryptedWorkingFilePath = workingPath;
+    activeEncryptionMode = 'page-store';
+    if (isFreshStore) {
+      flushLibraryDb();
+    }
+    return db;
+  } catch (err) {
+    try {
+      store.close();
+    } catch {
+      void 0;
+    }
+    removeTempWorkingFiles(workingPath);
+    throw err;
+  }
 }
 
 export function computeSha256(data: Buffer | string): string {
@@ -757,6 +1199,8 @@ export function upsertLibraryDocument(input: UpsertLibraryDocumentInput): Librar
     }
   });
 
+  invalidateVectorCache();
+
   const detail = getLibraryDocumentDetail(docId, input.councilId ?? undefined);
   if (!detail) {
     throw new Error(`Failed to read back inserted library document ${docId}`);
@@ -1046,13 +1490,15 @@ export function deleteLibraryDocument(docId: string): boolean {
     }
   });
 
+  invalidateVectorCache();
+
   if (row.file_path && remainingSameFile === 0) {
     const abs = resolveLibraryFilePath(row.file_path);
     if (abs) {
       try {
         fs.unlinkSync(abs);
       } catch {
-        // non-fatal cleanup error
+        void 0;
       }
     }
   }
@@ -1312,9 +1758,8 @@ export function saveChunkEmbeddings(
       updDoc.run(model, now, docId);
     }
   });
+  invalidateVectorCache();
 }
-
-// ── Hybrid Retrieval (FTS5 BM25 + Float32 Vector Cosine + RRF) ───────────────
 
 function buildFts5Query(rawQuery: string): string {
   const tokens = tokenizeForBm25(rawQuery);
@@ -1340,19 +1785,23 @@ export interface HybridSearchLibraryParams {
   collectionId?: string;
   tag?: string;
   minScore?: number;
+  rerank?: boolean;
+  rerankBlendWeight?: number;
 }
 
-export function hybridSearchLibrary(params: HybridSearchLibraryParams): {
+export interface HybridSearchLibraryResult {
   hits: LibrarySearchHit[];
   usedVectorSearch: boolean;
   totalIndexedChunks: number;
-} {
+  reranked?: boolean;
+}
+
+export function hybridSearchLibrary(params: HybridSearchLibraryParams): HybridSearchLibraryResult {
   const db = getLibraryDb();
   const query = params.query.trim();
   const topK = Math.max(1, Math.min(30, params.topK ?? 8));
   const minScore = params.minScore ?? 0.04;
 
-  // Determine allowed docIds based on filters
   let allowedDocIds: string[] | null = null;
   if (params.scopedDocIds && params.scopedDocIds.length > 0) {
     allowedDocIds = Array.from(new Set(params.scopedDocIds.filter(Boolean)));
@@ -1366,7 +1815,7 @@ export function hybridSearchLibrary(params: HybridSearchLibraryParams): {
   }
 
   if (allowedDocIds && allowedDocIds.length === 0) {
-    return { hits: [], usedVectorSearch: false, totalIndexedChunks: 0 };
+    return { hits: [], usedVectorSearch: false, totalIndexedChunks: 0, reranked: false };
   }
 
   const countSql = allowedDocIds
@@ -1376,13 +1825,12 @@ export function hybridSearchLibrary(params: HybridSearchLibraryParams): {
   const totalIndexedChunks = Number(totalRow?.cnt) || 0;
 
   if (!query || totalIndexedChunks === 0) {
-    return { hits: [], usedVectorSearch: false, totalIndexedChunks };
+    return { hits: [], usedVectorSearch: false, totalIndexedChunks, reranked: false };
   }
 
   const queryTerms = tokenizeForBm25(query);
   const queryLower = query.toLowerCase();
 
-  // 1. Sub-10ms FTS5 BM25 retrieval
   const ftsQuery = buildFts5Query(query);
   const ftsScoreMap = new Map<string, number>();
   const ftsOrder: string[] = [];
@@ -1417,11 +1865,10 @@ export function hybridSearchLibrary(params: HybridSearchLibraryParams): {
         ftsOrder.push(item.id);
       }
     } catch {
-      // Malformed FTS query fallback handled below
+      void 0;
     }
   }
 
-  // Fallback substring scan if FTS5 yielded 0 results (e.g. exact numeric/symbol token)
   if (ftsOrder.length === 0) {
     const likePattern = `%${queryLower.slice(0, 64)}%`;
     const likeSql = allowedDocIds
@@ -1434,43 +1881,27 @@ export function hybridSearchLibrary(params: HybridSearchLibraryParams): {
     }
   }
 
-  // 2. Vector cosine similarity scan over embedded chunks in scope
   const vecScoreMap = new Map<string, number>();
-  const vecCandidates: Array<{ id: string; score: number }> = [];
+  let vecCandidates: Array<{ id: string; score: number }> = [];
   let usedVectorSearch = false;
 
   if (params.queryEmbedding && params.queryEmbedding.length > 0) {
-    const embSql = allowedDocIds
-      ? `SELECT id, embedding_blob FROM document_chunks WHERE embedding_dim = ? AND doc_id IN (${allowedDocIds.map(() => '?').join(',')})`
-      : `SELECT id, embedding_blob FROM document_chunks WHERE embedding_dim = ?`;
-    const embRows = db
-      .prepare(embSql)
-      .all(params.queryEmbedding.length, ...(allowedDocIds ?? [])) as Array<{
-      id: string;
-      embedding_blob: Uint8Array | null;
-    }>;
-
-    for (const r of embRows) {
-      const vec = decodeEmbedding(r.embedding_blob);
-      if (!vec) continue;
-      const cos = Math.max(0, cosineSimilarity(params.queryEmbedding, vec));
-      if (cos > 0.05) {
-        vecScoreMap.set(r.id, cos);
-        vecCandidates.push({ id: r.id, score: cos });
-      }
+    const bucket = getOrLoadVectorBucket(db, params.queryEmbedding.length);
+    const allowedDocSet = allowedDocIds ? new Set(allowedDocIds) : null;
+    vecCandidates = scanTopKVectors(bucket, params.queryEmbedding, allowedDocSet, 60, 0.05);
+    for (const item of vecCandidates) {
+      vecScoreMap.set(item.id, item.score);
     }
-    vecCandidates.sort((a, b) => b.score - a.score);
     if (vecCandidates.length > 0) usedVectorSearch = true;
   }
 
-  // 3. Reciprocal Rank Fusion (RRF)
   const candidateIds = new Set<string>([
     ...ftsOrder.slice(0, 60),
     ...vecCandidates.slice(0, 60).map((v) => v.id),
   ]);
 
   if (candidateIds.size === 0) {
-    return { hits: [], usedVectorSearch: false, totalIndexedChunks };
+    return { hits: [], usedVectorSearch: false, totalIndexedChunks, reranked: false };
   }
 
   const ftsRankMap = new Map<string, number>();
@@ -1522,7 +1953,8 @@ export function hybridSearchLibrary(params: HybridSearchLibraryParams): {
       new Set(queryTerms.filter((t) => textLower.includes(t))),
     ).slice(0, 8);
     const phraseBoost = queryLower.length >= 6 && textLower.includes(queryLower) ? 0.14 : 0;
-    const tableBoost = row.is_table_chunk && /\b(table|metric|cost|rate|percent|%|gw|mw|usd|\$|\d)\b/i.test(query) ? 0.05 : 0;
+    const tableBoost =
+      row.is_table_chunk && /\b(table|metric|cost|rate|percent|%|gw|mw|usd|\$|\d)\b/i.test(query) ? 0.05 : 0;
 
     const rawHybrid = usedVectorSearch
       ? Math.min(1, 0.45 * vectorScore + 0.35 * lexicalScore + 0.2 * rrfCombined + phraseBoost + tableBoost)
@@ -1558,12 +1990,434 @@ export function hybridSearchLibrary(params: HybridSearchLibraryParams): {
   }
 
   scored.sort((a, b) => b.hybridScore - a.hybridScore);
-  const top = scored.slice(0, topK).map((h, idx) => ({ ...h, rrfRank: idx + 1 }));
+
+  const shouldRerank = params.rerank !== false && scored.length > 1;
+  let finalOrdered = scored;
+  if (shouldRerank) {
+    const poolSize = Math.min(scored.length, Math.max(topK * 3, 30));
+    const pool = scored.slice(0, poolSize);
+    const rerankInput: RerankCandidate[] = pool.map((h) => ({
+      id: h.chunkId,
+      text: h.text,
+      title: h.docTitle,
+      sectionHeading: h.sectionHeading,
+      baseScore: h.hybridScore,
+      vectorScore: h.vectorScore,
+      lexicalScore: h.lexicalScore,
+    }));
+    const reranked = rerankLocalSync(query, rerankInput, {
+      topK,
+      blendWeight: params.rerankBlendWeight ?? 0.45,
+    });
+    const byId = new Map(pool.map((h) => [h.chunkId, h]));
+    const rerankedHits: LibrarySearchHit[] = [];
+    for (const item of reranked.items) {
+      const hit = byId.get(item.id);
+      if (!hit) continue;
+      rerankedHits.push({
+        ...hit,
+        rerankScore: item.rerankScore,
+        hybridScore: item.finalScore,
+        score: item.finalScore,
+      });
+    }
+    finalOrdered = rerankedHits;
+  }
+
+  const top = finalOrdered.slice(0, topK).map((h, idx) => ({ ...h, rrfRank: idx + 1 }));
 
   return {
     hits: top,
     usedVectorSearch: Boolean(usedVectorSearch && top.some((h) => h.vectorScore > 0)),
     totalIndexedChunks,
+    reranked: shouldRerank,
+  };
+}
+
+export async function hybridSearchLibraryAsync(
+  params: HybridSearchLibraryParams & { rerankOptions?: RerankOptions },
+): Promise<
+  HybridSearchLibraryResult & {
+    rerankerProvider: Exclude<RerankerProviderId, 'auto'>;
+    rerankerModel: string;
+  }
+> {
+  const topK = Math.max(1, Math.min(30, params.topK ?? 8));
+  const shouldRerank = params.rerank !== false;
+  const base = hybridSearchLibrary({
+    ...params,
+    topK: shouldRerank ? Math.min(30, Math.max(topK * 3, 24)) : topK,
+    rerank: false,
+  });
+
+  if (!shouldRerank || base.hits.length <= 1) {
+    return {
+      ...base,
+      hits: base.hits.slice(0, topK),
+      reranked: false,
+      rerankerProvider: 'local',
+      rerankerModel: 'local-cross-feature-v1',
+    };
+  }
+
+  const candidates: RerankCandidate[] = base.hits.map((h) => ({
+    id: h.chunkId,
+    text: h.text,
+    title: h.docTitle,
+    sectionHeading: h.sectionHeading,
+    baseScore: h.hybridScore,
+    vectorScore: h.vectorScore,
+    lexicalScore: h.lexicalScore,
+  }));
+
+  const reranked = await rerankCandidates(params.query.trim(), candidates, {
+    ...params.rerankOptions,
+    topK,
+    blendWeight: params.rerankOptions?.blendWeight ?? params.rerankBlendWeight ?? 0.5,
+  });
+
+  const byId = new Map(base.hits.map((h) => [h.chunkId, h]));
+  const ordered: LibrarySearchHit[] = [];
+  for (const item of reranked.items) {
+    const hit = byId.get(item.id);
+    if (!hit) continue;
+    ordered.push({
+      ...hit,
+      rerankScore: item.rerankScore,
+      hybridScore: item.finalScore,
+      score: item.finalScore,
+      rrfRank: ordered.length + 1,
+    });
+  }
+
+  return {
+    hits: ordered,
+    usedVectorSearch: Boolean(base.usedVectorSearch && ordered.some((h) => h.vectorScore > 0)),
+    totalIndexedChunks: base.totalIndexedChunks,
+    reranked: true,
+    rerankerProvider: reranked.provider,
+    rerankerModel: reranked.model,
+  };
+}
+
+interface AnnotationRow {
+  id: string;
+  doc_id: string;
+  page: number;
+  rects_json: string;
+  quote: string;
+  note: string;
+  color: string;
+  tags_json: string;
+  linked_claim_ids_json: string;
+  created_at: string;
+  updated_at: string;
+}
+
+function hydrateAnnotationRow(row: AnnotationRow): PdfAnnotationRecord {
+  return {
+    id: row.id,
+    docId: row.doc_id,
+    page: Number(row.page) || 1,
+    rects: safeJsonParse<PdfBbox[]>(row.rects_json, []),
+    quote: row.quote || '',
+    note: row.note || '',
+    color: row.color || 'yellow',
+    tags: safeJsonParse<string[]>(row.tags_json, []),
+    linkedClaimIds: safeJsonParse<string[]>(row.linked_claim_ids_json, []),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function sanitizeRects(rects: PdfBbox[] | undefined): PdfBbox[] {
+  if (!Array.isArray(rects)) return [];
+  const out: PdfBbox[] = [];
+  for (const r of rects) {
+    if (!r || typeof r !== 'object') continue;
+    const x = Number(r.x);
+    const y = Number(r.y);
+    const w = Number(r.w);
+    const h = Number(r.h);
+    if (![x, y, w, h].every(Number.isFinite)) continue;
+    const item: PdfBbox = {
+      x: Math.min(1, Math.max(0, x)),
+      y: Math.min(1, Math.max(0, y)),
+      w: Math.min(1, Math.max(0, w)),
+      h: Math.min(1, Math.max(0, h)),
+    };
+    if (typeof r.page === 'number' && Number.isFinite(r.page) && r.page >= 1) {
+      item.page = Math.floor(r.page);
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+function normalizeStringList(items: string[] | undefined, maxLen = 64): string[] {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of items) {
+    const clean = String(raw ?? '').trim().slice(0, maxLen);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+export function hasLibraryDocument(docId: string): boolean {
+  const db = getLibraryDb();
+  const row = db.prepare('SELECT 1 AS ok FROM documents WHERE id = ? LIMIT 1').get(docId) as
+    | { ok: number }
+    | undefined;
+  return Boolean(row?.ok);
+}
+
+export function listDocumentAnnotations(docId: string): PdfAnnotationRecord[] {
+  const db = getLibraryDb();
+  const rows = db
+    .prepare(
+      `SELECT id, doc_id, page, rects_json, quote, note, color, tags_json, linked_claim_ids_json, created_at, updated_at
+       FROM annotations
+       WHERE doc_id = ?
+       ORDER BY page ASC, created_at ASC`,
+    )
+    .all(docId) as unknown as AnnotationRow[];
+  return rows.map(hydrateAnnotationRow);
+}
+
+export function createDocumentAnnotation(
+  docId: string,
+  input: CreatePdfAnnotationInput,
+): PdfAnnotationRecord {
+  const db = getLibraryDb();
+  if (!hasLibraryDocument(docId)) {
+    throw new Error(`Library document ${docId} not found.`);
+  }
+  const page = Number.isFinite(input.page) && input.page >= 1 ? Math.floor(input.page) : 1;
+  const rects = sanitizeRects(input.rects);
+  const quote = typeof input.quote === 'string' ? input.quote.trim() : '';
+  const note = typeof input.note === 'string' ? input.note.trim() : '';
+  const color = typeof input.color === 'string' && input.color.trim() ? input.color.trim().slice(0, 32) : 'yellow';
+  const tags = normalizeTags(input.tags);
+  const linkedClaimIds = normalizeStringList(input.linkedClaimIds);
+  const id = `ann-${crypto.randomBytes(5).toString('hex')}`;
+  const now = new Date().toISOString();
+
+  db.prepare(
+    `INSERT INTO annotations (
+      id, doc_id, page, rects_json, quote, note, color, tags_json, linked_claim_ids_json, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    docId,
+    page,
+    JSON.stringify(rects),
+    quote,
+    note,
+    color,
+    JSON.stringify(tags),
+    JSON.stringify(linkedClaimIds),
+    now,
+    now,
+  );
+
+  return {
+    id,
+    docId,
+    page,
+    rects,
+    quote,
+    note,
+    color,
+    tags,
+    linkedClaimIds,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export function updateDocumentAnnotation(
+  docId: string,
+  annotationId: string,
+  patch: UpdatePdfAnnotationInput,
+): PdfAnnotationRecord | null {
+  const db = getLibraryDb();
+  const existing = db
+    .prepare(
+      `SELECT id, doc_id, page, rects_json, quote, note, color, tags_json, linked_claim_ids_json, created_at, updated_at
+       FROM annotations
+       WHERE id = ? AND doc_id = ?`,
+    )
+    .get(annotationId, docId) as unknown as AnnotationRow | undefined;
+  if (!existing) return null;
+
+  const current = hydrateAnnotationRow(existing);
+  const nextPage =
+    patch.page !== undefined && Number.isFinite(patch.page) && patch.page >= 1
+      ? Math.floor(patch.page)
+      : current.page;
+  const nextRects = patch.rects !== undefined ? sanitizeRects(patch.rects) : current.rects;
+  const nextQuote = patch.quote !== undefined ? patch.quote.trim() : current.quote;
+  const nextNote = patch.note !== undefined ? patch.note.trim() : current.note;
+  const nextColor =
+    patch.color !== undefined && patch.color.trim() ? patch.color.trim().slice(0, 32) : current.color;
+  const nextTags = patch.tags !== undefined ? normalizeTags(patch.tags) : current.tags;
+  const nextLinkedClaimIds =
+    patch.linkedClaimIds !== undefined ? normalizeStringList(patch.linkedClaimIds) : current.linkedClaimIds;
+  const updatedAt = new Date().toISOString();
+
+  db.prepare(
+    `UPDATE annotations
+     SET page = ?, rects_json = ?, quote = ?, note = ?, color = ?, tags_json = ?, linked_claim_ids_json = ?, updated_at = ?
+     WHERE id = ? AND doc_id = ?`,
+  ).run(
+    nextPage,
+    JSON.stringify(nextRects),
+    nextQuote,
+    nextNote,
+    nextColor,
+    JSON.stringify(nextTags),
+    JSON.stringify(nextLinkedClaimIds),
+    updatedAt,
+    annotationId,
+    docId,
+  );
+
+  return {
+    id: annotationId,
+    docId,
+    page: nextPage,
+    rects: nextRects,
+    quote: nextQuote,
+    note: nextNote,
+    color: nextColor,
+    tags: nextTags,
+    linkedClaimIds: nextLinkedClaimIds,
+    createdAt: current.createdAt,
+    updatedAt,
+  };
+}
+
+export function deleteDocumentAnnotation(docId: string, annotationId: string): boolean {
+  const db = getLibraryDb();
+  const res = db
+    .prepare('DELETE FROM annotations WHERE id = ? AND doc_id = ?')
+    .run(annotationId, docId);
+  return Number(res.changes) > 0;
+}
+
+const ZOTERO_COLOR_HEX: Record<string, string> = {
+  yellow: '#ffd400',
+  green: '#5fb236',
+  blue: '#2ea8e5',
+  pink: '#e56eee',
+  purple: '#a28ae5',
+  orange: '#f19837',
+  red: '#ff6666',
+};
+
+function toZoteroHexColor(color: string): string {
+  const clean = color.trim().toLowerCase();
+  if (/^#[0-9a-f]{6}$/i.test(clean)) return clean;
+  return ZOTERO_COLOR_HEX[clean] ?? '#ffd400';
+}
+
+export function exportDocumentAnnotations(
+  docId: string,
+  format: 'markdown' | 'zotero' = 'markdown',
+): DocumentAnnotationsExportResult | null {
+  const db = getLibraryDb();
+  const docRow = db
+    .prepare('SELECT id, title, authors_json, year, doi FROM documents WHERE id = ?')
+    .get(docId) as
+    | { id: string; title: string; authors_json: string; year: number | null; doi: string | null }
+    | undefined;
+  if (!docRow) return null;
+
+  const annotations = listDocumentAnnotations(docId);
+  const safeBase = docRow.title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60) || docId;
+
+  if (format === 'zotero') {
+    const items: ZoteroAnnotationExportItem[] = annotations.map((ann, idx) => ({
+      key: ann.id.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 8) || `ANN${idx + 1}`,
+      itemType: 'annotation',
+      annotationType: ann.rects.length > 0 || ann.quote ? 'highlight' : 'note',
+      annotationText: ann.quote,
+      annotationComment: ann.note,
+      annotationColor: toZoteroHexColor(ann.color),
+      annotationPageLabel: String(ann.page),
+      annotationSortIndex: `${String(Math.max(0, ann.page - 1)).padStart(5, '0')}|${String(idx).padStart(6, '0')}|00000`,
+      annotationPosition: {
+        pageIndex: Math.max(0, ann.page - 1),
+        rects: ann.rects.map((r) => [r.x, r.y, r.x + r.w, r.y + r.h]),
+      },
+      tags: ann.tags.map((tag) => ({ tag })),
+      dateAdded: ann.createdAt,
+      dateModified: ann.updatedAt,
+      linkedClaimIds: ann.linkedClaimIds.length > 0 ? ann.linkedClaimIds : undefined,
+    }));
+
+    const payload = {
+      docId: docRow.id,
+      docTitle: docRow.title,
+      format: 'zotero' as const,
+      items,
+    };
+
+    return {
+      format: 'zotero',
+      docId: docRow.id,
+      docTitle: docRow.title,
+      filename: `${safeBase}-annotations.zotero.json`,
+      contentType: 'application/json; charset=utf-8',
+      content: JSON.stringify(payload, null, 2),
+      items,
+    };
+  }
+
+  const authors = safeJsonParse<string[]>(docRow.authors_json, []);
+  const lines: string[] = [`# Annotations: ${docRow.title}`, ''];
+  if (authors.length > 0) lines.push(`- **Authors:** ${authors.join(', ')}`);
+  if (docRow.year) lines.push(`- **Year:** ${docRow.year}`);
+  if (docRow.doi) lines.push(`- **DOI:** ${docRow.doi}`);
+  lines.push(`- **Total Annotations:** ${annotations.length}`);
+  lines.push('');
+
+  for (const ann of annotations) {
+    lines.push(`## Page ${ann.page} (${ann.color})`);
+    lines.push('');
+    if (ann.quote) {
+      lines.push(`> ${ann.quote.replace(/\n+/g, '\n> ')}`);
+      lines.push('');
+    }
+    if (ann.note) {
+      lines.push(ann.note);
+      lines.push('');
+    }
+    if (ann.tags.length > 0) {
+      lines.push(`**Tags:** ${ann.tags.map((t) => `\`#${t}\``).join(' ')}`);
+    }
+    if (ann.linkedClaimIds.length > 0) {
+      lines.push(`**Linked Claims:** ${ann.linkedClaimIds.map((c) => `\`${c}\``).join(', ')}`);
+    }
+    lines.push(`*Created:* ${ann.createdAt}`);
+    lines.push('');
+  }
+
+  return {
+    format: 'markdown',
+    docId: docRow.id,
+    docTitle: docRow.title,
+    filename: `${safeBase}-annotations.md`,
+    contentType: 'text/markdown; charset=utf-8',
+    content: lines.join('\n').trim() + '\n',
   };
 }
 
@@ -1614,38 +2468,11 @@ interface LegacyVaultIndex {
   recentQueries?: VaultAskMessage[];
 }
 
-export function migrateLegacyCouncilVaultIfNeeded(councilId: string): void {
-  if (!councilId || councilId === '__global__' || customDbPathForTests) return;
+export function importLegacyVaultRecords(councilId: string, legacy: LegacyVaultIndex): number {
   const db = getLibraryDb();
+  let importedCount = 0;
 
-  const already = db
-    .prepare('SELECT 1 FROM migrated_legacy_vaults WHERE council_id = ?')
-    .get(councilId);
-  if (already) return;
-
-  let indexPath: string | null = null;
-  try {
-    const councilDir = getCouncilDir(councilId);
-    indexPath = resolveSafeChildPath(councilDir, 'vault', 'index.json');
-  } catch {
-    return;
-  }
-
-  let legacy: LegacyVaultIndex | null = null;
-  if (indexPath && fs.existsSync(indexPath)) {
-    try {
-      legacy = JSON.parse(fs.readFileSync(indexPath, 'utf8')) as LegacyVaultIndex;
-    } catch {
-      legacy = null;
-    }
-  } else if (councilId === 'ai-grid-2026') {
-    legacy = buildSeedVaultForAiGrid(councilId, {
-      ocrModel: 'gemini-4-hydrogen',
-      embeddingModel: 'gemini-embedding-2',
-    });
-  }
-
-  if (legacy && Array.isArray(legacy.documents)) {
+  if (Array.isArray(legacy.documents)) {
     for (const doc of legacy.documents) {
       if (!doc || !doc.id) continue;
       const existing = db.prepare('SELECT id FROM documents WHERE id = ?').get(doc.id);
@@ -1679,6 +2506,7 @@ export function migrateLegacyCouncilVaultIfNeeded(councilId: string): void {
         councilId,
         createdAt: doc.uploadedAt || new Date().toISOString(),
       });
+      importedCount += 1;
     }
 
     for (const q of (legacy.recentQueries ?? []).slice(0, 20)) {
@@ -1686,6 +2514,39 @@ export function migrateLegacyCouncilVaultIfNeeded(councilId: string): void {
         saveVaultQueryMessage(councilId, q);
       }
     }
+  }
+
+  return importedCount;
+}
+
+export function migrateLegacyCouncilVaultIfNeeded(councilId: string): void {
+  if (!councilId || councilId === '__global__' || customDbPathForTests) return;
+  const db = getLibraryDb();
+
+  const already = db
+    .prepare('SELECT 1 FROM migrated_legacy_vaults WHERE council_id = ?')
+    .get(councilId);
+  if (already) return;
+
+  let indexPath: string | null = null;
+  try {
+    const councilDir = getCouncilDir(councilId);
+    indexPath = resolveSafeChildPath(councilDir, 'vault', 'index.json');
+  } catch {
+    return;
+  }
+
+  let legacy: LegacyVaultIndex | null = null;
+  if (indexPath && fs.existsSync(indexPath)) {
+    try {
+      legacy = JSON.parse(fs.readFileSync(indexPath, 'utf8')) as LegacyVaultIndex;
+    } catch {
+      legacy = null;
+    }
+  }
+
+  if (legacy) {
+    importLegacyVaultRecords(councilId, legacy);
   }
 
   db.prepare(
@@ -1703,12 +2564,12 @@ export function migrateAllLegacyVaultsOnStartup(): void {
       if (!entry.isDirectory()) continue;
       if (entry.name === 'library') continue;
       const vaultFile = path.join(root, entry.name, 'vault', 'index.json');
-      if (fs.existsSync(vaultFile) || entry.name === 'ai-grid-2026') {
+      if (fs.existsSync(vaultFile)) {
         migrateLegacyCouncilVaultIfNeeded(entry.name);
       }
     }
   } catch {
-    // non-fatal
+    return;
   }
 }
 

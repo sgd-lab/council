@@ -7,16 +7,22 @@ import {
 } from '../../src/council/ragCore';
 import {
   batchDeleteLibraryDocuments,
+  createDocumentAnnotation,
   createLibraryCollection,
+  deleteDocumentAnnotation,
   deleteLibraryCollection,
   deleteLibraryDocument,
+  exportDocumentAnnotations,
   getLibraryDocumentDetail,
   getLibraryDocumentFile,
+  hasLibraryDocument,
   listAllLibraryTags,
+  listDocumentAnnotations,
   listLibraryCollections,
   listLibraryDocuments,
   migrateAllLegacyVaultsOnStartup,
   setDocumentCouncilLink,
+  updateDocumentAnnotation,
   updateLibraryCollection,
   updateLibraryDocumentMetadata,
 } from '../libraryDb';
@@ -285,6 +291,123 @@ export function createLibraryRouter(): express.Router {
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Failed to update council link.',
+      });
+    }
+  });
+
+  router.get('/api/library/documents/:docId/annotations', (req, res) => {
+    try {
+      const docId = req.params.docId;
+      if (!hasLibraryDocument(docId)) {
+        res.status(404).json({ error: 'Library document not found.' });
+        return;
+      }
+      const annotations = listDocumentAnnotations(docId);
+      res.json({ annotations });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to list annotations.',
+      });
+    }
+  });
+
+  router.get('/api/library/documents/:docId/annotations/export', (req, res) => {
+    try {
+      const docId = req.params.docId;
+      const rawFmt = typeof req.query.format === 'string' ? req.query.format.trim().toLowerCase() : 'markdown';
+      const format = rawFmt === 'zotero' ? 'zotero' : 'markdown';
+      const exported = exportDocumentAnnotations(docId, format);
+      if (!exported) {
+        res.status(404).json({ error: 'Library document not found.' });
+        return;
+      }
+      const safeName = exported.filename.replace(/["\\\r\n]/g, '_');
+      res.setHeader('Content-Type', exported.contentType);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+      res.status(200).send(exported.content);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to export annotations.',
+      });
+    }
+  });
+
+  router.post('/api/library/documents/:docId/annotations', (req, res) => {
+    try {
+      const docId = req.params.docId;
+      if (!hasLibraryDocument(docId)) {
+        res.status(404).json({ error: 'Library document not found.' });
+        return;
+      }
+      const body = req.body ?? {};
+      const page = Number(body.page);
+      if (!Number.isFinite(page) || page < 1) {
+        res.status(400).json({ error: 'Valid 1-based page number is required.' });
+        return;
+      }
+      const rects = Array.isArray(body.rects) ? body.rects : [];
+      const annotation = createDocumentAnnotation(docId, {
+        page,
+        rects,
+        quote: typeof body.quote === 'string' ? body.quote : '',
+        note: typeof body.note === 'string' ? body.note : '',
+        color: typeof body.color === 'string' ? body.color : 'yellow',
+        tags: Array.isArray(body.tags) ? body.tags.map(String) : [],
+        linkedClaimIds: Array.isArray(body.linkedClaimIds) ? body.linkedClaimIds.map(String) : [],
+      });
+      res.status(201).json({ annotation });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to create annotation.',
+      });
+    }
+  });
+
+  router.patch('/api/library/documents/:docId/annotations/:annotationId', (req, res) => {
+    try {
+      const { docId, annotationId } = req.params;
+      const body = req.body ?? {};
+      const patch: {
+        page?: number;
+        rects?: Array<{ x: number; y: number; w: number; h: number; page?: number }>;
+        quote?: string;
+        note?: string;
+        color?: string;
+        tags?: string[];
+        linkedClaimIds?: string[];
+      } = {};
+      if (typeof body.page === 'number') patch.page = body.page;
+      if (Array.isArray(body.rects)) patch.rects = body.rects;
+      if (typeof body.quote === 'string') patch.quote = body.quote;
+      if (typeof body.note === 'string') patch.note = body.note;
+      if (typeof body.color === 'string') patch.color = body.color;
+      if (Array.isArray(body.tags)) patch.tags = body.tags.map(String);
+      if (Array.isArray(body.linkedClaimIds)) patch.linkedClaimIds = body.linkedClaimIds.map(String);
+
+      const updated = updateDocumentAnnotation(docId, annotationId, patch);
+      if (!updated) {
+        res.status(404).json({ error: 'Annotation not found.' });
+        return;
+      }
+      res.json({ annotation: updated });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to update annotation.',
+      });
+    }
+  });
+
+  router.delete('/api/library/documents/:docId/annotations/:annotationId', (req, res) => {
+    try {
+      const ok = deleteDocumentAnnotation(req.params.docId, req.params.annotationId);
+      if (!ok) {
+        res.status(404).json({ error: 'Annotation not found.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to delete annotation.',
       });
     }
   });

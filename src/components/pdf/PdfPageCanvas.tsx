@@ -1,0 +1,250 @@
+import { useEffect, useRef, useState } from 'react';
+import type { NormalizedBox } from './pdfPassageHelpers';
+import {
+  getHighlightColorMeta,
+  type PdfAnnotationRecord,
+} from './annotations';
+import {
+  loadPdfjs,
+  type PdfDocumentProxy,
+  type PdfRenderTask,
+  type PdfTextLayerTask,
+} from './pdfjsRuntime';
+
+export interface PdfPageSize {
+  w: number;
+  h: number;
+}
+
+export interface PdfPageFindHighlight {
+  id: string;
+  box: NormalizedBox;
+  isActive: boolean;
+}
+
+export interface PdfPageCanvasProps {
+  pdf: PdfDocumentProxy;
+  pageNumber: number;
+  size: PdfPageSize;
+  scale: number;
+  overlays: readonly NormalizedBox[];
+  findHighlights: readonly PdfPageFindHighlight[];
+  annotations?: readonly PdfAnnotationRecord[];
+  activeAnnotationId?: string | null;
+  onSelectAnnotation?: (annotation: PdfAnnotationRecord) => void;
+  ring: boolean;
+  register: (pageNumber: number, el: HTMLDivElement | null) => void;
+}
+
+export function PdfPageCanvas({
+  pdf,
+  pageNumber,
+  size,
+  scale,
+  overlays,
+  findHighlights,
+  annotations = [],
+  activeAnnotationId = null,
+  onSelectAnnotation,
+  ring,
+  register,
+}: PdfPageCanvasProps) {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const textLayerRef = useRef<HTMLDivElement | null>(null);
+  const [visible, setVisible] = useState(false);
+
+  const width = size.w * scale;
+  const height = size.h * scale;
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    register(pageNumber, el);
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          setVisible(entry.isIntersecting);
+        }
+      },
+      { rootMargin: '600px 0px' },
+    );
+    io.observe(el);
+    return () => {
+      io.disconnect();
+      register(pageNumber, null);
+    };
+  }, [pageNumber, register]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const textLayerDiv = textLayerRef.current;
+
+    if (!visible || !canvas) {
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      if (textLayerDiv) {
+        textLayerDiv.replaceChildren();
+      }
+      return;
+    }
+
+    let cancelled = false;
+    let renderTask: PdfRenderTask | null = null;
+    let textLayerTask: PdfTextLayerTask | null = null;
+
+    (async () => {
+      try {
+        const [lib, page] = await Promise.all([loadPdfjs(), pdf.getPage(pageNumber)]);
+        if (cancelled) return;
+
+        const dpr = window.devicePixelRatio || 1;
+        const renderViewport = page.getViewport({ scale: scale * dpr });
+        canvas.width = Math.floor(renderViewport.width);
+        canvas.height = Math.floor(renderViewport.height);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+
+        renderTask = page.render({ canvasContext: ctx, viewport: renderViewport, canvas });
+
+        const textRenderPromise = (async () => {
+          if (!textLayerDiv) return;
+          const cssViewport = page.getViewport({ scale });
+          const textContent = await page.getTextContent();
+          if (cancelled) return;
+          textLayerDiv.replaceChildren();
+          textLayerDiv.style.setProperty('--total-scale-factor', String(cssViewport.scale));
+          textLayerDiv.style.setProperty('--scale-round-x', '1px');
+          textLayerDiv.style.setProperty('--scale-round-y', '1px');
+          textLayerTask = new lib.TextLayer({
+            textContentSource: textContent,
+            container: textLayerDiv,
+            viewport: cssViewport,
+          });
+          await textLayerTask.render();
+        })();
+
+        await Promise.all([renderTask.promise, textRenderPromise]);
+      } catch {
+        return;
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      try {
+        renderTask?.cancel();
+      } catch {
+      }
+      try {
+        textLayerTask?.cancel();
+      } catch {
+      }
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      if (textLayerDiv) {
+        textLayerDiv.replaceChildren();
+      }
+    };
+  }, [visible, pdf, pageNumber, scale]);
+
+  return (
+    <div
+      ref={wrapRef}
+      data-page={pageNumber}
+      className={`relative mx-auto mb-4 bg-white shadow-sm border border-hairline ${
+        ring ? 'ring-2 ring-amber-500 pdf-pv-pulse' : ''
+      }`}
+      style={{ width, height }}
+    >
+      <canvas ref={canvasRef} style={{ width, height, display: 'block' }} />
+      <div className="absolute inset-0 pointer-events-none z-[1]">
+        {annotations.map((ann) => {
+          const colorMeta = getHighlightColorMeta(ann.color);
+          const isActive = activeAnnotationId === ann.id;
+          return ann.rects.map((rect, idx) => (
+            <div
+              key={`${ann.id}:${idx}`}
+              data-pdf-annotation-id={ann.id}
+              data-pdf-annotation-color={colorMeta.id}
+              className={`absolute rounded-[2px] border mix-blend-multiply transition-shadow ${
+                isActive ? `${colorMeta.activeOverlayClass} pdf-pv-pulse` : colorMeta.overlayClass
+              }`}
+              style={{
+                left: `${rect.x * 100}%`,
+                top: `${rect.y * 100}%`,
+                width: `${rect.w * 100}%`,
+                height: `${rect.h * 100}%`,
+              }}
+            />
+          ));
+        })}
+        {findHighlights.map((item) => (
+          <div
+            key={item.id}
+            data-pdf-find-match={item.isActive ? 'active' : 'match'}
+            className={
+              item.isActive
+                ? 'absolute bg-amber-400/55 border border-amber-600 rounded-[2px] ring-2 ring-amber-500/70'
+                : 'absolute bg-yellow-300/45 border border-yellow-500/50 rounded-[2px]'
+            }
+            style={{
+              left: `${item.box[0] * 100}%`,
+              top: `${item.box[1] * 100}%`,
+              width: `${item.box[2] * 100}%`,
+              height: `${item.box[3] * 100}%`,
+            }}
+          />
+        ))}
+        {overlays.map((overlay, idx) => (
+          <div
+            key={idx}
+            className="absolute bg-amber-400/30 border-2 border-amber-500 rounded-[2px] pdf-pv-pulse"
+            style={{
+              left: `${overlay[0] * 100}%`,
+              top: `${overlay[1] * 100}%`,
+              width: `${overlay[2] * 100}%`,
+              height: `${overlay[3] * 100}%`,
+            }}
+          />
+        ))}
+      </div>
+      <div
+        ref={textLayerRef}
+        data-testid={`pdf-text-layer-${pageNumber}`}
+        className="textLayer pdf-page-text-layer"
+      />
+      {annotations.length > 0 && (
+        <div className="absolute inset-y-0 right-1 z-[3] pointer-events-none">
+          {annotations.map((ann) => {
+            const anchorRect = ann.rects[0];
+            if (!anchorRect) return null;
+            const colorMeta = getHighlightColorMeta(ann.color);
+            const isActive = activeAnnotationId === ann.id;
+            return (
+              <button
+                key={`marker-${ann.id}`}
+                type="button"
+                data-testid={`pdf-annotation-marker-${ann.id}`}
+                onClick={() => onSelectAnnotation?.(ann)}
+                title={ann.note ? `Note: ${ann.note}` : `Highlight: ${ann.quote.slice(0, 80)}`}
+                aria-label={`Jump to annotation on page ${pageNumber}`}
+                style={{ top: `${anchorRect.y * 100}%` }}
+                className={`pointer-events-auto absolute right-0 w-3 h-3 rounded-full border shadow-xs transition-transform ${
+                  colorMeta.swatchClass
+                } ${isActive ? 'scale-125 ring-2 ring-ink' : 'opacity-85 hover:scale-115 hover:opacity-100'}`}
+              />
+            );
+          })}
+        </div>
+      )}
+      <span className="absolute bottom-1 right-2 z-[3] font-mono text-[10px] text-ink-muted select-none pointer-events-none">
+        {pageNumber}
+      </span>
+    </div>
+  );
+}

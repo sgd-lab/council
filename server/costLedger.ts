@@ -19,10 +19,26 @@ export interface ModelPricingRule {
   cachedInputPer1M: number;
 }
 
+export interface CumulativeUsageTotals {
+  totalCalls: number;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  totalCostUsd: number;
+  byProvider: Record<string, UsageBucket>;
+  byModel: Record<string, UsageBucket>;
+  byAgent: Record<string, UsageBucket>;
+  byStage: Record<string, UsageBucket>;
+  budgetExceededAt?: string;
+  updatedAt: string;
+}
+
 export interface StoredUsageLedger {
   version: 1;
   councilId: string;
   budgetCapUsd: number | null;
+  totals: CumulativeUsageTotals;
   records: CostUsageRecord[];
 }
 
@@ -229,66 +245,153 @@ export function normalizeBudgetCapUsd(raw: unknown): number | null {
   return roundUsd(num);
 }
 
-export function summarizeUsageLedger(
+function createEmptyTotals(updatedAt = new Date().toISOString()): CumulativeUsageTotals {
+  return {
+    totalCalls: 0,
+    promptTokens: 0,
+    completionTokens: 0,
+    cachedTokens: 0,
+    totalTokens: 0,
+    totalCostUsd: 0,
+    byProvider: {},
+    byModel: {},
+    byAgent: {},
+    byStage: {},
+    updatedAt,
+  };
+}
+
+function cloneBucketMap(raw: unknown): Record<string, UsageBucket> {
+  if (!raw || typeof raw !== 'object') return {};
+  const result: Record<string, UsageBucket> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, Partial<UsageBucket>>)) {
+    if (!val || typeof val !== 'object') continue;
+    result[key] = {
+      calls: Number.isFinite(val.calls) ? Number(val.calls) : 0,
+      promptTokens: Number.isFinite(val.promptTokens) ? Number(val.promptTokens) : 0,
+      completionTokens: Number.isFinite(val.completionTokens) ? Number(val.completionTokens) : 0,
+      cachedTokens: Number.isFinite(val.cachedTokens) ? Number(val.cachedTokens) : 0,
+      totalTokens: Number.isFinite(val.totalTokens) ? Number(val.totalTokens) : 0,
+      costUsd: roundUsd(Number(val.costUsd ?? 0)),
+    };
+  }
+  return result;
+}
+
+function applyRecordToTotals(
+  totals: CumulativeUsageTotals,
+  rec: CostUsageRecord,
+  budgetCapUsd: number | null,
+): void {
+  totals.totalCalls += 1;
+  totals.promptTokens += rec.promptTokens;
+  totals.completionTokens += rec.completionTokens;
+  totals.cachedTokens += rec.cachedTokens;
+  totals.totalTokens += rec.totalTokens;
+  totals.totalCostUsd = roundUsd(totals.totalCostUsd + rec.estimatedCostUsd);
+  totals.updatedAt = rec.timestamp;
+
+  addToBucket(totals.byProvider, rec.provider, rec);
+  addToBucket(totals.byModel, rec.model, rec);
+  addToBucket(totals.byAgent, rec.agentName || 'council', rec);
+  addToBucket(totals.byStage, rec.stage || 'general', rec);
+
+  if (budgetCapUsd !== null && !totals.budgetExceededAt && totals.totalCostUsd >= budgetCapUsd) {
+    totals.budgetExceededAt = rec.timestamp;
+  }
+}
+
+function computeTotalsFromRecords(
   records: CostUsageRecord[],
   budgetCapUsd: number | null,
-): SessionUsageSummary {
-  const byProvider: Record<string, UsageBucket> = {};
-  const byModel: Record<string, UsageBucket> = {};
-  const byAgent: Record<string, UsageBucket> = {};
-  const byStage: Record<string, UsageBucket> = {};
-
-  let promptTokens = 0;
-  let completionTokens = 0;
-  let cachedTokens = 0;
-  let totalTokens = 0;
-  let totalCostUsd = 0;
-  let budgetExceededAt: string | undefined;
-
+): CumulativeUsageTotals {
+  const totals = createEmptyTotals(
+    records.length > 0 ? records[records.length - 1].timestamp : new Date().toISOString(),
+  );
   for (const rec of records) {
-    promptTokens += rec.promptTokens;
-    completionTokens += rec.completionTokens;
-    cachedTokens += rec.cachedTokens;
-    totalTokens += rec.totalTokens;
-    totalCostUsd = roundUsd(totalCostUsd + rec.estimatedCostUsd);
+    applyRecordToTotals(totals, rec, budgetCapUsd);
+  }
+  return totals;
+}
 
-    addToBucket(byProvider, rec.provider, rec);
-    addToBucket(byModel, rec.model, rec);
-    addToBucket(byAgent, rec.agentName || 'council', rec);
-    addToBucket(byStage, rec.stage || 'general', rec);
-
-    if (budgetCapUsd !== null && !budgetExceededAt && totalCostUsd >= budgetCapUsd) {
-      budgetExceededAt = rec.timestamp;
+function normalizeStoredTotals(
+  raw: unknown,
+  fallbackRecords: CostUsageRecord[],
+  budgetCapUsd: number | null,
+): CumulativeUsageTotals {
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Partial<CumulativeUsageTotals>;
+    if (
+      typeof obj.totalCalls === 'number' &&
+      Number.isFinite(obj.totalCalls) &&
+      obj.totalCalls >= fallbackRecords.length
+    ) {
+      return {
+        totalCalls: obj.totalCalls,
+        promptTokens: Number.isFinite(obj.promptTokens) ? Number(obj.promptTokens) : 0,
+        completionTokens: Number.isFinite(obj.completionTokens) ? Number(obj.completionTokens) : 0,
+        cachedTokens: Number.isFinite(obj.cachedTokens) ? Number(obj.cachedTokens) : 0,
+        totalTokens: Number.isFinite(obj.totalTokens) ? Number(obj.totalTokens) : 0,
+        totalCostUsd: roundUsd(Number(obj.totalCostUsd ?? 0)),
+        byProvider: cloneBucketMap(obj.byProvider),
+        byModel: cloneBucketMap(obj.byModel),
+        byAgent: cloneBucketMap(obj.byAgent),
+        byStage: cloneBucketMap(obj.byStage),
+        ...(typeof obj.budgetExceededAt === 'string' && obj.budgetExceededAt
+          ? { budgetExceededAt: obj.budgetExceededAt }
+          : {}),
+        updatedAt:
+          typeof obj.updatedAt === 'string' && obj.updatedAt
+            ? obj.updatedAt
+            : fallbackRecords.length > 0
+              ? fallbackRecords[fallbackRecords.length - 1].timestamp
+              : new Date().toISOString(),
+      };
     }
   }
+  return computeTotalsFromRecords(fallbackRecords, budgetCapUsd);
+}
 
-  const budgetExceeded = budgetCapUsd !== null && totalCostUsd >= budgetCapUsd;
+function summarizeFromTotals(
+  totals: CumulativeUsageTotals,
+  recentRecords: CostUsageRecord[],
+  budgetCapUsd: number | null,
+): SessionUsageSummary {
+  const budgetExceeded = budgetCapUsd !== null && totals.totalCostUsd >= budgetCapUsd;
+  const budgetExceededAt = budgetExceeded
+    ? totals.budgetExceededAt ?? totals.updatedAt
+    : undefined;
   const budgetUsedFraction =
     budgetCapUsd !== null && budgetCapUsd > 0
-      ? Math.round((totalCostUsd / budgetCapUsd) * 10_000) / 10_000
+      ? Math.round((totals.totalCostUsd / budgetCapUsd) * 10_000) / 10_000
       : null;
 
-  const updatedAt =
-    records.length > 0 ? records[records.length - 1].timestamp : new Date().toISOString();
-
   return {
-    totalCalls: records.length,
-    promptTokens,
-    completionTokens,
-    cachedTokens,
-    totalTokens,
-    totalCostUsd,
-    byProvider,
-    byModel,
-    byAgent,
-    byStage,
+    totalCalls: totals.totalCalls,
+    promptTokens: totals.promptTokens,
+    completionTokens: totals.completionTokens,
+    cachedTokens: totals.cachedTokens,
+    totalTokens: totals.totalTokens,
+    totalCostUsd: totals.totalCostUsd,
+    byProvider: cloneBucketMap(totals.byProvider),
+    byModel: cloneBucketMap(totals.byModel),
+    byAgent: cloneBucketMap(totals.byAgent),
+    byStage: cloneBucketMap(totals.byStage),
     budgetCapUsd,
     budgetExceeded,
     ...(budgetExceededAt ? { budgetExceededAt } : {}),
     budgetUsedFraction,
-    updatedAt,
-    recentRecords: records.slice(-MAX_RECENT_RECORDS),
+    updatedAt: totals.updatedAt,
+    recentRecords: recentRecords.slice(-MAX_RECENT_RECORDS),
   };
+}
+
+export function summarizeUsageLedger(
+  records: CostUsageRecord[],
+  budgetCapUsd: number | null,
+): SessionUsageSummary {
+  const totals = computeTotalsFromRecords(records, budgetCapUsd);
+  return summarizeFromTotals(totals, records, budgetCapUsd);
 }
 
 export function loadSessionUsageLedger(councilId: string): StoredUsageLedger {
@@ -299,6 +402,7 @@ export function loadSessionUsageLedger(councilId: string): StoredUsageLedger {
     version: 1,
     councilId,
     budgetCapUsd: null,
+    totals: createEmptyTotals(),
     records: [],
   };
 
@@ -307,11 +411,14 @@ export function loadSessionUsageLedger(councilId: string): StoredUsageLedger {
     if (fs.existsSync(filePath)) {
       const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<StoredUsageLedger>;
       if (parsed && typeof parsed === 'object') {
+        const budgetCapUsd = normalizeBudgetCapUsd(parsed.budgetCapUsd);
+        const records = Array.isArray(parsed.records) ? parsed.records : [];
         loaded = {
           version: 1,
           councilId,
-          budgetCapUsd: normalizeBudgetCapUsd(parsed.budgetCapUsd),
-          records: Array.isArray(parsed.records) ? parsed.records : [],
+          budgetCapUsd,
+          totals: normalizeStoredTotals(parsed.totals, records, budgetCapUsd),
+          records,
         };
       }
     }
@@ -326,12 +433,14 @@ function persistLedger(ledger: StoredUsageLedger): void {
   try {
     const filePath = getUsageFilePath(ledger.councilId);
     const trimmed: StoredUsageLedger = {
-      ...ledger,
+      version: 1,
+      councilId: ledger.councilId,
+      budgetCapUsd: ledger.budgetCapUsd,
+      totals: ledger.totals,
       records: ledger.records.slice(-MAX_PERSISTED_RECORDS),
     };
-    atomicWriteFile(filePath, JSON.stringify(trimmed, null, 2));
+    atomicWriteFile(filePath, JSON.stringify(trimmed));
   } catch {
-    // Non-fatal if workspace directory was already removed mid-run
   }
 }
 
@@ -344,7 +453,7 @@ export function getSessionUsageSummary(
     ledger.budgetCapUsd !== null
       ? ledger.budgetCapUsd
       : normalizeBudgetCapUsd(fallbackCap);
-  return summarizeUsageLedger(ledger.records, cap);
+  return summarizeFromTotals(ledger.totals, ledger.records, cap);
 }
 
 export function setSessionBudgetCap(
@@ -353,8 +462,13 @@ export function setSessionBudgetCap(
 ): SessionUsageSummary {
   const ledger = loadSessionUsageLedger(councilId);
   ledger.budgetCapUsd = normalizeBudgetCapUsd(budgetCapUsd);
+  if (ledger.budgetCapUsd === null || ledger.totals.totalCostUsd < ledger.budgetCapUsd) {
+    delete ledger.totals.budgetExceededAt;
+  } else if (!ledger.totals.budgetExceededAt) {
+    ledger.totals.budgetExceededAt = ledger.totals.updatedAt;
+  }
   persistLedger(ledger);
-  return summarizeUsageLedger(ledger.records, ledger.budgetCapUsd);
+  return summarizeFromTotals(ledger.totals, ledger.records, ledger.budgetCapUsd);
 }
 
 export function checkSessionBudgetOrThrow(
@@ -367,7 +481,7 @@ export function checkSessionBudgetOrThrow(
       ? normalizeBudgetCapUsd(overrideCap)
       : ledger.budgetCapUsd;
   if (effectiveCap === null) return;
-  const summary = summarizeUsageLedger(ledger.records, effectiveCap);
+  const summary = summarizeFromTotals(ledger.totals, ledger.records, effectiveCap);
   if (summary.budgetExceeded) {
     throw new BudgetExceededError(councilId, effectiveCap, summary.totalCostUsd);
   }
@@ -433,12 +547,13 @@ export function recordSessionLlmUsage(params: {
     ...(params.truncated ? { truncated: true } : {}),
   };
 
+  applyRecordToTotals(ledger.totals, record, ledger.budgetCapUsd);
   ledger.records.push(record);
   if (ledger.records.length > MAX_PERSISTED_RECORDS) {
     ledger.records = ledger.records.slice(-MAX_PERSISTED_RECORDS);
   }
   persistLedger(ledger);
 
-  const summary = summarizeUsageLedger(ledger.records, ledger.budgetCapUsd);
+  const summary = summarizeFromTotals(ledger.totals, ledger.records, ledger.budgetCapUsd);
   return { record, summary };
 }

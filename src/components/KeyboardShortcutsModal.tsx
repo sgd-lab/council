@@ -1,61 +1,11 @@
 import React, { memo, useEffect } from 'react';
 import { Keyboard, X } from 'lucide-react';
+import { SHORTCUT_GROUPS } from '../design/keyboard';
 
 export interface KeyboardShortcutsModalProps {
   open: boolean;
   onClose: () => void;
 }
-
-interface ShortcutEntry {
-  keys: string[];
-  note?: string;
-  label: string;
-}
-
-interface ShortcutGroup {
-  title: string;
-  items: ShortcutEntry[];
-}
-
-const SHORTCUT_GROUPS: ShortcutGroup[] = [
-  {
-    title: 'Navigation & Tabs',
-    items: [
-      { keys: ['⌘K', 'Ctrl+K'], label: 'Global Search' },
-      { keys: ['Alt + 1–9'], label: 'Switch Open Tab' },
-      { keys: ['Ctrl+Shift+T'], label: 'Reopen Closed Tab' },
-      { keys: ['Middle-Click Tab'], label: 'Close Tab' },
-      { keys: ['Right-Click Tab'], label: 'Pin / Close Others' },
-      { keys: ['Double-Click Tab Bar'], label: 'New Tab' },
-    ],
-  },
-  {
-    title: 'Research Composer',
-    items: [
-      { keys: ['/'], label: 'Research Skills' },
-      { keys: ['@'], label: 'Mention & Scope File/Folder' },
-      { keys: ['↑'], note: 'empty box', label: 'Recall Last Prompt' },
-      { keys: ['Enter'], label: 'Send' },
-      { keys: ['Shift+Enter'], label: 'Newline' },
-      { keys: ['Drop Files'], label: 'Upload & Auto-Scope' },
-    ],
-  },
-  {
-    title: 'Library & Reader',
-    items: [
-      { keys: ['Drag Card → Folder'], label: 'File Document' },
-      { keys: ['Select Text in Reader'], label: 'Ask Chat About Excerpt' },
-      { keys: ['Ctrl+F'], note: 'in Reader', label: 'Find in Document' },
-    ],
-  },
-  {
-    title: 'Studio & Views',
-    items: [
-      { keys: ['?'], label: 'Open Shortcuts' },
-      { keys: ['Esc'], label: 'Close Popover / Modal' },
-    ],
-  },
-];
 
 export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = memo(
   ({ open, onClose }) => {

@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Council Web Clipper</title>
+    <style>
+      :root {
+        --bg: #ffffff;
+        --surface: #f7f7f5;
+        --border: #e5e5e0;
+        --ink: #111111;
+        --muted: #5a5a56;
+        --accent: #111111;
+        --ok: #166534;
+        --err: #991b1b;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        width: 360px;
+        font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--ink);
+        font-size: 13px;
+        line-height: 1.45;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 12px 14px;
+        border-bottom: 1px solid var(--border);
+      }
+      .brand {
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        font-size: 14px;
+      }
+      .status-pill {
+        font-size: 11px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        color: var(--muted);
+      }
+      .status-pill.online {
+        color: var(--ok);
+        border-color: #bbf7d0;
+        background: #f0fdf4;
+      }
+      .status-pill.offline {
+        color: var(--err);
+        border-color: #fecaca;
+        background: #fef2f2;
+      }
+      main {
+        padding: 12px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 10px;
+      }
+      .doc-title {
+        font-weight: 600;
+        margin: 0 0 4px 0;
+        word-break: break-word;
+      }
+      .doc-meta {
+        font-size: 11px;
+        color: var(--muted);
+        margin: 0;
+      }
+      .badges {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 6px;
+      }
+      .badge {
+        font-size: 10px;
+        font-weight: 600;
+        padding: 2px 6px;
+        border-radius: 4px;
+        background: #ffffff;
+        border: 1px solid var(--border);
+      }
+      .quote-preview {
+        margin-top: 6px;
+        padding-left: 8px;
+        border-left: 2px solid var(--ink);
+        font-size: 12px;
+        color: var(--muted);
+        max-height: 68px;
+        overflow: hidden;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--muted);
+      }
+      input,
+      textarea {
+        width: 100%;
+        padding: 7px 8px;
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        font: inherit;
+        color: var(--ink);
+        background: var(--bg);
+      }
+      textarea {
+        resize: vertical;
+        min-height: 48px;
+      }
+      .actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+      button {
+        padding: 8px 10px;
+        border-radius: 5px;
+        border: 1px solid var(--ink);
+        font-weight: 600;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      button.primary {
+        background: var(--accent);
+        color: #ffffff;
+      }
+      button.secondary {
+        background: #ffffff;
+        color: var(--ink);
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .feedback {
+        font-size: 12px;
+        min-height: 18px;
+      }
+      .feedback.ok {
+        color: var(--ok);
+      }
+      .feedback.err {
+        color: var(--err);
+      }
+      details {
+        border-top: 1px solid var(--border);
+        padding-top: 8px;
+      }
+      summary {
+        cursor: pointer;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--muted);
+      }
+      .settings-grid {
+        margin-top: 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <span class="brand">Council Web Clipper</span>
+      <span id="health-pill" class="status-pill">Checking...</span>
+    </header>
+    <main>
+      <section class="card">
+        <p id="doc-title" class="doc-title">Inspecting active tab...</p>
+        <p id="doc-meta" class="doc-meta"></p>
+        <div id="doc-badges" class="badges"></div>
+        <div id="quote-preview" class="quote-preview" hidden></div>
+      </section>
+
+      <label>
+        Tags (comma-separated)
+        <input id="tags-input" type="text" placeholder="e.g. methods, systematic-review" />
+      </label>
+
+      <label>
+        Note
+        <textarea id="note-input" placeholder="Optional annotation note"></textarea>
+      </label>
+
+      <div class="actions">
+        <button id="save-library-btn" class="primary" type="button">Save to Council Library</button>
+        <button id="clip-highlight-btn" class="secondary" type="button">Clip Highlight</button>
+      </div>
+
+      <div id="feedback" class="feedback" role="status"></div>
+
+      <details>
+        <summary>Local Council Connection</summary>
+        <div class="settings-grid">
+          <label>
+            Loopback Endpoint
+            <input id="endpoint-input" type="url" value="http://127.0.0.1:3000" />
+          </label>
+          <label>
+            Council Token (X-Council-Token)
+            <input id="token-input" type="password" placeholder="Optional local token" />
+          </label>
+          <button id="save-config-btn" class="secondary" type="button">Save Connection</button>
+        </div>
+      </details>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

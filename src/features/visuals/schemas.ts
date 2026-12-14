@@ -6,7 +6,6 @@ import {
   isSlopPlaceholder,
   normalizeSourceIds,
 } from '../../council/visualPrimitives';
-import { isSafeMathExpression } from './safeMath';
 
 export interface CouncilFigureSpec {
   imageUrl: string;
@@ -124,10 +123,7 @@ export const VISUAL_KINDS = [
   'reactflow',
   'markmap',
   'echarts',
-  'mafs',
-  'function_plot',
   'plotly',
-  'r3f',
 ] as const;
 
 export type VisualKind = (typeof VISUAL_KINDS)[number];
@@ -297,104 +293,6 @@ export const EChartsVisualSpecSchema = z.object({
     .optional(),
 });
 
-const MafsSliderSchema = z.object({
-  id: z.string().trim().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,15}$/),
-  label: z.string().trim().min(1).max(32),
-  min: z.number().finite(),
-  max: z.number().finite(),
-  step: z.number().positive().optional().default(0.1),
-  initial: z.number().finite(),
-  unit: z.string().trim().max(12).optional(),
-});
-
-const MafsFunctionSchema = z.object({
-  expr: z.string().trim().min(1).max(160).refine(isSafeMathExpression, 'Unsafe math expression'),
-  label: z.string().trim().max(48).optional(),
-  color: z.string().trim().max(24).optional(),
-  dashed: z.boolean().optional().default(false),
-});
-
-const MafsVectorSchema = z.object({
-  tail: z.tuple([z.number().finite(), z.number().finite()]).optional().default([0, 0]),
-  tip: z.tuple([z.number().finite(), z.number().finite()]),
-  label: z.string().trim().max(32).optional(),
-  color: z.string().trim().max(24).optional(),
-  draggable: z.boolean().optional().default(false),
-});
-
-const MafsPointSchema = z.object({
-  x: z.number().finite(),
-  y: z.number().finite(),
-  label: z.string().trim().max(36).optional(),
-  color: z.string().trim().max(24).optional(),
-  draggable: z.boolean().optional().default(false),
-});
-
-const MafsSegmentSchema = z.object({
-  from: z.tuple([z.number().finite(), z.number().finite()]),
-  to: z.tuple([z.number().finite(), z.number().finite()]),
-  color: z.string().trim().max(24).optional(),
-  dashed: z.boolean().optional().default(false),
-});
-
-export const MafsVisualSpecSchema = z
-  .object({
-    kind: z.literal('mafs'),
-    ...BaseVisualFields,
-    xDomain: z.tuple([z.number().finite(), z.number().finite()]).optional().default([-6, 6]),
-    yDomain: z.tuple([z.number().finite(), z.number().finite()]).optional().default([-4, 4]),
-    xLabel: z.string().trim().max(32).optional(),
-    yLabel: z.string().trim().max(32).optional(),
-    sliders: z.array(MafsSliderSchema).max(4).optional().default([]),
-    functions: z.array(MafsFunctionSchema).max(6).optional().default([]),
-    vectors: z.array(MafsVectorSchema).max(8).optional().default([]),
-    points: z.array(MafsPointSchema).max(12).optional().default([]),
-    segments: z.array(MafsSegmentSchema).max(12).optional().default([]),
-  })
-  .refine(
-    (v) => v.functions.length + v.vectors.length + v.points.length + v.segments.length > 0,
-    'Mafs visual requires at least one function, vector, point, or segment',
-  );
-
-const FunctionPlotDatumSchema = z.object({
-  fn: z.string().trim().min(1).max(160).refine(isSafeMathExpression, 'Unsafe function expression').optional(),
-  x: z.string().trim().min(1).max(160).refine(isSafeMathExpression, 'Unsafe parametric x').optional(),
-  y: z.string().trim().min(1).max(160).refine(isSafeMathExpression, 'Unsafe parametric y').optional(),
-  r: z.string().trim().min(1).max(160).refine(isSafeMathExpression, 'Unsafe polar r').optional(),
-  fnType: z.enum(['linear', 'parametric', 'implicit', 'polar']).optional().default('linear'),
-  label: z.string().trim().max(48).optional(),
-  color: z.string().trim().max(24).optional(),
-  closed: z.boolean().optional().default(false),
-  derivative: z
-    .object({
-      fn: z.string().trim().min(1).max(160).refine(isSafeMathExpression, 'Unsafe derivative expression'),
-      updateOnMouseMove: z.boolean().optional().default(true),
-    })
-    .optional(),
-});
-
-export const FunctionPlotVisualSpecSchema = z.object({
-  kind: z.literal('function_plot'),
-  ...BaseVisualFields,
-  xDomain: z.tuple([z.number().finite(), z.number().finite()]).optional().default([-8, 8]),
-  yDomain: z.tuple([z.number().finite(), z.number().finite()]).optional().default([-5, 5]),
-  xLabel: z.string().trim().max(40).optional(),
-  yLabel: z.string().trim().max(40).optional(),
-  grid: z.boolean().optional().default(true),
-  data: z.array(FunctionPlotDatumSchema).min(1).max(8),
-  annotations: z
-    .array(
-      z.object({
-        x: z.number().finite().optional(),
-        y: z.number().finite().optional(),
-        text: z.string().trim().min(1).max(48),
-      }),
-    )
-    .max(8)
-    .optional()
-    .default([]),
-});
-
 export const PlotlyVisualSpecSchema = z.object({
   kind: z.literal('plotly'),
   ...BaseVisualFields,
@@ -417,79 +315,17 @@ export const PlotlyVisualSpecSchema = z.object({
     .default({}),
 });
 
-const Vec3Schema = z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]);
-
-const R3FNodeSchema = z.object({
-  id: z.string().trim().min(1).max(48),
-  label: z.string().trim().min(1).max(48),
-  position: Vec3Schema,
-  shape: z.enum(['sphere', 'cube', 'cylinder', 'octahedron', 'torus']).optional().default('sphere'),
-  radius: z.number().positive().max(3).optional().default(0.32),
-  color: z.string().trim().max(24).optional(),
-  detail: z.string().trim().max(200).optional(),
-});
-
-const R3FLinkSchema = z.object({
-  from: z.string().trim().min(1).max(48),
-  to: z.string().trim().min(1).max(48),
-  color: z.string().trim().max(24).optional(),
-  radius: z.number().positive().max(0.25).optional().default(0.045),
-});
-
-const R3FVectorSchema = z.object({
-  origin: Vec3Schema,
-  direction: Vec3Schema,
-  label: z.string().trim().max(36).optional(),
-  color: z.string().trim().max(24).optional(),
-});
-
-const R3FOrbitSchema = z.object({
-  radius: z.number().positive().max(8),
-  tiltDeg: z.number().finite().min(-90).max(90).optional().default(0),
-  speed: z.number().finite().min(-4).max(4).optional().default(0.6),
-  bodyLabel: z.string().trim().max(36).optional(),
-  bodyColor: z.string().trim().max(24).optional(),
-});
-
-export const R3FVisualSpecSchema = z.object({
-  kind: z.literal('r3f'),
-  ...BaseVisualFields,
-  sceneType: z
-    .enum(['lattice', 'orbital', 'vector_field', 'surface', 'assembly'])
-    .optional()
-    .default('assembly'),
-  cameraPosition: Vec3Schema.optional().default([5.5, 4.2, 6.2]),
-  showAxes: z.boolean().optional().default(true),
-  showGrid: z.boolean().optional().default(true),
-  surfaceExpr: z
-    .string()
-    .trim()
-    .max(160)
-    .refine(isSafeMathExpression, 'Unsafe 3D surface expression')
-    .optional(),
-  nodes: z.array(R3FNodeSchema).max(48).optional().default([]),
-  links: z.array(R3FLinkSchema).max(96).optional().default([]),
-  vectors: z.array(R3FVectorSchema).max(32).optional().default([]),
-  orbits: z.array(R3FOrbitSchema).max(8).optional().default([]),
-});
-
 export const VisualArtifactSpecSchema = z.discriminatedUnion('kind', [
   ReactFlowVisualSpecSchema,
   MarkmapVisualSpecSchema,
   EChartsVisualSpecSchema,
-  MafsVisualSpecSchema,
-  FunctionPlotVisualSpecSchema,
   PlotlyVisualSpecSchema,
-  R3FVisualSpecSchema,
 ]);
 
 export type ReactFlowVisualSpec = z.infer<typeof ReactFlowVisualSpecSchema>;
 export type MarkmapVisualSpec = z.infer<typeof MarkmapVisualSpecSchema>;
 export type EChartsVisualSpec = z.infer<typeof EChartsVisualSpecSchema>;
-export type MafsVisualSpec = z.infer<typeof MafsVisualSpecSchema>;
-export type FunctionPlotVisualSpec = z.infer<typeof FunctionPlotVisualSpecSchema>;
 export type PlotlyVisualSpec = z.infer<typeof PlotlyVisualSpecSchema>;
-export type R3FVisualSpec = z.infer<typeof R3FVisualSpecSchema>;
 export type VisualArtifactSpec = z.infer<typeof VisualArtifactSpecSchema>;
 
 export interface VisualParseResult {

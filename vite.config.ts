@@ -43,9 +43,7 @@ export default defineConfig(() => ({
             { name: 'vendor-motion', test: /node_modules[\\/](motion|framer-motion)[\\/]/, priority: 20 },
             { name: 'vendor-katex', test: /node_modules[\\/]katex[\\/]/, priority: 18 },
             { name: 'vendor-icons', test: /node_modules[\\/]lucide-react[\\/]/, priority: 15 },
-            // Isolate heavy optional scientific engines so they never enter the core visual bundle
             { name: 'optional-plotly', test: /node_modules[\\/]plotly\.js-dist-min[\\/]/, priority: 35 },
-            { name: 'optional-r3f', test: /node_modules[\\/](three|@react-three)[\\/]/, priority: 35 },
           ],
         },
       },

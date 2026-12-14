@@ -105,30 +105,46 @@ const PROVIDER_SHORT_LABEL: Record<string, string> = {
   crowllm: 'CrowLLM',
 };
 
-const PROVIDER_OPTIONS: Array<SelectOption<ProviderRoutingMode>> = [
+export type SearchScopeMode = 'local_library' | 'scholarly' | 'scholarly_web';
+
+const SCHOLARLY_PROVIDER_MODES = new Set<ProviderRoutingMode>([
+  'openalex',
+  'arxiv',
+  'pubmed',
+  'crossref',
+]);
+
+export const SEARCH_SCOPE_OPTIONS: Array<SelectOption<SearchScopeMode>> = [
   {
-    value: 'auto',
-    label: 'Auto Research Mesh',
-    description: 'Routes web & scholarly queries across active engines',
+    value: 'local_library',
+    label: 'Local Library Only',
+    description: 'Ground answers strictly in your uploaded library documents',
   },
-  { value: 'google_search', label: 'Google Search', description: 'Built-in live search grounding' },
   {
-    value: 'context_dev',
-    label: 'Context.dev (Keyless)',
-    description: 'Zero-key live web search & Markdown scraper',
+    value: 'scholarly',
+    label: 'Scholarly Databases',
+    description: 'Search peer-reviewed literature across OpenAlex, PubMed, arXiv & Crossref',
   },
-  { value: 'openalex', label: 'OpenAlex Scholar', description: 'Free 250M+ works, DOIs & citation graph' },
-  { value: 'arxiv', label: 'arXiv Preprints', description: 'Free physics, math, CS & quant-bio preprints' },
-  { value: 'pubmed', label: 'PubMed / NCBI', description: 'Free biomedical & clinical peer-reviewed index' },
-  { value: 'crossref', label: 'Crossref Registry', description: 'Free DOI verification & retraction registry' },
-  { value: 'tavily', label: 'Tavily Research', description: 'Structured multi-source synthesis' },
-  { value: 'perplexity', label: 'Perplexity Search', description: 'Citation-ranked web search & Sonar' },
-  { value: 'xai', label: 'xAI Live Search', description: 'Real-time breaking web & X intelligence' },
-  { value: 'tinyfish', label: 'TinyFish Agent', description: 'Deep web page extraction & tracking' },
-  { value: 'brave', label: 'Brave Search', description: 'Independent web index' },
-  { value: 'exa', label: 'Exa Neural', description: 'Semantic academic & technical discovery' },
-  { value: 'firecrawl', label: 'Firecrawl', description: 'Full-document Markdown retrieval' },
+  {
+    value: 'scholarly_web',
+    label: 'Scholarly + Web',
+    description: 'Combine scholarly databases with live web search engines',
+  },
 ];
+
+export function resolveSearchScopeFromProvider(
+  provider: ProviderRoutingMode,
+  localOnlyActive: boolean,
+): SearchScopeMode {
+  if (localOnlyActive) return 'local_library';
+  if (SCHOLARLY_PROVIDER_MODES.has(provider)) return 'scholarly';
+  return 'scholarly_web';
+}
+
+export function mapSearchScopeToProvider(scope: SearchScopeMode): ProviderRoutingMode {
+  if (scope === 'scholarly') return 'openalex';
+  return 'auto';
+}
 
 function formatReasoningTag(support?: ReasoningSupport): string | null {
   if (!support || !support.supported || support.mode === 'none') return null;
@@ -275,6 +291,7 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView({
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [plusMenuView, setPlusMenuView] = useState<'menu' | 'scope'>('menu');
   const [showSearchSettings, setShowSearchSettings] = useState(false);
+  const [localOnlyScope, setLocalOnlyScope] = useState(false);
   const [skillActiveIndex, setSkillActiveIndex] = useState(0);
   const [mentionActiveIndex, setMentionActiveIndex] = useState(0);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
@@ -1308,11 +1325,12 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView({
                     whileTap={COUNCIL_MOTION.tactileTap}
                     onClick={() => setShowSearchSettings((v) => !v)}
                     aria-expanded={showSearchSettings}
-                    aria-label="Search engine and model options"
-                    title="Search engine & model customization"
+                    aria-label="Search scope and model options"
+                    title="Search scope & model customization"
                     data-testid="home-search-settings-btn"
                     className={`w-8 h-8 rounded-full border flex items-center justify-center transition-colors ${
-                      showSearchSettings || selectedProvider !== 'auto'
+                      showSearchSettings ||
+                      resolveSearchScopeFromProvider(selectedProvider, localOnlyScope) !== 'scholarly_web'
                         ? 'border-ink text-ink bg-recessed'
                         : 'border-transparent text-ink-muted hover:text-ink hover:bg-recessed'
                     }`}
@@ -1337,7 +1355,6 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView({
                 </div>
               </div>
 
-              {/* Search Mesh & Customize Models Drawer */}
               <AnimatePresence initial={false}>
                 {showSearchSettings && (
                   <motion.div
@@ -1349,15 +1366,25 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView({
                   >
                     <div className="px-3.5 py-2.5 border-t border-hairline bg-desk rounded-b-2xl flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-ink-secondary">
                       <div className="flex items-center gap-2">
-                        <span className="font-medium text-ink">Search Mesh:</span>
+                        <span className="font-medium text-ink">Search Scope:</span>
                         <CustomSelect
                           id="home-provider-select"
-                          ariaLabel="Search engine routing"
-                          value={selectedProvider}
-                          options={PROVIDER_OPTIONS}
+                          ariaLabel="Search scope"
+                          value={resolveSearchScopeFromProvider(selectedProvider, localOnlyScope)}
+                          options={SEARCH_SCOPE_OPTIONS}
                           direction="down"
                           minMenuWidth="w-64"
-                          onChange={onChangeProvider}
+                          onChange={(nextScope) => {
+                            if (nextScope === 'local_library') {
+                              setLocalOnlyScope(true);
+                              if (scopedDocIds.length === 0 && documents.length > 0) {
+                                onScopedDocIdsChange(documents.map((d) => d.id));
+                              }
+                            } else {
+                              setLocalOnlyScope(false);
+                            }
+                            onChangeProvider(mapSearchScopeToProvider(nextScope));
+                          }}
                         />
                       </div>
                       <button
