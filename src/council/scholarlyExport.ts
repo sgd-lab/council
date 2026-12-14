@@ -17,32 +17,35 @@ import {
 } from './cslFormatter';
 
 export const DEFAULT_MATRIX_COLUMNS: ExtractionMatrixColumn[] = [
-  {
-    id: 'methodology',
-    label: 'Methodology & Scope',
-    description: 'Research design, model architecture, experimental setup, or institutional dataset scope.',
-  },
-  {
-    id: 'primary_metric',
-    label: 'Primary Quantitative Finding',
-    description: 'Headline empirical numbers, units, timelines, or performance benchmarks reported.',
-  },
-  {
-    id: 'key_mechanism',
-    label: 'Core Mechanism / Conclusion',
-    description: 'Primary causal explanation, technical constraint, or strategic conclusion.',
-  },
-  {
-    id: 'limitations',
-    label: 'Limitations & Caveats',
-    description: 'Assumptions, sample limits, uncertainties, or boundary conditions noted in the source.',
-  },
+  { id: 'methodology', label: 'Methodology & Scope', description: 'Research design, model architecture, experimental setup, or institutional dataset scope.' },
+  { id: 'primary_metric', label: 'Primary Quantitative Finding', description: 'Headline empirical numbers, units, timelines, or performance benchmarks reported.' },
+  { id: 'key_mechanism', label: 'Core Mechanism / Conclusion', description: 'Primary causal explanation, technical constraint, or strategic conclusion.' },
+  { id: 'limitations', label: 'Limitations & Caveats', description: 'Assumptions, sample limits, uncertainties, or boundary conditions noted in the source.' },
 ];
+
+const BIB_STYLE: Record<CslStyleId, string> = {
+  apa: 'apalike',
+  ieee: 'IEEEtran',
+  nature: 'naturemag',
+  chicago: 'chicago',
+  mla: 'mla',
+  vancouver: 'vancouver',
+  harvard: 'agsm',
+};
+
+const VERDICT_LABELS: Record<string, string> = {
+  verified: 'Verified',
+  partially_supported: 'Partially Supported',
+  contradicted: 'Contradicted',
+  unsupported: 'Unsupported',
+};
+
+const CURRENCY_EXPR_RE = /^\d+(?:[.,]\d+)?(?:\s*(?:[kKmMbBtT%/]|million|billion|trillion|to\b|and\b|-|–|—)|\s*$)/i;
+const CALLOUT_RE = /^\[!(NOTE|IMPORTANT|TIP|WARNING|CAUTION|KEY FINDING)\]\s*(.*)$/i;
 
 function extractDomainShort(url: string): string {
   try {
-    const host = new URL(url).hostname.replace(/^www\./i, '');
-    const parts = host.split('.');
+    const parts = new URL(url).hostname.replace(/^www\./i, '').split('.');
     return (parts.length >= 2 ? parts[parts.length - 2] : parts[0]).replace(/[^a-z0-9]/gi, '').toLowerCase() || 'source';
   } catch {
     return 'source';
@@ -50,53 +53,36 @@ function extractDomainShort(url: string): string {
 }
 
 function extractYearFromEvidence(ev: EvidenceRecord): string {
-  if (ev.publicationYear && ev.publicationYear >= 1900 && ev.publicationYear <= 2100) {
-    return String(ev.publicationYear);
-  }
-  const dateMatch = ev.publishedDate?.match(/\b(19|20)\d{2}\b/);
-  if (dateMatch) return dateMatch[0];
-  const retrievedMatch = ev.retrievedAt?.match(/\b(19|20)\d{2}\b/);
-  return retrievedMatch ? retrievedMatch[0] : String(new Date().getFullYear());
+  if (ev.publicationYear && ev.publicationYear >= 1900 && ev.publicationYear <= 2100) return String(ev.publicationYear);
+  const m = ev.publishedDate?.match(/\b(19|20)\d{2}\b/) || ev.retrievedAt?.match(/\b(19|20)\d{2}\b/);
+  return m ? m[0] : String(new Date().getFullYear());
 }
 
 function sanitizeAsciiSlug(raw: string): string {
-  return raw
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '')
-    .slice(0, 18);
+  return raw.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 18);
 }
 
 export function generateBibTeXKey(ev: EvidenceRecord, usedKeys: Set<string>): string {
   let authorToken = '';
-  if (ev.authors && ev.authors.length > 0) {
-    const firstAuthor = ev.authors[0].trim();
-    const parts = firstAuthor.includes(',')
-      ? firstAuthor.split(',')[0].trim().split(/\s+/)
-      : firstAuthor.split(/\s+/);
+  if (ev.authors?.length) {
+    const first = ev.authors[0].trim();
+    const parts = first.includes(',') ? first.split(',')[0].trim().split(/\s+/) : first.split(/\s+/);
     authorToken = sanitizeAsciiSlug(parts[parts.length - 1] || parts[0] || '');
   }
-  if (!authorToken) {
-    authorToken = sanitizeAsciiSlug(extractDomainShort(ev.url));
-  }
+  if (!authorToken) authorToken = sanitizeAsciiSlug(extractDomainShort(ev.url));
   const year = extractYearFromEvidence(ev);
   const titleWords = ev.title
     .split(/[^a-zA-Z0-9]+/)
     .map((w) => w.toLowerCase())
     .filter((w) => w.length >= 4 && !/^(this|that|with|from|into|over|under|using|study|report|analysis|global|data)$/.test(w));
-  const keyword = sanitizeAsciiSlug(titleWords[0] || ev.id);
-
-  const base = `${authorToken || 'ref'}${year}${keyword}`;
+  const base = `${authorToken || 'ref'}${year}${sanitizeAsciiSlug(titleWords[0] || ev.id)}`;
   let candidate = base;
-  let suffix = 97;
-  while (usedKeys.has(candidate)) {
-    candidate = `${base}${String.fromCharCode(suffix)}`;
-    suffix += 1;
+  for (let suffix = 97; usedKeys.has(candidate); suffix += 1) {
     if (suffix > 122) {
       candidate = `${base}_${ev.id.replace(/[^a-z0-9]/gi, '')}`;
       break;
     }
+    candidate = `${base}${String.fromCharCode(suffix)}`;
   }
   usedKeys.add(candidate);
   return candidate;
@@ -111,12 +97,7 @@ export function escapeTeXText(text: string): string {
 }
 
 function escapeBibTeXField(value: string): string {
-  return value
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/([{}])/g, '\\$1')
-    .replace(/%/g, '\\%')
-    .replace(/&/g, '\\&');
+  return value.replace(/\s+/g, ' ').trim().replace(/([{}])/g, '\\$1').replace(/%/g, '\\%').replace(/&/g, '\\&');
 }
 
 export function exportEvidenceToBibTeX(
@@ -126,151 +107,70 @@ export function exportEvidenceToBibTeX(
   const usedKeys = new Set<string>();
   const keyByEvidenceId: Record<string, string> = {};
   const entries: string[] = [];
-
   const header = [
-    `% BibTeX Reference Library generated by /council`,
+    '% BibTeX Reference Library generated by /council',
     reportTitle ? `% Manuscript: ${reportTitle.replace(/\r?\n/g, ' ')}` : '',
     `% Entries: ${evidence.filter((e) => !e.isRetracted).length} indexed sources`,
     '',
-  ]
-    .filter(Boolean)
-    .join('\n');
+  ].filter(Boolean).join('\n');
 
   for (const ev of evidence) {
     if (ev.isRetracted) continue;
     const key = generateBibTeXKey(ev, usedKeys);
     keyByEvidenceId[ev.id] = key;
-    const year = extractYearFromEvidence(ev);
     const entryType = classifyScholarlyEntryType(ev);
-
-    const fields: Array<[string, string]> = [];
-    if (ev.authors && ev.authors.length > 0) {
-      fields.push(['author', ev.authors.map(escapeBibTeXField).join(' and ')]);
-    } else {
-      fields.push(['author', `{${escapeBibTeXField(extractDomainShort(ev.url).toUpperCase())}}`]);
-    }
-    fields.push(['title', `{${escapeBibTeXField(ev.title)}}`]);
-    fields.push(['year', year]);
-
-    if (entryType === 'article' && ev.venue) {
-      fields.push(['journal', escapeBibTeXField(ev.venue)]);
-    } else if (entryType === 'inproceedings' && ev.venue) {
-      fields.push(['booktitle', escapeBibTeXField(ev.venue)]);
-    } else if (entryType === 'book' && ev.venue) {
-      fields.push(['publisher', escapeBibTeXField(ev.venue)]);
-    } else if (entryType === 'techreport') {
-      fields.push([
-        'institution',
-        escapeBibTeXField(ev.venue || extractDomainShort(ev.url).toUpperCase()),
-      ]);
-    } else if (ev.venue) {
-      fields.push(['howpublished', escapeBibTeXField(ev.venue)]);
-    }
-    if (ev.doi) {
-      fields.push(['doi', ev.doi.trim()]);
-    }
-    if (ev.arxivId) {
-      fields.push(['eprint', ev.arxivId.trim()]);
-      fields.push(['archivePrefix', 'arXiv']);
-    }
-    if (ev.pmid) {
-      fields.push(['note', `PMID: ${ev.pmid.trim()}`]);
-    }
-    if (ev.url && /^https?:\/\//i.test(ev.url)) {
-      fields.push(['url', ev.url.trim()]);
-    }
-
-    const body = fields.map(([k, v]) => `  ${k} = {${v}}`).join(',\n');
-    entries.push(`@${entryType}{${key},\n${body}\n}`);
+    const fields: Array<[string, string]> = [
+      ['author', ev.authors?.length ? ev.authors.map(escapeBibTeXField).join(' and ') : `{${escapeBibTeXField(extractDomainShort(ev.url).toUpperCase())}}`],
+      ['title', `{${escapeBibTeXField(ev.title)}}`],
+      ['year', extractYearFromEvidence(ev)],
+    ];
+    if (entryType === 'article' && ev.venue) fields.push(['journal', escapeBibTeXField(ev.venue)]);
+    else if (entryType === 'inproceedings' && ev.venue) fields.push(['booktitle', escapeBibTeXField(ev.venue)]);
+    else if (entryType === 'book' && ev.venue) fields.push(['publisher', escapeBibTeXField(ev.venue)]);
+    else if (entryType === 'techreport') fields.push(['institution', escapeBibTeXField(ev.venue || extractDomainShort(ev.url).toUpperCase())]);
+    else if (ev.venue) fields.push(['howpublished', escapeBibTeXField(ev.venue)]);
+    if (ev.doi) fields.push(['doi', ev.doi.trim()]);
+    if (ev.arxivId) fields.push(['eprint', ev.arxivId.trim()], ['archivePrefix', 'arXiv']);
+    if (ev.pmid) fields.push(['note', `PMID: ${ev.pmid.trim()}`]);
+    if (ev.url && /^https?:\/\//i.test(ev.url)) fields.push(['url', ev.url.trim()]);
+    entries.push(`@${entryType}{${key},\n${fields.map(([k, v]) => `  ${k} = {${v}}`).join(',\n')}\n}`);
   }
-
-  return {
-    bibtex: `${header}\n${entries.join('\n\n')}\n`,
-    keyByEvidenceId,
-  };
+  return { bibtex: `${header}\n${entries.join('\n\n')}\n`, keyByEvidenceId };
 }
 
-export function convertInlineMarkdownToLaTeX(
-  line: string,
-  keyByEvidenceId: Record<string, string>,
-): string {
-  const mathTokens: string[] = [];
-  let withPlaceholders = line.replace(/\\\((.+?)\\\)/g, (_m, expr: string) => {
-    const idx = mathTokens.length;
-    mathTokens.push(`$${expr.trim()}$`);
-    return `@@MATH${idx}@@`;
-  });
-  withPlaceholders = withPlaceholders.replace(
-    /(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$/g,
-    (full, expr: string) => {
-      if (/^\d+(?:[.,]\d+)?(?:\s*(?:[kKmMbBtT%\/]|million|billion|trillion|to\b|and\b|-|–|—)|\s*$)/i.test(expr)) {
-        return full;
-      }
-      const idx = mathTokens.length;
-      mathTokens.push(`$${expr}$`);
-      return `@@MATH${idx}@@`;
-    },
-  );
+function tokenizeInlineMath(line: string, tag: string): { text: string; tokens: string[] } {
+  const tokens: string[] = [];
+  const push = (val: string) => { tokens.push(val); return `@@${tag}${tokens.length - 1}@@`; };
+  const text = line
+    .replace(/\\\((.+?)\\\)/g, (_m, expr: string) => push(`$${expr.trim()}$`))
+    .replace(/(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$/g, (full, expr: string) => (CURRENCY_EXPR_RE.test(expr) ? full : push(`$${expr}$`)));
+  return { text, tokens };
+}
 
+export function convertInlineMarkdownToLaTeX(line: string, keyByEvidenceId: Record<string, string>): string {
+  const { text: afterMath, tokens: mathTokens } = tokenizeInlineMath(line, 'MATH');
   const codeTokens: string[] = [];
-  const withCodePlaceholders = withPlaceholders.replace(/`([^`]+)`/g, (_m, code: string) => {
-    const idx = codeTokens.length;
-    codeTokens.push(`\\texttt{${escapeTeXText(code)}}`);
-    return `@@CODE${idx}@@`;
-  });
-
   const citeTokens: string[] = [];
-  const withCitePlaceholders = withCodePlaceholders.replace(
-    /\[((?:ev-\d+)(?:\s*,\s*ev-\d+)*)\]/g,
-    (_m, group: string) => {
-      const ids = group.split(/\s*,\s*/).map((s) => s.trim());
-      const keys = ids.map((id) => keyByEvidenceId[id] || id);
-      const idx = citeTokens.length;
-      citeTokens.push(`\\cite{${keys.join(',')}}`);
-      return `@@CITE${idx}@@`;
-    },
-  );
-
   const linkTokens: string[] = [];
-  const withLinkPlaceholders = withCitePlaceholders.replace(
-    /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
-    (_m, label: string, url: string) => {
-      const idx = linkTokens.length;
+  const tokenized = afterMath
+    .replace(/`([^`]+)`/g, (_m, code: string) => { codeTokens.push(`\\texttt{${escapeTeXText(code)}}`); return `@@CODE${codeTokens.length - 1}@@`; })
+    .replace(/\[((?:ev-\d+)(?:\s*,\s*ev-\d+)*)\]/g, (_m, group: string) => {
+      const keys = group.split(/\s*,\s*/).map((id) => keyByEvidenceId[id.trim()] || id.trim());
+      citeTokens.push(`\\cite{${keys.join(',')}}`);
+      return `@@CITE${citeTokens.length - 1}@@`;
+    })
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, label: string, url: string) => {
       linkTokens.push(`\\href{${url.replace(/%/g, '\\%').replace(/#/g, '\\#')}}{${escapeTeXText(label)}}`);
-      return `@@LINK${idx}@@`;
-    },
-  );
+      return `@@LINK${linkTokens.length - 1}@@`;
+    });
 
-  let out = escapeTeXText(withLinkPlaceholders);
-
-  out = out.replace(/\*\*([^*]+)\*\*/g, '\\textbf{$1}');
-  out = out.replace(/\*([^*]+)\*/g, '\\textit{$1}');
-
-  out = out.replace(/@@LINK(\d+)@@/g, (_m, idx) => linkTokens[Number(idx)] ?? '');
-  out = out.replace(/@@CITE(\d+)@@/g, (_m, idx) => citeTokens[Number(idx)] ?? '');
-  out = out.replace(/@@CODE(\d+)@@/g, (_m, idx) => codeTokens[Number(idx)] ?? '');
-  out = out.replace(/@@MATH(\d+)@@/g, (_m, idx) => mathTokens[Number(idx)] ?? '');
-
-  return out;
-}
-
-function mapCslStyleToBibStyle(style: CslStyleId): string {
-  switch (style) {
-    case 'apa':
-      return 'apalike';
-    case 'ieee':
-      return 'IEEEtran';
-    case 'nature':
-      return 'naturemag';
-    case 'chicago':
-      return 'chicago';
-    case 'mla':
-      return 'mla';
-    case 'vancouver':
-      return 'vancouver';
-    case 'harvard':
-      return 'agsm';
-  }
+  return escapeTeXText(tokenized)
+    .replace(/\*\*([^*]+)\*\*/g, '\\textbf{$1}')
+    .replace(/\*([^*]+)\*/g, '\\textit{$1}')
+    .replace(/@@LINK(\d+)@@/g, (_m, idx) => linkTokens[Number(idx)] ?? '')
+    .replace(/@@CITE(\d+)@@/g, (_m, idx) => citeTokens[Number(idx)] ?? '')
+    .replace(/@@CODE(\d+)@@/g, (_m, idx) => codeTokens[Number(idx)] ?? '')
+    .replace(/@@MATH(\d+)@@/g, (_m, idx) => mathTokens[Number(idx)] ?? '');
 }
 
 interface ParsedVisualSummary {
@@ -296,44 +196,27 @@ function parseVisualFenceForExport(rawBody: string, figureIndex: number): Parsed
   try {
     const parsed = JSON.parse(rawBody) as Record<string, unknown>;
     if (typeof parsed.title === 'string' && parsed.title.trim()) title = parsed.title.trim();
-    if (typeof parsed.caption === 'string' && parsed.caption.trim()) caption = parsed.caption.trim();
-    else if (typeof parsed.subtitle === 'string' && parsed.subtitle.trim()) caption = parsed.subtitle.trim();
-    else if (typeof parsed.note === 'string' && parsed.note.trim()) caption = parsed.note.trim();
+    const capCandidate = parsed.caption ?? parsed.subtitle ?? parsed.note;
+    if (typeof capCandidate === 'string' && capCandidate.trim()) caption = capCandidate.trim();
     if (typeof parsed.kind === 'string' && parsed.kind.trim()) kind = parsed.kind.trim();
-    if (Array.isArray(parsed.sourceIds)) {
-      sourceIds = parsed.sourceIds.map((s) => String(s)).filter(Boolean);
-    }
+    if (Array.isArray(parsed.sourceIds)) sourceIds = parsed.sourceIds.map(String).filter(Boolean);
 
-    const tab = parsed.tabularData as
-      | { columns?: unknown[]; rows?: unknown[][] }
-      | undefined;
+    const tab = parsed.tabularData as { columns?: unknown[]; rows?: unknown[][] } | undefined;
     if (tab && Array.isArray(tab.columns) && Array.isArray(tab.rows) && tab.rows.length > 0) {
-      columns = tab.columns.map((c) => String(c));
-      rows = tab.rows.slice(0, 12).map((r) =>
-        Array.isArray(r) ? r.map((v) => (typeof v === 'number' ? v : String(v ?? ''))) : [],
-      );
+      columns = tab.columns.map(String);
+      rows = tab.rows.slice(0, 12).map((r) => (Array.isArray(r) ? r.map((v) => (typeof v === 'number' ? v : String(v ?? ''))) : []));
     } else if (kind === 'echarts' && parsed.option && typeof parsed.option === 'object') {
       const opt = parsed.option as Record<string, unknown>;
-      const axis = (Array.isArray(opt.xAxis) ? opt.xAxis[0] : opt.xAxis) as
-        | { data?: unknown[]; name?: string }
-        | undefined;
-      const series = Array.isArray(opt.series)
-        ? (opt.series as Array<{ name?: string; data?: unknown[] }>)
-        : [];
+      const axis = (Array.isArray(opt.xAxis) ? opt.xAxis[0] : opt.xAxis) as { data?: unknown[]; name?: string } | undefined;
+      const series = Array.isArray(opt.series) ? (opt.series as Array<{ name?: string; data?: unknown[] }>) : [];
       if (axis && Array.isArray(axis.data) && series.length > 0) {
-        columns = [
-          axis.name || 'Category',
-          ...series.map((s, idx) => s.name || `Series ${idx + 1}`),
-        ];
+        columns = [axis.name || 'Category', ...series.map((s, idx) => s.name || `Series ${idx + 1}`)];
         rows = axis.data.slice(0, 12).map((cat, rIdx) => [
           String(cat),
           ...series.map((s) => {
             const v = Array.isArray(s.data) ? s.data[rIdx] : '';
             if (typeof v === 'number' || typeof v === 'string') return v;
-            if (v && typeof v === 'object' && 'value' in v) {
-              return String((v as { value?: unknown }).value ?? '');
-            }
-            return '—';
+            return v && typeof v === 'object' && 'value' in v ? String((v as { value?: unknown }).value ?? '') : '—';
           }),
         ]);
       }
@@ -342,22 +225,50 @@ function parseVisualFenceForExport(rawBody: string, figureIndex: number): Parsed
         .slice(0, 10)
         .map((n) => `${n.label || 'Stage'}${n.metric ? ` (${n.metric})` : ''}`);
     }
-  } catch {
-    // Use default metadata
-  }
+  } catch {}
 
-  const slug =
-    sanitizeAsciiSlug(title).slice(0, 28) || `figure-${figureIndex}`;
-  return {
-    slug: `fig-${figureIndex}-${slug}`,
-    kind,
-    title,
-    caption: caption || title,
-    sourceIds,
-    columns,
-    rows,
-    nodeSummary,
-  };
+  const slug = sanitizeAsciiSlug(title).slice(0, 28) || `figure-${figureIndex}`;
+  return { slug: `fig-${figureIndex}-${slug}`, kind, title, caption: caption || title, sourceIds, columns, rows, nodeSummary };
+}
+
+function readDelimitedMath(lines: string[], start: number, openDelim: string, closeDelim: string): { content: string; nextIndex: number } {
+  const trimmed = lines[start].trim();
+  if (trimmed.endsWith(closeDelim) && trimmed.length > openDelim.length + closeDelim.length) {
+    return { content: trimmed.slice(openDelim.length, -closeDelim.length).trim(), nextIndex: start + 1 };
+  }
+  const buf: string[] = [trimmed.slice(openDelim.length)];
+  let i = start + 1;
+  while (i < lines.length && !lines[i].trim().endsWith(closeDelim)) { buf.push(lines[i]); i += 1; }
+  if (i < lines.length) { buf.push(lines[i].trim().slice(0, -closeDelim.length)); i += 1; }
+  return { content: buf.join('\n').trim(), nextIndex: i };
+}
+
+function readBlockquote(lines: string[], start: number): { calloutLabel: string | null; joined: string; nextIndex: number } {
+  const quoteParts: string[] = [];
+  let i = start;
+  while (i < lines.length && lines[i].trim().startsWith('>')) {
+    quoteParts.push(lines[i].trim().replace(/^>\s?/, ''));
+    i += 1;
+  }
+  let calloutLabel: string | null = null;
+  if (quoteParts.length > 0) {
+    const m = quoteParts[0].match(CALLOUT_RE);
+    if (m) {
+      calloutLabel = m[1];
+      if (m[2].trim()) quoteParts[0] = m[2].trim();
+      else quoteParts.shift();
+    }
+  }
+  return { calloutLabel, joined: quoteParts.join(' ').trim(), nextIndex: i };
+}
+
+function readPipeTable(lines: string[], start: number, formatCell: (cell: string) => string): { headerCells: string[]; dataRows: string[][]; nextIndex: number } {
+  const parseRow = (r: string) => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => formatCell(c.trim()));
+  const headerCells = parseRow(lines[start]);
+  let i = start + 2;
+  const dataRows: string[][] = [];
+  while (i < lines.length && lines[i].trim().startsWith('|')) { dataRows.push(parseRow(lines[i])); i += 1; }
+  return { headerCells, dataRows, nextIndex: i };
 }
 
 export function exportReportToLaTeX(
@@ -365,168 +276,73 @@ export function exportReportToLaTeX(
   style: CslStyleId = 'apa',
 ): string {
   const { keyByEvidenceId } = exportEvidenceToBibTeX(session.evidence, session.report.title || session.title);
-  const rawMd = (session.report.markdown || '').replace(/\r\n/g, '\n');
-  const lines = rawMd.split('\n');
-
+  const lines = (session.report.markdown || '').replace(/\r\n/g, '\n').split('\n');
   let docTitle = session.report.title || session.title || 'Council Research Report';
-  let abstractLines: string[] = [];
+  const abstractLines: string[] = [];
   const bodyBlocks: string[] = [];
   let figureCounter = 0;
-
-  let i = 0;
   let openList: 'itemize' | 'enumerate' | null = null;
-  const closeListIfOpen = () => {
-    if (openList) {
-      bodyBlocks.push(`\\end{${openList}}`);
-      openList = null;
-    }
-  };
+  const closeList = () => { if (openList) { bodyBlocks.push(`\\end{${openList}}`); openList = null; } };
+  const inline = (s: string) => convertInlineMarkdownToLaTeX(s, keyByEvidenceId);
 
-  while (i < lines.length) {
-    const rawLine = lines[i];
-    const trimmed = rawLine.trim();
+  for (let i = 0; i < lines.length; ) {
+    const trimmed = lines[i].trim();
 
-    if (trimmed.startsWith('$$')) {
-      closeListIfOpen();
-      if (trimmed.endsWith('$$') && trimmed.length > 4) {
-        bodyBlocks.push(`\\[\n${trimmed.slice(2, -2).trim()}\n\\]`);
-        i += 1;
-        continue;
-      }
-      const mathBuf: string[] = [trimmed.slice(2)];
-      i += 1;
-      while (i < lines.length && !lines[i].trim().endsWith('$$')) {
-        mathBuf.push(lines[i]);
-        i += 1;
-      }
-      if (i < lines.length) {
-        mathBuf.push(lines[i].trim().slice(0, -2));
-        i += 1;
-      }
-      bodyBlocks.push(`\\[\n${mathBuf.join('\n').trim()}\n\\]`);
-      continue;
-    }
-
-    if (trimmed.startsWith('\\[')) {
-      closeListIfOpen();
-      if (trimmed.endsWith('\\]') && trimmed.length > 4) {
-        bodyBlocks.push(`\\[\n${trimmed.slice(2, -2).trim()}\n\\]`);
-        i += 1;
-        continue;
-      }
-      const mathBuf: string[] = [trimmed.slice(2)];
-      i += 1;
-      while (i < lines.length && !lines[i].trim().endsWith('\\]')) {
-        mathBuf.push(lines[i]);
-        i += 1;
-      }
-      if (i < lines.length) {
-        mathBuf.push(lines[i].trim().slice(0, -2));
-        i += 1;
-      }
-      bodyBlocks.push(`\\[\n${mathBuf.join('\n').trim()}\n\\]`);
+    if (trimmed.startsWith('$$') || trimmed.startsWith('\\[')) {
+      closeList();
+      const isDollar = trimmed.startsWith('$$');
+      const { content, nextIndex } = readDelimitedMath(lines, i, isDollar ? '$$' : '\\[', isDollar ? '$$' : '\\]');
+      bodyBlocks.push(`\\[\n${content}\n\\]`);
+      i = nextIndex;
       continue;
     }
 
     if (trimmed.startsWith('```')) {
-      closeListIfOpen();
+      closeList();
       const fenceLang = trimmed.slice(3).trim().toLowerCase();
       const fenceLines: string[] = [];
       i += 1;
-      while (i < lines.length && !lines[i].trim().startsWith('```')) {
-        fenceLines.push(lines[i]);
-        i += 1;
-      }
+      while (i < lines.length && !lines[i].trim().startsWith('```')) { fenceLines.push(lines[i]); i += 1; }
       i += 1;
-
       if (fenceLang === 'math' || fenceLang === 'latex' || fenceLang === 'tex') {
         bodyBlocks.push(`\\[\n${fenceLines.join('\n').trim()}\n\\]`);
       } else if (fenceLang.startsWith('council-')) {
         figureCounter += 1;
         const fig = parseVisualFenceForExport(fenceLines.join('\n'), figureCounter);
         const svgPath = `figures/${fig.slug}.svg`;
-        const fallbackLines: string[] = [];
-        if (fig.columns && fig.rows && fig.rows.length > 0) {
-          const colSpec = fig.columns.map((_, idx) => (idx === 0 ? 'l' : 'r')).join('');
-          fallbackLines.push(`  \\begin{tabular}{${colSpec}}`);
-          fallbackLines.push('  \\toprule');
-          fallbackLines.push(
-            `  ${fig.columns.map((c) => `\\textbf{${escapeTeXText(c)}}`).join(' & ')} \\\\`,
-          );
-          fallbackLines.push('  \\midrule');
-          for (const row of fig.rows) {
-            fallbackLines.push(
-              `  ${row.map((cell) => escapeTeXText(String(cell))).join(' & ')} \\\\`,
-            );
-          }
-          fallbackLines.push('  \\bottomrule');
-          fallbackLines.push('  \\end{tabular}');
-        } else if (fig.nodeSummary && fig.nodeSummary.length > 0) {
-          fallbackLines.push(
-            `  \\parbox{0.88\\linewidth}{\\small\\textbf{${escapeTeXText(fig.title)}:} ${fig.nodeSummary.map(escapeTeXText).join(' $\\rightarrow$ ')}}`,
-          );
-        } else {
-          fallbackLines.push(
-            `  \\parbox{0.88\\linewidth}{\\centering\\small\\textbf{${escapeTeXText(fig.title)}} (${escapeTeXText(fig.kind)})}`,
-          );
-        }
-
-        const citeSuffix =
-          fig.sourceIds.length > 0
-            ? ` \\cite{${fig.sourceIds.map((id) => keyByEvidenceId[id] || id).join(',')}}`
-            : '';
-
-        bodyBlocks.push(
-          [
-            '\\begin{figure}[htbp]',
-            '  \\centering',
-            `  \\IfFileExists{${svgPath}}{%`,
-            `    \\includesvg[width=0.92\\linewidth]{${svgPath}}%`,
-            '  }{% Exported data summary fallback when external SVG is not bundled',
-            ...fallbackLines,
-            '  }',
-            `  \\caption{${escapeTeXText(fig.caption)}${citeSuffix}}`,
-            `  \\label{${fig.slug}}`,
-            '\\end{figure}',
-          ].join('\n'),
-        );
+        const fallbackLines = fig.columns && fig.rows?.length
+          ? [
+              `  \\begin{tabular}{${fig.columns.map((_, idx) => (idx === 0 ? 'l' : 'r')).join('')}}`,
+              '  \\toprule',
+              `  ${fig.columns.map((c) => `\\textbf{${escapeTeXText(c)}}`).join(' & ')} \\\\`,
+              '  \\midrule',
+              ...fig.rows.map((row) => `  ${row.map((cell) => escapeTeXText(String(cell))).join(' & ')} \\\\`),
+              '  \\bottomrule',
+              '  \\end{tabular}',
+            ]
+          : fig.nodeSummary?.length
+            ? [`  \\parbox{0.88\\linewidth}{\\small\\textbf{${escapeTeXText(fig.title)}:} ${fig.nodeSummary.map(escapeTeXText).join(' $\\rightarrow$ ')}}`]
+            : [`  \\parbox{0.88\\linewidth}{\\centering\\small\\textbf{${escapeTeXText(fig.title)}} (${escapeTeXText(fig.kind)})}`];
+        const citeSuffix = fig.sourceIds.length ? ` \\cite{${fig.sourceIds.map((id) => keyByEvidenceId[id] || id).join(',')}}` : '';
+        bodyBlocks.push([
+          '\\begin{figure}[htbp]', '  \\centering', `  \\IfFileExists{${svgPath}}{%`,
+          `    \\includesvg[width=0.92\\linewidth]{${svgPath}}%`,
+          '  }{% Exported data summary fallback when external SVG is not bundled',
+          ...fallbackLines, '  }', `  \\caption{${escapeTeXText(fig.caption)}${citeSuffix}}`, `  \\label{${fig.slug}}`, '\\end{figure}',
+        ].join('\n'));
       } else {
         bodyBlocks.push(`\\begin{verbatim}\n${fenceLines.join('\n')}\n\\end{verbatim}`);
       }
       continue;
     }
 
-    if (/^#\s+/.test(trimmed)) {
-      closeListIfOpen();
-      docTitle = trimmed.replace(/^#\s+/, '').trim();
-      i += 1;
-      continue;
-    }
+    if (/^#\s+/.test(trimmed)) { closeList(); docTitle = trimmed.replace(/^#\s+/, '').trim(); i += 1; continue; }
 
     if (trimmed.startsWith('>')) {
-      closeListIfOpen();
-      const quoteParts: string[] = [];
-      while (i < lines.length && lines[i].trim().startsWith('>')) {
-        quoteParts.push(lines[i].trim().replace(/^>\s?/, ''));
-        i += 1;
-      }
-      let calloutLabel: string | null = null;
-      if (quoteParts.length > 0) {
-        const calloutMatch = quoteParts[0].match(/^\[!(NOTE|IMPORTANT|TIP|WARNING|CAUTION|KEY FINDING)\]\s*(.*)$/i);
-        if (calloutMatch) {
-          calloutLabel = calloutMatch[1]
-            .toLowerCase()
-            .replace(/\b\w/g, (c) => c.toUpperCase());
-          const rest = calloutMatch[2].trim();
-          if (rest) {
-            quoteParts[0] = rest;
-          } else {
-            quoteParts.shift();
-          }
-        }
-      }
-      const joined = quoteParts.join(' ').trim();
-      const texQuote = convertInlineMarkdownToLaTeX(joined, keyByEvidenceId);
+      closeList();
+      const { calloutLabel: rawLabel, joined, nextIndex } = readBlockquote(lines, i);
+      const calloutLabel = rawLabel ? rawLabel.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()) : null;
+      const texQuote = inline(joined);
       if (abstractLines.length === 0 && bodyBlocks.every((b) => b.trim() === '')) {
         abstractLines.push(calloutLabel ? `\\textbf{${escapeTeXText(calloutLabel)}:} ${texQuote}` : texQuote);
       } else if (calloutLabel) {
@@ -534,154 +350,70 @@ export function exportReportToLaTeX(
       } else {
         bodyBlocks.push(`\\begin{quote}\n${texQuote}\n\\end{quote}`);
       }
+      i = nextIndex;
       continue;
     }
 
-    if (/^[-*_]{3,}$/.test(trimmed)) {
-      closeListIfOpen();
-      i += 1;
-      continue;
-    }
+    if (/^[-*_]{3,}$/.test(trimmed)) { closeList(); i += 1; continue; }
 
     if (trimmed.startsWith('|') && i + 1 < lines.length && /^\|?[\s:|-]+\|/.test(lines[i + 1].trim())) {
-      closeListIfOpen();
-      const parseRow = (r: string) =>
-        r
-          .trim()
-          .replace(/^\|/, '')
-          .replace(/\|$/, '')
-          .split('|')
-          .map((c) => convertInlineMarkdownToLaTeX(c.trim(), keyByEvidenceId));
-
-      const headerCells = parseRow(trimmed);
-      i += 2;
-      const dataRows: string[][] = [];
-      while (i < lines.length && lines[i].trim().startsWith('|')) {
-        dataRows.push(parseRow(lines[i]));
-        i += 1;
-      }
-      const colSpec = headerCells.map(() => 'l').join('');
+      closeList();
+      const { headerCells, dataRows, nextIndex } = readPipeTable(lines, i, inline);
       const texRows = [
-        headerCells.map((c) => `\\textbf{${c}}`).join(' & ') + ' \\\\',
+        `${headerCells.map((c) => `\\textbf{${c}}`).join(' & ')} \\\\`,
         '\\midrule',
-        ...dataRows.map((row) =>
-          headerCells.map((_, cIdx) => row[cIdx] ?? '').join(' & ') + ' \\\\',
-        ),
+        ...dataRows.map((row) => `${headerCells.map((_, cIdx) => row[cIdx] ?? '').join(' & ')} \\\\`),
       ].join('\n');
-
-      bodyBlocks.push(
-        [
-          '\\begin{table}[htbp]',
-          '  \\centering',
-          '  \\small',
-          `  \\begin{tabular}{${colSpec}}`,
-          '  \\toprule',
-          texRows,
-          '  \\bottomrule',
-          '  \\end{tabular}',
-          '\\end{table}',
-        ].join('\n'),
-      );
+      bodyBlocks.push([
+        '\\begin{table}[htbp]', '  \\centering', '  \\small', `  \\begin{tabular}{${'l'.repeat(headerCells.length)}}`,
+        '  \\toprule', texRows, '  \\bottomrule', '  \\end{tabular}', '\\end{table}',
+      ].join('\n'));
+      i = nextIndex;
       continue;
     }
 
-    const h2 = trimmed.match(/^##\s+(.+)$/);
-    if (h2) {
-      closeListIfOpen();
-      const headingText = h2[1].replace(/^\d{1,2}\.\s*/, '').trim();
-      if (/^grounded reference ledger$/i.test(headingText)) {
-
-        break;
-      }
-      bodyBlocks.push(`\\section{${convertInlineMarkdownToLaTeX(headingText, keyByEvidenceId)}}`);
-      i += 1;
-      continue;
-    }
-    const h3 = trimmed.match(/^###\s+(.+)$/);
-    if (h3) {
-      closeListIfOpen();
-      bodyBlocks.push(`\\subsection{${convertInlineMarkdownToLaTeX(h3[1].trim(), keyByEvidenceId)}}`);
-      i += 1;
-      continue;
-    }
-    const h4 = trimmed.match(/^####\s+(.+)$/);
-    if (h4) {
-      closeListIfOpen();
-      bodyBlocks.push(`\\subsubsection{${convertInlineMarkdownToLaTeX(h4[1].trim(), keyByEvidenceId)}}`);
-      i += 1;
-      continue;
-    }
-    const h56 = trimmed.match(/^#{5,6}\s+(.+)$/);
-    if (h56) {
-      closeListIfOpen();
-      bodyBlocks.push(`\\paragraph{${convertInlineMarkdownToLaTeX(h56[1].trim(), keyByEvidenceId)}}`);
+    const headingMatch = trimmed.match(/^(#{2,6})\s+(.+)$/);
+    if (headingMatch) {
+      closeList();
+      const level = headingMatch[1].length;
+      const text = level === 2 ? headingMatch[2].replace(/^\d{1,2}\.\s*/, '').trim() : headingMatch[2].trim();
+      if (level === 2 && /^grounded reference ledger$/i.test(text)) break;
+      const cmd = level === 2 ? 'section' : level === 3 ? 'subsection' : level === 4 ? 'subsubsection' : 'paragraph';
+      bodyBlocks.push(`\\${cmd}{${inline(text)}}`);
       i += 1;
       continue;
     }
 
     const bullet = trimmed.match(/^[-*+]\s+(.+)$/);
-    if (bullet) {
-      if (openList && openList !== 'itemize') {
-        closeListIfOpen();
-      }
-      if (!openList) {
-        bodyBlocks.push('\\begin{itemize}');
-        openList = 'itemize';
-      }
-      bodyBlocks.push(`  \\item ${convertInlineMarkdownToLaTeX(bullet[1], keyByEvidenceId)}`);
+    const ordered = !bullet ? trimmed.match(/^\d+\.\s+(.+)$/) : null;
+    if (bullet || ordered) {
+      const targetList = bullet ? 'itemize' : 'enumerate';
+      if (openList && openList !== targetList) closeList();
+      if (!openList) { bodyBlocks.push(`\\begin{${targetList}}`); openList = targetList; }
+      bodyBlocks.push(`  \\item ${inline((bullet || ordered)![1])}`);
       i += 1;
       continue;
     }
 
-    const ordered = trimmed.match(/^\d+\.\s+(.+)$/);
-    if (ordered) {
-      if (openList && openList !== 'enumerate') {
-        closeListIfOpen();
-      }
-      if (!openList) {
-        bodyBlocks.push('\\begin{enumerate}');
-        openList = 'enumerate';
-      }
-      bodyBlocks.push(`  \\item ${convertInlineMarkdownToLaTeX(ordered[1], keyByEvidenceId)}`);
-      i += 1;
-      continue;
-    }
-
-    if (!trimmed) {
-      closeListIfOpen();
-      bodyBlocks.push('');
-      i += 1;
-      continue;
-    }
-
-    closeListIfOpen();
-    bodyBlocks.push(convertInlineMarkdownToLaTeX(trimmed, keyByEvidenceId));
+    closeList();
+    bodyBlocks.push(trimmed ? inline(trimmed) : '');
     i += 1;
   }
 
-  closeListIfOpen();
+  closeList();
 
   const bibItems = session.evidence
     .filter((e) => !e.isRetracted && keyByEvidenceId[e.id])
     .map((ev) => {
-      const key = keyByEvidenceId[ev.id];
-      const auth = ev.authors?.length
-        ? `${escapeTeXText(ev.authors.slice(0, 4).join(', '))}${ev.authors.length > 4 ? ' et al.' : ''}. `
-        : '';
-      const yr = `(${extractYearFromEvidence(ev)}). `;
+      const auth = ev.authors?.length ? `${escapeTeXText(ev.authors.slice(0, 4).join(', '))}${ev.authors.length > 4 ? ' et al.' : ''}. ` : '';
       const venue = ev.venue ? `\\textit{${escapeTeXText(ev.venue)}}. ` : '';
       const doi = ev.doi ? `DOI: \\href{https://doi.org/${ev.doi}}{${escapeTeXText(ev.doi)}}. ` : '';
       const url = ev.url && /^https?:\/\//i.test(ev.url) ? `\\url{${ev.url}}` : '';
-      return `\\bibitem{${key}} ${auth}${yr}${escapeTeXText(ev.title)}. ${venue}${doi}${url}`;
+      return `\\bibitem{${keyByEvidenceId[ev.id]}} ${auth}(${extractYearFromEvidence(ev)}). ${escapeTeXText(ev.title)}. ${venue}${doi}${url}`;
     })
     .join('\n');
 
-  const abstractSection =
-    abstractLines.length > 0
-      ? `\\begin{abstract}\n${abstractLines.join('\n')}\n\\end{abstract}\n`
-      : '';
-
-  const bibStyle = mapCslStyleToBibStyle(style);
+  const abstractSection = abstractLines.length ? `\\begin{abstract}\n${abstractLines.join('\n')}\n\\end{abstract}\n` : '';
 
   return [
     '\\documentclass[11pt,a4paper]{article}',
@@ -706,7 +438,7 @@ export function exportReportToLaTeX(
     bodyBlocks.join('\n').replace(/\n{3,}/g, '\n\n'),
     '',
     '\\IfFileExists{references.bib}{%',
-    `  \\bibliographystyle{${bibStyle}}`,
+    `  \\bibliographystyle{${BIB_STYLE[style]}}`,
     '  \\bibliography{references}',
     '}{%',
     '\\begin{thebibliography}{99}',
@@ -720,55 +452,24 @@ export function exportReportToLaTeX(
 
 function escapeCsvCell(raw: string): string {
   const cleaned = String(raw ?? '').replace(/\r?\n/g, ' ').trim();
-
-  const formulaSafe =
-    /^[=+@]/.test(cleaned) || (/^-/.test(cleaned) && !/^-\d/.test(cleaned))
-      ? `'${cleaned}`
-      : cleaned;
-  if (/[",]/.test(formulaSafe)) {
-    return `"${formulaSafe.replace(/"/g, '""')}"`;
-  }
-  return formulaSafe;
+  const formulaSafe = /^[=+@]/.test(cleaned) || (/^-/.test(cleaned) && !/^-\d/.test(cleaned)) ? `'${cleaned}` : cleaned;
+  return /[",]/.test(formulaSafe) ? `"${formulaSafe.replace(/"/g, '""')}"` : formulaSafe;
 }
 
-export function exportExtractionMatrixToCsv(
-  matrix: EvidenceExtractionMatrix,
-  evidence: EvidenceRecord[],
-): string {
+export function exportExtractionMatrixToCsv(matrix: EvidenceExtractionMatrix, evidence: EvidenceRecord[]): string {
   const evMap = new Map(evidence.map((e) => [e.id, e]));
-  const headers = [
-    'Evidence ID',
-    'Title',
-    'Authors',
-    'Year',
-    'Venue / Engine',
-    'DOI',
-    'Citations',
-    'URL',
-    ...matrix.columns.map((c) => c.label),
-  ];
-
-  const csvRows: string[] = [headers.map(escapeCsvCell).join(',')];
+  const headers = ['Evidence ID', 'Title', 'Authors', 'Year', 'Venue / Engine', 'DOI', 'Citations', 'URL', ...matrix.columns.map((c) => c.label)];
+  const csvRows = [headers.map(escapeCsvCell).join(',')];
   for (const row of matrix.rows) {
     const ev = evMap.get(row.evidenceId);
     if (!ev || ev.isRetracted) continue;
-    const baseCols = [
-      ev.id,
-      ev.title,
-      ev.authors?.join('; ') || '',
-      extractYearFromEvidence(ev),
-      ev.venue || ev.provider,
-      ev.doi || '',
-      typeof ev.citationCount === 'number' ? String(ev.citationCount) : '',
-      ev.url,
+    const cols = [
+      ev.id, ev.title, ev.authors?.join('; ') || '', extractYearFromEvidence(ev),
+      ev.venue || ev.provider, ev.doi || '', typeof ev.citationCount === 'number' ? String(ev.citationCount) : '', ev.url,
+      ...matrix.columns.map((col) => row.cells[col.id]?.value || 'Not reported'),
     ];
-    const extractedCols = matrix.columns.map((col) => {
-      const cell = row.cells[col.id];
-      return cell?.value || 'Not reported';
-    });
-    csvRows.push([...baseCols, ...extractedCols].map(escapeCsvCell).join(','));
+    csvRows.push(cols.map(escapeCsvCell).join(','));
   }
-
   return `\uFEFF${csvRows.join('\n')}\n`;
 }
 
@@ -784,40 +485,26 @@ function truncateClean(text: string | undefined, maxLen: number): string {
 export function normalizeExtractionMatrix(
   raw: {
     columns?: Array<{ id?: string; label?: string; description?: string; isCustom?: boolean }>;
-    rows?: Array<{
-      evidenceId?: string;
-      cells?: Record<string, { value?: string; quote?: string; confidence?: string }>;
-    }>;
+    rows?: Array<{ evidenceId?: string; cells?: Record<string, { value?: string; quote?: string; confidence?: string }> }>;
   },
   evidence: EvidenceRecord[],
   model?: string,
 ): EvidenceExtractionMatrix {
   const validIds = new Set(evidence.filter((e) => !e.isRetracted).map((e) => e.id));
   const rawCols = Array.isArray(raw.columns) && raw.columns.length > 0 ? raw.columns : DEFAULT_MATRIX_COLUMNS;
-
   const seenColIds = new Set<string>();
   const columns: ExtractionMatrixColumn[] = [];
-  for (let idx = 0; idx < rawCols.length; idx += 1) {
-    const c = rawCols[idx];
+  rawCols.forEach((c, idx) => {
     const label = (c.label || '').trim();
-    if (!label) continue;
-    const baseId = (c.id || label)
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '_')
-      .replace(/^_|_$/g, '') || `col_${idx + 1}`;
+    if (!label) return;
+    const baseId = (c.id || label).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || `col_${idx + 1}`;
     const id = seenColIds.has(baseId) ? `${baseId}_${idx + 1}` : baseId;
     seenColIds.add(id);
-    columns.push({
-      id,
-      label: label.slice(0, 64),
-      description: (c.description || '').trim().slice(0, 180),
-      isCustom: Boolean(c.isCustom),
-    });
-  }
+    columns.push({ id, label: label.slice(0, 64), description: (c.description || '').trim().slice(0, 180), isCustom: Boolean(c.isCustom) });
+  });
 
   const finalColumns = columns.length > 0 ? columns : [...DEFAULT_MATRIX_COLUMNS];
   const rowMap = new Map<string, ExtractionMatrixRow>();
-
   for (const r of raw.rows ?? []) {
     const evId = String(r.evidenceId ?? '').trim();
     if (!validIds.has(evId)) continue;
@@ -832,55 +519,33 @@ export function normalizeExtractionMatrix(
           : rawConf === 'high' || rawConf === 'medium' || rawConf === 'low'
             ? rawConf
             : 'medium';
-      cells[col.id] = {
-        value: val || 'Not reported',
-        quote: rawCell?.quote ? truncateClean(rawCell.quote, 260) : undefined,
-        confidence,
-      };
+      cells[col.id] = { value: val || 'Not reported', quote: rawCell?.quote ? truncateClean(rawCell.quote, 260) : undefined, confidence };
     }
     rowMap.set(evId, { evidenceId: evId, cells });
   }
-
-  return {
-    generatedAt: new Date().toISOString(),
-    model,
-    columns: finalColumns,
-    rows: Array.from(rowMap.values()),
-  };
+  return { generatedAt: new Date().toISOString(), model, columns: finalColumns, rows: Array.from(rowMap.values()) };
 }
 
 export function buildFallbackExtractionMatrix(evidence: EvidenceRecord[]): EvidenceExtractionMatrix {
-  const active = evidence.filter((e) => !e.isRetracted).slice(0, 24);
-  const rows: ExtractionMatrixRow[] = active.map((ev) => {
+  const rows: ExtractionMatrixRow[] = evidence.filter((e) => !e.isRetracted).slice(0, 24).map((ev) => {
     const numericMatch = (ev.fullTextExcerpt || ev.rawSnippet).match(
       /([^.?!]*\b\d+(?:\.\d+)?\s*(?:%|GW|MW|TWh|kWh|GWh|yr|years|months|ms|mS\/cm|\$|€|billion|million|x|times)[^.?!]*)/i,
     );
-    const firstFact = ev.extractedFacts?.[0] || ev.rawSnippet.split(/(?<=[.!?])\s+/)[0] || ev.rawSnippet;
-    const secondFact = ev.extractedFacts?.[1] || ev.rawSnippet.split(/(?<=[.!?])\s+/)[1] || '';
-
+    const sentences = ev.rawSnippet.split(/(?<=[.!?])\s+/);
+    const firstFact = ev.extractedFacts?.[0] || sentences[0] || ev.rawSnippet;
+    const secondFact = ev.extractedFacts?.[1] || sentences[1] || '';
     const scopeStr = ev.venue
       ? `${ev.venue}${ev.publicationYear ? ` (${ev.publicationYear})` : ''}`
       : ev.provider === 'vault_rag'
         ? 'Primary Knowledge Vault document'
         : `Retrieved via ${ev.provider}${ev.publishedDate ? ` (${ev.publishedDate})` : ''}`;
-
+    const quote = truncateClean(ev.rawSnippet, 220);
     return {
       evidenceId: ev.id,
       cells: {
-        methodology: {
-          value: scopeStr,
-          confidence: 'medium',
-        },
-        primary_metric: {
-          value: truncateClean(numericMatch ? numericMatch[1] : firstFact, 170),
-          quote: truncateClean(ev.rawSnippet, 220),
-          confidence: numericMatch ? 'high' : 'medium',
-        },
-        key_mechanism: {
-          value: truncateClean(secondFact || firstFact, 180),
-          quote: truncateClean(ev.rawSnippet, 220),
-          confidence: 'medium',
-        },
+        methodology: { value: scopeStr, confidence: 'medium' },
+        primary_metric: { value: truncateClean(numericMatch ? numericMatch[1] : firstFact, 170), quote, confidence: numericMatch ? 'high' : 'medium' },
+        key_mechanism: { value: truncateClean(secondFact || firstFact, 180), quote, confidence: 'medium' },
         limitations: {
           value: ev.citationHop
             ? `1-hop ${ev.citationRelation === 'cited_by' ? 'forward citing' : 'backward reference'} study; verify boundary scope`
@@ -890,129 +555,60 @@ export function buildFallbackExtractionMatrix(evidence: EvidenceRecord[]): Evide
       },
     };
   });
-
-  return {
-    generatedAt: new Date().toISOString(),
-    model: 'deterministic-baseline',
-    columns: [...DEFAULT_MATRIX_COLUMNS],
-    rows,
-  };
+  return { generatedAt: new Date().toISOString(), model: 'deterministic-baseline', columns: [...DEFAULT_MATRIX_COLUMNS], rows };
 }
 
-
-// ---------------------------------------------------------------------------
-// Phase 2: Typst Publication Exporter
-// ---------------------------------------------------------------------------
-
 function escapeTypstText(text: string): string {
-  return text
-    .replace(/\\/g, '\\\\')
-    .replace(/([#*$@_<>`\[\]])/g, '\\$1');
+  return text.replace(/\\/g, '\\\\').replace(/([#*$@_<>`[\]])/g, '\\$1');
 }
 
 function convertInlineMarkdownToTypst(line: string): string {
-  const mathTokens: string[] = [];
-  let working = line.replace(/\\\((.+?)\\\)/g, (_m, expr: string) => {
-    const idx = mathTokens.length;
-    mathTokens.push(`$${expr.trim()}$`);
-    return `@@TYPMATH${idx}@@`;
-  });
-  working = working.replace(
-    /(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$/g,
-    (full, expr: string) => {
-      if (/^\d+(?:[.,]\d+)?(?:\s*(?:[kKmMbBtT%\/]|million|billion|trillion|to\b|and\b|-|–|—)|\s*$)/i.test(expr)) {
-        return full;
-      }
-      const idx = mathTokens.length;
-      mathTokens.push(`$${expr}$`);
-      return `@@TYPMATH${idx}@@`;
-    },
-  );
-
+  const { text: afterMath, tokens: mathTokens } = tokenizeInlineMath(line, 'TYPMATH');
   const codeTokens: string[] = [];
-  working = working.replace(/`([^`]+)`/g, (_m, code: string) => {
-    const idx = codeTokens.length;
-    codeTokens.push(`\`${code.replace(/`/g, '')}\``);
-    return `@@TYPCODE${idx}@@`;
-  });
-
   const linkTokens: string[] = [];
-  working = working.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, label: string, url: string) => {
-    const idx = linkTokens.length;
-    linkTokens.push(`#link("${url.replace(/"/g, '%22')}")[${escapeTypstText(label)}]`);
-    return `@@TYPLINK${idx}@@`;
-  });
-
-  // Superscript citations (^1,2) from Nature CSL formatting
   const supTokens: string[] = [];
-  working = working.replace(/\^(\d+(?:,\d+)*)/g, (_m, nums: string) => {
-    const idx = supTokens.length;
-    supTokens.push(`#super[${nums}]`);
-    return `@@TYPSUP${idx}@@`;
-  });
-
   const boldTokens: string[] = [];
-  working = working.replace(/\*\*([^*]+)\*\*/g, (_m, inner: string) => {
-    const idx = boldTokens.length;
-    boldTokens.push(`*${escapeTypstText(inner)}*`);
-    return `@@TYPBOLD${idx}@@`;
-  });
-
   const italicTokens: string[] = [];
-  working = working.replace(/\*([^*]+)\*/g, (_m, inner: string) => {
-    const idx = italicTokens.length;
-    italicTokens.push(`_${escapeTypstText(inner)}_`);
-    return `@@TYPITALIC${idx}@@`;
-  });
 
-  let out = escapeTypstText(working);
-  out = out.replace(/@@TYPITALIC(\d+)@@/g, (_m, idx) => italicTokens[Number(idx)] ?? '');
-  out = out.replace(/@@TYPBOLD(\d+)@@/g, (_m, idx) => boldTokens[Number(idx)] ?? '');
-  out = out.replace(/@@TYPSUP(\d+)@@/g, (_m, idx) => supTokens[Number(idx)] ?? '');
-  out = out.replace(/@@TYPLINK(\d+)@@/g, (_m, idx) => linkTokens[Number(idx)] ?? '');
-  out = out.replace(/@@TYPCODE(\d+)@@/g, (_m, idx) => codeTokens[Number(idx)] ?? '');
-  out = out.replace(/@@TYPMATH(\d+)@@/g, (_m, idx) => mathTokens[Number(idx)] ?? '');
-  return out;
+  const tokenized = afterMath
+    .replace(/`([^`]+)`/g, (_m, code: string) => { codeTokens.push(`\`${code.replace(/`/g, '')}\``); return `@@TYPCODE${codeTokens.length - 1}@@`; })
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, label: string, url: string) => {
+      linkTokens.push(`#link("${url.replace(/"/g, '%22')}")[${escapeTypstText(label)}]`);
+      return `@@TYPLINK${linkTokens.length - 1}@@`;
+    })
+    .replace(/\^(\d+(?:,\d+)*)/g, (_m, nums: string) => { supTokens.push(`#super[${nums}]`); return `@@TYPSUP${supTokens.length - 1}@@`; })
+    .replace(/\*\*([^*]+)\*\*/g, (_m, inner: string) => { boldTokens.push(`*${escapeTypstText(inner)}*`); return `@@TYPBOLD${boldTokens.length - 1}@@`; })
+    .replace(/\*([^*]+)\*/g, (_m, inner: string) => { italicTokens.push(`_${escapeTypstText(inner)}_`); return `@@TYPITALIC${italicTokens.length - 1}@@`; });
+
+  return escapeTypstText(tokenized)
+    .replace(/@@TYPITALIC(\d+)@@/g, (_m, idx) => italicTokens[Number(idx)] ?? '')
+    .replace(/@@TYPBOLD(\d+)@@/g, (_m, idx) => boldTokens[Number(idx)] ?? '')
+    .replace(/@@TYPSUP(\d+)@@/g, (_m, idx) => supTokens[Number(idx)] ?? '')
+    .replace(/@@TYPLINK(\d+)@@/g, (_m, idx) => linkTokens[Number(idx)] ?? '')
+    .replace(/@@TYPCODE(\d+)@@/g, (_m, idx) => codeTokens[Number(idx)] ?? '')
+    .replace(/@@TYPMATH(\d+)@@/g, (_m, idx) => mathTokens[Number(idx)] ?? '');
 }
 
 function buildInlineSvgForVisual(fig: ParsedVisualSummary): string {
-  const escXml = (s: string) =>
-    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-
-  if (fig.columns && fig.rows && fig.rows.length > 0) {
-    const numericVals = fig.rows
-      .map((r) => Number(r[1]))
-      .filter((n) => Number.isFinite(n));
-    const maxVal = Math.max(1, ...numericVals);
-    const barHeight = 22;
-    const gap = 10;
-    const height = 54 + fig.rows.length * (barHeight + gap);
-    const bars = fig.rows
-      .slice(0, 8)
-      .map((row, idx) => {
-        const y = 36 + idx * (barHeight + gap);
-        const val = Number(row[1]);
-        const width = Number.isFinite(val) ? Math.max(8, Math.round((Math.abs(val) / maxVal) * 280)) : 20;
-        const label = escXml(String(row[0] ?? '').slice(0, 22));
-        const valLabel = escXml(String(row[1] ?? ''));
-        return `<text x="12" y="${y + 15}" font-size="11" font-family="sans-serif" fill="#12171D">${label}</text><rect x="160" y="${y}" width="${width}" height="${barHeight}" rx="3" fill="#164E63"/><text x="${168 + width}" y="${y + 15}" font-size="10.5" font-family="monospace" fill="#12171D">${valLabel}</text>`;
-      })
-      .join('');
+  const escXml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  if (fig.columns && fig.rows?.length) {
+    const maxVal = Math.max(1, ...fig.rows.map((r) => Number(r[1])).filter(Number.isFinite));
+    const height = 54 + fig.rows.length * 32;
+    const bars = fig.rows.slice(0, 8).map((row, idx) => {
+      const y = 36 + idx * 32;
+      const val = Number(row[1]);
+      const width = Number.isFinite(val) ? Math.max(8, Math.round((Math.abs(val) / maxVal) * 280)) : 20;
+      return `<text x="12" y="${y + 15}" font-size="11" font-family="sans-serif" fill="#12171D">${escXml(String(row[0] ?? '').slice(0, 22))}</text><rect x="160" y="${y}" width="${width}" height="22" rx="3" fill="#164E63"/><text x="${168 + width}" y="${y + 15}" font-size="10.5" font-family="monospace" fill="#12171D">${escXml(String(row[1] ?? ''))}</text>`;
+    }).join('');
     return `<svg xmlns="http://www.w3.org/2000/svg" width="540" height="${height}" viewBox="0 0 540 ${height}"><rect width="100%" height="100%" fill="#FAF9F6" stroke="#DDD8CC"/><text x="12" y="22" font-size="12" font-weight="600" font-family="sans-serif" fill="#12171D">${escXml(fig.title.slice(0, 64))}</text>${bars}</svg>`;
   }
-
-  const nodes = fig.nodeSummary && fig.nodeSummary.length > 0 ? fig.nodeSummary.slice(0, 5) : [fig.title];
+  const nodes = fig.nodeSummary?.length ? fig.nodeSummary.slice(0, 5) : [fig.title];
   const boxW = Math.floor(480 / Math.max(1, nodes.length)) - 12;
-  const boxes = nodes
-    .map((label, idx) => {
-      const x = 16 + idx * (boxW + 12);
-      const arrow =
-        idx < nodes.length - 1
-          ? `<line x1="${x + boxW}" y1="54" x2="${x + boxW + 10}" y2="54" stroke="#64748B" stroke-width="1.5"/>`
-          : '';
-      return `<rect x="${x}" y="34" width="${boxW}" height="40" rx="6" fill="#FFFFFF" stroke="#164E63" stroke-width="1.2"/><text x="${x + 8}" y="58" font-size="10" font-family="sans-serif" fill="#12171D">${escXml(label.slice(0, 18))}</text>${arrow}`;
-    })
-    .join('');
+  const boxes = nodes.map((label, idx) => {
+    const x = 16 + idx * (boxW + 12);
+    const arrow = idx < nodes.length - 1 ? `<line x1="${x + boxW}" y1="54" x2="${x + boxW + 10}" y2="54" stroke="#64748B" stroke-width="1.5"/>` : '';
+    return `<rect x="${x}" y="34" width="${boxW}" height="40" rx="6" fill="#FFFFFF" stroke="#164E63" stroke-width="1.2"/><text x="${x + 8}" y="58" font-size="10" font-family="sans-serif" fill="#12171D">${escXml(label.slice(0, 18))}</text>${arrow}`;
+  }).join('');
   return `<svg xmlns="http://www.w3.org/2000/svg" width="520" height="92" viewBox="0 0 520 92"><rect width="100%" height="100%" fill="#FAF9F6" stroke="#DDD8CC"/><text x="16" y="20" font-size="11.5" font-weight="600" font-family="sans-serif" fill="#12171D">${escXml(fig.title.slice(0, 64))}</text>${boxes}</svg>`;
 }
 
@@ -1020,42 +616,21 @@ export function exportReportToTypst(
   session: Pick<CouncilSession, 'title' | 'report' | 'evidence'>,
   style: CslStyleId = 'apa',
 ): string {
-  const rawMd = (session.report.markdown || '').replace(/\r\n/g, '\n');
-  const strippedLedger = rawMd.replace(/\n##\s+Grounded Reference Ledger[\s\S]*$/i, '').trimEnd();
-  const { markdown: cslMd, citedOrder } = formatInlineCitationsInMarkdown(
-    strippedLedger,
-    session.evidence,
-    style,
-  );
+  const strippedLedger = (session.report.markdown || '').replace(/\r\n/g, '\n').replace(/\n##\s+Grounded Reference Ledger[\s\S]*$/i, '').trimEnd();
+  const { markdown: cslMd, citedOrder } = formatInlineCitationsInMarkdown(strippedLedger, session.evidence, style);
   const bibliography = formatBibliography(session.evidence, style, citedOrder);
-
   const lines = cslMd.split('\n');
   let docTitle = session.report.title || session.title || 'Council Research Report';
   const bodyBlocks: string[] = [];
   let figureCounter = 0;
-  let i = 0;
 
-  while (i < lines.length) {
-    const rawLine = lines[i];
-    const trimmed = rawLine.trim();
+  for (let i = 0; i < lines.length; ) {
+    const trimmed = lines[i].trim();
 
     if (trimmed.startsWith('$$')) {
-      if (trimmed.endsWith('$$') && trimmed.length > 4) {
-        bodyBlocks.push(`$ ${trimmed.slice(2, -2).trim()} $`);
-        i += 1;
-        continue;
-      }
-      const mathBuf: string[] = [trimmed.slice(2)];
-      i += 1;
-      while (i < lines.length && !lines[i].trim().endsWith('$$')) {
-        mathBuf.push(lines[i]);
-        i += 1;
-      }
-      if (i < lines.length) {
-        mathBuf.push(lines[i].trim().slice(0, -2));
-        i += 1;
-      }
-      bodyBlocks.push(`$ ${mathBuf.join('\n').trim()} $`);
+      const { content, nextIndex } = readDelimitedMath(lines, i, '$$', '$$');
+      bodyBlocks.push(`$ ${content} $`);
+      i = nextIndex;
       continue;
     }
 
@@ -1063,176 +638,75 @@ export function exportReportToTypst(
       const fenceLang = trimmed.slice(3).trim().toLowerCase();
       const fenceLines: string[] = [];
       i += 1;
-      while (i < lines.length && !lines[i].trim().startsWith('```')) {
-        fenceLines.push(lines[i]);
-        i += 1;
-      }
+      while (i < lines.length && !lines[i].trim().startsWith('```')) { fenceLines.push(lines[i]); i += 1; }
       i += 1;
-
       if (fenceLang === 'math' || fenceLang === 'latex' || fenceLang === 'tex') {
         bodyBlocks.push(`$ ${fenceLines.join('\n').trim()} $`);
       } else if (fenceLang.startsWith('council-')) {
         figureCounter += 1;
         const fig = parseVisualFenceForExport(fenceLines.join('\n'), figureCounter);
         const svgContent = buildInlineSvgForVisual(fig).replace(/"/g, '\\"');
-        const tableLines: string[] = [];
-        if (fig.columns && fig.rows && fig.rows.length > 0) {
-          tableLines.push(
-            `  #table(columns: ${fig.columns.length}, inset: 5pt, stroke: 0.5pt + luma(210),`,
-          );
-          tableLines.push(
-            `    ${fig.columns.map((c) => `[*${escapeTypstText(c)}*]`).join(', ')},`,
-          );
-          for (const row of fig.rows) {
-            tableLines.push(
-              `    ${row.map((cell) => `[${escapeTypstText(String(cell))}]`).join(', ')},`,
-            );
-          }
-          tableLines.push('  )');
-        }
-        bodyBlocks.push(
-          [
-            '#figure(',
-            '  stack(spacing: 8pt,',
-            `    image.decode("${svgContent}", width: 92%),`,
-            ...tableLines,
-            '  ),',
-            `  caption: [${escapeTypstText(fig.caption)}],`,
-            `) <${fig.slug}>`,
-          ].join('\n'),
-        );
+        const tableLines = fig.columns && fig.rows?.length
+          ? [
+              `  #table(columns: ${fig.columns.length}, inset: 5pt, stroke: 0.5pt + luma(210),`,
+              `    ${fig.columns.map((c) => `[*${escapeTypstText(c)}*]`).join(', ')},`,
+              ...fig.rows.map((row) => `    ${row.map((cell) => `[${escapeTypstText(String(cell))}]`).join(', ')},`),
+              '  )',
+            ]
+          : [];
+        bodyBlocks.push([
+          '#figure(', '  stack(spacing: 8pt,', `    image.decode("${svgContent}", width: 92%),`,
+          ...tableLines, '  ),', `  caption: [${escapeTypstText(fig.caption)}],`, `) <${fig.slug}>`,
+        ].join('\n'));
       } else {
         bodyBlocks.push(`\`\`\`${fenceLang}\n${fenceLines.join('\n')}\n\`\`\``);
       }
       continue;
     }
 
-    if (/^#\s+/.test(trimmed)) {
-      docTitle = trimmed.replace(/^#\s+/, '').trim();
-      i += 1;
-      continue;
-    }
+    if (/^#\s+/.test(trimmed)) { docTitle = trimmed.replace(/^#\s+/, '').trim(); i += 1; continue; }
 
     if (trimmed.startsWith('>')) {
-      const quoteParts: string[] = [];
-      while (i < lines.length && lines[i].trim().startsWith('>')) {
-        quoteParts.push(lines[i].trim().replace(/^>\s?/, ''));
-        i += 1;
-      }
-      let calloutLabel: string | null = null;
-      if (quoteParts.length > 0) {
-        const m = quoteParts[0].match(/^\[!(NOTE|IMPORTANT|TIP|WARNING|CAUTION|KEY FINDING)\]\s*(.*)$/i);
-        if (m) {
-          calloutLabel = m[1].toUpperCase();
-          if (m[2].trim()) quoteParts[0] = m[2].trim();
-          else quoteParts.shift();
-        }
-      }
-      const joined = convertInlineMarkdownToTypst(quoteParts.join(' ').trim());
-      const prefix = calloutLabel ? `*${escapeTypstText(calloutLabel)}:* ` : '';
-      bodyBlocks.push(
-        `#block(fill: luma(246), stroke: (left: 2.5pt + rgb("#164E63")), inset: 10pt, width: 100%)[${prefix}${joined}]`,
-      );
+      const { calloutLabel, joined, nextIndex } = readBlockquote(lines, i);
+      const prefix = calloutLabel ? `*${escapeTypstText(calloutLabel.toUpperCase())}:* ` : '';
+      bodyBlocks.push(`#block(fill: luma(246), stroke: (left: 2.5pt + rgb("#164E63")), inset: 10pt, width: 100%)[${prefix}${convertInlineMarkdownToTypst(joined)}]`);
+      i = nextIndex;
       continue;
     }
 
-    if (/^[-*_]{3,}$/.test(trimmed)) {
-      bodyBlocks.push('#line(length: 100%, stroke: 0.5pt + luma(200))');
-      i += 1;
-      continue;
-    }
+    if (/^[-*_]{3,}$/.test(trimmed)) { bodyBlocks.push('#line(length: 100%, stroke: 0.5pt + luma(200))'); i += 1; continue; }
 
     if (trimmed.startsWith('|') && i + 1 < lines.length && /^\|?[\s:|-]+\|/.test(lines[i + 1].trim())) {
-      const parseRow = (r: string) =>
-        r
-          .trim()
-          .replace(/^\|/, '')
-          .replace(/\|$/, '')
-          .split('|')
-          .map((c) => convertInlineMarkdownToTypst(c.trim()));
-
-      const headerCells = parseRow(trimmed);
-      i += 2;
-      const dataRows: string[][] = [];
-      while (i < lines.length && lines[i].trim().startsWith('|')) {
-        dataRows.push(parseRow(lines[i]));
-        i += 1;
-      }
-
+      const { headerCells, dataRows, nextIndex } = readPipeTable(lines, i, convertInlineMarkdownToTypst);
       const rowsTypst = [
         `  table.header(${headerCells.map((c) => `[*${c}*]`).join(', ')}),`,
-        ...dataRows.map(
-          (row) => `  ${headerCells.map((_, cIdx) => `[${row[cIdx] ?? ''}]`).join(', ')},`,
-        ),
+        ...dataRows.map((row) => `  ${headerCells.map((_, cIdx) => `[${row[cIdx] ?? ''}]`).join(', ')},`),
       ].join('\n');
-
-      bodyBlocks.push(
-        [
-          `#table(`,
-          `  columns: ${headerCells.length},`,
-          `  inset: 6pt,`,
-          `  stroke: 0.5pt + luma(205),`,
-          rowsTypst,
-          `)`,
-        ].join('\n'),
-      );
+      bodyBlocks.push(`#table(\n  columns: ${headerCells.length},\n  inset: 6pt,\n  stroke: 0.5pt + luma(205),\n${rowsTypst}\n)`);
+      i = nextIndex;
       continue;
     }
 
-    const h2 = trimmed.match(/^##\s+(.+)$/);
-    if (h2) {
-      const headingText = h2[1].replace(/^\d{1,2}\.\s*/, '').trim();
-      bodyBlocks.push(`= ${convertInlineMarkdownToTypst(headingText)}`);
-      i += 1;
-      continue;
-    }
-    const h3 = trimmed.match(/^###\s+(.+)$/);
-    if (h3) {
-      bodyBlocks.push(`== ${convertInlineMarkdownToTypst(h3[1].trim())}`);
-      i += 1;
-      continue;
-    }
-    const h4 = trimmed.match(/^####\s+(.+)$/);
-    if (h4) {
-      bodyBlocks.push(`=== ${convertInlineMarkdownToTypst(h4[1].trim())}`);
-      i += 1;
-      continue;
-    }
-    const h56 = trimmed.match(/^#{5,6}\s+(.+)$/);
-    if (h56) {
-      bodyBlocks.push(`==== ${convertInlineMarkdownToTypst(h56[1].trim())}`);
+    const headingMatch = trimmed.match(/^(#{2,6})\s+(.+)$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const text = level === 2 ? headingMatch[2].replace(/^\d{1,2}\.\s*/, '').trim() : headingMatch[2].trim();
+      bodyBlocks.push(`${'='.repeat(Math.min(4, level - 1))} ${convertInlineMarkdownToTypst(text)}`);
       i += 1;
       continue;
     }
 
     const bullet = trimmed.match(/^[-*+]\s+(.+)$/);
-    if (bullet) {
-      bodyBlocks.push(`- ${convertInlineMarkdownToTypst(bullet[1])}`);
-      i += 1;
-      continue;
-    }
+    if (bullet) { bodyBlocks.push(`- ${convertInlineMarkdownToTypst(bullet[1])}`); i += 1; continue; }
     const ordered = trimmed.match(/^\d+\.\s+(.+)$/);
-    if (ordered) {
-      bodyBlocks.push(`+ ${convertInlineMarkdownToTypst(ordered[1])}`);
-      i += 1;
-      continue;
-    }
+    if (ordered) { bodyBlocks.push(`+ ${convertInlineMarkdownToTypst(ordered[1])}`); i += 1; continue; }
 
-    if (!trimmed) {
-      bodyBlocks.push('');
-      i += 1;
-      continue;
-    }
-
-    bodyBlocks.push(convertInlineMarkdownToTypst(trimmed));
+    bodyBlocks.push(trimmed ? convertInlineMarkdownToTypst(trimmed) : '');
     i += 1;
   }
 
   const refHeading = style === 'mla' ? 'Works Cited' : 'References';
-  const refEntries = bibliography.map((item) => {
-    const formatted = convertInlineMarkdownToTypst(item.formatted);
-    return `#par(hanging-indent: 1.5em)[${formatted}]`;
-  });
+  const refEntries = bibliography.map((item) => `#par(hanging-indent: 1.5em)[${convertInlineMarkdownToTypst(item.formatted)}]`);
 
   return [
     `// Typst Publication Manuscript generated by /council (Citation Style: ${style.toUpperCase()})`,
@@ -1250,16 +724,10 @@ export function exportReportToTypst(
     '',
     bodyBlocks.join('\n').replace(/\n{3,}/g, '\n\n'),
     '',
-    ...(refEntries.length > 0
-      ? [`#heading(numbering: none)[${refHeading}]`, '', ...refEntries]
-      : []),
+    ...(refEntries.length ? [`#heading(numbering: none)[${refHeading}]`, '', ...refEntries] : []),
     '',
   ].join('\n');
 }
-
-// ---------------------------------------------------------------------------
-// Phase 2: Verifiable Research Dossier (SHA-256 Audit Manifest & HTML Proof Bundle)
-// ---------------------------------------------------------------------------
 
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -1283,149 +751,87 @@ export function sha256HexSync(input: string): string {
   view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
   view.setUint32(paddedLen - 4, bitLen >>> 0, false);
 
-  let h0 = 0x6a09e667;
-  let h1 = 0xbb67ae85;
-  let h2 = 0x3c6ef372;
-  let h3 = 0xa54ff53a;
-  let h4 = 0x510e527f;
-  let h5 = 0x9b05688c;
-  let h6 = 0x1f83d9ab;
-  let h7 = 0x5be0cd19;
-
+  const H = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
   const w = new Uint32Array(64);
+  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+
   for (let offset = 0; offset < paddedLen; offset += 64) {
-    for (let i = 0; i < 16; i += 1) {
-      w[i] = view.getUint32(offset + i * 4, false);
-    }
+    for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(offset + i * 4, false);
     for (let i = 16; i < 64; i += 1) {
-      const s0 =
-        ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^
-        ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^
-        (w[i - 15] >>> 3);
-      const s1 =
-        ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^
-        ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^
-        (w[i - 2] >>> 10);
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
       w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
     }
-
-    let a = h0;
-    let b = h1;
-    let c = h2;
-    let d = h3;
-    let e = h4;
-    let f = h5;
-    let g = h6;
-    let h = h7;
-
+    let [a, b, c, d, e, f, g, h] = H;
     for (let i = 0; i < 64; i += 1) {
-      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
-      const ch = (e & f) ^ (~e & g);
-      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
-      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
-      const maj = (a & b) ^ (a & c) ^ (b & c);
-      const temp2 = (S0 + maj) >>> 0;
-
-      h = g;
-      g = f;
-      f = e;
-      e = (d + temp1) >>> 0;
-      d = c;
-      c = b;
-      b = a;
-      a = (temp1 + temp2) >>> 0;
+      const t1 = (h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + SHA256_K[i] + w[i]) >>> 0;
+      const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
     }
-
-    h0 = (h0 + a) >>> 0;
-    h1 = (h1 + b) >>> 0;
-    h2 = (h2 + c) >>> 0;
-    h3 = (h3 + d) >>> 0;
-    h4 = (h4 + e) >>> 0;
-    h5 = (h5 + f) >>> 0;
-    h6 = (h6 + g) >>> 0;
-    h7 = (h7 + h) >>> 0;
+    const vals = [a, b, c, d, e, f, g, h];
+    for (let i = 0; i < 8; i += 1) H[i] = (H[i] + vals[i]) >>> 0;
   }
-
-  return [h0, h1, h2, h3, h4, h5, h6, h7]
-    .map((n) => n.toString(16).padStart(8, '0'))
-    .join('');
-}
-
-function hashEvidenceContent(ev: EvidenceRecord): string {
-  const payload = [ev.id, ev.title, ev.url, ev.doi || '', ev.rawSnippet, ev.fullTextExcerpt || ''].join('|');
-  return sha256HexSync(payload);
+  return Array.from(H, (n) => n.toString(16).padStart(8, '0')).join('');
 }
 
 export function buildAuditManifest(
-  session: Pick<
-    CouncilSession,
-    'id' | 'title' | 'report' | 'evidence' | 'citations' | 'defaultModel'
-  >,
+  session: Pick<CouncilSession, 'id' | 'title' | 'report' | 'evidence' | 'citations' | 'defaultModel'>,
 ): ResearchAuditManifest {
   const evMap = new Map(session.evidence.map((e) => [e.id, e]));
-  const hashByEvId = new Map<string, string>();
-  for (const ev of session.evidence) {
-    hashByEvId.set(ev.id, hashEvidenceContent(ev));
-  }
+  const hashByEvId = new Map(
+    session.evidence.map((ev) => [ev.id, sha256HexSync([ev.id, ev.title, ev.url, ev.doi || '', ev.rawSnippet, ev.fullTextExcerpt || ''].join('|'))]),
+  );
 
-  const claims: AuditManifestClaimEntry[] = [];
+  const makeClaim = (
+    base: Pick<AuditManifestClaimEntry, 'checkId' | 'sectionSlug' | 'claimText' | 'evidenceId' | 'verdict' | 'auditor' | 'auditorNote' | 'checkedAt'>,
+  ): AuditManifestClaimEntry => {
+    const ev = evMap.get(base.evidenceId);
+    return {
+      ...base,
+      sourceTitle: ev?.title || `Unresolved Source (${base.evidenceId})`,
+      sourceUrl: ev?.url,
+      doi: ev?.doi,
+      contentSha256: hashByEvId.get(base.evidenceId) ?? sha256HexSync(base.evidenceId),
+      epistemicTier: ev?.epistemicTier,
+      verbatimQuote: ev?.rawSnippet ? truncateClean(ev.rawSnippet, 360) : undefined,
+      pageNumber: ev?.vaultPageNumber,
+      bboxes: ev?.vaultBboxes,
+    };
+  };
+
   const auditedEvIds = new Set<string>();
-
-  for (const check of session.citations ?? []) {
+  const claims: AuditManifestClaimEntry[] = (session.citations ?? []).map((check) => {
     auditedEvIds.add(check.evidenceId);
-    const ev = evMap.get(check.evidenceId);
-    claims.push({
+    return makeClaim({
       checkId: check.id,
       sectionSlug: check.sectionSlug,
       claimText: check.claimText,
       evidenceId: check.evidenceId,
-      sourceTitle: ev?.title || `Unresolved Source (${check.evidenceId})`,
-      sourceUrl: ev?.url,
-      doi: ev?.doi,
-      contentSha256: hashByEvId.get(check.evidenceId) ?? sha256HexSync(check.evidenceId),
-      epistemicTier: ev?.epistemicTier,
       verdict: check.verdict,
       auditor: check.auditor,
       auditorNote: check.auditorNote,
-      verbatimQuote: ev?.rawSnippet ? truncateClean(ev.rawSnippet, 360) : undefined,
-      pageNumber: ev?.vaultPageNumber,
-      bboxes: ev?.vaultBboxes,
       checkedAt: check.checkedAt,
     });
-  }
+  });
 
-  // Record any cited [ev-N] in the report that has no audit check yet as explicitly 'unaudited'
   const reportMd = session.report?.markdown || '';
   const citedIdsInReport = new Set<string>();
-  const citeRegex = /\[((?:ev-\d+)(?:\s*,\s*ev-\d+)*)\]/g;
-  let m: RegExpExecArray | null;
-  while ((m = citeRegex.exec(reportMd)) !== null) {
-    for (const part of m[1].split(/\s*,\s*/)) {
-      const id = part.trim();
-      if (id) citedIdsInReport.add(id);
-    }
+  for (const m of reportMd.matchAll(/\[((?:ev-\d+)(?:\s*,\s*ev-\d+)*)\]/g)) {
+    for (const part of m[1].split(/\s*,\s*/)) if (part.trim()) citedIdsInReport.add(part.trim());
   }
+  const fallbackCheckedAt = session.report?.updatedAt || new Date().toISOString();
   for (const evId of citedIdsInReport) {
     if (auditedEvIds.has(evId)) continue;
-    const ev = evMap.get(evId);
-    claims.push({
+    claims.push(makeClaim({
       checkId: `unaudited-${evId}`,
       sectionSlug: 'manuscript',
       claimText: `Citation [${evId}] referenced in manuscript without an explicit claim-level audit record.`,
       evidenceId: evId,
-      sourceTitle: ev?.title || `Unresolved Source (${evId})`,
-      sourceUrl: ev?.url,
-      doi: ev?.doi,
-      contentSha256: hashByEvId.get(evId) ?? sha256HexSync(evId),
-      epistemicTier: ev?.epistemicTier,
       verdict: 'unaudited',
       auditor: 'unverified',
       auditorNote: 'No NLI entailment check recorded for this cited source.',
-      verbatimQuote: ev?.rawSnippet ? truncateClean(ev.rawSnippet, 360) : undefined,
-      pageNumber: ev?.vaultPageNumber,
-      bboxes: ev?.vaultBboxes,
-      checkedAt: session.report?.updatedAt || new Date().toISOString(),
-    });
+      checkedAt: fallbackCheckedAt,
+    }));
   }
 
   const tierBreakdown: Record<EpistemicTier, number> = { 1: 0, 2: 0, 3: 0, 4: 0 };
@@ -1435,34 +841,15 @@ export function buildAuditManifest(
     const tier: EpistemicTier = ev.epistemicTier ?? 3;
     tierBreakdown[tier] = (tierBreakdown[tier] || 0) + 1;
     return {
-      evidenceId: ev.id,
-      title: ev.title,
-      url: ev.url,
-      doi: ev.doi,
-      authors: ev.authors,
-      publicationYear: ev.publicationYear,
-      venue: ev.venue,
-      epistemicTier: ev.epistemicTier,
-      epistemicTierReason: ev.epistemicTierReason,
-      isRetracted: ev.isRetracted,
-      retractionNote: ev.retractionNote,
-      citationStance: ev.citationStance,
-      contentSha256: hashByEvId.get(ev.id)!,
+      evidenceId: ev.id, title: ev.title, url: ev.url, doi: ev.doi, authors: ev.authors,
+      publicationYear: ev.publicationYear, venue: ev.venue, epistemicTier: ev.epistemicTier,
+      epistemicTierReason: ev.epistemicTierReason, isRetracted: ev.isRetracted,
+      retractionNote: ev.retractionNote, citationStance: ev.citationStance, contentSha256: hashByEvId.get(ev.id)!,
     };
   });
 
-  let verified = 0;
-  let partiallySupported = 0;
-  let contradicted = 0;
-  let unsupported = 0;
-  let unaudited = 0;
-  for (const c of claims) {
-    if (c.verdict === 'verified') verified += 1;
-    else if (c.verdict === 'partially_supported') partiallySupported += 1;
-    else if (c.verdict === 'contradicted') contradicted += 1;
-    else if (c.verdict === 'unsupported') unsupported += 1;
-    else unaudited += 1;
-  }
+  const counts = { verified: 0, partially_supported: 0, contradicted: 0, unsupported: 0, unaudited: 0 };
+  for (const c of claims) counts[c.verdict in counts ? (c.verdict as keyof typeof counts) : 'unaudited'] += 1;
 
   return {
     version: '2.0',
@@ -1474,11 +861,11 @@ export function buildAuditManifest(
     model: session.defaultModel,
     summary: {
       totalClaims: claims.length,
-      verified,
-      partiallySupported,
-      contradicted,
-      unsupported,
-      unaudited,
+      verified: counts.verified,
+      partiallySupported: counts.partially_supported,
+      contradicted: counts.contradicted,
+      unsupported: counts.unsupported,
+      unaudited: counts.unaudited,
       evidenceCount: session.evidence.length,
       retractedCount,
       tierBreakdown,
@@ -1489,81 +876,46 @@ export function buildAuditManifest(
 }
 
 function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 export function exportAuditProofBundleHtml(
-  session: Pick<
-    CouncilSession,
-    'id' | 'title' | 'report' | 'evidence' | 'citations' | 'defaultModel'
-  >,
+  session: Pick<CouncilSession, 'id' | 'title' | 'report' | 'evidence' | 'citations' | 'defaultModel'>,
   style: CslStyleId = 'apa',
 ): string {
   const manifest = buildAuditManifest(session);
   const bibliography = formatBibliography(session.evidence, style);
+  const srcById = new Map(manifest.sources.map((s) => [s.evidenceId, s]));
 
-  const verdictLabel = (v: string) => {
-    switch (v) {
-      case 'verified':
-        return 'Verified';
-      case 'partially_supported':
-        return 'Partially Supported';
-      case 'contradicted':
-        return 'Contradicted';
-      case 'unsupported':
-        return 'Unsupported';
-      default:
-        return 'Unaudited';
-    }
-  };
+  const claimCards = manifest.claims.map((c, idx) => {
+    const safeHref = c.doi ? `https://doi.org/${encodeURIComponent(c.doi)}` : c.sourceUrl && /^https?:\/\//i.test(c.sourceUrl) ? c.sourceUrl : '';
+    const badges = [
+      `<span class="badge verdict-${escapeHtml(c.verdict)}">${escapeHtml(VERDICT_LABELS[c.verdict] || 'Unaudited')}</span>`,
+      `<span class="badge mono">[${escapeHtml(c.evidenceId)}]</span>`,
+      c.epistemicTier ? `<span class="badge tier">Tier ${c.epistemicTier}</span>` : '',
+      c.pageNumber ? `<span class="badge mono">p.${c.pageNumber}</span>` : '',
+    ].filter(Boolean).join('');
+    return `<article class="claim-card" data-verdict="${escapeHtml(c.verdict)}"><div class="claim-head">${badges}<span class="meta-right mono">#${idx + 1} · ${escapeHtml(c.sectionSlug)}</span></div><p class="claim-text">${escapeHtml(c.claimText)}</p><details class="quote-box"><summary>Inspect Verbatim Source Quote &amp; Cryptographic Fingerprint</summary><div class="quote-inner"><div class="source-title">${safeHref ? `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.sourceTitle)}</a>` : escapeHtml(c.sourceTitle)}</div>${c.verbatimQuote ? `<blockquote>“${escapeHtml(c.verbatimQuote)}”</blockquote>` : '<p class="muted">No verbatim excerpt stored.</p>'}<div class="audit-note"><strong>Auditor (${escapeHtml(c.auditor)}):</strong> ${escapeHtml(c.auditorNote || 'No note recorded.')}</div><div class="hash-row mono">SHA-256: ${escapeHtml(c.contentSha256)} · Checked: ${escapeHtml(c.checkedAt)}</div></div></details></article>`;
+  }).join('\n');
 
-  const claimCards = manifest.claims
-    .map((c, idx) => {
-      const safeHref = c.doi
-        ? `https://doi.org/${encodeURIComponent(c.doi)}`
-        : c.sourceUrl && /^https?:\/\//i.test(c.sourceUrl)
-          ? c.sourceUrl
-          : '';
-      const tierBadge = c.epistemicTier ? `<span class="badge tier">Tier ${c.epistemicTier}</span>` : '';
-      const pageBadge = c.pageNumber ? `<span class="badge mono">p.${c.pageNumber}</span>` : '';
-      return `<article class="claim-card" data-verdict="${escapeHtml(c.verdict)}">
-        <div class="claim-head">
-          <span class="badge verdict-${escapeHtml(c.verdict)}">${escapeHtml(verdictLabel(c.verdict))}</span>
-          <span class="badge mono">[${escapeHtml(c.evidenceId)}]</span>
-          ${tierBadge}
-          ${pageBadge}
-          <span class="meta-right mono">#${idx + 1} · ${escapeHtml(c.sectionSlug)}</span>
-        </div>
-        <p class="claim-text">${escapeHtml(c.claimText)}</p>
-        <details class="quote-box">
-          <summary>Inspect Verbatim Source Quote &amp; Cryptographic Fingerprint</summary>
-          <div class="quote-inner">
-            <div class="source-title">${safeHref ? `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.sourceTitle)}</a>` : escapeHtml(c.sourceTitle)}</div>
-            ${c.verbatimQuote ? `<blockquote>“${escapeHtml(c.verbatimQuote)}”</blockquote>` : '<p class="muted">No verbatim excerpt stored.</p>'}
-            <div class="audit-note"><strong>Auditor (${escapeHtml(c.auditor)}):</strong> ${escapeHtml(c.auditorNote || 'No note recorded.')}</div>
-            <div class="hash-row mono">SHA-256: ${escapeHtml(c.contentSha256)} · Checked: ${escapeHtml(c.checkedAt)}</div>
-          </div>
-        </details>
-      </article>`;
-    })
-    .join('\n');
+  const refItems = bibliography.map((item) => {
+    const src = srcById.get(item.evidenceId);
+    const htmlFormatted = escapeHtml(item.formatted).replace(/\*([^*]+)\*/g, '<em>$1</em>');
+    return `<li><div class="ref-entry">${htmlFormatted}</div>${src ? `<div class="ref-meta mono">[${escapeHtml(src.evidenceId)}] · SHA-256: ${escapeHtml(src.contentSha256.slice(0, 16))}…${src.epistemicTier ? ` · Tier ${src.epistemicTier}` : ''}${src.isRetracted ? ' · RETRACTED' : ''}</div>` : ''}</li>`;
+  }).join('\n');
 
-  const refItems = bibliography
-    .map((item) => {
-      const src = manifest.sources.find((s) => s.evidenceId === item.evidenceId);
-      const htmlFormatted = escapeHtml(item.formatted).replace(/\*([^*]+)\*/g, '<em>$1</em>');
-      return `<li>
-        <div class="ref-entry">${htmlFormatted}</div>
-        ${src ? `<div class="ref-meta mono">[${escapeHtml(src.evidenceId)}] · SHA-256: ${escapeHtml(src.contentSha256.slice(0, 16))}…${src.epistemicTier ? ` · Tier ${src.epistemicTier}` : ''}${src.isRetracted ? ' · RETRACTED' : ''}</div>` : ''}
-      </li>`;
-    })
-    .join('\n');
-
+  const s = manifest.summary;
+  const stats: Array<[number, string, string?]> = [
+    [s.verified, 'Verified', 'var(--ok)'], [s.partiallySupported, 'Partially Supported', 'var(--warn)'],
+    [s.contradicted, 'Contradicted', 'var(--bad)'], [s.unsupported, 'Unsupported', 'var(--bad)'],
+    [s.unaudited, 'Unaudited'], [s.evidenceCount, 'Indexed Sources'],
+  ];
+  const filters: Array<[string, string, number]> = [
+    ['all', 'All', s.totalClaims], ['verified', 'Verified', s.verified],
+    ['partially_supported', 'Partially Supported', s.partiallySupported],
+    ['contradicted', 'Contradicted', s.contradicted], ['unsupported', 'Unsupported', s.unsupported],
+    ['unaudited', 'Unaudited', s.unaudited],
+  ];
   const manifestJsonSafe = JSON.stringify(manifest, null, 2).replace(/<\/script>/gi, '<\\/script>');
 
   return `<!DOCTYPE html>
@@ -1573,45 +925,26 @@ export function exportAuditProofBundleHtml(
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Verifiable Research Dossier — ${escapeHtml(manifest.title)}</title>
   <style>
-    :root {
-      --paper: #FAF9F6; --card: #FFFFFF; --ink: #12171D; --muted: #5A6472;
-      --border: #E2DDD2; --accent: #164E63; --ok: #15803D; --warn: #B45309; --bad: #B91C1C;
-    }
-    * { box-sizing: border-box; }
-    body { margin: 0; background: var(--paper); color: var(--ink); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; line-height: 1.55; }
-    .wrap { max-width: 980px; margin: 0 auto; padding: 36px 24px 72px; }
-    header { border-bottom: 2px solid var(--ink); padding-bottom: 18px; margin-bottom: 24px; }
-    .eyebrow { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
-    h1 { font-family: Georgia, "Times New Roman", serif; font-size: 28px; margin: 6px 0 8px; line-height: 1.2; }
-    .submeta { font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 14px; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-    .scoreboard { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin: 20px 0 28px; }
-    .stat { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
-    .stat-num { font-size: 24px; font-weight: 700; font-family: ui-monospace, monospace; }
-    .stat-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
-    .filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-    .filter-btn { border: 1px solid var(--border); background: var(--card); color: var(--ink); padding: 6px 12px; border-radius: 999px; font-size: 12px; cursor: pointer; }
-    .filter-btn.active { background: var(--ink); color: var(--paper); border-color: var(--ink); }
-    .claim-card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; margin-bottom: 12px; }
-    .claim-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
-    .meta-right { margin-left: auto; font-size: 11px; color: var(--muted); }
-    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #EFECE5; color: var(--ink); }
-    .verdict-verified { background: #DCFCE7; color: var(--ok); }
-    .verdict-partially_supported { background: #FEF3C7; color: var(--warn); }
-    .verdict-contradicted, .verdict-unsupported { background: #FEE2E2; color: var(--bad); }
-    .verdict-unaudited, .verdict-pending { background: #E5E7EB; color: #374151; }
-    .claim-text { margin: 0 0 10px; font-size: 14.5px; }
-    .quote-box summary { cursor: pointer; font-size: 12px; color: var(--accent); font-weight: 500; }
-    .quote-inner { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 13px; }
-    .source-title { font-weight: 600; margin-bottom: 6px; }
-    .source-title a { color: var(--accent); text-decoration: none; }
-    blockquote { margin: 8px 0; padding: 8px 12px; background: #F5F3EE; border-left: 3px solid var(--accent); color: #27303A; font-style: italic; }
-    .audit-note { margin-top: 6px; color: #334155; }
-    .hash-row { margin-top: 8px; font-size: 11px; color: var(--muted); word-break: break-all; }
-    h2 { font-family: Georgia, "Times New Roman", serif; font-size: 20px; margin: 32px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
-    ol.refs { padding-left: 20px; }
-    ol.refs li { margin-bottom: 12px; }
-    .ref-meta { font-size: 11px; color: var(--muted); margin-top: 3px; }
+    :root{--paper:#FAF9F6;--card:#FFFFFF;--ink:#12171D;--muted:#5A6472;--border:#E2DDD2;--accent:#164E63;--ok:#15803D;--warn:#B45309;--bad:#B91C1C}
+    *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.55}
+    .wrap{max-width:980px;margin:0 auto;padding:36px 24px 72px}header{border-bottom:2px solid var(--ink);padding-bottom:18px;margin-bottom:24px}
+    .eyebrow{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--accent)}
+    h1{font-family:Georgia,"Times New Roman",serif;font-size:28px;margin:6px 0 8px;line-height:1.2}.submeta{font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:14px}
+    .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}.scoreboard{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:20px 0 28px}
+    .stat{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px 14px}.stat-num{font-size:24px;font-weight:700;font-family:ui-monospace,monospace}
+    .stat-label{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}.filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+    .filter-btn{border:1px solid var(--border);background:var(--card);color:var(--ink);padding:6px 12px;border-radius:999px;font-size:12px;cursor:pointer}
+    .filter-btn.active{background:var(--ink);color:var(--paper);border-color:var(--ink)}.claim-card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px 18px;margin-bottom:12px}
+    .claim-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:8px}.meta-right{margin-left:auto;font-size:11px;color:var(--muted)}
+    .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:#EFECE5;color:var(--ink)}
+    .verdict-verified{background:#DCFCE7;color:var(--ok)}.verdict-partially_supported{background:#FEF3C7;color:var(--warn)}
+    .verdict-contradicted,.verdict-unsupported{background:#FEE2E2;color:var(--bad)}.verdict-unaudited,.verdict-pending{background:#E5E7EB;color:#374151}
+    .claim-text{margin:0 0 10px;font-size:14.5px}.quote-box summary{cursor:pointer;font-size:12px;color:var(--accent);font-weight:500}
+    .quote-inner{margin-top:10px;padding-top:10px;border-top:1px solid var(--border);font-size:13px}.source-title{font-weight:600;margin-bottom:6px}
+    .source-title a{color:var(--accent);text-decoration:none}blockquote{margin:8px 0;padding:8px 12px;background:#F5F3EE;border-left:3px solid var(--accent);color:#27303A;font-style:italic}
+    .audit-note{margin-top:6px;color:#334155}.hash-row{margin-top:8px;font-size:11px;color:var(--muted);word-break:break-all}
+    h2{font-family:Georgia,"Times New Roman",serif;font-size:20px;margin:32px 0 12px;border-bottom:1px solid var(--border);padding-bottom:6px}
+    ol.refs{padding-left:20px}ol.refs li{margin-bottom:12px}.ref-meta{font-size:11px;color:var(--muted);margin-top:3px}
   </style>
 </head>
 <body>
@@ -1619,61 +952,17 @@ export function exportAuditProofBundleHtml(
     <header>
       <div class="eyebrow">Council Verifiable Research Dossier · Audit Proof Bundle v2.0</div>
       <h1>${escapeHtml(manifest.title)}</h1>
-      <div class="submeta mono">
-        <span>Council: ${escapeHtml(manifest.councilId)}</span>
-        <span>Rev: ${manifest.reportRevision}</span>
-        <span>Style: ${escapeHtml(style.toUpperCase())}</span>
-        <span>Report SHA-256: ${escapeHtml(manifest.reportSha256.slice(0, 16))}…</span>
-        <span>Generated: ${escapeHtml(manifest.generatedAt)}</span>
-      </div>
+      <div class="submeta mono"><span>Council: ${escapeHtml(manifest.councilId)}</span><span>Rev: ${manifest.reportRevision}</span><span>Style: ${escapeHtml(style.toUpperCase())}</span><span>Report SHA-256: ${escapeHtml(manifest.reportSha256.slice(0, 16))}…</span><span>Generated: ${escapeHtml(manifest.generatedAt)}</span></div>
     </header>
-
-    <section class="scoreboard" aria-label="Epistemic Audit Scoreboard">
-      <div class="stat"><div class="stat-num" style="color:var(--ok)">${manifest.summary.verified}</div><div class="stat-label">Verified</div></div>
-      <div class="stat"><div class="stat-num" style="color:var(--warn)">${manifest.summary.partiallySupported}</div><div class="stat-label">Partially Supported</div></div>
-      <div class="stat"><div class="stat-num" style="color:var(--bad)">${manifest.summary.contradicted}</div><div class="stat-label">Contradicted</div></div>
-      <div class="stat"><div class="stat-num" style="color:var(--bad)">${manifest.summary.unsupported}</div><div class="stat-label">Unsupported</div></div>
-      <div class="stat"><div class="stat-num">${manifest.summary.unaudited}</div><div class="stat-label">Unaudited</div></div>
-      <div class="stat"><div class="stat-num">${manifest.summary.evidenceCount}</div><div class="stat-label">Indexed Sources</div></div>
-    </section>
-
-    <h2>Claim-to-Quote Verification Ledger (${manifest.summary.totalClaims})</h2>
-    <div class="filters" role="group" aria-label="Filter claims by verdict">
-      <button type="button" class="filter-btn active" data-filter="all">All (${manifest.summary.totalClaims})</button>
-      <button type="button" class="filter-btn" data-filter="verified">Verified (${manifest.summary.verified})</button>
-      <button type="button" class="filter-btn" data-filter="partially_supported">Partially Supported (${manifest.summary.partiallySupported})</button>
-      <button type="button" class="filter-btn" data-filter="contradicted">Contradicted (${manifest.summary.contradicted})</button>
-      <button type="button" class="filter-btn" data-filter="unsupported">Unsupported (${manifest.summary.unsupported})</button>
-      <button type="button" class="filter-btn" data-filter="unaudited">Unaudited (${manifest.summary.unaudited})</button>
-    </div>
-
-    <div id="claims-list">
-      ${claimCards || '<p class="muted">No citation checks recorded for this session.</p>'}
-    </div>
-
+    <section class="scoreboard" aria-label="Epistemic Audit Scoreboard">${stats.map(([n, label, color]) => `<div class="stat"><div class="stat-num"${color ? ` style="color:${color}"` : ''}>${n}</div><div class="stat-label">${label}</div></div>`).join('')}</section>
+    <h2>Claim-to-Quote Verification Ledger (${s.totalClaims})</h2>
+    <div class="filters" role="group" aria-label="Filter claims by verdict">${filters.map(([key, label, n], i) => `<button type="button" class="filter-btn${i === 0 ? ' active' : ''}" data-filter="${key}">${label} (${n})</button>`).join('')}</div>
+    <div id="claims-list">${claimCards || '<p class="muted">No citation checks recorded for this session.</p>'}</div>
     <h2>Reference Ledger (${escapeHtml(style.toUpperCase())})</h2>
-    <ol class="refs">
-      ${refItems || '<li>No active references indexed.</li>'}
-    </ol>
+    <ol class="refs">${refItems || '<li>No active references indexed.</li>'}</ol>
   </div>
-
   <script type="application/json" id="council-audit-manifest">${manifestJsonSafe}</script>
-  <script>
-    (function () {
-      var btns = document.querySelectorAll('.filter-btn');
-      var cards = document.querySelectorAll('.claim-card');
-      btns.forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          btns.forEach(function (b) { b.classList.remove('active'); });
-          btn.classList.add('active');
-          var filter = btn.getAttribute('data-filter');
-          cards.forEach(function (card) {
-            card.style.display = filter === 'all' || card.getAttribute('data-verdict') === filter ? '' : 'none';
-          });
-        });
-      });
-    })();
-  </script>
+  <script>(function(){var b=document.querySelectorAll('.filter-btn'),c=document.querySelectorAll('.claim-card');b.forEach(function(x){x.addEventListener('click',function(){b.forEach(function(y){y.classList.remove('active')});x.classList.add('active');var f=x.getAttribute('data-filter');c.forEach(function(k){k.style.display=f==='all'||k.getAttribute('data-verdict')===f?'':'none'})})})})();</script>
 </body>
 </html>
 `;

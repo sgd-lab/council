@@ -38,12 +38,16 @@ export default defineConfig(() => ({
       output: {
         codeSplitting: {
           groups: [
-            { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 30 },
+            { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 35 },
+            { name: 'vendor-pdf', test: /node_modules[\\/]pdfjs-dist[\\/]/, priority: 32 },
+            { name: 'vendor-echarts', test: /node_modules[\\/](echarts|zrender)[\\/]/, priority: 30 },
+            { name: 'vendor-reactflow', test: /node_modules[\\/](@xyflow|elkjs)[\\/]/, priority: 28 },
+            { name: 'vendor-markmap', test: /node_modules[\\/](markmap-|d3-)/, priority: 26 },
             { name: 'vendor-tiptap', test: /node_modules[\\/](@tiptap|prosemirror-)/, priority: 25 },
             { name: 'vendor-motion', test: /node_modules[\\/](motion|framer-motion)[\\/]/, priority: 20 },
             { name: 'vendor-katex', test: /node_modules[\\/]katex[\\/]/, priority: 18 },
+            { name: 'vendor-zod', test: /node_modules[\\/]zod[\\/]/, priority: 16 },
             { name: 'vendor-icons', test: /node_modules[\\/]lucide-react[\\/]/, priority: 15 },
-            { name: 'optional-plotly', test: /node_modules[\\/]plotly\.js-dist-min[\\/]/, priority: 35 },
           ],
         },
       },

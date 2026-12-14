@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowUpRight, PanelLeftOpen } from 'lucide-react';
@@ -22,20 +22,25 @@ import type {
 } from '../../council/types';
 import { COUNCIL_MOTION } from '../../design/motion';
 import type { CouncilTheme } from '../../design/theme';
-import { ChatPane } from '../ChatPane';
 import type { CouncilTraceSubView } from '../CouncilTraceView';
 import type { LibraryPassageFocus } from '../KnowledgeVaultView';
-import {
-  ReportStudioView,
-  type ReportSurfaceMode,
-  type RightPaneLayoutSize,
+import type {
+  ReportSurfaceMode,
+  RightPaneLayoutSize,
 } from '../ReportStudioView';
 import type { StudioPanelMode } from '../WorkspaceTabBar';
 import { WorkspaceViewFallback } from './WorkspaceViewFallback';
 
-const CouncilTraceView = lazy(() =>
-  import('../CouncilTraceView').then((m) => ({ default: m.CouncilTraceView })),
-);
+const loadChatPane = () =>
+  import('../ChatPane').then((m) => ({ default: m.ChatPane }));
+const loadReportStudioView = () =>
+  import('../ReportStudioView').then((m) => ({ default: m.ReportStudioView }));
+const loadCouncilTraceView = () =>
+  import('../CouncilTraceView').then((m) => ({ default: m.CouncilTraceView }));
+
+const ChatPane = lazy(loadChatPane);
+const ReportStudioView = lazy(loadReportStudioView);
+const CouncilTraceView = lazy(loadCouncilTraceView);
 
 export interface SessionSplitWorkspaceProps {
   splitContainerRef: RefObject<HTMLDivElement | null>;
@@ -245,6 +250,24 @@ export function SessionSplitWorkspace({
   pendingManuscriptAction,
   onConsumePendingChatAction,
 }: SessionSplitWorkspaceProps) {
+  useEffect(() => {
+    const prefetch = () => {
+      void loadChatPane();
+      void loadReportStudioView();
+      void loadCouncilTraceView();
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(prefetch, { timeout: 1500 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(prefetch, 800);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   return (
     <div
       ref={splitContainerRef}
@@ -267,7 +290,8 @@ export function SessionSplitWorkspace({
           data-testid="left-chat-pane"
         >
           <div className="w-full h-full min-w-0">
-            <ChatPane
+            <Suspense fallback={<WorkspaceViewFallback label="Research Chat" />}>
+              <ChatPane
               session={session}
               isDraftNewChat={isDraftNewChat}
               summaries={summaries}
@@ -320,6 +344,7 @@ export function SessionSplitWorkspace({
               onInsertIntoManuscript={session ? onInsertIntoManuscript : undefined}
               onProposeManuscriptPatch={session ? onProposeManuscriptPatch : undefined}
             />
+            </Suspense>
           </div>
         </div>
       )}
@@ -479,39 +504,41 @@ export function SessionSplitWorkspace({
                     />
                   </Suspense>
                 ) : (
-                  <ReportStudioView
-                    session={session}
-                    models={models}
-                    scopedDocIds={scopedDocIds}
-                    layoutSize={layoutSize}
-                    onChangeLayoutSize={onChangeLayoutSize}
-                    onSaveReport={onSaveReport}
-                    onSessionUpdated={setSession}
-                    surfaceMode={
-                      studioPanelMode === 'matrix'
-                        ? 'matrix'
-                        : studioPanelMode === 'review'
-                          ? 'review'
-                          : reportSurfaceMode
-                    }
-                    onChangeSurfaceMode={(nextMode) => {
-                      setReportSurfaceMode(nextMode);
-                      if (nextMode === 'matrix') setStudioPanelMode('matrix');
-                      else if (nextMode === 'review') setStudioPanelMode('review');
-                      else setStudioPanelMode('document');
-                    }}
-                    theme={theme}
-                    onChangeTheme={setTheme}
-                    readingMode={readingMode}
-                    onChangeReadingMode={setReadingMode}
-                    onRunCitationAudit={onRunCitationAudit}
-                    auditBusy={auditBusy}
-                    onOpenOverview={onOpenTraceOverview}
-                    onOpenLibraryPassage={onOpenLibraryPassage}
-                    onAskChatWithExcerpt={onAskChatWithExcerpt}
-                    pendingChatAction={pendingManuscriptAction}
-                    onConsumePendingChatAction={onConsumePendingChatAction}
-                  />
+                  <Suspense fallback={<WorkspaceViewFallback label="Publication Studio" />}>
+                    <ReportStudioView
+                      session={session}
+                      models={models}
+                      scopedDocIds={scopedDocIds}
+                      layoutSize={layoutSize}
+                      onChangeLayoutSize={onChangeLayoutSize}
+                      onSaveReport={onSaveReport}
+                      onSessionUpdated={setSession}
+                      surfaceMode={
+                        studioPanelMode === 'matrix'
+                          ? 'matrix'
+                          : studioPanelMode === 'review'
+                            ? 'review'
+                            : reportSurfaceMode
+                      }
+                      onChangeSurfaceMode={(nextMode) => {
+                        setReportSurfaceMode(nextMode);
+                        if (nextMode === 'matrix') setStudioPanelMode('matrix');
+                        else if (nextMode === 'review') setStudioPanelMode('review');
+                        else setStudioPanelMode('document');
+                      }}
+                      theme={theme}
+                      onChangeTheme={setTheme}
+                      readingMode={readingMode}
+                      onChangeReadingMode={setReadingMode}
+                      onRunCitationAudit={onRunCitationAudit}
+                      auditBusy={auditBusy}
+                      onOpenOverview={onOpenTraceOverview}
+                      onOpenLibraryPassage={onOpenLibraryPassage}
+                      onAskChatWithExcerpt={onAskChatWithExcerpt}
+                      pendingChatAction={pendingManuscriptAction}
+                      onConsumePendingChatAction={onConsumePendingChatAction}
+                    />
+                  </Suspense>
                 )}
               </motion.div>
             </AnimatePresence>

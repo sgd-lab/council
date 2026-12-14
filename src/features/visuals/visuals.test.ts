@@ -1,11 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  compileMathExpression,
-  evaluateMathExpression,
-  isSafeMathExpression,
-} from './safeMath';
-import {
   adaptLegacyChartToECharts,
   adaptLegacyDiagramToReactFlow,
   assertSafePureJson,
@@ -14,36 +9,14 @@ import {
   repairVisualSpecLocally,
   VISUAL_KINDS,
 } from './schemas';
-import {
-  CORE_VISUAL_KINDS,
-  isOptionalHeavyEngine,
-  OPTIONAL_HEAVY_VISUAL_KINDS,
-} from './registry';
+import { CORE_VISUAL_KINDS } from './registry';
 import { computeFallbackLayeredLayout } from './elkLayout';
 import { buildVisualPlannerPrompt } from './plannerPrompt';
 import { sanitizeVisualBlocksInMarkdown } from '../../council/visualIntelligence';
 
-describe('safeMath zero-eval parser', () => {
-  it('evaluates arithmetic, implicit multiplication, powers, constants, and functions accurately', () => {
-    assert.equal(evaluateMathExpression('2 + 3 * 4', {}), 14);
-    assert.equal(evaluateMathExpression('(2 + 3) * 4', {}), 20);
-    assert.equal(evaluateMathExpression('2x + 1', { x: 5 }), 11);
-    assert.ok(Math.abs(evaluateMathExpression('sin(pi / 2) + cos(0)', {}) - 2) < 1e-9);
-    assert.ok(Math.abs(evaluateMathExpression('a * exp(-k * x)', { a: 10, k: 0.5, x: 2 }) - 10 * Math.exp(-1)) < 1e-9);
-    assert.equal(evaluateMathExpression('2^3^2', {}), 512);
-  });
-
-  it('rejects unsafe code injection attempts', () => {
-    assert.equal(isSafeMathExpression('window.alert(1)'), false);
-    assert.equal(isSafeMathExpression('constructor.constructor("return 1")()'), false);
-    assert.equal(isSafeMathExpression('eval("2+2")'), false);
-    assert.equal(compileMathExpression('document.cookie'), null);
-  });
-});
-
 describe('VisualArtifactSpec Zod validation & security guards', () => {
   it('validates active publication engine specs and rejects removed engines', () => {
-    assert.deepEqual([...VISUAL_KINDS], ['reactflow', 'markmap', 'echarts', 'plotly']);
+    assert.deepEqual([...VISUAL_KINDS], ['reactflow', 'markmap', 'echarts']);
 
     const reactflow = parseVisualArtifactSpec({
       kind: 'reactflow',
@@ -78,14 +51,14 @@ describe('VisualArtifactSpec Zod validation & security guards', () => {
     });
     assert.ok(echarts.spec && echarts.spec.kind === 'echarts');
 
-    const plotly = parseVisualArtifactSpec({
+    const removedPlotly = parseVisualArtifactSpec({
       kind: 'plotly',
       title: 'Regional Queue Wait Distribution',
       plotType: 'violin',
       data: [{ type: 'violin', y: [2.6, 4.2, 4.6, 5.1, 5.8], name: 'Wait (yrs)' }],
       sourceIds: ['ev-2'],
     });
-    assert.ok(plotly.spec && plotly.spec.kind === 'plotly');
+    assert.equal(removedPlotly.spec, null);
 
     const removedMafs = parseVisualArtifactSpec({
       kind: 'mafs',
@@ -239,18 +212,13 @@ describe('Legacy adapters, fallback layout, planner prompt, and Markdown sanitiz
     assert.ok(prompt.includes('reactflow'));
     assert.ok(prompt.includes('markmap'));
     assert.ok(prompt.includes('echarts'));
-    assert.ok(prompt.includes('plotly'));
+    assert.ok(!prompt.includes('plotly'));
     assert.ok(!prompt.includes('"kind": "mafs"'));
     assert.ok(!prompt.includes('"kind": "function_plot"'));
     assert.ok(!prompt.includes('"kind": "r3f"'));
   });
 
-  it('gates optional heavy plotly engine and generates a valid data-bound PRISMA 2020 flow spec', () => {
-    assert.equal(isOptionalHeavyEngine('plotly'), true);
-    assert.equal(isOptionalHeavyEngine('echarts'), false);
-    assert.equal(isOptionalHeavyEngine('reactflow'), false);
-    assert.equal(isOptionalHeavyEngine('markmap'), false);
-    assert.deepEqual([...OPTIONAL_HEAVY_VISUAL_KINDS], ['plotly']);
+  it('exposes the 3 core visual engines and generates a valid data-bound PRISMA 2020 flow spec', () => {
     assert.deepEqual([...CORE_VISUAL_KINDS], ['echarts', 'reactflow', 'markmap']);
 
     const prismaSpec = buildPrismaFlowSpec(

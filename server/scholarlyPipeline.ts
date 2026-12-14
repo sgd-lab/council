@@ -17,23 +17,11 @@ import type {
   StormRoundtableData,
   ThinkingLevelOption,
 } from '../src/council/types';
-import {
-  buildFallbackExtractionMatrix,
-  DEFAULT_MATRIX_COLUMNS,
-  normalizeExtractionMatrix,
-} from '../src/council/scholarlyExport';
-import {
-  normalizeStormRoundtable,
-  selectStormPersonasForTopic,
-} from '../src/council/stormRoundtable';
+import { buildFallbackExtractionMatrix, DEFAULT_MATRIX_COLUMNS, normalizeExtractionMatrix } from '../src/council/scholarlyExport';
+import { normalizeStormRoundtable, selectStormPersonasForTopic } from '../src/council/stormRoundtable';
 import { normalizeDoi } from '../src/council/academicGraph';
 import { getLibraryDocumentDetail } from './libraryDb';
-import {
-  isTransientExtractionError,
-  type ExtractionJobStatus,
-  type ExtractionQueueStore,
-  type PaperColumnExtractionOutput,
-} from './extractionQueue';
+import { isTransientExtractionError, type ExtractionJobStatus, type ExtractionQueueStore, type PaperColumnExtractionOutput } from './extractionQueue';
 
 export interface StructuredModelCallParams {
   model: string;
@@ -53,23 +41,14 @@ export interface StructuredModelCallResult {
   thinkingText?: string;
 }
 
-export type StructuredModelCaller = (
-  params: StructuredModelCallParams,
-) => Promise<StructuredModelCallResult>;
-
+export type StructuredModelCaller = (params: StructuredModelCallParams) => Promise<StructuredModelCallResult>;
 export type ExtractionCellStatus = 'extracted' | 'not_reported' | 'extraction_failed';
-
 export interface AuditedExtractionMatrixCell extends ExtractionMatrixCell {
   status?: ExtractionCellStatus;
   error?: string;
 }
 
-export type StormReportingStandard =
-  | 'CONSORT'
-  | 'STROBE'
-  | 'PRISMA'
-  | 'NEURIPS_REPRODUCIBILITY';
-
+export type StormReportingStandard = 'CONSORT' | 'STROBE' | 'PRISMA' | 'NEURIPS_REPRODUCIBILITY';
 export interface StormReportingStandardSpec {
   id: StormReportingStandard;
   title: string;
@@ -77,58 +56,62 @@ export interface StormReportingStandardSpec {
   requiredChecks: string[];
 }
 
-export const STORM_REPORTING_STANDARDS: Record<
-  StormReportingStandard,
-  StormReportingStandardSpec
-> = {
-  CONSORT: {
-    id: 'CONSORT',
-    title: 'CONSORT 2010/2025 (Randomized Trials)',
-    focus: 'Randomization, allocation concealment, blinding, sample size power, intention-to-treat, and harms reporting.',
-    requiredChecks: [
+const mkStandard = (
+  id: StormReportingStandard,
+  title: string,
+  focus: string,
+  requiredChecks: string[],
+): StormReportingStandardSpec => ({ id, title, focus, requiredChecks });
+
+export const STORM_REPORTING_STANDARDS: Record<StormReportingStandard, StormReportingStandardSpec> = {
+  CONSORT: mkStandard(
+    'CONSORT',
+    'CONSORT 2010/2025 (Randomized Trials)',
+    'Randomization, allocation concealment, blinding, sample size power, intention-to-treat, and harms reporting.',
+    [
       'CONSORT-7a Sample size determination',
       'CONSORT-8a Sequence generation & allocation concealment',
       'CONSORT-12a Statistical methods & primary endpoints',
       'CONSORT-16 Intention-to-treat denominator & attrition',
       'CONSORT-19 Harms and adverse events',
     ],
-  },
-  STROBE: {
-    id: 'STROBE',
-    title: 'STROBE (Observational Studies)',
-    focus: 'Cohort/case-control eligibility, confounder adjustment, selection bias, missing data handling, and sensitivity analyses.',
-    requiredChecks: [
+  ),
+  STROBE: mkStandard(
+    'STROBE',
+    'STROBE (Observational Studies)',
+    'Cohort/case-control eligibility, confounder adjustment, selection bias, missing data handling, and sensitivity analyses.',
+    [
       'STROBE-6 Eligibility criteria & follow-up',
       'STROBE-9 Bias mitigation strategies',
       'STROBE-12 Confounding control & missing data',
       'STROBE-16 Unadjusted vs adjusted estimates with 95% CIs',
       'STROBE-19 Limitations & direction of potential bias',
     ],
-  },
-  PRISMA: {
-    id: 'PRISMA',
-    title: 'PRISMA 2020 (Systematic Reviews & Meta-Analyses)',
-    focus: 'Search strategy reproducibility, deduplication, dual screening, risk-of-bias appraisal, heterogeneity, and publication bias.',
-    requiredChecks: [
+  ),
+  PRISMA: mkStandard(
+    'PRISMA',
+    'PRISMA 2020 (Systematic Reviews & Meta-Analyses)',
+    'Search strategy reproducibility, deduplication, dual screening, risk-of-bias appraisal, heterogeneity, and publication bias.',
+    [
       'PRISMA-7 Full search strategies & databases',
       'PRISMA-8 Selection process & dual-reviewer conflict resolution',
       'PRISMA-11 Study risk of bias assessment',
       'PRISMA-13 Synthesis methods & heterogeneity (I^2)',
       'PRISMA-16 Study selection flow & exclusion reasons',
     ],
-  },
-  NEURIPS_REPRODUCIBILITY: {
-    id: 'NEURIPS_REPRODUCIBILITY',
-    title: 'NeurIPS ML Reproducibility Checklist',
-    focus: 'Compute budgets, hyperparameter search, random seeds & error bars, dataset leakage, ablation completeness, and code/artifact availability.',
-    requiredChecks: [
+  ),
+  NEURIPS_REPRODUCIBILITY: mkStandard(
+    'NEURIPS_REPRODUCIBILITY',
+    'NeurIPS ML Reproducibility Checklist',
+    'Compute budgets, hyperparameter search, random seeds & error bars, dataset leakage, ablation completeness, and code/artifact availability.',
+    [
       'NEURIPS-1 Theoretical assumptions & proof limitations',
       'NEURIPS-2 Dataset splits, leakage checks & licensing',
       'NEURIPS-3 Hyperparameter tuning & compute budget',
       'NEURIPS-4 Statistical significance, seeds & variance bars',
       'NEURIPS-5 Code, weights & reproducible execution scripts',
     ],
-  },
+  ),
 };
 
 export interface Storm20CritiqueItem {
@@ -151,7 +134,6 @@ export interface Storm20CustomPersona extends CustomStormPersona {
 }
 
 export type StormExecutionStatus = 'completed' | 'partial_failure' | 'failed';
-
 export interface StormFailedPersona {
   id: string;
   personaName: string;
@@ -183,6 +165,29 @@ interface ResolvedEvidenceFullText {
   defaultBbox?: PdfBbox;
 }
 
+const S_STR = { type: Type.STRING };
+const S_NUM = { type: Type.NUMBER };
+const S_STR_ARR = { type: Type.ARRAY, items: S_STR };
+const sObj = (properties: Record<string, unknown>, required?: string[]) => ({
+  type: Type.OBJECT,
+  properties,
+  ...(required ? { required } : {}),
+});
+const sArr = (items: Record<string, unknown>) => ({ type: Type.ARRAY, items });
+
+const errMsg = (err: unknown, max = 240) => (err instanceof Error ? err.message : String(err)).slice(0, max);
+const isBudgetErr = (err: unknown) => (err as { code?: string })?.code === 'BUDGET_EXCEEDED';
+const activeEvidenceOf = (ev: EvidenceRecord[]) => ev.filter((e) => !e.isRetracted && !e.tierBlocked);
+const notReportedCell = (): ExtractionMatrixCell => ({ value: 'Not reported', confidence: 'not_reported' });
+
+function failedCellsFor(columns: ExtractionMatrixColumn[], error: string): Record<string, AuditedExtractionMatrixCell> {
+  const out: Record<string, AuditedExtractionMatrixCell> = {};
+  for (const col of columns) {
+    out[col.id] = { value: '', confidence: 'not_reported', status: 'extraction_failed', error };
+  }
+  return out;
+}
+
 function formatEvidenceHeader(ev: EvidenceRecord): string {
   const meta = [
     ev.authors?.slice(0, 3).join(', '),
@@ -197,11 +202,6 @@ function formatEvidenceHeader(ev: EvidenceRecord): string {
   return `[${ev.id}] "${ev.title}"${meta ? ` (${meta})` : ''}`;
 }
 
-/**
- * Resolves full text for an evidence record:
- * - For vault_rag docs, loads full chunks/pages from SQLite `libraryDb` (preserving pageNumber + bbox).
- * - For web/OA papers, uses fullTextExcerpt + rawSnippet + extractedFacts (up to 12,000 chars, NOT 520 chars!).
- */
 export function resolveFullTextForEvidence(
   ev: EvidenceRecord,
   columns: ExtractionMatrixColumn[] = [],
@@ -218,21 +218,19 @@ export function resolveFullTextForEvidence(
           .flatMap((c) => `${c.label} ${c.description}`.toLowerCase().split(/[^a-z0-9]+/))
           .filter((w) => w.length >= 4);
 
-        const scoredChunks = (detail.chunks ?? []).map((chunk, idx) => {
-          const lower = (chunk.text || '').toLowerCase();
-          let score = idx < 3 ? 2 : 0; // slight boost for abstract/intro
-          for (const kw of keywords) {
-            if (lower.includes(kw)) score += 1;
-          }
-          return { chunk, idx, score };
-        });
-
-        scoredChunks.sort((a, b) => b.score - a.score || a.idx - b.idx);
+        const scoredChunks = (detail.chunks ?? [])
+          .map((chunk, idx) => {
+            const lower = (chunk.text || '').toLowerCase();
+            let score = idx < 3 ? 2 : 0;
+            for (const kw of keywords) if (lower.includes(kw)) score += 1;
+            return { chunk, idx, score };
+          })
+          .sort((a, b) => b.score - a.score || a.idx - b.idx);
 
         const parts: string[] = [];
         let used = 0;
 
-        if (detail.tables && detail.tables.length > 0) {
+        if (detail.tables?.length) {
           const tableText = detail.tables
             .slice(0, 4)
             .map((t) => {
@@ -254,11 +252,7 @@ export function resolveFullTextForEvidence(
           const slice = clean.slice(0, Math.min(1800, maxChars - used));
           parts.push(`${pageTag}${slice}`);
           used += slice.length + pageTag.length;
-          passages.push({
-            text: clean,
-            pageNumber: chunk.pageNumber,
-            bbox: chunk.bboxes?.[0] ?? chunk.bbox,
-          });
+          passages.push({ text: clean, pageNumber: chunk.pageNumber, bbox: chunk.bboxes?.[0] ?? chunk.bbox });
         }
 
         if (parts.length > 0) {
@@ -271,9 +265,7 @@ export function resolveFullTextForEvidence(
           };
         }
       }
-    } catch {
-      // Fall through to excerpt when libraryDb is unavailable in isolated unit tests
-    }
+    } catch {}
   }
 
   const fullBody = [
@@ -287,12 +279,7 @@ export function resolveFullTextForEvidence(
     .join('\n\n')
     .slice(0, maxChars);
 
-  passages.push({
-    text: fullBody,
-    pageNumber: ev.vaultPageNumber,
-    bbox: ev.vaultBboxes?.[0],
-  });
-
+  passages.push({ text: fullBody, pageNumber: ev.vaultPageNumber, bbox: ev.vaultBboxes?.[0] });
   return {
     header,
     body: fullBody || ev.rawSnippet || ev.title,
@@ -306,20 +293,13 @@ function locateQuotePassage(
   quote: string | undefined,
   resolved: ResolvedEvidenceFullText,
 ): { sourcePage?: number; sourceBbox?: PdfBbox } {
-  if (!quote || resolved.passages.length === 0) {
-    return { sourcePage: resolved.defaultPage, sourceBbox: resolved.defaultBbox };
-  }
+  const fallback = { sourcePage: resolved.defaultPage, sourceBbox: resolved.defaultBbox };
+  if (!quote || resolved.passages.length === 0) return fallback;
   const probe = quote.toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 48);
   if (probe.length >= 12) {
     const exact = resolved.passages.find((p) => p.text.toLowerCase().includes(probe));
-    if (exact) {
-      return {
-        sourcePage: exact.pageNumber ?? resolved.defaultPage,
-        sourceBbox: exact.bbox ?? resolved.defaultBbox,
-      };
-    }
+    if (exact) return { sourcePage: exact.pageNumber ?? resolved.defaultPage, sourceBbox: exact.bbox ?? resolved.defaultBbox };
   }
-  // Token overlap fallback across passages
   const tokens = probe.split(/[^a-z0-9]+/).filter((t) => t.length >= 4);
   if (tokens.length > 0) {
     let best: ResolvedFullTextPassage | null = null;
@@ -333,25 +313,16 @@ function locateQuotePassage(
       }
     }
     if (best && bestHits >= Math.min(2, tokens.length)) {
-      return {
-        sourcePage: best.pageNumber ?? resolved.defaultPage,
-        sourceBbox: best.bbox ?? resolved.defaultBbox,
-      };
+      return { sourcePage: best.pageNumber ?? resolved.defaultPage, sourceBbox: best.bbox ?? resolved.defaultBbox };
     }
   }
-  return { sourcePage: resolved.defaultPage, sourceBbox: resolved.defaultBbox };
+  return fallback;
 }
 
-function normalizeCellConfidence(
-  rawConf: string | undefined,
-  value: string,
-): ExtractionMatrixCell['confidence'] {
-  if (!value || /^(not reported|n\/a|none|unknown)$/i.test(value.trim())) {
-    return 'not_reported';
-  }
+function normalizeCellConfidence(rawConf: string | undefined, value: string): ExtractionMatrixCell['confidence'] {
+  if (!value || /^(not reported|n\/a|none|unknown)$/i.test(value.trim())) return 'not_reported';
   const c = String(rawConf ?? '').toLowerCase();
-  if (c === 'high' || c === 'medium' || c === 'low') return c;
-  return 'medium';
+  return c === 'high' || c === 'medium' || c === 'low' ? c : 'medium';
 }
 
 async function runWithConcurrency<T, R>(
@@ -362,36 +333,41 @@ async function runWithConcurrency<T, R>(
   const results: R[] = new Array(items.length);
   let cursor = 0;
   const count = Math.min(Math.max(1, concurrency), Math.max(1, items.length));
-
-  async function worker() {
-    while (cursor < items.length) {
-      const idx = cursor++;
-      results[idx] = await workerFn(items[idx], idx);
-    }
-  }
-
-  await Promise.all(Array.from({ length: count }, () => worker()));
+  await Promise.all(
+    Array.from({ length: count }, async () => {
+      while (cursor < items.length) {
+        const idx = cursor++;
+        results[idx] = await workerFn(items[idx], idx);
+      }
+    }),
+  );
   return results;
 }
 
 function waitBackoff(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) return Promise.resolve();
   return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new Error('Aborted'));
-      return;
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
+    if (signal?.aborted) return reject(new Error('Aborted'));
     const onAbort = () => {
       clearTimeout(timer);
       reject(new Error('Aborted'));
     };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
+
+const SINGLE_PAPER_SCHEMA = sObj(
+  {
+    cells: sArr(
+      sObj({ columnId: S_STR, value: S_STR, quote: S_STR, confidence: S_STR }, ['columnId', 'value', 'confidence']),
+    ),
+  },
+  ['cells'],
+);
 
 export async function extractColumnsForSinglePaper(params: {
   topic: string;
@@ -406,10 +382,7 @@ export async function extractColumnsForSinglePaper(params: {
   throwOnError?: boolean;
 }): Promise<Record<string, AuditedExtractionMatrixCell>> {
   const resolved = resolveFullTextForEvidence(params.evidence, params.columns, 12000);
-  const columnsSpec = params.columns
-    .map((c) => `- id="${c.id}" | Label: "${c.label}" | Extract: ${c.description}`)
-    .join('\n');
-
+  const columnsSpec = params.columns.map((c) => `- id="${c.id}" | Label: "${c.label}" | Extract: ${c.description}`).join('\n');
   const maxRetries = Math.max(0, Math.min(6, params.maxRetries ?? 2));
   const baseBackoffMs = Math.max(0, params.baseBackoffMs ?? 40);
   let attempt = 0;
@@ -439,31 +412,12 @@ ${resolved.body}
 
 Return JSON with extracted \`cells\`.`,
         responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            cells: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  columnId: { type: Type.STRING },
-                  value: { type: Type.STRING },
-                  quote: { type: Type.STRING },
-                  confidence: { type: Type.STRING },
-                },
-                required: ['columnId', 'value', 'confidence'],
-              },
-            },
-          },
-          required: ['cells'],
-        },
+        responseSchema: SINGLE_PAPER_SCHEMA,
       });
 
       const parsed = JSON.parse(res.text) as {
         cells?: Array<{ columnId: string; value: string; quote?: string; confidence?: string }>;
       };
-
       const out: Record<string, AuditedExtractionMatrixCell> = {};
       for (const c of parsed.cells ?? []) {
         const colId = String(c.columnId || '').trim();
@@ -481,24 +435,12 @@ Return JSON with extracted \`cells\`.`,
           status: conf === 'not_reported' ? 'not_reported' : 'extracted',
         };
       }
-
       for (const col of params.columns) {
-        if (!out[col.id]) {
-          out[col.id] = {
-            value: 'Not reported',
-            confidence: 'not_reported',
-            status: 'not_reported',
-          };
-        }
+        if (!out[col.id]) out[col.id] = { ...notReportedCell(), status: 'not_reported' };
       }
       return out;
     } catch (err) {
-      if ((err as { code?: string })?.code === 'BUDGET_EXCEEDED') {
-        throw err;
-      }
-      if (params.throwOnError) {
-        throw err;
-      }
+      if (isBudgetErr(err) || params.throwOnError) throw err;
       if (!params.signal?.aborted && attempt < maxRetries && isTransientExtractionError(err)) {
         attempt += 1;
         try {
@@ -508,40 +450,16 @@ Return JSON with extracted \`cells\`.`,
           break;
         }
       }
-      const errorMessage = (err instanceof Error ? err.message : String(err)).slice(0, 240);
-      const failed: Record<string, AuditedExtractionMatrixCell> = {};
-      for (const col of params.columns) {
-        failed[col.id] = {
-          value: '',
-          confidence: 'not_reported',
-          status: 'extraction_failed',
-          error: errorMessage,
-        };
-      }
-      return failed;
+      return failedCellsFor(params.columns, errMsg(err));
     }
   }
-
-  const aborted: Record<string, AuditedExtractionMatrixCell> = {};
-  for (const col of params.columns) {
-    aborted[col.id] = {
-      value: '',
-      confidence: 'not_reported',
-      status: 'extraction_failed',
-      error: 'Extraction aborted.',
-    };
-  }
-  return aborted;
+  return failedCellsFor(params.columns, 'Extraction aborted.');
 }
 
 function buildCompactEvidenceForAnalysis(evidence: EvidenceRecord[], maxItems = 20): string {
-  return evidence
-    .filter((e) => !e.isRetracted && !e.tierBlocked)
+  return activeEvidenceOf(evidence)
     .slice(0, maxItems)
-    .map((ev) => {
-      const body = (ev.fullTextExcerpt || ev.rawSnippet).slice(0, 900).replace(/\s+/g, ' ');
-      return `${formatEvidenceHeader(ev)}\nExcerpt: ${body}`;
-    })
+    .map((ev) => `${formatEvidenceHeader(ev)}\nExcerpt: ${(ev.fullTextExcerpt || ev.rawSnippet).slice(0, 900).replace(/\s+/g, ' ')}`)
     .join('\n\n');
 }
 
@@ -562,23 +480,16 @@ export async function extractEvidenceMatrixWithLLM(params: {
   jobId?: string;
   onProgress?: (status: ExtractionJobStatus) => void;
 }): Promise<EvidenceExtractionMatrix> {
-  const activeEvidence = params.evidence.filter((e) => !e.isRetracted && !e.tierBlocked);
-  if (activeEvidence.length === 0) {
-    return buildFallbackExtractionMatrix([]);
-  }
+  const activeEvidence = activeEvidenceOf(params.evidence);
+  if (activeEvidence.length === 0) return buildFallbackExtractionMatrix([]);
 
-  const prioritized = [...activeEvidence].sort((a, b) => {
-    const score = (e: EvidenceRecord) =>
-      (e.provider === 'vault_rag' ? 50 : 0) +
-      (e.doi ? 30 : 0) +
-      (e.fullTextExcerpt ? 20 : 0) +
-      Math.min(25, Math.log10((e.citationCount ?? 0) + 1) * 10);
-    return score(b) - score(a);
-  });
-
-  const columns =
-    params.columns && params.columns.length > 0 ? params.columns : [...DEFAULT_MATRIX_COLUMNS];
-
+  const scoreEv = (e: EvidenceRecord) =>
+    (e.provider === 'vault_rag' ? 50 : 0) +
+    (e.doi ? 30 : 0) +
+    (e.fullTextExcerpt ? 20 : 0) +
+    Math.min(25, Math.log10((e.citationCount ?? 0) + 1) * 10);
+  const prioritized = [...activeEvidence].sort((a, b) => scoreEv(b) - scoreEv(a));
+  const columns = params.columns?.length ? params.columns : [...DEFAULT_MATRIX_COLUMNS];
   const concurrency = Math.max(1, Math.min(16, params.concurrency ?? 4));
 
   if (params.queueStore) {
@@ -604,8 +515,8 @@ export async function extractEvidenceMatrixWithLLM(params: {
       baseBackoffMs: params.baseBackoffMs ?? 40,
       signal: params.signal,
       onProgress: params.onProgress,
-      extractor: async ({ evidence: ev, columns: cols, model, signal }) => {
-        const res = await extractColumnsForSinglePaper({
+      extractor: async ({ evidence: ev, columns: cols, model, signal }) =>
+        (await extractColumnsForSinglePaper({
           topic: params.topic,
           mainThesis: params.mainThesis,
           evidence: ev,
@@ -615,66 +526,41 @@ export async function extractEvidenceMatrixWithLLM(params: {
           callModel: params.callModel,
           maxRetries: 0,
           throwOnError: true,
-        });
-        return res as Record<string, PaperColumnExtractionOutput>;
-      },
+        })) as Record<string, PaperColumnExtractionOutput>,
     });
 
-    const built = params.queueStore.buildMatrixFromJob(
-      jobId,
-      prioritized.map((e) => e.id),
-    );
+    const built = params.queueStore.buildMatrixFromJob(jobId, prioritized.map((e) => e.id));
     if (built) return built;
   }
 
-  const existingRowMap = new Map(
-    (params.existingMatrix?.rows ?? []).map((r) => [r.evidenceId, r]),
-  );
-
+  const existingRowMap = new Map((params.existingMatrix?.rows ?? []).map((r) => [r.evidenceId, r]));
   const rows = await runWithConcurrency(prioritized, concurrency, async (ev) => {
     const existingRow = existingRowMap.get(ev.id);
     const colsToExtract = columns.filter((col) => !existingRow?.cells[col.id]?.humanVerified);
-
-    let extractedCells: Record<string, ExtractionMatrixCell> = {};
-    if (colsToExtract.length > 0 && !params.signal?.aborted) {
-      extractedCells = await extractColumnsForSinglePaper({
-        topic: params.topic,
-        mainThesis: params.mainThesis,
-        evidence: ev,
-        columns: colsToExtract,
-        model: params.model,
-        signal: params.signal,
-        callModel: params.callModel,
-        maxRetries: params.maxRetries ?? 2,
-        baseBackoffMs: params.baseBackoffMs ?? 40,
-      });
-    }
+    const extractedCells: Record<string, ExtractionMatrixCell> =
+      colsToExtract.length > 0 && !params.signal?.aborted
+        ? await extractColumnsForSinglePaper({
+            topic: params.topic,
+            mainThesis: params.mainThesis,
+            evidence: ev,
+            columns: colsToExtract,
+            model: params.model,
+            signal: params.signal,
+            callModel: params.callModel,
+            maxRetries: params.maxRetries ?? 2,
+            baseBackoffMs: params.baseBackoffMs ?? 40,
+          })
+        : {};
 
     const mergedCells: Record<string, ExtractionMatrixCell> = {};
     for (const col of columns) {
       const prev = existingRow?.cells[col.id];
-      if (prev?.humanVerified) {
-        mergedCells[col.id] = prev;
-      } else {
-        mergedCells[col.id] = extractedCells[col.id] ?? {
-          value: 'Not reported',
-          confidence: 'not_reported',
-        };
-      }
+      mergedCells[col.id] = prev?.humanVerified ? prev : extractedCells[col.id] ?? notReportedCell();
     }
-
-    return {
-      evidenceId: ev.id,
-      cells: mergedCells,
-    };
+    return { evidenceId: ev.id, cells: mergedCells };
   });
 
-  const normalized = normalizeExtractionMatrix(
-    { columns, rows },
-    activeEvidence,
-    params.model,
-  );
-
+  const normalized = normalizeExtractionMatrix({ columns, rows }, activeEvidence, params.model);
   const richRowsByEvId = new Map(rows.map((r) => [r.evidenceId, r.cells]));
   return {
     ...normalized,
@@ -683,26 +569,19 @@ export async function extractEvidenceMatrixWithLLM(params: {
       if (!rich) return row;
       const merged: Record<string, AuditedExtractionMatrixCell> = {};
       for (const col of normalized.columns) {
-        const baseCell = row.cells[col.id];
         const richCell = rich[col.id] as AuditedExtractionMatrixCell | undefined;
-        if (richCell?.status === 'extraction_failed') {
-          merged[col.id] = {
-            value: '',
-            confidence: 'not_reported',
-            status: 'extraction_failed',
-            error: richCell.error,
-          };
-        } else {
-          merged[col.id] = {
-            ...baseCell,
-            humanVerified: richCell?.humanVerified,
-            editedAt: richCell?.editedAt,
-            sourcePage: richCell?.sourcePage,
-            sourceBbox: richCell?.sourceBbox,
-            ...(richCell?.status ? { status: richCell.status } : {}),
-            ...(richCell?.error ? { error: richCell.error } : {}),
-          };
-        }
+        merged[col.id] =
+          richCell?.status === 'extraction_failed'
+            ? { value: '', confidence: 'not_reported', status: 'extraction_failed', error: richCell.error }
+            : {
+                ...row.cells[col.id],
+                humanVerified: richCell?.humanVerified,
+                editedAt: richCell?.editedAt,
+                sourcePage: richCell?.sourcePage,
+                sourceBbox: richCell?.sourceBbox,
+                ...(richCell?.status ? { status: richCell.status } : {}),
+                ...(richCell?.error ? { error: richCell.error } : {}),
+              };
       }
       return { evidenceId: row.evidenceId, cells: merged };
     }),
@@ -720,55 +599,39 @@ export async function addCustomColumnWithLLM(params: {
   callModel: StructuredModelCaller;
   concurrency?: number;
 }): Promise<EvidenceExtractionMatrix> {
-  const activeEvidence = params.evidence.filter((e) => !e.isRetracted && !e.tierBlocked);
+  const activeEvidence = activeEvidenceOf(params.evidence);
   const baseMatrix =
-    params.existingMatrix && params.existingMatrix.rows.length > 0
-      ? params.existingMatrix
-      : buildFallbackExtractionMatrix(activeEvidence);
+    params.existingMatrix?.rows.length ? params.existingMatrix : buildFallbackExtractionMatrix(activeEvidence);
 
   const cleanLabel = params.label.trim().slice(0, 64);
   const cleanDesc = (
-    params.description ||
-    `Extract "${cleanLabel}" with exact values, units, or status reported by each source.`
+    params.description || `Extract "${cleanLabel}" with exact values, units, or status reported by each source.`
   )
     .trim()
     .slice(0, 180);
 
-  const baseId =
-    cleanLabel
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '_')
-      .replace(/^_|_$/g, '') || `custom_${baseMatrix.columns.length + 1}`;
+  const baseId = cleanLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || `custom_${baseMatrix.columns.length + 1}`;
   const existingIds = new Set(baseMatrix.columns.map((c) => c.id));
   const newColId = existingIds.has(baseId) ? `${baseId}_${baseMatrix.columns.length + 1}` : baseId;
-
-  const newColumn: ExtractionMatrixColumn = {
-    id: newColId,
-    label: cleanLabel,
-    description: cleanDesc,
-    isCustom: true,
-  };
+  const newColumn: ExtractionMatrixColumn = { id: newColId, label: cleanLabel, description: cleanDesc, isCustom: true };
 
   const evidenceById = new Map(activeEvidence.map((e) => [e.id, e]));
   const targetRows = baseMatrix.rows.filter((r) => evidenceById.has(r.evidenceId));
-  const concurrency = Math.max(1, Math.min(5, params.concurrency ?? 3));
-
-  const extractedList = await runWithConcurrency(targetRows, concurrency, async (row) => {
-    const ev = evidenceById.get(row.evidenceId)!;
-    const cells = await extractColumnsForSinglePaper({
-      topic: params.topic,
-      evidence: ev,
-      columns: [newColumn],
-      model: params.model,
-      signal: params.signal,
-      callModel: params.callModel,
-    });
-    return {
-      evidenceId: row.evidenceId,
-      cell: cells[newColId] ?? { value: 'Not reported', confidence: 'not_reported' as const },
-    };
-  });
-
+  const extractedList = await runWithConcurrency(
+    targetRows,
+    Math.max(1, Math.min(5, params.concurrency ?? 3)),
+    async (row) => {
+      const cells = await extractColumnsForSinglePaper({
+        topic: params.topic,
+        evidence: evidenceById.get(row.evidenceId)!,
+        columns: [newColumn],
+        model: params.model,
+        signal: params.signal,
+        callModel: params.callModel,
+      });
+      return { evidenceId: row.evidenceId, cell: cells[newColId] ?? notReportedCell() };
+    },
+  );
   const extractedByEvId = new Map(extractedList.map((x) => [x.evidenceId, x.cell]));
 
   return {
@@ -777,20 +640,11 @@ export async function addCustomColumnWithLLM(params: {
     columns: [...baseMatrix.columns, newColumn],
     rows: baseMatrix.rows.map((row) => ({
       evidenceId: row.evidenceId,
-      cells: {
-        ...row.cells,
-        [newColId]: extractedByEvId.get(row.evidenceId) ?? {
-          value: 'Not reported',
-          confidence: 'not_reported',
-        },
-      },
+      cells: { ...row.cells, [newColId]: extractedByEvId.get(row.evidenceId) ?? notReportedCell() },
     })),
   };
 }
 
-/**
- * Manual inline cell edit with humanVerified lock.
- */
 export function editMatrixCell(
   matrix: EvidenceExtractionMatrix,
   params: {
@@ -835,13 +689,7 @@ export function editMatrixCell(
   };
 }
 
-/**
- * Deletes a column from the extraction matrix and removes its cells from all rows.
- */
-export function deleteMatrixColumn(
-  matrix: EvidenceExtractionMatrix,
-  columnId: string,
-): EvidenceExtractionMatrix {
+export function deleteMatrixColumn(matrix: EvidenceExtractionMatrix, columnId: string): EvidenceExtractionMatrix {
   return {
     ...matrix,
     generatedAt: new Date().toISOString(),
@@ -854,17 +702,10 @@ export function deleteMatrixColumn(
   };
 }
 
-/**
- * Reorders extraction matrix columns according to the provided columnIds list.
- */
-export function reorderMatrixColumns(
-  matrix: EvidenceExtractionMatrix,
-  columnIds: string[],
-): EvidenceExtractionMatrix {
+export function reorderMatrixColumns(matrix: EvidenceExtractionMatrix, columnIds: string[]): EvidenceExtractionMatrix {
   const byId = new Map(matrix.columns.map((c) => [c.id, c]));
   const ordered: ExtractionMatrixColumn[] = [];
   const seen = new Set<string>();
-
   for (const id of columnIds) {
     const col = byId.get(id);
     if (col && !seen.has(id)) {
@@ -872,23 +713,10 @@ export function reorderMatrixColumns(
       seen.add(id);
     }
   }
-  for (const col of matrix.columns) {
-    if (!seen.has(col.id)) {
-      ordered.push(col);
-    }
-  }
-
-  return {
-    ...matrix,
-    generatedAt: new Date().toISOString(),
-    columns: ordered,
-  };
+  for (const col of matrix.columns) if (!seen.has(col.id)) ordered.push(col);
+  return { ...matrix, generatedAt: new Date().toISOString(), columns: ordered };
 }
 
-/**
- * Re-extracts a single cell (evidenceId + columnId), an entire row (evidenceId only),
- * or an entire column (columnId only) from full text.
- */
 export async function reextractMatrixSliceWithLLM(params: {
   existingMatrix: EvidenceExtractionMatrix;
   topic: string;
@@ -904,40 +732,27 @@ export async function reextractMatrixSliceWithLLM(params: {
   const targetCols = params.columnId
     ? params.existingMatrix.columns.filter((c) => c.id === params.columnId)
     : params.existingMatrix.columns;
-
   if (targetCols.length === 0) return params.existingMatrix;
 
-  const targetRowIds = new Set(
-    params.evidenceId
-      ? [params.evidenceId]
-      : params.existingMatrix.rows.map((r) => r.evidenceId),
-  );
-
+  const targetRowIds = new Set(params.evidenceId ? [params.evidenceId] : params.existingMatrix.rows.map((r) => r.evidenceId));
   const singleCellMode = Boolean(params.evidenceId && params.columnId);
-  const rowsToProcess = params.existingMatrix.rows.filter(
-    (r) => targetRowIds.has(r.evidenceId) && evidenceById.has(r.evidenceId),
-  );
-
-  const concurrency = Math.max(1, Math.min(5, params.concurrency ?? 3));
+  const rowsToProcess = params.existingMatrix.rows.filter((r) => targetRowIds.has(r.evidenceId) && evidenceById.has(r.evidenceId));
   const updatedByEvId = new Map<string, Record<string, ExtractionMatrixCell>>();
 
-  await runWithConcurrency(rowsToProcess, concurrency, async (row) => {
-    const ev = evidenceById.get(row.evidenceId)!;
-    const colsForThisRow = singleCellMode
-      ? targetCols
-      : targetCols.filter((c) => !row.cells[c.id]?.humanVerified);
-
+  await runWithConcurrency(rowsToProcess, Math.max(1, Math.min(5, params.concurrency ?? 3)), async (row) => {
+    const colsForThisRow = singleCellMode ? targetCols : targetCols.filter((c) => !row.cells[c.id]?.humanVerified);
     if (colsForThisRow.length === 0) return;
-
-    const freshCells = await extractColumnsForSinglePaper({
-      topic: params.topic,
-      evidence: ev,
-      columns: colsForThisRow,
-      model: params.model,
-      signal: params.signal,
-      callModel: params.callModel,
-    });
-    updatedByEvId.set(row.evidenceId, freshCells);
+    updatedByEvId.set(
+      row.evidenceId,
+      await extractColumnsForSinglePaper({
+        topic: params.topic,
+        evidence: evidenceById.get(row.evidenceId)!,
+        columns: colsForThisRow,
+        model: params.model,
+        signal: params.signal,
+        callModel: params.callModel,
+      }),
+    );
   });
 
   return {
@@ -946,64 +761,30 @@ export async function reextractMatrixSliceWithLLM(params: {
     model: params.model,
     rows: params.existingMatrix.rows.map((row) => {
       const fresh = updatedByEvId.get(row.evidenceId);
-      if (!fresh) return row;
-      return {
-        ...row,
-        cells: {
-          ...row.cells,
-          ...fresh,
-        },
-      };
+      return fresh ? { ...row, cells: { ...row.cells, ...fresh } } : row;
     }),
   };
 }
 
-// ---------------------------------------------------------------------------
-// PRISMA 2020 Systematic Review Screening
-// ---------------------------------------------------------------------------
-
-/**
- * Computes PRISMA 2020 flow counts: identified -> deduplicated -> screened -> excluded / maybe / included.
- */
-export function computePrismaCounts(
-  evidence: EvidenceRecord[],
-  records: PrismaScreeningRecord[],
-): PrismaCounts {
-  const identified = evidence.length;
+export function computePrismaCounts(evidence: EvidenceRecord[], records: PrismaScreeningRecord[]): PrismaCounts {
   const dedupKeys = new Set<string>();
   for (const ev of evidence) {
     const cleanDoi = ev.doi ? normalizeDoi(ev.doi) ?? ev.doi : '';
-    const key = cleanDoi
-      ? `doi:${cleanDoi.toLowerCase()}`
-      : `title:${ev.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}`;
-    dedupKeys.add(key);
+    dedupKeys.add(cleanDoi ? `doi:${cleanDoi.toLowerCase()}` : `title:${ev.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}`);
   }
-  const deduplicated = dedupKeys.size;
-
   const byEvId = new Map(records.map((r) => [r.evidenceId, r]));
   let included = 0;
   let excluded = 0;
   let maybe = 0;
   let unscreened = 0;
-
   for (const ev of evidence) {
-    const rec = byEvId.get(ev.id);
-    const decision = rec?.decision ?? 'unscreened';
-    if (decision === 'include') included += 1;
-    else if (decision === 'exclude') excluded += 1;
-    else if (decision === 'maybe') maybe += 1;
+    const d = byEvId.get(ev.id)?.decision ?? 'unscreened';
+    if (d === 'include') included += 1;
+    else if (d === 'exclude') excluded += 1;
+    else if (d === 'maybe') maybe += 1;
     else unscreened += 1;
   }
-
-  return {
-    identified,
-    deduplicated,
-    screened: included + excluded + maybe,
-    excluded,
-    maybe,
-    included,
-    unscreened,
-  };
+  return { identified: evidence.length, deduplicated: dedupKeys.size, screened: included + excluded + maybe, excluded, maybe, included, unscreened };
 }
 
 function normalizePrismaDecision(raw?: string): PrismaDecision {
@@ -1014,10 +795,18 @@ function normalizePrismaDecision(raw?: string): PrismaDecision {
   return 'unscreened';
 }
 
-/**
- * Screens all session evidence against user inclusion/exclusion criteria (PRISMA 2020).
- * Preserves any existing `humanOverride` decisions!
- */
+const PRISMA_SCHEMA = sObj(
+  {
+    decisions: sArr(
+      sObj(
+        { evidenceId: S_STR, decision: S_STR, reason: S_STR, confidence: S_NUM, criteriaMatched: S_STR_ARR },
+        ['evidenceId', 'decision', 'reason'],
+      ),
+    ),
+  },
+  ['decisions'],
+);
+
 export async function runPrismaScreeningWithLLM(params: {
   topic: string;
   evidence: EvidenceRecord[];
@@ -1029,18 +818,14 @@ export async function runPrismaScreeningWithLLM(params: {
   callModel: StructuredModelCaller;
 }): Promise<PrismaScreeningState> {
   const now = new Date().toISOString();
-  const existingByEvId = new Map(
-    (params.existingState?.records ?? []).map((r) => [r.evidenceId, r]),
-  );
-
+  const existingByEvId = new Map((params.existingState?.records ?? []).map((r) => [r.evidenceId, r]));
   const preserved: PrismaScreeningRecord[] = [];
   const toScreen: EvidenceRecord[] = [];
 
   for (const ev of params.evidence) {
     const prev = existingByEvId.get(ev.id);
-    if (prev?.humanOverride) {
-      preserved.push(prev);
-    } else if (ev.isRetracted) {
+    if (prev?.humanOverride) preserved.push(prev);
+    else if (ev.isRetracted) {
       preserved.push({
         evidenceId: ev.id,
         decision: 'exclude',
@@ -1050,16 +835,11 @@ export async function runPrismaScreeningWithLLM(params: {
         criteriaMatched: ['retracted'],
         updatedAt: now,
       });
-    } else {
-      toScreen.push(ev);
-    }
+    } else toScreen.push(ev);
   }
 
-  const batchSize = 10;
   const batches: EvidenceRecord[][] = [];
-  for (let i = 0; i < toScreen.length; i += batchSize) {
-    batches.push(toScreen.slice(i, i + batchSize));
-  }
+  for (let i = 0; i < toScreen.length; i += 10) batches.push(toScreen.slice(i, i + 10));
 
   const screenedBatches = await runWithConcurrency(batches, 2, async (batch) => {
     if (params.signal?.aborted) {
@@ -1072,10 +852,7 @@ export async function runPrismaScreeningWithLLM(params: {
     }
 
     const papersBlock = batch
-      .map((ev) => {
-        const snippet = (ev.fullTextExcerpt || ev.rawSnippet || '').slice(0, 750).replace(/\s+/g, ' ');
-        return `${formatEvidenceHeader(ev)}\nExcerpt: ${snippet}`;
-      })
+      .map((ev) => `${formatEvidenceHeader(ev)}\nExcerpt: ${(ev.fullTextExcerpt || ev.rawSnippet || '').slice(0, 750).replace(/\s+/g, ' ')}`)
       .join('\n\n');
 
     try {
@@ -1100,54 +877,21 @@ ${papersBlock}
 
 Return JSON with \`decisions\` array.`,
         responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            decisions: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  evidenceId: { type: Type.STRING },
-                  decision: { type: Type.STRING },
-                  reason: { type: Type.STRING },
-                  confidence: { type: Type.NUMBER },
-                  criteriaMatched: { type: Type.ARRAY, items: { type: Type.STRING } },
-                },
-                required: ['evidenceId', 'decision', 'reason'],
-              },
-            },
-          },
-          required: ['decisions'],
-        },
+        responseSchema: PRISMA_SCHEMA,
       });
 
       const parsed = JSON.parse(res.text) as {
-        decisions?: Array<{
-          evidenceId: string;
-          decision?: string;
-          reason?: string;
-          confidence?: number;
-          criteriaMatched?: string[];
-        }>;
+        decisions?: Array<{ evidenceId: string; decision?: string; reason?: string; confidence?: number; criteriaMatched?: string[] }>;
       };
       const byId = new Map((parsed.decisions ?? []).map((d) => [d.evidenceId.trim(), d]));
 
       return batch.map<PrismaScreeningRecord>((ev) => {
         const item = byId.get(ev.id);
         if (!item) {
-          return {
-            evidenceId: ev.id,
-            decision: 'unscreened',
-            reason: 'Screener omitted this source; left unscreened.',
-            updatedAt: now,
-          };
+          return { evidenceId: ev.id, decision: 'unscreened', reason: 'Screener omitted this source; left unscreened.', updatedAt: now };
         }
         const decision = normalizePrismaDecision(item.decision);
-        const conf =
-          typeof item.confidence === 'number' && Number.isFinite(item.confidence)
-            ? Math.max(0, Math.min(1, item.confidence))
-            : 0.75;
+        const conf = typeof item.confidence === 'number' && Number.isFinite(item.confidence) ? Math.max(0, Math.min(1, item.confidence)) : 0.75;
         return {
           evidenceId: ev.id,
           decision,
@@ -1162,11 +906,11 @@ Return JSON with \`decisions\` array.`,
         };
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = errMsg(err, 100);
       return batch.map<PrismaScreeningRecord>((ev) => ({
         evidenceId: ev.id,
         decision: 'unscreened',
-        reason: `PRISMA screening call failed (${msg.slice(0, 100)}).`,
+        reason: `PRISMA screening call failed (${msg}).`,
         updatedAt: now,
       }));
     }
@@ -1185,22 +929,13 @@ Return JSON with \`decisions\` array.`,
   };
 }
 
-/**
- * Applies a human override to a PRISMA screening record and recomputes PRISMA 2020 counts.
- */
 export function overridePrismaDecision(
   existingState: PrismaScreeningState | undefined,
   evidence: EvidenceRecord[],
   params: { evidenceId: string; decision: PrismaDecision; reason?: string },
 ): PrismaScreeningState {
   const now = new Date().toISOString();
-  const base: PrismaScreeningState = existingState ?? {
-    inclusionCriteria: '',
-    exclusionCriteria: '',
-    records: [],
-    updatedAt: now,
-  };
-
+  const base: PrismaScreeningState = existingState ?? { inclusionCriteria: '', exclusionCriteria: '', records: [], updatedAt: now };
   let found = false;
   const nextRecords = base.records.map((rec) => {
     if (rec.evidenceId !== params.evidenceId) return rec;
@@ -1213,7 +948,6 @@ export function overridePrismaDecision(
       updatedAt: now,
     };
   });
-
   if (!found) {
     nextRecords.push({
       evidenceId: params.evidenceId,
@@ -1223,83 +957,47 @@ export function overridePrismaDecision(
       updatedAt: now,
     });
   }
-
-  return {
-    ...base,
-    records: nextRecords,
-    counts: computePrismaCounts(evidence, nextRecords),
-    updatedAt: now,
-  };
+  return { ...base, records: nextRecords, counts: computePrismaCounts(evidence, nextRecords), updatedAt: now };
 }
+
+const STANDARD_MATCHERS: Array<[RegExp, StormReportingStandard]> = [
+  [/\b(prisma|systematic review|meta-analysis|screening|literature synthesis|publication bias)\b/, 'PRISMA'],
+  [/\b(rct|randomized|clinical trial|biostat|phase i|phase ii|phase iii|fda|ema|drug|patient|cancer|oncology|crispr|therapy)\b/, 'CONSORT'],
+  [/\b(cohort|case-control|observational|epidemiolog|confound|registry|population|longitudinal)\b/, 'STROBE'],
+  [/\b(neural|transformer|llm|benchmark|algorithm|ml|ai|compute|scaling|ablation|reproducib|model|theorem|optimization)\b/, 'NEURIPS_REPRODUCIBILITY'],
+];
+const STANDARD_ROTATION: StormReportingStandard[] = ['PRISMA', 'STROBE', 'NEURIPS_REPRODUCIBILITY', 'CONSORT'];
 
 export function assignReportingStandardForPersona(
   persona: Pick<Storm20CustomPersona, 'disciplineLens' | 'mandate' | 'reportingStandard'>,
   topic: string,
   index: number,
 ): StormReportingStandard {
-  if (persona.reportingStandard && STORM_REPORTING_STANDARDS[persona.reportingStandard]) {
-    return persona.reportingStandard;
-  }
+  if (persona.reportingStandard && STORM_REPORTING_STANDARDS[persona.reportingStandard]) return persona.reportingStandard;
   const combined = `${topic} ${persona.disciplineLens} ${persona.mandate}`.toLowerCase();
-  if (/\b(prisma|systematic review|meta-analysis|screening|literature synthesis|publication bias)\b/.test(combined)) {
-    return 'PRISMA';
-  }
-  if (/\b(rct|randomized|clinical trial|biostat|phase i|phase ii|phase iii|fda|ema|drug|patient|cancer|oncology|crispr|therapy)\b/.test(combined)) {
-    return 'CONSORT';
-  }
-  if (/\b(cohort|case-control|observational|epidemiolog|confound|registry|population|longitudinal)\b/.test(combined)) {
-    return 'STROBE';
-  }
-  if (/\b(neural|transformer|llm|benchmark|algorithm|ml|ai|compute|scaling|ablation|reproducib|model|theorem|optimization)\b/.test(combined)) {
-    return 'NEURIPS_REPRODUCIBILITY';
-  }
-  const rotation: StormReportingStandard[] = [
-    'PRISMA',
-    'STROBE',
-    'NEURIPS_REPRODUCIBILITY',
-    'CONSORT',
-  ];
-  return rotation[index % rotation.length];
+  for (const [re, std] of STANDARD_MATCHERS) if (re.test(combined)) return std;
+  return STANDARD_ROTATION[index % STANDARD_ROTATION.length];
 }
 
-function indexManuscriptParagraphs(
-  reportExcerpt: string | undefined,
-  mainThesis: string,
-): { formatted: string; refs: string[] } {
+function indexManuscriptParagraphs(reportExcerpt: string | undefined, mainThesis: string): { formatted: string; refs: string[] } {
   const sourceText = (reportExcerpt || '').trim();
   const rawParagraphs = sourceText
-    ? sourceText
-        .split(/\r?\n\s*\r?\n/)
-        .map((p) => p.replace(/\s+/g, ' ').trim())
-        .filter((p) => p.length >= 20)
-        .slice(0, 12)
+    ? sourceText.split(/\r?\n\s*\r?\n/).map((p) => p.replace(/\s+/g, ' ').trim()).filter((p) => p.length >= 20).slice(0, 12)
     : [];
-
-  if (rawParagraphs.length === 0) {
-    return {
-      formatted: `[P1] ${mainThesis.slice(0, 500)}`,
-      refs: ['P1'],
-    };
-  }
-
+  if (rawParagraphs.length === 0) return { formatted: `[P1] ${mainThesis.slice(0, 500)}`, refs: ['P1'] };
   const refs: string[] = [];
   const lines = rawParagraphs.map((para, idx) => {
     const ref = `P${idx + 1}`;
     refs.push(ref);
     return `[${ref}] ${para.slice(0, 420)}`;
   });
-
   return { formatted: lines.join('\n'), refs };
 }
 
-function buildAnchoredEvidenceBlock(
-  evidence: EvidenceRecord[],
-  maxItems = 22,
-): { formatted: string; validChunkRefs: Set<string>; defaultChunkByEvId: Map<string, string> } {
+function buildAnchoredEvidenceBlock(evidence: EvidenceRecord[], maxItems = 22) {
   const validChunkRefs = new Set<string>();
   const defaultChunkByEvId = new Map<string, string>();
   const lines: string[] = [];
-
   for (const ev of evidence.slice(0, maxItems)) {
     const chunkRef = `${ev.id}#c1`;
     validChunkRefs.add(chunkRef);
@@ -1307,13 +1005,44 @@ function buildAnchoredEvidenceBlock(
     const body = (ev.fullTextExcerpt || ev.rawSnippet).slice(0, 900).replace(/\s+/g, ' ');
     lines.push(`${formatEvidenceHeader(ev)}\nChunkRef [${chunkRef}]: ${body}`);
   }
-
-  return {
-    formatted: lines.join('\n\n'),
-    validChunkRefs,
-    defaultChunkByEvId,
-  };
+  return { formatted: lines.join('\n\n'), validChunkRefs, defaultChunkByEvId };
 }
+
+const STORM_PERSONA_SCHEMA = sObj(
+  {
+    coreThesisChallenge: S_STR,
+    keyCritiques: sArr(
+      sObj(
+        {
+          point: S_STR,
+          severity: S_STR,
+          citedEvidenceIds: S_STR_ARR,
+          manuscriptParagraphRef: S_STR,
+          counterEvidenceChunkRef: S_STR,
+          checklistItem: S_STR,
+        },
+        ['point', 'severity', 'citedEvidenceIds', 'manuscriptParagraphRef', 'counterEvidenceChunkRef'],
+      ),
+    ),
+    probingQuestions: S_STR_ARR,
+    recommendedQueries: S_STR_ARR,
+  },
+  ['coreThesisChallenge', 'keyCritiques', 'probingQuestions', 'recommendedQueries'],
+);
+
+const STORM_SYNTHESIS_SCHEMA = sObj(
+  {
+    consensusPoints: S_STR_ARR,
+    unresolvedTensions: sArr(
+      sObj({ topic: S_STR, positionA: S_STR, positionB: S_STR, evidenceIds: S_STR_ARR }, ['topic', 'positionA', 'positionB', 'evidenceIds']),
+    ),
+    blindSpots: sArr(
+      sObj({ title: S_STR, description: S_STR, raisedBy: S_STR, severity: S_STR, suggestedQuery: S_STR }, ['title', 'description', 'raisedBy', 'severity']),
+    ),
+    targetedFollowUpQueries: S_STR_ARR,
+  },
+  ['consensusPoints', 'unresolvedTensions', 'blindSpots', 'targetedFollowUpQueries'],
+);
 
 export async function runStormPeerReviewWithLLM(params: {
   topic: string;
@@ -1330,38 +1059,28 @@ export async function runStormPeerReviewWithLLM(params: {
   signal?: AbortSignal;
   callModel: StructuredModelCaller;
 }): Promise<AuditedStormRoundtableData> {
-  const activeEvidence = params.evidence.filter((e) => !e.isRetracted && !e.tierBlocked);
+  const activeEvidence = activeEvidenceOf(params.evidence);
   const validIds = new Set(activeEvidence.map((e) => e.id));
+  const pickStd = (idx: number) =>
+    params.reportingStandards?.length ? params.reportingStandards[idx % params.reportingStandards.length] : undefined;
 
   const personaBlueprints: Array<Storm20CustomPersona & { reportingStandard: StormReportingStandard }> =
-    params.customPersonas && params.customPersonas.length > 0
-      ? params.customPersonas.map((p, idx) => {
-          const explicitStd =
-            p.reportingStandard ??
-            (params.reportingStandards && params.reportingStandards.length > 0
-              ? params.reportingStandards[idx % params.reportingStandards.length]
-              : undefined);
-          return {
-            id: p.id || `custom-persona-${idx + 1}`,
-            personaName: p.personaName.trim() || `Reviewer ${idx + 1}`,
-            disciplineLens: p.disciplineLens.trim() || 'Interdisciplinary Peer Review',
-            mandate:
-              p.mandate.trim() ||
-              'Interrogate methodology, evidence grounding, and unstated assumptions.',
-            model: p.model?.trim() || undefined,
-            reportingStandard: assignReportingStandardForPersona(
-              { ...p, reportingStandard: explicitStd },
-              params.topic,
-              idx,
-            ),
-          };
-        })
+    params.customPersonas?.length
+      ? params.customPersonas.map((p, idx) => ({
+          id: p.id || `custom-persona-${idx + 1}`,
+          personaName: p.personaName.trim() || `Reviewer ${idx + 1}`,
+          disciplineLens: p.disciplineLens.trim() || 'Interdisciplinary Peer Review',
+          mandate: p.mandate.trim() || 'Interrogate methodology, evidence grounding, and unstated assumptions.',
+          model: p.model?.trim() || undefined,
+          reportingStandard: assignReportingStandardForPersona(
+            { ...p, reportingStandard: p.reportingStandard ?? pickStd(idx) },
+            params.topic,
+            idx,
+          ),
+        }))
       : selectStormPersonasForTopic(params.topic, params.branches).map((bp, idx) => ({
           ...bp,
-          reportingStandard:
-            params.reportingStandards && params.reportingStandards.length > 0
-              ? params.reportingStandards[idx % params.reportingStandards.length]
-              : assignReportingStandardForPersona(bp, params.topic, idx),
+          reportingStandard: pickStd(idx) ?? assignReportingStandardForPersona(bp, params.topic, idx),
         }));
 
   const indexedManuscript = indexManuscriptParagraphs(params.reportExcerpt, params.mainThesis);
@@ -1372,9 +1091,7 @@ export async function runStormPeerReviewWithLLM(params: {
   const personaCritiques = await Promise.all(
     personaBlueprints.map(async (bp, idx) => {
       const assignedModel =
-        bp.model ||
-        params.personaModels[idx % Math.max(1, params.personaModels.length)] ||
-        params.synthesisModel;
+        bp.model || params.personaModels[idx % Math.max(1, params.personaModels.length)] || params.synthesisModel;
       const standardSpec = STORM_REPORTING_STANDARDS[bp.reportingStandard];
       try {
         const res = await params.callModel({
@@ -1406,36 +1123,7 @@ ${anchoredEvidence.formatted}
 
 Return structured JSON.`,
           responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              coreThesisChallenge: { type: Type.STRING },
-              keyCritiques: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    point: { type: Type.STRING },
-                    severity: { type: Type.STRING },
-                    citedEvidenceIds: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    manuscriptParagraphRef: { type: Type.STRING },
-                    counterEvidenceChunkRef: { type: Type.STRING },
-                    checklistItem: { type: Type.STRING },
-                  },
-                  required: [
-                    'point',
-                    'severity',
-                    'citedEvidenceIds',
-                    'manuscriptParagraphRef',
-                    'counterEvidenceChunkRef',
-                  ],
-                },
-              },
-              probingQuestions: { type: Type.ARRAY, items: { type: Type.STRING } },
-              recommendedQueries: { type: Type.ARRAY, items: { type: Type.STRING } },
-            },
-            required: ['coreThesisChallenge', 'keyCritiques', 'probingQuestions', 'recommendedQueries'],
-          },
+          responseSchema: STORM_PERSONA_SCHEMA,
         });
 
         const parsed = JSON.parse(res.text) as {
@@ -1454,26 +1142,16 @@ Return structured JSON.`,
 
         const enrichedCritiques: Storm20CritiqueItem[] = (parsed.keyCritiques ?? []).map((c) => {
           const validCited = (c.citedEvidenceIds ?? []).filter((id) => validIds.has(id));
-          const rawPara = (c.manuscriptParagraphRef || '').trim();
-          const manuscriptParagraphRef = rawPara || defaultParagraphRef;
-          const rawChunk = (c.counterEvidenceChunkRef || '').trim();
-          const fallbackChunk =
-            (validCited[0] ? anchoredEvidence.defaultChunkByEvId.get(validCited[0]) : undefined) ??
-            defaultChunkRef;
-          const counterEvidenceChunkRef = rawChunk || fallbackChunk;
           const sevLow = String(c.severity ?? '').toLowerCase();
           const severity: 'high' | 'medium' | 'low' =
-            sevLow === 'high' || sevLow === 'critical'
-              ? 'high'
-              : sevLow === 'low'
-                ? 'low'
-                : 'medium';
+            sevLow === 'high' || sevLow === 'critical' ? 'high' : sevLow === 'low' ? 'low' : 'medium';
+          const fallbackChunk = (validCited[0] ? anchoredEvidence.defaultChunkByEvId.get(validCited[0]) : undefined) ?? defaultChunkRef;
           return {
             point: String(c.point || '').trim(),
             severity,
             citedEvidenceIds: validCited,
-            manuscriptParagraphRef,
-            counterEvidenceChunkRef,
+            manuscriptParagraphRef: (c.manuscriptParagraphRef || '').trim() || defaultParagraphRef,
+            counterEvidenceChunkRef: (c.counterEvidenceChunkRef || '').trim() || fallbackChunk,
             reportingStandard: bp.reportingStandard,
             checklistItem: c.checklistItem?.trim() || undefined,
           };
@@ -1494,10 +1172,7 @@ Return structured JSON.`,
           },
         };
       } catch (err) {
-        if ((err as { code?: string })?.code === 'BUDGET_EXCEEDED') {
-          throw err;
-        }
-        const errorMessage = (err instanceof Error ? err.message : String(err)).slice(0, 240);
+        if (isBudgetErr(err)) throw err;
         return {
           ok: false as const,
           failedPersona: {
@@ -1506,7 +1181,7 @@ Return structured JSON.`,
             disciplineLens: bp.disciplineLens,
             model: assignedModel,
             reportingStandard: bp.reportingStandard,
-            error: errorMessage,
+            error: errMsg(err),
           },
         };
       }
@@ -1516,20 +1191,13 @@ Return structured JSON.`,
   const completedPersonas = personaCritiques
     .filter((entry): entry is Extract<typeof entry, { ok: true }> => entry.ok)
     .map((entry) => entry.persona);
-
   const failedPersonas: StormFailedPersona[] = personaCritiques
     .filter((entry): entry is Extract<typeof entry, { ok: false }> => !entry.ok)
     .map((entry) => entry.failedPersona);
-
-  const reportingStandardsApplied = Array.from(
-    new Set(personaBlueprints.map((p) => p.reportingStandard)),
-  );
+  const reportingStandardsApplied = Array.from(new Set(personaBlueprints.map((p) => p.reportingStandard)));
 
   if (completedPersonas.length === 0) {
-    const errorSummary = failedPersonas
-      .map((p) => `${p.personaName} (${p.model}): ${p.error}`)
-      .join('; ')
-      .slice(0, 480);
+    const errorSummary = failedPersonas.map((p) => `${p.personaName} (${p.model}): ${p.error}`).join('; ').slice(0, 480);
     return {
       generatedAt: new Date().toISOString(),
       focusPrompt: params.focusPrompt,
@@ -1573,58 +1241,13 @@ ${critiquesDigest}
 
 Return structured JSON.`,
       responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          consensusPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
-          unresolvedTensions: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                topic: { type: Type.STRING },
-                positionA: { type: Type.STRING },
-                positionB: { type: Type.STRING },
-                evidenceIds: { type: Type.ARRAY, items: { type: Type.STRING } },
-              },
-              required: ['topic', 'positionA', 'positionB', 'evidenceIds'],
-            },
-          },
-          blindSpots: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                title: { type: Type.STRING },
-                description: { type: Type.STRING },
-                raisedBy: { type: Type.STRING },
-                severity: { type: Type.STRING },
-                suggestedQuery: { type: Type.STRING },
-              },
-              required: ['title', 'description', 'raisedBy', 'severity'],
-            },
-          },
-          targetedFollowUpQueries: { type: Type.ARRAY, items: { type: Type.STRING } },
-        },
-        required: ['consensusPoints', 'unresolvedTensions', 'blindSpots', 'targetedFollowUpQueries'],
-      },
+      responseSchema: STORM_SYNTHESIS_SCHEMA,
     });
 
     const parsedSynth = JSON.parse(synthRes.text) as {
       consensusPoints?: string[];
-      unresolvedTensions?: Array<{
-        topic: string;
-        positionA: string;
-        positionB: string;
-        evidenceIds: string[];
-      }>;
-      blindSpots?: Array<{
-        title: string;
-        description: string;
-        raisedBy: string;
-        severity: string;
-        suggestedQuery?: string;
-      }>;
+      unresolvedTensions?: Array<{ topic: string; positionA: string; positionB: string; evidenceIds: string[] }>;
+      blindSpots?: Array<{ title: string; description: string; raisedBy: string; severity: string; suggestedQuery?: string }>;
       targetedFollowUpQueries?: string[];
     };
 
@@ -1640,10 +1263,8 @@ Return structured JSON.`,
       validIds,
     );
   } catch (err) {
-    if ((err as { code?: string })?.code === 'BUDGET_EXCEEDED') {
-      throw err;
-    }
-    synthesisError = (err instanceof Error ? err.message : String(err)).slice(0, 240);
+    if (isBudgetErr(err)) throw err;
+    synthesisError = errMsg(err);
     normalized = normalizeStormRoundtable(
       {
         focusPrompt: params.focusPrompt,
@@ -1666,10 +1287,7 @@ Return structured JSON.`,
       reportingStandard: std,
       keyCritiques: p.keyCritiques.map((c, idx) => {
         const richCrit = rich?.keyCritiques[idx];
-        const fallbackChunk =
-          (c.citedEvidenceIds[0]
-            ? anchoredEvidence.defaultChunkByEvId.get(c.citedEvidenceIds[0])
-            : undefined) ?? defaultChunkRef;
+        const fallbackChunk = (c.citedEvidenceIds[0] ? anchoredEvidence.defaultChunkByEvId.get(c.citedEvidenceIds[0]) : undefined) ?? defaultChunkRef;
         return {
           ...c,
           manuscriptParagraphRef: richCrit?.manuscriptParagraphRef || defaultParagraphRef,
@@ -1682,20 +1300,9 @@ Return structured JSON.`,
   });
 
   const errorParts: string[] = [];
-  if (failedPersonas.length > 0) {
-    errorParts.push(
-      failedPersonas.map((p) => `${p.personaName} (${p.model}): ${p.error}`).join('; '),
-    );
-  }
-  if (synthesisError) {
-    errorParts.push(`Synthesis failed: ${synthesisError}`);
-  }
-
-  const status: StormExecutionStatus = synthesisError
-    ? 'failed'
-    : failedPersonas.length > 0
-      ? 'partial_failure'
-      : 'completed';
+  if (failedPersonas.length > 0) errorParts.push(failedPersonas.map((p) => `${p.personaName} (${p.model}): ${p.error}`).join('; '));
+  if (synthesisError) errorParts.push(`Synthesis failed: ${synthesisError}`);
+  const status: StormExecutionStatus = synthesisError ? 'failed' : failedPersonas.length > 0 ? 'partial_failure' : 'completed';
 
   return {
     ...normalized,
@@ -1724,9 +1331,7 @@ function findBestTargetParagraph(
   const flush = () => {
     const p = buf.join('\n').trim();
     buf = [];
-    if (p.length >= 40) {
-      blocks.push({ heading: currentHeading, paragraph: p });
-    }
+    if (p.length >= 40) blocks.push({ heading: currentHeading, paragraph: p });
   };
 
   for (const line of markdown.split(/\r?\n/)) {
@@ -1734,50 +1339,34 @@ function findBestTargetParagraph(
     if (h) {
       flush();
       currentHeading = h[1].trim();
-      continue;
-    }
-    if (!line.trim()) {
-      flush();
-      continue;
-    }
-    buf.push(line);
+    } else if (!line.trim()) flush();
+    else buf.push(line);
   }
   flush();
 
-  if (blocks.length === 0) {
-    return { heading: 'Manuscript', paragraph: markdown.slice(0, 800) };
-  }
-
-  const critiqueTokens = critiquePoint
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((w) => w.length >= 4);
-
+  if (blocks.length === 0) return { heading: 'Manuscript', paragraph: markdown.slice(0, 800) };
+  const critiqueTokens = critiquePoint.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4);
   let best = blocks[0];
   let bestScore = -1;
 
   for (const b of blocks) {
     const lower = b.paragraph.toLowerCase();
     let score = 0;
-    for (const evId of citedEvidenceIds) {
-      if (lower.includes(evId.toLowerCase())) score += 8;
-    }
-    for (const tok of critiqueTokens) {
-      if (lower.includes(tok)) score += 1;
-    }
+    for (const evId of citedEvidenceIds) if (lower.includes(evId.toLowerCase())) score += 8;
+    for (const tok of critiqueTokens) if (lower.includes(tok)) score += 1;
     if (score > bestScore) {
       bestScore = score;
       best = b;
     }
   }
-
   return best;
 }
 
-/**
- * Generates a targeted before/after Markdown replacement for a STORM critique
- * WITHOUT mutating report.md until the researcher accepts the diff.
- */
+const PATCH_SCHEMA = sObj(
+  { proposedText: S_STR, rationale: S_STR, citationsUsed: S_STR_ARR },
+  ['proposedText', 'rationale', 'citationsUsed'],
+);
+
 export async function proposeStormCritiquePatchWithLLM(params: {
   topic: string;
   reportMarkdown: string;
@@ -1791,8 +1380,8 @@ export async function proposeStormCritiquePatchWithLLM(params: {
 }): Promise<StormCritiquePatchProposal> {
   const citedIds = params.citedEvidenceIds ?? [];
   const target = findBestTargetParagraph(params.reportMarkdown, params.critiquePoint, citedIds);
-  const relevantEvidence = params.evidence.filter(
-    (e) => !e.isRetracted && !e.tierBlocked && (citedIds.length === 0 || citedIds.includes(e.id)),
+  const relevantEvidence = activeEvidenceOf(params.evidence).filter(
+    (e) => citedIds.length === 0 || citedIds.includes(e.id),
   );
   const evidenceContext = buildCompactEvidenceForAnalysis(
     relevantEvidence.length > 0 ? relevantEvidence : params.evidence,
@@ -1823,23 +1412,10 @@ ${evidenceContext}
 
 Return JSON with \`proposedText\`, \`rationale\`, and \`citationsUsed\`.`,
       responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          proposedText: { type: Type.STRING },
-          rationale: { type: Type.STRING },
-          citationsUsed: { type: Type.ARRAY, items: { type: Type.STRING } },
-        },
-        required: ['proposedText', 'rationale', 'citationsUsed'],
-      },
+      responseSchema: PATCH_SCHEMA,
     });
 
-    const parsed = JSON.parse(res.text) as {
-      proposedText?: string;
-      rationale?: string;
-      citationsUsed?: string[];
-    };
-
+    const parsed = JSON.parse(res.text) as { proposedText?: string; rationale?: string; citationsUsed?: string[] };
     const validIds = new Set(params.evidence.map((e) => e.id));
     return {
       personaName: params.personaName,
@@ -1850,21 +1426,17 @@ Return JSON with \`proposedText\`, \`rationale\`, and \`citationsUsed\`.`,
       citationsUsed: (parsed.citationsUsed ?? []).filter((id) => validIds.has(id)),
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
     return {
       personaName: params.personaName,
       targetSectionHeading: target.heading,
       originalText: target.paragraph,
       proposedText: target.paragraph,
-      rationale: `Could not generate automated patch (${msg.slice(0, 100)}). Original prose preserved.`,
+      rationale: `Could not generate automated patch (${errMsg(err, 100)}). Original prose preserved.`,
       citationsUsed: [],
     };
   }
 }
 
-/**
- * Updates a STORM blind spot's resolution status (`open` | `resolved` | `dismissed`).
- */
 export function updateStormBlindSpotStatus(
   storm: StormRoundtableData,
   blindSpotId: string,
@@ -1873,19 +1445,8 @@ export function updateStormBlindSpotStatus(
   let updatedSpot: StormBlindSpot | null = null;
   const nextBlindSpots = storm.blindSpots.map((bs) => {
     if (bs.id !== blindSpotId) return bs;
-    updatedSpot = {
-      ...bs,
-      status,
-      addressedInGapFill: status === 'resolved' ? true : bs.addressedInGapFill,
-    };
+    updatedSpot = { ...bs, status, addressedInGapFill: status === 'resolved' ? true : bs.addressedInGapFill };
     return updatedSpot;
   });
-
-  return {
-    storm: {
-      ...storm,
-      blindSpots: nextBlindSpots,
-    },
-    blindSpot: updatedSpot,
-  };
+  return { storm: { ...storm, blindSpots: nextBlindSpots }, blindSpot: updatedSpot };
 }

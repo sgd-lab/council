@@ -13,7 +13,6 @@ Default strictly to the lean 3-engine publication stack (\`echarts\`, \`reactflo
 1. \`"kind": "echarts"\` — Quantitative comparisons, trajectories, stacked compositions, scatter correlations, Sankey energy/capital flows, or heatmaps. Emit **pure JSON** \`option\` (NO JavaScript callback functions, NO \`formatter: function(...)\`). Include \`tabularData\` and \`dataRef\` whenever grounded in a retrieved table or matrix.
 2. \`"kind": "reactflow"\` — Multi-step systems, causal loops, PRISMA screening flows, delivery architectures, institutional pipelines, or evidence dependency graphs (4–9 concise nodes). Set every node's \`position\` to \`{ "x": 0, "y": 0 }\`; the ELKjs Web Worker automatically computes crisp zero-overlap coordinates.
 3. \`"kind": "markmap"\` — Hierarchical literature taxonomies, regulatory trees, or multi-branch concept decompositions. Emit clean nested Markdown headings/bullets in \`markdown\` (inline \`$...$\` KaTeX supported) plus optional \`notes\` keyed by node heading text.
-(Optional Heavy Engine — DO NOT emit by default: \`plotly\` is gated behind an opt-in user load button due to heavy bundle weight and should ONLY be used if the user explicitly requests a violin, contour, ternary, or 3D surface plot.)
 
 FENCED BLOCK FORMAT — Wrap EVERY visual in \`\`\`council-visual with strict valid JSON:
 

@@ -5,9 +5,7 @@ import {
   BarChart3,
   Check,
   Copy,
-  Database,
   GitFork,
-  Layers,
   Maximize2,
   Network,
   ShieldCheck,
@@ -17,7 +15,6 @@ import { EvidenceRegistryContext } from '../../components/EvidenceCitationExtens
 import { CitationBadge } from '../../components/CitationBadge';
 import { COUNCIL_MOTION } from '../../design/motion';
 import {
-  isOptionalHeavyEngine,
   VISUAL_ENGINE_META,
   VISUAL_ENGINE_REGISTRY,
 } from './registry';
@@ -37,8 +34,6 @@ function EngineIcon({ kind }: { kind: VisualKind }) {
       return <GitFork className="h-3.5 w-3.5 text-accent" aria-hidden="true" />;
     case 'echarts':
       return <BarChart3 className="h-3.5 w-3.5 text-accent" aria-hidden="true" />;
-    case 'plotly':
-      return <Layers className="h-3.5 w-3.5 text-accent" aria-hidden="true" />;
   }
 }
 
@@ -117,7 +112,6 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
   const handleInspect = onInspectEvidence ?? evidenceCtx.onInspectEvidence;
   const [expandedModal, setExpandedModal] = useState(false);
   const [copiedSpec, setCopiedSpec] = useState(false);
-  const [heavyEngineUnlocked, setHeavyEngineUnlocked] = useState(false);
 
   useEffect(() => {
     if (!expandedModal) return;
@@ -195,7 +189,6 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
 
   const spec = parsedResult.spec;
   const meta = VISUAL_ENGINE_META[spec.kind];
-  const isHeavyGated = isOptionalHeavyEngine(spec.kind) && !heavyEngineUnlocked;
   const LazyEngine = VISUAL_ENGINE_REGISTRY[spec.kind];
   const expandedSpec = expandedModal
     ? ({ ...spec, height: Math.max(spec.height ?? 380, 520) } as VisualArtifactSpec)
@@ -205,47 +198,19 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
   const isDataBound = provenance?.status === 'data_bound';
   const showIllustrativeBadge =
     provenance?.status === 'illustrative_unverified' ||
-    (!provenance && (spec.kind === 'echarts' || spec.kind === 'plotly'));
+    (!provenance && spec.kind === 'echarts');
 
-  const renderEngineBody = (targetSpec: VisualArtifactSpec, skeletonHeight?: number) => {
-    if (isHeavyGated) {
-      return (
-        <div
-          data-testid="visual-heavy-engine-gate"
-          className="flex flex-col items-center justify-center gap-3 bg-recessed/60 px-6 py-10 text-center"
-          style={{ minHeight: Math.min(skeletonHeight ?? 260, 320) }}
-        >
-          <div className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-paper px-3 py-1 font-mono text-[10.5px] uppercase tracking-[0.06em] text-ink-muted">
-            <Database className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-            <span>{meta.label} · {meta.payloadNote || 'Optional Heavy Engine'}</span>
-          </div>
-          <p className="m-0 max-w-md text-[12.5px] leading-relaxed text-ink-secondary">
-            This figure uses an optional scientific rendering engine that is deferred from the core publication bundle to keep the workspace fast.
-          </p>
-          <button
-            type="button"
-            onClick={() => setHeavyEngineUnlocked(true)}
-            data-testid="load-optional-engine-btn"
-            className="btn-ink inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
-          >
-            Load Optional Scientific Engine
-          </button>
-        </div>
-      );
-    }
-
-    return (
-      <VisualErrorBoundary
-        engineLabel={meta.label}
-        rawSpec={serializedForFallback}
-        onRepairSpec={onRepairSpec}
-      >
-        <Suspense fallback={<VisualLoadingSkeleton label={meta.label} height={skeletonHeight} />}>
-          <LazyEngine spec={targetSpec} onInspectEvidence={handleInspect} />
-        </Suspense>
-      </VisualErrorBoundary>
-    );
-  };
+  const renderEngineBody = (targetSpec: VisualArtifactSpec, skeletonHeight?: number) => (
+    <VisualErrorBoundary
+      engineLabel={meta.label}
+      rawSpec={serializedForFallback}
+      onRepairSpec={onRepairSpec}
+    >
+      <Suspense fallback={<VisualLoadingSkeleton label={meta.label} height={skeletonHeight} />}>
+        <LazyEngine spec={targetSpec} onInspectEvidence={handleInspect} />
+      </Suspense>
+    </VisualErrorBoundary>
+  );
 
   return (
     <>

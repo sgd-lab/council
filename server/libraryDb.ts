@@ -21,7 +21,6 @@ import type {
 } from '../src/council/types';
 import {
   buildHighlightedSnippet,
-  cosineSimilarity,
   tokenizeForBm25,
   type VaultAskMessage,
   type VaultChunk,
@@ -319,9 +318,10 @@ function getOrLoadVectorBucket(db: DatabaseSync, dim: number): VectorDimBucket {
   const existing = vectorCacheByDim.get(dim);
   if (existing) return existing;
 
-  const countRow = db
-    .prepare('SELECT COUNT(*) AS cnt FROM document_chunks WHERE embedding_dim = ? AND embedding_blob IS NOT NULL')
-    .get(dim) as { cnt: number };
+  const countRow = prepareCached(
+    db,
+    'SELECT COUNT(*) AS cnt FROM document_chunks WHERE embedding_dim = ? AND embedding_blob IS NOT NULL',
+  ).get(dim) as { cnt: number };
   const expectedCount = Number(countRow?.cnt) || 0;
   if (expectedCount === 0) {
     const empty: VectorDimBucket = {
@@ -338,7 +338,8 @@ function getOrLoadVectorBucket(db: DatabaseSync, dim: number): VectorDimBucket {
   const vectors = new Float32Array(expectedCount * dim);
   const chunkIds = new Array<string>(expectedCount);
   const docIds = new Array<string>(expectedCount);
-  const stmt = db.prepare(
+  const stmt = prepareCached(
+    db,
     'SELECT id, doc_id, embedding_blob FROM document_chunks WHERE embedding_dim = ? AND embedding_blob IS NOT NULL',
   );
   const expectedBytes = dim * 4;
@@ -555,14 +556,54 @@ function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
   }
 }
 
-function initSchema(db: DatabaseSync): void {
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA synchronous = NORMAL;
-    PRAGMA foreign_keys = ON;
-    PRAGMA busy_timeout = 8000;
-    PRAGMA temp_store = MEMORY;
+type PreparedStmt = ReturnType<DatabaseSync['prepare']>;
+const stmtCacheByDb = new WeakMap<DatabaseSync, Map<string, PreparedStmt>>();
 
+function prepareCached(db: DatabaseSync, sql: string): PreparedStmt {
+  let cache = stmtCacheByDb.get(db);
+  if (!cache) {
+    cache = new Map();
+    stmtCacheByDb.set(db, cache);
+  }
+  let stmt = cache.get(sql);
+  if (!stmt) {
+    stmt = db.prepare(sql);
+    if (cache.size < 256) {
+      cache.set(sql, stmt);
+    }
+  }
+  return stmt;
+}
+
+function applyPerformancePragmas(db: DatabaseSync, isMemory = false): void {
+  const pragmas = isMemory
+    ? [
+        'PRAGMA foreign_keys = ON;',
+        'PRAGMA temp_store = MEMORY;',
+        'PRAGMA cache_size = -65536;',
+      ]
+    : [
+        'PRAGMA journal_mode = WAL;',
+        'PRAGMA synchronous = NORMAL;',
+        'PRAGMA foreign_keys = ON;',
+        'PRAGMA busy_timeout = 8000;',
+        'PRAGMA temp_store = MEMORY;',
+        'PRAGMA cache_size = -65536;',
+        'PRAGMA mmap_size = 268435456;',
+        'PRAGMA wal_autocheckpoint = 2000;',
+      ];
+  for (const pragma of pragmas) {
+    try {
+      db.exec(pragma);
+    } catch {
+      void 0;
+    }
+  }
+}
+
+function initSchema(db: DatabaseSync, isMemory = false): void {
+  applyPerformancePragmas(db, isMemory);
+  db.exec(`
     CREATE TABLE IF NOT EXISTS collections (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -729,7 +770,7 @@ export function getLibraryDb(): DatabaseSync {
 
   if (!shouldUseEncryptedLibraryStorage(targetPath)) {
     const db = new DatabaseSync(targetPath);
-    initSchema(db);
+    initSchema(db, targetPath === ':memory:');
     dbInstance = db;
     dbInstancePath = targetPath;
     activeEncryptionMode = 'plaintext';
@@ -822,7 +863,7 @@ export function storeRawLibraryFile(
       try {
         fs.unlinkSync(tmpPath);
       } catch {
-        // ignore
+        void 0;
       }
     }
   }
@@ -991,7 +1032,7 @@ export function normalizeTags(tags: string[] | undefined): string[] {
 
 export function findLibraryDocumentBySha256(sha256: string): LibraryDocumentFull | null {
   const db = getLibraryDb();
-  const row = db.prepare('SELECT * FROM documents WHERE sha256 = ? LIMIT 1').get(sha256) as
+  const row = prepareCached(db, 'SELECT * FROM documents WHERE sha256 = ? LIMIT 1').get(sha256) as
     | DocumentRow
     | undefined;
   if (!row) return null;
@@ -1002,7 +1043,7 @@ export function findLibraryDocumentByDoi(doi: string): LibraryDocumentFull | nul
   const clean = doi.trim().toLowerCase();
   if (!clean) return null;
   const db = getLibraryDb();
-  const row = db.prepare('SELECT * FROM documents WHERE LOWER(doi) = ? LIMIT 1').get(clean) as
+  const row = prepareCached(db, 'SELECT * FROM documents WHERE LOWER(doi) = ? LIMIT 1').get(clean) as
     | DocumentRow
     | undefined;
   if (!row) return null;
@@ -1265,16 +1306,15 @@ export function getLibraryDocumentDetail(
   preferredCouncilId?: string,
 ): LibraryDocumentDetailFull | null {
   const db = getLibraryDb();
-  const row = db.prepare('SELECT * FROM documents WHERE id = ?').get(docId) as DocumentRow | undefined;
+  const row = prepareCached(db, 'SELECT * FROM documents WHERE id = ?').get(docId) as DocumentRow | undefined;
   if (!row) return null;
 
   const base = hydrateDocumentRows(db, [row], preferredCouncilId ?? 'global')[0];
-  const pageRows = db
-    .prepare(
-      `SELECT page_number, heading, text, width, height, word_count, has_tables, has_figures
-       FROM document_pages WHERE doc_id = ? ORDER BY page_number ASC`,
-    )
-    .all(docId) as Array<{
+  const pageRows = prepareCached(
+    db,
+    `SELECT page_number, heading, text, width, height, word_count, has_tables, has_figures
+     FROM document_pages WHERE doc_id = ? ORDER BY page_number ASC`,
+  ).all(docId) as Array<{
     page_number: number;
     heading: string | null;
     text: string;
@@ -1296,9 +1336,10 @@ export function getLibraryDocumentDetail(
     hasFigures: Boolean(p.has_figures),
   }));
 
-  const tableRows = db
-    .prepare(`SELECT id, title, page_number, headers_json, rows_json FROM document_tables WHERE doc_id = ?`)
-    .all(docId) as Array<{
+  const tableRows = prepareCached(
+    db,
+    `SELECT id, title, page_number, headers_json, rows_json FROM document_tables WHERE doc_id = ?`,
+  ).all(docId) as Array<{
     id: string;
     title: string;
     page_number: number;
@@ -1313,9 +1354,10 @@ export function getLibraryDocumentDetail(
     rows: safeJsonParse<string[][]>(t.rows_json, []),
   }));
 
-  const metricRows = db
-    .prepare(`SELECT label, value, unit, page_number, context FROM document_metrics WHERE doc_id = ? ORDER BY id ASC`)
-    .all(docId) as Array<{
+  const metricRows = prepareCached(
+    db,
+    `SELECT label, value, unit, page_number, context FROM document_metrics WHERE doc_id = ? ORDER BY id ASC`,
+  ).all(docId) as Array<{
     label: string;
     value: string;
     unit: string | null;
@@ -1330,13 +1372,12 @@ export function getLibraryDocumentDetail(
     context: m.context ?? undefined,
   }));
 
-  const chunkRows = db
-    .prepare(
-      `SELECT id, doc_id, page_number, section_heading, chunk_index, text, token_estimate,
-              char_start, char_end, is_table_chunk, bbox_json, embedding_dim, embedding_model
-       FROM document_chunks WHERE doc_id = ? ORDER BY chunk_index ASC`,
-    )
-    .all(docId) as Array<{
+  const chunkRows = prepareCached(
+    db,
+    `SELECT id, doc_id, page_number, section_heading, chunk_index, text, token_estimate,
+            char_start, char_end, is_table_chunk, bbox_json, embedding_dim, embedding_model
+     FROM document_chunks WHERE doc_id = ? ORDER BY chunk_index ASC`,
+  ).all(docId) as Array<{
     id: string;
     doc_id: string;
     page_number: number;
@@ -1389,9 +1430,10 @@ export function getLibraryDocumentFile(
   docId: string,
 ): { filePath: string; filename: string; mimeType: string; sizeBytes: number } | null {
   const db = getLibraryDb();
-  const row = db
-    .prepare('SELECT file_path, filename, mime_type, size_bytes FROM documents WHERE id = ?')
-    .get(docId) as
+  const row = prepareCached(
+    db,
+    'SELECT file_path, filename, mime_type, size_bytes FROM documents WHERE id = ?',
+  ).get(docId) as
     | { file_path: string | null; filename: string; mime_type: string; size_bytes: number }
     | undefined;
   if (!row || !row.file_path) return null;
@@ -1549,20 +1591,17 @@ export function unlinkOrDeleteCouncilDocument(councilId: string, docId: string):
   return true;
 }
 
-// ── Collections CRUD ──────────────────────────────────────────────────────────
-
 export function listLibraryCollections(): LibraryCollection[] {
   const db = getLibraryDb();
-  const rows = db
-    .prepare(
-      `SELECT c.id, c.name, c.color, c.parent_id, c.created_at,
-              COUNT(dc.doc_id) AS document_count
-       FROM collections c
-       LEFT JOIN document_collections dc ON dc.collection_id = c.id
-       GROUP BY c.id
-       ORDER BY c.name COLLATE NOCASE ASC`,
-    )
-    .all() as Array<{
+  const rows = prepareCached(
+    db,
+    `SELECT c.id, c.name, c.color, c.parent_id, c.created_at,
+            COUNT(dc.doc_id) AS document_count
+     FROM collections c
+     LEFT JOIN document_collections dc ON dc.collection_id = c.id
+     GROUP BY c.id
+     ORDER BY c.name COLLATE NOCASE ASC`,
+  ).all() as Array<{
     id: string;
     name: string;
     color: string | null;
@@ -1679,8 +1718,6 @@ export function deleteLibraryCollection(id: string): boolean {
   const res = db.prepare('DELETE FROM collections WHERE id = ?').run(id);
   return Number(res.changes) > 0;
 }
-
-// ── Chunk Embedding Maintenance ───────────────────────────────────────────────
 
 export interface MissingEmbeddingChunk {
   chunkId: string;
@@ -1821,7 +1858,9 @@ export function hybridSearchLibrary(params: HybridSearchLibraryParams): HybridSe
   const countSql = allowedDocIds
     ? `SELECT COUNT(*) AS cnt FROM document_chunks WHERE doc_id IN (${allowedDocIds.map(() => '?').join(',')})`
     : 'SELECT COUNT(*) AS cnt FROM document_chunks';
-  const totalRow = db.prepare(countSql).get(...(allowedDocIds ?? [])) as { cnt: number };
+  const totalRow = (allowedDocIds ? db.prepare(countSql) : prepareCached(db, countSql)).get(
+    ...(allowedDocIds ?? []),
+  ) as { cnt: number };
   const totalIndexedChunks = Number(totalRow?.cnt) || 0;
 
   if (!query || totalIndexedChunks === 0) {
@@ -1848,7 +1887,10 @@ export function hybridSearchLibrary(params: HybridSearchLibraryParams): HybridSe
            WHERE document_chunks_fts MATCH ?
            ORDER BY score ASC
            LIMIT 80`;
-      const ftsRows = db.prepare(ftsSql).all(ftsQuery, ...(allowedDocIds ?? [])) as Array<{
+      const ftsRows = (allowedDocIds ? db.prepare(ftsSql) : prepareCached(db, ftsSql)).all(
+        ftsQuery,
+        ...(allowedDocIds ?? []),
+      ) as Array<{
         chunk_id: string;
         score: number;
       }>;
@@ -1874,7 +1916,10 @@ export function hybridSearchLibrary(params: HybridSearchLibraryParams): HybridSe
     const likeSql = allowedDocIds
       ? `SELECT id FROM document_chunks WHERE LOWER(text) LIKE ? AND doc_id IN (${allowedDocIds.map(() => '?').join(',')}) LIMIT 40`
       : `SELECT id FROM document_chunks WHERE LOWER(text) LIKE ? LIMIT 40`;
-    const likeRows = db.prepare(likeSql).all(likePattern, ...(allowedDocIds ?? [])) as Array<{ id: string }>;
+    const likeRows = (allowedDocIds ? db.prepare(likeSql) : prepareCached(db, likeSql)).all(
+      likePattern,
+      ...(allowedDocIds ?? []),
+    ) as Array<{ id: string }>;
     for (const r of likeRows) {
       ftsScoreMap.set(r.id, 0.55);
       ftsOrder.push(r.id);
@@ -2169,7 +2214,7 @@ function normalizeStringList(items: string[] | undefined, maxLen = 64): string[]
 
 export function hasLibraryDocument(docId: string): boolean {
   const db = getLibraryDb();
-  const row = db.prepare('SELECT 1 AS ok FROM documents WHERE id = ? LIMIT 1').get(docId) as
+  const row = prepareCached(db, 'SELECT 1 AS ok FROM documents WHERE id = ? LIMIT 1').get(docId) as
     | { ok: number }
     | undefined;
   return Boolean(row?.ok);
@@ -2177,14 +2222,13 @@ export function hasLibraryDocument(docId: string): boolean {
 
 export function listDocumentAnnotations(docId: string): PdfAnnotationRecord[] {
   const db = getLibraryDb();
-  const rows = db
-    .prepare(
-      `SELECT id, doc_id, page, rects_json, quote, note, color, tags_json, linked_claim_ids_json, created_at, updated_at
-       FROM annotations
-       WHERE doc_id = ?
-       ORDER BY page ASC, created_at ASC`,
-    )
-    .all(docId) as unknown as AnnotationRow[];
+  const rows = prepareCached(
+    db,
+    `SELECT id, doc_id, page, rects_json, quote, note, color, tags_json, linked_claim_ids_json, created_at, updated_at
+     FROM annotations
+     WHERE doc_id = ?
+     ORDER BY page ASC, created_at ASC`,
+  ).all(docId) as unknown as AnnotationRow[];
   return rows.map(hydrateAnnotationRow);
 }
 
@@ -2421,18 +2465,17 @@ export function exportDocumentAnnotations(
   };
 }
 
-// ── Query History Persistence ─────────────────────────────────────────────────
-
 export function saveVaultQueryMessage(councilId: string, message: VaultAskMessage): void {
   const db = getLibraryDb();
   const scope = councilId || '__global__';
   runInTransaction(db, () => {
-    db.prepare(
+    prepareCached(
+      db,
       `INSERT OR REPLACE INTO vault_queries (id, council_id, payload_json, created_at) VALUES (?, ?, ?, ?)`,
     ).run(message.id, scope, JSON.stringify(message), message.createdAt);
 
-    // Keep latest 25 queries per scope
-    db.prepare(
+    prepareCached(
+      db,
       `DELETE FROM vault_queries
        WHERE council_id = ? AND id NOT IN (
          SELECT id FROM vault_queries WHERE council_id = ? ORDER BY created_at DESC LIMIT 25
@@ -2444,11 +2487,10 @@ export function saveVaultQueryMessage(councilId: string, message: VaultAskMessag
 export function listVaultQueryMessages(councilId: string, limit = 15): VaultAskMessage[] {
   const db = getLibraryDb();
   const scope = councilId || '__global__';
-  const rows = db
-    .prepare(
-      `SELECT payload_json FROM vault_queries WHERE council_id = ? ORDER BY created_at DESC LIMIT ?`,
-    )
-    .all(scope, Math.max(1, Math.min(50, limit))) as Array<{ payload_json: string }>;
+  const rows = prepareCached(
+    db,
+    `SELECT payload_json FROM vault_queries WHERE council_id = ? ORDER BY created_at DESC LIMIT ?`,
+  ).all(scope, Math.max(1, Math.min(50, limit))) as Array<{ payload_json: string }>;
 
   const out: VaultAskMessage[] = [];
   for (const r of rows) {
@@ -2457,8 +2499,6 @@ export function listVaultQueryMessages(councilId: string, limit = 15): VaultAskM
   }
   return out;
 }
-
-// ── Seamless Migration of Legacy vault/index.json into SQLite ─────────────────
 
 interface LegacyVaultIndex {
   version?: number;
