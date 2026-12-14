@@ -28,6 +28,11 @@ interface StudioDocumentHostProps {
   session: CouncilSession;
   cslStyle: CslStyleId;
   draftMarkdown: string;
+  visibleMarkdown: string;
+  showReferences: boolean;
+  onToggleReferences: () => void;
+  referencesCount: number;
+  exportIncludeReferences: boolean;
   syncedRevision: number;
   evidence: EvidenceRecord[];
   citedEvidence: EvidenceRecord[];
@@ -68,6 +73,11 @@ export function StudioDocumentHost({
   session,
   cslStyle,
   draftMarkdown,
+  visibleMarkdown,
+  showReferences,
+  onToggleReferences,
+  referencesCount,
+  exportIncludeReferences,
   syncedRevision,
   evidence,
   citedEvidence,
@@ -222,7 +232,7 @@ export function StudioDocumentHost({
           <RichReportEditor
             sessionId={session.id}
             revision={syncedRevision}
-            markdown={draftMarkdown}
+            markdown={visibleMarkdown}
             evidence={evidence}
             verdictMap={verdictMap}
             citationMap={citationMap}
@@ -249,6 +259,10 @@ export function StudioDocumentHost({
           expandedRefSnippets={expandedRefSnippets}
           onToggleRefSnippet={onToggleRefSnippet}
           onInspectEvidence={onInspectEvidence}
+          showReferences={showReferences}
+          onToggleReferences={onToggleReferences}
+          referencesCount={referencesCount}
+          hideOnPrint={!exportIncludeReferences}
         />
       </article>
     </div>

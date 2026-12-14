@@ -322,3 +322,84 @@ describe('markdownBridge Phase 0 crash safety & Markdown fidelity', () => {
     assert.equal(roundTripped, md);
   });
 });
+
+describe('markdownBridge leaked visual blocks and protocol leak regressions', () => {
+  it('converts bare unfenced Screenshot 1 council-visual payload without KaTeX or citation corruption', () => {
+    const screenshot1Md = [
+      '## Solid-State Pack Economics',
+      '',
+      'council-visual { "kind": "echarts", "title": "Solid-State Pack $/kWh Cost Trajectory", "unit": "$/kWh", "note": "Projected pack cost reaches $54.63/kWh [ev-10] compared to liquid baseline [ev-8] at $98/kWh.", "xAxis": { "type": "category", "data": ["2025", "2028", "2030"] }, "yAxis": { "type": "value" }, "series": [{ "name": "Liquid Li-ion", "type": "line", "data": [115, 98, 86] }, { "name": "Solid-State Target", "type": "line", "data": [180, 92, 54.63], "dash": "dash" }], "sourceIds": ["ev-10", "ev-8"] }',
+      '',
+      'Outside prose still renders $E = mc^2$ and [ev-10] normally.',
+    ].join('\n');
+
+    const html = markdownToTiptapHtml(screenshot1Md);
+    const visualMatches = html.match(/<div data-type="council-visual" data-spec="([^"]+)"><\/div>/g) ?? [];
+    assert.equal(visualMatches.length, 1);
+    assert.ok(!html.includes('<p>council-visual'));
+
+    const specMatch = html.match(/data-type="council-visual" data-spec="([^"]+)"/);
+    assert.ok(specMatch);
+    const decodedSpec = specMatch[1]
+      .replace(/&quot;/g, '"')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+
+    assert.ok(!decodedSpec.includes('data-report-inline-math'));
+    assert.ok(!decodedSpec.includes('data-type="evidence-citation"'));
+    assert.ok(decodedSpec.includes('$54.63/kWh [ev-10]'));
+    assert.ok(decodedSpec.includes('[ev-8]'));
+
+    assert.ok(html.includes('data-report-inline-math="true" data-latex="E = mc^2"'));
+    assert.ok(html.includes('<span data-type="evidence-citation" data-ev-id="ev-10"></span>'));
+  });
+
+  it('converts plain-fenced Screenshot 3 council-visual block into council-visual node instead of pre/code', () => {
+    const screenshot3Md = [
+      '## Market Share Breakdown',
+      '',
+      '```',
+      'council-visual',
+      '{',
+      '  "kind": "echarts",',
+      '  "title": "Solid-State Electrolyte Patent Share (2025)",',
+      '  "unit": "%",',
+      '  "option": {',
+      '    "xAxis": { "type": "category", "data": ["Sulfide", "Oxide", "Polymer"] },',
+      '    "yAxis": { "type": "value" },',
+      '    "series": [{ "name": "Share", "type": "bar", "data": [52, 31, 17] }]',
+      '  },',
+      '  "sourceIds": ["ev-4"]',
+      '}',
+      '```',
+    ].join('\n');
+
+    const html = markdownToTiptapHtml(screenshot3Md);
+    assert.ok(html.includes('<div data-type="council-visual" data-spec="'));
+    assert.ok(!html.includes('<pre'));
+    assert.ok(!html.includes('<code'));
+  });
+
+  it('strips leaked tool calls from report markdown while keeping normal code blocks intact', () => {
+    const md = [
+      '<tool_call>{"tool":"search","arguments":{"q":"test"}}</tool_call>',
+      '## Verified Findings',
+      '',
+      '```python',
+      'def pack_cost(kwh):',
+      '    return kwh * 54.63',
+      '```',
+      '',
+      '<think>should not appear</think>',
+      'Verified result [ev-1].',
+    ].join('\n');
+
+    const html = markdownToTiptapHtml(md);
+    assert.ok(!html.includes('tool_call'));
+    assert.ok(!html.includes('should not appear'));
+    assert.ok(html.includes('<code class="language-python"'));
+    assert.ok(html.includes('data-ev-id="ev-1"'));
+  });
+});
+

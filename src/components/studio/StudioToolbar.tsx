@@ -2,6 +2,8 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   Check,
   Code2,
+  Eye,
+  EyeOff,
   FileText,
   History,
   Loader2,
@@ -40,6 +42,11 @@ interface StudioToolbarProps {
   onSave: () => void;
   showHistoryDrawer: boolean;
   onToggleHistoryDrawer: () => void;
+  showReferences: boolean;
+  onToggleReferences: () => void;
+  referencesCount: number;
+  exportIncludeReferences: boolean;
+  onToggleExportIncludeReferences: () => void;
   showExportMenu: boolean;
   onToggleExportMenu: () => void;
   onCloseExportMenu: () => void;
@@ -99,6 +106,11 @@ export function StudioToolbar({
   onSave,
   showHistoryDrawer,
   onToggleHistoryDrawer,
+  showReferences,
+  onToggleReferences,
+  referencesCount,
+  exportIncludeReferences,
+  onToggleExportIncludeReferences,
   showExportMenu,
   onToggleExportMenu,
   onCloseExportMenu,
@@ -253,21 +265,45 @@ export function StudioToolbar({
         )}
 
         {surfaceMode === 'document' && (
-          <button
-            type="button"
-            onClick={onToggleHistoryDrawer}
-            aria-pressed={showHistoryDrawer}
-            aria-label="Version history"
-            data-testid="report-history-btn"
-            title="Version history, snapshots & diffs"
-            className={`p-1.5 rounded-lg transition-colors ${
-              showHistoryDrawer
-                ? 'bg-ink text-paper'
-                : 'text-ink-secondary hover:text-ink hover:bg-recessed'
-            }`}
-          >
-            <History className="w-4 h-4" aria-hidden="true" />
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={onToggleReferences}
+              aria-pressed={!showReferences}
+              aria-label={showReferences ? `Hide references (${referencesCount})` : `Show references (${referencesCount})`}
+              data-testid="studio-toggle-references-btn"
+              title={showReferences ? 'Hide references while reading' : 'Show references'}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                showReferences
+                  ? 'bg-desk text-ink-secondary border-hairline hover:text-ink hover:bg-recessed'
+                  : 'bg-ink text-paper border-ink'
+              }`}
+            >
+              {showReferences ? (
+                <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {showReferences ? `Hide Refs (${referencesCount})` : `Show Refs (${referencesCount})`}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={onToggleHistoryDrawer}
+              aria-pressed={showHistoryDrawer}
+              aria-label="Version history"
+              data-testid="report-history-btn"
+              title="Version history, snapshots & diffs"
+              className={`p-1.5 rounded-lg transition-colors ${
+                showHistoryDrawer
+                  ? 'bg-ink text-paper'
+                  : 'text-ink-secondary hover:text-ink hover:bg-recessed'
+              }`}
+            >
+              <History className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </>
         )}
 
         <StudioExportMenu
@@ -280,6 +316,9 @@ export function StudioToolbar({
           onCopyMarkdown={onCopyMarkdown}
           cslStyle={cslStyle}
           onChangeCslStyle={onChangeCslStyle}
+          includeReferences={exportIncludeReferences}
+          onToggleIncludeReferences={onToggleExportIncludeReferences}
+          referencesCount={referencesCount}
           exportingFormat={exportingFormat}
           onExportFormat={onExportFormat}
         />

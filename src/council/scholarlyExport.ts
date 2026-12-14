@@ -15,6 +15,11 @@ import {
   formatBibliography,
   formatInlineCitationsInMarkdown,
 } from './cslFormatter';
+import { stripManuscriptReferences } from './referenceVisibility';
+
+export interface ScholarlyExportOptions {
+  includeReferences?: boolean;
+}
 
 export const DEFAULT_MATRIX_COLUMNS: ExtractionMatrixColumn[] = [
   { id: 'methodology', label: 'Methodology & Scope', description: 'Research design, model architecture, experimental setup, or institutional dataset scope.' },
@@ -274,9 +279,12 @@ function readPipeTable(lines: string[], start: number, formatCell: (cell: string
 export function exportReportToLaTeX(
   session: Pick<CouncilSession, 'title' | 'report' | 'evidence'>,
   style: CslStyleId = 'apa',
+  options: ScholarlyExportOptions = {},
 ): string {
+  const includeReferences = options.includeReferences ?? true;
   const { keyByEvidenceId } = exportEvidenceToBibTeX(session.evidence, session.report.title || session.title);
-  const lines = (session.report.markdown || '').replace(/\r\n/g, '\n').split('\n');
+  const strippedMarkdown = stripManuscriptReferences(session.report.markdown || '');
+  const lines = strippedMarkdown.replace(/\r\n/g, '\n').split('\n');
   let docTitle = session.report.title || session.title || 'Council Research Report';
   const abstractLines: string[] = [];
   const bodyBlocks: string[] = [];
@@ -415,6 +423,20 @@ export function exportReportToLaTeX(
 
   const abstractSection = abstractLines.length ? `\\begin{abstract}\n${abstractLines.join('\n')}\n\\end{abstract}\n` : '';
 
+  const bibliographySection = includeReferences
+    ? [
+        '',
+        '\\IfFileExists{references.bib}{%',
+        `  \\bibliographystyle{${BIB_STYLE[style]}}`,
+        '  \\bibliography{references}',
+        '}{%',
+        '\\begin{thebibliography}{99}',
+        bibItems,
+        '\\end{thebibliography}',
+        '}',
+      ]
+    : [];
+
   return [
     '\\documentclass[11pt,a4paper]{article}',
     `% Citation Style: ${style.toUpperCase()}`,
@@ -436,15 +458,7 @@ export function exportReportToLaTeX(
     '\\maketitle',
     abstractSection,
     bodyBlocks.join('\n').replace(/\n{3,}/g, '\n\n'),
-    '',
-    '\\IfFileExists{references.bib}{%',
-    `  \\bibliographystyle{${BIB_STYLE[style]}}`,
-    '  \\bibliography{references}',
-    '}{%',
-    '\\begin{thebibliography}{99}',
-    bibItems,
-    '\\end{thebibliography}',
-    '}',
+    ...bibliographySection,
     '\\end{document}',
     '',
   ].join('\n');
@@ -615,10 +629,12 @@ function buildInlineSvgForVisual(fig: ParsedVisualSummary): string {
 export function exportReportToTypst(
   session: Pick<CouncilSession, 'title' | 'report' | 'evidence'>,
   style: CslStyleId = 'apa',
+  options: ScholarlyExportOptions = {},
 ): string {
-  const strippedLedger = (session.report.markdown || '').replace(/\r\n/g, '\n').replace(/\n##\s+Grounded Reference Ledger[\s\S]*$/i, '').trimEnd();
+  const includeReferences = options.includeReferences ?? true;
+  const strippedLedger = stripManuscriptReferences(session.report.markdown || '').replace(/\r\n/g, '\n').trimEnd();
   const { markdown: cslMd, citedOrder } = formatInlineCitationsInMarkdown(strippedLedger, session.evidence, style);
-  const bibliography = formatBibliography(session.evidence, style, citedOrder);
+  const bibliography = includeReferences ? formatBibliography(session.evidence, style, citedOrder) : [];
   const lines = cslMd.split('\n');
   let docTitle = session.report.title || session.title || 'Council Research Report';
   const bodyBlocks: string[] = [];
@@ -882,9 +898,11 @@ function escapeHtml(text: string): string {
 export function exportAuditProofBundleHtml(
   session: Pick<CouncilSession, 'id' | 'title' | 'report' | 'evidence' | 'citations' | 'defaultModel'>,
   style: CslStyleId = 'apa',
+  options: ScholarlyExportOptions = {},
 ): string {
+  const includeReferences = options.includeReferences ?? true;
   const manifest = buildAuditManifest(session);
-  const bibliography = formatBibliography(session.evidence, style);
+  const bibliography = includeReferences ? formatBibliography(session.evidence, style) : [];
   const srcById = new Map(manifest.sources.map((s) => [s.evidenceId, s]));
 
   const claimCards = manifest.claims.map((c, idx) => {
@@ -903,6 +921,10 @@ export function exportAuditProofBundleHtml(
     const htmlFormatted = escapeHtml(item.formatted).replace(/\*([^*]+)\*/g, '<em>$1</em>');
     return `<li><div class="ref-entry">${htmlFormatted}</div>${src ? `<div class="ref-meta mono">[${escapeHtml(src.evidenceId)}] · SHA-256: ${escapeHtml(src.contentSha256.slice(0, 16))}…${src.epistemicTier ? ` · Tier ${src.epistemicTier}` : ''}${src.isRetracted ? ' · RETRACTED' : ''}</div>` : ''}</li>`;
   }).join('\n');
+
+  const referencesSectionHtml = includeReferences
+    ? `\n    <section class="references"><h2>Reference Ledger (${escapeHtml(style.toUpperCase())})</h2>\n    <ol class="refs">${refItems || '<li>No active references indexed.</li>'}</ol></section>`
+    : '';
 
   const s = manifest.summary;
   const stats: Array<[number, string, string?]> = [
@@ -957,9 +979,7 @@ export function exportAuditProofBundleHtml(
     <section class="scoreboard" aria-label="Epistemic Audit Scoreboard">${stats.map(([n, label, color]) => `<div class="stat"><div class="stat-num"${color ? ` style="color:${color}"` : ''}>${n}</div><div class="stat-label">${label}</div></div>`).join('')}</section>
     <h2>Claim-to-Quote Verification Ledger (${s.totalClaims})</h2>
     <div class="filters" role="group" aria-label="Filter claims by verdict">${filters.map(([key, label, n], i) => `<button type="button" class="filter-btn${i === 0 ? ' active' : ''}" data-filter="${key}">${label} (${n})</button>`).join('')}</div>
-    <div id="claims-list">${claimCards || '<p class="muted">No citation checks recorded for this session.</p>'}</div>
-    <h2>Reference Ledger (${escapeHtml(style.toUpperCase())})</h2>
-    <ol class="refs">${refItems || '<li>No active references indexed.</li>'}</ol>
+    <div id="claims-list">${claimCards || '<p class="muted">No citation checks recorded for this session.</p>'}</div>${referencesSectionHtml}
   </div>
   <script type="application/json" id="council-audit-manifest">${manifestJsonSafe}</script>
   <script>(function(){var b=document.querySelectorAll('.filter-btn'),c=document.querySelectorAll('.claim-card');b.forEach(function(x){x.addEventListener('click',function(){b.forEach(function(y){y.classList.remove('active')});x.classList.add('active');var f=x.getAttribute('data-filter');c.forEach(function(k){k.style.display=f==='all'||k.getAttribute('data-verdict')===f?'':'none'})})})})();</script>

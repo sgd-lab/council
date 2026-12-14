@@ -96,9 +96,19 @@ export async function runPlanningStage(
 
   const effectiveMaxTracks = ctx.targetedResearchMode
     ? Math.max(1, Math.min(3, modeProfile.maxTracks))
-    : multiPartPlan.isMultiPart
-      ? Math.max(modeProfile.maxTracks, Math.min(12, multiPartPlan.parts.length))
-      : modeProfile.maxTracks;
+    : researchMode === 'deep'
+      ? isFollowUp
+        ? Math.max(modeProfile.maxTracks, 5)
+        : multiPartPlan.isMultiPart
+          ? Math.max(6, Math.min(10, multiPartPlan.parts.length))
+          : Math.max(6, Math.min(10, Math.max(modeProfile.maxTracks + 3, 8)))
+      : multiPartPlan.isMultiPart
+        ? Math.max(modeProfile.maxTracks, Math.min(12, multiPartPlan.parts.length))
+        : modeProfile.maxTracks;
+
+  const deepMinTracks = researchMode === 'deep' && !ctx.targetedResearchMode && !isFollowUp
+    ? Math.min(6, effectiveMaxTracks)
+    : Math.min(4, effectiveMaxTracks);
 
   if (coordinator) coordinator.state = 'working';
   const planThinking = calibrateThinkingForMode(researchMode, thinkingLevel, 'plan');
@@ -127,7 +137,7 @@ export async function runPlanningStage(
   const trackCountInstruction =
     researchMode === 'fast'
       ? `Decompose the user request into exactly ${effectiveMaxTracks} crisp, disjoint high-signal sub-topic tracks. Each track MUST specify: (a) ${modeProfile.questionsPerTrack} concrete, falsifiable \`researchQuestions\` that scouts must answer, (b) ${modeProfile.queriesPerTrack} precision web \`searchQueries\`, and (c) ${modeProfile.academicQueriesPerTrack} concise scholarly keyword \`academicQueries\` for OpenAlex/arXiv/PubMed/Crossref.`
-      : `Decompose the user request into ${Math.min(4, effectiveMaxTracks)} to ${effectiveMaxTracks} sharply scoped, disjoint deep-research tracks suitable for a multi-chapter scientific/analytical monograph. Each track MUST specify: (a) ${modeProfile.questionsPerTrack} concrete, falsifiable \`researchQuestions\` (covering quantitative benchmarks, theoretical/mathematical mechanics, empirical comparisons, and failure modes/counter-evidence), (b) ${modeProfile.queriesPerTrack} distinct precision web \`searchQueries\`, and (c) ${modeProfile.academicQueriesPerTrack} clean scholarly \`academicQueries\` optimized for OpenAlex, arXiv, PubMed, and Crossref.`;
+      : `Decompose the user request into ${deepMinTracks} to ${effectiveMaxTracks} sharply scoped, disjoint deep-research tracks suitable for a comprehensive 8,000–15,000+ word multi-chapter scientific/analytical monograph (each chapter targeting 1,200–2,000+ words). Each track MUST specify: (a) ${modeProfile.questionsPerTrack} concrete, falsifiable \`researchQuestions\` (covering quantitative benchmarks, theoretical/mathematical mechanics, empirical comparisons, methodological critiques, trade-off analyses, and failure modes/counter-evidence), (b) ${modeProfile.queriesPerTrack} distinct precision web \`searchQueries\`, and (c) ${modeProfile.academicQueriesPerTrack} clean scholarly \`academicQueries\` optimized for OpenAlex, arXiv, PubMed, and Crossref.`;
 
   const planJsonTemplate = [
     'Return ONLY a single valid JSON object with EXACT top-level keys:',
@@ -146,7 +156,7 @@ export async function runPlanningStage(
     '    }',
     '  ]',
     '}',
-    `The "branches" array MUST contain ${researchMode === 'fast' ? effectiveMaxTracks : `between ${Math.min(3, effectiveMaxTracks)} and ${effectiveMaxTracks}`} non-empty objects.`,
+    `The "branches" array MUST contain ${researchMode === 'fast' ? effectiveMaxTracks : `between ${deepMinTracks} and ${effectiveMaxTracks}`} non-empty objects.`,
   ].join('\n');
 
   const [planRes, vaultEvidencePreload] = await Promise.all([

@@ -7,7 +7,17 @@ import type {
   ThinkingLevelOption,
 } from '../../src/council/types';
 import { countMarkdownWords } from '../../src/council/protocol';
+import { getProviderFromModelId } from '../../src/council/modelCapabilities';
+import {
+  normalizeLeakedVisualBlocks,
+  sanitizeChatOutput,
+  sanitizeReportMarkdown,
+} from '../../src/council/outputSanitizer';
 import { buildVisualPlannerPrompt } from '../../src/features/visuals/plannerPrompt';
+import {
+  getSameProviderChatFallbackModels,
+  isKnownNonChatModelId,
+} from '../llmProviderClient';
 import { saveReportRevisionSnapshot } from '../revisionsDb';
 import { executeResearchSearch } from '../researchMesh';
 import { getCachedModelCatalog } from '../modelCatalog';
@@ -478,8 +488,37 @@ function buildEvidenceDigest(evidence: EvidenceRecord[], maxItems = 18): string 
     .join('\n');
 }
 
+function resolveEffectiveChatModel(model: string, session: CouncilSession): string {
+  const requested = String(model ?? '').trim();
+  const sessionModel = String(session.defaultModel ?? '').trim();
+  if (requested && !isKnownNonChatModelId(requested)) {
+    return requested;
+  }
+  if (sessionModel && !isKnownNonChatModelId(sessionModel)) {
+    return sessionModel;
+  }
+  const candidate = requested || sessionModel;
+  if (candidate) {
+    const provider = getProviderFromModelId(candidate);
+    const fallbacks = getSameProviderChatFallbackModels(provider, candidate);
+    if (fallbacks.length > 0) {
+      return `${provider}:${fallbacks[0]}`;
+    }
+  }
+  return requested || sessionModel;
+}
+
+function isVisualLeakRepairPrompt(prompt: string): boolean {
+  if (/council-visual/i.test(prompt)) return true;
+  return (
+    /\b(?:fix|repair|render|format|broken|leaked|raw|unrendered|malformed)\b/i.test(prompt) &&
+    /\b(?:visual|chart|graph|diagram|echarts|reactflow|markmap|json|figure)\b/i.test(prompt)
+  );
+}
+
 export async function handleChatQa(params: HandleChatQaParams): Promise<ChatMessageRoutingMeta> {
   const { session, prompt, assistantMsgId, model, thinkingLevel, signal, deps } = params;
+  const effectiveModel = resolveEffectiveChatModel(model, session);
   const callModel = deps.callModel ?? callGeminiWithThinkingFallback;
   const assistantMsg = session.chat.find((m) => m.id === assistantMsgId);
   const meta: ChatMessageRoutingMeta = {
@@ -492,7 +531,7 @@ export async function handleChatQa(params: HandleChatQaParams): Promise<ChatMess
   const act = recordLiveActivity(session, {
     agentName: 'coordinator',
     role: 'coordinator',
-    model,
+    model: effectiveModel,
     kind: 'thinking',
     status: 'running',
     title: 'Answering conversationally in left chat',
@@ -522,7 +561,7 @@ export async function handleChatQa(params: HandleChatQaParams): Promise<ChatMess
 
   try {
     const result = await callModel({
-      model,
+      model: effectiveModel,
       thinkingLevel,
       systemInstruction,
       contents,
@@ -532,8 +571,9 @@ export async function handleChatQa(params: HandleChatQaParams): Promise<ChatMess
       stage: 'chat_qa',
     });
 
+    const cleanReply = sanitizeChatOutput(result.text.trim());
     if (assistantMsg) {
-      assistantMsg.text = result.text.trim();
+      assistantMsg.text = cleanReply;
       assistantMsg.model = result.usedModel;
       assistantMsg.stage = 'done';
       attachRoutingMeta(assistantMsg, meta);
@@ -552,7 +592,7 @@ export async function handleChatQa(params: HandleChatQaParams): Promise<ChatMess
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : 'Unable to generate conversational reply.';
     if (assistantMsg) {
-      assistantMsg.text = `Unable to reply right now: ${errMsg}`;
+      assistantMsg.text = sanitizeChatOutput(`Unable to reply right now: ${errMsg}`);
       assistantMsg.stage = 'error';
       attachRoutingMeta(assistantMsg, meta);
     }
@@ -574,6 +614,7 @@ export async function handleReportEdit(
 ): Promise<ChatMessageRoutingMeta> {
   const { session, prompt, assistantMsgId, model, thinkingLevel, classification, signal, deps } =
     params;
+  const effectiveModel = resolveEffectiveChatModel(model, session);
   const callModel = deps.callModel ?? callGeminiWithThinkingFallback;
   const saveSnapshot = deps.saveRevisionSnapshot ?? saveReportRevisionSnapshot;
   const assistantMsg = session.chat.find((m) => m.id === assistantMsgId);
@@ -585,10 +626,12 @@ export async function handleReportEdit(
     editSubKind === 'image' ||
     editSubKind === 'table';
 
+  const existingMarkdown = session.report.markdown;
+
   const act = recordLiveActivity(session, {
     agentName: 'coordinator',
     role: 'coordinator',
-    model,
+    model: effectiveModel,
     kind: 'draft',
     status: 'running',
     title: isVisualInsert
@@ -598,7 +641,60 @@ export async function handleReportEdit(
   });
   deps.broadcastSession(session, { immediate: true });
 
-  const existingMarkdown = session.report.markdown;
+  if (isVisualLeakRepairPrompt(prompt)) {
+    const repairedMarkdown = sanitizeReportMarkdown(normalizeLeakedVisualBlocks(existingMarkdown));
+    if (repairedMarkdown.trim() !== existingMarkdown.trim()) {
+      const nextRevision = (session.report?.revision ?? 0) + 1;
+      const updatedAt = nowIso();
+      session.report = {
+        ...session.report,
+        markdown: repairedMarkdown,
+        revision: nextRevision,
+        updatedAt,
+        wordCount: countMarkdownWords(repairedMarkdown),
+        editedByUser: false,
+      };
+      session.updatedAt = updatedAt;
+
+      try {
+        saveSnapshot({
+          councilId: session.id,
+          revision: nextRevision,
+          markdown: repairedMarkdown,
+          label: `Visual Repair (rev ${nextRevision})`,
+          author: 'coordinator',
+        });
+      } catch {}
+
+      const meta: ChatMessageRoutingMeta = {
+        intent: 'report_edit',
+        updatedReport: true,
+        subAgentsUsed: 0,
+        partsCompleted: 1,
+      };
+      const summaryText = sanitizeChatOutput(
+        `Repaired the malformed visual block(s) into canonical fenced \`council-visual\` JSON on the right-hand report (rev ${nextRevision}). All other sections were preserved intact.`,
+      );
+      if (assistantMsg) {
+        assistantMsg.text = summaryText;
+        assistantMsg.model = effectiveModel;
+        assistantMsg.stage = 'done';
+        attachRoutingMeta(assistantMsg, meta);
+      }
+      updateLiveActivity(session, act.id, {
+        status: 'done',
+        model: effectiveModel,
+        title: `Repaired visual blocks (rev ${nextRevision})`,
+        detail: summaryText,
+        durationMs: 1,
+      });
+      session.orchestrationStage = 'done';
+      rebuildNarratorView(session);
+      deps.broadcastSession(session, { immediate: true });
+      return meta;
+    }
+  }
+
   const parsed = parseMarkdownH2Sections(existingMarkdown);
   const matchedIdx = findMatchingSectionIndex(parsed.sections, classification.targetSectionHint);
   const targetSection = matchedIdx >= 0 ? parsed.sections[matchedIdx] : undefined;
@@ -631,7 +727,7 @@ export async function handleReportEdit(
 
   try {
     const result = await callModel({
-      model,
+      model: effectiveModel,
       thinkingLevel,
       systemInstruction,
       contents,
@@ -641,7 +737,7 @@ export async function handleReportEdit(
       stage: 'report_edit',
     });
 
-    const rawText = result.text.trim();
+    const rawText = sanitizeReportMarkdown(result.text.trim());
     let blockToApply = rawText;
     let appliedKindLabel = editSubKind;
 
@@ -663,15 +759,16 @@ export async function handleReportEdit(
       blockToApply,
       updateMode,
     );
+    const cleanMarkdown = sanitizeReportMarkdown(surgical.markdown);
 
     const nextRevision = (session.report?.revision ?? 0) + 1;
     const updatedAt = nowIso();
     session.report = {
       ...session.report,
-      markdown: surgical.markdown,
+      markdown: cleanMarkdown,
       revision: nextRevision,
       updatedAt,
-      wordCount: countMarkdownWords(surgical.markdown),
+      wordCount: countMarkdownWords(cleanMarkdown),
       editedByUser: false,
     };
     session.updatedAt = updatedAt;
@@ -680,7 +777,7 @@ export async function handleReportEdit(
       saveSnapshot({
         councilId: session.id,
         revision: nextRevision,
-        markdown: surgical.markdown,
+        markdown: cleanMarkdown,
         label: `Surgical Edit: ${appliedKindLabel} (rev ${nextRevision})`,
         author: 'coordinator',
       });
@@ -696,9 +793,11 @@ export async function handleReportEdit(
     const sectionNote = surgical.updatedSectionHeading
       ? ` in **${surgical.updatedSectionHeading}**`
       : '';
-    const summaryText = isVisualInsert
-      ? `Inserted a structured **${appliedKindLabel}** block${sectionNote} on the right-hand report (rev ${nextRevision}). All other sections were preserved intact.`
-      : `Updated **${surgical.updatedSectionHeading ?? 'the target section'}** on the right-hand report (rev ${nextRevision}). All untouched sections were preserved intact.`;
+    const summaryText = sanitizeChatOutput(
+      isVisualInsert
+        ? `Inserted a structured **${appliedKindLabel}** block${sectionNote} on the right-hand report (rev ${nextRevision}). All other sections were preserved intact.`
+        : `Updated **${surgical.updatedSectionHeading ?? 'the target section'}** on the right-hand report (rev ${nextRevision}). All untouched sections were preserved intact.`,
+    );
 
     if (assistantMsg) {
       assistantMsg.text = summaryText;
@@ -727,8 +826,9 @@ export async function handleReportEdit(
       partsCompleted: 0,
     };
     if (assistantMsg) {
-      assistantMsg.text = `Could not update the report: ${errMsg}`;
+      assistantMsg.text = sanitizeChatOutput(`Could not update the report: ${errMsg}`);
       assistantMsg.stage = 'error';
+      assistantMsg.reportUpdated = false;
       attachRoutingMeta(assistantMsg, meta);
     }
     updateLiveActivity(session, act.id, {
@@ -777,6 +877,7 @@ export async function handleTargetedResearchAppend(
 ): Promise<ChatMessageRoutingMeta> {
   const { session, prompt, assistantMsgId, model, thinkingLevel, classification, signal, deps } =
     params;
+  const effectiveModel = resolveEffectiveChatModel(model, session);
   const callModel = deps.callModel ?? callGeminiWithThinkingFallback;
   const saveSnapshot = deps.saveRevisionSnapshot ?? saveReportRevisionSnapshot;
   const getCatalog = deps.getModelCatalog ?? (() => getCachedModelCatalog().models);
@@ -790,11 +891,11 @@ export async function handleTargetedResearchAppend(
       : { researcher: 3, verifier: 1, monitor: 0 },
   });
 
-  const catalog = getCatalog();
+  const catalog = getCatalog().filter((m) => !isKnownNonChatModelId(m.id));
   const availableModels =
     catalog.length > 0
       ? catalog
-      : [{ id: model, label: model, shortLabel: model, available: true }];
+      : [{ id: effectiveModel, label: effectiveModel, shortLabel: effectiveModel, available: true }];
 
   const queries = deriveTargetedQueries(prompt, classification.targetSectionHint);
   const roster = buildSubAgentRoster({
@@ -809,7 +910,7 @@ export async function handleTargetedResearchAppend(
   const act = recordLiveActivity(session, {
     agentName: 'coordinator',
     role: 'coordinator',
-    model,
+    model: effectiveModel,
     kind: 'delegation',
     status: 'running',
     title: `Dispatching ${activeSquad.length} targeted scout(s)${verifiers.length > 0 ? ` + ${verifiers.length} verifier` : ''}`,
@@ -918,7 +1019,7 @@ export async function handleTargetedResearchAppend(
         ].join('\n');
 
     const synthResult = await callModel({
-      model,
+      model: effectiveModel,
       thinkingLevel,
       systemInstruction:
         'You are the Council Lead Researcher drafting a focused, evidence-cited Markdown section for surgical insertion into an existing research report.',
@@ -929,22 +1030,23 @@ export async function handleTargetedResearchAppend(
       stage: 'targeted_research_append',
     });
 
-    const draftedSection = synthResult.text.trim();
+    const draftedSection = sanitizeReportMarkdown(synthResult.text.trim());
     const surgical = applySurgicalSectionUpdate(
       existingMarkdown,
       classification.targetSectionHint,
       draftedSection,
       isRecheck ? 'replace_section' : 'append_block',
     );
+    const cleanMarkdown = sanitizeReportMarkdown(surgical.markdown);
 
     const nextRevision = (session.report?.revision ?? 0) + 1;
     const updatedAt = nowIso();
     session.report = {
       ...session.report,
-      markdown: surgical.markdown,
+      markdown: cleanMarkdown,
       revision: nextRevision,
       updatedAt,
-      wordCount: countMarkdownWords(surgical.markdown),
+      wordCount: countMarkdownWords(cleanMarkdown),
       editedByUser: false,
     };
 
@@ -974,7 +1076,7 @@ export async function handleTargetedResearchAppend(
       saveSnapshot({
         councilId: session.id,
         revision: nextRevision,
-        markdown: surgical.markdown,
+        markdown: cleanMarkdown,
         label: isRecheck
           ? `Targeted Recheck: ${surgical.updatedSectionHeading ?? 'Section'} (rev ${nextRevision})`
           : `Targeted Research Append: ${surgical.updatedSectionHeading ?? 'New Section'} (rev ${nextRevision})`,
@@ -990,9 +1092,11 @@ export async function handleTargetedResearchAppend(
       partsCompleted: 1,
     };
 
-    const summaryText = isRecheck
-      ? `Rechecked **${surgical.updatedSectionHeading ?? 'the targeted section'}** with ${subAgentsUsed} focused sub-agent(s) and ${newlyAddedEvidence.length} new source(s), updating the right-hand report (rev ${nextRevision}) while preserving all other sections.`
-      : `Researched and appended **${surgical.updatedSectionHeading ?? 'the new section'}** using ${subAgentsUsed} focused sub-agent(s) and ${newlyAddedEvidence.length} new source(s) (rev ${nextRevision}). All prior report sections remain intact.`;
+    const summaryText = sanitizeChatOutput(
+      isRecheck
+        ? `Rechecked **${surgical.updatedSectionHeading ?? 'the targeted section'}** with ${subAgentsUsed} focused sub-agent(s) and ${newlyAddedEvidence.length} new source(s), updating the right-hand report (rev ${nextRevision}) while preserving all other sections.`
+        : `Researched and appended **${surgical.updatedSectionHeading ?? 'the new section'}** using ${subAgentsUsed} focused sub-agent(s) and ${newlyAddedEvidence.length} new source(s) (rev ${nextRevision}). All prior report sections remain intact.`,
+    );
 
     if (assistantMsg) {
       assistantMsg.text = summaryText;
@@ -1025,8 +1129,9 @@ export async function handleTargetedResearchAppend(
       partsCompleted: 0,
     };
     if (assistantMsg) {
-      assistantMsg.text = `Targeted research encountered an error: ${errMsg}`;
+      assistantMsg.text = sanitizeChatOutput(`Targeted research encountered an error: ${errMsg}`);
       assistantMsg.stage = 'error';
+      assistantMsg.reportUpdated = false;
       attachRoutingMeta(assistantMsg, meta);
     }
     updateLiveActivity(session, act.id, {

@@ -9,6 +9,7 @@ import {
 import {
   getProviderFromModelId,
   isNonGeminiModelId,
+  stripProviderPrefix,
 } from '../../src/council/modelCapabilities';
 import {
   buildFallbackModelCandidates,
@@ -20,8 +21,11 @@ import { getActiveModelPolicy } from '../coarenaFetchInterceptor';
 import {
   callUniversalNonGeminiCompletion,
   extractGeminiUsage,
+  getSameProviderChatFallbackModels,
+  isKnownNonChatModelId,
   isLlmProviderConfigured,
   isTruncatedFinishReason,
+  isUnsupportedCompletionsErrorMessage,
   llmRateScheduler,
   type LlmTokenUsage,
 } from '../llmProviderClient';
@@ -366,9 +370,17 @@ export async function callGeminiWithThinkingFallback(
 
   if (isNonGeminiModelId(params.model)) {
     const primaryProv = getProviderFromModelId(params.model);
-    const catalog = getCachedModelCatalog().models;
+    const sameProviderFallbacks = getSameProviderChatFallbackModels(
+      primaryProv,
+      stripProviderPrefix(params.model),
+    ).map((raw) => `${primaryProv}:${raw}`);
+    const effectivePrimary =
+      isKnownNonChatModelId(params.model) && sameProviderFallbacks.length > 0
+        ? sameProviderFallbacks[0]
+        : params.model;
+    const catalog = getCachedModelCatalog().models.filter((m) => !isKnownNonChatModelId(m.id));
     const candidates = buildFallbackModelCandidates({
-      primaryModel: params.model,
+      primaryModel: effectivePrimary,
       catalog,
       policy: activePolicy,
       geminiConfigured: isLlmProviderConfigured('gemini'),
@@ -376,9 +388,14 @@ export async function callGeminiWithThinkingFallback(
       coarenaConfigured: isLlmProviderConfigured('coarena'),
       crowllmConfigured: isLlmProviderConfigured('crowllm'),
       maxCandidates: 5,
-    });
-    if (!candidates.includes(params.model) && isLlmProviderConfigured(primaryProv)) {
-      candidates.unshift(params.model);
+    }).filter((id) => !isKnownNonChatModelId(id));
+    if (!candidates.includes(effectivePrimary) && isLlmProviderConfigured(primaryProv)) {
+      candidates.unshift(effectivePrimary);
+    }
+    if (isLlmProviderConfigured(primaryProv)) {
+      for (const fb of sameProviderFallbacks) {
+        if (!candidates.includes(fb)) candidates.push(fb);
+      }
     }
 
     let lastErr: unknown;
@@ -484,6 +501,11 @@ export async function callGeminiWithThinkingFallback(
         if (err instanceof BudgetExceededError) throw err;
         if (params.signal?.aborted) throw createAbortError();
         lastErr = err;
+        const errMsg = err instanceof Error ? err.message : String(err ?? '');
+        if (isUnsupportedCompletionsErrorMessage(errMsg)) {
+          quarantineModel(candidate, 'Model does not support chat completions', Number.POSITIVE_INFINITY, 'unavailable');
+          continue;
+        }
         const classified = classifyModelError(err);
         if (classified.quarantineMs > 0) {
           quarantineModel(candidate, classified.reason, classified.quarantineMs, classified.kind);
@@ -625,7 +647,7 @@ export async function callGeminiWithThinkingFallback(
     }
   }
 
-  const catalogModels = getCachedModelCatalog().models;
+  const catalogModels = getCachedModelCatalog().models.filter((m) => !isKnownNonChatModelId(m.id));
   const crossCandidates = buildFallbackModelCandidates({
     primaryModel: params.model,
     catalog: catalogModels,
@@ -638,7 +660,7 @@ export async function callGeminiWithThinkingFallback(
     coarenaConfigured: isLlmProviderConfigured('coarena'),
     crowllmConfigured: isLlmProviderConfigured('crowllm'),
     maxCandidates: 2,
-  });
+  }).filter((id) => !isKnownNonChatModelId(id));
 
   const blockedSet = new Set(activePolicy?.blockedProviders ?? []);
   for (const m of catalogModels) {

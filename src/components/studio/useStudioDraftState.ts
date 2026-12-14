@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CouncilSession } from '../../council/types';
 import {
   clearManuscriptDraft,
@@ -14,6 +14,10 @@ import {
   insertContentIntoManuscript,
   type ChatManuscriptActionPayload,
 } from '../../council/manuscriptPatch';
+import {
+  mergeManuscriptWithReferences,
+  splitManuscriptReferences,
+} from '../../council/referenceVisibility';
 import type { InlineDiffProposal } from '../InlineDiffBanner';
 import type {
   AutosaveStatus,
@@ -21,6 +25,17 @@ import type {
   PendingRemoteUpdate,
   ReportSurfaceMode,
 } from './studioTypes';
+
+const SHOW_REFERENCES_STORAGE_KEY = 'council.studio.showReferences';
+
+function readInitialShowReferences(): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return true;
+    return window.localStorage.getItem(SHOW_REFERENCES_STORAGE_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
 
 interface UseStudioDraftStateParams {
   session: CouncilSession;
@@ -55,6 +70,7 @@ export function useStudioDraftState({
   const [pendingRemoteUpdate, setPendingRemoteUpdate] = useState<PendingRemoteUpdate | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
+  const [showReferences, setShowReferencesState] = useState<boolean>(readInitialShowReferences);
 
   const autosaveControllerRef = useRef<DebouncedAutosaveController | null>(null);
   const lastConsumedActionIdRef = useRef<string | null>(null);
@@ -62,8 +78,41 @@ export function useStudioDraftState({
   const lastSyncedRevisionRef = useRef<number>(session.report.revision);
   const draftMarkdownRef = useRef<string>(draftMarkdown);
   const baseMarkdownRef = useRef<string>(baseMarkdown);
+  const showReferencesRef = useRef<boolean>(showReferences);
   draftMarkdownRef.current = draftMarkdown;
   baseMarkdownRef.current = baseMarkdown;
+  showReferencesRef.current = showReferences;
+
+  const setShowReferences = useCallback((next: boolean) => {
+    setShowReferencesState(next);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(SHOW_REFERENCES_STORAGE_KEY, next ? 'true' : 'false');
+      }
+    } catch {}
+  }, []);
+
+  const toggleReferences = useCallback(() => {
+    setShowReferences(!showReferencesRef.current);
+  }, [setShowReferences]);
+
+  const manuscriptSplit = useMemo(
+    () => splitManuscriptReferences(draftMarkdown),
+    [draftMarkdown],
+  );
+
+  const visibleMarkdown = showReferences ? draftMarkdown : manuscriptSplit.bodyMarkdown;
+
+  const handleChangeVisibleMarkdown = useCallback((nextVisibleMarkdown: string) => {
+    if (showReferencesRef.current) {
+      setDraftMarkdown(nextVisibleMarkdown);
+      return;
+    }
+    const currentSplit = splitManuscriptReferences(draftMarkdownRef.current);
+    setDraftMarkdown(
+      mergeManuscriptWithReferences(nextVisibleMarkdown, currentSplit.referencesMarkdown),
+    );
+  }, []);
 
   useEffect(() => {
     const controller = createDebouncedManuscriptAutosave({
@@ -269,6 +318,12 @@ export function useStudioDraftState({
   return {
     draftMarkdown,
     setDraftMarkdown,
+    showReferences,
+    setShowReferences,
+    toggleReferences,
+    manuscriptSplit,
+    visibleMarkdown,
+    handleChangeVisibleMarkdown,
     syncedRevision,
     autosaveStatus,
     isDirty,

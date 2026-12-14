@@ -7,6 +7,11 @@ import {
   deriveCleanTopicTitle,
 } from '../../src/council/protocol';
 import { stripModelDirectivesFromPrompt } from '../../src/council/intentRouter';
+import { sanitizeReportMarkdown } from '../../src/council/outputSanitizer';
+import {
+  applyCitedOnlyReferenceLedger,
+  stripTrailingReferenceLedger,
+} from './auditAndPolish';
 import {
   buildSubAgentRoster,
   parseSubAgentDirective,
@@ -346,21 +351,32 @@ export function buildMultiPartResearchPlan(
     const count = Math.min(maxParts, requestedPartsHint);
     const genericLenses = [
       'Empirical Baseline & Quantitative Landscape',
-      'Core Technical Mechanisms & Architectures',
+      'Core Technical Mechanisms & System Architectures',
+      'Comparative Performance Benchmarks & Methodological Critique',
       'Economic, Industrial & Supply-Chain Dynamics',
       'Policy, Regulatory & Geopolitical Constraints',
+      'Trade-Off Analysis & Engineering Bottlenecks',
       'Counter-Evidence, Failure Modes & Stress Scenarios',
       'Strategic Roadmap & 2026–2035 Outlook',
     ];
     partTopics = Array.from({ length: count }, (_, idx) =>
       `${title}: ${genericLenses[idx] ?? `Deep-Dive Dimension ${idx + 1}`}`,
     );
-  } else if (scopeTier === 'mega' || (scopeTier === 'long' && EXHAUSTIVE_PROMPT_PATTERN.test(cleanPrompt))) {
-    const count = scopeTier === 'mega' ? Math.min(maxParts, 4) : Math.min(maxParts, 3);
+  } else if (
+    researchMode === 'deep' ||
+    scopeTier === 'mega' ||
+    (scopeTier === 'long' && EXHAUSTIVE_PROMPT_PATTERN.test(cleanPrompt))
+  ) {
+    const targetCount = scopeTier === 'mega' ? 8 : 6;
+    const count = Math.min(maxParts, targetCount);
     const lenses = [
-      'Quantitative Baseline & Empirical Evidence',
-      'Technical Mechanisms, Models & Benchmarks',
-      'Structural Risks, Counter-Evidence & Limits',
+      'Quantitative Baseline & Empirical Landscape',
+      'Core Technical Mechanisms & System Architectures',
+      'Comparative Benchmarks & Methodological Critique',
+      'Economic, Industrial & Supply-Chain Dynamics',
+      'Trade-Off Analysis, Bottlenecks & Scaling Limits',
+      'Counter-Evidence, Failure Modes & Structural Risks',
+      'Policy, Regulatory & Geopolitical Constraints',
       'Strategic Outlook & Implementation Pathways',
     ];
     partTopics = lenses.slice(0, count).map((lens) => `${title} — ${lens}`);
@@ -376,9 +392,25 @@ export function buildMultiPartResearchPlan(
 
   const partBuckets = distributeRosterAcrossParts(roster, partTopics.length, partTopics);
   const wordsPerPartMin =
-    scopeTier === 'mega' ? 1400 : scopeTier === 'long' ? 1100 : scopeTier === 'standard' ? 900 : 600;
+    scopeTier === 'mega'
+      ? 1400
+      : researchMode === 'deep'
+        ? 1200
+        : scopeTier === 'long'
+          ? 1100
+          : scopeTier === 'standard'
+            ? 900
+            : 600;
   const wordsPerPartMax =
-    scopeTier === 'mega' ? 2600 : scopeTier === 'long' ? 2000 : scopeTier === 'standard' ? 1600 : 1100;
+    scopeTier === 'mega'
+      ? 2400
+      : researchMode === 'deep'
+        ? 2000
+        : scopeTier === 'long'
+          ? 2000
+          : scopeTier === 'standard'
+            ? 1600
+            : 1100;
 
   const parts: MultiPartPlanPart[] = partTopics.map((topic, idx) => {
     const partNumber = idx + 1;
@@ -463,22 +495,6 @@ function remapLocalCitations(text: string, localToGlobal: Map<string, string>): 
   });
 }
 
-function formatReferenceLedgerLines(evidence: EvidenceRecord[]): string {
-  return evidence
-    .map((ev) => {
-      const authors = ev.authors?.length ? `${ev.authors.slice(0, 3).join(', ')}` : '';
-      const year = ev.publicationYear
-        ? ` (${ev.publicationYear})`
-        : ev.publishedDate
-          ? ` (${ev.publishedDate})`
-          : '';
-      const doiStr = ev.doi ? ` · DOI: https://doi.org/${ev.doi}` : '';
-      const venueStr = ev.venue ? ` · *${ev.venue}*` : '';
-      return `- [${ev.id}] ${authors ? `${authors}${year} — ` : ''}"${ev.title}"${venueStr}${doiStr} — ${ev.url}`;
-    })
-    .join('\n');
-}
-
 function buildDefaultPartMarkdown(
   part: MultiPartPlanPart,
   outputs: PartSubAgentOutput[],
@@ -542,7 +558,6 @@ export function mergeTargetedResearchIntoManuscript(
 
   let nextEvNum = getMaxEvidenceNumber(baseEvidence, existingMd) + 1;
   const localToGlobal = new Map<string, string>();
-  const addedEvidence: EvidenceRecord[] = [];
   const addedEvidenceIds: string[] = [];
 
   for (const incoming of params.newEvidence) {
@@ -558,11 +573,12 @@ export function mergeTargetedResearchIntoManuscript(
     localToGlobal.set(incoming.id, newId);
     if (normUrl) existingByUrl.set(normUrl, assigned);
     baseEvidence.push(assigned);
-    addedEvidence.push(assigned);
     addedEvidenceIds.push(newId);
   }
 
-  const remappedSectionBody = remapLocalCitations(params.newPartMarkdown.trim(), localToGlobal);
+  const remappedSectionBody = sanitizeReportMarkdown(
+    remapLocalCitations(params.newPartMarkdown.trim(), localToGlobal),
+  );
   const headingMatch = remappedSectionBody.match(/^##\s+.+$/m);
   const appendedSectionHeading = headingMatch
     ? headingMatch[0].trim()
@@ -572,10 +588,8 @@ export function mergeTargetedResearchIntoManuscript(
     : `${appendedSectionHeading}\n\n${remappedSectionBody}`;
 
   if (!existingMd) {
-    const ledger = formatReferenceLedgerLines(baseEvidence);
-    const full = ledger
-      ? `# ${params.newPartTitle}\n\n${formattedNewSection}\n\n## Grounded Reference Ledger\n\n${ledger}`
-      : `# ${params.newPartTitle}\n\n${formattedNewSection}`;
+    const combined = `# ${params.newPartTitle}\n\n${formattedNewSection}`;
+    const full = sanitizeReportMarkdown(applyCitedOnlyReferenceLedger(combined, baseEvidence));
     return {
       manuscript: full.trim(),
       evidence: baseEvidence,
@@ -584,28 +598,11 @@ export function mergeTargetedResearchIntoManuscript(
     };
   }
 
-  const ledgerRegex = /^##\s+(?:Grounded\s+)?Reference(?:s|\s+Ledger)\b.*$/im;
-  const ledgerMatch = ledgerRegex.exec(existingMd);
-  const addedLedgerLines = formatReferenceLedgerLines(addedEvidence);
-
-  let mergedManuscript: string;
-  if (ledgerMatch && typeof ledgerMatch.index === 'number') {
-    const beforeLedger = existingMd.slice(0, ledgerMatch.index).trimEnd();
-    const ledgerSection = existingMd.slice(ledgerMatch.index).trimEnd();
-    mergedManuscript = [
-      beforeLedger,
-      '',
-      formattedNewSection,
-      '',
-      addedLedgerLines ? `${ledgerSection}\n${addedLedgerLines}` : ledgerSection,
-    ].join('\n');
-  } else {
-    const parts = [existingMd, '', formattedNewSection];
-    if (addedLedgerLines) {
-      parts.push('', '## Grounded Reference Ledger', '', addedLedgerLines);
-    }
-    mergedManuscript = parts.join('\n');
-  }
+  const existingBody = stripTrailingReferenceLedger(existingMd);
+  const combinedBody = `${existingBody}\n\n${formattedNewSection}`.trim();
+  const mergedManuscript = sanitizeReportMarkdown(
+    applyCitedOnlyReferenceLedger(combinedBody, baseEvidence),
+  );
 
   return {
     manuscript: mergedManuscript.trim(),
@@ -777,6 +774,7 @@ export async function executeMultiPartResearch(
     } else {
       draftedMarkdown = buildDefaultPartMarkdown(part, partOutputs, partEvidence, localToGlobal);
     }
+    draftedMarkdown = sanitizeReportMarkdown(draftedMarkdown);
 
     const summaryBullets = partOutputs
       .flatMap((o) => o.findings)
@@ -848,8 +846,10 @@ export async function executeMultiPartResearch(
           allEvidence,
           signal: signal ?? new AbortController().signal,
         });
-        executiveMarkdown = execRes.executiveMarkdown.trim();
-        closingMarkdown = execRes.closingMarkdown?.trim() ?? '';
+        executiveMarkdown = sanitizeReportMarkdown(execRes.executiveMarkdown.trim());
+        closingMarkdown = sanitizeReportMarkdown(
+          stripTrailingReferenceLedger(execRes.closingMarkdown?.trim() ?? ''),
+        );
       } catch {}
     }
 
@@ -874,14 +874,13 @@ export async function executeMultiPartResearch(
       ].join('\n');
     }
 
-    const stitchedParts = completedParts.map((p) => p.draftedMarkdown).join('\n\n---\n\n');
-    const ledgerLines = formatReferenceLedgerLines(allEvidence);
+    const stitchedParts = completedParts
+      .map((p) => sanitizeReportMarkdown(stripTrailingReferenceLedger(p.draftedMarkdown)))
+      .join('\n\n---\n\n');
     const segments = [executiveMarkdown, stitchedParts];
     if (closingMarkdown) segments.push(closingMarkdown);
-    if (ledgerLines && !/##\s+Grounded Reference Ledger/i.test(closingMarkdown)) {
-      segments.push(`## Grounded Reference Ledger\n\n${ledgerLines}`);
-    }
-    manuscript = segments.filter(Boolean).join('\n\n').trim();
+    const stitchedBody = segments.filter(Boolean).join('\n\n').trim();
+    manuscript = sanitizeReportMarkdown(applyCitedOnlyReferenceLedger(stitchedBody, allEvidence));
   }
 
   const finalRollingContext = compactRollingContext(rollingEntries, rollingContextMaxChars);

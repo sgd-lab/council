@@ -10,7 +10,9 @@ import { EvidenceRegistryContext } from './EvidenceCitationExtension';
 import { SiteLogo } from './SiteLogo';
 
 function CouncilVisualNodeView({ node, updateAttributes }: NodeViewProps) {
-  const rawSpec = String(node.attrs?.spec ?? '');
+  const rawSpec = String(node.attrs?.spec ?? '')
+    .trim()
+    .replace(/^council-visual\s*:?\s*/i, '');
 
   return (
     <NodeViewWrapper

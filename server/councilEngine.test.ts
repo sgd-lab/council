@@ -11,10 +11,13 @@ import {
   polishAndVerifyReportMarkdown,
   removeCouncilSession,
   renameCouncilSession,
+  resolveCatalogModel,
   runAdversarialCitationAudit,
+  sanitizeSessionOutputs,
   splitReportIntoAuditChunks,
   stopChatResearch,
   updateCouncilBudgetCap,
+  updateReportMarkdown,
   type ChatMessageWithRoutingMeta,
 } from './councilEngine';
 import { getCouncilDir, scheduleCouncilSessionSave } from './workspaceStore';
@@ -635,4 +638,50 @@ test('continueChatResearch routes targeted topic append and explicit multi-topic
     removeCouncilSession(session.id);
   }
 });
+
+test('resolveCatalogModel honors subq:subq-savant-latest and upgrades non-chat subq:subq-snap-1.3', () => {
+  assert.equal(resolveCatalogModel('subq:subq-savant-latest', 'gemini-3-flash-preview'), 'subq:subq-savant-latest');
+  assert.equal(resolveCatalogModel('subq:subq-snap-1.3', 'gemini-3-flash-preview'), 'subq:subq-savant-latest');
+  assert.equal(resolveCatalogModel(undefined, 'subq:subq-snap-1.3'), 'subq:subq-savant-latest');
+});
+
+test('sanitizeSessionOutputs and updateReportMarkdown strip tool-call leaks and normalize unfenced visuals before persisting', () => {
+  const session = createCouncilSession({
+    title: 'Anti-Leak Sanitization Test',
+    researchBrief: 'Verify server-side sanitization strips tool calls and normalizes visuals.',
+    model: 'subq:subq-savant-latest',
+    autoRun: false,
+    skipPresetWorkers: true,
+  });
+
+  try {
+    assert.equal(session.defaultModel, 'subq:subq-savant-latest');
+    session.chat.push({
+      id: 'msg-leak-test',
+      role: 'assistant',
+      text: '<think>hidden</think>\n<tool_call>{"tool":"research_search","arguments":{"q":"battery"}}</tool_call>\nClean answer for user.',
+      timestamp: new Date().toISOString(),
+      stage: 'done',
+    });
+
+    updateReportMarkdown(
+      session,
+      [
+        '# Clean Report',
+        '',
+        '<tool_call>{"tool":"write_section","arguments":{}}</tool_call>',
+        'council-visual {"kind":"echarts","title":"Cost","option":{"xAxis":{"type":"category","data":["2026"]},"yAxis":{"type":"value"},"series":[{"type":"bar","data":[99]}]}}',
+      ].join('\n'),
+    );
+    sanitizeSessionOutputs(session);
+
+    const assistantMsg = session.chat.find((m) => m.id === 'msg-leak-test');
+    assert.equal(assistantMsg?.text, 'Clean answer for user.');
+    assert.equal(session.report.markdown.includes('<tool_call>'), false);
+    assert.ok(session.report.markdown.includes('```council-visual\n'));
+  } finally {
+    removeCouncilSession(session.id);
+  }
+});
+
 

@@ -357,5 +357,86 @@ describe('scholarlyExport (Method 3: BibTeX, LaTeX, CSV & Extraction Matrix)', (
     assert.ok(html.includes('council-audit-manifest'));
     assert.ok(html.includes('Partially Supported'));
     assert.ok(html.includes(manifest.reportSha256.slice(0, 16)));
+    assert.ok(html.includes('<section class="references">'));
+  });
+
+  it('omits trailing references and generated bibliography blocks across LaTeX, Typst, and HTML when includeReferences is false', () => {
+    const session = {
+      id: 'council-no-refs-test',
+      title: 'Clean Export Study',
+      defaultModel: 'gemini-4-neon',
+      evidence: SAMPLE_EVIDENCE,
+      citations: [
+        {
+          id: 'chk-1',
+          sectionSlug: 'findings',
+          claimText: 'Sulfide electrolytes reach 12 mS/cm ionic conductivity.',
+          evidenceId: 'ev-1',
+          verdict: 'verified' as const,
+          auditor: 'auditor-1',
+          auditorNote: 'Verified against primary snippet.',
+          checkedAt: '2026-12-06T12:00:00Z',
+        },
+      ],
+      report: {
+        title: 'Clean Export Study',
+        revision: 2,
+        updatedAt: '2026-12-06T12:05:00Z',
+        wordCount: 90,
+        markdown: [
+          '# Clean Export Study',
+          '',
+          '## 01. Findings',
+          'Sulfide electrolytes reach 12 mS/cm [ev-1].',
+          '',
+          '| Material | Conductivity |',
+          '| --- | --- |',
+          '| Sulfide | 12 mS/cm |',
+          '',
+          '```council-visual',
+          '{"kind":"echarts","title":"Conductivity Chart","tabularData":{"columns":["Material","mS/cm"],"rows":[["Sulfide",12]]}}',
+          '```',
+          '',
+          '---',
+          '',
+          '## References',
+          '',
+          '1. Wu, J., Liu, S., & Han, F. (2020). Lithium/Sulfide All-Solid-State Batteries.',
+          '2. Brill, A. (2024). Neural Scaling Laws Rooted in the Data Distribution.',
+        ].join('\n'),
+      },
+    };
+
+    const texWithoutRefs = exportReportToLaTeX(session, 'apa', { includeReferences: false });
+    assert.ok(texWithoutRefs.includes('\\section{Findings}'));
+    assert.ok(texWithoutRefs.includes('\\begin{tabular}'));
+    assert.ok(texWithoutRefs.includes('\\begin{figure}[htbp]'));
+    assert.ok(!texWithoutRefs.includes('\\begin{thebibliography}'));
+    assert.ok(!texWithoutRefs.includes('\\bibliography{references}'));
+    assert.ok(!texWithoutRefs.includes('\\section{References}'));
+
+    const texWithRefs = exportReportToLaTeX(session, 'apa', { includeReferences: true });
+    assert.ok(texWithRefs.includes('\\begin{thebibliography}'));
+    assert.ok(texWithRefs.includes('\\bibitem{wu2020'));
+
+    const typstWithoutRefs = exportReportToTypst(session, 'ieee', { includeReferences: false });
+    assert.ok(typstWithoutRefs.includes('= Findings'));
+    assert.ok(typstWithoutRefs.includes('#table('));
+    assert.ok(typstWithoutRefs.includes('#figure('));
+    assert.ok(!typstWithoutRefs.includes('#heading(numbering: none)[References]'));
+    assert.ok(!typstWithoutRefs.includes('Lithium/Sulfide All-Solid-State Batteries'));
+
+    const typstWithRefs = exportReportToTypst(session, 'ieee', { includeReferences: true });
+    assert.ok(typstWithRefs.includes('#heading(numbering: none)[References]'));
+    assert.ok(typstWithRefs.includes('Lithium/Sulfide All-Solid-State Batteries'));
+
+    const htmlWithoutRefs = exportAuditProofBundleHtml(session, 'apa', { includeReferences: false });
+    assert.ok(htmlWithoutRefs.includes('Claim-to-Quote Verification Ledger'));
+    assert.ok(!htmlWithoutRefs.includes('<section class="references">'));
+    assert.ok(!htmlWithoutRefs.includes('Reference Ledger (APA)'));
+
+    const htmlWithRefs = exportAuditProofBundleHtml(session, 'apa', { includeReferences: true });
+    assert.ok(htmlWithRefs.includes('<section class="references">'));
+    assert.ok(htmlWithRefs.includes('Reference Ledger (APA)'));
   });
 });

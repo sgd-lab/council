@@ -3,10 +3,12 @@ import { getCouncilSession } from '../councilEngine';
 import { exportReportToDocxBuffer } from '../docxExporter';
 import {
   exportEvidenceToRIS,
+  formatInlineCitationsInMarkdown,
   formatReportMarkdownWithCsl,
   normalizeCslStyle,
   serializeEvidenceToCslJson,
 } from '../../src/council/cslFormatter';
+import { stripManuscriptReferences } from '../../src/council/referenceVisibility';
 import {
   buildAuditManifest,
   exportAuditProofBundleHtml,
@@ -32,19 +34,51 @@ function safeFileSlug(raw: string): string {
   );
 }
 
+function parseIncludeReferencesParam(value: unknown, defaultValue = true): boolean {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === 'false' || normalized === '0' || normalized === 'no' || normalized === 'off') {
+      return false;
+    }
+    if (normalized === 'true' || normalized === '1' || normalized === 'yes' || normalized === 'on') {
+      return true;
+    }
+  }
+  return defaultValue;
+}
+
 export function createExportRouter(): Router {
   const router = Router();
 
-  // Native Word .docx export with CSL citation formatting
-  router.get('/api/councils/:id/export/docx', async (req: Request, res: Response) => {
+  const handleDocxExport = async (req: Request, res: Response) => {
     try {
       const session = getCouncilSession(req.params.id);
       if (!session) {
         res.status(404).json({ error: 'Council session not found' });
         return;
       }
-      const style = normalizeCslStyle(req.query.style, 'apa');
-      const buffer = await exportReportToDocxBuffer(session, style);
+      const body = (req.body ?? {}) as {
+        style?: unknown;
+        includeReferences?: unknown;
+        markdown?: unknown;
+      };
+      const style = normalizeCslStyle(body.style ?? req.query.style, 'apa');
+      const includeReferences = parseIncludeReferencesParam(
+        body.includeReferences ?? req.query.includeReferences,
+        true,
+      );
+      const exportSession =
+        typeof body.markdown === 'string'
+          ? {
+              ...session,
+              report: {
+                ...session.report,
+                markdown: body.markdown,
+              },
+            }
+          : session;
+      const buffer = await exportReportToDocxBuffer(exportSession, style, { includeReferences });
       const slug = safeFileSlug(session.report?.title || session.title || session.id);
       res.setHeader(
         'Content-Type',
@@ -57,9 +91,11 @@ export function createExportRouter(): Router {
         error: err instanceof Error ? err.message : 'Failed to generate DOCX export',
       });
     }
-  });
+  };
 
-  // Typst (.typ) publication manuscript export
+  router.get('/api/councils/:id/export/docx', handleDocxExport);
+  router.post('/api/councils/:id/export/docx', handleDocxExport);
+
   router.get('/api/councils/:id/export/typst', (req: Request, res: Response) => {
     try {
       const session = getCouncilSession(req.params.id);
@@ -68,7 +104,8 @@ export function createExportRouter(): Router {
         return;
       }
       const style = normalizeCslStyle(req.query.style, 'ieee');
-      const typst = exportReportToTypst(session, style);
+      const includeReferences = parseIncludeReferencesParam(req.query.includeReferences, true);
+      const typst = exportReportToTypst(session, style, { includeReferences });
       const slug = safeFileSlug(session.report?.title || session.title || session.id);
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="${slug}-${style}.typ"`);
@@ -80,7 +117,6 @@ export function createExportRouter(): Router {
     }
   });
 
-  // Standard RIS reference library export (EndNote / Zotero / Mendeley)
   router.get('/api/councils/:id/export/ris', (req: Request, res: Response) => {
     try {
       const session = getCouncilSession(req.params.id);
@@ -100,7 +136,6 @@ export function createExportRouter(): Router {
     }
   });
 
-  // CSL-JSON v1.0 reference library export
   router.get('/api/councils/:id/export/csl-json', (req: Request, res: Response) => {
     try {
       const session = getCouncilSession(req.params.id);
@@ -120,7 +155,6 @@ export function createExportRouter(): Router {
     }
   });
 
-  // Verifiable Research Dossier (Audit Proof Bundle HTML or audit.json)
   router.get('/api/councils/:id/export/proof-bundle', (req: Request, res: Response) => {
     try {
       const session = getCouncilSession(req.params.id);
@@ -130,6 +164,7 @@ export function createExportRouter(): Router {
       }
       const format = String(req.query.format ?? 'html').trim().toLowerCase();
       const style = normalizeCslStyle(req.query.style, 'apa');
+      const includeReferences = parseIncludeReferencesParam(req.query.includeReferences, true);
       const slug = safeFileSlug(session.report?.title || session.title || session.id);
 
       if (format === 'json') {
@@ -140,7 +175,7 @@ export function createExportRouter(): Router {
         return;
       }
 
-      const html = exportAuditProofBundleHtml(session, style);
+      const html = exportAuditProofBundleHtml(session, style, { includeReferences });
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="${slug}-proof-bundle.html"`);
       res.send(html);
@@ -151,7 +186,6 @@ export function createExportRouter(): Router {
     }
   });
 
-  // CSL-formatted Markdown, LaTeX, or BibTeX export
   router.get('/api/councils/:id/export/formatted', (req: Request, res: Response) => {
     try {
       const session = getCouncilSession(req.params.id);
@@ -161,10 +195,11 @@ export function createExportRouter(): Router {
       }
       const format = String(req.query.format ?? 'md').trim().toLowerCase();
       const style = normalizeCslStyle(req.query.style, 'apa');
+      const includeReferences = parseIncludeReferencesParam(req.query.includeReferences, true);
       const slug = safeFileSlug(session.report?.title || session.title || session.id);
 
       if (format === 'tex' || format === 'latex') {
-        const tex = exportReportToLaTeX(session, style);
+        const tex = exportReportToLaTeX(session, style, { includeReferences });
         res.setHeader('Content-Type', 'application/x-tex; charset=utf-8');
         res.setHeader('Content-Disposition', `attachment; filename="${slug}-${style}.tex"`);
         res.send(tex);
@@ -182,11 +217,10 @@ export function createExportRouter(): Router {
         return;
       }
 
-      const { markdown } = formatReportMarkdownWithCsl(
-        session.report?.markdown || '',
-        session.evidence ?? [],
-        style,
-      );
+      const bodyOnly = stripManuscriptReferences(session.report?.markdown || '');
+      const markdown = includeReferences
+        ? formatReportMarkdownWithCsl(bodyOnly, session.evidence ?? [], style).markdown
+        : `${formatInlineCitationsInMarkdown(bodyOnly, session.evidence ?? [], style).markdown}\n`;
       res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="${slug}-${style}.md"`);
       res.send(markdown);

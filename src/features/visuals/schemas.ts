@@ -305,20 +305,177 @@ export interface VisualParseResult {
   issues?: string[];
 }
 
+function escapeUnescapedControlCharsInJsonStrings(raw: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+      } else if (ch === '\\') {
+        out += ch;
+        escaped = true;
+      } else if (ch === '"') {
+        out += ch;
+        inString = false;
+      } else if (ch === '\n') {
+        out += '\\n';
+      } else if (ch === '\r') {
+        if (raw[i + 1] !== '\n') {
+          out += '\\n';
+        }
+      } else if (ch === '\t') {
+        out += '\\t';
+      } else {
+        out += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+    }
+    out += ch;
+  }
+
+  return out;
+}
+
+export function cleanRawVisualJsonText(rawText: string): string {
+  let cleaned = rawText
+    .replace(/^\uFEFF/, '')
+    .replace(/^```(?:json|council-visual|echarts|reactflow|markmap)?\s*\n?/i, '')
+    .replace(/\n?```\s*$/i, '')
+    .trim();
+
+  cleaned = cleaned.replace(/^council-visual\s*:?\s*/i, '').trim();
+  cleaned = cleaned.replace(/[\u201C\u201D]/g, '"').replace(/[\u2018\u2019]/g, "'");
+  cleaned = escapeUnescapedControlCharsInJsonStrings(cleaned);
+  cleaned = cleaned.replace(/,\s*([}\]])/g, '$1');
+
+  return cleaned.trim();
+}
+
+function normalizeEChartsDashValue(rawDash: unknown): 'dashed' | 'dotted' | 'solid' | null {
+  if (rawDash === true) return 'dashed';
+  if (rawDash === false) return 'solid';
+  if (typeof rawDash !== 'string') return null;
+  const normalized = rawDash.trim().toLowerCase();
+  if (normalized === 'dash' || normalized === 'dashed' || normalized === 'longdash') {
+    return 'dashed';
+  }
+  if (normalized === 'dot' || normalized === 'dotted') {
+    return 'dotted';
+  }
+  if (normalized === 'solid' || normalized === 'none') {
+    return 'solid';
+  }
+  return null;
+}
+
+function normalizeEChartsSeriesItem(item: unknown): unknown {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+  const seriesObj: Record<string, unknown> = { ...(item as Record<string, unknown>) };
+
+  if ('dash' in seriesObj) {
+    const lineType = normalizeEChartsDashValue(seriesObj.dash);
+    delete seriesObj.dash;
+    if (lineType) {
+      const existingLineStyle =
+        seriesObj.lineStyle &&
+        typeof seriesObj.lineStyle === 'object' &&
+        !Array.isArray(seriesObj.lineStyle)
+          ? (seriesObj.lineStyle as Record<string, unknown>)
+          : {};
+      seriesObj.lineStyle = {
+        ...existingLineStyle,
+        type: existingLineStyle.type ?? lineType,
+      };
+    }
+  }
+
+  return seriesObj;
+}
+
+export function normalizeEChartsOptionQuirks(
+  option: Record<string, unknown>,
+): Record<string, unknown> {
+  const nextOption: Record<string, unknown> = { ...option };
+
+  if (Array.isArray(nextOption.series)) {
+    nextOption.series = nextOption.series.map(normalizeEChartsSeriesItem);
+  } else if (nextOption.series && typeof nextOption.series === 'object') {
+    nextOption.series = normalizeEChartsSeriesItem(nextOption.series);
+  }
+
+  return nextOption;
+}
+
+const ECHARTS_TOP_LEVEL_OPTION_KEYS = [
+  'series',
+  'xAxis',
+  'yAxis',
+  'legend',
+  'tooltip',
+  'grid',
+  'radar',
+  'dataset',
+  'color',
+  'visualMap',
+  'polar',
+  'angleAxis',
+  'radiusAxis',
+];
+
+export function normalizeVisualSpecObject(rawObj: unknown): unknown {
+  if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) return rawObj;
+  const obj: Record<string, unknown> = { ...(rawObj as Record<string, unknown>) };
+
+  if (obj.kind === 'echarts') {
+    if ((!obj.option || typeof obj.option !== 'object' || Array.isArray(obj.option)) && obj.series) {
+      const liftedOption: Record<string, unknown> = {};
+      for (const key of ECHARTS_TOP_LEVEL_OPTION_KEYS) {
+        if (key in obj) {
+          liftedOption[key] = obj[key];
+          delete obj[key];
+        }
+      }
+      obj.option = liftedOption;
+    }
+
+    if (obj.option && typeof obj.option === 'object' && !Array.isArray(obj.option)) {
+      obj.option = normalizeEChartsOptionQuirks(obj.option as Record<string, unknown>);
+    }
+  }
+
+  return obj;
+}
+
 export function parseVisualArtifactSpec(input: string | unknown): VisualParseResult {
   let rawObj: unknown = input;
   if (typeof input === 'string') {
     try {
       rawObj = JSON.parse(input);
-    } catch (err) {
-      return {
-        spec: null,
-        error: `Invalid JSON: ${err instanceof Error ? err.message : 'parse error'}`,
-      };
+    } catch {
+      const cleaned = cleanRawVisualJsonText(input);
+      try {
+        rawObj = JSON.parse(cleaned);
+      } catch (err) {
+        return {
+          spec: null,
+          error: `Invalid JSON: ${err instanceof Error ? err.message : 'parse error'}`,
+        };
+      }
     }
   }
 
-  const parsed = VisualArtifactSpecSchema.safeParse(rawObj);
+  const normalizedObj = normalizeVisualSpecObject(rawObj);
+  const parsed = VisualArtifactSpecSchema.safeParse(normalizedObj);
   if (!parsed.success) {
     const issues = parsed.error.issues.map(
       (issue) => `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}`,
@@ -334,11 +491,7 @@ export function parseVisualArtifactSpec(input: string | unknown): VisualParseRes
 }
 
 export function repairVisualSpecLocally(rawText: string): string | null {
-  const stripped = rawText
-    .replace(/^```(?:json|council-visual)?\s*\n?/i, '')
-    .replace(/\n?```\s*$/i, '')
-    .replace(/,\s*([}\]])/g, '$1')
-    .trim();
+  const stripped = cleanRawVisualJsonText(rawText);
 
   let parsed: unknown;
   try {
@@ -355,6 +508,10 @@ export function repairVisualSpecLocally(rawText: string): string | null {
     if (VISUAL_KINDS.includes(alias as VisualKind)) {
       obj.kind = alias;
     }
+  }
+
+  if (!obj.sourceIds && obj.sources) {
+    obj.sourceIds = obj.sources;
   }
 
   if (obj.kind === 'reactflow' && Array.isArray(obj.edges)) {

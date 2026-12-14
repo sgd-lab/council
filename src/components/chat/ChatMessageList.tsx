@@ -19,6 +19,7 @@ import {
 import type { ChatMessage, CouncilSession } from '../../council/types';
 import { RESEARCH_MODE_PROFILES } from '../../council/researchMode';
 import { formatEffortLabel } from '../../council/reasoningSupport';
+import { sanitizeChatOutput } from '../../council/outputSanitizer';
 import type { ManuscriptActionMode } from '../../council/manuscriptPatch';
 import { COUNCIL_MOTION } from '../../design/motion';
 import { renderInlineChatProse, STARTER_PROMPTS } from './chatHelpers';
@@ -164,6 +165,12 @@ export const ChatMessageList = memo(function ChatMessageList({
                 msg.stage === 'researching' ||
                 msg.stage === 'synthesizing' ||
                 msg.stage === 'auditing';
+              const isErrorMsg = msg.stage === 'error';
+              const isFailedUpdate =
+                isErrorMsg ||
+                (msg.routingMeta?.intent === 'report_edit' && !msg.routingMeta.updatedReport);
+              const assistantText =
+                msg.role === 'assistant' ? sanitizeChatOutput(msg.text) : msg.text;
 
               return (
                 <motion.div
@@ -308,11 +315,14 @@ export const ChatMessageList = memo(function ChatMessageList({
                               : 'text-ink-secondary'
                         }`}
                       >
-                        {msg.text.split('\n\n').map((para, idx) => (
-                          <p key={idx} className="whitespace-pre-wrap">
-                            {renderInlineChatProse(para)}
-                          </p>
-                        ))}
+                        {assistantText
+                          .split('\n\n')
+                          .filter((para) => para.trim().length > 0)
+                          .map((para, idx) => (
+                            <p key={idx} className="whitespace-pre-wrap">
+                              {renderInlineChatProse(para)}
+                            </p>
+                          ))}
                       </div>
 
                       {isMsgRunning && (
@@ -454,18 +464,24 @@ export const ChatMessageList = memo(function ChatMessageList({
                           {msg.routingMeta && (
                             <span
                               data-testid={`chat-intent-badge-${msg.routingMeta.intent}`}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-desk border border-hairline font-mono text-[10px] text-ink-secondary"
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-mono text-[10px] ${
+                                isFailedUpdate
+                                  ? 'bg-signal-error/10 border-signal-error/30 text-signal-error'
+                                  : 'bg-desk border-hairline text-ink-secondary'
+                              }`}
                             >
-                              {msg.routingMeta.intent === 'chat_qa'
-                                ? 'Chat Reply'
-                                : msg.routingMeta.intent === 'report_edit'
-                                  ? 'Report Updated'
-                                  : msg.routingMeta.intent === 'targeted_research_append'
-                                    ? `Targeted Research${msg.routingMeta.subAgentsUsed > 0 ? ` · ${msg.routingMeta.subAgentsUsed} agents` : ''}`
-                                    : `Deep Research${msg.routingMeta.partsCompleted > 1 ? ` · ${msg.routingMeta.partsCompleted} parts` : ''}${msg.routingMeta.subAgentsUsed > 0 ? ` · ${msg.routingMeta.subAgentsUsed} agents` : ''}`}
+                              {isFailedUpdate
+                                ? 'Update Failed'
+                                : msg.routingMeta.intent === 'chat_qa'
+                                  ? 'Chat Reply'
+                                  : msg.routingMeta.intent === 'report_edit'
+                                    ? 'Report Updated'
+                                    : msg.routingMeta.intent === 'targeted_research_append'
+                                      ? `Targeted Research${msg.routingMeta.subAgentsUsed > 0 ? ` · ${msg.routingMeta.subAgentsUsed} agents` : ''}`
+                                      : `Deep Research${msg.routingMeta.partsCompleted > 1 ? ` · ${msg.routingMeta.partsCompleted} parts` : ''}${msg.routingMeta.subAgentsUsed > 0 ? ` · ${msg.routingMeta.subAgentsUsed} agents` : ''}`}
                             </span>
                           )}
-                          {msg.reportUpdated && (
+                          {msg.reportUpdated && !isFailedUpdate && (
                             <>
                               <button
                                 type="button"
@@ -519,7 +535,7 @@ export const ChatMessageList = memo(function ChatMessageList({
                             )}
                           </button>
 
-                          {!isMsgRunning && msg.text.trim().length > 0 && canInsertIntoManuscript && (
+                          {!isMsgRunning && !isErrorMsg && assistantText.trim().length > 0 && canInsertIntoManuscript && (
                             <button
                               type="button"
                               onClick={() => onManuscriptAction(msg, msgIdx, 'insert')}
@@ -533,7 +549,7 @@ export const ChatMessageList = memo(function ChatMessageList({
                             </button>
                           )}
 
-                          {!isMsgRunning && msg.text.trim().length > 0 && canProposeManuscriptPatch && (
+                          {!isMsgRunning && !isErrorMsg && assistantText.trim().length > 0 && canProposeManuscriptPatch && (
                             <button
                               type="button"
                               onClick={() => onManuscriptAction(msg, msgIdx, 'patch')}
@@ -547,7 +563,7 @@ export const ChatMessageList = memo(function ChatMessageList({
                             </button>
                           )}
 
-                          {!isMsgRunning && msg.text.trim().length > 0 && (
+                          {!isMsgRunning && assistantText.trim().length > 0 && (
                             <button
                               type="button"
                               onClick={() => onQuoteMessage(msg)}

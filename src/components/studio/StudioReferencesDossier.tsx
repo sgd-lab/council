@@ -4,6 +4,9 @@ import {
   ArrowUpRight,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  EyeOff,
   Info,
 } from 'lucide-react';
 import type { CitationVerdict, EvidenceRecord } from '../../council/types';
@@ -24,6 +27,10 @@ interface StudioReferencesDossierProps {
   expandedRefSnippets: Record<string, boolean>;
   onToggleRefSnippet: (evId: string) => void;
   onInspectEvidence: (evId: string) => void;
+  showReferences: boolean;
+  onToggleReferences: () => void;
+  referencesCount?: number;
+  hideOnPrint?: boolean;
 }
 
 export function StudioReferencesDossier({
@@ -35,21 +42,66 @@ export function StudioReferencesDossier({
   expandedRefSnippets,
   onToggleRefSnippet,
   onInspectEvidence,
+  showReferences,
+  onToggleReferences,
+  referencesCount,
+  hideOnPrint = false,
 }: StudioReferencesDossierProps) {
+  const displayCount = referencesCount ?? citedEvidence.length;
+
+  if (!showReferences) {
+    return (
+      <section
+        id="report-references-dossier"
+        data-testid="report-references-dossier"
+        aria-label="Hidden references summary"
+        className={`mt-10 pt-5 border-t border-hairline${hideOnPrint ? ' print-hide' : ''}`}
+      >
+        <button
+          type="button"
+          onClick={onToggleReferences}
+          aria-expanded={false}
+          data-testid="dossier-toggle-references-btn"
+          className="w-full flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-hairline bg-desk hover:bg-recessed text-left transition-colors"
+        >
+          <span className="inline-flex items-center gap-2 text-[12.5px] font-medium text-ink-secondary">
+            <EyeOff className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+            <span>
+              References hidden ({displayCount}) — <span className="text-accent font-semibold">Show</span>
+            </span>
+          </span>
+          <ChevronDown className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
+        </button>
+      </section>
+    );
+  }
+
   return (
     <section
       id="report-references-dossier"
       data-testid="report-references-dossier"
       aria-labelledby="cited-sources-ledger-heading"
-      className="mt-12 pt-7 border-t border-hairline"
+      className={`mt-12 pt-7 border-t border-hairline${hideOnPrint ? ' print-hide' : ''}`}
     >
-      <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
-        <h2
-          id="cited-sources-ledger-heading"
-          className="font-editorial text-[17px] font-semibold text-ink"
-        >
-          References &amp; Grounded Sources
-        </h2>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+        <div className="flex items-center gap-2.5">
+          <h2
+            id="cited-sources-ledger-heading"
+            className="font-editorial text-[17px] font-semibold text-ink"
+          >
+            References &amp; Grounded Sources
+          </h2>
+          <button
+            type="button"
+            onClick={onToggleReferences}
+            aria-expanded={true}
+            data-testid="dossier-toggle-references-btn"
+            className="print-hide inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-hairline bg-desk hover:bg-recessed text-[11px] font-mono text-ink-secondary hover:text-ink transition-colors"
+          >
+            <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Hide</span>
+          </button>
+        </div>
         <span className="text-[11.5px] font-mono tabular-nums text-ink-muted">
           {citedEvidence.length} grounded source{citedEvidence.length === 1 ? '' : 's'}
           {totalCitations > 0 && (

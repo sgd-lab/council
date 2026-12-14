@@ -6,6 +6,8 @@ import type {
 } from './types';
 import type { ResearchMode } from './researchMode';
 import {
+  cleanRawVisualJsonText,
+  normalizeVisualSpecObject,
   parseCouncilFigureSpec,
   parseVisualArtifactSpec,
   upgradeLegacyVisualBlock,
@@ -14,6 +16,7 @@ import {
   type VisualArtifactSpec,
   type VisualKind,
 } from '../features/visuals/schemas';
+import { normalizeLeakedVisualBlocks } from './outputSanitizer';
 import { normalizeSourceIds } from './visualPrimitives';
 
 export interface VisualBlueprint {
@@ -361,12 +364,7 @@ export function repairAndNormalizeVisualSpec(
     return enrichVisualSpec(direct.spec, validEvidenceIds, false, provenanceContext);
   }
 
-  const stripped = rawBody
-    .replace(/^```(?:json|council-visual)?\s*\n?/i, '')
-    .replace(/\n?```\s*$/i, '')
-    .replace(/[\u201C\u201D]/g, '"')
-    .replace(/,\s*([}\]])/g, '$1')
-    .trim();
+  const stripped = cleanRawVisualJsonText(rawBody);
 
   let parsedObj: unknown;
   try {
@@ -383,7 +381,7 @@ export function repairAndNormalizeVisualSpec(
     return { spec: null, repaired: false, error: 'Visual spec must be a JSON object' };
   }
 
-  const obj: Record<string, unknown> = { ...(parsedObj as Record<string, unknown>) };
+  let obj: Record<string, unknown> = { ...(parsedObj as Record<string, unknown>) };
 
   if (!obj.kind) {
     const alias = String(obj.engine ?? obj.type ?? '').toLowerCase().trim();
@@ -401,6 +399,8 @@ export function repairAndNormalizeVisualSpec(
   if (!obj.sourceIds && obj.sources) {
     obj.sourceIds = obj.sources;
   }
+
+  obj = normalizeVisualSpecObject(obj) as Record<string, unknown>;
 
   if (obj.kind === 'reactflow') {
     if (Array.isArray(obj.nodes)) {
@@ -556,6 +556,7 @@ export function sanitizeVisualBlocksInMarkdown(
   keptFigures: number;
   droppedBlocks: number;
 } {
+  const normalizedMarkdown = normalizeLeakedVisualBlocks(markdown);
   const blockRegex =
     /```(council-visual|council-chart|council-diagram|council-figure|mermaid)\s*\n([\s\S]*?)```/g;
   let keptVisuals = 0;
@@ -564,7 +565,7 @@ export function sanitizeVisualBlocksInMarkdown(
   let keptFigures = 0;
   let droppedBlocks = 0;
 
-  const cleaned = markdown.replace(blockRegex, (_match, blockType: string, rawBody: string) => {
+  const cleaned = normalizedMarkdown.replace(blockRegex, (_match, blockType: string, rawBody: string) => {
     const trimmedBody = rawBody.trim();
 
     if (blockType === 'council-visual') {

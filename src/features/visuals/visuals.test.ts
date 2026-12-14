@@ -241,4 +241,60 @@ describe('Legacy adapters, fallback layout, planner prompt, and Markdown sanitiz
     assert.equal(parsed.spec.nodes.length, 6);
     assert.ok(parsed.spec.nodes.some((n) => n.id === 'prisma-included' && n.metric === 'n = 20'));
   });
+
+  it('auto-repairs ECharts series dash quirks, top-level series, smart quotes, trailing commas, and unescaped newlines', () => {
+    const screenshot1Raw = `{
+      “kind”: “echarts”,
+      “title”: “Solid-State Pack $/kWh Cost Trajectory”,
+      “unit”: “$/kWh”,
+      “note”: “Projected pack cost reaches $54.63/kWh [ev-10]
+vs liquid baseline [ev-8].”,
+      “xAxis”: { “type”: “category”, “data”: [“2025”, “2030”] },
+      “yAxis”: { “type”: “value” },
+      “series”: [
+        { “name”: “Baseline”, “type”: “line”, “data”: [115, 86], “dash”: “dotted” },
+        { “name”: “Solid-State”, “type”: “line”, “data”: [180, 54.63], “dash”: “dash”, },
+      ],
+      “sourceIds”: [“ev-10”, “ev-8”,],
+    }`;
+
+    const parsed = parseVisualArtifactSpec(screenshot1Raw);
+    assert.ok(parsed.spec && parsed.spec.kind === 'echarts');
+    const series = parsed.spec.option.series as Array<Record<string, unknown>>;
+    assert.equal(series.length, 2);
+    assert.equal('dash' in series[0], false);
+    assert.equal('dash' in series[1], false);
+    assert.deepEqual(series[0].lineStyle, { type: 'dotted' });
+    assert.deepEqual(series[1].lineStyle, { type: 'dashed' });
+
+    const repairedLocal = repairVisualSpecLocally(screenshot1Raw);
+    assert.ok(repairedLocal);
+    const verifiedLocal = parseVisualArtifactSpec(repairedLocal);
+    assert.ok(verifiedLocal.spec && verifiedLocal.spec.kind === 'echarts');
+  });
+
+  it('sanitizes bare unfenced and plain-fenced visual blocks inside sanitizeVisualBlocksInMarkdown', () => {
+    const md = [
+      '## Cost Section',
+      '',
+      'council-visual { "kind": "echarts", "title": "Solid-State Pack $/kWh Trajectory", "unit": "$/kWh", "xAxis": { "type": "category", "data": ["2025", "2030"] }, "yAxis": { "type": "value" }, "series": [{ "name": "Target", "type": "line", "data": [115, 54.63], "dash": "dash" }], "sourceIds": ["ev-10"] }',
+      '',
+      '```',
+      'council-visual',
+      '{',
+      '  "kind": "echarts",',
+      '  "title": "Electrolyte Share Comparison",',
+      '  "option": { "xAxis": { "type": "category", "data": ["A", "B"] }, "yAxis": { "type": "value" }, "series": [{ "type": "bar", "data": [60, 40] }] },',
+      '  "sourceIds": ["ev-10"]',
+      '}',
+      '```',
+    ].join('\n');
+
+    const res = sanitizeVisualBlocksInMarkdown(md, new Set(['ev-10']));
+    assert.equal(res.keptVisuals, 2);
+    assert.equal(res.droppedBlocks, 0);
+    assert.ok(!res.markdown.includes('"dash"'));
+    assert.ok(res.markdown.includes('"type": "dashed"'));
+  });
 });
+

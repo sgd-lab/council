@@ -688,3 +688,53 @@ test('Custom OpenAI-compatible endpoint test and provider-agnostic embedTexts (O
     assert.deepEqual(embOllama.vectors, [[0.9, 0.1, 0.0]]);
   });
 });
+
+test('SubQ HTTP 400 unsupported completions model auto-falls back cleanly to subq:subq-savant-latest and succeeds', async () => {
+  await withTempVault(async () => {
+    setProviderKey('subq', { apiKey: 'subq-test-key-400-fallback' });
+
+    const seenModels: string[] = [];
+    const seenBodies: Array<Record<string, unknown>> = [];
+    const mockFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      seenBodies.push(parsed);
+      const requestedModel = String(parsed.model ?? '');
+      seenModels.push(requestedModel);
+
+      if (requestedModel === 'subq-snap-1.3') {
+        return new Response(
+          JSON.stringify({
+            error: {
+              message: "Model 'subq-snap-1.3' does not support completions requests.",
+              type: 'invalid_request_error',
+              code: 'validation_error',
+            },
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          model: requestedModel,
+          choices: [{ message: { content: 'Recovered with SubQ Savant Latest' } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const result = await callOpenAiCompatCompletion({
+      model: 'subq:subq-snap-1.3',
+      systemInstruction: 'Edit the report cleanly.',
+      contents: 'Fix the chart.',
+      thinkingLevel: 'HIGH',
+      fetchImpl: mockFetch,
+    });
+
+    assert.equal(result.text, 'Recovered with SubQ Savant Latest');
+    assert.equal(result.usedModel, 'subq:subq-savant-latest');
+    assert.deepEqual(seenModels, ['subq-snap-1.3', 'subq-savant-latest']);
+    assert.equal('temperature' in seenBodies[1], false);
+  });
+});
+

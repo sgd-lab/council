@@ -337,6 +337,48 @@ function mapThinkingLevelToAnthropicBudget(
   return ANTHROPIC_THINKING_BUDGETS[norm] ?? null;
 }
 
+const SAME_PROVIDER_CHAT_FALLBACKS: Partial<Record<LlmProviderId, readonly string[]>> = {
+  subq: ['subq-savant-latest', 'subq-savant-1.4'],
+  openai: ['gpt-4o', 'gpt-4o-mini'],
+  anthropic: ['claude-sonnet-4-5', 'claude-haiku-4-5'],
+  openrouter: ['openai/gpt-4o-mini'],
+};
+
+export function isKnownNonChatModelId(modelId: string): boolean {
+  const trimmed = String(modelId ?? '').trim();
+  if (!trimmed) return false;
+  return /^(?:subq:)?subq-snap(?:[-_.].*)?$/i.test(trimmed);
+}
+
+export function isUnsupportedCompletionsErrorMessage(message: string): boolean {
+  if (!message) return false;
+  const hasCompletionsRejection =
+    /does not support(?: chat)? completions|does not support chat|not a chat model|is not a chat model|unsupported model for chat/i.test(
+      message,
+    );
+  if (hasCompletionsRejection) return true;
+  const hasInvalidModelRequest =
+    /invalid_request_error/i.test(message) &&
+    /(?:model\s+['"`]?[^'"`\s]+['"`]?\s+(?:does not|is not|cannot)|does not support|not supported)/i.test(
+      message,
+    );
+  return hasInvalidModelRequest;
+}
+
+export function isUnsupportedCompletionsModelError(status: number, bodyText: string): boolean {
+  if (status !== 400 && status !== 404 && status !== 422) return false;
+  return isUnsupportedCompletionsErrorMessage(bodyText);
+}
+
+export function getSameProviderChatFallbackModels(
+  provider: LlmProviderId,
+  failedRawModel: string,
+): string[] {
+  const list = SAME_PROVIDER_CHAT_FALLBACKS[provider] ?? [];
+  const failedLower = failedRawModel.trim().toLowerCase();
+  return list.filter((m) => m.toLowerCase() !== failedLower);
+}
+
 interface ScheduledTransportConfig {
   provider: LlmProviderId;
   endpoint: string;
@@ -347,7 +389,11 @@ interface ScheduledTransportConfig {
   fallbackResetHeader: string;
   errSnippetLimit: number;
   retryBody?: (body: Record<string, unknown>) => Record<string, unknown> | null;
-  parsePayload: (data: unknown) => {
+  retryModelFallbacks?: (errText: string) => Array<{ body: Record<string, unknown>; modelId: string }>;
+  parsePayload: (
+    data: unknown,
+    effectiveModelId: string,
+  ) => {
     text: string;
     thoughtText?: string;
     finishReason?: string;
@@ -362,7 +408,7 @@ async function executeScheduledLlmCall(
 ): Promise<LlmCompletionResult> {
   const startedAt = Date.now();
   const def = getProviderKeyDefinition(cfg.provider);
-  const rawModel = stripProviderPrefix(params.model);
+  let effectiveModelId = params.model;
   const fetchFn = params.fetchImpl ?? fetch;
 
   syncLlmRatePoliciesFromStore();
@@ -380,12 +426,51 @@ async function executeScheduledLlmCall(
 
       let res = await send(cfg.body);
       llmRateScheduler.recordHeaders(cfg.provider, res.headers);
+      let bufferedErrText: string | null = null;
 
-      if ((res.status === 400 || res.status === 422) && cfg.retryBody) {
-        const retried = cfg.retryBody(cfg.body);
-        if (retried) {
-          res = await send(retried);
-          llmRateScheduler.recordHeaders(cfg.provider, res.headers);
+      if (res.status === 400 || res.status === 422) {
+        bufferedErrText = await res.text().catch(() => '');
+        const isParamErr = /unsupported parameter|reasoning_effort|unknown parameter|extra_forbidden/i.test(
+          bufferedErrText,
+        );
+        const isModelUnsupported =
+          !isParamErr && isUnsupportedCompletionsModelError(res.status, bufferedErrText);
+
+        if (isModelUnsupported && cfg.retryModelFallbacks) {
+          const fallbacks = cfg.retryModelFallbacks(bufferedErrText);
+          for (const fb of fallbacks) {
+            res = await send(fb.body);
+            llmRateScheduler.recordHeaders(cfg.provider, res.headers);
+            effectiveModelId = fb.modelId;
+            bufferedErrText = null;
+            if (res.ok) break;
+            if (res.status === 400 || res.status === 422) {
+              bufferedErrText = await res.text().catch(() => '');
+              if (!isUnsupportedCompletionsModelError(res.status, bufferedErrText)) break;
+            } else {
+              break;
+            }
+          }
+        } else if (cfg.retryBody) {
+          const retried = cfg.retryBody(cfg.body);
+          if (retried) {
+            res = await send(retried);
+            llmRateScheduler.recordHeaders(cfg.provider, res.headers);
+            bufferedErrText = null;
+            if ((res.status === 400 || res.status === 422) && cfg.retryModelFallbacks) {
+              bufferedErrText = await res.text().catch(() => '');
+              if (isUnsupportedCompletionsModelError(res.status, bufferedErrText)) {
+                const fallbacks = cfg.retryModelFallbacks(bufferedErrText);
+                for (const fb of fallbacks) {
+                  res = await send(fb.body);
+                  llmRateScheduler.recordHeaders(cfg.provider, res.headers);
+                  effectiveModelId = fb.modelId;
+                  bufferedErrText = null;
+                  if (res.ok) break;
+                }
+              }
+            }
+          }
         }
       }
 
@@ -400,15 +485,16 @@ async function executeScheduledLlmCall(
       }
 
       if (!res.ok) {
-        const errText = (await res.text().catch(() => '')).slice(0, cfg.errSnippetLimit);
+        const rawErr = bufferedErrText ?? (await res.text().catch(() => ''));
+        const errText = rawErr.slice(0, cfg.errSnippetLimit);
         throw new Error(`${def.name} HTTP ${res.status}${errText ? `: ${errText}` : ''}`);
       }
 
-      const parsed = cfg.parsePayload(await res.json());
+      const parsed = cfg.parsePayload(await res.json(), effectiveModelId);
       const text = params.jsonMode
         ? parsed.text.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim()
         : parsed.text;
-      if (!text) throw new Error(`${def.name} returned an empty response for ${rawModel}.`);
+      if (!text) throw new Error(`${def.name} returned an empty response for ${stripProviderPrefix(effectiveModelId)}.`);
 
       llmRateScheduler.recordOutcome(cfg.provider, elapsed, undefined);
       return {
@@ -507,6 +593,37 @@ export async function callAnthropicCompletion(
   });
 }
 
+function buildOpenAiCompatRequestBody(
+  provider: LlmProviderId,
+  targetModelId: string,
+  params: OpenAiCompatCallParams,
+  explicitSupport?: ReasoningSupport,
+): Record<string, unknown> {
+  const rawModel = stripProviderPrefix(targetModelId);
+  const support = explicitSupport ?? resolveReasoningSupport({ providerId: provider, modelId: targetModelId });
+  const { bodyPatch, omitTemperature } = buildOpenAiReasoningPayload({
+    provider,
+    modelId: targetModelId,
+    support,
+    selectedLevel: params.thinkingLevel,
+  });
+  const isOpenAiReasoningSeries = provider === 'openai' && /^(o[134](?:-|$)|gpt-5)/i.test(rawModel);
+
+  return {
+    model: rawModel,
+    messages: [
+      { role: 'system', content: params.systemInstruction },
+      { role: 'user', content: params.contents },
+    ],
+    ...(isOpenAiReasoningSeries
+      ? { max_completion_tokens: params.maxOutputTokens ?? 8192 }
+      : { max_tokens: params.maxOutputTokens ?? 8192 }),
+    ...(!omitTemperature && !isOpenAiReasoningSeries ? { temperature: params.jsonMode ? 0.2 : 0.35 } : {}),
+    ...(params.jsonMode ? { response_format: { type: 'json_object' } } : {}),
+    ...bodyPatch,
+  };
+}
+
 export async function callOpenAiCompatCompletion(
   params: OpenAiCompatCallParams,
 ): Promise<LlmCompletionResult> {
@@ -523,28 +640,7 @@ export async function callOpenAiCompatCompletion(
   }
 
   const rawModel = stripProviderPrefix(params.model);
-  const support = params.reasoningSupport ?? resolveReasoningSupport({ providerId: provider, modelId: params.model });
-  const { bodyPatch, omitTemperature } = buildOpenAiReasoningPayload({
-    provider,
-    modelId: params.model,
-    support,
-    selectedLevel: params.thinkingLevel,
-  });
-  const isOpenAiReasoningSeries = provider === 'openai' && /^(o[134](?:-|$)|gpt-5)/i.test(rawModel);
-
-  const body: Record<string, unknown> = {
-    model: rawModel,
-    messages: [
-      { role: 'system', content: params.systemInstruction },
-      { role: 'user', content: params.contents },
-    ],
-    ...(isOpenAiReasoningSeries
-      ? { max_completion_tokens: params.maxOutputTokens ?? 8192 }
-      : { max_tokens: params.maxOutputTokens ?? 8192 }),
-    ...(!omitTemperature && !isOpenAiReasoningSeries ? { temperature: params.jsonMode ? 0.2 : 0.35 } : {}),
-    ...(params.jsonMode ? { response_format: { type: 'json_object' } } : {}),
-    ...bodyPatch,
-  };
+  const body = buildOpenAiCompatRequestBody(provider, params.model, params, params.reasoningSupport);
 
   return executeScheduledLlmCall(params, {
     provider,
@@ -560,7 +656,15 @@ export async function callOpenAiCompatCompletion(
       if (def.isLocal && 'response_format' in stripped) delete stripped.response_format;
       return Object.keys(stripped).length !== Object.keys(orig).length ? stripped : null;
     },
-    parsePayload: (raw) => {
+    retryModelFallbacks: () =>
+      getSameProviderChatFallbackModels(provider, rawModel).map((fallbackRaw) => {
+        const fallbackModelId = `${provider}:${fallbackRaw}`;
+        return {
+          modelId: fallbackModelId,
+          body: buildOpenAiCompatRequestBody(provider, fallbackModelId, params),
+        };
+      }),
+    parsePayload: (raw, effectiveModelId) => {
       const data = raw as {
         model?: string;
         usage?: Record<string, unknown>;
@@ -574,7 +678,7 @@ export async function callOpenAiCompatCompletion(
       const usedModel =
         typeof data.model === 'string' && data.model.trim()
           ? data.model.startsWith(`${provider}:`) ? data.model : `${provider}:${data.model.trim()}`
-          : params.model;
+          : effectiveModelId;
       return {
         text: extracted.text,
         thoughtText: extracted.thoughtText,

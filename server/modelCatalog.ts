@@ -66,8 +66,8 @@ const cachedBuckets: ProviderBuckets = emptyBuckets();
 
 const SUBQ_FALLBACK_MODELS: RawLiveModel[] = (
   [
-    ['subq-savant-1.4', 'SubQ Savant 1.4', 'SubQ.AI flagship deep reasoning model (effort: low / high / max)'],
-    ['subq-snap-1.3', 'SubQ Snap 1.3', 'SubQ.AI ultra-fast low-latency model'],
+    ['subq-savant-latest', 'SubQ Savant Latest', 'SubQ.AI flagship deep reasoning model (effort: low / high / max)'],
+    ['subq-savant-1.4', 'SubQ Savant 1.4', 'SubQ.AI deep reasoning model (effort: low / high / max)'],
   ] as const
 ).map(([name, displayName, description]) => ({
   name,
@@ -237,10 +237,12 @@ async function fetchOpenAiCompatModels(
       });
 
     if (provider === 'subq') {
-      const seen = new Set(mapped.map((m) => (m.name ?? '').toLowerCase()));
+      const chatOnly = mapped.filter((m) => !/^subq-snap(?:[-_.].*)?$/i.test((m.name ?? '').trim()));
+      const seen = new Set(chatOnly.map((m) => (m.name ?? '').toLowerCase()));
       for (const fallback of SUBQ_FALLBACK_MODELS) {
-        if (fallback.name && !seen.has(fallback.name.toLowerCase())) mapped.push(fallback);
+        if (fallback.name && !seen.has(fallback.name.toLowerCase())) chatOnly.push(fallback);
       }
+      return chatOnly;
     }
     return mapped;
   } finally {

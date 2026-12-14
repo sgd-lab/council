@@ -127,48 +127,57 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
       return { spec: directSpec, error: undefined, issues: undefined };
     }
     if (typeof rawSpec === 'string') {
-      return parseVisualArtifactSpec(rawSpec);
+      const direct = parseVisualArtifactSpec(rawSpec);
+      if (direct.spec) return direct;
+      const repaired = repairVisualSpecLocally(rawSpec);
+      if (repaired) {
+        const retried = parseVisualArtifactSpec(repaired);
+        if (retried.spec) return retried;
+      }
+      return direct;
     }
     return { spec: null, error: 'Missing visual specification', issues: undefined };
   }, [directSpec, rawSpec]);
 
   const serializedForFallback = useMemo(() => {
+    if (parsedResult.spec) return JSON.stringify(parsedResult.spec, null, 2);
     if (typeof rawSpec === 'string' && rawSpec.trim()) return rawSpec;
     if (directSpec) return JSON.stringify(directSpec, null, 2);
     return '';
-  }, [directSpec, rawSpec]);
+  }, [directSpec, parsedResult.spec, rawSpec]);
 
   if (!parsedResult.spec) {
     const canRepair = Boolean(onRepairSpec && repairVisualSpecLocally(serializedForFallback));
     return (
-      <div className="rounded-2xl border border-hairline bg-paper p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <div className="font-mono text-[10.5px] uppercase tracking-[0.07em] text-signal-warn">
-              Visual Schema Validation Notice
+      <div
+        data-testid="visual-unavailable-card"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-hairline bg-recessed/50 px-5 py-4"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-hairline bg-paper text-ink-muted">
+            <BarChart3 className="h-4 w-4" aria-hidden="true" />
+          </div>
+          <div className="min-w-0">
+            <div className="font-mono text-[10.5px] uppercase tracking-[0.07em] text-ink-muted">
+              Visual Unavailable
             </div>
-            <p className="mt-1 text-sm font-medium text-ink">
-              {parsedResult.error || 'Unable to parse visualization specification'}
+            <p className="mt-0.5 text-[12.5px] text-ink-secondary">
+              This interactive figure could not be rendered from the current specification.
             </p>
           </div>
-          {canRepair && onRepairSpec ? (
-            <motion.button
-              type="button"
-              whileTap={COUNCIL_MOTION.tactileTap}
-              onClick={() => {
-                const repaired = repairVisualSpecLocally(serializedForFallback);
-                if (repaired) onRepairSpec(repaired);
-              }}
-              className="btn-ink rounded-lg px-3 py-1.5 text-xs font-medium"
-            >
-              Repair Spec
-            </motion.button>
-          ) : null}
         </div>
-        {serializedForFallback ? (
-          <pre className="mt-3 max-h-48 overflow-auto rounded-lg border border-hairline bg-recessed p-3 font-mono text-[11px] leading-relaxed text-ink-secondary">
-            {serializedForFallback}
-          </pre>
+        {canRepair && onRepairSpec ? (
+          <motion.button
+            type="button"
+            whileTap={COUNCIL_MOTION.tactileTap}
+            onClick={() => {
+              const repaired = repairVisualSpecLocally(serializedForFallback);
+              if (repaired) onRepairSpec(repaired);
+            }}
+            className="btn-ink rounded-lg px-3 py-1.5 text-xs font-medium shrink-0"
+          >
+            Repair Spec
+          </motion.button>
         ) : null}
       </div>
     );

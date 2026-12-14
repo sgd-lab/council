@@ -3,6 +3,7 @@ import type {
   EvidenceRecord,
   ThinkingLevelOption,
 } from '../../src/council/types';
+import { sanitizeReportMarkdown } from '../../src/council/outputSanitizer';
 import {
   batchFetchPagesViaTinyFetch,
   deepReadPageAndImages,
@@ -16,7 +17,7 @@ import {
   parseJsonObjectSafely,
 } from './modelGateway';
 
-const MAX_CHAPTER_EVIDENCE_CHARS = 24_000;
+const MAX_CHAPTER_EVIDENCE_CHARS = 36_000;
 
 export interface GapFillCheckOutput {
   needsGapFill: boolean;
@@ -316,9 +317,9 @@ export async function draftSpecialistChapter(params: {
 
   const evidenceLines: string[] = [];
   let evidenceChars = 0;
-  for (const ev of params.evidence.slice(0, 24)) {
+  for (const ev of params.evidence.slice(0, 30)) {
     const deepPart = ev.fullTextExcerpt
-      ? `\nFull-Page Excerpt: ${ev.fullTextExcerpt.slice(0, 750)}`
+      ? `\nFull-Page Excerpt: ${ev.fullTextExcerpt.slice(0, 1000)}`
       : '';
     const imgPart = ev.imageUrl
       ? `\nVerified Source Image URL: ${ev.imageUrl} (Caption: ${ev.imageCaption || ev.title})`
@@ -327,8 +328,8 @@ export async function draftSpecialistChapter(params: {
       ? `\nScholarly Metadata: ${ev.authors?.slice(0, 4).join(', ') || 'Authors listed'}${ev.publicationYear ? ` (${ev.publicationYear})` : ''}${ev.venue ? ` · ${ev.venue}` : ''}${typeof ev.citationCount === 'number' ? ` · ${ev.citationCount} citations` : ''}${ev.doi ? ` · DOI: ${ev.doi}` : ''}${ev.citationHop ? ` · Citation-Graph Hop ${ev.citationHop} (${ev.citationRelation})` : ''}`
       : '';
     const providerTag = ev.provider === 'vault_rag' ? 'KNOWLEDGE VAULT PRIMARY DOC' : ev.provider;
-    const entry = `[${ev.id}] (${providerTag}${ev.publishedDate ? ` · ${ev.publishedDate}` : ''}) "${ev.title}" — ${ev.url}${academicLine}\nSnippet: ${ev.rawSnippet.slice(0, 420)}${deepPart}${imgPart}`;
-    if (evidenceChars + entry.length > MAX_CHAPTER_EVIDENCE_CHARS && evidenceLines.length >= 4) {
+    const entry = `[${ev.id}] (${providerTag}${ev.publishedDate ? ` · ${ev.publishedDate}` : ''}) "${ev.title}" — ${ev.url}${academicLine}\nSnippet: ${ev.rawSnippet.slice(0, 480)}${deepPart}${imgPart}`;
+    if (evidenceChars + entry.length > MAX_CHAPTER_EVIDENCE_CHARS && evidenceLines.length >= 6) {
       break;
     }
     evidenceLines.push(entry);
@@ -340,27 +341,29 @@ export async function draftSpecialistChapter(params: {
     .map((q, idx) => `${idx + 1}. ${q}`)
     .join('\n');
 
+  const chapterMaxTokens = Math.max(8192, Math.min(16384, Math.ceil(params.targetWordsMax * 4.5)));
+
   try {
     const res = await callWithBoundedContinuation(
       {
         model: params.authorMember.model,
         thinkingLevel: params.thinkingLevel,
-        maxOutputTokens: 4200,
-        timeoutMs: 90_000,
+        maxOutputTokens: chapterMaxTokens,
+        timeoutMs: 125_000,
         signal: params.signal,
         isSubAgent: true,
         agentName: params.authorMember.name,
         stage: 'chapter_draft',
         systemInstruction: `You are a Specialist Research Author drafting **Chapter ${chapterNumStr}** of a flagship institutional research monograph ("${params.reportTitle}") at Nature / Brookings / McKinsey / IEEE editorial standard.
-Target chapter length: **${params.targetWordsMin.toLocaleString()}–${params.targetWordsMax.toLocaleString()} words** — dense, quantitative, scientifically rigorous.
+Target chapter length: **${params.targetWordsMin.toLocaleString()}–${params.targetWordsMax.toLocaleString()} words** of dense, quantitative, deeply analytical narrative prose (NEVER produce a shallow 400–600 word summary or thin bullet-only outline).
 Strict Chapter Rules:
-1. Start directly with \`## ${chapterNumStr}. ${params.branchTitle}\` (DO NOT output an H1 title or a Reference Ledger).
-2. Break the chapter into crisp \`###\` subsections answering EVERY assigned Research Question with primary empirical metrics, peer-reviewed paper details (authors, years, citation impact, DOIs), and an explicit **Evidence Reconciliation** paragraph whenever sources disagree (never smooth over contradictions).
+1. Start directly with \`## ${chapterNumStr}. ${params.branchTitle}\` (DO NOT output an H1 title and DO NOT output a \`## References\` or \`## Grounded Reference Ledger\` section — the monograph assembler compiles cited-only references automatically).
+2. Organize the chapter into substantive \`###\` subsections (4–6 rich subsections with multi-paragraph analytical prose) answering EVERY assigned Research Question with primary empirical metrics, peer-reviewed paper details (authors, years, citation counts, DOIs), underlying physical/economic mechanisms, explicit trade-off analyses, methodological critiques, and an explicit **Evidence Reconciliation** analysis whenever sources disagree (never smooth over contradictions).
 3. For scientific, mathematical, or chemistry equations: ALWAYS place display equations on their own block lines wrapped in \`$$...$$\` using standard KaTeX LaTeX (e.g., \`$$\\mathrm{Li_2S + H_2O \\rightarrow 2\\,LiOH + H_2S\\uparrow}$$\`; prefer \`\\mathrm{...}\` over \`\\ce{...}\`, NEVER put unescaped \`$\` or Markdown bold inside math), and inline math in \`$...$\`.
-4. Include **at least 1 aligned GitHub-Flavored Markdown comparison table** with explicit units, years, and inline \`[ev-N]\` citations.
-5. ${params.visualBlueprintPrompt ? `Emit **1 grounded \`\`\`council-visual JSON block** following the Chapter Visual Blueprint below populated strictly with retrieved figures (NEVER emit \`\`\`mermaid, NEVER fabricate data).` : 'Focus on dense analytical prose and structured Markdown tables; omit visual blocks unless directly supported.'}
+4. Include **at least 1–2 aligned GitHub-Flavored Markdown comparison tables** with explicit units, years, quantitative ranges, and inline \`[ev-N]\` citations.
+5. ${params.visualBlueprintPrompt ? `Emit **1 grounded \`\`\`council-visual JSON block** (strictly fenced with \`\`\`council-visual on its own line and closing \`\`\`, NEVER bare unfenced JSON or plain \`\`\`) following the Chapter Visual Blueprint below populated strictly with retrieved figures (NEVER emit \`\`\`mermaid, NEVER fabricate data).` : 'Focus on dense analytical prose and structured Markdown tables; omit visual blocks unless directly supported.'}
 6. Cite every verifiable fact inline strictly as \`[ev-N]\` matching ONLY the provided Chapter Evidence Ledger.
-7. NEVER use generic AI filler ("In conclusion", "delve into", "it is worth noting", "tapestry", "landscape") or leak agent meta-chatter. Output ONLY clean Markdown.
+7. NEVER use generic AI filler ("In conclusion", "delve into", "it is worth noting", "tapestry", "landscape") or leak agent meta-chatter or tool calls. Output ONLY clean Markdown.
 ${params.visualBlueprintPrompt ? params.visualSchemaGuide : ''}`,
         contents: `North-Star Thesis: ${params.mainThesis}
 Chapter Track: ${params.branchTitle}
@@ -370,17 +373,21 @@ Research Questions This Chapter MUST Answer Thoroughly:
 ${questionsBlock}
 
 Scout Analytical Dossier:
-${params.scoutBriefMarkdown.slice(0, 6000) || '(Use primary evidence below)'}
+${params.scoutBriefMarkdown.slice(0, 8000) || '(Use primary evidence below)'}
 ${params.visualBlueprintPrompt ? `\nChapter Visual Blueprint:\n${params.visualBlueprintPrompt}` : ''}
 
 Chapter Evidence Ledger (${evidenceLines.length} of ${params.evidence.length} sources — cite inline strictly as [ev-N]):
 ${evidenceBlock}`,
       },
-      { maxContinuations: 3 },
+      { maxContinuations: 4 },
+    );
+
+    const cleanedChapter = sanitizeReportMarkdown(
+      res.text.replace(/^```(?:markdown|md)?\s*\n/i, '').replace(/\n```\s*$/i, '').trim(),
     );
 
     return {
-      markdown: res.text.replace(/^```(?:markdown|md)?\s*\n/i, '').replace(/\n```\s*$/i, '').trim(),
+      markdown: cleanedChapter,
       usedModel: res.usedModel,
       durationMs: Date.now() - startedAt,
       thinkingText: res.thinkingText,

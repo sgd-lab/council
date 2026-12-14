@@ -1,4 +1,5 @@
 import { isSafeExternalUrl } from './protocol';
+import { sanitizeReportMarkdown } from './outputSanitizer';
 import { upgradeLegacyVisualBlock } from '../features/visuals/schemas';
 
 export interface TiptapMark {
@@ -360,8 +361,38 @@ function parseListAtIndent(
   };
 }
 
+function extractFencedVisualSpec(lang: string, body: string): string | null {
+  const trimmed = body.trim();
+  if (!trimmed) return null;
+
+  const prefixMatch = trimmed.match(/^council-visual\s*:?\s*([\s\S]*)$/i);
+  if (prefixMatch) {
+    const rest = prefixMatch[1].trim();
+    if (rest.startsWith('{')) return rest;
+  }
+
+  if ((lang === '' || lang === 'json') && trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const kind = String(parsed.kind ?? parsed.engine ?? '').toLowerCase().trim();
+        if (kind === 'echarts' || kind === 'reactflow' || kind === 'markmap') {
+          return trimmed;
+        }
+      }
+    } catch {
+      if (/"(?:kind|engine)"\s*:\s*"(?:echarts|reactflow|markmap)"/i.test(trimmed)) {
+        return trimmed;
+      }
+    }
+  }
+
+  return null;
+}
+
 export function markdownToTiptapHtml(markdown: string): string {
-  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  const sanitizedMarkdown = sanitizeReportMarkdown(markdown);
+  const lines = sanitizedMarkdown.replace(/\r\n/g, '\n').split('\n');
   const htmlParts: string[] = [];
 
   let i = 0;
@@ -469,11 +500,23 @@ export function markdownToTiptapHtml(markdown: string): string {
           );
         }
       } else if (lang === 'council-visual' || lang === 'council-figure') {
-        htmlParts.push(`<div data-type="${lang}" data-spec="${escapeHtml(body)}"></div>`);
+        const normalizedBody =
+          lang === 'council-visual' ? (extractFencedVisualSpec(lang, body) ?? body) : body;
+        htmlParts.push(`<div data-type="${lang}" data-spec="${escapeHtml(normalizedBody)}"></div>`);
       } else if (lang === 'council-chart' || lang === 'council-diagram') {
         const upgraded = upgradeLegacyVisualBlock(lang, body);
         const serializedSpec = upgraded ? JSON.stringify(upgraded) : body;
         htmlParts.push(`<div data-type="council-visual" data-spec="${escapeHtml(serializedSpec)}"></div>`);
+      } else if (lang === '' || lang === 'json') {
+        const visualSpec = extractFencedVisualSpec(lang, body);
+        if (visualSpec) {
+          htmlParts.push(`<div data-type="council-visual" data-spec="${escapeHtml(visualSpec)}"></div>`);
+        } else {
+          const langAttr = lang ? ` class="language-${escapeHtml(lang)}"` : '';
+          htmlParts.push(
+            `<pre spellcheck="false"><code${langAttr} spellcheck="false">${escapeHtml(codeLines.join('\n'))}</code></pre>`,
+          );
+        }
       } else {
         const langAttr = lang ? ` class="language-${escapeHtml(lang)}"` : '';
         htmlParts.push(

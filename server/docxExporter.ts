@@ -19,6 +19,11 @@ import {
   formatBibliography,
   formatInlineCitationsInMarkdown,
 } from '../src/council/cslFormatter';
+import { stripManuscriptReferences } from '../src/council/referenceVisibility';
+
+export interface DocxExportOptions {
+  includeReferences?: boolean;
+}
 
 function parseInlineRuns(text: string): ParagraphChild[] {
   const runs: ParagraphChild[] = [];
@@ -268,15 +273,19 @@ function buildVisualSummaryBlocks(rawBody: string, figureNumber: number): Array<
 export async function exportReportToDocxBuffer(
   session: Pick<CouncilSession, 'title' | 'report' | 'evidence'>,
   style: CslStyleId = 'apa',
+  options: DocxExportOptions = {},
 ): Promise<Buffer> {
+  const includeReferences = options.includeReferences ?? true;
   const rawMd = (session.report?.markdown || '').replace(/\r\n/g, '\n');
-  const strippedLedger = rawMd.replace(/\n##\s+Grounded Reference Ledger[\s\S]*$/i, '').trimEnd();
+  const strippedLedger = stripManuscriptReferences(rawMd).trimEnd();
   const { markdown: cslMd, citedOrder } = formatInlineCitationsInMarkdown(
     strippedLedger,
     session.evidence ?? [],
     style,
   );
-  const bibliography = formatBibliography(session.evidence ?? [], style, citedOrder);
+  const bibliography = includeReferences
+    ? formatBibliography(session.evidence ?? [], style, citedOrder)
+    : [];
 
   const lines = cslMd.split('\n');
   let docTitle = session.report?.title || session.title || 'Council Research Report';
@@ -583,8 +592,7 @@ export async function exportReportToDocxBuffer(
     i += 1;
   }
 
-  // Append CSL References section
-  if (bibliography.length > 0) {
+  if (includeReferences && bibliography.length > 0) {
     const refHeading = style === 'mla' ? 'Works Cited' : 'References';
     children.push(
       new Paragraph({

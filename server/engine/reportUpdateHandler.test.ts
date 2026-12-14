@@ -350,3 +350,223 @@ test('handleTargetedResearchAppend runs focused sub-agents and merges new sectio
     removeCouncilSession(session.id);
   }
 });
+
+test('handleReportEdit honors subq:subq-savant-latest, never calls subq-snap-1.3, and strips tool-call leaks', async () => {
+  const session = createFixtureSession();
+  try {
+    session.defaultModel = 'subq:subq-savant-latest';
+    const assistantMsg: ChatMessageWithRoutingMeta = {
+      id: 'msg-subq-edit',
+      role: 'assistant',
+      text: 'Updating...',
+      timestamp: new Date().toISOString(),
+      stage: 'planning',
+    };
+    session.chat.push(assistantMsg);
+
+    const calledModels: string[] = [];
+    const classification = classifyChatIntent({
+      prompt: 'Update section 2 with 2026 queue numbers',
+      hasExistingReport: true,
+    });
+
+    const meta = await handleReportEdit({
+      session,
+      prompt: 'Update section 2 with 2026 queue numbers',
+      assistantMsgId: assistantMsg.id,
+      model: 'subq:subq-snap-1.3',
+      thinkingLevel: 'HIGH',
+      classification,
+      signal: new AbortController().signal,
+      deps: {
+        broadcastSession: () => {},
+        saveRevisionSnapshot: () => ({
+          id: 'rev-subq',
+          councilId: session.id,
+          revision: 3,
+          markdown: session.report.markdown,
+          wordCount: 50,
+          label: 'subq-edit',
+          author: 'coordinator',
+          createdAt: new Date().toISOString(),
+        }),
+        callModel: async (p) => {
+          calledModels.push(p.model);
+          return {
+            text: '<think>checking numbers</think><tool_call>{"tool":"search","arguments":{"q":"pjm"}}</tool_call>\n## 02. Transmission Bottlenecks\nPJM interconnection queues reached 4.8 years in 2026 [ev-1].',
+            usedModel: p.model,
+            durationMs: 15,
+            truncated: false,
+          };
+        },
+      },
+    });
+
+    assert.deepEqual(calledModels, ['subq:subq-savant-latest']);
+    assert.equal(meta.updatedReport, true);
+    assert.equal(assistantMsg.stage, 'done');
+    assert.equal(assistantMsg.model, 'subq:subq-savant-latest');
+    assert.ok(session.report.markdown.includes('PJM interconnection queues reached 4.8 years in 2026 [ev-1].'));
+    assert.equal(session.report.markdown.includes('<tool_call>'), false);
+    assert.equal(session.report.markdown.includes('<think>'), false);
+  } finally {
+    removeCouncilSession(session.id);
+  }
+});
+
+test('handleReportEdit deterministically repairs leaked bare council-visual blocks without calling LLM', async () => {
+  const session = createFixtureSession();
+  try {
+    session.defaultModel = 'subq:subq-savant-latest';
+    session.report.markdown = [
+      '# Battery Economics',
+      '',
+      '## 01. Pack Cost Trajectory',
+      'Pack costs continue to decline [ev-1].',
+      '',
+      'council-visual {"kind":"echarts","title":"Pack $/kWh","option":{"xAxis":{"type":"category","data":["2025","2026"]},"yAxis":{"type":"value"},"series":[{"type":"line","data":[115,98]}]}}',
+      '',
+      '## 02. Outlook',
+      'Commercial scaling accelerates [ev-2].',
+    ].join('\n');
+
+    const assistantMsg: ChatMessageWithRoutingMeta = {
+      id: 'msg-visual-repair',
+      role: 'assistant',
+      text: 'Updating...',
+      timestamp: new Date().toISOString(),
+      stage: 'planning',
+    };
+    session.chat.push(assistantMsg);
+
+    let llmCalls = 0;
+    const meta = await handleReportEdit({
+      session,
+      prompt: 'Fix this broken council-visual block in the report so it renders as a chart',
+      assistantMsgId: assistantMsg.id,
+      model: 'subq:subq-savant-latest',
+      thinkingLevel: 'HIGH',
+      classification: {
+        intent: 'report_edit',
+        editSubKind: 'chart',
+        confidence: 'high',
+        reason: 'visual repair test',
+        explicitOverride: false,
+        isMultiTopicPrompt: false,
+      },
+      signal: new AbortController().signal,
+      deps: {
+        broadcastSession: () => {},
+        saveRevisionSnapshot: () => ({
+          id: 'rev-repair',
+          councilId: session.id,
+          revision: 3,
+          markdown: session.report.markdown,
+          wordCount: 40,
+          label: 'repair',
+          author: 'coordinator',
+          createdAt: new Date().toISOString(),
+        }),
+        callModel: async () => {
+          llmCalls += 1;
+          throw new Error('Should not invoke LLM for deterministic repair');
+        },
+      },
+    });
+
+    assert.equal(llmCalls, 0);
+    assert.equal(meta.updatedReport, true);
+    assert.equal(assistantMsg.stage, 'done');
+    assert.equal(assistantMsg.reportUpdated, true);
+    assert.ok(session.report.markdown.includes('```council-visual\n'));
+    assert.ok(session.report.markdown.includes('"kind": "echarts"') || session.report.markdown.includes('"kind":"echarts"'));
+  } finally {
+    removeCouncilSession(session.id);
+  }
+});
+
+test('handleReportEdit marks stage=error and updatedReport=false on unrecoverable error and handleChatQa strips tool-call leaks', async () => {
+  const session = createFixtureSession();
+  try {
+    const editMsg: ChatMessageWithRoutingMeta = {
+      id: 'msg-edit-fail',
+      role: 'assistant',
+      text: 'Updating...',
+      timestamp: new Date().toISOString(),
+      stage: 'planning',
+    };
+    session.chat.push(editMsg);
+
+    const failMeta = await handleReportEdit({
+      session,
+      prompt: 'Rewrite section 2',
+      assistantMsgId: editMsg.id,
+      model: 'subq:subq-savant-latest',
+      thinkingLevel: 'HIGH',
+      classification: {
+        intent: 'report_edit',
+        editSubKind: 'section_edit',
+        targetSectionHint: 'section 2',
+        confidence: 'high',
+        reason: 'error path test',
+        explicitOverride: false,
+        isMultiTopicPrompt: false,
+      },
+      signal: new AbortController().signal,
+      deps: {
+        broadcastSession: () => {},
+        callModel: async () => {
+          throw new Error('Upstream provider unavailable');
+        },
+      },
+    });
+
+    assert.equal(failMeta.intent, 'report_edit');
+    assert.equal(failMeta.updatedReport, false);
+    assert.equal(editMsg.stage, 'error');
+    assert.equal(editMsg.reportUpdated, false);
+    assert.equal(editMsg.routingMeta?.updatedReport, false);
+
+    const qaMsg: ChatMessageWithRoutingMeta = {
+      id: 'msg-qa-leak',
+      role: 'assistant',
+      text: 'Replying...',
+      timestamp: new Date().toISOString(),
+      stage: 'planning',
+    };
+    session.chat.push(qaMsg);
+
+    await handleChatQa({
+      session,
+      prompt: 'Summarize section 1',
+      assistantMsgId: qaMsg.id,
+      model: 'subq:subq-savant-latest',
+      thinkingLevel: 'LOW',
+      classification: {
+        intent: 'chat_qa',
+        confidence: 'high',
+        reason: 'qa leak test',
+        explicitOverride: false,
+        isMultiTopicPrompt: false,
+      },
+      signal: new AbortController().signal,
+      deps: {
+        broadcastSession: () => {},
+        callModel: async () => ({
+          text: '<think>internal reasoning</think>\n<tool_call>{"tool":"fetch","arguments":{}}</tool_call>\nData center demand is growing rapidly [ev-1].',
+          usedModel: 'subq:subq-savant-latest',
+          durationMs: 9,
+          truncated: false,
+        }),
+      },
+    });
+
+    assert.equal(qaMsg.stage, 'done');
+    assert.equal(qaMsg.text, 'Data center demand is growing rapidly [ev-1].');
+    assert.equal(qaMsg.text.includes('<tool_call>'), false);
+    assert.equal(qaMsg.text.includes('<think>'), false);
+  } finally {
+    removeCouncilSession(session.id);
+  }
+});
+

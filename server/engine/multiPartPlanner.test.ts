@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { countMarkdownWords } from '../../src/council/protocol';
+import { getResearchModeProfile } from '../../src/council/researchMode';
 import {
   buildMultiPartResearchPlan,
   compactRollingContext,
@@ -13,6 +15,7 @@ import {
 } from './modelGateway';
 import { parseAndEnsureResearchPlan } from './researchPlan';
 import type { AllocatableModel } from './swarmAllocation';
+import { resolveEffectiveSynthesisDepth } from './pipeline/synthesisStage';
 
 const SAMPLE_MODELS: AllocatableModel[] = [
   { id: 'gemini-2.5-pro', provider: 'gemini', tier: 'deep', available: true },
@@ -188,5 +191,108 @@ describe('multiPartPlanner & resilience primitives', () => {
       'Analyze: Topic Alpha; Topic Beta; Topic Gamma; Topic Delta; Topic Epsilon; Topic Zeta';
     const plan = parseAndEnsureResearchPlan('invalid non-json', prompt, 6, 2);
     assert.equal(plan.branches.length, 6);
+  });
+
+  it('plans Deep Mode with 6-10 chapters and 1200-2000+ word targets and preserves full chapter prose during stitching', async () => {
+    const deepProfile = getResearchModeProfile('deep');
+    const plan = buildMultiPartResearchPlan({
+      prompt: 'Solid-state lithium-metal EV battery manufacturing readiness and pack economics',
+      availableModels: SAMPLE_MODELS,
+      researchMode: 'deep',
+    });
+
+    assert.equal(plan.isMultiPart, true);
+    assert.ok(plan.parts.length >= 6 && plan.parts.length <= 10);
+    for (const part of plan.parts) {
+      assert.ok(part.targetWordsMin >= 1200);
+      assert.ok(part.targetWordsMax >= 2000);
+    }
+
+    const depth = resolveEffectiveSynthesisDepth('deep', deepProfile, plan.parts.length);
+    assert.ok(depth.chapterTargetWordsMin >= 1200);
+    assert.ok(depth.chapterTargetWordsMax >= 2000);
+    assert.ok(depth.targetWordsMin >= 8000);
+    assert.ok(depth.targetWordsMax >= 15000);
+    assert.ok(depth.synthesisMaxOutputTokens >= 12288);
+    assert.ok(depth.maxContinuations >= 5);
+
+    const chapterBodies = new Map<number, string>();
+    const result = await executeMultiPartResearch({
+      plan,
+      concurrency: 6,
+      executeSubAgent: async ({ part, agent, model }) => ({
+        agentId: agent.id,
+        agentName: agent.name,
+        role: agent.role,
+        modelUsed: model,
+        topic: part.title,
+        findings: [`Finding for part ${part.partNumber} [local-1].`],
+        evidence: [
+          {
+            localId: 'local-1',
+            title: `Cited Primary Study Part ${part.partNumber} (${agent.id})`,
+            url: `https://deep.example.org/p${part.partNumber}/${agent.id}/cited`,
+            snippet: 'Primary quantitative benchmark data.',
+          },
+          {
+            localId: 'local-2',
+            title: `Uncited Background Crawl Part ${part.partNumber} (${agent.id})`,
+            url: `https://deep.example.org/p${part.partNumber}/${agent.id}/uncited`,
+            snippet: 'Uncited background search snippet.',
+          },
+        ],
+      }),
+      synthesizePart: async ({ part, partEvidence }) => {
+        const citedId = partEvidence[0]?.id ?? 'ev-1';
+        const marker = `UNIQUE_CHAPTER_${part.partNumber}_SENTINEL`;
+        const body = [
+          `## Part ${part.partNumber}: ${part.title}`,
+          '',
+          `${marker} ` +
+            Array.from(
+              { length: 40 },
+              (_, idx) =>
+                `Detailed analytical paragraph ${idx + 1} evaluating cell electrochemistry, cathode areal loading, stack pressure trade-offs, and manufacturing yield dynamics across pilot gigafactory lines [${citedId}].`,
+            ).join(' '),
+        ].join('\n');
+        chapterBodies.set(part.partNumber, marker);
+        return body;
+      },
+      synthesizeExecutive: async ({ plan: p, completedParts }) => ({
+        executiveMarkdown: [
+          '<tool_call>{"name":"draft_exec","arguments":{}}</tool_call>',
+          `# ${p.title}`,
+          '',
+          '## 01. Executive Summary',
+          '',
+          `Executive synthesis integrating all ${completedParts.length} specialist chapters [ev-1].`,
+          '',
+          'council-visual {"kind":"echarts","title":"Throughput Index","chartType":"bar","categories":["Ch1","Ch2"],"series":[{"name":"Index","data":[88,94]}],"citations":["ev-1"]}',
+        ].join('\n'),
+        closingMarkdown: [
+          '## Counter-Evidence & Risks',
+          '',
+          'Methodological trade-offs remain bounded by sulfide moisture sensitivity [ev-1].',
+        ].join('\n'),
+      }),
+    });
+
+    for (const [partNum, marker] of chapterBodies.entries()) {
+      assert.ok(
+        result.manuscript.includes(marker),
+        `Expected Part ${partNum} full chapter prose to be preserved verbatim`,
+      );
+    }
+
+    assert.ok(countMarkdownWords(result.manuscript) > 4000);
+    assert.ok(!result.manuscript.includes('<tool_call>'));
+    assert.ok(!result.manuscript.includes('\ncouncil-visual {'));
+    assert.ok(result.manuscript.includes('```council-visual\n'));
+    assert.ok(result.manuscript.includes('## References'));
+
+    const refSection = result.manuscript.slice(result.manuscript.indexOf('## References'));
+    const refLines = refSection.split('\n').filter((l) => l.startsWith('- [ev-'));
+    assert.ok(result.evidence.length > refLines.length);
+    assert.ok(!refSection.includes('/uncited'));
   });
 });

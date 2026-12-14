@@ -39,10 +39,16 @@ import {
 } from './workspaceStore';
 import { isProviderConfigured } from './researchMesh';
 import { getResearchModeProfile, normalizeResearchMode } from '../src/council/researchMode';
+import { getProviderFromModelId, isNonGeminiModelId } from '../src/council/modelCapabilities';
+import { sanitizeChatOutput, sanitizeReportMarkdown } from '../src/council/outputSanitizer';
 import { getCachedModelCatalog } from './modelCatalog';
 import { deleteCouncilRevisions, saveReportRevisionSnapshot } from './revisionsDb';
 import { runWithModelPolicy } from './coarenaFetchInterceptor';
-import { isLlmProviderConfigured } from './llmProviderClient';
+import {
+  getSameProviderChatFallbackModels,
+  isKnownNonChatModelId,
+  isLlmProviderConfigured,
+} from './llmProviderClient';
 import { clearSessionUsageCache, getSessionUsageSummary, setSessionBudgetCap } from './costLedger';
 import { createSseSessionHub } from './engine/sseDiff';
 import {
@@ -143,13 +149,56 @@ let pendingNextRunScopedDocIds: string[] | undefined;
 
 const DEFAULT_CHANNELS = ['main', 'sources', 'drafting', 'verification'] as const;
 
-export function getModelCatalog(): ModelCatalogEntry[] {
-  return getCachedModelCatalog().models;
+const lastSanitizedReportBySession = new WeakMap<CouncilSession, string>();
+const lastSanitizedChatText = new WeakMap<ChatMessage, string>();
+
+export function sanitizeSessionOutputs(session: CouncilSession): void {
+  if (session.report && typeof session.report.markdown === 'string' && session.report.markdown.length > 0) {
+    if (lastSanitizedReportBySession.get(session) !== session.report.markdown) {
+      const cleanedReport = sanitizeReportMarkdown(session.report.markdown);
+      if (cleanedReport !== session.report.markdown) {
+        session.report.markdown = cleanedReport;
+        session.report.wordCount = countMarkdownWords(cleanedReport);
+      }
+      lastSanitizedReportBySession.set(session, session.report.markdown);
+    }
+  }
+  if (Array.isArray(session.chat)) {
+    for (const msg of session.chat) {
+      if (msg.role !== 'assistant' || typeof msg.text !== 'string' || !msg.text) continue;
+      if (lastSanitizedChatText.get(msg) !== msg.text) {
+        const cleaned = sanitizeChatOutput(msg.text);
+        if (cleaned !== msg.text) {
+          msg.text = cleaned;
+        }
+        lastSanitizedChatText.set(msg, msg.text);
+      }
+    }
+  }
 }
 
-function resolveCatalogModel(model: string | undefined, fallback: string): string {
-  if (!model) return fallback;
-  return getModelCatalog().some((m) => m.id === model) ? model : fallback;
+function upgradeIfNonChatModel(modelId: string, fallback: string): string {
+  if (!isKnownNonChatModelId(modelId)) return modelId;
+  const prov = getProviderFromModelId(modelId);
+  const fallbacks = getSameProviderChatFallbackModels(prov, modelId);
+  if (fallbacks.length > 0) return `${prov}:${fallbacks[0]}`;
+  return !isKnownNonChatModelId(fallback) ? fallback : DEFAULT_MODEL;
+}
+
+export function getModelCatalog(): ModelCatalogEntry[] {
+  return getCachedModelCatalog().models.filter((m) => !isKnownNonChatModelId(m.id));
+}
+
+export function resolveCatalogModel(model: string | undefined, fallback: string): string {
+  const safeFallback = upgradeIfNonChatModel(fallback || DEFAULT_MODEL, DEFAULT_MODEL);
+  const requested = String(model ?? '').trim();
+  if (!requested) return safeFallback;
+  if (isKnownNonChatModelId(requested)) {
+    return upgradeIfNonChatModel(requested, safeFallback);
+  }
+  if (getModelCatalog().some((m) => m.id === requested)) return requested;
+  if (isNonGeminiModelId(requested) && requested.includes(':')) return requested;
+  return safeFallback;
 }
 
 function cleanDocIds(docIds?: string[]): string[] {
@@ -211,6 +260,7 @@ export function initCouncilEngine(): void {
 }
 
 export function broadcastSession(session: CouncilSession, options?: { immediate?: boolean }): void {
+  sanitizeSessionOutputs(session);
   if (!sessions.has(session.id)) return;
   sseHub.scheduleBroadcast(session, { immediate: options?.immediate, debounceMs: 120 });
   scheduleCouncilSessionSave(session, options);
@@ -851,14 +901,15 @@ export function updateSessionModelSettings(
 }
 
 export function updateReportMarkdown(session: CouncilSession, markdown: string, title?: string): CouncilSession {
-  const firstH1 = markdown.match(/^#\s+(.+)$/m)?.[1]?.trim();
+  const sanitizedMarkdown = sanitizeReportMarkdown(markdown);
+  const firstH1 = sanitizedMarkdown.match(/^#\s+(.+)$/m)?.[1]?.trim();
   const nextTitle = (title?.trim() || firstH1 || session.report.title || session.title).slice(0, 140);
   session.report = {
     title: nextTitle,
-    markdown,
+    markdown: sanitizedMarkdown,
     updatedAt: nowIso(),
     revision: (session.report?.revision ?? 0) + 1,
-    wordCount: countMarkdownWords(markdown),
+    wordCount: countMarkdownWords(sanitizedMarkdown),
     editedByUser: true,
   };
   session.title = nextTitle;
@@ -867,7 +918,7 @@ export function updateReportMarkdown(session: CouncilSession, markdown: string, 
     saveReportRevisionSnapshot({
       councilId: session.id,
       revision: session.report.revision,
-      markdown,
+      markdown: sanitizedMarkdown,
       label: `Manual Edit (rev ${session.report.revision})`,
       author: 'user',
     });
@@ -919,6 +970,7 @@ function launchPipelineAsync(
           scopedDocIds,
           pipelineOptions,
         );
+        sanitizeSessionOutputs(session);
         const msg = session.chat.find((m) => m.id === assistantMsgId) as ChatMessageWithRoutingMeta | undefined;
         if (msg && !msg.routingMeta) {
           const subAgentsUsed = Math.max(
@@ -928,7 +980,7 @@ function launchPipelineAsync(
           const partsCompleted = Math.max(1, msg.researchStats?.chaptersDrafted ?? session.sections.length ?? 1);
           attachRoutingMeta(msg, {
             intent: pipelineOptions?.targetedResearchMode ? 'targeted_research_append' : 'full_deep_research',
-            updatedReport: Boolean(msg.reportUpdated || session.report.markdown.trim().length > 0),
+            updatedReport: msg.stage === 'error' ? false : Boolean(msg.reportUpdated || session.report.markdown.trim().length > 0),
             subAgentsUsed,
             partsCompleted: msg.stage === 'done' ? partsCompleted : 0,
           });

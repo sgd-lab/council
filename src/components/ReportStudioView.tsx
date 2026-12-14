@@ -3,6 +3,7 @@ import { AnimatePresence } from 'motion/react';
 import type { CslStyleId } from '../council/types';
 import { buildCitationStatusMaps } from '../council/citationStatus';
 import { countMarkdownWords, extractMarkdownHeadings } from '../council/protocol';
+import { stripManuscriptReferences } from '../council/referenceVisibility';
 import { councilClient } from '../council/client';
 import { ExtractionMatrixPanel } from './ExtractionMatrixPanel';
 import { RevisionHistoryDrawer } from './RevisionHistoryDrawer';
@@ -92,6 +93,7 @@ export const ReportStudioView = memo(function ReportStudioView({
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [showStyleSection, setShowStyleSection] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const [exportIncludeReferences, setExportIncludeReferences] = useState(false);
   const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
   const [cslStyle, setCslStyle] = useState<CslStyleId>('apa');
   const [nliAuditBusy, setNliAuditBusy] = useState(false);
@@ -119,6 +121,12 @@ export const ReportStudioView = memo(function ReportStudioView({
   const {
     draftMarkdown,
     setDraftMarkdown,
+    showReferences,
+    setShowReferences,
+    toggleReferences,
+    manuscriptSplit,
+    visibleMarkdown,
+    handleChangeVisibleMarkdown,
     syncedRevision,
     autosaveStatus,
     isDirty,
@@ -155,7 +163,7 @@ export const ReportStudioView = memo(function ReportStudioView({
     return () => window.removeEventListener('keydown', onKey);
   }, [inspectedEvidenceId]);
 
-  const headings = useMemo(() => extractMarkdownHeadings(draftMarkdown), [draftMarkdown]);
+  const headings = useMemo(() => extractMarkdownHeadings(visibleMarkdown), [visibleMarkdown]);
   const evidenceMap = useMemo(
     () => new Map(session.evidence.map((e) => [e.id, e])),
     [session.evidence],
@@ -168,6 +176,7 @@ export const ReportStudioView = memo(function ReportStudioView({
     () => buildCitedEvidenceList(draftMarkdown, evidenceMap, session.evidence),
     [draftMarkdown, evidenceMap, session.evidence],
   );
+  const referencesCount = Math.max(manuscriptSplit.referenceCount, citedEvidence.length);
   const wordCount = useMemo(() => countMarkdownWords(draftMarkdown), [draftMarkdown]);
   const readMinutes = Math.max(1, Math.ceil(wordCount / 220));
   const verifiedCitations = useMemo(
@@ -207,10 +216,19 @@ export const ReportStudioView = memo(function ReportStudioView({
     setExportingFormat(kind);
     try {
       await ensureSavedBeforeAction();
-      const url =
+      const baseUrl =
         kind === 'csv'
           ? councilClient.getExportUrl(session.id, 'csv')
           : councilClient.getPublicationExportUrl(session.id, kind, cslStyle);
+      const supportsRefToggle =
+        kind === 'docx' ||
+        kind === 'typst' ||
+        kind === 'tex' ||
+        kind === 'md' ||
+        kind === 'proof-html';
+      const url = supportsRefToggle
+        ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}includeReferences=${exportIncludeReferences ? 'true' : 'false'}`
+        : baseUrl;
       triggerDownloadUrl(url, filename);
     } finally {
       setExportingFormat(null);
@@ -268,7 +286,10 @@ export const ReportStudioView = memo(function ReportStudioView({
 
   const handleCopyMarkdown = async () => {
     try {
-      await navigator.clipboard.writeText(draftMarkdown);
+      const textToCopy = exportIncludeReferences
+        ? draftMarkdown
+        : stripManuscriptReferences(draftMarkdown);
+      await navigator.clipboard.writeText(textToCopy);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -289,10 +310,15 @@ export const ReportStudioView = memo(function ReportStudioView({
   };
 
   const jumpToReferences = () => {
-    const el = document.getElementById('report-references-dossier');
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (!showReferences) {
+      setShowReferences(true);
     }
+    requestAnimationFrame(() => {
+      const el = document.getElementById('report-references-dossier');
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
   };
 
   const toggleRefSnippet = (evId: string) => {
@@ -362,6 +388,11 @@ export const ReportStudioView = memo(function ReportStudioView({
           onSave={() => void handleSave()}
           showHistoryDrawer={showHistoryDrawer}
           onToggleHistoryDrawer={() => setShowHistoryDrawer((v) => !v)}
+          showReferences={showReferences}
+          onToggleReferences={toggleReferences}
+          referencesCount={referencesCount}
+          exportIncludeReferences={exportIncludeReferences}
+          onToggleExportIncludeReferences={() => setExportIncludeReferences((v) => !v)}
           showExportMenu={showExportMenu}
           onToggleExportMenu={() => {
             setShowMoreMenu(false);
@@ -434,6 +465,11 @@ export const ReportStudioView = memo(function ReportStudioView({
               session={session}
               cslStyle={cslStyle}
               draftMarkdown={draftMarkdown}
+              visibleMarkdown={visibleMarkdown}
+              showReferences={showReferences}
+              onToggleReferences={toggleReferences}
+              referencesCount={referencesCount}
+              exportIncludeReferences={exportIncludeReferences}
               syncedRevision={syncedRevision}
               evidence={session.evidence}
               citedEvidence={citedEvidence}
@@ -458,7 +494,7 @@ export const ReportStudioView = memo(function ReportStudioView({
               pendingChatPatch={pendingChatPatch}
               onAcceptChatPatch={handleAcceptChatPatch}
               onRejectChatPatch={() => setPendingChatPatch(null)}
-              onChangeMarkdown={setDraftMarkdown}
+              onChangeMarkdown={handleChangeVisibleMarkdown}
               onSaveShortcut={handleSave}
               onRequestInsertMatrix={handleBuildMatrixMarkdownForSlash}
               onAskChatWithExcerpt={onAskChatWithExcerpt}

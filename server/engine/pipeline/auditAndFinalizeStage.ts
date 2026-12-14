@@ -3,15 +3,18 @@ import {
   normalizeThinkingLevel,
 } from '../../../src/council/protocol';
 import { sanitizeVisualBlocksInMarkdown } from '../../../src/council/visualIntelligence';
+import { sanitizeReportMarkdown } from '../../../src/council/outputSanitizer';
 import { saveReportRevisionSnapshot } from '../../revisionsDb';
 import { BudgetExceededError } from '../../costLedger';
 import { nowIso } from '../engineUtils';
 import { callWithBoundedContinuation } from '../modelGateway';
 import {
+  applyCitedOnlyReferenceLedger,
   computeSectionStatusFromChecks,
   polishAndVerifyReportMarkdown,
   runAdversarialCitationAudit,
   splitMarkdownIntoSections,
+  stripTrailingReferenceLedger,
 } from '../auditAndPolish';
 import {
   appendConversation,
@@ -214,31 +217,44 @@ export async function runAuditAndFinalizeStage(
     );
 
     try {
-      const remediationRes = await callWithBoundedContinuation({
-        model: leadAuthor.model || planRes.usedModel,
-        thinkingLevel: 'LOW',
-        maxOutputTokens: modeProfile.maxOutputTokens,
-        signal,
-        isSubAgent: true,
-        systemInstruction:
-          'You are the Chief Research Analyst executing a surgical citation remediation pass. Revise ONLY the specific sentences containing the flagged claims so they strictly match the verbatim evidence snippets (narrow scope, qualify ranges, or drop unsupported assertions). CRITICAL: Preserve ALL headings, ALL Markdown tables, ALL ```council-visual JSON blocks, ALL ```council-figure blocks, and ALL other verified prose unchanged. Return the complete clean Markdown report without wrapping in a ```markdown fence.',
-        contents: `Flagged Claims to Remediate:\n${flaggedBrief}\n\nCurrent Report Markdown:\n${session.report.markdown}`,
-      });
+      const bodyForRemediation = stripTrailingReferenceLedger(session.report.markdown);
+      const remediationMaxTokens = Math.max(
+        modeProfile.maxOutputTokens,
+        researchMode === 'deep' ? 12288 : modeProfile.maxOutputTokens,
+      );
+      const remediationRes = await callWithBoundedContinuation(
+        {
+          model: leadAuthor.model || planRes.usedModel,
+          thinkingLevel: 'LOW',
+          maxOutputTokens: remediationMaxTokens,
+          signal,
+          isSubAgent: true,
+          systemInstruction:
+            'You are the Chief Research Analyst executing a surgical citation remediation pass. Revise ONLY the specific sentences containing the flagged claims so they strictly match the verbatim evidence snippets (narrow scope, qualify ranges, or drop unsupported assertions). CRITICAL: Preserve ALL headings, ALL chapters at full length (do NOT summarize or shorten), ALL Markdown tables, ALL ```council-visual JSON blocks, ALL ```council-figure blocks, and ALL other verified prose unchanged. Do NOT append a References section. Return the complete clean Markdown report without wrapping in a ```markdown fence.',
+          contents: `Flagged Claims to Remediate:\n${flaggedBrief}\n\nCurrent Report Markdown:\n${bodyForRemediation}`,
+        },
+        { maxContinuations: researchMode === 'deep' ? 5 : 3 },
+      );
 
-      const rawRemediated = remediationRes.text
-        .replace(/^```(?:markdown|md)?\s*\n/i, '')
-        .replace(/\n```\s*$/i, '')
-        .trim();
+      const rawRemediated = sanitizeReportMarkdown(
+        remediationRes.text
+          .replace(/^```(?:markdown|md)?\s*\n/i, '')
+          .replace(/\n```\s*$/i, '')
+          .trim(),
+      );
 
-      if (!signal.aborted && rawRemediated.length >= Math.floor(session.report.markdown.length * 0.65)) {
+      if (!signal.aborted && rawRemediated.length >= Math.floor(bodyForRemediation.length * 0.85)) {
         const reSanitized = sanitizeVisualBlocksInMarkdown(
           rawRemediated,
           validEvidenceIds,
           allowedImageUrls,
         );
-        const polishedRemediated = polishAndVerifyReportMarkdown(
+        const polishedBody = polishAndVerifyReportMarkdown(
           reSanitized.markdown,
           session.evidence.length,
+        );
+        const polishedRemediated = sanitizeReportMarkdown(
+          applyCitedOnlyReferenceLedger(polishedBody, session.evidence),
         );
         const remediatedWords = countMarkdownWords(polishedRemediated);
         if (remediationRes.truncated) {

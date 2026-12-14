@@ -5,12 +5,17 @@ import {
   validateSafeSlug,
 } from '../../../src/council/protocol';
 import { saveCouncilSession } from '../../workspaceStore';
-import { calibrateThinkingForMode } from '../../../src/council/researchMode';
+import {
+  calibrateThinkingForMode,
+  type ResearchMode,
+  type ResearchModeProfile,
+} from '../../../src/council/researchMode';
 import {
   formatVisualBlueprintsForPrompt,
   recommendVisualBlueprints,
   sanitizeVisualBlocksInMarkdown,
 } from '../../../src/council/visualIntelligence';
+import { sanitizeReportMarkdown } from '../../../src/council/outputSanitizer';
 import { buildVisualPlannerPrompt } from '../../../src/features/visuals/plannerPrompt';
 import {
   assembleMonographMarkdown,
@@ -27,6 +32,7 @@ import { BudgetExceededError } from '../../costLedger';
 import { nowIso } from '../engineUtils';
 import { callWithBoundedContinuation } from '../modelGateway';
 import {
+  applyCitedOnlyReferenceLedger,
   polishAndVerifyReportMarkdown,
   splitMarkdownIntoSections,
 } from '../auditAndPolish';
@@ -46,9 +52,91 @@ import type {
   SynthesisStageResult,
 } from './types';
 
-const MAX_SYNTHESIS_EVIDENCE_CHARS = 34_000;
-const MAX_SCOUT_BRIEFS_CHARS = 12_000;
-const MAX_CHAPTER_SUMMARIES_CHARS = 10_000;
+const MAX_SYNTHESIS_EVIDENCE_CHARS = 38_000;
+const MAX_SCOUT_BRIEFS_CHARS = 16_000;
+const MAX_CHAPTER_SUMMARIES_CHARS = 14_000;
+
+export interface EffectiveSynthesisDepth {
+  chapterTargetWordsMin: number;
+  chapterTargetWordsMax: number;
+  targetWordsMin: number;
+  targetWordsMax: number;
+  synthesisMaxOutputTokens: number;
+  maxContinuations: number;
+  chapterWaveTimeoutMs: number;
+}
+
+export function resolveEffectiveSynthesisDepth(
+  researchMode: ResearchMode,
+  modeProfile: ResearchModeProfile,
+  branchCount: number,
+): EffectiveSynthesisDepth {
+  const safeBranches = Math.max(1, branchCount);
+  if (researchMode === 'deep') {
+    const chapterTargetWordsMin = Math.max(modeProfile.chapterTargetWordsMin, 1200);
+    const chapterTargetWordsMax = Math.max(modeProfile.chapterTargetWordsMax, 2000);
+    const targetWordsMin = Math.max(
+      modeProfile.targetWordsMin,
+      8000,
+      safeBranches * chapterTargetWordsMin,
+    );
+    const targetWordsMax = Math.max(
+      modeProfile.targetWordsMax,
+      15000,
+      safeBranches * chapterTargetWordsMax + 2400,
+    );
+    return {
+      chapterTargetWordsMin,
+      chapterTargetWordsMax,
+      targetWordsMin,
+      targetWordsMax,
+      synthesisMaxOutputTokens: Math.max(modeProfile.maxOutputTokens, 12288),
+      maxContinuations: 5,
+      chapterWaveTimeoutMs: 140_000,
+    };
+  }
+
+  return {
+    chapterTargetWordsMin: modeProfile.chapterTargetWordsMin,
+    chapterTargetWordsMax: modeProfile.chapterTargetWordsMax,
+    targetWordsMin: modeProfile.targetWordsMin,
+    targetWordsMax: modeProfile.targetWordsMax,
+    synthesisMaxOutputTokens: modeProfile.maxOutputTokens,
+    maxContinuations: 3,
+    chapterWaveTimeoutMs: 110_000,
+  };
+}
+
+export function finalizeStitchedManuscript(params: {
+  rawReport: string;
+  evidence: EvidenceRecord[];
+}): {
+  cleanedReport: string;
+  sanitized: ReturnType<typeof sanitizeVisualBlocksInMarkdown>;
+  validEvidenceIds: Set<string>;
+  allowedImageUrls: Set<string>;
+} {
+  const validEvidenceIds = new Set(params.evidence.map((e) => e.id));
+  const allowedImageUrls = new Set(
+    params.evidence.map((e) => e.imageUrl).filter((u): u is string => Boolean(u)),
+  );
+  const preSanitized = sanitizeReportMarkdown(params.rawReport);
+  const sanitized = sanitizeVisualBlocksInMarkdown(
+    preSanitized,
+    validEvidenceIds,
+    allowedImageUrls,
+  );
+  const polished = polishAndVerifyReportMarkdown(sanitized.markdown, params.evidence.length);
+  const cleanedReport = sanitizeReportMarkdown(
+    applyCitedOnlyReferenceLedger(polished, params.evidence),
+  );
+  return {
+    cleanedReport,
+    sanitized,
+    validEvidenceIds,
+    allowedImageUrls,
+  };
+}
 
 export async function runSynthesisStage(
   ctx: PipelineContext,
@@ -208,8 +296,13 @@ export async function runSynthesisStage(
     ? `\n\nSpecialist Scout Analytical Briefs (synthesize and reconcile these track memos):\n${rawScoutBriefsCombined.slice(0, MAX_SCOUT_BRIEFS_CHARS)}`
     : '';
 
-  const targetRangeLabel = `${modeProfile.targetWordsMin.toLocaleString()}–${modeProfile.targetWordsMax.toLocaleString()} words`;
-  const chapterTargetLabel = `${modeProfile.chapterTargetWordsMin.toLocaleString()}–${modeProfile.chapterTargetWordsMax.toLocaleString()} words each`;
+  const depthProfile = resolveEffectiveSynthesisDepth(
+    researchMode,
+    modeProfile,
+    validBranches.length,
+  );
+  const targetRangeLabel = `${depthProfile.targetWordsMin.toLocaleString()}–${depthProfile.targetWordsMax.toLocaleString()} words`;
+  const chapterTargetLabel = `${depthProfile.chapterTargetWordsMin.toLocaleString()}–${depthProfile.chapterTargetWordsMax.toLocaleString()} words each`;
   const synthThinking = calibrateThinkingForMode(researchMode, thinkingLevel, 'synthesize');
   const chapterThinking = calibrateThinkingForMode(researchMode, thinkingLevel, 'chapter');
 
@@ -244,7 +337,7 @@ export async function runSynthesisStage(
         return (spec ? assignmentByAgent.get(spec.name)?.model : undefined) || leadAuthor.model || planRes.usedModel;
       },
       concurrency: 4,
-      timeoutMs: 110_000,
+      timeoutMs: depthProfile.chapterWaveTimeoutMs,
       maxRetries: 1,
       signal,
       onWaveComplete: () => {
@@ -297,7 +390,7 @@ export async function runSynthesisStage(
           title: `Assigned Chapter ${String(idx + 2).padStart(2, '0')}: ${branch.topic}`,
           parentAgent: 'coordinator',
           model: chapterPiece.model,
-          text: `Draft ${modeProfile.chapterTargetWordsMin}–${modeProfile.chapterTargetWordsMax} words covering ${tb.researchQuestions?.length ?? branch.subtopics.length} research questions using ${chapterEvidence.length} curated sources${assignedBlueprint ? ` + 1 ${assignedBlueprint.engine} visual` : ''}.`,
+          text: `Draft ${depthProfile.chapterTargetWordsMin}–${depthProfile.chapterTargetWordsMax} words covering ${tb.researchQuestions?.length ?? branch.subtopics.length} research questions using ${chapterEvidence.length} curated sources${assignedBlueprint ? ` + 1 ${assignedBlueprint.engine} visual` : ''}.`,
         });
 
         let chapterDraft: Awaited<ReturnType<typeof draftSpecialistChapter>> = null;
@@ -316,8 +409,8 @@ export async function runSynthesisStage(
               ? formatVisualBlueprintsForPrompt([assignedBlueprint])
               : undefined,
             visualSchemaGuide,
-            targetWordsMin: modeProfile.chapterTargetWordsMin,
-            targetWordsMax: modeProfile.chapterTargetWordsMax,
+            targetWordsMin: depthProfile.chapterTargetWordsMin,
+            targetWordsMax: depthProfile.chapterTargetWordsMax,
             thinkingLevel: chapterThinking,
             signal: waveSignal,
           });
@@ -478,60 +571,45 @@ export async function runSynthesisStage(
       recommendedBlueprints.length > 0
         ? formatVisualBlueprintsForPrompt([recommendedBlueprints[0]])
         : '';
-    const allChapterCitedIds = Array.from(
-      new Set(
-        draftedChapters.flatMap((c) =>
-          (c.markdown.match(/\[(ev-\d+)\]/g) ?? []).map((m) => m.slice(1, -1)),
-        ),
-      ),
-    );
-    const ledgerIdsNeeded = Array.from(
-      new Set([...allChapterCitedIds, ...synthesisEvidence.map((e) => e.id)]),
-    );
-    const fullLedgerMap = new Map(session.evidence.map((e) => [e.id, e]));
-    const referenceLedgerHints = ledgerIdsNeeded
-      .map((id) => fullLedgerMap.get(id))
-      .filter((e): e is EvidenceRecord => e !== undefined && !e.isRetracted)
-      .map((ev) => {
-        const auth = ev.authors?.length ? `${ev.authors.slice(0, 3).join(', ')}` : '';
-        const yr = ev.publicationYear ? ` (${ev.publicationYear})` : ev.publishedDate ? ` (${ev.publishedDate})` : '';
-        const doiStr = ev.doi ? ` · DOI: https://doi.org/${ev.doi}` : '';
-        return `- [${ev.id}] ${auth ? `${auth}${yr} — ` : ''}"${ev.title}"${ev.venue ? ` · *${ev.venue}*` : ''}${doiStr} — ${ev.url}`;
-      })
-      .join('\n');
+    const execTargetWords = researchMode === 'deep' ? '900–1,400 words' : '650–950 words';
+    const closingTargetWords = researchMode === 'deep' ? '900–1,400 words' : '700–1,000 words';
 
-    reportRes = await callWithBoundedContinuation({
-      model: leadAuthor.model || planRes.usedModel,
-      thinkingLevel: synthThinking,
-      maxOutputTokens: modeProfile.maxOutputTokens,
-      signal,
-      isSubAgent: true,
-      systemInstruction: `You are the Chief Editor of an institutional scientific research monograph ("${polishedTitle}").
-Your ${draftedChapters.length} specialist chapter authors have ALREADY drafted Chapters 02–${String(draftedChapters.length + 1).padStart(2, '0')} (${totalDraftedChapterWords.toLocaleString()} words). DO NOT rewrite those chapters.
-Your job is to output TWO crisp editorial sections separated by the exact line \`===CLOSING_SECTIONS===\`:
+    reportRes = await callWithBoundedContinuation(
+      {
+        model: leadAuthor.model || planRes.usedModel,
+        thinkingLevel: synthThinking,
+        maxOutputTokens: depthProfile.synthesisMaxOutputTokens,
+        timeoutMs: 120_000,
+        signal,
+        isSubAgent: true,
+        agentName: leadAuthor.name,
+        stage: 'monograph_framing',
+        systemInstruction: `You are the Chief Editor of an institutional scientific research monograph ("${polishedTitle}").
+Your ${draftedChapters.length} specialist chapter authors have ALREADY drafted Chapters 02–${String(draftedChapters.length + 1).padStart(2, '0')} (${totalDraftedChapterWords.toLocaleString()} words). Their full chapters will be stitched verbatim between your opening and closing sections. DO NOT rewrite or compress those chapters.
+Your job is to output TWO substantive editorial framing sections separated by the exact line \`===CLOSING_SECTIONS===\`:
 
-PART 1 (BEFORE \`===CLOSING_SECTIONS===\`) — Executive Opening (target 650–950 words, Nature / Brookings / McKinsey / IEEE editorial standard):
+PART 1 (BEFORE \`===CLOSING_SECTIONS===\`) — Executive Opening (target ${execTargetWords}, Nature / Brookings / McKinsey / IEEE editorial standard):
 1. Start with \`# ${polishedTitle}\` followed immediately by a crisp \`> [!IMPORTANT]\` Key Quantitative Takeaways callout box summarizing the central thesis and top 3–4 retrieved figures with \`[ev-N]\` citations.
 2. Write \`## 01. Executive Summary & Synthesis Matrix\`:
-   - Synthesize decisive empirical findings, explicit **Evidence Reconciliation** where studies diverge (never smooth over contradictions), clean KaTeX equations (block \`$$...$$\` on own lines using standard \`\\mathrm{...}\`, inline \`$...$\`), and cross-track interactions with \`[ev-N]\` citations.
-   - BANNED: "In conclusion", "delve into", "it is worth noting", "tapestry", "landscape", duplicate headings, or leaked agent chatter.
+   - Synthesize decisive cross-chapter empirical findings, explicit **Evidence Reconciliation** where studies diverge (never smooth over contradictions), clean KaTeX equations (block \`$$...$$\` on own lines using standard \`\\mathrm{...}\`, inline \`$...$\`), and clear analytical transitions previewing Chapters 02–${String(draftedChapters.length + 1).padStart(2, '0')} with \`[ev-N]\` citations.
+   - BANNED: "In conclusion", "delve into", "it is worth noting", "tapestry", "landscape", duplicate headings, or leaked agent chatter / tool calls.
    - Include a rich **Executive Cross-Track Comparison Table** (GitHub-Flavored Markdown) comparing every track/region/method side by side with concrete numbers and citations.
-   - ${execVisualBlueprint ? 'Include **1 executive-level `council-visual` JSON block** following the Executive Visual Blueprint below (NEVER emit `mermaid`).' : 'Keep prose crisp and quantitative.'}
+   - ${execVisualBlueprint ? 'Include **1 executive-level fenced ` ```council-visual ` JSON block** (strictly fenced with ```council-visual and closing ```, NEVER bare JSON) following the Executive Visual Blueprint below (NEVER emit `mermaid`).' : 'Keep prose crisp and quantitative.'}
 
 Then output a single line containing ONLY:
 ===CLOSING_SECTIONS===
 
-PART 2 (AFTER \`===CLOSING_SECTIONS===\`) — Closing Synthesis & Reference Ledger (target 700–1,000 words):
+PART 2 (AFTER \`===CLOSING_SECTIONS===\`) — Closing Synthesis (target ${closingTargetWords}):
 1. \`## Counter-Evidence, Methodological Limits & Structural Risks\`: Explicitly reconcile conflicting peer-reviewed studies, statistical/physical failure modes, citation-graph caveats, and what assumptions break first (cite \`[ev-N]\`).
 2. \`## Decision-Ready Strategic Recommendations\`: Concrete horizon-segmented recommendations (Near-term, Medium-term, Long-term) with measurable quantitative triggers and citations.
-3. \`## Grounded Reference Ledger\`: Clean scholarly bibliography listing every cited \`[ev-N]\` with authors, year, venue, DOI link (when available), and source URL matching ONLY the verified ledger below.
+CRITICAL: DO NOT output a \`## References\` or \`## Grounded Reference Ledger\` section — the cited-only reference ledger is compiled deterministically from inline \`[ev-N]\` citations after stitching.
 Output ONLY clean Markdown (never wrap your entire response in a \`\`\`markdown fence).
 ${execVisualBlueprint ? visualSchemaGuide : ''}`,
-      contents: `Report Title: ${polishedTitle}
+        contents: `Report Title: ${polishedTitle}
 User Request: ${userPrompt}
 Main Thesis Anchor: ${plan.mainThesis}
 
-Completed Specialist Chapters Already Assembled (${draftedChapters.length} chapters · ${totalDraftedChapterWords.toLocaleString()} words):
+Completed Specialist Chapters Preserved Verbatim (${draftedChapters.length} chapters · ${totalDraftedChapterWords.toLocaleString()} words):
 ${chapterSummariesForEditor.join('\n\n').slice(0, MAX_CHAPTER_SUMMARIES_CHARS)}
 
 Scout Track Briefs:
@@ -539,21 +617,22 @@ ${scoutBriefsBlock || '(Included in chapters above)'}
 ${execVisualBlueprint ? `\nExecutive Visual Blueprint:\n${execVisualBlueprint}` : ''}
 
 Top Evidence Ledger for Executive Synthesis (cite inline as [ev-N]):
-${evidenceBlock}
-
-Complete Verified Reference Entries for ## Grounded Reference Ledger:
-${referenceLedgerHints}`,
-    }, { maxContinuations: 3 });
+${evidenceBlock}`,
+      },
+      { maxContinuations: depthProfile.maxContinuations },
+    );
 
     if (signal.aborted) {
       handleStopped();
       return null;
     }
 
-    const cleanedFraming = reportRes.text
-      .replace(/^```(?:markdown|md)?\s*\n/i, '')
-      .replace(/\n```\s*$/i, '')
-      .trim();
+    const cleanedFraming = sanitizeReportMarkdown(
+      reportRes.text
+        .replace(/^```(?:markdown|md)?\s*\n/i, '')
+        .replace(/\n```\s*$/i, '')
+        .trim(),
+    );
 
     let executiveSectionMarkdown = cleanedFraming;
     let closingSectionMarkdown = '';
@@ -583,7 +662,7 @@ ${referenceLedgerHints}`,
       {
         model: leadAuthor.model || planRes.usedModel,
         thinkingLevel: synthThinking,
-        maxOutputTokens: Math.min(4800, modeProfile.maxOutputTokens),
+        maxOutputTokens: Math.min(6400, depthProfile.synthesisMaxOutputTokens),
         timeoutMs: 90_000,
         signal,
         isSubAgent: true,
@@ -605,7 +684,7 @@ ${branchesOutline}${scoutBriefsBlock}
 Indexed Evidence Ledger (${synthesisEvidence.length} sources — cite inline strictly as [ev-N]):
 ${evidenceBlock || '(No external evidence returned)'}`,
       },
-      { maxContinuations: 2 },
+      { maxContinuations: 3 },
     );
 
     if (signal.aborted) {
@@ -613,10 +692,12 @@ ${evidenceBlock || '(No external evidence returned)'}`,
       return null;
     }
 
-    const newSectionMarkdown = reportRes.text
-      .replace(/^```(?:markdown|md)?\s*\n/i, '')
-      .replace(/\n```\s*$/i, '')
-      .trim();
+    const newSectionMarkdown = sanitizeReportMarkdown(
+      reportRes.text
+        .replace(/^```(?:markdown|md)?\s*\n/i, '')
+        .replace(/\n```\s*$/i, '')
+        .trim(),
+    );
 
     const merged = mergeTargetedResearchIntoManuscript({
       existingManuscript: session.report.markdown,
@@ -640,8 +721,8 @@ ${evidenceBlock || '(No external evidence returned)'}`,
       {
         model: leadAuthor.model || planRes.usedModel,
         thinkingLevel: synthThinking,
-        maxOutputTokens: modeProfile.maxOutputTokens,
-        timeoutMs: 110_000,
+        maxOutputTokens: depthProfile.synthesisMaxOutputTokens,
+        timeoutMs: 125_000,
         signal,
         isSubAgent: true,
         agentName: leadAuthor.name,
@@ -651,20 +732,20 @@ Mandatory depth, structure & analytical rigor:
 1. Begin with a crisp H1 title (# ${polishedTitle}) followed immediately by a \`> [!IMPORTANT]\` Key Quantitative Takeaways callout box summarizing the central thesis and top 3–4 retrieved figures with inline \`[ev-N]\` citations.
 2. **## 01. Executive Summary & Synthesis Matrix**: Distill highest-signal empirical findings with concrete numbers, dates, and contrasts, plus a compact Executive Comparison Table with aligned columns, explicit units, years, and \`[ev-N]\` citations.
 3. **Dedicated Deep-Dive Numbered H2 Sections (## 02., ## 03., ...)** — ONE full analytical chapter per explored track (**${chapterTargetLabel}**):
-   - Break each chapter into structured H3 sub-analyses with logical transitions (no duplicate headings, no raw agent chatter), answering EVERY Research Question with primary empirical metrics, peer-reviewed findings (authors, years, citation counts, DOIs), and explicit **Evidence Reconciliation / Contradictions** whenever sources disagree.
+   - Break each chapter into structured H3 sub-analyses with logical transitions (no duplicate headings, no raw agent chatter), answering EVERY Research Question with primary empirical metrics, peer-reviewed findings (authors, years, citation counts, DOIs), methodological critiques, trade-off analyses, and explicit **Evidence Reconciliation / Contradictions** whenever sources disagree.
    - For math and chemistry equations: ALWAYS put display equations on their own block lines wrapped in \`$$...$$\` using clean standard KaTeX LaTeX (e.g., \`$$\\mathrm{Li_2S + H_2O \\rightarrow 2\\,LiOH + H_2S\\uparrow}$$\`; prefer \`\\mathrm{...}\` over \`\\ce{...}\`, NEVER put unescaped \`$\` or Markdown bold inside math), and inline math in \`$...$\`.
    - Include at least **${researchMode === 'fast' ? '1' : '2'} aligned GitHub-Flavored Markdown comparison table${researchMode === 'fast' ? '' : 's'}** with explicit units and years.
 4. **High-Craft Grounded Multi-Engine Visuals (Follow Tailored Visual Blueprints)**:
-   - Follow the Tailored Visual Blueprints below to emit ${modeProfile.visualCountMax === 1 ? '1 high-impact' : `1 to ${modeProfile.visualCountMax} complementary`} \`\`\`council-visual JSON spec(s) (\`echarts\` / \`reactflow\` / \`markmap\`) populated strictly with retrieved numbers (NEVER emit \`\`\`mermaid, NEVER fabricate dummy data).
+   - Follow the Tailored Visual Blueprints below to emit ${modeProfile.visualCountMax === 1 ? '1 high-impact' : `1 to ${modeProfile.visualCountMax} complementary`} strictly fenced \`\`\`council-visual JSON spec(s) (\`echarts\` / \`reactflow\` / \`markmap\`) populated strictly with retrieved numbers (NEVER emit \`\`\`mermaid, NEVER emit bare unfenced JSON, NEVER fabricate dummy data).
    - Optionally include 1 \`council-figure\` ONLY if a \`Verified Source Image URL\` is in the ledger.
 5. **Counter-Evidence, Caveats & Structural Risks**: Explicitly reconcile where primary sources diverge, methodological limits, policy/supply-chain failure modes, and what assumptions break first.
 6. **Decision-Ready Strategic Recommendations**: Concrete actions segmented by horizon with clear quantitative triggers.
-7. **Inline Citations & Reference Ledger**: Cite verifiable facts inline using exact bracketed IDs like [ev-1], [ev-2] matching ONLY the provided Evidence Ledger. Never fabricate IDs, URLs, or numbers. End with \`## Grounded Reference Ledger\` listing every cited [ev-N].
-8. BANNED PHRASING: Never use "In conclusion", "delve into", "it is worth noting", "tapestry", "landscape", or raw agent chatter. Output ONLY clean Markdown.
+7. **Inline Citations**: Cite verifiable facts inline using exact bracketed IDs like [ev-1], [ev-2] matching ONLY the provided Evidence Ledger. Never fabricate IDs, URLs, or numbers. DO NOT output a trailing \`## References\` or \`## Grounded Reference Ledger\` section — the cited-only reference ledger is appended deterministically after synthesis.
+8. BANNED PHRASING: Never use "In conclusion", "delve into", "it is worth noting", "tapestry", "landscape", or raw agent chatter / tool calls. Output ONLY clean Markdown.
 ${visualSchemaGuide}`,
         contents: synthPrompt,
       },
-      { maxContinuations: 3 },
+      { maxContinuations: depthProfile.maxContinuations },
     );
 
     if (signal.aborted) {
@@ -678,12 +759,11 @@ ${visualSchemaGuide}`,
       .trim();
   }
 
-  const validEvidenceIds = new Set(session.evidence.map((e) => e.id));
-  const allowedImageUrls = new Set(
-    session.evidence.map((e) => e.imageUrl).filter((u): u is string => Boolean(u)),
-  );
-  const sanitized = sanitizeVisualBlocksInMarkdown(rawReport, validEvidenceIds, allowedImageUrls);
-  const cleanedReport = polishAndVerifyReportMarkdown(sanitized.markdown, session.evidence.length);
+  const { cleanedReport, sanitized, validEvidenceIds, allowedImageUrls } =
+    finalizeStitchedManuscript({
+      rawReport,
+      evidence: session.evidence,
+    });
 
   leadAuthor.state = 'waiting';
   const totalInteractiveVisuals =

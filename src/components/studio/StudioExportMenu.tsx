@@ -15,6 +15,9 @@ interface StudioExportMenuProps {
   onCopyMarkdown: () => void;
   cslStyle: CslStyleId;
   onChangeCslStyle: (style: CslStyleId) => void;
+  includeReferences: boolean;
+  onToggleIncludeReferences: () => void;
+  referencesCount: number;
   exportingFormat: string | null;
   onExportFormat: (kind: ExportFormatKind, filename: string) => void;
 }
@@ -29,6 +32,9 @@ export function StudioExportMenu({
   onCopyMarkdown,
   cslStyle,
   onChangeCslStyle,
+  includeReferences,
+  onToggleIncludeReferences,
+  referencesCount,
   exportingFormat,
   onExportFormat,
 }: StudioExportMenuProps) {
@@ -57,28 +63,36 @@ export function StudioExportMenu({
       kind: 'docx' as const,
       label: 'Microsoft Word',
       ext: '.docx',
-      desc: `Native headings, tables & ${cslStyle.toUpperCase()} refs`,
+      desc: includeReferences
+        ? `Native headings, tables & ${cslStyle.toUpperCase()} refs`
+        : 'Native headings, tables & visuals (no refs)',
       filename: `${sessionId}-${cslStyle}.docx`,
     },
     {
       kind: 'typst' as const,
       label: 'Typst Publication',
       ext: '.typ',
-      desc: 'Academic Typst source + SVG figures',
+      desc: includeReferences
+        ? 'Academic Typst source + SVG figures & refs'
+        : 'Academic Typst source + SVG figures (no refs)',
       filename: `${sessionId}-${cslStyle}.typ`,
     },
     {
       kind: 'tex' as const,
       label: 'LaTeX Manuscript',
       ext: '.tex',
-      desc: 'Publication TeX + figures & BibTeX link',
+      desc: includeReferences
+        ? 'Publication TeX + figures & BibTeX link'
+        : 'Publication TeX + figures (no bibliography)',
       filename: `${sessionId}-${cslStyle}.tex`,
     },
     {
       kind: 'md' as const,
       label: 'Formatted Markdown',
       ext: '.md',
-      desc: 'CSL-formatted inline citations + refs',
+      desc: includeReferences
+        ? 'CSL-formatted inline citations + refs'
+        : 'Clean report markdown without reference dump',
       filename: `${sessionId}-${cslStyle}.md`,
     },
   ] as const;
@@ -192,6 +206,42 @@ export function StudioExportMenu({
                 <span>{copied ? 'Copied' : 'Copy MD'}</span>
               </button>
             </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={includeReferences}
+              data-testid="export-include-references-toggle"
+              onClick={onToggleIncludeReferences}
+              className="w-full px-2.5 py-2 rounded-lg bg-desk hover:bg-recessed border border-hairline flex items-center justify-between gap-2.5 text-left transition-colors"
+            >
+              <div className="min-w-0">
+                <div className="text-[11.5px] font-medium text-ink leading-snug">
+                  Include References{referencesCount > 0 ? ` (${referencesCount})` : ''}
+                </div>
+                <div className="text-[10.5px] text-ink-muted leading-snug">
+                  {includeReferences
+                    ? 'Appending full bibliography on export'
+                    : 'Off by default — clean report, tables & visuals'}
+                </div>
+              </div>
+              <span
+                aria-hidden="true"
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                  includeReferences
+                    ? 'bg-accent border-accent'
+                    : 'bg-paper border-hairline-strong'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${
+                    includeReferences
+                      ? 'translate-x-4 bg-paper'
+                      : 'translate-x-0.5 bg-ink-muted'
+                  }`}
+                />
+              </span>
+            </button>
 
             <div className="px-2 py-1.5 rounded-lg bg-desk border border-hairline space-y-1.5">
               <div className="flex items-center justify-between text-[10.5px] font-mono uppercase tracking-[0.05em] text-ink-muted">

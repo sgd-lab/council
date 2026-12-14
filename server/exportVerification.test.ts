@@ -4,11 +4,14 @@ import zlib from 'node:zlib';
 import { exportReportToDocxBuffer } from './docxExporter';
 import {
   CSL_STYLES,
+  formatInlineCitationsInMarkdown,
   formatReportMarkdownWithCsl,
 } from '../src/council/cslFormatter';
+import { stripManuscriptReferences } from '../src/council/referenceVisibility';
 import {
   exportEvidenceToBibTeX,
   exportReportToLaTeX,
+  exportReportToTypst,
 } from '../src/council/scholarlyExport';
 import type { CslStyleId, EvidenceRecord } from '../src/council/types';
 
@@ -375,5 +378,79 @@ describe('End-to-End Publication Export Verification (.docx, .tex, .bib across 7
       const orphanBibKeys = bibKeys.filter((k) => !citedSet.has(k));
       assert.deepEqual(orphanBibKeys, [], `Found orphan BibTeX keys in ${style}`);
     }
+  });
+
+  it('omits trailing references and bibliography across .docx, .md, .tex, and .typ when includeReferences is false while preserving prose, tables, and visuals', async () => {
+    const markdownWithReferencesAndVisual = [
+      '# Battery Benchmark Report',
+      '',
+      '## 01. Findings',
+      'Sulfide separators reach 12.4 mS/cm [ev-1] and garnet interfaces sustain 3.2 mA/cm2 [ev-2].',
+      '',
+      '| Material | Value |',
+      '| --- | --- |',
+      '| Sulfide | 12.4 mS/cm |',
+      '| Garnet | 3.2 mA/cm2 |',
+      '',
+      '```council-visual',
+      '{"kind":"echarts","title":"Electrolyte Conductivity","tabularData":{"columns":["Material","mS/cm"],"rows":[["Sulfide",12.4],["Garnet",1.1]]}}',
+      '```',
+      '',
+      '---',
+      '',
+      '## References',
+      '',
+      '1. Wu, J., & Han, F. (2021). Sulfide Solid Electrolytes for High-Rate Lithium Batteries.',
+      '2. Alvarez, E., Chen, M., & Patel, P. (2023). Interfacial Stability in Garnet Oxide Separators.',
+    ].join('\n');
+
+    const session = {
+      title: 'Battery Benchmark Report',
+      evidence: VERIFICATION_EVIDENCE,
+      report: {
+        title: 'Battery Benchmark Report',
+        revision: 4,
+        updatedAt: '2026-12-14T10:00:00Z',
+        wordCount: 150,
+        markdown: markdownWithReferencesAndVisual,
+      },
+    };
+
+    const docxNoRefs = await exportReportToDocxBuffer(session, 'apa', { includeReferences: false });
+    const noRefsXml = extractAllZipEntries(docxNoRefs).get('word/document.xml') ?? '';
+    assertWellFormedXml(noRefsXml, 'w:document');
+    assert.ok(noRefsXml.includes('12.4 mS/cm'));
+    assert.ok(noRefsXml.includes('3.2 mA/cm2'));
+    assert.ok(noRefsXml.includes('Electrolyte Conductivity'));
+    assert.ok(!noRefsXml.includes('Sulfide Solid Electrolytes for High-Rate Lithium Batteries'));
+    assert.ok(!noRefsXml.includes('>References<'));
+
+    const docxWithRefs = await exportReportToDocxBuffer(session, 'apa', { includeReferences: true });
+    const withRefsXml = extractAllZipEntries(docxWithRefs).get('word/document.xml') ?? '';
+    assertWellFormedXml(withRefsXml, 'w:document');
+    assert.ok(withRefsXml.includes('Sulfide Solid Electrolytes for High-Rate Lithium Batteries'));
+    assert.ok(withRefsXml.includes('References'));
+
+    const bodyOnly = stripManuscriptReferences(markdownWithReferencesAndVisual);
+    const mdNoRefs = `${formatInlineCitationsInMarkdown(bodyOnly, VERIFICATION_EVIDENCE, 'apa').markdown}\n`;
+    assert.ok(mdNoRefs.includes('12.4 mS/cm'));
+    assert.ok(mdNoRefs.includes('| Sulfide | 12.4 mS/cm |'));
+    assert.ok(mdNoRefs.includes('```council-visual'));
+    assert.ok(!mdNoRefs.includes('## References'));
+
+    const mdWithRefs = formatReportMarkdownWithCsl(bodyOnly, VERIFICATION_EVIDENCE, 'apa').markdown;
+    assert.ok(mdWithRefs.includes('## References'));
+    assert.ok(mdWithRefs.includes('Sulfide Solid Electrolytes for High-Rate Lithium Batteries'));
+
+    const texNoRefs = exportReportToLaTeX(session, 'ieee', { includeReferences: false });
+    assertBalancedBraces(texNoRefs, 'LaTeX without refs');
+    assert.ok(texNoRefs.includes('12.4 mS/cm'));
+    assert.ok(texNoRefs.includes('\\begin{figure}[htbp]'));
+    assert.ok(!texNoRefs.includes('\\begin{thebibliography}'));
+
+    const typNoRefs = exportReportToTypst(session, 'ieee', { includeReferences: false });
+    assert.ok(typNoRefs.includes('12.4 mS/cm'));
+    assert.ok(typNoRefs.includes('#figure('));
+    assert.ok(!typNoRefs.includes('#heading(numbering: none)[References]'));
   });
 });

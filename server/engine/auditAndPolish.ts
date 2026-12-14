@@ -1,12 +1,14 @@
 import type {
   CitationCheck,
   CouncilSession,
+  EvidenceRecord,
   ManuscriptSection,
 } from '../../src/council/types';
 import {
   countMarkdownWords,
   validateSafeSlug,
 } from '../../src/council/protocol';
+import { sanitizeReportMarkdown } from '../../src/council/outputSanitizer';
 import { runFullManuscriptClaimAudit } from '../epistemicEngine';
 import { FAST_MODEL, nowIso } from './engineUtils';
 import {
@@ -24,11 +26,96 @@ export interface ReportAuditChunk {
 const AUDIT_MAX_CHUNK_CHARS = 7500;
 const AUDIT_MAX_IDS_PER_CHUNK = 16;
 
+const TRAILING_REFERENCE_HEADING_RE =
+  /^#{2,3}\s+(?:\d{1,2}\.\s*)?(?:Grounded\s+Reference\s+Ledger|Reference\s+Ledger|References|Bibliography|Works\s+Cited|Sources(?:\s*\(\d+\))?)\s*$/i;
+
+export function stripTrailingReferenceLedger(markdown: string): string {
+  if (!markdown) return '';
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  let inFence = false;
+  let lastRefHeadingIdx = -1;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (/^```/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    if (TRAILING_REFERENCE_HEADING_RE.test(trimmed)) {
+      lastRefHeadingIdx = i;
+    }
+  }
+
+  if (lastRefHeadingIdx === -1) {
+    return markdown.trim();
+  }
+
+  let cutIdx = lastRefHeadingIdx;
+  while (cutIdx > 0 && lines[cutIdx - 1].trim() === '') {
+    cutIdx -= 1;
+  }
+  if (cutIdx > 0 && /^-{3,}$/.test(lines[cutIdx - 1].trim())) {
+    cutIdx -= 1;
+    while (cutIdx > 0 && lines[cutIdx - 1].trim() === '') {
+      cutIdx -= 1;
+    }
+  }
+
+  return lines.slice(0, cutIdx).join('\n').trim();
+}
+
+export function buildCitedOnlyReferenceLedger(
+  markdown: string,
+  evidence: EvidenceRecord[],
+): string {
+  if (!markdown || evidence.length === 0) return '';
+  const body = stripTrailingReferenceLedger(markdown);
+  const citedIds = extractCitedEvidenceIds(body);
+  if (citedIds.length === 0) return '';
+
+  const evidenceById = new Map<string, EvidenceRecord>();
+  for (const ev of evidence) {
+    if (!ev || ev.isRetracted) continue;
+    evidenceById.set(ev.id.toLowerCase(), ev);
+  }
+
+  const lines: string[] = [];
+  for (const id of citedIds) {
+    const ev = evidenceById.get(id.toLowerCase());
+    if (!ev) continue;
+    const authors = ev.authors?.length ? ev.authors.slice(0, 3).join(', ') : '';
+    const year = ev.publicationYear
+      ? ` (${ev.publicationYear})`
+      : ev.publishedDate
+        ? ` (${ev.publishedDate})`
+        : '';
+    const venueStr = ev.venue ? ` · *${ev.venue}*` : '';
+    const doiStr = ev.doi ? ` · DOI: https://doi.org/${ev.doi}` : '';
+    lines.push(
+      `- [${ev.id}] ${authors ? `${authors}${year} — ` : ''}"${ev.title}"${venueStr}${doiStr} — ${ev.url}`,
+    );
+  }
+
+  if (lines.length === 0) return '';
+  return `## References\n\n${lines.join('\n')}`;
+}
+
+export function applyCitedOnlyReferenceLedger(
+  markdown: string,
+  evidence: EvidenceRecord[],
+): string {
+  const body = stripTrailingReferenceLedger(markdown);
+  const ledger = buildCitedOnlyReferenceLedger(body, evidence);
+  if (!ledger) return body;
+  return `${body}\n\n${ledger}`.trim();
+}
+
 export function polishAndVerifyReportMarkdown(
   markdown: string,
   evidenceCount: number,
 ): string {
-  let out = markdown
+  let out = sanitizeReportMarkdown(markdown)
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .replace(/^```(?:markdown|md)?\s*\n/i, '')
     .replace(/\n```\s*$/i, '')
