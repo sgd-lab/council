@@ -917,6 +917,7 @@ export class CouncilClient {
   runStormRoundtable(
     councilId: string,
     body?: { focusPrompt?: string; customPersonas?: CustomStormPersona[] },
+    options?: { signal?: AbortSignal },
   ): Promise<{
     roundtable: StormRoundtableData;
     session: CouncilSession;
@@ -924,6 +925,7 @@ export class CouncilClient {
     return this.request(`/api/councils/${encodeURIComponent(councilId)}/storm/run`, {
       method: 'POST',
       body: JSON.stringify(body ?? {}),
+      signal: options?.signal,
     });
   }
 

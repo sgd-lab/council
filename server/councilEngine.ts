@@ -270,7 +270,7 @@ export function broadcastSession(session: CouncilSession, options?: { immediate?
 export function subscribeToCouncilStream(
   councilId: string,
   res: Response,
-  options?: { legacy?: boolean },
+  options?: { legacy?: boolean; lastEventId?: number | string | null },
 ): () => void {
   const session = getCouncilSession(councilId);
   return session ? sseHub.registerClient(session, res, options) : () => {};

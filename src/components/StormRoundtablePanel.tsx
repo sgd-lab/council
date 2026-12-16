@@ -1,8 +1,8 @@
-import { memo, useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle, Check, CheckCircle2, GitCompare, Loader2, Plus, Radar,
-  RefreshCw, Scale, SlidersHorizontal, Trash2, Users, X, XCircle, type LucideIcon,
+  RefreshCw, Scale, SlidersHorizontal, Square, Trash2, Users, X, XCircle, type LucideIcon,
 } from 'lucide-react';
 import type {
   CouncilSession, CustomStormPersona, EvidenceRecord, ModelCatalogEntry,
@@ -14,6 +14,7 @@ import { COUNCIL_MOTION } from '../design/motion';
 import { CitationBadge } from './CitationBadge';
 import { InlineDiffBanner, type InlineDiffProposal } from './InlineDiffBanner';
 import { CustomSelect } from './CustomSelect';
+import { isStormMachineActive, StormTelemetryStrip } from './StormTelemetryStrip';
 
 interface StormRoundtablePanelProps {
   session: CouncilSession;
@@ -234,6 +235,8 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
   const [selectedPersonaId, setSelectedPersonaId] = useState('all');
   const [focusPrompt, setFocusPrompt] = useState('');
   const [running, setRunning] = useState(false);
+  const [abortedOptimistically, setAbortedOptimistically] = useState(false);
+  const runAbortRef = useRef<AbortController | null>(null);
   const [dispatchingId, setDispatchingId] = useState<string | null>(null);
   const [updatingBlindSpotId, setUpdatingBlindSpotId] = useState<string | null>(null);
   const [proposingKey, setProposingKey] = useState<string | null>(null);
@@ -241,11 +244,26 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
   const [patchToast, setPatchToast] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  useEffect(() => setRoundtable(session.stormRoundtable ?? null), [session.id, session.stormRoundtable]);
+  useEffect(() => {
+    setRoundtable(session.stormRoundtable ?? null);
+    if (session.stormRoundtable?.stateMachineState && !isStormMachineActive(session.stormRoundtable.stateMachineState)) {
+      setAbortedOptimistically(false);
+    }
+  }, [session.id, session.stormRoundtable]);
   useEffect(() => setCustomPersonas(session.customStormPersonas ?? []), [session.id, session.customStormPersonas]);
   useEffect(() => {
+    runAbortRef.current?.abort();
+    runAbortRef.current = null;
+    setRunning(false);
+    setAbortedOptimistically(false);
     setSelectedPersonaId('all'); setFocusPrompt(''); setActiveProposal(null); setPatchToast(null); setErrorMessage(null);
   }, [session.id]);
+  useEffect(() => {
+    return () => {
+      runAbortRef.current?.abort();
+      runAbortRef.current = null;
+    };
+  }, []);
 
   const citationMaps = useMemo<CitationMaps>(() => {
     const evidenceMap = new Map<string, EvidenceRecord>();
@@ -331,22 +349,51 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
   const handleRunRoundtable = async (e?: FormEvent) => {
     e?.preventDefault();
     if (running) return;
+    runAbortRef.current?.abort();
+    const controller = new AbortController();
+    runAbortRef.current = controller;
     setRunning(true);
+    setAbortedOptimistically(false);
     setErrorMessage(null);
     try {
-      const res = await councilClient.runStormRoundtable(session.id, {
-        focusPrompt: focusPrompt.trim() || undefined,
-        customPersonas: customPersonas.length > 0 ? customPersonas : undefined,
-      });
+      const res = await councilClient.runStormRoundtable(
+        session.id,
+        {
+          focusPrompt: focusPrompt.trim() || undefined,
+          customPersonas: customPersonas.length > 0 ? customPersonas : undefined,
+        },
+        { signal: controller.signal },
+      );
       setRoundtable(res.roundtable);
       onSessionUpdated?.(res.session);
       setSelectedPersonaId('all');
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to convene the peer-review panel.');
+      const isAbort =
+        controller.signal.aborted ||
+        (err instanceof Error && (err.name === 'AbortError' || /abort/i.test(err.message)));
+      if (isAbort) {
+        setAbortedOptimistically(true);
+      } else {
+        setErrorMessage(err instanceof Error ? err.message : 'Unable to convene the peer-review panel.');
+      }
     } finally {
+      if (runAbortRef.current === controller) {
+        runAbortRef.current = null;
+      }
       setRunning(false);
     }
   };
+
+  const handleCancelRoundtable = useCallback(() => {
+    if (!runAbortRef.current) return;
+    setAbortedOptimistically(true);
+    setRoundtable((prev) =>
+      prev ? { ...prev, stateMachineState: 'ABORTED' } : prev,
+    );
+    runAbortRef.current.abort();
+    runAbortRef.current = null;
+    setRunning(false);
+  }, []);
 
   const handleDispatchScout = useCallback(async (bs: StormBlindSpot) => {
     if (dispatchingId) return;
@@ -492,15 +539,27 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
                 {errorMessage}
               </div>
             )}
+            {abortedOptimistically && !running && (
+              <div className="text-[12px] text-ink-secondary bg-recessed border border-hairline-strong rounded-lg px-3 py-2 text-left">
+                Peer-review run aborted. In-flight model requests were cancelled.
+              </div>
+            )}
             <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
               <motion.button type="button" whileTap={COUNCIL_MOTION.tactileTap} disabled={running || session.evidence.length === 0}
                 onClick={() => void handleRunRoundtable()}
-                className="btn-ink inline-flex items-center gap-2 px-4 py-2 text-[12.5px] font-medium rounded-xl disabled:opacity-50">
+                className="btn-ink inline-flex items-center gap-2 px-4 py-2 text-[12.5px] font-medium rounded-xl disabled:opacity-50 whitespace-nowrap shrink-0">
                 {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <Users className="w-3.5 h-3.5" aria-hidden="true" />}
                 <span>{running ? 'Convening peer-review panel…' : 'Convene Peer-Review Panel'}</span>
               </motion.button>
+              {running && (
+                <button type="button" data-testid="storm-cancel-btn" onClick={handleCancelRoundtable}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[12.5px] font-medium rounded-xl border border-error-border bg-error-tint text-signal-error hover:opacity-90 transition-opacity whitespace-nowrap shrink-0">
+                  <Square className="w-3 h-3 fill-current" aria-hidden="true" />
+                  <span>Abort Run</span>
+                </button>
+              )}
               <button type="button" onClick={() => setShowPersonaManager((v) => !v)}
-                className="btn-subtle inline-flex items-center gap-1.5 px-3.5 py-2 text-[12.5px] font-medium rounded-xl">
+                className="btn-subtle inline-flex items-center gap-1.5 px-3.5 py-2 text-[12.5px] font-medium rounded-xl whitespace-nowrap shrink-0">
                 <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Personas &amp; Models ({customPersonas.length || 3})</span>
               </button>
@@ -547,7 +606,21 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
               {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />}
               <span>{running ? 'Reviewing…' : 'Run Peer Review'}</span>
             </motion.button>
+            {running && (
+              <button type="button" data-testid="storm-cancel-btn" onClick={handleCancelRoundtable}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-lg border border-error-border bg-error-tint text-signal-error hover:opacity-90 transition-opacity whitespace-nowrap shrink-0">
+                <Square className="w-3 h-3 fill-current" aria-hidden="true" />
+                <span>Abort</span>
+              </button>
+            )}
           </form>
+
+          <StormTelemetryStrip
+            roundtable={roundtable}
+            citationMaps={citationMaps}
+            onInspectEvidence={onInspectEvidence}
+            optimisticAborted={abortedOptimistically}
+          />
 
           {personaManagerNode}
 
@@ -638,15 +711,23 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
             </div>
           </div>
 
-          <AnimatePresence mode="wait">
-            <motion.div key={selectedPersonaId} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.18, ease: COUNCIL_MOTION.easeEditorial }} className="divide-y divide-hairline">
-              {visiblePersonas.map((persona) => (
-                <PersonaCard key={persona.id} persona={persona} maps={citationMaps} proposingKey={proposingKey}
-                  onInspectEvidence={onInspectEvidence} onProposePatch={(n, pt, ids, k) => void handleProposePatch(n, pt, ids, k)} />
-              ))}
-            </motion.div>
-          </AnimatePresence>
+          {visiblePersonas.length === 0 ? (
+            <p className="text-[12.5px] text-ink-muted">
+              {running || isStormMachineActive(roundtable.stateMachineState)
+                ? 'Expert reviewers are decomposing claims and examining indexed evidence…'
+                : 'No reviewer critiques recorded for this run.'}
+            </p>
+          ) : (
+            <AnimatePresence mode="wait">
+              <motion.div key={selectedPersonaId} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.18, ease: COUNCIL_MOTION.easeEditorial }} className="divide-y divide-hairline">
+                {visiblePersonas.map((persona) => (
+                  <PersonaCard key={persona.id} persona={persona} maps={citationMaps} proposingKey={proposingKey}
+                    onInspectEvidence={onInspectEvidence} onProposePatch={(n, pt, ids, k) => void handleProposePatch(n, pt, ids, k)} />
+                ))}
+              </motion.div>
+            </AnimatePresence>
+          )}
         </section>
 
         <section aria-labelledby="storm-blindspots-heading" className="p-6 space-y-3 bg-paper">

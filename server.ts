@@ -800,17 +800,13 @@ async function startServer() {
     res.flushHeaders();
 
     const legacy = req.query?.legacy === '1' || req.query?.legacy === 'true';
-    const unsubscribe = subscribeToCouncilStream(session.id, res, { legacy });
-    const keepAlive = setInterval(() => {
-      try {
-        res.write(': keepalive\n\n');
-      } catch {
-        clearInterval(keepAlive);
-      }
-    }, 25_000);
+    const headerLastEventId = req.header('last-event-id');
+    const queryLastEventId =
+      typeof req.query?.lastEventId === 'string' ? req.query.lastEventId : undefined;
+    const lastEventId = headerLastEventId ?? queryLastEventId;
+    const unsubscribe = subscribeToCouncilStream(session.id, res, { legacy, lastEventId });
 
     req.on('close', () => {
-      clearInterval(keepAlive);
       unsubscribe();
     });
   });

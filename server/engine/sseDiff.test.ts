@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import type { Response } from 'express';
-import { createSseSessionHub } from './sseDiff';
+import {
+  createSseSessionHub,
+  DEFAULT_SSE_HISTORY_LIMIT,
+  parseLastEventId,
+} from './sseDiff';
 import {
   applySessionDelta,
   type SessionDeltaPacket,
@@ -10,23 +15,41 @@ import {
 import type { CouncilSession } from '../../src/council/types';
 
 interface RecordedFrame {
+  id: number;
   event: string;
   data: string;
   bytes: number;
 }
 
-function createMockSseResponse(): { res: Response; frames: RecordedFrame[]; ended: () => boolean } {
+function createMockSseResponse(): {
+  res: Response;
+  frames: RecordedFrame[];
+  heartbeats: string[];
+  ended: () => boolean;
+  emitClose: () => void;
+  closeListenerCount: () => number;
+} {
+  const emitter = new EventEmitter();
   const frames: RecordedFrame[] = [];
+  const heartbeats: string[] = [];
   let isEnded = false;
   const res = {
     writableEnded: false,
     destroyed: false,
+    on: emitter.on.bind(emitter),
+    off: emitter.off.bind(emitter),
+    removeListener: emitter.removeListener.bind(emitter),
     write(chunk: string) {
-      const match = /^event:\s*([^\n]+)\ndata:\s*([^\n]+)\n\n$/.exec(chunk);
+      if (chunk === ': keep-alive\n\n') {
+        heartbeats.push(chunk);
+        return true;
+      }
+      const match = /^id:\s*(\d+)\nevent:\s*([^\n]+)\ndata:\s*([^\n]+)\n\n$/.exec(chunk);
       if (match) {
         frames.push({
-          event: match[1].trim(),
-          data: match[2],
+          id: Number(match[1]),
+          event: match[2].trim(),
+          data: match[3],
           bytes: Buffer.byteLength(chunk, 'utf8'),
         });
       }
@@ -37,7 +60,16 @@ function createMockSseResponse(): { res: Response; frames: RecordedFrame[]; ende
       (res as { writableEnded: boolean }).writableEnded = true;
     },
   } as unknown as Response;
-  return { res, frames, ended: () => isEnded };
+  return {
+    res,
+    frames,
+    heartbeats,
+    ended: () => isEnded,
+    emitClose: () => {
+      emitter.emit('close');
+    },
+    closeListenerCount: () => emitter.listenerCount('close'),
+  };
 }
 
 function makeSession(evidenceCount = 120): CouncilSession {
@@ -137,13 +169,28 @@ function makeSession(evidenceCount = 120): CouncilSession {
   };
 }
 
-test('SseSessionHub streams initial session_snapshot and lossless monotonic session_delta updates', () => {
-  const hub = createSseSessionHub();
+test('parseLastEventId parses valid non-negative integer cursors and rejects invalid values', () => {
+  assert.equal(parseLastEventId(0), 0);
+  assert.equal(parseLastEventId(42), 42);
+  assert.equal(parseLastEventId('0'), 0);
+  assert.equal(parseLastEventId(' 128 '), 128);
+  assert.equal(parseLastEventId(-1), null);
+  assert.equal(parseLastEventId(1.5), null);
+  assert.equal(parseLastEventId(''), null);
+  assert.equal(parseLastEventId('abc'), null);
+  assert.equal(parseLastEventId('12px'), null);
+  assert.equal(parseLastEventId(null), null);
+  assert.equal(parseLastEventId(undefined), null);
+});
+
+test('SseSessionHub streams initial session_snapshot and lossless monotonic session_delta updates with monotonic id frames', () => {
+  const hub = createSseSessionHub({ heartbeatIntervalMs: 0 });
   const session = makeSession(120);
   const clientA = createMockSseResponse();
 
   const unsubA = hub.registerClient(session, clientA.res);
   assert.equal(clientA.frames.length, 1);
+  assert.equal(clientA.frames[0].id, 1);
   assert.equal(clientA.frames[0].event, 'session_snapshot');
 
   const snapA = JSON.parse(clientA.frames[0].data) as SessionSnapshotPacket;
@@ -160,6 +207,7 @@ test('SseSessionHub streams initial session_snapshot and lossless monotonic sess
   assert.equal(stats1?.skipped, false);
   assert.equal(stats1?.seq, 2);
   assert.equal(clientA.frames.length, 2);
+  assert.equal(clientA.frames[1].id, 2);
   assert.equal(clientA.frames[1].event, 'session_delta');
 
   const delta1 = JSON.parse(clientA.frames[1].data) as SessionDeltaPacket;
@@ -171,6 +219,7 @@ test('SseSessionHub streams initial session_snapshot and lossless monotonic sess
   const clientB = createMockSseResponse();
   const unsubB = hub.registerClient(session, clientB.res);
   assert.equal(clientB.frames.length, 1);
+  assert.equal(clientB.frames[0].id, 2);
   assert.equal(clientB.frames[0].event, 'session_snapshot');
   const snapB = JSON.parse(clientB.frames[0].data) as SessionSnapshotPacket;
   assert.equal(snapB.seq, 2);
@@ -183,6 +232,8 @@ test('SseSessionHub streams initial session_snapshot and lossless monotonic sess
   assert.equal(stats2?.seq, 3);
   assert.ok((stats2?.deltaBytes ?? 99999) < 1024, `Expected compact delta < 1KB, got ${stats2?.deltaBytes}`);
 
+  assert.equal(clientA.frames[2].id, 3);
+  assert.equal(clientB.frames[1].id, 3);
   const delta2A = JSON.parse(clientA.frames[2].data) as SessionDeltaPacket;
   const delta2B = JSON.parse(clientB.frames[1].data) as SessionDeltaPacket;
   stateA = applySessionDelta(stateA, delta2A);
@@ -192,6 +243,7 @@ test('SseSessionHub streams initial session_snapshot and lossless monotonic sess
 
   const legacyClient = createMockSseResponse();
   const unsubLegacy = hub.registerClient(session, legacyClient.res, { legacy: true });
+  assert.equal(legacyClient.frames[0].id, 3);
   assert.equal(legacyClient.frames[0].event, 'state');
 
   unsubA();
@@ -200,8 +252,185 @@ test('SseSessionHub streams initial session_snapshot and lossless monotonic sess
   hub.closeCouncilClients(session.id);
 });
 
+test('SseSessionHub replays exact missed frames on reconnect with Last-Event-ID and streams live updates without drift', () => {
+  const hub = createSseSessionHub({ historyLimit: DEFAULT_SSE_HISTORY_LIMIT, heartbeatIntervalMs: 0 });
+  const session = makeSession(8);
+  const initialClient = createMockSseResponse();
+
+  const unsubInitial = hub.registerClient(session, initialClient.res);
+  assert.equal(initialClient.frames.length, 1);
+  assert.equal(initialClient.frames[0].id, 1);
+  let reconstructed = (JSON.parse(initialClient.frames[0].data) as SessionSnapshotPacket).session;
+
+  // seq 2 while connected
+  session.members[0].currentAction = 'Step 2';
+  session.updatedAt = '2026-12-13T10:00:02.000Z';
+  hub.flushBroadcast(session);
+  assert.equal(initialClient.frames.length, 2);
+  assert.equal(initialClient.frames[1].id, 2);
+  reconstructed = applySessionDelta(
+    reconstructed,
+    JSON.parse(initialClient.frames[1].data) as SessionDeltaPacket,
+  );
+
+  // Client disconnects transiently at cursor id=2
+  unsubInitial();
+  assert.equal(hub.hasClients(session.id), false);
+
+  // Three updates occur while disconnected (seq 3, 4, 5)
+  for (let step = 3; step <= 5; step++) {
+    session.members[0].currentAction = `Step ${step}`;
+    session.view.as_of_seq = step;
+    session.updatedAt = `2026-12-13T10:00:0${step}.000Z`;
+    const stats = hub.flushBroadcast(session);
+    assert.equal(stats?.seq, step);
+    assert.equal(stats?.clientCount, 0);
+  }
+
+  // Client reconnects with Last-Event-ID: "2" -> must replay ONLY 3, 4, 5 in strict order (no snapshot)
+  const resumedClient = createMockSseResponse();
+  const unsubResumed = hub.registerClient(session, resumedClient.res, { lastEventId: '2' });
+
+  assert.deepEqual(
+    resumedClient.frames.map((f) => ({ id: f.id, event: f.event })),
+    [
+      { id: 3, event: 'session_delta' },
+      { id: 4, event: 'session_delta' },
+      { id: 5, event: 'session_delta' },
+    ],
+  );
+  for (const frame of resumedClient.frames) {
+    reconstructed = applySessionDelta(
+      reconstructed,
+      JSON.parse(frame.data) as SessionDeltaPacket,
+    );
+  }
+  assert.deepEqual(reconstructed, JSON.parse(JSON.stringify(session)));
+
+  // Reconnecting when already caught up at seq 5 emits 0 catch-up frames, then receives live seq 6
+  const upToDateClient = createMockSseResponse();
+  const unsubUpToDate = hub.registerClient(session, upToDateClient.res, { lastEventId: 5 });
+  assert.equal(upToDateClient.frames.length, 0);
+
+  session.members[0].currentAction = 'Step 6 live';
+  session.updatedAt = '2026-12-13T10:00:06.000Z';
+  hub.flushBroadcast(session);
+
+  assert.equal(resumedClient.frames.length, 4);
+  assert.equal(resumedClient.frames[3].id, 6);
+  assert.equal(upToDateClient.frames.length, 1);
+  assert.equal(upToDateClient.frames[0].id, 6);
+  assert.equal(upToDateClient.frames[0].event, 'session_delta');
+
+  reconstructed = applySessionDelta(
+    reconstructed,
+    JSON.parse(resumedClient.frames[3].data) as SessionDeltaPacket,
+  );
+  assert.deepEqual(reconstructed, JSON.parse(JSON.stringify(session)));
+
+  unsubResumed();
+  unsubUpToDate();
+  hub.closeCouncilClients(session.id);
+});
+
+test('SseSessionHub falls back to clean full session_snapshot when cursor is evicted or stale', () => {
+  const hub = createSseSessionHub({ historyLimit: 3, heartbeatIntervalMs: 0 });
+  const session = makeSession(4);
+  const clientA = createMockSseResponse();
+  const unsubA = hub.registerClient(session, clientA.res);
+
+  // Produce seq 2..6 (buffer retains only [4, 5, 6] with historyLimit=3)
+  for (let step = 2; step <= 6; step++) {
+    session.members[0].currentAction = `Action ${step}`;
+    session.updatedAt = `2026-12-13T10:00:0${step}.000Z`;
+    hub.flushBroadcast(session);
+  }
+  assert.equal(hub.getSeq(session.id), 6);
+  assert.equal(hub.getHistorySize(session.id), 3);
+
+  // Cursor=3 is exactly oldestSeq - 1 (4 - 1 = 3) -> still contiguous, replays [4, 5, 6]
+  const edgeClient = createMockSseResponse();
+  const unsubEdge = hub.registerClient(session, edgeClient.res, { lastEventId: 3 });
+  assert.deepEqual(
+    edgeClient.frames.map((f) => ({ id: f.id, event: f.event })),
+    [
+      { id: 4, event: 'session_delta' },
+      { id: 5, event: 'session_delta' },
+      { id: 6, event: 'session_delta' },
+    ],
+  );
+
+  // Cursor=2 was evicted (seq 3 missing) -> must emit full session_snapshot at id=6
+  const evictedClient = createMockSseResponse();
+  const unsubEvicted = hub.registerClient(session, evictedClient.res, { lastEventId: '2' });
+  assert.equal(evictedClient.frames.length, 1);
+  assert.equal(evictedClient.frames[0].id, 6);
+  assert.equal(evictedClient.frames[0].event, 'session_snapshot');
+  const evictedSnap = JSON.parse(evictedClient.frames[0].data) as SessionSnapshotPacket;
+  assert.equal(evictedSnap.seq, 6);
+  assert.deepEqual(evictedSnap.session, JSON.parse(JSON.stringify(session)));
+
+  // Future/stale cursor (e.g., from previous server process) -> must emit full session_snapshot at id=6
+  const staleFutureClient = createMockSseResponse();
+  const unsubFuture = hub.registerClient(session, staleFutureClient.res, { lastEventId: '999' });
+  assert.equal(staleFutureClient.frames.length, 1);
+  assert.equal(staleFutureClient.frames[0].id, 6);
+  assert.equal(staleFutureClient.frames[0].event, 'session_snapshot');
+
+  unsubA();
+  unsubEdge();
+  unsubEvicted();
+  unsubFuture();
+  hub.closeCouncilClients(session.id);
+});
+
+test('SseSessionHub emits keep-alive heartbeat comments and guarantees zero timer leaks on close or unsubscribe', async () => {
+  const hub = createSseSessionHub({ heartbeatIntervalMs: 20 });
+  const session = makeSession(2);
+
+  const clientByClose = createMockSseResponse();
+  hub.registerClient(session, clientByClose.res);
+  const clientByUnsub = createMockSseResponse();
+  const unsub = hub.registerClient(session, clientByUnsub.res);
+
+  assert.equal(hub.getActiveHeartbeatCount(), 2);
+  assert.equal(clientByClose.closeListenerCount(), 1);
+
+  await new Promise((resolve) => setTimeout(resolve, 65));
+  assert.ok(
+    clientByClose.heartbeats.length >= 1,
+    `Expected at least 1 heartbeat comment, got ${clientByClose.heartbeats.length}`,
+  );
+  assert.equal(clientByClose.heartbeats[0], ': keep-alive\n\n');
+
+  // Disconnect first client via socket close event (without calling unsubscribe)
+  clientByClose.emitClose();
+  assert.equal(hub.getActiveHeartbeatCount(), 1);
+  assert.equal(clientByClose.closeListenerCount(), 0);
+
+  const countAfterClose = clientByClose.heartbeats.length;
+  await new Promise((resolve) => setTimeout(resolve, 45));
+  assert.equal(
+    clientByClose.heartbeats.length,
+    countAfterClose,
+    'Closed socket must receive zero further heartbeats',
+  );
+
+  // Disconnect second client via explicit unsubscribe
+  unsub();
+  assert.equal(hub.getActiveHeartbeatCount(), 0);
+
+  // Verify closeCouncilClients also clears active heartbeats cleanly
+  const client3 = createMockSseResponse();
+  hub.registerClient(session, client3.res);
+  assert.equal(hub.getActiveHeartbeatCount(), 1);
+  hub.closeCouncilClients(session.id);
+  assert.equal(hub.getActiveHeartbeatCount(), 0);
+  assert.equal(client3.ended(), true);
+});
+
 test('SseSessionHub sustained 8-flush/sec active updates stay well under 10 KB/s wire bandwidth', () => {
-  const hub = createSseSessionHub();
+  const hub = createSseSessionHub({ heartbeatIntervalMs: 0 });
   const session = makeSession(120);
   const client = createMockSseResponse();
   const unsub = hub.registerClient(session, client.res);
@@ -233,7 +462,9 @@ test('SseSessionHub sustained 8-flush/sec active updates stay well under 10 KB/s
       });
     }
     hub.flushBroadcast(session);
-    wireDeltaBytes += client.frames[client.frames.length - 1].bytes;
+    const lastFrame = client.frames[client.frames.length - 1];
+    assert.equal(lastFrame.id, i + 1);
+    wireDeltaBytes += lastFrame.bytes;
   }
 
   assert.ok(initialSnapshotBytes > 120_000);
