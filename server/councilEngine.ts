@@ -144,6 +144,7 @@ const activeTurnLocks = new Set<string>();
 const monitorTimers = new Map<string, NodeJS.Timeout>();
 const pendingWakeQueues = new Map<string, Set<string>>();
 const activeRunControllers = new Map<string, AbortController>();
+const sessionAuxControllers = new Map<string, Set<AbortController>>();
 const sessionScopedDocIdsMap = new Map<string, string[]>();
 let pendingNextRunScopedDocIds: string[] | undefined;
 
@@ -353,11 +354,50 @@ export function updateCouncilBudgetCap(councilId: string, budgetCapUsd: number |
   return summary;
 }
 
+export function registerSessionAbortController(
+  councilId: string,
+  externalSignal?: AbortSignal,
+): { controller: AbortController; release: () => void } {
+  const controller = new AbortController();
+  let set = sessionAuxControllers.get(councilId);
+  if (!set) {
+    set = new Set<AbortController>();
+    sessionAuxControllers.set(councilId, set);
+  }
+  set.add(controller);
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason);
+  };
+  if (externalSignal?.aborted) {
+    controller.abort(externalSignal.reason);
+  } else {
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const release = () => {
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+    const cur = sessionAuxControllers.get(councilId);
+    if (cur) {
+      cur.delete(controller);
+      if (cur.size === 0) sessionAuxControllers.delete(councilId);
+    }
+  };
+  return { controller, release };
+}
+
 function abortActiveRun(councilId: string): void {
   const existing = activeRunControllers.get(councilId);
   if (existing) {
     existing.abort();
     activeRunControllers.delete(councilId);
+  }
+  const auxSet = sessionAuxControllers.get(councilId);
+  if (auxSet) {
+    for (const ctrl of Array.from(auxSet)) {
+      ctrl.abort();
+    }
+    sessionAuxControllers.delete(councilId);
   }
 }
 
@@ -1304,11 +1344,25 @@ export const runSessionMatrixExtraction = (
 export const addSessionMatrixCustomColumn = (session: CouncilSession, column: { label: string; description?: string }) =>
   addSessionMatrixCustomColumnImpl(session, broadcastSession, column);
 
-export const runSessionStormRoundtable = (
+export const runSessionStormRoundtable = async (
   session: CouncilSession,
   focusPrompt?: string,
   customPersonas?: CustomStormPersona[],
-) => runSessionStormRoundtableImpl(session, broadcastSession, focusPrompt, customPersonas);
+  externalSignal?: AbortSignal,
+) => {
+  const { controller, release } = registerSessionAbortController(session.id, externalSignal);
+  try {
+    return await runSessionStormRoundtableImpl(
+      session,
+      broadcastSession,
+      focusPrompt,
+      customPersonas,
+      controller.signal,
+    );
+  } finally {
+    release();
+  }
+};
 
 export function persistAndBroadcastSession(session: CouncilSession, immediate = true): CouncilSession {
   session.updatedAt = nowIso();

@@ -34,6 +34,15 @@ import {
   sanitizeBaseUrl,
 } from './providerKeyStore';
 import { resolveReasoningSupport } from './reasoningRegistry';
+import {
+  CircuitBreakerOpenError,
+  computeExponentialBackoffWithJitterMs,
+  createAbortError,
+  providerCircuitBreaker,
+  sleepWithImmediateAbort,
+  type ProviderCircuitBreaker,
+} from './engine/providerCircuitBreaker';
+import type { CachedPromptPrefix } from './engine/promptPrefixCache';
 
 export const llmRateScheduler = new LlmRateScheduler();
 
@@ -69,6 +78,20 @@ export interface OpenAiCompatCallParams {
   maxOutputTokens?: number;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
+  /** Shared byte-identical PDF/evidence context prefix for provider-side prompt prefix caching. */
+  cachedPrefix?: Pick<CachedPromptPrefix, 'key' | 'content' | 'ttlSeconds'>;
+  /** Deterministic idempotency key for retry-safe cost accounting and request tracing. */
+  idempotencyKey?: string;
+  /** Maximum HTTP 429 retries with exponential backoff + jitter (default 2). */
+  max429Retries?: number;
+  /** Base backoff delay in ms for HTTP 429 retries (default 500). */
+  retryBaseDelayMs?: number;
+  /** Max backoff delay in ms for HTTP 429 retries (default 15_000). */
+  retryMaxDelayMs?: number;
+  /** Optional circuit breaker override (defaults to shared providerCircuitBreaker). */
+  circuitBreaker?: ProviderCircuitBreaker;
+  /** Optional deterministic random generator for jitter backoff tests. */
+  randomFn?: () => number;
 }
 
 export interface OllamaDiscoveredModel {
@@ -220,12 +243,24 @@ async function withTimeoutSignal<T>(
   parentSignal: AbortSignal | undefined,
   run: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
+  if (parentSignal?.aborted) {
+    throw createAbortError('Request aborted before dispatch.');
+  }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const onAbort = () => controller.abort();
+  let rejectOnAbort: ((err: Error) => void) | null = null;
+  const abortPromise = new Promise<never>((_, reject) => {
+    rejectOnAbort = reject;
+  });
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+  const onAbort = () => {
+    controller.abort(parentSignal?.reason ?? createAbortError('Request aborted.'));
+    rejectOnAbort?.(createAbortError('Request aborted.'));
+  };
   parentSignal?.addEventListener('abort', onAbort, { once: true });
   try {
-    return await run(controller.signal);
+    return await Promise.race([run(controller.signal), abortPromise]);
   } finally {
     clearTimeout(timer);
     parentSignal?.removeEventListener('abort', onAbort);
@@ -406,113 +441,201 @@ async function executeScheduledLlmCall(
   params: OpenAiCompatCallParams,
   cfg: ScheduledTransportConfig,
 ): Promise<LlmCompletionResult> {
+  if (params.signal?.aborted) {
+    throw createAbortError('Request aborted before scheduling.');
+  }
+
   const startedAt = Date.now();
   const def = getProviderKeyDefinition(cfg.provider);
   let effectiveModelId = params.model;
   const fetchFn = params.fetchImpl ?? fetch;
+  const cb = params.circuitBreaker ?? providerCircuitBreaker;
+  const max429Retries = Math.max(0, Math.min(5, params.max429Retries ?? 2));
+  const retryBaseDelayMs = Math.max(10, params.retryBaseDelayMs ?? 500);
+  const retryMaxDelayMs = Math.max(retryBaseDelayMs, params.retryMaxDelayMs ?? 15_000);
+
+  // Fail fast if provider circuit breaker is OPEN (throws CircuitBreakerOpenError).
+  const probeLease = cb.acquire(cfg.provider);
+  let probeConsumed = false;
 
   syncLlmRatePoliciesFromStore();
-  await llmRateScheduler.acquireSlot(cfg.provider, { signal: params.signal, maxWaitMs: 35_000 });
-
+  let slotAcquired = false;
   try {
-    return await withTimeoutSignal(cfg.timeoutMs, params.signal, async (signal) => {
-      const send = (payload: Record<string, unknown>) =>
-        fetchFn(cfg.endpoint, {
-          method: 'POST',
-          headers: cfg.headers,
-          body: JSON.stringify(payload),
-          signal,
-        });
+    await llmRateScheduler.acquireSlot(cfg.provider, { signal: params.signal, maxWaitMs: 35_000 });
+    slotAcquired = true;
 
-      let res = await send(cfg.body);
-      llmRateScheduler.recordHeaders(cfg.provider, res.headers);
-      let bufferedErrText: string | null = null;
+    for (let attempt429 = 0; attempt429 <= max429Retries; attempt429 += 1) {
+      if (params.signal?.aborted) {
+        throw createAbortError('Request aborted.');
+      }
 
-      if (res.status === 400 || res.status === 422) {
-        bufferedErrText = await res.text().catch(() => '');
-        const isParamErr = /unsupported parameter|reasoning_effort|unknown parameter|extra_forbidden/i.test(
-          bufferedErrText,
-        );
-        const isModelUnsupported =
-          !isParamErr && isUnsupportedCompletionsModelError(res.status, bufferedErrText);
+      if (attempt429 > 0) {
+        // Re-check circuit breaker before each 429 retry attempt.
+        cb.acquire(cfg.provider);
+      }
 
-        if (isModelUnsupported && cfg.retryModelFallbacks) {
-          const fallbacks = cfg.retryModelFallbacks(bufferedErrText);
-          for (const fb of fallbacks) {
-            res = await send(fb.body);
-            llmRateScheduler.recordHeaders(cfg.provider, res.headers);
-            effectiveModelId = fb.modelId;
-            bufferedErrText = null;
-            if (res.ok) break;
-            if (res.status === 400 || res.status === 422) {
-              bufferedErrText = await res.text().catch(() => '');
-              if (!isUnsupportedCompletionsModelError(res.status, bufferedErrText)) break;
-            } else {
-              break;
+      const outcome = await withTimeoutSignal(cfg.timeoutMs, params.signal, async (signal) => {
+        const send = (payload: Record<string, unknown>) =>
+          fetchFn(cfg.endpoint, {
+            method: 'POST',
+            headers: cfg.headers,
+            body: JSON.stringify(payload),
+            signal,
+          });
+
+        let res = await send(cfg.body);
+        llmRateScheduler.recordHeaders(cfg.provider, res.headers);
+        let bufferedErrText: string | null = null;
+
+        if (res.status === 400 || res.status === 422) {
+          bufferedErrText = await res.text().catch(() => '');
+          const isParamErr =
+            /unsupported parameter|reasoning_effort|unknown parameter|extra_forbidden|prompt_cache_key|cache_control/i.test(
+              bufferedErrText,
+            );
+          const isModelUnsupported =
+            !isParamErr && isUnsupportedCompletionsModelError(res.status, bufferedErrText);
+
+          if (isModelUnsupported && cfg.retryModelFallbacks) {
+            const fallbacks = cfg.retryModelFallbacks(bufferedErrText);
+            for (const fb of fallbacks) {
+              if (signal.aborted) throw createAbortError('Request aborted.');
+              res = await send(fb.body);
+              llmRateScheduler.recordHeaders(cfg.provider, res.headers);
+              effectiveModelId = fb.modelId;
+              bufferedErrText = null;
+              if (res.ok) break;
+              if (res.status === 400 || res.status === 422) {
+                bufferedErrText = await res.text().catch(() => '');
+                if (!isUnsupportedCompletionsModelError(res.status, bufferedErrText)) break;
+              } else {
+                break;
+              }
             }
-          }
-        } else if (cfg.retryBody) {
-          const retried = cfg.retryBody(cfg.body);
-          if (retried) {
-            res = await send(retried);
-            llmRateScheduler.recordHeaders(cfg.provider, res.headers);
-            bufferedErrText = null;
-            if ((res.status === 400 || res.status === 422) && cfg.retryModelFallbacks) {
-              bufferedErrText = await res.text().catch(() => '');
-              if (isUnsupportedCompletionsModelError(res.status, bufferedErrText)) {
-                const fallbacks = cfg.retryModelFallbacks(bufferedErrText);
-                for (const fb of fallbacks) {
-                  res = await send(fb.body);
-                  llmRateScheduler.recordHeaders(cfg.provider, res.headers);
-                  effectiveModelId = fb.modelId;
-                  bufferedErrText = null;
-                  if (res.ok) break;
+          } else if (cfg.retryBody) {
+            const retried = cfg.retryBody(cfg.body);
+            if (retried) {
+              if (signal.aborted) throw createAbortError('Request aborted.');
+              res = await send(retried);
+              llmRateScheduler.recordHeaders(cfg.provider, res.headers);
+              bufferedErrText = null;
+              if ((res.status === 400 || res.status === 422) && cfg.retryModelFallbacks) {
+                bufferedErrText = await res.text().catch(() => '');
+                if (isUnsupportedCompletionsModelError(res.status, bufferedErrText)) {
+                  const fallbacks = cfg.retryModelFallbacks(bufferedErrText);
+                  for (const fb of fallbacks) {
+                    if (signal.aborted) throw createAbortError('Request aborted.');
+                    res = await send(fb.body);
+                    llmRateScheduler.recordHeaders(cfg.provider, res.headers);
+                    effectiveModelId = fb.modelId;
+                    bufferedErrText = null;
+                    if (res.ok) break;
+                  }
                 }
               }
             }
           }
         }
+
+        const elapsed = Date.now() - startedAt;
+
+        if (res.status === 429) {
+          const retryMs =
+            parseDurationOrResetMs(res.headers.get('retry-after')) ??
+            parseDurationOrResetMs(res.headers.get(cfg.resetHeader)) ??
+            (res.headers.get(cfg.fallbackResetHeader)
+              ? parseRateLimitResetMs(res.headers.get('retry-after'), res.headers.get(cfg.fallbackResetHeader))
+              : null);
+          const rawErr = bufferedErrText ?? (await res.text().catch(() => ''));
+          const errText = rawErr.slice(0, cfg.errSnippetLimit);
+          return {
+            kind: 'rate_limited' as const,
+            retryMs,
+            errMsg: `${def.name} HTTP 429${errText ? `: ${errText}` : ''}`,
+          };
+        }
+
+        if (!res.ok) {
+          const rawErr = bufferedErrText ?? (await res.text().catch(() => ''));
+          const errText = rawErr.slice(0, cfg.errSnippetLimit);
+          throw new Error(`${def.name} HTTP ${res.status}${errText ? `: ${errText}` : ''}`);
+        }
+
+        const parsed = cfg.parsePayload(await res.json(), effectiveModelId);
+        const text = params.jsonMode
+          ? parsed.text.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim()
+          : parsed.text;
+        if (!text) throw new Error(`${def.name} returned an empty response for ${stripProviderPrefix(effectiveModelId)}.`);
+
+        return {
+          kind: 'ok' as const,
+          result: {
+            text,
+            usedModel: parsed.usedModel,
+            provider: cfg.provider,
+            durationMs: elapsed,
+            ...(parsed.thoughtText ? { thoughtText: parsed.thoughtText } : {}),
+            ...(parsed.finishReason ? { finishReason: parsed.finishReason } : {}),
+            truncated: isTruncatedFinishReason(parsed.finishReason),
+            ...(parsed.usage ? { usage: parsed.usage } : {}),
+          },
+          elapsed,
+        };
+      });
+
+      if (outcome.kind === 'ok') {
+        probeConsumed = true;
+        cb.recordSuccess(cfg.provider);
+        llmRateScheduler.recordOutcome(cfg.provider, outcome.elapsed, undefined);
+        return outcome.result;
       }
 
-      const elapsed = Date.now() - startedAt;
+      // HTTP 429 path: update circuit breaker and perform exponential backoff with jitter
+      probeConsumed = true;
+      const snap = cb.record429(cfg.provider, {
+        retryAfterMs: outcome.retryMs,
+        error: outcome.errMsg,
+      });
 
-      if (res.status === 429) {
-        const retryMs =
-          parseDurationOrResetMs(res.headers.get('retry-after')) ??
-          parseDurationOrResetMs(res.headers.get(cfg.resetHeader)) ??
-          parseRateLimitResetMs(res.headers.get('retry-after'), res.headers.get(cfg.fallbackResetHeader));
-        llmRateScheduler.markRateLimited(cfg.provider, retryMs);
+      if (snap.state === 'OPEN') {
+        const openRetryMs = snap.openedUntilMs ? Math.max(1_000, snap.openedUntilMs - Date.now()) : 15_000;
+        if (cb === providerCircuitBreaker) {
+          llmRateScheduler.markRateLimited(cfg.provider, openRetryMs);
+        }
+        throw new CircuitBreakerOpenError(cfg.provider, openRetryMs, 'OPEN');
       }
 
-      if (!res.ok) {
-        const rawErr = bufferedErrText ?? (await res.text().catch(() => ''));
-        const errText = rawErr.slice(0, cfg.errSnippetLimit);
-        throw new Error(`${def.name} HTTP ${res.status}${errText ? `: ${errText}` : ''}`);
+      if (attempt429 < max429Retries) {
+        const backoffMs = computeExponentialBackoffWithJitterMs({
+          attempt: attempt429,
+          baseDelayMs: retryBaseDelayMs,
+          maxDelayMs: retryMaxDelayMs,
+          retryAfterMs: outcome.retryMs,
+          random: params.randomFn,
+        });
+        await sleepWithImmediateAbort(backoffMs, params.signal);
+        continue;
       }
 
-      const parsed = cfg.parsePayload(await res.json(), effectiveModelId);
-      const text = params.jsonMode
-        ? parsed.text.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim()
-        : parsed.text;
-      if (!text) throw new Error(`${def.name} returned an empty response for ${stripProviderPrefix(effectiveModelId)}.`);
+      if (cb === providerCircuitBreaker) {
+        llmRateScheduler.markRateLimited(cfg.provider, outcome.retryMs ?? 20_000);
+      }
+      throw new Error(outcome.errMsg);
+    }
 
-      llmRateScheduler.recordOutcome(cfg.provider, elapsed, undefined);
-      return {
-        text,
-        usedModel: parsed.usedModel,
-        provider: cfg.provider,
-        durationMs: elapsed,
-        ...(parsed.thoughtText ? { thoughtText: parsed.thoughtText } : {}),
-        ...(parsed.finishReason ? { finishReason: parsed.finishReason } : {}),
-        truncated: isTruncatedFinishReason(parsed.finishReason),
-        ...(parsed.usage ? { usage: parsed.usage } : {}),
-      };
-    });
+    throw new Error(`${def.name} HTTP 429: Rate limit retries exhausted.`);
   } catch (err) {
-    llmRateScheduler.recordOutcome(cfg.provider, Date.now() - startedAt, err instanceof Error ? err.message : String(err));
+    if (!probeConsumed) {
+      cb.releaseAbortedProbe(cfg.provider, probeLease.isHalfOpenProbe);
+    }
+    if (!(err instanceof Error && err.name === 'AbortError')) {
+      llmRateScheduler.recordOutcome(cfg.provider, Date.now() - startedAt, err instanceof Error ? err.message : String(err));
+    }
     throw err;
   } finally {
-    llmRateScheduler.release(cfg.provider);
+    if (slotAcquired) {
+      llmRateScheduler.release(cfg.provider);
+    }
   }
 }
 
@@ -533,10 +656,22 @@ export async function callAnthropicCompletion(
     ? `${params.systemInstruction}\n\nRespond with valid raw JSON only (no markdown code fences).`.trim()
     : params.systemInstruction;
 
+  const cachedPrefixContent = params.cachedPrefix?.content?.trim() || '';
+  const systemField: unknown = cachedPrefixContent
+    ? [
+        {
+          type: 'text',
+          text: cachedPrefixContent,
+          cache_control: { type: 'ephemeral' },
+        },
+        ...(systemText ? [{ type: 'text', text: systemText }] : []),
+      ]
+    : systemText || undefined;
+
   const body: Record<string, unknown> = {
     model: rawModel,
     max_tokens: effectiveMaxTokens,
-    ...(systemText ? { system: systemText } : {}),
+    ...(systemField ? { system: systemField } : {}),
     messages: [{ role: 'user', content: params.contents }],
     ...(thinkingBudget
       ? { thinking: { type: 'enabled', budget_tokens: thinkingBudget } }
@@ -550,6 +685,7 @@ export async function callAnthropicCompletion(
       'Content-Type': 'application/json',
       'x-api-key': key,
       'anthropic-version': ANTHROPIC_API_VERSION,
+      ...(cachedPrefixContent ? { 'anthropic-beta': 'prompt-caching-2024-07-31' } : {}),
     },
     body,
     timeoutMs: 120_000,
@@ -557,10 +693,19 @@ export async function callAnthropicCompletion(
     fallbackResetHeader: 'anthropic-ratelimit-requests-reset',
     errSnippetLimit: 280,
     retryBody: (orig) => {
-      if (!('thinking' in orig)) return null;
-      const stripped: Record<string, unknown> = { ...orig, max_tokens: requestedMaxTokens, temperature: params.jsonMode ? 0.2 : 0.35 };
-      delete stripped.thinking;
-      return stripped;
+      let changed = false;
+      const stripped: Record<string, unknown> = { ...orig };
+      if ('thinking' in stripped) {
+        delete stripped.thinking;
+        stripped.max_tokens = requestedMaxTokens;
+        stripped.temperature = params.jsonMode ? 0.2 : 0.35;
+        changed = true;
+      }
+      if (Array.isArray(stripped.system)) {
+        stripped.system = [cachedPrefixContent, systemText].filter(Boolean).join('\n\n');
+        changed = true;
+      }
+      return changed ? stripped : null;
     },
     parsePayload: (raw) => {
       const data = raw as {
@@ -608,11 +753,15 @@ function buildOpenAiCompatRequestBody(
     selectedLevel: params.thinkingLevel,
   });
   const isOpenAiReasoningSeries = provider === 'openai' && /^(o[134](?:-|$)|gpt-5)/i.test(rawModel);
+  const cachedPrefixContent = params.cachedPrefix?.content?.trim() || '';
+  const systemContent = cachedPrefixContent
+    ? `${cachedPrefixContent}\n\n${params.systemInstruction}`.trim()
+    : params.systemInstruction;
 
   return {
     model: rawModel,
     messages: [
-      { role: 'system', content: params.systemInstruction },
+      { role: 'system', content: systemContent },
       { role: 'user', content: params.contents },
     ],
     ...(isOpenAiReasoningSeries
@@ -620,6 +769,7 @@ function buildOpenAiCompatRequestBody(
       : { max_tokens: params.maxOutputTokens ?? 8192 }),
     ...(!omitTemperature && !isOpenAiReasoningSeries ? { temperature: params.jsonMode ? 0.2 : 0.35 } : {}),
     ...(params.jsonMode ? { response_format: { type: 'json_object' } } : {}),
+    ...(provider === 'openai' && params.cachedPrefix?.key ? { prompt_cache_key: params.cachedPrefix.key } : {}),
     ...bodyPatch,
   };
 }
@@ -653,6 +803,7 @@ export async function callOpenAiCompatCompletion(
     errSnippetLimit: 260,
     retryBody: (orig) => {
       const stripped = stripUnsupportedReasoningParams(orig);
+      if ('prompt_cache_key' in stripped) delete stripped.prompt_cache_key;
       if (def.isLocal && 'response_format' in stripped) delete stripped.response_format;
       return Object.keys(stripped).length !== Object.keys(orig).length ? stripped : null;
     },

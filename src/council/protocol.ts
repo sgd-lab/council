@@ -7,7 +7,7 @@ import type {
   MemberRole,
   NarratorView,
   ThinkingLevelOption,
-} from './types';
+} from './types.ts';
 
 export interface ParsedAddressing {
   mentions: string[];

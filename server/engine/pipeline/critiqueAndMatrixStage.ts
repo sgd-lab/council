@@ -76,6 +76,10 @@ export async function runCritiqueAndMatrixStage(
           ].filter(Boolean),
         ),
       );
+      const frontierSynthesisModel =
+        allocationPlan.availablePool.find((m) => m.tier === 'deep')?.id ||
+        planRes.usedModel ||
+        model;
       const stormResult = await runStormPeerReviewWithLLM({
         topic: polishedTitle,
         mainThesis: plan.mainThesis,
@@ -83,7 +87,9 @@ export async function runCritiqueAndMatrixStage(
         scoutBriefsSummary: scoutBriefSections.join('\n\n'),
         evidence: session.evidence,
         personaModels: personaModelPool,
-        synthesisModel: fastHelperModel,
+        synthesisModel: frontierSynthesisModel,
+        smallModel: fastHelperModel,
+        frontierModel: frontierSynthesisModel,
         signal,
         callModel: (p) => callGeminiWithThinkingFallback(p),
       });

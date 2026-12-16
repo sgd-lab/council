@@ -1,4 +1,4 @@
-import type { ResearchProviderId } from './types';
+import type { ResearchProviderId } from './types.ts';
 
 export type AcademicProviderId = 'openalex' | 'arxiv' | 'pubmed' | 'crossref';
 

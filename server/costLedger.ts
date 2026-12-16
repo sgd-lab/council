@@ -40,6 +40,8 @@ export interface StoredUsageLedger {
   budgetCapUsd: number | null;
   totals: CumulativeUsageTotals;
   records: CostUsageRecord[];
+  /** Maps idempotencyKey -> recorded CostUsageRecord snapshot/id so retries never double-count even past record trimming. */
+  seenIdempotencyKeys: Record<string, string>;
 }
 
 export class BudgetExceededError extends Error {
@@ -394,6 +396,34 @@ export function summarizeUsageLedger(
   return summarizeFromTotals(totals, records, budgetCapUsd);
 }
 
+function normalizeIdempotencyKey(raw?: string | null): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed.slice(0, 256) : undefined;
+}
+
+function normalizeSeenIdempotencyKeys(
+  raw: unknown,
+  records: CostUsageRecord[],
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+      const cleanKey = normalizeIdempotencyKey(key);
+      if (cleanKey && typeof val === 'string' && val.trim()) {
+        out[cleanKey] = val.trim();
+      }
+    }
+  }
+  for (const rec of records) {
+    const cleanKey = normalizeIdempotencyKey(rec.idempotencyKey);
+    if (cleanKey && !out[cleanKey]) {
+      out[cleanKey] = rec.id;
+    }
+  }
+  return out;
+}
+
 export function loadSessionUsageLedger(councilId: string): StoredUsageLedger {
   const cached = ledgerCache.get(councilId);
   if (cached) return cached;
@@ -404,6 +434,7 @@ export function loadSessionUsageLedger(councilId: string): StoredUsageLedger {
     budgetCapUsd: null,
     totals: createEmptyTotals(),
     records: [],
+    seenIdempotencyKeys: {},
   };
 
   try {
@@ -419,6 +450,7 @@ export function loadSessionUsageLedger(councilId: string): StoredUsageLedger {
           budgetCapUsd,
           totals: normalizeStoredTotals(parsed.totals, records, budgetCapUsd),
           records,
+          seenIdempotencyKeys: normalizeSeenIdempotencyKeys(parsed.seenIdempotencyKeys, records),
         };
       }
     }
@@ -438,6 +470,7 @@ function persistLedger(ledger: StoredUsageLedger): void {
       budgetCapUsd: ledger.budgetCapUsd,
       totals: ledger.totals,
       records: ledger.records.slice(-MAX_PERSISTED_RECORDS),
+      seenIdempotencyKeys: ledger.seenIdempotencyKeys,
     };
     atomicWriteFile(filePath, JSON.stringify(trimmed));
   } catch {
@@ -487,21 +520,52 @@ export function checkSessionBudgetOrThrow(
   }
 }
 
+export function hasRecordedIdempotencyKey(councilId: string, idempotencyKey: string): boolean {
+  const cleanKey = normalizeIdempotencyKey(idempotencyKey);
+  if (!cleanKey) return false;
+  const ledger = loadSessionUsageLedger(councilId);
+  return Boolean(ledger.seenIdempotencyKeys[cleanKey]);
+}
+
 export function recordSessionLlmUsage(params: {
   councilId: string;
   provider: LlmProviderId;
   model: string;
   agentName?: string;
   stage?: string;
+  idempotencyKey?: string;
   usage?: LlmTokenUsage;
   promptChars?: number;
   completionChars?: number;
   truncated?: boolean;
   budgetCapUsd?: number | null;
-}): { record: CostUsageRecord; summary: SessionUsageSummary } {
+}): { record: CostUsageRecord; summary: SessionUsageSummary; deduplicated: boolean } {
   const ledger = loadSessionUsageLedger(params.councilId);
   if (params.budgetCapUsd !== undefined && ledger.budgetCapUsd === null) {
     ledger.budgetCapUsd = normalizeBudgetCapUsd(params.budgetCapUsd);
+  }
+
+  const cleanIdempotencyKey = normalizeIdempotencyKey(params.idempotencyKey);
+  if (cleanIdempotencyKey && ledger.seenIdempotencyKeys[cleanIdempotencyKey]) {
+    const existingId = ledger.seenIdempotencyKeys[cleanIdempotencyKey];
+    const existingRecord =
+      ledger.records.find((r) => r.id === existingId || r.idempotencyKey === cleanIdempotencyKey) ?? {
+        id: existingId,
+        timestamp: ledger.totals.updatedAt,
+        provider: params.provider,
+        model: params.model,
+        ...(params.agentName ? { agentName: params.agentName } : {}),
+        ...(params.stage ? { stage: params.stage } : {}),
+        idempotencyKey: cleanIdempotencyKey,
+        promptTokens: 0,
+        completionTokens: 0,
+        cachedTokens: 0,
+        totalTokens: 0,
+        estimatedCostUsd: 0,
+        pricingSource: lookupModelPricing(params.provider, params.model).pricingSource,
+      };
+    const summary = summarizeFromTotals(ledger.totals, ledger.records, ledger.budgetCapUsd);
+    return { record: existingRecord, summary, deduplicated: true };
   }
 
   let promptTokens = params.usage?.promptTokens ?? 0;
@@ -536,6 +600,7 @@ export function recordSessionLlmUsage(params: {
     model: params.model,
     ...(params.agentName ? { agentName: params.agentName } : {}),
     ...(params.stage ? { stage: params.stage } : {}),
+    ...(cleanIdempotencyKey ? { idempotencyKey: cleanIdempotencyKey } : {}),
     promptTokens,
     completionTokens,
     cachedTokens,
@@ -549,11 +614,14 @@ export function recordSessionLlmUsage(params: {
 
   applyRecordToTotals(ledger.totals, record, ledger.budgetCapUsd);
   ledger.records.push(record);
+  if (cleanIdempotencyKey) {
+    ledger.seenIdempotencyKeys[cleanIdempotencyKey] = record.id;
+  }
   if (ledger.records.length > MAX_PERSISTED_RECORDS) {
     ledger.records = ledger.records.slice(-MAX_PERSISTED_RECORDS);
   }
   persistLedger(ledger);
 
   const summary = summarizeFromTotals(ledger.totals, ledger.records, ledger.budgetCapUsd);
-  return { record, summary };
+  return { record, summary, deduplicated: false };
 }

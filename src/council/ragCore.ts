@@ -1,4 +1,4 @@
-import type { EvidenceRecord } from './types';
+import type { EvidenceRecord } from './types.ts';
 
 export type VaultDocumentKind = 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'image' | 'markdown' | 'csv' | 'json' | 'text';
 export type VaultProcessingStatus = 'ready' | 'processing' | 'error';

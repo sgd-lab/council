@@ -3,7 +3,7 @@ import type {
   StormBlindSpot,
   StormPersonaCritique,
   StormRoundtableData,
-} from './types';
+} from './types.ts';
 
 export interface StormPersonaBlueprint {
   id: string;

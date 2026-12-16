@@ -18,10 +18,12 @@ import type {
   ThinkingLevelOption,
 } from '../src/council/types';
 import { buildFallbackExtractionMatrix, DEFAULT_MATRIX_COLUMNS, normalizeExtractionMatrix } from '../src/council/scholarlyExport';
-import { normalizeStormRoundtable, selectStormPersonasForTopic } from '../src/council/stormRoundtable';
 import { normalizeDoi } from '../src/council/academicGraph';
 import { getLibraryDocumentDetail } from './libraryDb';
 import { isTransientExtractionError, type ExtractionJobStatus, type ExtractionQueueStore, type PaperColumnExtractionOutput } from './extractionQueue';
+import type { CachedPromptPrefix, PromptPrefixCache } from './engine/promptPrefixCache';
+import { runStormStateMachine } from './engine/stormStateMachine';
+import type { ModelCatalogEntry, StormDagNodeTrace, StormStateTransition } from '../src/council/types';
 
 export interface StructuredModelCallParams {
   model: string;
@@ -32,6 +34,8 @@ export interface StructuredModelCallParams {
   contents: string;
   responseMimeType?: string;
   responseSchema?: Record<string, unknown>;
+  cachedPrefix?: Pick<CachedPromptPrefix, 'key' | 'content' | 'ttlSeconds'>;
+  idempotencyKey?: string;
 }
 
 export interface StructuredModelCallResult {
@@ -979,72 +983,8 @@ export function assignReportingStandardForPersona(
   return STANDARD_ROTATION[index % STANDARD_ROTATION.length];
 }
 
-function indexManuscriptParagraphs(reportExcerpt: string | undefined, mainThesis: string): { formatted: string; refs: string[] } {
-  const sourceText = (reportExcerpt || '').trim();
-  const rawParagraphs = sourceText
-    ? sourceText.split(/\r?\n\s*\r?\n/).map((p) => p.replace(/\s+/g, ' ').trim()).filter((p) => p.length >= 20).slice(0, 12)
-    : [];
-  if (rawParagraphs.length === 0) return { formatted: `[P1] ${mainThesis.slice(0, 500)}`, refs: ['P1'] };
-  const refs: string[] = [];
-  const lines = rawParagraphs.map((para, idx) => {
-    const ref = `P${idx + 1}`;
-    refs.push(ref);
-    return `[${ref}] ${para.slice(0, 420)}`;
-  });
-  return { formatted: lines.join('\n'), refs };
-}
-
-function buildAnchoredEvidenceBlock(evidence: EvidenceRecord[], maxItems = 22) {
-  const validChunkRefs = new Set<string>();
-  const defaultChunkByEvId = new Map<string, string>();
-  const lines: string[] = [];
-  for (const ev of evidence.slice(0, maxItems)) {
-    const chunkRef = `${ev.id}#c1`;
-    validChunkRefs.add(chunkRef);
-    defaultChunkByEvId.set(ev.id, chunkRef);
-    const body = (ev.fullTextExcerpt || ev.rawSnippet).slice(0, 900).replace(/\s+/g, ' ');
-    lines.push(`${formatEvidenceHeader(ev)}\nChunkRef [${chunkRef}]: ${body}`);
-  }
-  return { formatted: lines.join('\n\n'), validChunkRefs, defaultChunkByEvId };
-}
-
-const STORM_PERSONA_SCHEMA = sObj(
-  {
-    coreThesisChallenge: S_STR,
-    keyCritiques: sArr(
-      sObj(
-        {
-          point: S_STR,
-          severity: S_STR,
-          citedEvidenceIds: S_STR_ARR,
-          manuscriptParagraphRef: S_STR,
-          counterEvidenceChunkRef: S_STR,
-          checklistItem: S_STR,
-        },
-        ['point', 'severity', 'citedEvidenceIds', 'manuscriptParagraphRef', 'counterEvidenceChunkRef'],
-      ),
-    ),
-    probingQuestions: S_STR_ARR,
-    recommendedQueries: S_STR_ARR,
-  },
-  ['coreThesisChallenge', 'keyCritiques', 'probingQuestions', 'recommendedQueries'],
-);
-
-const STORM_SYNTHESIS_SCHEMA = sObj(
-  {
-    consensusPoints: S_STR_ARR,
-    unresolvedTensions: sArr(
-      sObj({ topic: S_STR, positionA: S_STR, positionB: S_STR, evidenceIds: S_STR_ARR }, ['topic', 'positionA', 'positionB', 'evidenceIds']),
-    ),
-    blindSpots: sArr(
-      sObj({ title: S_STR, description: S_STR, raisedBy: S_STR, severity: S_STR, suggestedQuery: S_STR }, ['title', 'description', 'raisedBy', 'severity']),
-    ),
-    targetedFollowUpQueries: S_STR_ARR,
-  },
-  ['consensusPoints', 'unresolvedTensions', 'blindSpots', 'targetedFollowUpQueries'],
-);
-
 export async function runStormPeerReviewWithLLM(params: {
+  runId?: string;
   topic: string;
   mainThesis: string;
   branches: Array<Pick<ResearchTopicBranch, 'topic' | 'subtopics'>>;
@@ -1054,269 +994,26 @@ export async function runStormPeerReviewWithLLM(params: {
   focusPrompt?: string;
   personaModels: string[];
   synthesisModel: string;
+  smallModel?: string;
+  frontierModel?: string;
+  catalog?: ModelCatalogEntry[];
   customPersonas?: Storm20CustomPersona[];
   reportingStandards?: StormReportingStandard[];
+  rookDependencies?: Record<string, string[]>;
+  concurrency?: number;
+  prefixCache?: PromptPrefixCache;
   signal?: AbortSignal;
   callModel: StructuredModelCaller;
+  onStateTransition?: (transition: StormStateTransition) => void;
+  onNodeTransition?: (trace: StormDagNodeTrace) => void;
 }): Promise<AuditedStormRoundtableData> {
-  const activeEvidence = activeEvidenceOf(params.evidence);
-  const validIds = new Set(activeEvidence.map((e) => e.id));
-  const pickStd = (idx: number) =>
-    params.reportingStandards?.length ? params.reportingStandards[idx % params.reportingStandards.length] : undefined;
-
-  const personaBlueprints: Array<Storm20CustomPersona & { reportingStandard: StormReportingStandard }> =
-    params.customPersonas?.length
-      ? params.customPersonas.map((p, idx) => ({
-          id: p.id || `custom-persona-${idx + 1}`,
-          personaName: p.personaName.trim() || `Reviewer ${idx + 1}`,
-          disciplineLens: p.disciplineLens.trim() || 'Interdisciplinary Peer Review',
-          mandate: p.mandate.trim() || 'Interrogate methodology, evidence grounding, and unstated assumptions.',
-          model: p.model?.trim() || undefined,
-          reportingStandard: assignReportingStandardForPersona(
-            { ...p, reportingStandard: p.reportingStandard ?? pickStd(idx) },
-            params.topic,
-            idx,
-          ),
-        }))
-      : selectStormPersonasForTopic(params.topic, params.branches).map((bp, idx) => ({
-          ...bp,
-          reportingStandard: pickStd(idx) ?? assignReportingStandardForPersona(bp, params.topic, idx),
-        }));
-
-  const indexedManuscript = indexManuscriptParagraphs(params.reportExcerpt, params.mainThesis);
-  const anchoredEvidence = buildAnchoredEvidenceBlock(activeEvidence, 22);
-  const defaultParagraphRef = indexedManuscript.refs[0] ?? 'P1';
-  const defaultChunkRef = activeEvidence[0] ? `${activeEvidence[0].id}#c1` : 'ledger#unanchored';
-
-  const personaCritiques = await Promise.all(
-    personaBlueprints.map(async (bp, idx) => {
-      const assignedModel =
-        bp.model || params.personaModels[idx % Math.max(1, params.personaModels.length)] || params.synthesisModel;
-      const standardSpec = STORM_REPORTING_STANDARDS[bp.reportingStandard];
-      try {
-        const res = await params.callModel({
-          model: assignedModel,
-          thinkingLevel: 'LOW',
-          maxOutputTokens: 1800,
-          signal: params.signal,
-          systemInstruction: `You are ${bp.personaName}, an adversarial scientific peer reviewer specializing in "${bp.disciplineLens}".
-Reporting Standard Binding: ${standardSpec.title} (${standardSpec.id})
-Standard Focus: ${standardSpec.focus}
-Mandatory Checklist Items: ${standardSpec.requiredChecks.join(' | ')}
-Your strict review mandate: ${bp.mandate}
-Critically interrogate the research thesis, manuscript paragraphs, and evidence ledger strictly under ${standardSpec.id}.
-Rules:
-1. Be constructive, rigorous, and quantitative — cite ONLY real evidence IDs present in the ledger (e.g. ev-1, ev-4).
-2. Every critique MUST anchor to a specific \`manuscriptParagraphRef\` (e.g. "P1", "P2") and a \`counterEvidenceChunkRef\` (e.g. "ev-1#c1") from the ledger.
-3. Map each critique to a concrete \`checklistItem\` from ${standardSpec.id} where applicable.
-4. Propose 1–2 concrete web/academic search queries that would empirically test or close your biggest blind spot.`,
-          contents: `Topic: ${params.topic}
-Main Thesis Under Review: ${params.mainThesis}
-Assigned Reporting Standard: ${standardSpec.id} (${standardSpec.title})
-${params.focusPrompt ? `Specific Review Focus Requested: ${params.focusPrompt}\n` : ''}
-${params.scoutBriefsSummary ? `Scout Dossiers:\n${params.scoutBriefsSummary.slice(0, 3200)}\n` : ''}
-Indexed Manuscript Paragraphs:
-${indexedManuscript.formatted}
-
-Evidence Ledger (${activeEvidence.length} sources):
-${anchoredEvidence.formatted}
-
-Return structured JSON.`,
-          responseMimeType: 'application/json',
-          responseSchema: STORM_PERSONA_SCHEMA,
-        });
-
-        const parsed = JSON.parse(res.text) as {
-          coreThesisChallenge: string;
-          keyCritiques: Array<{
-            point: string;
-            severity: string;
-            citedEvidenceIds: string[];
-            manuscriptParagraphRef?: string;
-            counterEvidenceChunkRef?: string;
-            checklistItem?: string;
-          }>;
-          probingQuestions: string[];
-          recommendedQueries: string[];
-        };
-
-        const enrichedCritiques: Storm20CritiqueItem[] = (parsed.keyCritiques ?? []).map((c) => {
-          const validCited = (c.citedEvidenceIds ?? []).filter((id) => validIds.has(id));
-          const sevLow = String(c.severity ?? '').toLowerCase();
-          const severity: 'high' | 'medium' | 'low' =
-            sevLow === 'high' || sevLow === 'critical' ? 'high' : sevLow === 'low' ? 'low' : 'medium';
-          const fallbackChunk = (validCited[0] ? anchoredEvidence.defaultChunkByEvId.get(validCited[0]) : undefined) ?? defaultChunkRef;
-          return {
-            point: String(c.point || '').trim(),
-            severity,
-            citedEvidenceIds: validCited,
-            manuscriptParagraphRef: (c.manuscriptParagraphRef || '').trim() || defaultParagraphRef,
-            counterEvidenceChunkRef: (c.counterEvidenceChunkRef || '').trim() || fallbackChunk,
-            reportingStandard: bp.reportingStandard,
-            checklistItem: c.checklistItem?.trim() || undefined,
-          };
-        });
-
-        return {
-          ok: true as const,
-          persona: {
-            id: bp.id,
-            personaName: bp.personaName,
-            disciplineLens: bp.disciplineLens,
-            reportingStandard: bp.reportingStandard,
-            model: res.usedModel || assignedModel,
-            coreThesisChallenge: parsed.coreThesisChallenge,
-            keyCritiques: enrichedCritiques,
-            probingQuestions: parsed.probingQuestions ?? [],
-            recommendedQueries: parsed.recommendedQueries ?? [],
-          },
-        };
-      } catch (err) {
-        if (isBudgetErr(err)) throw err;
-        return {
-          ok: false as const,
-          failedPersona: {
-            id: bp.id,
-            personaName: bp.personaName,
-            disciplineLens: bp.disciplineLens,
-            model: assignedModel,
-            reportingStandard: bp.reportingStandard,
-            error: errMsg(err),
-          },
-        };
-      }
-    }),
-  );
-
-  const completedPersonas = personaCritiques
-    .filter((entry): entry is Extract<typeof entry, { ok: true }> => entry.ok)
-    .map((entry) => entry.persona);
-  const failedPersonas: StormFailedPersona[] = personaCritiques
-    .filter((entry): entry is Extract<typeof entry, { ok: false }> => !entry.ok)
-    .map((entry) => entry.failedPersona);
-  const reportingStandardsApplied = Array.from(new Set(personaBlueprints.map((p) => p.reportingStandard)));
-
-  if (completedPersonas.length === 0) {
-    const errorSummary = failedPersonas.map((p) => `${p.personaName} (${p.model}): ${p.error}`).join('; ').slice(0, 480);
-    return {
-      generatedAt: new Date().toISOString(),
-      focusPrompt: params.focusPrompt,
-      personas: [],
-      reportingStandardsApplied,
-      consensusPoints: [],
-      unresolvedTensions: [],
-      blindSpots: [],
-      targetedFollowUpQueries: [],
-      status: 'failed',
-      error: errorSummary || 'All STORM peer-review personas failed to execute.',
-      failedPersonas,
-    };
-  }
-
-  const critiquesDigest = completedPersonas
-    .map(
-      (p) =>
-        `Reviewer: ${p.personaName} (${p.disciplineLens} · ${p.reportingStandard} · ${p.model})\nCore Challenge: ${p.coreThesisChallenge}\nCritiques:\n${p.keyCritiques.map((c) => `- [${c.severity}] [${c.manuscriptParagraphRef} vs ${c.counterEvidenceChunkRef}] ${c.point} (${c.citedEvidenceIds.join(', ')})`).join('\n')}\nRecommended Queries: ${p.recommendedQueries.join(' | ')}`,
-    )
-    .join('\n\n');
-
-  let normalized: StormRoundtableData;
-  let synthesisError: string | undefined;
-  try {
-    const synthRes = await params.callModel({
-      model: params.synthesisModel,
-      thinkingLevel: 'LOW',
-      maxOutputTokens: 2000,
-      signal: params.signal,
-      systemInstruction: `You are the Peer-Review Panel Chair reconciling critiques from ${completedPersonas.length} independent scientific reviewers (Stanford STORM 2.0 roundtable bound to ${reportingStandardsApplied.join(', ')}).
-Synthesize:
-1. \`consensusPoints\`: 2–4 high-confidence findings where the reviewers and evidence agree.
-2. \`unresolvedTensions\`: 2–3 genuine disagreements in the literature or between reviewers (specifying Position A vs. Position B and valid evidenceIds).
-3. \`blindSpots\`: 3–5 concrete evidence gaps or unchallenged assumptions, ranked by severity, each with a sharp \`suggestedQuery\` to investigate.`,
-      contents: `Topic: ${params.topic}
-Main Thesis: ${params.mainThesis}
-
-Peer-Review Panel Critiques:
-${critiquesDigest}
-
-Return structured JSON.`,
-      responseMimeType: 'application/json',
-      responseSchema: STORM_SYNTHESIS_SCHEMA,
-    });
-
-    const parsedSynth = JSON.parse(synthRes.text) as {
-      consensusPoints?: string[];
-      unresolvedTensions?: Array<{ topic: string; positionA: string; positionB: string; evidenceIds: string[] }>;
-      blindSpots?: Array<{ title: string; description: string; raisedBy: string; severity: string; suggestedQuery?: string }>;
-      targetedFollowUpQueries?: string[];
-    };
-
-    normalized = normalizeStormRoundtable(
-      {
-        focusPrompt: params.focusPrompt,
-        personas: completedPersonas,
-        consensusPoints: parsedSynth.consensusPoints,
-        unresolvedTensions: parsedSynth.unresolvedTensions,
-        blindSpots: parsedSynth.blindSpots,
-        targetedFollowUpQueries: parsedSynth.targetedFollowUpQueries,
-      },
-      validIds,
-    );
-  } catch (err) {
-    if (isBudgetErr(err)) throw err;
-    synthesisError = errMsg(err);
-    normalized = normalizeStormRoundtable(
-      {
-        focusPrompt: params.focusPrompt,
-        personas: completedPersonas,
-        consensusPoints: [],
-        unresolvedTensions: [],
-        blindSpots: [],
-        targetedFollowUpQueries: [],
-      },
-      validIds,
-    );
-  }
-
-  const completedById = new Map(completedPersonas.map((p) => [p.id, p]));
-  const storm20Personas: Storm20PersonaCritique[] = normalized.personas.map((p) => {
-    const rich = completedById.get(p.id);
-    const std = rich?.reportingStandard ?? 'PRISMA';
-    return {
-      ...p,
-      reportingStandard: std,
-      keyCritiques: p.keyCritiques.map((c, idx) => {
-        const richCrit = rich?.keyCritiques[idx];
-        const fallbackChunk = (c.citedEvidenceIds[0] ? anchoredEvidence.defaultChunkByEvId.get(c.citedEvidenceIds[0]) : undefined) ?? defaultChunkRef;
-        return {
-          ...c,
-          manuscriptParagraphRef: richCrit?.manuscriptParagraphRef || defaultParagraphRef,
-          counterEvidenceChunkRef: richCrit?.counterEvidenceChunkRef || fallbackChunk,
-          reportingStandard: richCrit?.reportingStandard ?? std,
-          checklistItem: richCrit?.checklistItem,
-        };
-      }),
-    };
+  return runStormStateMachine({
+    ...params,
+    standardResolver: {
+      assignStandard: assignReportingStandardForPersona,
+      standards: STORM_REPORTING_STANDARDS,
+    },
   });
-
-  const errorParts: string[] = [];
-  if (failedPersonas.length > 0) errorParts.push(failedPersonas.map((p) => `${p.personaName} (${p.model}): ${p.error}`).join('; '));
-  if (synthesisError) errorParts.push(`Synthesis failed: ${synthesisError}`);
-  const status: StormExecutionStatus = synthesisError ? 'failed' : failedPersonas.length > 0 ? 'partial_failure' : 'completed';
-
-  return {
-    ...normalized,
-    personas: storm20Personas,
-    reportingStandardsApplied,
-    status,
-    ...(errorParts.length > 0 ? { error: errorParts.join(' | ').slice(0, 480) } : {}),
-    ...(failedPersonas.length > 0 ? { failedPersonas } : {}),
-    blindSpots: normalized.blindSpots.map((bs) => ({
-      ...bs,
-      status: bs.status ?? 'open',
-      dispatchedEvidenceIds: bs.dispatchedEvidenceIds ?? [],
-    })),
-  };
 }
 
 function findBestTargetParagraph(

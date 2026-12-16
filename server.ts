@@ -1182,17 +1182,31 @@ async function startServer() {
       res.status(400).json({ error: 'No indexed evidence sources available for peer review yet.' });
       return;
     }
+    const reqAbort = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) {
+        reqAbort.abort();
+      }
+    };
+    res.on('close', onClose);
     try {
       const focusPrompt = req.body?.focusPrompt ? String(req.body.focusPrompt).trim() : undefined;
       const customPersonas = Array.isArray(req.body?.customPersonas)
         ? req.body.customPersonas
         : undefined;
-      const result = await runSessionStormRoundtable(session, focusPrompt, customPersonas);
-      res.json(result);
+      const result = await runSessionStormRoundtable(session, focusPrompt, customPersonas, reqAbort.signal);
+      if (!res.writableEnded) {
+        res.json(result);
+      }
     } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Unable to run peer-review roundtable.',
-      });
+      if (!res.writableEnded) {
+        const isAbort = reqAbort.signal.aborted || (err instanceof Error && err.name === 'AbortError');
+        res.status(isAbort ? 499 : 500).json({
+          error: err instanceof Error ? err.message : 'Unable to run peer-review roundtable.',
+        });
+      }
+    } finally {
+      res.off('close', onClose);
     }
   });
 

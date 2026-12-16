@@ -257,3 +257,150 @@ test('costLedger tracks exact cumulative USD, tokens, and BudgetExceededError ha
     );
   });
 });
+
+test('costLedger idempotency key invariant: retried/replayed BYOK calls never double-count USD, tokens, or bucket totals', async () => {
+  const { hasRecordedIdempotencyKey } = await import('./costLedger');
+  await withTempLedgerRoot(() => {
+    const cid = 'idempotency-invariant-session';
+    const keyA = 'storm:run-1:rook:methodologist:abc123';
+    const keyB = 'storm:run-1:bishop:synthesis:def456';
+
+    assert.equal(hasRecordedIdempotencyKey(cid, keyA), false);
+
+    // First recording of keyA: OpenAI gpt-4o (100k in = $0.25, 10k out = $0.10 -> $0.35)
+    const first = recordSessionLlmUsage({
+      councilId: cid,
+      provider: 'openai',
+      model: 'openai:gpt-4o',
+      agentName: 'rook-methodologist',
+      stage: 'storm',
+      idempotencyKey: keyA,
+      usage: {
+        promptTokens: 100_000,
+        completionTokens: 10_000,
+        cachedTokens: 20_000,
+        totalTokens: 110_000,
+      },
+    });
+    assert.equal(first.deduplicated, false);
+    assert.equal(first.record.idempotencyKey, keyA);
+    assert.equal(first.summary.totalCalls, 1);
+    assert.equal(hasRecordedIdempotencyKey(cid, keyA), true);
+
+    // Replay same keyA 5 times (even with different simulated retry token reports)
+    for (let retry = 1; retry <= 5; retry += 1) {
+      const replay = recordSessionLlmUsage({
+        councilId: cid,
+        provider: 'openai',
+        model: 'openai:gpt-4o',
+        agentName: 'rook-methodologist',
+        stage: 'storm',
+        idempotencyKey: keyA,
+        usage: {
+          promptTokens: 100_000 + retry * 5_000,
+          completionTokens: 10_000 + retry * 1_000,
+          cachedTokens: 0,
+          totalTokens: 110_000 + retry * 6_000,
+        },
+      });
+      assert.equal(replay.deduplicated, true);
+      assert.equal(replay.record.id, first.record.id);
+      assert.equal(replay.summary.totalCalls, 1);
+      assert.equal(replay.summary.totalCostUsd, first.summary.totalCostUsd);
+      assert.equal(replay.summary.promptTokens, 100_000);
+      assert.equal(replay.summary.completionTokens, 10_000);
+      assert.equal(replay.summary.cachedTokens, 20_000);
+    }
+
+    // Distinct keyB MUST still be counted normally
+    const second = recordSessionLlmUsage({
+      councilId: cid,
+      provider: 'anthropic',
+      model: 'anthropic:claude-opus-4-5',
+      agentName: 'bishop-synthesis',
+      stage: 'storm',
+      idempotencyKey: keyB,
+      usage: {
+        promptTokens: 50_000,
+        completionTokens: 5_000,
+        cachedTokens: 10_000,
+        totalTokens: 55_000,
+      },
+    });
+    assert.equal(second.deduplicated, false);
+    assert.equal(second.summary.totalCalls, 2);
+
+    // Conservation invariant: bucket sums MUST equal summary totals
+    const sumCost = (buckets: Record<string, { costUsd: number }>) =>
+      Object.values(buckets).reduce((acc, b) => acc + b.costUsd, 0);
+    const sumCalls = (buckets: Record<string, { calls: number }>) =>
+      Object.values(buckets).reduce((acc, b) => acc + b.calls, 0);
+
+    assert.equal(sumCalls(second.summary.byProvider), second.summary.totalCalls);
+    assert.equal(sumCalls(second.summary.byModel), second.summary.totalCalls);
+    assert.equal(sumCalls(second.summary.byAgent), second.summary.totalCalls);
+    assert.equal(sumCalls(second.summary.byStage), second.summary.totalCalls);
+    assert.ok(Math.abs(sumCost(second.summary.byProvider) - second.summary.totalCostUsd) < 1e-5);
+    assert.ok(Math.abs(sumCost(second.summary.byModel) - second.summary.totalCostUsd) < 1e-5);
+    assert.ok(Math.abs(sumCost(second.summary.byAgent) - second.summary.totalCostUsd) < 1e-5);
+    assert.ok(Math.abs(sumCost(second.summary.byStage) - second.summary.totalCostUsd) < 1e-5);
+
+    // Reload from disk and verify idempotency key is still enforced
+    clearSessionUsageCache(cid);
+    assert.equal(hasRecordedIdempotencyKey(cid, keyA), true);
+    const afterReloadReplay = recordSessionLlmUsage({
+      councilId: cid,
+      provider: 'openai',
+      model: 'openai:gpt-4o',
+      agentName: 'rook-methodologist',
+      stage: 'storm',
+      idempotencyKey: keyA,
+      usage: {
+        promptTokens: 100_000,
+        completionTokens: 10_000,
+        cachedTokens: 0,
+        totalTokens: 110_000,
+      },
+    });
+    assert.equal(afterReloadReplay.deduplicated, true);
+    assert.equal(afterReloadReplay.summary.totalCalls, 2);
+    assert.equal(afterReloadReplay.summary.totalCostUsd, second.summary.totalCostUsd);
+
+    // Push >1,050 additional unique calls to trigger 1,000-record trimming; keyA MUST still not double-count
+    for (let i = 0; i < 1_050; i += 1) {
+      recordSessionLlmUsage({
+        councilId: cid,
+        provider: 'ollama',
+        model: 'ollama:qwen3:8b',
+        agentName: 'knight',
+        stage: 'storm',
+        idempotencyKey: `storm:filler:${i}`,
+        usage: {
+          promptTokens: 100,
+          completionTokens: 20,
+          cachedTokens: 0,
+          totalTokens: 120,
+        },
+      });
+    }
+    clearSessionUsageCache(cid);
+    const postTrimReplay = recordSessionLlmUsage({
+      councilId: cid,
+      provider: 'openai',
+      model: 'openai:gpt-4o',
+      agentName: 'rook-methodologist',
+      stage: 'storm',
+      idempotencyKey: keyA,
+      usage: {
+        promptTokens: 100_000,
+        completionTokens: 10_000,
+        cachedTokens: 0,
+        totalTokens: 110_000,
+      },
+    });
+    assert.equal(postTrimReplay.deduplicated, true);
+    assert.equal(postTrimReplay.summary.totalCalls, 1_052);
+    assert.equal(postTrimReplay.summary.totalCostUsd, second.summary.totalCostUsd);
+  });
+});
+

@@ -70,22 +70,24 @@ export function recordActiveLlmTelemetry(params: {
   session?: CouncilSession;
   agentName?: string;
   stage?: string;
+  idempotencyKey?: string;
   model: string;
   usage?: LlmTokenUsage;
   promptChars?: number;
   completionChars?: number;
   truncated?: boolean;
-}): void {
+}): { deduplicated: boolean } {
   const ctx = activeTelemetryStorage.getStore();
   const session = params.session ?? ctx?.session;
-  if (!session) return;
+  if (!session) return { deduplicated: false };
   const provider = getProviderFromModelId(params.model);
-  const { summary } = recordSessionLlmUsage({
+  const { summary, deduplicated } = recordSessionLlmUsage({
     councilId: session.id,
     provider,
     model: params.model,
     agentName: params.agentName ?? ctx?.agentName ?? 'coordinator',
     stage: params.stage ?? ctx?.stage ?? session.orchestrationStage,
+    idempotencyKey: params.idempotencyKey,
     usage: params.usage,
     promptChars: params.promptChars,
     completionChars: params.completionChars,
@@ -94,7 +96,10 @@ export function recordActiveLlmTelemetry(params: {
   });
   session.usageSummary = summary;
   session.budgetCapUsd = summary.budgetCapUsd;
-  broadcastSessionCallback?.(session);
+  if (!deduplicated) {
+    broadcastSessionCallback?.(session);
+  }
+  return { deduplicated };
 }
 
 export function extractHostname(url: string): string {

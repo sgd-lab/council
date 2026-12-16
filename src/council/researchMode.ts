@@ -1,4 +1,4 @@
-import type { ThinkingLevelOption } from './types';
+import type { ThinkingLevelOption } from './types.ts';
 
 export type ResearchMode = 'fast' | 'deep';
 

@@ -779,6 +779,76 @@ export interface StormCritiquePatchProposal {
   citationsUsed: string[];
 }
 
+export type StormMachineState =
+  | 'IDLE'
+  | 'INIT'
+  | 'DECOMPOSING'
+  | 'CRITIQUING'
+  | 'SYNTHESIZING'
+  | 'COMPLETED'
+  | 'PARTIAL_FAILURE'
+  | 'FAILED'
+  | 'ABORTED';
+
+export type StormDagPieceRole = 'knight' | 'rook' | 'bishop';
+
+export type StormDagNodeStatus =
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'skipped'
+  | 'aborted';
+
+export type StormModelTier = 'small' | 'standard' | 'frontier';
+
+export interface StormStateTransition {
+  from: StormMachineState;
+  to: StormMachineState;
+  reason: string;
+  timestamp: string;
+  nodeId?: string;
+}
+
+export interface StormDagNodeTrace {
+  id: string;
+  piece: StormDagPieceRole;
+  label: string;
+  dependsOn: string[];
+  status: StormDagNodeStatus;
+  assignedModel?: string;
+  modelTier?: StormModelTier;
+  idempotencyKey: string;
+  prefixCacheHit?: boolean;
+  startedAt?: string;
+  finishedAt?: string;
+  durationMs?: number;
+  error?: string;
+}
+
+export interface StormAtomicClaim {
+  id: string;
+  text: string;
+  paragraphRef: string;
+  linkedEvidenceIds: string[];
+  requiresEvidence: boolean;
+}
+
+export interface StormModelCascadeSummary {
+  smallModel: string;
+  frontierModel: string;
+  rookModels: Record<string, string>;
+}
+
+export interface StormPrefixCacheStats {
+  prefixKey: string;
+  contentHash: string;
+  tokenEstimate: number;
+  hits: number;
+  misses: number;
+  estimatedCachedTokensSaved: number;
+}
+
 export interface StormRoundtableData {
   generatedAt: string;
   focusPrompt?: string;
@@ -792,6 +862,13 @@ export interface StormRoundtableData {
   }>;
   blindSpots: StormBlindSpot[];
   targetedFollowUpQueries: string[];
+  runId?: string;
+  stateMachineState?: StormMachineState;
+  transitions?: StormStateTransition[];
+  dagNodes?: StormDagNodeTrace[];
+  atomicClaims?: StormAtomicClaim[];
+  modelCascade?: StormModelCascadeSummary;
+  prefixCache?: StormPrefixCacheStats;
 }
 
 export type ChatIntentKind =
@@ -880,6 +957,8 @@ export interface CostUsageRecord {
   model: string;
   agentName?: string;
   stage?: string;
+  /** Optional deterministic idempotency key preventing retried calls from double-counting. */
+  idempotencyKey?: string;
   promptTokens: number;
   completionTokens: number;
   cachedTokens: number;

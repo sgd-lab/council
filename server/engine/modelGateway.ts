@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { ThinkingLevelOption } from '../../src/council/types';
 import { normalizeThinkingLevel } from '../../src/council/protocol';
 import {
@@ -37,6 +38,14 @@ import {
   recordActiveLlmTelemetry,
   toSdkThinkingLevel,
 } from './engineUtils';
+import {
+  CircuitBreakerOpenError,
+  computeExponentialBackoffWithJitterMs,
+  isRateLimit429Error,
+  providerCircuitBreaker,
+  type ProviderCircuitBreaker,
+} from './providerCircuitBreaker';
+import type { CachedPromptPrefix } from './promptPrefixCache';
 
 const DEFAULT_MODEL_TIMEOUT_MS = 90_000;
 const DEFAULT_SUBAGENT_TIMEOUT_MS = 45_000;
@@ -82,6 +91,7 @@ export function parseJsonObjectSafely<
 
 export function isTransientModelError(err: unknown): boolean {
   if (err instanceof BudgetExceededError) return false;
+  if (err instanceof CircuitBreakerOpenError) return false;
   if (err instanceof Error && err.name === 'AbortError') return false;
   if (err instanceof Error && err.name === 'TimeoutError') return true;
   const msg = err instanceof Error ? err.message : String(err ?? '');
@@ -141,9 +151,15 @@ export async function runWithTimeoutGuard<T>(
   const boundedTimeoutMs = Math.max(50, timeoutMs);
   const ctrl = new AbortController();
   let timedOut = false;
+  let rejectOnAbort: ((err: Error) => void) | null = null;
+
+  const abortPromise = new Promise<never>((_, reject) => {
+    rejectOnAbort = reject;
+  });
 
   const onParentAbort = () => {
-    ctrl.abort();
+    ctrl.abort(parentSignal?.reason ?? createAbortError());
+    rejectOnAbort?.(createAbortError());
   };
   parentSignal?.addEventListener('abort', onParentAbort, { once: true });
 
@@ -151,13 +167,13 @@ export async function runWithTimeoutGuard<T>(
   const timeoutPromise = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       timedOut = true;
-      ctrl.abort();
+      ctrl.abort(createTimeoutError(boundedTimeoutMs, label));
       reject(createTimeoutError(boundedTimeoutMs, label));
     }, boundedTimeoutMs);
   });
 
   try {
-    return await Promise.race([fn(ctrl.signal), timeoutPromise]);
+    return await Promise.race([fn(ctrl.signal), timeoutPromise, abortPromise]);
   } catch (err) {
     if (timedOut) {
       throw createTimeoutError(boundedTimeoutMs, label);
@@ -182,6 +198,7 @@ export async function callWithTransientRetry<T>(
     signal?: AbortSignal;
     label?: string;
     isRetryable?: (err: unknown) => boolean;
+    randomFn?: () => number;
   },
 ): Promise<T> {
   const maxRetries = Math.max(0, Math.min(5, options?.maxRetries ?? DEFAULT_TRANSIENT_RETRIES));
@@ -205,14 +222,20 @@ export async function callWithTransientRetry<T>(
       });
     } catch (err) {
       if (err instanceof BudgetExceededError) throw err;
+      if (err instanceof CircuitBreakerOpenError) throw err;
       if (signal?.aborted) throw createAbortError();
       lastErr = err;
       if (attempt >= maxRetries || !isRetryable(err)) {
         throw err;
       }
-      const expDelay = Math.min(maxDelayMs, baseDelayMs * Math.pow(2, attempt));
-      const jitter = Math.floor(Math.random() * Math.min(250, Math.max(10, Math.round(expDelay * 0.25))));
-      await sleepWithAbort(expDelay + jitter, signal);
+      const delayMs = computeExponentialBackoffWithJitterMs({
+        attempt,
+        baseDelayMs,
+        maxDelayMs,
+        jitterMode: 'equal',
+        random: options?.randomFn,
+      });
+      await sleepWithAbort(delayMs, signal);
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error('Model generation failed.');
@@ -254,6 +277,16 @@ export interface ModelGenerationParams {
   timeoutMs?: number;
   maxRetries?: number;
   retryBaseDelayMs?: number;
+  /** Shared PDF/evidence prefix for provider-side prompt prefix caching. */
+  cachedPrefix?: Pick<CachedPromptPrefix, 'key' | 'content' | 'ttlSeconds'>;
+  /** Deterministic idempotency key so retried/replayed calls never double-count in the cost ledger. */
+  idempotencyKey?: string;
+  /** Optional fetch implementation override (for BYOK testing). */
+  fetchImpl?: typeof fetch;
+  /** Optional circuit breaker override (for testing). */
+  circuitBreaker?: ProviderCircuitBreaker;
+  /** Optional RNG override for deterministic jitter backoff tests. */
+  randomFn?: () => number;
 }
 
 export interface ModelGenerationResult {
@@ -355,9 +388,17 @@ export async function callWithBoundedContinuation(
 export async function callGeminiWithThinkingFallback(
   params: ModelGenerationParams,
 ): Promise<ModelGenerationResult> {
+  if (params.signal?.aborted) {
+    throw createAbortError();
+  }
   checkActiveBudgetBeforeLlmCall();
   const startedAt = Date.now();
-  const promptChars = (params.systemInstruction?.length ?? 0) + (params.contents?.length ?? 0);
+  const cb = params.circuitBreaker ?? providerCircuitBreaker;
+  const callIdempotencyKey = params.idempotencyKey?.trim() || `llm-${crypto.randomUUID()}`;
+  const effectiveGeminiSystem = params.cachedPrefix?.content?.trim()
+    ? `${params.cachedPrefix.content.trim()}\n\n${params.systemInstruction}`.trim()
+    : params.systemInstruction;
+  const promptChars = (effectiveGeminiSystem?.length ?? 0) + (params.contents?.length ?? 0);
   const perCallTimeoutMs =
     params.timeoutMs ?? (params.isSubAgent ? DEFAULT_SUBAGENT_TIMEOUT_MS : DEFAULT_MODEL_TIMEOUT_MS);
   const perCandidateRetries = params.maxRetries ?? DEFAULT_TRANSIENT_RETRIES;
@@ -416,6 +457,13 @@ export async function callGeminiWithThinkingFallback(
                 jsonMode: params.responseMimeType === 'application/json',
                 maxOutputTokens: params.maxOutputTokens,
                 signal: attemptSignal,
+                cachedPrefix: params.cachedPrefix,
+                idempotencyKey: callIdempotencyKey,
+                max429Retries: perCandidateRetries,
+                retryBaseDelayMs,
+                fetchImpl: params.fetchImpl,
+                circuitBreaker: cb,
+                randomFn: params.randomFn,
               }),
             {
               maxRetries: perCandidateRetries,
@@ -423,12 +471,19 @@ export async function callGeminiWithThinkingFallback(
               timeoutMs: perCallTimeoutMs,
               signal: params.signal,
               label: `Model ${candidate}`,
+              randomFn: params.randomFn,
+              isRetryable: (err) => {
+                // 429 retries and circuit opening are already managed inside executeScheduledLlmCall.
+                if (err instanceof CircuitBreakerOpenError || isRateLimit429Error(err)) return false;
+                return isTransientModelError(err);
+              },
             },
           );
           recordActiveLlmTelemetry({
             model: res.usedModel,
             agentName: params.agentName,
             stage: params.stage,
+            idempotencyKey: callIdempotencyKey,
             usage: res.usage,
             promptChars,
             completionChars: res.text.length,
@@ -454,27 +509,51 @@ export async function callGeminiWithThinkingFallback(
           String(params.thinkingLevel).toUpperCase() === 'AUTO'
             ? undefined
             : toSdkThinkingLevel(normalizeThinkingLevel(candidate, params.thinkingLevel));
-        const resp = await callWithTransientRetry(
-          () =>
-            ai.models.generateContent({
-              model: candidate,
-              contents: params.contents,
-              config: {
-                systemInstruction: params.systemInstruction,
-                ...(sdkLvl ? { thinkingConfig: { thinkingLevel: sdkLvl } } : {}),
-                ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
-                ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
-                ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
+        const probeLease = cb.acquire('gemini');
+        let probeConsumed = false;
+        let resp: Awaited<ReturnType<typeof ai.models.generateContent>>;
+        try {
+          resp = await callWithTransientRetry(
+            (_attempt, attemptSignal) =>
+              ai.models.generateContent({
+                model: candidate,
+                contents: params.contents,
+                config: {
+                  systemInstruction: effectiveGeminiSystem,
+                  abortSignal: attemptSignal,
+                  ...(sdkLvl ? { thinkingConfig: { thinkingLevel: sdkLvl } } : {}),
+                  ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
+                  ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
+                  ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
+                },
+              }),
+            {
+              maxRetries: perCandidateRetries,
+              baseDelayMs: retryBaseDelayMs,
+              timeoutMs: perCallTimeoutMs,
+              signal: params.signal,
+              label: `Gemini ${candidate}`,
+              randomFn: params.randomFn,
+              isRetryable: (err) => {
+                if (isRateLimit429Error(err)) {
+                  probeConsumed = true;
+                  const snap = cb.record429('gemini', {
+                    error: err instanceof Error ? err.message : String(err),
+                  });
+                  if (snap.state === 'OPEN') return false;
+                }
+                return isTransientModelError(err);
               },
-            }),
-          {
-            maxRetries: perCandidateRetries,
-            baseDelayMs: retryBaseDelayMs,
-            timeoutMs: perCallTimeoutMs,
-            signal: params.signal,
-            label: `Gemini ${candidate}`,
-          },
-        );
+            },
+          );
+          probeConsumed = true;
+          cb.recordSuccess('gemini');
+        } catch (gemErr) {
+          if (!probeConsumed) {
+            cb.releaseAbortedProbe('gemini', probeLease.isHalfOpenProbe);
+          }
+          throw gemErr;
+        }
         const finishReason = extractGeminiFinishReason(resp);
         const text = (resp.text ?? '').trim();
         const truncated = isTruncatedFinishReason(finishReason);
@@ -483,6 +562,7 @@ export async function callGeminiWithThinkingFallback(
           model: candidate,
           agentName: params.agentName,
           stage: params.stage,
+          idempotencyKey: callIdempotencyKey,
           usage,
           promptChars,
           completionChars: text.length,
@@ -501,6 +581,10 @@ export async function callGeminiWithThinkingFallback(
         if (err instanceof BudgetExceededError) throw err;
         if (params.signal?.aborted) throw createAbortError();
         lastErr = err;
+        if (err instanceof CircuitBreakerOpenError) {
+          // Immediately skip remaining models on this circuit-open provider and move to cross-provider fallback.
+          continue;
+        }
         const errMsg = err instanceof Error ? err.message : String(err ?? '');
         if (isUnsupportedCompletionsErrorMessage(errMsg)) {
           quarantineModel(candidate, 'Model does not support chat completions', Number.POSITIVE_INFINITY, 'unavailable');
@@ -518,12 +602,18 @@ export async function callGeminiWithThinkingFallback(
 
   const ai = getGeminiClient();
   const isAutoThinking = String(params.thinkingLevel ?? 'AUTO').trim().toUpperCase() === 'AUTO';
-  const buildConfig = (modelId: string, lvl: ThinkingLevelOption, includeThoughts: boolean) => {
+  const buildConfig = (
+    modelId: string,
+    lvl: ThinkingLevelOption,
+    includeThoughts: boolean,
+    abortSignal?: AbortSignal,
+  ) => {
     const sdkLevel = isAutoThinking
       ? undefined
       : toSdkThinkingLevel(normalizeThinkingLevel(modelId, lvl));
     return {
-      systemInstruction: params.systemInstruction,
+      systemInstruction: effectiveGeminiSystem,
+      ...(abortSignal ? { abortSignal } : {}),
       ...(sdkLevel
         ? {
             thinkingConfig: {
@@ -549,17 +639,25 @@ export async function callGeminiWithThinkingFallback(
       throw createAbortError();
     }
     checkActiveBudgetBeforeLlmCall();
+    if (!cb.canExecute('gemini')) {
+      lastErr = new CircuitBreakerOpenError('gemini', 15_000, 'OPEN');
+      break;
+    }
     const candidate = candidates[i];
     const supportsThoughtStream = !isAutoThinking && /^gemini-(3|4)/i.test(candidate);
-    await llmRateScheduler.acquireSlot('gemini', { signal: params.signal, maxWaitMs: 30_000 });
+    const probeLease = cb.acquire('gemini');
+    let probeConsumed = false;
+    let slotAcquired = false;
     try {
+      await llmRateScheduler.acquireSlot('gemini', { signal: params.signal, maxWaitMs: 30_000 });
+      slotAcquired = true;
       const resp = await callWithTransientRetry(
-        async () => {
+        async (_attempt, attemptSignal) => {
           try {
             return await ai.models.generateContent({
               model: candidate,
               contents: params.contents,
-              config: buildConfig(candidate, params.thinkingLevel, supportsThoughtStream),
+              config: buildConfig(candidate, params.thinkingLevel, supportsThoughtStream, attemptSignal),
             });
           } catch (thoughtErr) {
             const msg = thoughtErr instanceof Error ? thoughtErr.message : String(thoughtErr);
@@ -570,7 +668,7 @@ export async function callGeminiWithThinkingFallback(
               return await ai.models.generateContent({
                 model: candidate,
                 contents: params.contents,
-                config: buildConfig(candidate, params.thinkingLevel, false),
+                config: buildConfig(candidate, params.thinkingLevel, false, attemptSignal),
               });
             }
             throw thoughtErr;
@@ -582,13 +680,21 @@ export async function callGeminiWithThinkingFallback(
           timeoutMs: perCallTimeoutMs,
           signal: params.signal,
           label: `Gemini ${candidate}`,
+          randomFn: params.randomFn,
           isRetryable: (err) => {
             const msg = err instanceof Error ? err.message : String(err ?? '');
             if (isDailyQuotaErrorMessage(msg)) return false;
+            if (isRateLimit429Error(err)) {
+              probeConsumed = true;
+              const snap = cb.record429('gemini', { error: msg });
+              if (snap.state === 'OPEN') return false;
+            }
             return isTransientModelError(err);
           },
         },
       );
+      probeConsumed = true;
+      cb.recordSuccess('gemini');
       const thinkingText = extractThoughtsFromResponse(
         resp as unknown as {
           candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
@@ -604,6 +710,7 @@ export async function callGeminiWithThinkingFallback(
         model: candidate,
         agentName: params.agentName,
         stage: params.stage,
+        idempotencyKey: callIdempotencyKey,
         usage,
         promptChars,
         completionChars: text.length,
@@ -623,6 +730,9 @@ export async function callGeminiWithThinkingFallback(
             : undefined,
       };
     } catch (err) {
+      if (!probeConsumed) {
+        cb.releaseAbortedProbe('gemini', probeLease.isHalfOpenProbe);
+      }
       if (err instanceof BudgetExceededError) throw err;
       if (params.signal?.aborted) throw createAbortError();
       lastErr = err;
@@ -643,7 +753,9 @@ export async function callGeminiWithThinkingFallback(
       }
       throw err;
     } finally {
-      llmRateScheduler.release('gemini');
+      if (slotAcquired) {
+        llmRateScheduler.release('gemini');
+      }
     }
   }
 
@@ -689,6 +801,13 @@ export async function callGeminiWithThinkingFallback(
             jsonMode: params.responseMimeType === 'application/json',
             maxOutputTokens: params.maxOutputTokens,
             signal: attemptSignal,
+            cachedPrefix: params.cachedPrefix,
+            idempotencyKey: callIdempotencyKey,
+            max429Retries: perCandidateRetries,
+            retryBaseDelayMs,
+            fetchImpl: params.fetchImpl,
+            circuitBreaker: cb,
+            randomFn: params.randomFn,
           }),
         {
           maxRetries: perCandidateRetries,
@@ -696,12 +815,18 @@ export async function callGeminiWithThinkingFallback(
           timeoutMs: perCallTimeoutMs,
           signal: params.signal,
           label: `Fallback ${fallbackId}`,
+          randomFn: params.randomFn,
+          isRetryable: (err) => {
+            if (err instanceof CircuitBreakerOpenError || isRateLimit429Error(err)) return false;
+            return isTransientModelError(err);
+          },
         },
       );
       recordActiveLlmTelemetry({
         model: res.usedModel,
         agentName: params.agentName,
         stage: params.stage,
+        idempotencyKey: callIdempotencyKey,
         usage: res.usage,
         promptChars,
         completionChars: res.text.length,

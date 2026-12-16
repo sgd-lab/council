@@ -453,6 +453,7 @@ export async function runSessionStormRoundtable(
   broadcastSession: (session: CouncilSession, options?: { immediate?: boolean }) => void,
   focusPrompt?: string,
   customPersonas?: CustomStormPersona[],
+  signal?: AbortSignal,
 ): Promise<{ roundtable: StormRoundtableData; session: CouncilSession }> {
   const liveCatalog = await refreshLiveModelCatalog();
   const exhaustedIds = liveCatalog.models
@@ -468,9 +469,11 @@ export async function runSessionStormRoundtable(
     exhaustedModelIds: exhaustedIds,
     modelPolicy: session.modelPolicy,
     subAgents: [
-      { name: 'critic-1', role: 'auditor', title: 'Critic 1' },
-      { name: 'critic-2', role: 'auditor', title: 'Critic 2' },
-      { name: 'critic-3', role: 'auditor', title: 'Critic 3' },
+      { name: 'knight-decomp', role: 'scout', title: 'Knight Atomic Claim Decomposer' },
+      { name: 'critic-1', role: 'author', title: 'Rook Critic 1' },
+      { name: 'critic-2', role: 'author', title: 'Rook Critic 2' },
+      { name: 'critic-3', role: 'author', title: 'Rook Critic 3' },
+      { name: 'bishop-chair', role: 'auditor', title: 'Bishop Panel Chair' },
     ],
   });
 
@@ -482,8 +485,15 @@ export async function runSessionStormRoundtable(
       ].filter(Boolean),
     ),
   );
-  const synthesisModel =
+  const smallModel =
     liveCatalog.models.find((m) => m.id === FAST_MODEL && m.available)?.id ||
+    alloc.assignments['knight-decomp']?.model ||
+    liveCatalog.models.find((m) => m.tier === 'fast' && m.available)?.id ||
+    session.defaultModel ||
+    DEFAULT_MODEL;
+  const frontierModel =
+    alloc.assignments['bishop-chair']?.model ||
+    liveCatalog.models.find((m) => m.tier === 'deep' && m.available)?.id ||
     session.defaultModel ||
     DEFAULT_MODEL;
 
@@ -502,23 +512,29 @@ export async function runSessionStormRoundtable(
         evidence: session.evidence,
         focusPrompt,
         personaModels,
-        synthesisModel,
+        synthesisModel: frontierModel,
+        smallModel,
+        frontierModel,
+        catalog: liveCatalog.models,
         customPersonas: customPersonas && customPersonas.length > 0 ? customPersonas : session.customStormPersonas,
+        signal,
         callModel: (p) => callGeminiWithThinkingFallback(p),
       }),
   );
 
-  session.stormRoundtable = roundtable;
-  session.updatedAt = nowIso();
-  postBoardInternal(
-    session,
-    'coordinator',
-    `Completed on-demand STORM peer-review roundtable (${roundtable.personas.length} expert critics → ${roundtable.blindSpots.length} blind spots, ${roundtable.unresolvedTensions.length} tensions).`,
-    'verification',
-    { skipWake: true },
-  );
-  saveCouncilSession(session);
-  broadcastSession(session);
+  if (!signal?.aborted) {
+    session.stormRoundtable = roundtable;
+    session.updatedAt = nowIso();
+    postBoardInternal(
+      session,
+      'coordinator',
+      `Completed on-demand STORM peer-review roundtable (${roundtable.personas.length} expert critics → ${roundtable.blindSpots.length} blind spots, ${roundtable.unresolvedTensions.length} tensions).`,
+      'verification',
+      { skipWake: true },
+    );
+    saveCouncilSession(session);
+    broadcastSession(session);
+  }
   return { roundtable, session };
 }
 

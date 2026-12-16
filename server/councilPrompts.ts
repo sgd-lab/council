@@ -1,5 +1,5 @@
 import { Type, type FunctionDeclaration } from '@google/genai';
-import type { CouncilMember, CouncilSession } from '../src/council/types';
+import type { CouncilMember, CouncilSession } from '../src/council/types.ts';
 
 export function buildAgentSystemPrompt(member: CouncilMember, session: CouncilSession): string {
   const rosterLines = session.members
