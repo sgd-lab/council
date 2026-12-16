@@ -246,6 +246,34 @@ export class PromptPrefixCache {
     return entry ? this.toStats(entry) : null;
   }
 
+  public getSummaryStats(): {
+    namespace: 'prompt-prefix';
+    entries: number;
+    hits: number;
+    misses: number;
+    estimatedCachedTokensSaved: number;
+    hitRate: number;
+  } {
+    this.evictExpired(this.nowFn());
+    let hits = 0;
+    let misses = 0;
+    let estimatedCachedTokensSaved = 0;
+    for (const entry of this.entries.values()) {
+      hits += entry.hits;
+      misses += entry.misses;
+      estimatedCachedTokensSaved += entry.estimatedCachedTokensSaved;
+    }
+    const total = hits + misses;
+    return {
+      namespace: 'prompt-prefix',
+      entries: this.entries.size,
+      hits,
+      misses,
+      estimatedCachedTokensSaved,
+      hitRate: total > 0 ? hits / total : 0,
+    };
+  }
+
   public clear(): void {
     this.entries.clear();
   }

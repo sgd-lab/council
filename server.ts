@@ -93,6 +93,19 @@ import { installCoarenaResilientFetch } from './server/coarenaFetchInterceptor';
 import { createLibraryRouter } from './server/routes/libraryRoutes';
 import { createProviderRouter } from './server/routes/providerRoutes';
 import { createPhase2Router } from './server/routes/phase2Routes';
+import { unifiedCacheRegistry } from './server/engine/unifiedCache';
+import { llmResponseCache } from './server/engine/llmResponseCache';
+import { sharedPromptPrefixCache } from './server/engine/promptPrefixCache';
+import {
+  academicSearchCache,
+  clearAllFastCaches,
+  metadataLookupCache,
+  oaTextCache,
+} from './server/fastCache';
+import {
+  getLoadedSessionCacheSavingsSnapshot,
+  getSessionUsageSummary,
+} from './server/costLedger';
 import { createExportRouter } from './server/routes/exportRoutes';
 import { createSyncRouter } from './server/routes/syncRoutes';
 import { createClipperRouter } from './server/routes/clipperRoutes';
@@ -742,6 +755,111 @@ async function startServer() {
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to start research.' });
     }
+  });
+
+  app.get('/api/cache/stats', (req, res) => {
+    void llmResponseCache;
+    const rawCouncilId = typeof req.query.councilId === 'string' ? req.query.councilId.trim() : '';
+    let savings = getLoadedSessionCacheSavingsSnapshot();
+    if (rawCouncilId) {
+      const session = getCouncilSession(rawCouncilId);
+      if (!session) {
+        res.status(404).json({ error: 'Council session not found.' });
+        return;
+      }
+      const sessionSavings = getSessionUsageSummary(session.id).cacheSavings;
+      if (sessionSavings) {
+        savings = {
+          aggregate: sessionSavings,
+          bySession: { [session.id]: sessionSavings },
+        };
+      }
+    }
+
+    const namespaces = unifiedCacheRegistry.getStats();
+    const promptPrefix = sharedPromptPrefixCache.getSummaryStats();
+    const fastCaches = {
+      academicSearch: academicSearchCache.getStats(),
+      metadataLookup: metadataLookupCache.getStats(),
+      oaText: oaTextCache.getStats(),
+    };
+
+    const totals = namespaces.reduce(
+      (acc, ns) => {
+        acc.hits += ns.hits;
+        acc.l1Hits += ns.l1Hits;
+        acc.l2Hits += ns.l2Hits;
+        acc.misses += ns.misses;
+        acc.coalesced += ns.coalesced;
+        acc.staleServed += ns.staleServed;
+        acc.evictions += ns.evictions;
+        acc.entries += ns.entries;
+        acc.diskEntries += ns.diskEntries;
+        acc.bytesUsed += ns.bytesUsed;
+        acc.diskBytes += ns.diskBytes;
+        return acc;
+      },
+      {
+        hits: 0,
+        l1Hits: 0,
+        l2Hits: 0,
+        misses: 0,
+        coalesced: 0,
+        staleServed: 0,
+        evictions: 0,
+        entries: 0,
+        diskEntries: 0,
+        bytesUsed: 0,
+        diskBytes: 0,
+      },
+    );
+    const totalRequests = totals.hits + totals.misses + totals.coalesced;
+
+    res.json({
+      namespaces,
+      promptPrefix,
+      fastCaches,
+      totals: {
+        ...totals,
+        hitRate: totalRequests > 0 ? (totals.hits + totals.coalesced) / totalRequests : 0,
+      },
+      savings,
+    });
+  });
+
+  app.post('/api/cache/clear', (req, res) => {
+    void llmResponseCache;
+    const rawNamespace = req.body?.namespace;
+    if (rawNamespace !== undefined && rawNamespace !== null && rawNamespace !== '') {
+      if (typeof rawNamespace !== 'string' || !/^[a-z0-9_-]{1,48}$/i.test(rawNamespace.trim())) {
+        res.status(400).json({ error: 'Invalid cache namespace.' });
+        return;
+      }
+      const ns = rawNamespace.trim().toLowerCase();
+      if (ns === 'prompt-prefix') {
+        sharedPromptPrefixCache.clear();
+        res.json({ ok: true, cleared: ['prompt-prefix'] });
+        return;
+      }
+      if (!unifiedCacheRegistry.has(ns)) {
+        res.status(400).json({
+          error: `Unknown cache namespace "${ns}".`,
+          availableNamespaces: [...unifiedCacheRegistry.listNamespaces(), 'prompt-prefix'],
+        });
+        return;
+      }
+      const cleared = unifiedCacheRegistry.clear(ns);
+      if (ns === 'academic-metadata') metadataLookupCache.clear();
+      if (ns === 'academic-search') academicSearchCache.clear();
+      if (ns === 'oa-text') oaTextCache.clear();
+      res.json({ ok: true, cleared });
+      return;
+    }
+
+    const cleared = unifiedCacheRegistry.clear();
+    sharedPromptPrefixCache.clear();
+    clearAllFastCaches();
+    res.json({ ok: true, cleared: [...cleared, 'prompt-prefix'] });
   });
 
   app.get('/api/councils', (_req, res) => {

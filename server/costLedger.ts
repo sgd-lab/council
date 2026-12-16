@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  CacheSavingsSummary,
   CostPricingSource,
   CostUsageRecord,
   LlmProviderId,
@@ -30,6 +31,7 @@ export interface CumulativeUsageTotals {
   byModel: Record<string, UsageBucket>;
   byAgent: Record<string, UsageBucket>;
   byStage: Record<string, UsageBucket>;
+  cacheSavings: CacheSavingsSummary;
   budgetExceededAt?: string;
   updatedAt: string;
 }
@@ -219,6 +221,20 @@ export function estimateCallCostUsd(params: {
   };
 }
 
+export function estimateProviderPrefixSavingsUsd(params: {
+  provider: LlmProviderId;
+  model: string;
+  cachedTokens: number;
+}): number {
+  const cached = Math.max(0, params.cachedTokens);
+  if (cached <= 0) return 0;
+  const pricing = lookupModelPricing(params.provider, params.model);
+  if (pricing.pricingSource === 'local_free') return 0;
+  const discountPer1M = Math.max(0, pricing.inputPer1M - pricing.cachedInputPer1M);
+  if (discountPer1M <= 0) return 0;
+  return roundUsd((cached * discountPer1M) / 1_000_000);
+}
+
 function addToBucket(
   buckets: Record<string, UsageBucket>,
   key: string,
@@ -248,6 +264,34 @@ export function normalizeBudgetCapUsd(raw: unknown): number | null {
   return roundUsd(num);
 }
 
+function createEmptyCacheSavings(): CacheSavingsSummary {
+  return {
+    exactResponseHits: 0,
+    singleflightCoalesced: 0,
+    providerPrefixHits: 0,
+    savedPromptTokens: 0,
+    savedCompletionTokens: 0,
+    providerCachedTokens: 0,
+    estimatedSavedUsd: 0,
+  };
+}
+
+function normalizeCacheSavings(raw: unknown): CacheSavingsSummary {
+  if (!raw || typeof raw !== 'object') return createEmptyCacheSavings();
+  const obj = raw as Partial<CacheSavingsSummary>;
+  const nonNegInt = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+  return {
+    exactResponseHits: nonNegInt(obj.exactResponseHits),
+    singleflightCoalesced: nonNegInt(obj.singleflightCoalesced),
+    providerPrefixHits: nonNegInt(obj.providerPrefixHits),
+    savedPromptTokens: nonNegInt(obj.savedPromptTokens),
+    savedCompletionTokens: nonNegInt(obj.savedCompletionTokens),
+    providerCachedTokens: nonNegInt(obj.providerCachedTokens),
+    estimatedSavedUsd: roundUsd(Number(obj.estimatedSavedUsd ?? 0)),
+  };
+}
+
 function createEmptyTotals(updatedAt = new Date().toISOString()): CumulativeUsageTotals {
   return {
     totalCalls: 0,
@@ -260,6 +304,7 @@ function createEmptyTotals(updatedAt = new Date().toISOString()): CumulativeUsag
     byModel: {},
     byAgent: {},
     byStage: {},
+    cacheSavings: createEmptyCacheSavings(),
     updatedAt,
   };
 }
@@ -298,6 +343,19 @@ function applyRecordToTotals(
   addToBucket(totals.byModel, rec.model, rec);
   addToBucket(totals.byAgent, rec.agentName || 'council', rec);
   addToBucket(totals.byStage, rec.stage || 'general', rec);
+
+  if (rec.cachedTokens > 0) {
+    const prefixSavedUsd = estimateProviderPrefixSavingsUsd({
+      provider: rec.provider,
+      model: rec.model,
+      cachedTokens: rec.cachedTokens,
+    });
+    totals.cacheSavings.providerPrefixHits += 1;
+    totals.cacheSavings.providerCachedTokens += rec.cachedTokens;
+    totals.cacheSavings.estimatedSavedUsd = roundUsd(
+      totals.cacheSavings.estimatedSavedUsd + prefixSavedUsd,
+    );
+  }
 
   if (budgetCapUsd !== null && !totals.budgetExceededAt && totals.totalCostUsd >= budgetCapUsd) {
     totals.budgetExceededAt = rec.timestamp;
@@ -340,6 +398,7 @@ function normalizeStoredTotals(
         byModel: cloneBucketMap(obj.byModel),
         byAgent: cloneBucketMap(obj.byAgent),
         byStage: cloneBucketMap(obj.byStage),
+        cacheSavings: normalizeCacheSavings(obj.cacheSavings),
         ...(typeof obj.budgetExceededAt === 'string' && obj.budgetExceededAt
           ? { budgetExceededAt: obj.budgetExceededAt }
           : {}),
@@ -380,6 +439,7 @@ function summarizeFromTotals(
     byModel: cloneBucketMap(totals.byModel),
     byAgent: cloneBucketMap(totals.byAgent),
     byStage: cloneBucketMap(totals.byStage),
+    cacheSavings: normalizeCacheSavings(totals.cacheSavings),
     budgetCapUsd,
     budgetExceeded,
     ...(budgetExceededAt ? { budgetExceededAt } : {}),
@@ -646,4 +706,70 @@ export function recordSessionLlmUsage(params: {
 
   const summary = summarizeFromTotals(ledger.totals, ledger.records, ledger.budgetCapUsd);
   return { record, summary, deduplicated: false };
+}
+
+/**
+ * Records a $0.00-billed exact cache hit or singleflight-coalesced call in `cacheSavings`
+ * using `lookupModelPricing(provider, model)` WITHOUT incrementing `totalCostUsd`, `totalCalls`,
+ * or any provider/model/agent/stage billing bucket (preserving `totalCostUsd === sum(byProvider.costUsd)`).
+ */
+export function recordSessionCacheSaving(params: {
+  councilId: string;
+  provider: LlmProviderId;
+  model: string;
+  kind: 'exact_response' | 'singleflight_coalesced';
+  savedPromptTokens: number;
+  savedCompletionTokens: number;
+  budgetCapUsd?: number | null;
+}): { savedUsd: number; summary: SessionUsageSummary } {
+  const ledger = loadSessionUsageLedger(params.councilId);
+  if (params.budgetCapUsd !== undefined && ledger.budgetCapUsd === null) {
+    ledger.budgetCapUsd = normalizeBudgetCapUsd(params.budgetCapUsd);
+  }
+
+  const promptTokens = Math.max(0, Math.round(params.savedPromptTokens));
+  const completionTokens = Math.max(0, Math.round(params.savedCompletionTokens));
+
+  const pricing = lookupModelPricing(params.provider, params.model);
+  const rawSavedUsd =
+    pricing.pricingSource === 'local_free'
+      ? 0
+      : (promptTokens * pricing.inputPer1M + completionTokens * pricing.outputPer1M) / 1_000_000;
+  const savedUsd = roundUsd(rawSavedUsd);
+
+  if (params.kind === 'exact_response') {
+    ledger.totals.cacheSavings.exactResponseHits += 1;
+  } else {
+    ledger.totals.cacheSavings.singleflightCoalesced += 1;
+  }
+  ledger.totals.cacheSavings.savedPromptTokens += promptTokens;
+  ledger.totals.cacheSavings.savedCompletionTokens += completionTokens;
+  ledger.totals.cacheSavings.estimatedSavedUsd = roundUsd(
+    ledger.totals.cacheSavings.estimatedSavedUsd + savedUsd,
+  );
+  ledger.totals.updatedAt = new Date().toISOString();
+
+  persistLedger(ledger);
+  const summary = summarizeFromTotals(ledger.totals, ledger.records, ledger.budgetCapUsd);
+  return { savedUsd, summary };
+}
+
+export function getLoadedSessionCacheSavingsSnapshot(): {
+  aggregate: CacheSavingsSummary;
+  bySession: Record<string, CacheSavingsSummary>;
+} {
+  const aggregate = createEmptyCacheSavings();
+  const bySession: Record<string, CacheSavingsSummary> = {};
+  for (const [councilId, ledger] of ledgerCache.entries()) {
+    const cs = normalizeCacheSavings(ledger.totals.cacheSavings);
+    bySession[councilId] = cs;
+    aggregate.exactResponseHits += cs.exactResponseHits;
+    aggregate.singleflightCoalesced += cs.singleflightCoalesced;
+    aggregate.providerPrefixHits += cs.providerPrefixHits;
+    aggregate.savedPromptTokens += cs.savedPromptTokens;
+    aggregate.savedCompletionTokens += cs.savedCompletionTokens;
+    aggregate.providerCachedTokens += cs.providerCachedTokens;
+    aggregate.estimatedSavedUsd = roundUsd(aggregate.estimatedSavedUsd + cs.estimatedSavedUsd);
+  }
+  return { aggregate, bySession };
 }

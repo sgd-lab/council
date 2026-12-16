@@ -486,4 +486,84 @@ test('costLedger bounds seenIdempotencyKeys to MAX_SEEN_IDEMPOTENCY_KEYS and nev
   });
 });
 
+test('costLedger tracks exact-response, coalesced, and provider-prefix cacheSavings without breaking totalCostUsd conservation', async () => {
+  const { recordSessionCacheSaving } = await import('./costLedger');
+  await withTempLedgerRoot(() => {
+    const cid = 'cache-savings-conservation-session';
+
+    // 1. Billed Anthropic Claude Sonnet 4.5 call WITH 500k provider-cached tokens:
+    //    Standard prompt: $3/1M, Cached prompt: $0.30/1M -> discount = $2.70/1M * 0.5M = $1.35 saved
+    //    Billed cost: 0.5M * $3 ($1.50) + 0.5M * $0.30 ($0.15) + 0.1M * $15 ($1.50) = $3.15
+    const billed = recordSessionLlmUsage({
+      councilId: cid,
+      provider: 'anthropic',
+      model: 'anthropic:claude-sonnet-4-5',
+      agentName: 'rook-1',
+      stage: 'storm',
+      usage: {
+        promptTokens: 1_000_000,
+        cachedTokens: 500_000,
+        completionTokens: 100_000,
+        totalTokens: 1_100_000,
+      },
+    });
+    assert.equal(billed.summary.totalCalls, 1);
+    assert.equal(billed.summary.totalCostUsd, 3.15);
+    assert.equal(billed.summary.cacheSavings?.providerPrefixHits, 1);
+    assert.equal(billed.summary.cacheSavings?.providerCachedTokens, 500_000);
+    assert.equal(billed.summary.cacheSavings?.estimatedSavedUsd, 1.35);
+
+    // 2. Exact response cache hit (OpenAI gpt-4o: 100k in = $0.25, 10k out = $0.10 -> $0.35 saved, $0 billed)
+    const exactHit = recordSessionCacheSaving({
+      councilId: cid,
+      provider: 'openai',
+      model: 'openai:gpt-4o',
+      kind: 'exact_response',
+      savedPromptTokens: 100_000,
+      savedCompletionTokens: 10_000,
+    });
+    assert.equal(exactHit.savedUsd, 0.35);
+    assert.equal(exactHit.summary.totalCalls, 1);
+    assert.equal(exactHit.summary.totalCostUsd, 3.15);
+    assert.equal(exactHit.summary.cacheSavings?.exactResponseHits, 1);
+    assert.equal(exactHit.summary.cacheSavings?.estimatedSavedUsd, 1.7);
+
+    // 3. Singleflight coalesced hit (same gpt-4o call -> another $0.35 saved, $0 billed)
+    const coalesced = recordSessionCacheSaving({
+      councilId: cid,
+      provider: 'openai',
+      model: 'openai:gpt-4o',
+      kind: 'singleflight_coalesced',
+      savedPromptTokens: 100_000,
+      savedCompletionTokens: 10_000,
+    });
+    assert.equal(coalesced.savedUsd, 0.35);
+    assert.equal(coalesced.summary.totalCalls, 1);
+    assert.equal(coalesced.summary.totalCostUsd, 3.15);
+    assert.equal(coalesced.summary.cacheSavings?.singleflightCoalesced, 1);
+    assert.equal(coalesced.summary.cacheSavings?.savedPromptTokens, 200_000);
+    assert.equal(coalesced.summary.cacheSavings?.savedCompletionTokens, 20_000);
+    assert.equal(coalesced.summary.cacheSavings?.estimatedSavedUsd, 2.05);
+
+    // Conservation invariant: totalCostUsd === sum(byProvider.costUsd)
+    const sumProviderUsd = Object.values(coalesced.summary.byProvider).reduce(
+      (sum, b) => sum + b.costUsd,
+      0,
+    );
+    assert.ok(Math.abs(sumProviderUsd - coalesced.summary.totalCostUsd) < 1e-6);
+
+    // Survives disk clear & reload
+    clearSessionUsageCache(cid);
+    const reloaded = getSessionUsageSummary(cid);
+    assert.equal(reloaded.totalCalls, 1);
+    assert.equal(reloaded.totalCostUsd, 3.15);
+    assert.equal(reloaded.cacheSavings?.exactResponseHits, 1);
+    assert.equal(reloaded.cacheSavings?.singleflightCoalesced, 1);
+    assert.equal(reloaded.cacheSavings?.providerPrefixHits, 1);
+    assert.equal(reloaded.cacheSavings?.providerCachedTokens, 500_000);
+    assert.equal(reloaded.cacheSavings?.estimatedSavedUsd, 2.05);
+  });
+});
+
+
 

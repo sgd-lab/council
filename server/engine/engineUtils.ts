@@ -10,6 +10,7 @@ import type { LlmTokenUsage } from '../llmProviderClient';
 import {
   checkSessionBudgetOrThrow,
   getSessionUsageSummary,
+  recordSessionCacheSaving,
   recordSessionLlmUsage,
 } from '../costLedger';
 
@@ -100,6 +101,32 @@ export function recordActiveLlmTelemetry(params: {
     broadcastSessionCallback?.(session);
   }
   return { deduplicated };
+}
+
+export function recordActiveCacheSaving(params: {
+  session?: CouncilSession;
+  model: string;
+  kind: 'exact_response' | 'singleflight_coalesced';
+  savedPromptTokens: number;
+  savedCompletionTokens: number;
+}): { savedUsd: number } {
+  const ctx = activeTelemetryStorage.getStore();
+  const session = params.session ?? ctx?.session;
+  if (!session) return { savedUsd: 0 };
+  const provider = getProviderFromModelId(params.model);
+  const { savedUsd, summary } = recordSessionCacheSaving({
+    councilId: session.id,
+    provider,
+    model: params.model,
+    kind: params.kind,
+    savedPromptTokens: params.savedPromptTokens,
+    savedCompletionTokens: params.savedCompletionTokens,
+    budgetCapUsd: session.budgetCapUsd,
+  });
+  session.usageSummary = summary;
+  session.budgetCapUsd = summary.budgetCapUsd;
+  broadcastSessionCallback?.(session);
+  return { savedUsd };
 }
 
 export function extractHostname(url: string): string {

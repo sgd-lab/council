@@ -981,6 +981,16 @@ export interface UsageBucket {
   costUsd: number;
 }
 
+export interface CacheSavingsSummary {
+  exactResponseHits: number;
+  singleflightCoalesced: number;
+  providerPrefixHits: number;
+  savedPromptTokens: number;
+  savedCompletionTokens: number;
+  providerCachedTokens: number;
+  estimatedSavedUsd: number;
+}
+
 export interface SessionUsageSummary {
   totalCalls: number;
   promptTokens: number;
@@ -992,6 +1002,7 @@ export interface SessionUsageSummary {
   byModel: Record<string, UsageBucket>;
   byAgent: Record<string, UsageBucket>;
   byStage: Record<string, UsageBucket>;
+  cacheSavings?: CacheSavingsSummary;
   budgetCapUsd: number | null;
   budgetExceeded: boolean;
   budgetExceededAt?: string;

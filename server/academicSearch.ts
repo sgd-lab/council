@@ -9,7 +9,15 @@ import {
   type AcademicProviderId,
 } from '../src/council/academicGraph';
 import type { EvidenceRecord } from '../src/council/types';
-import { academicSearchCache, metadataLookupCache, oaTextCache } from './fastCache';
+import {
+  ACADEMIC_METADATA_SWR_MS,
+  ACADEMIC_METADATA_TTL_MS,
+  ACADEMIC_NEGATIVE_TTL_MS,
+  academicMetadataDiskCache,
+  academicSearchDiskCache,
+  oaFullTextDiskCache,
+} from './fastCache';
+import type { TwoTierCache } from './engine/unifiedCache';
 
 const fetchImplIds = new WeakMap<typeof fetch, number>();
 let nextFetchImplId = 1;
@@ -24,7 +32,7 @@ function getFetchImplTag(fetchImpl: typeof fetch): number {
   return id;
 }
 
-function cachedAcademicSearch<T>(
+async function cachedAcademicSearch<T>(
   provider: string,
   cleanQuery: string,
   limit: number,
@@ -33,10 +41,11 @@ function cachedAcademicSearch<T>(
   bypassCache = false,
 ): Promise<T[]> {
   const key = `${provider}:${getFetchImplTag(fetchImpl)}:${limit}:${cleanQuery.toLowerCase().replace(/\s+/g, ' ')}`;
-  return academicSearchCache.getOrFetch(key, fetcher, {
+  const res = await academicSearchDiskCache.singleflight(key, () => fetcher(), {
     bypassCache,
     shouldCache: (items) => Array.isArray(items) && items.length > 0,
-  }) as Promise<T[]>;
+  });
+  return res.value as T[];
 }
 
 export function getPoliteUserAgent(): string {
@@ -67,6 +76,52 @@ async function fetchWithTimeoutRaw(
     return res.ok ? res : null;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onParentAbort);
+  }
+}
+
+type FetchJsonStatusResult<T> =
+  | { ok: true; status: number; data: T }
+  | { ok: false; status: number; notFound: boolean };
+
+async function fetchJsonWithStatus<T>(
+  url: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+  headers?: Record<string, string>,
+  fetchImpl: typeof fetch = fetch,
+): Promise<FetchJsonStatusResult<T>> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onParentAbort = () => controller.abort();
+  signal?.addEventListener('abort', onParentAbort, { once: true });
+  try {
+    const res = await fetchImpl(url, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: {
+        'User-Agent': getPoliteUserAgent(),
+        Accept: 'application/json',
+        ...headers,
+      },
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        notFound: res.status === 404 || res.status === 410,
+      };
+    }
+    try {
+      const data = (await res.json()) as T;
+      return { ok: true, status: res.status, data };
+    } catch {
+      return { ok: false, status: res.status, notFound: false };
+    }
+  } catch {
+    return { ok: false, status: 0, notFound: false };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onParentAbort);
@@ -1077,6 +1132,98 @@ export async function expandAcademicCitationGraph(params: {
   };
 }
 
+export interface CrossrefDoiLookupResult {
+  found: boolean;
+  doi: string;
+  citationCount?: number;
+  venue?: string;
+  publicationYear?: number;
+  isRetracted?: boolean;
+}
+
+/**
+ * Resolves DOI metadata via Crossref with two-tier L1+L2 caching, singleflight coalescing,
+ * 7d TTL + 24h SWR for valid works, and 1h negative caching ONLY for HTTP 404/410 unresolvable DOIs
+ * (transient 5xx / timeout / network errors are NEVER negatively cached).
+ */
+export async function lookupCrossrefDoiMetadata(
+  doi: string,
+  options?: {
+    signal?: AbortSignal;
+    fetchImpl?: typeof fetch;
+    cache?: TwoTierCache<unknown>;
+    bypassCache?: boolean;
+  },
+): Promise<CrossrefDoiLookupResult | null> {
+  const cleanDoi = normalizeDoi(doi);
+  if (!cleanDoi) return null;
+  const cache = options?.cache ?? academicMetadataDiskCache;
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const key = options?.cache
+    ? `crossref:${cleanDoi.toLowerCase()}`
+    : `crossref:${getFetchImplTag(fetchImpl)}:${cleanDoi.toLowerCase()}`;
+
+  const sf = await cache.singleflight(
+    key,
+    async (upstreamSignal) => {
+      const resp = await fetchJsonWithStatus<{
+        message?: {
+          'is-referenced-by-count'?: number;
+          'container-title'?: string[];
+          published?: { 'date-parts'?: number[][] };
+          'update-to'?: Array<{ type?: string; label?: string }>;
+        };
+      }>(
+        `https://api.crossref.org/works/${encodeURIComponent(cleanDoi)}`,
+        5_500,
+        upstreamSignal,
+        undefined,
+        fetchImpl,
+      );
+
+      if (!resp.ok) {
+        if (resp.notFound) {
+          return { found: false, doi: cleanDoi } satisfies CrossrefDoiLookupResult;
+        }
+        return null;
+      }
+
+      const msg = resp.data?.message;
+      if (!msg) {
+        return { found: false, doi: cleanDoi } satisfies CrossrefDoiLookupResult;
+      }
+
+      const retracted = (msg['update-to'] ?? []).some((u) =>
+        /retract/i.test(`${u.type ?? ''} ${u.label ?? ''}`),
+      );
+
+      return {
+        found: true,
+        doi: cleanDoi,
+        ...(typeof msg['is-referenced-by-count'] === 'number'
+          ? { citationCount: msg['is-referenced-by-count'] }
+          : {}),
+        ...(msg['container-title']?.[0] ? { venue: msg['container-title'][0] } : {}),
+        ...(msg.published?.['date-parts']?.[0]?.[0]
+          ? { publicationYear: msg.published['date-parts'][0][0] }
+          : {}),
+        isRetracted: retracted,
+      } satisfies CrossrefDoiLookupResult;
+    },
+    {
+      signal: options?.signal,
+      bypassCache: options?.bypassCache,
+      ttlMs: ACADEMIC_METADATA_TTL_MS,
+      swrMs: ACADEMIC_METADATA_SWR_MS,
+      negativeTtlMs: ACADEMIC_NEGATIVE_TTL_MS,
+      shouldCache: (v) => v !== null,
+      isNegativeValue: (v) => v !== null && !(v as CrossrefDoiLookupResult).found,
+    },
+  );
+
+  return (sf.value as CrossrefDoiLookupResult | null) ?? null;
+}
+
 export async function verifyEvidenceDoisViaCrossref(
   records: EvidenceRecord[],
   signal?: AbortSignal,
@@ -1096,30 +1243,19 @@ export async function verifyEvidenceDoisViaCrossref(
   await Promise.all(
     candidates.map(async (rec) => {
       if (!rec.doi || signal?.aborted) return;
-      const data = await fetchJsonWithTimeout<{
-        message?: {
-          'is-referenced-by-count'?: number;
-          'container-title'?: string[];
-          published?: { 'date-parts'?: number[][] };
-          'update-to'?: Array<{ type?: string; label?: string }>;
-        };
-      }>(`https://api.crossref.org/works/${encodeURIComponent(rec.doi)}`, 5_500, signal);
-      const msg = data?.message;
-      if (!msg) return;
+      const meta = await lookupCrossrefDoiMetadata(rec.doi, { signal });
+      if (!meta || !meta.found) return;
       checked += 1;
-      if (typeof msg['is-referenced-by-count'] === 'number') {
-        rec.citationCount = Math.max(rec.citationCount ?? 0, msg['is-referenced-by-count']);
+      if (typeof meta.citationCount === 'number') {
+        rec.citationCount = Math.max(rec.citationCount ?? 0, meta.citationCount);
       }
-      if (!rec.venue && msg['container-title']?.[0]) {
-        rec.venue = msg['container-title'][0];
+      if (!rec.venue && meta.venue) {
+        rec.venue = meta.venue;
       }
-      if (!rec.publicationYear && msg.published?.['date-parts']?.[0]?.[0]) {
-        rec.publicationYear = msg.published['date-parts'][0][0];
+      if (!rec.publicationYear && meta.publicationYear) {
+        rec.publicationYear = meta.publicationYear;
       }
-      const retracted = (msg['update-to'] ?? []).some((u) =>
-        /retract/i.test(`${u.type ?? ''} ${u.label ?? ''}`),
-      );
-      if (retracted) {
+      if (meta.isRetracted) {
         rec.isRetracted = true;
         retractedFound += 1;
       }
@@ -1184,13 +1320,13 @@ export async function fetchArxivMetadataById(
 ): Promise<ResolvedAcademicMetadata | null> {
   const cleanId = normalizeArxivId(arxivId);
   if (!cleanId) return null;
-  return (await metadataLookupCache.getOrFetch(
+  const sf = await academicMetadataDiskCache.singleflight(
     `arxiv-meta:${cleanId.toLowerCase()}`,
-    async () => {
+    async (upstreamSignal) => {
       const xml = await fetchTextWithTimeout(
         `https://export.arxiv.org/api/query?id_list=${encodeURIComponent(cleanId)}`,
         9_000,
-        signal,
+        upstreamSignal,
       );
       if (!xml) return null;
       const paper = parseArxivAtomXml(xml, 1)[0];
@@ -1206,8 +1342,9 @@ export async function fetchArxivMetadataById(
         landingUrl: `https://arxiv.org/abs/${cleanId}`,
       };
     },
-    { shouldCache: (v) => v !== null },
-  )) as ResolvedAcademicMetadata | null;
+    { signal, shouldCache: (v) => v !== null },
+  );
+  return sf.value as ResolvedAcademicMetadata | null;
 }
 
 export async function resolveUnpaywallOpenAccess(
@@ -1221,11 +1358,18 @@ export async function resolveUnpaywallOpenAccess(
 } | null> {
   const cleanDoi = normalizeDoi(doi);
   if (!cleanDoi) return null;
-  return (await metadataLookupCache.getOrFetch(
+  type UnpaywallCached = {
+    found: boolean;
+    pdfUrl?: string;
+    landingUrl?: string;
+    isOa: boolean;
+    metadata?: ResolvedAcademicMetadata;
+  };
+  const sf = await academicMetadataDiskCache.singleflight(
     `unpaywall:${cleanDoi.toLowerCase()}`,
-    async () => {
+    async (upstreamSignal) => {
       const email = process.env.COUNCIL_CONTACT_EMAIL?.trim() || 'unpaywall@council-research.org';
-      const data = await fetchJsonWithTimeout<{
+      const resp = await fetchJsonWithStatus<{
         is_oa?: boolean;
         title?: string;
         year?: number;
@@ -1237,8 +1381,12 @@ export async function resolveUnpaywallOpenAccess(
       }>(
         `https://api.unpaywall.org/v2/${encodeURIComponent(cleanDoi)}?email=${encodeURIComponent(email)}`,
         8_500,
-        signal,
+        upstreamSignal,
       );
+      if (!resp.ok) {
+        return resp.notFound ? ({ found: false, isOa: false } satisfies UnpaywallCached) : null;
+      }
+      const data = resp.data;
       if (!data) return null;
 
       const pdfUrl =
@@ -1257,6 +1405,7 @@ export async function resolveUnpaywallOpenAccess(
         .slice(0, 12);
 
       return {
+        found: true,
         pdfUrl: pdfUrl && /^https?:\/\//i.test(pdfUrl) ? pdfUrl : undefined,
         landingUrl,
         isOa: Boolean(data.is_oa),
@@ -1268,15 +1417,22 @@ export async function resolveUnpaywallOpenAccess(
           doi: cleanDoi,
           landingUrl,
         },
-      };
+      } satisfies UnpaywallCached;
     },
-    { shouldCache: (v) => v !== null },
-  )) as {
-    pdfUrl?: string;
-    landingUrl?: string;
-    isOa: boolean;
-    metadata?: ResolvedAcademicMetadata;
-  } | null;
+    {
+      signal,
+      shouldCache: (v) => v !== null,
+      isNegativeValue: (v) => v !== null && !(v as UnpaywallCached).found,
+    },
+  );
+  const val = sf.value as UnpaywallCached | null;
+  if (!val || !val.found) return null;
+  return {
+    pdfUrl: val.pdfUrl,
+    landingUrl: val.landingUrl,
+    isOa: val.isOa,
+    metadata: val.metadata,
+  };
 }
 
 export function parseJatsXmlToMarkdown(jatsXml: string): {
@@ -1350,9 +1506,9 @@ export async function fetchEuropePmcFullTextXml(
   metadata?: ResolvedAcademicMetadata;
 } | null> {
   const key = `epmc-xml:${(params.pmcid ?? '').trim().toUpperCase()}:${(params.pmid ?? '').trim()}:${(normalizeDoi(params.doi) ?? '').toLowerCase()}`;
-  return (await oaTextCache.getOrFetch(
+  const sf = await oaFullTextDiskCache.singleflight(
     key,
-    async () => {
+    async (upstreamSignal) => {
       let pmcid = params.pmcid?.trim().toUpperCase();
       let meta: ResolvedAcademicMetadata | undefined;
 
@@ -1381,7 +1537,7 @@ export async function fetchEuropePmcFullTextXml(
         }>(
           `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(query)}&format=json&resultType=core&pageSize=1`,
           8_500,
-          signal,
+          upstreamSignal,
         );
 
         const hit = searchData?.resultList?.result?.[0];
@@ -1411,7 +1567,7 @@ export async function fetchEuropePmcFullTextXml(
       const jatsXml = await fetchTextWithTimeout(
         `https://www.ebi.ac.uk/europepmc/webservices/rest/${encodeURIComponent(normalizedPmcid)}/fullTextXML`,
         10_000,
-        signal,
+        upstreamSignal,
         'application/xml,text/xml',
       );
       if (!jatsXml || !/<article\b/i.test(jatsXml)) return null;
@@ -1431,8 +1587,9 @@ export async function fetchEuropePmcFullTextXml(
         },
       };
     },
-    { shouldCache: (v) => v !== null },
-  )) as {
+    { signal, shouldCache: (v) => v !== null },
+  );
+  return sf.value as {
     pmcid: string;
     jatsXml: string;
     markdown: string;
@@ -1450,15 +1607,21 @@ export async function resolveSemanticScholarPaper(
 } | null> {
   const cleanId = identifier.trim();
   if (!cleanId) return null;
-  return (await metadataLookupCache.getOrFetch(
+  type S2Cached = {
+    found: boolean;
+    pdfUrl?: string;
+    landingUrl?: string;
+    metadata?: ResolvedAcademicMetadata;
+  };
+  const sf = await academicMetadataDiskCache.singleflight(
     `s2-paper:${cleanId.toLowerCase()}`,
-    async () => {
+    async (upstreamSignal) => {
       const fields = 'title,abstract,year,venue,authors,externalIds,openAccessPdf,url';
       const headers: Record<string, string> = {};
       if (process.env.SEMANTIC_SCHOLAR_API_KEY?.trim()) {
         headers['x-api-key'] = process.env.SEMANTIC_SCHOLAR_API_KEY.trim();
       }
-      const data = await fetchJsonWithTimeout<{
+      const resp = await fetchJsonWithStatus<{
         title?: string;
         abstract?: string;
         year?: number;
@@ -1470,9 +1633,13 @@ export async function resolveSemanticScholarPaper(
       }>(
         `https://api.semanticscholar.org/graph/v1/paper/${encodeURIComponent(cleanId)}?fields=${fields}`,
         8_500,
-        signal,
+        upstreamSignal,
         headers,
       );
+      if (!resp.ok) {
+        return resp.notFound ? ({ found: false } satisfies S2Cached) : null;
+      }
+      const data = resp.data;
       if (!data || !data.title) return null;
 
       const pdfUrl =
@@ -1481,6 +1648,7 @@ export async function resolveSemanticScholarPaper(
           : undefined;
 
       return {
+        found: true,
         pdfUrl,
         landingUrl: data.url,
         metadata: {
@@ -1498,14 +1666,21 @@ export async function resolveSemanticScholarPaper(
           pmcid: data.externalIds?.PubMedCentral,
           landingUrl: data.url,
         },
-      };
+      } satisfies S2Cached;
     },
-    { shouldCache: (v) => v !== null },
-  )) as {
-    pdfUrl?: string;
-    landingUrl?: string;
-    metadata: ResolvedAcademicMetadata;
-  } | null;
+    {
+      signal,
+      shouldCache: (v) => v !== null,
+      isNegativeValue: (v) => v !== null && !(v as S2Cached).found,
+    },
+  );
+  const val = sf.value as S2Cached | null;
+  if (!val || !val.found || !val.metadata) return null;
+  return {
+    pdfUrl: val.pdfUrl,
+    landingUrl: val.landingUrl,
+    metadata: val.metadata,
+  };
 }
 
 export async function resolveOpenAccessFullText(
@@ -1517,12 +1692,12 @@ export async function resolveOpenAccessFullText(
   const cleanPmid = params.pmid?.replace(/^pmid:\s*/i, '').trim();
   const cacheKey = `oa-ft:${cleanArxiv ?? ''}:${cleanDoi ?? ''}:${cleanPmid ?? ''}:${params.url ?? ''}`;
 
-  return (await oaTextCache.getOrFetch(
+  const sf = await oaFullTextDiskCache.singleflight(
     cacheKey,
-    async () => {
+    async (upstreamSignal) => {
       if (cleanArxiv) {
         const urls = resolveArxivFullTextUrls(cleanArxiv);
-        const meta = await fetchArxivMetadataById(cleanArxiv, signal);
+        const meta = await fetchArxivMetadataById(cleanArxiv, upstreamSignal);
         return {
           source: 'arxiv',
           pdfUrl: urls.pdfUrl,
@@ -1535,7 +1710,7 @@ export async function resolveOpenAccessFullText(
       if (cleanPmid || cleanDoi) {
         const epmc = await fetchEuropePmcFullTextXml(
           { doi: cleanDoi, pmid: cleanPmid },
-          signal,
+          upstreamSignal,
         );
         if (epmc) {
           return {
@@ -1553,7 +1728,7 @@ export async function resolveOpenAccessFullText(
         pmid: cleanPmid,
       };
       if (cleanDoi) {
-        const upw = await resolveUnpaywallOpenAccess(cleanDoi, signal);
+        const upw = await resolveUnpaywallOpenAccess(cleanDoi, upstreamSignal);
         if (upw?.metadata) {
           mergedMeta = { ...mergedMeta, ...upw.metadata };
         }
@@ -1573,7 +1748,7 @@ export async function resolveOpenAccessFullText(
           ? `PMID:${cleanPmid}`
           : undefined;
       if (s2Id) {
-        const s2 = await resolveSemanticScholarPaper(s2Id, signal);
+        const s2 = await resolveSemanticScholarPaper(s2Id, upstreamSignal);
         if (s2) {
           mergedMeta = { ...mergedMeta, ...s2.metadata };
           if (s2.metadata.arxivId && !s2.pdfUrl) {
@@ -1601,7 +1776,7 @@ export async function resolveOpenAccessFullText(
         const oaWork = await fetchJsonWithTimeout<OpenAlexWork>(
           `https://api.openalex.org/works/https://doi.org/${encodeURIComponent(cleanDoi)}`,
           8_000,
-          signal,
+          upstreamSignal,
         );
         if (oaWork) {
           const mapped = mapOpenAlexWorkToPaper(oaWork, 'seed', 0);
@@ -1642,6 +1817,7 @@ export async function resolveOpenAccessFullText(
       }
       return null;
     },
-    { shouldCache: (v) => v !== null },
-  )) as OpenAccessFullTextResolution | null;
+    { signal, shouldCache: (v) => v !== null },
+  );
+  return sf.value as OpenAccessFullTextResolution | null;
 }

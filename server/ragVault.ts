@@ -12,7 +12,8 @@ import {
   type VaultWorkspaceState,
 } from '../src/council/ragCore';
 import { getGeminiClient, isProviderConfigured } from './researchMesh';
-import { embedTexts } from './llmProviderClient';
+import { embedTexts, isLlmProviderConfigured } from './llmProviderClient';
+import { TwoTierCache } from './engine/unifiedCache';
 import { parseDocumentBuffer, type ScannedPageOcrResult } from './documentParser';
 import {
   computeSha256,
@@ -96,17 +97,176 @@ export async function withVaultLock<T>(
   }
 }
 
+export interface CachedEmbeddingEntry {
+  vector: number[];
+  model: string;
+  dimensions: number;
+  cachedAt: string;
+}
+
+export const EMBEDDING_CACHE_TTL_MS = 30 * 24 * 60 * 60_000;
+
+export const embeddingTwoTierCache = new TwoTierCache<CachedEmbeddingEntry>({
+  namespace: 'embeddings',
+  maxEntries: 5_000,
+  maxBytes: 48 * 1024 * 1024,
+  defaultTtlMs: EMBEDDING_CACHE_TTL_MS,
+  persistToDisk: true,
+  registerGlobally: true,
+});
+
+export function normalizeEmbeddingText(text: string): string {
+  return String(text ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 6000);
+}
+
+export function computeEmbeddingCacheKey(embeddingModel: string, text: string): string {
+  const normalizedModel = String(embeddingModel || 'default:embedding').trim().toLowerCase();
+  const normalizedText = normalizeEmbeddingText(text);
+  return crypto
+    .createHash('sha256')
+    .update(`${normalizedModel}|${normalizedText}`, 'utf8')
+    .digest('hex');
+}
+
+function resolvePreferredEmbeddingModelHint(explicitModel?: string): string {
+  if (explicitModel && explicitModel.trim()) return explicitModel.trim();
+  if (isLlmProviderConfigured('openai')) return 'openai:text-embedding-3-small';
+  if (isLlmProviderConfigured('gemini')) return 'gemini:gemini-embedding-001';
+  if (isLlmProviderConfigured('openrouter')) return 'openrouter:openai/text-embedding-3-small';
+  if (isLlmProviderConfigured('ollama')) {
+    return `ollama:${process.env.OLLAMA_EMBED_MODEL?.trim() || 'nomic-embed-text'}`;
+  }
+  if (isLlmProviderConfigured('lmstudio')) {
+    return `lmstudio:${process.env.LOCAL_EMBED_MODEL?.trim() || 'text-embedding-nomic-embed-text-v1.5'}`;
+  }
+  if (isLlmProviderConfigured('custom')) {
+    return `custom:${process.env.LOCAL_EMBED_MODEL?.trim() || 'text-embedding-nomic-embed-text-v1.5'}`;
+  }
+  return 'default:embedding';
+}
+
+export async function embedTextsWithCache(
+  texts: string[],
+  options?: {
+    model?: string;
+    cache?: TwoTierCache<CachedEmbeddingEntry>;
+    bypassCache?: boolean;
+    signal?: AbortSignal;
+    embedFn?: (
+      missingTexts: string[],
+    ) => Promise<{ vectors: number[][]; model: string }>;
+  },
+): Promise<{
+  vectors: Array<number[] | undefined>;
+  model: string | undefined;
+  cacheHits: number;
+  cacheMisses: number;
+}> {
+  if (texts.length === 0) {
+    return { vectors: [], model: undefined, cacheHits: 0, cacheMisses: 0 };
+  }
+
+  const cache = options?.cache ?? embeddingTwoTierCache;
+  const modelHint = resolvePreferredEmbeddingModelHint(options?.model);
+  const vectors: Array<number[] | undefined> = new Array(texts.length).fill(undefined);
+  let resolvedModel: string | undefined;
+  let cacheHits = 0;
+
+  // Deduplicate missing texts by content-addressed key within this batch
+  const missingOrder: Array<{ key: string; normalizedText: string; indices: number[] }> = [];
+  const missingByKey = new Map<string, { key: string; normalizedText: string; indices: number[] }>();
+
+  for (let i = 0; i < texts.length; i += 1) {
+    const normalizedText = normalizeEmbeddingText(texts[i]);
+    if (!normalizedText) continue;
+    const key = computeEmbeddingCacheKey(modelHint, normalizedText);
+    if (!options?.bypassCache) {
+      const cached = cache.get(key);
+      if (cached && Array.isArray(cached.vector) && cached.vector.length > 0) {
+        vectors[i] = cached.vector;
+        resolvedModel = resolvedModel ?? cached.model;
+        cacheHits += 1;
+        continue;
+      }
+    }
+    const existingMissing = missingByKey.get(key);
+    if (existingMissing) {
+      existingMissing.indices.push(i);
+    } else {
+      const bucket = { key, normalizedText, indices: [i] };
+      missingByKey.set(key, bucket);
+      missingOrder.push(bucket);
+    }
+  }
+
+  if (missingOrder.length === 0) {
+    return {
+      vectors,
+      model: resolvedModel ?? modelHint,
+      cacheHits,
+      cacheMisses: 0,
+    };
+  }
+
+  const missingInputs = missingOrder.map((m) => m.normalizedText);
+  const embedImpl =
+    options?.embedFn ??
+    (async (batch: string[]) => {
+      const res = await embedTexts(batch, { signal: options?.signal });
+      return {
+        vectors: res.vectors,
+        model: `${res.provider}:${res.model}`,
+      };
+    });
+
+  const computed = await embedImpl(missingInputs);
+  const actualModel = computed.model || modelHint;
+  resolvedModel = actualModel;
+  const nowIso = new Date().toISOString();
+
+  for (let idx = 0; idx < missingOrder.length; idx += 1) {
+    const bucket = missingOrder[idx];
+    const vec = computed.vectors[idx];
+    if (!Array.isArray(vec) || vec.length === 0) continue;
+    for (const targetIndex of bucket.indices) {
+      vectors[targetIndex] = vec;
+    }
+    const entry: CachedEmbeddingEntry = {
+      vector: vec,
+      model: actualModel,
+      dimensions: vec.length,
+      cachedAt: nowIso,
+    };
+    if (!options?.bypassCache) {
+      cache.set(bucket.key, entry);
+      const actualKey = computeEmbeddingCacheKey(actualModel, bucket.normalizedText);
+      if (actualKey !== bucket.key) {
+        cache.set(actualKey, entry);
+      }
+    }
+  }
+
+  return {
+    vectors,
+    model: resolvedModel,
+    cacheHits,
+    cacheMisses: missingOrder.length,
+  };
+}
+
 async function embedTextsUniversalSafe(
   texts: string[],
 ): Promise<{ vectors: Array<number[] | undefined>; model: string | undefined }> {
   if (texts.length === 0) return { vectors: [], model: undefined };
   try {
-    const truncated = texts.map((t) => t.slice(0, 6000));
-    const res = await embedTexts(truncated);
-    if (res.vectors.length === truncated.length && res.dimensions > 0) {
+    const res = await embedTextsWithCache(texts);
+    if (res.vectors.some((v) => Array.isArray(v) && v.length > 0)) {
       return {
-        vectors: res.vectors.map((v) => (v.length > 0 ? v : undefined)),
-        model: `${res.provider}:${res.model}`,
+        vectors: res.vectors,
+        model: res.model,
       };
     }
   } catch {
@@ -118,7 +278,7 @@ async function embedTextsUniversalSafe(
 async function embedSingleQuerySafe(query: string): Promise<number[] | undefined> {
   if (!query.trim()) return undefined;
   try {
-    const res = await embedTexts([query.slice(0, 4000)]);
+    const res = await embedTextsWithCache([query.slice(0, 4000)]);
     const vec = res.vectors[0];
     return Array.isArray(vec) && vec.length > 0 ? vec : undefined;
   } catch {

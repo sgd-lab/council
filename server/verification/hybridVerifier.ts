@@ -2,6 +2,11 @@ import { Type } from '@google/genai';
 import type { EvidenceRecord } from '../../src/council/types';
 import { BudgetExceededError } from '../costLedger';
 import type { StructuredModelCaller } from '../scholarlyPipeline';
+import {
+  buildSharedPdfPrefixContext,
+  sharedPromptPrefixCache,
+  type PromptPrefixCache,
+} from '../engine/promptPrefixCache';
 import { splitIntoSentences } from './claimExtractor';
 import { retrieveEvidenceContextForClaim, tokenizeForRetrieval } from './passageRetriever';
 import {
@@ -561,6 +566,9 @@ export interface HybridVerifyBatchParams {
   chunkLoader?: EvidenceChunkLoader;
   enableLocalFastPath?: boolean;
   maxContextChars?: number;
+  topic?: string;
+  mainThesis?: string;
+  prefixCache?: PromptPrefixCache;
 }
 
 export interface HybridVerifyResult {
@@ -703,6 +711,13 @@ export async function runHybridClaimVerification(
   const llmChecks: GranularCitationCheck[] = [];
 
   if (escalated.length > 0) {
+    const prefixCache = params.prefixCache ?? sharedPromptPrefixCache;
+    const sharedPrefixBuild = buildSharedPdfPrefixContext({
+      namespace: 'nli-pdf',
+      topic: params.topic ?? 'Scientific Claim NLI Verification',
+      mainThesis: params.mainThesis ?? '',
+      evidence: Array.from(params.evidenceById.values()),
+    });
     const batchSize = Math.max(4, Math.min(20, params.maxClaimsPerBatch ?? 10));
     const batches: EscalatedClaimItem[][] = [];
     for (let i = 0; i < escalated.length; i += batchSize) {
@@ -744,11 +759,14 @@ export async function runHybridClaimVerification(
         .join('\n\n');
 
       try {
+        const accessedPrefix = prefixCache.access(sharedPrefixBuild.prefix);
         const res = await params.callModel({
           model: params.model,
           thinkingLevel: 'LOW',
           maxOutputTokens: 3200,
           signal: params.signal,
+          stage: 'nli_verification',
+          cachedPrefix: accessedPrefix.prefix,
           systemInstruction: `You are a strict scientific NLI (Natural Language Inference) claim-entailment auditor.
 For EVERY numbered (claim, cited evidence) pair, judge whether the provided full-text chunks and tables entail the claim.
 Verdicts (MUST be one of these exact strings):

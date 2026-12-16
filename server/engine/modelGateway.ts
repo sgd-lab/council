@@ -34,6 +34,7 @@ import {
   DEFAULT_MODEL,
   FAST_MODEL,
   checkActiveBudgetBeforeLlmCall,
+  recordActiveCacheSaving,
   recordActiveLlmTelemetry,
   toSdkThinkingLevel,
 } from './engineUtils';
@@ -45,6 +46,16 @@ import {
   type ProviderCircuitBreaker,
 } from './providerCircuitBreaker';
 import type { CachedPromptPrefix } from './promptPrefixCache';
+import {
+  computeLlmResponseCacheKey,
+  isCacheableLlmResponse,
+  isLlmCallCacheable,
+  llmResponseCache,
+  resolveLlmCacheTtlMs,
+  type CachedLlmResponse,
+  type LlmCachePolicy,
+} from './llmResponseCache';
+import type { TwoTierCache } from './unifiedCache';
 
 const DEFAULT_MODEL_TIMEOUT_MS = 90_000;
 const DEFAULT_SUBAGENT_TIMEOUT_MS = 45_000;
@@ -286,6 +297,12 @@ export interface ModelGenerationParams {
   circuitBreaker?: ProviderCircuitBreaker;
   /** Optional RNG override for deterministic jitter backoff tests. */
   randomFn?: () => number;
+  /** Deterministic response cache policy override ('off' | 'deterministic' | 'auto'). */
+  cachePolicy?: LlmCachePolicy;
+  /** Force bypass of the deterministic LLM response cache for this call. */
+  bypassCache?: boolean;
+  /** Optional isolated response cache instance (primarily for testing). */
+  responseCache?: TwoTierCache<CachedLlmResponse>;
 }
 
 export interface ModelGenerationResult {
@@ -297,6 +314,8 @@ export interface ModelGenerationResult {
   finishReason?: string;
   truncated: boolean;
   usage?: LlmTokenUsage;
+  cacheHit?: boolean;
+  cacheSource?: 'L1' | 'L2' | 'coalesced' | 'stale';
 }
 
 export function stitchContinuationText(accumulated: string, continuation: string): string {
@@ -384,7 +403,150 @@ export async function callWithBoundedContinuation(
   };
 }
 
+function cachedEntryToModelResult(
+  entry: CachedLlmResponse,
+  fallbackModel: string,
+  options: {
+    durationMs: number;
+    cacheHit: boolean;
+    cacheSource?: 'L1' | 'L2' | 'coalesced' | 'stale';
+  },
+): ModelGenerationResult {
+  return {
+    text: entry.text,
+    usedModel: entry.usedModel || fallbackModel,
+    ...(entry.thinkingText ? { thinkingText: entry.thinkingText } : {}),
+    durationMs: options.durationMs,
+    ...(entry.fallbackNote ? { fallbackNote: entry.fallbackNote } : {}),
+    ...(entry.finishReason ? { finishReason: entry.finishReason } : {}),
+    truncated: Boolean(entry.truncated),
+    ...(entry.usage ? { usage: entry.usage } : {}),
+    cacheHit: options.cacheHit,
+    ...(options.cacheSource ? { cacheSource: options.cacheSource } : {}),
+  };
+}
+
 export async function callGeminiWithThinkingFallback(
+  params: ModelGenerationParams,
+): Promise<ModelGenerationResult> {
+  if (params.signal?.aborted) {
+    throw createAbortError();
+  }
+
+  const jsonMode = params.responseMimeType === 'application/json';
+  const cacheEligible = isLlmCallCacheable({
+    jsonMode,
+    stage: params.stage,
+    cachePolicy: params.cachePolicy,
+    bypassCache: params.bypassCache,
+  });
+
+  if (!cacheEligible) {
+    return executeUpstreamModelCall(params);
+  }
+
+  const cache = params.responseCache ?? llmResponseCache;
+  const provider = isNonGeminiModelId(params.model) ? getProviderFromModelId(params.model) : 'gemini';
+  const cacheKey = computeLlmResponseCacheKey({
+    provider,
+    model: params.model,
+    thinkingLevel: params.thinkingLevel,
+    jsonMode,
+    responseSchema: params.responseSchema,
+    cachedPrefixContent: params.cachedPrefix?.content,
+    systemInstruction: params.systemInstruction,
+    contents: params.contents,
+    maxOutputTokens: params.maxOutputTokens,
+  });
+  const ttlMs = resolveLlmCacheTtlMs(params.stage);
+
+  // Fast-path exact response hit BEFORE acquiring rate-limiter or circuit-breaker slots
+  const existing = cache.getWithMeta(cacheKey);
+  if (existing.hit && !existing.stale && existing.value && isCacheableLlmResponse(existing.value)) {
+    const entry = existing.value;
+    recordActiveCacheSaving({
+      model: entry.usedModel || params.model,
+      kind: 'exact_response',
+      savedPromptTokens: entry.usage?.promptTokens ?? entry.promptTokensEstimate,
+      savedCompletionTokens: entry.usage?.completionTokens ?? entry.completionTokensEstimate,
+    });
+    return cachedEntryToModelResult(entry, params.model, {
+      durationMs: 0,
+      cacheHit: true,
+      cacheSource: existing.tier ?? 'L1',
+    });
+  }
+
+  const startedAt = Date.now();
+  const promptChars =
+    (params.cachedPrefix?.content?.trim().length ?? 0) +
+    (params.systemInstruction?.length ?? 0) +
+    (params.contents?.length ?? 0);
+
+  const sf = await cache.singleflight(
+    cacheKey,
+    async (upstreamSignal) => {
+      const upstream = await executeUpstreamModelCall({
+        ...params,
+        signal: upstreamSignal,
+      });
+      return {
+        text: upstream.text,
+        usedModel: upstream.usedModel,
+        ...(upstream.thinkingText ? { thinkingText: upstream.thinkingText } : {}),
+        ...(upstream.finishReason ? { finishReason: upstream.finishReason } : {}),
+        ...(upstream.fallbackNote ? { fallbackNote: upstream.fallbackNote } : {}),
+        ...(upstream.truncated ? { truncated: true } : {}),
+        ...(upstream.usage ? { usage: upstream.usage } : {}),
+        promptTokensEstimate:
+          upstream.usage?.promptTokens ?? Math.max(1, Math.ceil(promptChars / 4)),
+        completionTokensEstimate:
+          upstream.usage?.completionTokens ?? Math.max(1, Math.ceil(upstream.text.length / 4)),
+        cachedAt: new Date().toISOString(),
+      };
+    },
+    {
+      signal: params.signal,
+      ttlMs,
+      shouldCache: (candidate) => isCacheableLlmResponse(candidate),
+    },
+  );
+
+  if (sf.source === 'L1' || sf.source === 'L2' || sf.source === 'stale') {
+    recordActiveCacheSaving({
+      model: sf.value.usedModel || params.model,
+      kind: 'exact_response',
+      savedPromptTokens: sf.value.usage?.promptTokens ?? sf.value.promptTokensEstimate,
+      savedCompletionTokens: sf.value.usage?.completionTokens ?? sf.value.completionTokensEstimate,
+    });
+    return cachedEntryToModelResult(sf.value, params.model, {
+      durationMs: 0,
+      cacheHit: true,
+      cacheSource: sf.source,
+    });
+  }
+
+  if (sf.source === 'coalesced') {
+    recordActiveCacheSaving({
+      model: sf.value.usedModel || params.model,
+      kind: 'singleflight_coalesced',
+      savedPromptTokens: sf.value.usage?.promptTokens ?? sf.value.promptTokensEstimate,
+      savedCompletionTokens: sf.value.usage?.completionTokens ?? sf.value.completionTokensEstimate,
+    });
+    return cachedEntryToModelResult(sf.value, params.model, {
+      durationMs: 0,
+      cacheHit: true,
+      cacheSource: 'coalesced',
+    });
+  }
+
+  return cachedEntryToModelResult(sf.value, params.model, {
+    durationMs: Date.now() - startedAt,
+    cacheHit: false,
+  });
+}
+
+async function executeUpstreamModelCall(
   params: ModelGenerationParams,
 ): Promise<ModelGenerationResult> {
   if (params.signal?.aborted) {

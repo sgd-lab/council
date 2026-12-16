@@ -21,7 +21,12 @@ import { buildFallbackExtractionMatrix, DEFAULT_MATRIX_COLUMNS, normalizeExtract
 import { normalizeDoi } from '../src/council/academicGraph';
 import { getLibraryDocumentDetail } from './libraryDb';
 import { isTransientExtractionError, type ExtractionJobStatus, type ExtractionQueueStore, type PaperColumnExtractionOutput } from './extractionQueue';
-import type { CachedPromptPrefix, PromptPrefixCache } from './engine/promptPrefixCache';
+import {
+  buildSharedPdfPrefixContext,
+  sharedPromptPrefixCache,
+  type CachedPromptPrefix,
+  type PromptPrefixCache,
+} from './engine/promptPrefixCache';
 import { runStormStateMachine, type StormCatalogModelHint } from './engine/stormStateMachine';
 import type { StormDagNodeTrace, StormStateTransition } from '../src/council/types';
 
@@ -36,6 +41,7 @@ export interface StructuredModelCallParams {
   responseSchema?: Record<string, unknown>;
   cachedPrefix?: Pick<CachedPromptPrefix, 'key' | 'content' | 'ttlSeconds'>;
   idempotencyKey?: string;
+  stage?: string;
 }
 
 export interface StructuredModelCallResult {
@@ -384,11 +390,17 @@ export async function extractColumnsForSinglePaper(params: {
   maxRetries?: number;
   baseBackoffMs?: number;
   throwOnError?: boolean;
+  cachedPrefix?: CachedPromptPrefix;
+  prefixCache?: PromptPrefixCache;
 }): Promise<Record<string, AuditedExtractionMatrixCell>> {
   const resolved = resolveFullTextForEvidence(params.evidence, params.columns, 12000);
   const columnsSpec = params.columns.map((c) => `- id="${c.id}" | Label: "${c.label}" | Extract: ${c.description}`).join('\n');
   const maxRetries = Math.max(0, Math.min(6, params.maxRetries ?? 2));
   const baseBackoffMs = Math.max(0, params.baseBackoffMs ?? 40);
+  const prefixCache = params.prefixCache ?? sharedPromptPrefixCache;
+  const activePrefix = params.cachedPrefix
+    ? prefixCache.access(params.cachedPrefix).prefix
+    : undefined;
   let attempt = 0;
 
   while (true) {
@@ -398,6 +410,8 @@ export async function extractColumnsForSinglePaper(params: {
         thinkingLevel: 'LOW',
         maxOutputTokens: 2200,
         signal: params.signal,
+        stage: 'matrix_extraction',
+        ...(activePrefix ? { cachedPrefix: activePrefix } : {}),
         systemInstruction: `You are an Elicit-grade systematic review data extraction specialist.
 Extract concise, high-precision empirical values for ONE paper across the requested columns using the full source text provided.
 Rules:
@@ -483,6 +497,7 @@ export async function extractEvidenceMatrixWithLLM(params: {
   councilId?: string;
   jobId?: string;
   onProgress?: (status: ExtractionJobStatus) => void;
+  prefixCache?: PromptPrefixCache;
 }): Promise<EvidenceExtractionMatrix> {
   const activeEvidence = activeEvidenceOf(params.evidence);
   if (activeEvidence.length === 0) return buildFallbackExtractionMatrix([]);
@@ -495,6 +510,13 @@ export async function extractEvidenceMatrixWithLLM(params: {
   const prioritized = [...activeEvidence].sort((a, b) => scoreEv(b) - scoreEv(a));
   const columns = params.columns?.length ? params.columns : [...DEFAULT_MATRIX_COLUMNS];
   const concurrency = Math.max(1, Math.min(16, params.concurrency ?? 4));
+  const prefixCache = params.prefixCache ?? sharedPromptPrefixCache;
+  const sharedMatrixPrefix = buildSharedPdfPrefixContext({
+    namespace: 'matrix-pdf',
+    topic: params.topic,
+    mainThesis: params.mainThesis ?? '',
+    evidence: prioritized,
+  }).prefix;
 
   if (params.queueStore) {
     const jobId =
@@ -530,6 +552,8 @@ export async function extractEvidenceMatrixWithLLM(params: {
           callModel: params.callModel,
           maxRetries: 0,
           throwOnError: true,
+          cachedPrefix: sharedMatrixPrefix,
+          prefixCache,
         })) as Record<string, PaperColumnExtractionOutput>,
     });
 
@@ -553,6 +577,8 @@ export async function extractEvidenceMatrixWithLLM(params: {
             callModel: params.callModel,
             maxRetries: params.maxRetries ?? 2,
             baseBackoffMs: params.baseBackoffMs ?? 40,
+            cachedPrefix: sharedMatrixPrefix,
+            prefixCache,
           })
         : {};
 
