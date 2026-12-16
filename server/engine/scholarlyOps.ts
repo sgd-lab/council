@@ -5,7 +5,9 @@ import type {
   CustomStormPersona,
   EvidenceExtractionMatrix,
   MemberRole,
+  StormDagNodeTrace,
   StormRoundtableData,
+  StormStateTransition,
 } from '../../src/council/types';
 import {
   isSystemObserver,
@@ -501,28 +503,73 @@ export async function runSessionStormRoundtable(
     .reverse()
     .find((m) => m.topicPlan?.branches?.length)?.topicPlan;
 
-  const roundtable = await runWithTelemetryContext(
-    { session, agentName: 'storm-panel', stage: 'storm_roundtable' },
-    () =>
-      runStormPeerReviewWithLLM({
-        topic: session.title,
-        mainThesis: lastTopicPlan?.mainThesis || session.view?.goal?.line || session.researchBrief,
-        branches: lastTopicPlan?.branches ?? [],
-        reportExcerpt: session.report.markdown,
-        evidence: session.evidence,
-        focusPrompt,
-        personaModels,
-        synthesisModel: frontierModel,
-        smallModel,
-        frontierModel,
-        catalog: liveCatalog.models,
-        customPersonas: customPersonas && customPersonas.length > 0 ? customPersonas : session.customStormPersonas,
-        signal,
-        callModel: (p) => callGeminiWithThinkingFallback(p),
-      }),
-  );
+  const previousRoundtable = session.stormRoundtable;
+  const liveTransitions: StormStateTransition[] = [];
+  const liveNodeMap = new Map<string, StormDagNodeTrace>();
 
-  if (!signal?.aborted) {
+  const publishLiveStormProgress = () => {
+    if (signal?.aborted) return;
+    const latestState = liveTransitions[liveTransitions.length - 1]?.to ?? 'INIT';
+    session.stormRoundtable = {
+      ...(previousRoundtable ?? {
+        generatedAt: nowIso(),
+        personas: [],
+        consensusPoints: [],
+        unresolvedTensions: [],
+        blindSpots: [],
+        targetedFollowUpQueries: [],
+      }),
+      focusPrompt: focusPrompt ?? previousRoundtable?.focusPrompt,
+      stateMachineState: latestState,
+      transitions: [...liveTransitions],
+      dagNodes: Array.from(liveNodeMap.values()),
+    };
+    session.updatedAt = nowIso();
+    broadcastSession(session);
+  };
+
+  let roundtable: StormRoundtableData;
+  try {
+    roundtable = await runWithTelemetryContext(
+      { session, agentName: 'storm-panel', stage: 'storm_roundtable' },
+      () =>
+        runStormPeerReviewWithLLM({
+          topic: session.title,
+          mainThesis: lastTopicPlan?.mainThesis || session.view?.goal?.line || session.researchBrief,
+          branches: lastTopicPlan?.branches ?? [],
+          reportExcerpt: session.report.markdown,
+          evidence: session.evidence,
+          focusPrompt,
+          personaModels,
+          synthesisModel: frontierModel,
+          smallModel,
+          frontierModel,
+          catalog: liveCatalog.models,
+          customPersonas: customPersonas && customPersonas.length > 0 ? customPersonas : session.customStormPersonas,
+          signal,
+          callModel: (p) => callGeminiWithThinkingFallback(p),
+          onStateTransition: (transition) => {
+            liveTransitions.push(transition);
+            publishLiveStormProgress();
+          },
+          onNodeTransition: (trace) => {
+            liveNodeMap.set(trace.id, trace);
+            publishLiveStormProgress();
+          },
+        }),
+    );
+  } catch (err) {
+    if (signal?.aborted) {
+      session.stormRoundtable = previousRoundtable;
+      broadcastSession(session);
+    }
+    throw err;
+  }
+
+  if (signal?.aborted) {
+    session.stormRoundtable = previousRoundtable;
+    broadcastSession(session);
+  } else {
     session.stormRoundtable = roundtable;
     session.updatedAt = nowIso();
     postBoardInternal(

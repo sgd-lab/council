@@ -1,5 +1,9 @@
 import { Type } from '@google/genai';
-import type { EvidenceRecord } from '../../../src/council/types';
+import type {
+  EvidenceRecord,
+  StormDagNodeTrace,
+  StormStateTransition,
+} from '../../../src/council/types';
 import { saveCouncilSession } from '../../workspaceStore';
 import {
   executeParallelResearchBatch,
@@ -80,6 +84,31 @@ export async function runCritiqueAndMatrixStage(
         allocationPlan.availablePool.find((m) => m.tier === 'deep')?.id ||
         planRes.usedModel ||
         model;
+      const liveTransitions: StormStateTransition[] = [];
+      const liveNodeMap = new Map<string, StormDagNodeTrace>();
+      const publishLiveStormProgress = (statusText?: string) => {
+        if (signal.aborted) return;
+        const latestState = liveTransitions[liveTransitions.length - 1]?.to ?? 'INIT';
+        session.stormRoundtable = {
+          ...(session.stormRoundtable ?? {
+            generatedAt: new Date().toISOString(),
+            personas: [],
+            consensusPoints: [],
+            unresolvedTensions: [],
+            blindSpots: [],
+            targetedFollowUpQueries: [],
+          }),
+          stateMachineState: latestState,
+          transitions: [...liveTransitions],
+          dagNodes: Array.from(liveNodeMap.values()),
+        };
+        if (statusText) {
+          setStage('researching', statusText);
+        } else {
+          ctx.deps.broadcastSession(session);
+        }
+      };
+
       const stormResult = await runStormPeerReviewWithLLM({
         topic: polishedTitle,
         mainThesis: plan.mainThesis,
@@ -90,8 +119,17 @@ export async function runCritiqueAndMatrixStage(
         synthesisModel: frontierSynthesisModel,
         smallModel: fastHelperModel,
         frontierModel: frontierSynthesisModel,
+        catalog: allocationPlan.availablePool,
         signal,
         callModel: (p) => callGeminiWithThinkingFallback(p),
+        onStateTransition: (transition) => {
+          liveTransitions.push(transition);
+          publishLiveStormProgress(`STORM peer-review [${transition.to}]: ${transition.reason}`);
+        },
+        onNodeTransition: (trace) => {
+          liveNodeMap.set(trace.id, trace);
+          publishLiveStormProgress();
+        },
       });
 
       if (!signal.aborted && stormResult.personas.length > 0) {

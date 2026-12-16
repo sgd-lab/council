@@ -22,8 +22,8 @@ import { normalizeDoi } from '../src/council/academicGraph';
 import { getLibraryDocumentDetail } from './libraryDb';
 import { isTransientExtractionError, type ExtractionJobStatus, type ExtractionQueueStore, type PaperColumnExtractionOutput } from './extractionQueue';
 import type { CachedPromptPrefix, PromptPrefixCache } from './engine/promptPrefixCache';
-import { runStormStateMachine } from './engine/stormStateMachine';
-import type { ModelCatalogEntry, StormDagNodeTrace, StormStateTransition } from '../src/council/types';
+import { runStormStateMachine, type StormCatalogModelHint } from './engine/stormStateMachine';
+import type { StormDagNodeTrace, StormStateTransition } from '../src/council/types';
 
 export interface StructuredModelCallParams {
   model: string;
@@ -996,7 +996,7 @@ export async function runStormPeerReviewWithLLM(params: {
   synthesisModel: string;
   smallModel?: string;
   frontierModel?: string;
-  catalog?: ModelCatalogEntry[];
+  catalog?: StormCatalogModelHint[];
   customPersonas?: Storm20CustomPersona[];
   reportingStandards?: StormReportingStandard[];
   rookDependencies?: Record<string, string[]>;

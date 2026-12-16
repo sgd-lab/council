@@ -31,9 +31,11 @@ import {
 import { callGeminiWithThinkingFallback } from './modelGateway';
 import { runWithTelemetryContext } from './engineUtils';
 import {
+  BudgetExceededError,
   clearSessionUsageCache,
   getSessionUsageSummary,
   hasRecordedIdempotencyKey,
+  loadSessionUsageLedger,
   setCostLedgerRootDirForTests,
 } from '../costLedger';
 import { setProviderKey, setProviderKeyStorePathForTests } from '../providerKeyStore';
@@ -303,6 +305,7 @@ test('STORM roundtable cascades small model for Knight claims, frontier model fo
   const capturedCalls: Array<{
     model: string;
     role: 'knight' | 'rook' | 'bishop';
+    contents: string;
     prefixKey?: string;
     prefixContent?: string;
     idempotencyKey?: string;
@@ -365,6 +368,7 @@ test('STORM roundtable cascades small model for Knight claims, frontier model fo
         capturedCalls.push({
           model: call.model,
           role: 'knight',
+          contents: call.contents,
           prefixKey: call.cachedPrefix?.key,
           prefixContent: call.cachedPrefix?.content,
           idempotencyKey: call.idempotencyKey,
@@ -397,6 +401,7 @@ test('STORM roundtable cascades small model for Knight claims, frontier model fo
         capturedCalls.push({
           model: call.model,
           role: 'bishop',
+          contents: call.contents,
           prefixKey: call.cachedPrefix?.key,
           prefixContent: call.cachedPrefix?.content,
           idempotencyKey: call.idempotencyKey,
@@ -425,6 +430,7 @@ test('STORM roundtable cascades small model for Knight claims, frontier model fo
       capturedCalls.push({
         model: call.model,
         role: 'rook',
+        contents: call.contents,
         prefixKey: call.cachedPrefix?.key,
         prefixContent: call.cachedPrefix?.content,
         idempotencyKey: call.idempotencyKey,
@@ -471,11 +477,27 @@ test('STORM roundtable cascades small model for Knight claims, frontier model fo
   assert.ok(rookCalls.every((c) => c.model === 'openai:gpt-4o'));
   assert.equal(bishopCall?.model, 'anthropic:claude-opus-4-5');
 
-  // Shared PDF prompt prefix caching: every call got the exact same byte-identical prefix & key
+  // Shared PDF prompt prefix caching: every call got the exact same byte-identical prefix & key,
+  // and Rook contents NEVER duplicates the cached prefix block.
   const allPrefixKeys = new Set(capturedCalls.map((c) => c.prefixKey));
   const allPrefixContents = new Set(capturedCalls.map((c) => c.prefixContent));
   assert.equal(allPrefixKeys.size, 1);
   assert.equal(allPrefixContents.size, 1);
+  const sharedPrefixContent = knightCall?.prefixContent ?? '';
+  assert.ok(sharedPrefixContent.includes('=== SHARED PDF & EVIDENCE CONTEXT (CACHED PREFIX) ==='));
+  for (const rookCall of rookCalls) {
+    assert.equal(rookCall.prefixContent, sharedPrefixContent);
+    assert.equal(
+      rookCall.contents.includes(sharedPrefixContent),
+      false,
+      'Rook contents must NOT duplicate accessed.prefix.content',
+    );
+    assert.equal(
+      rookCall.contents.includes('=== SHARED PDF & EVIDENCE CONTEXT'),
+      false,
+      'Rook contents must NOT inline the shared PDF prefix block',
+    );
+  }
   assert.ok(result.prefixCache);
   assert.equal(result.prefixCache.misses, 1);
   // 1 knight claim call + 2 rook calls + 1 bishop call after knight:pdf-prefix warms cache => >= 4 hits
@@ -939,3 +961,318 @@ test('BYOK cost ledger invariant: 429 retries and replayed logical calls with sa
     });
   });
 });
+
+// ===========================================================================
+// 8. Regression Invariants (Commit Hardening Audit)
+// ===========================================================================
+
+test('modelGateway does not pollute seenIdempotencyKeys with random UUIDs on unkeyed calls', async () => {
+  await withTempProviderVault(async () => {
+    setProviderKey('openai', { apiKey: 'sk-openai-test-key-1234567890' });
+    await withTempLedgerRoot(async () => {
+      const session = makeMinimalSession('unkeyed-gateway-session');
+      const breaker = new ProviderCircuitBreaker();
+      const okFetch = (async () =>
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 500, completion_tokens: 50, total_tokens: 550 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )) as typeof fetch;
+
+      await runWithTelemetryContext({ session, agentName: 'scout', stage: 'researching' }, () =>
+        callGeminiWithThinkingFallback({
+          model: 'openai:gpt-4o-mini',
+          thinkingLevel: 'low',
+          systemInstruction: 'Brief summary.',
+          contents: 'Summarize.',
+          circuitBreaker: breaker,
+          fetchImpl: okFetch,
+        }),
+      );
+
+      clearSessionUsageCache(session.id);
+      const ledger = loadSessionUsageLedger(session.id);
+      assert.equal(ledger.totals.totalCalls, 1);
+      assert.equal(
+        Object.keys(ledger.seenIdempotencyKeys).length,
+        0,
+        'Unkeyed calls must not write random UUID keys to seenIdempotencyKeys',
+      );
+    });
+  });
+});
+
+test('HALF_OPEN probe acquired on 429 retry is released on HTTP 500 or abort and never deadlocks subsequent calls', async () => {
+  await withTempProviderVault(async () => {
+    setProviderKey('openai', { apiKey: 'sk-openai-test-key-1234567890' });
+
+    // Scenario A: Retry attempt acquires HALF_OPEN probe and receives HTTP 500
+    let nowMs = 10_000;
+    const breaker500 = new ProviderCircuitBreaker(
+      { failureThreshold: 2, openDurationMs: 1_000, halfOpenMaxProbes: 1 },
+      { nowFn: () => nowMs },
+    );
+    let callIdx = 0;
+    await assert.rejects(
+      () =>
+        callOpenAiCompatCompletion({
+          model: 'openai:gpt-4o',
+          systemInstruction: 'sys',
+          contents: 'test-500',
+          max429Retries: 1,
+          retryBaseDelayMs: 10,
+          retryMaxDelayMs: 20,
+          circuitBreaker: breaker500,
+          randomFn: () => 0.1,
+          fetchImpl: (async () => {
+            callIdx += 1;
+            if (callIdx === 1) {
+              // Simulate a concurrent request tripping the breaker & its cooldown expiring before retry attempt 1
+              setTimeout(() => {
+                breaker500.record429('openai', { error: 'concurrent 429', nowMs });
+                nowMs += 1_500;
+              }, 1);
+              return new Response('rate limited', { status: 429 });
+            }
+            // Retry attempt 1 ran while HALF_OPEN and hits HTTP 500 (non-429 error)
+            assert.equal(breaker500.getSnapshot('openai').state, 'HALF_OPEN');
+            assert.equal(breaker500.getSnapshot('openai').halfOpenInFlight, 1);
+            return new Response('internal server error', { status: 500 });
+          }) as typeof fetch,
+        }),
+      /HTTP 500/,
+    );
+
+    assert.equal(
+      breaker500.getSnapshot('openai').halfOpenInFlight,
+      0,
+      'HALF_OPEN probe slot must return to 0 after HTTP 500 on retry',
+    );
+    // Next call must NOT deadlock with CircuitBreakerOpenError
+    const recovered500 = await callOpenAiCompatCompletion({
+      model: 'openai:gpt-4o',
+      systemInstruction: 'sys',
+      contents: 'recover-500',
+      circuitBreaker: breaker500,
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: 'recovered' }, finish_reason: 'stop' }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )) as typeof fetch,
+    });
+    assert.equal(recovered500.text, 'recovered');
+    assert.equal(breaker500.getSnapshot('openai').state, 'CLOSED');
+
+    // Scenario B: Retry attempt acquires HALF_OPEN probe and aborts mid-flight
+    let nowAbortMs = 20_000;
+    const breakerAbort = new ProviderCircuitBreaker(
+      { failureThreshold: 2, openDurationMs: 1_000, halfOpenMaxProbes: 1 },
+      { nowFn: () => nowAbortMs },
+    );
+    const controller = new AbortController();
+    let abortCallIdx = 0;
+    await assert.rejects(
+      () =>
+        callOpenAiCompatCompletion({
+          model: 'openai:gpt-4o',
+          systemInstruction: 'sys',
+          contents: 'test-abort',
+          signal: controller.signal,
+          max429Retries: 1,
+          retryBaseDelayMs: 10,
+          retryMaxDelayMs: 20,
+          circuitBreaker: breakerAbort,
+          randomFn: () => 0.1,
+          fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+            abortCallIdx += 1;
+            if (abortCallIdx === 1) {
+              setTimeout(() => {
+                breakerAbort.record429('openai', { error: 'concurrent 429', nowMs: nowAbortMs });
+                nowAbortMs += 1_500;
+              }, 1);
+              return new Response('rate limited', { status: 429 });
+            }
+            assert.equal(breakerAbort.getSnapshot('openai').state, 'HALF_OPEN');
+            assert.equal(breakerAbort.getSnapshot('openai').halfOpenInFlight, 1);
+            return new Promise<Response>((_resolve, reject) => {
+              const onAbort = () => {
+                const err = new Error('Aborted');
+                err.name = 'AbortError';
+                reject(err);
+              };
+              init?.signal?.addEventListener('abort', onAbort, { once: true });
+              setTimeout(() => controller.abort(), 5);
+            });
+          }) as typeof fetch,
+        }),
+      (err: unknown) => err instanceof Error && err.name === 'AbortError',
+    );
+
+    assert.equal(
+      breakerAbort.getSnapshot('openai').halfOpenInFlight,
+      0,
+      'HALF_OPEN probe slot must return to 0 after AbortError on retry',
+    );
+    assert.equal(breakerAbort.canExecute('openai'), true);
+  });
+});
+
+test('Gemini OPEN circuit breaker throws CircuitBreakerOpenError with real remaining cooldown instead of hardcoded 15s', async () => {
+  await withTempProviderVault(async () => {
+    setProviderKey('gemini', { apiKey: 'AIza-test-gemini-key-1234567890' });
+    const breaker = new ProviderCircuitBreaker({
+      failureThreshold: 1,
+      openDurationMs: 45_000,
+    });
+    breaker.record429('gemini', { error: '429 RESOURCE_EXHAUSTED' });
+    assert.equal(breaker.getSnapshot('gemini').state, 'OPEN');
+
+    await assert.rejects(
+      () =>
+        callGeminiWithThinkingFallback({
+          model: 'gemini-2.5-flash',
+          thinkingLevel: 'low',
+          systemInstruction: 'sys',
+          contents: 'hello',
+          circuitBreaker: breaker,
+        }),
+      (err: unknown) =>
+        err instanceof CircuitBreakerOpenError &&
+        err.provider === 'gemini' &&
+        err.retryAfterMs > 30_000 &&
+        err.retryAfterMs <= 45_000,
+    );
+  });
+});
+
+test('STORM Knight, Rook, and Bishop resiliently parse markdown-fenced and preamble-wrapped JSON from BYOK models', async () => {
+  const result = await runStormPeerReviewWithLLM({
+    runId: 'run-fenced-json-test',
+    topic: 'Resilient JSON Parsing',
+    mainThesis: 'Primary endpoint improves survival [ev-1].',
+    branches: [{ topic: 'Survival Analysis', subtopics: ['Censoring'] }],
+    reportExcerpt: 'Primary endpoint improved survival significantly [ev-1].',
+    evidence: [makeEvidence('ev-1', 'RCT Survival Study', 'Median OS 18.2 vs 14.1 months, p=0.01.')],
+    personaModels: ['openai:gpt-4o'],
+    synthesisModel: 'anthropic:claude-opus-4-5',
+    smallModel: 'openai:gpt-4o-mini',
+    customPersonas: [
+      {
+        id: 'rook-fenced',
+        personaName: 'Methodologist',
+        disciplineLens: 'Trial Design',
+        mandate: 'Audit censoring and blinding.',
+        reportingStandard: 'CONSORT',
+      },
+    ],
+    callModel: async (call) => {
+      if (call.systemInstruction.includes('Knight Atomic Claim Decomposer')) {
+        return {
+          text: `Sure! Here are the atomic claims:\n\`\`\`json\n${JSON.stringify({
+            atomicClaims: [
+              {
+                id: 'C1',
+                text: 'Primary endpoint improved survival.',
+                paragraphRef: 'P1',
+                linkedEvidenceIds: ['ev-1'],
+                requiresEvidence: true,
+              },
+            ],
+          })}\n\`\`\``,
+          usedModel: call.model,
+          durationMs: 5,
+        };
+      }
+      if (call.systemInstruction.includes('Peer-Review Panel Chair')) {
+        return {
+          text: `Here is the panel chair adjudication:\n${JSON.stringify({
+            consensusPoints: ['Survival gain in [ev-1] is statistically significant.'],
+            unresolvedTensions: [
+              {
+                topic: 'Censoring sensitivity',
+                positionA: 'Unadjusted KM curve supports benefit',
+                positionB: 'Informative censoring could attenuate HR',
+                evidenceIds: ['ev-1'],
+              },
+            ],
+            blindSpots: [
+              {
+                title: 'Missing censoring audit',
+                description: 'Drop-out reasons are omitted.',
+                raisedBy: 'Methodologist',
+                severity: 'high',
+                suggestedQuery: 'RCT censoring reasons survival bias',
+              },
+            ],
+            targetedFollowUpQueries: ['RCT censoring reasons survival bias'],
+          })}\nLet me know if you need more detail.`,
+          usedModel: call.model,
+          durationMs: 10,
+        };
+      }
+      // Rook returns markdown-fenced JSON with preamble and trailing comma
+      return {
+        text: `Certainly, below is my structured CONSORT critique:\n\`\`\`json\n{
+          "coreThesisChallenge": "Censoring imbalance may inflate survival estimates.",
+          "keyCritiques": [
+            {
+              "point": "Informative censoring not quantified in [ev-1].",
+              "severity": "high",
+              "citedEvidenceIds": ["ev-1"],
+              "manuscriptParagraphRef": "P1",
+              "counterEvidenceChunkRef": "ev-1#c1",
+              "checklistItem": "CONSORT-16 Intention-to-treat denominator & attrition",
+            }
+          ],
+          "probingQuestions": ["Were drop-outs balanced between arms?"],
+          "recommendedQueries": ["informative censoring RCT sensitivity analysis"]
+        }\n\`\`\``,
+        usedModel: call.model,
+        durationMs: 8,
+      };
+    },
+  });
+
+  assert.equal(result.stateMachineState, 'COMPLETED');
+  assert.equal(result.status, 'completed');
+  assert.equal(result.atomicClaims?.length, 1);
+  assert.equal(result.personas.length, 1);
+  assert.equal(result.personas[0].coreThesisChallenge, 'Censoring imbalance may inflate survival estimates.');
+  assert.equal(result.consensusPoints.length, 1);
+  assert.equal(result.blindSpots.length, 1);
+});
+
+test('STORM state machine transitions to terminal FAILED state before re-throwing BudgetExceededError', async () => {
+  const observedStates: string[] = [];
+  await assert.rejects(
+    () =>
+      runStormPeerReviewWithLLM({
+        runId: 'run-budget-terminal-test',
+        topic: 'Budget Cap Test',
+        mainThesis: 'Testing terminal state on budget exceeded.',
+        branches: [{ topic: 'Finance', subtopics: ['Caps'] }],
+        evidence: [makeEvidence('ev-1', 'Study 1', 'Excerpt 1')],
+        personaModels: ['openai:gpt-4o'],
+        synthesisModel: 'openai:gpt-4o',
+        smallModel: 'openai:gpt-4o-mini',
+        onStateTransition: (t) => {
+          observedStates.push(t.to);
+        },
+        callModel: async () => {
+          throw new BudgetExceededError('budget-cid', 1.0, 1.05);
+        },
+      }),
+    BudgetExceededError,
+  );
+
+  assert.equal(
+    observedStates[observedStates.length - 1],
+    'FAILED',
+    `FSM must reach terminal FAILED before re-throwing BudgetExceededError (saw: ${observedStates.join(' -> ')})`,
+  );
+});
+

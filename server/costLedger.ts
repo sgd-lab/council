@@ -120,6 +120,7 @@ const FALLBACK_UNKNOWN_PRICING = {
 
 const MAX_RECENT_RECORDS = 50;
 const MAX_PERSISTED_RECORDS = 1000;
+export const MAX_SEEN_IDEMPOTENCY_KEYS = 5_000;
 
 let rootDirOverrideForTests: string | null = null;
 const ledgerCache = new Map<string, StoredUsageLedger>();
@@ -402,6 +403,21 @@ function normalizeIdempotencyKey(raw?: string | null): string | undefined {
   return trimmed.length > 0 ? trimmed.slice(0, 256) : undefined;
 }
 
+function trimSeenIdempotencyKeys(
+  rawMap: Record<string, string>,
+  cap = MAX_SEEN_IDEMPOTENCY_KEYS,
+): Record<string, string> {
+  const keys = Object.keys(rawMap);
+  if (keys.length <= cap) return rawMap;
+  const trimmed: Record<string, string> = {};
+  const start = Math.max(0, keys.length - cap);
+  for (let i = start; i < keys.length; i += 1) {
+    const k = keys[i];
+    trimmed[k] = rawMap[k];
+  }
+  return trimmed;
+}
+
 function normalizeSeenIdempotencyKeys(
   raw: unknown,
   records: CostUsageRecord[],
@@ -421,7 +437,7 @@ function normalizeSeenIdempotencyKeys(
       out[cleanKey] = rec.id;
     }
   }
-  return out;
+  return trimSeenIdempotencyKeys(out);
 }
 
 export function loadSessionUsageLedger(councilId: string): StoredUsageLedger {
@@ -464,6 +480,7 @@ export function loadSessionUsageLedger(councilId: string): StoredUsageLedger {
 function persistLedger(ledger: StoredUsageLedger): void {
   try {
     const filePath = getUsageFilePath(ledger.councilId);
+    ledger.seenIdempotencyKeys = trimSeenIdempotencyKeys(ledger.seenIdempotencyKeys);
     const trimmed: StoredUsageLedger = {
       version: 1,
       councilId: ledger.councilId,
@@ -548,6 +565,9 @@ export function recordSessionLlmUsage(params: {
   const cleanIdempotencyKey = normalizeIdempotencyKey(params.idempotencyKey);
   if (cleanIdempotencyKey && ledger.seenIdempotencyKeys[cleanIdempotencyKey]) {
     const existingId = ledger.seenIdempotencyKeys[cleanIdempotencyKey];
+    // Refresh recency for deterministic LRU retention under MAX_SEEN_IDEMPOTENCY_KEYS.
+    delete ledger.seenIdempotencyKeys[cleanIdempotencyKey];
+    ledger.seenIdempotencyKeys[cleanIdempotencyKey] = existingId;
     const existingRecord =
       ledger.records.find((r) => r.id === existingId || r.idempotencyKey === cleanIdempotencyKey) ?? {
         id: existingId,
@@ -615,7 +635,9 @@ export function recordSessionLlmUsage(params: {
   applyRecordToTotals(ledger.totals, record, ledger.budgetCapUsd);
   ledger.records.push(record);
   if (cleanIdempotencyKey) {
+    delete ledger.seenIdempotencyKeys[cleanIdempotencyKey];
     ledger.seenIdempotencyKeys[cleanIdempotencyKey] = record.id;
+    ledger.seenIdempotencyKeys = trimSeenIdempotencyKeys(ledger.seenIdempotencyKeys);
   }
   if (ledger.records.length > MAX_PERSISTED_RECORDS) {
     ledger.records = ledger.records.slice(-MAX_PERSISTED_RECORDS);

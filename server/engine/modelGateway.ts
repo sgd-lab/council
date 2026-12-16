@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import type { ThinkingLevelOption } from '../../src/council/types';
 import { normalizeThinkingLevel } from '../../src/council/protocol';
 import {
@@ -394,7 +393,7 @@ export async function callGeminiWithThinkingFallback(
   checkActiveBudgetBeforeLlmCall();
   const startedAt = Date.now();
   const cb = params.circuitBreaker ?? providerCircuitBreaker;
-  const callIdempotencyKey = params.idempotencyKey?.trim() || `llm-${crypto.randomUUID()}`;
+  const callIdempotencyKey = params.idempotencyKey?.trim() || undefined;
   const effectiveGeminiSystem = params.cachedPrefix?.content?.trim()
     ? `${params.cachedPrefix.content.trim()}\n\n${params.systemInstruction}`.trim()
     : params.systemInstruction;
@@ -511,6 +510,7 @@ export async function callGeminiWithThinkingFallback(
             : toSdkThinkingLevel(normalizeThinkingLevel(candidate, params.thinkingLevel));
         const probeLease = cb.acquire('gemini');
         let probeConsumed = false;
+        const circuitState: { openedErr: CircuitBreakerOpenError | null } = { openedErr: null };
         let resp: Awaited<ReturnType<typeof ai.models.generateContent>>;
         try {
           resp = await callWithTransientRetry(
@@ -540,7 +540,14 @@ export async function callGeminiWithThinkingFallback(
                   const snap = cb.record429('gemini', {
                     error: err instanceof Error ? err.message : String(err),
                   });
-                  if (snap.state === 'OPEN') return false;
+                  if (snap.state === 'OPEN') {
+                    const retryAfterMs = Math.max(
+                      0,
+                      (snap.openedUntilMs ?? Date.now() + 15_000) - Date.now(),
+                    );
+                    circuitState.openedErr = new CircuitBreakerOpenError('gemini', retryAfterMs, 'OPEN');
+                    return false;
+                  }
                 }
                 return isTransientModelError(err);
               },
@@ -551,6 +558,9 @@ export async function callGeminiWithThinkingFallback(
         } catch (gemErr) {
           if (!probeConsumed) {
             cb.releaseAbortedProbe('gemini', probeLease.isHalfOpenProbe);
+          }
+          if (circuitState.openedErr) {
+            throw circuitState.openedErr;
           }
           throw gemErr;
         }
@@ -640,13 +650,22 @@ export async function callGeminiWithThinkingFallback(
     }
     checkActiveBudgetBeforeLlmCall();
     if (!cb.canExecute('gemini')) {
-      lastErr = new CircuitBreakerOpenError('gemini', 15_000, 'OPEN');
+      const snap = cb.getSnapshot('gemini');
+      const retryAfterMs = snap.openedUntilMs
+        ? Math.max(0, snap.openedUntilMs - Date.now())
+        : 15_000;
+      lastErr = new CircuitBreakerOpenError(
+        'gemini',
+        retryAfterMs,
+        snap.state === 'HALF_OPEN' ? 'HALF_OPEN' : 'OPEN',
+      );
       break;
     }
     const candidate = candidates[i];
     const supportsThoughtStream = !isAutoThinking && /^gemini-(3|4)/i.test(candidate);
     const probeLease = cb.acquire('gemini');
     let probeConsumed = false;
+    const circuitState: { openedErr: CircuitBreakerOpenError | null } = { openedErr: null };
     let slotAcquired = false;
     try {
       await llmRateScheduler.acquireSlot('gemini', { signal: params.signal, maxWaitMs: 30_000 });
@@ -687,7 +706,14 @@ export async function callGeminiWithThinkingFallback(
             if (isRateLimit429Error(err)) {
               probeConsumed = true;
               const snap = cb.record429('gemini', { error: msg });
-              if (snap.state === 'OPEN') return false;
+              if (snap.state === 'OPEN') {
+                const retryAfterMs = Math.max(
+                  0,
+                  (snap.openedUntilMs ?? Date.now() + 15_000) - Date.now(),
+                );
+                circuitState.openedErr = new CircuitBreakerOpenError('gemini', retryAfterMs, 'OPEN');
+                return false;
+              }
             }
             return isTransientModelError(err);
           },
@@ -735,13 +761,25 @@ export async function callGeminiWithThinkingFallback(
       }
       if (err instanceof BudgetExceededError) throw err;
       if (params.signal?.aborted) throw createAbortError();
+      if (circuitState.openedErr) {
+        lastErr = circuitState.openedErr;
+        if (cb === providerCircuitBreaker) {
+          llmRateScheduler.markRateLimited(
+            'gemini',
+            Math.max(1_000, circuitState.openedErr.retryAfterMs),
+          );
+        }
+        break;
+      }
       lastErr = err;
       const msg = err instanceof Error ? err.message : String(err);
       llmRateScheduler.recordOutcome('gemini', Date.now() - startedAt, msg);
       if (isDailyQuotaErrorMessage(msg)) {
         markGeminiModelExhausted(candidate);
       } else if (/429|RESOURCE_EXHAUSTED/i.test(msg)) {
-        llmRateScheduler.markRateLimited('gemini', 20_000);
+        if (cb === providerCircuitBreaker) {
+          llmRateScheduler.markRateLimited('gemini', 20_000);
+        }
       }
       if (
         /(403|429|404|500|502|503|504|PERMISSION_DENIED|RESOURCE_EXHAUSTED|NOT_FOUND|INTERNAL|UNAVAILABLE|DEADLINE_EXCEEDED|quota|billing|timeout|timed out|ECONNRESET|ETIMEDOUT|fetch failed)/i.test(

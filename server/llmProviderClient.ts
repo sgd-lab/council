@@ -455,7 +455,7 @@ async function executeScheduledLlmCall(
   const retryMaxDelayMs = Math.max(retryBaseDelayMs, params.retryMaxDelayMs ?? 15_000);
 
   // Fail fast if provider circuit breaker is OPEN (throws CircuitBreakerOpenError).
-  const probeLease = cb.acquire(cfg.provider);
+  let probeLease = cb.acquire(cfg.provider);
   let probeConsumed = false;
 
   syncLlmRatePoliciesFromStore();
@@ -470,8 +470,9 @@ async function executeScheduledLlmCall(
       }
 
       if (attempt429 > 0) {
-        // Re-check circuit breaker before each 429 retry attempt.
-        cb.acquire(cfg.provider);
+        // Re-check circuit breaker before each 429 retry attempt and track any HALF_OPEN probe lease.
+        probeLease = cb.acquire(cfg.provider);
+        probeConsumed = false;
       }
 
       const outcome = await withTimeoutSignal(cfg.timeoutMs, params.signal, async (signal) => {

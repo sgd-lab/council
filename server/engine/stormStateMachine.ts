@@ -23,6 +23,7 @@ import {
   type CachedPromptPrefix,
 } from './promptPrefixCache';
 import { createAbortError } from './providerCircuitBreaker';
+import { parseJsonObjectSafely } from './modelGateway';
 import type {
   AuditedStormRoundtableData,
   Storm20CritiqueItem,
@@ -114,7 +115,10 @@ export class StormRoundtableStateMachine {
 // Model Cascading (Small -> Standard -> Frontier)
 // ---------------------------------------------------------------------------
 
-export function classifyModelTier(modelId: string, catalogEntry?: ModelCatalogEntry): StormModelTier {
+export type StormCatalogModelHint = Pick<ModelCatalogEntry, 'id'> &
+  Partial<Pick<ModelCatalogEntry, 'tier' | 'isFree'>>;
+
+export function classifyModelTier(modelId: string, catalogEntry?: StormCatalogModelHint): StormModelTier {
   const id = modelId.toLowerCase();
   if (
     /(flash-lite|nano|mini|haiku|8b|7b|3b|4b|small|subq-snap|\blite\b)/.test(id) &&
@@ -134,7 +138,7 @@ export function classifyModelTier(modelId: string, catalogEntry?: ModelCatalogEn
   return 'standard';
 }
 
-function scoreSmallModelCandidate(modelId: string, catalogEntry?: ModelCatalogEntry): number {
+function scoreSmallModelCandidate(modelId: string, catalogEntry?: StormCatalogModelHint): number {
   const tier = classifyModelTier(modelId, catalogEntry);
   const id = modelId.toLowerCase();
   let score = tier === 'small' ? 100 : tier === 'standard' ? 50 : 10;
@@ -144,7 +148,7 @@ function scoreSmallModelCandidate(modelId: string, catalogEntry?: ModelCatalogEn
   return score;
 }
 
-function scoreFrontierModelCandidate(modelId: string, catalogEntry?: ModelCatalogEntry): number {
+function scoreFrontierModelCandidate(modelId: string, catalogEntry?: StormCatalogModelHint): number {
   const tier = classifyModelTier(modelId, catalogEntry);
   const id = modelId.toLowerCase();
   let score = tier === 'frontier' ? 100 : tier === 'standard' ? 55 : 15;
@@ -161,7 +165,7 @@ export function resolveStormModelCascade(params: {
   synthesisModel: string;
   smallModel?: string;
   frontierModel?: string;
-  catalog?: ModelCatalogEntry[];
+  catalog?: StormCatalogModelHint[];
   personaIds: string[];
   customPersonaModels?: Record<string, string | undefined>;
 }): StormModelCascadeSummary {
@@ -673,7 +677,7 @@ export interface RunStormStateMachineParams {
   /** Optional explicit frontier model override for Bishop synthesis. */
   frontierModel?: string;
   /** Optional live model catalog to improve tier classification in model cascading. */
-  catalog?: ModelCatalogEntry[];
+  catalog?: StormCatalogModelHint[];
   customPersonas?: Storm20CustomPersona[];
   reportingStandards?: StormReportingStandard[];
   /** Optional extra Rook DAG edges (personaId -> dependent personaIds) for multi-wave rebuttal graphs. */
@@ -879,7 +883,7 @@ Return JSON with \`atomicClaims\`.`,
           responseSchema: KNIGHT_ATOMIC_CLAIMS_SCHEMA,
         });
 
-        const parsed = JSON.parse(res.text) as {
+        const parsed = parseJsonObjectSafely<{
           atomicClaims?: Array<{
             id?: string;
             text?: string;
@@ -887,9 +891,9 @@ Return JSON with \`atomicClaims\`.`,
             linkedEvidenceIds?: string[];
             requiresEvidence?: boolean;
           }>;
-        };
+        }>(res.text);
 
-        const parsedClaims: StormAtomicClaim[] = (parsed.atomicClaims ?? [])
+        const parsedClaims: StormAtomicClaim[] = (parsed?.atomicClaims ?? [])
           .map((c, idx) => {
             const text = String(c?.text ?? '').trim().slice(0, 260);
             if (!text) return null;
@@ -994,10 +998,10 @@ Reporting Standard Binding: ${standardSpec.title} (${standardSpec.id})
 Standard Focus: ${standardSpec.focus}
 Mandatory Checklist Items: ${standardSpec.requiredChecks.join(' | ')}
 Your strict review mandate: ${bp.mandate}
-Critically interrogate the research thesis, decomposed atomic claims, manuscript paragraphs, and shared PDF evidence ledger strictly under ${standardSpec.id}.
+Critically interrogate the research thesis, decomposed atomic claims, manuscript paragraphs, and the shared cached PDF & evidence context provided in the system prefix strictly under ${standardSpec.id}.
 Rules:
-1. Be constructive, rigorous, and quantitative — cite ONLY real evidence IDs present in the ledger (e.g. ev-1, ev-4).
-2. Every critique MUST anchor to a specific \`manuscriptParagraphRef\` (e.g. "P1", "P2") and a \`counterEvidenceChunkRef\` (e.g. "ev-1#c1") from the ledger.
+1. Be constructive, rigorous, and quantitative — cite ONLY real evidence IDs present in the shared cached PDF & evidence context in your system prefix (e.g. ev-1, ev-4).
+2. Every critique MUST anchor to a specific \`manuscriptParagraphRef\` (e.g. "P1", "P2") and a \`counterEvidenceChunkRef\` (e.g. "ev-1#c1") from the shared cached PDF & evidence context in your system prefix.
 3. Map each critique to a concrete \`checklistItem\` from ${standardSpec.id} where applicable.
 4. Propose 1–2 concrete web/academic search queries that would empirically test or close your biggest blind spot.`,
             contents: `Topic: ${params.topic}
@@ -1011,15 +1015,14 @@ ${claimsBlock}
 ${upstreamPeerBlocks ? `Upstream Rook Critiques to Cross-Examine:\n${upstreamPeerBlocks}\n\n` : ''}Indexed Manuscript Paragraphs:
 ${indexedManuscript.formatted}
 
-Evidence Ledger (${activeEvidence.length} sources):
-${accessed.prefix.content}
+Cite evidence IDs and ChunkRefs exclusively from the shared cached PDF & evidence context (${activeEvidence.length} indexed sources) in the system prefix.
 
 Return structured JSON.`,
             responseMimeType: 'application/json',
             responseSchema: STORM_PERSONA_SCHEMA,
           });
 
-          const parsed = JSON.parse(res.text) as {
+          const parsed = parseJsonObjectSafely<{
             coreThesisChallenge: string;
             keyCritiques: Array<{
               point: string;
@@ -1031,7 +1034,10 @@ Return structured JSON.`,
             }>;
             probingQuestions: string[];
             recommendedQueries: string[];
-          };
+          }>(res.text);
+          if (!parsed) {
+            throw new Error(`Malformed JSON response from Rook ${bp.personaName}.`);
+          }
 
           const enrichedCritiques: Storm20CritiqueItem[] = (parsed.keyCritiques ?? []).map((c) => {
             const validCited = (c.citedEvidenceIds ?? []).filter((id) => validIds.has(id));
@@ -1164,7 +1170,11 @@ Return structured JSON.`,
           responseSchema: STORM_SYNTHESIS_SCHEMA,
         });
 
-        synthesisState.parsed = JSON.parse(synthRes.text) as StormSynthesisPayload;
+        const parsedSynth = parseJsonObjectSafely<StormSynthesisPayload>(synthRes.text);
+        if (!parsedSynth) {
+          throw new Error('Malformed JSON response from Bishop synthesis.');
+        }
+        synthesisState.parsed = parsedSynth;
         return synthesisState.parsed;
       } catch (err) {
         if (isBudgetErr(err)) throw err;
@@ -1187,9 +1197,14 @@ Return structured JSON.`,
     onNodeTransition: params.onNodeTransition,
   });
 
-  // Re-throw BudgetExceededError if any node hit hard budget cap
+  // Ensure terminal FSM state before re-throwing BudgetExceededError
   for (const err of dagResult.errors.values()) {
-    if (isBudgetErr(err)) throw err;
+    if (isBudgetErr(err)) {
+      if (fsm.canTransition('FAILED')) {
+        transition('FAILED', `STORM halted on session budget cap: ${errMsg(err)}`);
+      }
+      throw err;
+    }
   }
 
   const completedPersonas = personaBlueprints

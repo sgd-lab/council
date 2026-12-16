@@ -404,3 +404,86 @@ test('costLedger idempotency key invariant: retried/replayed BYOK calls never do
   });
 });
 
+test('costLedger bounds seenIdempotencyKeys to MAX_SEEN_IDEMPOTENCY_KEYS and never pollutes it with unkeyed calls', async () => {
+  const { MAX_SEEN_IDEMPOTENCY_KEYS, hasRecordedIdempotencyKey } = await import('./costLedger');
+  await withTempLedgerRoot((root) => {
+    const cidUnkeyed = 'unkeyed-calls-session';
+    for (let i = 0; i < 10; i += 1) {
+      const res = recordSessionLlmUsage({
+        councilId: cidUnkeyed,
+        provider: 'openai',
+        model: 'openai:gpt-4o-mini',
+        agentName: 'scout',
+        stage: 'researching',
+        usage: { promptTokens: 200, completionTokens: 50, cachedTokens: 0, totalTokens: 250 },
+      });
+      assert.equal(res.deduplicated, false);
+    }
+    clearSessionUsageCache(cidUnkeyed);
+    const unkeyedLedger = loadSessionUsageLedger(cidUnkeyed);
+    assert.equal(unkeyedLedger.totals.totalCalls, 10);
+    assert.equal(Object.keys(unkeyedLedger.seenIdempotencyKeys).length, 0);
+
+    // Seed a ledger on disk with MAX_SEEN_IDEMPOTENCY_KEYS + 120 keys and verify deterministic FIFO/LRU cap
+    const cidBounded = 'bounded-keys-session';
+    const sessionDir = path.join(root, cidBounded);
+    fs.mkdirSync(sessionDir, { recursive: true });
+    const oversizedKeys: Record<string, string> = {};
+    const totalSeeded = MAX_SEEN_IDEMPOTENCY_KEYS + 120;
+    for (let i = 0; i < totalSeeded; i += 1) {
+      oversizedKeys[`storm:key:${i}`] = `use-${i}`;
+    }
+    fs.writeFileSync(
+      path.join(sessionDir, 'usage.json'),
+      JSON.stringify({
+        version: 1,
+        councilId: cidBounded,
+        budgetCapUsd: null,
+        totals: {
+          totalCalls: totalSeeded,
+          promptTokens: 0,
+          completionTokens: 0,
+          cachedTokens: 0,
+          totalTokens: 0,
+          totalCostUsd: 0,
+          byProvider: {},
+          byModel: {},
+          byAgent: {},
+          byStage: {},
+          updatedAt: new Date().toISOString(),
+        },
+        records: [],
+        seenIdempotencyKeys: oversizedKeys,
+      }),
+      'utf8',
+    );
+
+    const loaded = loadSessionUsageLedger(cidBounded);
+    assert.equal(Object.keys(loaded.seenIdempotencyKeys).length, MAX_SEEN_IDEMPOTENCY_KEYS);
+    // Oldest keys (0..119) evicted, newest keys preserved
+    assert.equal(hasRecordedIdempotencyKey(cidBounded, 'storm:key:0'), false);
+    assert.equal(hasRecordedIdempotencyKey(cidBounded, 'storm:key:119'), false);
+    assert.equal(hasRecordedIdempotencyKey(cidBounded, 'storm:key:120'), true);
+    assert.equal(hasRecordedIdempotencyKey(cidBounded, `storm:key:${totalSeeded - 1}`), true);
+
+    // Recording one more explicit key persists bounded cap on disk
+    const added = recordSessionLlmUsage({
+      councilId: cidBounded,
+      provider: 'openai',
+      model: 'openai:gpt-4o',
+      agentName: 'bishop',
+      stage: 'storm',
+      idempotencyKey: 'storm:key:final-explicit',
+      usage: { promptTokens: 1_000, completionTokens: 200, cachedTokens: 0, totalTokens: 1_200 },
+    });
+    assert.equal(added.deduplicated, false);
+
+    clearSessionUsageCache(cidBounded);
+    const reloaded = loadSessionUsageLedger(cidBounded);
+    assert.equal(Object.keys(reloaded.seenIdempotencyKeys).length, MAX_SEEN_IDEMPOTENCY_KEYS);
+    assert.equal(hasRecordedIdempotencyKey(cidBounded, 'storm:key:120'), false);
+    assert.equal(hasRecordedIdempotencyKey(cidBounded, 'storm:key:final-explicit'), true);
+  });
+});
+
+
