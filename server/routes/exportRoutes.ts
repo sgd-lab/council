@@ -84,6 +84,7 @@ export function createExportRouter(): Router {
         'Content-Type',
         'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       );
+      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Disposition', `attachment; filename="${slug}-${style}.docx"`);
       res.send(buffer);
     } catch (err) {
@@ -108,6 +109,7 @@ export function createExportRouter(): Router {
       const typst = exportReportToTypst(session, style, { includeReferences });
       const slug = safeFileSlug(session.report?.title || session.title || session.id);
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Disposition', `attachment; filename="${slug}-${style}.typ"`);
       res.send(typst);
     } catch (err) {
@@ -127,6 +129,7 @@ export function createExportRouter(): Router {
       const ris = exportEvidenceToRIS(session.evidence ?? []);
       const slug = safeFileSlug(session.report?.title || session.title || session.id);
       res.setHeader('Content-Type', 'application/x-research-info-systems; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Disposition', `attachment; filename="${slug}.ris"`);
       res.send(ris);
     } catch (err) {
@@ -146,6 +149,7 @@ export function createExportRouter(): Router {
       const cslJson = serializeEvidenceToCslJson(session.evidence ?? []);
       const slug = safeFileSlug(session.report?.title || session.title || session.id);
       res.setHeader('Content-Type', 'application/vnd.citationstyles.csl+json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Disposition', `attachment; filename="${slug}.csl.json"`);
       res.send(cslJson);
     } catch (err) {
@@ -170,13 +174,15 @@ export function createExportRouter(): Router {
       if (format === 'json') {
         const manifest = buildAuditManifest(session);
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.setHeader('Content-Disposition', `attachment; filename="${slug}-audit.json"`);
+        res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Disposition', `attachment; filename="${slug}-audit.json"`);
         res.send(`${JSON.stringify(manifest, null, 2)}\n`);
         return;
       }
 
       const html = exportAuditProofBundleHtml(session, style, { includeReferences });
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Disposition', `attachment; filename="${slug}-proof-bundle.html"`);
       res.send(html);
     } catch (err) {
@@ -201,7 +207,8 @@ export function createExportRouter(): Router {
       if (format === 'tex' || format === 'latex') {
         const tex = exportReportToLaTeX(session, style, { includeReferences });
         res.setHeader('Content-Type', 'application/x-tex; charset=utf-8');
-        res.setHeader('Content-Disposition', `attachment; filename="${slug}-${style}.tex"`);
+        res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Disposition', `attachment; filename="${slug}-${style}.tex"`);
         res.send(tex);
         return;
       }
@@ -212,7 +219,8 @@ export function createExportRouter(): Router {
           session.report?.title || session.title,
         );
         res.setHeader('Content-Type', 'application/x-bibtex; charset=utf-8');
-        res.setHeader('Content-Disposition', `attachment; filename="${slug}.bib"`);
+        res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Disposition', `attachment; filename="${slug}.bib"`);
         res.send(bibtex);
         return;
       }
@@ -222,6 +230,7 @@ export function createExportRouter(): Router {
         ? formatReportMarkdownWithCsl(bodyOnly, session.evidence ?? [], style).markdown
         : `${formatInlineCitationsInMarkdown(bodyOnly, session.evidence ?? [], style).markdown}\n`;
       res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Disposition', `attachment; filename="${slug}-${style}.md"`);
       res.send(markdown);
     } catch (err) {
@@ -264,7 +273,7 @@ export function createExportRouter(): Router {
     }
   });
 
-  router.post('/api/councils/:id/export/councilpack', (req: Request, res: Response) => {
+  const handleCouncilPackExport = (req: Request, res: Response) => {
     try {
       const session = getCouncilSession(req.params.id);
       if (!session) {
@@ -295,7 +304,8 @@ export function createExportRouter(): Router {
       });
       const slug = safeFileSlug(session.report?.title || session.title || session.id);
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      if (String(req.query.download ?? '') === '1') {
+      res.setHeader('Cache-Control', 'no-store');
+      if (req.method === 'GET' || String(req.query.download ?? '') === '1') {
         res.setHeader('Content-Disposition', `attachment; filename="${slug}.councilpack.json"`);
       }
       res.json(bundle);
@@ -304,7 +314,10 @@ export function createExportRouter(): Router {
         error: err instanceof Error ? err.message : 'Failed to generate .councilpack bundle',
       });
     }
-  });
+  };
+
+  router.get('/api/councils/:id/export/councilpack', handleCouncilPackExport);
+  router.post('/api/councils/:id/export/councilpack', handleCouncilPackExport);
 
   return router;
 }

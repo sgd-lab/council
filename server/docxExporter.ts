@@ -444,7 +444,12 @@ export async function exportReportToDocxBuffer(
       continue;
     }
 
-    if (trimmed.startsWith('|') && i + 1 < lines.length && /^\|?[\s:|-]+\|/.test(lines[i + 1].trim())) {
+    if (
+      trimmed.includes('|') &&
+      i + 1 < lines.length &&
+      /^\|?[\s:|-]+\|[\s:|-]*$/.test(lines[i + 1].trim()) &&
+      lines[i + 1].includes('-')
+    ) {
       const parseRow = (r: string) =>
         r
           .trim()
@@ -456,7 +461,7 @@ export async function exportReportToDocxBuffer(
       const headerCells = parseRow(trimmed);
       i += 2;
       const dataRows: string[][] = [];
-      while (i < lines.length && lines[i].trim().startsWith('|')) {
+      while (i < lines.length && lines[i].trim().includes('|') && !/^\s*$/.test(lines[i])) {
         dataRows.push(parseRow(lines[i]));
         i += 1;
       }
