@@ -671,6 +671,15 @@ test('extractEvidenceMatrixWithLLM and runHybridClaimVerification reuse canonica
   assert.equal(matrixPrefixes.length, 2);
   assert.ok(matrixPrefixes[0].length > 0);
   assert.equal(matrixPrefixes[0], matrixPrefixes[1], 'Matrix calls must share byte-identical cachedPrefix');
+  assert.ok(
+    matrixPrefixes[0].includes('SHARED MATRIX EXTRACTION RUBRIC'),
+    'Matrix prefix must cache the shared extraction rubric + column schema',
+  );
+  assert.equal(
+    matrixPrefixes[0].includes('RCT Trial Beta'),
+    false,
+    'Single-paper matrix prefix must NOT inject other unrelated papers text',
+  );
   assert.deepEqual(matrixStages, ['matrix_extraction', 'matrix_extraction']);
 
   // Hybrid NLI verification across 2 batches (maxClaimsPerBatch = 4, 5 escalated claims -> 2 calls)
@@ -880,4 +889,200 @@ test('lookupCrossrefDoiMetadata negatively caches HTTP 404 DOIs for 1h while NEV
     assert.equal(fetch503Count, 2);
     assert.equal(cachedHit?.venue, 'Science');
   });
+});
+
+
+// ===========================================================================
+// 6. Hardening Regressions (clear() Generation Guard, Stale Stats, NLI Scoping)
+// ===========================================================================
+
+test('TwoTierCache.clear() prevents in-flight pre-clear fetches from re-populating the cleared cache and settles waiters', async () => {
+  await withTempDir('council-clear-gen-', async (dir) => {
+    const cache = new TwoTierCache<{ v: number }>({
+      namespace: 'clear-gen-test',
+      diskDir: dir,
+      persistToDisk: false,
+      registerGlobally: false,
+    });
+
+    let finishFetch!: (val: { v: number }) => void;
+    const fetchPromise = new Promise<{ v: number }>((resolve) => {
+      finishFetch = resolve;
+    });
+
+    // Fetcher intentionally ignores AbortSignal to simulate a non-cancellable upstream
+    const waiter = cache.singleflight('stale-write-key', async () => fetchPromise);
+
+    // Clear while in-flight
+    cache.clear();
+
+    // Waiter must settle immediately with AbortError (never hang)
+    await assert.rejects(
+      () => waiter,
+      (err: unknown) => err instanceof Error && err.name === 'AbortError',
+    );
+
+    // Upstream resolves AFTER clear() -> MUST NOT re-populate the cleared cache
+    finishFetch({ v: 999 });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(cache.get('stale-write-key'), undefined, 'Pre-clear in-flight fetch must not re-populate cleared cache');
+    assert.equal(cache.getStats().entries, 0);
+  });
+});
+
+test('modelGateway counts stale-while-revalidate hits exactly once (no double-counted getWithMeta)', async () => {
+  await withTempProviderAndLedger(async ({ cacheDir }) => {
+    setProviderKey('openai', { apiKey: 'sk-openai-swr-test-1234567890' });
+    let nowMs = 2_000_000;
+    const swrCache = createLlmResponseCache({
+      namespace: 'llm-swr-single-count',
+      diskDir: cacheDir,
+      defaultTtlMs: 1_000,
+      defaultSwrMs: 10_000,
+      persistToDisk: false,
+      registerGlobally: false,
+      nowFn: () => nowMs,
+    });
+    const breaker = new ProviderCircuitBreaker();
+
+    let upstreamCalls = 0;
+    const okFetch = (async () => {
+      upstreamCalls += 1;
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ ok: upstreamCalls }) }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 1_000, completion_tokens: 100, total_tokens: 1_100 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    // Warm cache with 1s fresh TTL + 10s SWR window
+    await callGeminiWithThinkingFallback({
+      model: 'openai:gpt-4o-mini',
+      thinkingLevel: 'LOW',
+      systemInstruction: 'Return JSON.',
+      contents: 'SWR single-count test',
+      responseMimeType: 'application/json',
+      stage: 'rerank',
+      circuitBreaker: breaker,
+      fetchImpl: okFetch,
+      responseCache: swrCache,
+    });
+
+    // Advance past rerank TTL (6h) into the 10s SWR window
+    nowMs += LLM_CACHE_TTL_MS.rerank + 1_000;
+    const staleRes = await callGeminiWithThinkingFallback({
+      model: 'openai:gpt-4o-mini',
+      thinkingLevel: 'LOW',
+      systemInstruction: 'Return JSON.',
+      contents: 'SWR single-count test',
+      responseMimeType: 'application/json',
+      stage: 'rerank',
+      circuitBreaker: breaker,
+      fetchImpl: okFetch,
+      responseCache: swrCache,
+    });
+    assert.equal(staleRes.cacheHit, true);
+    assert.equal(staleRes.cacheSource, 'stale');
+    const stats = swrCache.getStats();
+    assert.equal(stats.hits, 1, 'Stale hit must be counted exactly once, not twice');
+    assert.equal(stats.staleServed, 1, 'staleServed must be counted exactly once, not twice');
+  });
+});
+
+test('runHybridClaimVerification skips redundant cachedPrefix on single-batch runs and excludes uncited evidence on multi-batch runs', async () => {
+  const prefixCache = new PromptPrefixCache();
+  const evCited = makeEvidence('ev-1', 'Cited Oncology Trial', 'HR 0.72 (p=0.004).');
+  const evUncited = makeEvidence('ev-99', 'Unrelated Botany Paper', 'Chlorophyll absorption spectrum.');
+  const evidenceById = new Map<string, EvidenceRecord>([
+    ['ev-1', evCited],
+    ['ev-99', evUncited],
+  ]);
+
+  // Single-batch run (2 claims, maxClaimsPerBatch=4 -> 1 batch): should NOT attach redundant cachedPrefix
+  const singleBatchPrefixes: Array<string | undefined> = [];
+  await runHybridClaimVerification({
+    topic: 'Oncology',
+    claims: Array.from({ length: 2 }, (_, i) => ({
+      claimId: `single-${i + 1}`,
+      sectionSlug: 'results',
+      sectionTitle: 'Results',
+      claimText: `Oncology benefit statement #${i + 1} [ev-1].`,
+      cited: true,
+      evidenceId: 'ev-1',
+      isFactualAssertion: true,
+      factualSignals: ['clinical_outcome'],
+      charOffset: i * 50,
+    })),
+    evidenceById,
+    model: 'openai:gpt-4o-mini',
+    auditorName: 'nli-test',
+    checkedAt: new Date().toISOString(),
+    maxClaimsPerBatch: 4,
+    enableLocalFastPath: false,
+    classifyTier: () => 1,
+    prefixCache,
+    callModel: async (p) => {
+      singleBatchPrefixes.push(p.cachedPrefix?.content);
+      return {
+        text: JSON.stringify({
+          results: [
+            { claimIndex: 0, verdict: 'supported', auditorNote: 'OK' },
+            { claimIndex: 1, verdict: 'supported', auditorNote: 'OK' },
+          ],
+        }),
+        usedModel: p.model,
+        durationMs: 1,
+      };
+    },
+  });
+  assert.deepEqual(singleBatchPrefixes, [undefined], 'Single-batch NLI must skip redundant cachedPrefix');
+
+  // Multi-batch run (5 claims, maxClaimsPerBatch=4 -> 2 batches): cachedPrefix must include ev-1 and exclude uncited ev-99
+  const multiBatchPrefixes: string[] = [];
+  await runHybridClaimVerification({
+    topic: 'Oncology',
+    claims: Array.from({ length: 5 }, (_, i) => ({
+      claimId: `multi-${i + 1}`,
+      sectionSlug: 'results',
+      sectionTitle: 'Results',
+      claimText: `Oncology benefit statement #${i + 1} [ev-1].`,
+      cited: true,
+      evidenceId: 'ev-1',
+      isFactualAssertion: true,
+      factualSignals: ['clinical_outcome'],
+      charOffset: i * 50,
+    })),
+    evidenceById,
+    model: 'openai:gpt-4o-mini',
+    auditorName: 'nli-test',
+    checkedAt: new Date().toISOString(),
+    maxClaimsPerBatch: 4,
+    enableLocalFastPath: false,
+    classifyTier: () => 1,
+    prefixCache,
+    callModel: async (p) => {
+      multiBatchPrefixes.push(p.cachedPrefix?.content ?? '');
+      return {
+        text: JSON.stringify({
+          results: Array.from({ length: 4 }, (_, idx) => ({
+            claimIndex: idx,
+            verdict: 'supported',
+            auditorNote: 'OK',
+          })),
+        }),
+        usedModel: p.model,
+        durationMs: 1,
+      };
+    },
+  });
+  assert.equal(multiBatchPrefixes.length, 2);
+  assert.equal(multiBatchPrefixes[0], multiBatchPrefixes[1]);
+  assert.ok(multiBatchPrefixes[0].includes('Cited Oncology Trial'));
+  assert.equal(
+    multiBatchPrefixes[0].includes('Unrelated Botany Paper'),
+    false,
+    'Multi-batch NLI cachedPrefix must exclude uncited evidence records',
+  );
 });
