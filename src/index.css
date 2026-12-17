@@ -827,14 +827,47 @@
     margin: 18mm 16mm;
   }
 
+  :root,
+  [data-theme="dark"],
+  [data-theme="sepia"],
+  [data-theme="light"] {
+    --c-desk: #FFFFFF !important;
+    --c-paper: #FFFFFF !important;
+    --c-recessed: #F4F5F7 !important;
+    --c-elevated: #FFFFFF !important;
+    --c-ink: #111418 !important;
+    --c-ink-secondary: #374151 !important;
+    --c-ink-muted: #525B67 !important;
+    --c-ink-faint: #6B7280 !important;
+    --c-hairline: #E2E6EC !important;
+    --c-hairline-strong: #CBD2DC !important;
+  }
+
   html,
   body {
     background: #FFFFFF !important;
     color: #111418 !important;
     height: auto !important;
+    min-height: 0 !important;
     overflow: visible !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+
+  #root,
+  #root > div,
+  #root > div > div,
+  [data-testid="session-split-container"],
+  [data-testid="right-workspace-pane"],
+  [data-testid="report-studio-root"],
+  [data-testid="report-studio-body"] {
+    display: block !important;
+    position: static !important;
+    height: auto !important;
+    max-height: none !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #FFFFFF !important;
   }
 
   body > #root > div > header,
@@ -849,8 +882,10 @@
   main,
   [data-testid="right-workspace-pane"],
   .paper-scroll-viewport {
+    display: block !important;
     position: static !important;
     height: auto !important;
+    max-height: none !important;
     overflow: visible !important;
     padding: 0 !important;
     margin: 0 !important;
@@ -869,7 +904,8 @@
 
   .council-prose .ProseMirror h1,
   .council-prose .ProseMirror h2,
-  .council-prose .ProseMirror h3 {
+  .council-prose .ProseMirror h3,
+  .council-prose .ProseMirror h4 {
     break-after: avoid;
     page-break-after: avoid;
     color: #111418 !important;
@@ -992,3 +1028,20 @@
   top: 0;
 }
 
+
+/* Report TOC heading anchor spacing & H4 typography */
+.council-prose .ProseMirror h1,
+.council-prose .ProseMirror h2,
+.council-prose .ProseMirror h3,
+.council-prose .ProseMirror h4 {
+  scroll-margin-top: 28px;
+}
+
+.council-prose .ProseMirror h4 {
+  font-size: 0.96em;
+  font-weight: 600;
+  color: var(--c-ink-secondary);
+  margin-top: 1.25em;
+  margin-bottom: 0.4em;
+  letter-spacing: -0.01em;
+}

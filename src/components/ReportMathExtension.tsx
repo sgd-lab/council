@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Node, mergeAttributes } from '@tiptap/core';
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
 import katex from 'katex';
@@ -42,6 +42,13 @@ function ReportBlockMathView({ node, updateAttributes, selected }: NodeViewProps
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(latex);
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const rendered = useMemo(() => renderKatexSafe(editing ? draft : latex, true), [editing, draft, latex]);
 
@@ -49,7 +56,11 @@ function ReportBlockMathView({ node, updateAttributes, selected }: NodeViewProps
     try {
       await navigator.clipboard.writeText(latex);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1500);
     } catch {
     }
   };

@@ -74,6 +74,14 @@ export function useStudioDraftState({
 
   const autosaveControllerRef = useRef<DebouncedAutosaveController | null>(null);
   const lastConsumedActionIdRef = useRef<string | null>(null);
+  const savedToastTimerRef = useRef<number | null>(null);
+  const draftOwnerSessionIdRef = useRef<string>(session.id);
+
+  useEffect(() => {
+    return () => {
+      if (savedToastTimerRef.current !== null) window.clearTimeout(savedToastTimerRef.current);
+    };
+  }, []);
   const lastSyncedSessionRef = useRef<string>(session.id);
   const lastSyncedRevisionRef = useRef<number>(session.report.revision);
   const draftMarkdownRef = useRef<string>(draftMarkdown);
@@ -141,6 +149,7 @@ export function useStudioDraftState({
       autosaveControllerRef.current?.flush();
       lastSyncedSessionRef.current = session.id;
       lastSyncedRevisionRef.current = session.report.revision;
+      draftOwnerSessionIdRef.current = session.id;
       const recovered = resolveRestoredManuscriptDraft(session.id, session.report.markdown);
       setDraftMarkdown(recovered.markdown);
       setBaseMarkdown(session.report.markdown);
@@ -183,10 +192,12 @@ export function useStudioDraftState({
   useEffect(() => {
     const controller = autosaveControllerRef.current;
     if (!controller) return;
+    // Guard against mid-transition renders before Effect 1 finishes switching session drafts
+    if (draftOwnerSessionIdRef.current !== session.id) return;
     if (!isDirty) {
       controller.cancel();
       clearManuscriptDraft(session.id);
-      setAutosaveStatus('idle');
+      setAutosaveStatus((prev) => (prev === 'restored' ? 'restored' : 'idle'));
       return;
     }
     setAutosaveStatus((prev) => (prev === 'restored' ? 'restored' : 'saving'));
@@ -257,7 +268,11 @@ export function useStudioDraftState({
       setPendingRemoteUpdate(null);
       clearLocalAutosave();
       setSavedToast(true);
-      setTimeout(() => setSavedToast(false), 2200);
+      if (savedToastTimerRef.current !== null) window.clearTimeout(savedToastTimerRef.current);
+      savedToastTimerRef.current = window.setTimeout(() => {
+        setSavedToast(false);
+        savedToastTimerRef.current = null;
+      }, 2200);
     } finally {
       setSaving(false);
     }
