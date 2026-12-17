@@ -446,7 +446,7 @@ export function exportReportToLaTeX(
     '\\usepackage{amsmath,amssymb}',
     '\\usepackage{booktabs}',
     '\\usepackage{graphicx}',
-    '\\usepackage{svg}',
+    ...(figureCounter > 0 ? ['\\usepackage{svg}'] : []),
     '\\usepackage{hyperref}',
     '\\usepackage{url}',
     '',
