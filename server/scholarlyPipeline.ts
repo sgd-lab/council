@@ -21,8 +21,8 @@ import { buildFallbackExtractionMatrix, DEFAULT_MATRIX_COLUMNS, normalizeExtract
 import { normalizeDoi } from '../src/council/academicGraph';
 import { getLibraryDocumentDetail } from './libraryDb';
 import { isTransientExtractionError, type ExtractionJobStatus, type ExtractionQueueStore, type PaperColumnExtractionOutput } from './extractionQueue';
+import crypto from 'node:crypto';
 import {
-  buildSharedPdfPrefixContext,
   sharedPromptPrefixCache,
   type CachedPromptPrefix,
   type PromptPrefixCache,
@@ -419,7 +419,13 @@ Rules:
 2. Keep each cell value concise (5–28 words) with exact SI/financial units, sample sizes, and timeframes wherever stated.
 3. Provide a verbatim supporting quote (<= 160 chars) copied directly from the source text whenever confidence is high or medium.
 4. Use ONLY the exact \`columnId\` values listed.`,
-        contents: `Research Topic: ${params.topic}
+        contents: activePrefix
+          ? `Source: ${resolved.header}
+Full Text / Indexed Passages:
+${resolved.body}
+
+Return JSON with extracted \`cells\` matching the requested column IDs from the shared extraction rubric.`
+          : `Research Topic: ${params.topic}
 ${params.mainThesis ? `Central Thesis: ${params.mainThesis}\n` : ''}
 Columns to Extract (${params.columns.length}):
 ${columnsSpec}
@@ -511,12 +517,29 @@ export async function extractEvidenceMatrixWithLLM(params: {
   const columns = params.columns?.length ? params.columns : [...DEFAULT_MATRIX_COLUMNS];
   const concurrency = Math.max(1, Math.min(16, params.concurrency ?? 4));
   const prefixCache = params.prefixCache ?? sharedPromptPrefixCache;
-  const sharedMatrixPrefix = buildSharedPdfPrefixContext({
-    namespace: 'matrix-pdf',
-    topic: params.topic,
-    mainThesis: params.mainThesis ?? '',
-    evidence: prioritized,
-  }).prefix;
+  const buildMatrixRubricPrefix = (cols: ExtractionMatrixColumn[]): CachedPromptPrefix => {
+    const sortedCols = [...cols].sort((a, b) => a.id.localeCompare(b.id));
+    const colLines = sortedCols
+      .map((c) => `- id="${c.id}" | Label: "${c.label}" | Extract: ${c.description}`)
+      .join('\n');
+    const content = [
+      '=== SHARED MATRIX EXTRACTION RUBRIC (CACHED PREFIX) ===',
+      `Research Topic: ${params.topic.trim()}`,
+      ...(params.mainThesis?.trim() ? [`Central Thesis: ${params.mainThesis.trim()}`] : []),
+      `Columns to Extract (${sortedCols.length}):`,
+      colLines,
+      '=== END SHARED MATRIX EXTRACTION RUBRIC ===',
+    ].join('\n');
+    const contentHash = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
+    return {
+      key: `matrix-rubric:${contentHash.slice(0, 24)}`,
+      contentHash,
+      content,
+      tokenEstimate: Math.max(1, Math.ceil(content.length / 4)),
+      ttlSeconds: 300,
+    };
+  };
+  const sharedMatrixPrefix = buildMatrixRubricPrefix(columns);
 
   if (params.queueStore) {
     const jobId =
