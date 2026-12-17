@@ -603,6 +603,7 @@ export class CouncilClient {
       thinkingLevel?: ThinkingLevelOption;
       providerMode?: ProviderRoutingMode;
       researchMode?: ResearchMode;
+      chatMode?: 'auto' | 'chat' | 'edit_report' | 'research';
     },
   ): Promise<CouncilSession> {
     return this.request(
@@ -622,6 +623,7 @@ export class CouncilClient {
       thinkingLevel?: ThinkingLevelOption;
       providerMode?: ProviderRoutingMode;
       researchMode?: ResearchMode;
+      chatMode?: 'auto' | 'chat' | 'edit_report' | 'research';
     },
   ): Promise<CouncilSession> {
     return this.request(
@@ -660,7 +662,7 @@ export class CouncilClient {
 
   getPublicationExportUrl(
     councilId: string,
-    kind: 'docx' | 'typst' | 'tex' | 'md' | 'bib' | 'ris' | 'csl-json' | 'proof-html' | 'proof-json',
+    kind: 'docx' | 'typst' | 'tex' | 'md' | 'bib' | 'ris' | 'csl-json' | 'proof-html' | 'proof-json' | 'councilpack',
     style: CslStyleId = 'apa',
   ): string {
     const id = encodeURIComponent(councilId);
@@ -678,6 +680,8 @@ export class CouncilClient {
         return `${this.base}/api/councils/${id}/export/proof-bundle?format=html&style=${s}`;
       case 'proof-json':
         return `${this.base}/api/councils/${id}/export/proof-bundle?format=json&style=${s}`;
+      case 'councilpack':
+        return `${this.base}/api/councils/${id}/export/councilpack?download=1`;
       case 'tex':
       case 'md':
       case 'bib':
@@ -1070,7 +1074,7 @@ export class CouncilClient {
     onError?: () => void,
     onOpen?: () => void,
   ): () => void {
-    const es = new EventSource(`${this.base}/api/councils/${encodeURIComponent(councilId)}/stream`);
+    const es = new EventSource(`${this.base}/api/councils/${encodeURIComponent(councilId)}/stream?legacy=1`);
     const handleState = (evt: Event) => {
       try {
         const parsed = JSON.parse((evt as MessageEvent).data) as CouncilSession;

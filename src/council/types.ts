@@ -498,6 +498,7 @@ export interface ChatMessage {
   model?: string;
   thinkingLevel?: ThinkingLevelOption;
   researchMode?: ResearchMode;
+  chatMode?: 'auto' | 'chat' | 'edit_report' | 'research';
   thinkingSummary?: string;
   topicPlan?: {
     mainThesis: string;
