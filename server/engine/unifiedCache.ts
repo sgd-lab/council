@@ -204,6 +204,7 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
   private l1BytesUsed = 0;
   private l2DiskBytes = 0;
   private diskHydrated = false;
+  private generation = 0;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
 
   private hits = 0;
@@ -543,6 +544,7 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
   }
 
   clear(): void {
+    this.generation += 1;
     if (this.flushTimer) {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
@@ -553,8 +555,18 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
     this.l2DiskBytes = 0;
     this.diskHydrated = true;
 
+    const clearErr = createCacheAbortError('Cache cleared.');
     for (const slot of this.inFlight.values()) {
-      slot.upstreamController.abort(createCacheAbortError('Cache cleared.'));
+      slot.upstreamController.abort(clearErr);
+      for (const waiter of Array.from(slot.waiters)) {
+        if (waiter.settled) continue;
+        waiter.settled = true;
+        if (waiter.signal && waiter.onAbort) {
+          waiter.signal.removeEventListener('abort', waiter.onAbort);
+        }
+        slot.waiters.delete(waiter);
+        waiter.reject(clearErr);
+      }
     }
     this.inFlight.clear();
 
@@ -588,6 +600,7 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
     registerInFlight: boolean,
     backgroundOnly: boolean,
   ): InFlightSlot<T> {
+    const slotGeneration = this.generation;
     const upstreamController = new AbortController();
     const slot: InFlightSlot<T> = {
       upstreamController,
@@ -604,7 +617,9 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
       .then(
         (value) => {
           const isNegative = options.isNegativeValue ? options.isNegativeValue(value) : false;
-          const shouldStore = options.shouldCache ? options.shouldCache(value) : true;
+          const shouldStore =
+            slotGeneration === this.generation &&
+            (options.shouldCache ? options.shouldCache(value) : true);
           if (shouldStore) {
             this.set(key, value, {
               ttlMs: options.ttlMs,

@@ -182,6 +182,8 @@ export function createLlmResponseCache(
     maxEntries: options?.maxEntries ?? 600,
     maxBytes: options?.maxBytes ?? 32 * 1024 * 1024,
     defaultTtlMs: options?.defaultTtlMs ?? LLM_CACHE_TTL_MS.default,
+    defaultSwrMs: options?.defaultSwrMs,
+    negativeTtlMs: options?.negativeTtlMs,
     persistToDisk: options?.persistToDisk ?? true,
     diskDir: options?.diskDir,
     maxDiskEntries: options?.maxDiskEntries ?? 2400,
