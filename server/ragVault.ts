@@ -745,10 +745,8 @@ export function packLibrarySearchHits(params: {
       dropRedundant: params.dropRedundant ?? true,
       redundancyThreshold: params.redundancyThreshold,
     });
-    const citationMap = new Map<string, LibrarySearchHit>();
     const keyedCandidates: HitCandidate[] = mmr.selected.map((sel, idx) => {
       const key = `C${idx + 1}`;
-      citationMap.set(key, sel.candidate._hit);
       return {
         ...sel.candidate,
         evidenceId: key,
@@ -769,10 +767,15 @@ export function packLibrarySearchHits(params: {
       dropRedundant: false,
     });
 
-    const selectedHits = packed.selectedChunks.map((sel, idx) => ({
-      ...sel.candidate._hit,
-      rrfRank: idx + 1,
-    }));
+    const citationMap = new Map<string, LibrarySearchHit>();
+    const selectedHits = packed.selectedChunks.map((sel, idx) => {
+      const key = sel.candidate.evidenceId || `C${idx + 1}`;
+      citationMap.set(key, sel.candidate._hit);
+      return {
+        ...sel.candidate._hit,
+        rrfRank: idx + 1,
+      };
+    });
 
     return {
       hits: selectedHits,
@@ -802,15 +805,20 @@ export function packLibrarySearchHits(params: {
     redundancyThreshold: params.redundancyThreshold,
   });
   const citationMap = new Map<string, LibrarySearchHit>();
+  const formattedBlocks: string[] = [];
   const selectedHits = mmr.selected.map((sel, idx) => {
     const key = `C${idx + 1}`;
-    citationMap.set(key, sel.candidate._hit);
+    const hit = sel.candidate._hit;
+    citationMap.set(key, hit);
+    formattedBlocks.push(
+      `[${key} | p.${hit.pageNumber} | ${hit.docTitle.slice(0, 32)} · ${hit.sectionHeading}]\n${hit.text}`,
+    );
     return {
-      ...sel.candidate._hit,
+      ...hit,
       rrfRank: idx + 1,
     };
   });
-  const formattedContext = mmr.selected.map((s) => s.enrichedText).join('\n\n');
+  const formattedContext = formattedBlocks.join('\n\n');
   const estimatedTokensUsed = Math.max(0, Math.ceil(formattedContext.length / 4));
 
   return {
@@ -848,6 +856,7 @@ export async function searchLibraryChunks(params: {
   mmrLambda?: number;
   dropRedundant?: boolean;
   redundancyThreshold?: number;
+  skipPacking?: boolean;
 }): Promise<{
   query: string;
   usedVectorSearch: boolean;
@@ -882,12 +891,12 @@ export async function searchLibraryChunks(params: {
     minScore: params.minScore,
   });
 
-  if (result.hits.length <= 1) {
+  if (params.skipPacking || result.hits.length <= 1) {
     return {
       query,
       usedVectorSearch: result.usedVectorSearch,
       totalIndexedChunks: result.totalIndexedChunks,
-      hits: result.hits.slice(0, requestedTopK),
+      hits: params.skipPacking ? result.hits : result.hits.slice(0, requestedTopK),
     };
   }
 
@@ -945,6 +954,7 @@ export async function askLibraryQuestion(params: {
     scopedDocIds: params.scopedDocIds,
     councilId: params.scopedDocIds && params.scopedDocIds.length > 0 ? undefined : params.councilId,
     minScore: 0.02,
+    skipPacking: true,
   });
 
   if (searchRes.totalIndexedChunks === 0) {
