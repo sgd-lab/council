@@ -460,23 +460,6 @@ export async function callGeminiWithThinkingFallback(
   });
   const ttlMs = resolveLlmCacheTtlMs(params.stage);
 
-  // Fast-path exact response hit BEFORE acquiring rate-limiter or circuit-breaker slots
-  const existing = cache.getWithMeta(cacheKey);
-  if (existing.hit && !existing.stale && existing.value && isCacheableLlmResponse(existing.value)) {
-    const entry = existing.value;
-    recordActiveCacheSaving({
-      model: entry.usedModel || params.model,
-      kind: 'exact_response',
-      savedPromptTokens: entry.usage?.promptTokens ?? entry.promptTokensEstimate,
-      savedCompletionTokens: entry.usage?.completionTokens ?? entry.completionTokensEstimate,
-    });
-    return cachedEntryToModelResult(entry, params.model, {
-      durationMs: 0,
-      cacheHit: true,
-      cacheSource: existing.tier ?? 'L1',
-    });
-  }
-
   const startedAt = Date.now();
   const promptChars =
     (params.cachedPrefix?.content?.trim().length ?? 0) +
