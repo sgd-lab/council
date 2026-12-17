@@ -711,17 +711,26 @@ export async function runHybridClaimVerification(
   const llmChecks: GranularCitationCheck[] = [];
 
   if (escalated.length > 0) {
-    const prefixCache = params.prefixCache ?? sharedPromptPrefixCache;
-    const sharedPrefixBuild = buildSharedPdfPrefixContext({
-      namespace: 'nli-pdf',
-      topic: params.topic ?? 'Scientific Claim NLI Verification',
-      mainThesis: params.mainThesis ?? '',
-      evidence: Array.from(params.evidenceById.values()),
-    });
     const batchSize = Math.max(4, Math.min(20, params.maxClaimsPerBatch ?? 10));
     const batches: EscalatedClaimItem[][] = [];
     for (let i = 0; i < escalated.length; i += batchSize) {
       batches.push(escalated.slice(i, i + batchSize));
+    }
+    const prefixCache = params.prefixCache ?? sharedPromptPrefixCache;
+    let sharedPrefixBuild: ReturnType<typeof buildSharedPdfPrefixContext> | null = null;
+    if (batches.length > 1) {
+      const citedIds = new Set(escalated.map((item) => item.claim.evidenceId.toLowerCase()));
+      const citedEvidence = Array.from(citedIds)
+        .map((id) => params.evidenceById.get(id))
+        .filter((ev): ev is EvidenceRecord => Boolean(ev));
+      if (citedEvidence.length > 0) {
+        sharedPrefixBuild = buildSharedPdfPrefixContext({
+          namespace: 'nli-pdf',
+          topic: params.topic ?? 'Scientific Claim NLI Verification',
+          mainThesis: params.mainThesis ?? '',
+          evidence: citedEvidence,
+        });
+      }
     }
 
     let batchCursor = 0;
@@ -759,14 +768,16 @@ export async function runHybridClaimVerification(
         .join('\n\n');
 
       try {
-        const accessedPrefix = prefixCache.access(sharedPrefixBuild.prefix);
+        const accessedPrefix = sharedPrefixBuild
+          ? prefixCache.access(sharedPrefixBuild.prefix).prefix
+          : undefined;
         const res = await params.callModel({
           model: params.model,
           thinkingLevel: 'LOW',
           maxOutputTokens: 3200,
           signal: params.signal,
           stage: 'nli_verification',
-          cachedPrefix: accessedPrefix.prefix,
+          ...(accessedPrefix ? { cachedPrefix: accessedPrefix } : {}),
           systemInstruction: `You are a strict scientific NLI (Natural Language Inference) claim-entailment auditor.
 For EVERY numbered (claim, cited evidence) pair, judge whether the provided full-text chunks and tables entail the claim.
 Verdicts (MUST be one of these exact strings):
