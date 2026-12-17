@@ -19,6 +19,7 @@ import { COUNCIL_MOTION } from '../design/motion';
 import { EvidenceCitationExtension, EvidenceRegistryContext } from './EvidenceCitationExtension';
 import { CouncilFigureExtension, CouncilVisualExtension } from './ReportVisualExtensions';
 import { ReportBlockMath, ReportCalloutBlockquote, ReportInlineMath } from './ReportMathExtension';
+import { ReportHeadingExtension } from './ReportHeadingExtension';
 import { InlineDiffBanner, type InlineDiffProposal } from './InlineDiffBanner';
 
 export type ReportExcerptActionMode = 'ask' | 'explain' | 'verify' | 'simplify' | 'challenge';
@@ -297,12 +298,13 @@ export const RichReportEditor = memo(function RichReportEditor({
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
-        heading: { levels: [1, 2, 3, 4, 5, 6] },
+        heading: false,
         blockquote: false,
         code: { HTMLAttributes: { spellcheck: 'false' } },
         codeBlock: { HTMLAttributes: { spellcheck: 'false' } },
         link: { openOnClick: false, HTMLAttributes: { rel: 'noopener noreferrer', target: '_blank' } },
       }),
+      ReportHeadingExtension.configure({ levels: [1, 2, 3, 4, 5, 6] }),
       ReportCalloutBlockquote,
       ReportBlockMath,
       ReportInlineMath,
