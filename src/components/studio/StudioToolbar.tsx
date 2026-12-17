@@ -56,6 +56,7 @@ interface StudioToolbarProps {
   onChangeCslStyle: (style: CslStyleId) => void;
   exportingFormat: string | null;
   onExportFormat: (kind: ExportFormatKind, filename: string) => void;
+  onPrintPdf?: () => void;
   showMoreMenu: boolean;
   onToggleMoreMenu: () => void;
   onCloseMoreMenu: () => void;
@@ -120,6 +121,7 @@ export function StudioToolbar({
   onChangeCslStyle,
   exportingFormat,
   onExportFormat,
+  onPrintPdf,
   showMoreMenu,
   onToggleMoreMenu,
   onCloseMoreMenu,
@@ -321,6 +323,7 @@ export function StudioToolbar({
           referencesCount={referencesCount}
           exportingFormat={exportingFormat}
           onExportFormat={onExportFormat}
+          onPrintPdf={onPrintPdf}
         />
 
         <StudioMoreMenu

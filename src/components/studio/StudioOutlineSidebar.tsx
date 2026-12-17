@@ -1,67 +1,431 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
+import {
+  BookOpen,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  ListTree,
+  Search,
+  X,
+} from 'lucide-react';
+import type { TocNode } from '../../council/reportToc';
 import { COUNCIL_MOTION } from '../../design/motion';
-
-export interface OutlineHeadingItem {
-  id: string;
-  level: number;
-  text: string;
-}
 
 interface StudioOutlineSidebarProps {
   visible: boolean;
-  headings: OutlineHeadingItem[];
-  activeHeadingText: string | null;
-  onJumpToHeading: (headingText: string) => void;
+  isOverlayMode?: boolean;
+  tree: TocNode[];
+  flatNodes: TocNode[];
+  activeHeadingId: string | null;
+  readProgress: number;
+  wordCount: number;
+  readMinutes: number;
+  onJumpToNode: (node: TocNode) => void;
+  onClose: () => void;
+}
+
+function collectAncestorIds(flatNodes: TocNode[], activeId: string | null): Set<string> {
+  const result = new Set<string>();
+  if (!activeId) return result;
+  const byId = new Map(flatNodes.map((n) => [n.id, n]));
+  let curr = byId.get(activeId);
+  while (curr?.parentId) {
+    result.add(curr.parentId);
+    curr = byId.get(curr.parentId);
+  }
+  return result;
+}
+
+function filterTocTree(nodes: TocNode[], query: string): TocNode[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return nodes;
+  const filtered: TocNode[] = [];
+  for (const node of nodes) {
+    const matchingChildren = filterTocTree(node.children, q);
+    const selfMatches = node.text.toLowerCase().includes(q);
+    if (selfMatches || matchingChildren.length > 0) {
+      filtered.push({
+        ...node,
+        children: selfMatches ? node.children : matchingChildren,
+      });
+    }
+  }
+  return filtered;
+}
+
+function formatCompactWords(words: number): string {
+  if (words <= 0) return '';
+  if (words >= 1000) return `${(words / 1000).toFixed(1)}k`;
+  return `${words}w`;
 }
 
 export function StudioOutlineSidebar({
   visible,
-  headings,
-  activeHeadingText,
-  onJumpToHeading,
+  isOverlayMode = false,
+  tree,
+  flatNodes,
+  activeHeadingId,
+  readProgress,
+  wordCount,
+  readMinutes,
+  onJumpToNode,
+  onClose,
 }: StudioOutlineSidebarProps) {
+  const [filterQuery, setFilterQuery] = useState('');
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
+  const activeItemRef = useRef<HTMLButtonElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const activeAncestors = useMemo(
+    () => collectAncestorIds(flatNodes, activeHeadingId),
+    [flatNodes, activeHeadingId],
+  );
+
+  // Auto-expand ancestor branches when scroll-spy enters a nested subtopic
+  useEffect(() => {
+    if (activeAncestors.size === 0) return;
+    setCollapsedIds((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const id of activeAncestors) {
+        if (next.has(id)) {
+          next.delete(id);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [activeAncestors]);
+
+  // Keep active TOC entry softly scrolled into view inside the sidebar
+  useEffect(() => {
+    if (!visible || !activeHeadingId) return;
+    activeItemRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [visible, activeHeadingId]);
+
+  const displayedTree = useMemo(() => filterTocTree(tree, filterQuery), [tree, filterQuery]);
+
+  const expandableIds = useMemo(
+    () => flatNodes.filter((n) => n.children.length > 0).map((n) => n.id),
+    [flatNodes],
+  );
+  const allCollapsed =
+    expandableIds.length > 0 && expandableIds.every((id) => collapsedIds.has(id));
+
+  const toggleCollapseNode = (id: string) => {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleToggleAllBranches = () => {
+    if (allCollapsed) {
+      setCollapsedIds(new Set());
+    } else {
+      setCollapsedIds(new Set(expandableIds));
+    }
+  };
+
+  const clampedProgress = Math.round(Math.min(100, Math.max(0, readProgress)));
+
+  const renderNode = (node: TocNode, depth: number) => {
+    const isActive = activeHeadingId === node.id;
+    const isAncestor = activeAncestors.has(node.id);
+    const hasChildren = node.children.length > 0;
+    const isExpanded = filterQuery.trim().length > 0 || !collapsedIds.has(node.id);
+    const wordsLabel = formatCompactWords(node.wordCount);
+
+    const indentPx = Math.min(depth, 3) * 12;
+    const levelTextClass = node.isReferences
+      ? 'text-[11.5px] font-medium'
+      : node.level === 1
+        ? 'text-[12.5px] font-semibold tracking-[-0.01em]'
+        : node.level === 2
+          ? 'text-[12px] font-medium'
+          : node.level === 3
+            ? 'text-[11.5px] font-normal'
+            : 'text-[11px] font-normal text-ink-muted';
+
+    return (
+      <div key={node.id} className="relative">
+        <div
+          className="group relative flex items-center"
+          style={{ paddingLeft: `${indentPx}px` }}
+        >
+          {depth > 0 && (
+            <span
+              aria-hidden="true"
+              className="absolute top-0 bottom-0 w-px bg-hairline"
+              style={{ left: `${Math.max(4, indentPx - 6)}px` }}
+            />
+          )}
+
+          {hasChildren ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleCollapseNode(node.id);
+              }}
+              aria-label={isExpanded ? `Collapse ${node.text}` : `Expand ${node.text}`}
+              aria-expanded={isExpanded}
+              className="w-5 h-5 -ml-0.5 mr-0.5 shrink-0 inline-flex items-center justify-center rounded text-ink-faint hover:text-ink hover:bg-recessed transition-colors"
+            >
+              {isExpanded ? (
+                <ChevronDown className="w-3 h-3" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="w-3 h-3" aria-hidden="true" />
+              )}
+            </button>
+          ) : (
+            <span className="w-4 shrink-0" aria-hidden="true" />
+          )}
+
+          <button
+            ref={isActive ? activeItemRef : undefined}
+            type="button"
+            data-testid={`toc-item-${node.id}`}
+            aria-current={isActive ? 'location' : undefined}
+            onClick={() => {
+              onJumpToNode(node);
+              if (isOverlayMode) onClose();
+            }}
+            className={`relative flex-1 min-w-0 text-left px-2 py-1.5 rounded-lg transition-colors flex items-center justify-between gap-1.5 ${
+              isActive
+                ? 'bg-accent-tint text-accent'
+                : isAncestor
+                  ? 'text-ink hover:bg-recessed'
+                  : 'text-ink-secondary hover:text-ink hover:bg-recessed'
+            }`}
+          >
+            {isActive && (
+              <motion.span
+                layoutId="toc-vernier-tick"
+                transition={COUNCIL_MOTION.springSnappy}
+                aria-hidden="true"
+                className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-accent"
+              />
+            )}
+
+            <span className={`truncate leading-snug inline-flex items-center gap-1.5 min-w-0 ${levelTextClass}`}>
+              {node.isReferences && (
+                <BookOpen className="w-3 h-3 shrink-0 opacity-75" aria-hidden="true" />
+              )}
+              <span className="truncate">{node.text}</span>
+            </span>
+
+            {(wordsLabel || node.citationCount > 0) && (
+              <span className="shrink-0 inline-flex items-center gap-1 text-[10px] font-mono tabular-nums text-ink-faint group-hover:text-ink-muted">
+                {node.citationCount > 0 && (
+                  <span
+                    title={
+                      node.verifiedCount > 0
+                        ? `${node.citationCount} sources (${node.verifiedCount} verified)`
+                        : `${node.citationCount} sources`
+                    }
+                    className={`px-1 py-px rounded border ${
+                      node.verifiedCount > 0
+                        ? 'border-signal-done/30 text-signal-done bg-signal-done/5'
+                        : 'border-hairline bg-desk text-ink-muted'
+                    }`}
+                  >
+                    {node.citationCount}
+                  </span>
+                )}
+                {wordsLabel && !node.isReferences && (
+                  <span className="hidden xl:inline">{wordsLabel}</span>
+                )}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {hasChildren && isExpanded && (
+          <div className="mt-0.5 space-y-0.5">
+            {node.children.map((child) => renderNode(child, depth + 1))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const panelBody = (
+    <div className="h-full flex flex-col bg-paper select-none">
+      {/* Header + Progress Gauge */}
+      <div className="shrink-0 px-3.5 pt-3.5 pb-2.5 border-b border-hairline space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <ListTree className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
+            <span className="font-editorial text-[13px] font-semibold text-ink tracking-[-0.01em] truncate">
+              Contents
+            </span>
+            <span className="text-[10.5px] font-mono tabular-nums text-ink-faint">
+              ({flatNodes.length})
+            </span>
+          </div>
+
+          <div className="flex items-center gap-0.5 shrink-0">
+            {expandableIds.length > 0 && (
+              <button
+                type="button"
+                onClick={handleToggleAllBranches}
+                title={allCollapsed ? 'Expand all subtopics' : 'Collapse all subtopics'}
+                aria-label={allCollapsed ? 'Expand all subtopics' : 'Collapse all subtopics'}
+                className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-recessed transition-colors"
+              >
+                {allCollapsed ? (
+                  <ChevronsUpDown className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronsDownUp className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              title="Hide Table of Contents"
+              aria-label="Hide Table of Contents"
+              className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-recessed transition-colors"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        {/* Reading Progress Vernier Gauge */}
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-[10.5px] font-mono tabular-nums text-ink-muted">
+            <span>{clampedProgress}% read</span>
+            <span>
+              {wordCount.toLocaleString()}w · {readMinutes}m
+            </span>
+          </div>
+          <div className="h-1 w-full rounded-full bg-recessed overflow-hidden">
+            <div
+              className="h-full rounded-full bg-accent transition-[width] duration-150"
+              style={{ width: `${clampedProgress}%` }}
+            />
+          </div>
+        </div>
+
+        {/* Section Filter */}
+        {flatNodes.length >= 4 && (
+          <div className="relative">
+            <Search
+              className="w-3 h-3 text-ink-faint absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={filterQuery}
+              onChange={(e) => setFilterQuery(e.target.value)}
+              placeholder="Filter topics…"
+              aria-label="Filter table of contents topics"
+              data-search-input="true"
+              data-testid="toc-filter-input"
+              className="w-full pl-7 pr-6 py-1 rounded-lg bg-desk border border-hairline text-[11.5px] text-ink placeholder:text-ink-faint focus:outline-none focus:border-accent transition-colors"
+            />
+            {filterQuery && (
+              <button
+                type="button"
+                onClick={() => setFilterQuery('')}
+                aria-label="Clear topic filter"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-ink-faint hover:text-ink"
+              >
+                <X className="w-3 h-3" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Hierarchical Topic Tree */}
+      <nav
+        aria-label="Table of contents"
+        data-testid="report-toc-nav"
+        className="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-0.5"
+      >
+        {displayedTree.length === 0 ? (
+          <div className="px-2.5 py-6 text-center text-[11.5px] text-ink-muted">
+            No sections match &ldquo;{filterQuery}&rdquo;
+          </div>
+        ) : (
+          displayedTree.map((node) => renderNode(node, 0))
+        )}
+      </nav>
+    </div>
+  );
+
   return (
     <AnimatePresence>
-      {visible && headings.length > 0 && (
-        <motion.aside
-          initial={{ opacity: 0, x: -16 }}
-          animate={{ opacity: 1, x: 0 }}
-          exit={{ opacity: 0, x: -16 }}
-          transition={COUNCIL_MOTION.springDrawer}
-          aria-label="Document outline"
-          className="print-hide w-56 shrink-0 border-r border-hairline bg-paper overflow-y-auto px-3 py-5 hidden md:block"
-        >
-          <div className="text-[11px] font-medium text-ink-muted px-2.5 mb-2.5">
-            Contents
+      {visible && flatNodes.length > 0 && (
+        isOverlayMode ? (
+          <div className="print-hide fixed inset-0 z-40 flex">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={onClose}
+              className="absolute inset-0 bg-ink/20 backdrop-blur-[1px]"
+              aria-hidden="true"
+            />
+            <motion.aside
+              initial={{ opacity: 0, x: -24 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -24 }}
+              transition={COUNCIL_MOTION.springDrawer}
+              aria-label="Document table of contents"
+              data-testid="report-toc-drawer"
+              className="relative z-10 w-72 max-w-[82vw] h-full border-r border-hairline shadow-xl overflow-hidden"
+            >
+              {panelBody}
+            </motion.aside>
           </div>
-          <nav className="space-y-0.5">
-            {headings.map((h) => {
-              const isActive =
-                activeHeadingText !== null &&
-                activeHeadingText.toLowerCase() === h.text.trim().toLowerCase();
-              return (
-                <button
-                  key={h.id}
-                  type="button"
-                  onClick={() => onJumpToHeading(h.text)}
-                  className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[12px] transition-colors truncate ${
-                    isActive
-                      ? 'bg-accent-tint text-accent font-medium'
-                      : 'text-ink-secondary hover:text-ink hover:bg-recessed'
-                  } ${
-                    h.level === 1
-                      ? 'font-semibold'
-                      : h.level === 3
-                        ? 'pl-5 text-[11.5px]'
-                        : 'pl-3'
-                  }`}
-                >
-                  {h.text}
-                </button>
-              );
-            })}
-          </nav>
-        </motion.aside>
+        ) : (
+          <>
+            {/* Desktop docked rail */}
+            <motion.aside
+              initial={{ opacity: 0, x: -16 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -16 }}
+              transition={COUNCIL_MOTION.springDrawer}
+              aria-label="Document table of contents"
+              data-testid="report-toc-sidebar"
+              className="print-hide hidden md:block w-64 shrink-0 border-r border-hairline overflow-hidden"
+            >
+              {panelBody}
+            </motion.aside>
+
+            {/* Mobile/narrow slide-over drawer */}
+            <div className="print-hide md:hidden fixed inset-0 z-40 flex">
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                onClick={onClose}
+                className="absolute inset-0 bg-ink/20 backdrop-blur-[1px]"
+                aria-hidden="true"
+              />
+              <motion.aside
+                initial={{ opacity: 0, x: -24 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -24 }}
+                transition={COUNCIL_MOTION.springDrawer}
+                aria-label="Document table of contents"
+                data-testid="report-toc-mobile-drawer"
+                className="relative z-10 w-72 max-w-[82vw] h-full border-r border-hairline shadow-xl overflow-hidden"
+              >
+                {panelBody}
+              </motion.aside>
+            </div>
+          </>
+        )
       )}
     </AnimatePresence>
   );

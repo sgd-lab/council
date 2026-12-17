@@ -20,6 +20,7 @@ interface StudioExportMenuProps {
   referencesCount: number;
   exportingFormat: string | null;
   onExportFormat: (kind: ExportFormatKind, filename: string) => void;
+  onPrintPdf?: () => void;
 }
 
 export function StudioExportMenu({
@@ -37,6 +38,7 @@ export function StudioExportMenu({
   referencesCount,
   exportingFormat,
   onExportFormat,
+  onPrintPdf,
 }: StudioExportMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -134,6 +136,13 @@ export function StudioExportMenu({
       filename: `${sessionId}-references.csl.json`,
     },
     {
+      kind: 'councilpack' as const,
+      label: 'Council Pack Archive',
+      ext: '.councilpack.json',
+      desc: 'Full portable session, forensics & evidence bundle',
+      filename: `${sessionId}.councilpack.json`,
+    },
+    {
       kind: 'csv' as const,
       label: 'Evidence Matrix',
       ext: '.csv',
@@ -170,7 +179,7 @@ export function StudioExportMenu({
             animate={COUNCIL_MOTION.popoverSpring.animate}
             exit={COUNCIL_MOTION.popoverSpring.exit}
             transition={COUNCIL_MOTION.popoverSpring.transition}
-            className="absolute right-0 top-10 z-40 w-80 max-h-[78vh] overflow-y-auto popover-surface rounded-xl p-2 space-y-1.5"
+            className="print-hide absolute right-0 top-10 z-40 w-80 max-h-[78vh] overflow-y-auto popover-surface rounded-xl p-2 space-y-1.5"
           >
             {isDirty && (
               <div className="px-2.5 py-1.5 rounded-lg bg-desk border border-hairline text-[11px] text-ink-secondary">
@@ -184,7 +193,8 @@ export function StudioExportMenu({
                 role="menuitem"
                 onClick={() => {
                   onClose();
-                  window.print();
+                  if (onPrintPdf) onPrintPdf();
+                  else window.print();
                 }}
                 data-testid="report-print-btn"
                 className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-desk hover:bg-recessed border border-hairline text-[11.5px] font-medium text-ink transition-colors"
