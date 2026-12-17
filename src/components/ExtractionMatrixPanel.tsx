@@ -28,6 +28,7 @@ import type {
 import { buildCitationStatusMaps } from '../council/citationStatus';
 import { buildFallbackExtractionMatrix } from '../council/scholarlyExport';
 import { councilClient } from '../council/client';
+import { downloadFromUrl } from '../council/downloadHelper';
 import { COUNCIL_MOTION } from '../design/motion';
 import type { LibraryPassageFocus } from './KnowledgeVaultView';
 import { CustomSelect } from './CustomSelect';
@@ -1007,15 +1008,22 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
                   </motion.button>
                 )}
 
-                <a
-                  href={councilClient.getExportUrl(session.id, 'csv')}
-                  download={`${session.id}-matrix.csv`}
+                <button
+                  type="button"
+                  onClick={() => {
+                    void downloadFromUrl(
+                      councilClient.getExportUrl(session.id, 'csv'),
+                      `${session.id}-matrix.csv`,
+                    ).catch((err) => {
+                      console.error('CSV export failed:', err);
+                    });
+                  }}
                   data-testid="matrix-export-csv-link"
                   className="btn-subtle inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg whitespace-nowrap shrink-0"
                 >
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>.csv</span>
-                </a>
+                </button>
               </div>
             )}
           </div>
