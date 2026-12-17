@@ -1161,7 +1161,7 @@ export function startChatResearchCouncil(params: {
   pendingNextRunScopedDocIds = undefined;
   if (effectiveScopedIds?.length) sessionScopedDocIdsMap.set(session.id, effectiveScopedIds);
 
-  if (classification.intent === 'chat_qa') {
+  if (classification.intent in INTENT_HANDLERS) {
     launchChatIntentAsync(session, prompt, assistantMsg.id, selectedModel, selectedThinking, classification, params.depsOverride);
     return session;
   }
@@ -1251,7 +1251,15 @@ export function stopChatResearch(session: CouncilSession): CouncilSession {
 export function editChatMessageAndResend(
   session: CouncilSession,
   messageId: string,
-  params: { prompt: string; model?: string; thinkingLevel?: ThinkingLevelOption; providerMode?: ProviderRoutingMode; researchMode?: ResearchMode },
+  params: {
+    prompt: string;
+    model?: string;
+    thinkingLevel?: ThinkingLevelOption;
+    providerMode?: ProviderRoutingMode;
+    researchMode?: ResearchMode;
+    chatMode?: ChatRoutingMode;
+    depsOverride?: ReportUpdateDeps;
+  },
 ): CouncilSession {
   const prompt = params.prompt.trim();
   if (!prompt) throw new Error('Edited message cannot be empty.');
@@ -1262,6 +1270,15 @@ export function editChatMessageAndResend(
   const selectedModel = resolveCatalogModel(params.model, session.defaultModel);
   const selectedThinking = normalizeThinkingLevel(selectedModel, params.thinkingLevel ?? session.defaultThinkingLevel);
   const selectedMode = normalizeResearchMode(params.researchMode ?? session.chat[idx]?.researchMode ?? session.researchMode);
+  const chatMode = normalizeChatRoutingMode(params.chatMode ?? session.chat[idx]?.chatMode);
+
+  const priorHistory = session.chat.slice(0, idx).map((m) => ({ role: m.role, text: m.text }));
+  const classification = classifyChatIntent({
+    prompt,
+    hasExistingReport: session.report.markdown.trim().length > 80,
+    explicitMode: chatMode,
+    messageHistory: priorHistory,
+  });
 
   session.defaultModel = selectedModel;
   session.defaultThinkingLevel = selectedThinking;
@@ -1269,7 +1286,7 @@ export function editChatMessageAndResend(
   if (params.providerMode) session.providerPolicy = { ...session.providerPolicy, mode: params.providerMode };
 
   const isFirstTurn = idx === 0;
-  if (isFirstTurn) {
+  if (isFirstTurn && classification.intent !== 'chat_qa' && classification.intent !== 'report_edit') {
     session.researchBrief = prompt;
     session.title = deriveCleanTopicTitle(prompt);
   }
@@ -1282,16 +1299,19 @@ export function editChatMessageAndResend(
     model: selectedModel,
     thinkingLevel: selectedThinking,
     researchMode: selectedMode,
+    chatMode,
   };
   const newAssistantMsg: ChatMessage = {
     id: uid('chat'),
     role: 'assistant',
-    text: `${getResearchModeProfile(selectedMode).label} mode · Re-planning research tracks with your updated prompt...`,
+    text: getInitialStatusTextForIntent(classification, selectedMode, !isFirstTurn),
     timestamp: ts,
     model: selectedModel,
     thinkingLevel: selectedThinking,
     researchMode: selectedMode,
     stage: 'planning',
+    reportUpdated: false,
+    routingMeta: { intent: classification.intent, updatedReport: false, subAgentsUsed: 0, partsCompleted: 0 },
   };
 
   session.chat = [...session.chat.slice(0, idx), updatedUserMsg, newAssistantMsg];
@@ -1301,14 +1321,39 @@ export function editChatMessageAndResend(
   rebuildNarratorView(session);
   broadcastSession(session, { immediate: true });
 
-  launchPipelineAsync(session, prompt, newAssistantMsg.id, selectedModel, selectedThinking, selectedMode, !isFirstTurn);
+  if (classification.intent in INTENT_HANDLERS) {
+    launchChatIntentAsync(
+      session,
+      prompt,
+      newAssistantMsg.id,
+      selectedModel,
+      selectedThinking,
+      classification,
+      params.depsOverride,
+    );
+    return session;
+  }
+
+  const effectiveScopedIds = sessionScopedDocIdsMap.get(session.id);
+  launchPipelineAsync(session, prompt, newAssistantMsg.id, selectedModel, selectedThinking, selectedMode, !isFirstTurn, effectiveScopedIds, {
+    targetedResearchMode: false,
+    subAgentCount: classification.requestedSubAgentCount,
+    pinnedModel: classification.requestedPinnedModel,
+  });
   return session;
 }
 
 export function retryChatMessage(
   session: CouncilSession,
   messageId: string,
-  params?: { model?: string; thinkingLevel?: ThinkingLevelOption; providerMode?: ProviderRoutingMode; researchMode?: ResearchMode },
+  params?: {
+    model?: string;
+    thinkingLevel?: ThinkingLevelOption;
+    providerMode?: ProviderRoutingMode;
+    researchMode?: ResearchMode;
+    chatMode?: ChatRoutingMode;
+    depsOverride?: ReportUpdateDeps;
+  },
 ): CouncilSession {
   let userIdx = session.chat.findIndex((m) => m.id === messageId && m.role === 'user');
   if (userIdx === -1) {
@@ -1324,6 +1369,8 @@ export function retryChatMessage(
     thinkingLevel: params?.thinkingLevel ?? session.defaultThinkingLevel,
     providerMode: params?.providerMode ?? session.providerPolicy.mode,
     researchMode: params?.researchMode ?? userMsg.researchMode ?? session.researchMode,
+    chatMode: params?.chatMode ?? userMsg.chatMode,
+    depsOverride: params?.depsOverride,
   });
 }
 
