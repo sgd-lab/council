@@ -311,7 +311,7 @@ export function useCouncilSessionActions({
   }, [session, setSession, refreshSummaries]);
 
   const handleEditMessage = useCallback(
-    async (messageId: string, prompt: string) => {
+    async (messageId: string, prompt: string, opts?: { chatMode?: 'auto' | 'chat' | 'edit_report' | 'research' }) => {
       if (!session) return;
       const updated = await councilClient.editChatMessage(session.id, messageId, {
         prompt,
@@ -319,6 +319,7 @@ export function useCouncilSessionActions({
         thinkingLevel: selectedThinking,
         providerMode: selectedProvider,
         researchMode: selectedResearchMode,
+        chatMode: opts?.chatMode,
       });
       setSession(updated);
       await refreshSummaries();
@@ -335,13 +336,14 @@ export function useCouncilSessionActions({
   );
 
   const handleRetryMessage = useCallback(
-    async (messageId: string) => {
+    async (messageId: string, opts?: { chatMode?: 'auto' | 'chat' | 'edit_report' | 'research' }) => {
       if (!session) return;
       const updated = await councilClient.retryChatMessage(session.id, messageId, {
         model: selectedModel,
         thinkingLevel: selectedThinking,
         providerMode: selectedProvider,
         researchMode: selectedResearchMode,
+        chatMode: opts?.chatMode,
       });
       setSession(updated);
       await refreshSummaries();

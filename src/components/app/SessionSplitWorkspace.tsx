@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowUpRight, PanelLeftOpen } from 'lucide-react';
@@ -8,6 +8,7 @@ import type {
   LibraryDocument,
 } from '../../council/client';
 import type { ChatManuscriptActionPayload } from '../../council/manuscriptPatch';
+import type { ChatRoutingMode, SendChatPromptOptions } from '../chat/types';
 import type {
   CouncilMember,
   CouncilSession,
@@ -68,19 +69,21 @@ export interface SessionSplitWorkspaceProps {
   selectedThinking: ThinkingLevelOption;
   selectedProvider: ProviderRoutingMode;
   selectedResearchMode: ResearchMode;
+  selectedChatMode: ChatRoutingMode;
   chatSubmitting: boolean;
   onChangeModel: (model: string) => void;
   onChangeThinking: (level: ThinkingLevelOption) => void;
   onChangeProvider: (provider: ProviderRoutingMode) => void;
   onChangeResearchMode: (mode: ResearchMode) => void;
+  onChangeChatMode: (mode: ChatRoutingMode) => void;
   onSelectSession: (id: string) => void;
   onRenameSession: (id: string, title: string) => Promise<void>;
   onDeleteSession: (id: string) => Promise<void>;
   onStartNewChat: () => void;
-  onSendChatPrompt: (prompt: string) => Promise<void>;
+  onSendChatPrompt: (prompt: string, opts?: SendChatPromptOptions) => Promise<void>;
   onStopRun: () => Promise<void>;
-  onEditMessage: (messageId: string, prompt: string) => Promise<void>;
-  onRetryMessage: (messageId: string) => Promise<void>;
+  onEditMessage: (messageId: string, prompt: string, opts?: SendChatPromptOptions) => Promise<void>;
+  onRetryMessage: (messageId: string, opts?: SendChatPromptOptions) => Promise<void>;
   onOpenReport: () => void;
   onOpenTraceOverview: () => void;
   onOpenSubAgentChat: (agentName?: string) => void;
@@ -178,11 +181,13 @@ export function SessionSplitWorkspace({
   selectedThinking,
   selectedProvider,
   selectedResearchMode,
+  selectedChatMode,
   chatSubmitting,
   onChangeModel,
   onChangeThinking,
   onChangeProvider,
   onChangeResearchMode,
+  onChangeChatMode,
   onSelectSession,
   onRenameSession,
   onDeleteSession,
@@ -268,9 +273,12 @@ export function SessionSplitWorkspace({
     return () => window.clearTimeout(timer);
   }, []);
 
+  const [openExportMenuSignal, setOpenExportMenuSignal] = useState(0);
+
   return (
     <div
       ref={splitContainerRef}
+      data-testid="session-split-container"
       className={`flex-1 min-h-0 flex relative overflow-hidden ${
         isDraggingSplit ? 'select-none cursor-col-resize' : ''
       }`}
@@ -301,11 +309,13 @@ export function SessionSplitWorkspace({
               selectedThinking={selectedThinking}
               selectedProvider={selectedProvider}
               researchMode={selectedResearchMode}
+              chatMode={selectedChatMode}
               submitting={chatSubmitting}
               onChangeModel={onChangeModel}
               onChangeThinking={onChangeThinking}
               onChangeProvider={onChangeProvider}
               onChangeResearchMode={onChangeResearchMode}
+              onChangeChatMode={onChangeChatMode}
               onSelectSession={onSelectSession}
               onRenameSession={onRenameSession}
               onDeleteSession={onDeleteSession}
@@ -333,7 +343,10 @@ export function SessionSplitWorkspace({
               hideSessionDrawer
               onOpenImportModal={onOpenImportModal}
               onRunCitationAudit={onRunCitationAudit}
-              onExportReport={onOpenReport}
+              onExportReport={() => {
+                onOpenReport();
+                setOpenExportMenuSignal((n) => n + 1);
+              }}
               onDeleteCurrentSession={
                 session ? () => onDeleteSession(session.id) : undefined
               }
@@ -374,7 +387,7 @@ export function SessionSplitWorkspace({
 
       {studioOpen && (
         <main
-          className={`flex-1 min-w-0 h-full flex flex-col bg-desk relative ${
+          className={`flex-1 min-w-0 h-full flex flex-col bg-desk relative print:block ${
             mobileFocus === 'workspace' ? 'flex' : 'hidden lg:flex'
           }`}
           data-testid="right-workspace-pane"
@@ -513,6 +526,7 @@ export function SessionSplitWorkspace({
                       onChangeLayoutSize={onChangeLayoutSize}
                       onSaveReport={onSaveReport}
                       onSessionUpdated={setSession}
+                      openExportMenuSignal={openExportMenuSignal}
                       surfaceMode={
                         studioPanelMode === 'matrix'
                           ? 'matrix'
