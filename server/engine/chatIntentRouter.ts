@@ -81,7 +81,7 @@ const REPORT_VISUAL_DIAGRAM_RE =
   /\b(?:diagram|flowchart|flow\s+chart|architecture\s+(?:diagram|flow|graph)|causal\s+(?:graph|loop|diagram)|workflow\s+(?:diagram|chart)|pipeline\s+diagram|sequence\s+diagram|process\s+(?:flow|diagram)|reactflow|dependency\s+graph)\b/i;
 
 const REPORT_VISUAL_CHART_RE =
-  /\b(?:chart|bar\s+chart|line\s+chart|area\s+chart|scatter\s+(?:plot|chart)|pie\s+chart|donut\s+chart|heatmap|sankey|histogram|echarts|plot\s+(?:the|a|this)|graph\s+(?:of|showing|comparing))\b/i;
+  /\b(?:chart|bar\s+(?:chart|graph)|line\s+(?:chart|graph)|area\s+(?:chart|graph)|scatter\s+(?:plot|chart|graph)|pie\s+chart|donut\s+chart|heatmap|sankey|histogram|echarts|plot\b|graph\b|visual(?:ization)?\b|infographic)\b/i;
 
 const REPORT_VISUAL_MINDMAP_RE =
   /\b(?:mind[\s-]?map|markmap|taxonomy\s+(?:tree|diagram|visual)|concept\s+map|hierarchy\s+(?:tree|diagram))\b/i;
@@ -163,12 +163,28 @@ export function detectEditSubKind(prompt: string): ReportEditSubKind | undefined
 export function extractTargetSectionHint(prompt: string): string | undefined {
   const numbered = prompt.match(/\b((?:section|chapter|part)\s+\d+(?:\.\d+)?)\b/i);
   if (numbered?.[1]) return numbered[1].trim();
+  const quoted = prompt.match(/["“]([^"”]{3,80})["”]/);
+  if (quoted?.[1]) return quoted[1].trim();
+  const beforeSection = prompt.match(
+    /\b(?:in|for|to|under|on|into)\s+(?:the\s+)?([a-z0-9][a-z0-9 &:/-]{2,60}?)\s+(?:section|chapter|part|subsection)\b/i,
+  );
+  if (beforeSection?.[1]) {
+    const candidate = beforeSection[1].trim().replace(/^(?:the|this|that)\s+/i, '').trim();
+    if (candidate.length >= 3 && !/^(?:report|document|manuscript|new|next|last|first)$/i.test(candidate)) {
+      return candidate;
+    }
+  }
+  const afterSection = prompt.match(
+    /\b(?:section|chapter|part|subsection)\s+(?:on|about|titled|called|named)\s+([a-z0-9][a-z0-9 &:/-]{2,60}?)(?:[.,;!?]|\s+(?:with|and|to|showing|using|that)\b|$)/i,
+  );
+  if (afterSection?.[1]) {
+    const candidate = afterSection[1].trim();
+    if (candidate.length >= 3) return candidate;
+  }
   const named = prompt.match(
     /\b(executive\s+summary|introduction|intro|methodology|background|discussion|conclusion|limitations|recommendations|appendix|findings|results)\b/i,
   );
   if (named?.[1]) return named[1].trim();
-  const quoted = prompt.match(/["“]([^"”]{3,80})["”]/);
-  if (quoted?.[1]) return quoted[1].trim();
   return undefined;
 }
 

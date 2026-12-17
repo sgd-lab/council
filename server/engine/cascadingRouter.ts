@@ -170,7 +170,11 @@ export async function executeCascadingModelRoute(
   );
   const callModel = await resolveModelCaller(explicitCaller);
   const isJsonMode = sharedParams.responseMimeType === 'application/json';
-  const sameModel = fastModel.trim() === frontierModel.trim();
+  const effectiveFastThinking = fastThinkingLevel ?? sharedParams.thinkingLevel;
+  const effectiveFrontierThinking = frontierThinkingLevel ?? sharedParams.thinkingLevel;
+  const sameEffectiveConfig =
+    fastModel.trim() === frontierModel.trim() &&
+    effectiveFastThinking === effectiveFrontierThinking;
 
   let fastResult: ModelGenerationResult | null = null;
   let escalationReason: string | undefined;
@@ -188,7 +192,7 @@ export async function executeCascadingModelRoute(
   } catch (err) {
     if (err instanceof BudgetExceededError) throw err;
     if (params.signal?.aborted || isAbortError(err)) throw createAbortError();
-    if (sameModel) throw err;
+    if (sameEffectiveConfig) throw err;
     const msg = err instanceof Error ? err.message : String(err ?? 'fast model failed');
     escalationReason = `fast_model_error: ${msg.slice(0, 160)}`;
   }
@@ -229,7 +233,7 @@ export async function executeCascadingModelRoute(
   }
 
   // Accept fast tier if all gates passed (or if fastModel === frontierModel and we got a result)
-  if (fastResult && (!escalationReason || sameModel)) {
+  if (fastResult && (!escalationReason || sameEffectiveConfig)) {
     return {
       ...fastResult,
       tierUsed: 'fast',
