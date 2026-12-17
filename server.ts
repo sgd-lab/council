@@ -112,6 +112,7 @@ import { createClipperRouter } from './server/routes/clipperRoutes';
 import { createWordAddinRouter } from './server/routes/wordAddinRoutes';
 import { closeLibraryDb, migrateAllLegacyVaultsOnStartup } from './server/libraryDb';
 import { closeRevisionsDb } from './server/revisionsDb';
+import { closeExtractionQueueStore } from './server/extractionQueue';
 import {
   disableAirGapMode,
   enableAirGapMode,
@@ -282,13 +283,15 @@ async function startServer() {
 
   const app = express();
   app.set('etag', 'weak');
-  app.use(createCompressionMiddleware());
-  app.use(express.json({ limit: '2mb' }));
-
   const configuredToken = process.env.COUNCIL_API_TOKEN?.trim() || '';
   const isExposedHost = !isLoopbackHost(HOST);
   const enforceApiAuth = isExposedHost || Boolean(configuredToken);
   const activeApiToken = configuredToken || (isExposedHost ? crypto.randomBytes(32).toString('hex') : '');
+
+  app.use(createCompressionMiddleware());
+  // Mount Web Clipper router BEFORE global 2mb JSON limit & Bearer auth (handles its own 12mb limit, CORS preflight & X-Council-Token)
+  app.use(createClipperRouter({ apiToken: activeApiToken || undefined }));
+  app.use(express.json({ limit: '2mb' }));
 
   if (isExposedHost && !configuredToken) {
     console.warn(
@@ -1150,12 +1153,16 @@ async function startServer() {
       const researchMode = req.body?.researchMode
         ? (String(req.body.researchMode).toLowerCase() as 'fast' | 'deep')
         : undefined;
+      const chatMode = req.body?.chatMode
+        ? (String(req.body.chatMode).toLowerCase() as 'auto' | 'chat' | 'edit_report' | 'research')
+        : undefined;
       const updated = editChatMessageAndResend(session, req.params.messageId, {
         prompt,
         model,
         thinkingLevel,
         providerMode,
         researchMode,
+        chatMode,
       });
       res.json(updated);
     } catch (err) {
@@ -1180,11 +1187,15 @@ async function startServer() {
       const researchMode = req.body?.researchMode
         ? (String(req.body.researchMode).toLowerCase() as 'fast' | 'deep')
         : undefined;
+      const chatMode = req.body?.chatMode
+        ? (String(req.body.chatMode).toLowerCase() as 'auto' | 'chat' | 'edit_report' | 'research')
+        : undefined;
       const updated = retryChatMessage(session, req.params.messageId, {
         model,
         thinkingLevel,
         providerMode,
         researchMode,
+        chatMode,
       });
       res.json(updated);
     } catch (err) {
@@ -1225,18 +1236,25 @@ async function startServer() {
   });
 
   app.get('/api/councils/:id/export', (req, res) => {
-    const session = getCouncilSession(req.params.id);
-    if (!session) {
-      res.status(404).json({ error: 'Council session not found.' });
-      return;
+    try {
+      const session = getCouncilSession(req.params.id);
+      if (!session) {
+        res.status(404).json({ error: 'Council session not found.' });
+        return;
+      }
+      const rawFmt = String(req.query.format ?? 'md').toLowerCase();
+      const format: 'md' | 'bib' | 'tex' | 'csv' =
+        rawFmt === 'bib' || rawFmt === 'tex' || rawFmt === 'csv' ? rawFmt : 'md';
+      const exported = exportSessionScholarly(session, format);
+      res.setHeader('Content-Type', exported.contentType);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
+      res.send(exported.content);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to generate export.',
+      });
     }
-    const rawFmt = String(req.query.format ?? 'md').toLowerCase();
-    const format: 'md' | 'bib' | 'tex' | 'csv' =
-      rawFmt === 'bib' || rawFmt === 'tex' || rawFmt === 'csv' ? rawFmt : 'md';
-    const exported = exportSessionScholarly(session, format);
-    res.setHeader('Content-Type', exported.contentType);
-    res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
-    res.send(exported.content);
   });
 
   app.post('/api/councils/:id/matrix/extract', async (req, res) => {
@@ -1329,7 +1347,6 @@ async function startServer() {
   app.use(createPhase2Router());
   app.use(createExportRouter());
   app.use(createSyncRouter());
-  app.use(createClipperRouter({ apiToken: activeApiToken || undefined }));
   app.use(createWordAddinRouter());
 
   const vaultUpload = multer({
@@ -1646,6 +1663,7 @@ async function startServer() {
       }
       closeLibraryDb();
       closeRevisionsDb();
+      closeExtractionQueueStore();
     } catch (err) {
       console.error('Error flushing pending workspace saves:', err);
     }
