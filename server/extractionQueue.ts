@@ -708,6 +708,10 @@ export class ExtractionQueueStore {
       columns: cols,
     }));
 
+    if (this.activeAbortControllers.has(options.jobId)) {
+      return this.getJobStatus(options.jobId)!;
+    }
+
     const controller = new AbortController();
     this.activeAbortControllers.set(options.jobId, controller);
 

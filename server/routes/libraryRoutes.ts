@@ -117,6 +117,11 @@ export function createLibraryRouter(): express.Router {
         res.setHeader('Content-Length', String(fileInfo.sizeBytes));
       }
       const stream = fs.createReadStream(fileInfo.filePath);
+      res.on('close', () => {
+        if (!res.writableEnded) {
+          stream.destroy();
+        }
+      });
       stream.on('error', () => {
         if (!res.headersSent) {
           res.status(500).json({ error: 'Failed to stream library file.' });
