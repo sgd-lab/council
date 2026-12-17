@@ -14,6 +14,7 @@ import {
   sanitizeReportMarkdown,
 } from '../../src/council/outputSanitizer';
 import { buildVisualPlannerPrompt } from '../../src/features/visuals/plannerPrompt';
+import { repairAndNormalizeVisualSpec } from '../../src/council/visualIntelligence';
 import {
   getSameProviderChatFallbackModels,
   isKnownNonChatModelId,
@@ -189,7 +190,72 @@ function findMatchingSectionIndex(
   );
   if (partialIdx >= 0) return partialIdx;
 
+  // Also check H3 subheadings inside each H2 section
+  const subIdx = sections.findIndex((s) =>
+    s.body
+      .split('\n')
+      .some((line) => /^###\s+/.test(line) && line.replace(/^###\s+/, '').toLowerCase().includes(hint)),
+  );
+  if (subIdx >= 0) return subIdx;
+
   return -1;
+}
+
+const SECTION_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'this', 'that', 'from', 'into', 'about', 'section', 'chapter',
+  'part', 'report', 'edit', 'update', 'add', 'insert', 'create', 'make', 'generate', 'chart',
+  'graph', 'visual', 'visualization', 'diagram', 'table', 'figure', 'image', 'please', 'more',
+]);
+
+function tokenizeHeadingText(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !SECTION_STOPWORDS.has(w));
+}
+
+function findSectionIndexFromPrompt(
+  sections: ParsedMarkdownSection[],
+  prompt: string,
+): number {
+  if (sections.length === 0) return -1;
+  const promptLower = prompt.toLowerCase();
+  const promptTokens = new Set(tokenizeHeadingText(prompt));
+  if (promptTokens.size === 0) return -1;
+
+  let bestIdx = -1;
+  let bestScore = 0;
+
+  for (let i = 0; i < sections.length; i += 1) {
+    const sec = sections[i];
+    const cleanHeading = sec.headingText.replace(/^\d+[.):\s-]+/, '').trim();
+    if (cleanHeading.length >= 4 && promptLower.includes(cleanHeading.toLowerCase())) {
+      return i;
+    }
+    const headingTokens = tokenizeHeadingText(cleanHeading);
+    let score = 0;
+    for (const tok of headingTokens) {
+      if (promptTokens.has(tok)) score += 2;
+    }
+    // Check H3 subheadings inside this section
+    for (const line of sec.body.split('\n')) {
+      if (/^###\s+/.test(line)) {
+        const subClean = line.replace(/^###\s+/, '').trim();
+        if (subClean.length >= 4 && promptLower.includes(subClean.toLowerCase())) {
+          return i;
+        }
+        for (const tok of tokenizeHeadingText(subClean)) {
+          if (promptTokens.has(tok)) score += 1.5;
+        }
+      }
+    }
+    if (score > bestScore && score >= 2) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
 }
 
 function findReferencesSectionIndex(sections: ParsedMarkdownSection[]): number {
@@ -347,45 +413,31 @@ export function validateAndNormalizeVisualBlock(
   rawOutput: string,
   editSubKind?: ReportEditSubKind,
   evidenceIds: string[] = [],
+  provenanceContext?: { evidence?: EvidenceRecord[]; matrix?: CouncilSession['extractionMatrix'] },
 ): ValidatedVisualResult {
   const trimmed = rawOutput.trim();
+  const validIdSet = new Set(evidenceIds);
+
+  const tryRepairVisualJson = (rawJson: string): ValidatedVisualResult | null => {
+    const repaired = repairAndNormalizeVisualSpec(rawJson, validIdSet, provenanceContext);
+    if (repaired.spec) {
+      const specObj = repaired.spec as Record<string, unknown>;
+      if ((!Array.isArray(specObj.sourceIds) || specObj.sourceIds.length === 0) && evidenceIds.length > 0) {
+        specObj.sourceIds = evidenceIds.slice(0, 4);
+      }
+      return {
+        block: `\`\`\`council-visual\n${JSON.stringify(specObj, null, 2)}\n\`\`\``,
+        visualKind: repaired.spec.kind,
+        valid: true,
+      };
+    }
+    return null;
+  };
 
   const visualFence = trimmed.match(/```council-visual\s*\n([\s\S]*?)```/i);
   if (visualFence?.[1]) {
-    const parsed = tryParseJsonObject(visualFence[1].trim());
-    if (parsed) {
-      const kind = String(parsed.kind ?? '').toLowerCase();
-      if (kind === 'echarts' && parsed.option && typeof parsed.option === 'object') {
-        if (!Array.isArray(parsed.sourceIds) && evidenceIds.length > 0) {
-          parsed.sourceIds = evidenceIds.slice(0, 4);
-        }
-        return {
-          block: `\`\`\`council-visual\n${JSON.stringify(parsed, null, 2)}\n\`\`\``,
-          visualKind: 'echarts',
-          valid: true,
-        };
-      }
-      if (kind === 'reactflow' && Array.isArray(parsed.nodes) && Array.isArray(parsed.edges)) {
-        if (!Array.isArray(parsed.sourceIds) && evidenceIds.length > 0) {
-          parsed.sourceIds = evidenceIds.slice(0, 4);
-        }
-        return {
-          block: `\`\`\`council-visual\n${JSON.stringify(parsed, null, 2)}\n\`\`\``,
-          visualKind: 'reactflow',
-          valid: true,
-        };
-      }
-      if (kind === 'markmap' && typeof parsed.markdown === 'string' && parsed.markdown.trim()) {
-        if (!Array.isArray(parsed.sourceIds) && evidenceIds.length > 0) {
-          parsed.sourceIds = evidenceIds.slice(0, 4);
-        }
-        return {
-          block: `\`\`\`council-visual\n${JSON.stringify(parsed, null, 2)}\n\`\`\``,
-          visualKind: 'markmap',
-          valid: true,
-        };
-      }
-    }
+    const res = tryRepairVisualJson(visualFence[1].trim());
+    if (res) return res;
   }
 
   const figureFence = trimmed.match(/```council-figure\s*\n([\s\S]*?)```/i);
@@ -405,24 +457,8 @@ export function validateAndNormalizeVisualBlock(
   const jsonFence = trimmed.match(/```json\s*\n([\s\S]*?)```/i);
   const rawJsonCandidate = jsonFence?.[1]?.trim() ?? (trimmed.startsWith('{') && trimmed.endsWith('}') ? trimmed : '');
   if (rawJsonCandidate) {
-    const parsed = tryParseJsonObject(rawJsonCandidate);
-    if (parsed) {
-      const kind = String(parsed.kind ?? '').toLowerCase();
-      if (
-        (kind === 'echarts' && parsed.option && typeof parsed.option === 'object') ||
-        (kind === 'reactflow' && Array.isArray(parsed.nodes) && Array.isArray(parsed.edges)) ||
-        (kind === 'markmap' && typeof parsed.markdown === 'string' && parsed.markdown.trim())
-      ) {
-        if (!Array.isArray(parsed.sourceIds) && evidenceIds.length > 0) {
-          parsed.sourceIds = evidenceIds.slice(0, 4);
-        }
-        return {
-          block: `\`\`\`council-visual\n${JSON.stringify(parsed, null, 2)}\n\`\`\``,
-          visualKind: kind,
-          valid: true,
-        };
-      }
-    }
+    const res = tryRepairVisualJson(rawJsonCandidate);
+    if (res) return res;
   }
 
   const mdImage = trimmed.match(/!\[[^\]]*\]\(https?:\/\/[^\s)]+\)/);
@@ -511,7 +547,7 @@ function resolveEffectiveChatModel(model: string, session: CouncilSession): stri
 function isVisualLeakRepairPrompt(prompt: string): boolean {
   if (/council-visual/i.test(prompt)) return true;
   return (
-    /\b(?:fix|repair|render|format|broken|leaked|raw|unrendered|malformed)\b/i.test(prompt) &&
+    /\b(?:fix|repair|broken|leaked|raw|unrendered|malformed)\b/i.test(prompt) &&
     /\b(?:visual|chart|graph|diagram|echarts|reactflow|markmap|json|figure)\b/i.test(prompt)
   );
 }
@@ -642,8 +678,9 @@ export async function handleReportEdit(
   deps.broadcastSession(session, { immediate: true });
 
   if (isVisualLeakRepairPrompt(prompt)) {
-    const repairedMarkdown = sanitizeReportMarkdown(normalizeLeakedVisualBlocks(existingMarkdown));
-    if (repairedMarkdown.trim() !== existingMarkdown.trim()) {
+    const normalizedOnly = normalizeLeakedVisualBlocks(existingMarkdown);
+    const repairedMarkdown = sanitizeReportMarkdown(normalizedOnly);
+    if (normalizedOnly !== existingMarkdown && repairedMarkdown.trim() !== existingMarkdown.trim()) {
       const nextRevision = (session.report?.revision ?? 0) + 1;
       const updatedAt = nowIso();
       session.report = {
@@ -696,8 +733,12 @@ export async function handleReportEdit(
   }
 
   const parsed = parseMarkdownH2Sections(existingMarkdown);
-  const matchedIdx = findMatchingSectionIndex(parsed.sections, classification.targetSectionHint);
+  let matchedIdx = findMatchingSectionIndex(parsed.sections, classification.targetSectionHint);
+  if (matchedIdx < 0) {
+    matchedIdx = findSectionIndexFromPrompt(parsed.sections, prompt);
+  }
   const targetSection = matchedIdx >= 0 ? parsed.sections[matchedIdx] : undefined;
+  const resolvedSectionHint = targetSection?.headingText ?? classification.targetSectionHint;
   const evidenceIds = session.evidence.map((e) => e.id);
   const evidenceDigest = buildEvidenceDigest(session.evidence, 16);
 
@@ -742,7 +783,33 @@ export async function handleReportEdit(
     let appliedKindLabel = editSubKind;
 
     if (isVisualInsert) {
-      const validated = validateAndNormalizeVisualBlock(rawText, editSubKind, evidenceIds);
+      const provenanceContext = {
+        evidence: session.evidence,
+        matrix: session.extractionMatrix,
+      };
+      let validated = validateAndNormalizeVisualBlock(rawText, editSubKind, evidenceIds, provenanceContext);
+      if (!validated.valid || (editSubKind === 'chart' && validated.visualKind !== 'echarts' && validated.visualKind !== 'table')) {
+        // Single strict retry if the first model pass returned prose, mermaid, or invalid JSON
+        const retryResult = await callModel({
+          model: effectiveModel,
+          thinkingLevel,
+          systemInstruction:
+            'Output ONLY a single valid ```council-visual JSON fence (kind: "echarts" | "reactflow" | "markmap") with no prose and no mermaid.',
+          contents: `Convert this request into a valid council-visual JSON block grounded in the section data.\nREQUEST: ${prompt}\nPREVIOUS OUTPUT:\n${rawText.slice(0, 1500)}\nSECTION:\n${targetSection ? targetSection.body.slice(0, 2000) : existingMarkdown.slice(0, 2000)}`,
+          maxOutputTokens: 2048,
+          signal,
+          agentName: 'coordinator',
+          stage: 'report_edit',
+        });
+        const retryRaw = sanitizeReportMarkdown(retryResult.text.trim());
+        const retryValidated = validateAndNormalizeVisualBlock(retryRaw, editSubKind, evidenceIds, provenanceContext);
+        if (retryValidated.valid) {
+          validated = retryValidated;
+        }
+      }
+      if (!validated.valid) {
+        throw new Error('Could not generate a valid structured visual block for this section. Try specifying the exact chart type or data points.');
+      }
       blockToApply = validated.block;
       appliedKindLabel = validated.visualKind as ReportEditSubKind;
     }
@@ -755,7 +822,7 @@ export async function handleReportEdit(
 
     const surgical = applySurgicalSectionUpdate(
       existingMarkdown,
-      classification.targetSectionHint,
+      resolvedSectionHint,
       blockToApply,
       updateMode,
     );
