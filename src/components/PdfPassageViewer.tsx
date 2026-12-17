@@ -1,3 +1,4 @@
+import { sanitizeDownloadSlug, triggerBlobDownload, triggerDataUrlDownload } from '../council/downloadHelper';
 import {
   Fragment,
   useCallback,
@@ -1123,14 +1124,7 @@ export function PdfPassageViewer({
     const mime = format === 'zotero' ? 'application/json' : 'text/markdown';
     const slug = docLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || docId;
     const blob = new Blob([content], { type: `${mime};charset=utf-8` });
-    const blobUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = blobUrl;
-    a.download = `${slug}.${ext}`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+    triggerBlobDownload(blob, `${sanitizeDownloadSlug(slug, 'annotations')}.${ext}`);
   };
 
   const handleJumpToAnnotation = useCallback(
