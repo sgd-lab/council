@@ -23,7 +23,6 @@ export interface SseBufferedEvent {
   seq: number;
   eventName: 'session_snapshot' | 'session_delta';
   payloadJson: string;
-  snapshot: CouncilSession;
 }
 
 export interface SseClientEntry {
@@ -115,6 +114,32 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
   const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const pendingSessions = new Map<string, CouncilSession>();
   const activeHeartbeats = new Set<ReturnType<typeof setInterval>>();
+  const idleCleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const IDLE_RETENTION_MS = 5 * 60 * 1000;
+
+  const cancelIdleCleanup = (councilId: string): void => {
+    const timer = idleCleanupTimers.get(councilId);
+    if (timer) {
+      clearTimeout(timer);
+      idleCleanupTimers.delete(councilId);
+    }
+  };
+
+  const scheduleIdleCleanup = (councilId: string): void => {
+    cancelIdleCleanup(councilId);
+    const timer = setTimeout(() => {
+      idleCleanupTimers.delete(councilId);
+      const active = clientsByCouncil.get(councilId);
+      if (active && active.size > 0) return;
+      lastSnapshotByCouncil.delete(councilId);
+      cancelIdleCleanup(councilId);
+    historyByCouncil.delete(councilId);
+      seqByCouncil.delete(councilId);
+      pendingSessions.delete(councilId);
+    }, IDLE_RETENTION_MS);
+    timer.unref?.();
+    idleCleanupTimers.set(councilId, timer);
+  };
 
   const appendHistory = (councilId: string, entry: SseBufferedEvent): void => {
     let buffer = historyByCouncil.get(councilId);
@@ -188,7 +213,6 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
         seq: nextSeq,
         eventName: 'session_snapshot',
         payloadJson: snapshotJson,
-        snapshot: currentSnapshot,
       });
       const { delivered } = deliverToClients(
         clients,
@@ -234,7 +258,6 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
       seq: nextSeq,
       eventName: 'session_delta',
       payloadJson: deltaJson,
-      snapshot: currentSnapshot,
     });
 
     const { delivered, legacyBytes } = deliverToClients(
@@ -260,6 +283,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     res: Response,
     options?: SseRegisterOptions,
   ): (() => void) => {
+    cancelIdleCleanup(session.id);
     const legacy = Boolean(options?.legacy);
     const requestedCursor = parseLastEventId(options?.lastEventId);
     const wasInitialized = lastSnapshotByCouncil.has(session.id);
@@ -291,7 +315,6 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
         seq,
         eventName: 'session_snapshot',
         payloadJson: JSON.stringify(snapshotPacket),
-        snapshot: baseline,
       });
     }
 
@@ -309,14 +332,15 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     let writeOk = true;
     if (canReplayCursor) {
       if (requestedCursor < seq) {
-        for (const ev of history) {
-          if (ev.seq <= requestedCursor) continue;
-          const ok = legacy
-            ? writeSseFrame(res, ev.seq, 'state', JSON.stringify(ev.snapshot))
-            : writeSseFrame(res, ev.seq, ev.eventName, ev.payloadJson);
-          if (!ok) {
-            writeOk = false;
-            break;
+        if (legacy) {
+          writeOk = writeSseFrame(res, seq, 'state', JSON.stringify(baseline));
+        } else {
+          for (const ev of history) {
+            if (ev.seq <= requestedCursor) continue;
+            if (!writeSseFrame(res, ev.seq, ev.eventName, ev.payloadJson)) {
+              writeOk = false;
+              break;
+            }
           }
         }
       }
@@ -365,6 +389,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
         set?.delete(entry);
         if (set && set.size === 0) {
           clientsByCouncil.delete(session.id);
+          scheduleIdleCleanup(session.id);
         }
       },
     };
@@ -437,6 +462,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     pendingSessions.delete(councilId);
     lastSnapshotByCouncil.delete(councilId);
     seqByCouncil.delete(councilId);
+    cancelIdleCleanup(councilId);
     historyByCouncil.delete(councilId);
 
     const clients = clientsByCouncil.get(councilId);

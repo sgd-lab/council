@@ -206,6 +206,12 @@ function collectSessionWriteEntries(
     providerPolicy: session.providerPolicy,
     ...(session.modelPolicy ? { modelPolicy: session.modelPolicy } : {}),
     ...(session.lastFailedPrompt ? { lastFailedPrompt: session.lastFailedPrompt } : {}),
+    ...(typeof session.blockTier4Sources === 'boolean'
+      ? { blockTier4Sources: session.blockTier4Sources }
+      : {}),
+    ...(Array.isArray(session.customStormPersonas) && session.customStormPersonas.length > 0
+      ? { customStormPersonas: session.customStormPersonas }
+      : {}),
   };
 
   entries.push(
@@ -232,11 +238,26 @@ function collectSessionWriteEntries(
       content: JSON.stringify(session.stormRoundtable),
     });
   }
+  if (session.prismaScreening) {
+    entries.push({
+      filePath: resolveSafeChildPath(dir, 'prisma.json'),
+      content: JSON.stringify(session.prismaScreening),
+    });
+  }
 
   return { sectionsDir, entries };
 }
 
+const saveGenerationByCouncil = new Map<string, number>();
+
+function bumpSaveGeneration(councilId: string): number {
+  const next = (saveGenerationByCouncil.get(councilId) ?? 0) + 1;
+  saveGenerationByCouncil.set(councilId, next);
+  return next;
+}
+
 export function saveCouncilSession(session: CouncilSession): void {
+  bumpSaveGeneration(session.id);
   ensureRootDir();
   const { sectionsDir, entries } = collectSessionWriteEntries(session);
   ensureDirSyncCached(sectionsDir);
@@ -249,10 +270,13 @@ export function saveCouncilSession(session: CouncilSession): void {
   }
 }
 
-async function saveCouncilSessionAsync(session: CouncilSession): Promise<void> {
+async function saveCouncilSessionAsync(session: CouncilSession, expectedGen: number): Promise<void> {
+  if ((saveGenerationByCouncil.get(session.id) ?? 0) !== expectedGen) return;
   await ensureDirAsyncCached(getWorkspacesRoot());
+  if ((saveGenerationByCouncil.get(session.id) ?? 0) !== expectedGen) return;
   const { sectionsDir, entries } = collectSessionWriteEntries(session);
   await ensureDirAsyncCached(sectionsDir);
+  if ((saveGenerationByCouncil.get(session.id) ?? 0) !== expectedGen) return;
 
   const dirty: Array<{ filePath: string; content: string; hash: string }> = [];
   for (const { filePath, content } of entries) {
@@ -264,8 +288,11 @@ async function saveCouncilSessionAsync(session: CouncilSession): Promise<void> {
 
   await Promise.all(
     dirty.map(async ({ filePath, content, hash }) => {
+      if ((saveGenerationByCouncil.get(session.id) ?? 0) !== expectedGen) return;
       await atomicWriteFileAsync(filePath, content);
-      lastWrittenHash.set(filePath, hash);
+      if ((saveGenerationByCouncil.get(session.id) ?? 0) === expectedGen) {
+        lastWrittenHash.set(filePath, hash);
+      }
     }),
   );
 }
@@ -275,10 +302,11 @@ const pendingSaveSessions = new Map<string, CouncilSession>();
 const inFlightAsyncSaves = new Map<string, Promise<void>>();
 
 function dispatchAsyncSave(session: CouncilSession): Promise<void> {
+  const expectedGen = saveGenerationByCouncil.get(session.id) ?? 0;
   const prev = inFlightAsyncSaves.get(session.id) ?? Promise.resolve();
   const next = prev
     .catch(() => undefined)
-    .then(() => saveCouncilSessionAsync(session))
+    .then(() => saveCouncilSessionAsync(session, expectedGen))
     .catch((err) => {
       console.error(`Async workspace save failed for ${session.id}:`, err);
     });
@@ -460,6 +488,7 @@ export function loadCouncilSession(councilId: string): CouncilSession | null {
     const defaultModel = state.defaultModel || 'gemini-4-hydrogen';
     const extractionMatrix = readJson('matrix.json', undefined);
     const stormRoundtable = readJson('storm.json', undefined);
+    const prismaScreening = readJson('prisma.json', undefined);
 
     return {
       id: state.id,
@@ -484,6 +513,13 @@ export function loadCouncilSession(councilId: string): CouncilSession | null {
       report,
       extractionMatrix,
       stormRoundtable,
+      ...(prismaScreening ? { prismaScreening } : {}),
+      ...(typeof state.blockTier4Sources === 'boolean'
+        ? { blockTier4Sources: state.blockTier4Sources }
+        : {}),
+      ...(Array.isArray(state.customStormPersonas) && state.customStormPersonas.length > 0
+        ? { customStormPersonas: state.customStormPersonas }
+        : {}),
       view,
       prefs,
       monitor: state.monitor,
@@ -527,6 +563,7 @@ export function listCouncilSummaries(): CouncilSummary[] {
 }
 
 export function deleteCouncilWorkspace(councilId: string): boolean {
+  bumpSaveGeneration(councilId);
   cancelPendingWorkspaceSave(councilId);
   const dir = getCouncilDir(councilId);
   clearCachesForPrefix(dir);
