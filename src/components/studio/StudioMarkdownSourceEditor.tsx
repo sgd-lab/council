@@ -1,8 +1,11 @@
+import type { RefObject } from 'react';
+
 interface StudioMarkdownSourceEditorProps {
   draftMarkdown: string;
   wordCount: number;
   onChangeMarkdown: (next: string) => void;
   onSaveShortcut: () => void;
+  textareaRef?: RefObject<HTMLTextAreaElement | null>;
 }
 
 export function StudioMarkdownSourceEditor({
@@ -10,6 +13,7 @@ export function StudioMarkdownSourceEditor({
   wordCount,
   onChangeMarkdown,
   onSaveShortcut,
+  textareaRef,
 }: StudioMarkdownSourceEditorProps) {
   return (
     <div className="flex-1 min-w-0 h-full flex flex-col bg-paper">
@@ -23,6 +27,7 @@ export function StudioMarkdownSourceEditor({
         Raw Markdown source editor
       </label>
       <textarea
+        ref={textareaRef}
         id="report-markdown-source"
         value={draftMarkdown}
         onChange={(e) => onChangeMarkdown(e.target.value)}

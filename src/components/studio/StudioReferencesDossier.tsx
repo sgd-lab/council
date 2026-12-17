@@ -51,28 +51,49 @@ export function StudioReferencesDossier({
 
   if (!showReferences) {
     return (
-      <section
-        id="report-references-dossier"
-        data-testid="report-references-dossier"
-        aria-label="Hidden references summary"
-        className={`mt-10 pt-5 border-t border-hairline${hideOnPrint ? ' print-hide' : ''}`}
-      >
-        <button
-          type="button"
-          onClick={onToggleReferences}
-          aria-expanded={false}
-          data-testid="dossier-toggle-references-btn"
-          className="w-full flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-hairline bg-desk hover:bg-recessed text-left transition-colors"
+      <>
+        <section
+          id="report-references-dossier"
+          data-testid="report-references-dossier"
+          aria-label="Hidden references summary"
+          className="print-hide mt-10 pt-5 border-t border-hairline"
         >
-          <span className="inline-flex items-center gap-2 text-[12.5px] font-medium text-ink-secondary">
-            <EyeOff className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
-            <span>
-              References hidden ({displayCount}) — <span className="text-accent font-semibold">Show</span>
+          <button
+            type="button"
+            onClick={onToggleReferences}
+            aria-expanded={false}
+            data-testid="dossier-toggle-references-btn"
+            className="w-full flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-hairline bg-desk hover:bg-recessed text-left transition-colors"
+          >
+            <span className="inline-flex items-center gap-2 text-[12.5px] font-medium text-ink-secondary">
+              <EyeOff className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+              <span>
+                References hidden ({displayCount}) — <span className="text-accent font-semibold">Show</span>
+              </span>
             </span>
-          </span>
-          <ChevronDown className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
-        </button>
-      </section>
+            <ChevronDown className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
+          </button>
+        </section>
+        {!hideOnPrint && citedEvidence.length > 0 && (
+          <section
+            aria-label="References for print"
+            className="hidden print:block mt-10 pt-6 border-t border-hairline"
+          >
+            <h2 className="font-editorial text-[17px] font-semibold text-ink mb-3">
+              References &amp; Grounded Sources ({citedEvidence.length})
+            </h2>
+            <ol className="space-y-2 text-[11.5px] leading-relaxed">
+              {citedEvidence.map((ev, idx) => (
+                <li key={ev.id} className="break-inside-avoid">
+                  <span className="font-mono font-semibold mr-1.5">[{idx + 1}]</span>
+                  <span className="font-medium">{ev.title}</span>
+                  {ev.url ? <span className="text-ink-muted"> — {ev.url}</span> : null}
+                </li>
+              ))}
+            </ol>
+          </section>
+        )}
+      </>
     );
   }
 

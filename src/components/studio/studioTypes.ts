@@ -5,6 +5,7 @@ import type {
   ModelCatalogEntry,
 } from '../../council/types';
 import { buildFallbackExtractionMatrix } from '../../council/scholarlyExport';
+import { downloadFromUrl } from '../../council/downloadHelper';
 import type { CouncilTheme } from '../../design/theme';
 import type { LibraryPassageFocus } from '../KnowledgeVaultView';
 import type { ReportExcerptPayload } from '../RichReportEditor';
@@ -36,6 +37,7 @@ export type ExportFormatKind =
   | 'csl-json'
   | 'proof-html'
   | 'proof-json'
+  | 'councilpack'
   | 'csv';
 
 export interface ReportStudioViewProps {
@@ -59,6 +61,7 @@ export interface ReportStudioViewProps {
   onAskChatWithExcerpt?: (payload: ReportExcerptPayload) => void;
   pendingChatAction?: ChatManuscriptActionPayload | null;
   onConsumePendingChatAction?: () => void;
+  openExportMenuSignal?: number;
 }
 
 export const CSL_STYLE_OPTIONS: Array<{ id: CslStyleId; label: string }> = [
@@ -126,14 +129,11 @@ export function buildMatrixMarkdownForSlash(
   return `\n${lines.join('\n')}\n`;
 }
 
-export function triggerDownloadUrl(url: string, filename: string): void {
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  link.rel = 'noopener noreferrer';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+export async function triggerDownloadUrl(
+  url: string,
+  filename: string,
+): Promise<{ filename: string; bytes: number }> {
+  return downloadFromUrl(url, filename);
 }
 
 export function formatUpdatedDateLabel(

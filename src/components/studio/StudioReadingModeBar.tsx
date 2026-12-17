@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react';
-import { X } from 'lucide-react';
+import { ListTree, X } from 'lucide-react';
 import { COUNCIL_MOTION } from '../../design/motion';
 import { COUNCIL_THEMES, type CouncilTheme } from '../../design/theme';
 import type { ReportFontStyle, ReportWidthMeasure } from './studioTypes';
@@ -13,6 +13,9 @@ interface StudioReadingModeBarProps {
   onChangeWidthMeasure: (width: ReportWidthMeasure) => void;
   theme?: CouncilTheme;
   onChangeTheme?: (theme: CouncilTheme) => void;
+  showOutline?: boolean;
+  headingsCount?: number;
+  onToggleOutline?: () => void;
   onExitReadingMode: () => void;
 }
 
@@ -25,6 +28,9 @@ export function StudioReadingModeBar({
   onChangeWidthMeasure,
   theme,
   onChangeTheme,
+  showOutline = false,
+  headingsCount = 0,
+  onToggleOutline,
   onExitReadingMode,
 }: StudioReadingModeBarProps) {
   return (
@@ -102,6 +108,26 @@ export function StudioReadingModeBar({
                   );
                 })}
               </div>
+            )}
+
+            {onToggleOutline && headingsCount > 0 && (
+              <>
+                <span className="w-px h-4 bg-hairline" aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={onToggleOutline}
+                  aria-pressed={showOutline}
+                  data-testid="reading-mode-toc-btn"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-medium transition-colors ${
+                    showOutline
+                      ? 'bg-accent-tint text-accent'
+                      : 'text-ink-secondary hover:text-ink hover:bg-recessed'
+                  }`}
+                >
+                  <ListTree className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">Contents</span>
+                </button>
+              </>
             )}
 
             <span className="w-px h-4 bg-hairline" aria-hidden="true" />
