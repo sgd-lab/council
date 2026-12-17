@@ -121,8 +121,8 @@ export interface ChatPaneProps {
   onStartNewChat: () => void;
   onSendPrompt: (prompt: string, opts?: SendChatPromptOptions) => Promise<void>;
   onStopRun: () => Promise<void>;
-  onEditMessage: (messageId: string, prompt: string) => Promise<void>;
-  onRetryMessage: (messageId: string) => Promise<void>;
+  onEditMessage: (messageId: string, prompt: string, opts?: SendChatPromptOptions) => Promise<void>;
+  onRetryMessage: (messageId: string, opts?: SendChatPromptOptions) => Promise<void>;
   onOpenReport: () => void;
   onOpenOverview?: () => void;
   onOpenSubAgentChat?: (agentName: string) => void;

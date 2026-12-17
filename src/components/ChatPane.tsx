@@ -300,7 +300,7 @@ export const ChatPane = memo(function ChatPane({
     try {
       setEditingMsgId(null);
       setEditDraft('');
-      await onEditMessage(messageId, cleaned);
+      await onEditMessage(messageId, cleaned, { chatMode: activeChatMode });
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to resend edited message.');
       setEditingMsgId(messageId);
@@ -314,7 +314,7 @@ export const ChatPane = memo(function ChatPane({
     setActionBusyId(messageId);
     setFormError(null);
     try {
-      await onRetryMessage(messageId);
+      await onRetryMessage(messageId, { chatMode: activeChatMode });
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to retry this turn.');
     } finally {

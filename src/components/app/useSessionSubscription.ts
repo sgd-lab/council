@@ -156,8 +156,10 @@ export function useSessionSubscription({
       .getCouncil(trimmedId)
       .then((data) => {
         if (!cancelled) {
-          streamState = { session: data, lastSeq: streamState.lastSeq };
-          setSession(data);
+          if (streamState.lastSeq === null) {
+            streamState = { session: data, lastSeq: null };
+            setSession(data);
+          }
           setSessionUsage(data.usageSummary ?? null);
           setSelectedModel(data.defaultModel || 'gemini-4-hydrogen');
           setSelectedThinking(data.defaultThinkingLevel || 'AUTO');
