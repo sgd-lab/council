@@ -853,7 +853,7 @@ export function packContextWithBudget<
 
   // Step 3: Rank candidate tables
   const queryTokens = new Set(tokenizeForContext(params.query));
-  const queryNumbers = (params.query.match(/\b\d+(?:,\d{3})*(?:\.\d+)?%?/g) ?? []).map((m) =>
+  const queryNumbers = (query.match(/\b\d+(?:,\d{3})*(?:\.\d+)?%?/g) ?? []).map((m) =>
     m.replace(/,/g, '').toLowerCase(),
   );
   const rankedTables = [...tables]
@@ -914,7 +914,9 @@ export function packContextWithBudget<
     const built = buildCompactTableBlock(topTable, params.query, guaranteedBudget, true);
     if (built && built.includedRows >= 1) {
       reservedTableBlock = { table: topTable, text: built.text, includedRows: built.includedRows };
-      reservedTableChars = built.text.length + (sections.length > 0 ? separator.length : 0);
+      // Reserve separator whenever either a header is present OR chunks will precede the table
+      const willPrecedeTable = sections.length > 0 || mmr.selected.length > 0;
+      reservedTableChars = built.text.length + (willPrecedeTable ? separator.length : 0);
     }
   }
 
