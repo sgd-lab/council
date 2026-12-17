@@ -2,7 +2,8 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence } from 'motion/react';
 import type { CslStyleId } from '../council/types';
 import { buildCitationStatusMaps } from '../council/citationStatus';
-import { countMarkdownWords, extractMarkdownHeadings } from '../council/protocol';
+import { countMarkdownWords } from '../council/protocol';
+import { buildReportToc, type TocNode } from '../council/reportToc';
 import { stripManuscriptReferences } from '../council/referenceVisibility';
 import { councilClient } from '../council/client';
 import { ExtractionMatrixPanel } from './ExtractionMatrixPanel';
@@ -64,6 +65,7 @@ export const ReportStudioView = memo(function ReportStudioView({
   onAskChatWithExcerpt,
   pendingChatAction,
   onConsumePendingChatAction,
+  openExportMenuSignal,
 }: ReportStudioViewProps) {
   const [localSurfaceMode, setLocalSurfaceMode] = useState<ReportSurfaceMode>('document');
   const [localReadingMode, setLocalReadingMode] = useState(false);
@@ -89,7 +91,17 @@ export const ReportStudioView = memo(function ReportStudioView({
   const [fontStyle, setFontStyle] = useState<ReportFontStyle>('serif');
   const [textScale, setTextScale] = useState<ReportTextScale>('standard');
   const [widthMeasure, setWidthMeasure] = useState<ReportWidthMeasure>('focused');
-  const [showOutline, setShowOutline] = useState(false);
+  const [showOutline, setShowOutline] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      const saved = window.localStorage.getItem('council-report-toc-open');
+      if (saved === 'true') return true;
+      if (saved === 'false') return false;
+    } catch {
+      // ignore storage errors
+    }
+    return window.innerWidth >= 1024;
+  });
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [showStyleSection, setShowStyleSection] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
@@ -104,18 +116,68 @@ export const ReportStudioView = memo(function ReportStudioView({
   const [inspectedEvidenceId, setInspectedEvidenceId] = useState<string | null>(null);
   const [expandedRefSnippets, setExpandedRefSnippets] = useState<Record<string, boolean>>({});
   const [readProgress, setReadProgress] = useState(0);
-  const [activeHeadingText, setActiveHeadingText] = useState<string | null>(null);
+  const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
 
   const editorContainerRef = useRef<HTMLDivElement>(null);
   const paperViewportRef = useRef<HTMLDivElement>(null);
+  const sourceTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const scrollLockUntilRef = useRef<number>(0);
+  const scrollRafRef = useRef<number | null>(null);
+
+  const handleToggleOutline = useCallback(() => {
+    setShowOutline((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('council-report-toc-open', String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const handleCloseOutline = useCallback(() => {
+    setShowOutline(false);
+    try {
+      window.localStorage.setItem('council-report-toc-open', 'false');
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const showToast = useCallback((message: string, durationMs = 3200) => {
     setEpistemicToast(message);
-    setTimeout(() => setEpistemicToast(null), durationMs);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setEpistemicToast(null);
+      toastTimerRef.current = null;
+    }, durationMs);
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+      if (scrollRafRef.current !== null) window.cancelAnimationFrame(scrollRafRef.current);
+    };
+  }, []);
+
+  // Open export menu when triggered from Chat Header "Export Report"
+  useEffect(() => {
+    if (!openExportMenuSignal) return;
+    setShowMoreMenu(false);
+    setShowExportMenu(true);
+  }, [openExportMenuSignal]);
 
   const resetSessionSelection = useCallback(() => {
     setInspectedEvidenceId(null);
+    setShowHistoryDrawer(false);
+    setReadProgress(0);
+    setActiveHeadingId(null);
   }, []);
 
   const {
@@ -163,7 +225,6 @@ export const ReportStudioView = memo(function ReportStudioView({
     return () => window.removeEventListener('keydown', onKey);
   }, [inspectedEvidenceId]);
 
-  const headings = useMemo(() => extractMarkdownHeadings(visibleMarkdown), [visibleMarkdown]);
   const evidenceMap = useMemo(
     () => new Map(session.evidence.map((e) => [e.id, e])),
     [session.evidence],
@@ -177,6 +238,15 @@ export const ReportStudioView = memo(function ReportStudioView({
     [draftMarkdown, evidenceMap, session.evidence],
   );
   const referencesCount = Math.max(manuscriptSplit.referenceCount, citedEvidence.length);
+  const toc = useMemo(
+    () =>
+      buildReportToc(surfaceMode === 'source' ? draftMarkdown : visibleMarkdown, {
+        verdictMap,
+        referencesCount,
+      }),
+    [surfaceMode, draftMarkdown, visibleMarkdown, verdictMap, referencesCount],
+  );
+  const headings = toc.flat;
   const wordCount = useMemo(() => countMarkdownWords(draftMarkdown), [draftMarkdown]);
   const readMinutes = Math.max(1, Math.ceil(wordCount / 220));
   const verifiedCitations = useMemo(
@@ -229,11 +299,34 @@ export const ReportStudioView = memo(function ReportStudioView({
       const url = supportsRefToggle
         ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}includeReferences=${exportIncludeReferences ? 'true' : 'false'}`
         : baseUrl;
-      triggerDownloadUrl(url, filename);
+      const result = await triggerDownloadUrl(url, filename);
+      showToast(`Downloaded ${result.filename}`, 2600);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : `Unable to export ${filename}.`,
+        4500,
+      );
     } finally {
       setExportingFormat(null);
     }
   };
+
+  const handlePrintPdf = useCallback(async () => {
+    setShowExportMenu(false);
+    try {
+      await ensureSavedBeforeAction();
+    } catch {
+      // still allow printing current view
+    }
+    if (surfaceMode !== 'document') {
+      setSurfaceMode('document');
+    }
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        window.print();
+      });
+    });
+  }, [ensureSavedBeforeAction, surfaceMode, setSurfaceMode]);
 
   const handleToggleScholarlyMode = async () => {
     if (scholarlyToggleBusy) return;
@@ -291,41 +384,142 @@ export const ReportStudioView = memo(function ReportStudioView({
         : stripManuscriptReferences(draftMarkdown);
       await navigator.clipboard.writeText(textToCopy);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1800);
     } catch {
+      showToast('Unable to copy to clipboard.', 2500);
     }
   };
 
-  const jumpToHeading = (headingText: string) => {
-    setActiveHeadingText(headingText);
-    const container = editorContainerRef.current;
-    if (!container) return;
-    const nodes = container.querySelectorAll('h1, h2, h3, h4, h5, h6');
-    for (const node of Array.from(nodes)) {
-      if (node.textContent?.trim().toLowerCase() === headingText.trim().toLowerCase()) {
-        node.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        break;
-      }
+  const scrollViewportToElement = useCallback((target: HTMLElement) => {
+    const viewport = paperViewportRef.current;
+    scrollLockUntilRef.current = Date.now() + 750;
+    if (viewport) {
+      const vRect = viewport.getBoundingClientRect();
+      const tRect = target.getBoundingClientRect();
+      const targetScrollTop = Math.max(0, viewport.scrollTop + (tRect.top - vRect.top) - 24);
+      viewport.scrollTo({ top: targetScrollTop, behavior: 'smooth' });
+    } else {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
-  };
+    target.classList.remove('ink-sweep-highlight');
+    void target.offsetWidth;
+    target.classList.add('ink-sweep-highlight');
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = window.setTimeout(() => {
+      target.classList.remove('ink-sweep-highlight');
+      highlightTimerRef.current = null;
+    }, 1500);
+  }, []);
 
-  const jumpToReferences = () => {
+  const jumpToReferences = useCallback(() => {
+    setActiveHeadingId('report-references-dossier');
+    if (surfaceMode !== 'document') {
+      setSurfaceMode('document');
+    }
     if (!showReferences) {
       setShowReferences(true);
     }
-    requestAnimationFrame(() => {
-      const el = document.getElementById('report-references-dossier');
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        const el = document.getElementById('report-references-dossier');
+        if (el) scrollViewportToElement(el);
+      });
     });
-  };
+  }, [surfaceMode, setSurfaceMode, showReferences, setShowReferences, scrollViewportToElement]);
+
+  const jumpToTocNode = useCallback(
+    (node: TocNode) => {
+      setActiveHeadingId(node.id);
+      if (node.isReferences) {
+        jumpToReferences();
+        return;
+      }
+
+      if (surfaceMode === 'source') {
+        const textarea = sourceTextareaRef.current;
+        if (textarea) {
+          textarea.focus();
+          const endOffset = Math.min(draftMarkdown.length, node.charOffset + node.text.length + node.level + 2);
+          textarea.setSelectionRange(node.charOffset, endOffset);
+          const totalLines = Math.max(1, draftMarkdown.split('\n').length);
+          const ratio = node.lineIndex / totalLines;
+          textarea.scrollTop = Math.max(0, ratio * textarea.scrollHeight - 40);
+        }
+        return;
+      }
+
+      const container = editorContainerRef.current;
+      if (!container) return;
+
+      // Primary lookup: deterministic data-toc-id / id set by ReportHeadingExtension
+      const byId =
+        container.querySelector<HTMLElement>(`[data-toc-id="${CSS.escape(node.id)}"]`) ??
+        document.getElementById(node.id);
+      if (byId) {
+        scrollViewportToElement(byId);
+        return;
+      }
+
+      // Fallback lookup by normalized heading text
+      const targetLower = node.text.trim().toLowerCase();
+      const headingEls = Array.from(container.querySelectorAll<HTMLElement>('h1, h2, h3, h4'));
+      const matched = headingEls.find(
+        (el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim().toLowerCase() === targetLower,
+      );
+      if (matched) {
+        scrollViewportToElement(matched);
+      }
+    },
+    [surfaceMode, draftMarkdown, jumpToReferences, scrollViewportToElement],
+  );
+
+  // IntersectionObserver scroll-spy for accurate active heading tracking
+  useEffect(() => {
+    if (surfaceMode !== 'document') return;
+    const viewport = paperViewportRef.current;
+    const container = editorContainerRef.current;
+    if (!viewport || !container || toc.flat.length === 0) return;
+
+    const observed = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-toc-id], h1, h2, h3, h4'),
+    );
+    const refsEl = document.getElementById('report-references-dossier');
+    if (refsEl) observed.push(refsEl);
+    if (observed.length === 0) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (Date.now() < scrollLockUntilRef.current) return;
+        const visible = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        if (visible.length > 0) {
+          const el = visible[0].target as HTMLElement;
+          const id = el.getAttribute('data-toc-id') || el.id;
+          if (id) setActiveHeadingId(id);
+        }
+      },
+      {
+        root: viewport,
+        rootMargin: '-6% 0px -74% 0px',
+        threshold: [0, 0.25],
+      },
+    );
+
+    for (const el of observed) observer.observe(el);
+    return () => observer.disconnect();
+  }, [surfaceMode, toc.flat, syncedRevision, showReferences]);
 
   const toggleRefSnippet = (evId: string) => {
     setExpandedRefSnippets((prev) => ({ ...prev, [evId]: !prev[evId] }));
   };
 
   const handleOpenCitationsDossier = () => {
+    setShowHistoryDrawer(false);
     if (surfaceMode !== 'document') {
       setSurfaceMode('document');
     }
@@ -336,32 +530,37 @@ export const ReportStudioView = memo(function ReportStudioView({
     }
   };
 
-  const handlePaperScroll = () => {
-    const el = paperViewportRef.current;
-    if (!el) return;
-    const maxScroll = el.scrollHeight - el.clientHeight;
-    if (maxScroll <= 16) {
-      setReadProgress(0);
-    } else {
-      setReadProgress(Math.min(100, Math.max(0, (el.scrollTop / maxScroll) * 100)));
-    }
-    const container = editorContainerRef.current;
-    if (!container) return;
-    const viewportTop = el.getBoundingClientRect().top + 96;
-    const nodes = Array.from(container.querySelectorAll('h1, h2, h3, h4, h5, h6'));
-    let current: string | null = null;
-    for (const node of nodes) {
-      if (node.getBoundingClientRect().top <= viewportTop) {
-        current = node.textContent?.trim() ?? null;
+  const handlePaperScroll = useCallback(() => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const el = paperViewportRef.current;
+      if (!el) return;
+      const maxScroll = el.scrollHeight - el.clientHeight;
+      if (maxScroll <= 16) {
+        setReadProgress(0);
       } else {
-        break;
+        setReadProgress(Math.min(100, Math.max(0, (el.scrollTop / maxScroll) * 100)));
       }
-    }
-    if (current) setActiveHeadingText(current);
-  };
+      if (Date.now() < scrollLockUntilRef.current) return;
+      const container = editorContainerRef.current;
+      if (!container) return;
+      const viewportTop = el.getBoundingClientRect().top + 96;
+      const nodes = Array.from(container.querySelectorAll<HTMLElement>('[data-toc-id]'));
+      let currentId: string | null = null;
+      for (const node of nodes) {
+        if (node.getBoundingClientRect().top <= viewportTop) {
+          currentId = node.getAttribute('data-toc-id');
+        } else {
+          break;
+        }
+      }
+      if (currentId) setActiveHeadingId(currentId);
+    });
+  }, []);
 
   return (
-    <div className="h-full flex flex-col bg-desk min-w-0 relative">
+    <div data-testid="report-studio-root" className="h-full flex flex-col bg-desk min-w-0 relative">
       <StudioReadingModeBar
         visible={readingMode && surfaceMode === 'document'}
         readProgress={readProgress}
@@ -371,6 +570,9 @@ export const ReportStudioView = memo(function ReportStudioView({
         onChangeWidthMeasure={setWidthMeasure}
         theme={theme}
         onChangeTheme={onChangeTheme}
+        showOutline={showOutline}
+        headingsCount={headings.length}
+        onToggleOutline={handleToggleOutline}
         onExitReadingMode={() => setReadingMode(false)}
       />
 
@@ -387,7 +589,10 @@ export const ReportStudioView = memo(function ReportStudioView({
           onRevertDraft={handleRevertDraft}
           onSave={() => void handleSave()}
           showHistoryDrawer={showHistoryDrawer}
-          onToggleHistoryDrawer={() => setShowHistoryDrawer((v) => !v)}
+          onToggleHistoryDrawer={() => {
+            setInspectedEvidenceId(null);
+            setShowHistoryDrawer((v) => !v);
+          }}
           showReferences={showReferences}
           onToggleReferences={toggleReferences}
           referencesCount={referencesCount}
@@ -405,6 +610,7 @@ export const ReportStudioView = memo(function ReportStudioView({
           onChangeCslStyle={setCslStyle}
           exportingFormat={exportingFormat}
           onExportFormat={(kind, filename) => void handleExportFormat(kind, filename)}
+          onPrintPdf={() => void handlePrintPdf()}
           showMoreMenu={showMoreMenu}
           onToggleMoreMenu={() => {
             setShowExportMenu(false);
@@ -421,7 +627,7 @@ export const ReportStudioView = memo(function ReportStudioView({
           onRunFullNliAudit={() => void handleRunFullNliAudit()}
           onToggleScholarlyMode={() => void handleToggleScholarlyMode()}
           showOutline={showOutline}
-          onToggleOutline={() => setShowOutline((v) => !v)}
+          onToggleOutline={handleToggleOutline}
           onEnterReadingMode={() => setReadingMode(true)}
           onOpenCitationsDossier={handleOpenCitationsDossier}
           showStyleSection={showStyleSection}
@@ -452,12 +658,21 @@ export const ReportStudioView = memo(function ReportStudioView({
       {!draftMarkdown.trim() && surfaceMode === 'document' && isRunning ? (
         <StudioRunningPlaceholder stage={session.orchestrationStage} />
       ) : (
-        <div className="flex-1 min-h-0 flex overflow-hidden relative">
+        <div
+          data-testid="report-studio-body"
+          className="flex-1 min-h-0 flex overflow-hidden relative"
+        >
           <StudioOutlineSidebar
-            visible={showOutline && !readingMode && surfaceMode === 'document'}
-            headings={headings}
-            activeHeadingText={activeHeadingText}
-            onJumpToHeading={jumpToHeading}
+            visible={showOutline && (surfaceMode === 'document' || surfaceMode === 'source')}
+            isOverlayMode={readingMode}
+            tree={toc.tree}
+            flatNodes={toc.flat}
+            activeHeadingId={activeHeadingId}
+            readProgress={readProgress}
+            wordCount={wordCount}
+            readMinutes={readMinutes}
+            onJumpToNode={jumpToTocNode}
+            onClose={handleCloseOutline}
           />
 
           {surfaceMode === 'document' ? (
@@ -476,13 +691,16 @@ export const ReportStudioView = memo(function ReportStudioView({
               verdictMap={verdictMap}
               citationMap={citationMap}
               inspectedEvidenceId={inspectedEvidenceId}
-              onInspectEvidence={(id) => setInspectedEvidenceId(id)}
+              onInspectEvidence={(id) => {
+                setShowHistoryDrawer(false);
+                setInspectedEvidenceId(id);
+              }}
               readingMode={readingMode}
               fontStyle={fontStyle}
               textScale={textScale}
               widthMeasure={widthMeasure}
               showOutline={showOutline}
-              onToggleOutline={() => setShowOutline((v) => !v)}
+              onToggleOutline={handleToggleOutline}
               headingsCount={headings.length}
               readMinutes={readMinutes}
               wordCount={wordCount}
@@ -508,7 +726,10 @@ export const ReportStudioView = memo(function ReportStudioView({
           ) : surfaceMode === 'matrix' ? (
             <ExtractionMatrixPanel
               session={session}
-              onInspectEvidence={(id) => setInspectedEvidenceId(id)}
+              onInspectEvidence={(id) => {
+                setShowHistoryDrawer(false);
+                setInspectedEvidenceId(id);
+              }}
               onOpenOverview={onOpenOverview}
               onOpenLibraryPassage={onOpenLibraryPassage}
               onInsertTableIntoManuscript={handleInsertTableIntoManuscript}
@@ -518,7 +739,10 @@ export const ReportStudioView = memo(function ReportStudioView({
             <StormRoundtablePanel
               session={session}
               models={models}
-              onInspectEvidence={(id) => setInspectedEvidenceId(id)}
+              onInspectEvidence={(id) => {
+                setShowHistoryDrawer(false);
+                setInspectedEvidenceId(id);
+              }}
               onApplyManuscriptPatch={handleApplyStormPatch}
               onSessionUpdated={onSessionUpdated}
             />
@@ -528,6 +752,7 @@ export const ReportStudioView = memo(function ReportStudioView({
               wordCount={wordCount}
               onChangeMarkdown={setDraftMarkdown}
               onSaveShortcut={() => void handleSave()}
+              textareaRef={sourceTextareaRef}
             />
           )}
 
