@@ -55,7 +55,7 @@ import {
 } from './components/app/useSessionSubscription';
 import { useWorkspaceKeyboardShortcuts } from './components/app/useWorkspaceKeyboardShortcuts';
 import { useWorkspaceTabs } from './components/app/useWorkspaceTabs';
-import type { SendChatPromptOptions } from './components/chat/types';
+import type { ChatRoutingMode, SendChatPromptOptions } from './components/chat/types';
 import {
   formatCitedQuoteAsManuscriptAction,
   makeDraftSessionTab,
@@ -170,6 +170,7 @@ export default function App() {
   const [toastHovered, setToastHovered] = useState(false);
   const toastIdRef = useRef(0);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [selectedChatMode, setSelectedChatMode] = useState<ChatRoutingMode>('auto');
 
   const showToast = useCallback(
     (message: string, action?: { label: string; onClick: () => void }) => {
@@ -1093,11 +1094,13 @@ export default function App() {
               selectedThinking={selectedThinking}
               selectedProvider={selectedProvider}
               selectedResearchMode={selectedResearchMode}
+              selectedChatMode={selectedChatMode}
               chatSubmitting={chatSubmitting}
               onChangeModel={actions.handleModelChange}
               onChangeThinking={actions.handleThinkingChange}
               onChangeProvider={actions.handleProviderChange}
               onChangeResearchMode={setSelectedResearchMode}
+              onChangeChatMode={setSelectedChatMode}
               onSelectSession={handleSelectSession}
               onRenameSession={actions.handleRenameSession}
               onDeleteSession={actions.handleDeleteSession}
