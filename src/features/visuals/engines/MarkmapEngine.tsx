@@ -1,3 +1,4 @@
+import { sanitizeDownloadSlug, triggerBlobDownload, triggerDataUrlDownload } from '../../../council/downloadHelper';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Transformer } from 'markmap-lib';
 import { Markmap } from 'markmap-view';
@@ -151,12 +152,7 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
     if (!svgEl) return;
     const serialized = new XMLSerializer().serializeToString(svgEl);
     const blob = new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${spec.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 42)}.svg`;
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    triggerBlobDownload(blob, `${sanitizeDownloadSlug(spec.title, 'mindmap')}.svg`);
   }, [spec.title]);
 
   return (

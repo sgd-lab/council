@@ -1,3 +1,4 @@
+import { sanitizeDownloadSlug, triggerBlobDownload, triggerDataUrlDownload } from '../../../council/downloadHelper';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as echarts from 'echarts/core';
 import {
@@ -172,10 +173,7 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
       pixelRatio: 2,
       backgroundColor: visualTheme.paper,
     });
-    const a = document.createElement('a');
-    a.href = dataUrl;
-    a.download = `${spec.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 42)}.png`;
-    a.click();
+    triggerDataUrlDownload(dataUrl, `${sanitizeDownloadSlug(spec.title, 'chart')}.png`);
   }, [spec.title, visualTheme.paper]);
 
   const handleExportSvg = useCallback(() => {
@@ -197,12 +195,7 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
     svgChart.dispose();
     if (!svgStr) return;
     const blob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${spec.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 42)}.svg`;
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    triggerBlobDownload(blob, `${sanitizeDownloadSlug(spec.title, 'chart')}.svg`);
   }, [resolvedOption, spec.height, spec.title, visualTheme.theme]);
 
   const handleExportCsv = useCallback(() => {
@@ -217,12 +210,7 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
       ...tableData.rows.map((r) => r.map(esc).join(',')),
     ].join('\n');
     const blob = new Blob([`\uFEFF${csv}\n`], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${spec.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 42)}.csv`;
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    triggerBlobDownload(blob, `${sanitizeDownloadSlug(spec.title, 'chart')}.csv`);
   }, [spec.title, tableData]);
 
   return (

@@ -1,3 +1,4 @@
+import { sanitizeDownloadSlug, triggerBlobDownload, triggerDataUrlDownload } from '../../../council/downloadHelper';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,
@@ -223,12 +224,7 @@ function buildExportSvgString(
 }
 
 function triggerDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  triggerBlobDownload(blob, filename || 'diagram.svg');
 }
 
 function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlowVisualSpec>) {
