@@ -1,5 +1,13 @@
 import type { EvidenceRecord } from '../../src/council/types';
 import type { VaultExtractedTable } from '../../src/council/ragCore';
+import { estimateTokensFromChars } from '../costLedger';
+import {
+  DEFAULT_MMR_LAMBDA,
+  DEFAULT_RRF_K,
+  packContextWithBudget,
+  type ContextCandidateChunk,
+  type ContextCandidateTable,
+} from '../engine/contextPacker';
 import { findLibraryDocumentByDoi, getLibraryDocumentDetail } from '../libraryDb';
 import type {
   EvidenceChunkLoader,
@@ -420,6 +428,18 @@ export interface RetrieveEvidenceOptions {
   topKChunks?: number;
   maxTables?: number;
   maxContextChars?: number;
+  /** Optional strict token budget for context packing (takes precedence over maxContextChars when set). */
+  maxTokenBudget?: number;
+  /** Optional dense query embedding for Hybrid RRF fusion (gracefully degrades to lexical when omitted). */
+  queryEmbedding?: number[];
+  /** RRF constant k (default 60). */
+  rrfK?: number;
+  /** MMR trade-off lambda in [0, 1] (default 0.72). */
+  mmrLambda?: number;
+  /** Drop near-duplicate chunks above redundancyThreshold (defaults to true when maxTokenBudget is set). */
+  dropRedundant?: boolean;
+  /** Similarity threshold above which near-duplicate chunks are dropped (default 0.82). */
+  redundancyThreshold?: number;
 }
 
 export async function retrieveEvidenceContextForClaim(
@@ -429,7 +449,15 @@ export async function retrieveEvidenceContextForClaim(
 ): Promise<RetrievedEvidenceContext> {
   const topKChunks = Math.max(1, options?.topKChunks ?? 5);
   const maxTables = Math.max(1, options?.maxTables ?? 4);
+  const hasExplicitTokenBudget =
+    typeof options?.maxTokenBudget === 'number' &&
+    Number.isFinite(options.maxTokenBudget) &&
+    options.maxTokenBudget > 0;
   const maxContextChars = Math.max(6000, options?.maxContextChars ?? 8000);
+  const maxTokenBudget = hasExplicitTokenBudget
+    ? Math.max(1, Math.floor(options!.maxTokenBudget!))
+    : estimateTokensFromChars(maxContextChars);
+  const dropRedundant = options?.dropRedundant ?? hasExplicitTokenBudget;
   const loader = options?.chunkLoader ?? createLibraryChunkLoader();
 
   const loaded = await loader(evidence);
@@ -494,76 +522,76 @@ export async function retrieveEvidenceContextForClaim(
     idfMap.set(tok, Math.log((docCount - df + 0.5) / (df + 0.5) + 1));
   }
 
-  const scoredChunks: RetrievedChunk[] = candidateChunks
-    .map((chunk) => ({
-      ...chunk,
-      score: scorePassageAgainstClaim(claimTokens, claimNumbers, chunk.text, idfMap, avgDocLen),
-    }))
-    .sort((a, b) => b.score - a.score || a.charStart - b.charStart)
-    .slice(0, topKChunks);
+  type EnrichedChunkCandidate = ContextCandidateChunk & LoadedDocumentSource['chunks'][number];
 
-  const scoredTables: RetrievedTable[] = allTables
-    .map((table) => {
-      const linearizedText = linearizeTable(table);
-      const score = scorePassageAgainstClaim(
-        claimTokens,
-        claimNumbers,
-        linearizedText,
-        idfMap,
-        avgDocLen,
-      );
-      return {
-        ...table,
-        linearizedText,
-        score,
-      };
-    })
-    .sort((a, b) => b.score - a.score)
-    .slice(0, maxTables);
+  const chunkCandidates: EnrichedChunkCandidate[] = candidateChunks.map((chunk) => ({
+    ...chunk,
+    evidenceId: evidence.id,
+    lexicalScore: scorePassageAgainstClaim(claimTokens, claimNumbers, chunk.text, idfMap, avgDocLen),
+  }));
 
-  const sections: string[] = [];
-  const header = `[${evidence.id}] "${evidence.title}" (${evidence.venue || evidence.url})`;
-  sections.push(header);
+  type EnrichedTableCandidate = ContextCandidateTable & RetrievedTable;
 
-  let usedChars = header.length;
-
-  for (const chunk of scoredChunks) {
-    const block = `[Chunk ${chunk.id} | Page ${chunk.pageNumber} | ${chunk.sectionHeading}]\n${chunk.text}`;
-    if (usedChars + block.length + 2 > maxContextChars && sections.length > 1) {
-      const remaining = maxContextChars - usedChars - 4;
-      if (remaining > 200) {
-        sections.push(block.slice(0, remaining));
-        usedChars += remaining;
-      }
-      break;
-    }
-    sections.push(block);
-    usedChars += block.length + 2;
-  }
-
-  for (const table of scoredTables) {
-    const block = table.linearizedText;
-    if (usedChars + block.length + 2 > maxContextChars && sections.length > 1) {
-      const remaining = maxContextChars - usedChars - 4;
-      if (remaining > 200) {
-        sections.push(block.slice(0, remaining));
-        usedChars += remaining;
-      }
-      break;
-    }
-    sections.push(block);
-    usedChars += block.length + 2;
-  }
+  const tableCandidates: EnrichedTableCandidate[] = allTables.map((table) => {
+    const linearizedText = linearizeTable(table);
+    const score = scorePassageAgainstClaim(
+      claimTokens,
+      claimNumbers,
+      linearizedText,
+      idfMap,
+      avgDocLen,
+    );
+    return {
+      ...table,
+      evidenceId: evidence.id,
+      linearizedText,
+      score,
+    };
+  });
 
   const facts = (evidence.extractedFacts ?? []).slice(0, 12);
-  if (facts.length > 0 && usedChars < maxContextChars - 120) {
-    const factsBlock = `Key Facts: ${facts.join(' | ')}`;
-    const clipped = factsBlock.slice(0, maxContextChars - usedChars);
-    sections.push(clipped);
-    usedChars += clipped.length;
-  }
+  const header = `[${evidence.id}] "${evidence.title}" (${evidence.venue || evidence.url})`;
 
-  const formattedContext = sections.join('\n\n');
+  const packed = packContextWithBudget({
+    query: claimText,
+    queryEmbedding: options?.queryEmbedding,
+    chunks: chunkCandidates,
+    tables: tableCandidates,
+    maxTokenBudget,
+    maxChunks: topKChunks,
+    maxTables,
+    rrfK: options?.rrfK ?? DEFAULT_RRF_K,
+    mmrLambda: options?.mmrLambda ?? DEFAULT_MMR_LAMBDA,
+    dropRedundant,
+    redundancyThreshold: options?.redundancyThreshold,
+    documentHeader: header,
+    extractedFacts: facts,
+  });
+
+  const scoredChunks: RetrievedChunk[] = packed.selectedChunks.map((sel) => ({
+    id: sel.candidate.id,
+    pageNumber: sel.candidate.pageNumber,
+    sectionHeading: sel.candidate.sectionHeading,
+    text: sel.candidate.text,
+    charStart: sel.candidate.charStart,
+    charEnd: sel.candidate.charEnd,
+    score: sel.lexicalScore,
+    isTableChunk: sel.candidate.isTableChunk,
+    ...(sel.candidate.embedding ? { embedding: sel.candidate.embedding } : {}),
+    rrfScore: sel.rrfScore,
+    mmrScore: sel.mmrScore,
+    enrichedText: sel.enrichedText,
+  }));
+
+  const scoredTables: RetrievedTable[] = packed.selectedTables.map((entry) => ({
+    id: entry.table.id,
+    title: entry.table.title,
+    pageNumber: entry.table.pageNumber,
+    headers: entry.table.headers,
+    rows: entry.table.rows,
+    linearizedText: entry.table.linearizedText,
+    score: entry.table.score,
+  }));
 
   return {
     evidenceId: evidence.id,
@@ -571,7 +599,8 @@ export async function retrieveEvidenceContextForClaim(
     chunks: scoredChunks,
     tables: scoredTables,
     extractedFacts: facts,
-    formattedContext,
-    totalChars: formattedContext.length,
+    formattedContext: packed.formattedContext,
+    totalChars: packed.formattedContext.length,
+    packingTelemetry: packed.telemetry,
   };
 }

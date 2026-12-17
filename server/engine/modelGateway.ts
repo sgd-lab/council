@@ -56,6 +56,25 @@ import {
   type LlmCachePolicy,
 } from './llmResponseCache';
 import type { TwoTierCache } from './unifiedCache';
+import {
+  DEFAULT_CASCADE_MIN_CONFIDENCE,
+  executeCascadingModelRoute,
+  registerDefaultCascadingModelCaller,
+  type CascadeTier,
+  type CascadeValidationResult,
+  type CascadeValidator,
+  type CascadingRouteParams,
+  type CascadingRouteResult,
+} from './cascadingRouter';
+
+export type {
+  CascadeTier,
+  CascadeValidationResult,
+  CascadeValidator,
+  CascadingRouteParams,
+  CascadingRouteResult,
+};
+export { DEFAULT_CASCADE_MIN_CONFIDENCE };
 
 const DEFAULT_MODEL_TIMEOUT_MS = 90_000;
 const DEFAULT_SUBAGENT_TIMEOUT_MS = 45_000;
@@ -1034,3 +1053,25 @@ async function executeUpstreamModelCall(
 
   throw lastErr instanceof Error ? lastErr : new Error('Model generation failed.');
 }
+
+registerDefaultCascadingModelCaller(callGeminiWithThinkingFallback);
+
+/**
+ * Opt-in confidence-gated cascading helper layered directly on top of
+ * `callGeminiWithThinkingFallback` (respects unifiedCache, providerCircuitBreaker,
+ * AbortSignal, and costLedger / BudgetExceededError invariants).
+ */
+export async function callWithCascadingModelRouting(
+  params: Omit<CascadingRouteParams, 'fastModel' | 'frontierModel'> & {
+    fastModel?: string;
+    frontierModel?: string;
+  },
+): Promise<CascadingRouteResult> {
+  return executeCascadingModelRoute({
+    ...params,
+    fastModel: params.fastModel ?? FAST_MODEL,
+    frontierModel: params.frontierModel ?? DEFAULT_MODEL,
+    callModel: params.callModel ?? callGeminiWithThinkingFallback,
+  });
+}
+

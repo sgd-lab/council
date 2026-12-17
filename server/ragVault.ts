@@ -14,6 +14,15 @@ import {
 import { getGeminiClient, isProviderConfigured } from './researchMesh';
 import { embedTexts, isLlmProviderConfigured } from './llmProviderClient';
 import { TwoTierCache } from './engine/unifiedCache';
+import {
+  DEFAULT_MMR_LAMBDA,
+  DEFAULT_RRF_K,
+  fuseReciprocalRank,
+  packContextWithBudget,
+  rerankWithMmr,
+  type ContextCandidateChunk,
+  type ContextPackingTelemetry,
+} from './engine/contextPacker';
 import { parseDocumentBuffer, type ScannedPageOcrResult } from './documentParser';
 import {
   computeSha256,
@@ -692,6 +701,141 @@ async function ensureLibraryEmbeddingsUpToDate(opts: {
   }
 }
 
+export function packLibrarySearchHits(params: {
+  query: string;
+  hits: LibrarySearchHit[];
+  topK?: number;
+  maxTokenBudget?: number;
+  rrfK?: number;
+  mmrLambda?: number;
+  dropRedundant?: boolean;
+  redundancyThreshold?: number;
+}): {
+  hits: LibrarySearchHit[];
+  formattedContext: string;
+  citationMap: Map<string, LibrarySearchHit>;
+  telemetry: ContextPackingTelemetry;
+} {
+  type HitCandidate = ContextCandidateChunk & { _hit: LibrarySearchHit };
+  const topK = Math.max(1, params.topK ?? params.hits.length);
+  const candidates: HitCandidate[] = params.hits.map((hit) => ({
+    id: hit.chunkId,
+    evidenceId: hit.docId,
+    text: hit.text,
+    pageNumber: hit.pageNumber,
+    sectionHeading: hit.sectionHeading,
+    lexicalScore: hit.lexicalScore,
+    ...(hit.vectorScore > 0 ? { denseScore: hit.vectorScore } : {}),
+    isTableChunk: hit.isTableChunk,
+    _hit: hit,
+  }));
+
+  if (typeof params.maxTokenBudget === 'number' && params.maxTokenBudget > 0) {
+    // Assign deterministic citation keys [C1], [C2], ... after RRF + MMR ordering,
+    // then pack strictly within maxTokenBudget with provenance headers.
+    const rrf = fuseReciprocalRank({
+      query: params.query,
+      candidates,
+      k: params.rrfK ?? DEFAULT_RRF_K,
+    });
+    const mmr = rerankWithMmr({
+      candidates: rrf.items,
+      topK,
+      lambda: params.mmrLambda ?? DEFAULT_MMR_LAMBDA,
+      dropRedundant: params.dropRedundant ?? true,
+      redundancyThreshold: params.redundancyThreshold,
+    });
+    const citationMap = new Map<string, LibrarySearchHit>();
+    const keyedCandidates: HitCandidate[] = mmr.selected.map((sel, idx) => {
+      const key = `C${idx + 1}`;
+      citationMap.set(key, sel.candidate._hit);
+      return {
+        ...sel.candidate,
+        evidenceId: key,
+        sectionHeading: `${sel.candidate._hit.docTitle.slice(0, 32)} · ${sel.candidate._hit.sectionHeading}`,
+        lexicalRank: idx + 1,
+        denseRank: undefined,
+        denseScore: undefined,
+      };
+    });
+
+    const packed = packContextWithBudget({
+      query: params.query,
+      chunks: keyedCandidates,
+      maxTokenBudget: params.maxTokenBudget,
+      maxChunks: keyedCandidates.length || 1,
+      rrfK: params.rrfK ?? DEFAULT_RRF_K,
+      mmrLambda: 1, // Preserve already MMR-ordered ranks while strictly enforcing token budget
+      dropRedundant: false,
+    });
+
+    const selectedHits = packed.selectedChunks.map((sel, idx) => ({
+      ...sel.candidate._hit,
+      rrfRank: idx + 1,
+    }));
+
+    return {
+      hits: selectedHits,
+      formattedContext: packed.formattedContext,
+      citationMap,
+      telemetry: {
+        ...packed.telemetry,
+        candidateCount: params.hits.length,
+        droppedForRedundancy: mmr.droppedForRedundancy.length,
+        usedDenseVectors: rrf.usedDenseVectors,
+        degradedToLexical: rrf.degradedToLexical,
+        mmrLambda: mmr.lambda,
+      },
+    };
+  }
+
+  const rrf = fuseReciprocalRank({
+    query: params.query,
+    candidates,
+    k: params.rrfK ?? DEFAULT_RRF_K,
+  });
+  const mmr = rerankWithMmr({
+    candidates: rrf.items,
+    topK,
+    lambda: params.mmrLambda ?? DEFAULT_MMR_LAMBDA,
+    dropRedundant: params.dropRedundant ?? true,
+    redundancyThreshold: params.redundancyThreshold,
+  });
+  const citationMap = new Map<string, LibrarySearchHit>();
+  const selectedHits = mmr.selected.map((sel, idx) => {
+    const key = `C${idx + 1}`;
+    citationMap.set(key, sel.candidate._hit);
+    return {
+      ...sel.candidate._hit,
+      rrfRank: idx + 1,
+    };
+  });
+  const formattedContext = mmr.selected.map((s) => s.enrichedText).join('\n\n');
+  const estimatedTokensUsed = Math.max(0, Math.ceil(formattedContext.length / 4));
+
+  return {
+    hits: selectedHits,
+    formattedContext,
+    citationMap,
+    telemetry: {
+      candidateCount: params.hits.length,
+      selectedCount: selectedHits.length,
+      selectedChunkCount: selectedHits.length,
+      selectedTableCount: 0,
+      guaranteedTableRowIncluded: false,
+      droppedForRedundancy: mmr.droppedForRedundancy.length,
+      droppedForBudget: 0,
+      estimatedTokensUsed,
+      maxTokenBudget: Math.max(1, estimatedTokensUsed),
+      budgetUtilization: estimatedTokensUsed > 0 ? 1 : 0,
+      usedDenseVectors: rrf.usedDenseVectors,
+      degradedToLexical: rrf.degradedToLexical,
+      rrfK: rrf.k,
+      mmrLambda: mmr.lambda,
+    },
+  };
+}
+
 export async function searchLibraryChunks(params: {
   query: string;
   topK?: number;
@@ -700,11 +844,16 @@ export async function searchLibraryChunks(params: {
   collectionId?: string;
   tag?: string;
   minScore?: number;
+  rrfK?: number;
+  mmrLambda?: number;
+  dropRedundant?: boolean;
+  redundancyThreshold?: number;
 }): Promise<{
   query: string;
   usedVectorSearch: boolean;
   totalIndexedChunks: number;
   hits: LibrarySearchHit[];
+  packingTelemetry?: ContextPackingTelemetry;
 }> {
   if (params.councilId) {
     migrateLegacyCouncilVaultIfNeeded(params.councilId);
@@ -719,11 +868,13 @@ export async function searchLibraryChunks(params: {
     scopedDocIds: params.scopedDocIds,
   });
   const queryEmbedding = await embedSingleQuerySafe(query);
+  const requestedTopK = Math.max(1, params.topK ?? 8);
+  const candidatePoolTopK = Math.min(30, Math.max(requestedTopK * 2, requestedTopK + 6));
 
   const result = hybridSearchLibrary({
     query,
     queryEmbedding,
-    topK: params.topK ?? 8,
+    topK: candidatePoolTopK,
     councilId: params.councilId,
     scopedDocIds: params.scopedDocIds,
     collectionId: params.collectionId,
@@ -731,11 +882,31 @@ export async function searchLibraryChunks(params: {
     minScore: params.minScore,
   });
 
+  if (result.hits.length <= 1) {
+    return {
+      query,
+      usedVectorSearch: result.usedVectorSearch,
+      totalIndexedChunks: result.totalIndexedChunks,
+      hits: result.hits.slice(0, requestedTopK),
+    };
+  }
+
+  const diversified = packLibrarySearchHits({
+    query,
+    hits: result.hits,
+    topK: requestedTopK,
+    rrfK: params.rrfK,
+    mmrLambda: params.mmrLambda,
+    dropRedundant: params.dropRedundant ?? true,
+    redundancyThreshold: params.redundancyThreshold,
+  });
+
   return {
     query,
     usedVectorSearch: result.usedVectorSearch,
     totalIndexedChunks: result.totalIndexedChunks,
-    hits: result.hits,
+    hits: diversified.hits,
+    packingTelemetry: diversified.telemetry,
   };
 }
 
@@ -748,6 +919,7 @@ export interface LibraryCitationWithBbox extends VaultCitation {
 export interface LibraryAskMessage extends Omit<VaultAskMessage, 'citations' | 'retrievedHits'> {
   citations: LibraryCitationWithBbox[];
   retrievedHits: LibrarySearchHit[];
+  packingTelemetry?: ContextPackingTelemetry;
 }
 
 export async function askLibraryQuestion(params: {
@@ -755,6 +927,7 @@ export async function askLibraryQuestion(params: {
   scopedDocIds?: string[];
   councilId?: string;
   topK?: number;
+  maxTokenBudget?: number;
 }): Promise<LibraryAskMessage> {
   const startedAt = Date.now();
   const question = params.question.trim();
@@ -778,20 +951,27 @@ export async function askLibraryQuestion(params: {
     throw new Error('The Library has no indexed documents yet. Upload a PDF, DOCX, XLSX, CSV, or import a paper first.');
   }
 
-  const hits = searchRes.hits;
-  if (hits.length === 0) {
+  const rawHits = searchRes.hits;
+  if (rawHits.length === 0) {
     throw new Error('No matching passages were found in the selected documents for that question.');
   }
 
-  const hitByKey = new Map<string, LibrarySearchHit>();
-  const contextBlocks = hits.map((hit, i) => {
-    const key = `C${i + 1}`;
-    hitByKey.set(key, hit);
-    return [
-      `[${key}] Document: "${hit.docTitle}" (${hit.filename}) · Page ${hit.pageNumber} · Section: ${hit.sectionHeading} · Relevance: ${(hit.hybridScore * 100).toFixed(0)}%`,
-      hit.text,
-    ].join('\n');
+  const packed = packLibrarySearchHits({
+    query: question,
+    hits: rawHits,
+    topK: params.topK ?? 10,
+    maxTokenBudget: Math.max(500, params.maxTokenBudget ?? 4000),
   });
+  const hits = packed.hits.length > 0 ? packed.hits : rawHits;
+  const hitByKey = packed.citationMap;
+  const contextBlocks =
+    packed.formattedContext.trim().length > 0
+      ? [packed.formattedContext]
+      : hits.map((hit, i) => {
+          const key = `C${i + 1}`;
+          hitByKey.set(key, hit);
+          return `[${key} | p.${hit.pageNumber} | ${hit.sectionHeading}]\n${hit.text}`;
+        });
 
   let parsed: {
     answer?: string;
@@ -928,6 +1108,7 @@ export async function askLibraryQuestion(params: {
     groundingSummary:
       parsed.groundingSummary?.trim() ||
       `Grounded in ${citations.length} cited passage${citations.length === 1 ? '' : 's'} across ${new Set(citations.map((c) => c.docId)).size} document(s).`,
+    packingTelemetry: packed.telemetry,
   };
 
   saveVaultQueryMessage(params.councilId ?? '__global__', message);

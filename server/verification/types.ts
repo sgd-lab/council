@@ -1,5 +1,6 @@
 import type { CitationCheck, CitationVerdict, EvidenceRecord } from '../../src/council/types';
 import type { VaultExtractedTable } from '../../src/council/ragCore';
+import type { ContextPackingTelemetry } from '../engine/contextPacker';
 
 export type GranularVerdict =
   | 'supported'
@@ -40,6 +41,10 @@ export interface RetrievedChunk {
   charEnd: number;
   score: number;
   isTableChunk?: boolean;
+  embedding?: number[];
+  rrfScore?: number;
+  mmrScore?: number;
+  enrichedText?: string;
 }
 
 export interface RetrievedTable {
@@ -63,6 +68,7 @@ export interface LoadedDocumentSource {
     charStart: number;
     charEnd: number;
     isTableChunk?: boolean;
+    embedding?: number[];
   }>;
   tables: VaultExtractedTable[];
   fullText?: string;
@@ -80,6 +86,7 @@ export interface RetrievedEvidenceContext {
   extractedFacts: string[];
   formattedContext: string;
   totalChars: number;
+  packingTelemetry?: ContextPackingTelemetry;
 }
 
 export interface LocalVerificationAssessment {
