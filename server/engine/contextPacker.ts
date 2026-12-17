@@ -853,7 +853,7 @@ export function packContextWithBudget<
 
   // Step 3: Rank candidate tables
   const queryTokens = new Set(tokenizeForContext(params.query));
-  const queryNumbers = (query.match(/\b\d+(?:,\d{3})*(?:\.\d+)?%?/g) ?? []).map((m) =>
+  const queryNumbers = (params.query.match(/\b\d+(?:,\d{3})*(?:\.\d+)?%?/g) ?? []).map((m) =>
     m.replace(/,/g, '').toLowerCase(),
   );
   const rankedTables = [...tables]
