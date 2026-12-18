@@ -10,7 +10,7 @@ Built for PhD scholars, clinical & technical researchers, policy analysts, and i
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-12171D.svg)](#license)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-164E63.svg)](#quick-start)
-[![Tests](https://img.shields.io/badge/Tests-188%20passing-15803D.svg)](#verification)
+[![Test Suites](https://img.shields.io/badge/Tests-82%20suites-15803D.svg)](#verification)
 [![Local-First SQLite](https://img.shields.io/badge/Storage-Local%20SQLite%20WAL-C2410C.svg)](#global-library--local-pdf-grounding)
 
 </div>
@@ -25,12 +25,12 @@ Built for PhD scholars, clinical & technical researchers, policy analysts, and i
 
 Most commercial AI research platforms trap your papers behind monthly subscriptions, hide which model or prompt touched a claim, and ask a single LLM to search, summarize, and grade its own homework.
 
-**Council** is local-first, model-agnostic, and epistemically adversarial by architecture:
+**Council** is local-first, model-agnostic, token-efficient, and epistemically adversarial by architecture:
 
-- **Adversarial Multi-Agent Orchestration:** Scouts gather verbatim passages, Section Authors draft strictly from grounded claims, and an independent **Full-Manuscript NLI Citation Auditor** verifies every claim against primary snippets—surfacing `verified`, `partially_supported`, `unsupported`, `contradicted`, and `unaudited` statuses without silently rubber-stamping prose.
-- **Zero-Lock-In BYOK & Local Models:** Connect **10 LLM providers**—Gemini, OpenAI, Anthropic, OpenRouter, SubQ, Coarena, CrowLLM, Custom OpenAI-compatible endpoints, or **zero-key local Ollama / LM Studio**—with a real-time per-call **Cost & Budget Ledger** and hard USD spend caps.
-- **Local SQLite Global Library with Pixel-Level PDF Citations:** Index PDFs, DOCX, XLSX, CSV, Markdown, and pasted screenshots into a persistent cross-project SQLite WAL + FTS5 + vector library. Every citation jumps directly to the exact **amber-highlighted PDF bounding box**, or renders full Markdown/Office/Image sources cleanly side-by-side.
-- **Publication-Ready Synthesis Studio:** Draft inside a calm Swiss-editorial Tiptap v3 canvas (`light`, `sepia`, `dark`), extract structured **Full-Text Evidence Matrices** with **PRISMA 2020** screening, run **Multi-Model STORM Peer-Review Roundtables**, and export directly to **`.docx`**, **LaTeX**, **Typst**, **7 CSL styles**, **BibTeX/RIS**, or a **SHA-256 Offline Proof Bundle**.
+- **Adversarial Multi-Agent Orchestration:** Scouts gather verbatim passages, Section Authors draft strictly from grounded claims, and an independent **Hybrid NLI Citation Auditor** verifies every claim against primary snippets—surfacing `verified`, `partially_supported`, `unsupported`, `contradicted`, and `unaudited` statuses without silently rubber-stamping prose.
+- **Multi-Layer Cache, Cascading Router & Budget Ledger:** Connect **10 LLM providers** (Gemini, OpenAI, Anthropic, OpenRouter, SubQ, Coarena, CrowLLM, Custom OpenAI-compatible, or **zero-key local Ollama / LM Studio**) backed by a unified **L1/L2 + Prompt Prefix + Search/Metadata Cache**, **Cascading Model Router** (with thinking-level escalation), **RRF + MMR Token-Budget Context Packer**, and hard USD spend caps.
+- **Local SQLite Global Library with Pixel-Level PDF Citations:** Index PDFs, DOCX, XLSX, CSV, Markdown, and pasted screenshots into a persistent cross-project SQLite WAL + FTS5 + vector library. Every citation jumps directly to the exact **amber-highlighted PDF bounding box**, or renders Markdown/Office/Image sources cleanly side-by-side.
+- **Publication-Ready Synthesis Studio:** Draft inside a calm Swiss-editorial Tiptap v3 canvas (`light`, `sepia`, `dark`) with an **Archival Vernier Interactive Table of Contents**, strict **Edit Report / Visual Generation** mode routing, **Full-Text Evidence Matrices** with **PRISMA 2020** & **Risk-of-Bias** appraisal, **Multi-Model STORM Peer-Review Roundtables**, and verified exports to **Print/PDF**, **`.docx`**, **LaTeX**, **Typst**, **`.councilpack`**, **7 CSL styles**, **BibTeX/RIS**, or a **SHA-256 Offline Proof Bundle**.
 
 ---
 
@@ -38,38 +38,38 @@ Most commercial AI research platforms trap your papers behind monthly subscripti
 
 | Capability | Council (Open Source) | Commercial Research SaaS (Anara, Elicit, Scite, Jenni) |
 | :--- | :--- | :--- |
-| **Pricing & Lock-In** | 100% open source, BYOK + free local Ollama/LM Studio, hard USD budget caps | \$15–\$60/mo per seat, opaque credit pools, proprietary cloud lock-in |
-| **Epistemic Verification** | 100% full-manuscript claim NLI audit + Tier 1–4 source gating + Crossmark/OpenAlex retraction checks | Spot-check summaries or single-pass citation matching |
-| **Multi-Model Peer Review** | Adversarial **STORM Roundtable** with per-persona model overrides + tracked inline diffs | Single-model self-critique |
-| **Evidence Extraction Matrix** | Full-text per-paper RAG extraction, custom columns, human-verified cell locks, PRISMA 2020 screening | Abstract-only or paywalled matrix row limits |
-| **Local Library & Zotero** | Local SQLite WAL + FTS5, pixel-exact PDF bbox reader, Zotero local SQLite & Web API v3, DOI/arXiv/PMID/BibTeX/RIS | Cloud-only storage; limited local Zotero sync |
-| **Publication Exports** | Native `.docx`, LaTeX (`\includesvg`), Typst, 7 CSL styles, `.bib`, `.ris`, `.csl.json`, SHA-256 Proof Bundle | Mostly Markdown/Word; rarely Typst or cryptographic audit bundles |
-| **Data Ownership** | All workspaces, SQLite indexes, and AES-256-GCM encrypted keys stay strictly on your machine | Documents uploaded to vendor servers |
+| **Pricing & Efficiency** | 100% open source, BYOK + free local Ollama/LM Studio, multi-layer cache + cascading router, hard USD caps | \$15–\$60/mo per seat, opaque credit pools, proprietary cloud lock-in |
+| **Epistemic Verification** | 100% full-manuscript hybrid NLI audit + Tier 1–4 gating + Crossmark/OpenAlex retractions + statistical forensics | Spot-check summaries or single-pass citation matching |
+| **Multi-Model Peer Review** | Adversarial **STORM Roundtable** with per-persona model overrides, state-machine controls & tracked diffs | Single-model self-critique |
+| **Evidence Extraction Matrix** | Full-text per-paper RAG extraction, resumable background queue, PRISMA 2020 + active learning, Risk of Bias | Abstract-only or paywalled matrix row limits |
+| **Local Library & Ecosystem** | Local SQLite WAL + FTS5, pixel-exact PDF bbox reader, local MCP server, Air-Gap mode, Obsidian/Overleaf/Zotero sync, Web Clipper & Word Add-in | Cloud-only storage; limited local integrations |
+| **Publication Exports** | Print/PDF (`@media print` light-paper layout), native `.docx`, LaTeX, Typst, `.councilpack`, 7 CSL styles, `.bib`/`.ris`/`.csl.json`, SHA-256 Proof Bundle | Mostly Markdown/Word; rarely Typst, portable packs, or cryptographic audit bundles |
+| **Data Ownership** | Workspaces, SQLite indexes, encrypted page cache, and AES-256-GCM keys stay strictly on your machine | Documents uploaded to vendor servers |
 
 ---
 
 ## Core Capabilities
 
-### 1. Muscle-Memory Research Workspace
-- **Browser-Grade Tabbed Studio:** Multi-tab workspace (`Home`, `Library`, `Settings`, open research sessions) with middle-click close, right-click tab context menus (`Pin`, `Close Others`, `Close Right`), `Alt+1`–`Alt+9` switching, and `Ctrl+Shift+T` tab restore.
-- **Stay-in-Chat Grounding:** Scope library sources without leaving your chat via the inline **5-item searchable Library Scope popover**, `@filename` / `@folder` mention autocomplete, left-rail hover `+` quick-scope, drag-and-drop file upload, and **universal `Ctrl+V` clipboard paste** (screenshots, images, PDFs, Markdown, and long text).
-- **Notion-Grade Report Selection → Ask AI:** Highlight any line or paragraph in a generated report to float **`Ask AI`** (attaches a removable `"Selected from Report"` excerpt card to Chat), 1-click **`Explain` / `Verify` / `Simplify` / `Challenge`**, or **Inline Document Edit Copilot** with tracked diffs.
-- **Global `⌘K` Command Palette & `?` Shortcuts:** Fuzzy-search every Library document, folder, chat session, research skill (`/citation-check`, `/systematic-matrix`, `/counter-evidence`, etc.), theme, and action.
+### 1. Muscle-Memory Studio, Edit Routing & Archival Vernier TOC
+- **Browser-Grade Tabbed Workspace:** Multi-tab studio (`Home`, `Library`, `Settings`, sessions, PDFs) with middle-click close, tab context menus, `Alt+1`–`Alt+9` switching, `Ctrl+Shift+T` restore, and `⌘K` Command Palette.
+- **Strict Chat Routing Modes (`Auto` / `Research` / `Edit Report`):** Switching to **Edit Report** routes prompts directly to targeted section edits or inline visual/graph generation (with prompt-to-heading matching and automatic visual-spec validation/retry) instead of launching a new research run, and persists across edits, retries, and tab switches.
+- **Archival Vernier Interactive Table of Contents:** Nested H1–H4 outline with live ProseMirror heading anchors (`ReportHeadingExtension`), `IntersectionObserver` scroll-spy, Vernier active tick, reading progress gauge, topic filter, per-section word/citation pills, smooth `.ink-sweep-highlight` jumps, Markdown source-mode line jump, and mobile/Reading Mode drawer.
+- **Stay-in-Chat Grounding & Report Selection → Ask AI:** Inline searchable Library Scope popover, `@filename` / `@folder` mentions, universal `Ctrl+V` clipboard paste, and Notion-style report selection popovers (`Ask AI`, `Explain`, `Verify`, `Simplify`, `Challenge`, or Inline Copilot diffs).
 
-### 2. Global Library & Local PDF Grounding
-- **Cross-Project SQLite Engine (`node:sqlite`):** Single-file WAL database with FTS5 full-text indexing (`porter unicode61`) and Float32 vector embeddings—zero native C++ build headaches.
-- **1-Click Multi-Source Ingestion:** Upload local PDFs, DOCX, XLSX, CSV, Markdown, and images (with optional Docling & vision OCR fallback), or import directly by **DOI, arXiv ID, PMID, URL, BibTeX, RIS, Unpaywall / Europe PMC Open Access**, or **Zotero** (read-only local `zotero.sqlite` or Web API v3).
-- **Universal Document Reader:** Interactive `pdfjs-dist` viewer with amber bounding-box passage jumps for PDFs, full formatted Markdown rendering (`Formatted | Raw | Chunks` + in-doc Find + highlight-to-ask), native image preview, and Finder-style drag-to-folder organization.
+### 2. Multi-Layer Cache, Cascading Router & Context Packing
+- **Unified Caching Layer:** Bounded TTL + SWR + negative-caching (`unifiedCache.ts`, `fastCache.ts`) for academic search, metadata, Open Access full-text, and deterministic LLM responses (`llmResponseCache.ts`), plus provider-native prompt prefix caching (`promptPrefixCache.ts`) tracked live in `costLedger.ts`.
+- **Cascading Model Routing & Circuit Breakers:** Routes low-complexity tasks to fast models and escalates model tier or same-model `thinkingLevel` on uncertainty (`cascadingRouter.ts`), protected by per-provider circuit breakers (`providerCircuitBreaker.ts`) and idempotency keys.
+- **Token-Budget Context Packing:** Packs RAG chunks via RRF + MMR deduplication (`contextPacker.ts`) while guaranteeing critical tables and rubrics fit inside model budgets.
 
-### 3. Epistemic Rigor, Extraction Matrices & STORM Roundtables
-- **Epistemic Source Engine:** Classifies evidence into **Tiers 1–4** (peer-reviewed journals → preprints/institutional → journalism → unverified web) with an optional scholarly **Block Tier-4** gate, automated **Crossref Crossmark & OpenAlex retraction detection**, and open **Support / Contrast / Mention** citation stance analysis.
-- **Full-Text Evidence Extraction Matrix & PRISMA 2020:** Define domain templates or custom AI columns, re-extract single cells/rows/columns from full-text chunks, lock human-verified cells, and run PRISMA 2020 screening with human overrides.
-- **Closed-Loop Multi-Model STORM Roundtable:** Assign different LLMs to distinct reviewer personas (e.g., Methodologist, Domain Skeptic, Policy Economist), dispatch targeted scouts for blind spots, and accept critique patches via tracked inline diffs.
-- **Immutable Revision History:** Every report milestone and manual edit is snapshotted in SQLite (`revisions.db`) with instant diff comparison and rollback.
+### 3. Global Library, Epistemic Rigor & Extraction Matrices
+- **Cross-Project SQLite Engine (`node:sqlite`):** WAL + FTS5 (`porter unicode61`) + Float32 vector embeddings with local `pdfjs-dist` bounding-box parsing, DOCX/XLSX/Markdown/image ingestion, Zotero two-way sync, DOI/arXiv/PMID/BibTeX/RIS, and Unpaywall / Europe PMC Open Access retrieval.
+- **Epistemic Verification & Forensics:** Tier 1–4 source gating (`Block Tier-4`), Crossmark/OpenAlex retraction checks, hybrid claim verification (`server/verification/`), and statistical forensics (`server/statisticalForensics.ts`).
+- **Evidence Matrix, PRISMA 2020 & STORM:** Resumable background extraction queue (`extractionQueue.ts`), active-learning PRISMA 2020 screening (`prismaEngine.ts`, `activeLearningScreener.ts`), Risk-of-Bias appraisal (`riskOfBias.ts`), multi-model STORM roundtables (`stormStateMachine.ts`), and SQLite revision history (`revisions.db`).
 
-### 4. Publication Exports & Evidence-Bound Visuals
-- **7 CSL Styles + Academic Formats:** APA 7, IEEE, Nature, Chicago, MLA 9, Vancouver, and Harvard—exported cleanly as native **`.docx`**, **LaTeX (`.tex`)**, **Typst (`.typ`)**, **Markdown**, **`.bib`**, **`.ris`**, **`.csl.json`**, and a self-contained **SHA-256 Verified Offline Proof Bundle (`proof-bundle.html`)**.
-- **7 Lazy-Loaded Open-Source Visualization Engines:** `@xyflow/react` + `elkjs` (systems & PRISMA 2020 flowcharts), `echarts` (with SVG + CSV export), `markmap` (literature trees), `mafs` + `function-plot` (2D math/physics), and opt-in `plotly` / `three` (`@react-three/fiber`)—all synced to live `light` / `sepia` / `dark` tokens and tagged with numeric provenance (`data_bound` vs `illustrative_unverified`).
+### 4. Publication Exports, Visual Engines & Ecosystem
+- **Reliable Download & Print/PDF Pipeline:** Unified `downloadHelper.ts` (`fetch` + `Content-Disposition` + safe `Blob` lifecycle) powering Print/PDF (`@media print` light-paper rules + 2-rAF print trigger), `.docx` (with pipe-table parsing), LaTeX (conditional `\usepackage{svg}`), Typst, `.councilpack` archives, 7 CSL styles, `.bib`/`.ris`/`.csl.json`, CSV/SVG/PNG visual exports, and SHA-256 `proof-bundle.html`.
+- **7 Lazy-Loaded Visual Engines:** `@xyflow/react` + `elkjs`, `echarts`, `markmap`, `mafs`, `function-plot`, and opt-in `plotly` / `three` (`@react-three/fiber`), synced to `light`/`sepia`/`dark` tokens with numeric provenance tags.
+- **Open Ecosystem & Privacy:** Local **MCP Server** (`npm run mcp`), **One-Switch Air-Gap Mode** (`airGapGuard.ts`), **Obsidian / Overleaf / Zotero** sync bridges (`server/sync/`), plus **Chrome Web Clipper** and **Microsoft Word Add-in** (`extensions/`).
 
 ---
 
@@ -79,30 +79,25 @@ Most commercial AI research platforms trap your papers behind monthly subscripti
 - **Node.js 22+** (Node 24 recommended for built-in `node:sqlite`)
 - **At least one LLM provider:**
   - **Local / Free (Zero API Keys):** Run [Ollama](https://ollama.com/) or [LM Studio](https://lmstudio.ai/) locally—Council auto-discovers installed models.
-  - **Cloud BYOK:** Any API key for **Gemini**, **OpenAI**, **Anthropic**, **OpenRouter**, or custom OpenAI-compatible endpoints (configurable via `.env` or encrypted in-app under **Settings → Providers**).
+  - **Cloud BYOK:** Any API key for **Gemini**, **OpenAI**, **Anthropic**, **OpenRouter**, or custom OpenAI-compatible endpoints (via `.env` or encrypted in-app under **Settings → Providers**).
 
 ### Install & Run
 
 ```bash
-# 1. Clone and install dependencies
 git clone https://github.com/sgd-lab/council.git
 cd council
 npm install
-
-# 2. Copy environment template (optional if configuring keys in-app or using Ollama)
-cp .env.example .env
-
-# 3. Start the full-stack studio (Express API + Vite HMR on http://127.0.0.1:3000)
-npm run dev
+cp .env.example .env   # optional if configuring keys in-app or using Ollama
+npm run dev            # Express API + Vite HMR on http://127.0.0.1:3000
 ```
 
-Open **`http://localhost:3000`** in your browser.
+Open **`http://localhost:3000`** in your browser. To run the local MCP server for Claude Desktop, Cursor, or VS Code, use `npm run mcp`.
 
 ### Verification
 
 ```bash
 npm run lint    # TypeScript strict type-check (tsc --noEmit)
-npm test        # 188 unit & integration tests across 23 suites
+npm test        # 82 unit & integration test suites
 npm run build   # Production Vite bundle
 ```
 
@@ -112,41 +107,43 @@ npm run build   # Production Vite bundle
 
 ```text
 council/
-├── server.ts                       # Express + Vite server entry, loopback auth & SSE stream
+├── server.ts                       # Express + Vite entry, loopback auth, clipper mount & SSE
 ├── server/
-│   ├── councilEngine.ts            # Multi-agent orchestration runtime & adversarial audit loop
-│   ├── llmProviderClient.ts        # 10-provider LLM router, embeddings & continuation guard
+│   ├── councilEngine.ts            # Multi-agent orchestration runtime & intent dispatch
+│   ├── engine/                     # Pipeline stages, unified/prefix/LLM caches, cascading router,
+│   │                               # context packer, chatIntentRouter, reportUpdateHandler, sseDiff
+│   ├── verification/               # Claim extractor, passage retriever, hybrid verifier & retractions
+│   ├── sync/                       # Obsidian vault, Overleaf git & Zotero two-way sync bridges
+│   ├── mcp/                        # Local Model Context Protocol stdio server, tools & resources
+│   ├── routes/                     # Modular library, provider, Phase 2, sync, clipper, Word & export routes
+│   ├── libraryDb.ts & ragVault.ts  # SQLite WAL + FTS5 + vector Global Library & RAG retrieval
 │   ├── epistemicEngine.ts          # Tier 1–4 gating, retraction checks & full-manuscript NLI
-│   ├── scholarlyPipeline.ts        # Full-text extraction matrix, PRISMA 2020 & STORM roundtable
-│   ├── libraryDb.ts                # SQLite WAL + FTS5 + Float32 vector Global Library
-│   ├── documentParser.ts           # Local PDF bbox, DOCX, XLSX, Markdown & image parser
-│   ├── importers.ts                # Zotero (SQLite + API), DOI/arXiv/PMID, BibTeX/RIS & OA
-│   ├── revisionsDb.ts              # SQLite immutable manuscript revision snapshots
-│   ├── copilotService.ts           # 6 inline grounded writing copilot actions
-│   ├── docxExporter.ts             # Native .docx scholarly exporter
-│   ├── costLedger.ts               # Per-call token/USD ledger & hard budget enforcement
-│   ├── providerKeyStore.ts         # AES-256-GCM encrypted local key vault
-│   ├── ssrfGuard.ts                # DNS-resolved SSRF, redirect-hop & magic-byte protection
-│   └── routes/                     # Modular library, provider, Phase 2 & export Express routes
+│   ├── scholarlyPipeline.ts        # Extraction matrix, PRISMA 2020, Risk of Bias & STORM roundtable
+│   ├── extractionQueue.ts          # Resumable SQLite-backed batch extraction queue
+│   ├── llmProviderClient.ts        # 10-provider LLM router, embeddings & continuation guard
+│   ├── costLedger.ts & fastCache.ts# Per-call token/USD/cache-savings ledger & SWR search cache
+│   ├── airGapGuard.ts & ssrfGuard.ts# Air-Gap network lock & DNS-resolved SSRF protection
+│   └── docxExporter.ts & councilPack.ts # Native .docx & portable .councilpack archive exporters
 ├── src/
-│   ├── App.tsx                     # Tabbed studio shell, split panes, ⌘K, toasts & shortcuts
-│   ├── index.css                   # 3-theme Swiss-editorial CSS tokens (light / sepia / dark)
-│   ├── components/                 # Studio views, Tiptap editor, Universal Reader & composers
-│   ├── council/                    # Protocol state machine, CSL formatter, exports & skills
+│   ├── App.tsx                     # Tabbed studio shell, split panes, ⌘K & persistent chatMode
+│   ├── index.css                   # 3-theme Swiss-editorial tokens + @media print PDF layout
+│   ├── components/                 # Studio views, Tiptap editor, Vernier TOC, Reader & Matrix
+│   ├── council/                    # Protocol state, reportToc, downloadHelper, CSL & exports
 │   └── features/visuals/           # Lazy-loaded 7-engine VisualRenderer & Zod schemas
+├── extensions/                     # Chrome Web Clipper & Microsoft Word Add-in
 └── docs/
-    ├── ARCHITECTURE.md             # Technical architecture, data model & security boundaries
-    └── ROADMAP.md                  # Shipped milestones (v0.3) and upcoming Phase 3 ecosystem
+    ├── ARCHITECTURE.md             # System topology, caching, orchestration & data model
+    └── ROADMAP.md                  # Shipped milestones & upcoming work
 ```
 
 ---
 
 ## Essential Documentation
 
-- **[Architecture](docs/ARCHITECTURE.md)** — Runtime architecture, SQLite schema, epistemic pipeline, and 7-engine visual stack.
-- **[Design System](DESIGN.md)** — `Alabaster Paper` / `Archival Folio` / `Obsidian Telemetry` tokens, typography, motion, and Quorum Seal branding.
-- **[Roadmap](docs/ROADMAP.md)** — Shipped capabilities and upcoming Phase 3 milestones (MCP Server, Air-Gap Mode, Citation Graph, Obsidian/Overleaf Sync).
-- **[Security](SECURITY.md)** — Local-first trust boundaries, AES-256-GCM key storage, loopback auth, and SSRF hardening.
+- **[Architecture](docs/ARCHITECTURE.md)** — System topology, multi-agent & caching pipelines, SQLite schema, and export/visual architecture.
+- **[Design System](DESIGN.md)** — `Alabaster Paper` / `Archival Folio` / `Obsidian Telemetry` tokens, typography, motion, and Archival Vernier craft.
+- **[Roadmap](docs/ROADMAP.md)** — Shipped capabilities and upcoming ecosystem priorities.
+- **[Security](SECURITY.md)** — Local-first trust boundaries, Air-Gap mode, AES-256-GCM key storage, loopback auth, and SSRF hardening.
 - **[Contributing](CONTRIBUTING.md)** & **[Changelog](CHANGELOG.md)**.
 
 ## License
