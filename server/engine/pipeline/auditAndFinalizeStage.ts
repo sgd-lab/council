@@ -186,6 +186,7 @@ export async function runAuditAndFinalizeStage(
     { skipWake: true },
   );
 
+  let reAuditSucceeded = false;
   const flaggedChecks = auditedCitations.filter(
     (c) => c.verdict === 'unsupported' || c.verdict === 'contradicted',
   );
@@ -285,6 +286,7 @@ export async function runAuditAndFinalizeStage(
           session.sections = reSections;
         }
         metrics.remediationApplied = true;
+        reAuditSucceeded = false;
 
         appendConversation(leadAuthor, {
           role: 'assistant',
@@ -322,6 +324,7 @@ export async function runAuditAndFinalizeStage(
           });
           auditedCitations = reAuditOutcome.checks;
           session.citations = auditedCitations;
+          reAuditSucceeded = true;
           for (const sec of session.sections) {
             sec.status = computeSectionStatusFromChecks(sec, auditedCitations);
           }
@@ -357,6 +360,7 @@ export async function runAuditAndFinalizeStage(
       }
     } catch (err) {
       if (err instanceof BudgetExceededError) throw err;
+      if (signal.aborted) return;
       logMonitor(
         `Post-audit remediation or re-audit failed: ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -364,6 +368,7 @@ export async function runAuditAndFinalizeStage(
       leadAuthor.state = 'waiting';
     }
   }
+  if (signal.aborted) return;
 
   const finalVerifiedCount = session.citations.filter((c) => c.verdict === 'verified').length;
   const finalUnauditedCount = session.citations.filter((c) => c.verdict === 'unaudited').length;
@@ -442,7 +447,7 @@ export async function runAuditAndFinalizeStage(
     visualsSummaryParts.length > 0 ? ` · ${visualsSummaryParts.join(', ')}` : '';
 
   const completionText =
-    `Your ${modeProfile.label.toLowerCase()} report **${finalTitle}** is ready on the right (${session.report.wordCount.toLocaleString()} words · ${session.evidence.length} sources${scholarlyLine} · ${metrics.totalDeepPagesRead} full pages read${chaptersLine} · ${finalVerifiedCount}/${auditedCitations.length} claims verified${finalUnauditedCount > 0 ? ` · ${finalUnauditedCount} unaudited` : ''}${metrics.remediationApplied ? ' · remediated & re-audited' : ''}${visualsLine}).${truncationNotice}\n\n` +
+    `Your ${modeProfile.label.toLowerCase()} report **${finalTitle}** is ready on the right (${session.report.wordCount.toLocaleString()} words · ${session.evidence.length} sources${scholarlyLine} · ${metrics.totalDeepPagesRead} full pages read${chaptersLine} · ${finalVerifiedCount}/${auditedCitations.length} claims verified${finalUnauditedCount > 0 ? ` · ${finalUnauditedCount} unaudited` : ''}${metrics.remediationApplied ? (reAuditSucceeded ? ' · remediated & re-audited' : ' · remediated (re-audit pending)') : ''}${visualsLine}).${truncationNotice}\n\n` +
     `**Tracks covered (${metrics.scoutRoundsCompleted} scout round${metrics.scoutRoundsCompleted === 1 ? '' : 's'}):** ${topicBranches.map((b) => b.topic).join(' · ')}.\n\n` +
     `Switch between **Document**, **Matrix** (structured source comparison + custom AI columns), and **Review** (multi-perspective peer critique) in the studio bar, or export as \`.md\`, \`.tex\`, \`.bib\`, \`.csv\`, or Print/PDF.${fallbackNotice}`;
 
