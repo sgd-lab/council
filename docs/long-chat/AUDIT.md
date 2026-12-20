@@ -224,3 +224,81 @@
 - **Typography** (`DESIGN.md:68-105,136-140`): `Fraunces` (`font-editorial`) for headings/manuscript/compacted summary prose; `Plus Jakarta Sans` for UI chrome/labels; `JetBrains Mono` (`font-mono tabular-nums`) for context meter counts, token metrics, `#seq` ranges, `[04]` refs, timestamps, latency, and `<kbd>` hints.
 - **Motion & performance** (`DESIGN.md:107-113,142-151,158`): `motion/react` tokens (`springSnappy` 520/34, `springTactile` 380/28, `springDrawer` 320/32, `easeEditorial` `[0.16, 1, 0.3, 1]`, `pressScale` `0.982`), `layoutId` shared-element tabs, 900ms warm amber `#seq` ink-sweep without remounting, `<MotionConfig reducedMotion="user">`, `React.memo` rows, `Map`/`Set` pre-indexing in `useMemo`.
 - **Explicit bans** (`DESIGN.md:120-122,160-163`): no purple/indigo/pink gradients, neon glows, glassmorphism blobs, `animate-pulse` skeletons/dots, or flat static shadcn-style tabs.
+
+---
+
+## Resolution Status (`A-01`–`C-40`, Post-Phase 5)
+
+All implementation phases (1–4), independent adversarial review (`#25`), High/Medium review fixes (`#26`), and 520-turn soak verification (`server/engine/longChatSoak.test.ts`) are complete.
+
+| ID | Status | Resolution Notes |
+|---|---|---|
+| `A-01` | **Deferred (compat)** | `chats.db` (SQLite WAL) is authoritative for sessions, messages, board, artifacts, pinned memory, summaries, checkpoints, ledger & FTS5. Legacy flat-file projection writes are retained in `workspaceStore.ts` for backward compatibility / exports. |
+| `A-02` | **Fixed** | Added windowed pagination REST endpoints (`/messages?limit&beforeSeq`, `/board`, `/artifacts/:id`, `/pinned-memory`, `/branches`, `/runs/:runId/resume`, `/context-budget`, `/recall`, `/compact`); full session GET kept for compat. |
+| `A-03` | **Fixed** | `streamUniversalLlmCompletion` + throttled SQLite `partial_text` flushes + lightweight `chat_token_delta` SSE events. |
+| `A-04` | **Fixed** | `listCouncilSummaries()` queries SQLite summary columns only; `migrateLegacyWorkspacesOnStartup()` memoized per workspaces root (resettable via `resetLegacyMigrationCache` / `force: true`). |
+| `A-05` | **Deferred** | `server/dbMigrations.ts` (`PRAGMA user_version`, `schema_migrations`, rollbackable `up`/`down`) implemented on `chats.db`; adoption across the 4 legacy auxiliary DBs deferred per `DESIGN.md:82`. |
+| `A-06` | **Fixed** | `KnowledgeVaultView.qaMessages` hydrated/capped from persisted `vault_queries` (25). |
+| `A-07` | **Fixed** | Removed duplicate `?legacy=1` `councilClient.subscribeStream` helper. |
+| `A-08` | **Deferred (partial)** | `package.json` `start` updated to `node --import tsx server.ts`; `tsconfig.json` `types` still omits `"node"`. |
+| `A-09` | **Fixed** | Reconciled Web Clipper JSON body-limit comment and cap. |
+| `A-10` | **Fixed** | Added SSE health/reconnect/degraded banners with `streamSeq` and **Resync Now** (`LongChatStatusBanners`). |
+| `B-01` | **Fixed** | 4-layer token-budgeted context assembler (`contextAssembler.ts`) + hierarchical verified rolling compaction (`compactionEngine.ts`) + hybrid FTS5/vector `recall` (`chatRecall.ts`). |
+| `B-02` | **Fixed** | `context_overflow` classified with `quarantineMs: 0`; `tryOverflowRecovery` compacts and retries in both standard and streaming paths, replacing stale `cachedPrefix` with `recovered.cachedPrefix`. |
+| `B-03` | **Fixed** | Structured multi-turn `messages[]` passed across all 10 providers. |
+| `B-04` | **Fixed** | Council member turns receive bounded `member.conversation` digest with artifact previews/IDs + `recall` tool. |
+| `B-05` | **Deferred (partial)** | Remediation input bounded & planning injects pinned subset; legacy hardcoded char caps remain in `synthesisStage.ts`, `scoutExecution.ts`, `planningStage.ts:141`, and `critiqueAndMatrixStage.ts:175`. |
+| `B-06` | **Fixed** | `callWithBoundedContinuation` honors `maxContinuations` up to 5 with compact continuation window. |
+| `B-07` | **Fixed** | Per-provider token estimation (`tokenCounter.ts`) with code/JSON density multiplier, safety margin, and EMA calibration from provider usage. |
+| `B-08` | **Deferred (partial)** | `scripts/update_models_dev_snapshot.ts` & `reasoningRegistry.ts` preserve/read `limit` and `cost`; live network regeneration of `server/data/models_dev_snapshot.json` pending online run (`modelCatalog.ts` fallbacks active offline). |
+| `B-09` | **Fixed** | Shipped `ContextMeter`, `CompactedMarker` (+ inspect drawer), `PinnedMemoryDrawer` (+ message pin action), and `LongChatStatusBanners`. |
+| `B-10` | **Fixed** | Native Gemini member turns and `ragVault.ts` calls route through managed gateway + `costLedger` (note: `ragVault.ts:76` sets `skipBudgetCheck: true`). |
+| `B-11` | **Fixed** | `costLedger.ts` logs corrupt `usage.json`, backs up `.corrupt-<ts>`, and preserves `budget_cap_usd` fail-safe from `chats.db`. |
+| `B-12` | **Fixed** | Context window source metadata (`live_api` / `models_dev` / `fallback`), per-provider fallbacks, and non-blocking model-switch warning with **Compact & Switch**. |
+| `B-13` | **Fixed** | Anthropic `effectiveMaxTokens` clamped to model `outputTokenLimit`. |
+| `B-14` | **Fixed** | All 10 `isLlmProviderConfigured(p)` flags passed into `buildFallbackModelCandidates`. |
+| `B-15` | **Fixed** | Centralized retry budget inside `modelGateway` (`maxAttempts = 3` per model, max 3 candidates, interceptor retries disabled when managed). |
+| `B-16` | **Fixed** | Debounced async persistence, `reserveSessionBudget` pre-flight reservations, and `models.dev` pricing lookup. |
+| `B-17` | **Fixed** | Added `status`, `partialText`, `truncated`, `truncationReason`, `artifactIds`, `seq`, `branchId`, `runId`, and `startedAt` to `ChatMessage`. |
+| `C-01` | **Fixed** | `activeRuns` ownership map (`isActiveRun(councilId, runId)`) guards every mutation/`catch`/`finally`; removed auto-`'verified'` shortcut. |
+| `C-02` | **Fixed** | Non-destructive `forkChatBranchFromMessage` creates isolated `chat_branches` preserving parent branch messages. |
+| `C-03` | **Fixed** | Board posts live in `chat_board_messages`; `BOARD_MEMORY_TAIL_LIMIT` and `BOARD_SESSION_HYDRATION_TAIL_LIMIT` cap RAM/hydration at 200 posts; incremental `rebuildNarratorView`; board compaction & dense hydration paginate past 500 posts. |
+| `C-04` | **Fixed** | Bounded LRU hot-session cache (`DEFAULT_MAX_HOT_SESSIONS = 16`, never evicting active runs); lazy startup hydration. |
+| `C-05` | **Fixed** | `prisma_2020_json` and `rob_assessments_json` persisted in `chat_sessions`. |
+| `C-06` | **Fixed** | `buildWindowedWireSession` windows SSE frames to 60 chat turns / 100 board posts and caps delta history buffer at `8 MB` / 200 frames. |
+| `C-07` | **Fixed** | `recoverInterruptedRunsOnStartup` marks stale checkpoints/messages `'interrupted'` preserving `partial_text`, resets `orchestration_stage='stopped'`, and calls `recoverStaleRunningCells()`. |
+| `C-08` | **Fixed** | Streaming + throttled `partial_text` flushes; fixed `isActive: () => isRunOwner()` in all 3 handlers so abort/stop always commits the final `partial_text` flush to SQLite. |
+| `C-09` | **Fixed** | SQLite WAL primary storage + Windows `EPERM`/`EBUSY`/`EACCES` rename retry (`fsAtomic.ts`). |
+| `C-10` | **Fixed** | Per-line `JSON.parse` salvage in legacy `board.jsonl` migration; corrupt lines recorded as `diagnostic` artifact. |
+| `C-11` | **Fixed** | Replaced sync compression with streaming async `zlib` middleware (`httpCompression.ts`), bypassing SSE/binary responses. |
+| `C-12` | **Fixed** | SSE backpressure checks `res.write()`, pauses on `false`, coalesces `chat_token_delta`, and triggers snapshot resync past 200 frames / `8 MB`. *(Minor note: `emitTokenDelta` does not push into `historyByCouncil`, so reconnect mid-token triggers one self-healing `resyncFromServer()`.)* |
+| `C-13` | **Fixed** | `multer` switched to disk-backed temp storage (`uploadTemp.ts`) with cleanup in `finally`. |
+| `C-14` | **Fixed** | Scholarly/audit/matrix/wake ops registered with `sessionAuxControllers` and linked to disconnect aborts. |
+| `C-15` | **Fixed** | Session timers tracked in `sessionTimers` Map cleared on stop/remove; SSE debounce timers `.unref()`ed. |
+| `C-16` | **Fixed** | Losing `Promise.race` promises attach `.catch(() => {})` across timeout/wave helpers. |
+| `C-17` | **Fixed** | `gracefulShutdown` aborts active runs, flushes partial writes, and closes all 5 SQLite DBs cleanly. |
+| `C-18` | **Fixed** | Bounded `ledgerCache` (32), `vectorCacheByDim` (`128 MB`), `modelQuarantineMap` (256), `mediaCache` (24 / `48 MB`), and complete session-delete cleanup. |
+| `C-19` | **Fixed** | Monotonic SQLite `next_evidence_num` / `next_citation_num` counters (`UPDATE ... RETURNING`). |
+| `C-20` | **Fixed** | Per-session async mutex `withSessionLock(councilId, fn)` guards mutating endpoints. |
+| `C-21` | **Fixed** | Tool payloads >1.5 KB offloaded to `chat_artifacts` with `{ artifactId, preview }` inline. |
+| `C-22` | **Fixed** | Council IDs append 6 hex chars (`crypto.randomBytes(3)`) verified unique against `chat_sessions`. |
+| `C-23` | **Fixed** | `resyncFromServer()` stores authoritative server `streamSeq` / `X-Council-Stream-Seq`. |
+| `C-24` | **Fixed** | Strict bounds checking in `applyDeltaOp` (`DeltaApplyError`); removed silent `catch {}` blocks. |
+| `C-25` | **Fixed** | Single SSE state writer in `useSessionSubscription` reconciled strictly by `streamSeq`. |
+| `C-26` | **Fixed** | `getCouncil()` metadata and `getUsage()` guarded by `activeCouncilIdRef` + `seq`. |
+| `C-27` | **Fixed** | Virtualized `ChatMessageList`, `BoardView`, `SubAgentChatView`, `PieceInspectorDrawer`, `OverviewView`, and `LeftNavigationRail` via `useVirtualRows`. |
+| `C-28` | **Fixed** | Isolated 1s timer in leaf `<ElapsedTicker>`; memoized output sanitization/parsing. |
+| `C-29` | **Fixed** | Windowed scroll-up pagination, lazy artifact fetching, and capped `qaMessages` hydration (25). |
+| `C-30` | **Fixed** | `CouncilClient.request()` enforces timeout/abort, bounded GET/502-504 retries, and strict response validation. |
+| `C-31` | **Fixed** | Origin-scoped `{ councilId, draft }` snapshot recovery on failed sends and active-session guards. |
+| `C-32` | **Fixed** | Persisted `startedAt`, live `partial_text` streaming, and `EventSource.onopen` reconnect resync. |
+| `C-33` | **Fixed** | Upload validation wired (`25 MB` / `5` files); oversized paste `.md` offload warning + raw prompt cap. |
+| `C-34` | **Fixed** | Debounced draft persistence (`250 ms`), quota warning banner, and cleanup on session delete. |
+| `C-35` | **Fixed** | Sticky-bottom auto-scroll with `"Jump to latest ↓"` pill when scrolled up. |
+| `C-36` | **Fixed** | `SubAgentChatView` timeline deduplicated by `(source, id)` and sorted by `Date.parse(timestamp)` + `seq`. |
+| `C-37` | **Fixed** | Synced `CouncilTraceView.budgetDraft` and reset `BoardView.initialMaxSeqRef` on session switch. |
+| `C-38` | **Fixed** | Shared `useSafeTimeout` unmount cleanup across components. |
+| `C-39` | **Fixed** | Memoized `LiveCouncilActivityDrawer` counters keyed on `activities`. |
+| `C-40` | **Fixed** | `<MotionConfig reducedMotion="user">` in `src/main.tsx` and 0 `animate-pulse` violations across `src/`. |
+
+*Additional adversarial review fixes applied post-audit (`#26`):* boundary-regex citation ID matching in `verifyCompactionSummary` (`ev-10` no longer satisfies missing `ev-1`), and atomic `runInTransaction` commit for multi-chunk compactions (zero partial summaries committed if a later chunk fails verification).

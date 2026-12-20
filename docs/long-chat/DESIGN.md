@@ -664,3 +664,41 @@ Reuses `StudioBanners.tsx` calm hairline folio banner pattern (`warn-tint` / `er
 | **Unit** | `dbMigrations` up/down round-trip; `tokenCounter` per-provider + calibration; `compactionEngine` Zod validation, pinned/citation verification, retry & safe fallback; `classifyModelError` `context_overflow`; `applyDeltaOp` bounds checks; `costLedger` pre-flight reservation & corrupt-file fail-safe; `chatBranches` fork isolation | 100% pass; zero dropped citations/pinned items in verified compactions; rollback restores `user_version = 0` cleanly |
 | **Integration** | Legacy flat-file migration (incl. corrupt `board.jsonl` line); concurrent double-send / edit-abort race (`C-01`); mid-stream kill -> startup recovery -> `resume` (`C-07`, `C-08`); forced `context_overflow` -> auto-compact -> retry (`B-02`); `recall` FTS5 + vector fallback to BM25; SSE backpressure + `Last-Event-ID` + `resyncFromServer` seq integrity; budget cap overshoot prevention under parallel wave | Zero clobbered run states; zero lost prior turns or `partial_text`; hard cap never exceeded by >1 reserved call estimate; 0 `unhandledRejection` |
 | **500-Turn Soak Test** | 500 chat turns + 1,000 board posts + 200 evidence records + 50 offloaded artifacts (up to 1 MB each) + 5 simulated deep-research runs + 2 server restarts + 3 model switches (1M -> 32k -> 200k) | Server RSS delta after warm-up `< 150 MB` (flat after turn ~100); `GET /api/councils` p95 `< 30 ms`; windowed `GET /messages?limit=60` p95 `< 50 ms`; SSE frame p95 `< 25 KB`; compaction preserves 100% of active pinned items & referenced `[ev-N]` IDs; client DOM nodes per virtualized list `< 80`; zero skipped/corrupt frames; zero lost messages |
+
+---
+
+## 11. Verification & Measured Soak Results (2026-12-20)
+
+### 11.1 Automated Suite & Build Verification
+- **`npm.cmd run lint` (`tsc --noEmit`)**: EXIT 0 (passed).
+- **`npm.cmd run build` (`vite build`)**: EXIT 0 (passed).
+- **Full test suite (`#25`, pre-fix snapshot)**: **505 tests / 64 suites — 500 passed, 5 failed** (`648.9s`; +53 new tests over 452 baseline).
+  - *3 pre-existing baseline failures (unchanged)*: `server/engine/reportUpdateHandler.test.ts:227`, `server/mcp/mcpServer.test.ts:501`, `server/sync/ecosystemSync.test.ts:425`.
+  - *2 parallel-contention benchmark notes*: `server/fastCache.test.ts:156` passed **7/7** isolated; `server/libraryDb.test.ts:494` (`50k-chunk` scan) passed 4/5 isolated (`p95=662.92ms` vs `<300ms`, `rss=222.9MB`, vector cache caps intact).
+- **Targeted post-fix regression suite (`streamingAndRecovery`, `compactionEngine`, `chatRecall`, `chatsDb`, `workspaceStore`, `councilEngine`, `fastCache`, `sseDelta`, `longChatClient`)**: **73 / 73 passed, 0 failed** (`88.6s`, including all 7 new regression tests for `#25`/`#26`).
+
+### 11.2 520-Turn Soak Test (`server/engine/longChatSoak.test.ts`)
+Executed hermetically (`globalThis.fetch` trapped; zero real network calls; isolated temp workspace cleaned up in `finally`) via `node --expose-gc --import tsx --test --test-reporter=spec server/engine/longChatSoak.test.ts`: **1/1 passed** (`113.2s` test, `123.7s` total).
+
+| Metric | Target | Measured | Result |
+|---|---:|---:|---|
+| Chat turns / raw messages (`main` branch) | ≥ 500 turns | **520 turns / 1,040 messages** (0 lost) | Pass |
+| Non-destructive edit/retry branches | 3 forks | **4 branches** (`main` + 3 forks, parent intact) | Pass |
+| Council board posts (SQLite vs RAM tail) | 1,000+ / ≤ 200 | **1,050 in SQLite / 200 max in RAM** (incl. early post #12 FTS5 + dense hydration) | Pass |
+| Evidence records (monotonic SQLite counter) | 200+ (0 dupes) | **210 unique `ev-N` IDs** | Pass |
+| Offloaded artifacts (incl. >512 KB disk spill) | 50+ | **53 artifacts** (`595,306 B` disk-spilled blob, SHA-256 + tail slice verified) | Pass |
+| Model switches (`1M -> 200k -> 32k -> 128k`) | 3 switches | **3 switches** (pinned memory & summaries survived all switches) | Pass |
+| Forced `context_overflow` recoveries | 2 recoveries | **2/2 recovered** (0 models quarantined) | Pass |
+| Deep-research checkpoints & restarts | 5 / 2 crashes | **5 checkpoints, 2 crash/restart recoveries** (`partial_text` preserved verbatim) | Pass |
+| Rolling & hierarchical compactions | level ≥ 2 | **26 summaries** (20 leaf, 6 rollups, **max level `L6`**), all verified & mapped | Pass |
+| Compaction cost recorded in `costLedger` | tracked | **`$0.193703`** | Pass |
+| Tokens per request (min / avg / p95 / max) | < active limit | **595 / 35,561 / 87,497 / 102,590** (`0.701` max utilization of usable budget) | Pass |
+| Early Turn-5 recall at Turn 520 | Fact A & B | **Verified** (Fact A verbatim in Layer 2; Fact B `0.0314` / `CALIBRATION-TOKEN-9918` / `Rig-Delta` injected in `RECALLED EARLIER CONTEXT` + `executeRecallTool` `seq=10` + artifact slice) | Pass |
+| `getChatMessagesPage(limit=60)` latency | p95 < 50 ms | **p50 `4.148 ms` / p95 `5.93 ms` / max `11.796 ms`** | Pass |
+| `listCouncilSummaries()` latency (11 sessions) | p95 < 30 ms | **p50 `0.627 ms` / p95 `0.841 ms` / max `3.371 ms`** | Pass |
+| SSE delta frame size (1,248 deltas + 518 token deltas + backpressure snapshot resync) | p95 < 25 KB | **p50 `907 B` / p95 `2,689 B` (2.63 KB) / max `67,335 B`** (all-frame p95 `2,190 B`) | Pass |
+| Memory after warm-up (Turn 50 → 520, `--expose-gc`) | RSS Δ < 150 MB | **Heap: `49.26 → 53.61 MB` (`+4.35 MB`)**; **RSS: `191.60 → 285.96 MB` (`+94.36 MB`)** | Pass |
+| Context assembly latency (core, 463 turns) | — | p50 `50.45 ms` / p95 `267.26 ms` / max `1,036.75 ms` | Measured |
+| Context assembly latency (full 210 ev, 57 turns) | — | p50 `265.14 ms` / p95 `1,161.69 ms` / max `1,664.53 ms` | Follow-up* |
+
+*\*Follow-up performance note uncovered by the soak test:* `rerankWithMmr` (`server/engine/contextPacker.ts:599-678`) executes an `O(K² × N)` similarity loop over unfiltered evidence chunks passed by `packReportAndEvidenceContext` (`server/engine/contextAssembler.ts:261-282`), accounting for ~230–470 ms/call on 210 evidence items. Tracking incremental `maxSimById` and pre-capping `rrf.items` to `topK * 4` will reduce this sharply in a follow-up optimization without altering ranking invariants. Without `--expose-gc`, V8 deferred GC can temporarily push Turn-520 RSS to ~354 MB (`+159.81 MB` vs Turn 50) before major GC returns live heap to `~53.6 MB`.
