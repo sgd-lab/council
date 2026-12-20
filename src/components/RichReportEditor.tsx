@@ -445,9 +445,16 @@ export const RichReportEditor = memo(function RichReportEditor({
   }, [evidenceIndex, citePickerQuery]);
 
   useEffect(() => {
-    if (!slashMenu.open || slashMenu.mode !== 'cite') return;
+    if (!slashMenu.open || slashMenu.mode !== 'cite') {
+      setSearchingLibrary(false);
+      return;
+    }
     const q = citeSearch.trim();
-    if (q.length < 2) { setLibraryHits([]); return; }
+    if (q.length < 2) {
+      setLibraryHits([]);
+      setSearchingLibrary(false);
+      return;
+    }
     let cancelled = false;
     setSearchingLibrary(true);
     const timer = window.setTimeout(() => {
@@ -456,7 +463,7 @@ export const RichReportEditor = memo(function RichReportEditor({
         .catch(() => { if (!cancelled) setLibraryHits([]); })
         .finally(() => { if (!cancelled) setSearchingLibrary(false); });
     }, 180);
-    return () => { cancelled = true; window.clearTimeout(timer); };
+    return () => { cancelled = true; window.clearTimeout(timer); setSearchingLibrary(false); };
   }, [slashMenu.open, slashMenu.mode, citeSearch, scopedDocIds, sessionId]);
 
   const filteredSlashCommands = useMemo(() => {
@@ -578,8 +585,18 @@ export const RichReportEditor = memo(function RichReportEditor({
 
   const handleAcceptCopilotDiff = (proposal: InlineDiffProposal) => {
     if (!editor || !copilotDiff) return;
+    const docSize = editor.state.doc.content.size;
+    const from = Math.max(0, Math.min(copilotDiff.from, docSize));
+    const to = Math.max(from, Math.min(copilotDiff.to, docSize));
+    const currentSlice = editor.state.doc.textBetween(from, to, '\n').trim();
+    const expectedOriginal = (proposal.originalText ?? '').trim();
+    if (expectedOriginal && currentSlice !== expectedOriginal) {
+      setCopilotError('The selected passage changed before accepting. Re-select the text and run Copilot again.');
+      setCopilotDiff(null);
+      return;
+    }
     const html = markdownToTiptapHtml(proposal.proposedText).replace(/^<p>([\s\S]*)<\/p>$/i, '$1');
-    editor.chain().focus().setTextSelection({ from: copilotDiff.from, to: copilotDiff.to }).insertContent(html).run();
+    editor.chain().focus().setTextSelection({ from, to }).insertContent(html).run();
     setCopilotDiff(null);
   };
 
