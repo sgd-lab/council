@@ -250,11 +250,8 @@ export async function embedTextsWithCache(
       cachedAt: nowIso,
     };
     if (!options?.bypassCache) {
-      cache.set(bucket.key, entry);
       const actualKey = computeEmbeddingCacheKey(actualModel, bucket.normalizedText);
-      if (actualKey !== bucket.key) {
-        cache.set(actualKey, entry);
-      }
+      cache.set(actualKey, entry);
     }
   }
 
@@ -990,18 +987,32 @@ export async function askLibraryQuestion(params: {
   } = {};
   let modelUsed: string = OCR_MODEL;
 
+  const keyByChunkId = new Map<string, string>();
+  for (const [key, hit] of hitByKey.entries()) {
+    if (!keyByChunkId.has(hit.chunkId)) {
+      keyByChunkId.set(hit.chunkId, key);
+    }
+  }
+
   const buildExtractiveFallback = (reason: string) => {
     modelUsed = 'hybrid-rag-extractive';
     const topCited = hits.slice(0, 4);
-    const lines = topCited.map((h, i) => {
-      const key = `C${i + 1}`;
-      return `- **${h.docTitle} (p.${h.pageNumber} · ${h.sectionHeading}):** ${h.snippet} [${key}]`;
+    const resolvedEntries = topCited.map((h, i) => {
+      const key = keyByChunkId.get(h.chunkId) ?? `C${i + 1}`;
+      if (!hitByKey.has(key)) {
+        hitByKey.set(key, h);
+      }
+      return { hit: h, key };
     });
+    const lines = resolvedEntries.map(
+      ({ hit: h, key }) =>
+        `- **${h.docTitle} (p.${h.pageNumber} · ${h.sectionHeading}):** ${h.snippet} [${key}]`,
+    );
     parsed = {
       answer: `**Direct Evidence Synthesis (Extractive RAG Mode):**\n\n${lines.join('\n\n')}`,
       groundingSummary: `Synthesized directly from ${topCited.length} top-ranked hybrid passages (${reason}).`,
-      usedCitations: topCited.map((h, i) => ({
-        citationKey: `C${i + 1}`,
+      usedCitations: resolvedEntries.map(({ hit: h, key }) => ({
+        citationKey: key,
         quote: h.snippet,
       })),
     };
