@@ -355,7 +355,12 @@ export async function runAuditAndFinalizeStage(
           auditorPiece.state = 'waiting';
         }
       }
-    } catch {} finally {
+    } catch (err) {
+      if (err instanceof BudgetExceededError) throw err;
+      logMonitor(
+        `Post-audit remediation or re-audit failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
       leadAuthor.state = 'waiting';
     }
   }

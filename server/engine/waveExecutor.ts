@@ -231,6 +231,8 @@ async function runAttemptWithTimeout<TItem, TResult>(
         signal: controller.signal,
       }),
     );
+    // Prevent unhandledRejection when timeout/abort wins the race before execute() settles.
+    executionPromise.catch(() => undefined);
     return await Promise.race([executionPromise, racePromise]);
   } finally {
     if (timer !== undefined) {

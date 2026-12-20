@@ -134,8 +134,8 @@ export function polishAndVerifyReportMarkdown(
   });
 
   out = out.replace(/\\\[([\s\S]+?)\\\]/g, (_m, inner: string) => `\n\n$$\n${inner.trim()}\n$$\n\n`);
-  out = out.replace(/([^\n])\s*\$\$([^\n$]+?)\$\$/g, '$1\n\n$$$2$$\n\n');
-  out = out.replace(/\$\$([^\n$]+?)\$\$\s*([^\n])/g, '$$$1$$\n\n$2');
+  out = out.replace(/([^\n])\s*\$\$([^\n$]+?)\$\$/g, (_m, before: string, expr: string) => `${before}\n\n$$${expr}$$\n\n`);
+  out = out.replace(/\$\$([^\n$]+?)\$\$\s*([^\n])/g, (_m, expr: string, after: string) => `$$${expr}$$\n\n${after}`);
 
   if (evidenceCount > 0) {
     out = out.replace(/\[(\s*ev-\d+(?:\s*[,;]\s*ev-\d+)*\s*)\]/gi, (_full, inner: string) => {
