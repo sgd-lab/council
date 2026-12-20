@@ -506,16 +506,39 @@ export class ExtractionQueueStore {
     return this.getJobStatus(jobId);
   }
 
-  public recoverStaleRunningCells(jobId: string): number {
+  public recoverStaleRunningCells(jobId?: string): number {
     const db = this.getDb();
     const now = new Date().toISOString();
+    if (jobId) {
+      const res = db
+        .prepare(
+          `UPDATE extraction_cells
+           SET status = 'pending', updated_at = ?
+           WHERE job_id = ? AND status = 'running' AND human_verified = 0`,
+        )
+        .run(now, jobId);
+      return Number(res.changes) || 0;
+    }
+
     const res = db
       .prepare(
         `UPDATE extraction_cells
          SET status = 'pending', updated_at = ?
-         WHERE job_id = ? AND status = 'running' AND human_verified = 0`,
+         WHERE status = 'running' AND human_verified = 0`,
       )
-      .run(now, jobId);
+      .run(now);
+    const activeIds = new Set(this.activeAbortControllers.keys());
+    const runningJobs = db
+      .prepare("SELECT id FROM extraction_jobs WHERE status = 'running'")
+      .all() as Array<{ id: string }>;
+    const pauseStmt = db.prepare(
+      "UPDATE extraction_jobs SET status = 'paused', error = COALESCE(error, 'Interrupted by server restart.'), updated_at = ? WHERE id = ?",
+    );
+    for (const j of runningJobs) {
+      if (!activeIds.has(j.id)) {
+        pauseStmt.run(now, j.id);
+      }
+    }
     return Number(res.changes) || 0;
   }
 

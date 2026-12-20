@@ -30,6 +30,7 @@ import {
   cancelPendingWorkspaceSave,
   deleteCouncilWorkspace,
   ensureSeedCouncil,
+  getWorkspacesRoot,
   listCouncilSummaries,
   loadCouncilSession,
   loadDefaultPrefs,
@@ -37,6 +38,17 @@ import {
   scheduleCouncilSessionSave,
   scheduleSaveCouncilSession,
 } from './workspaceStore';
+import {
+  forkChatBranchFromMessage,
+  generateUniqueCouncilId,
+  listActiveMonitorCouncilIds,
+  recoverInterruptedRunsOnStartup,
+  saveCouncilSessionToDb,
+  setCouncilBudgetCapInDb,
+  type CrashRecoveryReport,
+} from './chatsDb';
+import { migrateLegacyWorkspacesOnStartup } from './legacySessionMigrator';
+import { getExtractionQueueStore } from './extractionQueue';
 import { isProviderConfigured } from './researchMesh';
 import { getResearchModeProfile, normalizeResearchMode } from '../src/council/researchMode';
 import { getProviderFromModelId, isNonGeminiModelId } from '../src/council/modelCapabilities';
@@ -138,7 +150,10 @@ export {
   runAdversarialCitationAudit,
 } from './engine/auditAndPolish';
 
-const sessions = new Map<string, CouncilSession>();
+export const DEFAULT_MAX_HOT_SESSIONS = 16;
+let maxHotSessions = DEFAULT_MAX_HOT_SESSIONS;
+
+const sessionsMap = new Map<string, CouncilSession>();
 const sseHub = createSseSessionHub();
 const activeTurnLocks = new Set<string>();
 const monitorTimers = new Map<string, NodeJS.Timeout>();
@@ -147,6 +162,86 @@ const activeRunControllers = new Map<string, AbortController>();
 const sessionAuxControllers = new Map<string, Set<AbortController>>();
 const sessionScopedDocIdsMap = new Map<string, string[]>();
 let pendingNextRunScopedDocIds: string[] | undefined;
+
+function isActiveOrchestrationStage(stage: CouncilSession['orchestrationStage'] | undefined): boolean {
+  return (
+    stage === 'planning' ||
+    stage === 'researching' ||
+    stage === 'synthesizing' ||
+    stage === 'auditing'
+  );
+}
+
+function isSessionHotPinned(councilId: string, session?: CouncilSession): boolean {
+  if (activeRunControllers.has(councilId)) return true;
+  const aux = sessionAuxControllers.get(councilId);
+  if (aux && aux.size > 0) return true;
+  const lockPrefix = `${councilId}:`;
+  for (const key of activeTurnLocks) {
+    if (key.startsWith(lockPrefix)) return true;
+  }
+  if (session && isActiveOrchestrationStage(session.orchestrationStage)) return true;
+  return false;
+}
+
+function evictLruSessionsIfNeeded(): void {
+  if (sessionsMap.size <= maxHotSessions) return;
+  for (const [id, candidate] of Array.from(sessionsMap.entries())) {
+    if (sessionsMap.size <= maxHotSessions) break;
+    if (isSessionHotPinned(id, candidate)) continue;
+    try {
+      saveCouncilSessionToDb(candidate);
+    } catch (err) {
+      console.error(`Failed to flush evicted session ${id} to chats.db:`, err);
+    }
+    sessionsMap.delete(id);
+  }
+}
+
+const sessions = {
+  get(id: string): CouncilSession | undefined {
+    const val = sessionsMap.get(id);
+    if (!val) return undefined;
+    // Refresh MRU position
+    sessionsMap.delete(id);
+    sessionsMap.set(id, val);
+    return val;
+  },
+  peek(id: string): CouncilSession | undefined {
+    return sessionsMap.get(id);
+  },
+  has(id: string): boolean {
+    return sessionsMap.has(id);
+  },
+  set(id: string, session: CouncilSession): void {
+    if (sessionsMap.has(id)) {
+      sessionsMap.delete(id);
+    }
+    sessionsMap.set(id, session);
+    evictLruSessionsIfNeeded();
+  },
+  delete(id: string): boolean {
+    return sessionsMap.delete(id);
+  },
+  get size(): number {
+    return sessionsMap.size;
+  },
+};
+
+export function getHotSessionCacheSize(): number {
+  return sessionsMap.size;
+}
+
+export function setMaxHotSessionsForTests(limit: number | null): void {
+  maxHotSessions = limit && limit > 0 ? Math.floor(limit) : DEFAULT_MAX_HOT_SESSIONS;
+  evictLruSessionsIfNeeded();
+}
+
+export function evictIdleHotSessions(): number {
+  const before = sessionsMap.size;
+  evictLruSessionsIfNeeded();
+  return before - sessionsMap.size;
+}
 
 const DEFAULT_CHANNELS = ['main', 'sources', 'drafting', 'verification'] as const;
 
@@ -241,23 +336,35 @@ function makeSystemMember(
   };
 }
 
-export function initCouncilEngine(): void {
+export function initCouncilEngine(): CrashRecoveryReport & { recoveredExtractionCells: number } {
   ensureSeedCouncil();
-  for (const summary of listCouncilSummaries()) {
-    const loaded = loadCouncilSession(summary.id);
-    if (!loaded) continue;
-    let changed = false;
-    for (const m of loaded.members) {
-      if (m.state === 'working') {
-        m.state = 'stopped';
-        changed = true;
-      }
-    }
-    if (changed) saveCouncilSession(loaded);
-    hydrateSessionUsage(loaded);
-    sessions.set(loaded.id, loaded);
-    if (loaded.monitor.cronActive && !loaded.monitor.dormant) ensureMonitorTimer(loaded.id);
+  migrateLegacyWorkspacesOnStartup(getWorkspacesRoot());
+  const dbRecovery = recoverInterruptedRunsOnStartup();
+
+  let recoveredExtractionCells = 0;
+  try {
+    recoveredExtractionCells = getExtractionQueueStore().recoverStaleRunningCells();
+  } catch (err) {
+    console.error('Failed to recover stale extraction queue cells on startup:', err);
   }
+
+  // Only inspect lightweight monitor metadata; never eagerly load all sessions into RAM (A-04, C-04).
+  for (const councilId of listActiveMonitorCouncilIds()) {
+    ensureMonitorTimer(councilId);
+  }
+
+  if (
+    dbRecovery.recoveredCheckpoints > 0 ||
+    dbRecovery.recoveredMessages > 0 ||
+    dbRecovery.recoveredSessions > 0 ||
+    recoveredExtractionCells > 0
+  ) {
+    console.log(
+      `/council crash recovery: checkpoints=${dbRecovery.recoveredCheckpoints}, messages=${dbRecovery.recoveredMessages}, sessions=${dbRecovery.recoveredSessions}, members=${dbRecovery.recoveredMembers}, extractionCells=${recoveredExtractionCells}`,
+    );
+  }
+
+  return { ...dbRecovery, recoveredExtractionCells };
 }
 
 export function broadcastSession(session: CouncilSession, options?: { immediate?: boolean }): void {
@@ -350,6 +457,7 @@ export function updateCouncilBudgetCap(councilId: string, budgetCapUsd: number |
   session.budgetCapUsd = summary.budgetCapUsd;
   session.usageSummary = summary;
   session.updatedAt = nowIso();
+  setCouncilBudgetCapInDb(session.id, summary.budgetCapUsd ?? null);
   broadcastSession(session, { immediate: true });
   return summary;
 }
@@ -430,7 +538,7 @@ export function createCouncilSession(params: {
   const researchBrief = params.researchBrief.trim();
   if (!title || !researchBrief) throw new Error('Title and research brief are required.');
 
-  const id = `${validateSafeSlug(title.slice(0, 28)) ?? 'council'}-${Date.now().toString(36).slice(-4)}`;
+  const id = generateUniqueCouncilId(title);
   const ts = nowIso();
   const selectedModel = resolveCatalogModel(params.model, DEFAULT_MODEL);
   const selectedThinking = normalizeThinkingLevel(selectedModel, params.thinkingLevel);
@@ -530,8 +638,10 @@ export function createCouncilSession(params: {
       repingedMembers: [],
     },
     providerPolicy: policy,
+    activeBranchId: 'main',
   };
 
+  saveCouncilSessionToDb(session);
   sessions.set(session.id, session);
   ensureMonitorTimer(session.id);
 
@@ -869,7 +979,7 @@ export function runMonitorTickNow(session: CouncilSession): {
 function ensureMonitorTimer(councilId: string): void {
   if (monitorTimers.has(councilId)) return;
   const timer = setInterval(() => {
-    const session = sessions.get(councilId);
+    const session = sessions.peek(councilId);
     if (!session || !session.monitor.cronActive || session.monitor.dormant) {
       stopMonitorTimer(councilId);
       return;
@@ -1092,15 +1202,33 @@ function createChatTurnMessages(
   chatMode: ChatRoutingMode,
   classification: ClassifiedChatIntent,
   isFollowUp: boolean,
+  branchId = 'main',
 ): [ChatMessageWithRoutingMeta, ChatMessageWithRoutingMeta] {
   const ts = nowIso();
   return [
-    { id: uid('chat'), role: 'user', text: prompt, timestamp: ts, model, thinkingLevel, researchMode, chatMode },
+    {
+      id: uid('chat'),
+      role: 'user',
+      text: prompt,
+      timestamp: ts,
+      startedAt: ts,
+      updatedAt: ts,
+      branchId,
+      status: 'complete',
+      model,
+      thinkingLevel,
+      researchMode,
+      chatMode,
+    },
     {
       id: uid('chat'),
       role: 'assistant',
       text: getInitialStatusTextForIntent(classification, researchMode, isFollowUp),
       timestamp: ts,
+      startedAt: ts,
+      updatedAt: ts,
+      branchId,
+      status: 'streaming',
       model,
       thinkingLevel,
       researchMode,
@@ -1152,7 +1280,16 @@ export function startChatResearchCouncil(params: {
   session.researchMode = selectedMode;
   if (params.modelPolicy) session.modelPolicy = params.modelPolicy;
 
-  const [userMsg, assistantMsg] = createChatTurnMessages(prompt, selectedModel, selectedThinking, selectedMode, chatMode, classification, false);
+  const [userMsg, assistantMsg] = createChatTurnMessages(
+    prompt,
+    selectedModel,
+    selectedThinking,
+    selectedMode,
+    chatMode,
+    classification,
+    false,
+    session.activeBranchId ?? 'main',
+  );
   session.chat.push(userMsg, assistantMsg);
   session.orchestrationStage = 'planning';
   broadcastSession(session, { immediate: true });
@@ -1213,7 +1350,16 @@ export function continueChatResearch(
   session.status = 'active';
   session.orchestrationStage = 'planning';
 
-  const [userMsg, assistantMsg] = createChatTurnMessages(prompt, selectedModel, selectedThinking, selectedMode, chatMode, classification, true);
+  const [userMsg, assistantMsg] = createChatTurnMessages(
+    prompt,
+    selectedModel,
+    selectedThinking,
+    selectedMode,
+    chatMode,
+    classification,
+    true,
+    session.activeBranchId ?? 'main',
+  );
   session.chat.push(userMsg, assistantMsg);
   broadcastSession(session, { immediate: true });
 
@@ -1239,6 +1385,8 @@ export function stopChatResearch(session: CouncilSession): CouncilSession {
   const lastAssistant = [...session.chat].reverse().find((m) => m.role === 'assistant');
   if (lastAssistant && (lastAssistant.stage === 'planning' || lastAssistant.stage === 'researching' || lastAssistant.stage === 'synthesizing' || lastAssistant.stage === 'auditing')) {
     lastAssistant.stage = 'stopped';
+    lastAssistant.status = 'stopped';
+    lastAssistant.updatedAt = nowIso();
     lastAssistant.text = 'Research run stopped. You can edit your message above and resend, or click Retry to resume.';
   }
   session.orchestrationStage = 'stopped';
@@ -1291,11 +1439,19 @@ export function editChatMessageAndResend(
     session.title = deriveCleanTopicTitle(prompt);
   }
 
+  // Persist current session state before branching so the original branch is guaranteed durable in chats.db (C-02).
+  saveCouncilSessionToDb(session);
+
+  const targetUserMsg = session.chat[idx];
   const ts = nowIso();
   const updatedUserMsg: ChatMessage = {
-    ...session.chat[idx],
+    id: uid('chat'),
+    role: 'user',
     text: prompt,
     timestamp: ts,
+    startedAt: ts,
+    updatedAt: ts,
+    status: 'complete',
     model: selectedModel,
     thinkingLevel: selectedThinking,
     researchMode: selectedMode,
@@ -1306,6 +1462,9 @@ export function editChatMessageAndResend(
     role: 'assistant',
     text: getInitialStatusTextForIntent(classification, selectedMode, !isFirstTurn),
     timestamp: ts,
+    startedAt: ts,
+    updatedAt: ts,
+    status: 'streaming',
     model: selectedModel,
     thinkingLevel: selectedThinking,
     researchMode: selectedMode,
@@ -1314,18 +1473,30 @@ export function editChatMessageAndResend(
     routingMeta: { intent: classification.intent, updatedReport: false, subAgentsUsed: 0, partsCompleted: 0 },
   };
 
-  session.chat = [...session.chat.slice(0, idx), updatedUserMsg, newAssistantMsg];
+  const forked = forkChatBranchFromMessage({
+    councilId: session.id,
+    targetMessageId: targetUserMsg.id,
+    updatedUserMsg,
+    newAssistantMsg,
+    label: `Branch from #${targetUserMsg.seq ?? idx + 1}`,
+    newTitle: session.title,
+    newBrief: session.researchBrief,
+  });
+
+  session.activeBranchId = forked.branch.branchId;
+  session.chat = forked.messages;
   session.status = 'active';
   session.orchestrationStage = 'planning';
   session.updatedAt = ts;
   rebuildNarratorView(session);
   broadcastSession(session, { immediate: true });
 
+  const launchedAssistantId = forked.newAssistantMsg.id;
   if (classification.intent in INTENT_HANDLERS) {
     launchChatIntentAsync(
       session,
       prompt,
-      newAssistantMsg.id,
+      launchedAssistantId,
       selectedModel,
       selectedThinking,
       classification,
@@ -1335,7 +1506,7 @@ export function editChatMessageAndResend(
   }
 
   const effectiveScopedIds = sessionScopedDocIdsMap.get(session.id);
-  launchPipelineAsync(session, prompt, newAssistantMsg.id, selectedModel, selectedThinking, selectedMode, !isFirstTurn, effectiveScopedIds, {
+  launchPipelineAsync(session, prompt, launchedAssistantId, selectedModel, selectedThinking, selectedMode, !isFirstTurn, effectiveScopedIds, {
     targetedResearchMode: false,
     subAgentCount: classification.requestedSubAgentCount,
     pinnedModel: classification.requestedPinnedModel,

@@ -28,6 +28,10 @@ import {
 } from '../../modelCatalog';
 import { BudgetExceededError } from '../../costLedger';
 import {
+  allocateSessionEvidenceId,
+  peekNextEvidenceNum,
+} from '../../chatsDb';
+import {
   ALL_RESEARCH_PROVIDERS,
   formatCurrentUtcDate,
 } from '../engineUtils';
@@ -236,7 +240,7 @@ export async function runPlanningStage(
     retrieveVaultEvidenceForCouncil(
       session.id,
       [userPrompt],
-      session.evidence.length + 1,
+      peekNextEvidenceNum(session),
       12,
       scopedDocIds && scopedDocIds.length > 0 ? scopedDocIds : deps.getScopedDocIds(session.id),
     ).catch(() => [] as EvidenceRecord[]),
@@ -254,7 +258,7 @@ export async function runPlanningStage(
   for (const vRec of vaultEvidencePreload) {
     if (vRec.vaultChunkId && existingVaultChunkIds.has(vRec.vaultChunkId)) continue;
     if (vRec.vaultChunkId) existingVaultChunkIds.add(vRec.vaultChunkId);
-    const assignedId = `ev-${session.evidence.length + 1}`;
+    const assignedId = allocateSessionEvidenceId(session);
     session.evidence.push({ ...vRec, id: assignedId });
     vaultInjectedCount += 1;
   }

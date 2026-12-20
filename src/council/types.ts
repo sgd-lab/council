@@ -490,11 +490,34 @@ export interface ResearchTopicBranch {
 
 export type ResearchMode = 'fast' | 'deep';
 
+export type ChatMessageStatus =
+  | 'pending'
+  | 'streaming'
+  | 'complete'
+  | 'partial'
+  | 'interrupted'
+  | 'stopped'
+  | 'error'
+  | 'aborted';
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   timestamp: string;
+  seq?: number;
+  branchId?: string;
+  status?: ChatMessageStatus;
+  partialText?: string;
+  startedAt?: string;
+  updatedAt?: string;
+  artifactIds?: string[];
+  tokenEstimate?: number;
+  idempotencyKey?: string;
+  runId?: string;
+  truncationReason?: string;
+  truncated?: boolean;
+  errorMessage?: string;
   model?: string;
   thinkingLevel?: ThinkingLevelOption;
   researchMode?: ResearchMode;
@@ -926,6 +949,8 @@ export interface CouncilSession {
   prismaScreening?: PrismaScreeningState;
   /** User-defined custom STORM reviewer personas with optional per-persona model overrides. */
   customStormPersonas?: CustomStormPersona[];
+  /** Currently active chat branch ID in durable SQLite store (`chats.db`). */
+  activeBranchId?: string;
 }
 
 export interface CouncilSummary {

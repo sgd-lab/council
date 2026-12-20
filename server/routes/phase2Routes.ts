@@ -64,21 +64,26 @@ import {
   listReportRevisions,
   saveReportRevisionSnapshot,
 } from '../revisionsDb';
+import {
+  allocateSessionEvidenceId,
+  loadPrisma2020State,
+  loadRobAssessments,
+  savePrisma2020State,
+  saveRobAssessments,
+} from '../chatsDb';
 import { runInlineCopilotAssist } from '../copilotService';
 import { executeResearchSearch } from '../researchMesh';
 
 export function createPhase2Router(): express.Router {
   const router = express.Router();
-  const prisma2020ByCouncil = new Map<string, Prisma2020State>();
-  const robByCouncil = new Map<string, Map<string, RiskOfBiasAssessment>>();
 
   function getOrInitPrisma2020State(session: NonNullable<ReturnType<typeof getCouncilSession>>): Prisma2020State {
-    const existing = prisma2020ByCouncil.get(session.id);
+    const existing = loadPrisma2020State<Prisma2020State>(session.id);
     if (existing && existing.deduplication.identifiedCount === session.evidence.length) {
       return existing;
     }
     const fresh = createInitialPrisma2020State(session.evidence, session.prismaScreening);
-    prisma2020ByCouncil.set(session.id, fresh);
+    savePrisma2020State(session.id, fresh);
     return fresh;
   }
 
@@ -403,7 +408,7 @@ export function createPhase2Router(): express.Router {
         const cleanUrl = (item.url || '').trim();
         if (!cleanUrl || existingUrls.has(cleanUrl.toLowerCase())) continue;
 
-        const evId = `ev-${session.evidence.length + 1}`;
+        const evId = allocateSessionEvidenceId(session);
         const candidate: EvidenceRecord = {
           id: evId,
           provider: searchRes.usedProvider,
@@ -792,7 +797,7 @@ export function createPhase2Router(): express.Router {
       return;
     }
     const deduplication = deduplicatePrismaRecords(session.evidence);
-    const prev = prisma2020ByCouncil.get(session.id);
+    const prev = loadPrisma2020State<Prisma2020State>(session.id);
     const nextState = prev
       ? {
           ...prev,
@@ -800,7 +805,7 @@ export function createPhase2Router(): express.Router {
           updatedAt: new Date().toISOString(),
         }
       : createInitialPrisma2020State(session.evidence, session.prismaScreening);
-    prisma2020ByCouncil.set(session.id, nextState);
+    savePrisma2020State(session.id, nextState);
     res.json({ deduplication: nextState.deduplication, counts: nextState.counts });
   });
 
@@ -843,7 +848,7 @@ export function createPhase2Router(): express.Router {
       exclusionReasonCode,
       reason,
     });
-    prisma2020ByCouncil.set(session.id, updated);
+    savePrisma2020State(session.id, updated);
 
     if (reviewerId === 'human') {
       session.prismaScreening = overridePrismaDecision(session.prismaScreening, session.evidence, {
@@ -959,7 +964,7 @@ export function createPhase2Router(): express.Router {
     }
     const rawTool = String(req.query.tool ?? 'rob2').trim();
     const tool: RiskOfBiasTool = isValidRiskOfBiasTool(rawTool) ? rawTool : 'rob2';
-    const store = robByCouncil.get(session.id) ?? new Map<string, RiskOfBiasAssessment>();
+    const store = loadRobAssessments<RiskOfBiasAssessment>(session.id);
     const assessments = Array.from(store.values()).filter((a) => a.tool === tool);
     const summary = summarizeRiskOfBias(assessments, tool);
     res.json({ assessments, summary });
@@ -987,12 +992,9 @@ export function createPhase2Router(): express.Router {
       notes: req.body?.notes !== undefined ? String(req.body.notes) : undefined,
       assessor: req.body?.assessor !== undefined ? String(req.body.assessor) : undefined,
     });
-    let store = robByCouncil.get(session.id);
-    if (!store) {
-      store = new Map<string, RiskOfBiasAssessment>();
-      robByCouncil.set(session.id, store);
-    }
+    const store = loadRobAssessments<RiskOfBiasAssessment>(session.id);
     store.set(`${rawTool}::${assessment.evidenceId}`, assessment);
+    saveRobAssessments(session.id, Array.from(store.entries()));
     const allForTool = Array.from(store.values()).filter((a) => a.tool === rawTool);
     const summary = summarizeRiskOfBias(allForTool, rawTool);
     res.json({ assessment, summary });

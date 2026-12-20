@@ -93,6 +93,7 @@ import { installCoarenaResilientFetch } from './server/coarenaFetchInterceptor';
 import { createLibraryRouter } from './server/routes/libraryRoutes';
 import { createProviderRouter } from './server/routes/providerRoutes';
 import { createPhase2Router } from './server/routes/phase2Routes';
+import { createLongChatRouter } from './server/routes/longChatRoutes';
 import { unifiedCacheRegistry } from './server/engine/unifiedCache';
 import { llmResponseCache } from './server/engine/llmResponseCache';
 import { sharedPromptPrefixCache } from './server/engine/promptPrefixCache';
@@ -113,6 +114,7 @@ import { createWordAddinRouter } from './server/routes/wordAddinRoutes';
 import { closeLibraryDb, migrateAllLegacyVaultsOnStartup } from './server/libraryDb';
 import { closeRevisionsDb } from './server/revisionsDb';
 import { closeExtractionQueueStore } from './server/extractionQueue';
+import { closeChatsDb } from './server/chatsDb';
 import {
   disableAirGapMode,
   enableAirGapMode,
@@ -1345,6 +1347,7 @@ async function startServer() {
   app.use(createProviderRouter());
   app.use(createLibraryRouter());
   app.use(createPhase2Router());
+  app.use(createLongChatRouter());
   app.use(createExportRouter());
   app.use(createSyncRouter());
   app.use(createWordAddinRouter());
@@ -1664,6 +1667,7 @@ async function startServer() {
       closeLibraryDb();
       closeRevisionsDb();
       closeExtractionQueueStore();
+      closeChatsDb();
     } catch (err) {
       console.error('Error flushing pending workspace saves:', err);
     }

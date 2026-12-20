@@ -1,0 +1,3240 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type {
+  AgentActivityEvent,
+  BoardMessage,
+  ChatMessage,
+  ChatMessageStatus,
+  CitationCheck,
+  CouncilChannel,
+  CouncilMember,
+  CouncilSession,
+  CouncilSummary,
+  CustomStormPersona,
+  EvidenceExtractionMatrix,
+  EvidenceRecord,
+  FinalReportDocument,
+  ManuscriptSection,
+  MonitorState,
+  NarratorView,
+  OrchestrationStage,
+  PrismaScreeningState,
+  ProviderRoutingPolicy,
+  SessionModelPolicy,
+  StormRoundtableData,
+} from '../src/council/types';
+import { countMarkdownWords, normalizeThinkingLevel, validateSafeSlug } from '../src/council/protocol';
+import {
+  rollbackMigrations,
+  runMigrations,
+  type SchemaMigration,
+} from './dbMigrations';
+import { atomicWriteFileSyncWithRetry, resolveSafeChildPath } from './fsAtomic';
+
+export const ARTIFACT_INLINE_MAX_BYTES = 512 * 1024;
+const ARTIFACT_FTS_MAX_CHARS = 64 * 1024;
+const ARTIFACT_PREVIEW_MAX_CHARS = 400;
+
+export type ChatArtifactKind =
+  | 'tool_result'
+  | 'tool_args'
+  | 'search_dump'
+  | 'page_excerpt'
+  | 'attachment'
+  | 'pasted_note'
+  | 'subagent_report'
+  | 'member_conv_archive'
+  | 'manuscript_snapshot'
+  | 'diagnostic';
+
+export type PinnedMemoryKind =
+  | 'goal'
+  | 'constraint'
+  | 'decision'
+  | 'definition'
+  | 'source'
+  | 'todo'
+  | 'pref'
+  | 'question'
+  | 'research_ledger';
+
+export type RunCheckpointKind =
+  | 'full_deep_research'
+  | 'targeted_research_append'
+  | 'chat_qa'
+  | 'report_edit'
+  | 'member_turn'
+  | 'storm'
+  | 'compaction';
+
+export type RunCheckpointStatus =
+  | 'queued'
+  | 'running'
+  | 'paused'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'interrupted';
+
+export type CompactionVerificationStatus = 'verified' | 'retried_verified' | 'fallback_window';
+
+export interface ChatBranchRecord {
+  councilId: string;
+  branchId: string;
+  parentBranchId: string | null;
+  forkAfterSeq: number;
+  label: string | null;
+  createdAt: string;
+}
+
+export interface ChatArtifactRecord {
+  id: string;
+  councilId: string;
+  kind: ChatArtifactKind;
+  title: string;
+  mimeType: string;
+  content?: string;
+  externalPath: string | null;
+  byteLength: number;
+  tokenEstimate: number;
+  sha256: string;
+  preview: string;
+  sourceMsgId: string | null;
+  sourceSeq: number | null;
+  createdBy: string | null;
+  createdAt: string;
+  truncated?: boolean;
+  totalChars?: number;
+}
+
+export interface PinnedMemoryRecord {
+  id: string;
+  councilId: string;
+  kind: PinnedMemoryKind;
+  title: string;
+  content: string;
+  tokenEstimate: number;
+  priority: number;
+  pinnedBy: string;
+  sourceSeqStart: number | null;
+  sourceSeqEnd: number | null;
+  sourceMessageId: string | null;
+  active: boolean;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CompactionSummaryRecord {
+  id: string;
+  councilId: string;
+  branchId: string;
+  scope: 'chat' | 'board';
+  level: number;
+  startSeq: number;
+  endSeq: number;
+  parentSummaryId: string | null;
+  childSummaryIds: string[];
+  structured: Record<string, unknown>;
+  renderedMarkdown: string;
+  tokenEstimate: number;
+  rawTokensReplaced: number;
+  summarizerModel: string;
+  verificationStatus: CompactionVerificationStatus;
+  verification: Record<string, unknown>;
+  superseded: boolean;
+  costUsd: number;
+  promptTokens: number;
+  completionTokens: number;
+  createdAt: string;
+}
+
+export interface RunCheckpointRecord {
+  runId: string;
+  councilId: string;
+  branchId: string;
+  assistantMsgId: string | null;
+  kind: RunCheckpointKind;
+  status: RunCheckpointStatus;
+  currentStage: string;
+  completedStages: string[];
+  checkpoint: Record<string, unknown>;
+  model: string;
+  errorMessage: string | null;
+  attempts: number;
+  startedAt: string;
+  heartbeatAt: string;
+  completedAt: string | null;
+}
+
+export interface ChatFtsSearchHit {
+  itemId: string;
+  councilId: string;
+  branchId: string;
+  itemType: 'message' | 'board' | 'artifact' | 'summary' | 'ledger';
+  seq: number | null;
+  title: string;
+  snippet: string;
+  rank: number;
+}
+
+export interface ChatEmbeddingRecord {
+  itemId: string;
+  councilId: string;
+  branchId: string;
+  itemType: string;
+  seq: number | null;
+  vector: Float32Array;
+  embeddingDim: number;
+  embeddingModel: string;
+  updatedAt: string;
+}
+
+export interface CrashRecoveryReport {
+  recoveredCheckpoints: number;
+  recoveredMessages: number;
+  recoveredSessions: number;
+  recoveredMembers: number;
+  interruptedRunIds: string[];
+}
+
+const DEFAULT_WORKSPACES_ROOT = path.resolve(process.cwd(), '.council-workspaces');
+let workspacesRootProvider: () => string = () => DEFAULT_WORKSPACES_ROOT;
+let customDbPathForTests: string | null = null;
+let dbInstance: DatabaseSync | null = null;
+let dbInstancePath: string | null = null;
+const sessionEvidenceFloors = new WeakMap<CouncilSession, number>();
+const sessionCitationFloors = new WeakMap<CouncilSession, number>();
+
+export const CHATS_DB_MIGRATIONS: readonly SchemaMigration[] = [
+  {
+    version: 1,
+    name: 'initial_chats_schema_v1',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        -- 1. Sessions
+        CREATE TABLE IF NOT EXISTS chat_sessions (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          research_brief TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'active',
+          orchestration_stage TEXT NOT NULL DEFAULT 'idle',
+          active_branch_id TEXT NOT NULL DEFAULT 'main',
+          default_model TEXT NOT NULL,
+          default_thinking_level TEXT NOT NULL DEFAULT 'HIGH',
+          research_mode TEXT NOT NULL DEFAULT 'deep',
+          provider_policy_json TEXT NOT NULL,
+          model_policy_json TEXT,
+          monitor_json TEXT NOT NULL,
+          view_json TEXT,
+          prefs_json TEXT NOT NULL DEFAULT '[]',
+          report_title TEXT NOT NULL DEFAULT '',
+          report_markdown TEXT NOT NULL DEFAULT '',
+          report_revision INTEGER NOT NULL DEFAULT 0,
+          report_word_count INTEGER NOT NULL DEFAULT 0,
+          report_edited_by_user INTEGER NOT NULL DEFAULT 0,
+          report_truncated INTEGER NOT NULL DEFAULT 0,
+          report_truncation_warning TEXT,
+          members_json TEXT NOT NULL DEFAULT '[]',
+          channels_json TEXT NOT NULL DEFAULT '[]',
+          sections_meta_json TEXT NOT NULL DEFAULT '[]',
+          sections_json TEXT NOT NULL DEFAULT '[]',
+          citations_json TEXT NOT NULL DEFAULT '[]',
+          activities_json TEXT NOT NULL DEFAULT '[]',
+          prisma_2020_json TEXT,
+          rob_assessments_json TEXT,
+          storm_json TEXT,
+          matrix_json TEXT,
+          prisma_screening_json TEXT,
+          block_tier4_sources INTEGER NOT NULL DEFAULT 0,
+          custom_storm_personas_json TEXT,
+          scoped_doc_ids_json TEXT,
+          budget_cap_usd REAL,
+          last_failed_prompt TEXT,
+          member_count INTEGER NOT NULL DEFAULT 0,
+          section_count INTEGER NOT NULL DEFAULT 0,
+          verified_citations_count INTEGER NOT NULL DEFAULT 0,
+          total_citations_count INTEGER NOT NULL DEFAULT 0,
+          next_chat_seq INTEGER NOT NULL DEFAULT 1,
+          next_board_seq INTEGER NOT NULL DEFAULT 1,
+          next_evidence_num INTEGER NOT NULL DEFAULT 1,
+          next_citation_num INTEGER NOT NULL DEFAULT 1,
+          stream_seq INTEGER NOT NULL DEFAULT 0,
+          token_budget_ratio REAL NOT NULL DEFAULT 0.70,
+          summarizer_model TEXT,
+          compaction_config_json TEXT,
+          last_compacted_at TEXT,
+          legacy_migrated_from TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_chat_sessions_updated ON chat_sessions(updated_at DESC);
+
+        -- 2. Branches
+        CREATE TABLE IF NOT EXISTS chat_branches (
+          council_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+          branch_id TEXT NOT NULL,
+          parent_branch_id TEXT,
+          fork_after_seq INTEGER NOT NULL DEFAULT 0,
+          label TEXT,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (council_id, branch_id)
+        );
+
+        -- 3. Chat messages
+        CREATE TABLE IF NOT EXISTS chat_messages (
+          id TEXT PRIMARY KEY,
+          council_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+          branch_id TEXT NOT NULL DEFAULT 'main',
+          seq INTEGER NOT NULL,
+          role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system', 'tool')),
+          status TEXT NOT NULL DEFAULT 'complete'
+            CHECK (status IN ('pending', 'streaming', 'complete', 'partial', 'interrupted', 'stopped', 'error', 'aborted')),
+          text TEXT NOT NULL DEFAULT '',
+          partial_text TEXT NOT NULL DEFAULT '',
+          model TEXT,
+          thinking_level TEXT,
+          research_mode TEXT,
+          chat_mode TEXT,
+          stage TEXT,
+          report_updated INTEGER NOT NULL DEFAULT 0,
+          truncated INTEGER NOT NULL DEFAULT 0,
+          truncation_reason TEXT,
+          error_message TEXT,
+          token_estimate INTEGER NOT NULL DEFAULT 0,
+          routing_meta_json TEXT,
+          thinking_summary TEXT,
+          topic_plan_json TEXT,
+          research_stats_json TEXT,
+          artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+          idempotency_key TEXT,
+          run_id TEXT,
+          started_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE (council_id, branch_id, seq)
+        );
+        CREATE INDEX IF NOT EXISTS idx_chat_messages_window ON chat_messages(council_id, branch_id, seq DESC);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_messages_idem
+          ON chat_messages(council_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+
+        -- 4. Board messages
+        CREATE TABLE IF NOT EXISTS chat_board_messages (
+          council_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+          seq INTEGER NOT NULL,
+          channel TEXT NOT NULL,
+          author TEXT NOT NULL,
+          text TEXT NOT NULL,
+          artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+          meta_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (council_id, seq)
+        );
+        CREATE INDEX IF NOT EXISTS idx_board_channel_seq ON chat_board_messages(council_id, channel, seq DESC);
+
+        -- 5. Artifacts
+        CREATE TABLE IF NOT EXISTS chat_artifacts (
+          id TEXT PRIMARY KEY,
+          council_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL CHECK (kind IN (
+            'tool_result', 'tool_args', 'search_dump', 'page_excerpt',
+            'attachment', 'pasted_note', 'subagent_report',
+            'member_conv_archive', 'manuscript_snapshot', 'diagnostic'
+          )),
+          title TEXT NOT NULL,
+          mime_type TEXT NOT NULL DEFAULT 'text/plain',
+          content TEXT NOT NULL,
+          external_path TEXT,
+          byte_length INTEGER NOT NULL,
+          token_estimate INTEGER NOT NULL,
+          sha256 TEXT NOT NULL,
+          preview TEXT NOT NULL,
+          source_msg_id TEXT,
+          source_seq INTEGER,
+          created_by TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_artifacts_council ON chat_artifacts(council_id, created_at DESC);
+
+        -- 6. Pinned memory
+        CREATE TABLE IF NOT EXISTS pinned_memory (
+          id TEXT PRIMARY KEY,
+          council_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL CHECK (kind IN (
+            'goal', 'constraint', 'decision', 'definition',
+            'source', 'todo', 'pref', 'question', 'research_ledger'
+          )),
+          title TEXT NOT NULL,
+          content TEXT NOT NULL,
+          token_estimate INTEGER NOT NULL,
+          priority INTEGER NOT NULL DEFAULT 100,
+          pinned_by TEXT NOT NULL DEFAULT 'user',
+          source_seq_start INTEGER,
+          source_seq_end INTEGER,
+          source_message_id TEXT,
+          active INTEGER NOT NULL DEFAULT 1,
+          version INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_pinned_memory_active
+          ON pinned_memory(council_id, active, priority DESC, updated_at DESC);
+
+        -- 7. Hierarchical rolling compaction summaries
+        CREATE TABLE IF NOT EXISTS compaction_summaries (
+          id TEXT PRIMARY KEY,
+          council_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+          branch_id TEXT NOT NULL DEFAULT 'main',
+          scope TEXT NOT NULL CHECK (scope IN ('chat', 'board')),
+          level INTEGER NOT NULL DEFAULT 0,
+          start_seq INTEGER NOT NULL,
+          end_seq INTEGER NOT NULL,
+          parent_summary_id TEXT REFERENCES compaction_summaries(id) ON DELETE SET NULL,
+          child_summary_ids_json TEXT NOT NULL DEFAULT '[]',
+          structured_json TEXT NOT NULL,
+          rendered_markdown TEXT NOT NULL,
+          token_estimate INTEGER NOT NULL,
+          raw_tokens_replaced INTEGER NOT NULL,
+          summarizer_model TEXT NOT NULL,
+          verification_status TEXT NOT NULL CHECK (verification_status IN ('verified', 'retried_verified', 'fallback_window')),
+          verification_json TEXT NOT NULL,
+          superseded INTEGER NOT NULL DEFAULT 0,
+          cost_usd REAL NOT NULL DEFAULT 0,
+          prompt_tokens INTEGER NOT NULL DEFAULT 0,
+          completion_tokens INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_compaction_range
+          ON compaction_summaries(council_id, branch_id, scope, superseded, start_seq ASC);
+
+        -- 8. Run checkpoints
+        CREATE TABLE IF NOT EXISTS run_checkpoints (
+          run_id TEXT PRIMARY KEY,
+          council_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+          branch_id TEXT NOT NULL DEFAULT 'main',
+          assistant_msg_id TEXT,
+          kind TEXT NOT NULL CHECK (kind IN (
+            'full_deep_research', 'targeted_research_append', 'chat_qa',
+            'report_edit', 'member_turn', 'storm', 'compaction'
+          )),
+          status TEXT NOT NULL CHECK (status IN (
+            'queued', 'running', 'paused', 'completed', 'failed', 'cancelled', 'interrupted'
+          )),
+          current_stage TEXT NOT NULL,
+          completed_stages_json TEXT NOT NULL DEFAULT '[]',
+          checkpoint_json TEXT NOT NULL,
+          model TEXT NOT NULL,
+          error_message TEXT,
+          attempts INTEGER NOT NULL DEFAULT 1,
+          started_at TEXT NOT NULL,
+          heartbeat_at TEXT NOT NULL,
+          completed_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_run_checkpoints_council
+          ON run_checkpoints(council_id, status, heartbeat_at DESC);
+
+        -- 9. Persistent research ledger
+        CREATE TABLE IF NOT EXISTS research_ledger (
+          council_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+          ev_id TEXT NOT NULL,
+          provider TEXT NOT NULL,
+          requested_provider TEXT,
+          query TEXT NOT NULL,
+          url TEXT NOT NULL,
+          title TEXT NOT NULL,
+          snippet TEXT NOT NULL,
+          extracted_facts_json TEXT NOT NULL DEFAULT '[]',
+          full_text_artifact_id TEXT REFERENCES chat_artifacts(id) ON DELETE SET NULL,
+          doi TEXT,
+          arxiv_id TEXT,
+          pmid TEXT,
+          authors_json TEXT,
+          venue TEXT,
+          publication_year INTEGER,
+          citation_count INTEGER,
+          epistemic_tier INTEGER,
+          is_retracted INTEGER NOT NULL DEFAULT 0,
+          tier_blocked INTEGER NOT NULL DEFAULT 0,
+          verdict TEXT DEFAULT 'pending',
+          verdict_note TEXT,
+          retrieved_by TEXT,
+          retrieved_at TEXT NOT NULL,
+          metadata_json TEXT NOT NULL DEFAULT '{}',
+          PRIMARY KEY (council_id, ev_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_research_ledger_url ON research_ledger(council_id, url);
+
+        -- 10. FTS5 search index
+        CREATE VIRTUAL TABLE IF NOT EXISTS chat_fts USING fts5(
+          item_id UNINDEXED,
+          council_id UNINDEXED,
+          branch_id UNINDEXED,
+          item_type UNINDEXED,
+          seq UNINDEXED,
+          title,
+          text,
+          tokenize='porter unicode61'
+        );
+
+        -- 11. Float32 dense embeddings
+        CREATE TABLE IF NOT EXISTS chat_embeddings (
+          item_id TEXT PRIMARY KEY,
+          council_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+          branch_id TEXT NOT NULL DEFAULT 'main',
+          item_type TEXT NOT NULL,
+          seq INTEGER,
+          embedding_blob BLOB NOT NULL,
+          embedding_dim INTEGER NOT NULL,
+          embedding_model TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_chat_embeddings_council
+          ON chat_embeddings(council_id, embedding_dim);
+
+        -- FTS5 Sync Triggers
+        CREATE TRIGGER IF NOT EXISTS trg_chat_messages_fts_ai
+        AFTER INSERT ON chat_messages
+        WHEN NEW.status IN ('complete', 'partial', 'interrupted', 'stopped')
+          AND (length(NEW.text) > 0 OR length(NEW.partial_text) > 0)
+        BEGIN
+          INSERT INTO chat_fts (item_id, council_id, branch_id, item_type, seq, title, text)
+          VALUES (
+            NEW.id,
+            NEW.council_id,
+            NEW.branch_id,
+            'message',
+            NEW.seq,
+            NEW.role,
+            CASE WHEN length(NEW.text) > 0 THEN NEW.text ELSE NEW.partial_text END
+          );
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_chat_messages_fts_au
+        AFTER UPDATE OF text, partial_text, status ON chat_messages
+        WHEN NEW.status != 'streaming' OR OLD.status != 'streaming'
+        BEGIN
+          DELETE FROM chat_fts WHERE item_type = 'message' AND item_id = OLD.id;
+          INSERT INTO chat_fts (item_id, council_id, branch_id, item_type, seq, title, text)
+          SELECT
+            NEW.id,
+            NEW.council_id,
+            NEW.branch_id,
+            'message',
+            NEW.seq,
+            NEW.role,
+            CASE WHEN length(NEW.text) > 0 THEN NEW.text ELSE NEW.partial_text END
+          WHERE NEW.status IN ('complete', 'partial', 'interrupted', 'stopped')
+            AND (length(NEW.text) > 0 OR length(NEW.partial_text) > 0);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_chat_messages_fts_ad
+        AFTER DELETE ON chat_messages
+        BEGIN
+          DELETE FROM chat_fts WHERE item_type = 'message' AND item_id = OLD.id;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_chat_board_fts_ai
+        AFTER INSERT ON chat_board_messages
+        WHEN length(NEW.text) > 0
+        BEGIN
+          INSERT INTO chat_fts (item_id, council_id, branch_id, item_type, seq, title, text)
+          VALUES (
+            NEW.council_id || ':board:' || NEW.seq,
+            NEW.council_id,
+            'main',
+            'board',
+            NEW.seq,
+            NEW.author || ' #' || NEW.channel,
+            NEW.text
+          );
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_chat_board_fts_au
+        AFTER UPDATE OF text, author, channel ON chat_board_messages
+        BEGIN
+          DELETE FROM chat_fts WHERE item_type = 'board' AND item_id = OLD.council_id || ':board:' || OLD.seq;
+          INSERT INTO chat_fts (item_id, council_id, branch_id, item_type, seq, title, text)
+          SELECT
+            NEW.council_id || ':board:' || NEW.seq,
+            NEW.council_id,
+            'main',
+            'board',
+            NEW.seq,
+            NEW.author || ' #' || NEW.channel,
+            NEW.text
+          WHERE length(NEW.text) > 0;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_chat_board_fts_ad
+        AFTER DELETE ON chat_board_messages
+        BEGIN
+          DELETE FROM chat_fts WHERE item_type = 'board' AND item_id = OLD.council_id || ':board:' || OLD.seq;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_chat_artifacts_fts_ai
+        AFTER INSERT ON chat_artifacts
+        BEGIN
+          INSERT INTO chat_fts (item_id, council_id, branch_id, item_type, seq, title, text)
+          VALUES (
+            NEW.id,
+            NEW.council_id,
+            'main',
+            'artifact',
+            NEW.source_seq,
+            NEW.title,
+            CASE WHEN length(NEW.content) > 0 THEN substr(NEW.content, 1, 65536) ELSE NEW.preview END
+          );
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_chat_artifacts_fts_au
+        AFTER UPDATE OF title, content, preview ON chat_artifacts
+        BEGIN
+          DELETE FROM chat_fts WHERE item_type = 'artifact' AND item_id = OLD.id;
+          INSERT INTO chat_fts (item_id, council_id, branch_id, item_type, seq, title, text)
+          VALUES (
+            NEW.id,
+            NEW.council_id,
+            'main',
+            'artifact',
+            NEW.source_seq,
+            NEW.title,
+            CASE WHEN length(NEW.content) > 0 THEN substr(NEW.content, 1, 65536) ELSE NEW.preview END
+          );
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_chat_artifacts_fts_ad
+        AFTER DELETE ON chat_artifacts
+        BEGIN
+          DELETE FROM chat_fts WHERE item_type = 'artifact' AND item_id = OLD.id;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_compaction_summaries_fts_ai
+        AFTER INSERT ON compaction_summaries
+        WHEN length(NEW.rendered_markdown) > 0
+        BEGIN
+          INSERT INTO chat_fts (item_id, council_id, branch_id, item_type, seq, title, text)
+          VALUES (
+            NEW.id,
+            NEW.council_id,
+            NEW.branch_id,
+            'summary',
+            NEW.end_seq,
+            'compaction ' || NEW.scope || ' #' || NEW.start_seq || '-#' || NEW.end_seq,
+            NEW.rendered_markdown
+          );
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_compaction_summaries_fts_ad
+        AFTER DELETE ON compaction_summaries
+        BEGIN
+          DELETE FROM chat_fts WHERE item_type = 'summary' AND item_id = OLD.id;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_research_ledger_fts_ai
+        AFTER INSERT ON research_ledger
+        BEGIN
+          INSERT INTO chat_fts (item_id, council_id, branch_id, item_type, seq, title, text)
+          VALUES (
+            NEW.council_id || ':' || NEW.ev_id,
+            NEW.council_id,
+            'main',
+            'ledger',
+            NULL,
+            NEW.ev_id || ' ' || NEW.title,
+            NEW.snippet || ' ' || NEW.extracted_facts_json
+          );
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_research_ledger_fts_au
+        AFTER UPDATE OF title, snippet, extracted_facts_json ON research_ledger
+        BEGIN
+          DELETE FROM chat_fts WHERE item_type = 'ledger' AND item_id = OLD.council_id || ':' || OLD.ev_id;
+          INSERT INTO chat_fts (item_id, council_id, branch_id, item_type, seq, title, text)
+          VALUES (
+            NEW.council_id || ':' || NEW.ev_id,
+            NEW.council_id,
+            'main',
+            'ledger',
+            NULL,
+            NEW.ev_id || ' ' || NEW.title,
+            NEW.snippet || ' ' || NEW.extracted_facts_json
+          );
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_research_ledger_fts_ad
+        AFTER DELETE ON research_ledger
+        BEGIN
+          DELETE FROM chat_fts WHERE item_type = 'ledger' AND item_id = OLD.council_id || ':' || OLD.ev_id;
+        END;
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP TRIGGER IF EXISTS trg_chat_messages_fts_ai;
+        DROP TRIGGER IF EXISTS trg_chat_messages_fts_au;
+        DROP TRIGGER IF EXISTS trg_chat_messages_fts_ad;
+        DROP TRIGGER IF EXISTS trg_chat_board_fts_ai;
+        DROP TRIGGER IF EXISTS trg_chat_board_fts_au;
+        DROP TRIGGER IF EXISTS trg_chat_board_fts_ad;
+        DROP TRIGGER IF EXISTS trg_chat_artifacts_fts_ai;
+        DROP TRIGGER IF EXISTS trg_chat_artifacts_fts_au;
+        DROP TRIGGER IF EXISTS trg_chat_artifacts_fts_ad;
+        DROP TRIGGER IF EXISTS trg_compaction_summaries_fts_ai;
+        DROP TRIGGER IF EXISTS trg_compaction_summaries_fts_ad;
+        DROP TRIGGER IF EXISTS trg_research_ledger_fts_ai;
+        DROP TRIGGER IF EXISTS trg_research_ledger_fts_au;
+        DROP TRIGGER IF EXISTS trg_research_ledger_fts_ad;
+        DROP TABLE IF EXISTS chat_fts;
+        DROP TABLE IF EXISTS chat_embeddings;
+        DROP TABLE IF EXISTS research_ledger;
+        DROP TABLE IF EXISTS run_checkpoints;
+        DROP TABLE IF EXISTS compaction_summaries;
+        DROP TABLE IF EXISTS pinned_memory;
+        DROP TABLE IF EXISTS chat_artifacts;
+        DROP TABLE IF EXISTS chat_board_messages;
+        DROP TABLE IF EXISTS chat_messages;
+        DROP TABLE IF EXISTS chat_branches;
+        DROP TABLE IF EXISTS chat_sessions;
+      `);
+    },
+  },
+];
+
+export function setChatsDbWorkspacesRootProvider(provider: () => string): void {
+  workspacesRootProvider = provider;
+}
+
+export function getChatsDbPath(): string {
+  if (customDbPathForTests) return customDbPathForTests;
+  return path.join(path.resolve(workspacesRootProvider()), 'chats.db');
+}
+
+export function getArtifactsDir(): string {
+  const dbPath = getChatsDbPath();
+  if (dbPath === ':memory:') {
+    return path.join(path.resolve(workspacesRootProvider()), '.artifacts');
+  }
+  return path.join(path.dirname(dbPath), '.artifacts');
+}
+
+export function setChatsDbPathForTests(dbPath: string | null): void {
+  closeChatsDb();
+  customDbPathForTests = dbPath ? (dbPath === ':memory:' ? ':memory:' : path.resolve(dbPath)) : null;
+}
+
+export function closeChatsDb(): void {
+  if (dbInstance) {
+    try {
+      dbInstance.close();
+    } catch {
+      // ignore teardown errors
+    }
+    dbInstance = null;
+    dbInstancePath = null;
+  }
+}
+
+function applyPragmas(db: DatabaseSync, isMemory: boolean): void {
+  const pragmas = isMemory
+    ? [
+        'PRAGMA foreign_keys = ON;',
+        'PRAGMA temp_store = MEMORY;',
+        'PRAGMA cache_size = -65536;',
+      ]
+    : [
+        'PRAGMA journal_mode = WAL;',
+        'PRAGMA synchronous = NORMAL;',
+        'PRAGMA foreign_keys = ON;',
+        'PRAGMA busy_timeout = 8000;',
+        'PRAGMA temp_store = MEMORY;',
+        'PRAGMA cache_size = -65536;',
+        'PRAGMA mmap_size = 268435456;',
+        'PRAGMA wal_autocheckpoint = 2000;',
+      ];
+  for (const pragma of pragmas) {
+    try {
+      db.exec(pragma);
+    } catch {
+      // ignore unsupported pragma on unusual SQLite builds
+    }
+  }
+}
+
+export function getChatsDb(): DatabaseSync {
+  const targetPath = getChatsDbPath();
+  if (dbInstance && dbInstancePath === targetPath) {
+    return dbInstance;
+  }
+
+  closeChatsDb();
+  const isMemory = targetPath === ':memory:';
+  if (!isMemory) {
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  }
+  const db = new DatabaseSync(targetPath);
+  applyPragmas(db, isMemory);
+  runMigrations(db, CHATS_DB_MIGRATIONS);
+
+  dbInstance = db;
+  dbInstancePath = targetPath;
+  return db;
+}
+
+export function rollbackChatsDbTo(targetVersion: number) {
+  const db = getChatsDb();
+  return rollbackMigrations(db, CHATS_DB_MIGRATIONS, targetVersion);
+}
+
+export function runInTransaction<T>(fn: (db: DatabaseSync) => T, explicitDb?: DatabaseSync): T {
+  const db = explicitDb ?? getChatsDb();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn(db);
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore rollback failure if already rolled back
+    }
+    throw err;
+  }
+}
+
+function isBusySqliteError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /SQLITE_BUSY|SQLITE_LOCKED|database is locked/i.test(msg);
+}
+
+function sleepSyncMs(ms: number): void {
+  if (ms <= 0) return;
+  try {
+    const view = new Int32Array(new SharedArrayBuffer(4));
+    Atomics.wait(view, 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      // spin fallback
+    }
+  }
+}
+
+export function runInTransactionWithRetry<T>(
+  fn: (db: DatabaseSync) => T,
+  options?: { maxRetries?: number; baseDelayMs?: number; db?: DatabaseSync },
+): T {
+  const maxRetries = Math.max(0, options?.maxRetries ?? 4);
+  const baseDelayMs = Math.max(5, options?.baseDelayMs ?? 15);
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      return runInTransaction(fn, options?.db);
+    } catch (err) {
+      lastErr = err;
+      if (!isBusySqliteError(err) || attempt === maxRetries) {
+        throw err;
+      }
+      sleepSyncMs(Math.min(250, baseDelayMs * Math.pow(2, attempt)));
+    }
+  }
+  throw lastErr;
+}
+
+function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function estimateTokensApprox(text: string): number {
+  if (!text) return 0;
+  return Math.max(1, Math.ceil(text.length / 4));
+}
+
+function extractMaxPrefixedNum(ids: Iterable<string>, prefix: 'ev' | 'cit'): number {
+  const re = new RegExp(`^${prefix}-(\\d+)$`, 'i');
+  let maxNum = 0;
+  for (const raw of ids) {
+    const m = raw.match(re);
+    if (m?.[1]) {
+      const n = Number.parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  return maxNum;
+}
+
+export function extractMaxEvidenceNumberFromSession(session: Pick<CouncilSession, 'evidence' | 'report'>): number {
+  let maxNum = extractMaxPrefixedNum(
+    session.evidence.map((e) => e.id),
+    'ev',
+  );
+  const md = session.report?.markdown;
+  if (md) {
+    const matches = md.matchAll(/\[ev-(\d+)\]/gi);
+    for (const m of matches) {
+      const n = Number.parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  return maxNum;
+}
+
+export function extractMaxCitationNumberFromSession(session: Pick<CouncilSession, 'citations'>): number {
+  return extractMaxPrefixedNum(
+    session.citations.map((c) => c.id),
+    'cit',
+  );
+}
+
+export function hasCouncilSessionInDb(councilId: string): boolean {
+  const db = getChatsDb();
+  const row = db
+    .prepare('SELECT 1 AS found FROM chat_sessions WHERE id = ?')
+    .get(councilId) as { found?: number } | undefined;
+  return Boolean(row?.found);
+}
+
+export function generateUniqueCouncilId(title: string): string {
+  const slug = validateSafeSlug(title.slice(0, 28)) ?? 'council';
+  for (let i = 0; i < 8; i += 1) {
+    const candidate = `${slug}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    if (!hasCouncilSessionInDb(candidate)) return candidate;
+  }
+  return `${slug}-${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}`;
+}
+
+export function allocateNextEvidenceNum(councilId: string, minFloor = 1): number {
+  const db = getChatsDb();
+  const floor = Math.max(1, Math.floor(minFloor));
+  const row = db
+    .prepare(
+      `UPDATE chat_sessions
+       SET next_evidence_num = MAX(next_evidence_num, ?) + 1,
+           updated_at = ?
+       WHERE id = ?
+       RETURNING next_evidence_num - 1 AS allocated`,
+    )
+    .get(floor, new Date().toISOString(), councilId) as { allocated?: number } | undefined;
+  if (!row || typeof row.allocated !== 'number') {
+    throw new Error(`Cannot allocate evidence ID: council session "${councilId}" not found in chats.db.`);
+  }
+  return row.allocated;
+}
+
+export function allocateNextEvidenceId(councilId: string, minFloor = 1): string {
+  return `ev-${allocateNextEvidenceNum(councilId, minFloor)}`;
+}
+
+export function allocateNextCitationNum(councilId: string, minFloor = 1): number {
+  const db = getChatsDb();
+  const floor = Math.max(1, Math.floor(minFloor));
+  const row = db
+    .prepare(
+      `UPDATE chat_sessions
+       SET next_citation_num = MAX(next_citation_num, ?) + 1,
+           updated_at = ?
+       WHERE id = ?
+       RETURNING next_citation_num - 1 AS allocated`,
+    )
+    .get(floor, new Date().toISOString(), councilId) as { allocated?: number } | undefined;
+  if (!row || typeof row.allocated !== 'number') {
+    throw new Error(`Cannot allocate citation ID: council session "${councilId}" not found in chats.db.`);
+  }
+  return row.allocated;
+}
+
+export function allocateNextCitationId(councilId: string, minFloor = 1): string {
+  return `cit-${allocateNextCitationNum(councilId, minFloor)}`;
+}
+
+export function peekNextEvidenceNum(session: CouncilSession): number {
+  const memNext = Math.max(
+    sessionEvidenceFloors.get(session) ?? 1,
+    extractMaxEvidenceNumberFromSession(session) + 1,
+  );
+  if (!hasCouncilSessionInDb(session.id)) return memNext;
+  const db = getChatsDb();
+  const row = db
+    .prepare('SELECT next_evidence_num FROM chat_sessions WHERE id = ?')
+    .get(session.id) as { next_evidence_num?: number } | undefined;
+  return Math.max(memNext, Number(row?.next_evidence_num ?? 1));
+}
+
+export function allocateSessionEvidenceId(session: CouncilSession): string {
+  const memFloor = Math.max(
+    sessionEvidenceFloors.get(session) ?? 1,
+    extractMaxEvidenceNumberFromSession(session) + 1,
+  );
+  if (hasCouncilSessionInDb(session.id)) {
+    const num = allocateNextEvidenceNum(session.id, memFloor);
+    sessionEvidenceFloors.set(session, num + 1);
+    return `ev-${num}`;
+  }
+  sessionEvidenceFloors.set(session, memFloor + 1);
+  return `ev-${memFloor}`;
+}
+
+export function allocateSessionCitationId(session: CouncilSession): string {
+  const memFloor = Math.max(
+    sessionCitationFloors.get(session) ?? 1,
+    extractMaxCitationNumberFromSession(session) + 1,
+  );
+  if (hasCouncilSessionInDb(session.id)) {
+    const num = allocateNextCitationNum(session.id, memFloor);
+    sessionCitationFloors.set(session, num + 1);
+    return `cit-${num}`;
+  }
+  sessionCitationFloors.set(session, memFloor + 1);
+  return `cit-${memFloor}`;
+}
+
+// ---------------------------------------------------------------------------
+// Message / Branch / Board helpers
+// ---------------------------------------------------------------------------
+
+function deriveChatMessageStatus(msg: ChatMessage): ChatMessageStatus {
+  if (msg.stage === 'error' && (!msg.status || msg.status === 'streaming' || msg.status === 'pending')) {
+    return 'error';
+  }
+  if (msg.stage === 'stopped' && (!msg.status || msg.status === 'streaming' || msg.status === 'pending')) {
+    return 'stopped';
+  }
+  if (msg.stage === 'done' && (!msg.status || msg.status === 'streaming' || msg.status === 'pending')) {
+    return 'complete';
+  }
+  if (msg.status) return msg.status;
+  if (msg.stage === 'planning' || msg.stage === 'researching' || msg.stage === 'synthesizing' || msg.stage === 'auditing') {
+    return 'streaming';
+  }
+  return 'complete';
+}
+
+interface BranchRow {
+  council_id: string;
+  branch_id: string;
+  parent_branch_id: string | null;
+  fork_after_seq: number;
+  label: string | null;
+  created_at: string;
+}
+
+function mapBranchRow(row: BranchRow): ChatBranchRecord {
+  return {
+    councilId: row.council_id,
+    branchId: row.branch_id,
+    parentBranchId: row.parent_branch_id,
+    forkAfterSeq: Number(row.fork_after_seq),
+    label: row.label,
+    createdAt: row.created_at,
+  };
+}
+
+export function ensureMainBranch(councilId: string, createdAt?: string, explicitDb?: DatabaseSync): void {
+  const db = explicitDb ?? getChatsDb();
+  db.prepare(
+    `INSERT OR IGNORE INTO chat_branches (council_id, branch_id, parent_branch_id, fork_after_seq, label, created_at)
+     VALUES (?, 'main', NULL, 0, 'Main', ?)`,
+  ).run(councilId, createdAt ?? new Date().toISOString());
+}
+
+export function listBranches(councilId: string): ChatBranchRecord[] {
+  const db = getChatsDb();
+  const rows = db
+    .prepare(
+      `SELECT council_id, branch_id, parent_branch_id, fork_after_seq, label, created_at
+       FROM chat_branches
+       WHERE council_id = ?
+       ORDER BY created_at ASC, rowid ASC`,
+    )
+    .all(councilId) as unknown as BranchRow[];
+  return rows.map(mapBranchRow);
+}
+
+export function createBranch(params: {
+  councilId: string;
+  branchId?: string;
+  parentBranchId: string | null;
+  forkAfterSeq: number;
+  label?: string;
+  createdAt?: string;
+}): ChatBranchRecord {
+  const db = getChatsDb();
+  const branchId = params.branchId?.trim() || `br-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+  const createdAt = params.createdAt ?? new Date().toISOString();
+  const forkAfterSeq = Math.max(0, Math.floor(params.forkAfterSeq));
+  const label = params.label?.trim().slice(0, 120) || null;
+  db.prepare(
+    `INSERT INTO chat_branches (council_id, branch_id, parent_branch_id, fork_after_seq, label, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(params.councilId, branchId, params.parentBranchId, forkAfterSeq, label, createdAt);
+  return {
+    councilId: params.councilId,
+    branchId,
+    parentBranchId: params.parentBranchId,
+    forkAfterSeq,
+    label,
+    createdAt,
+  };
+}
+
+export function setActiveBranch(councilId: string, branchId: string): void {
+  const db = getChatsDb();
+  const branch = db
+    .prepare('SELECT branch_id FROM chat_branches WHERE council_id = ? AND branch_id = ?')
+    .get(councilId, branchId) as { branch_id?: string } | undefined;
+  if (!branch) {
+    throw new Error(`Branch "${branchId}" not found for council "${councilId}".`);
+  }
+  db.prepare('UPDATE chat_sessions SET active_branch_id = ?, updated_at = ? WHERE id = ?').run(
+    branchId,
+    new Date().toISOString(),
+    councilId,
+  );
+}
+
+interface BranchLineageSegment {
+  branchId: string;
+  minSeqExclusive: number;
+  maxSeqInclusive: number;
+}
+
+function resolveBranchLineageSegments(
+  councilId: string,
+  branchId: string,
+  explicitDb?: DatabaseSync,
+): BranchLineageSegment[] {
+  const db = explicitDb ?? getChatsDb();
+  const rows = db
+    .prepare(
+      `SELECT council_id, branch_id, parent_branch_id, fork_after_seq, label, created_at
+       FROM chat_branches
+       WHERE council_id = ?`,
+    )
+    .all(councilId) as unknown as BranchRow[];
+  const byId = new Map(rows.map((r) => [r.branch_id, mapBranchRow(r)]));
+  const start = byId.get(branchId);
+  if (!start) {
+    return [{ branchId, minSeqExclusive: -1, maxSeqInclusive: Number.MAX_SAFE_INTEGER }];
+  }
+
+  const segments: BranchLineageSegment[] = [];
+  let cur: ChatBranchRecord | undefined = start;
+  let upper = Number.MAX_SAFE_INTEGER;
+  const seen = new Set<string>();
+  while (cur && !seen.has(cur.branchId)) {
+    seen.add(cur.branchId);
+    const forkAfter = cur.parentBranchId ? cur.forkAfterSeq : -1;
+    if (upper > forkAfter) {
+      segments.push({
+        branchId: cur.branchId,
+        minSeqExclusive: forkAfter,
+        maxSeqInclusive: upper,
+      });
+    }
+    upper = Math.min(upper, forkAfter);
+    cur = cur.parentBranchId ? byId.get(cur.parentBranchId) : undefined;
+  }
+  return segments;
+}
+
+interface ChatMessageRow {
+  id: string;
+  council_id: string;
+  branch_id: string;
+  seq: number;
+  role: string;
+  status: string;
+  text: string;
+  partial_text: string;
+  model: string | null;
+  thinking_level: string | null;
+  research_mode: string | null;
+  chat_mode: string | null;
+  stage: string | null;
+  report_updated: number;
+  truncated: number;
+  truncation_reason: string | null;
+  error_message: string | null;
+  token_estimate: number;
+  routing_meta_json: string | null;
+  thinking_summary: string | null;
+  topic_plan_json: string | null;
+  research_stats_json: string | null;
+  artifact_ids_json: string;
+  idempotency_key: string | null;
+  run_id: string | null;
+  started_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapChatMessageRow(row: ChatMessageRow): ChatMessage {
+  const routingMeta = safeJsonParse<ChatMessage['routingMeta']>(row.routing_meta_json, undefined);
+  const topicPlan = safeJsonParse<ChatMessage['topicPlan']>(row.topic_plan_json, undefined);
+  const researchStats = safeJsonParse<ChatMessage['researchStats']>(row.research_stats_json, undefined);
+  const artifactIds = safeJsonParse<string[]>(row.artifact_ids_json, []);
+  return {
+    id: row.id,
+    role: row.role === 'user' ? 'user' : 'assistant',
+    text: row.text,
+    timestamp: row.created_at,
+    seq: Number(row.seq),
+    branchId: row.branch_id,
+    status: row.status as ChatMessageStatus,
+    ...(row.partial_text ? { partialText: row.partial_text } : {}),
+    ...(row.started_at ? { startedAt: row.started_at } : {}),
+    updatedAt: row.updated_at,
+    ...(artifactIds.length > 0 ? { artifactIds } : {}),
+    tokenEstimate: Number(row.token_estimate),
+    ...(row.idempotency_key ? { idempotencyKey: row.idempotency_key } : {}),
+    ...(row.run_id ? { runId: row.run_id } : {}),
+    ...(row.truncated ? { truncated: true } : {}),
+    ...(row.truncation_reason ? { truncationReason: row.truncation_reason } : {}),
+    ...(row.error_message ? { errorMessage: row.error_message } : {}),
+    ...(row.model ? { model: row.model } : {}),
+    ...(row.thinking_level ? { thinkingLevel: row.thinking_level as ChatMessage['thinkingLevel'] } : {}),
+    ...(row.research_mode ? { researchMode: row.research_mode as ChatMessage['researchMode'] } : {}),
+    ...(row.chat_mode ? { chatMode: row.chat_mode as ChatMessage['chatMode'] } : {}),
+    ...(row.stage ? { stage: row.stage as ChatMessage['stage'] } : {}),
+    ...(row.report_updated ? { reportUpdated: true } : {}),
+    ...(row.thinking_summary ? { thinkingSummary: row.thinking_summary } : {}),
+    ...(topicPlan ? { topicPlan } : {}),
+    ...(researchStats ? { researchStats } : {}),
+    ...(routingMeta ? { routingMeta } : {}),
+  };
+}
+
+function getNextSeqForBranch(councilId: string, branchId: string, explicitDb?: DatabaseSync): number {
+  const db = explicitDb ?? getChatsDb();
+  const segments = resolveBranchLineageSegments(councilId, branchId, db);
+  let maxSeq = 0;
+  for (const seg of segments) {
+    const row = db
+      .prepare(
+        `SELECT COALESCE(MAX(seq), 0) AS max_seq
+         FROM chat_messages
+         WHERE council_id = ? AND branch_id = ? AND seq > ? AND seq <= ?`,
+      )
+      .get(councilId, seg.branchId, seg.minSeqExclusive, seg.maxSeqInclusive) as { max_seq?: number } | undefined;
+    const val = Number(row?.max_seq ?? 0);
+    if (val > maxSeq) maxSeq = val;
+  }
+  return maxSeq + 1;
+}
+
+export function upsertChatMessage(
+  councilId: string,
+  msg: ChatMessage,
+  options?: { branchId?: string; seq?: number; db?: DatabaseSync },
+): ChatMessage {
+  const exec = (db: DatabaseSync): ChatMessage => {
+    const branchId = options?.branchId ?? msg.branchId ?? getActiveBranchId(councilId, db);
+    ensureMainBranch(councilId, msg.timestamp, db);
+
+    if (msg.idempotencyKey) {
+      const existingByIdem = db
+        .prepare('SELECT * FROM chat_messages WHERE council_id = ? AND idempotency_key = ?')
+        .get(councilId, msg.idempotencyKey) as unknown as ChatMessageRow | undefined;
+      if (existingByIdem) {
+        return mapChatMessageRow(existingByIdem);
+      }
+    }
+
+    const existingById = db
+      .prepare('SELECT * FROM chat_messages WHERE id = ?')
+      .get(msg.id) as unknown as ChatMessageRow | undefined;
+
+    const seq = existingById
+      ? Number(existingById.seq)
+      : options?.seq ?? msg.seq ?? getNextSeqForBranch(councilId, branchId, db);
+    const effectiveBranch = existingById ? existingById.branch_id : branchId;
+    const status = deriveChatMessageStatus(msg);
+    const updatedAt = msg.updatedAt ?? new Date().toISOString();
+    const createdAt = msg.timestamp || updatedAt;
+    const tokenEstimate = msg.tokenEstimate ?? estimateTokensApprox(msg.text || msg.partialText || '');
+    const partialText = msg.partialText ?? '';
+
+    if (existingById) {
+      db.prepare(
+        `UPDATE chat_messages
+         SET role = ?, status = ?, text = ?, partial_text = ?, model = ?, thinking_level = ?,
+             research_mode = ?, chat_mode = ?, stage = ?, report_updated = ?, truncated = ?,
+             truncation_reason = ?, error_message = ?, token_estimate = ?, routing_meta_json = ?,
+             thinking_summary = ?, topic_plan_json = ?, research_stats_json = ?, artifact_ids_json = ?,
+             run_id = ?, started_at = COALESCE(?, started_at), updated_at = ?
+         WHERE id = ?`,
+      ).run(
+        msg.role,
+        status,
+        msg.text,
+        partialText,
+        msg.model ?? null,
+        msg.thinkingLevel ?? null,
+        msg.researchMode ?? null,
+        msg.chatMode ?? null,
+        msg.stage ?? null,
+        msg.reportUpdated ? 1 : 0,
+        msg.truncated ? 1 : 0,
+        msg.truncationReason ?? null,
+        msg.errorMessage ?? null,
+        tokenEstimate,
+        msg.routingMeta ? JSON.stringify(msg.routingMeta) : null,
+        msg.thinkingSummary ?? null,
+        msg.topicPlan ? JSON.stringify(msg.topicPlan) : null,
+        msg.researchStats ? JSON.stringify(msg.researchStats) : null,
+        JSON.stringify(msg.artifactIds ?? []),
+        msg.runId ?? null,
+        msg.startedAt ?? createdAt,
+        updatedAt,
+        msg.id,
+      );
+    } else {
+      db.prepare(
+        `INSERT INTO chat_messages (
+          id, council_id, branch_id, seq, role, status, text, partial_text, model, thinking_level,
+          research_mode, chat_mode, stage, report_updated, truncated, truncation_reason, error_message,
+          token_estimate, routing_meta_json, thinking_summary, topic_plan_json, research_stats_json,
+          artifact_ids_json, idempotency_key, run_id, started_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        msg.id,
+        councilId,
+        effectiveBranch,
+        seq,
+        msg.role,
+        status,
+        msg.text,
+        partialText,
+        msg.model ?? null,
+        msg.thinkingLevel ?? null,
+        msg.researchMode ?? null,
+        msg.chatMode ?? null,
+        msg.stage ?? null,
+        msg.reportUpdated ? 1 : 0,
+        msg.truncated ? 1 : 0,
+        msg.truncationReason ?? null,
+        msg.errorMessage ?? null,
+        tokenEstimate,
+        msg.routingMeta ? JSON.stringify(msg.routingMeta) : null,
+        msg.thinkingSummary ?? null,
+        msg.topicPlan ? JSON.stringify(msg.topicPlan) : null,
+        msg.researchStats ? JSON.stringify(msg.researchStats) : null,
+        JSON.stringify(msg.artifactIds ?? []),
+        msg.idempotencyKey ?? null,
+        msg.runId ?? null,
+        msg.startedAt ?? createdAt,
+        createdAt,
+        updatedAt,
+      );
+    }
+
+    db.prepare(
+      `UPDATE chat_sessions
+       SET next_chat_seq = MAX(next_chat_seq, ?), updated_at = ?
+       WHERE id = ?`,
+    ).run(seq + 1, updatedAt, councilId);
+
+    const saved = db
+      .prepare('SELECT * FROM chat_messages WHERE id = ?')
+      .get(msg.id) as unknown as ChatMessageRow;
+    return mapChatMessageRow(saved);
+  };
+
+  return options?.db ? exec(options.db) : runInTransaction(exec);
+}
+
+export function getActiveBranchId(councilId: string, explicitDb?: DatabaseSync): string {
+  const db = explicitDb ?? getChatsDb();
+  const row = db
+    .prepare('SELECT active_branch_id FROM chat_sessions WHERE id = ?')
+    .get(councilId) as { active_branch_id?: string } | undefined;
+  return row?.active_branch_id || 'main';
+}
+
+export interface PaginatedChatMessages {
+  messages: ChatMessage[];
+  branchId: string;
+  hasMore: boolean;
+  nextBeforeSeq: number | null;
+  totalCount: number;
+}
+
+export function getChatMessagesPage(
+  councilId: string,
+  options?: { branchId?: string; limit?: number; beforeSeq?: number | null },
+): PaginatedChatMessages {
+  const db = getChatsDb();
+  const branchId = options?.branchId?.trim() || getActiveBranchId(councilId, db);
+  const limit = Math.max(1, Math.min(500, Math.floor(options?.limit ?? 60)));
+  const beforeSeq =
+    options?.beforeSeq !== undefined && options?.beforeSeq !== null && Number.isFinite(Number(options.beforeSeq))
+      ? Math.floor(Number(options.beforeSeq))
+      : null;
+
+  const segments = resolveBranchLineageSegments(councilId, branchId, db);
+  if (segments.length === 0) {
+    return { messages: [], branchId, hasMore: false, nextBeforeSeq: null, totalCount: 0 };
+  }
+
+  const segClauses = segments.map(() => '(branch_id = ? AND seq > ? AND seq <= ?)').join(' OR ');
+  const segParams: Array<string | number> = [];
+  for (const s of segments) {
+    segParams.push(s.branchId, s.minSeqExclusive, s.maxSeqInclusive);
+  }
+
+  const countRow = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM chat_messages WHERE council_id = ? AND (${segClauses})`)
+    .get(councilId, ...segParams) as { cnt?: number } | undefined;
+  const totalCount = Number(countRow?.cnt ?? 0);
+
+  const pageParams: Array<string | number> = [councilId, ...segParams];
+  let beforeClause = '';
+  if (beforeSeq !== null) {
+    beforeClause = ' AND seq < ?';
+    pageParams.push(beforeSeq);
+  }
+  pageParams.push(limit + 1);
+
+  const rows = db
+    .prepare(
+      `SELECT * FROM chat_messages
+       WHERE council_id = ? AND (${segClauses})${beforeClause}
+       ORDER BY seq DESC
+       LIMIT ?`,
+    )
+    .all(...pageParams) as unknown as ChatMessageRow[];
+
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+  pageRows.reverse();
+  const messages = pageRows.map(mapChatMessageRow);
+  const nextBeforeSeq = hasMore && messages.length > 0 ? (messages[0].seq ?? null) : null;
+
+  return {
+    messages,
+    branchId,
+    hasMore,
+    nextBeforeSeq,
+    totalCount,
+  };
+}
+
+export function getAllChatMessagesForBranch(
+  councilId: string,
+  branchId?: string,
+  explicitDb?: DatabaseSync,
+): ChatMessage[] {
+  const db = explicitDb ?? getChatsDb();
+  const targetBranch = branchId ?? getActiveBranchId(councilId, db);
+  const segments = resolveBranchLineageSegments(councilId, targetBranch, db);
+  if (segments.length === 0) return [];
+  const segClauses = segments.map(() => '(branch_id = ? AND seq > ? AND seq <= ?)').join(' OR ');
+  const segParams: Array<string | number> = [];
+  for (const s of segments) {
+    segParams.push(s.branchId, s.minSeqExclusive, s.maxSeqInclusive);
+  }
+  const rows = db
+    .prepare(
+      `SELECT * FROM chat_messages
+       WHERE council_id = ? AND (${segClauses})
+       ORDER BY seq ASC`,
+    )
+    .all(councilId, ...segParams) as unknown as ChatMessageRow[];
+  return rows.map(mapChatMessageRow);
+}
+
+export function forkChatBranchFromMessage(params: {
+  councilId: string;
+  targetMessageId: string;
+  updatedUserMsg: ChatMessage;
+  newAssistantMsg: ChatMessage;
+  label?: string;
+  newTitle?: string;
+  newBrief?: string;
+}): {
+  branch: ChatBranchRecord;
+  messages: ChatMessage[];
+  updatedUserMsg: ChatMessage;
+  newAssistantMsg: ChatMessage;
+} {
+  return runInTransaction((db) => {
+    const activeBranchId = getActiveBranchId(params.councilId, db);
+    ensureMainBranch(params.councilId, params.updatedUserMsg.timestamp, db);
+
+    const targetRow = db
+      .prepare('SELECT * FROM chat_messages WHERE council_id = ? AND id = ?')
+      .get(params.councilId, params.targetMessageId) as unknown as ChatMessageRow | undefined;
+    if (!targetRow) {
+      throw new Error(`Target message "${params.targetMessageId}" not found in chats.db.`);
+    }
+
+    const forkSeq = Number(targetRow.seq);
+    const forkAfterSeq = Math.max(0, forkSeq - 1);
+    const branchId = `br-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    const createdAt = params.updatedUserMsg.timestamp || new Date().toISOString();
+    const label = params.label?.trim().slice(0, 120) || `Edit at turn #${forkSeq}`;
+
+    db.prepare(
+      `INSERT INTO chat_branches (council_id, branch_id, parent_branch_id, fork_after_seq, label, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(params.councilId, branchId, activeBranchId, forkAfterSeq, label, createdAt);
+
+    const savedUser = upsertChatMessage(
+      params.councilId,
+      { ...params.updatedUserMsg, branchId, seq: forkSeq },
+      { branchId, seq: forkSeq, db },
+    );
+    const savedAssistant = upsertChatMessage(
+      params.councilId,
+      { ...params.newAssistantMsg, branchId, seq: forkSeq + 1 },
+      { branchId, seq: forkSeq + 1, db },
+    );
+
+    const sets: string[] = [
+      'active_branch_id = ?',
+      'next_chat_seq = MAX(next_chat_seq, ?)',
+      'updated_at = ?',
+    ];
+    const vals: Array<string | number> = [branchId, forkSeq + 2, createdAt];
+    if (params.newTitle !== undefined) {
+      sets.push('title = ?');
+      vals.push(params.newTitle);
+    }
+    if (params.newBrief !== undefined) {
+      sets.push('research_brief = ?');
+      vals.push(params.newBrief);
+    }
+    vals.push(params.councilId);
+    db.prepare(`UPDATE chat_sessions SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+
+    const messages = getAllChatMessagesForBranch(params.councilId, branchId, db);
+    return {
+      branch: {
+        councilId: params.councilId,
+        branchId,
+        parentBranchId: activeBranchId,
+        forkAfterSeq,
+        label,
+        createdAt,
+      },
+      messages,
+      updatedUserMsg: savedUser,
+      newAssistantMsg: savedAssistant,
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Board helpers
+// ---------------------------------------------------------------------------
+
+interface BoardMessageRow {
+  council_id: string;
+  seq: number;
+  channel: string;
+  author: string;
+  text: string;
+  artifact_ids_json: string;
+  meta_json: string;
+  created_at: string;
+}
+
+function mapBoardMessageRow(row: BoardMessageRow): BoardMessage {
+  const meta = safeJsonParse<Partial<BoardMessage>>(row.meta_json, {});
+  return {
+    seq: Number(row.seq),
+    channel: row.channel,
+    author: row.author,
+    text: row.text,
+    timestamp: row.created_at,
+    mentions: Array.isArray(meta.mentions) ? meta.mentions : [],
+    channelMentions: Array.isArray(meta.channelMentions) ? meta.channelMentions : [],
+    isAll: Boolean(meta.isAll),
+    isDone: Boolean(meta.isDone),
+    isStall: Boolean(meta.isStall),
+    isQuota: Boolean(meta.isQuota),
+    isFeedback: Boolean(meta.isFeedback),
+    isDefaultFeedback: Boolean(meta.isDefaultFeedback),
+    ...(meta.feedbackBody !== undefined ? { feedbackBody: meta.feedbackBody } : {}),
+    refs: Array.isArray(meta.refs) ? meta.refs : [],
+  };
+}
+
+export function upsertBoardMessage(
+  councilId: string,
+  msg: BoardMessage,
+  explicitDb?: DatabaseSync,
+): void {
+  const db = explicitDb ?? getChatsDb();
+  const meta = {
+    mentions: msg.mentions ?? [],
+    channelMentions: msg.channelMentions ?? [],
+    isAll: Boolean(msg.isAll),
+    isDone: Boolean(msg.isDone),
+    isStall: Boolean(msg.isStall),
+    isQuota: Boolean(msg.isQuota),
+    isFeedback: Boolean(msg.isFeedback),
+    isDefaultFeedback: Boolean(msg.isDefaultFeedback),
+    ...(msg.feedbackBody !== undefined ? { feedbackBody: msg.feedbackBody } : {}),
+    refs: msg.refs ?? [],
+  };
+  db.prepare(
+    `INSERT INTO chat_board_messages (council_id, seq, channel, author, text, artifact_ids_json, meta_json, created_at)
+     VALUES (?, ?, ?, ?, ?, '[]', ?, ?)
+     ON CONFLICT(council_id, seq) DO UPDATE SET
+       channel = excluded.channel,
+       author = excluded.author,
+       text = excluded.text,
+       meta_json = excluded.meta_json,
+       created_at = excluded.created_at`,
+  ).run(
+    councilId,
+    msg.seq,
+    msg.channel,
+    msg.author,
+    msg.text,
+    JSON.stringify(meta),
+    msg.timestamp,
+  );
+  db.prepare(
+    `UPDATE chat_sessions SET next_board_seq = MAX(next_board_seq, ?) WHERE id = ?`,
+  ).run(msg.seq + 1, councilId);
+}
+
+export interface PaginatedBoardMessages {
+  messages: BoardMessage[];
+  hasMore: boolean;
+  nextBeforeSeq: number | null;
+  totalCount: number;
+}
+
+export function getBoardMessagesPage(
+  councilId: string,
+  options?: { channel?: string; limit?: number; beforeSeq?: number | null },
+): PaginatedBoardMessages {
+  const db = getChatsDb();
+  const limit = Math.max(1, Math.min(500, Math.floor(options?.limit ?? 100)));
+  const channel = options?.channel?.trim() || null;
+  const beforeSeq =
+    options?.beforeSeq !== undefined && options?.beforeSeq !== null && Number.isFinite(Number(options.beforeSeq))
+      ? Math.floor(Number(options.beforeSeq))
+      : null;
+
+  const whereParts = ['council_id = ?'];
+  const baseParams: Array<string | number> = [councilId];
+  if (channel) {
+    whereParts.push('channel = ?');
+    baseParams.push(channel);
+  }
+  const countRow = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM chat_board_messages WHERE ${whereParts.join(' AND ')}`)
+    .get(...baseParams) as { cnt?: number } | undefined;
+  const totalCount = Number(countRow?.cnt ?? 0);
+
+  const pageParts = [...whereParts];
+  const pageParams = [...baseParams];
+  if (beforeSeq !== null) {
+    pageParts.push('seq < ?');
+    pageParams.push(beforeSeq);
+  }
+  pageParams.push(limit + 1);
+
+  const rows = db
+    .prepare(
+      `SELECT * FROM chat_board_messages
+       WHERE ${pageParts.join(' AND ')}
+       ORDER BY seq DESC
+       LIMIT ?`,
+    )
+    .all(...pageParams) as unknown as BoardMessageRow[];
+
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+  pageRows.reverse();
+  const messages = pageRows.map(mapBoardMessageRow);
+  const nextBeforeSeq = hasMore && messages.length > 0 ? messages[0].seq : null;
+
+  return { messages, hasMore, nextBeforeSeq, totalCount };
+}
+
+// ---------------------------------------------------------------------------
+// Artifacts (inline <= 512 KB, disk-spill > 512 KB under .artifacts/)
+// ---------------------------------------------------------------------------
+
+interface ArtifactRow {
+  id: string;
+  council_id: string;
+  kind: string;
+  title: string;
+  mime_type: string;
+  content: string;
+  external_path: string | null;
+  byte_length: number;
+  token_estimate: number;
+  sha256: string;
+  preview: string;
+  source_msg_id: string | null;
+  source_seq: number | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+function mapArtifactMetaRow(row: ArtifactRow): ChatArtifactRecord {
+  return {
+    id: row.id,
+    councilId: row.council_id,
+    kind: row.kind as ChatArtifactKind,
+    title: row.title,
+    mimeType: row.mime_type,
+    externalPath: row.external_path,
+    byteLength: Number(row.byte_length),
+    tokenEstimate: Number(row.token_estimate),
+    sha256: row.sha256,
+    preview: row.preview,
+    sourceMsgId: row.source_msg_id,
+    sourceSeq: row.source_seq === null ? null : Number(row.source_seq),
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+  };
+}
+
+export function storeArtifact(params: {
+  id?: string;
+  councilId: string;
+  kind: ChatArtifactKind;
+  title: string;
+  mimeType?: string;
+  content: string;
+  sourceMsgId?: string | null;
+  sourceSeq?: number | null;
+  createdBy?: string | null;
+  createdAt?: string;
+  db?: DatabaseSync;
+}): ChatArtifactRecord {
+  const id = params.id?.trim() || `art-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+  const mimeType = params.mimeType?.trim() || 'text/plain';
+  const rawContent = params.content ?? '';
+  const byteLength = Buffer.byteLength(rawContent, 'utf8');
+  const sha256 = crypto.createHash('sha256').update(rawContent, 'utf8').digest('hex');
+  const tokenEstimate = estimateTokensApprox(rawContent);
+  const preview = rawContent.slice(0, ARTIFACT_PREVIEW_MAX_CHARS);
+  const createdAt = params.createdAt ?? new Date().toISOString();
+
+  let inlineContent = rawContent;
+  let externalPath: string | null = null;
+  if (byteLength > ARTIFACT_INLINE_MAX_BYTES) {
+    const artifactsDir = getArtifactsDir();
+    const blobName = `${sha256}.blob`;
+    const fullPath = resolveSafeChildPath(artifactsDir, blobName);
+    if (!fs.existsSync(fullPath)) {
+      atomicWriteFileSyncWithRetry(fullPath, rawContent);
+    }
+    externalPath = `.artifacts/${blobName}`;
+    inlineContent = '';
+  }
+
+  const exec = (db: DatabaseSync): ChatArtifactRecord => {
+    db.prepare(
+      `INSERT INTO chat_artifacts (
+        id, council_id, kind, title, mime_type, content, external_path,
+        byte_length, token_estimate, sha256, preview,
+        source_msg_id, source_seq, created_by, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      params.councilId,
+      params.kind,
+      params.title.trim().slice(0, 200) || params.kind,
+      mimeType,
+      inlineContent,
+      externalPath,
+      byteLength,
+      tokenEstimate,
+      sha256,
+      preview,
+      params.sourceMsgId ?? null,
+      params.sourceSeq ?? null,
+      params.createdBy ?? null,
+      createdAt,
+    );
+
+    // For disk-spilled artifacts, index the leading text slice into chat_fts so recall still finds it.
+    if (externalPath && rawContent.length > 0) {
+      db.prepare('DELETE FROM chat_fts WHERE item_type = \'artifact\' AND item_id = ?').run(id);
+      db.prepare(
+        `INSERT INTO chat_fts (item_id, council_id, branch_id, item_type, seq, title, text)
+         VALUES (?, ?, 'main', 'artifact', ?, ?, ?)`,
+      ).run(
+        id,
+        params.councilId,
+        params.sourceSeq ?? null,
+        params.title.trim().slice(0, 200) || params.kind,
+        rawContent.slice(0, ARTIFACT_FTS_MAX_CHARS),
+      );
+    }
+
+    return {
+      id,
+      councilId: params.councilId,
+      kind: params.kind,
+      title: params.title.trim().slice(0, 200) || params.kind,
+      mimeType,
+      externalPath,
+      byteLength,
+      tokenEstimate,
+      sha256,
+      preview,
+      sourceMsgId: params.sourceMsgId ?? null,
+      sourceSeq: params.sourceSeq ?? null,
+      createdBy: params.createdBy ?? null,
+      createdAt,
+    };
+  };
+
+  return params.db ? exec(params.db) : runInTransaction(exec);
+}
+
+export function getArtifact(
+  councilId: string,
+  artifactId: string,
+  options?: { includeContent?: boolean; offsetChars?: number; limitChars?: number },
+): ChatArtifactRecord | null {
+  const db = getChatsDb();
+  const row = db
+    .prepare('SELECT * FROM chat_artifacts WHERE council_id = ? AND id = ?')
+    .get(councilId, artifactId) as unknown as ArtifactRow | undefined;
+  if (!row) return null;
+  const meta = mapArtifactMetaRow(row);
+  if (options?.includeContent === false) return meta;
+
+  let fullContent = row.content;
+  if (row.external_path) {
+    const dbPath = getChatsDbPath();
+    const baseDir = dbPath === ':memory:' ? path.resolve(workspacesRootProvider()) : path.dirname(dbPath);
+    const fullPath = resolveSafeChildPath(baseDir, row.external_path);
+    fullContent = fs.existsSync(fullPath) ? fs.readFileSync(fullPath, 'utf8') : '';
+  }
+
+  const totalChars = fullContent.length;
+  const hasSlice = options?.offsetChars !== undefined || options?.limitChars !== undefined;
+  if (!hasSlice) {
+    return { ...meta, content: fullContent, totalChars, truncated: false };
+  }
+  const offset = Math.max(0, Math.floor(options?.offsetChars ?? 0));
+  const limit = Math.max(1, Math.min(256_000, Math.floor(options?.limitChars ?? 8_000)));
+  const sliced = fullContent.slice(offset, offset + limit);
+  return {
+    ...meta,
+    content: sliced,
+    totalChars,
+    truncated: offset + limit < totalChars,
+  };
+}
+
+export function listArtifacts(councilId: string, limit = 100): ChatArtifactRecord[] {
+  const db = getChatsDb();
+  const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+  const rows = db
+    .prepare(
+      `SELECT * FROM chat_artifacts
+       WHERE council_id = ?
+       ORDER BY created_at DESC
+       LIMIT ?`,
+    )
+    .all(councilId, safeLimit) as unknown as ArtifactRow[];
+  return rows.map(mapArtifactMetaRow);
+}
+
+// ---------------------------------------------------------------------------
+// Pinned Memory CRUD
+// ---------------------------------------------------------------------------
+
+interface PinnedMemoryRow {
+  id: string;
+  council_id: string;
+  kind: string;
+  title: string;
+  content: string;
+  token_estimate: number;
+  priority: number;
+  pinned_by: string;
+  source_seq_start: number | null;
+  source_seq_end: number | null;
+  source_message_id: string | null;
+  active: number;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapPinnedMemoryRow(row: PinnedMemoryRow): PinnedMemoryRecord {
+  return {
+    id: row.id,
+    councilId: row.council_id,
+    kind: row.kind as PinnedMemoryKind,
+    title: row.title,
+    content: row.content,
+    tokenEstimate: Number(row.token_estimate),
+    priority: Number(row.priority),
+    pinnedBy: row.pinned_by,
+    sourceSeqStart: row.source_seq_start === null ? null : Number(row.source_seq_start),
+    sourceSeqEnd: row.source_seq_end === null ? null : Number(row.source_seq_end),
+    sourceMessageId: row.source_message_id,
+    active: Boolean(row.active),
+    version: Number(row.version),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function listPinnedMemory(
+  councilId: string,
+  options?: { activeOnly?: boolean },
+): PinnedMemoryRecord[] {
+  const db = getChatsDb();
+  const rows = options?.activeOnly
+    ? (db
+        .prepare(
+          `SELECT * FROM pinned_memory
+           WHERE council_id = ? AND active = 1
+           ORDER BY priority DESC, updated_at DESC`,
+        )
+        .all(councilId) as unknown as PinnedMemoryRow[])
+    : (db
+        .prepare(
+          `SELECT * FROM pinned_memory
+           WHERE council_id = ?
+           ORDER BY active DESC, priority DESC, updated_at DESC`,
+        )
+        .all(councilId) as unknown as PinnedMemoryRow[]);
+  return rows.map(mapPinnedMemoryRow);
+}
+
+export function createPinnedMemory(params: {
+  id?: string;
+  councilId: string;
+  kind: PinnedMemoryKind;
+  title: string;
+  content: string;
+  priority?: number;
+  pinnedBy?: string;
+  sourceSeqStart?: number | null;
+  sourceSeqEnd?: number | null;
+  sourceMessageId?: string | null;
+  active?: boolean;
+  db?: DatabaseSync;
+}): PinnedMemoryRecord {
+  const db = params.db ?? getChatsDb();
+  const id = params.id?.trim() || `pin-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+  const now = new Date().toISOString();
+  const title = params.title.trim().slice(0, 160);
+  const content = params.content.trim();
+  const tokenEstimate = estimateTokensApprox(`${title}\n${content}`);
+  const priority = Number.isFinite(params.priority) ? Math.floor(params.priority!) : 100;
+  const pinnedBy = params.pinnedBy?.trim() || 'user';
+  const active = params.active !== false ? 1 : 0;
+
+  db.prepare(
+    `INSERT INTO pinned_memory (
+      id, council_id, kind, title, content, token_estimate, priority, pinned_by,
+      source_seq_start, source_seq_end, source_message_id, active, version, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+  ).run(
+    id,
+    params.councilId,
+    params.kind,
+    title,
+    content,
+    tokenEstimate,
+    priority,
+    pinnedBy,
+    params.sourceSeqStart ?? null,
+    params.sourceSeqEnd ?? null,
+    params.sourceMessageId ?? null,
+    active,
+    now,
+    now,
+  );
+
+  const row = db.prepare('SELECT * FROM pinned_memory WHERE id = ?').get(id) as unknown as PinnedMemoryRow;
+  return mapPinnedMemoryRow(row);
+}
+
+export function updatePinnedMemory(
+  councilId: string,
+  itemId: string,
+  patch: Partial<{
+    kind: PinnedMemoryKind;
+    title: string;
+    content: string;
+    priority: number;
+    active: boolean;
+  }>,
+): PinnedMemoryRecord | null {
+  const db = getChatsDb();
+  const existing = db
+    .prepare('SELECT * FROM pinned_memory WHERE council_id = ? AND id = ?')
+    .get(councilId, itemId) as unknown as PinnedMemoryRow | undefined;
+  if (!existing) return null;
+
+  const nextKind = patch.kind ?? (existing.kind as PinnedMemoryKind);
+  const nextTitle = patch.title !== undefined ? patch.title.trim().slice(0, 160) : existing.title;
+  const nextContent = patch.content !== undefined ? patch.content.trim() : existing.content;
+  const nextPriority = patch.priority !== undefined && Number.isFinite(patch.priority)
+    ? Math.floor(patch.priority)
+    : existing.priority;
+  const nextActive = patch.active !== undefined ? (patch.active ? 1 : 0) : existing.active;
+  const nextTokens = estimateTokensApprox(`${nextTitle}\n${nextContent}`);
+  const now = new Date().toISOString();
+
+  db.prepare(
+    `UPDATE pinned_memory
+     SET kind = ?, title = ?, content = ?, token_estimate = ?, priority = ?, active = ?,
+         version = version + 1, updated_at = ?
+     WHERE council_id = ? AND id = ?`,
+  ).run(nextKind, nextTitle, nextContent, nextTokens, nextPriority, nextActive, now, councilId, itemId);
+
+  const updated = db
+    .prepare('SELECT * FROM pinned_memory WHERE council_id = ? AND id = ?')
+    .get(councilId, itemId) as unknown as PinnedMemoryRow;
+  return mapPinnedMemoryRow(updated);
+}
+
+export function deletePinnedMemory(councilId: string, itemId: string): boolean {
+  const db = getChatsDb();
+  const res = db
+    .prepare('DELETE FROM pinned_memory WHERE council_id = ? AND id = ?')
+    .run(councilId, itemId);
+  return Number(res.changes ?? 0) > 0;
+}
+
+// ---------------------------------------------------------------------------
+// Compaction Summaries
+// ---------------------------------------------------------------------------
+
+interface CompactionSummaryRow {
+  id: string;
+  council_id: string;
+  branch_id: string;
+  scope: string;
+  level: number;
+  start_seq: number;
+  end_seq: number;
+  parent_summary_id: string | null;
+  child_summary_ids_json: string;
+  structured_json: string;
+  rendered_markdown: string;
+  token_estimate: number;
+  raw_tokens_replaced: number;
+  summarizer_model: string;
+  verification_status: string;
+  verification_json: string;
+  superseded: number;
+  cost_usd: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  created_at: string;
+}
+
+function mapCompactionSummaryRow(row: CompactionSummaryRow): CompactionSummaryRecord {
+  return {
+    id: row.id,
+    councilId: row.council_id,
+    branchId: row.branch_id,
+    scope: row.scope === 'board' ? 'board' : 'chat',
+    level: Number(row.level),
+    startSeq: Number(row.start_seq),
+    endSeq: Number(row.end_seq),
+    parentSummaryId: row.parent_summary_id,
+    childSummaryIds: safeJsonParse<string[]>(row.child_summary_ids_json, []),
+    structured: safeJsonParse<Record<string, unknown>>(row.structured_json, {}),
+    renderedMarkdown: row.rendered_markdown,
+    tokenEstimate: Number(row.token_estimate),
+    rawTokensReplaced: Number(row.raw_tokens_replaced),
+    summarizerModel: row.summarizer_model,
+    verificationStatus: row.verification_status as CompactionVerificationStatus,
+    verification: safeJsonParse<Record<string, unknown>>(row.verification_json, {}),
+    superseded: Boolean(row.superseded),
+    costUsd: Number(row.cost_usd ?? 0),
+    promptTokens: Number(row.prompt_tokens ?? 0),
+    completionTokens: Number(row.completion_tokens ?? 0),
+    createdAt: row.created_at,
+  };
+}
+
+export function insertCompactionSummary(params: {
+  id?: string;
+  councilId: string;
+  branchId?: string;
+  scope: 'chat' | 'board';
+  level?: number;
+  startSeq: number;
+  endSeq: number;
+  parentSummaryId?: string | null;
+  childSummaryIds?: string[];
+  structured: Record<string, unknown>;
+  renderedMarkdown: string;
+  tokenEstimate: number;
+  rawTokensReplaced: number;
+  summarizerModel: string;
+  verificationStatus: CompactionVerificationStatus;
+  verification: Record<string, unknown>;
+  superseded?: boolean;
+  costUsd?: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  db?: DatabaseSync;
+}): CompactionSummaryRecord {
+  const exec = (db: DatabaseSync): CompactionSummaryRecord => {
+    const id = params.id?.trim() || `cmp-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    const branchId = params.branchId ?? 'main';
+    const createdAt = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO compaction_summaries (
+        id, council_id, branch_id, scope, level, start_seq, end_seq, parent_summary_id,
+        child_summary_ids_json, structured_json, rendered_markdown, token_estimate,
+        raw_tokens_replaced, summarizer_model, verification_status, verification_json,
+        superseded, cost_usd, prompt_tokens, completion_tokens, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      params.councilId,
+      branchId,
+      params.scope,
+      Math.max(0, Math.floor(params.level ?? 0)),
+      Math.floor(params.startSeq),
+      Math.floor(params.endSeq),
+      params.parentSummaryId ?? null,
+      JSON.stringify(params.childSummaryIds ?? []),
+      JSON.stringify(params.structured),
+      params.renderedMarkdown,
+      Math.max(0, Math.floor(params.tokenEstimate)),
+      Math.max(0, Math.floor(params.rawTokensReplaced)),
+      params.summarizerModel,
+      params.verificationStatus,
+      JSON.stringify(params.verification),
+      params.superseded ? 1 : 0,
+      Number(params.costUsd ?? 0),
+      Math.max(0, Math.floor(params.promptTokens ?? 0)),
+      Math.max(0, Math.floor(params.completionTokens ?? 0)),
+      createdAt,
+    );
+
+    if (params.childSummaryIds && params.childSummaryIds.length > 0) {
+      const stmt = db.prepare(
+        `UPDATE compaction_summaries
+         SET superseded = 1, parent_summary_id = ?
+         WHERE council_id = ? AND id = ?`,
+      );
+      for (const childId of params.childSummaryIds) {
+        stmt.run(id, params.councilId, childId);
+      }
+    }
+
+    db.prepare('UPDATE chat_sessions SET last_compacted_at = ?, updated_at = ? WHERE id = ?').run(
+      createdAt,
+      createdAt,
+      params.councilId,
+    );
+
+    const row = db
+      .prepare('SELECT * FROM compaction_summaries WHERE id = ?')
+      .get(id) as unknown as CompactionSummaryRow;
+    return mapCompactionSummaryRow(row);
+  };
+
+  return params.db ? exec(params.db) : runInTransaction(exec);
+}
+
+export function listCompactionSummaries(
+  councilId: string,
+  options?: { branchId?: string; scope?: 'chat' | 'board'; includeSuperseded?: boolean },
+): CompactionSummaryRecord[] {
+  const db = getChatsDb();
+  const where = ['council_id = ?'];
+  const params: Array<string | number> = [councilId];
+  if (options?.branchId) {
+    where.push('branch_id = ?');
+    params.push(options.branchId);
+  }
+  if (options?.scope) {
+    where.push('scope = ?');
+    params.push(options.scope);
+  }
+  if (!options?.includeSuperseded) {
+    where.push('superseded = 0');
+  }
+  const rows = db
+    .prepare(
+      `SELECT * FROM compaction_summaries
+       WHERE ${where.join(' AND ')}
+       ORDER BY start_seq ASC, level ASC`,
+    )
+    .all(...params) as unknown as CompactionSummaryRow[];
+  return rows.map(mapCompactionSummaryRow);
+}
+
+export function getCompactionSummaryById(
+  councilId: string,
+  summaryId: string,
+): CompactionSummaryRecord | null {
+  const db = getChatsDb();
+  const row = db
+    .prepare('SELECT * FROM compaction_summaries WHERE council_id = ? AND id = ?')
+    .get(councilId, summaryId) as unknown as CompactionSummaryRow | undefined;
+  return row ? mapCompactionSummaryRow(row) : null;
+}
+
+export function getCompactionSummaryMessages(
+  councilId: string,
+  summaryId: string,
+): { summary: CompactionSummaryRecord; messages: ChatMessage[]; boardMessages: BoardMessage[] } | null {
+  const summary = getCompactionSummaryById(councilId, summaryId);
+  if (!summary) return null;
+  const db = getChatsDb();
+
+  if (summary.scope === 'board') {
+    const rows = db
+      .prepare(
+        `SELECT * FROM chat_board_messages
+         WHERE council_id = ? AND seq >= ? AND seq <= ?
+         ORDER BY seq ASC`,
+      )
+      .all(councilId, summary.startSeq, summary.endSeq) as unknown as BoardMessageRow[];
+    return {
+      summary,
+      messages: [],
+      boardMessages: rows.map(mapBoardMessageRow),
+    };
+  }
+
+  const allOnBranch = getAllChatMessagesForBranch(councilId, summary.branchId, db);
+  const ranged = allOnBranch.filter(
+    (m) => typeof m.seq === 'number' && m.seq >= summary.startSeq && m.seq <= summary.endSeq,
+  );
+  return {
+    summary,
+    messages: ranged,
+    boardMessages: [],
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Run Checkpoints
+// ---------------------------------------------------------------------------
+
+interface RunCheckpointRow {
+  run_id: string;
+  council_id: string;
+  branch_id: string;
+  assistant_msg_id: string | null;
+  kind: string;
+  status: string;
+  current_stage: string;
+  completed_stages_json: string;
+  checkpoint_json: string;
+  model: string;
+  error_message: string | null;
+  attempts: number;
+  started_at: string;
+  heartbeat_at: string;
+  completed_at: string | null;
+}
+
+function mapRunCheckpointRow(row: RunCheckpointRow): RunCheckpointRecord {
+  return {
+    runId: row.run_id,
+    councilId: row.council_id,
+    branchId: row.branch_id,
+    assistantMsgId: row.assistant_msg_id,
+    kind: row.kind as RunCheckpointKind,
+    status: row.status as RunCheckpointStatus,
+    currentStage: row.current_stage,
+    completedStages: safeJsonParse<string[]>(row.completed_stages_json, []),
+    checkpoint: safeJsonParse<Record<string, unknown>>(row.checkpoint_json, {}),
+    model: row.model,
+    errorMessage: row.error_message,
+    attempts: Number(row.attempts),
+    startedAt: row.started_at,
+    heartbeatAt: row.heartbeat_at,
+    completedAt: row.completed_at,
+  };
+}
+
+export function upsertRunCheckpoint(params: {
+  runId: string;
+  councilId: string;
+  branchId?: string;
+  assistantMsgId?: string | null;
+  kind: RunCheckpointKind;
+  status: RunCheckpointStatus;
+  currentStage: string;
+  completedStages?: string[];
+  checkpoint?: Record<string, unknown>;
+  model: string;
+  errorMessage?: string | null;
+  attempts?: number;
+  startedAt?: string;
+  heartbeatAt?: string;
+  completedAt?: string | null;
+}): RunCheckpointRecord {
+  const db = getChatsDb();
+  const now = new Date().toISOString();
+  const startedAt = params.startedAt ?? now;
+  const heartbeatAt = params.heartbeatAt ?? now;
+  db.prepare(
+    `INSERT INTO run_checkpoints (
+      run_id, council_id, branch_id, assistant_msg_id, kind, status,
+      current_stage, completed_stages_json, checkpoint_json, model,
+      error_message, attempts, started_at, heartbeat_at, completed_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(run_id) DO UPDATE SET
+      status = excluded.status,
+      current_stage = excluded.current_stage,
+      completed_stages_json = excluded.completed_stages_json,
+      checkpoint_json = excluded.checkpoint_json,
+      model = excluded.model,
+      error_message = excluded.error_message,
+      attempts = excluded.attempts,
+      heartbeat_at = excluded.heartbeat_at,
+      completed_at = excluded.completed_at`,
+  ).run(
+    params.runId,
+    params.councilId,
+    params.branchId ?? 'main',
+    params.assistantMsgId ?? null,
+    params.kind,
+    params.status,
+    params.currentStage,
+    JSON.stringify(params.completedStages ?? []),
+    JSON.stringify(params.checkpoint ?? {}),
+    params.model,
+    params.errorMessage ?? null,
+    Math.max(1, Math.floor(params.attempts ?? 1)),
+    startedAt,
+    heartbeatAt,
+    params.completedAt ?? null,
+  );
+  const row = db
+    .prepare('SELECT * FROM run_checkpoints WHERE run_id = ?')
+    .get(params.runId) as unknown as RunCheckpointRow;
+  return mapRunCheckpointRow(row);
+}
+
+export function getRunCheckpoint(runId: string): RunCheckpointRecord | null {
+  const db = getChatsDb();
+  const row = db
+    .prepare('SELECT * FROM run_checkpoints WHERE run_id = ?')
+    .get(runId) as unknown as RunCheckpointRow | undefined;
+  return row ? mapRunCheckpointRow(row) : null;
+}
+
+export function listRunCheckpoints(
+  councilId: string,
+  options?: { status?: RunCheckpointStatus; limit?: number },
+): RunCheckpointRecord[] {
+  const db = getChatsDb();
+  const limit = Math.max(1, Math.min(200, Math.floor(options?.limit ?? 50)));
+  const rows = options?.status
+    ? (db
+        .prepare(
+          `SELECT * FROM run_checkpoints
+           WHERE council_id = ? AND status = ?
+           ORDER BY heartbeat_at DESC
+           LIMIT ?`,
+        )
+        .all(councilId, options.status, limit) as unknown as RunCheckpointRow[])
+    : (db
+        .prepare(
+          `SELECT * FROM run_checkpoints
+           WHERE council_id = ?
+           ORDER BY heartbeat_at DESC
+           LIMIT ?`,
+        )
+        .all(councilId, limit) as unknown as RunCheckpointRow[]);
+  return rows.map(mapRunCheckpointRow);
+}
+
+// ---------------------------------------------------------------------------
+// Research Ledger (Evidence persistence)
+// ---------------------------------------------------------------------------
+
+interface ResearchLedgerRow {
+  council_id: string;
+  ev_id: string;
+  provider: string;
+  requested_provider: string | null;
+  query: string;
+  url: string;
+  title: string;
+  snippet: string;
+  extracted_facts_json: string;
+  full_text_artifact_id: string | null;
+  doi: string | null;
+  arxiv_id: string | null;
+  pmid: string | null;
+  authors_json: string | null;
+  venue: string | null;
+  publication_year: number | null;
+  citation_count: number | null;
+  epistemic_tier: number | null;
+  is_retracted: number;
+  tier_blocked: number;
+  verdict: string | null;
+  verdict_note: string | null;
+  retrieved_by: string | null;
+  retrieved_at: string;
+  metadata_json: string;
+}
+
+function mapLedgerRowToEvidence(row: ResearchLedgerRow): EvidenceRecord {
+  const meta = safeJsonParse<Partial<EvidenceRecord>>(row.metadata_json, {});
+  const extractedFacts = safeJsonParse<string[]>(row.extracted_facts_json, []);
+  const authors = safeJsonParse<string[] | undefined>(row.authors_json, undefined);
+  return {
+    ...meta,
+    id: row.ev_id,
+    provider: row.provider as EvidenceRecord['provider'],
+    ...(row.requested_provider ? { requestedProvider: row.requested_provider as EvidenceRecord['requestedProvider'] } : {}),
+    query: row.query,
+    url: row.url,
+    title: row.title,
+    rawSnippet: row.snippet,
+    extractedFacts,
+    ...(row.doi ? { doi: row.doi } : {}),
+    ...(row.arxiv_id ? { arxivId: row.arxiv_id } : {}),
+    ...(row.pmid ? { pmid: row.pmid } : {}),
+    ...(authors ? { authors } : {}),
+    ...(row.venue ? { venue: row.venue } : {}),
+    ...(row.publication_year !== null ? { publicationYear: Number(row.publication_year) } : {}),
+    ...(row.citation_count !== null ? { citationCount: Number(row.citation_count) } : {}),
+    ...(row.epistemic_tier !== null ? { epistemicTier: Number(row.epistemic_tier) as EvidenceRecord['epistemicTier'] } : {}),
+    ...(row.is_retracted ? { isRetracted: true } : {}),
+    ...(row.tier_blocked ? { tierBlocked: true } : {}),
+    retrievedBy: row.retrieved_by ?? 'coordinator',
+    retrievedAt: row.retrieved_at,
+  };
+}
+
+export function upsertResearchLedgerEntry(
+  councilId: string,
+  ev: EvidenceRecord,
+  explicitDb?: DatabaseSync,
+): void {
+  const db = explicitDb ?? getChatsDb();
+  const {
+    id,
+    provider,
+    requestedProvider,
+    query,
+    url,
+    title,
+    rawSnippet,
+    extractedFacts,
+    doi,
+    arxivId,
+    pmid,
+    authors,
+    venue,
+    publicationYear,
+    citationCount,
+    epistemicTier,
+    isRetracted,
+    tierBlocked,
+    retrievedBy,
+    retrievedAt,
+    ...restMeta
+  } = ev;
+
+  db.prepare(
+    `INSERT INTO research_ledger (
+      council_id, ev_id, provider, requested_provider, query, url, title, snippet,
+      extracted_facts_json, full_text_artifact_id, doi, arxiv_id, pmid, authors_json,
+      venue, publication_year, citation_count, epistemic_tier, is_retracted, tier_blocked,
+      verdict, verdict_note, retrieved_by, retrieved_at, metadata_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?)
+    ON CONFLICT(council_id, ev_id) DO UPDATE SET
+      provider = excluded.provider,
+      requested_provider = excluded.requested_provider,
+      query = excluded.query,
+      url = excluded.url,
+      title = excluded.title,
+      snippet = excluded.snippet,
+      extracted_facts_json = excluded.extracted_facts_json,
+      doi = excluded.doi,
+      arxiv_id = excluded.arxiv_id,
+      pmid = excluded.pmid,
+      authors_json = excluded.authors_json,
+      venue = excluded.venue,
+      publication_year = excluded.publication_year,
+      citation_count = excluded.citation_count,
+      epistemic_tier = excluded.epistemic_tier,
+      is_retracted = excluded.is_retracted,
+      tier_blocked = excluded.tier_blocked,
+      retrieved_by = excluded.retrieved_by,
+      retrieved_at = excluded.retrieved_at,
+      metadata_json = excluded.metadata_json`,
+  ).run(
+    councilId,
+    id,
+    provider,
+    requestedProvider ?? null,
+    query,
+    url,
+    title,
+    rawSnippet ?? '',
+    JSON.stringify(extractedFacts ?? []),
+    doi ?? null,
+    arxivId ?? null,
+    pmid ?? null,
+    authors ? JSON.stringify(authors) : null,
+    venue ?? null,
+    publicationYear ?? null,
+    citationCount ?? null,
+    epistemicTier ?? null,
+    isRetracted ? 1 : 0,
+    tierBlocked ? 1 : 0,
+    retrievedBy ?? 'coordinator',
+    retrievedAt ?? new Date().toISOString(),
+    JSON.stringify(restMeta),
+  );
+}
+
+export function listResearchLedger(councilId: string, explicitDb?: DatabaseSync): EvidenceRecord[] {
+  const db = explicitDb ?? getChatsDb();
+  const rows = db
+    .prepare(
+      `SELECT * FROM research_ledger
+       WHERE council_id = ?
+       ORDER BY rowid ASC`,
+    )
+    .all(councilId) as unknown as ResearchLedgerRow[];
+  return rows.map(mapLedgerRowToEvidence);
+}
+
+// ---------------------------------------------------------------------------
+// FTS5 Search & Embeddings
+// ---------------------------------------------------------------------------
+
+function buildSafeFtsMatchQuery(rawQuery: string): string | null {
+  const tokens = rawQuery
+    .replace(/["'()*:^~+-]/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2 && !/^(AND|OR|NOT|NEAR)$/i.test(t));
+  if (tokens.length === 0) return null;
+  return tokens
+    .slice(0, 12)
+    .map((t) => `"${t}"`)
+    .join(' OR ');
+}
+
+export function searchChatFts(params: {
+  councilId: string;
+  query: string;
+  branchId?: string;
+  itemTypes?: Array<'message' | 'board' | 'artifact' | 'summary' | 'ledger'>;
+  limit?: number;
+}): ChatFtsSearchHit[] {
+  const matchExpr = buildSafeFtsMatchQuery(params.query);
+  if (!matchExpr) return [];
+  const db = getChatsDb();
+  const limit = Math.max(1, Math.min(50, Math.floor(params.limit ?? 12)));
+
+  const where = ['chat_fts MATCH ?', 'council_id = ?'];
+  const sqlParams: Array<string | number> = [matchExpr, params.councilId];
+  if (params.branchId) {
+    where.push('(branch_id = ? OR item_type IN (\'board\', \'artifact\', \'ledger\'))');
+    sqlParams.push(params.branchId);
+  }
+  if (params.itemTypes && params.itemTypes.length > 0) {
+    where.push(`item_type IN (${params.itemTypes.map(() => '?').join(', ')})`);
+    sqlParams.push(...params.itemTypes);
+  }
+  sqlParams.push(limit);
+
+  const rows = db
+    .prepare(
+      `SELECT item_id, council_id, branch_id, item_type, seq, title,
+              snippet(chat_fts, 6, '[', ']', '…', 20) AS snippet,
+              bm25(chat_fts) AS rank
+       FROM chat_fts
+       WHERE ${where.join(' AND ')}
+       ORDER BY rank ASC
+       LIMIT ?`,
+    )
+    .all(...sqlParams) as Array<{
+    item_id: string;
+    council_id: string;
+    branch_id: string;
+    item_type: ChatFtsSearchHit['itemType'];
+    seq: number | null;
+    title: string;
+    snippet: string;
+    rank: number;
+  }>;
+
+  return rows.map((r) => ({
+    itemId: r.item_id,
+    councilId: r.council_id,
+    branchId: r.branch_id,
+    itemType: r.item_type,
+    seq: r.seq === null ? null : Number(r.seq),
+    title: r.title,
+    snippet: r.snippet,
+    rank: Number(r.rank),
+  }));
+}
+
+export function upsertChatEmbedding(params: {
+  itemId: string;
+  councilId: string;
+  branchId?: string;
+  itemType: string;
+  seq?: number | null;
+  vector: Float32Array;
+  embeddingModel: string;
+}): void {
+  const db = getChatsDb();
+  const blob = Buffer.from(params.vector.buffer, params.vector.byteOffset, params.vector.byteLength);
+  db.prepare(
+    `INSERT INTO chat_embeddings (
+      item_id, council_id, branch_id, item_type, seq, embedding_blob, embedding_dim, embedding_model, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(item_id) DO UPDATE SET
+      embedding_blob = excluded.embedding_blob,
+      embedding_dim = excluded.embedding_dim,
+      embedding_model = excluded.embedding_model,
+      updated_at = excluded.updated_at`,
+  ).run(
+    params.itemId,
+    params.councilId,
+    params.branchId ?? 'main',
+    params.itemType,
+    params.seq ?? null,
+    blob,
+    params.vector.length,
+    params.embeddingModel,
+    new Date().toISOString(),
+  );
+}
+
+export function getChatEmbeddings(councilId: string, embeddingDim?: number): ChatEmbeddingRecord[] {
+  const db = getChatsDb();
+  const rows = embeddingDim
+    ? (db
+        .prepare('SELECT * FROM chat_embeddings WHERE council_id = ? AND embedding_dim = ?')
+        .all(councilId, embeddingDim) as Array<{
+        item_id: string;
+        council_id: string;
+        branch_id: string;
+        item_type: string;
+        seq: number | null;
+        embedding_blob: Uint8Array;
+        embedding_dim: number;
+        embedding_model: string;
+        updated_at: string;
+      }>)
+    : (db
+        .prepare('SELECT * FROM chat_embeddings WHERE council_id = ?')
+        .all(councilId) as Array<{
+        item_id: string;
+        council_id: string;
+        branch_id: string;
+        item_type: string;
+        seq: number | null;
+        embedding_blob: Uint8Array;
+        embedding_dim: number;
+        embedding_model: string;
+        updated_at: string;
+      }>);
+
+  return rows.map((r) => {
+    const buf = Buffer.from(r.embedding_blob);
+    const vec = new Float32Array(buf.buffer, buf.byteOffset, Math.floor(buf.byteLength / 4));
+    return {
+      itemId: r.item_id,
+      councilId: r.council_id,
+      branchId: r.branch_id,
+      itemType: r.item_type,
+      seq: r.seq === null ? null : Number(r.seq),
+      vector: new Float32Array(vec),
+      embeddingDim: Number(r.embedding_dim),
+      embeddingModel: r.embedding_model,
+      updatedAt: r.updated_at,
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// PRISMA 2020 & Risk of Bias persistence (C-05)
+// ---------------------------------------------------------------------------
+
+export function savePrisma2020State<T>(councilId: string, state: T): void {
+  const db = getChatsDb();
+  db.prepare('UPDATE chat_sessions SET prisma_2020_json = ?, updated_at = ? WHERE id = ?').run(
+    JSON.stringify(state),
+    new Date().toISOString(),
+    councilId,
+  );
+}
+
+export function loadPrisma2020State<T>(councilId: string): T | null {
+  const db = getChatsDb();
+  const row = db
+    .prepare('SELECT prisma_2020_json FROM chat_sessions WHERE id = ?')
+    .get(councilId) as { prisma_2020_json?: string | null } | undefined;
+  if (!row?.prisma_2020_json) return null;
+  return safeJsonParse<T | null>(row.prisma_2020_json, null);
+}
+
+export function saveRobAssessments<T>(councilId: string, entries: Array<[string, T]>): void {
+  const db = getChatsDb();
+  db.prepare('UPDATE chat_sessions SET rob_assessments_json = ?, updated_at = ? WHERE id = ?').run(
+    JSON.stringify(entries),
+    new Date().toISOString(),
+    councilId,
+  );
+}
+
+export function loadRobAssessments<T>(councilId: string): Map<string, T> {
+  const db = getChatsDb();
+  const row = db
+    .prepare('SELECT rob_assessments_json FROM chat_sessions WHERE id = ?')
+    .get(councilId) as { rob_assessments_json?: string | null } | undefined;
+  if (!row?.rob_assessments_json) return new Map();
+  const parsed = safeJsonParse<Array<[string, T]>>(row.rob_assessments_json, []);
+  return Array.isArray(parsed) ? new Map(parsed) : new Map();
+}
+
+// ---------------------------------------------------------------------------
+// Full Session Save / Load / Summary / Delete
+// ---------------------------------------------------------------------------
+
+interface SessionRow {
+  id: string;
+  title: string;
+  research_brief: string;
+  status: string;
+  orchestration_stage: string;
+  active_branch_id: string;
+  default_model: string;
+  default_thinking_level: string;
+  research_mode: string;
+  provider_policy_json: string;
+  model_policy_json: string | null;
+  monitor_json: string;
+  view_json: string | null;
+  prefs_json: string;
+  report_title: string;
+  report_markdown: string;
+  report_revision: number;
+  report_word_count: number;
+  report_edited_by_user: number;
+  report_truncated: number;
+  report_truncation_warning: string | null;
+  members_json: string;
+  channels_json: string;
+  sections_meta_json: string;
+  sections_json: string;
+  citations_json: string;
+  activities_json: string;
+  storm_json: string | null;
+  matrix_json: string | null;
+  prisma_screening_json: string | null;
+  block_tier4_sources: number;
+  custom_storm_personas_json: string | null;
+  scoped_doc_ids_json: string | null;
+  budget_cap_usd: number | null;
+  last_failed_prompt: string | null;
+  member_count: number;
+  section_count: number;
+  verified_citations_count: number;
+  total_citations_count: number;
+  next_chat_seq: number;
+  next_board_seq: number;
+  next_evidence_num: number;
+  next_citation_num: number;
+  stream_seq: number;
+  token_budget_ratio: number;
+  summarizer_model: string | null;
+  compaction_config_json: string | null;
+  last_compacted_at: string | null;
+  legacy_migrated_from: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export function saveCouncilSessionToDb(
+  session: CouncilSession,
+  options?: { legacyMigratedFrom?: string | null; db?: DatabaseSync },
+): void {
+  const exec = (db: DatabaseSync): void => {
+    const reportMarkdown = session.report?.markdown ?? '';
+    const reportWordCount = session.report?.wordCount ?? countMarkdownWords(reportMarkdown);
+    const activeBranchId = session.activeBranchId || 'main';
+    const members = session.members ?? [];
+    const sections = session.sections ?? [];
+    const citations = session.citations ?? [];
+    const evidence = session.evidence ?? [];
+    const board = session.board ?? [];
+    const chat = session.chat ?? [];
+    const activities = (session.liveActivities ?? []).slice(-80);
+    const memberCount = members.filter((m) => m.state !== 'killed').length;
+    const sectionCount = sections.length;
+    const verifiedCitationsCount = citations.filter((c) => c.verdict === 'verified').length;
+    const totalCitationsCount = citations.length;
+    const maxEvFloor = extractMaxEvidenceNumberFromSession(session) + 1;
+    const maxCitFloor = extractMaxCitationNumberFromSession(session) + 1;
+    const sectionsMeta = sections.map(({ content: _c, ...meta }) => meta);
+    const legacyFrom = options?.legacyMigratedFrom ?? null;
+
+    db.prepare(
+      `INSERT INTO chat_sessions (
+        id, title, research_brief, status, orchestration_stage, active_branch_id,
+        default_model, default_thinking_level, research_mode, provider_policy_json,
+        model_policy_json, monitor_json, view_json, prefs_json,
+        report_title, report_markdown, report_revision, report_word_count,
+        report_edited_by_user, report_truncated, report_truncation_warning,
+        members_json, channels_json, sections_meta_json, sections_json,
+        citations_json, activities_json, storm_json, matrix_json, prisma_screening_json,
+        block_tier4_sources, custom_storm_personas_json, budget_cap_usd, last_failed_prompt,
+        member_count, section_count, verified_citations_count, total_citations_count,
+        next_chat_seq, next_board_seq, next_evidence_num, next_citation_num,
+        legacy_migrated_from, created_at, updated_at
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?, ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?, ?
+      )
+      ON CONFLICT(id) DO UPDATE SET
+        title = excluded.title,
+        research_brief = excluded.research_brief,
+        status = excluded.status,
+        orchestration_stage = excluded.orchestration_stage,
+        active_branch_id = excluded.active_branch_id,
+        default_model = excluded.default_model,
+        default_thinking_level = excluded.default_thinking_level,
+        research_mode = excluded.research_mode,
+        provider_policy_json = excluded.provider_policy_json,
+        model_policy_json = excluded.model_policy_json,
+        monitor_json = excluded.monitor_json,
+        view_json = excluded.view_json,
+        prefs_json = excluded.prefs_json,
+        report_title = excluded.report_title,
+        report_markdown = excluded.report_markdown,
+        report_revision = excluded.report_revision,
+        report_word_count = excluded.report_word_count,
+        report_edited_by_user = excluded.report_edited_by_user,
+        report_truncated = excluded.report_truncated,
+        report_truncation_warning = excluded.report_truncation_warning,
+        members_json = excluded.members_json,
+        channels_json = excluded.channels_json,
+        sections_meta_json = excluded.sections_meta_json,
+        sections_json = excluded.sections_json,
+        citations_json = excluded.citations_json,
+        activities_json = excluded.activities_json,
+        storm_json = excluded.storm_json,
+        matrix_json = excluded.matrix_json,
+        prisma_screening_json = excluded.prisma_screening_json,
+        block_tier4_sources = excluded.block_tier4_sources,
+        custom_storm_personas_json = excluded.custom_storm_personas_json,
+        budget_cap_usd = COALESCE(excluded.budget_cap_usd, chat_sessions.budget_cap_usd),
+        last_failed_prompt = excluded.last_failed_prompt,
+        member_count = excluded.member_count,
+        section_count = excluded.section_count,
+        verified_citations_count = excluded.verified_citations_count,
+        total_citations_count = excluded.total_citations_count,
+        next_board_seq = MAX(chat_sessions.next_board_seq, excluded.next_board_seq),
+        next_evidence_num = MAX(chat_sessions.next_evidence_num, excluded.next_evidence_num),
+        next_citation_num = MAX(chat_sessions.next_citation_num, excluded.next_citation_num),
+        legacy_migrated_from = COALESCE(chat_sessions.legacy_migrated_from, excluded.legacy_migrated_from),
+        updated_at = excluded.updated_at`,
+    ).run(
+      session.id,
+      session.title,
+      session.researchBrief,
+      session.status,
+      session.orchestrationStage ?? 'idle',
+      activeBranchId,
+      session.defaultModel,
+      session.defaultThinkingLevel ?? 'HIGH',
+      session.researchMode ?? 'deep',
+      JSON.stringify(session.providerPolicy),
+      session.modelPolicy ? JSON.stringify(session.modelPolicy) : null,
+      JSON.stringify(session.monitor),
+      JSON.stringify(session.view),
+      JSON.stringify(session.prefs ?? []),
+      session.report?.title ?? session.title,
+      reportMarkdown,
+      session.report?.revision ?? 0,
+      reportWordCount,
+      session.report?.editedByUser ? 1 : 0,
+      session.report?.truncated ? 1 : 0,
+      session.report?.truncationWarning ?? null,
+      JSON.stringify(members),
+      JSON.stringify(session.channels ?? []),
+      JSON.stringify(sectionsMeta),
+      JSON.stringify(sections),
+      JSON.stringify(citations),
+      JSON.stringify(activities),
+      session.stormRoundtable ? JSON.stringify(session.stormRoundtable) : null,
+      session.extractionMatrix ? JSON.stringify(session.extractionMatrix) : null,
+      session.prismaScreening ? JSON.stringify(session.prismaScreening) : null,
+      session.blockTier4Sources ? 1 : 0,
+      session.customStormPersonas?.length ? JSON.stringify(session.customStormPersonas) : null,
+      session.budgetCapUsd ?? null,
+      session.lastFailedPrompt ?? null,
+      memberCount,
+      sectionCount,
+      verifiedCitationsCount,
+      totalCitationsCount,
+      1,
+      Math.max(1, (session.boardSeq ?? 0) + 1),
+      maxEvFloor,
+      maxCitFloor,
+      legacyFrom,
+      session.createdAt,
+      session.updatedAt,
+    );
+
+    ensureMainBranch(session.id, session.createdAt, db);
+
+    for (const msg of board) {
+      upsertBoardMessage(session.id, msg, db);
+    }
+
+    for (let i = 0; i < chat.length; i += 1) {
+      const m = chat[i];
+      upsertChatMessage(session.id, m, {
+        branchId: m.branchId ?? activeBranchId,
+        seq: m.seq ?? i + 1,
+        db,
+      });
+    }
+
+    for (const ev of evidence) {
+      upsertResearchLedgerEntry(session.id, ev, db);
+    }
+  };
+
+  if (options?.db) exec(options.db);
+  else runInTransaction(exec);
+}
+
+export function loadCouncilSessionFromDb(councilId: string): CouncilSession | null {
+  const db = getChatsDb();
+  const row = db
+    .prepare('SELECT * FROM chat_sessions WHERE id = ?')
+    .get(councilId) as unknown as SessionRow | undefined;
+  if (!row) return null;
+
+  const boardRows = db
+    .prepare('SELECT * FROM chat_board_messages WHERE council_id = ? ORDER BY seq ASC')
+    .all(councilId) as unknown as BoardMessageRow[];
+  const board = boardRows.map(mapBoardMessageRow);
+  const maxBoardSeq = board.reduce((max, b) => Math.max(max, b.seq), 0);
+  const boardSeq = Math.max(maxBoardSeq, Number(row.next_board_seq ?? 1) - 1);
+
+  const chat = getAllChatMessagesForBranch(councilId, row.active_branch_id || 'main', db);
+  const evidence = listResearchLedger(councilId, db);
+  const sections = safeJsonParse<ManuscriptSection[]>(row.sections_json, []);
+  const citations = safeJsonParse<CitationCheck[]>(row.citations_json, []);
+  const members = safeJsonParse<CouncilMember[]>(row.members_json, []);
+  const channels = safeJsonParse<CouncilChannel[]>(row.channels_json, []);
+  const liveActivities = safeJsonParse<AgentActivityEvent[]>(row.activities_json, []).slice(-80);
+  const prefs = safeJsonParse<string[]>(row.prefs_json, []);
+  const view = safeJsonParse<NarratorView>(row.view_json, {
+    version: 1,
+    as_of_seq: boardSeq,
+    updated_at: row.updated_at,
+    goal: { title: row.title, line: '' },
+    headline: '',
+    running_summary: '',
+    phase: { label: 'Source Discovery', index: 1, total: 4 },
+    threads: [],
+    workstreams: [],
+    attention: [],
+    milestones: [],
+    risks: [],
+    now: {},
+  });
+  const monitor = safeJsonParse<MonitorState>(row.monitor_json, {
+    cronActive: false,
+    dormant: true,
+    intervalSeconds: 180,
+    tickCount: 0,
+    quietTicks: 0,
+    lastTickAt: null,
+    lastStallSignature: null,
+    alertsForCurrentStall: 0,
+    ticksSinceLastAlert: 0,
+    repingedMembers: [],
+  });
+  const providerPolicy = safeJsonParse<ProviderRoutingPolicy>(row.provider_policy_json, {
+    mode: 'auto',
+    enabledProviders: [],
+    fallbackToGoogleSearch: true,
+  });
+  const modelPolicy = safeJsonParse<SessionModelPolicy | undefined>(row.model_policy_json, undefined);
+  const extractionMatrix = safeJsonParse<EvidenceExtractionMatrix | undefined>(row.matrix_json, undefined);
+  const stormRoundtable = safeJsonParse<StormRoundtableData | undefined>(row.storm_json, undefined);
+  const prismaScreening = safeJsonParse<PrismaScreeningState | undefined>(row.prisma_screening_json, undefined);
+  const customStormPersonas = safeJsonParse<CustomStormPersona[] | undefined>(
+    row.custom_storm_personas_json,
+    undefined,
+  );
+
+  const report: FinalReportDocument = {
+    title: row.report_title || row.title,
+    markdown: row.report_markdown ?? '',
+    updatedAt: row.updated_at,
+    revision: Number(row.report_revision ?? 0),
+    wordCount: Number(row.report_word_count ?? countMarkdownWords(row.report_markdown ?? '')),
+    editedByUser: Boolean(row.report_edited_by_user),
+    ...(row.report_truncated ? { truncated: true } : {}),
+    ...(row.report_truncation_warning ? { truncationWarning: row.report_truncation_warning } : {}),
+  };
+
+  const defaultModel = row.default_model || 'gemini-4-hydrogen';
+  return {
+    id: row.id,
+    title: row.title,
+    researchBrief: row.research_brief,
+    status: (row.status === 'stalled' || row.status === 'done' ? row.status : 'active') as CouncilSession['status'],
+    orchestrationStage: row.orchestration_stage as OrchestrationStage,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    defaultModel,
+    defaultThinkingLevel: normalizeThinkingLevel(defaultModel, row.default_thinking_level),
+    researchMode: row.research_mode === 'fast' ? 'fast' : 'deep',
+    boardSeq,
+    channels,
+    members,
+    board,
+    sections,
+    evidence,
+    citations,
+    chat,
+    liveActivities,
+    report,
+    ...(extractionMatrix ? { extractionMatrix } : {}),
+    ...(stormRoundtable ? { stormRoundtable } : {}),
+    ...(prismaScreening ? { prismaScreening } : {}),
+    ...(row.block_tier4_sources ? { blockTier4Sources: true } : {}),
+    ...(customStormPersonas && customStormPersonas.length > 0 ? { customStormPersonas } : {}),
+    view,
+    prefs,
+    monitor,
+    providerPolicy,
+    ...(modelPolicy ? { modelPolicy } : {}),
+    ...(row.last_failed_prompt ? { lastFailedPrompt: row.last_failed_prompt } : {}),
+    ...(row.budget_cap_usd !== null && row.budget_cap_usd !== undefined
+      ? { budgetCapUsd: Number(row.budget_cap_usd) }
+      : {}),
+    activeBranchId: row.active_branch_id || 'main',
+  };
+}
+
+export function listCouncilSessionSummariesFromDb(): CouncilSummary[] {
+  const db = getChatsDb();
+  const rows = db
+    .prepare(
+      `SELECT id, title, status, orchestration_stage, updated_at,
+              member_count, next_board_seq, section_count, report_word_count,
+              verified_citations_count, total_citations_count, budget_cap_usd
+       FROM chat_sessions
+       ORDER BY updated_at DESC`,
+    )
+    .all() as Array<{
+    id: string;
+    title: string;
+    status: string;
+    orchestration_stage: string;
+    updated_at: string;
+    member_count: number;
+    next_board_seq: number;
+    section_count: number;
+    report_word_count: number;
+    verified_citations_count: number;
+    total_citations_count: number;
+    budget_cap_usd: number | null;
+  }>;
+
+  return rows.map((r) => ({
+    id: r.id,
+    title: r.title,
+    status: (r.status === 'stalled' || r.status === 'done' ? r.status : 'active') as CouncilSummary['status'],
+    orchestrationStage: r.orchestration_stage as OrchestrationStage,
+    updatedAt: r.updated_at,
+    memberCount: Number(r.member_count ?? 0),
+    boardSeq: Math.max(0, Number(r.next_board_seq ?? 1) - 1),
+    sectionCount: Number(r.section_count ?? 0),
+    wordCount: Number(r.report_word_count ?? 0),
+    verifiedCitations: Number(r.verified_citations_count ?? 0),
+    totalCitations: Number(r.total_citations_count ?? 0),
+    ...(r.budget_cap_usd !== null && r.budget_cap_usd !== undefined
+      ? { budgetCapUsd: Number(r.budget_cap_usd) }
+      : {}),
+  }));
+}
+
+export function setCouncilBudgetCapInDb(councilId: string, budgetCapUsd: number | null): void {
+  const db = getChatsDb();
+  db.prepare('UPDATE chat_sessions SET budget_cap_usd = ?, updated_at = ? WHERE id = ?').run(
+    budgetCapUsd,
+    new Date().toISOString(),
+    councilId,
+  );
+}
+
+export function listActiveMonitorCouncilIds(): string[] {
+  const db = getChatsDb();
+  const rows = db
+    .prepare('SELECT id, monitor_json FROM chat_sessions WHERE status != \'done\'')
+    .all() as Array<{ id: string; monitor_json: string }>;
+  const active: string[] = [];
+  for (const r of rows) {
+    const mon = safeJsonParse<Partial<MonitorState>>(r.monitor_json, {});
+    if (mon.cronActive && !mon.dormant) {
+      active.push(r.id);
+    }
+  }
+  return active;
+}
+
+export function deleteCouncilSessionFromDb(councilId: string): boolean {
+  const { deleted, candidatePaths } = runInTransaction((db) => {
+    const extRows = db
+      .prepare('SELECT DISTINCT external_path FROM chat_artifacts WHERE council_id = ? AND external_path IS NOT NULL')
+      .all(councilId) as Array<{ external_path: string }>;
+    const paths = extRows.map((r) => r.external_path);
+
+    // Explicitly purge FTS5 rows because SQLite ON DELETE CASCADE does not fire row triggers.
+    db.prepare('DELETE FROM chat_fts WHERE council_id = ?').run(councilId);
+    const res = db.prepare('DELETE FROM chat_sessions WHERE id = ?').run(councilId);
+    return { deleted: Number(res.changes ?? 0) > 0, candidatePaths: paths };
+  });
+
+  if (candidatePaths.length > 0) {
+    const db = getChatsDb();
+    const dbPath = getChatsDbPath();
+    const baseDir = dbPath === ':memory:' ? path.resolve(workspacesRootProvider()) : path.dirname(dbPath);
+    for (const relPath of candidatePaths) {
+      const stillUsed = db
+        .prepare('SELECT 1 AS used FROM chat_artifacts WHERE external_path = ? LIMIT 1')
+        .get(relPath) as { used?: number } | undefined;
+      if (!stillUsed?.used) {
+        try {
+          const abs = resolveSafeChildPath(baseDir, relPath);
+          if (fs.existsSync(abs)) fs.unlinkSync(abs);
+        } catch {
+          // ignore orphan blob cleanup failure
+        }
+      }
+    }
+  }
+
+  return deleted;
+}
+
+// ---------------------------------------------------------------------------
+// Startup Crash Recovery (C-07)
+// ---------------------------------------------------------------------------
+
+export function recoverInterruptedRunsOnStartup(): CrashRecoveryReport {
+  const now = new Date().toISOString();
+  return runInTransaction((db) => {
+    const runningCheckpoints = db
+      .prepare("SELECT run_id FROM run_checkpoints WHERE status = 'running'")
+      .all() as Array<{ run_id: string }>;
+    const interruptedRunIds = runningCheckpoints.map((r) => r.run_id);
+
+    const cpRes = db
+      .prepare(
+        `UPDATE run_checkpoints
+         SET status = 'interrupted',
+             error_message = COALESCE(error_message, 'Server restarted while run was in progress.'),
+             heartbeat_at = ?
+         WHERE status = 'running'`,
+      )
+      .run(now);
+
+    // Preserve partial_text verbatim; mark streaming messages as interrupted.
+    const msgRes = db
+      .prepare(
+        `UPDATE chat_messages
+         SET status = 'interrupted',
+             stage = 'stopped',
+             error_message = COALESCE(error_message, 'Interrupted by server restart.'),
+             updated_at = ?
+         WHERE status = 'streaming'`,
+      )
+      .run(now);
+
+    const staleSessions = db
+      .prepare(
+        `SELECT id, orchestration_stage, members_json
+         FROM chat_sessions
+         WHERE orchestration_stage IN ('planning', 'researching', 'synthesizing', 'auditing')
+            OR members_json LIKE '%"state":"working"%'`,
+      )
+      .all() as Array<{ id: string; orchestration_stage: string; members_json: string }>;
+
+    let recoveredSessions = 0;
+    let recoveredMembers = 0;
+    const updateSession = db.prepare(
+      `UPDATE chat_sessions
+       SET orchestration_stage = ?, members_json = ?, updated_at = ?
+       WHERE id = ?`,
+    );
+
+    for (const s of staleSessions) {
+      const nextStage =
+        s.orchestration_stage === 'planning' ||
+        s.orchestration_stage === 'researching' ||
+        s.orchestration_stage === 'synthesizing' ||
+        s.orchestration_stage === 'auditing'
+          ? 'stopped'
+          : s.orchestration_stage;
+
+      const members = safeJsonParse<CouncilMember[]>(s.members_json, []);
+      let membersChanged = false;
+      for (const m of members) {
+        if (m.state === 'working') {
+          m.state = 'stopped';
+          recoveredMembers += 1;
+          membersChanged = true;
+        }
+      }
+
+      if (nextStage !== s.orchestration_stage || membersChanged) {
+        updateSession.run(nextStage, JSON.stringify(members), now, s.id);
+        recoveredSessions += 1;
+      }
+    }
+
+    return {
+      recoveredCheckpoints: Number(cpRes.changes ?? 0),
+      recoveredMessages: Number(msgRes.changes ?? 0),
+      recoveredSessions,
+      recoveredMembers,
+      interruptedRunIds,
+    };
+  });
+}

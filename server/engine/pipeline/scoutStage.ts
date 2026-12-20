@@ -10,6 +10,7 @@ import {
   verifyEvidenceDoisViaCrossref,
 } from '../../academicSearch';
 import { BudgetExceededError } from '../../costLedger';
+import { allocateSessionEvidenceId } from '../../chatsDb';
 import { extractHostname, nowIso } from '../engineUtils';
 import {
   critiqueScoutTrackGaps,
@@ -107,7 +108,7 @@ export async function runScoutStage(
         if (normUrl) seenUrls.add(normUrl);
         if (normDoi) seenDois.add(normDoi);
 
-        const evId = `ev-${session.evidence.length + 1}`;
+        const evId = allocateSessionEvidenceId(session);
         const isScholarly = isAcademicProvider(searchRes.usedProvider) || Boolean(normDoi || item.arxivId || item.pmid);
         const record: EvidenceRecord = {
           id: evId,
@@ -513,7 +514,7 @@ export async function runScoutStage(
             }
           }
 
-          const evId = `ev-${session.evidence.length + 1}`;
+          const evId = allocateSessionEvidenceId(session);
           const record: EvidenceRecord = {
             id: evId,
             provider: 'openalex',

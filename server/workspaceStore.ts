@@ -15,12 +15,33 @@ import type {
   NarratorView,
 } from '../src/council/types';
 import { countMarkdownWords, normalizeThinkingLevel, validateSafeSlug } from '../src/council/protocol';
+import {
+  closeChatsDb,
+  deleteCouncilSessionFromDb,
+  listCouncilSessionSummariesFromDb,
+  loadCouncilSessionFromDb,
+  saveCouncilSessionToDb,
+  setChatsDbWorkspacesRootProvider,
+} from './chatsDb';
+import {
+  renameWithRetryAsync,
+  renameWithRetrySync,
+  resolveSafeChildPath as resolveSafeChildPathShared,
+} from './fsAtomic';
+import {
+  migrateLegacyWorkspacesOnStartup,
+  migrateSingleLegacyWorkspace,
+  parseBoardJsonlWithSalvage,
+} from './legacySessionMigrator';
 
 const DEFAULT_WORKSPACES_ROOT = path.resolve(process.cwd(), '.council-workspaces');
 let customWorkspacesRootForTests: string | null = null;
 const lastWrittenHash = new Map<string, string>();
+const lastDbSessionHash = new Map<string, string>();
 const ensuredDirs = new Set<string>();
 let atomicWriteSeq = 0;
+
+setChatsDbWorkspacesRootProvider(() => customWorkspacesRootForTests ?? DEFAULT_WORKSPACES_ROOT);
 
 function computeFastHash(content: string): string {
   return crypto.createHash('sha1').update(content).digest('base64');
@@ -53,8 +74,10 @@ async function ensureDirAsyncCached(dir: string): Promise<void> {
 }
 
 export function setWorkspacesRootForTests(dirPath: string | null): void {
+  closeChatsDb();
   customWorkspacesRootForTests = dirPath ? path.resolve(dirPath) : null;
   lastWrittenHash.clear();
+  lastDbSessionHash.clear();
   ensuredDirs.clear();
 }
 
@@ -71,12 +94,7 @@ export function ensureRootDir(): void {
 }
 
 export function resolveSafeChildPath(baseDir: string, ...segments: string[]): string {
-  const resolvedBase = path.resolve(baseDir);
-  const resolvedTarget = path.resolve(resolvedBase, ...segments);
-  if (resolvedTarget !== resolvedBase && !resolvedTarget.startsWith(resolvedBase + path.sep)) {
-    throw new Error(`Path traversal rejected: ${segments.join('/')}`);
-  }
-  return resolvedTarget;
+  return resolveSafeChildPathShared(baseDir, ...segments);
 }
 
 export function atomicWriteFile(filePath: string, content: string): void {
@@ -84,29 +102,7 @@ export function atomicWriteFile(filePath: string, content: string): void {
   atomicWriteSeq = (atomicWriteSeq + 1) % 1_000_000;
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${atomicWriteSeq}.tmp`;
   fs.writeFileSync(tmpPath, content, 'utf8');
-  try {
-    fs.renameSync(tmpPath, filePath);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
-      try {
-        fs.writeFileSync(filePath, content, 'utf8');
-      } finally {
-        try {
-          fs.unlinkSync(tmpPath);
-        } catch {
-          void 0;
-        }
-      }
-      return;
-    }
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      void 0;
-    }
-    throw err;
-  }
+  renameWithRetrySync(tmpPath, filePath);
 }
 
 export async function atomicWriteFileAsync(filePath: string, content: string): Promise<void> {
@@ -114,21 +110,7 @@ export async function atomicWriteFileAsync(filePath: string, content: string): P
   atomicWriteSeq = (atomicWriteSeq + 1) % 1_000_000;
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${atomicWriteSeq}.tmp`;
   await fsPromises.writeFile(tmpPath, content, 'utf8');
-  try {
-    await fsPromises.rename(tmpPath, filePath);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
-      try {
-        await fsPromises.writeFile(filePath, content, 'utf8');
-      } finally {
-        await fsPromises.unlink(tmpPath).catch(() => undefined);
-      }
-      return;
-    }
-    await fsPromises.unlink(tmpPath).catch(() => undefined);
-    throw err;
-  }
+  await renameWithRetryAsync(tmpPath, filePath);
 }
 
 export function getCouncilDir(councilId: string): string {
@@ -262,11 +244,21 @@ export function saveCouncilSession(session: CouncilSession): void {
   const { sectionsDir, entries } = collectSessionWriteEntries(session);
   ensureDirSyncCached(sectionsDir);
 
+  let anyDirty = false;
+  const entryHashes: string[] = [];
   for (const { filePath, content } of entries) {
     const hash = computeFastHash(content);
+    entryHashes.push(hash);
     if (lastWrittenHash.get(filePath) === hash) continue;
+    anyDirty = true;
     atomicWriteFile(filePath, content);
     lastWrittenHash.set(filePath, hash);
+  }
+
+  const dbHash = computeFastHash(entryHashes.join('|'));
+  if (anyDirty || lastDbSessionHash.get(session.id) !== dbHash) {
+    saveCouncilSessionToDb(session);
+    lastDbSessionHash.set(session.id, dbHash);
   }
 }
 
@@ -279,22 +271,33 @@ async function saveCouncilSessionAsync(session: CouncilSession, expectedGen: num
   if ((saveGenerationByCouncil.get(session.id) ?? 0) !== expectedGen) return;
 
   const dirty: Array<{ filePath: string; content: string; hash: string }> = [];
+  const entryHashes: string[] = [];
   for (const { filePath, content } of entries) {
     const hash = computeFastHash(content);
+    entryHashes.push(hash);
     if (lastWrittenHash.get(filePath) === hash) continue;
     dirty.push({ filePath, content, hash });
   }
-  if (dirty.length === 0) return;
 
-  await Promise.all(
-    dirty.map(async ({ filePath, content, hash }) => {
-      if ((saveGenerationByCouncil.get(session.id) ?? 0) !== expectedGen) return;
-      await atomicWriteFileAsync(filePath, content);
-      if ((saveGenerationByCouncil.get(session.id) ?? 0) === expectedGen) {
-        lastWrittenHash.set(filePath, hash);
-      }
-    }),
-  );
+  const dbHash = computeFastHash(entryHashes.join('|'));
+  if (dirty.length === 0 && lastDbSessionHash.get(session.id) === dbHash) return;
+
+  if (dirty.length > 0) {
+    await Promise.all(
+      dirty.map(async ({ filePath, content, hash }) => {
+        if ((saveGenerationByCouncil.get(session.id) ?? 0) !== expectedGen) return;
+        await atomicWriteFileAsync(filePath, content);
+        if ((saveGenerationByCouncil.get(session.id) ?? 0) === expectedGen) {
+          lastWrittenHash.set(filePath, hash);
+        }
+      }),
+    );
+  }
+
+  if ((saveGenerationByCouncil.get(session.id) ?? 0) === expectedGen && lastDbSessionHash.get(session.id) !== dbHash) {
+    saveCouncilSessionToDb(session);
+    lastDbSessionHash.set(session.id, dbHash);
+  }
 }
 
 const pendingSaveTimers = new Map<string, NodeJS.Timeout>();
@@ -415,6 +418,9 @@ export function flushAllPendingSaves(): number {
 
 export function loadCouncilSession(councilId: string): CouncilSession | null {
   ensureRootDir();
+  const fromDb = loadCouncilSessionFromDb(councilId);
+  if (fromDb) return fromDb;
+
   let dir: string;
   try {
     dir = getCouncilDir(councilId);
@@ -423,6 +429,13 @@ export function loadCouncilSession(councilId: string): CouncilSession | null {
   }
   const statePath = resolveSafeChildPath(dir, 'state.json');
   if (!fs.existsSync(statePath)) return null;
+
+  // Attempt non-destructive migration into chats.db first so SQLite remains authoritative.
+  const migrated = migrateSingleLegacyWorkspace(getWorkspacesRoot(), councilId);
+  if (migrated.migrated) {
+    const reloaded = loadCouncilSessionFromDb(migrated.councilId);
+    if (reloaded) return reloaded;
+  }
 
   try {
     const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
@@ -433,11 +446,7 @@ export function loadCouncilSession(councilId: string): CouncilSession | null {
 
     const boardPath = resolveSafeChildPath(dir, 'board.jsonl');
     const board: BoardMessage[] = fs.existsSync(boardPath)
-      ? fs
-          .readFileSync(boardPath, 'utf8')
-          .split('\n')
-          .filter((l) => l.trim().length > 0)
-          .map((l) => JSON.parse(l) as BoardMessage)
+      ? parseBoardJsonlWithSalvage(fs.readFileSync(boardPath, 'utf8')).messages
       : [];
 
     const view = JSON.parse(fs.readFileSync(resolveSafeChildPath(dir, 'view.json'), 'utf8')) as NarratorView;
@@ -537,39 +546,28 @@ export function loadCouncilSession(councilId: string): CouncilSession | null {
 
 export function listCouncilSummaries(): CouncilSummary[] {
   ensureRootDir();
-  const entries = fs.readdirSync(getWorkspacesRoot(), { withFileTypes: true });
-  const summaries: CouncilSummary[] = [];
-
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const session = loadCouncilSession(entry.name);
-    if (!session) continue;
-    summaries.push({
-      id: session.id,
-      title: session.title,
-      status: session.status,
-      orchestrationStage: session.orchestrationStage,
-      updatedAt: session.updatedAt,
-      memberCount: session.members.filter((m) => m.state !== 'killed').length,
-      boardSeq: session.boardSeq,
-      sectionCount: session.sections.length,
-      wordCount: session.report.wordCount,
-      verifiedCitations: session.citations.filter((c) => c.verdict === 'verified').length,
-      totalCitations: session.citations.length,
-    });
-  }
-
-  return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  migrateLegacyWorkspacesOnStartup(getWorkspacesRoot());
+  return listCouncilSessionSummariesFromDb();
 }
 
 export function deleteCouncilWorkspace(councilId: string): boolean {
   bumpSaveGeneration(councilId);
   cancelPendingWorkspaceSave(councilId);
-  const dir = getCouncilDir(councilId);
-  clearCachesForPrefix(dir);
-  if (!fs.existsSync(dir)) return false;
-  fs.rmSync(dir, { recursive: true, force: true });
-  return true;
+  lastDbSessionHash.delete(councilId);
+  saveGenerationByCouncil.delete(councilId);
+  const dbDeleted = deleteCouncilSessionFromDb(councilId);
+  let dirDeleted = false;
+  try {
+    const dir = getCouncilDir(councilId);
+    clearCachesForPrefix(dir);
+    if (fs.existsSync(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      dirDeleted = true;
+    }
+  } catch {
+    // ignore invalid slug dir lookup if deleted solely from DB
+  }
+  return dbDeleted || dirDeleted;
 }
 
 export function ensureSeedCouncil(): CouncilSession | null {

@@ -31,6 +31,10 @@ import {
 } from '../llmProviderClient';
 import { BudgetExceededError } from '../costLedger';
 import {
+  allocateSessionCitationId,
+  allocateSessionEvidenceId,
+} from '../chatsDb';
+import {
   checkActiveBudgetBeforeLlmCall,
   extractHostname,
   nowIso,
@@ -230,7 +234,7 @@ export async function executeMemberTool(
 
       const createdIds: string[] = [];
       for (const item of searchRes.results) {
-        const evId = `ev-${session.evidence.length + 1}`;
+        const evId = allocateSessionEvidenceId(session);
         const rec: EvidenceRecord = {
           id: evId,
           provider: searchRes.usedProvider,
@@ -268,7 +272,7 @@ export async function executeMemberTool(
       const url = String(args.url ?? '');
       const provider = args.provider ? (String(args.provider) as 'tinyfish' | 'firecrawl' | 'google_search') : undefined;
       const extracted = await executeUrlExtract({ url, provider });
-      const evId = `ev-${session.evidence.length + 1}`;
+      const evId = allocateSessionEvidenceId(session);
       session.evidence.push({
         id: evId,
         provider: extracted.usedProvider,
@@ -359,7 +363,7 @@ export async function executeMemberTool(
       const evidenceId = String(args.evidenceId ?? '');
       const verdict = String(args.verdict ?? 'verified') as CitationVerdict;
       const check: CitationCheck = {
-        id: `cit-${session.citations.length + 1}`,
+        id: allocateSessionCitationId(session),
         sectionSlug,
         claimText: String(args.claimText ?? ''),
         evidenceId,
@@ -489,7 +493,7 @@ export async function runMemberTurnWithDeps(
                 evidenceId?: string;
               }> = [];
               for (const item of searchRes.results) {
-                const evId = `ev-${session.evidence.length + 1}`;
+                const evId = allocateSessionEvidenceId(session);
                 session.evidence.push({
                   id: evId,
                   provider: searchRes.usedProvider,
