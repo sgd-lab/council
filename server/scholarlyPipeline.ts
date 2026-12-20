@@ -605,10 +605,24 @@ export async function extractEvidenceMatrixWithLLM(params: {
           })
         : {};
 
+    const abortedFallback = Boolean(params.signal?.aborted && colsToExtract.length > 0);
     const mergedCells: Record<string, ExtractionMatrixCell> = {};
     for (const col of columns) {
       const prev = existingRow?.cells[col.id];
-      mergedCells[col.id] = prev?.humanVerified ? prev : extractedCells[col.id] ?? notReportedCell();
+      if (prev?.humanVerified) {
+        mergedCells[col.id] = prev;
+      } else if (extractedCells[col.id]) {
+        mergedCells[col.id] = extractedCells[col.id];
+      } else if (abortedFallback) {
+        mergedCells[col.id] = {
+          value: '',
+          confidence: 'not_reported',
+          status: 'extraction_failed',
+          error: 'Extraction aborted before completion.',
+        } as AuditedExtractionMatrixCell;
+      } else {
+        mergedCells[col.id] = notReportedCell();
+      }
     }
     return { evidenceId: ev.id, cells: mergedCells };
   });
@@ -959,6 +973,7 @@ Return JSON with \`decisions\` array.`,
         };
       });
     } catch (err) {
+      if (isBudgetErr(err)) throw err;
       const msg = errMsg(err, 100);
       return batch.map<PrismaScreeningRecord>((ev) => ({
         evidenceId: ev.id,
