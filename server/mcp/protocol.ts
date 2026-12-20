@@ -403,12 +403,14 @@ export class CouncilMcpServer {
     let chain = Promise.resolve();
 
     const enqueueFrame = (frame: DecodedStdioFrame) => {
-      chain = chain.then(async () => {
-        const response = await this.handleRawMessage(frame.raw);
-        if (!response) return;
-        const framing = options.framing ?? this.defaultFraming ?? frame.mode;
-        output.write(formatStdioMessage(response, framing));
-      });
+      chain = chain
+        .then(async () => {
+          const response = await this.handleRawMessage(frame.raw);
+          if (!response) return;
+          const framing = options.framing ?? this.defaultFraming ?? frame.mode;
+          output.write(formatStdioMessage(response, framing));
+        })
+        .catch(() => undefined);
     };
 
     const onData = (chunk: Buffer | string) => {

@@ -586,9 +586,10 @@ export function checkSessionBudgetOrThrow(
   overrideCap?: number | null,
 ): void {
   const ledger = loadSessionUsageLedger(councilId);
+  const normalizedOverride = normalizeBudgetCapUsd(overrideCap);
   const effectiveCap =
-    overrideCap !== undefined
-      ? normalizeBudgetCapUsd(overrideCap)
+    normalizedOverride !== null
+      ? normalizedOverride
       : ledger.budgetCapUsd;
   if (effectiveCap === null) return;
   const summary = summarizeFromTotals(ledger.totals, ledger.records, effectiveCap);
