@@ -940,7 +940,7 @@ export function updateSessionModelSettings(
   return session;
 }
 
-export function updateReportMarkdown(session: CouncilSession, markdown: string, title?: string): CouncilSession {
+export function updateReportMarkdown(session: CouncilSession, markdown: string, title?: string, options?: { skipRevisionSnapshot?: boolean }): CouncilSession {
   const sanitizedMarkdown = sanitizeReportMarkdown(markdown);
   const firstH1 = sanitizedMarkdown.match(/^#\s+(.+)$/m)?.[1]?.trim();
   const nextTitle = (title?.trim() || firstH1 || session.report.title || session.title).slice(0, 140);
@@ -954,15 +954,17 @@ export function updateReportMarkdown(session: CouncilSession, markdown: string, 
   };
   session.title = nextTitle;
   session.updatedAt = session.report.updatedAt;
-  try {
-    saveReportRevisionSnapshot({
-      councilId: session.id,
-      revision: session.report.revision,
-      markdown: sanitizedMarkdown,
-      label: `Manual Edit (rev ${session.report.revision})`,
-      author: 'user',
-    });
-  } catch {}
+  if (!options?.skipRevisionSnapshot) {
+    try {
+      saveReportRevisionSnapshot({
+        councilId: session.id,
+        revision: session.report.revision,
+        markdown: sanitizedMarkdown,
+        label: `Manual Edit (rev ${session.report.revision})`,
+        author: 'user',
+      });
+    } catch {}
+  }
   rebuildNarratorView(session);
   broadcastSession(session);
   return session;

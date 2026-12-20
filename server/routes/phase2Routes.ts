@@ -107,7 +107,8 @@ export function createPhase2Router(): express.Router {
           return out as Record<string, PaperColumnExtractionOutput>;
         },
       })
-      .then(() => {
+      .then((finalStatus) => {
+        if (finalStatus?.status === 'cancelled') return;
         const built = store.buildMatrixFromJob(
           jobId,
           session.evidence.map((e) => e.id),
@@ -117,7 +118,9 @@ export function createPhase2Router(): express.Router {
           persistAndBroadcastSession(session, true);
         }
       })
-      .catch(() => undefined);
+      .catch((err) => {
+        console.warn(`[extractionQueue] Background job ${jobId} failed:`, err instanceof Error ? err.message : err);
+      });
   }
 
   // -------------------------------------------------------------------------
@@ -573,8 +576,8 @@ export function createPhase2Router(): express.Router {
       return;
     }
 
-    // Update report markdown (which also persists a new immutable restore snapshot!)
-    updateReportMarkdown(session, target.markdown);
+    // Update report markdown while avoiding duplicate snapshot rows (we write the labeled restore snapshot below)
+    updateReportMarkdown(session, target.markdown, undefined, { skipRevisionSnapshot: true });
     const restoreSnapshot = saveReportRevisionSnapshot({
       councilId: session.id,
       revision: session.report.revision,
