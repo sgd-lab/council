@@ -322,6 +322,7 @@ export interface ModelGenerationParams {
     contents?: string;
     messages?: LlmChatMessage[];
     systemInstruction?: string;
+    cachedPrefix?: Pick<CachedPromptPrefix, 'key' | 'content' | 'ttlSeconds'>;
   } | null>;
   responseMimeType?: string;
   responseSchema?: Record<string, unknown>;
@@ -671,6 +672,7 @@ async function executeUpstreamModelCall(
         contents: recovered.contents ?? params.contents,
         messages: recovered.messages ?? params.messages,
         systemInstruction: recovered.systemInstruction ?? params.systemInstruction,
+        cachedPrefix: 'cachedPrefix' in recovered ? recovered.cachedPrefix : params.cachedPrefix,
         bypassCache: true,
       },
       true,
@@ -1388,6 +1390,7 @@ export async function streamUniversalModelCompletion(
         contents: recovered.contents ?? params.contents,
         messages: recovered.messages ?? params.messages,
         systemInstruction: recovered.systemInstruction ?? params.systemInstruction,
+        cachedPrefix: 'cachedPrefix' in recovered ? recovered.cachedPrefix : params.cachedPrefix,
         bypassCache: true,
       },
       true,

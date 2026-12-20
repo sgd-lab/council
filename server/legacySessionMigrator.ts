@@ -402,8 +402,26 @@ export function migrateSingleLegacyWorkspace(
   }
 }
 
-export function migrateLegacyWorkspacesOnStartup(workspacesRoot: string): LegacyMigrationResult[] {
-  if (!fs.existsSync(workspacesRoot)) return [];
+const migratedWorkspaceRoots = new Set<string>();
+
+export function resetLegacyMigrationCache(workspacesRoot?: string): void {
+  if (workspacesRoot) {
+    migratedWorkspaceRoots.delete(path.resolve(workspacesRoot));
+  } else {
+    migratedWorkspaceRoots.clear();
+  }
+}
+
+export function migrateLegacyWorkspacesOnStartup(
+  workspacesRoot: string,
+  options?: { force?: boolean },
+): LegacyMigrationResult[] {
+  const rootKey = path.resolve(workspacesRoot);
+  if (!options?.force && migratedWorkspaceRoots.has(rootKey)) return [];
+  if (!fs.existsSync(workspacesRoot)) {
+    migratedWorkspaceRoots.add(rootKey);
+    return [];
+  }
   // Ensure chats.db is opened and migrated before scanning.
   getChatsDb();
 
@@ -423,5 +441,6 @@ export function migrateLegacyWorkspacesOnStartup(workspacesRoot: string): Legacy
     if (hasCouncilSessionInDb(entry.name)) continue;
     results.push(migrateSingleLegacyWorkspace(workspacesRoot, entry.name));
   }
+  migratedWorkspaceRoots.add(rootKey);
   return results;
 }

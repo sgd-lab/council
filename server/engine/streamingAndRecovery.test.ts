@@ -32,6 +32,7 @@ import {
 } from '../llmProviderClient';
 import { setProviderKey, setProviderKeyStorePathForTests } from '../providerKeyStore';
 import { createPartialTextFlusher, PartialStreamError } from './streamingHelper';
+import { callGeminiWithThinkingFallback } from './modelGateway';
 import {
   handleChatQa,
   handleTargetedResearchAppend,
@@ -868,5 +869,136 @@ test('uploadTemp reads and cleans up temp files, caches stay bounded, and remove
     assert.equal(store.listJobsForCouncil(created.id).length, 0);
   } finally {
     env.cleanup();
+  }
+});
+
+test('handleChatQa flushes final partial_text to SQLite when aborted mid-stream (C-08 regression)', async () => {
+  const env = setupIsolatedEnv('council-p3-abort-flush-');
+  try {
+    const cid = 'abort-flush-1';
+    const session = makeBaseSession(cid);
+    session.orchestrationStage = 'idle';
+    session.chat = [
+      {
+        id: 'af-u1',
+        role: 'user',
+        text: 'Summarize thermal stability.',
+        timestamp: '2026-12-20T12:00:00.000Z',
+        seq: 1,
+        branchId: 'main',
+      },
+      {
+        id: 'af-a1',
+        role: 'assistant',
+        text: '',
+        timestamp: '2026-12-20T12:00:01.000Z',
+        seq: 2,
+        branchId: 'main',
+        status: 'streaming',
+        stage: 'planning',
+      },
+    ];
+    saveCouncilSessionToDb(session);
+
+    const ctrl = new AbortController();
+    await handleChatQa({
+      session,
+      prompt: 'Summarize thermal stability.',
+      assistantMsgId: 'af-a1',
+      model: 'openai:gpt-4o-mini',
+      thinkingLevel: 'LOW',
+      classification: {
+        intent: 'chat_qa',
+        confidence: 1,
+        reason: 'test',
+        shouldUpdateReport: false,
+      },
+      signal: ctrl.signal,
+      deps: {
+        broadcastSession: () => {},
+        runId: 'run-abort-flush',
+        isActiveRun: () => true,
+        callModel: async (params) => {
+          await params.onDelta?.('Partial streamed paragraph preserved on abort.', 0);
+          ctrl.abort();
+          const err = new Error('Aborted mid-generation');
+          err.name = 'AbortError';
+          throw err;
+        },
+      },
+    });
+
+    const persisted = getAllChatMessagesForBranch(cid, 'main').find((m) => m.id === 'af-a1');
+    assert.ok(persisted);
+    assert.equal(persisted.status, 'partial');
+    assert.equal(persisted.partialText, 'Partial streamed paragraph preserved on abort.');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('context_overflow retry replaces stale cachedPrefix in both standard and streaming paths (B-02 regression)', async () => {
+  const keyDir = makeTempDir('council-p3-ovf-prefix-');
+  setProviderKeyStorePathForTests(path.join(keyDir, 'provider_keys.json'));
+  try {
+    setProviderKey('openai', { apiKey: 'sk-test-overflow-prefix' });
+    const seenBodies: string[] = [];
+
+    const runCase = async (withStream: boolean) => {
+      seenBodies.length = 0;
+      let calls = 0;
+      const mockFetch: typeof fetch = async (_url, init) => {
+        calls += 1;
+        seenBodies.push(String(init?.body ?? ''));
+        if (calls === 1) {
+          return new Response(
+            JSON.stringify({ error: { message: 'maximum context length exceeded (context_length_exceeded)' } }),
+            { status: 400, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (withStream) {
+          return new Response(
+            makeReadableStreamFromChunks([
+              'data: {"choices":[{"delta":{"content":"Recovered ok"}}]}\n\n',
+              'data: [DONE]\n\n',
+            ]),
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { role: 'assistant', content: 'Recovered ok' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 100, completion_tokens: 5, total_tokens: 105 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      };
+
+      const res = await callGeminiWithThinkingFallback({
+        model: 'openai:gpt-4o-mini',
+        thinkingLevel: 'LOW',
+        systemInstruction: 'System',
+        contents: 'Original huge prompt',
+        cachedPrefix: { key: 'old', content: 'STALE_UNCOMPACTED_PREFIX_999', ttlSeconds: 60 },
+        bypassCache: true,
+        fetchImpl: mockFetch,
+        ...(withStream ? { onDelta: () => {} } : {}),
+        onContextOverflow: async () => ({
+          contents: 'Compact prompt',
+          cachedPrefix: { key: 'new', content: 'FRESH_COMPACTED_PREFIX_111', ttlSeconds: 60 },
+        }),
+      });
+      assert.equal(res.overflowRecovered, true);
+      assert.equal(calls, 2);
+      assert.match(seenBodies[0], /STALE_UNCOMPACTED_PREFIX_999/);
+      assert.doesNotMatch(seenBodies[1], /STALE_UNCOMPACTED_PREFIX_999/);
+      assert.match(seenBodies[1], /FRESH_COMPACTED_PREFIX_111/);
+    };
+
+    await runCase(false);
+    await runCase(true);
+  } finally {
+    setProviderKeyStorePathForTests(null);
+    fs.rmSync(keyDir, { recursive: true, force: true });
   }
 });

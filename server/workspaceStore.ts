@@ -32,6 +32,7 @@ import {
   migrateLegacyWorkspacesOnStartup,
   migrateSingleLegacyWorkspace,
   parseBoardJsonlWithSalvage,
+  resetLegacyMigrationCache,
 } from './legacySessionMigrator';
 
 const DEFAULT_WORKSPACES_ROOT = path.resolve(process.cwd(), '.council-workspaces');
@@ -75,6 +76,7 @@ async function ensureDirAsyncCached(dir: string): Promise<void> {
 
 export function setWorkspacesRootForTests(dirPath: string | null): void {
   closeChatsDb();
+  resetLegacyMigrationCache();
   customWorkspacesRootForTests = dirPath ? path.resolve(dirPath) : null;
   lastWrittenHash.clear();
   lastDbSessionHash.clear();

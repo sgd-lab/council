@@ -8,6 +8,7 @@ import {
   insertCompactionSummary,
   listCompactionSummaries,
   listPinnedMemory,
+  runInTransaction,
   type CompactionSummaryRecord,
   type CompactionVerificationStatus,
   type PinnedMemoryRecord,
@@ -379,7 +380,9 @@ export function verifyCompactionSummary(params: {
   );
   const missingCitationIds: string[] = [];
   for (const citId of requiredCitations) {
-    if (!haystack.includes(citId)) {
+    const escapedId = citId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const boundaryRe = new RegExp(`(?<![a-z0-9-])${escapedId}(?![a-z0-9-])`, 'i');
+    if (!boundaryRe.test(haystack)) {
       missingCitationIds.push(citId);
     }
   }
@@ -848,17 +851,37 @@ export async function runSessionCompaction(
   });
   const compactedUpToSeq = activeSummaries.reduce((mx, s) => Math.max(mx, s.endSeq), 0);
 
+  const loadUncompactedBoardMessages = (): ChatMessage[] => {
+    const collected: ChatMessage[] = [];
+    let beforeSeq: number | null = null;
+    while (true) {
+      const page = getBoardMessagesPage(params.councilId, { limit: 500, beforeSeq });
+      if (page.messages.length === 0) break;
+      let hitCompactedBoundary = false;
+      for (let i = page.messages.length - 1; i >= 0; i -= 1) {
+        const b = page.messages[i];
+        if (b.seq <= compactedUpToSeq) {
+          hitCompactedBoundary = true;
+          break;
+        }
+        collected.push({
+          id: `board-${b.seq}`,
+          role: 'assistant' as const,
+          text: `[#${b.channel}] ${b.author}: ${b.text}`,
+          timestamp: b.timestamp,
+          seq: b.seq,
+        });
+      }
+      if (hitCompactedBoundary || !page.hasMore || page.nextBeforeSeq === null) break;
+      beforeSeq = page.nextBeforeSeq;
+    }
+    collected.reverse();
+    return collected;
+  };
+
   const rawMessages: ChatMessage[] =
     scope === 'board'
-      ? getBoardMessagesPage(params.councilId, { limit: 500 }).messages
-          .filter((b) => b.seq > compactedUpToSeq)
-          .map((b) => ({
-            id: `board-${b.seq}`,
-            role: 'assistant' as const,
-            text: `[#${b.channel}] ${b.author}: ${b.text}`,
-            timestamp: b.timestamp,
-            seq: b.seq,
-          }))
+      ? loadUncompactedBoardMessages()
       : getAllChatMessagesForBranch(params.councilId, branchId).filter(
           (m) => (m.seq ?? 0) > compactedUpToSeq,
         );
@@ -1008,7 +1031,14 @@ export async function runSessionCompaction(
   let totalCostUsd = 0;
   let totalPromptTokens = 0;
   let totalCompletionTokens = 0;
-  const createdLeaves: CompactionSummaryRecord[] = [];
+  const pendingSummaries: Array<{
+    cStart: number;
+    cEnd: number;
+    parsed: StructuredCompactionSummary;
+    renderedWithHeader: string;
+    rawTokensReplaced: number;
+    outcome: SummarizeBlockOutcome;
+  }> = [];
   let lastOutcome: SummarizeBlockOutcome | undefined;
 
   for (let i = 0; i < chunks.length; i += 1) {
@@ -1064,7 +1094,7 @@ export async function runSessionCompaction(
     totalCompletionTokens += outcome.completionTokens;
 
     if (!outcome.ok || !outcome.parsed || outcome.verificationStatus === 'failed') {
-      // Fail closed: NEVER replace raw history when verification fails after retry.
+      // Fail closed: NEVER commit partial chunks or replace raw history when verification fails after retry.
       return {
         compacted: false,
         status: 'failed',
@@ -1092,27 +1122,40 @@ export async function runSessionCompaction(
       endSeq: cEnd,
       level: 0,
     });
-
-    const saved = insertCompactionSummary({
-      councilId: params.councilId,
-      branchId,
-      scope,
-      level: 0,
-      startSeq: cStart,
-      endSeq: cEnd,
-      structured: outcome.parsed as unknown as Record<string, unknown>,
-      renderedMarkdown: renderedWithHeader,
-      tokenEstimate: estimateTextTokens(renderedWithHeader, activeProvider),
+    pendingSummaries.push({
+      cStart,
+      cEnd,
+      parsed: outcome.parsed,
+      renderedWithHeader,
       rawTokensReplaced,
-      summarizerModel: outcome.usedModel,
-      verificationStatus: outcome.verificationStatus,
-      verification: outcome.verification as unknown as Record<string, unknown>,
-      costUsd: outcome.costUsd,
-      promptTokens: outcome.promptTokens,
-      completionTokens: outcome.completionTokens,
+      outcome,
     });
-    createdLeaves.push(saved);
   }
+
+  // Commit all verified chunk summaries atomically so a later failure never leaves partial rows.
+  const createdLeaves: CompactionSummaryRecord[] = runInTransaction((db) =>
+    pendingSummaries.map((entry) =>
+      insertCompactionSummary({
+        councilId: params.councilId,
+        branchId,
+        scope,
+        level: 0,
+        startSeq: entry.cStart,
+        endSeq: entry.cEnd,
+        structured: entry.parsed as unknown as Record<string, unknown>,
+        renderedMarkdown: entry.renderedWithHeader,
+        tokenEstimate: estimateTextTokens(entry.renderedWithHeader, activeProvider),
+        rawTokensReplaced: entry.rawTokensReplaced,
+        summarizerModel: entry.outcome.usedModel,
+        verificationStatus: entry.outcome.verificationStatus as CompactionVerificationStatus,
+        verification: entry.outcome.verification as unknown as Record<string, unknown>,
+        costUsd: entry.outcome.costUsd,
+        promptTokens: entry.outcome.promptTokens,
+        completionTokens: entry.outcome.completionTokens,
+        db,
+      }),
+    ),
+  );
 
   let rolledUpSummary: CompactionSummaryRecord | undefined;
   const layer3MaxTokens =

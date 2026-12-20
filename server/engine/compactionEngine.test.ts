@@ -12,6 +12,7 @@ import {
   listCompactionSummaries,
   saveCouncilSessionToDb,
   setChatsDbPathForTests,
+  upsertBoardMessage,
   upsertChatMessage,
 } from '../chatsDb';
 import {
@@ -516,6 +517,137 @@ test('offloadLargeOutputToArtifact stores >1500 chars and assembleChatContext au
     assert.equal(switchedToLarge.budget.inputTokenLimit, 1_000_000);
     assert.equal(switchedToLarge.layers.pinnedCount, 1);
     assert.ok(switchedToLarge.layers.summaryCount >= 1);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('verifyCompactionSummary enforces boundary matching so ev-10 cannot satisfy missing ev-1', () => {
+  const checked = verifyCompactionSummary({
+    rawCandidate: {
+      goal: 'Evaluate solid-state battery performance',
+      decisions: [],
+      facts: [{ text: 'High-cycle result logged', citations: ['ev-10'], seqRefs: [1] }],
+      sources: [{ evId: 'ev-10', title: 'Study 10', keyFinding: 'Long cycle life' }],
+      open_items: [],
+      rejected_ideas: [],
+      user_prefs: [],
+    },
+    rawSourceText: 'Early claim [ev-1] and later claim [ev-10].',
+    rawTokensReplaced: 1200,
+    providerModel: 'openai:gpt-4o-mini',
+    pinnedItems: [],
+    requiredCitationIds: ['ev-1', 'ev-10'],
+  });
+  assert.equal(checked.verification.ok, false);
+  assert.deepEqual(checked.verification.missingCitationIds, ['ev-1']);
+});
+
+test('runSessionCompaction commits multi-chunk summaries atomically (zero partial commits on later chunk failure)', async () => {
+  const env = createTempEnv();
+  try {
+    const cid = 'cmp-atomic-chunks';
+    saveCouncilSessionToDb(makeBaseSession(cid, 'ollama:llama3.2:latest'));
+    // Generate enough raw text to force >= 2 chunks under the 32k summarizer window.
+    seedMessages(cid, 30, (seq) => `Turn ${seq} [ev-${seq}] ${'battery impedance spectroscopy measurement data '.repeat(140)}`);
+
+    let calls = 0;
+    const res = await runSessionCompaction({
+      councilId: cid,
+      activeModel: 'ollama:llama3.2:latest',
+      summarizerModel: 'ollama:llama3.2:latest',
+      force: true,
+      skipRollup: true,
+      minVerbatimTailTurns: 2,
+      callModel: async (params) => {
+        calls += 1;
+        // Succeed on first chunk, fail verification persistently on chunk 2+.
+        const isChunk0 = params.idempotencyKey?.includes('-c0:');
+        if (isChunk0) {
+          const reqMatch = params.contents.match(/REQUIRED CITATION \/ ARTIFACT IDs[^:\n]*:\s*([^\n]+)/i);
+          const ids = reqMatch?.[1] ? reqMatch[1].split(',').map((s) => s.trim()).filter(Boolean) : [];
+          return {
+            text: JSON.stringify({
+              goal: 'Retain battery impedance findings',
+              decisions: [],
+              facts: [],
+              sources: ids.map((evId) => ({ evId, title: 'Ref', keyFinding: 'ok' })),
+              open_items: [],
+              rejected_ideas: [],
+              user_prefs: [],
+            }),
+            usedModel: 'ollama:llama3.2:latest',
+            durationMs: 1,
+            truncated: false,
+          };
+        }
+        return { text: '{"broken": true}', usedModel: 'ollama:llama3.2:latest', durationMs: 1, truncated: false };
+      },
+    });
+
+    assert.ok(calls >= 3, `Expected multi-chunk execution (chunk 0 pass + chunk 1 retry), got ${calls} calls`);
+    assert.equal(res.compacted, false);
+    assert.equal(res.status, 'failed');
+    assert.equal(listCompactionSummaries(cid, { includeSuperseded: true }).length, 0);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('runSessionCompaction(scope=board) paginates past 500 board posts', async () => {
+  const env = createTempEnv();
+  try {
+    const cid = 'cmp-board-paginate';
+    saveCouncilSessionToDb(makeBaseSession(cid, 'gemini-4-hydrogen'));
+    const now = '2026-12-20T12:00:00.000Z';
+    for (let seq = 1; seq <= 560; seq += 1) {
+      upsertBoardMessage(cid, {
+        seq,
+        channel: 'main',
+        author: 'scout-1',
+        text: seq === 1 ? 'EARLY-BOARD-1 [ev-1] baseline observation.' : `Board update #${seq} nominal.`,
+        timestamp: now,
+        mentions: [],
+        channelMentions: [],
+        isAll: false,
+        isDone: false,
+        isStall: false,
+        isQuota: false,
+        isFeedback: false,
+        isDefaultFeedback: false,
+        refs: [],
+      });
+    }
+
+    const res = await runSessionCompaction({
+      councilId: cid,
+      scope: 'board',
+      activeModel: 'gemini-4-hydrogen',
+      force: true,
+      skipRollup: true,
+      minVerbatimTailTurns: 6,
+      callModel: async (params) => {
+        const reqMatch = params.contents.match(/REQUIRED CITATION \/ ARTIFACT IDs[^:\n]*:\s*([^\n]+)/i);
+        const ids = reqMatch?.[1] ? reqMatch[1].split(',').map((s) => s.trim()).filter(Boolean) : [];
+        return {
+          text: JSON.stringify({
+            goal: 'Compact all 560 board posts including EARLY-BOARD-1',
+            decisions: [],
+            facts: [{ text: 'EARLY-BOARD-1 retained', citations: ['ev-1'], seqRefs: [1] }],
+            sources: ids.map((evId) => ({ evId, title: 'Board', keyFinding: 'ok' })),
+            open_items: [],
+            rejected_ideas: [],
+            user_prefs: [],
+          }),
+          usedModel: 'gemini-4-hydrogen',
+          durationMs: 1,
+          truncated: false,
+        };
+      },
+    });
+    assert.equal(res.compacted, true);
+    assert.equal(res.summary?.startSeq, 1, 'Board compaction must start at seq 1 even with >500 posts');
+    assert.ok((res.summary?.endSeq ?? 0) >= 550);
   } finally {
     env.cleanup();
   }

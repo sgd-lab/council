@@ -159,11 +159,20 @@ function hydrateItemText(
       : null;
   }
   if (itemType === 'board') {
-    const page = getBoardMessagesPage(councilId, { limit: 500 });
-    const hit = page.messages.find((b) => seq !== null && b.seq === seq);
-    return hit
-      ? { title: `${hit.author} #${hit.channel}`, text: hit.text.slice(0, 1200), createdAt: hit.timestamp }
-      : null;
+    if (seq === null) return null;
+    let beforeSeq: number | null = null;
+    while (true) {
+      const page = getBoardMessagesPage(councilId, { limit: 500, beforeSeq });
+      if (page.messages.length === 0) return null;
+      const hit = page.messages.find((b) => b.seq === seq);
+      if (hit) {
+        return { title: `${hit.author} #${hit.channel}`, text: hit.text.slice(0, 1200), createdAt: hit.timestamp };
+      }
+      if (page.messages[0].seq <= seq || !page.hasMore || page.nextBeforeSeq === null) {
+        return null;
+      }
+      beforeSeq = page.nextBeforeSeq;
+    }
   }
   if (itemType === 'summary') {
     const sum = listCompactionSummaries(councilId, { branchId, includeSuperseded: true }).find((s) => s.id === itemId);

@@ -8,6 +8,7 @@ import path from 'node:path';
 import type { CouncilSession } from '../src/council/types';
 import {
   ARTIFACT_INLINE_MAX_BYTES,
+  BOARD_SESSION_HYDRATION_TAIL_LIMIT,
   allocateNextCitationId,
   allocateNextEvidenceId,
   allocateSessionEvidenceId,
@@ -29,12 +30,14 @@ import {
   listCompactionSummaries,
   listPinnedMemory,
   listRunCheckpoints,
+  loadCouncilSessionFromDb,
   runInTransaction,
   saveCouncilSessionToDb,
   searchChatFts,
   setChatsDbPathForTests,
   storeArtifact,
   updatePinnedMemory,
+  upsertBoardMessage,
   upsertChatEmbedding,
   upsertChatMessage,
   upsertRunCheckpoint,
@@ -57,7 +60,7 @@ import {
   closeExtractionQueueStore,
   setExtractionQueueDbPathForTests,
 } from './extractionQueue';
-import { migrateLegacyWorkspacesOnStartup } from './legacySessionMigrator';
+import { migrateLegacyWorkspacesOnStartup, resetLegacyMigrationCache } from './legacySessionMigrator';
 import { createLongChatRouter } from './routes/longChatRoutes';
 import { createPhase2Router } from './routes/phase2Routes';
 import { setWorkspacesRootForTests, listCouncilSummaries, getWorkspacesRoot } from './workspaceStore';
@@ -861,6 +864,82 @@ describe('chatsDb — durable WAL store, migrations, artifacts, branching, recov
       // Quick sanity check on DB listing helper.
       assert.equal(listArtifacts(s.id).length, 1);
       assert.ok(getChatsDb());
+    }),
+  );
+
+  it(
+    'caps loadCouncilSessionFromDb board hydration to latest 200 posts while keeping full history in SQLite (C-03)',
+    withTempEnv(() => {
+      const s = makeBaseSession('board-cap-hydrate');
+      saveCouncilSessionToDb(s);
+      for (let seq = 1; seq <= 260; seq += 1) {
+        upsertBoardMessage(s.id, {
+          seq,
+          channel: 'main',
+          author: 'scout-1',
+          text: `Board entry #${seq}`,
+          timestamp: '2026-12-20T12:00:00.000Z',
+          mentions: [],
+          channelMentions: [],
+          isAll: false,
+          isDone: false,
+          isStall: false,
+          isQuota: false,
+          isFeedback: false,
+          isDefaultFeedback: false,
+          refs: [],
+        });
+      }
+      const hydrated = loadCouncilSessionFromDb(s.id);
+      assert.ok(hydrated);
+      assert.equal(hydrated.board.length, BOARD_SESSION_HYDRATION_TAIL_LIMIT);
+      assert.equal(hydrated.board[0].seq, 61);
+      assert.equal(hydrated.board[hydrated.board.length - 1].seq, 260);
+      assert.equal(hydrated.boardSeq, 260);
+      assert.equal(getBoardMessagesPage(s.id, { limit: 300 }).totalCount, 260);
+    }),
+  );
+
+  it(
+    'memoizes migrateLegacyWorkspacesOnStartup per workspaces root until force or cache reset (A-04)',
+    withTempEnv(({ workspacesDir }) => {
+      // First scan caches empty root.
+      assert.deepEqual(migrateLegacyWorkspacesOnStartup(workspacesDir), []);
+
+      // Drop a legacy workspace after initial scan.
+      const id = 'legacy-after-scan';
+      const dir = path.join(workspacesDir, id);
+      const now = '2026-12-20T12:00:00.000Z';
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'state.json'),
+        JSON.stringify({
+          id,
+          title: 'Late Legacy',
+          researchBrief: 'Memo test',
+          status: 'active',
+          orchestrationStage: 'done',
+          createdAt: now,
+          updatedAt: now,
+          defaultModel: 'gemini-4-hydrogen',
+          defaultThinkingLevel: 'HIGH',
+          boardSeq: 0,
+          channels: [],
+          members: [],
+          sectionsMeta: [],
+          reportMeta: { title: 'Late Legacy', revision: 1, wordCount: 0, editedByUser: false },
+          monitor: { cronActive: false, dormant: true, intervalSeconds: 180, tickCount: 0, quietTicks: 0, lastTickAt: null, lastStallSignature: null, alertsForCurrentStall: 0, ticksSinceLastAlert: 0, repingedMembers: [] },
+          providerPolicy: { mode: 'auto', enabledProviders: [], fallbackToGoogleSearch: true },
+        }),
+      );
+
+      // Memoized call skips re-scanning filesystem.
+      assert.equal(migrateLegacyWorkspacesOnStartup(workspacesDir).length, 0);
+      // Explicit cache reset or force:true re-scans and migrates.
+      resetLegacyMigrationCache(workspacesDir);
+      const migrated = migrateLegacyWorkspacesOnStartup(workspacesDir);
+      assert.equal(migrated.length, 1);
+      assert.equal(migrated[0].migrated, true);
     }),
   );
 });

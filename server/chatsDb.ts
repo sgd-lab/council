@@ -34,6 +34,7 @@ import {
 import { atomicWriteFileSyncWithRetry, resolveSafeChildPath } from './fsAtomic';
 
 export const ARTIFACT_INLINE_MAX_BYTES = 512 * 1024;
+export const BOARD_SESSION_HYDRATION_TAIL_LIMIT = 200;
 const ARTIFACT_FTS_MAX_CHARS = 64 * 1024;
 const ARTIFACT_PREVIEW_MAX_CHARS = 400;
 
@@ -2944,10 +2945,11 @@ export function loadCouncilSessionFromDb(councilId: string): CouncilSession | nu
     .get(councilId) as unknown as SessionRow | undefined;
   if (!row) return null;
 
-  const boardRows = db
-    .prepare('SELECT * FROM chat_board_messages WHERE council_id = ? ORDER BY seq ASC')
-    .all(councilId) as unknown as BoardMessageRow[];
-  const board = boardRows.map(mapBoardMessageRow);
+  const boardRowsDesc = db
+    .prepare('SELECT * FROM chat_board_messages WHERE council_id = ? ORDER BY seq DESC LIMIT ?')
+    .all(councilId, BOARD_SESSION_HYDRATION_TAIL_LIMIT) as unknown as BoardMessageRow[];
+  boardRowsDesc.reverse();
+  const board = boardRowsDesc.map(mapBoardMessageRow);
   const maxBoardSeq = board.reduce((max, b) => Math.max(max, b.seq), 0);
   const boardSeq = Math.max(maxBoardSeq, Number(row.next_board_seq ?? 1) - 1);
 

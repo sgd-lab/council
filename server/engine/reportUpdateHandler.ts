@@ -577,7 +577,7 @@ export async function handleChatQa(params: HandleChatQaParams): Promise<ChatMess
     councilId: session.id,
     messageId: assistantMsgId,
     runId,
-    isActive: () => isRunOwner() && !signal.aborted,
+    isActive: () => isRunOwner(),
     onEmitDelta: deps.emitTokenDelta,
     onLocalUpdate: (partialText, status) => {
       if (assistantMsg && isRunOwner()) {
@@ -638,7 +638,9 @@ export async function handleChatQa(params: HandleChatQaParams): Promise<ChatMess
       agentName: 'coordinator',
       stage: 'chat_qa',
       onDelta: (delta, offset) => {
-        flusher.appendDelta(delta, offset);
+        if (!signal.aborted) {
+          flusher.appendDelta(delta, offset);
+        }
       },
       onContextOverflow: async () => {
         const tighter = await assembleChatContext({
@@ -661,6 +663,7 @@ export async function handleChatQa(params: HandleChatQaParams): Promise<ChatMess
           contents: tighter.contents,
           messages: tighter.messages,
           systemInstruction: tighter.systemInstruction,
+          cachedPrefix: tighter.cachedPrefix,
         };
       },
     });
@@ -800,7 +803,7 @@ export async function handleReportEdit(
     councilId: session.id,
     messageId: assistantMsgId,
     runId,
-    isActive: () => isRunOwner() && !signal.aborted,
+    isActive: () => isRunOwner(),
     onEmitDelta: deps.emitTokenDelta,
     onLocalUpdate: (partialText, status) => {
       if (assistantMsg && isRunOwner()) {
@@ -950,7 +953,9 @@ export async function handleReportEdit(
       agentName: 'coordinator',
       stage: 'report_edit',
       onDelta: (delta, offset) => {
-        flusher.appendDelta(delta, offset);
+        if (!signal.aborted) {
+          flusher.appendDelta(delta, offset);
+        }
       },
       onContextOverflow: async () => {
         const tighter = await assembleChatContext({
@@ -973,6 +978,7 @@ export async function handleReportEdit(
           contents: tighter.contents,
           messages: tighter.messages,
           systemInstruction: tighter.systemInstruction,
+          cachedPrefix: tighter.cachedPrefix,
         };
       },
     });
@@ -1231,7 +1237,7 @@ export async function handleTargetedResearchAppend(
     councilId: session.id,
     messageId: assistantMsgId,
     runId,
-    isActive: () => isRunOwner() && !signal.aborted,
+    isActive: () => isRunOwner(),
     onEmitDelta: deps.emitTokenDelta,
     onLocalUpdate: (partialText, status) => {
       if (assistantMsg && isRunOwner()) {
@@ -1421,7 +1427,9 @@ export async function handleTargetedResearchAppend(
       agentName: 'coordinator',
       stage: 'targeted_research_append',
       onDelta: (delta, offset) => {
-        flusher.appendDelta(delta, offset);
+        if (!signal.aborted) {
+          flusher.appendDelta(delta, offset);
+        }
       },
       onContextOverflow: async () => {
         const tighter = await assembleChatContext({
@@ -1444,6 +1452,7 @@ export async function handleTargetedResearchAppend(
           contents: tighter.contents,
           messages: tighter.messages,
           systemInstruction: tighter.systemInstruction,
+          cachedPrefix: tighter.cachedPrefix,
         };
       },
     });
