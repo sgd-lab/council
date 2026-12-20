@@ -994,7 +994,16 @@ export async function embedTexts(
     const model = options.model ?? 'gemini-embedding-001';
     const vectors: number[][] = [];
     for (const text of cleaned) {
-      const resp = await ai.models.embedContent({ model, contents: text || ' ' });
+      if (options.signal?.aborted) {
+        const abortErr = new Error('Embedding request aborted.');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      const resp = await ai.models.embedContent({
+        model,
+        contents: text || ' ',
+        ...(options.signal ? { config: { abortSignal: options.signal } } : {}),
+      });
       vectors.push(Array.from(resp.embeddings?.[0]?.values ?? []));
     }
     return { vectors, provider: 'gemini', model, dimensions: vectors[0]?.length ?? 0 };
