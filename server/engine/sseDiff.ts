@@ -2,32 +2,57 @@ import type { Response } from 'express';
 import type { CouncilSession } from '../../src/council/types';
 import {
   computeSessionDelta,
+  type ChatTokenDeltaPacket,
   type SessionDeltaPacket,
   type SessionSnapshotPacket,
 } from '../../src/council/sseDelta';
 
 export const DEFAULT_SSE_HISTORY_LIMIT = 200;
+export const DEFAULT_SSE_HISTORY_MAX_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_SSE_HEARTBEAT_MS = 20_000;
+export const SSE_WINDOW_MAX_CHAT_TURNS = 60;
+export const SSE_WINDOW_MAX_BOARD_POSTS = 100;
+export const SSE_MAX_BACKPRESSURE_FRAMES = 200;
+export const SSE_MAX_BACKPRESSURE_BYTES = 8 * 1024 * 1024;
+const MAX_INLINE_TOOL_PAYLOAD_CHARS = 400;
 
 export interface SseHubOptions {
   historyLimit?: number;
+  maxHistoryBytes?: number;
   heartbeatIntervalMs?: number;
+  windowChatLimit?: number;
+  windowBoardLimit?: number;
+  onSeqAdvance?: (councilId: string, seq: number) => void;
 }
 
 export interface SseRegisterOptions {
   legacy?: boolean;
   lastEventId?: number | string | null;
+  initialSeq?: number;
 }
 
 export interface SseBufferedEvent {
   seq: number;
   eventName: 'session_snapshot' | 'session_delta';
   payloadJson: string;
+  bytes: number;
+}
+
+interface PendingClientFrame {
+  seq: number;
+  eventName: string;
+  payloadJson: string;
+  bytes: number;
 }
 
 export interface SseClientEntry {
   res: Response;
   legacy: boolean;
+  backpressured: boolean;
+  needsSnapshotResync: boolean;
+  pendingFrames: PendingClientFrame[];
+  pendingBytes: number;
+  onDrain: (() => void) | null;
   cleanup: () => void;
 }
 
@@ -38,6 +63,14 @@ export interface SseFlushStats {
   deltaBytes: number;
   snapshotBytes: number;
   skipped: boolean;
+}
+
+export interface SseTokenDeltaInput {
+  councilId: string;
+  messageId: string;
+  runId: string;
+  offset: number;
+  delta: string;
 }
 
 export interface SseSessionHub {
@@ -52,9 +85,12 @@ export interface SseSessionHub {
     session: CouncilSession,
     options?: { immediate?: boolean; debounceMs?: number },
   ) => void;
+  emitTokenDelta: (input: SseTokenDeltaInput) => number;
   closeCouncilClients: (councilId: string) => void;
   getSeq: (councilId: string) => number;
+  setInitialSeq: (councilId: string, seq: number) => void;
   getHistorySize: (councilId: string) => number;
+  getHistoryBytes: (councilId: string) => number;
   getActiveHeartbeatCount: () => number;
 }
 
@@ -71,22 +107,78 @@ export function parseLastEventId(raw: number | string | null | undefined): numbe
   return null;
 }
 
-function cloneWireSession(session: CouncilSession): CouncilSession {
-  return JSON.parse(JSON.stringify(session)) as CouncilSession;
+function slimToolPayload(val: unknown): unknown {
+  if (val === undefined || val === null) return val;
+  if (typeof val === 'object' && !Array.isArray(val)) {
+    const obj = val as Record<string, unknown>;
+    if (typeof obj.artifactId === 'string' && typeof obj.preview === 'string') {
+      return { artifactId: obj.artifactId, preview: obj.preview.slice(0, MAX_INLINE_TOOL_PAYLOAD_CHARS) };
+    }
+  }
+  return val;
 }
 
-function writeSseFrame(
-  res: Response,
-  seq: number,
-  eventName: string,
-  payloadJson: string,
-): boolean {
-  if (res.writableEnded || res.destroyed) return false;
+export function buildWindowedWireSession(
+  session: CouncilSession,
+  options?: { chatLimit?: number; boardLimit?: number },
+): CouncilSession {
+  const chatLimit = Math.max(1, options?.chatLimit ?? SSE_WINDOW_MAX_CHAT_TURNS);
+  const boardLimit = Math.max(1, options?.boardLimit ?? SSE_WINDOW_MAX_BOARD_POSTS);
+
+  const chatWindow =
+    Array.isArray(session.chat) && session.chat.length > chatLimit
+      ? session.chat.slice(-chatLimit)
+      : session.chat;
+  const boardWindow =
+    Array.isArray(session.board) && session.board.length > boardLimit
+      ? session.board.slice(-boardLimit)
+      : session.board;
+
+  const slimMembers = Array.isArray(session.members)
+    ? session.members.map((m) => {
+        if (!Array.isArray(m.conversation) || m.conversation.length === 0) return m;
+        let mutated = false;
+        const nextConv = m.conversation.map((entry) => {
+          const nextArgs = slimToolPayload(entry.toolArgs);
+          const nextRes = slimToolPayload(entry.toolResult);
+          if (nextArgs !== entry.toolArgs || nextRes !== entry.toolResult) {
+            mutated = true;
+            return { ...entry, toolArgs: nextArgs, toolResult: nextRes };
+          }
+          return entry;
+        });
+        return mutated ? { ...m, conversation: nextConv } : m;
+      })
+    : session.members;
+
+  const shallowWindow: CouncilSession = {
+    ...session,
+    chat: chatWindow,
+    board: boardWindow,
+    members: slimMembers,
+  };
+
   try {
-    res.write(`id: ${seq}\nevent: ${eventName}\ndata: ${payloadJson}\n\n`);
-    return true;
+    return structuredClone(shallowWindow);
   } catch {
-    return false;
+    return JSON.parse(JSON.stringify(shallowWindow)) as CouncilSession;
+  }
+}
+
+function formatSseFrame(seq: number, eventName: string, payloadJson: string): string {
+  return `id: ${seq}\nevent: ${eventName}\ndata: ${payloadJson}\n\n`;
+}
+
+function writeRawSseFrame(
+  res: Response,
+  frame: string,
+): { ok: boolean; backpressured: boolean } {
+  if (res.writableEnded || res.destroyed) return { ok: false, backpressured: false };
+  try {
+    const flushed = res.write(frame);
+    return { ok: true, backpressured: flushed === false };
+  } catch {
+    return { ok: false, backpressured: false };
   }
 }
 
@@ -102,20 +194,29 @@ function writeSseHeartbeat(res: Response): boolean {
 
 export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
   const historyLimit = Math.max(1, Math.floor(hubOptions?.historyLimit ?? DEFAULT_SSE_HISTORY_LIMIT));
+  const maxHistoryBytes = Math.max(1024, Math.floor(hubOptions?.maxHistoryBytes ?? DEFAULT_SSE_HISTORY_MAX_BYTES));
   const heartbeatIntervalMs =
     hubOptions?.heartbeatIntervalMs !== undefined
       ? Math.max(0, Math.floor(hubOptions.heartbeatIntervalMs))
       : DEFAULT_SSE_HEARTBEAT_MS;
+  const windowChatLimit = Math.max(1, Math.floor(hubOptions?.windowChatLimit ?? SSE_WINDOW_MAX_CHAT_TURNS));
+  const windowBoardLimit = Math.max(1, Math.floor(hubOptions?.windowBoardLimit ?? SSE_WINDOW_MAX_BOARD_POSTS));
 
   const clientsByCouncil = new Map<string, Set<SseClientEntry>>();
   const seqByCouncil = new Map<string, number>();
   const lastSnapshotByCouncil = new Map<string, CouncilSession>();
   const historyByCouncil = new Map<string, SseBufferedEvent[]>();
+  const historyBytesByCouncil = new Map<string, number>();
   const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const pendingSessions = new Map<string, CouncilSession>();
   const activeHeartbeats = new Set<ReturnType<typeof setInterval>>();
   const idleCleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const IDLE_RETENTION_MS = 5 * 60 * 1000;
+
+  const advanceSeq = (councilId: string, nextSeq: number): void => {
+    seqByCouncil.set(councilId, nextSeq);
+    hubOptions?.onSeqAdvance?.(councilId, nextSeq);
+  };
 
   const cancelIdleCleanup = (councilId: string): void => {
     const timer = idleCleanupTimers.get(councilId);
@@ -133,7 +234,8 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
       if (active && active.size > 0) return;
       lastSnapshotByCouncil.delete(councilId);
       cancelIdleCleanup(councilId);
-    historyByCouncil.delete(councilId);
+      historyByCouncil.delete(councilId);
+      historyBytesByCouncil.delete(councilId);
       seqByCouncil.delete(councilId);
       pendingSessions.delete(councilId);
     }, IDLE_RETENTION_MS);
@@ -141,19 +243,165 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     idleCleanupTimers.set(councilId, timer);
   };
 
-  const appendHistory = (councilId: string, entry: SseBufferedEvent): void => {
+  const appendHistory = (councilId: string, entry: Omit<SseBufferedEvent, 'bytes'>): void => {
     let buffer = historyByCouncil.get(councilId);
     if (!buffer) {
       buffer = [];
       historyByCouncil.set(councilId, buffer);
     }
-    buffer.push(entry);
-    if (buffer.length > historyLimit) {
-      buffer.splice(0, buffer.length - historyLimit);
+    const bytes = Buffer.byteLength(entry.payloadJson, 'utf8');
+    const prevBytes = historyBytesByCouncil.get(councilId) ?? 0;
+    buffer.push({ ...entry, bytes });
+    let totalBytes = prevBytes + bytes;
+
+    while (buffer.length > historyLimit || (buffer.length > 1 && totalBytes > maxHistoryBytes)) {
+      const removed = buffer.shift();
+      if (removed) {
+        totalBytes = Math.max(0, totalBytes - removed.bytes);
+      }
+    }
+    historyBytesByCouncil.set(councilId, totalBytes);
+  };
+
+  const attachDrainHandler = (councilId: string, entry: SseClientEntry): void => {
+    if (entry.onDrain) return;
+    const emitter = entry.res as unknown as {
+      once?: (event: string, listener: () => void) => void;
+      on?: (event: string, listener: () => void) => void;
+    };
+    const drainHandler = () => {
+      entry.onDrain = null;
+      entry.backpressured = false;
+
+      if (entry.res.writableEnded || entry.res.destroyed) {
+        entry.cleanup();
+        return;
+      }
+
+      if (entry.needsSnapshotResync) {
+        entry.pendingFrames = [];
+        entry.pendingBytes = 0;
+        entry.needsSnapshotResync = false;
+        const latest = lastSnapshotByCouncil.get(councilId);
+        const latestSeq = seqByCouncil.get(councilId) ?? 0;
+        if (latest) {
+          const snapshotJson = entry.legacy
+            ? JSON.stringify(latest)
+            : JSON.stringify({
+                kind: 'session_snapshot',
+                councilId,
+                seq: latestSeq,
+                session: latest,
+              } satisfies SessionSnapshotPacket);
+          const frame = formatSseFrame(
+            latestSeq,
+            entry.legacy ? 'state' : 'session_snapshot',
+            snapshotJson,
+          );
+          const res = writeRawSseFrame(entry.res, frame);
+          if (!res.ok) {
+            entry.cleanup();
+            return;
+          }
+          if (res.backpressured) {
+            entry.backpressured = true;
+            attachDrainHandler(councilId, entry);
+            return;
+          }
+        }
+        return;
+      }
+
+      while (entry.pendingFrames.length > 0) {
+        const next = entry.pendingFrames.shift()!;
+        entry.pendingBytes = Math.max(0, entry.pendingBytes - next.bytes);
+        const frame = formatSseFrame(next.seq, next.eventName, next.payloadJson);
+        const res = writeRawSseFrame(entry.res, frame);
+        if (!res.ok) {
+          entry.cleanup();
+          return;
+        }
+        if (res.backpressured) {
+          entry.backpressured = true;
+          attachDrainHandler(councilId, entry);
+          return;
+        }
+      }
+    };
+
+    entry.onDrain = drainHandler;
+    if (typeof emitter.once === 'function') {
+      emitter.once('drain', drainHandler);
+    } else if (typeof emitter.on === 'function') {
+      emitter.on('drain', drainHandler);
     }
   };
 
+  const enqueueClientFrame = (
+    councilId: string,
+    entry: SseClientEntry,
+    seq: number,
+    eventName: string,
+    payloadJson: string,
+  ): boolean => {
+    const bytes = Buffer.byteLength(payloadJson, 'utf8');
+    if (entry.backpressured) {
+      if (eventName === 'session_snapshot' || eventName === 'state') {
+        entry.pendingFrames = [{ seq, eventName, payloadJson, bytes }];
+        entry.pendingBytes = bytes;
+        entry.needsSnapshotResync = false;
+        return true;
+      }
+      if (
+        entry.pendingFrames.length >= SSE_MAX_BACKPRESSURE_FRAMES ||
+        entry.pendingBytes + bytes > SSE_MAX_BACKPRESSURE_BYTES
+      ) {
+        entry.pendingFrames = [];
+        entry.pendingBytes = 0;
+        entry.needsSnapshotResync = true;
+        return true;
+      }
+      // Coalesce consecutive token deltas for the same message while backpressured
+      if (eventName === 'chat_token_delta' && entry.pendingFrames.length > 0) {
+        const last = entry.pendingFrames[entry.pendingFrames.length - 1];
+        if (last.eventName === 'chat_token_delta') {
+          try {
+            const prevPkt = JSON.parse(last.payloadJson) as ChatTokenDeltaPacket;
+            const curPkt = JSON.parse(payloadJson) as ChatTokenDeltaPacket;
+            if (prevPkt.messageId === curPkt.messageId && prevPkt.runId === curPkt.runId) {
+              const merged: ChatTokenDeltaPacket = {
+                ...prevPkt,
+                seq: curPkt.seq,
+                delta: prevPkt.delta + curPkt.delta,
+              };
+              const mergedJson = JSON.stringify(merged);
+              const mergedBytes = Buffer.byteLength(mergedJson, 'utf8');
+              entry.pendingBytes = Math.max(0, entry.pendingBytes - last.bytes) + mergedBytes;
+              last.seq = curPkt.seq;
+              last.payloadJson = mergedJson;
+              last.bytes = mergedBytes;
+              return true;
+            }
+          } catch {}
+        }
+      }
+      entry.pendingFrames.push({ seq, eventName, payloadJson, bytes });
+      entry.pendingBytes += bytes;
+      return true;
+    }
+
+    const frame = formatSseFrame(seq, eventName, payloadJson);
+    const res = writeRawSseFrame(entry.res, frame);
+    if (!res.ok) return false;
+    if (res.backpressured) {
+      entry.backpressured = true;
+      attachDrainHandler(councilId, entry);
+    }
+    return true;
+  };
+
   const deliverToClients = (
+    councilId: string,
     clients: Set<SseClientEntry> | undefined,
     seq: number,
     eventName: 'session_snapshot' | 'session_delta',
@@ -172,9 +420,9 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
         if (legacyJson === null) {
           legacyJson = JSON.stringify(snapshot);
         }
-        ok = writeSseFrame(entry.res, seq, 'state', legacyJson);
+        ok = enqueueClientFrame(councilId, entry, seq, 'state', legacyJson);
       } else {
-        ok = writeSseFrame(entry.res, seq, eventName, payloadJson);
+        ok = enqueueClientFrame(councilId, entry, seq, eventName, payloadJson);
       }
       if (!ok) {
         entry.cleanup();
@@ -194,12 +442,15 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     const prevSnapshot = lastSnapshotByCouncil.get(session.id);
     if (!hasClientsNow && !prevSnapshot) return null;
 
-    const currentSnapshot = cloneWireSession(session);
+    const currentSnapshot = buildWindowedWireSession(session, {
+      chatLimit: windowChatLimit,
+      boardLimit: windowBoardLimit,
+    });
     const prevSeq = seqByCouncil.get(session.id) ?? 0;
 
     if (!prevSnapshot) {
       const nextSeq = prevSeq + 1;
-      seqByCouncil.set(session.id, nextSeq);
+      advanceSeq(session.id, nextSeq);
       lastSnapshotByCouncil.set(session.id, currentSnapshot);
       const snapshotPacket: SessionSnapshotPacket = {
         kind: 'session_snapshot',
@@ -215,6 +466,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
         payloadJson: snapshotJson,
       });
       const { delivered } = deliverToClients(
+        session.id,
         clients,
         nextSeq,
         'session_snapshot',
@@ -249,7 +501,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
       };
     }
 
-    seqByCouncil.set(session.id, nextSeq);
+    advanceSeq(session.id, nextSeq);
     lastSnapshotByCouncil.set(session.id, currentSnapshot);
 
     const deltaJson = JSON.stringify(delta);
@@ -261,6 +513,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     });
 
     const { delivered, legacyBytes } = deliverToClients(
+      session.id,
       clients,
       nextSeq,
       'session_delta',
@@ -278,12 +531,41 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     };
   };
 
+  const emitTokenDelta = (input: SseTokenDeltaInput): number => {
+    const clients = clientsByCouncil.get(input.councilId);
+    if (!clients || clients.size === 0 || !input.delta) {
+      return seqByCouncil.get(input.councilId) ?? 0;
+    }
+    const nextSeq = (seqByCouncil.get(input.councilId) ?? 0) + 1;
+    advanceSeq(input.councilId, nextSeq);
+    const packet: ChatTokenDeltaPacket = {
+      kind: 'chat_token_delta',
+      councilId: input.councilId,
+      messageId: input.messageId,
+      runId: input.runId,
+      offset: input.offset,
+      delta: input.delta,
+      seq: nextSeq,
+    };
+    const payloadJson = JSON.stringify(packet);
+    for (const entry of Array.from(clients)) {
+      if (entry.legacy) continue;
+      if (!enqueueClientFrame(input.councilId, entry, nextSeq, 'chat_token_delta', payloadJson)) {
+        entry.cleanup();
+      }
+    }
+    return nextSeq;
+  };
+
   const registerClient = (
     session: CouncilSession,
     res: Response,
     options?: SseRegisterOptions,
   ): (() => void) => {
     cancelIdleCleanup(session.id);
+    if (options?.initialSeq !== undefined && options.initialSeq > (seqByCouncil.get(session.id) ?? 0)) {
+      seqByCouncil.set(session.id, options.initialSeq);
+    }
     const legacy = Boolean(options?.legacy);
     const requestedCursor = parseLastEventId(options?.lastEventId);
     const wasInitialized = lastSnapshotByCouncil.has(session.id);
@@ -302,8 +584,11 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     let baseline = lastSnapshotByCouncil.get(session.id);
     if (!baseline) {
       seq = seq + 1;
-      baseline = cloneWireSession(session);
-      seqByCouncil.set(session.id, seq);
+      baseline = buildWindowedWireSession(session, {
+        chatLimit: windowChatLimit,
+        boardLimit: windowBoardLimit,
+      });
+      advanceSeq(session.id, seq);
       lastSnapshotByCouncil.set(session.id, baseline);
       const snapshotPacket: SessionSnapshotPacket = {
         kind: 'session_snapshot',
@@ -329,46 +614,17 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
       (requestedCursor === seq ||
         (oldestSeq !== null && newestSeq === seq && requestedCursor >= oldestSeq - 1));
 
-    let writeOk = true;
-    if (canReplayCursor) {
-      if (requestedCursor < seq) {
-        if (legacy) {
-          writeOk = writeSseFrame(res, seq, 'state', JSON.stringify(baseline));
-        } else {
-          for (const ev of history) {
-            if (ev.seq <= requestedCursor) continue;
-            if (!writeSseFrame(res, ev.seq, ev.eventName, ev.payloadJson)) {
-              writeOk = false;
-              break;
-            }
-          }
-        }
-      }
-    } else if (legacy) {
-      writeOk = writeSseFrame(res, seq, 'state', JSON.stringify(baseline));
-    } else {
-      const snapshotPacket: SessionSnapshotPacket = {
-        kind: 'session_snapshot',
-        councilId: session.id,
-        seq,
-        session: baseline,
-      };
-      writeOk = writeSseFrame(res, seq, 'session_snapshot', JSON.stringify(snapshotPacket));
-    }
-
-    if (!writeOk) {
-      if (set.size === 0) {
-        clientsByCouncil.delete(session.id);
-      }
-      return () => {};
-    }
-
     let cleaned = false;
     let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
     const entry: SseClientEntry = {
       res,
       legacy,
+      backpressured: false,
+      needsSnapshotResync: false,
+      pendingFrames: [],
+      pendingBytes: 0,
+      onDrain: null,
       cleanup: () => {
         if (cleaned) return;
         cleaned = true;
@@ -383,9 +639,14 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
         };
         if (typeof emitter.off === 'function') {
           emitter.off('close', entry.cleanup);
+          if (entry.onDrain) emitter.off('drain', entry.onDrain);
         } else if (typeof emitter.removeListener === 'function') {
           emitter.removeListener('close', entry.cleanup);
+          if (entry.onDrain) emitter.removeListener('drain', entry.onDrain);
         }
+        entry.onDrain = null;
+        entry.pendingFrames = [];
+        entry.pendingBytes = 0;
         set?.delete(entry);
         if (set && set.size === 0) {
           clientsByCouncil.delete(session.id);
@@ -393,6 +654,47 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
         }
       },
     };
+
+    let writeOk = true;
+    if (canReplayCursor) {
+      if (requestedCursor < seq) {
+        if (legacy) {
+          writeOk = enqueueClientFrame(session.id, entry, seq, 'state', JSON.stringify(baseline));
+        } else {
+          for (const ev of history) {
+            if (ev.seq <= requestedCursor) continue;
+            if (!enqueueClientFrame(session.id, entry, ev.seq, ev.eventName, ev.payloadJson)) {
+              writeOk = false;
+              break;
+            }
+          }
+        }
+      }
+    } else if (legacy) {
+      writeOk = enqueueClientFrame(session.id, entry, seq, 'state', JSON.stringify(baseline));
+    } else {
+      const snapshotPacket: SessionSnapshotPacket = {
+        kind: 'session_snapshot',
+        councilId: session.id,
+        seq,
+        session: baseline,
+      };
+      writeOk = enqueueClientFrame(
+        session.id,
+        entry,
+        seq,
+        'session_snapshot',
+        JSON.stringify(snapshotPacket),
+      );
+    }
+
+    if (!writeOk) {
+      entry.cleanup();
+      if (set.size === 0) {
+        clientsByCouncil.delete(session.id);
+      }
+      return () => {};
+    }
 
     const emitter = res as unknown as {
       on?: (event: string, listener: () => void) => void;
@@ -403,7 +705,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
 
     if (heartbeatIntervalMs > 0) {
       heartbeatTimer = setInterval(() => {
-        if (!writeSseHeartbeat(res)) {
+        if (!entry.backpressured && !writeSseHeartbeat(res)) {
           entry.cleanup();
         }
       }, heartbeatIntervalMs);
@@ -449,6 +751,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
         pendingSessions.delete(session.id);
         if (latest) flushBroadcast(latest);
       }, delay);
+      timer.unref?.();
       pendingTimers.set(session.id, timer);
     }
   };
@@ -464,6 +767,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     seqByCouncil.delete(councilId);
     cancelIdleCleanup(councilId);
     historyByCouncil.delete(councilId);
+    historyBytesByCouncil.delete(councilId);
 
     const clients = clientsByCouncil.get(councilId);
     if (!clients) return;
@@ -485,9 +789,16 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     },
     flushBroadcast,
     scheduleBroadcast,
+    emitTokenDelta,
     closeCouncilClients,
     getSeq: (councilId: string) => seqByCouncil.get(councilId) ?? 0,
+    setInitialSeq: (councilId: string, seq: number) => {
+      if (Number.isSafeInteger(seq) && seq > (seqByCouncil.get(councilId) ?? 0)) {
+        seqByCouncil.set(councilId, seq);
+      }
+    },
     getHistorySize: (councilId: string) => historyByCouncil.get(councilId)?.length ?? 0,
+    getHistoryBytes: (councilId: string) => historyBytesByCouncil.get(councilId) ?? 0,
     getActiveHeartbeatCount: () => activeHeartbeats.size,
   };
 }

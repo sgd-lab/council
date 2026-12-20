@@ -41,14 +41,19 @@ import {
 import {
   forkChatBranchFromMessage,
   generateUniqueCouncilId,
+  getRunCheckpoint,
+  getSessionStreamSeqFromDb,
+  hasCouncilSessionInDb,
   listActiveMonitorCouncilIds,
   recoverInterruptedRunsOnStartup,
   saveCouncilSessionToDb,
   setCouncilBudgetCapInDb,
+  setSessionStreamSeqInDb,
   type CrashRecoveryReport,
 } from './chatsDb';
 import { migrateLegacyWorkspacesOnStartup } from './legacySessionMigrator';
 import { getExtractionQueueStore } from './extractionQueue';
+import { deleteDiscoveryRunsForCouncil } from './discoveryAuditLog';
 import { isProviderConfigured } from './researchMesh';
 import { getResearchModeProfile, normalizeResearchMode } from '../src/council/researchMode';
 import { getProviderFromModelId, isNonGeminiModelId } from '../src/council/modelCapabilities';
@@ -154,14 +159,81 @@ export const DEFAULT_MAX_HOT_SESSIONS = 16;
 let maxHotSessions = DEFAULT_MAX_HOT_SESSIONS;
 
 const sessionsMap = new Map<string, CouncilSession>();
-const sseHub = createSseSessionHub();
+const sseHub = createSseSessionHub({
+  onSeqAdvance: (councilId, seq) => {
+    try {
+      if (hasCouncilSessionInDb(councilId)) {
+        setSessionStreamSeqInDb(councilId, seq);
+      }
+    } catch {}
+  },
+});
 const activeTurnLocks = new Set<string>();
 const monitorTimers = new Map<string, NodeJS.Timeout>();
 const pendingWakeQueues = new Map<string, Set<string>>();
 const activeRunControllers = new Map<string, AbortController>();
+const activeRuns = new Map<string, { runId: string; controller: AbortController }>();
+const sessionTimers = new Map<string, Set<NodeJS.Timeout>>();
+const sessionLocks = new Map<string, Promise<unknown>>();
 const sessionAuxControllers = new Map<string, Set<AbortController>>();
 const sessionScopedDocIdsMap = new Map<string, string[]>();
 let pendingNextRunScopedDocIds: string[] | undefined;
+
+export function isActiveRun(councilId: string, runId: string): boolean {
+  const active = activeRuns.get(councilId);
+  return Boolean(active && active.runId === runId && !active.controller.signal.aborted);
+}
+
+export async function withSessionLock<T>(
+  councilId: string,
+  fn: () => Promise<T> | T,
+): Promise<T> {
+  const prev = sessionLocks.get(councilId) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(() => gate);
+  sessionLocks.set(councilId, tail);
+
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (sessionLocks.get(councilId) === tail) {
+      sessionLocks.delete(councilId);
+    }
+  }
+}
+
+function trackSessionTimer(councilId: string, timer: NodeJS.Timeout): NodeJS.Timeout {
+  let set = sessionTimers.get(councilId);
+  if (!set) {
+    set = new Set();
+    sessionTimers.set(councilId, set);
+  }
+  set.add(timer);
+  return timer;
+}
+
+function untrackSessionTimer(councilId: string, timer: NodeJS.Timeout): void {
+  const set = sessionTimers.get(councilId);
+  if (set) {
+    set.delete(timer);
+    if (set.size === 0) sessionTimers.delete(councilId);
+  }
+}
+
+function clearSessionTimers(councilId: string): void {
+  const set = sessionTimers.get(councilId);
+  if (!set) return;
+  for (const timer of Array.from(set)) {
+    clearTimeout(timer);
+  }
+  set.clear();
+  sessionTimers.delete(councilId);
+}
 
 function isActiveOrchestrationStage(stage: CouncilSession['orchestrationStage'] | undefined): boolean {
   return (
@@ -374,13 +446,26 @@ export function broadcastSession(session: CouncilSession, options?: { immediate?
   scheduleCouncilSessionSave(session, options);
 }
 
+export function getSessionStreamSeq(councilId: string): number {
+  const hubSeq = sseHub.getSeq(councilId);
+  let dbSeq = 0;
+  try {
+    if (hasCouncilSessionInDb(councilId)) {
+      dbSeq = getSessionStreamSeqFromDb(councilId);
+    }
+  } catch {}
+  return Math.max(hubSeq, dbSeq);
+}
+
 export function subscribeToCouncilStream(
   councilId: string,
   res: Response,
   options?: { legacy?: boolean; lastEventId?: number | string | null },
 ): () => void {
   const session = getCouncilSession(councilId);
-  return session ? sseHub.registerClient(session, res, options) : () => {};
+  if (!session) return () => {};
+  const initialSeq = getSessionStreamSeq(councilId);
+  return sseHub.registerClient(session, res, { ...options, initialSeq });
 }
 
 export function getCouncilSession(councilId: string): CouncilSession | null {
@@ -495,10 +580,16 @@ export function registerSessionAbortController(
 }
 
 function abortActiveRun(councilId: string): void {
+  clearSessionTimers(councilId);
+  const existingRun = activeRuns.get(councilId);
+  if (existingRun) {
+    activeRuns.delete(councilId);
+    existingRun.controller.abort();
+  }
   const existing = activeRunControllers.get(councilId);
   if (existing) {
-    existing.abort();
     activeRunControllers.delete(councilId);
+    existing.abort();
   }
   const auxSet = sessionAuxControllers.get(councilId);
   if (auxSet) {
@@ -509,14 +600,35 @@ function abortActiveRun(councilId: string): void {
   }
 }
 
+export function abortAllActiveRuns(): void {
+  const ids = new Set<string>([
+    ...activeRuns.keys(),
+    ...activeRunControllers.keys(),
+    ...sessionAuxControllers.keys(),
+    ...sessionTimers.keys(),
+    ...monitorTimers.keys(),
+  ]);
+  for (const id of ids) {
+    abortActiveRun(id);
+    stopMonitorTimer(id);
+  }
+}
+
 export function removeCouncilSession(councilId: string): boolean {
   abortActiveRun(councilId);
   stopMonitorTimer(councilId);
   pendingWakeQueues.delete(councilId);
   sessions.delete(councilId);
   sessionScopedDocIdsMap.delete(councilId);
+  sessionLocks.delete(councilId);
   try {
     deleteCouncilRevisions(councilId);
+  } catch {}
+  try {
+    getExtractionQueueStore().deleteJobsForCouncil(councilId);
+  } catch {}
+  try {
+    deleteDiscoveryRunsForCouncil(councilId);
   } catch {}
   clearSessionUsageCache(councilId);
   sseHub.closeCouncilClients(councilId);
@@ -1010,24 +1122,39 @@ function scheduleMemberWake(councilId: string, memberName: string): void {
     q.add(memberName);
     return;
   }
-  setTimeout(() => {
-    runMemberTurn(councilId, memberName).catch((err) => console.error(`Agent turn error [${councilId}/${memberName}]:`, err));
+  const timer = setTimeout(() => {
+    untrackSessionTimer(councilId, timer);
+    const { controller, release } = registerSessionAbortController(councilId);
+    runMemberTurn(councilId, memberName, controller.signal)
+      .catch((err) => console.error(`Agent turn error [${councilId}/${memberName}]:`, err))
+      .finally(release);
   }, 120);
+  timer.unref?.();
+  trackSessionTimer(councilId, timer);
 }
 
-export async function runMemberTurn(councilId: string, memberName: string): Promise<void> {
-  return runMemberTurnWithDeps(councilId, memberName, {
-    getSession: (id) => sessions.get(id),
-    broadcastSession,
-    getModelCatalog,
-    addPieceToCouncil,
-    killPiece,
-    switchPieceModel,
-    manageCouncilChannel,
-    scheduleMemberWake,
-    activeTurnLocks,
-    pendingWakeQueues,
-  });
+export async function runMemberTurn(
+  councilId: string,
+  memberName: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  return runMemberTurnWithDeps(
+    councilId,
+    memberName,
+    {
+      getSession: (id) => sessions.get(id),
+      broadcastSession,
+      getModelCatalog,
+      addPieceToCouncil,
+      killPiece,
+      switchPieceModel,
+      manageCouncilChannel,
+      scheduleMemberWake,
+      activeTurnLocks,
+      pendingWakeQueues,
+    },
+    { signal },
+  );
 }
 
 export function triggerManualMemberRun(councilId: string, memberName: string): void {
@@ -1099,46 +1226,72 @@ function launchPipelineAsync(
   isFollowUp: boolean,
   scopedDocIds?: string[],
   pipelineOptions?: ChatResearchPipelineOptions,
-): void {
+): string {
   abortActiveRun(session.id);
   const controller = new AbortController();
+  const runId = pipelineOptions?.runId || pipelineOptions?.resumeCheckpoint?.runId || uid('run');
+  activeRuns.set(session.id, { runId, controller });
   activeRunControllers.set(session.id, controller);
 
-  setTimeout(() => {
+  const timer = setTimeout(() => {
+    untrackSessionTimer(session.id, timer);
+    if (!isActiveRun(session.id, runId)) return;
     runWithModelPolicy(session.modelPolicy, () =>
       runWithTelemetryContext({ session, agentName: 'coordinator', stage: 'research' }, async () => {
-        await executeChatResearchPipeline(
-          session,
-          prompt,
-          assistantMsgId,
-          model,
-          thinkingLevel,
-          researchMode,
-          isFollowUp,
-          controller,
-          { broadcastSession, addPieceToCouncil, getScopedDocIds: (id) => sessionScopedDocIdsMap.get(id), activeRunControllers },
-          scopedDocIds,
-          pipelineOptions,
-        );
-        sanitizeSessionOutputs(session);
-        const msg = session.chat.find((m) => m.id === assistantMsgId) as ChatMessageWithRoutingMeta | undefined;
-        if (msg && !msg.routingMeta) {
-          const subAgentsUsed = Math.max(
-            pipelineOptions?.subAgentCount ?? 0,
-            session.members.filter((m) => m.state !== 'killed' && !isSystemObserver(m.name) && m.role !== 'coordinator').length,
+        try {
+          await executeChatResearchPipeline(
+            session,
+            prompt,
+            assistantMsgId,
+            model,
+            thinkingLevel,
+            researchMode,
+            isFollowUp,
+            controller,
+            {
+              broadcastSession,
+              addPieceToCouncil,
+              getScopedDocIds: (id) => sessionScopedDocIdsMap.get(id),
+              activeRunControllers,
+              isActiveRun,
+              emitTokenDelta: (ev) => {
+                sseHub.emitTokenDelta(ev);
+              },
+            },
+            scopedDocIds,
+            { ...pipelineOptions, runId },
           );
-          const partsCompleted = Math.max(1, msg.researchStats?.chaptersDrafted ?? session.sections.length ?? 1);
-          attachRoutingMeta(msg, {
-            intent: pipelineOptions?.targetedResearchMode ? 'targeted_research_append' : 'full_deep_research',
-            updatedReport: msg.stage === 'error' ? false : Boolean(msg.reportUpdated || session.report.markdown.trim().length > 0),
-            subAgentsUsed,
-            partsCompleted: msg.stage === 'done' ? partsCompleted : 0,
-          });
-          broadcastSession(session, { immediate: true });
+          if (!isActiveRun(session.id, runId)) return;
+          sanitizeSessionOutputs(session);
+          const msg = session.chat.find((m) => m.id === assistantMsgId) as ChatMessageWithRoutingMeta | undefined;
+          if (msg && !msg.routingMeta) {
+            const subAgentsUsed = Math.max(
+              pipelineOptions?.subAgentCount ?? 0,
+              session.members.filter((m) => m.state !== 'killed' && !isSystemObserver(m.name) && m.role !== 'coordinator').length,
+            );
+            const partsCompleted = Math.max(1, msg.researchStats?.chaptersDrafted ?? session.sections.length ?? 1);
+            attachRoutingMeta(msg, {
+              intent: pipelineOptions?.targetedResearchMode ? 'targeted_research_append' : 'full_deep_research',
+              updatedReport: msg.stage === 'error' ? false : Boolean(msg.reportUpdated || session.report.markdown.trim().length > 0),
+              subAgentsUsed,
+              partsCompleted: msg.stage === 'done' ? partsCompleted : 0,
+            });
+            broadcastSession(session, { immediate: true });
+          }
+        } finally {
+          if (activeRuns.get(session.id)?.runId === runId) {
+            activeRuns.delete(session.id);
+          }
+          if (activeRunControllers.get(session.id) === controller) {
+            activeRunControllers.delete(session.id);
+          }
         }
       }),
     ).catch((err) => console.error('Chat research pipeline error:', err));
   }, 40);
+  timer.unref?.();
+  trackSessionTimer(session.id, timer);
+  return runId;
 }
 
 const INTENT_HANDLERS = {
@@ -1155,13 +1308,26 @@ function launchChatIntentAsync(
   thinkingLevel: ThinkingLevelOption,
   classification: ClassifiedChatIntent,
   depsOverride?: ReportUpdateDeps,
-): void {
+): string {
   abortActiveRun(session.id);
   const controller = new AbortController();
+  const runId = depsOverride?.runId || uid('run');
+  activeRuns.set(session.id, { runId, controller });
   activeRunControllers.set(session.id, controller);
-  const deps: ReportUpdateDeps = { broadcastSession, getModelCatalog, ...depsOverride };
+  const deps: ReportUpdateDeps = {
+    broadcastSession,
+    getModelCatalog,
+    runId,
+    isActiveRun: () => isActiveRun(session.id, runId),
+    emitTokenDelta: (ev) => {
+      sseHub.emitTokenDelta(ev);
+    },
+    ...depsOverride,
+  };
 
-  setTimeout(() => {
+  const timer = setTimeout(() => {
+    untrackSessionTimer(session.id, timer);
+    if (!isActiveRun(session.id, runId)) return;
     runWithModelPolicy(session.modelPolicy, () =>
       runWithTelemetryContext({ session, agentName: 'coordinator', stage: classification.intent }, async () => {
         try {
@@ -1170,11 +1336,109 @@ function launchChatIntentAsync(
             await handler({ session, prompt, assistantMsgId, model, thinkingLevel, classification, signal: controller.signal, deps });
           }
         } finally {
+          if (activeRuns.get(session.id)?.runId === runId) activeRuns.delete(session.id);
           if (activeRunControllers.get(session.id) === controller) activeRunControllers.delete(session.id);
         }
       }),
     ).catch((err) => console.error('Chat intent handler error:', err));
   }, 20);
+  timer.unref?.();
+  trackSessionTimer(session.id, timer);
+  return runId;
+}
+
+export function resumeInterruptedRun(
+  councilId: string,
+  runId: string,
+): { runId: string; session: CouncilSession } {
+  const session = getCouncilSession(councilId);
+  if (!session) {
+    throw new Error('Council session not found.');
+  }
+  const checkpoint = getRunCheckpoint(runId);
+  if (!checkpoint || checkpoint.councilId !== councilId) {
+    throw new Error(`Run checkpoint "${runId}" not found for council "${councilId}".`);
+  }
+  if (checkpoint.status === 'completed') {
+    throw new Error(`Run "${runId}" is already completed.`);
+  }
+  if (checkpoint.status === 'running' && isActiveRun(councilId, runId)) {
+    throw new Error(`Run "${runId}" is currently running.`);
+  }
+
+  const cpData = checkpoint.checkpoint ?? {};
+  const prompt = typeof cpData.userPrompt === 'string' && cpData.userPrompt.trim()
+    ? cpData.userPrompt
+    : session.researchBrief;
+  const model = resolveCatalogModel(
+    typeof cpData.model === 'string' ? cpData.model : checkpoint.model,
+    session.defaultModel,
+  );
+  const thinkingLevel = normalizeThinkingLevel(
+    model,
+    typeof cpData.thinkingLevel === 'string'
+      ? (cpData.thinkingLevel as ThinkingLevelOption)
+      : session.defaultThinkingLevel,
+  );
+  const researchMode = normalizeResearchMode(
+    typeof cpData.researchMode === 'string'
+      ? (cpData.researchMode as ResearchMode)
+      : session.researchMode,
+  );
+  const isFollowUp = Boolean(cpData.isFollowUp);
+  const targetedResearchMode = Boolean(cpData.targetedResearchMode);
+
+  let assistantMsgId = checkpoint.assistantMsgId || '';
+  const existingMsg = assistantMsgId ? session.chat.find((m) => m.id === assistantMsgId) : undefined;
+  if (existingMsg) {
+    existingMsg.stage = 'planning';
+    existingMsg.status = 'streaming';
+    existingMsg.runId = runId;
+    existingMsg.updatedAt = nowIso();
+    existingMsg.errorMessage = undefined;
+  } else {
+    const newAssistant: ChatMessage = {
+      id: uid('chat'),
+      role: 'assistant',
+      text: `Resuming interrupted run from stage "${checkpoint.currentStage}"...`,
+      timestamp: nowIso(),
+      startedAt: nowIso(),
+      updatedAt: nowIso(),
+      branchId: checkpoint.branchId || session.activeBranchId || 'main',
+      status: 'streaming',
+      model,
+      thinkingLevel,
+      researchMode,
+      stage: 'planning',
+      runId,
+    };
+    session.chat.push(newAssistant);
+    assistantMsgId = newAssistant.id;
+  }
+
+  session.status = 'active';
+  session.orchestrationStage = 'planning';
+  session.updatedAt = nowIso();
+  rebuildNarratorView(session);
+  broadcastSession(session, { immediate: true });
+
+  const scopedDocIds = sessionScopedDocIdsMap.get(session.id);
+  launchPipelineAsync(
+    session,
+    prompt,
+    assistantMsgId,
+    model,
+    thinkingLevel,
+    researchMode,
+    isFollowUp,
+    scopedDocIds,
+    {
+      runId,
+      targetedResearchMode,
+      resumeCheckpoint: checkpoint,
+    },
+  );
+  return { runId, session };
 }
 
 function getInitialStatusTextForIntent(
@@ -1384,10 +1648,13 @@ export function stopChatResearch(session: CouncilSession): CouncilSession {
   for (const m of session.members) if (m.state === 'working') m.state = 'waiting';
   const lastAssistant = [...session.chat].reverse().find((m) => m.role === 'assistant');
   if (lastAssistant && (lastAssistant.stage === 'planning' || lastAssistant.stage === 'researching' || lastAssistant.stage === 'synthesizing' || lastAssistant.stage === 'auditing')) {
+    const hasPartial = Boolean(lastAssistant.partialText && lastAssistant.partialText.trim().length > 0);
     lastAssistant.stage = 'stopped';
-    lastAssistant.status = 'stopped';
+    lastAssistant.status = hasPartial ? 'partial' : 'stopped';
     lastAssistant.updatedAt = nowIso();
-    lastAssistant.text = 'Research run stopped. You can edit your message above and resend, or click Retry to resume.';
+    if (!hasPartial) {
+      lastAssistant.text = 'Research run stopped. You can edit your message above and resend, or click Retry to resume.';
+    }
   }
   session.orchestrationStage = 'stopped';
   session.updatedAt = nowIso();
@@ -1545,22 +1812,78 @@ export function retryChatMessage(
   });
 }
 
-export const wakeAllCouncilPieces = (session: CouncilSession, directive?: string) =>
-  wakeAllCouncilPiecesImpl(session, { broadcastSession, triggerManualMemberRun }, directive);
+export const wakeAllCouncilPieces = async (
+  session: CouncilSession,
+  directive?: string,
+  externalSignal?: AbortSignal,
+) => {
+  const { controller, release } = registerSessionAbortController(session.id, externalSignal);
+  try {
+    return await wakeAllCouncilPiecesImpl(
+      session,
+      { broadcastSession, triggerManualMemberRun },
+      directive,
+      controller.signal,
+    );
+  } finally {
+    release();
+  }
+};
 
-export const runManualCitationAuditPass = (session: CouncilSession) =>
-  runManualCitationAuditPassImpl(session, { broadcastSession, addPieceToCouncil });
+export const runManualCitationAuditPass = async (
+  session: CouncilSession,
+  externalSignal?: AbortSignal,
+) => {
+  const { controller, release } = registerSessionAbortController(session.id, externalSignal);
+  try {
+    return await runManualCitationAuditPassImpl(
+      session,
+      { broadcastSession, addPieceToCouncil },
+      controller.signal,
+    );
+  } finally {
+    release();
+  }
+};
 
 export const reallocateCouncilSubAgentModels = (session: CouncilSession, preferredModel?: string) =>
   reallocateCouncilSubAgentModelsImpl(session, broadcastSession, preferredModel);
 
-export const runSessionMatrixExtraction = (
+export const runSessionMatrixExtraction = async (
   session: CouncilSession,
   customColumns?: Array<{ id?: string; label: string; description?: string; isCustom?: boolean }>,
-) => runSessionMatrixExtractionImpl(session, broadcastSession, customColumns);
+  externalSignal?: AbortSignal,
+) => {
+  const { controller, release } = registerSessionAbortController(session.id, externalSignal);
+  try {
+    return await runSessionMatrixExtractionImpl(
+      session,
+      broadcastSession,
+      customColumns,
+      controller.signal,
+    );
+  } finally {
+    release();
+  }
+};
 
-export const addSessionMatrixCustomColumn = (session: CouncilSession, column: { label: string; description?: string }) =>
-  addSessionMatrixCustomColumnImpl(session, broadcastSession, column);
+export const addSessionMatrixCustomColumn = async (
+  session: CouncilSession,
+  column: { label: string; description?: string },
+  externalSignal?: AbortSignal,
+) => {
+  const { controller, release } = registerSessionAbortController(session.id, externalSignal);
+  try {
+    return await addSessionMatrixCustomColumnImpl(
+      session,
+      broadcastSession,
+      column,
+      controller.signal,
+    );
+  } finally {
+    release();
+  }
+};
 
 export const runSessionStormRoundtable = async (
   session: CouncilSession,
@@ -1591,13 +1914,41 @@ export function persistAndBroadcastSession(session: CouncilSession, immediate = 
   return session;
 }
 
-export const enrichSessionEpistemicMetadata = (
+export const enrichSessionEpistemicMetadata = async (
   session: CouncilSession,
   options?: { checkRetractions?: boolean; classifyStance?: boolean },
-) => enrichSessionEpistemicMetadataImpl(session, broadcastSession, options);
+  externalSignal?: AbortSignal,
+) => {
+  const { controller, release } = registerSessionAbortController(session.id, externalSignal);
+  try {
+    return await enrichSessionEpistemicMetadataImpl(
+      session,
+      broadcastSession,
+      options,
+      controller.signal,
+    );
+  } finally {
+    release();
+  }
+};
 
-export const runSessionFullNliAudit = (session: CouncilSession, modelOverride?: string) =>
-  runSessionFullNliAuditImpl(session, broadcastSession, modelOverride);
+export const runSessionFullNliAudit = async (
+  session: CouncilSession,
+  modelOverride?: string,
+  externalSignal?: AbortSignal,
+) => {
+  const { controller, release } = registerSessionAbortController(session.id, externalSignal);
+  try {
+    return await runSessionFullNliAuditImpl(
+      session,
+      broadcastSession,
+      modelOverride,
+      controller.signal,
+    );
+  } finally {
+    release();
+  }
+};
 
 setTelemetryBroadcastCallback((session) => broadcastSession(session));
 setBoardRuntimeCallbacks({ broadcastSession, ensureMonitorTimer, stopMonitorTimer, scheduleMemberWake });

@@ -32,7 +32,17 @@ export interface SessionDeltaPacket {
   op: DeltaOp | null;
 }
 
-export type SessionStreamPacket = SessionSnapshotPacket | SessionDeltaPacket;
+export interface ChatTokenDeltaPacket {
+  kind: 'chat_token_delta';
+  councilId: string;
+  messageId: string;
+  runId: string;
+  offset: number;
+  delta: string;
+  seq: number;
+}
+
+export type SessionStreamPacket = SessionSnapshotPacket | SessionDeltaPacket | ChatTokenDeltaPacket;
 
 const KEY_CANDIDATES = ['id', 'name', 'slug', 'evidenceId', 'seq'] as const;
 

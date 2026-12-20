@@ -1,10 +1,14 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
-import zlib from 'node:zlib';
 import express from 'express';
-import multer from 'multer';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
+import { createAsyncCompressionMiddleware } from './server/httpCompression';
+import {
+  cleanupUploadedFiles,
+  createDiskUploadMiddleware,
+  readMulterFileBuffer,
+} from './server/uploadTemp';
 import type {
   MemberRole,
   ProviderRoutingMode,
@@ -26,6 +30,7 @@ import {
   searchVaultChunks,
 } from './server/ragVault';
 import {
+  abortAllActiveRuns,
   addPieceToCouncil,
   addSessionMatrixCustomColumn,
   continueChatResearch,
@@ -34,6 +39,7 @@ import {
   exportSessionScholarly,
   getAllCouncilSummaries,
   getCouncilSession,
+  getSessionStreamSeq,
   initCouncilEngine,
   killPiece,
   manageCouncilChannel,
@@ -58,6 +64,7 @@ import {
   updateReportMarkdown,
   updateSessionModelSettings,
   wakeAllCouncilPieces,
+  withSessionLock,
 } from './server/councilEngine';
 import {
   executeResearchSearch,
@@ -104,6 +111,7 @@ import {
   oaTextCache,
 } from './server/fastCache';
 import {
+  flushCostLedgerAsync,
   getLoadedSessionCacheSavingsSnapshot,
   getSessionUsageSummary,
 } from './server/costLedger';
@@ -114,6 +122,7 @@ import { createWordAddinRouter } from './server/routes/wordAddinRoutes';
 import { closeLibraryDb, migrateAllLegacyVaultsOnStartup } from './server/libraryDb';
 import { closeRevisionsDb } from './server/revisionsDb';
 import { closeExtractionQueueStore } from './server/extractionQueue';
+import { closeDiscoveryAuditDb } from './server/discoveryAuditLog';
 import { closeChatsDb } from './server/chatsDb';
 import {
   disableAirGapMode,
@@ -140,6 +149,32 @@ function timingSafeTokenMatch(provided: string, expected: string): boolean {
 }
 const faviconCache = new Map<string, { buf: Buffer; contentType: string; fetchedAt: number }>();
 const mediaCache = new Map<string, { buf: Buffer; contentType: string; fetchedAt: number }>();
+const MAX_MEDIA_CACHE_ENTRIES = 24;
+const MAX_MEDIA_CACHE_BYTES = 48 * 1024 * 1024;
+let mediaCacheTotalBytes = 0;
+
+function setBoundedMediaCache(key: string, entry: { buf: Buffer; contentType: string; fetchedAt: number }): void {
+  const prev = mediaCache.get(key);
+  if (prev) {
+    mediaCacheTotalBytes = Math.max(0, mediaCacheTotalBytes - prev.buf.byteLength);
+    mediaCache.delete(key);
+  }
+  if (entry.buf.byteLength > MAX_MEDIA_CACHE_BYTES) return;
+  while (
+    mediaCache.size > 0 &&
+    (mediaCache.size >= MAX_MEDIA_CACHE_ENTRIES ||
+      mediaCacheTotalBytes + entry.buf.byteLength > MAX_MEDIA_CACHE_BYTES)
+  ) {
+    const oldestKey = mediaCache.keys().next().value;
+    if (!oldestKey) break;
+    const oldest = mediaCache.get(oldestKey);
+    if (oldest) mediaCacheTotalBytes = Math.max(0, mediaCacheTotalBytes - oldest.buf.byteLength);
+    mediaCache.delete(oldestKey);
+  }
+  mediaCache.set(key, entry);
+  mediaCacheTotalBytes += entry.buf.byteLength;
+}
+
 const ALLOWED_MEDIA_MIME = new Set([
   'image/png',
   'image/jpeg',
@@ -149,111 +184,10 @@ const ALLOWED_MEDIA_MIME = new Set([
   'image/avif',
 ]);
 
-const COMPRESSIBLE_MIME_RE =
-  /^(?:text\/|application\/(?:json|javascript|xml|xhtml\+xml|x-javascript|wasm)|image\/svg\+xml)/i;
-const MIN_COMPRESS_BYTES = 1024;
-
-function createCompressionMiddleware(): express.RequestHandler {
-  return (req, res, next) => {
-    if (req.method === 'HEAD' || req.path.endsWith('/stream')) {
-      next();
-      return;
-    }
-    const acceptEncoding = String(req.headers['accept-encoding'] ?? '');
-    const encoding: 'br' | 'gzip' | null = /\bbr\b/i.test(acceptEncoding)
-      ? 'br'
-      : /\bgzip\b/i.test(acceptEncoding)
-        ? 'gzip'
-        : null;
-    if (!encoding) {
-      next();
-      return;
-    }
-
-    const origWrite = res.write.bind(res);
-    const origEnd = res.end.bind(res);
-    const origFlushHeaders = res.flushHeaders?.bind(res);
-    const chunks: Buffer[] = [];
-    let bypassed = false;
-
-    const shouldBypass = (): boolean => {
-      if (bypassed) return true;
-      if (res.statusCode === 204 || res.statusCode === 304) return true;
-      if (res.getHeader('content-encoding')) return true;
-      const ct = String(res.getHeader('content-type') ?? '').toLowerCase();
-      if (ct.includes('text/event-stream')) return true;
-      if (ct && !COMPRESSIBLE_MIME_RE.test(ct.split(';')[0].trim())) return true;
-      return false;
-    };
-
-    const flushBypassed = () => {
-      if (bypassed) return;
-      bypassed = true;
-      for (const c of chunks) {
-        origWrite(c);
-      }
-      chunks.length = 0;
-    };
-
-    if (origFlushHeaders) {
-      res.flushHeaders = () => {
-        flushBypassed();
-        return origFlushHeaders();
-      };
-    }
-
-    res.write = ((chunk: unknown, enc?: BufferEncoding, cb?: (err?: Error | null) => void) => {
-      if (bypassed || shouldBypass()) {
-        flushBypassed();
-        return origWrite(chunk as never, enc as never, cb as never);
-      }
-      if (chunk !== undefined && chunk !== null) {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), typeof enc === 'string' ? enc : 'utf8'));
-      }
-      if (typeof enc === 'function') (enc as () => void)();
-      else if (typeof cb === 'function') cb(null);
-      return true;
-    }) as typeof res.write;
-
-    res.end = ((chunk?: unknown, enc?: BufferEncoding, cb?: () => void) => {
-      if (bypassed || shouldBypass()) {
-        flushBypassed();
-        return origEnd(chunk as never, enc as never, cb as never);
-      }
-      if (chunk !== undefined && chunk !== null && typeof chunk !== 'function') {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), typeof enc === 'string' ? enc : 'utf8'));
-      }
-      const callback = typeof chunk === 'function' ? (chunk as () => void) : typeof enc === 'function' ? (enc as () => void) : cb;
-      const body = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
-      chunks.length = 0;
-
-      const ct = String(res.getHeader('content-type') ?? '').toLowerCase();
-      const canCompress =
-        body.length >= MIN_COMPRESS_BYTES &&
-        !res.getHeader('content-encoding') &&
-        !ct.includes('text/event-stream') &&
-        (!ct || COMPRESSIBLE_MIME_RE.test(ct.split(';')[0].trim()));
-
-      if (!canCompress) {
-        return origEnd(body, callback);
-      }
-
-      try {
-        const compressed =
-          encoding === 'br'
-            ? zlib.brotliCompressSync(body, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
-            : zlib.gzipSync(body, { level: 6 });
-        res.setHeader('Content-Encoding', encoding);
-        res.vary('Accept-Encoding');
-        res.setHeader('Content-Length', String(compressed.length));
-        return origEnd(compressed, callback);
-      } catch {
-        return origEnd(body, callback);
-      }
-    }) as typeof res.end;
-
-    next();
-  };
+function setStreamSeqHeader(res: express.Response, councilId: string): number {
+  const seq = getSessionStreamSeq(councilId);
+  res.setHeader('X-Council-Stream-Seq', String(seq));
+  return seq;
 }
 
 async function startServer() {
@@ -290,8 +224,8 @@ async function startServer() {
   const enforceApiAuth = isExposedHost || Boolean(configuredToken);
   const activeApiToken = configuredToken || (isExposedHost ? crypto.randomBytes(32).toString('hex') : '');
 
-  app.use(createCompressionMiddleware());
-  // Mount Web Clipper router BEFORE global 2mb JSON limit & Bearer auth (handles its own 12mb limit, CORS preflight & X-Council-Token)
+  app.use(createAsyncCompressionMiddleware());
+  // Mount Web Clipper router BEFORE global 2mb JSON limit & Bearer auth (clipperRoutes.ts mounts its own 40mb JSON limit, CORS preflight & X-Council-Token; A-09)
   app.use(createClipperRouter({ apiToken: activeApiToken || undefined }));
   app.use(express.json({ limit: '2mb' }));
 
@@ -490,11 +424,7 @@ async function startServer() {
         return;
       }
 
-      if (mediaCache.size > 60) {
-        const firstKey = mediaCache.keys().next().value;
-        if (firstKey) mediaCache.delete(firstKey);
-      }
-      mediaCache.set(rawUrl, { buf, contentType: verifiedMime, fetchedAt: Date.now() });
+      setBoundedMediaCache(rawUrl, { buf, contentType: verifiedMime, fetchedAt: Date.now() });
       res.setHeader('Content-Type', verifiedMime);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'public, max-age=3600');
@@ -897,7 +827,8 @@ async function startServer() {
       res.status(404).json({ error: 'Council session not found.' });
       return;
     }
-    res.json(session);
+    const streamSeq = setStreamSeqHeader(res, session.id);
+    res.json({ ...session, streamSeq });
   });
 
   app.delete('/api/councils/:id', (req, res) => {
@@ -934,7 +865,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/councils/:id/messages', (req, res) => {
+  app.post('/api/councils/:id/messages', async (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
       res.status(404).json({ error: 'Council session not found.' });
@@ -944,14 +875,17 @@ async function startServer() {
       const text = String(req.body?.text ?? '').trim();
       const channel = req.body?.channel ? String(req.body.channel) : undefined;
       const asAuthor = req.body?.asAuthor ? String(req.body.asAuthor) : 'coordinator';
-      const msg = postUserBoardMessage(session, { text, channel, asAuthor });
+      const msg = await withSessionLock(session.id, () =>
+        postUserBoardMessage(session, { text, channel, asAuthor }),
+      );
+      setStreamSeqHeader(res, session.id);
       res.status(201).json(msg);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to post message.' });
     }
   });
 
-  app.post('/api/councils/:id/feedback', (req, res) => {
+  app.post('/api/councils/:id/feedback', async (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
       res.status(404).json({ error: 'Council session not found.' });
@@ -960,53 +894,60 @@ async function startServer() {
     try {
       const feedback = String(req.body?.feedback ?? '').trim();
       const isDefault = Boolean(req.body?.isDefault);
-      const msg = relayOverviewFeedback(session, feedback, isDefault);
-      res.status(201).json({ message: msg, view: session.view, prefs: session.prefs });
+      const msg = await withSessionLock(session.id, () =>
+        relayOverviewFeedback(session, feedback, isDefault),
+      );
+      const streamSeq = setStreamSeqHeader(res, session.id);
+      res.status(201).json({ message: msg, view: session.view, prefs: session.prefs, streamSeq });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Feedback relay failed.' });
     }
   });
 
-  app.post('/api/councils/:id/pieces', (req, res) => {
+  app.post('/api/councils/:id/pieces', async (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
       res.status(404).json({ error: 'Council session not found.' });
       return;
     }
     try {
-      const created = addPieceToCouncil(session, {
-        name: String(req.body?.name ?? ''),
-        role: String(req.body?.role ?? 'scout') as MemberRole,
-        title: req.body?.title ? String(req.body.title) : undefined,
-        brief: String(req.body?.brief ?? ''),
-        model: req.body?.model ? String(req.body.model) : undefined,
-        channels: Array.isArray(req.body?.channels) ? req.body.channels.map(String) : undefined,
-        ownedSections: Array.isArray(req.body?.ownedSections) ? req.body.ownedSections.map(String) : undefined,
-        fork: req.body?.fork ? String(req.body.fork) : undefined,
-        n: req.body?.n ? Number(req.body.n) : undefined,
-        tasks: Array.isArray(req.body?.tasks) ? req.body.tasks.map(String) : undefined,
-      });
-      res.status(201).json({ pieces: created });
+      const created = await withSessionLock(session.id, () =>
+        addPieceToCouncil(session, {
+          name: String(req.body?.name ?? ''),
+          role: String(req.body?.role ?? 'scout') as MemberRole,
+          title: req.body?.title ? String(req.body.title) : undefined,
+          brief: String(req.body?.brief ?? ''),
+          model: req.body?.model ? String(req.body.model) : undefined,
+          channels: Array.isArray(req.body?.channels) ? req.body.channels.map(String) : undefined,
+          ownedSections: Array.isArray(req.body?.ownedSections) ? req.body.ownedSections.map(String) : undefined,
+          fork: req.body?.fork ? String(req.body.fork) : undefined,
+          n: req.body?.n ? Number(req.body.n) : undefined,
+          tasks: Array.isArray(req.body?.tasks) ? req.body.tasks.map(String) : undefined,
+        }),
+      );
+      const streamSeq = setStreamSeqHeader(res, session.id);
+      res.status(201).json({ pieces: created, streamSeq });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to spawn piece.' });
     }
   });
 
-  app.post('/api/councils/:id/pieces/:name/kill', (req, res) => {
+  app.post('/api/councils/:id/pieces/:name/kill', async (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
       res.status(404).json({ error: 'Council session not found.' });
       return;
     }
     try {
-      const killed = killPiece(session, req.params.name);
-      res.json({ killed });
+      const killed = await withSessionLock(session.id, () => killPiece(session, req.params.name));
+      const streamSeq = setStreamSeqHeader(res, session.id);
+      res.json({ killed, streamSeq });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to kill piece.' });
     }
   });
 
-  app.post('/api/councils/:id/pieces/:name/model', (req, res) => {
+  app.post('/api/councils/:id/pieces/:name/model', async (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
       res.status(404).json({ error: 'Council session not found.' });
@@ -1014,8 +955,11 @@ async function startServer() {
     }
     try {
       const model = String(req.body?.model ?? '');
-      const updated = switchPieceModel(session, req.params.name, model);
-      res.json({ piece: updated });
+      const updated = await withSessionLock(session.id, () =>
+        switchPieceModel(session, req.params.name, model),
+      );
+      const streamSeq = setStreamSeqHeader(res, session.id);
+      res.json({ piece: updated, streamSeq });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to switch model.' });
     }
@@ -1031,20 +975,23 @@ async function startServer() {
     res.json({ ok: true, triggered: req.params.name });
   });
 
-  app.post('/api/councils/:id/channels', (req, res) => {
+  app.post('/api/councils/:id/channels', async (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
       res.status(404).json({ error: 'Council session not found.' });
       return;
     }
     try {
-      const result = manageCouncilChannel(session, {
-        op: String(req.body?.op ?? 'create') as 'create' | 'list' | 'subscribe' | 'unsubscribe' | 'archive',
-        channel: req.body?.channel ? String(req.body.channel) : undefined,
-        topic: req.body?.topic ? String(req.body.topic) : undefined,
-        name: req.body?.name ? String(req.body.name) : undefined,
-      });
-      res.json({ ok: true, result });
+      const result = await withSessionLock(session.id, () =>
+        manageCouncilChannel(session, {
+          op: String(req.body?.op ?? 'create') as 'create' | 'list' | 'subscribe' | 'unsubscribe' | 'archive',
+          channel: req.body?.channel ? String(req.body.channel) : undefined,
+          topic: req.body?.topic ? String(req.body.topic) : undefined,
+          name: req.body?.name ? String(req.body.name) : undefined,
+        }),
+      );
+      const streamSeq = setStreamSeqHeader(res, session.id);
+      res.json({ ok: true, result, streamSeq });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Channel update failed.' });
     }
@@ -1060,7 +1007,7 @@ async function startServer() {
     res.json(result);
   });
 
-  app.put('/api/councils/:id/provider-policy', (req, res) => {
+  app.put('/api/councils/:id/provider-policy', async (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
       res.status(404).json({ error: 'Council session not found.' });
@@ -1071,11 +1018,14 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid provider routing policy.' });
       return;
     }
-    const updated = updateCouncilProviderPolicy(session, policy);
-    res.json({ providerPolicy: updated.providerPolicy });
+    const updated = await withSessionLock(session.id, () =>
+      updateCouncilProviderPolicy(session, policy),
+    );
+    const streamSeq = setStreamSeqHeader(res, session.id);
+    res.json({ providerPolicy: updated.providerPolicy, streamSeq });
   });
 
-  app.post('/api/councils/:id/chat', (req, res) => {
+  app.post('/api/councils/:id/chat', async (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
       res.status(404).json({ error: 'Council session not found.' });
@@ -1107,37 +1057,41 @@ async function startServer() {
         typeof req.body?.pinnedModel === 'string' && req.body.pinnedModel.trim()
           ? req.body.pinnedModel.trim()
           : undefined;
-      if (req.body?.scopedDocIds !== undefined) {
-        setSessionScopedDocIds(session.id, scopedDocIds);
-      }
-      const updated = continueChatResearch(session, {
-        prompt,
-        model,
-        thinkingLevel,
-        providerMode,
-        researchMode,
-        scopedDocIds,
-        chatMode,
-        subAgentCount,
-        pinnedModel,
+      const updated = await withSessionLock(session.id, () => {
+        if (req.body?.scopedDocIds !== undefined) {
+          setSessionScopedDocIds(session.id, scopedDocIds);
+        }
+        return continueChatResearch(session, {
+          prompt,
+          model,
+          thinkingLevel,
+          providerMode,
+          researchMode,
+          scopedDocIds,
+          chatMode,
+          subAgentCount,
+          pinnedModel,
+        });
       });
-      res.json(updated);
+      const streamSeq = setStreamSeqHeader(res, session.id);
+      res.json({ ...updated, streamSeq });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Chat follow-up failed.' });
     }
   });
 
-  app.post('/api/councils/:id/stop', (req, res) => {
+  app.post('/api/councils/:id/stop', async (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
       res.status(404).json({ error: 'Council session not found.' });
       return;
     }
-    const updated = stopChatResearch(session);
-    res.json(updated);
+    const updated = await withSessionLock(session.id, () => stopChatResearch(session));
+    const streamSeq = setStreamSeqHeader(res, session.id);
+    res.json({ ...updated, streamSeq });
   });
 
-  app.post('/api/councils/:id/chat/:messageId/edit', (req, res) => {
+  app.post('/api/councils/:id/chat/:messageId/edit', async (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
       res.status(404).json({ error: 'Council session not found.' });
@@ -1158,21 +1112,24 @@ async function startServer() {
       const chatMode = req.body?.chatMode
         ? (String(req.body.chatMode).toLowerCase() as 'auto' | 'chat' | 'edit_report' | 'research')
         : undefined;
-      const updated = editChatMessageAndResend(session, req.params.messageId, {
-        prompt,
-        model,
-        thinkingLevel,
-        providerMode,
-        researchMode,
-        chatMode,
-      });
-      res.json(updated);
+      const updated = await withSessionLock(session.id, () =>
+        editChatMessageAndResend(session, req.params.messageId, {
+          prompt,
+          model,
+          thinkingLevel,
+          providerMode,
+          researchMode,
+          chatMode,
+        }),
+      );
+      const streamSeq = setStreamSeqHeader(res, session.id);
+      res.json({ ...updated, streamSeq });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to edit message.' });
     }
   });
 
-  app.post('/api/councils/:id/chat/:messageId/retry', (req, res) => {
+  app.post('/api/councils/:id/chat/:messageId/retry', async (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
       res.status(404).json({ error: 'Council session not found.' });
@@ -1192,20 +1149,23 @@ async function startServer() {
       const chatMode = req.body?.chatMode
         ? (String(req.body.chatMode).toLowerCase() as 'auto' | 'chat' | 'edit_report' | 'research')
         : undefined;
-      const updated = retryChatMessage(session, req.params.messageId, {
-        model,
-        thinkingLevel,
-        providerMode,
-        researchMode,
-        chatMode,
-      });
-      res.json(updated);
+      const updated = await withSessionLock(session.id, () =>
+        retryChatMessage(session, req.params.messageId, {
+          model,
+          thinkingLevel,
+          providerMode,
+          researchMode,
+          chatMode,
+        }),
+      );
+      const streamSeq = setStreamSeqHeader(res, session.id);
+      res.json({ ...updated, streamSeq });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to retry message.' });
     }
   });
 
-  app.put('/api/councils/:id/report', (req, res) => {
+  app.put('/api/councils/:id/report', async (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
       res.status(404).json({ error: 'Council session not found.' });
@@ -1216,11 +1176,14 @@ async function startServer() {
       return;
     }
     const title = typeof req.body?.title === 'string' ? req.body.title : undefined;
-    const updated = updateReportMarkdown(session, req.body.markdown, title);
-    res.json({ report: updated.report, title: updated.title });
+    const updated = await withSessionLock(session.id, () =>
+      updateReportMarkdown(session, req.body.markdown, title),
+    );
+    const streamSeq = setStreamSeqHeader(res, session.id);
+    res.json({ report: updated.report, title: updated.title, streamSeq });
   });
 
-  app.put('/api/councils/:id/settings', (req, res) => {
+  app.put('/api/councils/:id/settings', async (req, res) => {
     const session = getCouncilSession(req.params.id);
     if (!session) {
       res.status(404).json({ error: 'Council session not found.' });
@@ -1230,10 +1193,14 @@ async function startServer() {
     const thinkingLevel = req.body?.thinkingLevel
       ? (String(req.body.thinkingLevel).toUpperCase() as ThinkingLevelOption)
       : undefined;
-    const updated = updateSessionModelSettings(session, model, thinkingLevel);
+    const updated = await withSessionLock(session.id, () =>
+      updateSessionModelSettings(session, model, thinkingLevel),
+    );
+    const streamSeq = setStreamSeqHeader(res, session.id);
     res.json({
       defaultModel: updated.defaultModel,
       defaultThinkingLevel: updated.defaultThinkingLevel,
+      streamSeq,
     });
   });
 
@@ -1269,14 +1236,29 @@ async function startServer() {
       res.status(400).json({ error: 'No indexed evidence sources available to extract yet.' });
       return;
     }
+    const reqAbort = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) reqAbort.abort();
+    };
+    res.on('close', onClose);
     try {
       const customColumns = Array.isArray(req.body?.columns) ? req.body.columns : undefined;
-      const result = await runSessionMatrixExtraction(session, customColumns);
-      res.json(result);
+      const result = await withSessionLock(session.id, () =>
+        runSessionMatrixExtraction(session, customColumns, reqAbort.signal),
+      );
+      if (!res.writableEnded) {
+        const streamSeq = setStreamSeqHeader(res, session.id);
+        res.json({ ...result, streamSeq });
+      }
     } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Unable to extract evidence matrix.',
-      });
+      if (!res.writableEnded) {
+        const isAbort = reqAbort.signal.aborted || (err instanceof Error && err.name === 'AbortError');
+        res.status(isAbort ? 499 : 500).json({
+          error: err instanceof Error ? err.message : 'Unable to extract evidence matrix.',
+        });
+      }
+    } finally {
+      res.off('close', onClose);
     }
   });
 
@@ -1296,13 +1278,28 @@ async function startServer() {
       res.status(400).json({ error: 'No indexed evidence sources available yet.' });
       return;
     }
+    const reqAbort = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) reqAbort.abort();
+    };
+    res.on('close', onClose);
     try {
-      const result = await addSessionMatrixCustomColumn(session, { label, description });
-      res.json(result);
+      const result = await withSessionLock(session.id, () =>
+        addSessionMatrixCustomColumn(session, { label, description }, reqAbort.signal),
+      );
+      if (!res.writableEnded) {
+        const streamSeq = setStreamSeqHeader(res, session.id);
+        res.json({ ...result, streamSeq });
+      }
     } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Unable to extract custom column.',
-      });
+      if (!res.writableEnded) {
+        const isAbort = reqAbort.signal.aborted || (err instanceof Error && err.name === 'AbortError');
+        res.status(isAbort ? 499 : 500).json({
+          error: err instanceof Error ? err.message : 'Unable to extract custom column.',
+        });
+      }
+    } finally {
+      res.off('close', onClose);
     }
   });
 
@@ -1352,12 +1349,9 @@ async function startServer() {
   app.use(createSyncRouter());
   app.use(createWordAddinRouter());
 
-  const vaultUpload = multer({
-    storage: multer.memoryStorage(),
-    limits: {
-      fileSize: MAX_VAULT_FILE_BYTES,
-      files: MAX_VAULT_BATCH_FILES,
-    },
+  const vaultUpload = createDiskUploadMiddleware({
+    maxFileBytes: MAX_VAULT_FILE_BYTES,
+    maxFiles: MAX_VAULT_BATCH_FILES,
   });
 
   app.get('/api/councils/:id/vault', (req, res) => {
@@ -1396,10 +1390,10 @@ async function startServer() {
 
     vaultUpload.array('files', MAX_VAULT_BATCH_FILES)(req, res, async (uploadErr) => {
       if (uploadErr) {
-        const status = uploadErr instanceof multer.MulterError && uploadErr.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+        const status = (uploadErr as { code?: string })?.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
         res.status(status).json({
           error:
-            uploadErr instanceof multer.MulterError && uploadErr.code === 'LIMIT_FILE_SIZE'
+            (uploadErr as { code?: string })?.code === 'LIMIT_FILE_SIZE'
               ? 'File exceeds the 25 MB upload limit.'
               : uploadErr instanceof Error
                 ? uploadErr.message
@@ -1417,32 +1411,37 @@ async function startServer() {
       const documents = [];
       const errors: Array<{ filename: string; error: string }> = [];
 
-      const concurrency = 3;
-      for (let i = 0; i < files.length; i += concurrency) {
-        const batch = files.slice(i, i + concurrency);
-        const settled = await Promise.all(
-          batch.map(async (f) => {
-            try {
-              const doc = await ingestUploadedDocument(session.id, {
-                originalname: f.originalname,
-                mimetype: f.mimetype,
-                size: f.size,
-                buffer: f.buffer,
-              });
-              return { ok: true as const, doc };
-            } catch (err) {
-              return {
-                ok: false as const,
-                filename: f.originalname,
-                error: err instanceof Error ? err.message : 'Document OCR/indexing failed.',
-              };
-            }
-          }),
-        );
-        for (const item of settled) {
-          if (item.ok) documents.push(item.doc);
-          else errors.push({ filename: item.filename, error: item.error });
+      try {
+        const concurrency = 3;
+        for (let i = 0; i < files.length; i += concurrency) {
+          const batch = files.slice(i, i + concurrency);
+          const settled = await Promise.all(
+            batch.map(async (f) => {
+              try {
+                const buffer = await readMulterFileBuffer(f);
+                const doc = await ingestUploadedDocument(session.id, {
+                  originalname: f.originalname,
+                  mimetype: f.mimetype,
+                  size: f.size,
+                  buffer,
+                });
+                return { ok: true as const, doc };
+              } catch (err) {
+                return {
+                  ok: false as const,
+                  filename: f.originalname,
+                  error: err instanceof Error ? err.message : 'Document OCR/indexing failed.',
+                };
+              }
+            }),
+          );
+          for (const item of settled) {
+            if (item.ok) documents.push(item.doc);
+            else errors.push({ filename: item.filename, error: item.error });
+          }
         }
+      } finally {
+        await cleanupUploadedFiles(files);
       }
 
       if (documents.length === 0 && errors.length > 0) {
@@ -1577,12 +1576,26 @@ async function startServer() {
       res.status(404).json({ error: 'Council session not found.' });
       return;
     }
+    const reqAbort = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) reqAbort.abort();
+    };
+    res.on('close', onClose);
     try {
       const directive = typeof req.body?.directive === 'string' ? req.body.directive.trim() : undefined;
-      const result = await wakeAllCouncilPieces(session, directive);
-      res.json(result);
+      const result = await withSessionLock(session.id, () =>
+        wakeAllCouncilPieces(session, directive, reqAbort.signal),
+      );
+      if (!res.writableEnded) {
+        const streamSeq = setStreamSeqHeader(res, session.id);
+        res.json({ ...result, streamSeq });
+      }
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to wake council pieces.' });
+      if (!res.writableEnded) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to wake council pieces.' });
+      }
+    } finally {
+      res.off('close', onClose);
     }
   });
 
@@ -1592,11 +1605,28 @@ async function startServer() {
       res.status(404).json({ error: 'Council session not found.' });
       return;
     }
+    const reqAbort = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) reqAbort.abort();
+    };
+    res.on('close', onClose);
     try {
-      const result = await runManualCitationAuditPass(session);
-      res.json(result);
+      const result = await withSessionLock(session.id, () =>
+        runManualCitationAuditPass(session, reqAbort.signal),
+      );
+      if (!res.writableEnded) {
+        const streamSeq = setStreamSeqHeader(res, session.id);
+        res.json({ ...result, streamSeq });
+      }
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Citation audit pass failed.' });
+      if (!res.writableEnded) {
+        const isAbort = reqAbort.signal.aborted || (err instanceof Error && err.name === 'AbortError');
+        res.status(isAbort ? 499 : 400).json({
+          error: err instanceof Error ? err.message : 'Citation audit pass failed.',
+        });
+      }
+    } finally {
+      res.off('close', onClose);
     }
   });
 
@@ -1611,8 +1641,11 @@ async function startServer() {
         typeof req.body?.preferredModel === 'string' && req.body.preferredModel.trim()
           ? req.body.preferredModel.trim()
           : undefined;
-      const result = await reallocateCouncilSubAgentModels(session, preferredModel);
-      res.json(result);
+      const result = await withSessionLock(session.id, () =>
+        reallocateCouncilSubAgentModels(session, preferredModel),
+      );
+      const streamSeq = setStreamSeqHeader(res, session.id);
+      res.json({ ...result, streamSeq });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Failed to allocate sub-agent models.',
@@ -1657,24 +1690,29 @@ async function startServer() {
   const gracefulShutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    const forceTimer = setTimeout(() => process.exit(0), 8000);
+    forceTimer.unref?.();
     try {
+      abortAllActiveRuns();
       const flushedAsync = await flushPendingWorkspaceSaves();
       const flushedSync = flushAllPendingSaves();
       const flushed = flushedAsync + flushedSync;
+      await flushCostLedgerAsync();
       if (flushed > 0) {
         console.log(`/council flushed ${flushed} pending workspace save(s) on ${signal}.`);
       }
       closeLibraryDb();
       closeRevisionsDb();
       closeExtractionQueueStore();
+      closeDiscoveryAuditDb();
       closeChatsDb();
     } catch (err) {
-      console.error('Error flushing pending workspace saves:', err);
+      console.error('Error during graceful shutdown:', err);
     }
     httpServer.close(() => {
+      clearTimeout(forceTimer);
       process.exit(0);
     });
-    setTimeout(() => process.exit(0), 3000).unref();
   };
 
   process.once('SIGINT', () => void gracefulShutdown('SIGINT'));

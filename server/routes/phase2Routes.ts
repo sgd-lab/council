@@ -149,16 +149,30 @@ export function createPhase2Router(): express.Router {
       res.status(404).json({ error: 'Council session not found.' });
       return;
     }
+    const reqAbort = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) reqAbort.abort();
+    };
+    res.on('close', onClose);
     try {
-      const result = await enrichSessionEpistemicMetadata(session, {
-        checkRetractions: req.body?.checkRetractions !== false,
-        classifyStance: req.body?.classifyStance !== false,
-      });
-      res.json(result);
+      const result = await enrichSessionEpistemicMetadata(
+        session,
+        {
+          checkRetractions: req.body?.checkRetractions !== false,
+          classifyStance: req.body?.classifyStance !== false,
+        },
+        reqAbort.signal,
+      );
+      if (!res.writableEnded) res.json(result);
     } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Epistemic enrichment failed.',
-      });
+      if (!res.writableEnded) {
+        const isAbort = reqAbort.signal.aborted || (err instanceof Error && err.name === 'AbortError');
+        res.status(isAbort ? 499 : 500).json({
+          error: err instanceof Error ? err.message : 'Epistemic enrichment failed.',
+        });
+      }
+    } finally {
+      res.off('close', onClose);
     }
   });
 
@@ -168,14 +182,24 @@ export function createPhase2Router(): express.Router {
       res.status(404).json({ error: 'Council session not found.' });
       return;
     }
+    const reqAbort = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) reqAbort.abort();
+    };
+    res.on('close', onClose);
     try {
       const model = req.body?.model ? String(req.body.model).trim() : undefined;
-      const result = await runSessionFullNliAudit(session, model);
-      res.json(result);
+      const result = await runSessionFullNliAudit(session, model, reqAbort.signal);
+      if (!res.writableEnded) res.json(result);
     } catch (err) {
-      res.status(400).json({
-        error: err instanceof Error ? err.message : 'Full-manuscript NLI audit failed.',
-      });
+      if (!res.writableEnded) {
+        const isAbort = reqAbort.signal.aborted || (err instanceof Error && err.name === 'AbortError');
+        res.status(isAbort ? 499 : 400).json({
+          error: err instanceof Error ? err.message : 'Full-manuscript NLI audit failed.',
+        });
+      }
+    } finally {
+      res.off('close', onClose);
     }
   });
 

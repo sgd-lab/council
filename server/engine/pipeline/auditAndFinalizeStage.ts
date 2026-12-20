@@ -5,7 +5,14 @@ import {
 import { sanitizeVisualBlocksInMarkdown } from '../../../src/council/visualIntelligence';
 import { sanitizeReportMarkdown } from '../../../src/council/outputSanitizer';
 import { saveReportRevisionSnapshot } from '../../revisionsDb';
+import {
+  hasCouncilSessionInDb,
+  promoteResearchLedgerToPinnedMemory,
+  updateResearchLedgerVerdict,
+} from '../../chatsDb';
 import { BudgetExceededError } from '../../costLedger';
+import { computeContextBudget, estimateTextTokens } from '../tokenCounter';
+import { getProviderFromModelId } from '../../../src/council/modelCapabilities';
 import { nowIso } from '../engineUtils';
 import { callWithBoundedContinuation } from '../modelGateway';
 import {
@@ -114,12 +121,45 @@ export async function runAuditAndFinalizeStage(
   let auditedCitations = auditOutcome.checks;
 
   auditorPiece.state = 'waiting';
-  if (signal.aborted) {
+  if (signal.aborted || !ctx.isRunOwner()) {
     handleStopped();
     return;
   }
 
   session.citations = auditedCitations;
+  // Sync audit verdicts to research_ledger and auto-promote top verified items to pinned_memory.
+  if (hasCouncilSessionInDb(session.id)) {
+    const pinnedCandidates: Array<{ title: string; content: string; priority: number; sourceMessageId?: string | null }> = [];
+    for (const c of auditedCitations) {
+      try {
+        updateResearchLedgerVerdict({
+          councilId: session.id,
+          evId: c.evidenceId,
+          verdict: c.verdict,
+          verdictNote: c.auditorNote,
+        });
+      } catch {}
+      if (c.verdict === 'verified' && pinnedCandidates.length < 6) {
+        pinnedCandidates.push({
+          title: `Verified [${c.evidenceId}] (${c.sectionSlug})`,
+          content: c.claimText,
+          priority: 125,
+          sourceMessageId: assistantMsg?.id ?? null,
+        });
+      }
+    }
+    if (pinnedCandidates.length > 0) {
+      try {
+        promoteResearchLedgerToPinnedMemory(session.id, pinnedCandidates);
+      } catch {}
+    }
+  }
+  ctx.saveCheckpoint('audit', {
+    markCompletedStage: 'audit',
+    data: {
+      auditedCount: auditedCitations.length,
+    },
+  });
   const verifiedCount = auditedCitations.filter((c) => c.verdict === 'verified').length;
   const unauditedCount = auditedCitations.filter((c) => c.verdict === 'unaudited').length;
   const flaggedCount = auditedCitations.filter(
@@ -217,11 +257,23 @@ export async function runAuditAndFinalizeStage(
     );
 
     try {
-      const bodyForRemediation = stripTrailingReferenceLedger(session.report.markdown);
+      const rawBodyForRemediation = stripTrailingReferenceLedger(session.report.markdown);
+      const remediationModel = leadAuthor.model || planRes.usedModel;
       const remediationMaxTokens = Math.max(
         modeProfile.maxOutputTokens,
         researchMode === 'deep' ? 12288 : modeProfile.maxOutputTokens,
       );
+      const remBudget = computeContextBudget({
+        model: remediationModel,
+        requestedMaxOutputTokens: remediationMaxTokens,
+      });
+      const remProvider = getProviderFromModelId(remediationModel);
+      const maxRemBodyTokens = Math.max(2048, remBudget.usableInputBudget - 1500);
+      const bodyTokens = estimateTextTokens(rawBodyForRemediation, remProvider);
+      const bodyForRemediation =
+        bodyTokens > maxRemBodyTokens
+          ? rawBodyForRemediation.slice(0, Math.floor(maxRemBodyTokens * 3.4))
+          : rawBodyForRemediation;
       const remediationRes = await callWithBoundedContinuation(
         {
           model: leadAuthor.model || planRes.usedModel,
@@ -243,7 +295,7 @@ export async function runAuditAndFinalizeStage(
           .trim(),
       );
 
-      if (!signal.aborted && rawRemediated.length >= Math.floor(bodyForRemediation.length * 0.85)) {
+      if (!signal.aborted && ctx.isRunOwner() && rawRemediated.length >= Math.floor(bodyForRemediation.length * 0.85)) {
         const reSanitized = sanitizeVisualBlocksInMarkdown(
           rawRemediated,
           validEvidenceIds,
@@ -285,6 +337,10 @@ export async function runAuditAndFinalizeStage(
           session.sections = reSections;
         }
         metrics.remediationApplied = true;
+        ctx.saveCheckpoint('remediation', {
+          markCompletedStage: 'remediation',
+          data: { remediationApplied: true },
+        });
 
         appendConversation(leadAuthor, {
           role: 'assistant',

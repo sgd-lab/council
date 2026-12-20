@@ -3173,6 +3173,145 @@ export function updateSessionCompactionSettings(
   db.prepare(`UPDATE chat_sessions SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 }
 
+export function getSessionStreamSeqFromDb(councilId: string): number {
+  const db = getChatsDb();
+  const row = db
+    .prepare('SELECT stream_seq FROM chat_sessions WHERE id = ?')
+    .get(councilId) as { stream_seq?: number | null } | undefined;
+  return Number.isFinite(Number(row?.stream_seq)) && Number(row?.stream_seq) >= 0
+    ? Math.floor(Number(row!.stream_seq))
+    : 0;
+}
+
+export function setSessionStreamSeqInDb(councilId: string, seq: number): void {
+  if (!Number.isSafeInteger(seq) || seq < 0) return;
+  const db = getChatsDb();
+  db.prepare(
+    'UPDATE chat_sessions SET stream_seq = MAX(stream_seq, ?) WHERE id = ?',
+  ).run(seq, councilId);
+}
+
+export function updateChatMessagePartialText(params: {
+  councilId: string;
+  messageId: string;
+  partialText: string;
+  runId?: string | null;
+  status?: ChatMessageStatus;
+  stage?: OrchestrationStage;
+  text?: string;
+  errorMessage?: string | null;
+  updatedAt?: string;
+}): boolean {
+  const db = getChatsDb();
+  const now = params.updatedAt ?? new Date().toISOString();
+  const sets = ['partial_text = ?', 'updated_at = ?'];
+  const values: Array<string | number | null> = [params.partialText, now];
+
+  if (params.runId !== undefined) {
+    sets.push('run_id = COALESCE(?, run_id)');
+    values.push(params.runId);
+  }
+  if (params.status !== undefined) {
+    sets.push('status = ?');
+    values.push(params.status);
+  }
+  if (params.stage !== undefined) {
+    sets.push('stage = ?');
+    values.push(params.stage);
+  }
+  if (params.text !== undefined) {
+    sets.push('text = ?');
+    values.push(params.text);
+    sets.push('token_estimate = ?');
+    values.push(estimateTokensApprox(params.text || params.partialText));
+  }
+  if (params.errorMessage !== undefined) {
+    sets.push('error_message = ?');
+    values.push(params.errorMessage);
+  }
+
+  values.push(params.messageId, params.councilId);
+  const res = db
+    .prepare(`UPDATE chat_messages SET ${sets.join(', ')} WHERE id = ? AND council_id = ?`)
+    .run(...values);
+  return Number(res.changes ?? 0) > 0;
+}
+
+export function updateResearchLedgerVerdict(params: {
+  councilId: string;
+  evId: string;
+  verdict: string;
+  verdictNote?: string | null;
+}): void {
+  const db = getChatsDb();
+  db.prepare(
+    `UPDATE research_ledger
+     SET verdict = ?, verdict_note = ?
+     WHERE council_id = ? AND ev_id = ?`,
+  ).run(params.verdict, params.verdictNote ?? null, params.councilId, params.evId);
+}
+
+export function promoteResearchLedgerToPinnedMemory(
+  councilId: string,
+  entries: Array<{
+    title: string;
+    content: string;
+    priority?: number;
+    sourceMessageId?: string | null;
+  }>,
+): number {
+  if (!entries.length || !hasCouncilSessionInDb(councilId)) return 0;
+  return runInTransaction((db) => {
+    const existingRows = db
+      .prepare(
+        `SELECT id, title FROM pinned_memory
+         WHERE council_id = ? AND kind = 'research_ledger' AND active = 1`,
+      )
+      .all(councilId) as Array<{ id: string; title: string }>;
+    const existingByTitle = new Map(existingRows.map((r) => [r.title.toLowerCase(), r.id]));
+    const now = new Date().toISOString();
+    let promoted = 0;
+
+    for (const raw of entries.slice(0, 12)) {
+      const title = raw.title.trim().slice(0, 140);
+      const content = raw.content.trim().slice(0, 1200);
+      if (!title || !content) continue;
+      const key = title.toLowerCase();
+      const existingId = existingByTitle.get(key);
+      const tokenEst = estimateTokensApprox(`${title}\n${content}`);
+      if (existingId) {
+        db.prepare(
+          `UPDATE pinned_memory
+           SET content = ?, token_estimate = ?, priority = ?, version = version + 1, updated_at = ?
+           WHERE id = ? AND council_id = ?`,
+        ).run(content, tokenEst, raw.priority ?? 120, now, existingId, councilId);
+      } else {
+        const id = `pin-${crypto.randomBytes(6).toString('hex')}`;
+        db.prepare(
+          `INSERT INTO pinned_memory (
+            id, council_id, kind, title, content, token_estimate, priority,
+            pinned_by, source_seq_start, source_seq_end, source_message_id,
+            active, version, created_at, updated_at
+          ) VALUES (?, ?, 'research_ledger', ?, ?, ?, ?, 'coordinator', NULL, NULL, ?, 1, 1, ?, ?)`,
+        ).run(
+          id,
+          councilId,
+          title,
+          content,
+          tokenEst,
+          raw.priority ?? 120,
+          raw.sourceMessageId ?? null,
+          now,
+          now,
+        );
+        existingByTitle.set(key, id);
+      }
+      promoted += 1;
+    }
+    return promoted;
+  });
+}
+
 export function listActiveMonitorCouncilIds(): string[] {
   const db = getChatsDb();
   const rows = db

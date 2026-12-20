@@ -29,9 +29,11 @@ import {
   isUnsupportedCompletionsErrorMessage,
   llmRateScheduler,
   normalizeProviderMessages,
+  streamUniversalLlmCompletion,
   type LlmChatMessage,
   type LlmTokenUsage,
 } from '../llmProviderClient';
+import { PartialStreamError } from './streamingHelper';
 import { BudgetExceededError } from '../costLedger';
 import {
   DEFAULT_MODEL,
@@ -345,6 +347,8 @@ export interface ModelGenerationParams {
   cachePolicy?: LlmCachePolicy;
   /** Force bypass of the deterministic LLM response cache for this call. */
   bypassCache?: boolean;
+  /** Optional incremental streaming delta callback (A-03, C-08). */
+  onDelta?: (delta: string, offset: number, thoughtDelta?: string) => void | Promise<void>;
   /** Optional isolated response cache instance (primarily for testing). */
   responseCache?: TwoTierCache<CachedLlmResponse>;
 }
@@ -483,6 +487,10 @@ export async function callGeminiWithThinkingFallback(
 ): Promise<ModelGenerationResult> {
   if (params.signal?.aborted) {
     throw createAbortError();
+  }
+
+  if (params.onDelta) {
+    return streamUniversalModelCompletion(params);
   }
 
   const jsonMode = params.responseMimeType === 'application/json';
@@ -1213,6 +1221,412 @@ async function executeUpstreamModelCall(
 }
 
 registerDefaultCascadingModelCaller(callGeminiWithThinkingFallback);
+
+export async function executeManagedGeminiCall<T>(params: {
+  model: string;
+  run: (attemptSignal: AbortSignal) => Promise<T>;
+  promptChars?: number;
+  maxOutputTokens?: number;
+  timeoutMs?: number;
+  maxRetries?: number;
+  retryBaseDelayMs?: number;
+  signal?: AbortSignal;
+  agentName?: string;
+  stage?: string;
+  label?: string;
+  circuitBreaker?: ProviderCircuitBreaker;
+  extractUsage?: (result: T) => LlmTokenUsage | undefined;
+  extractCompletionChars?: (result: T) => number;
+  extractTruncated?: (result: T) => boolean;
+  skipBudgetCheck?: boolean;
+  session?: import('../../src/council/types').CouncilSession;
+}): Promise<T> {
+  if (params.signal?.aborted) {
+    throw createAbortError();
+  }
+  const cb = params.circuitBreaker ?? providerCircuitBreaker;
+  const startedAt = Date.now();
+  const promptChars = Math.max(0, Math.floor(params.promptChars ?? 0));
+  if (!params.skipBudgetCheck) {
+    checkActiveBudgetBeforeLlmCall(params.session);
+  }
+  if (!cb.canExecute('gemini')) {
+    const snap = cb.getSnapshot('gemini');
+    const retryAfterMs = snap.openedUntilMs ? Math.max(0, snap.openedUntilMs - Date.now()) : 15_000;
+    throw new CircuitBreakerOpenError(
+      'gemini',
+      retryAfterMs,
+      snap.state === 'HALF_OPEN' ? 'HALF_OPEN' : 'OPEN',
+    );
+  }
+
+  const probeLease = cb.acquire('gemini');
+  let probeConsumed = false;
+  const circuitState: { openedErr: CircuitBreakerOpenError | null } = { openedErr: null };
+  let slotAcquired = false;
+  const reservation = params.skipBudgetCheck
+    ? null
+    : reserveActiveBudgetForLlmCall({
+        model: params.model,
+        promptChars,
+        maxOutputTokens: params.maxOutputTokens,
+        explicitSession: params.session,
+      });
+
+  try {
+    await llmRateScheduler.acquireSlot('gemini', { signal: params.signal, maxWaitMs: 30_000 });
+    slotAcquired = true;
+    const result = await callWithTransientRetry(
+      (_attempt, attemptSignal) => params.run(attemptSignal),
+      {
+        maxRetries: Math.max(0, Math.min(2, params.maxRetries ?? DEFAULT_TRANSIENT_RETRIES)),
+        baseDelayMs: params.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS,
+        timeoutMs: params.timeoutMs ?? DEFAULT_MODEL_TIMEOUT_MS,
+        signal: params.signal,
+        label: params.label ?? `Gemini ${params.model}`,
+        isRetryable: (err) => {
+          if (isContextOverflowError(err)) return false;
+          const msg = err instanceof Error ? err.message : String(err ?? '');
+          if (isDailyQuotaErrorMessage(msg)) return false;
+          if (isRateLimit429Error(err)) {
+            probeConsumed = true;
+            const snap = cb.record429('gemini', { error: msg });
+            if (snap.state === 'OPEN') {
+              const retryAfterMs = Math.max(0, (snap.openedUntilMs ?? Date.now() + 15_000) - Date.now());
+              circuitState.openedErr = new CircuitBreakerOpenError('gemini', retryAfterMs, 'OPEN');
+              return false;
+            }
+          }
+          return isTransientModelError(err);
+        },
+      },
+    );
+    probeConsumed = true;
+    cb.recordSuccess('gemini');
+    const durationMs = Date.now() - startedAt;
+    llmRateScheduler.recordOutcome('gemini', durationMs, undefined);
+
+    const usage = params.extractUsage?.(result);
+    if (usage?.promptTokens && !usage.estimated && promptChars > 0) {
+      const est = Math.max(1, Math.ceil(promptChars / 3.8));
+      calibrateTokenEstimator('gemini', est, usage.promptTokens);
+    }
+    recordActiveLlmTelemetry({
+      session: params.session,
+      model: params.model,
+      agentName: params.agentName,
+      stage: params.stage,
+      usage,
+      promptChars,
+      completionChars: params.extractCompletionChars?.(result) ?? 0,
+      truncated: params.extractTruncated?.(result) ?? false,
+    });
+    return result;
+  } catch (err) {
+    if (!probeConsumed) {
+      cb.releaseAbortedProbe('gemini', probeLease.isHalfOpenProbe);
+    }
+    if (circuitState.openedErr) {
+      throw circuitState.openedErr;
+    }
+    if (!(err instanceof Error && err.name === 'AbortError')) {
+      const msg = err instanceof Error ? err.message : String(err);
+      llmRateScheduler.recordOutcome('gemini', Date.now() - startedAt, msg);
+      if (isDailyQuotaErrorMessage(msg)) {
+        markGeminiModelExhausted(params.model);
+      }
+    }
+    throw err;
+  } finally {
+    settleActiveBudgetReservation(reservation);
+    if (slotAcquired) {
+      llmRateScheduler.release('gemini');
+    }
+  }
+}
+
+export async function streamUniversalModelCompletion(
+  params: ModelGenerationParams,
+  overflowRetried = false,
+): Promise<ModelGenerationResult> {
+  if (params.signal?.aborted) {
+    throw createAbortError();
+  }
+  checkActiveBudgetBeforeLlmCall();
+  const startedAt = Date.now();
+  const cb = params.circuitBreaker ?? providerCircuitBreaker;
+  const callIdempotencyKey = params.idempotencyKey?.trim() || undefined;
+  const effectiveSystem = params.cachedPrefix?.content?.trim()
+    ? `${params.cachedPrefix.content.trim()}\n\n${params.systemInstruction}`.trim()
+    : params.systemInstruction;
+  const messagesCharLen = Array.isArray(params.messages)
+    ? params.messages.reduce((sum, m) => sum + (m.content?.length ?? 0), 0)
+    : 0;
+  const promptChars = (effectiveSystem?.length ?? 0) + Math.max(params.contents?.length ?? 0, messagesCharLen);
+  const perCallTimeoutMs =
+    params.timeoutMs ?? (params.isSubAgent ? DEFAULT_SUBAGENT_TIMEOUT_MS : DEFAULT_MODEL_TIMEOUT_MS);
+
+  let emittedAnyText = false;
+  let accumulatedText = '';
+  const forwardDelta = async (delta: string, offset: number, thoughtDelta?: string) => {
+    if (delta) {
+      emittedAnyText = true;
+      accumulatedText += delta;
+    }
+    await params.onDelta?.(delta, offset, thoughtDelta);
+  };
+
+  const tryOverflowRecovery = async (failedModel: string, err: unknown): Promise<ModelGenerationResult | null> => {
+    if (emittedAnyText || overflowRetried || !params.onContextOverflow || !isContextOverflowError(err)) {
+      return null;
+    }
+    const recovered = await params.onContextOverflow({ model: failedModel, error: err, attempt: 1 });
+    if (!recovered) return null;
+    const nextRes = await streamUniversalModelCompletion(
+      {
+        ...params,
+        contents: recovered.contents ?? params.contents,
+        messages: recovered.messages ?? params.messages,
+        systemInstruction: recovered.systemInstruction ?? params.systemInstruction,
+        bypassCache: true,
+      },
+      true,
+    );
+    return {
+      ...nextRes,
+      overflowRecovered: true,
+      fallbackNote: nextRes.fallbackNote ?? 'Prompt exceeded model window; compacted context and retried.',
+    };
+  };
+
+  const primaryProvider = isNonGeminiModelId(params.model) ? getProviderFromModelId(params.model) : 'gemini';
+  const reservation = reserveActiveBudgetForLlmCall({
+    model: params.model,
+    promptChars,
+    maxOutputTokens: params.maxOutputTokens,
+  });
+
+  try {
+    if (primaryProvider !== 'gemini') {
+      const streamed = await streamUniversalLlmCompletion({
+        model: params.model,
+        contents: params.contents,
+        messages: params.messages,
+        systemInstruction: params.systemInstruction,
+        thinkingLevel: params.thinkingLevel,
+        jsonMode: params.responseMimeType === 'application/json',
+        maxOutputTokens: params.maxOutputTokens,
+        signal: params.signal,
+        cachedPrefix: params.cachedPrefix,
+        idempotencyKey: callIdempotencyKey,
+        disableInterceptorRetry: true,
+        fetchImpl: params.fetchImpl,
+        circuitBreaker: cb,
+        randomFn: params.randomFn,
+        onDelta: (ev) => forwardDelta(ev.delta, ev.offset, ev.thoughtDelta),
+      });
+      if (streamed.usage?.promptTokens && !streamed.usage.estimated) {
+        const est = computeEstimatedPromptTokens(streamed.usedModel, effectiveSystem, params);
+        calibrateTokenEstimator(streamed.provider, est, streamed.usage.promptTokens);
+      }
+      recordActiveLlmTelemetry({
+        model: streamed.usedModel,
+        agentName: params.agentName,
+        stage: params.stage,
+        idempotencyKey: callIdempotencyKey,
+        usage: streamed.usage,
+        promptChars,
+        completionChars: streamed.text.length,
+        truncated: streamed.truncated,
+      });
+      return {
+        text: streamed.text,
+        usedModel: streamed.usedModel,
+        durationMs: streamed.durationMs,
+        ...(streamed.thoughtText ? { thinkingText: streamed.thoughtText } : {}),
+        ...(streamed.finishReason ? { finishReason: streamed.finishReason } : {}),
+        truncated: streamed.truncated,
+        ...(streamed.usage ? { usage: streamed.usage } : {}),
+      };
+    }
+
+    // Native Gemini streaming via getGeminiClient() so mocks & API keys stay centralized.
+    const ai = getGeminiClient();
+    const isAutoThinking = String(params.thinkingLevel ?? 'AUTO').trim().toUpperCase() === 'AUTO';
+    const sdkLevel = isAutoThinking
+      ? undefined
+      : toSdkThinkingLevel(normalizeThinkingLevel(params.model, params.thinkingLevel));
+    const geminiContents = toGeminiContents(params);
+    const probeLease = cb.acquire('gemini');
+    let probeConsumed = false;
+    let slotAcquired = false;
+    let finishReason: string | undefined;
+    let usage: LlmTokenUsage | undefined;
+    let thinkingText = '';
+
+    try {
+      await llmRateScheduler.acquireSlot('gemini', { signal: params.signal, maxWaitMs: 30_000 });
+      slotAcquired = true;
+      await runWithTimeoutGuard(
+        async (attemptSignal) => {
+          const modelsApi = ai.models as unknown as {
+            generateContentStream?: (args: Record<string, unknown>) => Promise<AsyncIterable<Record<string, unknown>>>;
+            generateContent: (args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+          };
+          const config: Record<string, unknown> = {
+            systemInstruction: effectiveSystem,
+            abortSignal: attemptSignal,
+            ...(sdkLevel ? { thinkingConfig: { thinkingLevel: sdkLevel } } : {}),
+            ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
+            ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
+            ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
+          };
+
+          if (typeof modelsApi.generateContentStream === 'function') {
+            try {
+              const stream = await modelsApi.generateContentStream({
+                model: params.model,
+                contents: geminiContents,
+                config,
+              });
+              for await (const chunk of stream) {
+                if (attemptSignal.aborted) throw createAbortError();
+                const chunkUsage = extractGeminiUsage(chunk);
+                if (chunkUsage) usage = chunkUsage;
+                const cand = (
+                  chunk.candidates as
+                    | Array<{
+                        finishReason?: string | null;
+                        content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+                      }>
+                    | undefined
+                )?.[0];
+                if (typeof cand?.finishReason === 'string' && cand.finishReason.trim()) {
+                  finishReason = cand.finishReason.trim();
+                }
+                const parts = cand?.content?.parts;
+                if (Array.isArray(parts)) {
+                  for (const part of parts) {
+                    if (typeof part?.text !== 'string' || !part.text) continue;
+                    if (part.thought) {
+                      thinkingText += part.text;
+                      await forwardDelta('', accumulatedText.length, part.text);
+                    } else {
+                      await forwardDelta(part.text, accumulatedText.length);
+                    }
+                  }
+                } else if (typeof chunk.text === 'string' && chunk.text) {
+                  await forwardDelta(chunk.text, accumulatedText.length);
+                }
+              }
+            } catch (streamErr) {
+              if (emittedAnyText || attemptSignal.aborted || isContextOverflowError(streamErr)) {
+                throw streamErr;
+              }
+              const resp = await modelsApi.generateContent({
+                model: params.model,
+                contents: geminiContents,
+                config,
+              });
+              const fallbackText = (typeof resp.text === 'string' ? resp.text : '').trim();
+              if (fallbackText) {
+                await forwardDelta(fallbackText, 0);
+              }
+              usage = extractGeminiUsage(resp) ?? usage;
+              finishReason = extractGeminiFinishReason(resp) ?? finishReason;
+            }
+          } else {
+            const resp = await modelsApi.generateContent({
+              model: params.model,
+              contents: geminiContents,
+              config,
+            });
+            const fallbackText = (typeof resp.text === 'string' ? resp.text : '').trim();
+            if (fallbackText) {
+              await forwardDelta(fallbackText, 0);
+            }
+            usage = extractGeminiUsage(resp) ?? usage;
+            finishReason = extractGeminiFinishReason(resp) ?? finishReason;
+          }
+        },
+        {
+          timeoutMs: perCallTimeoutMs,
+          parentSignal: params.signal,
+          label: `Stream Gemini ${params.model}`,
+        },
+      );
+
+      probeConsumed = true;
+      cb.recordSuccess('gemini');
+      const finalText = accumulatedText.trim();
+      const truncated = isTruncatedFinishReason(finishReason);
+      const durationMs = Date.now() - startedAt;
+      llmRateScheduler.recordOutcome('gemini', durationMs, undefined);
+      if (usage?.promptTokens && !usage.estimated) {
+        const est = computeEstimatedPromptTokens(params.model, effectiveSystem, params);
+        calibrateTokenEstimator('gemini', est, usage.promptTokens);
+      }
+      recordActiveLlmTelemetry({
+        model: params.model,
+        agentName: params.agentName,
+        stage: params.stage,
+        idempotencyKey: callIdempotencyKey,
+        usage,
+        promptChars,
+        completionChars: finalText.length,
+        truncated,
+      });
+      return {
+        text: finalText,
+        usedModel: params.model,
+        ...(thinkingText.trim() ? { thinkingText: thinkingText.trim() } : {}),
+        durationMs,
+        ...(finishReason ? { finishReason } : {}),
+        truncated,
+        ...(usage ? { usage } : {}),
+      };
+    } catch (gemErr) {
+      if (!probeConsumed) {
+        cb.releaseAbortedProbe('gemini', probeLease.isHalfOpenProbe);
+      }
+      throw gemErr;
+    } finally {
+      if (slotAcquired) {
+        llmRateScheduler.release('gemini');
+      }
+    }
+  } catch (err) {
+    if (err instanceof BudgetExceededError) throw err;
+    if (err instanceof PartialStreamError) throw err;
+    if (emittedAnyText) {
+      throw new PartialStreamError({
+        message: err instanceof Error ? err.message : String(err),
+        partialText: accumulatedText,
+        usedModel: params.model,
+        originalError: err,
+      });
+    }
+    if (params.signal?.aborted) throw createAbortError();
+    if (isContextOverflowError(err)) {
+      settleActiveBudgetReservation(reservation);
+      const recovered = await tryOverflowRecovery(params.model, err);
+      if (recovered) return recovered;
+      throw err;
+    }
+    // Fall back to non-streaming multi-candidate failover only if zero tokens were emitted.
+    if (isTransientModelError(err) || err instanceof CircuitBreakerOpenError) {
+      settleActiveBudgetReservation(reservation);
+      const fallback = await executeUpstreamModelCall({ ...params, onDelta: undefined }, overflowRetried);
+      if (fallback.text) {
+        await forwardDelta(fallback.text, 0, fallback.thinkingText);
+      }
+      return fallback;
+    }
+    throw err;
+  } finally {
+    settleActiveBudgetReservation(reservation);
+  }
+}
 
 /**
  * Opt-in confidence-gated cascading helper layered directly on top of

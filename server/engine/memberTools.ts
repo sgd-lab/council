@@ -43,7 +43,7 @@ import {
   recordActiveLlmTelemetry,
   runWithTelemetryContext,
 } from './engineUtils';
-import { callGeminiWithThinkingFallback } from './modelGateway';
+import { callGeminiWithThinkingFallback, executeManagedGeminiCall } from './modelGateway';
 import { executeReadArtifactTool, executeRecallTool } from './chatRecall';
 import { ARTIFACT_OFFLOAD_THRESHOLD_CHARS, offloadLargeOutputToArtifact } from './contextAssembler';
 import {
@@ -421,11 +421,13 @@ export async function runMemberTurnWithDeps(
   councilId: string,
   memberName: string,
   deps: MemberTurnDeps,
+  options?: { signal?: AbortSignal },
 ): Promise<void> {
   const session = deps.getSession(councilId);
   if (!session) return;
   const member = session.members.find((m) => m.name === memberName);
   if (!member || member.state === 'killed') return;
+  if (options?.signal?.aborted) return;
 
   const lockKey = `${councilId}:${memberName}`;
   if (deps.activeTurnLocks.has(lockKey)) return;
@@ -496,6 +498,7 @@ export async function runMemberTurnWithDeps(
             thinkingLevel: 'LOW',
             maxOutputTokens: 1600,
             responseMimeType: 'application/json',
+            signal: options?.signal,
             agentName: member.name,
             stage: 'member_turn',
             systemInstruction: `${buildAgentSystemPrompt(member, session)}\n\nRespond strictly as JSON with keys: {"thinking": "2-3 sentence analytical reasoning", "searchQuery": "optional sharp web search query if you are a scout needing fresh facts, otherwise empty string", "boardPost": "concise @coordinator or @piece update citing [ev-N] IDs where available", "handoffSummary": "structured markdown bullets of key findings or verification notes"}.`,
@@ -627,24 +630,28 @@ export async function runMemberTurnWithDeps(
           const maxSteps = 5;
 
           for (let step = 0; step < maxSteps; step++) {
-            checkActiveBudgetBeforeLlmCall(session);
+            if (options?.signal?.aborted) break;
             const stepStart = Date.now();
-            const response = await ai.models.generateContent({
+            const response = await executeManagedGeminiCall({
               model: member.model,
-              contents,
-              config: {
-                systemInstruction: buildAgentSystemPrompt(member, session),
-                tools: [{ functionDeclarations: tools }],
-              },
-            });
-            recordActiveLlmTelemetry({
               session,
               agentName: member.name,
               stage: 'member_turn',
-              model: member.model,
-              usage: extractGeminiUsage(response),
+              label: `Member ${member.name} step ${step + 1}`,
               promptChars: turnPrompt.length,
-              completionChars: (response.text ?? '').length,
+              signal: options?.signal,
+              extractUsage: (resp) => extractGeminiUsage(resp),
+              extractCompletionChars: (resp) => (resp.text ?? '').length,
+              run: (attemptSignal) =>
+                ai.models.generateContent({
+                  model: member.model,
+                  contents,
+                  config: {
+                    systemInstruction: buildAgentSystemPrompt(member, session),
+                    tools: [{ functionDeclarations: tools }],
+                    abortSignal: attemptSignal,
+                  },
+                }),
             });
 
             const candidateContent = response.candidates?.[0]?.content;

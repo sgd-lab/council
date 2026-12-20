@@ -87,7 +87,7 @@ export async function runCritiqueAndMatrixStage(
       const liveTransitions: StormStateTransition[] = [];
       const liveNodeMap = new Map<string, StormDagNodeTrace>();
       const publishLiveStormProgress = (statusText?: string) => {
-        if (signal.aborted) return;
+        if (signal.aborted || !ctx.isRunOwner()) return;
         const latestState = liveTransitions[liveTransitions.length - 1]?.to ?? 'INIT';
         session.stormRoundtable = {
           ...(session.stormRoundtable ?? {
@@ -132,7 +132,7 @@ export async function runCritiqueAndMatrixStage(
         },
       });
 
-      if (!signal.aborted && stormResult.personas.length > 0) {
+      if (!signal.aborted && ctx.isRunOwner() && stormResult.personas.length > 0) {
         session.stormRoundtable = stormResult;
         stormFollowUpQueries = stormResult.targetedFollowUpQueries.slice(0, 2);
         if (coordinator) {
@@ -198,7 +198,7 @@ export async function runCritiqueAndMatrixStage(
         },
       });
 
-      if (!signal.aborted) {
+      if (!signal.aborted && ctx.isRunOwner()) {
         const gapParsed =
           parseJsonObjectSafely<GapFillCheckOutput>(gapRes.text) ?? {
             needsGapFill: false,
@@ -323,7 +323,7 @@ export async function runCritiqueAndMatrixStage(
     }
   }
 
-  if (!signal.aborted && session.evidence.length > 0) {
+  if (!signal.aborted && ctx.isRunOwner() && session.evidence.length > 0) {
     if (researchMode === 'deep') {
       setStage(
         'researching',
@@ -357,7 +357,7 @@ export async function runCritiqueAndMatrixStage(
     }
   }
 
-  if (signal.aborted) {
+  if (signal.aborted || !ctx.isRunOwner()) {
     handleStopped();
     return false;
   }

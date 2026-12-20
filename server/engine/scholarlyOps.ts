@@ -97,7 +97,11 @@ export async function wakeAllCouncilPieces(
   session: CouncilSession,
   deps: Pick<ScholarlyOpsDeps, 'broadcastSession' | 'triggerManualMemberRun'>,
   directive?: string,
+  signal?: AbortSignal,
 ): Promise<{ woken: string[]; session: CouncilSession }> {
+  if (signal?.aborted) {
+    return { woken: [], session };
+  }
   const targets = session.members.filter(
     (m) =>
       m.state !== 'killed' &&
@@ -121,6 +125,7 @@ export async function wakeAllCouncilPieces(
 
   const wokenNames = targets.map((m) => m.name);
   for (const name of wokenNames) {
+    if (signal?.aborted) break;
     deps.triggerManualMemberRun(session.id, name);
   }
 
@@ -133,12 +138,16 @@ export async function wakeAllCouncilPieces(
 export async function runManualCitationAuditPass(
   session: CouncilSession,
   deps: Pick<ScholarlyOpsDeps, 'broadcastSession' | 'addPieceToCouncil'>,
+  signal?: AbortSignal,
 ): Promise<{
   checkedCount: number;
   verifiedCount: number;
   flaggedCount: number;
   session: CouncilSession;
 }> {
+  if (signal?.aborted) {
+    throw new DOMException('Citation audit aborted.', 'AbortError');
+  }
   const reportMarkdown = session.report?.markdown?.trim() ?? '';
   if (!reportMarkdown) {
     throw new Error('No report content available to audit yet.');
@@ -172,6 +181,8 @@ export async function runManualCitationAuditPass(
 
   try {
     const controller = new AbortController();
+    const onParentAbort = () => controller.abort(signal?.reason);
+    signal?.addEventListener('abort', onParentAbort, { once: true });
     const auditOutcome = await runWithTelemetryContext(
       { session, agentName: auditorPiece.name, stage: 'citation_audit' },
       () =>
@@ -182,7 +193,12 @@ export async function runManualCitationAuditPass(
           auditorModel: auditorPiece.model,
           signal: controller.signal,
         }),
-    );
+    ).finally(() => {
+      signal?.removeEventListener('abort', onParentAbort);
+    });
+    if (controller.signal.aborted) {
+      throw new DOMException('Citation audit aborted.', 'AbortError');
+    }
     const audited = auditOutcome.checks;
     session.citations = audited;
 
@@ -376,7 +392,11 @@ export async function runSessionMatrixExtraction(
   session: CouncilSession,
   broadcastSession: (session: CouncilSession, options?: { immediate?: boolean }) => void,
   customColumns?: Array<{ id?: string; label: string; description?: string; isCustom?: boolean }>,
+  signal?: AbortSignal,
 ): Promise<{ matrix: EvidenceExtractionMatrix; session: CouncilSession }> {
+  if (signal?.aborted) {
+    throw new DOMException('Matrix extraction aborted.', 'AbortError');
+  }
   const liveCatalog = await refreshLiveModelCatalog();
   const preferredModel =
     liveCatalog.models.find((m) => m.id === FAST_MODEL && m.available)?.id ||
@@ -407,9 +427,13 @@ export async function runSessionMatrixExtraction(
         columns: formattedCols,
         existingMatrix: session.extractionMatrix,
         model: preferredModel,
+        signal,
         callModel: (p) => callGeminiWithThinkingFallback(p),
       }),
   );
+  if (signal?.aborted) {
+    throw new DOMException('Matrix extraction aborted.', 'AbortError');
+  }
 
   session.extractionMatrix = matrix;
   session.updatedAt = nowIso();
@@ -422,7 +446,11 @@ export async function addSessionMatrixCustomColumn(
   session: CouncilSession,
   broadcastSession: (session: CouncilSession, options?: { immediate?: boolean }) => void,
   column: { label: string; description?: string },
+  signal?: AbortSignal,
 ): Promise<{ matrix: EvidenceExtractionMatrix; session: CouncilSession }> {
+  if (signal?.aborted) {
+    throw new DOMException('Custom column extraction aborted.', 'AbortError');
+  }
   const liveCatalog = await refreshLiveModelCatalog();
   const preferredModel =
     liveCatalog.models.find((m) => m.id === FAST_MODEL && m.available)?.id ||
@@ -439,9 +467,13 @@ export async function addSessionMatrixCustomColumn(
         label: column.label,
         description: column.description,
         model: preferredModel,
+        signal,
         callModel: (p) => callGeminiWithThinkingFallback(p),
       }),
   );
+  if (signal?.aborted) {
+    throw new DOMException('Custom column extraction aborted.', 'AbortError');
+  }
 
   session.extractionMatrix = matrix;
   session.updatedAt = nowIso();
@@ -614,17 +646,24 @@ export async function enrichSessionEpistemicMetadata(
   session: CouncilSession,
   broadcastSession: (session: CouncilSession, options?: { immediate?: boolean }) => void,
   options?: { checkRetractions?: boolean; classifyStance?: boolean },
+  signal?: AbortSignal,
 ): Promise<{
   session: CouncilSession;
   enrichedCount: number;
   retractedCount: number;
   tierBreakdown: Record<1 | 2 | 3 | 4, number>;
 }> {
+  if (signal?.aborted) {
+    throw new DOMException('Epistemic enrichment aborted.', 'AbortError');
+  }
   let records = [...session.evidence];
 
   if (options?.checkRetractions !== false) {
-    const ret = await verifyRetractionsForEvidence(records);
+    const ret = await verifyRetractionsForEvidence(records, { signal });
     records = ret.evidence;
+  }
+  if (signal?.aborted) {
+    throw new DOMException('Epistemic enrichment aborted.', 'AbortError');
   }
 
   const filtered = filterEvidenceByEpistemicPolicy(records, Boolean(session.blockTier4Sources));
@@ -648,11 +687,15 @@ export async function runSessionFullNliAudit(
   session: CouncilSession,
   broadcastSession: (session: CouncilSession, options?: { immediate?: boolean }) => void,
   modelOverride?: string,
+  signal?: AbortSignal,
 ): Promise<{
   session: CouncilSession;
   checks: CitationCheck[];
   summary: FullManuscriptAuditSummary;
 }> {
+  if (signal?.aborted) {
+    throw new DOMException('Full NLI audit aborted.', 'AbortError');
+  }
   const markdown = session.report?.markdown?.trim() ?? '';
   if (!markdown) {
     throw new Error('No report content available to audit yet.');
@@ -670,8 +713,12 @@ export async function runSessionFullNliAudit(
     evidence: session.evidence,
     model: preferredModel,
     blockTier4Sources: Boolean(session.blockTier4Sources),
+    signal,
     callModel: (p) => callCouncilStructuredModel(session, p, 'epistemic-auditor', 'full_nli_audit'),
   });
+  if (signal?.aborted) {
+    throw new DOMException('Full NLI audit aborted.', 'AbortError');
+  }
 
   session.citations = result.checks;
   postBoardInternal(

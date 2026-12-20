@@ -650,6 +650,21 @@ export function getDiscoveryQueryLogs(
   return rows.map(mapQueryLogRow);
 }
 
+export function deleteDiscoveryRunsForCouncil(councilId: string): number {
+  const db = getDiscoveryAuditDb();
+  try {
+    const res = db
+      .prepare(
+        `DELETE FROM discovery_runs
+         WHERE json_valid(config_json) AND json_extract(config_json, '$.councilId') = ?`,
+      )
+      .run(councilId);
+    return Number(res.changes ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
 export function listDiscoveryRuns(limit = 50, db?: DatabaseSync): DiscoveryRunRecord[] {
   const targetDb = db ?? getDiscoveryAuditDb();
   const safeLimit = Math.min(500, Math.max(1, Math.floor(limit)));

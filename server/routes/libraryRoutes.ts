@@ -1,6 +1,10 @@
 import express from 'express';
 import fs from 'node:fs';
-import multer from 'multer';
+import {
+  cleanupUploadedFiles,
+  createDiskUploadMiddleware,
+  readMulterFileBuffer,
+} from '../uploadTemp';
 import {
   MAX_VAULT_BATCH_FILES,
   MAX_VAULT_FILE_BYTES,
@@ -40,12 +44,9 @@ import {
 export function createLibraryRouter(): express.Router {
   const router = express.Router();
 
-  const libraryUpload = multer({
-    storage: multer.memoryStorage(),
-    limits: {
-      fileSize: MAX_VAULT_FILE_BYTES,
-      files: Math.max(MAX_VAULT_BATCH_FILES, 12),
-    },
+  const libraryUpload = createDiskUploadMiddleware({
+    maxFileBytes: MAX_VAULT_FILE_BYTES,
+    maxFiles: Math.max(MAX_VAULT_BATCH_FILES, 12),
   });
 
   // ── Library Documents ───────────────────────────────────────────────────────
@@ -141,12 +142,12 @@ export function createLibraryRouter(): express.Router {
     libraryUpload.array('files', 12)(req, res, async (uploadErr) => {
       if (uploadErr) {
         const status =
-          uploadErr instanceof multer.MulterError && uploadErr.code === 'LIMIT_FILE_SIZE'
+          (uploadErr as { code?: string })?.code === 'LIMIT_FILE_SIZE'
             ? 413
             : 400;
         res.status(status).json({
           error:
-            uploadErr instanceof multer.MulterError && uploadErr.code === 'LIMIT_FILE_SIZE'
+            (uploadErr as { code?: string })?.code === 'LIMIT_FILE_SIZE'
               ? 'File exceeds the 25 MB upload limit.'
               : uploadErr instanceof Error
                 ? uploadErr.message
@@ -173,38 +174,43 @@ export function createLibraryRouter(): express.Router {
       const documents = [];
       const errors: Array<{ filename: string; error: string }> = [];
 
-      const concurrency = 3;
-      for (let i = 0; i < files.length; i += concurrency) {
-        const batch = files.slice(i, i + concurrency);
-        const settled = await Promise.all(
-          batch.map(async (f) => {
-            try {
-              const doc = await ingestLibraryDocument(
-                {
-                  originalname: f.originalname,
-                  mimetype: f.mimetype,
-                  size: f.size,
-                  buffer: f.buffer,
-                },
-                {
-                  councilId,
-                  collectionIds: collectionId ? [collectionId] : undefined,
-                },
-              );
-              return { ok: true as const, doc };
-            } catch (err) {
-              return {
-                ok: false as const,
-                filename: f.originalname,
-                error: err instanceof Error ? err.message : 'Document parsing/indexing failed.',
-              };
-            }
-          }),
-        );
-        for (const item of settled) {
-          if (item.ok) documents.push(item.doc);
-          else errors.push({ filename: item.filename, error: item.error });
+      try {
+        const concurrency = 3;
+        for (let i = 0; i < files.length; i += concurrency) {
+          const batch = files.slice(i, i + concurrency);
+          const settled = await Promise.all(
+            batch.map(async (f) => {
+              try {
+                const buffer = await readMulterFileBuffer(f);
+                const doc = await ingestLibraryDocument(
+                  {
+                    originalname: f.originalname,
+                    mimetype: f.mimetype,
+                    size: f.size,
+                    buffer,
+                  },
+                  {
+                    councilId,
+                    collectionIds: collectionId ? [collectionId] : undefined,
+                  },
+                );
+                return { ok: true as const, doc };
+              } catch (err) {
+                return {
+                  ok: false as const,
+                  filename: f.originalname,
+                  error: err instanceof Error ? err.message : 'Document parsing/indexing failed.',
+                };
+              }
+            }),
+          );
+          for (const item of settled) {
+            if (item.ok) documents.push(item.doc);
+            else errors.push({ filename: item.filename, error: item.error });
+          }
         }
+      } finally {
+        await cleanupUploadedFiles(files);
       }
 
       if (documents.length === 0 && errors.length > 0) {

@@ -22,7 +22,57 @@ import {
   loadDefaultPrefs,
   saveDefaultPrefs,
 } from '../workspaceStore';
+import {
+  hasCouncilSessionInDb,
+  upsertBoardMessage,
+} from '../chatsDb';
 import { nowIso, uid } from './engineUtils';
+
+export const BOARD_MEMORY_TAIL_LIMIT = 200;
+
+interface IncrementalNarratorState {
+  lastBoardSeq: number;
+  lastPostByAuthor: Map<string, BoardMessage>;
+  hasDoneByAuthor: Set<string>;
+  postCountByAuthor: Map<string, number>;
+  recentMilestones: BoardMessage[];
+}
+
+const narratorStateCache = new WeakMap<CouncilSession, IncrementalNarratorState>();
+
+function getOrUpdateNarratorBoardState(session: CouncilSession): IncrementalNarratorState {
+  let state = narratorStateCache.get(session);
+  if (!state || session.boardSeq < state.lastBoardSeq) {
+    state = {
+      lastBoardSeq: 0,
+      lastPostByAuthor: new Map(),
+      hasDoneByAuthor: new Set(),
+      postCountByAuthor: new Map(),
+      recentMilestones: [],
+    };
+    narratorStateCache.set(session, state);
+  }
+
+  for (const post of session.board) {
+    if (post.seq <= state.lastBoardSeq) continue;
+    const prev = state.lastPostByAuthor.get(post.author);
+    if (!prev || post.seq >= prev.seq) {
+      state.lastPostByAuthor.set(post.author, post);
+    }
+    state.postCountByAuthor.set(post.author, (state.postCountByAuthor.get(post.author) ?? 0) + 1);
+    if (post.isDone) {
+      state.hasDoneByAuthor.add(post.author);
+      state.recentMilestones.push(post);
+      if (state.recentMilestones.length > 5) {
+        state.recentMilestones.splice(0, state.recentMilestones.length - 5);
+      }
+    }
+    if (post.seq > state.lastBoardSeq) {
+      state.lastBoardSeq = post.seq;
+    }
+  }
+  return state;
+}
 
 export interface BoardRuntimeCallbacks {
   broadcastSession: (session: CouncilSession, options?: { immediate?: boolean }) => void;
@@ -187,6 +237,16 @@ export function postBoardInternal(
   };
 
   session.board.push(msg);
+  if (hasCouncilSessionInDb(session.id)) {
+    try {
+      upsertBoardMessage(session.id, msg);
+    } catch (err) {
+      console.error(`[board] Failed persisting board post #${msg.seq} for ${session.id}:`, err);
+    }
+  }
+  if (session.board.length > BOARD_MEMORY_TAIL_LIMIT) {
+    session.board.splice(0, session.board.length - BOARD_MEMORY_TAIL_LIMIT);
+  }
   session.updatedAt = msg.timestamp;
   session.monitor.quietTicks = 0;
 
@@ -266,18 +326,40 @@ export function postBoardInternal(
 export function rebuildNarratorView(session: CouncilSession): void {
   const prevFeedbackAck = session.view?.feedback_ack;
   const latestSeq = session.boardSeq;
+  const boardState = getOrUpdateNarratorBoardState(session);
   const nonObservers = session.members.filter((m) => !isSystemObserver(m.name));
   const workers = nonObservers.filter((m) => m.name !== 'coordinator');
+
+  // Single-pass aggregates over evidence & citations instead of O(M * E) / O(M * C)
+  const evidenceCountByRetriever = new Map<string, number>();
+  for (const ev of session.evidence) {
+    const owner = ev.retrievedBy || 'coordinator';
+    evidenceCountByRetriever.set(owner, (evidenceCountByRetriever.get(owner) ?? 0) + 1);
+  }
+  let verifiedCount = 0;
+  const flaggedCitations: typeof session.citations = [];
+  for (const cit of session.citations) {
+    if (cit.verdict === 'verified') verifiedCount += 1;
+    else if (cit.verdict === 'unsupported' || cit.verdict === 'contradicted') {
+      flaggedCitations.push(cit);
+    }
+  }
+  const sectionsByOwner = new Map<string, typeof session.sections>();
+  for (const sec of session.sections) {
+    const arr = sectionsByOwner.get(sec.owner);
+    if (arr) arr.push(sec);
+    else sectionsByOwner.set(sec.owner, [sec]);
+  }
 
   const workstreams: NarratorWorkstream[] = [];
   const attention: NarratorAttentionItem[] = [];
 
   for (const w of workers) {
     const wsId = validateSafeSlug(`ws-${w.name}`) ?? 'ws-worker';
-    const memberPosts = session.board.filter((b) => b.author === w.name);
-    const lastPost = memberPosts[memberPosts.length - 1];
-    const hasDone = memberPosts.some((b) => b.isDone);
-    const ownedSecObjs = session.sections.filter((s) => s.owner === w.name);
+    const lastPost = boardState.lastPostByAuthor.get(w.name);
+    const hasDone = boardState.hasDoneByAuthor.has(w.name);
+    const memberPostCount = boardState.postCountByAuthor.get(w.name) ?? 0;
+    const ownedSecObjs = sectionsByOwner.get(w.name) ?? [];
 
     let wsState: NarratorWorkstream['state'] = 'queued';
     if (w.state === 'killed') wsState = hasDone ? 'done' : 'failed';
@@ -286,7 +368,7 @@ export function rebuildNarratorView(session: CouncilSession): void {
     else if (hasDone) {
       const hasPendingAudit = ownedSecObjs.some((s) => s.status === 'in_audit');
       wsState = hasPendingAudit ? 'review' : 'done';
-    } else if (memberPosts.length > 0) {
+    } else if (memberPostCount > 0) {
       wsState = 'active';
     }
 
@@ -296,11 +378,11 @@ export function rebuildNarratorView(session: CouncilSession): void {
 
     const doneCount =
       w.role === 'scout' || w.role === 'extractor'
-        ? session.evidence.filter((e) => e.retrievedBy === w.name).length
+        ? (evidenceCountByRetriever.get(w.name) ?? 0)
         : w.role === 'author'
           ? ownedSecObjs.filter((s) => s.status === 'verified' || s.status === 'in_audit').length
           : w.role === 'auditor'
-            ? session.citations.filter((c) => c.verdict === 'verified').length
+            ? verifiedCount
             : hasDone
               ? 1
               : 0;
@@ -335,9 +417,6 @@ export function rebuildNarratorView(session: CouncilSession): void {
     });
   }
 
-  const flaggedCitations = session.citations.filter(
-    (c) => c.verdict === 'unsupported' || c.verdict === 'contradicted',
-  );
   for (const cit of flaggedCitations.slice(0, 4)) {
     const attId = validateSafeSlug(`att-${cit.id}`) ?? 'att-cit';
     attention.push({
@@ -476,14 +555,11 @@ export function rebuildNarratorView(session: CouncilSession): void {
   };
   threads.sort((a, b) => threadRank(a) - threadRank(b));
 
-  const milestones = session.board
-    .filter((b) => b.isDone)
-    .slice(-5)
-    .map((b) => ({
-      id: `m-${b.seq}`,
-      text: `${b.author}: ${b.text.replace(/@[a-z0-9#-]+/gi, '').replace(/\[done\]/gi, '').trim().slice(0, 72)} (#${b.seq})`,
-      refs: [{ seq: b.seq }],
-    }));
+  const milestones = boardState.recentMilestones.map((b) => ({
+    id: `m-${b.seq}`,
+    text: `${b.author}: ${b.text.replace(/@[a-z0-9#-]+/gi, '').replace(/\[done\]/gi, '').trim().slice(0, 72)} (#${b.seq})`,
+    refs: [{ seq: b.seq }],
+  }));
 
   const risks = flaggedCitations.slice(0, 3).map((c) => ({
     id: validateSafeSlug(`r-${c.id}`) ?? 'r-cit',
@@ -508,7 +584,6 @@ export function rebuildNarratorView(session: CouncilSession): void {
     }
   }
 
-  const verifiedCount = session.citations.filter((c) => c.verdict === 'verified').length;
   const phaseIndex =
     session.status === 'done'
       ? 4

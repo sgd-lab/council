@@ -10,7 +10,12 @@ import {
   verifyEvidenceDoisViaCrossref,
 } from '../../academicSearch';
 import { BudgetExceededError } from '../../costLedger';
-import { allocateSessionEvidenceId } from '../../chatsDb';
+import {
+  allocateSessionEvidenceId,
+  hasCouncilSessionInDb,
+  upsertResearchLedgerEntry,
+} from '../../chatsDb';
+import { offloadLargeOutputToArtifact } from '../contextAssembler';
 import { extractHostname, nowIso } from '../engineUtils';
 import {
   critiqueScoutTrackGaps,
@@ -143,6 +148,11 @@ export async function runScoutStage(
 
         session.evidence.push(record);
         newlyAddedEvidence.push(record);
+        if (hasCouncilSessionInDb(session.id)) {
+          try {
+            upsertResearchLedgerEntry(session.id, record);
+          } catch {}
+        }
         if (outcome.task.branchId) {
           branchCollectedIds.get(outcome.task.branchId)?.push(evId);
         }
@@ -301,6 +311,15 @@ export async function runScoutStage(
   metrics.scoutRoundsCompleted = 1;
   topicBranches.forEach((tb) => {
     tb.roundsCompleted = 1;
+  });
+  ctx.saveCheckpoint('scout_r1', {
+    markCompletedStage: 'scout_r1',
+    data: {
+      scoutRoundsCompleted: 1,
+      totalDeepPagesRead: metrics.totalDeepPagesRead,
+      totalImagesFound: metrics.totalImagesFound,
+      academicPapersIndexed: metrics.academicPapersIndexed,
+    },
   });
 
   if (signal.aborted) {
@@ -584,6 +603,16 @@ export async function runScoutStage(
     topicBranches.forEach((tb) => {
       tb.roundsCompleted = round;
     });
+    ctx.saveCheckpoint(`scout_r${round}`, {
+      markCompletedStage: `scout_r${round}`,
+      data: {
+        scoutRoundsCompleted: round,
+        totalDeepPagesRead: metrics.totalDeepPagesRead,
+        totalImagesFound: metrics.totalImagesFound,
+        academicPapersIndexed: metrics.academicPapersIndexed,
+        citationGraphExpanded: metrics.citationGraphExpanded,
+      },
+    });
   }
 
   if (signal.aborted) {
@@ -681,6 +710,13 @@ export async function runScoutStage(
           thinkingText: synthesized.thinkingText || b.thinkingSummary,
           text: `Distilled ${ids.length} sources (${paperCount} academic papers, ${deepCount} full pages) across ${metrics.scoutRoundsCompleted} rounds into ${b.keyFindings.length} findings and ${b.quantitativeMetrics.length} quantitative metrics.`,
         });
+        const offloadedBrief = offloadLargeOutputToArtifact({
+          councilId: session.id,
+          kind: 'subagent_report',
+          title: `${branch.topic} — Scout Dossier`,
+          content: briefMd || fallbackBullets,
+          createdBy: scoutMember.name,
+        });
         appendConversation(scoutMember, {
           role: 'assistant',
           kind: 'handoff',
@@ -689,7 +725,7 @@ export async function runScoutStage(
           durationMs: synthesized.durationMs,
           handoffTarget: 'coordinator',
           handoffArtifactTitle: `${branch.topic} — ${metrics.scoutRoundsCompleted}-Round Scout Dossier (${ids.length} sources)`,
-          handoffReportMarkdown: briefMd || fallbackBullets,
+          handoffReportMarkdown: offloadedBrief.inlineText,
           text: `Returned compressed analytical dossier (${b.keyFindings.length} findings, ${b.quantitativeMetrics.length} metrics, ${ids.length} sources) to coordinator.`,
         });
       } else {

@@ -38,6 +38,7 @@ import {
 } from '../auditAndPolish';
 import { draftSpecialistChapter } from '../scoutExecution';
 import { executeBoundedWaves } from '../waveExecutor';
+import { offloadLargeOutputToArtifact } from '../contextAssembler';
 import { mergeTargetedResearchIntoManuscript } from '../multiPartPlanner';
 import {
   appendConversation,
@@ -49,6 +50,7 @@ import type {
   PipelineContext,
   PlanningStageResult,
   ScoutStageResult,
+  SerializedChapterOutcome,
   SynthesisStageResult,
 } from './types';
 
@@ -329,7 +331,24 @@ export async function runSynthesisStage(
     const chapterEvidenceById = new Map(session.evidence.map((e) => [e.id, e]));
     let chapterBudgetErr: BudgetExceededError | null = null;
 
-    const chapterWaveSummary = await executeBoundedWaves({
+    // Reuse waveExecutor completedIds/previousResults for crash-resumable chapter waves (C-07, C-08).
+    const savedChapterEntries = Array.isArray(ctx.checkpointData.completedChapters)
+      ? (ctx.checkpointData.completedChapters as Array<[string, SerializedChapterOutcome]>)
+      : [];
+    const previousChapterResults = new Map<string, SerializedChapterOutcome | null>(savedChapterEntries);
+    const completedChapterIds = new Set<string>(
+      savedChapterEntries
+        .filter(([, value]) => Boolean(value && value.markdown))
+        .map(([id]) => id),
+    );
+    const persistedChapterMap = new Map<string, SerializedChapterOutcome>(
+      savedChapterEntries.filter(([, value]) => Boolean(value && value.markdown)),
+    );
+
+    const chapterWaveSummary = await executeBoundedWaves<
+      { branch: PlanningStageResult['validBranches'][number]; idx: number },
+      SerializedChapterOutcome | null
+    >({
       items: validBranches.map((branch, idx) => ({ branch, idx })),
       getItemId: ({ idx }) => chapterAuthorSpecList[idx]?.name ?? `chapter-${idx + 1}`,
       getInitialModel: ({ idx }) => {
@@ -340,7 +359,21 @@ export async function runSynthesisStage(
       timeoutMs: depthProfile.chapterWaveTimeoutMs,
       maxRetries: 1,
       signal,
-      onWaveComplete: () => {
+      completedIds: completedChapterIds,
+      previousResults: previousChapterResults,
+      onWaveComplete: (waveCp) => {
+        for (const outcome of waveCp.waveOutcomes) {
+          if (outcome.status === 'completed' && outcome.value) {
+            persistedChapterMap.set(outcome.id, outcome.value);
+          }
+        }
+        ctx.saveCheckpoint(`chapter_wave_${waveCp.waveIndex}`, {
+          markCompletedStage: `chapter_wave_${waveCp.waveIndex}`,
+          data: {
+            completedChapters: Array.from(persistedChapterMap.entries()),
+            chaptersDrafted: persistedChapterMap.size,
+          },
+        });
         saveCouncilSession(session);
       },
       execute: async ({ item: { branch, idx }, signal: waveSignal }) => {
@@ -447,6 +480,13 @@ export async function runSynthesisStage(
             text: `Drafted "${branch.topic}" (${chapterWords.toLocaleString()} words) anchored to ${chapterEvidence.length} track sources.`,
           });
         }
+        const offloadedChapter = offloadLargeOutputToArtifact({
+          councilId: session.id,
+          kind: 'subagent_report',
+          title: `Ch.${String(idx + 2).padStart(2, '0')}: ${branch.topic}`,
+          content: chapterDraft.markdown,
+          createdBy: chapterPiece.name,
+        });
         appendConversation(chapterPiece, {
           role: 'assistant',
           kind: 'handoff',
@@ -455,7 +495,9 @@ export async function runSynthesisStage(
           durationMs: chapterDraft.durationMs,
           handoffTarget: leadAuthor.name,
           handoffArtifactTitle: `Ch.${String(idx + 2).padStart(2, '0')}: ${branch.topic} (${chapterWords.toLocaleString()} words)`,
-          handoffReportMarkdown: chapterDraft.markdown.slice(0, 1400),
+          handoffReportMarkdown: offloadedChapter.offloaded
+            ? offloadedChapter.inlineText
+            : chapterDraft.markdown.slice(0, 1400),
           text: `Delivered ${chapterWords.toLocaleString()}-word chapter manuscript to ${leadAuthor.name} for monograph assembly.`,
         });
         postBoardInternal(
@@ -521,7 +563,7 @@ export async function runSynthesisStage(
     saveCouncilSession(session);
   }
 
-  if (signal.aborted) {
+  if (signal.aborted || !ctx.isRunOwner()) {
     handleStopped();
     return null;
   }

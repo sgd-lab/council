@@ -131,8 +131,25 @@ const MAX_PERSISTED_RECORDS = 1000;
 export const MAX_SEEN_IDEMPOTENCY_KEYS = 5_000;
 const PERSIST_DEBOUNCE_MS = 200;
 
+export const MAX_LEDGER_CACHE_ENTRIES = 32;
 let rootDirOverrideForTests: string | null = null;
 const ledgerCache = new Map<string, StoredUsageLedger>();
+
+function evictLedgerCacheIfNeeded(): void {
+  while (ledgerCache.size > MAX_LEDGER_CACHE_ENTRIES) {
+    const oldestKey = ledgerCache.keys().next().value;
+    if (!oldestKey) break;
+    const evicted = ledgerCache.get(oldestKey);
+    if (evicted && (dirtyLedgers.has(oldestKey) || persistTimers.has(oldestKey))) {
+      persistLedgerSync(evicted);
+    }
+    ledgerCache.delete(oldestKey);
+  }
+}
+
+export function getLedgerCacheSize(): number {
+  return ledgerCache.size;
+}
 const dirtyLedgers = new Set<string>();
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const reservedUsdByCouncil = new Map<string, Map<string, number>>();
@@ -583,6 +600,9 @@ export function loadSessionUsageLedger(
 ): StoredUsageLedger {
   const cached = ledgerCache.get(councilId);
   if (cached) {
+    // Refresh LRU order on access
+    ledgerCache.delete(councilId);
+    ledgerCache.set(councilId, cached);
     if (cached.budgetCapUsd === null && options?.fallbackBudgetCapUsd !== undefined) {
       const norm = normalizeBudgetCapUsd(options.fallbackBudgetCapUsd);
       if (norm !== null) cached.budgetCapUsd = norm;
@@ -642,6 +662,7 @@ export function loadSessionUsageLedger(
   }
 
   ledgerCache.set(councilId, loaded);
+  evictLedgerCacheIfNeeded();
   return loaded;
 }
 

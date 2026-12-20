@@ -231,6 +231,7 @@ async function runAttemptWithTimeout<TItem, TResult>(
         signal: controller.signal,
       }),
     );
+    executionPromise.catch(() => {});
     return await Promise.race([executionPromise, racePromise]);
   } finally {
     if (timer !== undefined) {

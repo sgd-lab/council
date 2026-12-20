@@ -19,7 +19,12 @@ import {
   type PinnedMemoryKind,
   type RunCheckpointStatus,
 } from '../chatsDb';
-import { getCouncilSession } from '../councilEngine';
+import {
+  getCouncilSession,
+  getSessionStreamSeq,
+  resumeInterruptedRun,
+  withSessionLock,
+} from '../councilEngine';
 import { getWorkspacesRoot } from '../workspaceStore';
 import { migrateSingleLegacyWorkspace } from '../legacySessionMigrator';
 import { runSessionCompaction } from '../engine/compactionEngine';
@@ -143,7 +148,7 @@ export function createLongChatRouter(): express.Router {
     res.json({ items, totalTokens });
   });
 
-  router.post('/api/councils/:id/pinned-memory', (req, res) => {
+  router.post('/api/councils/:id/pinned-memory', async (req, res) => {
     const councilId = req.params.id;
     if (!ensureCouncilExists(councilId)) {
       res.status(404).json({ error: 'Council session not found.' });
@@ -162,22 +167,25 @@ export function createLongChatRouter(): express.Router {
       res.status(400).json({ error: 'title and content are required.' });
       return;
     }
-    const item = createPinnedMemory({
-      councilId,
-      kind: rawKind,
-      title,
-      content,
-      priority: parseOptionalInt(req.body?.priority),
-      pinnedBy: typeof req.body?.pinnedBy === 'string' && req.body.pinnedBy.trim() ? req.body.pinnedBy.trim() : 'user',
-      sourceSeqStart: parseOptionalInt(req.body?.sourceSeqStart) ?? null,
-      sourceSeqEnd: parseOptionalInt(req.body?.sourceSeqEnd) ?? null,
-      sourceMessageId: typeof req.body?.sourceMessageId === 'string' ? req.body.sourceMessageId : null,
-      active: req.body?.active !== undefined ? Boolean(req.body.active) : true,
-    });
-    res.status(201).json({ item });
+    const item = await withSessionLock(councilId, () =>
+      createPinnedMemory({
+        councilId,
+        kind: rawKind,
+        title,
+        content,
+        priority: parseOptionalInt(req.body?.priority),
+        pinnedBy: typeof req.body?.pinnedBy === 'string' && req.body.pinnedBy.trim() ? req.body.pinnedBy.trim() : 'user',
+        sourceSeqStart: parseOptionalInt(req.body?.sourceSeqStart) ?? null,
+        sourceSeqEnd: parseOptionalInt(req.body?.sourceSeqEnd) ?? null,
+        sourceMessageId: typeof req.body?.sourceMessageId === 'string' ? req.body.sourceMessageId : null,
+        active: req.body?.active !== undefined ? Boolean(req.body.active) : true,
+      }),
+    );
+    res.setHeader('X-Council-Stream-Seq', String(getSessionStreamSeq(councilId)));
+    res.status(201).json({ item, streamSeq: getSessionStreamSeq(councilId) });
   });
 
-  router.patch('/api/councils/:id/pinned-memory/:itemId', (req, res) => {
+  router.patch('/api/councils/:id/pinned-memory/:itemId', async (req, res) => {
     const councilId = req.params.id;
     if (!ensureCouncilExists(councilId)) {
       res.status(404).json({ error: 'Council session not found.' });
@@ -216,26 +224,32 @@ export function createLongChatRouter(): express.Router {
       patch.active = Boolean(req.body.active);
     }
 
-    const updated = updatePinnedMemory(councilId, req.params.itemId, patch);
+    const updated = await withSessionLock(councilId, () =>
+      updatePinnedMemory(councilId, req.params.itemId, patch),
+    );
     if (!updated) {
       res.status(404).json({ error: 'Pinned memory item not found.' });
       return;
     }
-    res.json({ item: updated });
+    res.setHeader('X-Council-Stream-Seq', String(getSessionStreamSeq(councilId)));
+    res.json({ item: updated, streamSeq: getSessionStreamSeq(councilId) });
   });
 
-  router.delete('/api/councils/:id/pinned-memory/:itemId', (req, res) => {
+  router.delete('/api/councils/:id/pinned-memory/:itemId', async (req, res) => {
     const councilId = req.params.id;
     if (!ensureCouncilExists(councilId)) {
       res.status(404).json({ error: 'Council session not found.' });
       return;
     }
-    const ok = deletePinnedMemory(councilId, req.params.itemId);
+    const ok = await withSessionLock(councilId, () =>
+      deletePinnedMemory(councilId, req.params.itemId),
+    );
     if (!ok) {
       res.status(404).json({ error: 'Pinned memory item not found.' });
       return;
     }
-    res.json({ ok: true, id: req.params.itemId });
+    res.setHeader('X-Council-Stream-Seq', String(getSessionStreamSeq(councilId)));
+    res.json({ ok: true, id: req.params.itemId, streamSeq: getSessionStreamSeq(councilId) });
   });
 
   // Branch listing
@@ -296,6 +310,26 @@ export function createLongChatRouter(): express.Router {
     res.json({ checkpoints });
   });
 
+  // Resume an interrupted/paused/failed deep-research run checkpoint (C-07, C-08)
+  router.post('/api/councils/:id/runs/:runId/resume', async (req, res) => {
+    const councilId = req.params.id;
+    const runId = req.params.runId;
+    if (!ensureCouncilExists(councilId)) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    try {
+      const resumed = await withSessionLock(councilId, () => resumeInterruptedRun(councilId, runId));
+      const streamSeq = getSessionStreamSeq(councilId);
+      res.setHeader('X-Council-Stream-Seq', String(streamSeq));
+      res.json({ ok: true, runId: resumed.runId, streamSeq, session: { ...resumed.session, streamSeq } });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to resume run checkpoint.';
+      const status = /not found/i.test(msg) ? 404 : 400;
+      res.status(status).json({ ok: false, error: msg });
+    }
+  });
+
   // Manual 4-layer compaction trigger
   router.post('/api/councils/:id/compact', async (req, res) => {
     const councilId = req.params.id;
@@ -326,17 +360,21 @@ export function createLongChatRouter(): express.Router {
     const force = req.body?.force !== false;
 
     try {
-      const result = await runSessionCompaction({
-        councilId,
-        branchId,
-        scope,
-        activeModel,
-        summarizerModel,
-        targetRatio,
-        minVerbatimTailTurns,
-        force,
-      });
-      res.json({ ok: result.status !== 'failed', ...result });
+      const result = await withSessionLock(councilId, () =>
+        runSessionCompaction({
+          councilId,
+          branchId,
+          scope,
+          activeModel,
+          summarizerModel,
+          targetRatio,
+          minVerbatimTailTurns,
+          force,
+        }),
+      );
+      const streamSeq = getSessionStreamSeq(councilId);
+      res.setHeader('X-Council-Stream-Seq', String(streamSeq));
+      res.json({ ok: result.status !== 'failed', streamSeq, ...result });
     } catch (err) {
       res.status(500).json({
         ok: false,

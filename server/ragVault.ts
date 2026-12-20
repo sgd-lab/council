@@ -12,7 +12,9 @@ import {
   type VaultWorkspaceState,
 } from '../src/council/ragCore';
 import { getGeminiClient, isProviderConfigured } from './researchMesh';
-import { embedTexts, isLlmProviderConfigured } from './llmProviderClient';
+import { embedTexts, extractGeminiUsage, isLlmProviderConfigured } from './llmProviderClient';
+import { executeManagedGeminiCall, parseJsonObjectSafely } from './engine/modelGateway';
+import { recordSessionLlmUsage } from './costLedger';
 import { TwoTierCache } from './engine/unifiedCache';
 import {
   DEFAULT_MMR_LAMBDA,
@@ -58,6 +60,7 @@ function isQuotaOrTransientError(err: unknown): boolean {
 async function generateContentWithFallback(
   ai: ReturnType<typeof getGeminiClient>,
   params: Omit<Parameters<ReturnType<typeof getGeminiClient>['models']['generateContent']>[0], 'model'>,
+  meta?: { councilId?: string; stage?: string; agentName?: string; promptChars?: number },
 ): Promise<{
   response: Awaited<ReturnType<ReturnType<typeof getGeminiClient>['models']['generateContent']>>;
   modelUsed: string;
@@ -65,10 +68,41 @@ async function generateContentWithFallback(
   let lastError: unknown = null;
   for (const model of OCR_MODEL_CHAIN) {
     try {
-      const response = await ai.models.generateContent({
-        ...params,
+      const response = await executeManagedGeminiCall({
         model,
+        agentName: meta?.agentName ?? 'vault-rag',
+        stage: meta?.stage ?? 'vault_rag',
+        promptChars: meta?.promptChars ?? 0,
+        skipBudgetCheck: true,
+        timeoutMs: 60_000,
+        maxRetries: 1,
+        label: `Vault RAG ${model}`,
+        run: (attemptSignal) =>
+          ai.models.generateContent({
+            ...params,
+            model,
+            config: {
+              ...(params.config ?? {}),
+              abortSignal: attemptSignal,
+            },
+          }),
       });
+      if (meta?.councilId) {
+        try {
+          recordSessionLlmUsage({
+            councilId: meta.councilId,
+            provider: 'gemini',
+            model,
+            agentName: meta.agentName ?? 'vault-rag',
+            stage: meta.stage ?? 'vault_rag',
+            usage: extractGeminiUsage(response),
+            promptChars: meta.promptChars ?? 0,
+            completionChars: (response.text ?? '').length,
+          });
+        } catch {
+          // Do not block vault RAG/OCR completion if telemetry write fails.
+        }
+      }
       return { response, modelUsed: model };
     } catch (err) {
       lastError = err;
@@ -1012,51 +1046,57 @@ export async function askLibraryQuestion(params: {
   } else {
     const ai = getGeminiClient();
     try {
-      const result = await generateContentWithFallback(ai, {
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: [
-                  `You are a deep-research RAG synthesis analyst. Answer the researcher's question strictly using the retrieved document passages below.`,
-                  `Rules:`,
-                  `- Cite EVERY factual claim, metric, date, or comparison inline using its exact bracketed key like [C1], [C2], or [C1][C3].`,
-                  `- Never invent statistics or facts not present in the retrieved passages. If part of the question is not answered by the indexed documents, state that explicitly.`,
-                  `- Use concise, structured Markdown (short paragraphs, bold lead-ins, or a compact Markdown table when comparing figures).`,
-                  `- Return strictly valid JSON matching the schema.`,
-                  `\nRESEARCHER QUESTION:\n${question}`,
-                  `\nRETRIEVED LIBRARY PASSAGES:\n${contextBlocks.join('\n\n---\n\n')}`,
-                ].join('\n'),
-              },
-            ],
-          },
-        ],
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              answer: { type: Type.STRING },
-              groundingSummary: { type: Type.STRING },
-              usedCitations: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    citationKey: { type: Type.STRING },
-                    quote: { type: Type.STRING },
+      const promptText = [
+        `You are a deep-research RAG synthesis analyst. Answer the researcher's question strictly using the retrieved document passages below.`,
+        `Rules:`,
+        `- Cite EVERY factual claim, metric, date, or comparison inline using its exact bracketed key like [C1], [C2], or [C1][C3].`,
+        `- Never invent statistics or facts not present in the retrieved passages. If part of the question is not answered by the indexed documents, state that explicitly.`,
+        `- Use concise, structured Markdown (short paragraphs, bold lead-ins, or a compact Markdown table when comparing figures).`,
+        `- Return strictly valid JSON matching the schema.`,
+        `\nRESEARCHER QUESTION:\n${question}`,
+        `\nRETRIEVED LIBRARY PASSAGES:\n${contextBlocks.join('\n\n---\n\n')}`,
+      ].join('\n');
+      const result = await generateContentWithFallback(
+        ai,
+        {
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: promptText }],
+            },
+          ],
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                answer: { type: Type.STRING },
+                groundingSummary: { type: Type.STRING },
+                usedCitations: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      citationKey: { type: Type.STRING },
+                      quote: { type: Type.STRING },
+                    },
+                    required: ['citationKey', 'quote'],
                   },
-                  required: ['citationKey', 'quote'],
                 },
               },
+              required: ['answer', 'groundingSummary', 'usedCitations'],
             },
-            required: ['answer', 'groundingSummary', 'usedCitations'],
           },
         },
-      });
+        {
+          councilId: params.councilId,
+          stage: 'vault_ask',
+          agentName: 'vault-rag',
+          promptChars: promptText.length,
+        },
+      );
       modelUsed = result.modelUsed;
-      parsed = JSON.parse(result.response.text?.trim() || '{}') as typeof parsed;
+      parsed = parseJsonObjectSafely<typeof parsed>(result.response.text ?? '') ?? {};
     } catch (err) {
       if (!isQuotaOrTransientError(err)) {
         buildExtractiveFallback(err instanceof Error ? err.message : 'LLM synthesis fallback');

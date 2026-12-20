@@ -29,7 +29,10 @@ import {
 import { BudgetExceededError } from '../../costLedger';
 import {
   allocateSessionEvidenceId,
+  hasCouncilSessionInDb,
+  listPinnedMemory,
   peekNextEvidenceNum,
+  upsertResearchLedgerEntry,
 } from '../../chatsDb';
 import {
   ALL_RESEARCH_PROVIDERS,
@@ -163,6 +166,14 @@ export async function runPlanningStage(
     `The "branches" array MUST contain ${researchMode === 'fast' ? effectiveMaxTracks : `between ${deepMinTracks} and ${effectiveMaxTracks}`} non-empty objects.`,
   ].join('\n');
 
+  const pinnedGoalContext = hasCouncilSessionInDb(session.id)
+    ? listPinnedMemory(session.id, { activeOnly: true })
+        .filter((p) => p.kind === 'goal' || p.kind === 'constraint' || p.kind === 'research_ledger' || p.kind === 'decision')
+        .slice(0, 8)
+        .map((p) => `- [${p.kind}] ${p.title}: ${p.content.slice(0, 220)}`)
+        .join('\n')
+    : '';
+
   const [planRes, vaultEvidencePreload] = await Promise.all([
     callGeminiWithThinkingFallback({
       model,
@@ -172,7 +183,7 @@ export async function runPlanningStage(
       agentName: 'coordinator',
       stage: 'planning',
       systemInstruction: `You are the Council Chair (King) of an elite scientific & institutional deep-research laboratory running in ${modeProfile.label.toUpperCase()} mode (${modeProfile.scoutRounds}-round iterative scout architecture). ${trackCountInstruction} CRITICAL TITLE RULE: \`reportTitle\` MUST be a concise, clean, publication-grade 3–8 word editorial title naming the core subject (e.g. "Solid-State EV Battery Manufacturing Readiness (2026)"). NEVER echo conversational filler, commands, model instructions, or the raw prompt. Anchor every track to ONE \`mainThesis\`. Today is ${formatCurrentUtcDate()}.`,
-      contents: `User Request: ${cleanResearchPrompt}${existingReportContext}\n\n${planJsonTemplate}`,
+      contents: `User Request: ${cleanResearchPrompt}${pinnedGoalContext ? `\n\nPinned Memory Subset:\n${pinnedGoalContext}` : ''}${existingReportContext}\n\n${planJsonTemplate}`,
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -246,7 +257,7 @@ export async function runPlanningStage(
     ).catch(() => [] as EvidenceRecord[]),
   ]);
 
-  if (signal.aborted) {
+  if (signal.aborted || !ctx.isRunOwner()) {
     handleStopped();
     return null;
   }
@@ -255,11 +266,18 @@ export async function runPlanningStage(
   const existingVaultChunkIds = new Set(
     session.evidence.map((e) => e.vaultChunkId).filter((id): id is string => Boolean(id)),
   );
+  const inDb = hasCouncilSessionInDb(session.id);
   for (const vRec of vaultEvidencePreload) {
     if (vRec.vaultChunkId && existingVaultChunkIds.has(vRec.vaultChunkId)) continue;
     if (vRec.vaultChunkId) existingVaultChunkIds.add(vRec.vaultChunkId);
     const assignedId = allocateSessionEvidenceId(session);
-    session.evidence.push({ ...vRec, id: assignedId });
+    const storedEv = { ...vRec, id: assignedId };
+    session.evidence.push(storedEv);
+    if (inDb) {
+      try {
+        upsertResearchLedgerEntry(session.id, storedEv);
+      } catch {}
+    }
     vaultInjectedCount += 1;
   }
   if (vaultInjectedCount > 0) {

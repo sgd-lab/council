@@ -25,11 +25,46 @@ import type {
   ParsedSubAgentDirective,
   PlannedSubAgent,
 } from '../swarmAllocation';
+import type { RunCheckpointRecord } from '../../chatsDb';
+import type { StreamTokenDeltaEvent } from '../streamingHelper';
+
+export interface SerializedPlanningCheckpoint {
+  plan: ResearchPlanSchemaOutput;
+  planRes: ModelGenerationResult;
+  validBranches: ResearchPlanSchemaOutput['branches'];
+  polishedTitle: string;
+  topicBranches: ResearchTopicBranch[];
+  plannedAuthorName: string;
+  plannedAuditorName: string;
+  useChapterAuthors: boolean;
+  chapterAuthorSpecList: PlanningStageResult['chapterAuthorSpecList'];
+  vaultInjectedCount: number;
+  branchCollectedEntries: Array<[string, string[]]>;
+  round1Tasks: ParallelBatchTask[];
+  scoutMemberNamesByBranchId: Array<[string, string]>;
+}
+
+export interface SerializedScoutCheckpoint {
+  scoutBriefSections: string[];
+  scoutBriefEntries: Array<[string, string]>;
+  roundsCompleted: number;
+}
+
+export interface SerializedChapterOutcome {
+  chapterNumber: number;
+  topic: string;
+  authorName: string;
+  markdown: string;
+  wordCount: number;
+  truncated: boolean;
+}
 
 export interface ChatResearchPipelineOptions {
   targetedResearchMode?: boolean;
   subAgentCount?: number;
   pinnedModel?: string;
+  runId?: string;
+  resumeCheckpoint?: RunCheckpointRecord | null;
 }
 
 export interface PipelineMetrics {
@@ -64,9 +99,25 @@ export interface PipelineDeps {
   ) => CouncilMember[];
   getScopedDocIds: (councilId: string) => string[] | undefined;
   activeRunControllers: Map<string, AbortController>;
+  isActiveRun?: (councilId: string, runId: string) => boolean;
+  emitTokenDelta?: (event: StreamTokenDeltaEvent) => void;
 }
 
 export interface PipelineContext {
+  runId: string;
+  isRunOwner: () => boolean;
+  completedStages: Set<string>;
+  checkpointData: Record<string, unknown>;
+  saveCheckpoint: (
+    stage: string,
+    patch?: {
+      status?: RunCheckpointRecord['status'];
+      markCompletedStage?: string;
+      data?: Record<string, unknown>;
+      errorMessage?: string | null;
+      completedAt?: string | null;
+    },
+  ) => void;
   session: CouncilSession;
   userPrompt: string;
   assistantMsg: ChatMessage | undefined;

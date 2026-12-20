@@ -46,6 +46,7 @@ import {
 import type { CachedPromptPrefix } from './engine/promptPrefixCache';
 import { resolveModelWindowAndPricing } from './modelCatalog';
 import { runWithoutCoarenaInterceptorRetry } from './coarenaFetchInterceptor';
+import { PartialStreamError } from './engine/streamingHelper';
 
 export const llmRateScheduler = new LlmRateScheduler();
 
@@ -917,12 +918,850 @@ export async function callOpenAiCompatCompletion(
   });
 }
 
+export interface LlmStreamDeltaEvent {
+  delta: string;
+  offset: number;
+  thoughtDelta?: string;
+}
+
+export interface StreamLlmCallParams extends OpenAiCompatCallParams {
+  onDelta?: (event: LlmStreamDeltaEvent) => void | Promise<void>;
+}
+
+export async function* parseSseStreamEvents(
+  body: ReadableStream<Uint8Array>,
+  signal?: AbortSignal,
+): AsyncGenerator<{ event?: string; data: string }> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let currentEvent: string | undefined;
+  let dataLines: string[] = [];
+
+  const flushEvent = (): { event?: string; data: string } | null => {
+    if (dataLines.length === 0) {
+      currentEvent = undefined;
+      return null;
+    }
+    const payload = {
+      ...(currentEvent ? { event: currentEvent } : {}),
+      data: dataLines.join('\n'),
+    };
+    currentEvent = undefined;
+    dataLines = [];
+    return payload;
+  };
+
+  try {
+    while (true) {
+      if (signal?.aborted) {
+        throw createAbortError('Stream aborted.');
+      }
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      let newlineIdx = buffer.indexOf('\n');
+      while (newlineIdx !== -1) {
+        const rawLine = buffer.slice(0, newlineIdx);
+        buffer = buffer.slice(newlineIdx + 1);
+        const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+
+        if (line === '') {
+          const ev = flushEvent();
+          if (ev) yield ev;
+        } else if (line.startsWith(':')) {
+          // SSE comment / heartbeat — ignore
+        } else if (line.startsWith('event:')) {
+          currentEvent = line.slice(6).trim() || undefined;
+        } else if (line.startsWith('data:')) {
+          const dataVal = line.slice(5);
+          dataLines.push(dataVal.startsWith(' ') ? dataVal.slice(1) : dataVal);
+        }
+        newlineIdx = buffer.indexOf('\n');
+      }
+    }
+
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      const trailing = buffer.endsWith('\r') ? buffer.slice(0, -1) : buffer;
+      if (trailing.startsWith('data:')) {
+        const dataVal = trailing.slice(5);
+        dataLines.push(dataVal.startsWith(' ') ? dataVal.slice(1) : dataVal);
+      }
+    }
+    const last = flushEvent();
+    if (last) yield last;
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {}
+    try {
+      reader.releaseLock();
+    } catch {}
+  }
+}
+
 export async function callUniversalNonGeminiCompletion(
   params: OpenAiCompatCallParams,
 ): Promise<LlmCompletionResult> {
   return getProviderFromModelId(params.model) === 'anthropic'
     ? callAnthropicCompletion(params)
     : callOpenAiCompatCompletion(params);
+}
+
+interface ThinkStreamFilter {
+  push: (chunk: string) => { text: string; thought: string };
+  flush: () => { text: string; thought: string };
+}
+
+function createThinkTagStreamFilter(): ThinkStreamFilter {
+  let pending = '';
+  let insideThink = false;
+
+  const drain = (isFinal: boolean): { text: string; thought: string } => {
+    let text = '';
+    let thought = '';
+    while (pending.length > 0) {
+      if (!insideThink) {
+        const openIdx = pending.indexOf('<think>');
+        if (openIdx !== -1) {
+          text += pending.slice(0, openIdx);
+          pending = pending.slice(openIdx + '<think>'.length);
+          insideThink = true;
+          continue;
+        }
+        if (!isFinal) {
+          const ltIdx = pending.lastIndexOf('<');
+          if (ltIdx !== -1 && '<think>'.startsWith(pending.slice(ltIdx))) {
+            text += pending.slice(0, ltIdx);
+            pending = pending.slice(ltIdx);
+            break;
+          }
+        }
+        text += pending;
+        pending = '';
+      } else {
+        const closeIdx = pending.indexOf('</think>');
+        if (closeIdx !== -1) {
+          thought += pending.slice(0, closeIdx);
+          pending = pending.slice(closeIdx + '</think>'.length);
+          insideThink = false;
+          continue;
+        }
+        if (!isFinal) {
+          const ltIdx = pending.lastIndexOf('<');
+          if (ltIdx !== -1 && '</think>'.startsWith(pending.slice(ltIdx))) {
+            thought += pending.slice(0, ltIdx);
+            pending = pending.slice(ltIdx);
+            break;
+          }
+        }
+        thought += pending;
+        pending = '';
+      }
+    }
+    return { text, thought };
+  };
+
+  return {
+    push: (chunk: string) => {
+      pending += chunk;
+      return drain(false);
+    },
+    flush: () => drain(true),
+  };
+}
+
+function shouldFallbackFromStreamRejection(status: number, bodyText: string): boolean {
+  if (status !== 400 && status !== 404 && status !== 422 && status !== 501) return false;
+  return /stream|stream_options|include_usage|unsupported.*sse|event-stream/i.test(bodyText);
+}
+
+async function emitTextDeltaSafely(
+  onDelta: StreamLlmCallParams['onDelta'],
+  delta: string,
+  offset: number,
+  thoughtDelta?: string,
+): Promise<void> {
+  if (!onDelta || (!delta && !thoughtDelta)) return;
+  await onDelta({ delta, offset, ...(thoughtDelta ? { thoughtDelta } : {}) });
+}
+
+async function streamAnthropicCompletion(
+  params: StreamLlmCallParams,
+): Promise<LlmCompletionResult> {
+  const provider: LlmProviderId = 'anthropic';
+  const key = getResolvedApiKey(provider);
+  const def = getProviderKeyDefinition(provider);
+  if (!key) throw new Error(`${def.envVar} is not configured. Add it in Settings > Providers.`);
+  if (params.signal?.aborted) throw createAbortError('Request aborted before dispatch.');
+
+  const startedAt = Date.now();
+  const rawModel = stripProviderPrefix(params.model);
+  const support = params.reasoningSupport ?? resolveReasoningSupport({ providerId: provider, modelId: params.model });
+  const rawThinkingBudget = mapThinkingLevelToAnthropicBudget(params.thinkingLevel, support);
+  const modelCeiling = Math.max(
+    1024,
+    Math.floor(params.modelOutputLimit ?? resolveModelWindowAndPricing(params.model).outputTokenLimit),
+  );
+  const requestedMaxTokens = Math.min(modelCeiling, Math.max(1, params.maxOutputTokens ?? 8192));
+  const rawEffectiveMax = rawThinkingBudget
+    ? Math.max(requestedMaxTokens, rawThinkingBudget + 4096)
+    : requestedMaxTokens;
+  const effectiveMaxTokens = Math.min(modelCeiling, rawEffectiveMax);
+  const thinkingBudget =
+    rawThinkingBudget && effectiveMaxTokens > 2048
+      ? Math.min(rawThinkingBudget, effectiveMaxTokens - 1024)
+      : null;
+  const systemText = params.jsonMode
+    ? `${params.systemInstruction}\n\nRespond with valid raw JSON only (no markdown code fences).`.trim()
+    : params.systemInstruction;
+  const cachedPrefixContent = params.cachedPrefix?.content?.trim() || '';
+  const systemField: unknown = cachedPrefixContent
+    ? [
+        { type: 'text', text: cachedPrefixContent, cache_control: { type: 'ephemeral' } },
+        ...(systemText ? [{ type: 'text', text: systemText }] : []),
+      ]
+    : systemText || undefined;
+
+  const body: Record<string, unknown> = {
+    model: rawModel,
+    max_tokens: effectiveMaxTokens,
+    stream: true,
+    ...(systemField ? { system: systemField } : {}),
+    messages: normalizeProviderMessages(params, { coalesceAdjacent: true }),
+    ...(thinkingBudget
+      ? { thinking: { type: 'enabled', budget_tokens: thinkingBudget } }
+      : { temperature: params.jsonMode ? 0.2 : 0.35 }),
+  };
+
+  const cb = params.circuitBreaker ?? providerCircuitBreaker;
+  const probeLease = cb.acquire(provider);
+  let probeConsumed = false;
+  syncLlmRatePoliciesFromStore();
+  let slotAcquired = false;
+  const fetchFn = params.fetchImpl ?? fetch;
+  let accumulatedText = '';
+  let accumulatedThought = '';
+  let usedModel = params.model.startsWith('anthropic:') ? params.model : `anthropic:${rawModel}`;
+  let finishReason: string | undefined;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cachedTokens = 0;
+
+  try {
+    await llmRateScheduler.acquireSlot(provider, { signal: params.signal, maxWaitMs: 35_000 });
+    slotAcquired = true;
+
+    const doSend = (payload: Record<string, unknown>, signal: AbortSignal) => {
+      const req = () =>
+        fetchFn(`${getAnthropicBaseUrl()}/v1/messages`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream, application/json',
+            'x-api-key': key,
+            'anthropic-version': ANTHROPIC_API_VERSION,
+            ...(cachedPrefixContent ? { 'anthropic-beta': 'prompt-caching-2024-07-31' } : {}),
+          },
+          body: JSON.stringify(payload),
+          signal,
+        });
+      return params.disableInterceptorRetry ? runWithoutCoarenaInterceptorRetry(req) : req();
+    };
+
+    return await withTimeoutSignal(120_000, params.signal, async (signal) => {
+      const res = await doSend(body, signal);
+      llmRateScheduler.recordHeaders(provider, res.headers);
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        if (isContextOverflowError(new Error(`HTTP ${res.status}: ${errText}`))) {
+          throw new Error(`${def.name} HTTP ${res.status}: ${errText.slice(0, 280)}`);
+        }
+        if (shouldFallbackFromStreamRejection(res.status, errText)) {
+          probeConsumed = true;
+          cb.releaseAbortedProbe(provider, probeLease.isHalfOpenProbe);
+          if (slotAcquired) {
+            llmRateScheduler.release(provider);
+            slotAcquired = false;
+          }
+          const fallback = await callAnthropicCompletion(params);
+          await emitTextDeltaSafely(params.onDelta, fallback.text, 0, fallback.thoughtText);
+          return fallback;
+        }
+        if (res.status === 429) {
+          probeConsumed = true;
+          cb.record429(provider, { error: errText.slice(0, 280) });
+        }
+        throw new Error(`${def.name} HTTP ${res.status}${errText ? `: ${errText.slice(0, 280)}` : ''}`);
+      }
+
+      const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+      if (!res.body || ct.includes('application/json') || (ct && !ct.includes('text/event-stream'))) {
+        const data = (await res.json()) as {
+          model?: string;
+          stop_reason?: string | null;
+          content?: Array<{ type?: string; text?: string; thinking?: string }>;
+          usage?: Record<string, unknown>;
+        };
+        const thoughtParts: string[] = [];
+        const textParts: string[] = [];
+        for (const block of Array.isArray(data.content) ? data.content : []) {
+          if (block.type === 'thinking' && typeof block.thinking === 'string' && block.thinking.trim()) {
+            thoughtParts.push(block.thinking.trim());
+          } else if (block.type === 'text' && typeof block.text === 'string') {
+            textParts.push(block.text);
+          }
+        }
+        const text = textParts.join('\n').trim();
+        const cleanedText = params.jsonMode
+          ? text.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim()
+          : text;
+        if (!cleanedText) throw new Error(`${def.name} returned an empty response for ${rawModel}.`);
+        usedModel =
+          typeof data.model === 'string' && data.model.trim()
+            ? data.model.startsWith('anthropic:') ? data.model : `anthropic:${data.model.trim()}`
+            : usedModel;
+        const thoughtText = thoughtParts.length > 0 ? thoughtParts.join('\n\n') : undefined;
+        await emitTextDeltaSafely(params.onDelta, cleanedText, 0, thoughtText);
+        probeConsumed = true;
+        cb.recordSuccess(provider);
+        const durationMs = Date.now() - startedAt;
+        llmRateScheduler.recordOutcome(provider, durationMs, undefined);
+        return {
+          text: cleanedText,
+          usedModel,
+          provider,
+          durationMs,
+          ...(thoughtText ? { thoughtText } : {}),
+          ...(typeof data.stop_reason === 'string' && data.stop_reason.trim()
+            ? { finishReason: data.stop_reason.trim() }
+            : {}),
+          truncated: isTruncatedFinishReason(data.stop_reason),
+          usage: extractAnthropicUsage(data.usage),
+        };
+      }
+
+      for await (const ev of parseSseStreamEvents(res.body, signal)) {
+        if (ev.data === '[DONE]') break;
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(ev.data) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+        const eventType = String(parsed.type ?? ev.event ?? '');
+        if (eventType === 'error') {
+          const errObj = parsed.error as { message?: string } | undefined;
+          throw new Error(`${def.name} stream error: ${errObj?.message || 'Unknown stream error'}`);
+        }
+        if (eventType === 'message_start') {
+          const msg = parsed.message as { model?: string; usage?: Record<string, unknown> } | undefined;
+          if (typeof msg?.model === 'string' && msg.model.trim()) {
+            usedModel = msg.model.startsWith('anthropic:') ? msg.model : `anthropic:${msg.model.trim()}`;
+          }
+          if (msg?.usage) {
+            const u = msg.usage;
+            cachedTokens += toSafeInt(u.cache_read_input_tokens);
+            inputTokens += toSafeInt(u.input_tokens) + toSafeInt(u.cache_read_input_tokens) + toSafeInt(u.cache_creation_input_tokens);
+          }
+        } else if (eventType === 'content_block_delta') {
+          const delta = parsed.delta as { type?: string; text?: string; thinking?: string } | undefined;
+          if (delta?.type === 'text_delta' && typeof delta.text === 'string' && delta.text.length > 0) {
+            const offset = accumulatedText.length;
+            accumulatedText += delta.text;
+            await emitTextDeltaSafely(params.onDelta, delta.text, offset);
+          } else if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string' && delta.thinking.length > 0) {
+            if (!isOpaqueReasoningBlob(delta.thinking)) {
+              accumulatedThought += delta.thinking;
+              await emitTextDeltaSafely(params.onDelta, '', accumulatedText.length, delta.thinking);
+            }
+          }
+        } else if (eventType === 'message_delta') {
+          const delta = parsed.delta as { stop_reason?: string | null } | undefined;
+          if (typeof delta?.stop_reason === 'string' && delta.stop_reason.trim()) {
+            finishReason = delta.stop_reason.trim();
+          }
+          const u = parsed.usage as Record<string, unknown> | undefined;
+          if (u) {
+            outputTokens = Math.max(outputTokens, toSafeInt(u.output_tokens));
+          }
+        }
+      }
+
+      const finalText = params.jsonMode
+        ? accumulatedText.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim()
+        : accumulatedText;
+      if (!finalText) {
+        throw new Error(`${def.name} returned an empty streamed response for ${rawModel}.`);
+      }
+      probeConsumed = true;
+      cb.recordSuccess(provider);
+      const durationMs = Date.now() - startedAt;
+      llmRateScheduler.recordOutcome(provider, durationMs, undefined);
+      const usage: LlmTokenUsage | undefined =
+        inputTokens > 0 || outputTokens > 0
+          ? { promptTokens: inputTokens, completionTokens: outputTokens, cachedTokens, totalTokens: inputTokens + outputTokens }
+          : undefined;
+      return {
+        text: finalText,
+        usedModel,
+        provider,
+        durationMs,
+        ...(accumulatedThought.trim() ? { thoughtText: accumulatedThought.trim() } : {}),
+        ...(finishReason ? { finishReason } : {}),
+        truncated: isTruncatedFinishReason(finishReason),
+        ...(usage ? { usage } : {}),
+      };
+    });
+  } catch (err) {
+    if (!probeConsumed) {
+      cb.releaseAbortedProbe(provider, probeLease.isHalfOpenProbe);
+    }
+    if (!(err instanceof Error && err.name === 'AbortError')) {
+      llmRateScheduler.recordOutcome(provider, Date.now() - startedAt, err instanceof Error ? err.message : String(err));
+    }
+    if (accumulatedText.length > 0 && !(err instanceof PartialStreamError)) {
+      throw new PartialStreamError({
+        message: err instanceof Error ? err.message : String(err),
+        partialText: accumulatedText,
+        usedModel,
+        originalError: err,
+      });
+    }
+    throw err;
+  } finally {
+    if (slotAcquired) {
+      llmRateScheduler.release(provider);
+    }
+  }
+}
+
+async function streamOpenAiCompatCompletion(
+  params: StreamLlmCallParams,
+): Promise<LlmCompletionResult> {
+  const provider = getProviderFromModelId(params.model);
+  if (provider === 'gemini') {
+    throw new Error(`streamOpenAiCompatCompletion called with Gemini model: ${params.model}`);
+  }
+  if (provider === 'anthropic') {
+    return streamAnthropicCompletion(params);
+  }
+
+  const key = getResolvedApiKey(provider);
+  const def = getProviderKeyDefinition(provider);
+  if (def.requiresKey && !key) {
+    throw new Error(`${def.envVar} is not configured. Add it in Settings > Providers.`);
+  }
+  if (params.signal?.aborted) throw createAbortError('Request aborted before dispatch.');
+
+  const startedAt = Date.now();
+  const rawModel = stripProviderPrefix(params.model);
+  const baseBody = buildOpenAiCompatRequestBody(provider, params.model, params, params.reasoningSupport);
+  const streamBody: Record<string, unknown> = {
+    ...baseBody,
+    stream: true,
+    stream_options: { include_usage: true },
+  };
+
+  const cb = params.circuitBreaker ?? providerCircuitBreaker;
+  const probeLease = cb.acquire(provider);
+  let probeConsumed = false;
+  syncLlmRatePoliciesFromStore();
+  let slotAcquired = false;
+  const fetchFn = params.fetchImpl ?? fetch;
+  let accumulatedText = '';
+  let accumulatedThought = '';
+  let usedModel = params.model;
+  let finishReason: string | undefined;
+  let usage: LlmTokenUsage | undefined;
+  const thinkFilter = createThinkTagStreamFilter();
+
+  try {
+    await llmRateScheduler.acquireSlot(provider, { signal: params.signal, maxWaitMs: 35_000 });
+    slotAcquired = true;
+
+    const doSend = (payload: Record<string, unknown>, signal: AbortSignal) => {
+      const req = () =>
+        fetchFn(`${getOpenAiProviderBaseUrl(provider)}/chat/completions`, {
+          method: 'POST',
+          headers: buildOpenAiCompatHeaders(provider, key, {
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream, application/json',
+          }),
+          body: JSON.stringify(payload),
+          signal,
+        });
+      return params.disableInterceptorRetry ? runWithoutCoarenaInterceptorRetry(req) : req();
+    };
+
+    return await withTimeoutSignal(def.isLocal ? 180_000 : 120_000, params.signal, async (signal) => {
+      let res = await doSend(streamBody, signal);
+      llmRateScheduler.recordHeaders(provider, res.headers);
+
+      if ((res.status === 400 || res.status === 422) && 'stream_options' in streamBody) {
+        const errText = await res.text().catch(() => '');
+        if (isContextOverflowError(new Error(`HTTP ${res.status}: ${errText}`))) {
+          throw new Error(`${def.name} HTTP ${res.status}: ${errText.slice(0, 260)}`);
+        }
+        if (/stream_options|include_usage|unknown parameter|extra_forbidden/i.test(errText)) {
+          const retryPayload = { ...streamBody };
+          delete retryPayload.stream_options;
+          res = await doSend(retryPayload, signal);
+          llmRateScheduler.recordHeaders(provider, res.headers);
+        } else if (shouldFallbackFromStreamRejection(res.status, errText)) {
+          probeConsumed = true;
+          cb.releaseAbortedProbe(provider, probeLease.isHalfOpenProbe);
+          if (slotAcquired) {
+            llmRateScheduler.release(provider);
+            slotAcquired = false;
+          }
+          const fallback = await callOpenAiCompatCompletion(params);
+          await emitTextDeltaSafely(params.onDelta, fallback.text, 0, fallback.thoughtText);
+          return fallback;
+        } else {
+          throw new Error(`${def.name} HTTP ${res.status}${errText ? `: ${errText.slice(0, 260)}` : ''}`);
+        }
+      }
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        if (shouldFallbackFromStreamRejection(res.status, errText)) {
+          probeConsumed = true;
+          cb.releaseAbortedProbe(provider, probeLease.isHalfOpenProbe);
+          if (slotAcquired) {
+            llmRateScheduler.release(provider);
+            slotAcquired = false;
+          }
+          const fallback = await callOpenAiCompatCompletion(params);
+          await emitTextDeltaSafely(params.onDelta, fallback.text, 0, fallback.thoughtText);
+          return fallback;
+        }
+        if (res.status === 429) {
+          probeConsumed = true;
+          cb.record429(provider, { error: errText.slice(0, 260) });
+        }
+        throw new Error(`${def.name} HTTP ${res.status}${errText ? `: ${errText.slice(0, 260)}` : ''}`);
+      }
+
+      const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+      if (!res.body || ct.includes('application/json') || (ct && !ct.includes('text/event-stream'))) {
+        const data = (await res.json()) as {
+          model?: string;
+          usage?: Record<string, unknown>;
+          choices?: Array<{
+            finish_reason?: string | null;
+            message?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null };
+          }>;
+        };
+        const firstChoice = data.choices?.[0];
+        const extracted = extractOpenAiThoughtAndText(firstChoice?.message);
+        const cleanedText = params.jsonMode
+          ? extracted.text.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim()
+          : extracted.text;
+        if (!cleanedText) throw new Error(`${def.name} returned an empty response for ${rawModel}.`);
+        usedModel =
+          typeof data.model === 'string' && data.model.trim()
+            ? data.model.startsWith(`${provider}:`) ? data.model : `${provider}:${data.model.trim()}`
+            : usedModel;
+        await emitTextDeltaSafely(params.onDelta, cleanedText, 0, extracted.thoughtText);
+        probeConsumed = true;
+        cb.recordSuccess(provider);
+        const durationMs = Date.now() - startedAt;
+        llmRateScheduler.recordOutcome(provider, durationMs, undefined);
+        return {
+          text: cleanedText,
+          usedModel,
+          provider,
+          durationMs,
+          ...(extracted.thoughtText ? { thoughtText: extracted.thoughtText } : {}),
+          ...(typeof firstChoice?.finish_reason === 'string' && firstChoice.finish_reason.trim()
+            ? { finishReason: firstChoice.finish_reason.trim() }
+            : {}),
+          truncated: isTruncatedFinishReason(firstChoice?.finish_reason),
+          usage: extractOpenAiUsage(data.usage),
+        };
+      }
+
+      for await (const ev of parseSseStreamEvents(res.body, signal)) {
+        if (ev.data === '[DONE]') break;
+        let parsed: {
+          model?: string;
+          usage?: Record<string, unknown>;
+          error?: { message?: string };
+          choices?: Array<{
+            finish_reason?: string | null;
+            delta?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null };
+          }>;
+        };
+        try {
+          parsed = JSON.parse(ev.data) as typeof parsed;
+        } catch {
+          continue;
+        }
+        if (parsed.error?.message) {
+          throw new Error(`${def.name} stream error: ${parsed.error.message}`);
+        }
+        if (typeof parsed.model === 'string' && parsed.model.trim()) {
+          usedModel = parsed.model.startsWith(`${provider}:`) ? parsed.model : `${provider}:${parsed.model.trim()}`;
+        }
+        if (parsed.usage) {
+          usage = extractOpenAiUsage(parsed.usage) ?? usage;
+        }
+        const choice = parsed.choices?.[0];
+        if (typeof choice?.finish_reason === 'string' && choice.finish_reason.trim()) {
+          finishReason = choice.finish_reason.trim();
+        }
+        const deltaObj = choice?.delta;
+        const reasoningDelta =
+          typeof deltaObj?.reasoning_content === 'string' && deltaObj.reasoning_content
+            ? deltaObj.reasoning_content
+            : typeof deltaObj?.reasoning === 'string' && deltaObj.reasoning
+              ? deltaObj.reasoning
+              : '';
+        if (reasoningDelta && !isOpaqueReasoningBlob(reasoningDelta)) {
+          accumulatedThought += reasoningDelta;
+          await emitTextDeltaSafely(params.onDelta, '', accumulatedText.length, reasoningDelta);
+        }
+        if (typeof deltaObj?.content === 'string' && deltaObj.content.length > 0) {
+          const filtered = thinkFilter.push(deltaObj.content);
+          if (filtered.thought && !isOpaqueReasoningBlob(filtered.thought)) {
+            accumulatedThought += filtered.thought;
+            await emitTextDeltaSafely(params.onDelta, '', accumulatedText.length, filtered.thought);
+          }
+          if (filtered.text) {
+            const offset = accumulatedText.length;
+            accumulatedText += filtered.text;
+            await emitTextDeltaSafely(params.onDelta, filtered.text, offset);
+          }
+        }
+      }
+
+      const tail = thinkFilter.flush();
+      if (tail.thought && !isOpaqueReasoningBlob(tail.thought)) {
+        accumulatedThought += tail.thought;
+      }
+      if (tail.text) {
+        const offset = accumulatedText.length;
+        accumulatedText += tail.text;
+        await emitTextDeltaSafely(params.onDelta, tail.text, offset);
+      }
+
+      const finalText = params.jsonMode
+        ? accumulatedText.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim()
+        : accumulatedText;
+      if (!finalText) {
+        throw new Error(`${def.name} returned an empty streamed response for ${rawModel}.`);
+      }
+
+      probeConsumed = true;
+      cb.recordSuccess(provider);
+      const durationMs = Date.now() - startedAt;
+      llmRateScheduler.recordOutcome(provider, durationMs, undefined);
+      return {
+        text: finalText,
+        usedModel,
+        provider,
+        durationMs,
+        ...(accumulatedThought.trim() ? { thoughtText: accumulatedThought.trim() } : {}),
+        ...(finishReason ? { finishReason } : {}),
+        truncated: isTruncatedFinishReason(finishReason),
+        ...(usage ? { usage } : {}),
+      };
+    });
+  } catch (err) {
+    if (!probeConsumed) {
+      cb.releaseAbortedProbe(provider, probeLease.isHalfOpenProbe);
+    }
+    if (!(err instanceof Error && err.name === 'AbortError')) {
+      llmRateScheduler.recordOutcome(provider, Date.now() - startedAt, err instanceof Error ? err.message : String(err));
+    }
+    if (accumulatedText.length > 0 && !(err instanceof PartialStreamError)) {
+      throw new PartialStreamError({
+        message: err instanceof Error ? err.message : String(err),
+        partialText: accumulatedText,
+        usedModel,
+        originalError: err,
+      });
+    }
+    throw err;
+  } finally {
+    if (slotAcquired) {
+      llmRateScheduler.release(provider);
+    }
+  }
+}
+
+export async function streamUniversalLlmCompletion(
+  params: StreamLlmCallParams,
+): Promise<LlmCompletionResult> {
+  const provider = getProviderFromModelId(params.model);
+  if (provider === 'anthropic') {
+    return streamAnthropicCompletion(params);
+  }
+  if (provider !== 'gemini') {
+    return streamOpenAiCompatCompletion(params);
+  }
+
+  // Native Gemini streaming via @google/genai generateContentStream with clean fallback
+  const apiKey = getResolvedApiKey('gemini');
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY is not configured. Add it in Settings > Providers.');
+  }
+  if (params.signal?.aborted) throw createAbortError('Request aborted before dispatch.');
+
+  const startedAt = Date.now();
+  const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
+  const cb = params.circuitBreaker ?? providerCircuitBreaker;
+  const probeLease = cb.acquire('gemini');
+  let probeConsumed = false;
+  syncLlmRatePoliciesFromStore();
+  let slotAcquired = false;
+  let accumulatedText = '';
+  let accumulatedThought = '';
+  let finishReason: string | undefined;
+  let usage: LlmTokenUsage | undefined;
+  const geminiContents = normalizeProviderMessages(params, { coalesceAdjacent: true }).map((m) => ({
+    role: m.role === 'assistant' ? 'model' : 'user',
+    parts: [{ text: m.content }],
+  }));
+  const systemInstruction = params.cachedPrefix?.content?.trim()
+    ? `${params.cachedPrefix.content.trim()}\n\n${params.systemInstruction}`.trim()
+    : params.systemInstruction;
+
+  try {
+    await llmRateScheduler.acquireSlot('gemini', { signal: params.signal, maxWaitMs: 30_000 });
+    slotAcquired = true;
+
+    return await withTimeoutSignal(120_000, params.signal, async (signal) => {
+      const modelsApi = ai.models as unknown as {
+        generateContentStream?: (args: Record<string, unknown>) => Promise<AsyncIterable<Record<string, unknown>>>;
+        generateContent: (args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+      };
+
+      const requestConfig: Record<string, unknown> = {
+        systemInstruction,
+        abortSignal: signal,
+        ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
+        ...(params.jsonMode ? { responseMimeType: 'application/json' } : {}),
+      };
+
+      if (typeof modelsApi.generateContentStream === 'function') {
+        try {
+          const stream = await modelsApi.generateContentStream({
+            model: params.model,
+            contents: geminiContents,
+            config: requestConfig,
+          });
+          for await (const chunk of stream) {
+            if (signal.aborted) throw createAbortError('Gemini stream aborted.');
+            const chunkUsage = extractGeminiUsage(chunk);
+            if (chunkUsage) usage = chunkUsage;
+            const candidates = chunk.candidates as
+              | Array<{
+                  finishReason?: string | null;
+                  content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+                }>
+              | undefined;
+            const cand = candidates?.[0];
+            if (typeof cand?.finishReason === 'string' && cand.finishReason.trim()) {
+              finishReason = cand.finishReason.trim();
+            }
+            const parts = cand?.content?.parts;
+            if (Array.isArray(parts)) {
+              for (const part of parts) {
+                if (typeof part?.text !== 'string' || !part.text) continue;
+                if (part.thought) {
+                  accumulatedThought += part.text;
+                  await emitTextDeltaSafely(params.onDelta, '', accumulatedText.length, part.text);
+                } else {
+                  const offset = accumulatedText.length;
+                  accumulatedText += part.text;
+                  await emitTextDeltaSafely(params.onDelta, part.text, offset);
+                }
+              }
+            } else if (typeof chunk.text === 'string' && chunk.text) {
+              const offset = accumulatedText.length;
+              accumulatedText += chunk.text;
+              await emitTextDeltaSafely(params.onDelta, chunk.text, offset);
+            }
+          }
+        } catch (streamErr) {
+          if (accumulatedText.length > 0 || signal.aborted || isContextOverflowError(streamErr)) {
+            throw streamErr;
+          }
+          // Fall back cleanly to non-streaming generateContent when stream endpoint rejected pre-token.
+          const resp = await modelsApi.generateContent({
+            model: params.model,
+            contents: geminiContents,
+            config: requestConfig,
+          });
+          const text = typeof resp.text === 'string' ? resp.text : '';
+          accumulatedText = text;
+          usage = extractGeminiUsage(resp);
+          const cand = (resp.candidates as Array<{ finishReason?: string | null }> | undefined)?.[0];
+          if (typeof cand?.finishReason === 'string' && cand.finishReason.trim()) {
+            finishReason = cand.finishReason.trim();
+          }
+          await emitTextDeltaSafely(params.onDelta, text, 0);
+        }
+      } else {
+        const resp = await modelsApi.generateContent({
+          model: params.model,
+          contents: geminiContents,
+          config: requestConfig,
+        });
+        const text = typeof resp.text === 'string' ? resp.text : '';
+        accumulatedText = text;
+        usage = extractGeminiUsage(resp);
+        await emitTextDeltaSafely(params.onDelta, text, 0);
+      }
+
+      const finalText = params.jsonMode
+        ? accumulatedText.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim()
+        : accumulatedText;
+      if (!finalText) {
+        throw new Error(`Gemini returned an empty streamed response for ${params.model}.`);
+      }
+
+      probeConsumed = true;
+      cb.recordSuccess('gemini');
+      const durationMs = Date.now() - startedAt;
+      llmRateScheduler.recordOutcome('gemini', durationMs, undefined);
+      return {
+        text: finalText,
+        usedModel: params.model,
+        provider: 'gemini',
+        durationMs,
+        ...(accumulatedThought.trim() ? { thoughtText: accumulatedThought.trim() } : {}),
+        ...(finishReason ? { finishReason } : {}),
+        truncated: isTruncatedFinishReason(finishReason),
+        ...(usage ? { usage } : {}),
+      };
+    });
+  } catch (err) {
+    if (!probeConsumed) {
+      cb.releaseAbortedProbe('gemini', probeLease.isHalfOpenProbe);
+    }
+    if (!(err instanceof Error && err.name === 'AbortError')) {
+      llmRateScheduler.recordOutcome('gemini', Date.now() - startedAt, err instanceof Error ? err.message : String(err));
+    }
+    if (accumulatedText.length > 0 && !(err instanceof PartialStreamError)) {
+      throw new PartialStreamError({
+        message: err instanceof Error ? err.message : String(err),
+        partialText: accumulatedText,
+        usedModel: params.model,
+        originalError: err,
+      });
+    }
+    throw err;
+  } finally {
+    if (slotAcquired) {
+      llmRateScheduler.release('gemini');
+    }
+  }
 }
 
 export async function discoverOllamaModels(

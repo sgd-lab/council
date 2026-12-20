@@ -20,10 +20,19 @@ import {
   isKnownNonChatModelId,
 } from '../llmProviderClient';
 import { saveReportRevisionSnapshot } from '../revisionsDb';
+import {
+  hasCouncilSessionInDb,
+  upsertResearchLedgerEntry,
+} from '../chatsDb';
 import { executeResearchSearch } from '../researchMesh';
 import { getCachedModelCatalog } from '../modelCatalog';
 import { nowIso, uid } from './engineUtils';
 import { assembleChatContext } from './contextAssembler';
+import {
+  createPartialTextFlusher,
+  PartialStreamError,
+  type StreamTokenDeltaEvent,
+} from './streamingHelper';
 import {
   callGeminiWithThinkingFallback,
   type ModelGenerationParams,
@@ -61,6 +70,9 @@ export interface ReportUpdateDeps {
   }) => Promise<Array<{ title: string; url: string; snippet: string; provider?: string }>>;
   getModelCatalog?: () => ModelCatalogEntry[];
   saveRevisionSnapshot?: typeof saveReportRevisionSnapshot;
+  runId?: string;
+  isActiveRun?: () => boolean;
+  emitTokenDelta?: (event: StreamTokenDeltaEvent) => void;
 }
 
 export interface HandleChatQaParams {
@@ -549,6 +561,8 @@ export async function handleChatQa(params: HandleChatQaParams): Promise<ChatMess
   const { session, prompt, assistantMsgId, model, thinkingLevel, signal, deps } = params;
   const effectiveModel = resolveEffectiveChatModel(model, session);
   const callModel = deps.callModel ?? callGeminiWithThinkingFallback;
+  const isRunOwner = () => (deps.isActiveRun ? deps.isActiveRun() : true);
+  const runId = deps.runId ?? uid('run');
   const assistantMsg = session.chat.find((m) => m.id === assistantMsgId);
   const meta: ChatMessageRoutingMeta = {
     intent: 'chat_qa',
@@ -556,6 +570,23 @@ export async function handleChatQa(params: HandleChatQaParams): Promise<ChatMess
     subAgentsUsed: 0,
     partsCompleted: 0,
   };
+
+  if (signal.aborted || !isRunOwner()) return meta;
+
+  const flusher = createPartialTextFlusher({
+    councilId: session.id,
+    messageId: assistantMsgId,
+    runId,
+    isActive: () => isRunOwner() && !signal.aborted,
+    onEmitDelta: deps.emitTokenDelta,
+    onLocalUpdate: (partialText, status) => {
+      if (assistantMsg && isRunOwner()) {
+        assistantMsg.partialText = partialText;
+        if (status) assistantMsg.status = status;
+        assistantMsg.updatedAt = nowIso();
+      }
+    },
+  });
 
   const act = recordLiveActivity(session, {
     agentName: 'coordinator',
@@ -590,6 +621,11 @@ export async function handleChatQa(params: HandleChatQaParams): Promise<ChatMess
       signal,
     });
 
+    if (signal.aborted || !isRunOwner()) {
+      flusher.dispose();
+      return meta;
+    }
+
     const result = await callModel({
       model: effectiveModel,
       thinkingLevel,
@@ -601,6 +637,9 @@ export async function handleChatQa(params: HandleChatQaParams): Promise<ChatMess
       signal,
       agentName: 'coordinator',
       stage: 'chat_qa',
+      onDelta: (delta, offset) => {
+        flusher.appendDelta(delta, offset);
+      },
       onContextOverflow: async () => {
         const tighter = await assembleChatContext({
           session,
@@ -626,11 +665,35 @@ export async function handleChatQa(params: HandleChatQaParams): Promise<ChatMess
       },
     });
 
+    if (signal.aborted || !isRunOwner()) {
+      if (isRunOwner()) {
+        const partial = flusher.getText();
+        flusher.flush({
+          status: partial ? 'partial' : 'stopped',
+          stage: 'stopped',
+          force: true,
+        });
+      }
+      flusher.dispose();
+      return meta;
+    }
+
     const cleanReply = sanitizeChatOutput(result.text.trim());
+    flusher.flush({
+      status: 'complete',
+      stage: 'done',
+      text: cleanReply,
+      errorMessage: null,
+      force: true,
+    });
+    flusher.dispose();
     if (assistantMsg) {
       assistantMsg.text = cleanReply;
+      assistantMsg.partialText = cleanReply;
+      assistantMsg.status = 'complete';
       assistantMsg.model = result.usedModel;
       assistantMsg.stage = 'done';
+      assistantMsg.updatedAt = nowIso();
       attachRoutingMeta(assistantMsg, meta);
     }
     updateLiveActivity(session, act.id, {
@@ -645,10 +708,64 @@ export async function handleChatQa(params: HandleChatQaParams): Promise<ChatMess
     deps.broadcastSession(session, { immediate: true });
     return meta;
   } catch (err) {
+    const partial =
+      err instanceof PartialStreamError && err.partialText
+        ? err.partialText
+        : flusher.getText();
+    // Strict run-ownership guard (C-01): superseded runs MUST NOT touch session state.
+    if (!isRunOwner()) {
+      flusher.dispose();
+      return meta;
+    }
+    if (signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      flusher.flush({
+        status: partial ? 'partial' : 'stopped',
+        stage: 'stopped',
+        errorMessage: 'Aborted mid-generation.',
+        force: true,
+      });
+      flusher.dispose();
+      if (assistantMsg) {
+        assistantMsg.status = partial ? 'partial' : 'stopped';
+        assistantMsg.partialText = partial;
+        assistantMsg.stage = 'stopped';
+        assistantMsg.text = partial
+          ? sanitizeChatOutput(partial)
+          : 'Reply stopped before output completed.';
+        assistantMsg.updatedAt = nowIso();
+        attachRoutingMeta(assistantMsg, meta);
+      }
+      updateLiveActivity(session, act.id, {
+        status: 'error',
+        title: 'Conversational reply stopped',
+      });
+      session.orchestrationStage = 'stopped';
+      session.updatedAt = nowIso();
+      rebuildNarratorView(session);
+      deps.broadcastSession(session, { immediate: true });
+      return meta;
+    }
+
     const errMsg = err instanceof Error ? err.message : 'Unable to generate conversational reply.';
+    const finalStatus = partial ? 'partial' : 'error';
+    const displayErr = sanitizeChatOutput(
+      partial ? `${partial}\n\n*(Stream interrupted: ${errMsg})*` : `Unable to reply right now: ${errMsg}`,
+    );
+    flusher.flush({
+      status: finalStatus,
+      stage: 'error',
+      text: displayErr,
+      errorMessage: errMsg,
+      force: true,
+    });
+    flusher.dispose();
     if (assistantMsg) {
-      assistantMsg.text = sanitizeChatOutput(`Unable to reply right now: ${errMsg}`);
+      assistantMsg.text = displayErr;
+      assistantMsg.partialText = partial;
+      assistantMsg.status = finalStatus;
+      assistantMsg.errorMessage = errMsg;
       assistantMsg.stage = 'error';
+      assistantMsg.updatedAt = nowIso();
       attachRoutingMeta(assistantMsg, meta);
     }
     updateLiveActivity(session, act.id, {
@@ -672,8 +789,27 @@ export async function handleReportEdit(
   const effectiveModel = resolveEffectiveChatModel(model, session);
   const callModel = deps.callModel ?? callGeminiWithThinkingFallback;
   const saveSnapshot = deps.saveRevisionSnapshot ?? saveReportRevisionSnapshot;
+  const isRunOwner = () => (deps.isActiveRun ? deps.isActiveRun() : true);
+  const runId = deps.runId ?? uid('run');
   const assistantMsg = session.chat.find((m) => m.id === assistantMsgId);
   const editSubKind = classification.editSubKind ?? 'section_edit';
+  if (signal.aborted || !isRunOwner()) {
+    return { intent: 'report_edit', updatedReport: false, subAgentsUsed: 0, partsCompleted: 0 };
+  }
+  const flusher = createPartialTextFlusher({
+    councilId: session.id,
+    messageId: assistantMsgId,
+    runId,
+    isActive: () => isRunOwner() && !signal.aborted,
+    onEmitDelta: deps.emitTokenDelta,
+    onLocalUpdate: (partialText, status) => {
+      if (assistantMsg && isRunOwner()) {
+        assistantMsg.partialText = partialText;
+        if (status) assistantMsg.status = status;
+        assistantMsg.updatedAt = nowIso();
+      }
+    },
+  });
   const isVisualInsert =
     editSubKind === 'diagram' ||
     editSubKind === 'chart' ||
@@ -813,6 +949,9 @@ export async function handleReportEdit(
       signal,
       agentName: 'coordinator',
       stage: 'report_edit',
+      onDelta: (delta, offset) => {
+        flusher.appendDelta(delta, offset);
+      },
       onContextOverflow: async () => {
         const tighter = await assembleChatContext({
           session,
@@ -837,6 +976,11 @@ export async function handleReportEdit(
         };
       },
     });
+
+    if (signal.aborted || !isRunOwner()) {
+      flusher.dispose();
+      return { intent: 'report_edit', updatedReport: false, subAgentsUsed: 0, partsCompleted: 0 };
+    }
 
     const rawText = sanitizeReportMarkdown(result.text.trim());
     let blockToApply = rawText;
@@ -872,6 +1016,11 @@ export async function handleReportEdit(
       }
       blockToApply = validated.block;
       appliedKindLabel = validated.visualKind as ReportEditSubKind;
+    }
+
+    if (signal.aborted || !isRunOwner()) {
+      flusher.dispose();
+      return { intent: 'report_edit', updatedReport: false, subAgentsUsed: 0, partsCompleted: 0 };
     }
 
     const updateMode = isVisualInsert
@@ -926,8 +1075,19 @@ export async function handleReportEdit(
         : `Updated **${surgical.updatedSectionHeading ?? 'the target section'}** on the right-hand report (rev ${nextRevision}). All untouched sections were preserved intact.`,
     );
 
+    flusher.flush({
+      status: 'complete',
+      stage: 'done',
+      text: summaryText,
+      errorMessage: null,
+      force: true,
+    });
+    flusher.dispose();
+
     if (assistantMsg) {
       assistantMsg.text = summaryText;
+      assistantMsg.partialText = summaryText;
+      assistantMsg.status = 'complete';
       assistantMsg.model = result.usedModel;
       assistantMsg.stage = 'done';
       attachRoutingMeta(assistantMsg, meta);
@@ -945,15 +1105,63 @@ export async function handleReportEdit(
     deps.broadcastSession(session, { immediate: true });
     return meta;
   } catch (err) {
-    const errMsg = err instanceof Error ? err.message : 'Unable to apply report edit.';
+    const partial =
+      err instanceof PartialStreamError && err.partialText
+        ? err.partialText
+        : flusher.getText();
     const meta: ChatMessageRoutingMeta = {
       intent: 'report_edit',
       updatedReport: false,
       subAgentsUsed: 0,
       partsCompleted: 0,
     };
+    if (!isRunOwner()) {
+      flusher.dispose();
+      return meta;
+    }
+    if (signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      flusher.flush({
+        status: partial ? 'partial' : 'stopped',
+        stage: 'stopped',
+        errorMessage: 'Report edit aborted.',
+        force: true,
+      });
+      flusher.dispose();
+      if (assistantMsg) {
+        assistantMsg.status = partial ? 'partial' : 'stopped';
+        assistantMsg.partialText = partial;
+        assistantMsg.stage = 'stopped';
+        assistantMsg.reportUpdated = false;
+        assistantMsg.text = partial
+          ? `Report edit stopped with partial draft preserved (${partial.length} chars).`
+          : 'Report edit stopped before applying changes.';
+        attachRoutingMeta(assistantMsg, meta);
+      }
+      updateLiveActivity(session, act.id, {
+        status: 'error',
+        title: 'Surgical report edit stopped',
+      });
+      session.orchestrationStage = 'stopped';
+      session.updatedAt = nowIso();
+      rebuildNarratorView(session);
+      deps.broadcastSession(session, { immediate: true });
+      return meta;
+    }
+
+    const errMsg = err instanceof Error ? err.message : 'Unable to apply report edit.';
+    const finalStatus = partial ? 'partial' : 'error';
+    flusher.flush({
+      status: finalStatus,
+      stage: 'error',
+      errorMessage: errMsg,
+      force: true,
+    });
+    flusher.dispose();
     if (assistantMsg) {
       assistantMsg.text = sanitizeChatOutput(`Could not update the report: ${errMsg}`);
+      assistantMsg.partialText = partial;
+      assistantMsg.status = finalStatus;
+      assistantMsg.errorMessage = errMsg;
       assistantMsg.stage = 'error';
       assistantMsg.reportUpdated = false;
       attachRoutingMeta(assistantMsg, meta);
@@ -1008,7 +1216,31 @@ export async function handleTargetedResearchAppend(
   const callModel = deps.callModel ?? callGeminiWithThinkingFallback;
   const saveSnapshot = deps.saveRevisionSnapshot ?? saveReportRevisionSnapshot;
   const getCatalog = deps.getModelCatalog ?? (() => getCachedModelCatalog().models);
+  const isRunOwner = () => (deps.isActiveRun ? deps.isActiveRun() : true);
+  const runId = deps.runId ?? uid('run');
   const assistantMsg = session.chat.find((m) => m.id === assistantMsgId);
+  if (signal.aborted || !isRunOwner()) {
+    return {
+      intent: 'targeted_research_append',
+      updatedReport: false,
+      subAgentsUsed: 0,
+      partsCompleted: 0,
+    };
+  }
+  const flusher = createPartialTextFlusher({
+    councilId: session.id,
+    messageId: assistantMsgId,
+    runId,
+    isActive: () => isRunOwner() && !signal.aborted,
+    onEmitDelta: deps.emitTokenDelta,
+    onLocalUpdate: (partialText, status) => {
+      if (assistantMsg && isRunOwner()) {
+        assistantMsg.partialText = partialText;
+        if (status) assistantMsg.status = status;
+        assistantMsg.updatedAt = nowIso();
+      }
+    },
+  });
 
   const directive = parseSubAgentDirective(prompt, {
     requestedCount: classification.requestedSubAgentCount ?? 4,
@@ -1087,9 +1319,20 @@ export async function handleTargetedResearchAppend(
       },
     });
 
+    if (signal.aborted || !isRunOwner()) {
+      flusher.dispose();
+      return {
+        intent: 'targeted_research_append',
+        updatedReport: false,
+        subAgentsUsed: activeSquad.length,
+        partsCompleted: 0,
+      };
+    }
+
     const existingUrls = new Set(session.evidence.map((e) => e.url.trim().toLowerCase()));
     let nextNum = nextEvidenceIdNumber(session.evidence);
     const newlyAddedEvidence: EvidenceRecord[] = [];
+    const inDb = hasCouncilSessionInDb(session.id);
 
     for (const outcome of waveSummary.completed) {
       if (!outcome.value) continue;
@@ -1110,6 +1353,11 @@ export async function handleTargetedResearchAppend(
         };
         session.evidence.push(rec);
         newlyAddedEvidence.push(rec);
+        if (inDb) {
+          try {
+            upsertResearchLedgerEntry(session.id, rec);
+          } catch {}
+        }
       }
     }
 
@@ -1172,6 +1420,9 @@ export async function handleTargetedResearchAppend(
       signal,
       agentName: 'coordinator',
       stage: 'targeted_research_append',
+      onDelta: (delta, offset) => {
+        flusher.appendDelta(delta, offset);
+      },
       onContextOverflow: async () => {
         const tighter = await assembleChatContext({
           session,
@@ -1196,6 +1447,16 @@ export async function handleTargetedResearchAppend(
         };
       },
     });
+
+    if (signal.aborted || !isRunOwner()) {
+      flusher.dispose();
+      return {
+        intent: 'targeted_research_append',
+        updatedReport: false,
+        subAgentsUsed: activeSquad.length,
+        partsCompleted: 0,
+      };
+    }
 
     const draftedSection = sanitizeReportMarkdown(synthResult.text.trim());
     const surgical = applySurgicalSectionUpdate(
@@ -1230,9 +1491,9 @@ export async function handleTargetedResearchAppend(
             .replace(/^-+|-+$/g, '') || 'targeted-section',
           claimText: `Targeted research finding citing ${ev.title}`,
           evidenceId: ev.id,
-          verdict: 'verified',
+          verdict: 'unaudited',
           auditor: verifierAgent?.name ?? 'verifier-1',
-          auditorNote: `Verified by ${verifierAgent?.name ?? 'verifier-1'} during targeted research update.`,
+          auditorNote: `Collected by targeted research; awaiting adversarial verification pass.`,
           checkedAt: updatedAt,
         };
         session.citations.push(check);
@@ -1265,8 +1526,19 @@ export async function handleTargetedResearchAppend(
         : `Researched and appended **${surgical.updatedSectionHeading ?? 'the new section'}** using ${subAgentsUsed} focused sub-agent(s) and ${newlyAddedEvidence.length} new source(s) (rev ${nextRevision}). All prior report sections remain intact.`,
     );
 
+    flusher.flush({
+      status: 'complete',
+      stage: 'done',
+      text: summaryText,
+      errorMessage: null,
+      force: true,
+    });
+    flusher.dispose();
+
     if (assistantMsg) {
       assistantMsg.text = summaryText;
+      assistantMsg.partialText = summaryText;
+      assistantMsg.status = 'complete';
       assistantMsg.model = synthResult.usedModel;
       assistantMsg.stage = 'done';
       attachRoutingMeta(assistantMsg, meta);
@@ -1288,15 +1560,63 @@ export async function handleTargetedResearchAppend(
     deps.broadcastSession(session, { immediate: true });
     return meta;
   } catch (err) {
-    const errMsg = err instanceof Error ? err.message : 'Targeted research failed.';
+    const partial =
+      err instanceof PartialStreamError && err.partialText
+        ? err.partialText
+        : flusher.getText();
     const meta: ChatMessageRoutingMeta = {
       intent: 'targeted_research_append',
       updatedReport: false,
       subAgentsUsed: activeSquad.length,
       partsCompleted: 0,
     };
+    if (!isRunOwner()) {
+      flusher.dispose();
+      return meta;
+    }
+    if (signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      flusher.flush({
+        status: partial ? 'partial' : 'stopped',
+        stage: 'stopped',
+        errorMessage: 'Targeted research aborted.',
+        force: true,
+      });
+      flusher.dispose();
+      if (assistantMsg) {
+        assistantMsg.status = partial ? 'partial' : 'stopped';
+        assistantMsg.partialText = partial;
+        assistantMsg.stage = 'stopped';
+        assistantMsg.reportUpdated = false;
+        assistantMsg.text = partial
+          ? `Targeted research stopped with partial draft preserved (${partial.length} chars).`
+          : 'Targeted research stopped before modifying the report.';
+        attachRoutingMeta(assistantMsg, meta);
+      }
+      updateLiveActivity(session, act.id, {
+        status: 'error',
+        title: 'Targeted research stopped',
+      });
+      session.orchestrationStage = 'stopped';
+      session.updatedAt = nowIso();
+      rebuildNarratorView(session);
+      deps.broadcastSession(session, { immediate: true });
+      return meta;
+    }
+
+    const errMsg = err instanceof Error ? err.message : 'Targeted research failed.';
+    const finalStatus = partial ? 'partial' : 'error';
+    flusher.flush({
+      status: finalStatus,
+      stage: 'error',
+      errorMessage: errMsg,
+      force: true,
+    });
+    flusher.dispose();
     if (assistantMsg) {
       assistantMsg.text = sanitizeChatOutput(`Targeted research encountered an error: ${errMsg}`);
+      assistantMsg.partialText = partial;
+      assistantMsg.status = finalStatus;
+      assistantMsg.errorMessage = errMsg;
       assistantMsg.stage = 'error';
       assistantMsg.reportUpdated = false;
       attachRoutingMeta(assistantMsg, meta);

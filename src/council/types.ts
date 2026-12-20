@@ -952,6 +952,8 @@ export interface CouncilSession {
   customStormPersonas?: CustomStormPersona[];
   /** Currently active chat branch ID in durable SQLite store (`chats.db`). */
   activeBranchId?: string;
+  /** Authoritative monotonic SSE sequence number (C-23, C-25). */
+  streamSeq?: number;
 }
 
 export interface CouncilSummary {

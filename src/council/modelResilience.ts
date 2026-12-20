@@ -23,7 +23,25 @@ interface QuarantineRecord {
   kind: ModelErrorKind;
 }
 
+export const MAX_MODEL_QUARANTINE_ENTRIES = 256;
 const modelQuarantineMap = new Map<string, QuarantineRecord>();
+
+function sweepQuarantineMap(nowMs: number): void {
+  for (const [id, rec] of modelQuarantineMap.entries()) {
+    if (nowMs >= rec.untilMs) {
+      modelQuarantineMap.delete(id);
+    }
+  }
+  while (modelQuarantineMap.size >= MAX_MODEL_QUARANTINE_ENTRIES) {
+    const oldestKey = modelQuarantineMap.keys().next().value;
+    if (!oldestKey) break;
+    modelQuarantineMap.delete(oldestKey);
+  }
+}
+
+export function getModelQuarantineSize(): number {
+  return modelQuarantineMap.size;
+}
 
 export function quarantineModel(
   modelId: string,
@@ -32,6 +50,11 @@ export function quarantineModel(
   kind: ModelErrorKind = 'unavailable',
   nowMs = Date.now(),
 ): void {
+  if (modelQuarantineMap.size >= MAX_MODEL_QUARANTINE_ENTRIES - 1) {
+    sweepQuarantineMap(nowMs);
+  } else if (modelQuarantineMap.has(modelId)) {
+    modelQuarantineMap.delete(modelId);
+  }
   const untilMs = durationMs === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : nowMs + Math.max(1_000, durationMs);
   modelQuarantineMap.set(modelId, { untilMs, reason, kind });
 }

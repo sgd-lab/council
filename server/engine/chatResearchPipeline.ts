@@ -1,4 +1,6 @@
+import crypto from 'node:crypto';
 import type {
+  CouncilMember,
   CouncilSession,
   ResearchMode,
   ResearchProviderId,
@@ -15,6 +17,12 @@ import { selectAcademicEnginesForQuery } from '../../src/council/academicGraph';
 import { isLlmProviderConfigured } from '../llmProviderClient';
 import { BudgetExceededError } from '../costLedger';
 import {
+  hasCouncilSessionInDb,
+  promoteResearchLedgerToPinnedMemory,
+  upsertRunCheckpoint,
+  type RunCheckpointRecord,
+} from '../chatsDb';
+import {
   FAST_MODEL,
   hydrateSessionUsage,
 } from './engineUtils';
@@ -28,14 +36,94 @@ import type {
   ChatResearchPipelineOptions,
   PipelineContext,
   PipelineDeps,
+  PlanningStageResult,
+  ScoutStageResult,
+  SerializedPlanningCheckpoint,
+  SerializedScoutCheckpoint,
 } from './pipeline/types';
 import { runPlanningStage } from './pipeline/planningStage';
 import { runScoutStage } from './pipeline/scoutStage';
 import { runCritiqueAndMatrixStage } from './pipeline/critiqueAndMatrixStage';
 import { runSynthesisStage } from './pipeline/synthesisStage';
 import { runAuditAndFinalizeStage } from './pipeline/auditAndFinalizeStage';
+import { allocateSubAgentModels } from '../../src/council/subAgentAllocator';
+import { getCachedModelCatalog } from '../modelCatalog';
 
 export type { ChatResearchPipelineOptions } from './pipeline/types';
+
+function hydratePlanningFromCheckpoint(
+  session: CouncilSession,
+  saved: SerializedPlanningCheckpoint,
+  model: string,
+): PlanningStageResult {
+  const liveCatalog = getCachedModelCatalog();
+  const scoutByBranchId = new Map<string, CouncilMember>();
+  for (const [branchId, scoutName] of saved.scoutMemberNamesByBranchId ?? []) {
+    const member = session.members.find((m) => m.name === scoutName);
+    if (member) scoutByBranchId.set(branchId, member);
+  }
+  const allocationPlan = allocateSubAgentModels({
+    catalog: liveCatalog.models,
+    geminiConfigured: liveCatalog.geminiConfigured,
+    subqConfigured: liveCatalog.subqConfigured,
+    coarenaConfigured: liveCatalog.coarenaConfigured,
+    crowllmConfigured: liveCatalog.crowllmConfigured,
+    preferredCoordinatorModel: model,
+    exhaustedModelIds: [],
+    modelPolicy: session.modelPolicy,
+    subAgents: session.members
+      .filter((m) => m.state !== 'killed')
+      .map((m) => ({ name: m.name, role: m.role, title: m.title })),
+  });
+  return {
+    plan: saved.plan,
+    planRes: saved.planRes,
+    validBranches: saved.validBranches,
+    polishedTitle: saved.polishedTitle,
+    topicBranches: saved.topicBranches,
+    allocationPlan,
+    assignmentByAgent: new Map(allocationPlan.assignmentList.map((a) => [a.agentName, a])),
+    modelNameById: new Map(liveCatalog.models.map((m) => [m.id, m.shortLabel || m.label])),
+    plannedAuthorName: saved.plannedAuthorName,
+    plannedAuditorName: saved.plannedAuditorName,
+    useChapterAuthors: saved.useChapterAuthors,
+    chapterAuthorSpecList: saved.chapterAuthorSpecList,
+    vaultInjectedCount: saved.vaultInjectedCount,
+    scoutByBranchId,
+    branchCollectedIds: new Map(saved.branchCollectedEntries ?? []),
+    referencedWorkIdsByEvId: new Map<string, string[]>(),
+    round1Tasks: saved.round1Tasks ?? [],
+  };
+}
+
+function serializePlanningForCheckpoint(planned: PlanningStageResult): SerializedPlanningCheckpoint {
+  return {
+    plan: planned.plan,
+    planRes: planned.planRes,
+    validBranches: planned.validBranches,
+    polishedTitle: planned.polishedTitle,
+    topicBranches: planned.topicBranches,
+    plannedAuthorName: planned.plannedAuthorName,
+    plannedAuditorName: planned.plannedAuditorName,
+    useChapterAuthors: planned.useChapterAuthors,
+    chapterAuthorSpecList: planned.chapterAuthorSpecList,
+    vaultInjectedCount: planned.vaultInjectedCount,
+    branchCollectedEntries: Array.from(planned.branchCollectedIds.entries()),
+    round1Tasks: planned.round1Tasks,
+    scoutMemberNamesByBranchId: Array.from(planned.scoutByBranchId.entries()).map(([b, m]) => [b, m.name]),
+  };
+}
+
+function serializeScoutForCheckpoint(
+  scouted: ScoutStageResult,
+  roundsCompleted: number,
+): SerializedScoutCheckpoint {
+  return {
+    scoutBriefSections: scouted.scoutBriefSections,
+    scoutBriefEntries: Array.from(scouted.scoutBriefByBranchId.entries()),
+    roundsCompleted,
+  };
+}
 
 export async function executeChatResearchPipeline(
   session: CouncilSession,
@@ -51,17 +139,79 @@ export async function executeChatResearchPipeline(
   options?: ChatResearchPipelineOptions,
 ): Promise<void> {
   const { signal } = controller;
+  const runId =
+    options?.runId ||
+    options?.resumeCheckpoint?.runId ||
+    `run-${crypto.randomBytes(6).toString('hex')}`;
+  const isRunOwner = (): boolean => {
+    if (deps.isActiveRun) {
+      return deps.isActiveRun(session.id, runId);
+    }
+    const current = deps.activeRunControllers.get(session.id);
+    return current === undefined || current === controller;
+  };
+
   const modeProfile = getResearchModeProfile(researchMode);
   const assistantMsg = session.chat.find((m) => m.id === assistantMsgId);
+  if (assistantMsg && !assistantMsg.runId) {
+    assistantMsg.runId = runId;
+  }
   const coordinator = session.members.find((m) => m.name === 'coordinator');
   const monitor = session.members.find((m) => isMonitorName(m.name));
 
+  const resumeCp = options?.resumeCheckpoint ?? null;
+  const completedStages = new Set<string>(resumeCp?.completedStages ?? []);
+  const checkpointData: Record<string, unknown> = { ...(resumeCp?.checkpoint ?? {}) };
+  const startedAt = resumeCp?.startedAt ?? new Date().toISOString();
+  const attempts = resumeCp ? resumeCp.attempts + 1 : 1;
+
+  const saveCheckpoint: PipelineContext['saveCheckpoint'] = (stage, patch) => {
+    if (!hasCouncilSessionInDb(session.id)) return;
+    if (patch?.markCompletedStage) {
+      completedStages.add(patch.markCompletedStage);
+    }
+    if (patch?.data) {
+      Object.assign(checkpointData, patch.data);
+    }
+    try {
+      const now = new Date().toISOString();
+      upsertRunCheckpoint({
+        runId,
+        councilId: session.id,
+        branchId: session.activeBranchId ?? 'main',
+        assistantMsgId,
+        kind: options?.targetedResearchMode ? 'targeted_research_append' : 'full_deep_research',
+        status: patch?.status ?? 'running',
+        currentStage: stage,
+        completedStages: Array.from(completedStages),
+        checkpoint: {
+          ...checkpointData,
+          userPrompt,
+          model,
+          thinkingLevel,
+          researchMode,
+          isFollowUp,
+          targetedResearchMode: Boolean(options?.targetedResearchMode),
+        },
+        model,
+        errorMessage: patch?.errorMessage ?? null,
+        attempts,
+        startedAt,
+        heartbeatAt: now,
+        completedAt: patch?.completedAt ?? null,
+      });
+    } catch (err) {
+      console.error(`[checkpoint] Failed saving checkpoint for ${session.id}/${runId}@${stage}:`, err);
+    }
+  };
+
   const logMonitor = (text: string) => {
-    if (!monitor) return;
+    if (!monitor || !isRunOwner()) return;
     appendConversation(monitor, { role: 'system', text });
   };
 
   const resetWorkingPieces = () => {
+    if (!isRunOwner()) return;
     for (const m of session.members) {
       if (m.state === 'working') m.state = 'waiting';
     }
@@ -72,10 +222,17 @@ export async function executeChatResearchPipeline(
     statusText?: string,
     immediateSave = false,
   ) => {
+    // Strict run-ownership guard (C-01): superseded runs MUST NOT mutate session state.
+    if (!isRunOwner()) return;
     session.orchestrationStage = stage;
     if (assistantMsg) {
       assistantMsg.stage = stage === 'idle' ? 'planning' : stage;
+      assistantMsg.runId = runId;
       if (statusText) assistantMsg.text = statusText;
+      if (stage === 'done') assistantMsg.status = 'complete';
+      else if (stage === 'stopped') assistantMsg.status = assistantMsg.partialText ? 'partial' : 'stopped';
+      else if (stage === 'error') assistantMsg.status = assistantMsg.partialText ? 'partial' : 'error';
+      else assistantMsg.status = 'streaming';
     }
     rebuildNarratorView(session);
     const isTerminal = stage === 'done' || stage === 'stopped' || stage === 'error';
@@ -83,16 +240,21 @@ export async function executeChatResearchPipeline(
   };
 
   const handleStopped = () => {
+    if (!isRunOwner()) return;
     resetWorkingPieces();
+    saveCheckpoint(session.orchestrationStage || 'stopped', {
+      status: 'interrupted',
+      errorMessage: 'Run paused by stop signal.',
+    });
     logMonitor('Pipeline paused by user stop signal; all workers returned to waiting.');
     setStage(
       'stopped',
-      'Research run stopped. You can edit your message above and resend, or click Retry to resume.',
+      'Research run stopped. You can edit your message above and resend, or click Resume Run to continue from the last completed checkpoint.',
       true,
     );
   };
 
-  if (signal.aborted) {
+  if (signal.aborted || !isRunOwner()) {
     handleStopped();
     return;
   }
@@ -102,6 +264,11 @@ export async function executeChatResearchPipeline(
   const hasModelCredentials = isLlmProviderConfigured(selectedProvider);
   if (!hasModelCredentials) {
     session.lastFailedPrompt = userPrompt;
+    saveCheckpoint('planning', {
+      status: 'failed',
+      errorMessage: `${selectedProvider.toUpperCase()} credentials are not configured.`,
+      completedAt: new Date().toISOString(),
+    });
     setStage(
       'error',
       selectedProvider === 'custom'
@@ -118,6 +285,11 @@ export async function executeChatResearchPipeline(
       : FAST_MODEL;
 
   const ctx: PipelineContext = {
+    runId,
+    isRunOwner,
+    completedStages,
+    checkpointData,
+    saveCheckpoint,
     session,
     userPrompt,
     assistantMsg,
@@ -140,15 +312,15 @@ export async function executeChatResearchPipeline(
     providersUsedSet: new Set<ResearchProviderId>(),
     metrics: {
       runStartMs: Date.now(),
-      totalDeepPagesRead: 0,
-      totalImagesFound: 0,
-      gapFillRuns: 0,
-      scoutBriefsCount: 0,
-      academicPapersIndexed: 0,
-      citationGraphExpanded: 0,
-      scoutRoundsCompleted: 0,
-      chaptersDrafted: 0,
-      remediationApplied: false,
+      totalDeepPagesRead: Number(checkpointData.totalDeepPagesRead ?? 0),
+      totalImagesFound: Number(checkpointData.totalImagesFound ?? 0),
+      gapFillRuns: Number(checkpointData.gapFillRuns ?? 0),
+      scoutBriefsCount: Number(checkpointData.scoutBriefsCount ?? 0),
+      academicPapersIndexed: Number(checkpointData.academicPapersIndexed ?? 0),
+      citationGraphExpanded: Number(checkpointData.citationGraphExpanded ?? 0),
+      scoutRoundsCompleted: Number(checkpointData.scoutRoundsCompleted ?? 0),
+      chaptersDrafted: Number(checkpointData.chaptersDrafted ?? 0),
+      remediationApplied: Boolean(checkpointData.remediationApplied),
     },
     deps,
     logMonitor,
@@ -157,21 +329,108 @@ export async function executeChatResearchPipeline(
     handleStopped,
   };
 
+  saveCheckpoint(resumeCp?.currentStage || 'planning', { status: 'running' });
+
   try {
-    const planned = await runPlanningStage(ctx);
-    if (!planned) return;
+    // Stage 1: Planning (skip if already completed in resume checkpoint)
+    let planned: PlanningStageResult | null = null;
+    if (completedStages.has('planning') && checkpointData.planning) {
+      planned = hydratePlanningFromCheckpoint(
+        session,
+        checkpointData.planning as SerializedPlanningCheckpoint,
+        effectiveModel,
+      );
+      logMonitor(`Resumed run ${runId}: skipped completed stage "planning".`);
+    } else {
+      planned = await runPlanningStage(ctx);
+      if (!planned || !isRunOwner()) return;
+      saveCheckpoint('scout_r1', {
+        markCompletedStage: 'planning',
+        data: { planning: serializePlanningForCheckpoint(planned) },
+      });
+      if (hasCouncilSessionInDb(session.id) && planned.plan.mainThesis) {
+        try {
+          promoteResearchLedgerToPinnedMemory(session.id, [
+            {
+              title: `Thesis: ${planned.polishedTitle}`.slice(0, 120),
+              content: planned.plan.mainThesis,
+              priority: 150,
+              sourceMessageId: assistantMsgId,
+            },
+          ]);
+        } catch {}
+      }
+    }
 
-    const scouted = await runScoutStage(ctx, planned);
-    if (!scouted) return;
+    // Stage 2: Scouts (skip if already completed in resume checkpoint)
+    let scouted: ScoutStageResult | null = null;
+    if (completedStages.has('scout') && checkpointData.scout) {
+      const savedScout = checkpointData.scout as SerializedScoutCheckpoint;
+      scouted = {
+        scoutBriefSections: savedScout.scoutBriefSections ?? [],
+        scoutBriefByBranchId: new Map(savedScout.scoutBriefEntries ?? []),
+        safeIngestOutcomes: () => {},
+      };
+      ctx.metrics.scoutRoundsCompleted = savedScout.roundsCompleted ?? ctx.metrics.scoutRoundsCompleted;
+      logMonitor(`Resumed run ${runId}: skipped completed stage "scout".`);
+    } else {
+      scouted = await runScoutStage(ctx, planned);
+      if (!scouted || !isRunOwner()) return;
+      saveCheckpoint('critique_matrix', {
+        markCompletedStage: 'scout',
+        data: {
+          scout: serializeScoutForCheckpoint(scouted, ctx.metrics.scoutRoundsCompleted),
+          totalDeepPagesRead: ctx.metrics.totalDeepPagesRead,
+          totalImagesFound: ctx.metrics.totalImagesFound,
+          scoutBriefsCount: ctx.metrics.scoutBriefsCount,
+          academicPapersIndexed: ctx.metrics.academicPapersIndexed,
+          citationGraphExpanded: ctx.metrics.citationGraphExpanded,
+          scoutRoundsCompleted: ctx.metrics.scoutRoundsCompleted,
+        },
+      });
+    }
 
-    const readyForSynthesis = await runCritiqueAndMatrixStage(ctx, planned, scouted);
-    if (!readyForSynthesis) return;
+    // Stage 3: Critique & Matrix (skip if already completed in resume checkpoint)
+    if (completedStages.has('critique_matrix')) {
+      logMonitor(`Resumed run ${runId}: skipped completed stage "critique_matrix".`);
+    } else {
+      const readyForSynthesis = await runCritiqueAndMatrixStage(ctx, planned, scouted);
+      if (!readyForSynthesis || !isRunOwner()) return;
+      saveCheckpoint('synthesis', {
+        markCompletedStage: 'critique_matrix',
+        data: {
+          gapFillRuns: ctx.metrics.gapFillRuns,
+          totalDeepPagesRead: ctx.metrics.totalDeepPagesRead,
+          totalImagesFound: ctx.metrics.totalImagesFound,
+        },
+      });
+    }
 
+    // Stage 4: Synthesis (chapter waves resume cleanly via waveExecutor completedIds/previousResults)
     const synthesized = await runSynthesisStage(ctx, planned, scouted);
-    if (!synthesized) return;
+    if (!synthesized || !isRunOwner()) return;
+    saveCheckpoint('audit', {
+      markCompletedStage: 'synthesis',
+      data: {
+        chaptersDrafted: ctx.metrics.chaptersDrafted,
+        reportRevision: session.report.revision,
+      },
+    });
 
+    // Stage 5: Audit & Remediation
     await runAuditAndFinalizeStage(ctx, planned, synthesized);
+    if (!isRunOwner()) return;
+    saveCheckpoint('done', {
+      status: 'completed',
+      markCompletedStage: 'audit',
+      completedAt: new Date().toISOString(),
+      data: {
+        remediationApplied: ctx.metrics.remediationApplied,
+      },
+    });
   } catch (err) {
+    // Strict run-ownership guard (C-01): superseded runs MUST NOT overwrite active run state.
+    if (!isRunOwner()) return;
     if (signal.aborted) {
       handleStopped();
       return;
@@ -197,6 +456,10 @@ export async function executeChatResearchPipeline(
         title: 'Budget cap reached — run halted gracefully',
         detail: notice,
       });
+      saveCheckpoint(session.orchestrationStage || 'stopped', {
+        status: 'paused',
+        errorMessage: notice,
+      });
       setStage('stopped', notice, true);
       return;
     }
@@ -219,9 +482,13 @@ export async function executeChatResearchPipeline(
       title: 'Research pipeline interrupted',
       detail: friendly,
     });
+    saveCheckpoint(session.orchestrationStage || 'error', {
+      status: 'interrupted',
+      errorMessage: rawMsg,
+    });
     setStage('error', friendly, true);
   } finally {
-    if (deps.activeRunControllers.get(session.id) === controller) {
+    if (isRunOwner() && deps.activeRunControllers.get(session.id) === controller) {
       deps.activeRunControllers.delete(session.id);
     }
   }

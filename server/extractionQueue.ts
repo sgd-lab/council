@@ -284,6 +284,22 @@ export class ExtractionQueueStore {
     return this.db !== null;
   }
 
+  public deleteJobsForCouncil(councilId: string): number {
+    const db = this.getDb();
+    const rows = db
+      .prepare('SELECT id FROM extraction_jobs WHERE council_id = ?')
+      .all(councilId) as Array<{ id: string }>;
+    for (const row of rows) {
+      const ctrl = this.activeAbortControllers.get(row.id);
+      if (ctrl) {
+        ctrl.abort();
+        this.activeAbortControllers.delete(row.id);
+      }
+    }
+    const res = db.prepare('DELETE FROM extraction_jobs WHERE council_id = ?').run(councilId);
+    return Number(res.changes ?? 0);
+  }
+
   public close(): void {
     for (const ctrl of this.activeAbortControllers.values()) {
       ctrl.abort();

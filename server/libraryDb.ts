@@ -279,8 +279,37 @@ interface VectorDimBucket {
   vectors: Float32Array;
 }
 
+export const MAX_VECTOR_CACHE_BYTES = 128 * 1024 * 1024;
 const vectorCacheByDim = new Map<number, VectorDimBucket>();
 let vectorCacheDbPath: string | null = null;
+
+function getTotalVectorCacheBytes(): number {
+  let total = 0;
+  for (const bucket of vectorCacheByDim.values()) {
+    total += bucket.vectors.byteLength;
+  }
+  return total;
+}
+
+function storeVectorBucketWithCap(dim: number, bucket: VectorDimBucket): void {
+  const newBytes = bucket.vectors.byteLength;
+  if (vectorCacheByDim.has(dim)) {
+    vectorCacheByDim.delete(dim);
+  }
+  if (newBytes > MAX_VECTOR_CACHE_BYTES) {
+    // Do not retain a single bucket larger than the global byte cap in memory.
+    return;
+  }
+  while (
+    vectorCacheByDim.size > 0 &&
+    getTotalVectorCacheBytes() + newBytes > MAX_VECTOR_CACHE_BYTES
+  ) {
+    const oldestDim = vectorCacheByDim.keys().next().value;
+    if (oldestDim === undefined) break;
+    vectorCacheByDim.delete(oldestDim);
+  }
+  vectorCacheByDim.set(dim, bucket);
+}
 
 export function invalidateVectorCache(): void {
   vectorCacheByDim.clear();
@@ -316,7 +345,12 @@ function getOrLoadVectorBucket(db: DatabaseSync, dim: number): VectorDimBucket {
     vectorCacheDbPath = currentPath;
   }
   const existing = vectorCacheByDim.get(dim);
-  if (existing) return existing;
+  if (existing) {
+    // Refresh LRU order
+    vectorCacheByDim.delete(dim);
+    vectorCacheByDim.set(dim, existing);
+    return existing;
+  }
 
   const countRow = prepareCached(
     db,
@@ -390,7 +424,7 @@ function getOrLoadVectorBucket(db: DatabaseSync, dim: number): VectorDimBucket {
     docIds: written === expectedCount ? docIds : docIds.slice(0, written),
     vectors: written === expectedCount ? vectors : vectors.subarray(0, written * dim),
   };
-  vectorCacheByDim.set(dim, finalBucket);
+  storeVectorBucketWithCap(dim, finalBucket);
   return finalBucket;
 }
 
