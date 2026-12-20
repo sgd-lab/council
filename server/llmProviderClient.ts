@@ -1093,9 +1093,15 @@ export async function embedTexts(
   ];
   const errors: string[] = [];
   for (const prov of candidates) {
+    if (options.signal?.aborted) {
+      throw createAbortError('Embedding request aborted.');
+    }
     try {
       return await runProvider(prov);
     } catch (err) {
+      if (options.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        throw err;
+      }
       errors.push(`${prov}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
