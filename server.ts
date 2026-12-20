@@ -153,7 +153,7 @@ const MIN_COMPRESS_BYTES = 1024;
 
 function createCompressionMiddleware(): express.RequestHandler {
   return (req, res, next) => {
-    if (req.method === 'HEAD' || req.path.endsWith('/stream')) {
+    if (req.method === 'HEAD' || req.path.endsWith('/stream') || req.path.endsWith('/file')) {
       next();
       return;
     }
