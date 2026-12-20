@@ -1014,7 +1014,7 @@ function launchPipelineAsync(
         );
         sanitizeSessionOutputs(session);
         const msg = session.chat.find((m) => m.id === assistantMsgId) as ChatMessageWithRoutingMeta | undefined;
-        if (msg && !msg.routingMeta) {
+        if (msg && (!msg.routingMeta || (!msg.routingMeta.updatedReport && msg.routingMeta.partsCompleted === 0))) {
           const subAgentsUsed = Math.max(
             pipelineOptions?.subAgentCount ?? 0,
             session.members.filter((m) => m.state !== 'killed' && !isSystemObserver(m.name) && m.role !== 'coordinator').length,
