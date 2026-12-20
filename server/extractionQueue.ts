@@ -978,10 +978,12 @@ export class ExtractionQueueStore {
       };
     }
 
+    if (controller.signal.aborted) {
+      this.recoverStaleRunningCells(options.jobId);
+    }
     const latestJob = this.getJobRow(options.jobId);
     if (latestJob && latestJob.status === 'running') {
       if (controller.signal.aborted) {
-        this.recoverStaleRunningCells(options.jobId);
         this.setJobState(options.jobId, 'paused', null);
       } else {
         const status = this.getJobStatus(options.jobId)!;
