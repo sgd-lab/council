@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { listLibraryDocuments, type LibraryDocumentFull } from '../libraryDb';
+import { resolveSafeChildPath } from '../workspaceStore';
 import {
   CanonicalIdentityRegistry,
   computeCanonicalKey,
@@ -632,9 +633,9 @@ export function syncOverleafGitFolder(options: OverleafGitSyncOptions): Overleaf
   const direction = options.direction ?? 'bidirectional';
 
   fs.mkdirSync(repoDir, { recursive: true });
-  const figuresDir = path.join(repoDir, figuresSubdir);
-  const texPath = path.join(repoDir, texFilename);
-  const bibPath = path.join(repoDir, bibFilename);
+  const figuresDir = resolveSafeChildPath(repoDir, figuresSubdir);
+  const texPath = resolveSafeChildPath(repoDir, texFilename);
+  const bibPath = resolveSafeChildPath(repoDir, bibFilename);
 
   if (options.initGitIfMissing && !fs.existsSync(path.join(repoDir, '.git'))) {
     execFileSync('git', ['init'], {

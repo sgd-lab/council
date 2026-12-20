@@ -21,6 +21,7 @@ import {
   normalizeYear,
   normalizeZoteroKey,
 } from './canonicalKey';
+import { resolveSafeChildPath } from '../workspaceStore';
 import { listZoteroSyncStates } from './zoteroTwoWaySync';
 
 export const OBSIDIAN_MANAGED_START = '%% COUNCIL:SYNC:START %%';
@@ -570,8 +571,8 @@ export function syncObsidianVault(options: ObsidianVaultSyncOptions): ObsidianVa
   const literatureSubdir = options.literatureSubdir ?? 'Literature';
   const manuscriptsSubdir = options.manuscriptsSubdir ?? 'Manuscripts';
   const direction = options.direction ?? 'bidirectional';
-  const literatureDir = path.join(vaultDir, literatureSubdir);
-  const manuscriptsDir = path.join(vaultDir, manuscriptsSubdir);
+  const literatureDir = resolveSafeChildPath(vaultDir, literatureSubdir);
+  const manuscriptsDir = resolveSafeChildPath(vaultDir, manuscriptsSubdir);
 
   fs.mkdirSync(literatureDir, { recursive: true });
   if (options.manuscripts && options.manuscripts.length > 0) {
