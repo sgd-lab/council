@@ -1689,8 +1689,34 @@ export function updateLibraryCollection(
 
   const nextName = patch.name !== undefined && patch.name.trim() ? patch.name.trim().slice(0, 80) : existing.name;
   const nextColor = patch.color !== undefined ? patch.color : existing.color;
-  const nextParentId =
-    patch.parentId !== undefined && patch.parentId !== id ? patch.parentId : existing.parent_id;
+  let nextParentId = existing.parent_id;
+  if (patch.parentId !== undefined) {
+    if (patch.parentId === null || patch.parentId === '') {
+      nextParentId = null;
+    } else if (patch.parentId !== id) {
+      const parentExists = db.prepare('SELECT id FROM collections WHERE id = ?').get(patch.parentId);
+      if (parentExists) {
+        // Walk ancestors of candidate parent to prevent cycles.
+        let cursor: string | null = patch.parentId;
+        let createsCycle = false;
+        const seen = new Set<string>([id]);
+        while (cursor) {
+          if (seen.has(cursor)) {
+            createsCycle = true;
+            break;
+          }
+          seen.add(cursor);
+          const row = db
+            .prepare('SELECT parent_id FROM collections WHERE id = ?')
+            .get(cursor) as { parent_id: string | null } | undefined;
+          cursor = row?.parent_id ?? null;
+        }
+        if (!createsCycle) {
+          nextParentId = patch.parentId;
+        }
+      }
+    }
+  }
 
   db.prepare('UPDATE collections SET name = ?, color = ?, parent_id = ? WHERE id = ?').run(
     nextName,
