@@ -33,6 +33,8 @@ import { BudgetExceededError } from '../costLedger';
 import {
   allocateSessionCitationId,
   allocateSessionEvidenceId,
+  hasCouncilSessionInDb,
+  listPinnedMemory,
 } from '../chatsDb';
 import {
   checkActiveBudgetBeforeLlmCall,
@@ -42,6 +44,8 @@ import {
   runWithTelemetryContext,
 } from './engineUtils';
 import { callGeminiWithThinkingFallback } from './modelGateway';
+import { executeReadArtifactTool, executeRecallTool } from './chatRecall';
+import { ARTIFACT_OFFLOAD_THRESHOLD_CHARS, offloadLargeOutputToArtifact } from './contextAssembler';
 import {
   appendConversation,
   postBoardInternal,
@@ -285,7 +289,20 @@ export async function executeMemberTool(
         retrievedAt: nowIso(),
       });
       deps.broadcastSession(session);
-      return { evidenceId: evId, usedProvider: extracted.usedProvider, markdown: extracted.markdown.slice(0, 1800) };
+      const offloaded = offloadLargeOutputToArtifact({
+        councilId: session.id,
+        kind: 'page_excerpt',
+        title: `Extract: ${extracted.title || url}`.slice(0, 120),
+        content: extracted.markdown,
+        createdBy: member.name,
+        thresholdChars: ARTIFACT_OFFLOAD_THRESHOLD_CHARS,
+      });
+      return {
+        evidenceId: evId,
+        usedProvider: extracted.usedProvider,
+        ...(offloaded.offloaded ? { artifactId: offloaded.artifactId, preview: offloaded.preview } : {}),
+        markdown: offloaded.inlineText,
+      };
     }
 
     case 'write_section': {
@@ -387,6 +404,14 @@ export async function executeMemberTool(
       return { ok: true, citationId: check.id, verdict: check.verdict };
     }
 
+    case 'recall': {
+      return executeRecallTool(session.id, args, session.activeBranchId ?? 'main');
+    }
+
+    case 'read_artifact': {
+      return executeReadArtifactTool(session.id, args);
+    }
+
     default:
       return { error: `Unknown tool: ${toolName}` };
   }
@@ -420,8 +445,25 @@ export async function runMemberTurnWithDeps(
         const recentBoard = session.board
           .filter((m) => memberSeesChannel(member, m.channel))
           .slice(-18)
-          .map((m) => `#${m.seq} [#${m.channel}] ${m.author}: ${m.text}`)
+          .map((m) => `#${m.seq} [#${m.channel}] ${m.author}: ${m.text.slice(0, 500)}`)
           .join('\n');
+
+        // Include member's own bounded prior conversation digest (fixes B-04).
+        const memberConvDigest = (member.conversation ?? [])
+          .slice(-6)
+          .map((entry) => {
+            const label = entry.title ? `${entry.role}:${entry.title}` : entry.role;
+            return `- [${label}] ${String(entry.text ?? '').slice(0, 260)}`;
+          })
+          .join('\n');
+
+        const pinnedSubset = hasCouncilSessionInDb(session.id)
+          ? listPinnedMemory(session.id, { activeOnly: true })
+              .filter((p) => p.kind === 'goal' || p.kind === 'constraint' || p.kind === 'research_ledger' || p.kind === 'decision')
+              .slice(0, 8)
+              .map((p) => `- [${p.kind}] ${p.title}: ${p.content.slice(0, 240)}`)
+              .join('\n')
+          : '';
 
         const evidenceSummary =
           session.evidence.length > 0
@@ -431,7 +473,17 @@ export async function runMemberTurnWithDeps(
                 .join('\n')}`
             : '';
 
-        const turnPrompt = `You have been woken on the council board (head=#${session.boardSeq}).\nYour brief: ${member.brief}\n\nRecent visible board posts:\n${recentBoard || '(none)'}${evidenceSummary}\n\nExecute your assigned role now, then report concisely to the right @piece on the board.`;
+        const turnPrompt = [
+          `You have been woken on the council board (head=#${session.boardSeq}).`,
+          `Your brief: ${member.brief}`,
+          pinnedSubset ? `\nPinned Memory (Goal / Constraints / Decisions):\n${pinnedSubset}` : '',
+          memberConvDigest ? `\nYour Recent Turn Digest:\n${memberConvDigest}` : '',
+          `\nRecent visible board posts:\n${recentBoard || '(none)'}`,
+          evidenceSummary,
+          '\nUse `recall` or `read_artifact` if you need older history or full tool outputs. Execute your assigned role now, then report concisely to the right @piece on the board.',
+        ]
+          .filter(Boolean)
+          .join('\n');
 
         if (isNonGeminiModelId(member.model) || !isLlmProviderConfigured('gemini')) {
           const memberProv = getProviderFromModelId(member.model);
@@ -695,16 +747,38 @@ export async function runMemberTurnWithDeps(
                   text: `Marked [${String(callArgs.evidenceId ?? '')}] as ${String(toolResult.verdict ?? 'verified')}.`,
                 });
               } else {
+                const rawArgsJson = JSON.stringify(callArgs);
+                const rawResultJson = JSON.stringify(toolResult);
+                const offloadedArgs = offloadLargeOutputToArtifact({
+                  councilId: session.id,
+                  kind: 'tool_args',
+                  title: `${callName} args`,
+                  content: rawArgsJson,
+                  mimeType: 'application/json',
+                  createdBy: member.name,
+                });
+                const offloadedResult = offloadLargeOutputToArtifact({
+                  councilId: session.id,
+                  kind: 'tool_result',
+                  title: `${callName} result`,
+                  content: rawResultJson,
+                  mimeType: 'application/json',
+                  createdBy: member.name,
+                });
                 appendConversation(member, {
                   role: 'tool',
                   kind: 'processing',
                   title: callName.replace(/_/g, ' '),
                   model: member.model,
                   toolName: callName,
-                  toolArgs: callArgs,
-                  toolResult,
+                  toolArgs: offloadedArgs.offloaded
+                    ? { artifactId: offloadedArgs.artifactId, preview: offloadedArgs.preview }
+                    : callArgs,
+                  toolResult: offloadedResult.offloaded
+                    ? { artifactId: offloadedResult.artifactId, preview: offloadedResult.preview }
+                    : toolResult,
                   durationMs: toolDur,
-                  text: `${callName}(${JSON.stringify(callArgs).slice(0, 120)}) → ${JSON.stringify(toolResult).slice(0, 150)}`,
+                  text: `${callName}(${rawArgsJson.slice(0, 120)}) → ${offloadedResult.offloaded ? `${offloadedResult.preview} [artifact:${offloadedResult.artifactId}]` : rawResultJson.slice(0, 150)}`,
                 });
               }
 

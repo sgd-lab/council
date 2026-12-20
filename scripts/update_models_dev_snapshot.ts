@@ -8,6 +8,16 @@ export interface ModelsDevSnapshotModel {
   name?: string;
   reasoning?: boolean;
   reasoning_options?: unknown;
+  limit?: {
+    context?: number;
+    output?: number;
+  };
+  cost?: {
+    input?: number;
+    output?: number;
+    cache_read?: number;
+    cache_write?: number;
+  };
 }
 
 export interface ModelsDevSnapshotProvider {
@@ -59,6 +69,32 @@ export function compactModelsDevPayload(raw: unknown): ModelsDevSnapshot {
       }
       if ('reasoning_options' in mObj && mObj.reasoning_options !== undefined) {
         entry.reasoning_options = mObj.reasoning_options;
+      }
+      if (mObj.limit && typeof mObj.limit === 'object') {
+        const lim = mObj.limit as Record<string, unknown>;
+        const ctx = typeof lim.context === 'number' && Number.isFinite(lim.context) && lim.context > 0 ? Math.floor(lim.context) : undefined;
+        const out = typeof lim.output === 'number' && Number.isFinite(lim.output) && lim.output > 0 ? Math.floor(lim.output) : undefined;
+        if (ctx !== undefined || out !== undefined) {
+          entry.limit = {
+            ...(ctx !== undefined ? { context: ctx } : {}),
+            ...(out !== undefined ? { output: out } : {}),
+          };
+        }
+      }
+      if (mObj.cost && typeof mObj.cost === 'object') {
+        const cst = mObj.cost as Record<string, unknown>;
+        const input = typeof cst.input === 'number' && Number.isFinite(cst.input) && cst.input >= 0 ? cst.input : undefined;
+        const output = typeof cst.output === 'number' && Number.isFinite(cst.output) && cst.output >= 0 ? cst.output : undefined;
+        const cacheRead = typeof cst.cache_read === 'number' && Number.isFinite(cst.cache_read) && cst.cache_read >= 0 ? cst.cache_read : undefined;
+        const cacheWrite = typeof cst.cache_write === 'number' && Number.isFinite(cst.cache_write) && cst.cache_write >= 0 ? cst.cache_write : undefined;
+        if (input !== undefined || output !== undefined || cacheRead !== undefined || cacheWrite !== undefined) {
+          entry.cost = {
+            ...(input !== undefined ? { input } : {}),
+            ...(output !== undefined ? { output } : {}),
+            ...(cacheRead !== undefined ? { cache_read: cacheRead } : {}),
+            ...(cacheWrite !== undefined ? { cache_write: cacheWrite } : {}),
+          };
+        }
       }
       models[modelKey] = entry;
     }

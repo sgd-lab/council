@@ -23,6 +23,7 @@ import { saveReportRevisionSnapshot } from '../revisionsDb';
 import { executeResearchSearch } from '../researchMesh';
 import { getCachedModelCatalog } from '../modelCatalog';
 import { nowIso, uid } from './engineUtils';
+import { assembleChatContext } from './contextAssembler';
 import {
   callGeminiWithThinkingFallback,
   type ModelGenerationParams,
@@ -509,14 +510,6 @@ export function validateAndNormalizeVisualBlock(
   };
 }
 
-function buildConversationTranscript(session: CouncilSession, excludeMsgId: string): string {
-  return session.chat
-    .filter((m) => m.id !== excludeMsgId)
-    .slice(-10)
-    .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.text.slice(0, 700)}`)
-    .join('\n\n');
-}
-
 function buildEvidenceDigest(evidence: EvidenceRecord[], maxItems = 18): string {
   return evidence
     .slice(0, maxItems)
@@ -575,36 +568,62 @@ export async function handleChatQa(params: HandleChatQaParams): Promise<ChatMess
   });
   deps.broadcastSession(session, { immediate: true });
 
-  const reportContext = session.report.markdown.trim().slice(0, 9000);
-  const evidenceDigest = buildEvidenceDigest(session.evidence, 15);
-  const chatHistory = buildConversationTranscript(session, assistantMsgId);
-
   const systemInstruction = [
     'You are the Council Chair replying concisely and accurately in the left conversational chat pane.',
-    'Answer the user directly using the existing report, indexed evidence, and conversation history when relevant.',
+    'Answer the user directly using the existing report, indexed evidence, pinned memory, compacted history, and conversation history when relevant.',
     'Cite evidence IDs like [ev-1] when referencing facts from the evidence ledger.',
     'Do NOT rewrite the entire report in chat unless asked; give a crisp, helpful conversational answer.',
   ].join(' ');
 
-  const contents = [
-    reportContext ? `CURRENT REPORT EXCERPT:\n${reportContext}` : 'CURRENT REPORT: (none yet)',
-    evidenceDigest ? `\nINDEXED EVIDENCE:\n${evidenceDigest}` : '',
-    chatHistory ? `\nRECENT CONVERSATION:\n${chatHistory}` : '',
-    `\nUSER MESSAGE:\n${prompt}`,
-  ]
-    .filter(Boolean)
-    .join('\n');
-
   try {
+    const assembled = await assembleChatContext({
+      session,
+      prompt,
+      model: effectiveModel,
+      systemInstruction,
+      excludeMsgId: assistantMsgId,
+      requestedMaxOutputTokens: 2048,
+      includeReportAndEvidence: true,
+      includeAutoRecall: true,
+      autoCompact: true,
+      callModelForCompaction: deps.callModel,
+      signal,
+    });
+
     const result = await callModel({
       model: effectiveModel,
       thinkingLevel,
-      systemInstruction,
-      contents,
+      systemInstruction: assembled.systemInstruction,
+      cachedPrefix: assembled.cachedPrefix,
+      messages: assembled.messages,
+      contents: assembled.contents,
       maxOutputTokens: 2048,
       signal,
       agentName: 'coordinator',
       stage: 'chat_qa',
+      onContextOverflow: async () => {
+        const tighter = await assembleChatContext({
+          session,
+          prompt,
+          model: effectiveModel,
+          systemInstruction,
+          excludeMsgId: assistantMsgId,
+          requestedMaxOutputTokens: 2048,
+          targetRatioOverride: 0.55,
+          minVerbatimTailTurns: 2,
+          includeReportAndEvidence: true,
+          includeAutoRecall: false,
+          autoCompact: true,
+          forceCompact: true,
+          callModelForCompaction: deps.callModel,
+          signal,
+        });
+        return {
+          contents: tighter.contents,
+          messages: tighter.messages,
+          systemInstruction: tighter.systemInstruction,
+        };
+      },
     });
 
     const cleanReply = sanitizeChatOutput(result.text.trim());
@@ -754,28 +773,69 @@ export async function handleReportEdit(
         'Do NOT output other untouched sections. Preserve existing [ev-N] citations and factual accuracy.',
       ].join(' ');
 
-  const contents = [
+  const editPrompt = [
     `USER EDIT REQUEST:\n${prompt}`,
     `EDIT KIND: ${editSubKind}`,
     classification.targetSectionHint ? `TARGET SECTION HINT: ${classification.targetSectionHint}` : '',
     targetSection
       ? `\nTARGET SECTION CURRENT CONTENT:\n${targetSection.headingLine}\n\n${targetSection.body}`
-      : `\nCURRENT REPORT EXCERPT:\n${existingMarkdown.slice(0, 8000)}`,
-    evidenceDigest ? `\nINDEXED EVIDENCE:\n${evidenceDigest}` : '',
+      : '',
   ]
     .filter(Boolean)
     .join('\n');
 
   try {
+    const assembled = await assembleChatContext({
+      session,
+      prompt: editPrompt,
+      model: effectiveModel,
+      systemInstruction,
+      excludeMsgId: assistantMsgId,
+      requestedMaxOutputTokens: 3072,
+      includeReportAndEvidence: !targetSection,
+      includeAutoRecall: true,
+      autoCompact: true,
+      callModelForCompaction: deps.callModel,
+      signal,
+    });
+    const finalContents = targetSection && evidenceDigest
+      ? `${assembled.contents}\n\nINDEXED EVIDENCE:\n${evidenceDigest}`
+      : assembled.contents;
+
     const result = await callModel({
       model: effectiveModel,
       thinkingLevel,
-      systemInstruction,
-      contents,
+      systemInstruction: assembled.systemInstruction,
+      cachedPrefix: assembled.cachedPrefix,
+      messages: assembled.messages,
+      contents: finalContents,
       maxOutputTokens: 3072,
       signal,
       agentName: 'coordinator',
       stage: 'report_edit',
+      onContextOverflow: async () => {
+        const tighter = await assembleChatContext({
+          session,
+          prompt: editPrompt,
+          model: effectiveModel,
+          systemInstruction,
+          excludeMsgId: assistantMsgId,
+          requestedMaxOutputTokens: 3072,
+          targetRatioOverride: 0.55,
+          minVerbatimTailTurns: 2,
+          includeReportAndEvidence: false,
+          includeAutoRecall: false,
+          autoCompact: true,
+          forceCompact: true,
+          callModelForCompaction: deps.callModel,
+          signal,
+        });
+        return {
+          contents: tighter.contents,
+          messages: tighter.messages,
+          systemInstruction: tighter.systemInstruction,
+        };
+      },
     });
 
     const rawText = sanitizeReportMarkdown(result.text.trim());
@@ -1085,16 +1145,56 @@ export async function handleTargetedResearchAppend(
           '\nOutput ONLY the new Markdown section starting with a clean ## heading (e.g. "## Additional Topic"). Cite evidence IDs as [ev-N]. Do NOT rewrite existing sections.',
         ].join('\n');
 
+    const synthSystemInstruction =
+      'You are the Council Lead Researcher drafting a focused, evidence-cited Markdown section for surgical insertion into an existing research report.';
+    const assembled = await assembleChatContext({
+      session,
+      prompt: synthesisPrompt,
+      model: effectiveModel,
+      systemInstruction: synthSystemInstruction,
+      excludeMsgId: assistantMsgId,
+      requestedMaxOutputTokens: 3072,
+      includeReportAndEvidence: false,
+      includeAutoRecall: true,
+      autoCompact: true,
+      callModelForCompaction: deps.callModel,
+      signal,
+    });
+
     const synthResult = await callModel({
       model: effectiveModel,
       thinkingLevel,
-      systemInstruction:
-        'You are the Council Lead Researcher drafting a focused, evidence-cited Markdown section for surgical insertion into an existing research report.',
-      contents: synthesisPrompt,
+      systemInstruction: assembled.systemInstruction,
+      cachedPrefix: assembled.cachedPrefix,
+      messages: assembled.messages,
+      contents: assembled.contents,
       maxOutputTokens: 3072,
       signal,
       agentName: 'coordinator',
       stage: 'targeted_research_append',
+      onContextOverflow: async () => {
+        const tighter = await assembleChatContext({
+          session,
+          prompt: synthesisPrompt,
+          model: effectiveModel,
+          systemInstruction: synthSystemInstruction,
+          excludeMsgId: assistantMsgId,
+          requestedMaxOutputTokens: 3072,
+          targetRatioOverride: 0.55,
+          minVerbatimTailTurns: 2,
+          includeReportAndEvidence: false,
+          includeAutoRecall: false,
+          autoCompact: true,
+          forceCompact: true,
+          callModelForCompaction: deps.callModel,
+          signal,
+        });
+        return {
+          contents: tighter.contents,
+          messages: tighter.messages,
+          systemInstruction: tighter.systemInstruction,
+        };
+      },
     });
 
     const draftedSection = sanitizeReportMarkdown(synthResult.text.trim());

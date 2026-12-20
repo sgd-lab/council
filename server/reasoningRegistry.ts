@@ -552,6 +552,100 @@ export function resolveReasoningSupport(input: ResolveReasoningSupportInput): Re
   return supportOf('none', 'unknown');
 }
 
+export interface ModelsDevLimitsResult {
+  inputTokenLimit?: number;
+  outputTokenLimit?: number;
+  source: 'models_dev';
+}
+
+export interface ModelsDevPricingResult {
+  inputPer1M: number;
+  outputPer1M: number;
+  cachedInputPer1M: number;
+  source: 'models_dev';
+}
+
+export function lookupModelsDevEntry(
+  providerId: string,
+  modelId: string,
+): { entry: ModelsDevSnapshotModel; source: 'live_cache' | 'snapshot' } | null {
+  const candidates = normalizeModelIdCandidates(modelId);
+  if (candidates.length === 0) return null;
+  const sources: Array<[SnapshotIndex | null, 'live_cache' | 'snapshot']> = [
+    [ensureLiveCacheLoaded(), 'live_cache'],
+    [ensureSnapshotLoaded(), 'snapshot'],
+  ];
+  for (const [index, source] of sources) {
+    if (!index) continue;
+    const hit = lookupInIndex(index, providerId, candidates);
+    if (hit) return { entry: hit, source };
+  }
+  return null;
+}
+
+export function getModelsDevLimits(
+  providerId: string,
+  modelId: string,
+): ModelsDevLimitsResult | null {
+  const candidates = normalizeModelIdCandidates(modelId);
+  if (candidates.length === 0) return null;
+  const sources: Array<SnapshotIndex | null> = [ensureLiveCacheLoaded(), ensureSnapshotLoaded()];
+  for (const index of sources) {
+    if (!index) continue;
+    const hit = lookupInIndex(index, providerId, candidates);
+    if (!hit?.limit || typeof hit.limit !== 'object') continue;
+    const inputTokenLimit =
+      typeof hit.limit.context === 'number' && Number.isFinite(hit.limit.context) && hit.limit.context > 0
+        ? Math.floor(hit.limit.context)
+        : undefined;
+    const outputTokenLimit =
+      typeof hit.limit.output === 'number' && Number.isFinite(hit.limit.output) && hit.limit.output > 0
+        ? Math.floor(hit.limit.output)
+        : undefined;
+    if (inputTokenLimit !== undefined || outputTokenLimit !== undefined) {
+      return {
+        ...(inputTokenLimit !== undefined ? { inputTokenLimit } : {}),
+        ...(outputTokenLimit !== undefined ? { outputTokenLimit } : {}),
+        source: 'models_dev',
+      };
+    }
+  }
+  return null;
+}
+
+export function getModelsDevPricing(
+  providerId: string,
+  modelId: string,
+): ModelsDevPricingResult | null {
+  const candidates = normalizeModelIdCandidates(modelId);
+  if (candidates.length === 0) return null;
+  const sources: Array<SnapshotIndex | null> = [ensureLiveCacheLoaded(), ensureSnapshotLoaded()];
+  for (const index of sources) {
+    if (!index) continue;
+    const hit = lookupInIndex(index, providerId, candidates);
+    if (!hit?.cost || typeof hit.cost !== 'object') continue;
+    const rawIn = hit.cost.input;
+    const rawOut = hit.cost.output;
+    const hasIn = typeof rawIn === 'number' && Number.isFinite(rawIn) && rawIn >= 0;
+    const hasOut = typeof rawOut === 'number' && Number.isFinite(rawOut) && rawOut >= 0;
+    if (!hasIn && !hasOut) continue;
+    const inputPer1M = hasIn ? rawIn : 0;
+    const outputPer1M = hasOut ? rawOut : 0;
+    const rawCached = hit.cost.cache_read;
+    const cachedInputPer1M =
+      typeof rawCached === 'number' && Number.isFinite(rawCached) && rawCached >= 0
+        ? rawCached
+        : inputPer1M * 0.25;
+    return {
+      inputPer1M,
+      outputPer1M,
+      cachedInputPer1M,
+      source: 'models_dev',
+    };
+  }
+  return null;
+}
+
 interface OverridesFileSchema {
   version: number;
   overrides: Record<string, ReasoningOverrideEntry>;

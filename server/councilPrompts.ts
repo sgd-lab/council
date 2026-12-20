@@ -282,6 +282,44 @@ export const COUNCIL_TOOL_DECLARATIONS: Record<string, FunctionDeclaration> = {
       required: ['sectionSlug', 'claimText', 'evidenceId', 'verdict', 'auditorNote'],
     },
   },
+
+  recall: {
+    name: 'recall',
+    description:
+      'Hybrid search over older compacted chat turns, board posts, summaries, offloaded artifacts, and the research ledger. Always verify earlier facts with recall instead of guessing.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: { type: Type.STRING, description: 'Keyword or semantic query to search session history' },
+        scope: {
+          type: Type.STRING,
+          description: 'Optional filter: all, chat, board, artifacts, summaries, or ledger',
+        },
+        limit: { type: Type.INTEGER, description: 'Max snippets to return (default 6, max 12)' },
+        includeArtifacts: { type: Type.BOOLEAN, description: 'Whether to include offloaded artifacts (default true)' },
+        seqRange: {
+          type: Type.ARRAY,
+          items: { type: Type.INTEGER },
+          description: 'Optional [startSeq, endSeq] sequence number bounds',
+        },
+      },
+      required: ['query'],
+    },
+  },
+
+  read_artifact: {
+    name: 'read_artifact',
+    description: 'Read a slice of an offloaded artifact stored in chats.db by its artifactId.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        artifactId: { type: Type.STRING, description: 'Artifact ID (e.g. art-xyz123)' },
+        offset: { type: Type.INTEGER, description: 'Starting character offset (default 0)' },
+        length: { type: Type.INTEGER, description: 'Max characters to return (default 8000, max 8000)' },
+      },
+      required: ['artifactId'],
+    },
+  },
 };
 
 export function getToolsForRole(role: CouncilMember['role']): FunctionDeclaration[] {
@@ -289,6 +327,8 @@ export function getToolsForRole(role: CouncilMember['role']): FunctionDeclaratio
     COUNCIL_TOOL_DECLARATIONS.read_board,
     COUNCIL_TOOL_DECLARATIONS.post_message,
     COUNCIL_TOOL_DECLARATIONS.council_wait,
+    COUNCIL_TOOL_DECLARATIONS.recall,
+    COUNCIL_TOOL_DECLARATIONS.read_artifact,
   ];
 
   switch (role) {

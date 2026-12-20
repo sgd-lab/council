@@ -3103,6 +3103,76 @@ export function setCouncilBudgetCapInDb(councilId: string, budgetCapUsd: number 
   );
 }
 
+export function getSessionBudgetCapFromDb(councilId: string): number | null {
+  const db = getChatsDb();
+  const row = db
+    .prepare('SELECT budget_cap_usd FROM chat_sessions WHERE id = ?')
+    .get(councilId) as { budget_cap_usd?: number | null } | undefined;
+  if (!row || row.budget_cap_usd === null || row.budget_cap_usd === undefined) return null;
+  const num = Number(row.budget_cap_usd);
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+export interface SessionCompactionSettings {
+  tokenBudgetRatio: number;
+  summarizerModel: string | null;
+  compactionConfig: Record<string, unknown> | null;
+  lastCompactedAt: string | null;
+}
+
+export function getSessionCompactionSettings(councilId: string): SessionCompactionSettings {
+  const db = getChatsDb();
+  const row = db
+    .prepare(
+      `SELECT token_budget_ratio, summarizer_model, compaction_config_json, last_compacted_at
+       FROM chat_sessions WHERE id = ?`,
+    )
+    .get(councilId) as {
+    token_budget_ratio?: number | null;
+    summarizer_model?: string | null;
+    compaction_config_json?: string | null;
+    last_compacted_at?: string | null;
+  } | undefined;
+  const rawRatio = Number(row?.token_budget_ratio ?? 0.7);
+  const clampedRatio = Number.isFinite(rawRatio) ? Math.max(0.45, Math.min(0.9, rawRatio)) : 0.7;
+  return {
+    tokenBudgetRatio: clampedRatio,
+    summarizerModel: row?.summarizer_model ?? null,
+    compactionConfig: safeJsonParse<Record<string, unknown> | null>(row?.compaction_config_json, null),
+    lastCompactedAt: row?.last_compacted_at ?? null,
+  };
+}
+
+export function updateSessionCompactionSettings(
+  councilId: string,
+  patch: {
+    tokenBudgetRatio?: number;
+    summarizerModel?: string | null;
+    compactionConfig?: Record<string, unknown> | null;
+  },
+): void {
+  const db = getChatsDb();
+  const sets: string[] = [];
+  const params: Array<string | number | null> = [];
+  if (patch.tokenBudgetRatio !== undefined && Number.isFinite(patch.tokenBudgetRatio)) {
+    sets.push('token_budget_ratio = ?');
+    params.push(Math.max(0.45, Math.min(0.9, patch.tokenBudgetRatio)));
+  }
+  if (patch.summarizerModel !== undefined) {
+    sets.push('summarizer_model = ?');
+    params.push(patch.summarizerModel ? patch.summarizerModel.trim() : null);
+  }
+  if (patch.compactionConfig !== undefined) {
+    sets.push('compaction_config_json = ?');
+    params.push(patch.compactionConfig ? JSON.stringify(patch.compactionConfig) : null);
+  }
+  if (sets.length === 0) return;
+  sets.push('updated_at = ?');
+  params.push(new Date().toISOString());
+  params.push(councilId);
+  db.prepare(`UPDATE chat_sessions SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+}
+
 export function listActiveMonitorCouncilIds(): string[] {
   const db = getChatsDb();
   const rows = db

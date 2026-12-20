@@ -5,6 +5,7 @@ export type ModelErrorKind =
   | 'rate_limit'
   | 'unavailable'
   | 'auth'
+  | 'context_overflow'
   | 'abort'
   | 'unknown';
 
@@ -135,6 +136,21 @@ export function classifyModelError(err: unknown): ClassifiedModelError {
   }
 
   if (
+    /\b413\b/.test(msg) ||
+    /context_length_exceeded|maximum context length|prompt is too long|input token count exceeds|request too large|token limit|exceeds the model'?s? (?:maximum )?context|too many tokens|reduce the length of the messages|context window(?: size)? exceeded|content_too_long|prompt_too_long|payload too large|maximum number of tokens/i.test(
+      msg,
+    )
+  ) {
+    return {
+      kind: 'context_overflow',
+      retryable: false,
+      quarantineMs: 0,
+      suggestedFreeModels: [],
+      reason: 'Prompt exceeded model context window',
+    };
+  }
+
+  if (
     /\b404\b|\b500\b|\b502\b|\b503\b|\b504\b|not found|not supported|empty response|overloaded|timeout|fetch failed|econnreset/i.test(
       msg,
     )
@@ -155,6 +171,10 @@ export function classifyModelError(err: unknown): ClassifiedModelError {
     suggestedFreeModels,
     reason: msg.slice(0, 140) || 'Model call failed',
   };
+}
+
+export function isContextOverflowError(err: unknown): boolean {
+  return classifyModelError(err).kind === 'context_overflow';
 }
 
 function normalizeModelToken(raw: string): string {

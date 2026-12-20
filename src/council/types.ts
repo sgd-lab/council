@@ -707,6 +707,7 @@ export interface ModelCatalogEntry {
   visibleInChat?: boolean;
   inputTokenLimit?: number;
   outputTokenLimit?: number;
+  contextWindowSource?: 'live_api' | 'models_dev' | 'fallback';
 }
 
 export interface ModelCatalogMeta {
@@ -974,7 +975,7 @@ export interface CouncilSummary {
 // Token & USD cost telemetry
 // ---------------------------------------------------------------------------
 
-export type CostPricingSource = 'table' | 'local_free' | 'unknown';
+export type CostPricingSource = 'table' | 'local_free' | 'models_dev' | 'unknown';
 
 export interface CostUsageRecord {
   id: string;

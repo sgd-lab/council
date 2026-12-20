@@ -2,16 +2,19 @@ import express from 'express';
 import {
   createPinnedMemory,
   deletePinnedMemory,
+  getAllChatMessagesForBranch,
   getArtifact,
   getBoardMessagesPage,
   getChatMessagesPage,
   getCompactionSummaryMessages,
+  getSessionCompactionSettings,
   hasCouncilSessionInDb,
   listArtifacts,
   listBranches,
   listCompactionSummaries,
   listPinnedMemory,
   listRunCheckpoints,
+  loadCouncilSessionFromDb,
   updatePinnedMemory,
   type PinnedMemoryKind,
   type RunCheckpointStatus,
@@ -19,6 +22,10 @@ import {
 import { getCouncilSession } from '../councilEngine';
 import { getWorkspacesRoot } from '../workspaceStore';
 import { migrateSingleLegacyWorkspace } from '../legacySessionMigrator';
+import { runSessionCompaction } from '../engine/compactionEngine';
+import { executeReadArtifactTool, hybridRecallChatContext, type RecallScope } from '../engine/chatRecall';
+import { computeContextBudget, estimateMessagesTokens, estimateTextTokens } from '../engine/tokenCounter';
+import { getProviderFromModelId } from '../../src/council/modelCapabilities';
 
 const VALID_PINNED_KINDS = new Set<PinnedMemoryKind>([
   'goal',
@@ -287,6 +294,165 @@ export function createLongChatRouter(): express.Router {
     const limit = parseOptionalInt(req.query.limit) ?? 50;
     const checkpoints = listRunCheckpoints(councilId, { status, limit });
     res.json({ checkpoints });
+  });
+
+  // Manual 4-layer compaction trigger
+  router.post('/api/councils/:id/compact', async (req, res) => {
+    const councilId = req.params.id;
+    if (!ensureCouncilExists(councilId)) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const dbSession = getCouncilSession(councilId) ?? loadCouncilSessionFromDb(councilId);
+    const activeModel =
+      typeof req.body?.model === 'string' && req.body.model.trim()
+        ? req.body.model.trim()
+        : dbSession?.defaultModel || 'gemini-4-hydrogen';
+    const branchId =
+      typeof req.body?.branchId === 'string' && req.body.branchId.trim()
+        ? req.body.branchId.trim()
+        : dbSession?.activeBranchId || 'main';
+    const rawScope = typeof req.body?.scope === 'string' ? req.body.scope.trim() : 'chat';
+    const scope: 'chat' | 'board' = rawScope === 'board' ? 'board' : 'chat';
+    const targetRatio =
+      typeof req.body?.targetRatio === 'number' && Number.isFinite(req.body.targetRatio)
+        ? req.body.targetRatio
+        : undefined;
+    const minVerbatimTailTurns = parseOptionalInt(req.body?.minVerbatimTailTurns);
+    const summarizerModel =
+      typeof req.body?.summarizerModel === 'string' && req.body.summarizerModel.trim()
+        ? req.body.summarizerModel.trim()
+        : undefined;
+    const force = req.body?.force !== false;
+
+    try {
+      const result = await runSessionCompaction({
+        councilId,
+        branchId,
+        scope,
+        activeModel,
+        summarizerModel,
+        targetRatio,
+        minVerbatimTailTurns,
+        force,
+      });
+      res.json({ ok: result.status !== 'failed', ...result });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Compaction failed unexpectedly.',
+      });
+    }
+  });
+
+  // Live 4-layer context budget breakdown for the UI Context Meter
+  router.get('/api/councils/:id/context-budget', (req, res) => {
+    const councilId = req.params.id;
+    if (!ensureCouncilExists(councilId)) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const dbSession = getCouncilSession(councilId) ?? loadCouncilSessionFromDb(councilId);
+    const model =
+      typeof req.query.model === 'string' && req.query.model.trim()
+        ? req.query.model.trim()
+        : dbSession?.defaultModel || 'gemini-4-hydrogen';
+    const branchId =
+      typeof req.query.branchId === 'string' && req.query.branchId.trim()
+        ? req.query.branchId.trim()
+        : dbSession?.activeBranchId || 'main';
+    const requestedMaxOutputTokens = parseOptionalInt(req.query.requestedMaxOutputTokens);
+    const provider = getProviderFromModelId(model);
+    const settings = getSessionCompactionSettings(councilId);
+    const pinned = listPinnedMemory(councilId, { activeOnly: true });
+    const summaries = listCompactionSummaries(councilId, { branchId, scope: 'chat', includeSuperseded: false });
+    const maxCompactedSeq = summaries.reduce((mx, s) => Math.max(mx, s.endSeq), 0);
+    const uncompacted = getAllChatMessagesForBranch(councilId, branchId).filter(
+      (m) => (m.seq ?? 0) > maxCompactedSeq,
+    );
+    const systemTokens = estimateTextTokens(dbSession?.researchBrief || '', provider) + 250;
+    const pinnedTokens = pinned.reduce((sum, p) => sum + p.tokenEstimate, 0);
+    const summaryTokens = summaries.reduce((sum, s) => sum + s.tokenEstimate, 0);
+    const recentTokens = uncompacted.reduce(
+      (sum, m) =>
+        sum +
+        estimateMessagesTokens(
+          [{ role: m.role === 'user' ? 'user' : 'assistant', content: m.text || m.partialText || '' }],
+          provider,
+        ),
+      0,
+    );
+    const budget = computeContextBudget({
+      model,
+      requestedMaxOutputTokens,
+      tokenBudgetRatio: settings.tokenBudgetRatio,
+      systemTokens,
+      pinnedTokens,
+      summaryTokens,
+      recentTokens,
+    });
+    res.json({
+      budget,
+      counts: {
+        pinnedItems: pinned.length,
+        summaryBlocks: summaries.length,
+        uncompactedTurns: uncompacted.length,
+        compactedThroughSeq: maxCompactedSeq,
+      },
+      summarizerModel: settings.summarizerModel,
+      lastCompactedAt: settings.lastCompactedAt,
+    });
+  });
+
+  // Hybrid retrieval recall endpoint for inspection / testing
+  router.get('/api/councils/:id/recall', async (req, res) => {
+    const councilId = req.params.id;
+    if (!ensureCouncilExists(councilId)) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const artifactId =
+      typeof req.query.artifactId === 'string' && req.query.artifactId.trim()
+        ? req.query.artifactId.trim()
+        : undefined;
+    if (artifactId) {
+      const result = executeReadArtifactTool(councilId, {
+        artifactId,
+        offsetChars: parseOptionalInt(req.query.offsetChars) ?? 0,
+        limitChars: parseOptionalInt(req.query.limitChars) ?? 8_000,
+      });
+      res.status('error' in result ? 404 : 200).json(result);
+      return;
+    }
+
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (!q) {
+      res.status(400).json({ error: 'Query parameter "q" (or "artifactId") is required.' });
+      return;
+    }
+    const limit = parseOptionalInt(req.query.limit) ?? 6;
+    const branchId =
+      typeof req.query.branchId === 'string' && req.query.branchId.trim()
+        ? req.query.branchId.trim()
+        : 'main';
+    const rawScope = typeof req.query.scope === 'string' ? req.query.scope.trim().toLowerCase() : 'all';
+    const validScopes = new Set<RecallScope>(['all', 'chat', 'board', 'artifacts', 'summaries', 'ledger']);
+    const scope: RecallScope = validScopes.has(rawScope as RecallScope) ? (rawScope as RecallScope) : 'all';
+
+    try {
+      const result = await hybridRecallChatContext({
+        councilId,
+        branchId,
+        query: q,
+        scope,
+        topK: limit,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Recall query failed.',
+      });
+    }
   });
 
   return router;

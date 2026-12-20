@@ -14,6 +14,7 @@ import {
 import {
   buildFallbackModelCandidates,
   classifyModelError,
+  isContextOverflowError,
   quarantineModel,
 } from '../../src/council/modelResilience';
 import { getCachedModelCatalog } from '../modelCatalog';
@@ -27,6 +28,8 @@ import {
   isTruncatedFinishReason,
   isUnsupportedCompletionsErrorMessage,
   llmRateScheduler,
+  normalizeProviderMessages,
+  type LlmChatMessage,
   type LlmTokenUsage,
 } from '../llmProviderClient';
 import { BudgetExceededError } from '../costLedger';
@@ -36,8 +39,15 @@ import {
   checkActiveBudgetBeforeLlmCall,
   recordActiveCacheSaving,
   recordActiveLlmTelemetry,
+  reserveActiveBudgetForLlmCall,
+  settleActiveBudgetReservation,
   toSdkThinkingLevel,
 } from './engineUtils';
+import {
+  calibrateTokenEstimator,
+  estimateMessagesTokens,
+  estimateTextTokens,
+} from './tokenCounter';
 import {
   CircuitBreakerOpenError,
   computeExponentialBackoffWithJitterMs,
@@ -122,6 +132,7 @@ export function isTransientModelError(err: unknown): boolean {
   if (err instanceof BudgetExceededError) return false;
   if (err instanceof CircuitBreakerOpenError) return false;
   if (err instanceof Error && err.name === 'AbortError') return false;
+  if (isContextOverflowError(err)) return false;
   if (err instanceof Error && err.name === 'TimeoutError') return true;
   const msg = err instanceof Error ? err.message : String(err ?? '');
   if (
@@ -202,7 +213,9 @@ export async function runWithTimeoutGuard<T>(
   });
 
   try {
-    return await Promise.race([fn(ctrl.signal), timeoutPromise, abortPromise]);
+    const work = fn(ctrl.signal);
+    work.catch(() => {});
+    return await Promise.race([work, timeoutPromise, abortPromise]);
   } catch (err) {
     if (timedOut) {
       throw createTimeoutError(boundedTimeoutMs, label);
@@ -295,7 +308,19 @@ export interface ModelGenerationParams {
   model: string;
   thinkingLevel: ThinkingLevelOption;
   contents: string;
+  /** Optional structured multi-turn history across all 10 providers (falls back to `contents`). */
+  messages?: LlmChatMessage[];
   systemInstruction: string;
+  /** Optional single-shot recovery hook invoked on `context_overflow` errors (B-02). */
+  onContextOverflow?: (info: {
+    model: string;
+    error: unknown;
+    attempt: number;
+  }) => Promise<{
+    contents?: string;
+    messages?: LlmChatMessage[];
+    systemInstruction?: string;
+  } | null>;
   responseMimeType?: string;
   responseSchema?: Record<string, unknown>;
   maxOutputTokens?: number;
@@ -335,6 +360,7 @@ export interface ModelGenerationResult {
   usage?: LlmTokenUsage;
   cacheHit?: boolean;
   cacheSource?: 'L1' | 'L2' | 'coalesced' | 'stale';
+  overflowRecovered?: boolean;
 }
 
 export function stitchContinuationText(accumulated: string, continuation: string): string {
@@ -369,7 +395,7 @@ export async function callWithBoundedContinuation(
   },
 ): Promise<ModelGenerationResult & { continuationsUsed: number }> {
   const callModel = options?.callModel ?? callGeminiWithThinkingFallback;
-  const maxContinuations = Math.max(0, Math.min(4, options?.maxContinuations ?? 2));
+  const maxContinuations = Math.max(0, Math.min(5, options?.maxContinuations ?? 2));
 
   const first = await callModel(params);
   let combinedText = first.text;
@@ -380,15 +406,22 @@ export async function callWithBoundedContinuation(
   const thinkingParts = first.thinkingText ? [first.thinkingText] : [];
   let continuationsUsed = 0;
 
+  // Keep a compact continuation anchor instead of duplicating full params.contents (B-06).
+  const compactTaskAnchor =
+    params.contents.length > 6_000
+      ? `${params.contents.slice(0, 800).trimEnd()}\n[...original prompt truncated for continuation budget...]`
+      : params.contents.slice(0, 2_400);
+
   while (truncated && continuationsUsed < maxContinuations && !params.signal?.aborted) {
     checkActiveBudgetBeforeLlmCall();
     continuationsUsed += 1;
-    const tailSnippet = combinedText.slice(-2400);
+    const tailSnippet = combinedText.slice(-4_000);
     try {
       const contRes = await callModel({
         ...params,
         model: usedModel,
-        contents: `${params.contents}\n\n---\nPARTIAL DRAFT ALREADY GENERATED (stopped mid-output due to token limit). Continue seamlessly from the EXACT cutoff point below without repeating any earlier headings, tables, or sentences. If the cutoff happened mid-word or mid-sentence, finish that word/sentence directly and complete the remaining sections.\n\nTRAILING END OF ALREADY-GENERATED DRAFT:\n${tailSnippet}`,
+        messages: undefined,
+        contents: `${compactTaskAnchor}\n\n---\nPARTIAL DRAFT ALREADY GENERATED (stopped mid-output due to token limit). Continue seamlessly from the EXACT cutoff point below without repeating any earlier headings, tables, or sentences. If the cutoff happened mid-word or mid-sentence, finish that word/sentence directly and complete the remaining sections.\n\nTRAILING END OF ALREADY-GENERATED DRAFT:\n${tailSnippet}`,
       });
       totalDurationMs += contRes.durationMs;
       if (contRes.thinkingText) thinkingParts.push(contRes.thinkingText);
@@ -453,12 +486,15 @@ export async function callGeminiWithThinkingFallback(
   }
 
   const jsonMode = params.responseMimeType === 'application/json';
-  const cacheEligible = isLlmCallCacheable({
-    jsonMode,
-    stage: params.stage,
-    cachePolicy: params.cachePolicy,
-    bypassCache: params.bypassCache,
-  });
+  const hasMultiTurnMessages = Array.isArray(params.messages) && params.messages.length > 0;
+  const cacheEligible =
+    !hasMultiTurnMessages &&
+    isLlmCallCacheable({
+      jsonMode,
+      stage: params.stage,
+      cachePolicy: params.cachePolicy,
+      bypassCache: params.bypassCache,
+    });
 
   if (!cacheEligible) {
     return executeUpstreamModelCall(params);
@@ -548,8 +584,49 @@ export async function callGeminiWithThinkingFallback(
   });
 }
 
+function getAllProviderConfiguredFlags() {
+  return {
+    geminiConfigured: isLlmProviderConfigured('gemini'),
+    openaiConfigured: isLlmProviderConfigured('openai'),
+    anthropicConfigured: isLlmProviderConfigured('anthropic'),
+    openrouterConfigured: isLlmProviderConfigured('openrouter'),
+    ollamaConfigured: isLlmProviderConfigured('ollama'),
+    lmstudioConfigured: isLlmProviderConfigured('lmstudio'),
+    customConfigured: isLlmProviderConfigured('custom'),
+    subqConfigured: isLlmProviderConfigured('subq'),
+    coarenaConfigured: isLlmProviderConfigured('coarena'),
+    crowllmConfigured: isLlmProviderConfigured('crowllm'),
+  };
+}
+
+function toGeminiContents(params: Pick<ModelGenerationParams, 'contents' | 'messages'>) {
+  if (!Array.isArray(params.messages) || params.messages.length === 0) {
+    return params.contents;
+  }
+  const normalized = normalizeProviderMessages(params, { coalesceAdjacent: true });
+  return normalized.map((m) => ({
+    role: m.role === 'assistant' ? 'model' : 'user',
+    parts: [{ text: m.content }],
+  }));
+}
+
+function computeEstimatedPromptTokens(
+  providerModel: string,
+  systemText: string,
+  params: Pick<ModelGenerationParams, 'contents' | 'messages'>,
+): number {
+  const provider = getProviderFromModelId(providerModel);
+  const sysTokens = systemText ? estimateTextTokens(systemText, provider, { applyCalibration: false }) : 0;
+  const bodyTokens =
+    Array.isArray(params.messages) && params.messages.length > 0
+      ? estimateMessagesTokens(params.messages, provider, { applyCalibration: false })
+      : estimateTextTokens(params.contents || '', provider, { applyCalibration: false });
+  return sysTokens + bodyTokens;
+}
+
 async function executeUpstreamModelCall(
   params: ModelGenerationParams,
+  overflowRetried = false,
 ): Promise<ModelGenerationResult> {
   if (params.signal?.aborted) {
     throw createAbortError();
@@ -561,16 +638,41 @@ async function executeUpstreamModelCall(
   const effectiveGeminiSystem = params.cachedPrefix?.content?.trim()
     ? `${params.cachedPrefix.content.trim()}\n\n${params.systemInstruction}`.trim()
     : params.systemInstruction;
-  const promptChars = (effectiveGeminiSystem?.length ?? 0) + (params.contents?.length ?? 0);
+  const messagesCharLen = Array.isArray(params.messages)
+    ? params.messages.reduce((sum, m) => sum + (m.content?.length ?? 0), 0)
+    : 0;
+  const promptChars = (effectiveGeminiSystem?.length ?? 0) + Math.max(params.contents?.length ?? 0, messagesCharLen);
   const perCallTimeoutMs =
     params.timeoutMs ?? (params.isSubAgent ? DEFAULT_SUBAGENT_TIMEOUT_MS : DEFAULT_MODEL_TIMEOUT_MS);
-  const perCandidateRetries = params.maxRetries ?? DEFAULT_TRANSIENT_RETRIES;
+  // Single centralized retry budget: maxAttempts = 3 (maxRetries = 2) per model, max 3 fallback candidates (B-15).
+  const perCandidateRetries = Math.max(0, Math.min(2, params.maxRetries ?? DEFAULT_TRANSIENT_RETRIES));
   const retryBaseDelayMs = params.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
   const rawPolicy = getActiveModelPolicy();
   const activePolicy =
     params.isSubAgent && rawPolicy?.subAgentAllowedModelIds?.length
       ? { ...rawPolicy, allowedModelIds: rawPolicy.subAgentAllowedModelIds }
       : rawPolicy;
+
+  const tryOverflowRecovery = async (failedModel: string, err: unknown): Promise<ModelGenerationResult | null> => {
+    if (overflowRetried || !params.onContextOverflow || !isContextOverflowError(err)) return null;
+    const recovered = await params.onContextOverflow({ model: failedModel, error: err, attempt: 1 });
+    if (!recovered) return null;
+    const nextRes = await executeUpstreamModelCall(
+      {
+        ...params,
+        contents: recovered.contents ?? params.contents,
+        messages: recovered.messages ?? params.messages,
+        systemInstruction: recovered.systemInstruction ?? params.systemInstruction,
+        bypassCache: true,
+      },
+      true,
+    );
+    return {
+      ...nextRes,
+      overflowRecovered: true,
+      fallbackNote: nextRes.fallbackNote ?? 'Prompt exceeded model window; compacted context and retried.',
+    };
+  };
 
   if (isNonGeminiModelId(params.model)) {
     const primaryProv = getProviderFromModelId(params.model);
@@ -587,17 +689,15 @@ async function executeUpstreamModelCall(
       primaryModel: effectivePrimary,
       catalog,
       policy: activePolicy,
-      geminiConfigured: isLlmProviderConfigured('gemini'),
-      subqConfigured: isLlmProviderConfigured('subq'),
-      coarenaConfigured: isLlmProviderConfigured('coarena'),
-      crowllmConfigured: isLlmProviderConfigured('crowllm'),
-      maxCandidates: 5,
+      ...getAllProviderConfiguredFlags(),
+      maxCandidates: 3,
     }).filter((id) => !isKnownNonChatModelId(id));
     if (!candidates.includes(effectivePrimary) && isLlmProviderConfigured(primaryProv)) {
       candidates.unshift(effectivePrimary);
     }
     if (isLlmProviderConfigured(primaryProv)) {
       for (const fb of sameProviderFallbacks) {
+        if (candidates.length >= 3) break;
         if (!candidates.includes(fb)) candidates.push(fb);
       }
     }
@@ -608,6 +708,11 @@ async function executeUpstreamModelCall(
         throw createAbortError();
       }
       checkActiveBudgetBeforeLlmCall();
+      const reservation = reserveActiveBudgetForLlmCall({
+        model: candidate,
+        promptChars,
+        maxOutputTokens: params.maxOutputTokens,
+      });
       try {
         if (isNonGeminiModelId(candidate)) {
           const res = await callWithTransientRetry(
@@ -615,6 +720,7 @@ async function executeUpstreamModelCall(
               callUniversalNonGeminiCompletion({
                 model: candidate,
                 contents: params.contents,
+                messages: params.messages,
                 systemInstruction: params.systemInstruction,
                 thinkingLevel: params.thinkingLevel,
                 jsonMode: params.responseMimeType === 'application/json',
@@ -622,7 +728,8 @@ async function executeUpstreamModelCall(
                 signal: attemptSignal,
                 cachedPrefix: params.cachedPrefix,
                 idempotencyKey: callIdempotencyKey,
-                max429Retries: perCandidateRetries,
+                max429Retries: 0,
+                disableInterceptorRetry: true,
                 retryBaseDelayMs,
                 fetchImpl: params.fetchImpl,
                 circuitBreaker: cb,
@@ -636,12 +743,15 @@ async function executeUpstreamModelCall(
               label: `Model ${candidate}`,
               randomFn: params.randomFn,
               isRetryable: (err) => {
-                // 429 retries and circuit opening are already managed inside executeScheduledLlmCall.
-                if (err instanceof CircuitBreakerOpenError || isRateLimit429Error(err)) return false;
+                if (err instanceof CircuitBreakerOpenError || isContextOverflowError(err)) return false;
                 return isTransientModelError(err);
               },
             },
           );
+          if (res.usage?.promptTokens && !res.usage.estimated) {
+            const est = computeEstimatedPromptTokens(res.usedModel, effectiveGeminiSystem, params);
+            calibrateTokenEstimator(res.provider, est, res.usage.promptTokens);
+          }
           recordActiveLlmTelemetry({
             model: res.usedModel,
             agentName: params.agentName,
@@ -681,7 +791,7 @@ async function executeUpstreamModelCall(
             (_attempt, attemptSignal) =>
               ai.models.generateContent({
                 model: candidate,
-                contents: params.contents,
+                contents: toGeminiContents(params),
                 config: {
                   systemInstruction: effectiveGeminiSystem,
                   abortSignal: attemptSignal,
@@ -699,6 +809,7 @@ async function executeUpstreamModelCall(
               label: `Gemini ${candidate}`,
               randomFn: params.randomFn,
               isRetryable: (err) => {
+                if (isContextOverflowError(err)) return false;
                 if (isRateLimit429Error(err)) {
                   probeConsumed = true;
                   const snap = cb.record429('gemini', {
@@ -732,6 +843,10 @@ async function executeUpstreamModelCall(
         const text = (resp.text ?? '').trim();
         const truncated = isTruncatedFinishReason(finishReason);
         const usage = extractGeminiUsage(resp);
+        if (usage?.promptTokens && !usage.estimated) {
+          const est = computeEstimatedPromptTokens(candidate, effectiveGeminiSystem, params);
+          calibrateTokenEstimator('gemini', est, usage.promptTokens);
+        }
         recordActiveLlmTelemetry({
           model: candidate,
           agentName: params.agentName,
@@ -754,9 +869,15 @@ async function executeUpstreamModelCall(
       } catch (err) {
         if (err instanceof BudgetExceededError) throw err;
         if (params.signal?.aborted) throw createAbortError();
+        if (isContextOverflowError(err)) {
+          settleActiveBudgetReservation(reservation);
+          const recovered = await tryOverflowRecovery(candidate, err);
+          if (recovered) return recovered;
+          // Never quarantine a model on context_overflow (B-02).
+          throw err;
+        }
         lastErr = err;
         if (err instanceof CircuitBreakerOpenError) {
-          // Immediately skip remaining models on this circuit-open provider and move to cross-provider fallback.
           continue;
         }
         const errMsg = err instanceof Error ? err.message : String(err ?? '');
@@ -769,6 +890,8 @@ async function executeUpstreamModelCall(
           quarantineModel(candidate, classified.reason, classified.quarantineMs, classified.kind);
         }
         if (!classified.retryable && !isTransientModelError(err)) throw err;
+      } finally {
+        settleActiveBudgetReservation(reservation);
       }
     }
     throw lastErr instanceof Error ? lastErr : new Error('Model generation failed.');
@@ -807,6 +930,7 @@ async function executeUpstreamModelCall(
   ).filter((m) => !isGeminiModelExhausted(m));
   const candidates = cascade.length > 0 ? cascade : [params.model, FAST_MODEL];
 
+  const geminiContents = toGeminiContents(params);
   let lastErr: unknown;
   for (let i = 0; i < candidates.length; i += 1) {
     if (params.signal?.aborted) {
@@ -831,6 +955,11 @@ async function executeUpstreamModelCall(
     let probeConsumed = false;
     const circuitState: { openedErr: CircuitBreakerOpenError | null } = { openedErr: null };
     let slotAcquired = false;
+    const reservation = reserveActiveBudgetForLlmCall({
+      model: candidate,
+      promptChars,
+      maxOutputTokens: params.maxOutputTokens,
+    });
     try {
       await llmRateScheduler.acquireSlot('gemini', { signal: params.signal, maxWaitMs: 30_000 });
       slotAcquired = true;
@@ -839,7 +968,7 @@ async function executeUpstreamModelCall(
           try {
             return await ai.models.generateContent({
               model: candidate,
-              contents: params.contents,
+              contents: geminiContents,
               config: buildConfig(candidate, params.thinkingLevel, supportsThoughtStream, attemptSignal),
             });
           } catch (thoughtErr) {
@@ -850,7 +979,7 @@ async function executeUpstreamModelCall(
             ) {
               return await ai.models.generateContent({
                 model: candidate,
-                contents: params.contents,
+                contents: geminiContents,
                 config: buildConfig(candidate, params.thinkingLevel, false, attemptSignal),
               });
             }
@@ -865,6 +994,7 @@ async function executeUpstreamModelCall(
           label: `Gemini ${candidate}`,
           randomFn: params.randomFn,
           isRetryable: (err) => {
+            if (isContextOverflowError(err)) return false;
             const msg = err instanceof Error ? err.message : String(err ?? '');
             if (isDailyQuotaErrorMessage(msg)) return false;
             if (isRateLimit429Error(err)) {
@@ -894,6 +1024,10 @@ async function executeUpstreamModelCall(
       const text = (resp.text ?? '').trim();
       const truncated = isTruncatedFinishReason(finishReason);
       const usage = extractGeminiUsage(resp);
+      if (usage?.promptTokens && !usage.estimated) {
+        const est = computeEstimatedPromptTokens(candidate, effectiveGeminiSystem, params);
+        calibrateTokenEstimator('gemini', est, usage.promptTokens);
+      }
       const durationMs = Date.now() - startedAt;
       llmRateScheduler.recordOutcome('gemini', durationMs, undefined);
       recordActiveLlmTelemetry({
@@ -925,6 +1059,12 @@ async function executeUpstreamModelCall(
       }
       if (err instanceof BudgetExceededError) throw err;
       if (params.signal?.aborted) throw createAbortError();
+      if (isContextOverflowError(err)) {
+        settleActiveBudgetReservation(reservation);
+        const recovered = await tryOverflowRecovery(candidate, err);
+        if (recovered) return recovered;
+        throw err;
+      }
       if (circuitState.openedErr) {
         lastErr = circuitState.openedErr;
         if (cb === providerCircuitBreaker) {
@@ -955,6 +1095,7 @@ async function executeUpstreamModelCall(
       }
       throw err;
     } finally {
+      settleActiveBudgetReservation(reservation);
       if (slotAcquired) {
         llmRateScheduler.release('gemini');
       }
@@ -969,16 +1110,14 @@ async function executeUpstreamModelCall(
       ...(activePolicy ?? {}),
       blockedProviders: Array.from(new Set([...(activePolicy?.blockedProviders ?? []), 'gemini'])),
     },
+    ...getAllProviderConfiguredFlags(),
     geminiConfigured: false,
-    subqConfigured: isLlmProviderConfigured('subq'),
-    coarenaConfigured: isLlmProviderConfigured('coarena'),
-    crowllmConfigured: isLlmProviderConfigured('crowllm'),
-    maxCandidates: 2,
+    maxCandidates: 3,
   }).filter((id) => !isKnownNonChatModelId(id));
 
   const blockedSet = new Set(activePolicy?.blockedProviders ?? []);
   for (const m of catalogModels) {
-    if (crossCandidates.length >= 4) break;
+    if (crossCandidates.length >= 3) break;
     const prov = m.provider ?? getProviderFromModelId(m.id);
     if (prov === 'gemini' || blockedSet.has(prov)) continue;
     if (!m.available || !isLlmProviderConfigured(prov)) continue;
@@ -992,12 +1131,18 @@ async function executeUpstreamModelCall(
       throw createAbortError();
     }
     checkActiveBudgetBeforeLlmCall();
+    const reservation = reserveActiveBudgetForLlmCall({
+      model: fallbackId,
+      promptChars,
+      maxOutputTokens: params.maxOutputTokens,
+    });
     try {
       const res = await callWithTransientRetry(
         (_attempt, attemptSignal) =>
           callUniversalNonGeminiCompletion({
             model: fallbackId,
             contents: params.contents,
+            messages: params.messages,
             systemInstruction: params.systemInstruction,
             thinkingLevel: params.thinkingLevel,
             jsonMode: params.responseMimeType === 'application/json',
@@ -1005,7 +1150,8 @@ async function executeUpstreamModelCall(
             signal: attemptSignal,
             cachedPrefix: params.cachedPrefix,
             idempotencyKey: callIdempotencyKey,
-            max429Retries: perCandidateRetries,
+            max429Retries: 0,
+            disableInterceptorRetry: true,
             retryBaseDelayMs,
             fetchImpl: params.fetchImpl,
             circuitBreaker: cb,
@@ -1019,11 +1165,15 @@ async function executeUpstreamModelCall(
           label: `Fallback ${fallbackId}`,
           randomFn: params.randomFn,
           isRetryable: (err) => {
-            if (err instanceof CircuitBreakerOpenError || isRateLimit429Error(err)) return false;
+            if (err instanceof CircuitBreakerOpenError || isContextOverflowError(err)) return false;
             return isTransientModelError(err);
           },
         },
       );
+      if (res.usage?.promptTokens && !res.usage.estimated) {
+        const est = computeEstimatedPromptTokens(res.usedModel, effectiveGeminiSystem, params);
+        calibrateTokenEstimator(res.provider, est, res.usage.promptTokens);
+      }
       recordActiveLlmTelemetry({
         model: res.usedModel,
         agentName: params.agentName,
@@ -1047,7 +1197,15 @@ async function executeUpstreamModelCall(
     } catch (err) {
       if (err instanceof BudgetExceededError) throw err;
       if (params.signal?.aborted) throw createAbortError();
+      if (isContextOverflowError(err)) {
+        settleActiveBudgetReservation(reservation);
+        const recovered = await tryOverflowRecovery(fallbackId, err);
+        if (recovered) return recovered;
+        throw err;
+      }
       lastErr = err;
+    } finally {
+      settleActiveBudgetReservation(reservation);
     }
   }
 

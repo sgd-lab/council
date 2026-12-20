@@ -17,6 +17,7 @@ import {
   getProviderFromModelId,
   stripProviderPrefix,
 } from '../src/council/modelCapabilities';
+import { isContextOverflowError } from '../src/council/modelResilience';
 import {
   LlmRateScheduler,
   parseDurationOrResetMs,
@@ -43,6 +44,8 @@ import {
   type ProviderCircuitBreaker,
 } from './engine/providerCircuitBreaker';
 import type { CachedPromptPrefix } from './engine/promptPrefixCache';
+import { resolveModelWindowAndPricing } from './modelCatalog';
+import { runWithoutCoarenaInterceptorRetry } from './coarenaFetchInterceptor';
 
 export const llmRateScheduler = new LlmRateScheduler();
 
@@ -68,14 +71,23 @@ export interface LlmCompletionResult {
   usage?: LlmTokenUsage;
 }
 
+export interface LlmChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 export interface OpenAiCompatCallParams {
   model: string;
   contents: string;
+  /** Optional structured multi-turn conversation history across all providers. */
+  messages?: LlmChatMessage[];
   systemInstruction: string;
   thinkingLevel?: ThinkingLevelOption;
   reasoningSupport?: ReasoningSupport;
   jsonMode?: boolean;
   maxOutputTokens?: number;
+  /** Optional model output ceiling override for clamping Anthropic/OpenAI max_tokens. */
+  modelOutputLimit?: number;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   /** Shared byte-identical PDF/evidence context prefix for provider-side prompt prefix caching. */
@@ -84,6 +96,8 @@ export interface OpenAiCompatCallParams {
   idempotencyKey?: string;
   /** Maximum HTTP 429 retries with exponential backoff + jitter (default 2). */
   max429Retries?: number;
+  /** When true, bypasses nested Coarena fetch-interceptor retries (used by modelGateway). */
+  disableInterceptorRetry?: boolean;
   /** Base backoff delay in ms for HTTP 429 retries (default 500). */
   retryBaseDelayMs?: number;
   /** Max backoff delay in ms for HTTP 429 retries (default 15_000). */
@@ -260,7 +274,9 @@ async function withTimeoutSignal<T>(
   };
   parentSignal?.addEventListener('abort', onAbort, { once: true });
   try {
-    return await Promise.race([run(controller.signal), abortPromise]);
+    const work = run(controller.signal);
+    work.catch(() => {});
+    return await Promise.race([work, abortPromise]);
   } finally {
     clearTimeout(timer);
     parentSignal?.removeEventListener('abort', onAbort);
@@ -476,13 +492,16 @@ async function executeScheduledLlmCall(
       }
 
       const outcome = await withTimeoutSignal(cfg.timeoutMs, params.signal, async (signal) => {
-        const send = (payload: Record<string, unknown>) =>
-          fetchFn(cfg.endpoint, {
-            method: 'POST',
-            headers: cfg.headers,
-            body: JSON.stringify(payload),
-            signal,
-          });
+        const send = (payload: Record<string, unknown>) => {
+          const doFetch = () =>
+            fetchFn(cfg.endpoint, {
+              method: 'POST',
+              headers: cfg.headers,
+              body: JSON.stringify(payload),
+              signal,
+            });
+          return params.disableInterceptorRetry ? runWithoutCoarenaInterceptorRetry(doFetch) : doFetch();
+        };
 
         let res = await send(cfg.body);
         llmRateScheduler.recordHeaders(cfg.provider, res.headers);
@@ -490,6 +509,9 @@ async function executeScheduledLlmCall(
 
         if (res.status === 400 || res.status === 422) {
           bufferedErrText = await res.text().catch(() => '');
+          if (isContextOverflowError(new Error(`HTTP ${res.status}: ${bufferedErrText}`))) {
+            throw new Error(`${def.name} HTTP ${res.status}${bufferedErrText ? `: ${bufferedErrText.slice(0, cfg.errSnippetLimit)}` : ''}`);
+          }
           const isParamErr =
             /unsupported parameter|reasoning_effort|unknown parameter|extra_forbidden|prompt_cache_key|cache_control/i.test(
               bufferedErrText,
@@ -640,6 +662,37 @@ async function executeScheduledLlmCall(
   }
 }
 
+export function normalizeProviderMessages(
+  params: Pick<OpenAiCompatCallParams, 'contents' | 'messages'>,
+  options?: { coalesceAdjacent?: boolean },
+): LlmChatMessage[] {
+  const rawList = params.messages;
+  if (!Array.isArray(rawList) || rawList.length === 0) {
+    return [{ role: 'user', content: params.contents }];
+  }
+  const cleaned: LlmChatMessage[] = [];
+  for (const item of rawList) {
+    const text = typeof item?.content === 'string' ? item.content.trim() : '';
+    if (!text) continue;
+    const role: 'user' | 'assistant' = item.role === 'assistant' ? 'assistant' : 'user';
+    if (options?.coalesceAdjacent && cleaned.length > 0 && cleaned[cleaned.length - 1].role === role) {
+      cleaned[cleaned.length - 1] = {
+        role,
+        content: `${cleaned[cleaned.length - 1].content}\n\n${text}`,
+      };
+    } else {
+      cleaned.push({ role, content: text });
+    }
+  }
+  if (cleaned.length === 0) {
+    return [{ role: 'user', content: params.contents }];
+  }
+  if (options?.coalesceAdjacent && cleaned[0].role !== 'user') {
+    cleaned.unshift({ role: 'user', content: '(Conversation context continued below.)' });
+  }
+  return cleaned;
+}
+
 export async function callAnthropicCompletion(
   params: OpenAiCompatCallParams,
 ): Promise<LlmCompletionResult> {
@@ -650,9 +703,21 @@ export async function callAnthropicCompletion(
 
   const rawModel = stripProviderPrefix(params.model);
   const support = params.reasoningSupport ?? resolveReasoningSupport({ providerId: provider, modelId: params.model });
-  const thinkingBudget = mapThinkingLevelToAnthropicBudget(params.thinkingLevel, support);
-  const requestedMaxTokens = params.maxOutputTokens ?? 8192;
-  const effectiveMaxTokens = thinkingBudget ? Math.max(requestedMaxTokens, thinkingBudget + 4096) : requestedMaxTokens;
+  const rawThinkingBudget = mapThinkingLevelToAnthropicBudget(params.thinkingLevel, support);
+  const modelCeiling = Math.max(
+    1024,
+    Math.floor(params.modelOutputLimit ?? resolveModelWindowAndPricing(params.model).outputTokenLimit),
+  );
+  const requestedMaxTokens = Math.min(modelCeiling, Math.max(1, params.maxOutputTokens ?? 8192));
+  const rawEffectiveMax = rawThinkingBudget
+    ? Math.max(requestedMaxTokens, rawThinkingBudget + 4096)
+    : requestedMaxTokens;
+  const effectiveMaxTokens = Math.min(modelCeiling, rawEffectiveMax);
+  // Ensure thinking.budget_tokens stays strictly below max_tokens so Anthropic never rejects with HTTP 400.
+  const thinkingBudget =
+    rawThinkingBudget && effectiveMaxTokens > 2048
+      ? Math.min(rawThinkingBudget, effectiveMaxTokens - 1024)
+      : null;
   const systemText = params.jsonMode
     ? `${params.systemInstruction}\n\nRespond with valid raw JSON only (no markdown code fences).`.trim()
     : params.systemInstruction;
@@ -669,11 +734,12 @@ export async function callAnthropicCompletion(
       ]
     : systemText || undefined;
 
+  const normalizedMessages = normalizeProviderMessages(params, { coalesceAdjacent: true });
   const body: Record<string, unknown> = {
     model: rawModel,
     max_tokens: effectiveMaxTokens,
     ...(systemField ? { system: systemField } : {}),
-    messages: [{ role: 'user', content: params.contents }],
+    messages: normalizedMessages,
     ...(thinkingBudget
       ? { thinking: { type: 'enabled', budget_tokens: thinkingBudget } }
       : { temperature: params.jsonMode ? 0.2 : 0.35 }),
@@ -758,16 +824,22 @@ function buildOpenAiCompatRequestBody(
   const systemContent = cachedPrefixContent
     ? `${cachedPrefixContent}\n\n${params.systemInstruction}`.trim()
     : params.systemInstruction;
+  const modelCeiling = Math.max(
+    1024,
+    Math.floor(params.modelOutputLimit ?? resolveModelWindowAndPricing(targetModelId).outputTokenLimit),
+  );
+  const clampedMaxOutput = Math.min(modelCeiling, Math.max(1, params.maxOutputTokens ?? 8192));
+  const normalizedMessages = normalizeProviderMessages(params, { coalesceAdjacent: false });
 
   return {
     model: rawModel,
     messages: [
-      { role: 'system', content: systemContent },
-      { role: 'user', content: params.contents },
+      ...(systemContent ? [{ role: 'system', content: systemContent }] : []),
+      ...normalizedMessages,
     ],
     ...(isOpenAiReasoningSeries
-      ? { max_completion_tokens: params.maxOutputTokens ?? 8192 }
-      : { max_tokens: params.maxOutputTokens ?? 8192 }),
+      ? { max_completion_tokens: clampedMaxOutput }
+      : { max_tokens: clampedMaxOutput }),
     ...(!omitTemperature && !isOpenAiReasoningSeries ? { temperature: params.jsonMode ? 0.2 : 0.35 } : {}),
     ...(params.jsonMode ? { response_format: { type: 'json_object' } } : {}),
     ...(provider === 'openai' && params.cachedPrefix?.key ? { prompt_cache_key: params.cachedPrefix.key } : {}),

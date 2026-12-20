@@ -11,6 +11,9 @@ import type {
 } from '../src/council/types';
 import { stripProviderPrefix } from '../src/council/modelCapabilities';
 import type { LlmTokenUsage } from './llmProviderClient';
+import { getModelsDevPricing } from './reasoningRegistry';
+import { getChatsDbPath, getSessionBudgetCapFromDb } from './chatsDb';
+import { atomicWriteFileAsyncWithRetry } from './fsAtomic';
 import { atomicWriteFile, getCouncilDir, resolveSafeChildPath } from './workspaceStore';
 
 export interface ModelPricingRule {
@@ -44,6 +47,9 @@ export interface StoredUsageLedger {
   records: CostUsageRecord[];
   /** Maps idempotencyKey -> recorded CostUsageRecord snapshot/id so retries never double-count even past record trimming. */
   seenIdempotencyKeys: Record<string, string>;
+  /** Set when usage.json was unreadable/corrupt and recovered fail-safe from backup/DB. */
+  corrupted?: boolean;
+  corruptBackupPath?: string;
 }
 
 export class BudgetExceededError extends Error {
@@ -123,20 +129,39 @@ const FALLBACK_UNKNOWN_PRICING = {
 const MAX_RECENT_RECORDS = 50;
 const MAX_PERSISTED_RECORDS = 1000;
 export const MAX_SEEN_IDEMPOTENCY_KEYS = 5_000;
+const PERSIST_DEBOUNCE_MS = 200;
 
 let rootDirOverrideForTests: string | null = null;
 const ledgerCache = new Map<string, StoredUsageLedger>();
+const dirtyLedgers = new Set<string>();
+const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const reservedUsdByCouncil = new Map<string, Map<string, number>>();
+let budgetCapFallbackProvider: ((councilId: string) => number | null) | null = null;
+
+export function setCostLedgerBudgetCapFallbackProvider(
+  fn: ((councilId: string) => number | null) | null,
+): void {
+  budgetCapFallbackProvider = fn;
+}
 
 export function setCostLedgerRootDirForTests(dir: string | null): void {
+  for (const timer of persistTimers.values()) clearTimeout(timer);
+  persistTimers.clear();
+  dirtyLedgers.clear();
+  reservedUsdByCouncil.clear();
   rootDirOverrideForTests = dir;
   ledgerCache.clear();
 }
 
 export function clearSessionUsageCache(councilId?: string): void {
   if (councilId) {
+    flushCostLedger(councilId);
     ledgerCache.delete(councilId);
+    reservedUsdByCouncil.delete(councilId);
   } else {
+    flushCostLedger();
     ledgerCache.clear();
+    reservedUsdByCouncil.clear();
   }
 }
 
@@ -186,6 +211,15 @@ export function lookupModelPricing(
         pricingSource: 'table',
       };
     }
+  }
+  const mdPricing = getModelsDevPricing(provider, rawModel) ?? getModelsDevPricing(provider, model);
+  if (mdPricing) {
+    return {
+      inputPer1M: mdPricing.inputPer1M,
+      outputPer1M: mdPricing.outputPer1M,
+      cachedInputPer1M: mdPricing.cachedInputPer1M,
+      pricingSource: 'models_dev',
+    };
   }
   return {
     ...FALLBACK_UNKNOWN_PRICING,
@@ -500,9 +534,61 @@ function normalizeSeenIdempotencyKeys(
   return trimSeenIdempotencyKeys(out);
 }
 
-export function loadSessionUsageLedger(councilId: string): StoredUsageLedger {
+function readFailSafeBudgetCap(councilId: string, explicitFallback?: number | null): number | null {
+  if (budgetCapFallbackProvider) {
+    try {
+      const customCap = normalizeBudgetCapUsd(budgetCapFallbackProvider(councilId));
+      if (customCap !== null) return customCap;
+    } catch (err) {
+      console.error(`[costLedger] Budget cap fallback provider failed for ${councilId}:`, err);
+    }
+  }
+  try {
+    const dbPath = getChatsDbPath();
+    if (dbPath === ':memory:' || fs.existsSync(dbPath)) {
+      const dbCap = normalizeBudgetCapUsd(getSessionBudgetCapFromDb(councilId));
+      if (dbCap !== null) return dbCap;
+    }
+  } catch (err) {
+    console.error(`[costLedger] Failed reading budget_cap_usd fail-safe from chats.db for ${councilId}:`, err);
+  }
+  return normalizeBudgetCapUsd(explicitFallback);
+}
+
+function backupCorruptUsageFile(filePath: string, councilId: string): string | undefined {
+  const backupPath = `${filePath}.corrupt-${Date.now()}`;
+  try {
+    if (fs.existsSync(filePath)) {
+      fs.renameSync(filePath, backupPath);
+      return backupPath;
+    }
+  } catch (renameErr) {
+    try {
+      fs.copyFileSync(filePath, backupPath);
+      return backupPath;
+    } catch (copyErr) {
+      console.error(
+        `[costLedger] Failed backing up corrupt usage.json for ${councilId} (${filePath}):`,
+        renameErr,
+        copyErr,
+      );
+    }
+  }
+  return undefined;
+}
+
+export function loadSessionUsageLedger(
+  councilId: string,
+  options?: { fallbackBudgetCapUsd?: number | null },
+): StoredUsageLedger {
   const cached = ledgerCache.get(councilId);
-  if (cached) return cached;
+  if (cached) {
+    if (cached.budgetCapUsd === null && options?.fallbackBudgetCapUsd !== undefined) {
+      const norm = normalizeBudgetCapUsd(options.fallbackBudgetCapUsd);
+      if (norm !== null) cached.budgetCapUsd = norm;
+    }
+    return cached;
+  }
 
   let loaded: StoredUsageLedger = {
     version: 1,
@@ -513,45 +599,203 @@ export function loadSessionUsageLedger(councilId: string): StoredUsageLedger {
     seenIdempotencyKeys: {},
   };
 
+  let filePath = '';
   try {
-    const filePath = getUsageFilePath(councilId);
+    filePath = getUsageFilePath(councilId);
     if (fs.existsSync(filePath)) {
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<StoredUsageLedger>;
-      if (parsed && typeof parsed === 'object') {
-        const budgetCapUsd = normalizeBudgetCapUsd(parsed.budgetCapUsd);
-        const records = Array.isArray(parsed.records) ? parsed.records : [];
-        loaded = {
-          version: 1,
-          councilId,
-          budgetCapUsd,
-          totals: normalizeStoredTotals(parsed.totals, records, budgetCapUsd),
-          records,
-          seenIdempotencyKeys: normalizeSeenIdempotencyKeys(parsed.seenIdempotencyKeys, records),
-        };
+      const rawText = fs.readFileSync(filePath, 'utf8');
+      const parsed = JSON.parse(rawText) as Partial<StoredUsageLedger>;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('usage.json root is not a JSON object');
       }
+      const budgetCapUsd =
+        normalizeBudgetCapUsd(parsed.budgetCapUsd) ??
+        readFailSafeBudgetCap(councilId, options?.fallbackBudgetCapUsd);
+      const records = Array.isArray(parsed.records) ? parsed.records : [];
+      loaded = {
+        version: 1,
+        councilId,
+        budgetCapUsd,
+        totals: normalizeStoredTotals(parsed.totals, records, budgetCapUsd),
+        records,
+        seenIdempotencyKeys: normalizeSeenIdempotencyKeys(parsed.seenIdempotencyKeys, records),
+      };
     }
-  } catch {
+  } catch (err) {
+    const preservedCap = readFailSafeBudgetCap(councilId, options?.fallbackBudgetCapUsd);
+    const backupPath = filePath ? backupCorruptUsageFile(filePath, councilId) : undefined;
+    console.error(
+      `[costLedger] Corrupt usage.json detected for council "${councilId}" (${filePath || 'unknown path'}). ` +
+        `Backed up to "${backupPath ?? 'backup_failed'}". Preserved budgetCapUsd=${preservedCap === null ? 'null' : `$${preservedCap.toFixed(4)}`}.`,
+      err,
+    );
+    loaded = {
+      version: 1,
+      councilId,
+      budgetCapUsd: preservedCap,
+      totals: createEmptyTotals(),
+      records: [],
+      seenIdempotencyKeys: {},
+      corrupted: true,
+      ...(backupPath ? { corruptBackupPath: backupPath } : {}),
+    };
   }
 
   ledgerCache.set(councilId, loaded);
   return loaded;
 }
 
-function persistLedger(ledger: StoredUsageLedger): void {
+function serializeLedger(ledger: StoredUsageLedger): string {
+  ledger.seenIdempotencyKeys = trimSeenIdempotencyKeys(ledger.seenIdempotencyKeys);
+  const trimmed: StoredUsageLedger = {
+    version: 1,
+    councilId: ledger.councilId,
+    budgetCapUsd: ledger.budgetCapUsd,
+    totals: ledger.totals,
+    records: ledger.records.slice(-MAX_PERSISTED_RECORDS),
+    seenIdempotencyKeys: ledger.seenIdempotencyKeys,
+  };
+  return JSON.stringify(trimmed);
+}
+
+function persistLedgerSync(ledger: StoredUsageLedger): void {
+  const existingTimer = persistTimers.get(ledger.councilId);
+  if (existingTimer) {
+    clearTimeout(existingTimer);
+    persistTimers.delete(ledger.councilId);
+  }
+  dirtyLedgers.delete(ledger.councilId);
   try {
     const filePath = getUsageFilePath(ledger.councilId);
-    ledger.seenIdempotencyKeys = trimSeenIdempotencyKeys(ledger.seenIdempotencyKeys);
-    const trimmed: StoredUsageLedger = {
-      version: 1,
-      councilId: ledger.councilId,
-      budgetCapUsd: ledger.budgetCapUsd,
-      totals: ledger.totals,
-      records: ledger.records.slice(-MAX_PERSISTED_RECORDS),
-      seenIdempotencyKeys: ledger.seenIdempotencyKeys,
-    };
-    atomicWriteFile(filePath, JSON.stringify(trimmed));
-  } catch {
+    atomicWriteFile(filePath, serializeLedger(ledger));
+  } catch (err) {
+    dirtyLedgers.add(ledger.councilId);
+    console.error(`[costLedger] Failed to persist usage.json synchronously for "${ledger.councilId}":`, err);
   }
+}
+
+function schedulePersistLedgerAsync(ledger: StoredUsageLedger): void {
+  dirtyLedgers.add(ledger.councilId);
+  const existingTimer = persistTimers.get(ledger.councilId);
+  if (existingTimer) {
+    clearTimeout(existingTimer);
+  }
+  const councilId = ledger.councilId;
+  const timer = setTimeout(() => {
+    persistTimers.delete(councilId);
+    const current = ledgerCache.get(councilId);
+    if (!current || !dirtyLedgers.has(councilId)) return;
+    dirtyLedgers.delete(councilId);
+    let filePath = '';
+    try {
+      filePath = getUsageFilePath(councilId);
+      const payload = serializeLedger(current);
+      void atomicWriteFileAsyncWithRetry(filePath, payload).catch((err) => {
+        dirtyLedgers.add(councilId);
+        console.error(`[costLedger] Async persist failed for "${councilId}" (${filePath}):`, err);
+      });
+    } catch (err) {
+      dirtyLedgers.add(councilId);
+      console.error(`[costLedger] Failed preparing async persist for "${councilId}":`, err);
+    }
+  }, PERSIST_DEBOUNCE_MS);
+  if (typeof timer.unref === 'function') timer.unref();
+  persistTimers.set(councilId, timer);
+}
+
+export function flushCostLedger(councilId?: string): void {
+  if (councilId) {
+    if (dirtyLedgers.has(councilId) || persistTimers.has(councilId)) {
+      const ledger = ledgerCache.get(councilId);
+      if (ledger) persistLedgerSync(ledger);
+    }
+    return;
+  }
+  const pendingIds = new Set([...dirtyLedgers, ...persistTimers.keys()]);
+  for (const id of pendingIds) {
+    const ledger = ledgerCache.get(id);
+    if (ledger) persistLedgerSync(ledger);
+  }
+}
+
+export async function flushCostLedgerAsync(councilId?: string): Promise<void> {
+  const targetIds = councilId
+    ? (dirtyLedgers.has(councilId) || persistTimers.has(councilId) ? [councilId] : [])
+    : Array.from(new Set([...dirtyLedgers, ...persistTimers.keys()]));
+  await Promise.all(
+    targetIds.map(async (id) => {
+      const t = persistTimers.get(id);
+      if (t) {
+        clearTimeout(t);
+        persistTimers.delete(id);
+      }
+      const ledger = ledgerCache.get(id);
+      if (!ledger) return;
+      dirtyLedgers.delete(id);
+      try {
+        await atomicWriteFileAsyncWithRetry(getUsageFilePath(id), serializeLedger(ledger));
+      } catch (err) {
+        dirtyLedgers.add(id);
+        console.error(`[costLedger] Async flush failed for "${id}":`, err);
+      }
+    }),
+  );
+}
+
+export function getReservedBudgetUsd(councilId: string): number {
+  const map = reservedUsdByCouncil.get(councilId);
+  if (!map || map.size === 0) return 0;
+  let total = 0;
+  for (const val of map.values()) total += val;
+  return roundUsd(total);
+}
+
+export function reserveSessionBudget(params: {
+  councilId: string;
+  estimatedMaxCostUsd: number;
+  overrideCap?: number | null;
+  reservationId?: string;
+}): { reservationId: string; reservedUsd: number; effectiveSpentUsd: number } {
+  const ledger = loadSessionUsageLedger(params.councilId, {
+    fallbackBudgetCapUsd: params.overrideCap,
+  });
+  const effectiveCap =
+    params.overrideCap !== undefined
+      ? normalizeBudgetCapUsd(params.overrideCap)
+      : ledger.budgetCapUsd;
+  const reservationId = params.reservationId?.trim() || `res-${crypto.randomBytes(4).toString('hex')}`;
+  const est = Math.max(0, roundUsd(Number.isFinite(params.estimatedMaxCostUsd) ? params.estimatedMaxCostUsd : 0));
+  const alreadyReserved = getReservedBudgetUsd(params.councilId);
+  const effectiveSpent = roundUsd(ledger.totals.totalCostUsd + alreadyReserved);
+
+  if (effectiveCap !== null) {
+    if (effectiveSpent >= effectiveCap || (est > 0 && effectiveSpent + est > effectiveCap)) {
+      throw new BudgetExceededError(params.councilId, effectiveCap, roundUsd(effectiveSpent + est));
+    }
+  }
+
+  if (est > 0) {
+    let map = reservedUsdByCouncil.get(params.councilId);
+    if (!map) {
+      map = new Map<string, number>();
+      reservedUsdByCouncil.set(params.councilId, map);
+    }
+    map.set(reservationId, est);
+  }
+  return {
+    reservationId,
+    reservedUsd: est,
+    effectiveSpentUsd: roundUsd(effectiveSpent + est),
+  };
+}
+
+export function settleSessionBudgetReservation(councilId: string, reservationId: string): number {
+  const map = reservedUsdByCouncil.get(councilId);
+  if (!map) return 0;
+  const released = map.get(reservationId) ?? 0;
+  map.delete(reservationId);
+  if (map.size === 0) reservedUsdByCouncil.delete(councilId);
+  return roundUsd(released);
 }
 
 export function getSessionUsageSummary(
@@ -577,7 +821,7 @@ export function setSessionBudgetCap(
   } else if (!ledger.totals.budgetExceededAt) {
     ledger.totals.budgetExceededAt = ledger.totals.updatedAt;
   }
-  persistLedger(ledger);
+  persistLedgerSync(ledger);
   return summarizeFromTotals(ledger.totals, ledger.records, ledger.budgetCapUsd);
 }
 
@@ -585,15 +829,16 @@ export function checkSessionBudgetOrThrow(
   councilId: string,
   overrideCap?: number | null,
 ): void {
-  const ledger = loadSessionUsageLedger(councilId);
+  const ledger = loadSessionUsageLedger(councilId, { fallbackBudgetCapUsd: overrideCap });
   const effectiveCap =
     overrideCap !== undefined
       ? normalizeBudgetCapUsd(overrideCap)
       : ledger.budgetCapUsd;
   if (effectiveCap === null) return;
-  const summary = summarizeFromTotals(ledger.totals, ledger.records, effectiveCap);
-  if (summary.budgetExceeded) {
-    throw new BudgetExceededError(councilId, effectiveCap, summary.totalCostUsd);
+  const reserved = getReservedBudgetUsd(councilId);
+  const projected = roundUsd(ledger.totals.totalCostUsd + reserved);
+  if (projected >= effectiveCap) {
+    throw new BudgetExceededError(councilId, effectiveCap, projected);
   }
 }
 
@@ -692,7 +937,11 @@ export function recordSessionLlmUsage(params: {
     ...(params.truncated ? { truncated: true } : {}),
   };
 
+  const wasExceeded =
+    ledger.budgetCapUsd !== null && ledger.totals.totalCostUsd >= ledger.budgetCapUsd;
   applyRecordToTotals(ledger.totals, record, ledger.budgetCapUsd);
+  const nowExceeded =
+    ledger.budgetCapUsd !== null && ledger.totals.totalCostUsd >= ledger.budgetCapUsd;
   ledger.records.push(record);
   if (cleanIdempotencyKey) {
     delete ledger.seenIdempotencyKeys[cleanIdempotencyKey];
@@ -702,7 +951,11 @@ export function recordSessionLlmUsage(params: {
   if (ledger.records.length > MAX_PERSISTED_RECORDS) {
     ledger.records = ledger.records.slice(-MAX_PERSISTED_RECORDS);
   }
-  persistLedger(ledger);
+  if (nowExceeded && !wasExceeded) {
+    persistLedgerSync(ledger);
+  } else {
+    schedulePersistLedgerAsync(ledger);
+  }
 
   const summary = summarizeFromTotals(ledger.totals, ledger.records, ledger.budgetCapUsd);
   return { record, summary, deduplicated: false };
@@ -749,7 +1002,7 @@ export function recordSessionCacheSaving(params: {
   );
   ledger.totals.updatedAt = new Date().toISOString();
 
-  persistLedger(ledger);
+  schedulePersistLedgerAsync(ledger);
   const summary = summarizeFromTotals(ledger.totals, ledger.records, ledger.budgetCapUsd);
   return { savedUsd, summary };
 }

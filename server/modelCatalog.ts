@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { LlmProviderId } from '../src/council/types';
+import type { LlmProviderId, ModelCatalogEntry } from '../src/council/types';
 import {
   buildDynamicModelCatalog,
   clampVisibleModelIds,
+  getProviderFromModelId,
   MAX_VISIBLE_CHAT_MODELS,
   type ModelCatalogSnapshot,
   type RawLiveModel,
@@ -15,7 +16,9 @@ import {
   isProviderConfiguredInStore,
 } from './providerKeyStore';
 import {
+  getModelsDevLimits,
   getModelsDevMeta,
+  getModelsDevPricing,
   getReasoningOverride,
   resolveReasoningSupport,
 } from './reasoningRegistry';
@@ -81,7 +84,7 @@ const SUBQ_FALLBACK_MODELS: RawLiveModel[] = (
 const ANTHROPIC_FALLBACK_MODELS: RawLiveModel[] = (
   [
     ['claude-opus-4-5', 'Claude Opus 4.5', 'Anthropic flagship model with extended thinking', 32_000],
-    ['claude-sonnet-4-5', 'Claude Sonnet 4.5', 'Balanced high-intelligence Claude model with extended thinking', 16_000],
+    ['claude-sonnet-4-5', 'Claude Sonnet 4.5', 'Balanced high-intelligence Claude model with extended thinking', 32_000],
     ['claude-haiku-4-5', 'Claude Haiku 4.5', 'Fast, low-cost Claude model for rapid scans & extraction', 8_192],
   ] as const
 ).map(([name, displayName, description, outputTokenLimit]) => ({
@@ -112,12 +115,147 @@ export function loadVisibleModelPreferences(): string[] | undefined {
   return undefined;
 }
 
+export const PROVIDER_DEFAULT_CONTEXT_WINDOWS: Readonly<
+  Record<LlmProviderId, { inputTokenLimit: number; outputTokenLimit: number }>
+> = {
+  gemini: { inputTokenLimit: 1_000_000, outputTokenLimit: 8_192 },
+  anthropic: { inputTokenLimit: 200_000, outputTokenLimit: 8_192 },
+  openai: { inputTokenLimit: 128_000, outputTokenLimit: 16_384 },
+  openrouter: { inputTokenLimit: 128_000, outputTokenLimit: 8_192 },
+  ollama: { inputTokenLimit: 32_768, outputTokenLimit: 4_096 },
+  lmstudio: { inputTokenLimit: 32_768, outputTokenLimit: 4_096 },
+  custom: { inputTokenLimit: 32_768, outputTokenLimit: 4_096 },
+  subq: { inputTokenLimit: 64_000, outputTokenLimit: 8_192 },
+  coarena: { inputTokenLimit: 64_000, outputTokenLimit: 8_192 },
+  crowllm: { inputTokenLimit: 64_000, outputTokenLimit: 8_192 },
+};
+
+export interface ResolvedModelWindowAndPricing {
+  modelId: string;
+  provider: LlmProviderId;
+  inputTokenLimit: number;
+  outputTokenLimit: number;
+  source: 'live_api' | 'models_dev' | 'fallback';
+  inputCostPer1M?: number;
+  outputCostPer1M?: number;
+  cachedInputCostPer1M?: number;
+}
+
+const KNOWN_MODEL_OUTPUT_FALLBACKS: ReadonlyArray<{ pattern: RegExp; outputTokenLimit: number }> = [
+  { pattern: /claude-opus-4|claude-sonnet-4/i, outputTokenLimit: 32_000 },
+  { pattern: /claude-3[-.]7-sonnet/i, outputTokenLimit: 16_384 },
+];
+
+function getDefaultOutputLimit(provider: LlmProviderId, modelId: string): number {
+  if (provider === 'anthropic') {
+    for (const rule of KNOWN_MODEL_OUTPUT_FALLBACKS) {
+      if (rule.pattern.test(modelId)) return rule.outputTokenLimit;
+    }
+  }
+  return (PROVIDER_DEFAULT_CONTEXT_WINDOWS[provider] ?? PROVIDER_DEFAULT_CONTEXT_WINDOWS.custom).outputTokenLimit;
+}
+
+function isPositiveLimit(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0;
+}
+
+function enrichModelCatalogEntriesWithLimits(snapshot: ModelCatalogSnapshot): ModelCatalogSnapshot {
+  for (const entry of snapshot.models) {
+    const provider = entry.provider ?? getProviderFromModelId(entry.id);
+    const hasLiveInput = entry.discoveredLive && isPositiveLimit(entry.inputTokenLimit);
+    const hasLiveOutput = entry.discoveredLive && isPositiveLimit(entry.outputTokenLimit);
+    const mdLimits = hasLiveInput && hasLiveOutput ? null : getModelsDevLimits(provider, entry.id);
+    const fb = PROVIDER_DEFAULT_CONTEXT_WINDOWS[provider] ?? PROVIDER_DEFAULT_CONTEXT_WINDOWS.custom;
+
+    if (hasLiveInput && hasLiveOutput) {
+      entry.contextWindowSource = 'live_api';
+    } else if (hasLiveInput) {
+      entry.outputTokenLimit = mdLimits?.outputTokenLimit ?? entry.outputTokenLimit ?? fb.outputTokenLimit;
+      entry.contextWindowSource = 'live_api';
+    } else if (mdLimits?.inputTokenLimit || mdLimits?.outputTokenLimit) {
+      entry.inputTokenLimit = entry.inputTokenLimit ?? mdLimits.inputTokenLimit ?? fb.inputTokenLimit;
+      entry.outputTokenLimit = entry.outputTokenLimit ?? mdLimits.outputTokenLimit ?? fb.outputTokenLimit;
+      entry.contextWindowSource = 'models_dev';
+    } else {
+      entry.inputTokenLimit = entry.inputTokenLimit ?? fb.inputTokenLimit;
+      entry.outputTokenLimit = entry.outputTokenLimit ?? fb.outputTokenLimit;
+      entry.contextWindowSource = 'fallback';
+    }
+  }
+  return snapshot;
+}
+
+export function resolveModelWindowAndPricing(
+  modelId: string,
+  catalogOverride?: ModelCatalogEntry[],
+): ResolvedModelWindowAndPricing {
+  const provider = getProviderFromModelId(modelId);
+  const catalog = catalogOverride ?? getCachedModelCatalog().models;
+  const entry = catalog.find((m) => m.id === modelId);
+  const mdLimits = getModelsDevLimits(provider, modelId);
+  const mdPricing = getModelsDevPricing(provider, modelId);
+  const fb = PROVIDER_DEFAULT_CONTEXT_WINDOWS[provider] ?? PROVIDER_DEFAULT_CONTEXT_WINDOWS.custom;
+  const fallbackOutput = getDefaultOutputLimit(provider, modelId);
+
+  let inputTokenLimit: number;
+  let outputTokenLimit: number;
+  let source: 'live_api' | 'models_dev' | 'fallback';
+
+  const entryHasLiveCtx =
+    Boolean(entry?.discoveredLive) &&
+    isPositiveLimit(entry?.inputTokenLimit) &&
+    entry?.contextWindowSource !== 'models_dev' &&
+    entry?.contextWindowSource !== 'fallback';
+  const entryHasLiveOut =
+    Boolean(entry?.discoveredLive) &&
+    isPositiveLimit(entry?.outputTokenLimit) &&
+    entry?.contextWindowSource !== 'models_dev' &&
+    entry?.contextWindowSource !== 'fallback';
+
+  if (entryHasLiveCtx) {
+    inputTokenLimit = Math.floor(entry!.inputTokenLimit!);
+    outputTokenLimit = entryHasLiveOut
+      ? Math.floor(entry!.outputTokenLimit!)
+      : mdLimits?.outputTokenLimit ?? (isPositiveLimit(entry?.outputTokenLimit) ? Math.floor(entry!.outputTokenLimit!) : fallbackOutput);
+    source = 'live_api';
+  } else if (mdLimits?.inputTokenLimit || mdLimits?.outputTokenLimit) {
+    inputTokenLimit = mdLimits.inputTokenLimit ?? (isPositiveLimit(entry?.inputTokenLimit) ? Math.floor(entry!.inputTokenLimit!) : fb.inputTokenLimit);
+    outputTokenLimit = mdLimits.outputTokenLimit ?? (isPositiveLimit(entry?.outputTokenLimit) ? Math.floor(entry!.outputTokenLimit!) : fallbackOutput);
+    source = 'models_dev';
+  } else if (isPositiveLimit(entry?.inputTokenLimit)) {
+    inputTokenLimit = Math.floor(entry!.inputTokenLimit!);
+    outputTokenLimit = isPositiveLimit(entry?.outputTokenLimit) ? Math.floor(entry!.outputTokenLimit!) : fallbackOutput;
+    source = entry?.contextWindowSource ?? (entry?.discoveredLive ? 'live_api' : 'fallback');
+  } else {
+    inputTokenLimit = fb.inputTokenLimit;
+    outputTokenLimit = isPositiveLimit(entry?.outputTokenLimit) ? Math.floor(entry!.outputTokenLimit!) : fallbackOutput;
+    source = 'fallback';
+  }
+
+  return {
+    modelId,
+    provider,
+    inputTokenLimit,
+    outputTokenLimit,
+    source,
+    ...(mdPricing
+      ? {
+          inputCostPer1M: mdPricing.inputPer1M,
+          outputCostPer1M: mdPricing.outputPer1M,
+          cachedInputCostPer1M: mdPricing.cachedInputPer1M,
+        }
+      : provider === 'ollama' || provider === 'lmstudio'
+        ? { inputCostPer1M: 0, outputCostPer1M: 0, cachedInputCostPer1M: 0 }
+        : {}),
+  };
+}
+
 function buildCurrentSnapshot(
   buckets: ProviderBuckets,
   meta?: { preferredVisibleIds?: string[]; lastRefreshedAt?: string; refreshError?: string },
 ): ModelCatalogSnapshot {
   const mdMeta = getModelsDevMeta();
-  return buildDynamicModelCatalog({
+  const snapshot = buildDynamicModelCatalog({
     ...buckets,
     hasGeminiKey: Boolean(getResolvedApiKey('gemini')),
     hasOpenaiKey: Boolean(getResolvedApiKey('openai')),
@@ -142,6 +280,7 @@ function buildCurrentSnapshot(
       };
     },
   });
+  return enrichModelCatalogEntriesWithLimits(snapshot);
 }
 
 export function saveVisibleModelPreferences(modelIds: string[]): string[] {
@@ -266,15 +405,30 @@ async function fetchAnthropicModels(): Promise<RawLiveModel[]> {
     const mapped: RawLiveModel[] = extractOpenAiModelRows(await res.json())
       .filter((r) => Boolean(r && r.id))
       .slice(0, 60)
-      .map((r) => ({
-        name: String(r.id).trim(),
-        displayName: typeof r.display_name === 'string' ? r.display_name : undefined,
-        ownedBy: 'Anthropic',
-        provider: 'anthropic' as LlmProviderId,
-        isFree: false,
-        inputTokenLimit: 200_000,
-        rawMeta: r,
-      }));
+      .map((r) => {
+        const inputLimit =
+          typeof r.context_length === 'number' && Number.isFinite(r.context_length) && r.context_length > 0
+            ? Math.floor(r.context_length)
+            : typeof r.max_input_tokens === 'number' && Number.isFinite(r.max_input_tokens) && r.max_input_tokens > 0
+              ? Math.floor(r.max_input_tokens)
+              : undefined;
+        const outputLimit =
+          typeof r.max_output_tokens === 'number' && Number.isFinite(r.max_output_tokens) && r.max_output_tokens > 0
+            ? Math.floor(r.max_output_tokens)
+            : typeof r.max_tokens === 'number' && Number.isFinite(r.max_tokens) && r.max_tokens > 0
+              ? Math.floor(r.max_tokens)
+              : undefined;
+        return {
+          name: String(r.id).trim(),
+          displayName: typeof r.display_name === 'string' ? r.display_name : undefined,
+          ownedBy: 'Anthropic',
+          provider: 'anthropic' as LlmProviderId,
+          isFree: false,
+          ...(inputLimit !== undefined ? { inputTokenLimit: inputLimit } : {}),
+          ...(outputLimit !== undefined ? { outputTokenLimit: outputLimit } : {}),
+          rawMeta: r,
+        };
+      });
     return mapped.length > 0 ? mapped : [...ANTHROPIC_FALLBACK_MODELS];
   } finally {
     clearTimeout(timer);

@@ -14,6 +14,11 @@ const COARENA_COMPLETIONS_URL = 'https://coarena.ai/api/v1/chat/completions';
 let installed = false;
 let currentModelPolicy: SessionModelPolicy | undefined;
 const policyStorage = new AsyncLocalStorage<{ policy?: SessionModelPolicy }>();
+const managedRetryBypassStorage = new AsyncLocalStorage<boolean>();
+
+export function runWithoutCoarenaInterceptorRetry<T>(fn: () => T): T {
+  return managedRetryBypassStorage.run(true, fn);
+}
 
 export function setActiveModelPolicy(policy?: SessionModelPolicy): void {
   currentModelPolicy = policy;
@@ -106,7 +111,7 @@ export function createResilientCoarenaFetch(
     const tried = new Set<string>();
     let lastResponse: Response | null = null;
     let attempts = 0;
-    const MAX_ATTEMPTS = 5;
+    const MAX_ATTEMPTS = managedRetryBypassStorage.getStore() ? 1 : 5;
 
     while (queue.length > 0 && attempts < MAX_ATTEMPTS) {
       const candidateId = queue.shift()!;

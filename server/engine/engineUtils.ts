@@ -9,9 +9,12 @@ import { getProviderFromModelId } from '../../src/council/modelCapabilities';
 import type { LlmTokenUsage } from '../llmProviderClient';
 import {
   checkSessionBudgetOrThrow,
+  estimateCallCostUsd,
   getSessionUsageSummary,
   recordSessionCacheSaving,
   recordSessionLlmUsage,
+  reserveSessionBudget,
+  settleSessionBudgetReservation,
 } from '../costLedger';
 
 export const DEFAULT_MODEL = 'gemini-4-hydrogen';
@@ -65,6 +68,38 @@ export function checkActiveBudgetBeforeLlmCall(explicitSession?: CouncilSession)
   const session = explicitSession ?? activeTelemetryStorage.getStore()?.session;
   if (!session) return;
   checkSessionBudgetOrThrow(session.id, session.budgetCapUsd);
+}
+
+export function reserveActiveBudgetForLlmCall(params: {
+  model: string;
+  promptChars: number;
+  maxOutputTokens?: number;
+  explicitSession?: CouncilSession;
+}): { councilId: string; reservationId: string } | null {
+  const session = params.explicitSession ?? activeTelemetryStorage.getStore()?.session;
+  if (!session) return null;
+  const provider = getProviderFromModelId(params.model);
+  const promptTokens = Math.max(1, Math.ceil(Math.max(0, params.promptChars) / 4));
+  const estOutputTokens = Math.min(2048, Math.max(256, params.maxOutputTokens ?? 1024));
+  const { estimatedCostUsd } = estimateCallCostUsd({
+    provider,
+    model: params.model,
+    promptTokens,
+    completionTokens: estOutputTokens,
+  });
+  const res = reserveSessionBudget({
+    councilId: session.id,
+    estimatedMaxCostUsd: estimatedCostUsd,
+    overrideCap: session.budgetCapUsd,
+  });
+  return { councilId: session.id, reservationId: res.reservationId };
+}
+
+export function settleActiveBudgetReservation(
+  handle: { councilId: string; reservationId: string } | null | undefined,
+): void {
+  if (!handle) return;
+  settleSessionBudgetReservation(handle.councilId, handle.reservationId);
 }
 
 export function recordActiveLlmTelemetry(params: {
