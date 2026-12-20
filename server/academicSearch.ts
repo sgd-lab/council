@@ -37,11 +37,13 @@ async function cachedAcademicSearch<T>(
   cleanQuery: string,
   limit: number,
   fetchImpl: typeof fetch,
-  fetcher: () => Promise<T[]>,
+  fetcher: (upstreamSignal: AbortSignal) => Promise<T[]>,
   bypassCache = false,
+  signal?: AbortSignal,
 ): Promise<T[]> {
   const key = `${provider}:${getFetchImplTag(fetchImpl)}:${limit}:${cleanQuery.toLowerCase().replace(/\s+/g, ' ')}`;
-  const res = await academicSearchDiskCache.singleflight(key, () => fetcher(), {
+  const res = await academicSearchDiskCache.singleflight(key, (upstreamSignal) => fetcher(upstreamSignal), {
+    signal,
     bypassCache,
     shouldCache: (items) => Array.isArray(items) && items.length > 0,
   });
@@ -264,7 +266,7 @@ export async function searchOpenAlex(
     cleanQuery,
     limit,
     fetchImpl,
-    async () => {
+    async (upstreamSignal) => {
       const params = new URLSearchParams({
         search: cleanQuery,
         'per-page': String(limit),
@@ -275,7 +277,7 @@ export async function searchOpenAlex(
       const data = await fetchJsonWithTimeout<{ results?: OpenAlexWork[] }>(
         `https://api.openalex.org/works?${params.toString()}`,
         9_500,
-        signal,
+        upstreamSignal,
         undefined,
         fetchImpl,
       );
@@ -286,6 +288,7 @@ export async function searchOpenAlex(
         .slice(0, limit);
     },
     bypassCache,
+    signal,
   );
 }
 
@@ -307,7 +310,7 @@ export async function searchArxiv(
     cleanQuery,
     limit,
     fetch,
-    async () => {
+    async (upstreamSignal) => {
       const params = new URLSearchParams({
         search_query: `all:${cleanQuery}`,
         start: '0',
@@ -318,12 +321,13 @@ export async function searchArxiv(
       const xml = await fetchTextWithTimeout(
         `https://export.arxiv.org/api/query?${params.toString()}`,
         9_500,
-        signal,
+        upstreamSignal,
       );
       if (!xml) return [];
       return parseArxivAtomXml(xml, limit);
     },
     bypassCache,
+    signal,
   );
 }
 
@@ -341,7 +345,7 @@ export async function searchPubMed(
     cleanQuery,
     limit,
     fetch,
-    async () => {
+    async (upstreamSignal) => {
       const searchParams = new URLSearchParams({
         db: 'pubmed',
         term: cleanQuery,
@@ -352,7 +356,7 @@ export async function searchPubMed(
       const searchData = await fetchJsonWithTimeout<{ esearchresult?: { idlist?: string[] } }>(
         `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?${searchParams.toString()}`,
         8_500,
-        signal,
+        upstreamSignal,
       );
       const ids = (searchData?.esearchresult?.idlist ?? []).slice(0, limit);
       if (ids.length === 0) return [];
@@ -380,12 +384,12 @@ export async function searchPubMed(
         }>(
           `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?${summaryParams.toString()}`,
           8_500,
-          signal,
+          upstreamSignal,
         ),
         fetchTextWithTimeout(
           `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=${ids.join(',')}&retmode=xml`,
           7_500,
-          signal,
+          upstreamSignal,
         ).catch(() => null),
       ]);
 
@@ -443,6 +447,7 @@ export async function searchPubMed(
       return results;
     },
     bypassCache,
+    signal,
   );
 }
 
@@ -461,7 +466,7 @@ export async function searchCrossref(
     cleanQuery,
     limit,
     fetchImpl,
-    async () => {
+    async (upstreamSignal) => {
       const params = new URLSearchParams({
         query: cleanQuery,
         rows: String(limit),
@@ -481,7 +486,7 @@ export async function searchCrossref(
             'update-to'?: Array<{ type?: string; label?: string }>;
           }>;
         };
-      }>(`https://api.crossref.org/works?${params.toString()}`, 9_000, signal, undefined, fetchImpl);
+      }>(`https://api.crossref.org/works?${params.toString()}`, 9_000, upstreamSignal, undefined, fetchImpl);
 
       const items = data?.message?.items ?? [];
       const results: AcademicPaperResult[] = [];
@@ -529,6 +534,7 @@ export async function searchCrossref(
       return results.slice(0, limit);
     },
     bypassCache,
+    signal,
   );
 }
 
@@ -560,7 +566,7 @@ export async function searchSemanticScholar(
     cleanQuery,
     limit,
     fetchImpl,
-    async () => {
+    async (upstreamSignal) => {
       const fields =
         'paperId,title,abstract,year,venue,authors,citationCount,isOpenAccess,openAccessPdf,externalIds,url,publicationDate';
       const params = new URLSearchParams({
@@ -595,7 +601,7 @@ export async function searchSemanticScholar(
       }>(
         `https://api.semanticscholar.org/graph/v1/paper/search?${params.toString()}`,
         9_500,
-        signal,
+        upstreamSignal,
         headers,
         fetchImpl,
       );
@@ -656,6 +662,7 @@ export async function searchSemanticScholar(
       return results.slice(0, limit);
     },
     bypassCache,
+    signal,
   );
 }
 
@@ -674,7 +681,7 @@ export async function searchEuropePmc(
     cleanQuery,
     limit,
     fetchImpl,
-    async () => {
+    async (upstreamSignal) => {
       const params = new URLSearchParams({
         query: cleanQuery,
         format: 'json',
@@ -705,7 +712,7 @@ export async function searchEuropePmc(
       }>(
         `https://www.ebi.ac.uk/europepmc/webservices/rest/search?${params.toString()}`,
         9_500,
-        signal,
+        upstreamSignal,
         undefined,
         fetchImpl,
       );
@@ -767,6 +774,7 @@ export async function searchEuropePmc(
       return results.slice(0, limit);
     },
     bypassCache,
+    signal,
   );
 }
 
@@ -785,7 +793,7 @@ export async function searchCoreApi(
     cleanQuery,
     limit,
     fetchImpl,
-    async () => {
+    async (upstreamSignal) => {
       const params = new URLSearchParams({
         q: cleanQuery,
         limit: String(limit),
@@ -813,7 +821,7 @@ export async function searchCoreApi(
       }>(
         `https://api.core.ac.uk/v3/search/works?${params.toString()}`,
         9_500,
-        signal,
+        upstreamSignal,
         headers,
         fetchImpl,
       );
@@ -867,6 +875,7 @@ export async function searchCoreApi(
       return results.slice(0, limit);
     },
     bypassCache,
+    signal,
   );
 }
 
