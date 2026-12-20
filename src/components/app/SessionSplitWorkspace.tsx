@@ -10,6 +10,8 @@ import type {
 import type { ChatManuscriptActionPayload } from '../../council/manuscriptPatch';
 import type { ChatRoutingMode, SendChatPromptOptions } from '../chat/types';
 import type {
+  BoardMessage,
+  ChatMessage,
   CouncilMember,
   CouncilSession,
   CouncilSummary,
@@ -21,6 +23,7 @@ import type {
   SessionUsageSummary,
   ThinkingLevelOption,
 } from '../../council/types';
+import type { CompactionResultResponse, StreamHealthInfo } from '../../council/longChatTypes';
 import { COUNCIL_MOTION } from '../../design/motion';
 import type { CouncilTheme } from '../../design/theme';
 import type { CouncilTraceSubView } from '../CouncilTraceView';
@@ -59,7 +62,13 @@ export interface SessionSplitWorkspaceProps {
   loadError: string | null;
   isDraftNewChat: boolean;
   session: CouncilSession | null;
-  setSession: Dispatch<SetStateAction<CouncilSession | null>>;
+  onSessionUpdated: (session: CouncilSession) => void;
+  streamHealth?: StreamHealthInfo;
+  onResyncStream?: () => void;
+  onPrependOlderMessages?: (councilId: string, older: ChatMessage[]) => void;
+  onPrependOlderBoard?: (councilId: string, older: BoardMessage[]) => void;
+  onResumeRun?: (runId: string) => Promise<void>;
+  onCompactNow?: (opts?: { targetRatio?: number }) => Promise<CompactionResultResponse | undefined>;
   summaries: CouncilSummary[];
   visibleChatModels: ModelCatalogEntry[];
   models: ModelCatalogEntry[];
@@ -171,7 +180,13 @@ export function SessionSplitWorkspace({
   loadError,
   isDraftNewChat,
   session,
-  setSession,
+  onSessionUpdated,
+  streamHealth,
+  onResyncStream,
+  onPrependOlderMessages,
+  onPrependOlderBoard,
+  onResumeRun,
+  onCompactNow,
   summaries,
   visibleChatModels,
   models,
@@ -356,6 +371,12 @@ export function SessionSplitWorkspace({
               onClearQuotedExcerpt={onClearQuotedExcerpt}
               onInsertIntoManuscript={session ? onInsertIntoManuscript : undefined}
               onProposeManuscriptPatch={session ? onProposeManuscriptPatch : undefined}
+              streamHealth={streamHealth}
+              onResyncStream={onResyncStream}
+              onPrependOlderMessages={onPrependOlderMessages}
+              onResumeRun={onResumeRun}
+              onCompactNow={onCompactNow}
+              onJumpToSeq={onJumpToSeq}
             />
             </Suspense>
           </div>
@@ -514,6 +535,7 @@ export function SessionSplitWorkspace({
                       auditBusy={auditBusy}
                       wakeAllBusy={wakeAllBusy}
                       allocateBusy={allocateBusy}
+                      onPrependOlderBoard={onPrependOlderBoard}
                     />
                   </Suspense>
                 ) : (
@@ -525,7 +547,7 @@ export function SessionSplitWorkspace({
                       layoutSize={layoutSize}
                       onChangeLayoutSize={onChangeLayoutSize}
                       onSaveReport={onSaveReport}
-                      onSessionUpdated={setSession}
+                      onSessionUpdated={onSessionUpdated}
                       openExportMenuSignal={openExportMenuSignal}
                       surfaceMode={
                         studioPanelMode === 'matrix'

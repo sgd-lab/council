@@ -20,6 +20,7 @@ import {
   detectSmartIdentifier, findActiveAtMention, formatDocBadge, InlineLibraryScopePopover,
   loadComposerDraft, matchesDocumentQuery, saveComposerDraft,
 } from './InlineLibraryScopePopover';
+import { validatePromptSize, validateUploadBatch } from './chat/longChatHelpers';
 
 export interface HomeLaunchpadViewProps {
   summaries: CouncilSummary[];
@@ -438,11 +439,25 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
     e?.preventDefault();
     const text = prompt.trim();
     if (!text || submitting) return;
+    // C-33: enforce 128 KB raw prompt cap
+    const sizeCheck = validatePromptSize(text);
+    if (!sizeCheck.ok) {
+      setPasteError(sizeCheck.error ?? 'Prompt exceeds maximum size limit.');
+      return;
+    }
+    // C-31: preserve draft on failed launch
+    const snapshot = text;
     setPrompt('');
     setLargePaste(null);
     setPasteError(null);
     saveComposerDraft('home', '');
-    await onLaunchPrompt(text, { scopedDocIds: scopedDocIds.length > 0 ? scopedDocIds : undefined });
+    try {
+      await onLaunchPrompt(text, { scopedDocIds: scopedDocIds.length > 0 ? scopedDocIds : undefined });
+    } catch (err) {
+      saveComposerDraft('home', snapshot);
+      setPrompt(snapshot);
+      setPasteError(err instanceof Error ? err.message : 'Unable to start research session.');
+    }
   };
 
   const handleComposerPaste = (e: ClipboardEvent<HTMLElement>) => {
@@ -450,11 +465,18 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
     const files = extractClipboardFiles(e.clipboardData);
     if (files.length > 0) {
       e.preventDefault();
-      setPasteError(null);
+      const check = validateUploadBatch(files);
+      if (check.errors.length > 0 && check.validFiles.length === 0) {
+        setPasteError(check.errors.join(' · '));
+        return;
+      }
+      setPasteError(check.errors.length > 0 ? check.errors.join(' · ') : null);
       setPastingUploadLabel(
-        files.length === 1 ? `Uploading pasted file (${files[0].name})…` : `Uploading ${files.length} pasted files…`,
+        check.validFiles.length === 1
+          ? `Uploading pasted file (${check.validFiles[0].name})…`
+          : `Uploading ${check.validFiles.length} pasted files…`,
       );
-      void onUploadFiles(files)
+      void onUploadFiles(check.validFiles)
         .catch((err) => setPasteError(err instanceof Error ? err.message : 'Unable to upload pasted file.'))
         .finally(() => setPastingUploadLabel(null));
       return;

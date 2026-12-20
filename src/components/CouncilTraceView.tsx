@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useMemo, useState, type FormEvent } from 'react';
+import { lazy, memo, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Activity,
   Bot,
@@ -13,6 +13,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type {
+  BoardMessage,
   CouncilMember,
   CouncilSession,
   CouncilSummary,
@@ -71,6 +72,7 @@ export interface CouncilTraceViewProps {
   auditBusy: boolean;
   wakeAllBusy: boolean;
   allocateBusy: boolean;
+  onPrependOlderBoard?: (councilId: string, older: BoardMessage[]) => void;
 }
 
 function formatTokens(n: number): string {
@@ -134,6 +136,7 @@ export const CouncilTraceView = memo(function CouncilTraceView(props: CouncilTra
     auditBusy,
     wakeAllBusy,
     allocateBusy,
+    onPrependOlderBoard,
   } = props;
 
   const effectiveUsage = usage ?? session.usageSummary ?? null;
@@ -155,6 +158,11 @@ export const CouncilTraceView = memo(function CouncilTraceView(props: CouncilTra
     budgetCapUsd != null ? String(budgetCapUsd) : '',
   );
   const [budgetSaving, setBudgetSaving] = useState(false);
+
+  // C-37: keep budgetDraft synchronized when switching sessions or updating cap
+  useEffect(() => {
+    setBudgetDraft(budgetCapUsd != null ? String(budgetCapUsd) : '');
+  }, [session.id, budgetCapUsd]);
 
   const budgetFraction = useMemo(() => {
     if (budgetCapUsd == null || budgetCapUsd <= 0) return null;
@@ -473,6 +481,7 @@ export const CouncilTraceView = memo(function CouncilTraceView(props: CouncilTra
                 onOpenSpawnModal={onOpenSpawnModal}
                 onRunMonitorTick={onRunMonitorTick}
                 onRunPieceTurn={onRunPieceTurn}
+                onPrependOlderBoard={onPrependOlderBoard}
                 monitorBusy={monitorBusy}
               />
             </Suspense>

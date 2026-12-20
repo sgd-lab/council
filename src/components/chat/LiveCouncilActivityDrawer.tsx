@@ -13,6 +13,7 @@ import type { CouncilMember } from '../../council/types';
 import { COUNCIL_MOTION } from '../../design/motion';
 import { ChessPieceIcon } from '../ChessPieceIcon';
 import { formatModelBadge } from './chatHelpers';
+import { ElapsedTicker } from './ElapsedTicker';
 import type {
   LiveActivityLike,
   MultiPartProgressInfo,
@@ -152,6 +153,7 @@ export interface LiveCouncilActivityDrawerProps {
   members: CouncilMember[];
   isRunning: boolean;
   elapsedSec?: number;
+  activeStartedAt?: string | null;
   sourceCount?: number;
   partProgress?: MultiPartProgressInfo | null;
   waveProgress?: WaveProgressInfo | null;
@@ -164,6 +166,7 @@ export const LiveCouncilActivityDrawer = memo(function LiveCouncilActivityDrawer
   members,
   isRunning,
   elapsedSec,
+  activeStartedAt,
   sourceCount,
   partProgress,
   waveProgress,
@@ -188,12 +191,26 @@ export const LiveCouncilActivityDrawer = memo(function LiveCouncilActivityDrawer
     [members, activities, partProgress, waveProgress],
   );
 
+  const activityMetrics = useMemo(() => {
+    let runningCount = 0;
+    let searchCount = 0;
+    let totalDurationMs = 0;
+    for (const a of activities) {
+      if (a.status === 'running') runningCount += 1;
+      if (a.kind === 'search') searchCount += 1;
+      totalDurationMs += a.durationMs ?? 0;
+    }
+    return {
+      recent: activities.slice(-12),
+      runningCount,
+      searchCount,
+      totalDurationMs,
+    };
+  }, [activities]);
+
   if (activities.length === 0 && summary.totalAgents === 0) return null;
 
-  const recent = activities.slice(-12);
-  const runningCount = activities.filter((a) => a.status === 'running').length;
-  const searchCount = activities.filter((a) => a.kind === 'search').length;
-  const totalDurationMs = activities.reduce((acc, a) => acc + (a.durationMs ?? 0), 0);
+  const { recent, runningCount, searchCount, totalDurationMs } = activityMetrics;
   const workedLabel =
     elapsedSec && elapsedSec > 0
       ? `Worked for ${elapsedSec}s`
@@ -220,19 +237,21 @@ export const LiveCouncilActivityDrawer = memo(function LiveCouncilActivityDrawer
               ? 'Thinking and looking up sources…'
               : 'Thought and looked up sources'}
           </span>
-          {(summary.compactLabel || workedLabel || (sourceCount && sourceCount > 0) || searchCount > 0) && (
+          {(summary.compactLabel || workedLabel || isRunning || activeStartedAt || (sourceCount && sourceCount > 0) || searchCount > 0) && (
             <span className="font-mono tabular-nums text-[11px] text-ink-faint shrink-0 truncate max-w-[260px]">
-              {[
-                summary.compactLabel,
-                workedLabel,
-                sourceCount && sourceCount > 0
-                  ? `${sourceCount} src`
-                  : searchCount > 0
-                    ? `${searchCount} search`
-                    : null,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
+              {summary.compactLabel ? summary.compactLabel : ''}
+              {summary.compactLabel && (isRunning && activeStartedAt || workedLabel || (sourceCount && sourceCount > 0) || searchCount > 0) ? ' · ' : ''}
+              {isRunning && activeStartedAt ? (
+                <ElapsedTicker startTime={activeStartedAt} className="font-mono tabular-nums" />
+              ) : (
+                workedLabel ?? ''
+              )}
+              {((isRunning && activeStartedAt) || workedLabel) && ((sourceCount && sourceCount > 0) || searchCount > 0) ? ' · ' : ''}
+              {sourceCount && sourceCount > 0
+                ? `${sourceCount} src`
+                : searchCount > 0
+                  ? `${searchCount} search`
+                  : ''}
             </span>
           )}
           <ChevronDown

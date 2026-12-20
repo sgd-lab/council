@@ -16,6 +16,7 @@ import {
   listRunCheckpoints,
   loadCouncilSessionFromDb,
   updatePinnedMemory,
+  updateSessionCompactionSettings,
   type PinnedMemoryKind,
   type RunCheckpointStatus,
 } from '../chatsDb';
@@ -439,6 +440,40 @@ export function createLongChatRouter(): express.Router {
       },
       summarizerModel: settings.summarizerModel,
       lastCompactedAt: settings.lastCompactedAt,
+    });
+  });
+
+  // Update persisted compaction trigger threshold (tokenBudgetRatio) / optional summarizerModel
+  router.patch('/api/councils/:id/context-budget', async (req, res) => {
+    const councilId = req.params.id;
+    if (!ensureCouncilExists(councilId)) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const patch: { tokenBudgetRatio?: number; summarizerModel?: string | null } = {};
+    if (req.body?.tokenBudgetRatio !== undefined) {
+      const ratio = Number(req.body.tokenBudgetRatio);
+      if (!Number.isFinite(ratio) || ratio < 0.45 || ratio > 0.9) {
+        res.status(400).json({ error: 'tokenBudgetRatio must be a number between 0.45 and 0.90.' });
+        return;
+      }
+      patch.tokenBudgetRatio = ratio;
+    }
+    if (req.body?.summarizerModel !== undefined) {
+      patch.summarizerModel =
+        typeof req.body.summarizerModel === 'string' && req.body.summarizerModel.trim()
+          ? req.body.summarizerModel.trim()
+          : null;
+    }
+    await withSessionLock(councilId, () => updateSessionCompactionSettings(councilId, patch));
+    const settings = getSessionCompactionSettings(councilId);
+    const streamSeq = getSessionStreamSeq(councilId);
+    res.setHeader('X-Council-Stream-Seq', String(streamSeq));
+    res.json({
+      ok: true,
+      tokenBudgetRatio: settings.tokenBudgetRatio,
+      summarizerModel: settings.summarizerModel,
+      streamSeq,
     });
   });
 

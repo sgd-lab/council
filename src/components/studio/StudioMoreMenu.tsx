@@ -117,8 +117,10 @@ export function StudioMoreMenu({
       >
         <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
         {busyAudit && (
-          <span
-            className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-signal-active animate-pulse"
+          <motion.span
+            animate={{ opacity: [1, 0.35, 1] }}
+            transition={{ duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
+            className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-signal-active"
             aria-hidden="true"
           />
         )}

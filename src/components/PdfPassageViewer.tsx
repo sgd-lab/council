@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { councilClient, type LibraryDocumentDetail } from '../council/client';
+import { useSafeTimeout } from '../hooks/useSafeTimeout';
 import type { PdfBbox } from '../council/types';
 import {
   buildNormalizedPageText,
@@ -313,12 +314,13 @@ function CodeBlockView({
   ctx: HighlightContext;
 }) {
   const [copied, setCopied] = useState(false);
+  const { setSafeTimeout } = useSafeTimeout();
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(code);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
+      setSafeTimeout(() => setCopied(false), 1600);
     } catch {
       return;
     }
@@ -676,6 +678,7 @@ export function PdfPassageViewer({
     rects: PdfBbox[];
   } | null>(null);
   const [copiedQuote, setCopiedQuote] = useState(false);
+  const { setSafeTimeout } = useSafeTimeout();
   const [annotations, setAnnotations] = useState<PdfAnnotationRecord[]>([]);
   const [annotationsLoading, setAnnotationsLoading] = useState(false);
   const [annotationsOpen, setAnnotationsOpen] = useState(false);
@@ -1029,7 +1032,7 @@ export function PdfPassageViewer({
     try {
       await navigator.clipboard.writeText(`"${selectionBubble.text}" — ${sourceLabel}`);
       setCopiedQuote(true);
-      setTimeout(() => {
+      setSafeTimeout(() => {
         setCopiedQuote(false);
       }, 1500);
     } catch {
@@ -1341,7 +1344,7 @@ export function PdfPassageViewer({
     try {
       await navigator.clipboard.writeText(fullText);
       setCopiedAll(true);
-      setTimeout(() => setCopiedAll(false), 1800);
+      setSafeTimeout(() => setCopiedAll(false), 1800);
     } catch {
       return;
     }
@@ -1417,7 +1420,7 @@ export function PdfPassageViewer({
         type="button"
         onClick={() => {
           setFindOpen(true);
-          setTimeout(() => findInputRef.current?.focus(), 20);
+          setSafeTimeout(() => findInputRef.current?.focus(), 20);
         }}
         className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-ink-secondary hover:text-ink hover:bg-desk border border-transparent hover:border-hairline transition-colors"
       >
@@ -1445,7 +1448,7 @@ export function PdfPassageViewer({
         if (canSearchDocument && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
           e.preventDefault();
           setFindOpen(true);
-          setTimeout(() => findInputRef.current?.focus(), 20);
+          setSafeTimeout(() => findInputRef.current?.focus(), 20);
         }
       }}
       className={`flex flex-col min-h-0 bg-desk text-ink border border-hairline focus:outline-none ${className ?? ''}`}
@@ -1737,8 +1740,9 @@ export function PdfPassageViewer({
       <div className="flex flex-1 min-h-0 overflow-hidden">
         <div ref={scrollRef} onScroll={onScroll} className="flex-1 min-h-0 overflow-auto relative">
           {loading && (
-            <div className="p-6 font-mono text-xs text-ink-muted animate-pulse">
-              Loading document…
+            <div className="p-6 font-mono text-xs text-ink-muted flex items-center gap-2">
+              <span className="inline-block w-3 h-3 rounded-full border border-hairline-strong border-t-accent animate-spin" aria-hidden="true" />
+              <span>Loading document…</span>
             </div>
           )}
 

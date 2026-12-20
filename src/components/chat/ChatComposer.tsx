@@ -8,6 +8,7 @@ import {
   type Dispatch,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   type RefObject,
   type SetStateAction,
 } from 'react';
@@ -156,6 +157,7 @@ export interface ChatComposerProps {
   onDismissLargePaste: () => void;
   onSubmit: (e?: FormEvent) => Promise<void>;
   onStop: () => Promise<void>;
+  contextMeter?: ReactNode;
 }
 
 export const ChatComposer = memo(function ChatComposer({
@@ -214,6 +216,7 @@ export const ChatComposer = memo(function ChatComposer({
   onDismissLargePaste,
   onSubmit,
   onStop,
+  contextMeter,
 }: ChatComposerProps) {
   const [cursorPos, setCursorPos] = useState(0);
   const [dismissedIdentifier, setDismissedIdentifier] = useState<string | null>(null);
@@ -907,6 +910,8 @@ export const ChatComposer = memo(function ChatComposer({
             </div>
 
             <div className="flex items-center gap-1.5 ml-auto shrink-0">
+              {contextMeter}
+
               {draftWordCount >= 20 && (
                 <span
                   data-testid="chat-word-token-estimator"

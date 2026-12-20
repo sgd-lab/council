@@ -1,5 +1,6 @@
 import {
   memo,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -10,6 +11,14 @@ import {
 } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Upload } from 'lucide-react';
+import { councilClient } from '../council/client';
+import type {
+  CompactionSummaryItem,
+  ContextBudgetResponse,
+  PinnedMemoryItem,
+  PinnedMemoryKind,
+  RunCheckpointItem,
+} from '../council/longChatTypes';
 import type { ChatMessage, ThinkingLevelOption } from '../council/types';
 import { resolveComposerReasoningState } from '../council/reasoningSupport';
 import {
@@ -17,14 +26,31 @@ import {
   type ChatManuscriptActionPayload,
   type ManuscriptActionMode,
 } from '../council/manuscriptPatch';
+import { useSafeTimeout } from '../hooks/useSafeTimeout';
 import type { SelectOption } from './CustomSelect';
 import {
+  DRAFT_QUOTA_EVENT,
   loadComposerDraft,
   saveComposerDraft,
 } from './InlineLibraryScopePopover';
 import { ChatComposer } from './chat/ChatComposer';
 import { ChatHeaderBar } from './chat/ChatHeaderBar';
 import { ChatMessageList } from './chat/ChatMessageList';
+import { ContextMeter, ModelSwitchWarningStrip } from './chat/ContextMeter';
+import {
+  CompactingBanner,
+  InterruptedRunBanner,
+  LongChatNoticeBanner,
+  StreamHealthBanner,
+} from './chat/LongChatStatusBanners';
+import { PinnedMemoryDrawer, QuickPinModal } from './chat/PinnedMemoryDrawer';
+import {
+  estimateContextRatioFromSession,
+  evaluateModelSwitchWarning,
+  validatePromptSize,
+  validateUploadBatch,
+  type ModelSwitchWarning,
+} from './chat/longChatHelpers';
 import {
   buildQuotedExcerptPrompt,
   extractClipboardFiles,
@@ -96,6 +122,12 @@ export const ChatPane = memo(function ChatPane({
   onClearQuotedExcerpt,
   onInsertIntoManuscript,
   onProposeManuscriptPatch,
+  streamHealth,
+  onResyncStream,
+  onPrependOlderMessages,
+  onResumeRun,
+  onCompactNow,
+  onJumpToSeq,
 }: ChatPaneProps) {
   const [internalChatMode, setInternalChatMode] = useState<ChatRoutingMode>('auto');
   const activeChatMode: ChatRoutingMode = chatMode ?? internalChatMode;
@@ -110,8 +142,13 @@ export const ChatPane = memo(function ChatPane({
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const dragDepthRef = useRef(0);
+  const { setSafeTimeout, clearSafeTimeout } = useSafeTimeout();
+  const draftSaveTimerRef = useRef<number | null>(null);
 
   const draftStorageKey = isDraftNewChat || !session ? 'draft' : session.id;
+  const draftStorageKeyRef = useRef(draftStorageKey);
+  draftStorageKeyRef.current = draftStorageKey;
+
   const [draft, setDraft] = useState<string>(() => loadComposerDraft(draftStorageKey));
   const [formError, setFormError] = useState<string | null>(null);
   const [showSearchSettings, setShowSearchSettings] = useState(false);
@@ -121,7 +158,29 @@ export const ChatPane = memo(function ChatPane({
   const [editDraft, setEditDraft] = useState('');
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
-  const [elapsedSec, setElapsedSec] = useState(0);
+
+  // Long-chat UX state (context budget, compactions, pinned memory, checkpoints, pagination)
+  const [contextBudget, setContextBudget] = useState<ContextBudgetResponse | null>(null);
+  const [contextBudgetLoading, setContextBudgetLoading] = useState(false);
+  const [compacting, setCompacting] = useState(false);
+  const [compactions, setCompactions] = useState<CompactionSummaryItem[]>([]);
+  const [pinnedItems, setPinnedItems] = useState<PinnedMemoryItem[]>([]);
+  const [pinnedTokens, setPinnedTokens] = useState(0);
+  const [pinnedLoading, setPinnedLoading] = useState(false);
+  const [pinnedDrawerOpen, setPinnedDrawerOpen] = useState(false);
+  const [pinTargetMsg, setPinTargetMsg] = useState<ChatMessage | null>(null);
+  const [interruptedCheckpoints, setInterruptedCheckpoints] = useState<RunCheckpointItem[]>([]);
+  const [dismissedRunIds, setDismissedRunIds] = useState<Set<string>>(() => new Set());
+  const [resumingRunId, setResumingRunId] = useState<string | null>(null);
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [nextBeforeSeq, setNextBeforeSeq] = useState<number | null>(null);
+  const [loadingMoreMessages, setLoadingMoreMessages] = useState(false);
+  const [quotaBannerMsg, setQuotaBannerMsg] = useState<string | null>(null);
+  const [pendingModelSwitch, setPendingModelSwitch] = useState<{
+    modelId: string;
+    label: string;
+    warning: ModelSwitchWarning;
+  } | null>(null);
 
   const modelsById = useMemo(() => new Map(models.map((m) => [m.id, m])), [models]);
   const activeModelObj = modelsById.get(selectedModel);
@@ -138,25 +197,114 @@ export const ChatPane = memo(function ChatPane({
       session.orchestrationStage === 'synthesizing' ||
       session.orchestrationStage === 'auditing');
 
-  useEffect(() => {
-    if (!isOrchestrating) {
-      setElapsedSec(0);
-      return;
-    }
-    const started = Date.now();
-    const timer = window.setInterval(() => {
-      setElapsedSec(Math.floor((Date.now() - started) / 1000));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [isOrchestrating, session?.id]);
+  const sessionId = !isDraftNewChat && session ? session.id : '';
 
+  // Subscribe once to localStorage quota warnings (C-34)
+  useEffect(() => {
+    const onQuota = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ message?: string }>).detail;
+      setQuotaBannerMsg(detail?.message || 'Browser storage is full — drafts may not persist.');
+    };
+    window.addEventListener(DRAFT_QUOTA_EVENT, onQuota);
+    return () => window.removeEventListener(DRAFT_QUOTA_EVENT, onQuota);
+  }, []);
+
+  // Reset per-session local state when switching chats
   useEffect(() => {
     setFormError(null);
     setEditingMsgId(null);
     setEditDraft('');
     setLargePaste(null);
+    setPendingModelSwitch(null);
     setDraft(loadComposerDraft(draftStorageKey));
   }, [draftStorageKey]);
+
+  // Debounce composer draft persistence by 250ms (C-34)
+  useEffect(() => {
+    clearSafeTimeout(draftSaveTimerRef.current);
+    const keySnapshot = draftStorageKey;
+    draftSaveTimerRef.current = setSafeTimeout(() => {
+      saveComposerDraft(keySnapshot, draft);
+    }, 250);
+    return () => clearSafeTimeout(draftSaveTimerRef.current);
+  }, [draftStorageKey, draft, setSafeTimeout, clearSafeTimeout]);
+
+  // Load long-chat metadata (compactions, pinned memory, interrupted checkpoints, page availability)
+  const refreshLongChatMetadata = useCallback(async (cid: string, modelId: string) => {
+    if (!cid) return;
+    setContextBudgetLoading(true);
+    setPinnedLoading(true);
+    try {
+      const [budgetRes, compactRes, pinnedRes, ckptRes] = await Promise.allSettled([
+        councilClient.getContextBudget(cid, { model: modelId }),
+        councilClient.listCompactions(cid, { scope: 'chat', includeSuperseded: false }),
+        councilClient.listPinnedMemory(cid, false),
+        councilClient.listCheckpoints(cid, { status: 'interrupted', limit: 5 }),
+      ]);
+      if (draftStorageKeyRef.current !== cid) return;
+      if (budgetRes.status === 'fulfilled') setContextBudget(budgetRes.value);
+      if (compactRes.status === 'fulfilled') setCompactions(compactRes.value.summaries ?? []);
+      if (pinnedRes.status === 'fulfilled') {
+        setPinnedItems(pinnedRes.value.items ?? []);
+        setPinnedTokens(pinnedRes.value.totalTokens ?? 0);
+      }
+      if (ckptRes.status === 'fulfilled') {
+        setInterruptedCheckpoints(ckptRes.value.checkpoints ?? []);
+      }
+    } finally {
+      if (draftStorageKeyRef.current === cid) {
+        setContextBudgetLoading(false);
+        setPinnedLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!sessionId) {
+      setContextBudget(null);
+      setCompactions([]);
+      setPinnedItems([]);
+      setPinnedTokens(0);
+      setInterruptedCheckpoints([]);
+      setHasMoreMessages(false);
+      setNextBeforeSeq(null);
+      return;
+    }
+    void refreshLongChatMetadata(sessionId, selectedModel);
+  }, [sessionId, selectedModel, messages.length, refreshLongChatMetadata]);
+
+  // Check whether earlier paginated messages exist in SQLite (C-29)
+  useEffect(() => {
+    if (!sessionId || messages.length === 0) {
+      setHasMoreMessages(false);
+      setNextBeforeSeq(null);
+      return;
+    }
+    const oldestSeq = messages[0]?.seq;
+    if (typeof oldestSeq !== 'number' || oldestSeq <= 1) {
+      setHasMoreMessages(false);
+      setNextBeforeSeq(null);
+      return;
+    }
+    let cancelled = false;
+    councilClient
+      .getMessagesPage(sessionId, { limit: 1, beforeSeq: oldestSeq, branchId: session?.activeBranchId })
+      .then((page) => {
+        if (!cancelled) {
+          setHasMoreMessages(page.messages.length > 0);
+          setNextBeforeSeq(oldestSeq);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setHasMoreMessages(false);
+          setNextBeforeSeq(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, session?.activeBranchId, messages[0]?.seq]);
 
   useEffect(() => {
     if (!quotedExcerpt?.id) return;
@@ -164,10 +312,6 @@ export const ChatPane = memo(function ChatPane({
       textareaRef.current?.focus();
     });
   }, [quotedExcerpt?.id]);
-
-  useEffect(() => {
-    saveComposerDraft(draftStorageKey, draft);
-  }, [draftStorageKey, draft]);
 
   useEffect(() => {
     if (activeModelObj?.reasoningSupport && reasoningState.resetNeeded) {
@@ -208,60 +352,204 @@ export const ChatPane = memo(function ChatPane({
     [reasoningState.options, reasoningState.mode],
   );
 
-  const handleCopyMessage = async (msg: ChatMessage) => {
+  const fallbackEstimate = useMemo(
+    () => estimateContextRatioFromSession(session, activeModelObj),
+    [session, activeModelObj],
+  );
+
+  const handleLoadEarlierMessages = useCallback(async () => {
+    if (!sessionId || !onPrependOlderMessages || loadingMoreMessages || nextBeforeSeq === null) {
+      return;
+    }
+    setLoadingMoreMessages(true);
     try {
-      await navigator.clipboard.writeText(msg.text);
+      const page = await councilClient.getMessagesPage(sessionId, {
+        limit: 60,
+        beforeSeq: nextBeforeSeq,
+        branchId: session?.activeBranchId,
+      });
+      if (draftStorageKeyRef.current !== sessionId) return;
+      if (page.messages.length > 0) {
+        onPrependOlderMessages(sessionId, page.messages);
+      }
+      setHasMoreMessages(page.hasMore);
+      setNextBeforeSeq(page.nextBeforeSeq);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to load earlier messages.');
+    } finally {
+      setLoadingMoreMessages(false);
+    }
+  }, [sessionId, session?.activeBranchId, onPrependOlderMessages, loadingMoreMessages, nextBeforeSeq]);
+
+  const handleModelSelectWithGuard = useCallback(
+    (nextModelId: string) => {
+      if (nextModelId === selectedModel) return;
+      const targetModel = modelsById.get(nextModelId);
+      const activeTokens = contextBudget?.budget.usedInputTokens ?? fallbackEstimate.usedTokens;
+      const warning = evaluateModelSwitchWarning(activeTokens, targetModel);
+      if (sessionId && warning.warn) {
+        setPendingModelSwitch({
+          modelId: nextModelId,
+          label: targetModel?.shortLabel || nextModelId,
+          warning,
+        });
+        return;
+      }
+      setPendingModelSwitch(null);
+      onChangeModel(nextModelId);
+    },
+    [selectedModel, modelsById, contextBudget?.budget.usedInputTokens, fallbackEstimate.usedTokens, sessionId, onChangeModel],
+  );
+
+  const handleCompactNow = useCallback(async (opts?: { targetRatio?: number }) => {
+    if (!sessionId || !onCompactNow || compacting) return;
+    setCompacting(true);
+    setFormError(null);
+    try {
+      await onCompactNow(opts);
+      await refreshLongChatMetadata(sessionId, selectedModel);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Compaction failed.');
+    } finally {
+      setCompacting(false);
+    }
+  }, [sessionId, onCompactNow, compacting, refreshLongChatMetadata, selectedModel]);
+
+  const handleChangeThreshold = useCallback(
+    async (ratio: number) => {
+      if (!sessionId) return;
+      try {
+        await councilClient.updateContextBudgetRatio(sessionId, ratio);
+        await refreshLongChatMetadata(sessionId, selectedModel);
+      } catch (err) {
+        setFormError(err instanceof Error ? err.message : 'Unable to update compaction threshold.');
+      }
+    },
+    [sessionId, selectedModel, refreshLongChatMetadata],
+  );
+
+  const handleCompactAndSwitch = useCallback(async () => {
+    if (!pendingModelSwitch || !sessionId) return;
+    const nextModel = pendingModelSwitch.modelId;
+    await handleCompactNow({ targetRatio: 0.55 });
+    setPendingModelSwitch(null);
+    onChangeModel(nextModel);
+  }, [pendingModelSwitch, sessionId, handleCompactNow, onChangeModel]);
+
+  const handleResumeCheckpoint = useCallback(
+    async (runId: string) => {
+      if (!onResumeRun || resumingRunId) return;
+      setResumingRunId(runId);
+      setFormError(null);
+      try {
+        await onResumeRun(runId);
+        setInterruptedCheckpoints((prev) => prev.filter((c) => c.runId !== runId));
+      } catch (err) {
+        setFormError(err instanceof Error ? err.message : 'Unable to resume interrupted run.');
+      } finally {
+        setResumingRunId(null);
+      }
+    },
+    [onResumeRun, resumingRunId],
+  );
+
+  const handleAddPinned = useCallback(
+    async (payload: {
+      kind: PinnedMemoryKind;
+      title: string;
+      content: string;
+      priority?: number;
+      sourceSeqStart?: number | null;
+      sourceSeqEnd?: number | null;
+      sourceMessageId?: string | null;
+    }) => {
+      if (!sessionId) return;
+      const res = await councilClient.createPinnedMemory(sessionId, payload);
+      setPinnedItems((prev) => [res.item, ...prev]);
+      setPinnedTokens((prev) => prev + (res.item.active ? res.item.tokenEstimate : 0));
+    },
+    [sessionId],
+  );
+
+  const handleUpdatePinned = useCallback(
+    async (
+      itemId: string,
+      patch: { kind?: PinnedMemoryKind; title?: string; content?: string; active?: boolean },
+    ) => {
+      if (!sessionId) return;
+      const res = await councilClient.updatePinnedMemory(sessionId, itemId, patch);
+      setPinnedItems((prev) => {
+        const next = prev.map((it) => (it.id === itemId ? res.item : it));
+        setPinnedTokens(next.filter((i) => i.active).reduce((sum, i) => sum + i.tokenEstimate, 0));
+        return next;
+      });
+    },
+    [sessionId],
+  );
+
+  const handleDeletePinned = useCallback(
+    async (itemId: string) => {
+      if (!sessionId) return;
+      await councilClient.deletePinnedMemory(sessionId, itemId);
+      setPinnedItems((prev) => {
+        const next = prev.filter((it) => it.id !== itemId);
+        setPinnedTokens(next.filter((i) => i.active).reduce((sum, i) => sum + i.tokenEstimate, 0));
+        return next;
+      });
+    },
+    [sessionId],
+  );
+
+  const handleCopyMessage = useCallback(async (msg: ChatMessage) => {
+    try {
+      await navigator.clipboard.writeText(msg.text || msg.partialText || '');
       setCopiedMsgId(msg.id);
-      window.setTimeout(() => {
+      setSafeTimeout(() => {
         setCopiedMsgId((prev) => (prev === msg.id ? null : prev));
       }, 1800);
     } catch {
       setFormError('Clipboard copy was blocked by your browser.');
     }
-  };
+  }, [setSafeTimeout]);
 
-  const handleCopyChatAsMarkdown = async () => {
+  const handleCopyChatAsMarkdown = useCallback(async () => {
     if (!session || isDraftNewChat) return;
     const lines: string[] = [`# ${session.title || 'Research Session'}`, ''];
     for (const m of messages) {
       const speaker = m.role === 'user' ? 'You' : 'Council Chair';
-      lines.push(`**${speaker}:**`, '', m.text.trim(), '', '---', '');
+      lines.push(`**${speaker}:**`, '', (m.text || m.partialText || '').trim(), '', '---', '');
     }
     try {
       await navigator.clipboard.writeText(lines.join('\n').trim());
       setCopiedChatMd(true);
-      window.setTimeout(() => setCopiedChatMd(false), 1800);
+      setSafeTimeout(() => setCopiedChatMd(false), 1800);
     } catch {
       setFormError('Clipboard copy was blocked by your browser.');
     }
-  };
+  }, [session, isDraftNewChat, messages, setSafeTimeout]);
 
-  const handleManuscriptAction = (
-    msg: ChatMessage,
-    msgIndex: number,
-    mode: ManuscriptActionMode,
-  ) => {
-    const content = msg.text.trim();
-    if (!content) return;
-    const context = extractQuotedContextForAssistant(messages, msgIndex);
-    const payload: ChatManuscriptActionPayload = {
-      id: `${msg.id}-${mode}-${Date.now()}`,
-      messageId: msg.id,
-      mode,
-      content,
-      targetExcerpt: context.targetExcerpt,
-      sectionHeading: context.sectionHeading,
-      title: mode === 'patch' ? 'Proposed Patch from Council Chat' : 'Insert from Council Chat',
-    };
-    if (mode === 'insert') {
-      onInsertIntoManuscript?.(payload);
-    } else {
-      onProposeManuscriptPatch?.(payload);
-    }
-  };
+  const handleManuscriptAction = useCallback(
+    (msg: ChatMessage, msgIndex: number, mode: ManuscriptActionMode) => {
+      const content = (msg.text || msg.partialText || '').trim();
+      if (!content) return;
+      const context = extractQuotedContextForAssistant(messages, msgIndex);
+      const payload: ChatManuscriptActionPayload = {
+        id: `${msg.id}-${mode}-${Date.now()}`,
+        messageId: msg.id,
+        mode,
+        content,
+        targetExcerpt: context.targetExcerpt,
+        sectionHeading: context.sectionHeading,
+        title: mode === 'patch' ? 'Proposed Patch from Council Chat' : 'Insert from Council Chat',
+      };
+      if (mode === 'insert') onInsertIntoManuscript?.(payload);
+      else onProposeManuscriptPatch?.(payload);
+    },
+    [messages, onInsertIntoManuscript, onProposeManuscriptPatch],
+  );
 
-  const handleQuoteMessage = (msg: ChatMessage) => {
-    const collapsed = msg.text.replace(/\s+/g, ' ').trim();
+  const handleQuoteMessage = useCallback((msg: ChatMessage) => {
+    const collapsed = (msg.text || msg.partialText || '').replace(/\s+/g, ' ').trim();
     const snippet = collapsed.length > 220 ? `${collapsed.slice(0, 220).trimEnd()}…` : collapsed;
     const quotePrefix = `> ${snippet}\n\n`;
     setDraft((prev) => {
@@ -276,53 +564,64 @@ export const ChatPane = memo(function ChatPane({
         el.setSelectionRange(end, end);
       }
     });
-  };
+  }, []);
 
-  const handleBeginEdit = (msg: ChatMessage) => {
+  const handleBeginEdit = useCallback((msg: ChatMessage) => {
     setEditingMsgId(msg.id);
     setEditDraft(msg.text);
     setFormError(null);
-  };
+  }, []);
 
-  const handleCancelEdit = () => {
+  const handleCancelEdit = useCallback(() => {
     setEditingMsgId(null);
     setEditDraft('');
-  };
+  }, []);
 
-  const handleSaveEdit = async (messageId: string) => {
-    const cleaned = editDraft.trim();
-    if (!cleaned) {
-      setFormError('Edited prompt cannot be empty.');
-      return;
-    }
-    setActionBusyId(messageId);
-    setFormError(null);
-    try {
-      setEditingMsgId(null);
-      setEditDraft('');
-      await onEditMessage(messageId, cleaned, { chatMode: activeChatMode });
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Unable to resend edited message.');
-      setEditingMsgId(messageId);
-      setEditDraft(cleaned);
-    } finally {
-      setActionBusyId(null);
-    }
-  };
+  const handleSaveEdit = useCallback(
+    async (messageId: string) => {
+      const cleaned = editDraft.trim();
+      if (!cleaned) {
+        setFormError('Edited prompt cannot be empty.');
+        return;
+      }
+      const sizeCheck = validatePromptSize(cleaned);
+      if (!sizeCheck.ok) {
+        setFormError(sizeCheck.error ?? 'Edited prompt exceeds size limit.');
+        return;
+      }
+      setActionBusyId(messageId);
+      setFormError(null);
+      try {
+        setEditingMsgId(null);
+        setEditDraft('');
+        await onEditMessage(messageId, cleaned, { chatMode: activeChatMode });
+      } catch (err) {
+        setFormError(err instanceof Error ? err.message : 'Unable to resend edited message.');
+        setEditingMsgId(messageId);
+        setEditDraft(cleaned);
+      } finally {
+        setActionBusyId(null);
+      }
+    },
+    [editDraft, onEditMessage, activeChatMode],
+  );
 
-  const handleRetry = async (messageId: string) => {
-    setActionBusyId(messageId);
-    setFormError(null);
-    try {
-      await onRetryMessage(messageId, { chatMode: activeChatMode });
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Unable to retry this turn.');
-    } finally {
-      setActionBusyId(null);
-    }
-  };
+  const handleRetry = useCallback(
+    async (messageId: string) => {
+      setActionBusyId(messageId);
+      setFormError(null);
+      try {
+        await onRetryMessage(messageId, { chatMode: activeChatMode });
+      } catch (err) {
+        setFormError(err instanceof Error ? err.message : 'Unable to retry this turn.');
+      } finally {
+        setActionBusyId(null);
+      }
+    },
+    [onRetryMessage, activeChatMode],
+  );
 
-  const handleStop = async () => {
+  const handleStop = useCallback(async () => {
     if (stopping) return;
     setStopping(true);
     setFormError(null);
@@ -333,7 +632,7 @@ export const ChatPane = memo(function ChatPane({
     } finally {
       setStopping(false);
     }
-  };
+  }, [stopping, onStopRun]);
 
   const handleQuotedQuickAction = async (mode: QuotedQuickActionMode) => {
     if (!quotedExcerpt || submitting || isOrchestrating) return;
@@ -348,6 +647,11 @@ export const ChatPane = memo(function ChatPane({
         'Surface counter-evidence, methodological limitations, alternative interpretations, or blind spots that challenge this passage.',
     };
     const fullPrompt = buildQuotedExcerptPrompt(quotedExcerpt, instructions[mode]);
+    const sizeCheck = validatePromptSize(fullPrompt);
+    if (!sizeCheck.ok) {
+      setFormError(sizeCheck.error ?? 'Prompt exceeds maximum allowed size.');
+      return;
+    }
     setFormError(null);
     onClearQuotedExcerpt?.();
     try {
@@ -367,20 +671,53 @@ export const ChatPane = memo(function ChatPane({
     const finalPrompt = quotedExcerpt
       ? buildQuotedExcerptPrompt(quotedExcerpt, cleaned)
       : cleaned;
+    // C-33: enforce 128 KB hard cap on raw prompts
+    const sizeCheck = validatePromptSize(finalPrompt);
+    if (!sizeCheck.ok) {
+      setFormError(sizeCheck.error ?? 'Prompt exceeds the 128 KB limit.');
+      return;
+    }
+
+    // C-31: snapshot origin councilId and draft before clearing/awaiting
+    const originStorageKey = draftStorageKeyRef.current;
+    const originDraft = cleaned;
     setFormError(null);
     setDraft('');
     setLargePaste(null);
-    saveComposerDraft(draftStorageKey, '');
+    clearSafeTimeout(draftSaveTimerRef.current);
+    saveComposerDraft(originStorageKey, '');
     if (quotedExcerpt) {
       onClearQuotedExcerpt?.();
     }
     try {
       await onSendPrompt(finalPrompt, { chatMode: activeChatMode });
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Unable to send prompt.');
-      setDraft(cleaned);
+      // Restore ONLY to the origin session's storage key (never clobbering a switched session)
+      saveComposerDraft(originStorageKey, originDraft);
+      if (draftStorageKeyRef.current === originStorageKey) {
+        setFormError(err instanceof Error ? err.message : 'Unable to send prompt.');
+        setDraft(originDraft);
+      }
     }
   };
+
+  const handleValidatedUpload = useCallback(
+    async (rawFiles: File[]) => {
+      if (!onUploadVaultFiles || rawFiles.length === 0) return;
+      const check = validateUploadBatch(rawFiles);
+      if (check.errors.length > 0 && check.validFiles.length === 0) {
+        setFormError(check.errors.join(' · '));
+        return;
+      }
+      if (check.errors.length > 0) {
+        setFormError(check.errors.join(' · '));
+      } else {
+        setFormError(null);
+      }
+      await onUploadVaultFiles(check.validFiles);
+    },
+    [onUploadVaultFiles],
+  );
 
   const handleComposerPaste = (e: ClipboardEvent<HTMLElement>) => {
     if (e.target instanceof HTMLInputElement) return;
@@ -393,7 +730,7 @@ export const ChatPane = memo(function ChatPane({
           ? `Uploading pasted file (${files[0].name})…`
           : `Uploading ${files.length} pasted files…`,
       );
-      void onUploadVaultFiles(files)
+      void handleValidatedUpload(files)
         .catch((err) => {
           setFormError(
             err instanceof Error ? err.message : 'Unable to upload pasted file.',
@@ -419,7 +756,7 @@ export const ChatPane = memo(function ChatPane({
     const file = new File([largePaste.text], filename, { type: 'text/markdown' });
     const textToRemove = largePaste.text;
     try {
-      await onUploadVaultFiles([file]);
+      await handleValidatedUpload([file]);
       setDraft((prev) =>
         prev.replace(textToRemove, '').replace(/\n{3,}/g, '\n\n').trim(),
       );
@@ -462,7 +799,7 @@ export const ChatPane = memo(function ChatPane({
     setIsDraggingFiles(false);
     const files = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
     if (files.length > 0) {
-      void onUploadVaultFiles(files).catch((err) => {
+      void handleValidatedUpload(files).catch((err) => {
         setFormError(err instanceof Error ? err.message : 'Unable to upload dropped files.');
       });
     }
@@ -470,6 +807,14 @@ export const ChatPane = memo(function ChatPane({
 
   const shownCount = models.length;
   const catalogTotal = totalModelCount ?? models.length;
+  const activePinnedCount = useMemo(
+    () => pinnedItems.filter((i) => i.active).length,
+    [pinnedItems],
+  );
+  const visibleInterrupted = useMemo(
+    () => interruptedCheckpoints.find((c) => !dismissedRunIds.has(c.runId)) ?? null,
+    [interruptedCheckpoints, dismissedRunIds],
+  );
 
   return (
     <section
@@ -498,7 +843,7 @@ export const ChatPane = memo(function ChatPane({
                 Drop files to upload &amp; scope to this chat
               </div>
               <p className="text-[11.5px] text-ink-muted">
-                PDF, DOCX, XLSX, CSV, or Markdown indexed immediately
+                Up to 5 files (25 MB each): PDF, DOCX, XLSX, CSV, or Markdown
               </p>
             </div>
           </motion.div>
@@ -514,6 +859,8 @@ export const ChatPane = memo(function ChatPane({
         hasDraft={draft.trim().length > 0}
         showSearchSettings={showSearchSettings}
         copiedChatMd={copiedChatMd}
+        pinnedMemoryCount={activePinnedCount}
+        onOpenPinnedMemory={() => setPinnedDrawerOpen(true)}
         onSelectSession={onSelectSession}
         onRenameSession={onRenameSession}
         onDeleteSession={onDeleteSession}
@@ -533,6 +880,7 @@ export const ChatPane = memo(function ChatPane({
         onOpenShortcuts={onOpenShortcuts}
         onClearDraft={() => {
           setDraft('');
+          clearSafeTimeout(draftSaveTimerRef.current);
           saveComposerDraft(draftStorageKey, '');
         }}
         onRunCitationAudit={onRunCitationAudit}
@@ -541,12 +889,58 @@ export const ChatPane = memo(function ChatPane({
         onCopyChatAsMarkdown={handleCopyChatAsMarkdown}
       />
 
+      <AnimatePresence initial={false}>
+        {streamHealth && (streamHealth.status === 'reconnecting' || streamHealth.status === 'degraded') && onResyncStream && (
+          <StreamHealthBanner health={streamHealth} onResyncNow={onResyncStream} />
+        )}
+        {quotaBannerMsg && (
+          <LongChatNoticeBanner
+            tone="warn"
+            icon="storage"
+            message={quotaBannerMsg}
+            onDismiss={() => setQuotaBannerMsg(null)}
+          />
+        )}
+        {compacting && <CompactingBanner />}
+        {visibleInterrupted && onResumeRun && (
+          <InterruptedRunBanner
+            checkpoint={visibleInterrupted}
+            resuming={resumingRunId === visibleInterrupted.runId}
+            onResume={(runId) => void handleResumeCheckpoint(runId)}
+            onDismiss={(runId) =>
+              setDismissedRunIds((prev) => {
+                const next = new Set(prev);
+                next.add(runId);
+                return next;
+              })
+            }
+          />
+        )}
+        {pendingModelSwitch && (
+          <ModelSwitchWarningStrip
+            warning={pendingModelSwitch.warning}
+            targetModelLabel={pendingModelSwitch.label}
+            compacting={compacting}
+            onCompactAndSwitch={() => void handleCompactAndSwitch()}
+            onSwitchAnyway={() => {
+              const target = pendingModelSwitch.modelId;
+              setPendingModelSwitch(null);
+              onChangeModel(target);
+            }}
+            onDismiss={() => setPendingModelSwitch(null)}
+          />
+        )}
+      </AnimatePresence>
+
       <ChatMessageList
         session={session}
         messages={messages}
+        compactions={compactions}
+        hasMoreMessages={hasMoreMessages}
+        loadingMoreMessages={loadingMoreMessages}
+        onLoadEarlierMessages={() => void handleLoadEarlierMessages()}
         selectedModel={selectedModel}
         isOrchestrating={isOrchestrating}
-        elapsedSec={elapsedSec}
         stopping={stopping}
         copiedMsgId={copiedMsgId}
         editingMsgId={editingMsgId}
@@ -564,6 +958,8 @@ export const ChatPane = memo(function ChatPane({
         onRetry={handleRetry}
         onStop={handleStop}
         onQuoteMessage={handleQuoteMessage}
+        onPinMessage={sessionId ? (msg) => setPinTargetMsg(msg) : undefined}
+        onJumpToSeq={onJumpToSeq}
         onManuscriptAction={handleManuscriptAction}
         canInsertIntoManuscript={Boolean(onInsertIntoManuscript)}
         canProposeManuscriptPatch={Boolean(onProposeManuscriptPatch)}
@@ -585,7 +981,7 @@ export const ChatPane = memo(function ChatPane({
         stopping={stopping}
         selectedModel={selectedModel}
         modelOptions={modelOptions}
-        onChangeModel={onChangeModel}
+        onChangeModel={handleModelSelectWithGuard}
         reasoningState={reasoningState}
         thinkingOptions={thinkingOptions}
         onChangeThinking={onChangeThinking}
@@ -602,7 +998,7 @@ export const ChatPane = memo(function ChatPane({
         onChangeChatMode={handleChangeChatMode}
         vaultDocumentCount={vaultDocumentCount}
         vaultUploading={vaultUploading}
-        onUploadVaultFiles={onUploadVaultFiles}
+        onUploadVaultFiles={onUploadVaultFiles ? handleValidatedUpload : undefined}
         onOpenVault={onOpenVault}
         onOpenImportModal={onOpenImportModal}
         scopedDocIds={scopedDocIds}
@@ -629,7 +1025,51 @@ export const ChatPane = memo(function ChatPane({
         onDismissLargePaste={() => setLargePaste(null)}
         onSubmit={handleSubmit}
         onStop={handleStop}
+        contextMeter={
+          sessionId ? (
+            <ContextMeter
+              budgetData={contextBudget}
+              fallbackUsedTokens={fallbackEstimate.usedTokens}
+              fallbackLimit={fallbackEstimate.limit}
+              loading={contextBudgetLoading}
+              compacting={compacting}
+              isRunActive={isOrchestrating}
+              onCompactNow={onCompactNow ? () => handleCompactNow() : undefined}
+              onChangeThreshold={handleChangeThreshold}
+            />
+          ) : undefined
+        }
       />
+
+      <PinnedMemoryDrawer
+        open={pinnedDrawerOpen && Boolean(sessionId)}
+        onClose={() => setPinnedDrawerOpen(false)}
+        items={pinnedItems}
+        totalTokens={pinnedTokens}
+        loading={pinnedLoading}
+        onAdd={handleAddPinned}
+        onUpdate={handleUpdatePinned}
+        onDelete={handleDeletePinned}
+        onJumpToSeq={onJumpToSeq}
+      />
+
+      <AnimatePresence>
+        {pinTargetMsg && sessionId && (
+          <QuickPinModal
+            initialTitle={
+              (pinTargetMsg.text || pinTargetMsg.partialText || '')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 60) || 'Pinned turn'
+            }
+            initialContent={(pinTargetMsg.text || pinTargetMsg.partialText || '').trim()}
+            sourceSeq={pinTargetMsg.seq ?? null}
+            sourceMessageId={pinTargetMsg.id}
+            onSave={handleAddPinned}
+            onClose={() => setPinTargetMsg(null)}
+          />
+        )}
+      </AnimatePresence>
     </section>
   );
 });

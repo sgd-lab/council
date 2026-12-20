@@ -1,9 +1,12 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowUp, Hash, Plus, Search } from 'lucide-react';
+import { ArrowUp, Hash, Loader2, Plus, Search } from 'lucide-react';
+import { councilClient } from '../council/client';
 import type { BoardMessage, CouncilMember, CouncilSession, CouncilSummary } from '../council/types';
 import { extractMentionQuery, insertMention, type MentionMatch } from '../design/keyboard';
 import { COUNCIL_MOTION } from '../design/motion';
+import { useSafeTimeout } from '../hooks/useSafeTimeout';
+import { useVirtualRows } from './matrix/useVirtualRows';
 import { ChessPieceIcon, getStateMeta } from './ChessPieceIcon';
 import { CustomSelect, type SelectOption } from './CustomSelect';
 import { LeftRosterRail } from './LeftRosterRail';
@@ -22,6 +25,7 @@ interface BoardViewProps {
   onOpenSpawnModal?: () => void;
   onRunMonitorTick?: () => void;
   onRunPieceTurn?: (name: string) => Promise<void>;
+  onPrependOlderBoard?: (councilId: string, older: BoardMessage[]) => void;
   monitorBusy?: boolean;
 }
 
@@ -40,6 +44,8 @@ interface BoardMessageRowProps {
   isSweeping: boolean;
   sweepNonce?: number;
   isNewArrival: boolean;
+  rowIndex: number;
+  onMeasureRow: (index: number, height: number) => void;
   onRegisterRef: (seq: number, el: HTMLElement | null) => void;
   onJumpSeq: (seq: number) => void;
   onOpenPiece: (name: string) => void;
@@ -47,18 +53,36 @@ interface BoardMessageRowProps {
 }
 
 const BoardMessageRow = memo(function BoardMessageRow({
-  msg, authorMember, isSweeping, sweepNonce, isNewArrival, onRegisterRef, onJumpSeq, onOpenPiece, onSelectChannel,
+  msg, authorMember, isSweeping, sweepNonce, isNewArrival, rowIndex, onMeasureRow, onRegisterRef, onJumpSeq, onOpenPiece, onSelectChannel,
 }: BoardMessageRowProps) {
   const tokens = useMemo(() => msg.text.split(TOKEN_RE), [msg.text]);
+  const articleRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const el = articleRef.current;
+    if (!el) return;
+    const report = () => {
+      const h = el.getBoundingClientRect().height;
+      if (h > 0) onMeasureRow(rowIndex, h);
+    };
+    report();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(report);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [rowIndex, onMeasureRow]);
 
   return (
     <motion.article
       initial={isNewArrival ? COUNCIL_MOTION.messageEnter.initial : false}
       animate={COUNCIL_MOTION.messageEnter.animate}
       transition={COUNCIL_MOTION.messageEnter.transition}
-      ref={(el) => onRegisterRef(msg.seq, el)}
+      ref={(el) => {
+        articleRef.current = el;
+        onRegisterRef(msg.seq, el);
+      }}
       data-seq={msg.seq}
-      className="relative px-6 py-4 transition-colors hover:bg-desk/50"
+      className="relative px-6 py-4 transition-colors hover:bg-desk/50 border-b border-hairline"
     >
       {isSweeping && (
         <span key={sweepNonce} aria-hidden="true" className="ink-sweep-highlight pointer-events-none absolute inset-0" />
@@ -119,7 +143,7 @@ const BoardMessageRow = memo(function BoardMessageRow({
 export const BoardView = memo(function BoardView({
   session, summaries, selectedChannel, highlightedSeq, onSelectSession, onSelectChannel,
   onJumpToSeq, onOpenPieceByName, onPostMessage, onCreateChannel, onOpenSpawnModal,
-  onRunMonitorTick, onRunPieceTurn, monitorBusy = false,
+  onRunMonitorTick, onRunPieceTurn, onPrependOlderBoard, monitorBusy = false,
 }: BoardViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [composerText, setComposerText] = useState('');
@@ -132,10 +156,56 @@ export const BoardView = memo(function BoardView({
   const [mentionMatch, setMentionMatch] = useState<MentionMatch | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [sweepTarget, setSweepTarget] = useState<{ seq: number; nonce: number } | null>(null);
+  const [hasMoreBoard, setHasMoreBoard] = useState(false);
+  const [nextBoardBeforeSeq, setNextBoardBeforeSeq] = useState<number | null>(null);
+  const [loadingOlderBoard, setLoadingOlderBoard] = useState(false);
 
   const msgRefs = useRef<Map<number, HTMLElement>>(new Map());
   const composerInputRef = useRef<HTMLInputElement>(null);
   const initialMaxSeqRef = useRef(session.board.length > 0 ? session.board[session.board.length - 1].seq : 0);
+  const prevBoardSessionIdRef = useRef(session.id);
+  const prevBoardScrollHeightRef = useRef<number | null>(null);
+  const { setSafeTimeout } = useSafeTimeout();
+
+  // C-37: reset initialMaxSeqRef whenever session.id changes so prior session seq never animates rows
+  useEffect(() => {
+    if (prevBoardSessionIdRef.current !== session.id) {
+      prevBoardSessionIdRef.current = session.id;
+      initialMaxSeqRef.current = session.board.length > 0 ? session.board[session.board.length - 1].seq : 0;
+      prevBoardScrollHeightRef.current = null;
+      setSweepTarget(null);
+      setHasMoreBoard(false);
+      setNextBoardBeforeSeq(null);
+    }
+  }, [session.id, session.board]);
+
+  // C-29: check whether earlier board posts exist in SQLite
+  useEffect(() => {
+    const oldestSeq = session.board[0]?.seq;
+    if (typeof oldestSeq !== 'number' || oldestSeq <= 1) {
+      setHasMoreBoard(false);
+      setNextBoardBeforeSeq(null);
+      return;
+    }
+    let cancelled = false;
+    councilClient
+      .getBoardPage(session.id, { limit: 1, beforeSeq: oldestSeq })
+      .then((page) => {
+        if (!cancelled) {
+          setHasMoreBoard(page.messages.length > 0);
+          setNextBoardBeforeSeq(oldestSeq);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setHasMoreBoard(false);
+          setNextBoardBeforeSeq(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session.id, session.board[0]?.seq]);
 
   const memberByName = useMemo(() => {
     const map = new Map<string, CouncilMember>();
@@ -147,10 +217,64 @@ export const BoardView = memo(function BoardView({
     if (selectedChannel !== '*') setComposerChannel(selectedChannel);
   }, [selectedChannel]);
 
+  const filteredMessages = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return session.board.filter((msg) => {
+      if (selectedChannel !== '*' && msg.channel !== selectedChannel) return false;
+      return !q || msg.text.toLowerCase().includes(q) || msg.author.toLowerCase().includes(q) || `#${msg.seq}`.includes(q);
+    });
+  }, [session.board, selectedChannel, searchQuery]);
+
+  const virtual = useVirtualRows({
+    totalCount: filteredMessages.length,
+    estimatedRowHeight: 92,
+    overscan: 8,
+    defaultViewportHeight: 600,
+  });
+
+  useEffect(() => {
+    virtual.resetMeasurements();
+  }, [session.id, selectedChannel, searchQuery]);
+
+  useLayoutEffect(() => {
+    const el = virtual.containerRef.current;
+    if (!el || prevBoardScrollHeightRef.current === null) return;
+    const delta = el.scrollHeight - prevBoardScrollHeightRef.current;
+    if (delta > 0) el.scrollTop += delta;
+    prevBoardScrollHeightRef.current = null;
+  }, [session.board.length, virtual.containerRef]);
+
   const scrollAndSweep = useCallback((seq: number) => {
     setSweepTarget((prev) => ({ seq, nonce: (prev?.nonce ?? 0) + 1 }));
+    const idx = filteredMessages.findIndex((m) => m.seq === seq);
+    if (idx >= 0) {
+      virtual.scrollToRow(idx, 'center');
+    }
     requestAnimationFrame(() => msgRefs.current.get(seq)?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
-  }, []);
+  }, [filteredMessages, virtual]);
+
+  const handleLoadOlderBoard = useCallback(async () => {
+    if (!onPrependOlderBoard || loadingOlderBoard || nextBoardBeforeSeq === null) return;
+    const el = virtual.containerRef.current;
+    if (el) prevBoardScrollHeightRef.current = el.scrollHeight;
+    setLoadingOlderBoard(true);
+    try {
+      const page = await councilClient.getBoardPage(session.id, {
+        limit: 100,
+        beforeSeq: nextBoardBeforeSeq,
+      });
+      if (prevBoardSessionIdRef.current !== session.id) return;
+      if (page.messages.length > 0) {
+        onPrependOlderBoard(session.id, page.messages);
+      }
+      setHasMoreBoard(page.hasMore);
+      setNextBoardBeforeSeq(page.nextBeforeSeq);
+    } catch (err) {
+      setPostError(err instanceof Error ? err.message : 'Unable to load earlier board posts.');
+    } finally {
+      setLoadingOlderBoard(false);
+    }
+  }, [onPrependOlderBoard, loadingOlderBoard, nextBoardBeforeSeq, session.id, virtual.containerRef]);
 
   const triggerSeqJump = useCallback((seq: number) => {
     onJumpToSeq(seq);
@@ -186,13 +310,10 @@ export const BoardView = memo(function BoardView({
     [session.channels],
   );
 
-  const filteredMessages = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return session.board.filter((msg) => {
-      if (selectedChannel !== '*' && msg.channel !== selectedChannel) return false;
-      return !q || msg.text.toLowerCase().includes(q) || msg.author.toLowerCase().includes(q) || `#${msg.seq}`.includes(q);
-    });
-  }, [session.board, selectedChannel, searchQuery]);
+  const visibleBoardRows =
+    filteredMessages.length > 0 && virtual.endIndex >= virtual.startIndex
+      ? filteredMessages.slice(virtual.startIndex, virtual.endIndex + 1)
+      : [];
 
   const quickMentionPieces = useMemo(
     () => session.members.filter((m) => m.state !== 'killed' && m.name !== 'narrator'),
@@ -326,8 +447,22 @@ export const BoardView = memo(function BoardView({
           )}
         </AnimatePresence>
 
-        <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-7 py-5">
-          <div className="paper-sheet rounded-2xl max-w-4xl mx-auto divide-y divide-hairline overflow-hidden">
+        <div ref={virtual.containerRef} onScroll={virtual.onScroll} className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-7 py-5">
+          <div className="paper-sheet rounded-2xl max-w-4xl mx-auto overflow-hidden">
+            {hasMoreBoard && onPrependOlderBoard && (
+              <div className="py-3 px-6 border-b border-hairline bg-desk/50 flex justify-center">
+                <button
+                  type="button"
+                  disabled={loadingOlderBoard}
+                  onClick={() => void handleLoadOlderBoard()}
+                  data-testid="load-earlier-board-btn"
+                  className="btn-subtle inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11.5px] font-medium disabled:opacity-60"
+                >
+                  {loadingOlderBoard && <Loader2 className="w-3 h-3 animate-spin text-accent" aria-hidden="true" />}
+                  <span>{loadingOlderBoard ? 'Loading earlier posts…' : 'Load earlier posts'}</span>
+                </button>
+              </div>
+            )}
             {filteredMessages.length === 0 ? (
               <div className="py-14 px-6 text-center space-y-2">
                 <p className="font-editorial text-[17px] text-ink">No transmissions in this view</p>
@@ -342,12 +477,22 @@ export const BoardView = memo(function BoardView({
                 )}
               </div>
             ) : (
-              filteredMessages.map((msg) => (
-                <BoardMessageRow key={msg.seq} msg={msg} authorMember={memberByName.get(msg.author)}
-                  isSweeping={sweepTarget?.seq === msg.seq} sweepNonce={sweepTarget?.nonce}
-                  isNewArrival={msg.seq > initialMaxSeqRef.current} onRegisterRef={registerMsgRef}
-                  onJumpSeq={triggerSeqJump} onOpenPiece={onOpenPieceByName} onSelectChannel={onSelectChannel} />
-              ))
+              <>
+                {virtual.topSpacerHeight > 0 && (
+                  <div style={{ height: virtual.topSpacerHeight }} aria-hidden="true" />
+                )}
+                {visibleBoardRows.map((msg, localIdx) => (
+                  <BoardMessageRow key={msg.seq} msg={msg} authorMember={memberByName.get(msg.author)}
+                    isSweeping={sweepTarget?.seq === msg.seq} sweepNonce={sweepTarget?.nonce}
+                    isNewArrival={msg.seq > initialMaxSeqRef.current}
+                    rowIndex={virtual.startIndex + localIdx} onMeasureRow={virtual.measureRowHeight}
+                    onRegisterRef={registerMsgRef}
+                    onJumpSeq={triggerSeqJump} onOpenPiece={onOpenPieceByName} onSelectChannel={onSelectChannel} />
+                ))}
+                {virtual.bottomSpacerHeight > 0 && (
+                  <div style={{ height: virtual.bottomSpacerHeight }} aria-hidden="true" />
+                )}
+              </>
             )}
           </div>
         </div>
@@ -424,7 +569,7 @@ export const BoardView = memo(function BoardView({
                 onClick={(e) => updateMentionFromInput(e.currentTarget.value, e.currentTarget.selectionStart)}
                 onKeyUp={(e) => { if (!NAV_KEYS.has(e.key)) updateMentionFromInput(e.currentTarget.value, e.currentTarget.selectionStart); }}
                 onKeyDown={handleComposerKeyDown}
-                onBlur={() => window.setTimeout(() => setMentionMatch(null), 120)}
+                onBlur={() => setSafeTimeout(() => setMentionMatch(null), 120)}
                 placeholder="Type @ to mention a chess piece, e.g. @scout-smr Check European SMR dates and post [done]"
                 className="flex-1 bg-desk focus:bg-paper border border-hairline focus:border-accent rounded-xl px-3.5 py-2 text-[13px] text-ink placeholder:text-ink-faint focus:outline-none transition-colors" />
               <motion.button type="submit" whileTap={COUNCIL_MOTION.tactileTap} disabled={posting}

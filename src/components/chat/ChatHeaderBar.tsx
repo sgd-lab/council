@@ -10,6 +10,7 @@ import {
   Eraser,
   Keyboard,
   MoreVertical,
+  Pin,
   Plus,
   Search,
   ShieldCheck,
@@ -46,6 +47,8 @@ export interface ChatHeaderBarProps {
   onExportReport?: () => void;
   onOpenReport: () => void;
   onCopyChatAsMarkdown: () => Promise<void>;
+  pinnedMemoryCount?: number;
+  onOpenPinnedMemory?: () => void;
 }
 
 export const ChatHeaderBar = memo(function ChatHeaderBar({
@@ -72,6 +75,8 @@ export const ChatHeaderBar = memo(function ChatHeaderBar({
   onExportReport,
   onOpenReport,
   onCopyChatAsMarkdown,
+  pinnedMemoryCount = 0,
+  onOpenPinnedMemory,
 }: ChatHeaderBarProps) {
   const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
   const [sessionSearch, setSessionSearch] = useState('');
@@ -510,14 +515,35 @@ export const ChatHeaderBar = memo(function ChatHeaderBar({
               className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-hairline bg-desk font-mono tabular-nums text-[10.5px] text-ink-secondary max-w-[230px] truncate"
             >
               {isSessionActive && (
-                <span
-                  className="w-1.5 h-1.5 rounded-full bg-accent animate-pulse shrink-0"
+                <motion.span
+                  animate={{ opacity: [1, 0.35, 1] }}
+                  transition={{ duration: 1.8, repeat: Infinity, ease: 'easeInOut' }}
+                  className="w-1.5 h-1.5 rounded-full bg-signal-active shrink-0"
                   aria-hidden="true"
                 />
               )}
               <span className="truncate">{swarmProgress.compactLabel}</span>
             </span>
           )}
+
+        {session && !isDraftNewChat && onOpenPinnedMemory && (
+          <motion.button
+            type="button"
+            whileTap={COUNCIL_MOTION.tactileTap}
+            onClick={onOpenPinnedMemory}
+            title="Open Pinned Memory drawer (preserved across compactions)"
+            aria-label={`Pinned memory (${pinnedMemoryCount} items)`}
+            data-testid="chat-pinned-memory-btn"
+            className="inline-flex items-center gap-1 px-2 h-7 rounded-lg text-ink-secondary hover:text-ink hover:bg-recessed transition-colors"
+          >
+            <Pin className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
+            {pinnedMemoryCount > 0 && (
+              <span className="font-mono tabular-nums text-[10.5px] font-medium px-1.5 py-0.5 rounded-full bg-accent-tint text-accent leading-none">
+                {pinnedMemoryCount}
+              </span>
+            )}
+          </motion.button>
+        )}
 
         <motion.button
           type="button"

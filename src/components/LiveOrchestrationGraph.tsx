@@ -18,6 +18,7 @@ import {
   type OrchestrationStepEvent,
 } from '../council/orchestrationGraph';
 import { COUNCIL_MOTION } from '../design/motion';
+import { useSafeTimeout } from '../hooks/useSafeTimeout';
 import { ChessPieceIcon } from './ChessPieceIcon';
 import { SiteLogo } from './SiteLogo';
 import { CustomSelect } from './CustomSelect';
@@ -509,6 +510,7 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
   const [isPlaying, setIsPlaying] = useState(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const { setSafeTimeout } = useSafeTimeout();
   const [runningPieceName, setRunningPieceName] = useState<string | null>(null);
   const [directiveText, setDirectiveText] = useState('');
   const [directiveBusy, setDirectiveBusy] = useState(false);
@@ -665,9 +667,9 @@ export const LiveOrchestrationGraph = memo(function LiveOrchestrationGraph({
   const handleCopyPrompt = useCallback(() => {
     if (!selectedNode?.coordinatorPrompt) return;
     void navigator.clipboard.writeText(selectedNode.coordinatorPrompt)
-      .then(() => { setCopiedPrompt(true); window.setTimeout(() => setCopiedPrompt(false), 1800); })
+      .then(() => { setCopiedPrompt(true); setSafeTimeout(() => setCopiedPrompt(false), 1800); })
       .catch(() => {});
-  }, [selectedNode?.coordinatorPrompt]);
+  }, [selectedNode?.coordinatorPrompt, setSafeTimeout]);
 
   const handleQuickRunTurn = useCallback((pieceName: string) => {
     if (!onRunPieceTurn) return;

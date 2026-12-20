@@ -9,6 +9,8 @@ import type {
 import type { ResearchSkill } from '../../council/researchSkills';
 import type { LibraryCollection, LibraryDocument } from '../../council/client';
 import type { ChatManuscriptActionPayload } from '../../council/manuscriptPatch';
+import type { CompactionResultResponse, StreamHealthInfo } from '../../council/longChatTypes';
+import type { ChatMessage } from '../../council/types';
 
 export interface ChatPaneSkillInput {
   id: string;
@@ -151,4 +153,10 @@ export interface ChatPaneProps {
   onClearQuotedExcerpt?: () => void;
   onInsertIntoManuscript?: (payload: ChatManuscriptActionPayload) => void;
   onProposeManuscriptPatch?: (payload: ChatManuscriptActionPayload) => void;
+  streamHealth?: StreamHealthInfo;
+  onResyncStream?: () => void;
+  onPrependOlderMessages?: (councilId: string, older: ChatMessage[]) => void;
+  onResumeRun?: (runId: string) => Promise<void>;
+  onCompactNow?: (opts?: { targetRatio?: number }) => Promise<CompactionResultResponse | undefined>;
+  onJumpToSeq?: (seq: number) => void;
 }

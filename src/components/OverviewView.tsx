@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState, type FormEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity, AlertTriangle, ArrowRight, ArrowUpRight, BookOpen, Brain, CheckCircle2,
@@ -14,6 +14,33 @@ import { COUNCIL_MOTION } from '../design/motion';
 import { AnimatedCounter } from './AnimatedCounter';
 import { ChessPieceIcon } from './ChessPieceIcon';
 import { LiveOrchestrationGraph } from './LiveOrchestrationGraph';
+import { useVirtualRows } from './matrix/useVirtualRows';
+
+const OverviewMeasuredRow = memo(function OverviewMeasuredRow({
+  index,
+  measureRowHeight,
+  children,
+}: {
+  index: number;
+  measureRowHeight: (index: number, height: number) => void;
+  children: React.ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const report = () => {
+      const h = el.getBoundingClientRect().height;
+      if (h > 0) measureRowHeight(index, h);
+    };
+    report();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(report);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [index, measureRowHeight]);
+  return <div ref={ref} className="border-b border-hairline">{children}</div>;
+});
 
 type ActivityKind = 'delegation' | 'thinking' | 'search' | 'read' | 'draft' | 'audit' | 'handoff_report' | 'synthesis' | 'error';
 type HandoffState = 'assigned' | 'working' | 'submitted' | 'integrated';
@@ -454,6 +481,22 @@ export const OverviewView = memo(function OverviewView({
     return [...base].reverse();
   }, [activities, agentFilter]);
 
+  const activityVirtual = useVirtualRows({
+    totalCount: filteredActivities.length,
+    estimatedRowHeight: 74,
+    overscan: 6,
+    defaultViewportHeight: 540,
+  });
+
+  useEffect(() => {
+    activityVirtual.resetMeasurements();
+  }, [session.id, agentFilter]);
+
+  const visibleActivities =
+    filteredActivities.length > 0 && activityVirtual.endIndex >= activityVirtual.startIndex
+      ? filteredActivities.slice(activityVirtual.startIndex, activityVirtual.endIndex + 1)
+      : [];
+
   const filterAgents = useMemo(() => {
     const seen = new Set<string>();
     const ordered: Array<{ id: string; label: string }> = [{ id: 'all', label: 'All' }];
@@ -668,18 +711,32 @@ export const OverviewView = memo(function OverviewView({
               </div>
             </div>
 
-            <div className="divide-y divide-hairline max-h-[540px] overflow-y-auto">
+            <div ref={activityVirtual.containerRef} onScroll={activityVirtual.onScroll} className="max-h-[540px] overflow-y-auto">
               {filteredActivities.length === 0 ? (
                 <div className="px-5 py-10 text-center text-[13px] text-ink-muted">No live activity events recorded for this filter yet.</div>
               ) : (
-                filteredActivities.map((ev) => (
-                  <ActivityRow
-                    key={ev.id} ev={ev} modelLabel={shortModelLabel(ev.model, modelMap)}
-                    isThoughtExpanded={expandedThoughts[ev.id] ?? (ev.kind === 'thinking' && ev.status === 'running')}
-                    isHandoffExpanded={Boolean(expandedHandoffs[ev.id])}
-                    onToggleThought={handleToggleThought} onToggleHandoff={handleToggleHandoff} onOpenPieceByName={onOpenPieceByName}
-                  />
-                ))
+                <>
+                  {activityVirtual.topSpacerHeight > 0 && (
+                    <div style={{ height: activityVirtual.topSpacerHeight }} aria-hidden="true" />
+                  )}
+                  {visibleActivities.map((ev, localIdx) => (
+                    <OverviewMeasuredRow
+                      key={ev.id}
+                      index={activityVirtual.startIndex + localIdx}
+                      measureRowHeight={activityVirtual.measureRowHeight}
+                    >
+                      <ActivityRow
+                        ev={ev} modelLabel={shortModelLabel(ev.model, modelMap)}
+                        isThoughtExpanded={expandedThoughts[ev.id] ?? (ev.kind === 'thinking' && ev.status === 'running')}
+                        isHandoffExpanded={Boolean(expandedHandoffs[ev.id])}
+                        onToggleThought={handleToggleThought} onToggleHandoff={handleToggleHandoff} onOpenPieceByName={onOpenPieceByName}
+                      />
+                    </OverviewMeasuredRow>
+                  ))}
+                  {activityVirtual.bottomSpacerHeight > 0 && (
+                    <div style={{ height: activityVirtual.bottomSpacerHeight }} aria-hidden="true" />
+                  )}
+                </>
               )}
             </div>
           </section>

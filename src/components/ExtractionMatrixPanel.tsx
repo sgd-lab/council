@@ -28,6 +28,7 @@ import type {
 import { buildCitationStatusMaps } from '../council/citationStatus';
 import { buildFallbackExtractionMatrix } from '../council/scholarlyExport';
 import { councilClient } from '../council/client';
+import { useSafeTimeout } from '../hooks/useSafeTimeout';
 import { downloadFromUrl } from '../council/downloadHelper';
 import { COUNCIL_MOTION } from '../design/motion';
 import type { LibraryPassageFocus } from './KnowledgeVaultView';
@@ -163,6 +164,7 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
   const [editingCell, setEditingCell] = useState<EditingCellState | null>(null);
   const [savingCell, setSavingCell] = useState(false);
   const [insertedToast, setInsertedToast] = useState(false);
+  const { setSafeTimeout } = useSafeTimeout();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [expandedCells, setExpandedCells] = useState<Record<string, boolean>>({});
   const [activeRowIndex, setActiveRowIndex] = useState(0);
@@ -763,7 +765,7 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
     const md = buildMatrixMarkdownTable(activeMatrix, filteredRows);
     onInsertTableIntoManuscript(md);
     setInsertedToast(true);
-    setTimeout(() => setInsertedToast(false), 2200);
+    setSafeTimeout(() => setInsertedToast(false), 2200);
   };
 
   const handleRunPrismaScreening = useCallback(async () => {

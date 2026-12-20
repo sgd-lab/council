@@ -1,12 +1,17 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { councilClient, type CouncilUsage } from '../../council/client';
+import type { StreamHealthInfo } from '../../council/longChatTypes';
 import {
+  applyChatTokenDelta,
   applySessionDelta,
+  type ChatTokenDeltaPacket,
   type SessionDeltaPacket,
   type SessionSnapshotPacket,
 } from '../../council/sseDelta';
 import type {
+  BoardMessage,
+  ChatMessage,
   CouncilSession,
   CouncilSummary,
   ProviderRoutingMode,
@@ -25,7 +30,12 @@ export interface SessionStreamState {
 export interface StreamReductionResult {
   nextState: SessionStreamState;
   needsResync: boolean;
+  ignoredStale?: boolean;
+  error?: string;
 }
+
+const DEGRADED_FAILURE_THRESHOLD = 2;
+const RESYNC_DEBOUNCE_MS = 250;
 
 export function resolveInitialActiveId(routeCouncilId: string | null | undefined): string {
   const trimmed = typeof routeCouncilId === 'string' ? routeCouncilId.trim() : '';
@@ -48,16 +58,92 @@ export function shouldSubscribeToSession(activeId: string, isDraftNewChat: boole
   return activeId.trim().length > 0 && !isDraftNewChat;
 }
 
-export function applySnapshotPacket(
-  packet: SessionSnapshotPacket,
+function normalizeSeq(seq: number | null | undefined): number | null {
+  return typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0 ? seq : null;
+}
+
+/**
+ * Single-writer seq reconciliation: ignores stale updates where incomingSeq < state.lastSeq
+ * and preserves existing `lastSeq` when an incoming update lacks an authoritative seq (C-23, C-25).
+ */
+export function reconcileServerSession(
+  state: SessionStreamState,
+  incomingSession: CouncilSession,
+  incomingSeq?: number | null,
 ): StreamReductionResult {
+  const authSeq = normalizeSeq(incomingSeq ?? incomingSession.streamSeq);
+  if (
+    state.session &&
+    state.session.id === incomingSession.id &&
+    authSeq !== null &&
+    state.lastSeq !== null &&
+    authSeq < state.lastSeq
+  ) {
+    return { nextState: state, needsResync: false, ignoredStale: true };
+  }
+
+  // Merge any older paginated messages/board already prepended into the client cache
+  let mergedSession = incomingSession;
+  if (state.session && state.session.id === incomingSession.id) {
+    const incomingMsgIds = new Set(incomingSession.chat.map((m) => m.id));
+    const olderMsgs = state.session.chat.filter(
+      (m) =>
+        !incomingMsgIds.has(m.id) &&
+        typeof m.seq === 'number' &&
+        incomingSession.chat.length > 0 &&
+        typeof incomingSession.chat[0].seq === 'number' &&
+        m.seq < (incomingSession.chat[0].seq ?? 0),
+    );
+    const incomingBoardSeqs = new Set(incomingSession.board.map((b) => b.seq));
+    const olderBoard = state.session.board.filter(
+      (b) =>
+        !incomingBoardSeqs.has(b.seq) &&
+        incomingSession.board.length > 0 &&
+        b.seq < incomingSession.board[0].seq,
+    );
+    if (olderMsgs.length > 0 || olderBoard.length > 0) {
+      mergedSession = {
+        ...incomingSession,
+        chat: olderMsgs.length > 0 ? [...olderMsgs, ...incomingSession.chat] : incomingSession.chat,
+        board: olderBoard.length > 0 ? [...olderBoard, ...incomingSession.board] : incomingSession.board,
+      };
+    }
+  }
+
+  const nextLastSeq =
+    authSeq !== null
+      ? state.lastSeq !== null && state.session?.id === incomingSession.id
+        ? Math.max(state.lastSeq, authSeq)
+        : authSeq
+      : state.session?.id === incomingSession.id
+        ? state.lastSeq
+        : null;
+
   return {
     nextState: {
-      session: packet.session,
-      lastSeq: packet.seq,
+      session: nextLastSeq !== null ? { ...mergedSession, streamSeq: nextLastSeq } : mergedSession,
+      lastSeq: nextLastSeq,
     },
     needsResync: false,
   };
+}
+
+export function applySnapshotPacket(
+  packet: SessionSnapshotPacket,
+  currentState?: SessionStreamState,
+): StreamReductionResult {
+  const pktSeq = normalizeSeq(packet.seq);
+  if (
+    currentState?.session &&
+    currentState.session.id === packet.councilId &&
+    currentState.lastSeq !== null &&
+    pktSeq !== null &&
+    pktSeq < currentState.lastSeq
+  ) {
+    return { nextState: currentState, needsResync: false, ignoredStale: true };
+  }
+  const baseState = currentState ?? { session: null, lastSeq: null };
+  return reconcileServerSession(baseState, packet.session, pktSeq);
 }
 
 export function applyDeltaPacket(
@@ -67,19 +153,96 @@ export function applyDeltaPacket(
   if (!state.session) {
     return { nextState: state, needsResync: true };
   }
+  const pktSeq = normalizeSeq(packet.seq);
+  if (pktSeq === null) {
+    return { nextState: state, needsResync: true, error: 'Missing or invalid delta seq.' };
+  }
+  if (state.lastSeq !== null && pktSeq <= state.lastSeq) {
+    return { nextState: state, needsResync: false, ignoredStale: true };
+  }
   if (state.lastSeq !== null && packet.prevSeq !== state.lastSeq) {
     return { nextState: state, needsResync: true };
   }
-  const updated = packet.hasChanges
-    ? applySessionDelta(state.session, packet)
-    : state.session;
-  return {
-    nextState: {
-      session: updated,
-      lastSeq: packet.seq,
-    },
-    needsResync: false,
-  };
+  try {
+    const updated = packet.hasChanges
+      ? applySessionDelta(state.session, packet)
+      : state.session;
+    return {
+      nextState: {
+        session: { ...updated, streamSeq: pktSeq },
+        lastSeq: pktSeq,
+      },
+      needsResync: false,
+    };
+  } catch (err) {
+    return {
+      nextState: state,
+      needsResync: true,
+      error: err instanceof Error ? err.message : 'Failed to apply session delta.',
+    };
+  }
+}
+
+export function applyTokenDeltaPacket(
+  state: SessionStreamState,
+  packet: ChatTokenDeltaPacket,
+): StreamReductionResult {
+  if (!state.session) {
+    return { nextState: state, needsResync: true };
+  }
+  try {
+    const result = applyChatTokenDelta(state.session, packet);
+    if (result.needsResync) {
+      return { nextState: state, needsResync: true };
+    }
+    const pktSeq = normalizeSeq(packet.seq);
+    const nextSeq =
+      pktSeq !== null && state.lastSeq !== null
+        ? Math.max(state.lastSeq, pktSeq)
+        : pktSeq ?? state.lastSeq;
+    return {
+      nextState: {
+        session: result.applied ? result.session : state.session,
+        lastSeq: nextSeq,
+      },
+      needsResync: false,
+    };
+  } catch (err) {
+    return {
+      nextState: state,
+      needsResync: true,
+      error: err instanceof Error ? err.message : 'Failed to apply chat token delta.',
+    };
+  }
+}
+
+export function mergePrependedMessages(
+  current: ChatMessage[],
+  older: ChatMessage[],
+): ChatMessage[] {
+  if (older.length === 0) return current;
+  const byId = new Map<string, ChatMessage>();
+  for (const m of older) byId.set(m.id, m);
+  for (const m of current) byId.set(m.id, m);
+  const merged = Array.from(byId.values());
+  merged.sort((a, b) => {
+    const sa = typeof a.seq === 'number' ? a.seq : Number.MAX_SAFE_INTEGER;
+    const sb = typeof b.seq === 'number' ? b.seq : Number.MAX_SAFE_INTEGER;
+    if (sa !== sb) return sa - sb;
+    return Date.parse(a.timestamp || '') - Date.parse(b.timestamp || '');
+  });
+  return merged;
+}
+
+export function mergePrependedBoard(
+  current: BoardMessage[],
+  older: BoardMessage[],
+): BoardMessage[] {
+  if (older.length === 0) return current;
+  const bySeq = new Map<number, BoardMessage>();
+  for (const b of older) bySeq.set(b.seq, b);
+  for (const b of current) bySeq.set(b.seq, b);
+  return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
 }
 
 interface UseSessionSubscriptionOptions {
@@ -97,6 +260,20 @@ interface UseSessionSubscriptionOptions {
   setLoadError: Dispatch<SetStateAction<string | null>>;
 }
 
+export interface SessionSubscriptionController {
+  applyServerUpdate: (incoming: CouncilSession, streamSeq?: number | null) => boolean;
+  applySessionPatch: (
+    councilId: string,
+    updater: (prev: CouncilSession) => CouncilSession,
+    streamSeq?: number | null,
+  ) => void;
+  prependOlderMessages: (councilId: string, older: ChatMessage[]) => void;
+  prependOlderBoard: (councilId: string, older: BoardMessage[]) => void;
+  resyncNow: () => void;
+  streamHealth: StreamHealthInfo;
+  activeCouncilIdRef: React.RefObject<string>;
+}
+
 export function useSessionSubscription({
   activeId,
   isDraftNewChat,
@@ -110,11 +287,132 @@ export function useSessionSubscription({
   setSelectedProvider,
   setSelectedResearchMode,
   setLoadError,
-}: UseSessionSubscriptionOptions) {
+}: UseSessionSubscriptionOptions): SessionSubscriptionController {
+  const activeCouncilIdRef = useRef<string>(activeId.trim());
+  const streamStateRef = useRef<SessionStreamState>({ session: null, lastSeq: null });
+  const resyncTriggerRef = useRef<(() => void) | null>(null);
+  const [streamHealth, setStreamHealth] = useState<StreamHealthInfo>({
+    status: 'idle',
+    lastSeq: null,
+    lastEventAt: null,
+    consecutiveFailures: 0,
+    lastError: null,
+  });
+
+  useEffect(() => {
+    activeCouncilIdRef.current = isDraftNewChat ? '' : activeId.trim();
+  }, [activeId, isDraftNewChat]);
+
+  const commitSession = useCallback(
+    (updated: CouncilSession, nextSeq: number | null) => {
+      setSession(updated);
+      if (updated.usageSummary) {
+        setSessionUsage(updated.usageSummary);
+      }
+      setSummaries((prev) => updateSummariesFromSession(prev, updated));
+      setStreamHealth((prev) => ({
+        ...prev,
+        lastSeq: nextSeq ?? prev.lastSeq,
+        lastEventAt: new Date().toISOString(),
+      }));
+    },
+    [setSession, setSessionUsage, setSummaries],
+  );
+
+  /**
+   * Single state owner entry point for REST responses and local session updates (C-25).
+   * Strictly ignores stale writes whose `streamSeq` precedes `streamStateRef.current.lastSeq`.
+   */
+  const applyServerUpdate = useCallback(
+    (incoming: CouncilSession, streamSeq?: number | null): boolean => {
+      const currentActive = activeCouncilIdRef.current;
+      // Allow adopting a freshly created session when caller switches activeId right before/after.
+      if (currentActive && incoming.id !== currentActive) {
+        return false;
+      }
+      if (!currentActive) {
+        activeCouncilIdRef.current = incoming.id;
+      }
+      const res = reconcileServerSession(streamStateRef.current, incoming, streamSeq);
+      if (res.ignoredStale || !res.nextState.session) {
+        return false;
+      }
+      streamStateRef.current = res.nextState;
+      commitSession(res.nextState.session, res.nextState.lastSeq);
+      return true;
+    },
+    [commitSession],
+  );
+
+  const applySessionPatch = useCallback(
+    (
+      councilId: string,
+      updater: (prev: CouncilSession) => CouncilSession,
+      streamSeq?: number | null,
+    ) => {
+      if (activeCouncilIdRef.current !== councilId) return;
+      const base = streamStateRef.current.session;
+      if (!base || base.id !== councilId) return;
+      const next = updater(base);
+      const authSeq = normalizeSeq(streamSeq);
+      const nextSeq =
+        authSeq !== null && streamStateRef.current.lastSeq !== null
+          ? Math.max(streamStateRef.current.lastSeq, authSeq)
+          : authSeq ?? streamStateRef.current.lastSeq;
+      streamStateRef.current = {
+        session: nextSeq !== null ? { ...next, streamSeq: nextSeq } : next,
+        lastSeq: nextSeq,
+      };
+      commitSession(streamStateRef.current.session!, nextSeq);
+    },
+    [commitSession],
+  );
+
+  const prependOlderMessages = useCallback(
+    (councilId: string, older: ChatMessage[]) => {
+      if (older.length === 0 || activeCouncilIdRef.current !== councilId) return;
+      const base = streamStateRef.current.session;
+      if (!base || base.id !== councilId) return;
+      const mergedChat = mergePrependedMessages(base.chat, older);
+      if (mergedChat.length === base.chat.length) return;
+      const nextSession = { ...base, chat: mergedChat };
+      streamStateRef.current = { ...streamStateRef.current, session: nextSession };
+      setSession(nextSession);
+    },
+    [setSession],
+  );
+
+  const prependOlderBoard = useCallback(
+    (councilId: string, older: BoardMessage[]) => {
+      if (older.length === 0 || activeCouncilIdRef.current !== councilId) return;
+      const base = streamStateRef.current.session;
+      if (!base || base.id !== councilId) return;
+      const mergedBoard = mergePrependedBoard(base.board, older);
+      if (mergedBoard.length === base.board.length) return;
+      const nextSession = { ...base, board: mergedBoard };
+      streamStateRef.current = { ...streamStateRef.current, session: nextSession };
+      setSession(nextSession);
+    },
+    [setSession],
+  );
+
+  const resyncNow = useCallback(() => {
+    resyncTriggerRef.current?.();
+  }, []);
+
   useEffect(() => {
     const trimmedId = activeId.trim();
     if (!shouldSubscribeToSession(trimmedId, isDraftNewChat)) {
+      resyncTriggerRef.current = null;
+      streamStateRef.current = { session: null, lastSeq: null };
       setSseStatus('idle');
+      setStreamHealth({
+        status: 'idle',
+        lastSeq: null,
+        lastEventAt: null,
+        consecutiveFailures: 0,
+        lastError: null,
+      });
       if (!trimmedId) {
         setSession(null);
         setSessionUsage(null);
@@ -122,43 +420,100 @@ export function useSessionSubscription({
       }
       return;
     }
-    let cancelled = false;
-    let streamState: SessionStreamState = { session: null, lastSeq: null };
-    let resyncInFlight = false;
 
-    const applyIncomingSession = (updated: CouncilSession) => {
+    let cancelled = false;
+    activeCouncilIdRef.current = trimmedId;
+    if (streamStateRef.current.session?.id !== trimmedId) {
+      streamStateRef.current = { session: null, lastSeq: null };
+    }
+    let resyncInFlight = false;
+    let resyncTimer: number | null = null;
+    let consecutiveFailures = 0;
+    let wasReconnecting = false;
+
+    const recordStreamHealthy = (seq: number | null) => {
       if (cancelled) return;
-      setSession(updated);
-      if (updated.usageSummary) {
-        setSessionUsage(updated.usageSummary);
+      consecutiveFailures = 0;
+      wasReconnecting = false;
+      setSseStatus('connected');
+      setStreamHealth((prev) => ({
+        status: 'connected',
+        lastSeq: seq ?? prev.lastSeq,
+        lastEventAt: new Date().toISOString(),
+        consecutiveFailures: 0,
+        lastError: null,
+      }));
+    };
+
+    const recordStreamFailure = (reason: string, shouldScheduleResync: boolean) => {
+      if (cancelled) return;
+      consecutiveFailures += 1;
+      wasReconnecting = true;
+      const degraded = consecutiveFailures >= DEGRADED_FAILURE_THRESHOLD;
+      setSseStatus('reconnecting');
+      setStreamHealth((prev) => ({
+        ...prev,
+        status: degraded ? 'degraded' : 'reconnecting',
+        consecutiveFailures,
+        lastError: reason,
+      }));
+      console.warn(`[Council SSE:${trimmedId}] ${reason} (failure #${consecutiveFailures})`);
+      if (shouldScheduleResync) {
+        scheduleResync();
       }
-      setSummaries((prev) => updateSummariesFromSession(prev, updated));
     };
 
     const resyncFromServer = () => {
-      if (cancelled || resyncInFlight) return;
+      if (cancelled || resyncInFlight || activeCouncilIdRef.current !== trimmedId) return;
       resyncInFlight = true;
       councilClient
         .getCouncil(trimmedId)
         .then((fresh) => {
-          if (!cancelled) {
-            streamState = { session: fresh, lastSeq: null };
-            applyIncomingSession(fresh);
+          if (cancelled || activeCouncilIdRef.current !== trimmedId) return;
+          // NEVER reset lastSeq = null (C-23): reconcile strictly against authoritative streamSeq
+          const freshSeq = normalizeSeq(fresh.streamSeq);
+          const result = reconcileServerSession(streamStateRef.current, fresh, freshSeq);
+          if (!result.ignoredStale && result.nextState.session) {
+            streamStateRef.current = result.nextState;
+            commitSession(result.nextState.session, result.nextState.lastSeq);
           }
+          recordStreamHealthy(result.nextState.lastSeq);
+          setLoadError(null);
         })
-        .catch(() => {})
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : 'Unable to resync session from server.';
+          recordStreamFailure(`Resync failed: ${msg}`, false);
+        })
         .finally(() => {
           resyncInFlight = false;
         });
     };
 
+    const scheduleResync = () => {
+      if (cancelled || resyncTimer !== null) return;
+      resyncTimer = window.setTimeout(() => {
+        resyncTimer = null;
+        resyncFromServer();
+      }, RESYNC_DEBOUNCE_MS);
+    };
+
+    resyncTriggerRef.current = resyncFromServer;
+
+    // Initial session fetch guarded by activeCouncilIdRef + seq (C-26)
     councilClient
       .getCouncil(trimmedId)
       .then((data) => {
-        if (!cancelled) {
-          if (streamState.lastSeq === null) {
-            streamState = { session: data, lastSeq: null };
-            setSession(data);
+        if (cancelled || activeCouncilIdRef.current !== trimmedId) return;
+        const restSeq = normalizeSeq(data.streamSeq);
+        const currentSeq = streamStateRef.current.lastSeq;
+        const isRestFresh =
+          currentSeq === null || (restSeq !== null && restSeq >= currentSeq);
+
+        if (isRestFresh) {
+          const res = reconcileServerSession(streamStateRef.current, data, restSeq);
+          if (!res.ignoredStale && res.nextState.session) {
+            streamStateRef.current = res.nextState;
+            commitSession(res.nextState.session, res.nextState.lastSeq);
           }
           setSessionUsage(data.usageSummary ?? null);
           setSelectedModel(data.defaultModel || 'gemini-4-hydrogen');
@@ -167,83 +522,175 @@ export function useSessionSubscription({
           if (data.researchMode) {
             setSelectedResearchMode(data.researchMode);
           }
-          setTabs((prev) =>
-            prev.map((t) =>
-              t.kind === 'session' && t.councilId === data.id && t.title !== data.title
-                ? { ...t, title: data.title }
-                : t,
-            ),
-          );
-          setLoadError(null);
         }
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.kind === 'session' && t.councilId === data.id && t.title !== data.title
+              ? { ...t, title: data.title }
+              : t,
+          ),
+        );
+        setLoadError(null);
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!cancelled && activeCouncilIdRef.current === trimmedId) {
           setLoadError(err instanceof Error ? err.message : 'Unable to load workspace.');
         }
       });
 
+    // Guard getUsage() against stale overwrite when SSE already pushed newer usage (C-26)
+    const usageFetchStartSeq = streamStateRef.current.lastSeq;
     councilClient
       .getUsage(trimmedId)
       .then((u) => {
-        if (!cancelled) setSessionUsage(u);
+        if (cancelled || activeCouncilIdRef.current !== trimmedId) return;
+        const currentSeq = streamStateRef.current.lastSeq;
+        const sseAdvancedPastFetch =
+          usageFetchStartSeq !== null && currentSeq !== null && currentSeq > usageFetchStartSeq;
+        if (sseAdvancedPastFetch && streamStateRef.current.session?.usageSummary) {
+          return;
+        }
+        setSessionUsage(u);
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!cancelled && activeCouncilIdRef.current === trimmedId) {
+          console.warn(`[Council Usage:${trimmedId}] Failed to fetch usage:`, err);
+        }
+      });
 
     const streamUrl = `/api/councils/${encodeURIComponent(trimmedId)}/stream`;
     const es = new EventSource(streamUrl);
 
     const handleSnapshot = (evt: Event) => {
+      if (cancelled || activeCouncilIdRef.current !== trimmedId) return;
       try {
         const packet = JSON.parse((evt as MessageEvent).data) as SessionSnapshotPacket;
-        if (!cancelled) setSseStatus('connected');
-        const result = applySnapshotPacket(packet);
-        streamState = result.nextState;
-        if (result.nextState.session) {
-          applyIncomingSession(result.nextState.session);
+        const result = applySnapshotPacket(packet, streamStateRef.current);
+        if (!result.ignoredStale && result.nextState.session) {
+          streamStateRef.current = result.nextState;
+          commitSession(result.nextState.session, result.nextState.lastSeq);
         }
-      } catch {}
+        recordStreamHealthy(result.nextState.lastSeq);
+      } catch (err) {
+        recordStreamFailure(
+          `Corrupt session_snapshot frame: ${err instanceof Error ? err.message : 'parse error'}`,
+          true,
+        );
+      }
     };
 
     const handleDelta = (evt: Event) => {
+      if (cancelled || activeCouncilIdRef.current !== trimmedId) return;
       try {
         const packet = JSON.parse((evt as MessageEvent).data) as SessionDeltaPacket;
-        if (!cancelled) setSseStatus('connected');
-        const result = applyDeltaPacket(streamState, packet);
+        const result = applyDeltaPacket(streamStateRef.current, packet);
         if (result.needsResync) {
-          resyncFromServer();
+          if (result.error) {
+            recordStreamFailure(`Delta integrity error: ${result.error}`, true);
+          } else {
+            scheduleResync();
+          }
           return;
         }
-        streamState = result.nextState;
-        if (result.nextState.session) {
-          applyIncomingSession(result.nextState.session);
+        if (!result.ignoredStale && result.nextState.session) {
+          streamStateRef.current = result.nextState;
+          commitSession(result.nextState.session, result.nextState.lastSeq);
         }
-      } catch {}
+        recordStreamHealthy(result.nextState.lastSeq);
+      } catch (err) {
+        recordStreamFailure(
+          `Corrupt session_delta frame: ${err instanceof Error ? err.message : 'parse error'}`,
+          true,
+        );
+      }
+    };
+
+    const handleTokenDelta = (evt: Event) => {
+      if (cancelled || activeCouncilIdRef.current !== trimmedId) return;
+      try {
+        const packet = JSON.parse((evt as MessageEvent).data) as ChatTokenDeltaPacket;
+        const result = applyTokenDeltaPacket(streamStateRef.current, packet);
+        if (result.needsResync) {
+          if (result.error) {
+            recordStreamFailure(`Token delta error: ${result.error}`, true);
+          } else {
+            scheduleResync();
+          }
+          return;
+        }
+        if (result.nextState.session && result.nextState.session !== streamStateRef.current.session) {
+          streamStateRef.current = result.nextState;
+          setSession(result.nextState.session);
+          setStreamHealth((prev) => ({
+            ...prev,
+            status: 'connected',
+            lastSeq: result.nextState.lastSeq ?? prev.lastSeq,
+            lastEventAt: new Date().toISOString(),
+            consecutiveFailures: 0,
+            lastError: null,
+          }));
+        }
+      } catch (err) {
+        recordStreamFailure(
+          `Corrupt chat_token_delta frame: ${err instanceof Error ? err.message : 'parse error'}`,
+          true,
+        );
+      }
     };
 
     const handleLegacyState = (evt: Event) => {
+      if (cancelled || activeCouncilIdRef.current !== trimmedId) return;
       try {
         const parsed = JSON.parse((evt as MessageEvent).data) as CouncilSession;
-        if (!cancelled) setSseStatus('connected');
-        streamState = { session: parsed, lastSeq: null };
-        applyIncomingSession(parsed);
-      } catch {}
+        const result = reconcileServerSession(streamStateRef.current, parsed, parsed.streamSeq);
+        if (!result.ignoredStale && result.nextState.session) {
+          streamStateRef.current = result.nextState;
+          commitSession(result.nextState.session, result.nextState.lastSeq);
+        }
+        recordStreamHealthy(result.nextState.lastSeq);
+      } catch (err) {
+        recordStreamFailure(
+          `Corrupt legacy state frame: ${err instanceof Error ? err.message : 'parse error'}`,
+          true,
+        );
+      }
     };
 
     es.onopen = () => {
-      if (!cancelled) setSseStatus('connected');
+      if (cancelled || activeCouncilIdRef.current !== trimmedId) return;
+      const shouldCatchUp = wasReconnecting;
+      setSseStatus('connected');
+      setStreamHealth((prev) => ({
+        ...prev,
+        status: 'connected',
+        lastEventAt: new Date().toISOString(),
+      }));
+      // C-32: always resync missed state after a reconnect
+      if (shouldCatchUp) {
+        wasReconnecting = false;
+        resyncFromServer();
+      }
     };
+
     es.onerror = () => {
-      if (!cancelled) setSseStatus('reconnecting');
+      recordStreamFailure('Live SSE connection interrupted', false);
     };
+
     es.addEventListener('session_snapshot', handleSnapshot);
     es.addEventListener('session_delta', handleDelta);
+    es.addEventListener('chat_token_delta', handleTokenDelta);
     es.addEventListener('state', handleLegacyState);
 
     return () => {
       cancelled = true;
+      resyncTriggerRef.current = null;
+      if (resyncTimer !== null) {
+        window.clearTimeout(resyncTimer);
+        resyncTimer = null;
+      }
       es.removeEventListener('session_snapshot', handleSnapshot);
       es.removeEventListener('session_delta', handleDelta);
+      es.removeEventListener('chat_token_delta', handleTokenDelta);
       es.removeEventListener('state', handleLegacyState);
       es.onopen = null;
       es.onerror = null;
@@ -252,9 +699,9 @@ export function useSessionSubscription({
   }, [
     activeId,
     isDraftNewChat,
+    commitSession,
     setSession,
     setSessionUsage,
-    setSummaries,
     setTabs,
     setSseStatus,
     setSelectedModel,
@@ -263,4 +710,14 @@ export function useSessionSubscription({
     setSelectedResearchMode,
     setLoadError,
   ]);
+
+  return {
+    applyServerUpdate,
+    applySessionPatch,
+    prependOlderMessages,
+    prependOlderBoard,
+    resyncNow,
+    streamHealth,
+    activeCouncilIdRef,
+  };
 }

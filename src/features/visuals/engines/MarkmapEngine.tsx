@@ -8,6 +8,7 @@ import { ChevronsDownUp, ChevronsUpDown, FileCode2, Maximize2 } from 'lucide-rea
 import type { MarkmapVisualSpec } from '../schemas';
 import type { VisualEngineProps } from '../registry';
 import { useVisualTheme } from '../visualTheme';
+import { useSafeTimeout } from '../../../hooks/useSafeTimeout';
 
 interface MarkmapTreeNode {
   content: string;
@@ -53,6 +54,7 @@ function setFoldRecursive(node: MarkmapTreeNode, depth: number, maxOpenDepth: nu
 export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const mmRef = useRef<Markmap | null>(null);
+  const { setSafeTimeout } = useSafeTimeout();
   const [selectedNote, setSelectedNote] = useState<{ heading: string; note: string } | null>(null);
   const visualTheme = useVisualTheme();
   const branchPalette = visualTheme.series;
@@ -142,9 +144,9 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
       hydrateKatexRecursive(root as MarkmapTreeNode);
       setFoldRecursive(root as MarkmapTreeNode, 0, level);
       void mm.setData(root);
-      window.setTimeout(() => void mm.fit(), 80);
+      setSafeTimeout(() => void mm.fit(), 80);
     },
-    [transformer, spec.markdown],
+    [transformer, spec.markdown, setSafeTimeout],
   );
 
   const handleExportSvg = useCallback(() => {

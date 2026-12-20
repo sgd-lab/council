@@ -322,6 +322,28 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
   const [qaAsking, setQaAsking] = useState(false);
   const [qaError, setQaError] = useState<string | null>(null);
 
+  // C-29 / A-06: hydrate persisted vault Q&A history (max 25) when switching council session
+  useEffect(() => {
+    if (!councilId) {
+      setQaMessages([]);
+      return;
+    }
+    let cancelled = false;
+    councilClient
+      .getVault(councilId)
+      .then((vault) => {
+        if (!cancelled && Array.isArray(vault.recentQueries)) {
+          setQaMessages(vault.recentQueries.slice(-25));
+        }
+      })
+      .catch(() => {
+        // Keep current messages quietly if vault endpoint is unavailable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [councilId]);
+
   const hasLoadedOnceRef = useRef(false);
   const refs = useRef({ onLibraryChanged, onNotice, scopedDocIds, onScopedDocIdsChange, renamingColName, docCount: 0, onClearFocusCitation });
   refs.current = { onLibraryChanged, onNotice, scopedDocIds, onScopedDocIdsChange, renamingColName, docCount: documents.length, onClearFocusCitation };
@@ -571,7 +593,7 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
       const res = await councilClient.askLibrary({
         question: q, scopedDocIds: scopedDocIds.length > 0 ? scopedDocIds : undefined, councilId: councilId ?? undefined, topK: 8,
       });
-      setQaMessages((prev) => [...prev, res.message]);
+      setQaMessages((prev) => [...prev, res.message].slice(-25));
       setQaInput('');
     } catch (err) { setQaError(err instanceof Error ? err.message : 'Library Q&A failed.'); }
     finally { setQaAsking(false); }

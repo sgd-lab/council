@@ -141,27 +141,210 @@ export interface CouncilUsage extends Omit<Partial<SessionUsageSummary>, 'byAgen
   byAgent?: Record<string, { tokens?: number; totalTokens?: number; costUsd: number; calls?: number }>;
 }
 
+import type {
+  ChatArtifactItem,
+  ChatBranchItem,
+  CompactionExpandedMessages,
+  CompactionResultResponse,
+  CompactionSummaryItem,
+  ContextBudgetResponse,
+  PaginatedBoardMessages,
+  PaginatedChatMessages,
+  PinnedMemoryItem,
+  PinnedMemoryKind,
+  RecallResponse,
+  RunCheckpointItem,
+  RunCheckpointStatus,
+} from './longChatTypes';
+
+export interface RequestOptions {
+  timeoutMs?: number;
+  retries?: number;
+  signal?: AbortSignal;
+}
+
+const DEFAULT_GET_TIMEOUT_MS = 30_000;
+const DEFAULT_MUTATE_TIMEOUT_MS = 60_000;
+const RETRYABLE_HTTP_STATUSES = new Set([502, 503, 504]);
+
+export function parseStreamSeqHeader(headers: Headers | null | undefined): number | null {
+  if (!headers) return null;
+  const raw = headers.get('X-Council-Stream-Seq') ?? headers.get('x-council-stream-seq');
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function attachStreamSeqIfPresent<T>(data: T, headerSeq: number | null): T {
+  if (headerSeq === null || !data || typeof data !== 'object' || Array.isArray(data)) {
+    return data;
+  }
+  const rec = data as Record<string, unknown>;
+  const existing = rec.streamSeq;
+  if (typeof existing !== 'number' || !Number.isSafeInteger(existing) || existing < headerSeq) {
+    return { ...rec, streamSeq: headerSeq } as T;
+  }
+  return data;
+}
+
+function createAbortWithTimeout(
+  timeoutMs: number,
+  callerSignal?: AbortSignal | null,
+): { signal: AbortSignal; cleanup: () => void; didTimeout: () => boolean } {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+
+  const onCallerAbort = () => {
+    controller.abort(callerSignal?.reason);
+  };
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      onCallerAbort();
+    } else {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (callerSignal) {
+        callerSignal.removeEventListener('abort', onCallerAbort);
+      }
+    },
+  };
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error('Request aborted'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error('Request aborted'));
+    };
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+async function parseStrictJsonResponse(res: Response, path: string): Promise<unknown> {
+  const rawText = await res.text();
+  if (!rawText.trim()) {
+    if (!res.ok) return {};
+    throw new Error(`Empty response body from ${path} (${res.status})`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (err) {
+    if (!res.ok) {
+      throw new Error(`Request failed (${res.status}): ${rawText.slice(0, 180)}`);
+    }
+    throw new Error(
+      `Malformed JSON response from ${path}: ${err instanceof Error ? err.message : 'parse error'}`,
+    );
+  }
+  if (res.ok && (parsed === null || typeof parsed !== 'object')) {
+    throw new Error(`Invalid JSON envelope from ${path}: expected object or array.`);
+  }
+  return parsed;
+}
+
 export interface CouncilClientConfig {
   baseUrl?: string;
+  defaultGetTimeoutMs?: number;
+  defaultMutateTimeoutMs?: number;
+  fetchImpl?: typeof fetch;
 }
 
 export class CouncilClient {
   private base: string;
+  private defaultGetTimeoutMs: number;
+  private defaultMutateTimeoutMs: number;
+  private fetchImpl: typeof fetch;
 
   constructor(config: CouncilClientConfig = {}) {
     this.base = config.baseUrl ?? '';
+    this.defaultGetTimeoutMs = config.defaultGetTimeoutMs ?? DEFAULT_GET_TIMEOUT_MS;
+    this.defaultMutateTimeoutMs = config.defaultMutateTimeoutMs ?? DEFAULT_MUTATE_TIMEOUT_MS;
+    this.fetchImpl = config.fetchImpl ?? ((input, init) => fetch(input, init));
   }
 
-  private async request<T>(path: string, init?: RequestInit): Promise<T> {
-    const res = await fetch(`${this.base}${path}`, {
-      headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
-      ...init,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+  private async request<T>(
+    path: string,
+    init?: RequestInit & { timeoutMs?: number; retries?: number },
+  ): Promise<T> {
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const isIdempotentGet = method === 'GET' || method === 'HEAD';
+    const timeoutMs =
+      init?.timeoutMs ?? (isIdempotentGet ? this.defaultGetTimeoutMs : this.defaultMutateTimeoutMs);
+    const maxRetries = isIdempotentGet ? Math.max(0, Math.min(3, init?.retries ?? 2)) : 0;
+
+    const { timeoutMs: _t, retries: _r, signal: callerSignal, headers, ...restInit } = init ?? {};
+    let attempt = 0;
+
+    while (true) {
+      const guard = createAbortWithTimeout(timeoutMs, callerSignal);
+      try {
+        const res = await this.fetchImpl(`${this.base}${path}`, {
+          ...restInit,
+          method,
+          headers: { 'Content-Type': 'application/json', ...(headers ?? {}) },
+          signal: guard.signal,
+        });
+
+        if (!res.ok && isIdempotentGet && RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < maxRetries) {
+          guard.cleanup();
+          attempt += 1;
+          const backoffMs = Math.min(2000, 250 * Math.pow(2, attempt - 1)) + Math.floor(Math.random() * 120);
+          await sleepWithAbort(backoffMs, callerSignal);
+          continue;
+        }
+
+        const headerSeq = parseStreamSeqHeader(res.headers);
+        const parsed = await parseStrictJsonResponse(res, path);
+        if (!res.ok) {
+          const msg =
+            parsed && typeof parsed === 'object' && typeof (parsed as { error?: unknown }).error === 'string'
+              ? (parsed as { error: string }).error
+              : `Request failed (${res.status})`;
+          throw new Error(msg);
+        }
+        return attachStreamSeqIfPresent(parsed as T, headerSeq);
+      } catch (err) {
+        const isAbort = callerSignal?.aborted || (err instanceof Error && err.name === 'AbortError');
+        if (guard.didTimeout()) {
+          throw new Error(`Request to ${path} timed out after ${Math.round(timeoutMs / 1000)}s.`);
+        }
+        const canRetryNetwork = isIdempotentGet && !isAbort && attempt < maxRetries && err instanceof TypeError;
+        if (canRetryNetwork) {
+          guard.cleanup();
+          attempt += 1;
+          const backoffMs = Math.min(2000, 250 * Math.pow(2, attempt - 1)) + Math.floor(Math.random() * 120);
+          await sleepWithAbort(backoffMs, callerSignal);
+          continue;
+        }
+        throw err;
+      } finally {
+        guard.cleanup();
+      }
     }
-    return data as T;
   }
 
   listCouncils(): Promise<{ councils: CouncilSummary[] }> {
@@ -247,18 +430,36 @@ export class CouncilClient {
 
   async uploadLibraryFiles(
     files: File[],
-    opts?: { councilId?: string; collectionId?: string },
+    opts?: { councilId?: string; collectionId?: string; timeoutMs?: number },
   ): Promise<LibraryImportResult> {
     const form = new FormData();
     if (opts?.councilId) form.append('councilId', opts.councilId);
     if (opts?.collectionId) form.append('collectionId', opts.collectionId);
     for (const file of files) form.append('files', file);
-    const res = await fetch(`${this.base}/api/library/upload`, { method: 'POST', body: form });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error((data as { error?: string }).error || `Upload failed (${res.status})`);
+    const guard = createAbortWithTimeout(opts?.timeoutMs ?? this.defaultMutateTimeoutMs);
+    try {
+      const res = await this.fetchImpl(`${this.base}/api/library/upload`, {
+        method: 'POST',
+        body: form,
+        signal: guard.signal,
+      });
+      const parsed = await parseStrictJsonResponse(res, '/api/library/upload');
+      if (!res.ok) {
+        const msg =
+          parsed && typeof parsed === 'object' && typeof (parsed as { error?: unknown }).error === 'string'
+            ? (parsed as { error: string }).error
+            : `Upload failed (${res.status})`;
+        throw new Error(msg);
+      }
+      return parsed as LibraryImportResult;
+    } catch (err) {
+      if (guard.didTimeout()) {
+        throw new Error('Library upload timed out. Try smaller files or fewer files per batch.');
+      }
+      throw err;
+    } finally {
+      guard.cleanup();
     }
-    return data as LibraryImportResult;
   }
 
   updateLibraryDocument(
@@ -638,7 +839,7 @@ export class CouncilClient {
   saveReport(
     councilId: string,
     body: { markdown: string; title?: string },
-  ): Promise<{ report: FinalReportDocument; title: string }> {
+  ): Promise<{ report: FinalReportDocument; title: string; streamSeq?: number }> {
     return this.request(`/api/councils/${encodeURIComponent(councilId)}/report`, {
       method: 'PUT',
       body: JSON.stringify(body),
@@ -648,7 +849,7 @@ export class CouncilClient {
   updateModelSettings(
     councilId: string,
     body: { model: string; thinkingLevel: ThinkingLevelOption },
-  ): Promise<{ defaultModel: string; defaultThinkingLevel: ThinkingLevelOption }> {
+  ): Promise<{ defaultModel: string; defaultThinkingLevel: ThinkingLevelOption; streamSeq?: number }> {
     return this.request(`/api/councils/${encodeURIComponent(councilId)}/settings`, {
       method: 'PUT',
       body: JSON.stringify(body),
@@ -949,6 +1150,7 @@ export class CouncilClient {
   async uploadVaultFiles(
     councilId: string,
     files: File[],
+    opts?: { timeoutMs?: number },
   ): Promise<{
     documents: import('./ragCore').VaultDocumentDetail[];
     errors: Array<{ filename: string; error: string }>;
@@ -958,22 +1160,35 @@ export class CouncilClient {
     for (const file of files) {
       form.append('files', file);
     }
-    const res = await fetch(
-      `${this.base}/api/councils/${encodeURIComponent(councilId)}/vault/upload`,
-      {
+    const path = `/api/councils/${encodeURIComponent(councilId)}/vault/upload`;
+    const guard = createAbortWithTimeout(opts?.timeoutMs ?? this.defaultMutateTimeoutMs);
+    try {
+      const res = await this.fetchImpl(`${this.base}${path}`, {
         method: 'POST',
         body: form,
-      },
-    );
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error((data as { error?: string }).error || `Upload failed (${res.status})`);
+        signal: guard.signal,
+      });
+      const parsed = await parseStrictJsonResponse(res, path);
+      if (!res.ok) {
+        const msg =
+          parsed && typeof parsed === 'object' && typeof (parsed as { error?: unknown }).error === 'string'
+            ? (parsed as { error: string }).error
+            : `Upload failed (${res.status})`;
+        throw new Error(msg);
+      }
+      return parsed as {
+        documents: import('./ragCore').VaultDocumentDetail[];
+        errors: Array<{ filename: string; error: string }>;
+        vault: import('./ragCore').VaultWorkspaceState;
+      };
+    } catch (err) {
+      if (guard.didTimeout()) {
+        throw new Error('Vault upload timed out. Try smaller files or fewer files per batch.');
+      }
+      throw err;
+    } finally {
+      guard.cleanup();
     }
-    return data as {
-      documents: import('./ragCore').VaultDocumentDetail[];
-      errors: Array<{ filename: string; error: string }>;
-      vault: import('./ragCore').VaultWorkspaceState;
-    };
   }
 
   pasteVaultDocument(
@@ -1068,33 +1283,233 @@ export class CouncilClient {
     );
   }
 
-  subscribeStream(
+  // ── Phase 1–3 Long-Chat Pagination, Artifacts, Memory, Compaction & Resume ──
+
+  getMessagesPage(
     councilId: string,
-    onState: (session: CouncilSession) => void,
-    onError?: () => void,
-    onOpen?: () => void,
-  ): () => void {
-    const es = new EventSource(`${this.base}/api/councils/${encodeURIComponent(councilId)}/stream?legacy=1`);
-    const handleState = (evt: Event) => {
-      try {
-        const parsed = JSON.parse((evt as MessageEvent).data) as CouncilSession;
-        onOpen?.();
-        onState(parsed);
-      } catch {}
-    };
-    es.onopen = () => {
-      onOpen?.();
-    };
-    es.addEventListener('state', handleState);
-    es.onerror = () => {
-      onError?.();
-    };
-    return () => {
-      es.removeEventListener('state', handleState);
-      es.onopen = null;
-      es.onerror = null;
-      es.close();
-    };
+    opts?: { limit?: number; beforeSeq?: number; branchId?: string },
+  ): Promise<PaginatedChatMessages> {
+    const params = new URLSearchParams();
+    if (opts?.limit !== undefined) params.set('limit', String(opts.limit));
+    if (opts?.beforeSeq !== undefined) params.set('beforeSeq', String(opts.beforeSeq));
+    if (opts?.branchId) params.set('branchId', opts.branchId);
+    const qs = params.toString();
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/messages${qs ? `?${qs}` : ''}`,
+    );
+  }
+
+  getBoardPage(
+    councilId: string,
+    opts?: { limit?: number; beforeSeq?: number; channel?: string },
+  ): Promise<PaginatedBoardMessages> {
+    const params = new URLSearchParams();
+    if (opts?.limit !== undefined) params.set('limit', String(opts.limit));
+    if (opts?.beforeSeq !== undefined) params.set('beforeSeq', String(opts.beforeSeq));
+    if (opts?.channel && opts.channel !== '*') params.set('channel', opts.channel);
+    const qs = params.toString();
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/board${qs ? `?${qs}` : ''}`,
+    );
+  }
+
+  listArtifacts(councilId: string, limit = 100): Promise<{ artifacts: ChatArtifactItem[] }> {
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/artifacts?limit=${encodeURIComponent(String(limit))}`,
+    );
+  }
+
+  getArtifact(
+    councilId: string,
+    artifactId: string,
+    opts?: { includeContent?: boolean; offsetChars?: number; limitChars?: number },
+  ): Promise<{ artifact: ChatArtifactItem }> {
+    const params = new URLSearchParams();
+    if (opts?.includeContent === false) params.set('includeContent', 'false');
+    if (opts?.offsetChars !== undefined) params.set('offsetChars', String(opts.offsetChars));
+    if (opts?.limitChars !== undefined) params.set('limitChars', String(opts.limitChars));
+    const qs = params.toString();
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/artifacts/${encodeURIComponent(artifactId)}${qs ? `?${qs}` : ''}`,
+    );
+  }
+
+  listPinnedMemory(
+    councilId: string,
+    activeOnly = false,
+  ): Promise<{ items: PinnedMemoryItem[]; totalTokens: number }> {
+    const qs = activeOnly ? '?activeOnly=true' : '';
+    return this.request(`/api/councils/${encodeURIComponent(councilId)}/pinned-memory${qs}`);
+  }
+
+  createPinnedMemory(
+    councilId: string,
+    body: {
+      kind: PinnedMemoryKind;
+      title: string;
+      content: string;
+      priority?: number;
+      pinnedBy?: string;
+      sourceSeqStart?: number | null;
+      sourceSeqEnd?: number | null;
+      sourceMessageId?: string | null;
+      active?: boolean;
+    },
+  ): Promise<{ item: PinnedMemoryItem; streamSeq?: number }> {
+    return this.request(`/api/councils/${encodeURIComponent(councilId)}/pinned-memory`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  updatePinnedMemory(
+    councilId: string,
+    itemId: string,
+    patch: {
+      kind?: PinnedMemoryKind;
+      title?: string;
+      content?: string;
+      priority?: number;
+      active?: boolean;
+    },
+  ): Promise<{ item: PinnedMemoryItem; streamSeq?: number }> {
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/pinned-memory/${encodeURIComponent(itemId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+  }
+
+  deletePinnedMemory(
+    councilId: string,
+    itemId: string,
+  ): Promise<{ ok: boolean; id: string; streamSeq?: number }> {
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/pinned-memory/${encodeURIComponent(itemId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  listCompactions(
+    councilId: string,
+    opts?: { branchId?: string; scope?: 'chat' | 'board'; includeSuperseded?: boolean },
+  ): Promise<{ summaries: CompactionSummaryItem[] }> {
+    const params = new URLSearchParams();
+    if (opts?.branchId) params.set('branchId', opts.branchId);
+    if (opts?.scope) params.set('scope', opts.scope);
+    if (opts?.includeSuperseded) params.set('includeSuperseded', 'true');
+    const qs = params.toString();
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/compactions${qs ? `?${qs}` : ''}`,
+    );
+  }
+
+  getCompactionMessages(
+    councilId: string,
+    summaryId: string,
+  ): Promise<CompactionExpandedMessages> {
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/compactions/${encodeURIComponent(summaryId)}/messages`,
+    );
+  }
+
+  compactSession(
+    councilId: string,
+    body?: {
+      model?: string;
+      branchId?: string;
+      scope?: 'chat' | 'board';
+      targetRatio?: number;
+      minVerbatimTailTurns?: number;
+      summarizerModel?: string;
+      force?: boolean;
+    },
+  ): Promise<CompactionResultResponse> {
+    return this.request(`/api/councils/${encodeURIComponent(councilId)}/compact`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? { force: true }),
+      timeoutMs: 120_000,
+    });
+  }
+
+  getContextBudget(
+    councilId: string,
+    opts?: { model?: string; branchId?: string; requestedMaxOutputTokens?: number },
+  ): Promise<ContextBudgetResponse> {
+    const params = new URLSearchParams();
+    if (opts?.model) params.set('model', opts.model);
+    if (opts?.branchId) params.set('branchId', opts.branchId);
+    if (opts?.requestedMaxOutputTokens !== undefined) {
+      params.set('requestedMaxOutputTokens', String(opts.requestedMaxOutputTokens));
+    }
+    const qs = params.toString();
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/context-budget${qs ? `?${qs}` : ''}`,
+    );
+  }
+
+  updateContextBudgetRatio(
+    councilId: string,
+    tokenBudgetRatio: number,
+  ): Promise<{ ok: boolean; tokenBudgetRatio: number; summarizerModel: string | null; streamSeq?: number }> {
+    return this.request(`/api/councils/${encodeURIComponent(councilId)}/context-budget`, {
+      method: 'PATCH',
+      body: JSON.stringify({ tokenBudgetRatio }),
+    });
+  }
+
+  listBranches(councilId: string): Promise<{ branches: ChatBranchItem[] }> {
+    return this.request(`/api/councils/${encodeURIComponent(councilId)}/branches`);
+  }
+
+  listCheckpoints(
+    councilId: string,
+    opts?: { status?: RunCheckpointStatus; limit?: number },
+  ): Promise<{ checkpoints: RunCheckpointItem[] }> {
+    const params = new URLSearchParams();
+    if (opts?.status) params.set('status', opts.status);
+    if (opts?.limit !== undefined) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/checkpoints${qs ? `?${qs}` : ''}`,
+    );
+  }
+
+  resumeRun(
+    councilId: string,
+    runId: string,
+  ): Promise<{ ok: boolean; runId: string; streamSeq: number; session: CouncilSession }> {
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/runs/${encodeURIComponent(runId)}/resume`,
+      { method: 'POST', timeoutMs: 90_000 },
+    );
+  }
+
+  recallChat(
+    councilId: string,
+    opts: {
+      q?: string;
+      scope?: 'all' | 'chat' | 'board' | 'artifacts' | 'summaries' | 'ledger';
+      limit?: number;
+      branchId?: string;
+      artifactId?: string;
+      offsetChars?: number;
+      limitChars?: number;
+    },
+  ): Promise<RecallResponse> {
+    const params = new URLSearchParams();
+    if (opts.q) params.set('q', opts.q);
+    if (opts.scope) params.set('scope', opts.scope);
+    if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+    if (opts.branchId) params.set('branchId', opts.branchId);
+    if (opts.artifactId) params.set('artifactId', opts.artifactId);
+    if (opts.offsetChars !== undefined) params.set('offsetChars', String(opts.offsetChars));
+    if (opts.limitChars !== undefined) params.set('limitChars', String(opts.limitChars));
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/recall?${params.toString()}`,
+    );
   }
 }
 

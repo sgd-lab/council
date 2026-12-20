@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { COUNCIL_THEMES, type CouncilTheme } from '../design/theme';
 import { COUNCIL_MOTION } from '../design/motion';
+import type { StreamHealthInfo } from '../council/longChatTypes';
 
 export type WorkspaceTabKind = 'home' | 'session' | 'library' | 'pdf' | 'settings';
 
@@ -63,6 +64,8 @@ export interface WorkspaceTabBarProps {
   onChangeStudioPanelMode: (mode: StudioPanelMode) => void;
   // Status & theme
   sseStatus: 'connected' | 'reconnecting' | 'idle';
+  streamHealth?: StreamHealthInfo;
+  onResyncStream?: () => void;
   theme: CouncilTheme;
   onChangeTheme: (theme: CouncilTheme) => void;
 }
@@ -109,6 +112,8 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
   studioPanelMode,
   onChangeStudioPanelMode,
   sseStatus,
+  streamHealth,
+  onResyncStream,
   theme,
   onChangeTheme,
 }: WorkspaceTabBarProps) {
@@ -456,20 +461,32 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
           </div>
         )}
 
-        {/* Subtle SSE Health Indicator */}
-        {sseStatus === 'reconnecting' ? (
-          <span
+        {/* Subtle SSE Health Indicator (A-10) */}
+        {sseStatus === 'reconnecting' || streamHealth?.status === 'degraded' ? (
+          <button
+            type="button"
+            onClick={() => onResyncStream?.()}
             data-testid="sse-reconnecting-pill"
-            title="Live stream disconnected — attempting to reconnect"
-            className="inline-flex items-center gap-1 px-2 h-6 rounded-md bg-warn-tint border border-warn-border text-[10.5px] font-mono text-signal-warn"
+            title={`${streamHealth?.status === 'degraded' ? 'Stream degraded' : 'Live stream reconnecting'}${streamHealth?.lastSeq !== null && streamHealth?.lastSeq !== undefined ? ` · seq #${streamHealth.lastSeq}` : ''}${streamHealth?.lastEventAt ? ` · ${streamHealth.lastEventAt.slice(11, 19)} UTC` : ''} — click to resync`}
+            className={`inline-flex items-center gap-1 px-2 h-6 rounded-md border text-[10.5px] font-mono transition-colors ${
+              streamHealth?.status === 'degraded'
+                ? 'bg-error-tint border-error-border text-signal-error hover:opacity-90'
+                : 'bg-warn-tint border-warn-border text-signal-warn hover:opacity-90'
+            }`}
           >
             <WifiOff className="w-3 h-3" aria-hidden="true" />
-            <span className="hidden sm:inline">Reconnecting</span>
-          </span>
+            <span className="hidden sm:inline">
+              {streamHealth?.status === 'degraded' ? 'Degraded · Resync' : 'Reconnecting'}
+            </span>
+          </button>
         ) : (
           <span
             data-testid="sse-health-dot"
-            title={sseStatus === 'connected' ? 'Live council stream connected' : 'Stream idle'}
+            title={
+              sseStatus === 'connected'
+                ? `Live council stream connected${streamHealth?.lastSeq !== null && streamHealth?.lastSeq !== undefined ? ` · seq #${streamHealth.lastSeq}` : ''}${streamHealth?.lastEventAt ? ` · ${streamHealth.lastEventAt.slice(11, 19)} UTC` : ''}`
+                : 'Stream idle'
+            }
             className="inline-flex items-center justify-center w-5 h-5"
           >
             <span

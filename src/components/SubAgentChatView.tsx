@@ -10,6 +10,8 @@ import { COUNCIL_MOTION } from '../design/motion';
 import { ChessPieceIcon } from './ChessPieceIcon';
 import { CustomSelect, type SelectOption } from './CustomSelect';
 import { SiteLogo } from './SiteLogo';
+import { useVirtualRows } from './matrix/useVirtualRows';
+import { dedupeAndSortSubAgentTimeline } from './chat/longChatHelpers';
 
 interface SubAgentChatViewProps {
   member: CouncilMember;
@@ -23,6 +25,32 @@ interface SubAgentChatViewProps {
   onRunTurn?: (name: string) => Promise<void>;
   onSendDirectMessage?: (agentName: string, text: string) => Promise<void>;
 }
+
+const SubAgentMeasuredRow = memo(function SubAgentMeasuredRow({
+  index,
+  measureRowHeight,
+  children,
+}: {
+  index: number;
+  measureRowHeight: (index: number, height: number) => void;
+  children: React.ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const report = () => {
+      const h = el.getBoundingClientRect().height;
+      if (h > 0) measureRowHeight(index, h);
+    };
+    report();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(report);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [index, measureRowHeight]);
+  return <div ref={ref} className="pb-3.5">{children}</div>;
+});
 
 const PROVIDER_SHORT: Record<string, string> = {
   openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Gemini', openrouter: 'OpenRouter',
@@ -280,31 +308,47 @@ export const SubAgentChatView = memo(function SubAgentChatView({
   }, [models, member.model]);
 
   const timelineItems = useMemo<StreamItem[]>(() => {
-    const items: StreamItem[] = [];
-    const seenKeys = new Set<string>();
+    const raw: Array<StreamItem & { source: 'activity' | 'turn' | 'board'; seq?: number }> = [];
     for (const ev of session?.liveActivities ?? []) {
       if (ev.agentName === member.name || ev.targetAgent === member.name) {
-        items.push({ kind: 'activity', id: `act-${ev.id}`, timestamp: ev.timestamp, event: ev });
-        seenKeys.add(`${ev.kind}:${ev.title.slice(0, 48)}`);
+        raw.push({ source: 'activity', kind: 'activity', id: `act-${ev.id}`, timestamp: ev.timestamp, event: ev });
       }
     }
     for (const turn of member.conversation) {
-      if (!seenKeys.has(`${turn.kind ?? turn.role}:${(turn.title ?? turn.text).slice(0, 48)}`)) {
-        items.push({ kind: 'turn', id: `turn-${turn.id}`, timestamp: turn.timestamp, turn });
-      }
+      raw.push({ source: 'turn', kind: 'turn', id: `turn-${turn.id}`, timestamp: turn.timestamp, turn });
     }
     const needle = `@${member.name.toLowerCase()}`;
     for (const msg of session?.board ?? []) {
       if (msg.text.toLowerCase().includes(needle) && (msg.author === 'user' || (member.name !== 'coordinator' && msg.author === 'coordinator'))) {
-        items.push({ kind: 'board', id: `board-${msg.seq}`, timestamp: msg.timestamp, msg });
+        raw.push({ source: 'board', kind: 'board', id: `board-${msg.seq}`, timestamp: msg.timestamp, seq: msg.seq, msg });
       }
     }
-    return items.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+    // C-36: dedupe strictly by (source, id) and sort by numeric Date.parse + seq tie-breaker
+    return dedupeAndSortSubAgentTimeline(raw);
   }, [session?.liveActivities, session?.board, member.name, member.conversation]);
 
+  const virtual = useVirtualRows({
+    totalCount: timelineItems.length,
+    estimatedRowHeight: 118,
+    overscan: 6,
+    defaultViewportHeight: 540,
+  });
+
   useEffect(() => {
-    if (member.state === 'working' || sending) scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [timelineItems.length, member.state, sending]);
+    virtual.resetMeasurements();
+  }, [member.name]);
+
+  useEffect(() => {
+    if (member.state === 'working' || sending) {
+      const el = virtual.containerRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    }
+  }, [timelineItems.length, member.state, sending, virtual.containerRef]);
+
+  const visibleTimelineItems =
+    timelineItems.length > 0 && virtual.endIndex >= virtual.startIndex
+      ? timelineItems.slice(virtual.startIndex, virtual.endIndex + 1)
+      : [];
 
   const handleToggleThought = useCallback((id: string, next: boolean) => {
     setExpandedThoughts((prev) => ({ ...prev, [id]: next }));
@@ -457,7 +501,7 @@ export const SubAgentChatView = memo(function SubAgentChatView({
         </AnimatePresence>
       </header>
 
-      <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-7 py-5 bg-desk/50">
+      <div ref={virtual.containerRef} onScroll={virtual.onScroll} className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-7 py-5 bg-desk/50">
         <div className="max-w-3xl mx-auto space-y-3.5">
           <div className="rounded-xl border border-hairline bg-paper px-4 py-3 space-y-1">
             <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] uppercase tracking-[0.06em] text-ink-muted">
@@ -474,10 +518,24 @@ export const SubAgentChatView = memo(function SubAgentChatView({
               </p>
             </div>
           ) : (
-            timelineItems.map((item) => (
-              <TimelineItemCard key={item.id} item={item} memberName={member.name} memberModel={member.model}
-                thoughtExpanded={expandedThoughts[item.id]} onToggleThought={handleToggleThought} />
-            ))
+            <div>
+              {virtual.topSpacerHeight > 0 && (
+                <div style={{ height: virtual.topSpacerHeight }} aria-hidden="true" />
+              )}
+              {visibleTimelineItems.map((item, localIdx) => (
+                <SubAgentMeasuredRow
+                  key={item.id}
+                  index={virtual.startIndex + localIdx}
+                  measureRowHeight={virtual.measureRowHeight}
+                >
+                  <TimelineItemCard item={item} memberName={member.name} memberModel={member.model}
+                    thoughtExpanded={expandedThoughts[item.id]} onToggleThought={handleToggleThought} />
+                </SubAgentMeasuredRow>
+              ))}
+              {virtual.bottomSpacerHeight > 0 && (
+                <div style={{ height: virtual.bottomSpacerHeight }} aria-hidden="true" />
+              )}
+            </div>
           )}
           <div ref={scrollEndRef} />
         </div>

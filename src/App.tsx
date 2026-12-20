@@ -53,6 +53,7 @@ import {
   selectPreferredSessionId,
   useSessionSubscription,
 } from './components/app/useSessionSubscription';
+import type { ChatMessage, BoardMessage } from './council/types';
 import { useWorkspaceKeyboardShortcuts } from './components/app/useWorkspaceKeyboardShortcuts';
 import { useWorkspaceTabs } from './components/app/useWorkspaceTabs';
 import type { ChatRoutingMode, SendChatPromptOptions } from './components/chat/types';
@@ -331,7 +332,15 @@ export default function App() {
     };
   }, [applyProvidersSnapshot, initialRoute.councilId, refreshLibrary, setTabs]);
 
-  useSessionSubscription({
+  const {
+    applyServerUpdate,
+    applySessionPatch,
+    prependOlderMessages,
+    prependOlderBoard,
+    resyncNow,
+    streamHealth,
+    activeCouncilIdRef,
+  } = useSessionSubscription({
     activeId,
     isDraftNewChat,
     setSession,
@@ -345,6 +354,31 @@ export default function App() {
     setSelectedResearchMode,
     setLoadError,
   });
+
+  const clearSession = useCallback(() => {
+    setSession(null);
+  }, []);
+
+  const handleSessionUpdatedFromChild = useCallback(
+    (nextSession: CouncilSession) => {
+      applyServerUpdate(nextSession, nextSession.streamSeq);
+    },
+    [applyServerUpdate],
+  );
+
+  const handlePrependOlderMessages = useCallback(
+    (councilId: string, older: ChatMessage[]) => {
+      prependOlderMessages(councilId, older);
+    },
+    [prependOlderMessages],
+  );
+
+  const handlePrependOlderBoard = useCallback(
+    (councilId: string, older: BoardMessage[]) => {
+      prependOlderBoard(councilId, older);
+    },
+    [prependOlderBoard],
+  );
 
   useEffect(() => {
     setQuotedExcerpt(null);
@@ -464,7 +498,10 @@ export default function App() {
 
   const actions = useCouncilSessionActions({
     session,
-    setSession,
+    applyServerUpdate,
+    applySessionPatch,
+    clearSession,
+    activeCouncilIdRef,
     setSessionUsage,
     activeId,
     setActiveId,
@@ -604,8 +641,12 @@ export default function App() {
           const res = await councilClient.updateEpistemicSettings(session.id, {
             blockTier4Sources: enabled,
           });
-          setSession(res.session);
-        } catch {}
+          if (activeCouncilIdRef.current === session.id) {
+            applyServerUpdate(res.session, res.session.streamSeq);
+          }
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Unable to save Tier-4 guard setting.');
+        }
       }
       showToast(
         enabled
@@ -613,7 +654,7 @@ export default function App() {
           : 'Scholarly Tier-4 source guard disabled.',
       );
     },
-    [session, isDraftNewChat, showToast],
+    [session, isDraftNewChat, activeCouncilIdRef, applyServerUpdate, showToast],
   );
 
   const handleOpenReport = useCallback(
@@ -941,6 +982,8 @@ export default function App() {
             studioPanelMode={studioPanelMode}
             onChangeStudioPanelMode={handleChangeStudioPanelMode}
             sseStatus={sseStatus}
+            streamHealth={streamHealth}
+            onResyncStream={resyncNow}
             theme={theme}
             onChangeTheme={setTheme}
           />
@@ -1084,7 +1127,13 @@ export default function App() {
               loadError={loadError}
               isDraftNewChat={isDraftNewChat}
               session={session}
-              setSession={setSession}
+              onSessionUpdated={handleSessionUpdatedFromChild}
+              streamHealth={streamHealth}
+              onResyncStream={resyncNow}
+              onPrependOlderMessages={handlePrependOlderMessages}
+              onPrependOlderBoard={handlePrependOlderBoard}
+              onResumeRun={actions.handleResumeRun}
+              onCompactNow={actions.handleCompactNow}
               summaries={summaries}
               visibleChatModels={visibleChatModels}
               models={models}

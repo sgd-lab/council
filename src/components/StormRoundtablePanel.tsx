@@ -11,6 +11,7 @@ import type {
 import { buildCitationStatusMaps } from '../council/citationStatus';
 import { councilClient } from '../council/client';
 import { COUNCIL_MOTION } from '../design/motion';
+import { useSafeTimeout } from '../hooks/useSafeTimeout';
 import { CitationBadge } from './CitationBadge';
 import { InlineDiffBanner, type InlineDiffProposal } from './InlineDiffBanner';
 import { CustomSelect } from './CustomSelect';
@@ -242,6 +243,7 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
   const [proposingKey, setProposingKey] = useState<string | null>(null);
   const [activeProposal, setActiveProposal] = useState<InlineDiffProposal | null>(null);
   const [patchToast, setPatchToast] = useState<string | null>(null);
+  const { setSafeTimeout } = useSafeTimeout();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -448,7 +450,7 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
     onApplyManuscriptPatch?.(proposal.originalText, proposal.proposedText);
     setActiveProposal(null);
     setPatchToast('Patch applied to active manuscript draft. Review & save in Document view.');
-    setTimeout(() => setPatchToast(null), 4000);
+    setSafeTimeout(() => setPatchToast(null), 4000);
   };
 
   const personaManagerNode = (

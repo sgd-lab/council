@@ -1,4 +1,6 @@
 import { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
+import { useSafeTimeout } from '../../hooks/useSafeTimeout';
 import {
   Check,
   Download,
@@ -54,6 +56,7 @@ export function AnnotationsSidebar({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftNote, setDraftNote] = useState('');
   const [savingId, setSavingId] = useState<string | null>(null);
+  const { setSafeTimeout } = useSafeTimeout();
   const [exportStatus, setExportStatus] = useState<'markdown' | 'zotero' | null>(null);
 
   const sorted = useMemo(() => {
@@ -86,7 +89,7 @@ export function AnnotationsSidebar({
   const handleExport = async (format: 'markdown' | 'zotero') => {
     await onExport(format);
     setExportStatus(format);
-    setTimeout(() => setExportStatus(null), 1600);
+    setSafeTimeout(() => setExportStatus(null), 1600);
   };
 
   return (
@@ -179,9 +182,13 @@ export function AnnotationsSidebar({
 
       <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2">
         {loading ? (
-          <div className="py-8 text-center font-mono text-[11px] text-ink-muted animate-pulse">
+          <motion.div
+            animate={{ opacity: [0.55, 1, 0.55] }}
+            transition={{ duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
+            className="py-8 text-center font-mono text-[11px] text-ink-muted"
+          >
             Loading annotations…
-          </div>
+          </motion.div>
         ) : sorted.length === 0 ? (
           <div className="py-10 px-4 text-center space-y-2">
             <StickyNote className="w-6 h-6 mx-auto text-ink-muted/60" />

@@ -17,6 +17,25 @@ import type { LibraryCollection, LibraryDocument } from '../council/client';
 /* ── Shared Composer Power-Up Utilities ─────────────────────────────────────── */
 
 export const DRAFT_STORAGE_PREFIX = 'council.composerDraft.v1:';
+export const DRAFT_QUOTA_EVENT = 'council:storage-quota-exceeded';
+
+let quotaWarnedOnce = false;
+
+export interface SaveDraftResult {
+  ok: boolean;
+  quotaExceeded: boolean;
+}
+
+function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; code?: number };
+  return (
+    e.name === 'QuotaExceededError' ||
+    e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    e.code === 22 ||
+    e.code === 1014
+  );
+}
 
 export function loadComposerDraft(scopeKey: string): string {
   if (typeof window === 'undefined') return '';
@@ -27,8 +46,8 @@ export function loadComposerDraft(scopeKey: string): string {
   }
 }
 
-export function saveComposerDraft(scopeKey: string, value: string): void {
-  if (typeof window === 'undefined') return;
+export function saveComposerDraft(scopeKey: string, value: string): SaveDraftResult {
+  if (typeof window === 'undefined') return { ok: true, quotaExceeded: false };
   try {
     const key = `${DRAFT_STORAGE_PREFIX}${scopeKey}`;
     if (!value) {
@@ -36,8 +55,27 @@ export function saveComposerDraft(scopeKey: string, value: string): void {
     } else {
       window.localStorage.setItem(key, value);
     }
+    return { ok: true, quotaExceeded: false };
+  } catch (err) {
+    const quotaExceeded = isQuotaExceededError(err);
+    if (quotaExceeded && !quotaWarnedOnce) {
+      quotaWarnedOnce = true;
+      window.dispatchEvent(
+        new CustomEvent(DRAFT_QUOTA_EVENT, {
+          detail: { scopeKey, message: 'Browser storage is full — drafts may not persist after refresh.' },
+        }),
+      );
+    }
+    return { ok: false, quotaExceeded };
+  }
+}
+
+export function removeComposerDraft(scopeKey: string): void {
+  if (typeof window === 'undefined' || !scopeKey) return;
+  try {
+    window.localStorage.removeItem(`${DRAFT_STORAGE_PREFIX}${scopeKey}`);
   } catch {
-    // Ignore storage quota errors
+    // Ignore storage removal errors
   }
 }
 

@@ -44,6 +44,21 @@ export interface ChatTokenDeltaPacket {
 
 export type SessionStreamPacket = SessionSnapshotPacket | SessionDeltaPacket | ChatTokenDeltaPacket;
 
+export class DeltaApplyError extends Error {
+  readonly opKind: string;
+  constructor(opKind: string, message: string) {
+    super(`Invalid delta op "${opKind}": ${message}`);
+    this.name = 'DeltaApplyError';
+    this.opKind = opKind;
+  }
+}
+
+export interface TokenDeltaApplyResult {
+  session: CouncilSession;
+  applied: boolean;
+  needsResync: boolean;
+}
+
 const KEY_CANDIDATES = ['id', 'name', 'slug', 'evidenceId', 'seq'] as const;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -283,35 +298,95 @@ function deepClone<T>(value: T): T {
 }
 
 export function applyDeltaOp(prev: unknown, op: DeltaOp): unknown {
+  if (!op || typeof op !== 'object' || typeof (op as { k?: unknown }).k !== 'string') {
+    throw new DeltaApplyError('unknown', 'delta operation must be an object with string discriminator "k"');
+  }
   switch (op.k) {
     case 'r':
       return deepClone(op.v);
     case 'sd': {
-      const base = typeof prev === 'string' ? prev : '';
-      const prefix = base.slice(0, op.p);
-      const suffix = op.s > 0 ? base.slice(base.length - op.s) : '';
+      if (typeof prev !== 'string') {
+        throw new DeltaApplyError('sd', `expected string base, got ${typeof prev}`);
+      }
+      if (
+        !Number.isInteger(op.p) ||
+        !Number.isInteger(op.s) ||
+        op.p < 0 ||
+        op.s < 0 ||
+        typeof op.m !== 'string'
+      ) {
+        throw new DeltaApplyError('sd', `invalid string patch parameters (p=${op.p}, s=${op.s})`);
+      }
+      if (op.p + op.s > prev.length) {
+        throw new DeltaApplyError(
+          'sd',
+          `offset/suffix out of bounds (p=${op.p}, s=${op.s}, len=${prev.length})`,
+        );
+      }
+      const prefix = prev.slice(0, op.p);
+      const suffix = op.s > 0 ? prev.slice(prev.length - op.s) : '';
       return `${prefix}${op.m}${suffix}`;
     }
     case 'aa': {
-      const base = Array.isArray(prev) ? prev : [];
-      return [...base, ...op.i.map((item) => deepClone(item))];
+      if (!Array.isArray(prev)) {
+        throw new DeltaApplyError('aa', 'expected array base');
+      }
+      if (!Array.isArray(op.i)) {
+        throw new DeltaApplyError('aa', 'expected appended items array "i"');
+      }
+      return [...prev, ...op.i.map((item) => deepClone(item))];
     }
     case 'ai': {
-      const base = Array.isArray(prev) ? [...prev] : [];
-      for (const [idx, itemOp] of op.p) {
+      if (!Array.isArray(prev)) {
+        throw new DeltaApplyError('ai', 'expected array base');
+      }
+      if (!Array.isArray(op.p)) {
+        throw new DeltaApplyError('ai', 'expected patches array "p"');
+      }
+      const base = [...prev];
+      for (const patch of op.p) {
+        if (!Array.isArray(patch) || patch.length !== 2) {
+          throw new DeltaApplyError('ai', 'each patch entry must be a [index, op] tuple');
+        }
+        const [idx, itemOp] = patch;
+        if (!Number.isInteger(idx) || idx < 0 || idx >= base.length) {
+          throw new DeltaApplyError(
+            'ai',
+            `patch index ${String(idx)} out of bounds for array length ${base.length}`,
+          );
+        }
         base[idx] = applyDeltaOp(base[idx], itemOp);
       }
       return base;
     }
     case 'ak': {
-      const base = Array.isArray(prev) ? prev : [];
+      if (!Array.isArray(prev)) {
+        throw new DeltaApplyError('ak', 'expected array base');
+      }
+      if (typeof op.f !== 'string' || op.f.length === 0) {
+        throw new DeltaApplyError('ak', 'missing key field "f"');
+      }
       const removedSet = new Set<string | number>(op.rm ?? []);
-      const patchMap = new Map<string | number, DeltaOp>(op.u ?? []);
+      const patchMap = new Map<string | number, DeltaOp>();
+      if (op.u !== undefined) {
+        if (!Array.isArray(op.u)) {
+          throw new DeltaApplyError('ak', 'expected patches array "u"');
+        }
+        for (const entry of op.u) {
+          if (!Array.isArray(entry) || entry.length !== 2 || !isPrimitiveKey(entry[0])) {
+            throw new DeltaApplyError('ak', 'invalid update entry in "u"');
+          }
+          patchMap.set(entry[0], entry[1]);
+        }
+      }
+
       const itemMap = new Map<string | number, unknown>();
       const survivingOrder: Array<string | number> = [];
 
-      for (const item of base) {
-        if (!isPlainObject(item)) continue;
+      for (const item of prev) {
+        if (!isPlainObject(item) || !isPrimitiveKey(item[op.f])) {
+          throw new DeltaApplyError('ak', `base element missing valid key field "${op.f}"`);
+        }
         const key = item[op.f] as string | number;
         if (removedSet.has(key)) continue;
         const itemOp = patchMap.get(key);
@@ -320,41 +395,67 @@ export function applyDeltaOp(prev: unknown, op: DeltaOp): unknown {
         survivingOrder.push(key);
       }
 
+      // Ensure every patched key existed in base (unless explicitly removed)
+      for (const key of patchMap.keys()) {
+        if (!itemMap.has(key) && !removedSet.has(key)) {
+          throw new DeltaApplyError('ak', `patch target key "${String(key)}" not found in base array`);
+        }
+      }
+
       const appendedKeys: Array<string | number> = [];
-      if (op.a) {
+      if (op.a !== undefined) {
+        if (!Array.isArray(op.a)) {
+          throw new DeltaApplyError('ak', 'expected appended items array "a"');
+        }
         for (const rawItem of op.a) {
           const cloned = deepClone(rawItem);
-          if (isPlainObject(cloned)) {
-            const key = cloned[op.f] as string | number;
-            itemMap.set(key, cloned);
-            appendedKeys.push(key);
+          if (!isPlainObject(cloned) || !isPrimitiveKey(cloned[op.f])) {
+            throw new DeltaApplyError('ak', `appended element missing valid key field "${op.f}"`);
           }
+          const key = cloned[op.f] as string | number;
+          itemMap.set(key, cloned);
+          appendedKeys.push(key);
         }
       }
 
       const finalOrder = op.ord ?? [...survivingOrder, ...appendedKeys];
+      if (!Array.isArray(finalOrder)) {
+        throw new DeltaApplyError('ak', 'expected order array "ord"');
+      }
       const result: unknown[] = [];
       for (const key of finalOrder) {
-        if (itemMap.has(key)) {
-          result.push(itemMap.get(key));
+        if (!isPrimitiveKey(key) || !itemMap.has(key)) {
+          throw new DeltaApplyError('ak', `ord references missing or invalid key "${String(key)}"`);
         }
+        result.push(itemMap.get(key));
       }
       return result;
     }
     case 'o': {
+      if (prev !== undefined && !isPlainObject(prev)) {
+        throw new DeltaApplyError('o', `expected plain object base, got ${typeof prev}`);
+      }
       const base = isPlainObject(prev) ? { ...prev } : {};
-      if (op.d) {
+      if (op.d !== undefined) {
+        if (!Array.isArray(op.d)) {
+          throw new DeltaApplyError('o', 'expected deletion key array "d"');
+        }
         for (const key of op.d) {
           delete base[key];
         }
       }
-      if (op.s) {
+      if (op.s !== undefined) {
+        if (!isPlainObject(op.s)) {
+          throw new DeltaApplyError('o', 'expected object map "s"');
+        }
         for (const [key, childOp] of Object.entries(op.s)) {
           base[key] = applyDeltaOp(base[key], childOp);
         }
       }
       return base;
     }
+    default:
+      throw new DeltaApplyError(String((op as { k: unknown }).k), 'unsupported delta op kind');
   }
 }
 
@@ -381,8 +482,82 @@ export function applySessionDelta(
   prev: CouncilSession,
   delta: SessionDeltaPacket,
 ): CouncilSession {
+  if (!delta || typeof delta !== 'object') {
+    throw new DeltaApplyError('packet', 'delta packet must be an object');
+  }
+  if (!Number.isSafeInteger(delta.seq) || !Number.isSafeInteger(delta.prevSeq)) {
+    throw new DeltaApplyError('packet', `invalid seq/prevSeq (${String(delta.seq)}/${String(delta.prevSeq)})`);
+  }
   if (!delta.hasChanges || delta.op === null) {
     return prev;
   }
   return applyDeltaOp(prev, delta.op) as CouncilSession;
+}
+
+/**
+ * Shallowly patches a `chat_token_delta` frame into the target message's `partialText`
+ * without deep-cloning the session (C-24, C-29, A-03).
+ */
+export function applyChatTokenDelta(
+  prev: CouncilSession,
+  packet: ChatTokenDeltaPacket,
+): TokenDeltaApplyResult {
+  if (
+    !packet ||
+    packet.kind !== 'chat_token_delta' ||
+    typeof packet.messageId !== 'string' ||
+    typeof packet.delta !== 'string' ||
+    !Number.isInteger(packet.offset) ||
+    packet.offset < 0
+  ) {
+    throw new DeltaApplyError('chat_token_delta', 'malformed chat_token_delta packet');
+  }
+
+  const chat = prev.chat;
+  const idx = chat.findIndex((m) => m.id === packet.messageId);
+  if (idx < 0) {
+    return { session: prev, applied: false, needsResync: true };
+  }
+
+  const target = chat[idx];
+  const existing = target.partialText ?? '';
+  // Duplicate / already-applied chunk (e.g. replayed frame)
+  if (packet.offset + packet.delta.length <= existing.length && existing.slice(packet.offset, packet.offset + packet.delta.length) === packet.delta) {
+    return { session: prev, applied: false, needsResync: false };
+  }
+  // Offset mismatch (gap or divergent buffer) — request server resync
+  if (packet.offset > existing.length) {
+    return { session: prev, applied: false, needsResync: true };
+  }
+
+  const nextPartial =
+    packet.offset === existing.length
+      ? `${existing}${packet.delta}`
+      : `${existing.slice(0, packet.offset)}${packet.delta}`;
+
+  const nextStatus =
+    target.status === 'complete' ||
+    target.status === 'stopped' ||
+    target.status === 'error' ||
+    target.status === 'aborted'
+      ? target.status
+      : 'streaming';
+
+  const nextChat = chat.slice();
+  nextChat[idx] = {
+    ...target,
+    partialText: nextPartial,
+    status: nextStatus,
+    runId: packet.runId || target.runId,
+    updatedAt: new Date().toISOString(),
+  };
+
+  return {
+    session: {
+      ...prev,
+      chat: nextChat,
+    },
+    applied: true,
+    needsResync: false,
+  };
 }

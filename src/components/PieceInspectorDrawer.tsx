@@ -1,11 +1,51 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Brain, ChevronDown, ChevronRight, Play, Search, Skull, X } from 'lucide-react';
-import type { CouncilMember, ModelCatalogEntry } from '../council/types';
+import type { AgentTurnEntry, CouncilMember, ModelCatalogEntry } from '../council/types';
 import { formatEffortLabel } from '../council/reasoningSupport';
 import { COUNCIL_MOTION } from '../design/motion';
+import { useVirtualRows } from './matrix/useVirtualRows';
 import { ChessPieceIcon, getPieceLabel, getStateMeta } from './ChessPieceIcon';
 import { CustomSelect, type SelectOption } from './CustomSelect';
+
+const ConversationLogRow = memo(function ConversationLogRow({
+  entry,
+  index,
+  measureRowHeight,
+}: {
+  entry: AgentTurnEntry;
+  index: number;
+  measureRowHeight: (idx: number, height: number) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const report = () => {
+      const h = el.getBoundingClientRect().height;
+      if (h > 0) measureRowHeight(index, h);
+    };
+    report();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(report);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [index, measureRowHeight]);
+
+  return (
+    <div ref={ref} className="pb-2.5">
+      <div className="border border-hairline rounded-xl p-3.5 bg-desk text-[12px]">
+        <div className="flex items-center justify-between font-mono text-[11px] text-ink-muted mb-1">
+          <span className="uppercase">{entry.toolName || entry.role}</span>
+          <span className="tabular-nums">{entry.timestamp.slice(11, 19)}</span>
+        </div>
+        <div className="text-ink-secondary whitespace-pre-wrap break-words leading-relaxed">
+          {entry.text}
+        </div>
+      </div>
+    </div>
+  );
+});
 
 interface PieceInspectorDrawerProps {
   member: CouncilMember | null;
@@ -38,6 +78,16 @@ export const PieceInspectorDrawer = memo(function PieceInspectorDrawer({
 }: PieceInspectorDrawerProps) {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [confirmKill, setConfirmKill] = useState(false);
+  const convVirtual = useVirtualRows({
+    totalCount: member?.conversation.length ?? 0,
+    estimatedRowHeight: 96,
+    overscan: 5,
+    defaultViewportHeight: 420,
+  });
+
+  useEffect(() => {
+    convVirtual.resetMeasurements();
+  }, [member?.name]);
   const [thoughtOpen, setThoughtOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -361,21 +411,28 @@ export const PieceInspectorDrawer = memo(function PieceInspectorDrawer({
                 {member.conversation.length === 0 ? (
                   <p className="text-[12px] text-ink-muted">No turns recorded yet.</p>
                 ) : (
-                  <div className="space-y-2.5">
-                    {member.conversation.map((entry) => (
-                      <div
-                        key={entry.id}
-                        className="border border-hairline rounded-xl p-3.5 bg-desk text-[12px]"
-                      >
-                        <div className="flex items-center justify-between font-mono text-[11px] text-ink-muted mb-1">
-                          <span className="uppercase">{entry.toolName || entry.role}</span>
-                          <span className="tabular-nums">{entry.timestamp.slice(11, 19)}</span>
-                        </div>
-                        <div className="text-ink-secondary whitespace-pre-wrap break-words leading-relaxed">
-                          {entry.text}
-                        </div>
-                      </div>
-                    ))}
+                  <div
+                    ref={convVirtual.containerRef}
+                    onScroll={convVirtual.onScroll}
+                    className="max-h-[420px] overflow-y-auto pr-1"
+                  >
+                    {convVirtual.topSpacerHeight > 0 && (
+                      <div style={{ height: convVirtual.topSpacerHeight }} aria-hidden="true" />
+                    )}
+                    {convVirtual.endIndex >= convVirtual.startIndex &&
+                      member.conversation
+                        .slice(convVirtual.startIndex, convVirtual.endIndex + 1)
+                        .map((entry, localIdx) => (
+                          <ConversationLogRow
+                            key={entry.id}
+                            entry={entry}
+                            index={convVirtual.startIndex + localIdx}
+                            measureRowHeight={convVirtual.measureRowHeight}
+                          />
+                        ))}
+                    {convVirtual.bottomSpacerHeight > 0 && (
+                      <div style={{ height: convVirtual.bottomSpacerHeight }} aria-hidden="true" />
+                    )}
                   </div>
                 )}
               </div>

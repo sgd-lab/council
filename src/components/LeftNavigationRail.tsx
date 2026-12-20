@@ -10,6 +10,7 @@ import type { LibraryCollection, LibraryDocument } from '../council/client';
 import { VAULT_ACCEPT_ATTRIBUTE } from '../council/ragCore';
 import { COUNCIL_MOTION } from '../design/motion';
 import { CouncilLogo } from './CouncilLogo';
+import { useVirtualRows } from './matrix/useVirtualRows';
 import type { SettingsSectionId, WorkspaceTabKind } from './WorkspaceTabBar';
 
 export interface LeftNavigationRailProps {
@@ -151,7 +152,12 @@ const SessionRow = memo(function SessionRow({
         className="flex-1 min-w-0 flex items-center gap-2 text-left"
       >
         {item.status === 'active' ? (
-          <span className="w-2 h-2 rounded-full bg-signal-active animate-pulse shrink-0" title="Research in progress" />
+          <motion.span
+            animate={{ opacity: [1, 0.4, 1] }}
+            transition={{ duration: 1.8, repeat: Infinity, ease: 'easeInOut' }}
+            className="w-2 h-2 rounded-full bg-signal-active shrink-0"
+            title="Research in progress"
+          />
         ) : (
           <MessageSquare className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
         )}
@@ -222,6 +228,18 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
     const sorted = [...summaries].sort((a, b) => Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || ''));
     return q ? sorted.filter((s) => s.title.toLowerCase().includes(q)) : sorted;
   }, [summaries, chatQuery]);
+
+  const sessionsVirtual = useVirtualRows({
+    totalCount: filteredSummaries.length,
+    estimatedRowHeight: 34,
+    overscan: 8,
+    defaultViewportHeight: 420,
+  });
+
+  const visibleSummaries =
+    filteredSummaries.length > 0 && sessionsVirtual.endIndex >= sessionsVirtual.startIndex
+      ? filteredSummaries.slice(sessionsVirtual.startIndex, sessionsVirtual.endIndex + 1)
+      : [];
 
   const sortedDocuments = useMemo(
     () =>
@@ -539,29 +557,43 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
                     />
                   </div>
 
-                  <div className="flex-1 min-h-0 overflow-y-auto space-y-0.5 pb-2">
+                  <div
+                    ref={sessionsVirtual.containerRef}
+                    onScroll={sessionsVirtual.onScroll}
+                    className="flex-1 min-h-0 overflow-y-auto pb-2"
+                  >
                     {filteredSummaries.length === 0 ? (
                       <p className="px-2 py-2 text-[11.5px] text-ink-faint">No matching sessions.</p>
                     ) : (
-                      filteredSummaries.map((item) =>
-                        renamingId === item.id ? (
-                          <form key={item.id} onSubmit={(e) => void handleSubmitRename(e, item.id)} className="px-1 py-0.5 flex items-center gap-1">
-                            <input
-                              type="text" value={renameDraft} onChange={(e) => setRenameDraft(e.target.value)}
-                              onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setRenamingId(null); } }}
-                              autoFocus onBlur={() => setRenamingId(null)}
-                              className="flex-1 min-w-0 h-7 px-2 rounded-md bg-desk border border-accent text-[12px] text-ink focus:outline-none"
-                            />
-                          </form>
-                        ) : (
-                          <SessionRow
-                            key={item.id} item={item} active={activeTabKind === 'session' && activeCouncilId === item.id}
-                            onSelect={runAndClose(() => onSelectSession(item.id))}
-                            onStartRename={() => { setRenamingId(item.id); setRenameDraft(item.title); }}
-                            onDelete={() => void onDeleteSession(item.id)}
-                          />
-                        ),
-                      )
+                      <>
+                        {sessionsVirtual.topSpacerHeight > 0 && (
+                          <div style={{ height: sessionsVirtual.topSpacerHeight }} aria-hidden="true" />
+                        )}
+                        {visibleSummaries.map((item) => (
+                          <div key={item.id} className="pb-0.5">
+                            {renamingId === item.id ? (
+                              <form onSubmit={(e) => void handleSubmitRename(e, item.id)} className="px-1 py-0.5 flex items-center gap-1">
+                                <input
+                                  type="text" value={renameDraft} onChange={(e) => setRenameDraft(e.target.value)}
+                                  onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setRenamingId(null); } }}
+                                  autoFocus onBlur={() => setRenamingId(null)}
+                                  className="flex-1 min-w-0 h-7 px-2 rounded-md bg-desk border border-accent text-[12px] text-ink focus:outline-none"
+                                />
+                              </form>
+                            ) : (
+                              <SessionRow
+                                item={item} active={activeTabKind === 'session' && activeCouncilId === item.id}
+                                onSelect={runAndClose(() => onSelectSession(item.id))}
+                                onStartRename={() => { setRenamingId(item.id); setRenameDraft(item.title); }}
+                                onDelete={() => void onDeleteSession(item.id)}
+                              />
+                            )}
+                          </div>
+                        ))}
+                        {sessionsVirtual.bottomSpacerHeight > 0 && (
+                          <div style={{ height: sessionsVirtual.bottomSpacerHeight }} aria-hidden="true" />
+                        )}
+                      </>
                     )}
                   </div>
                 </div>

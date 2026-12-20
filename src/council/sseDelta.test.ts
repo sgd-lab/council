@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { CouncilSession, EvidenceRecord } from './types';
 import {
+  applyChatTokenDelta,
+  applyDeltaOp,
   applySessionDelta,
   computeSessionDelta,
+  DeltaApplyError,
 } from './sseDelta';
 
 function makeLargeSession(evidenceCount = 120, manuscriptChars = 60_000): CouncilSession {
@@ -311,4 +314,124 @@ test('incremental SSE delta bandwidth stays well under 10 KB/s on large 120-evid
     totalDeltaBytesOverOneSecond * 20 < totalFullBytesOverOneSecond,
     `Expected >95% bandwidth reduction: delta=${totalDeltaBytesOverOneSecond}B vs full=${totalFullBytesOverOneSecond}B`,
   );
+});
+
+test('applyDeltaOp throws DeltaApplyError on invalid sd offsets, ai indices, and ak keys (C-24)', () => {
+  assert.throws(
+    () => applyDeltaOp('hello', { k: 'sd', p: 4, s: 4, m: 'X' }),
+    DeltaApplyError,
+  );
+  assert.throws(
+    () => applyDeltaOp('hello', { k: 'sd', p: -1, s: 0, m: 'X' }),
+    DeltaApplyError,
+  );
+  assert.throws(
+    () => applyDeltaOp(42, { k: 'sd', p: 0, s: 0, m: 'X' }),
+    DeltaApplyError,
+  );
+  assert.throws(
+    () => applyDeltaOp(['a', 'b'], { k: 'ai', p: [[2, { k: 'r', v: 'c' }]] }),
+    DeltaApplyError,
+  );
+  assert.throws(
+    () => applyDeltaOp('not-array', { k: 'ai', p: [[0, { k: 'r', v: 'c' }]] }),
+    DeltaApplyError,
+  );
+  assert.throws(
+    () =>
+      applyDeltaOp([{ id: '1', v: 1 }], {
+        k: 'ak',
+        f: 'id',
+        u: [['missing', { k: 'o', s: { v: { k: 'r', v: 2 } } }]],
+      }),
+    DeltaApplyError,
+  );
+  assert.throws(
+    () =>
+      applyDeltaOp([{ id: '1', v: 1 }], {
+        k: 'ak',
+        f: 'id',
+        ord: ['nonexistent'],
+      }),
+    DeltaApplyError,
+  );
+});
+
+test('applyChatTokenDelta patches partialText shallowly without cloning session and detects gaps', () => {
+  const base = makeLargeSession(4, 500);
+  base.chat.push({
+    id: 'msg-stream-1',
+    role: 'assistant',
+    text: '',
+    partialText: '',
+    status: 'streaming',
+    timestamp: '2026-12-20T10:00:00.000Z',
+  });
+
+  const r1 = applyChatTokenDelta(base, {
+    kind: 'chat_token_delta',
+    councilId: base.id,
+    messageId: 'msg-stream-1',
+    runId: 'run-1',
+    offset: 0,
+    delta: 'Hello ',
+    seq: 10,
+  });
+  assert.equal(r1.applied, true);
+  assert.equal(r1.needsResync, false);
+  // Shallow structural sharing: unrelated arrays remain identical references
+  assert.equal(r1.session.evidence, base.evidence);
+  assert.equal(r1.session.report, base.report);
+  assert.equal(r1.session.chat[1].partialText, 'Hello ');
+
+  const r2 = applyChatTokenDelta(r1.session, {
+    kind: 'chat_token_delta',
+    councilId: base.id,
+    messageId: 'msg-stream-1',
+    runId: 'run-1',
+    offset: 6,
+    delta: 'world!',
+    seq: 11,
+  });
+  assert.equal(r2.applied, true);
+  assert.equal(r2.session.chat[1].partialText, 'Hello world!');
+
+  // Duplicate replay is a no-op
+  const dup = applyChatTokenDelta(r2.session, {
+    kind: 'chat_token_delta',
+    councilId: base.id,
+    messageId: 'msg-stream-1',
+    runId: 'run-1',
+    offset: 6,
+    delta: 'world!',
+    seq: 11,
+  });
+  assert.equal(dup.applied, false);
+  assert.equal(dup.needsResync, false);
+  assert.equal(dup.session, r2.session);
+
+  // Offset gap requests resync
+  const gap = applyChatTokenDelta(r2.session, {
+    kind: 'chat_token_delta',
+    councilId: base.id,
+    messageId: 'msg-stream-1',
+    runId: 'run-1',
+    offset: 50,
+    delta: 'future',
+    seq: 12,
+  });
+  assert.equal(gap.applied, false);
+  assert.equal(gap.needsResync, true);
+
+  // Missing message requests resync
+  const missing = applyChatTokenDelta(r2.session, {
+    kind: 'chat_token_delta',
+    councilId: base.id,
+    messageId: 'unknown-msg',
+    runId: 'run-1',
+    offset: 0,
+    delta: 'x',
+    seq: 13,
+  });
+  assert.equal(missing.needsResync, true);
 });

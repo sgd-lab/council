@@ -14,6 +14,7 @@ import {
 import { EvidenceRegistryContext } from '../../components/EvidenceCitationExtension';
 import { CitationBadge } from '../../components/CitationBadge';
 import { COUNCIL_MOTION } from '../../design/motion';
+import { useSafeTimeout } from '../../hooks/useSafeTimeout';
 import {
   VISUAL_ENGINE_META,
   VISUAL_ENGINE_REGISTRY,
@@ -112,6 +113,7 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
   const handleInspect = onInspectEvidence ?? evidenceCtx.onInspectEvidence;
   const [expandedModal, setExpandedModal] = useState(false);
   const [copiedSpec, setCopiedSpec] = useState(false);
+  const { setSafeTimeout } = useSafeTimeout();
 
   useEffect(() => {
     if (!expandedModal) return;
@@ -190,7 +192,7 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
     try {
       await navigator.clipboard.writeText(serializedForFallback);
       setCopiedSpec(true);
-      window.setTimeout(() => setCopiedSpec(false), 1600);
+      setSafeTimeout(() => setCopiedSpec(false), 1600);
     } catch {
       setCopiedSpec(false);
     }
