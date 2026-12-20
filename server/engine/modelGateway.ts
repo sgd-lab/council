@@ -378,19 +378,40 @@ export async function callWithBoundedContinuation(
   let totalDurationMs = first.durationMs;
   const usedModel = first.usedModel;
   const thinkingParts = first.thinkingText ? [first.thinkingText] : [];
+  let aggregatedUsage = first.usage ? { ...first.usage } : undefined;
   let continuationsUsed = 0;
+
+  const mergeUsage = (
+    base: ModelGenerationResult['usage'],
+    next: ModelGenerationResult['usage'],
+  ): ModelGenerationResult['usage'] => {
+    if (!next) return base;
+    if (!base) return { ...next };
+    return {
+      promptTokens: (base.promptTokens ?? 0) + (next.promptTokens ?? 0),
+      completionTokens: (base.completionTokens ?? 0) + (next.completionTokens ?? 0),
+      cachedTokens: (base.cachedTokens ?? 0) + (next.cachedTokens ?? 0),
+      reasoningTokens: (base.reasoningTokens ?? 0) + (next.reasoningTokens ?? 0),
+      totalTokens: (base.totalTokens ?? 0) + (next.totalTokens ?? 0),
+    };
+  };
 
   while (truncated && continuationsUsed < maxContinuations && !params.signal?.aborted) {
     checkActiveBudgetBeforeLlmCall();
     continuationsUsed += 1;
     const tailSnippet = combinedText.slice(-2400);
+    const continuationIdempotencyKey = params.idempotencyKey?.trim()
+      ? `${params.idempotencyKey.trim()}:cont:${continuationsUsed}`
+      : undefined;
     try {
       const contRes = await callModel({
         ...params,
         model: usedModel,
+        ...(continuationIdempotencyKey ? { idempotencyKey: continuationIdempotencyKey } : { idempotencyKey: undefined }),
         contents: `${params.contents}\n\n---\nPARTIAL DRAFT ALREADY GENERATED (stopped mid-output due to token limit). Continue seamlessly from the EXACT cutoff point below without repeating any earlier headings, tables, or sentences. If the cutoff happened mid-word or mid-sentence, finish that word/sentence directly and complete the remaining sections.\n\nTRAILING END OF ALREADY-GENERATED DRAFT:\n${tailSnippet}`,
       });
       totalDurationMs += contRes.durationMs;
+      aggregatedUsage = mergeUsage(aggregatedUsage, contRes.usage);
       if (contRes.thinkingText) thinkingParts.push(contRes.thinkingText);
       const beforeLen = combinedText.length;
       combinedText = stitchContinuationText(combinedText, contRes.text);
@@ -418,6 +439,9 @@ export async function callWithBoundedContinuation(
     ...(first.fallbackNote ? { fallbackNote: first.fallbackNote } : {}),
     ...(lastFinishReason ? { finishReason: lastFinishReason } : {}),
     truncated,
+    ...(aggregatedUsage ? { usage: aggregatedUsage } : {}),
+    ...(continuationsUsed === 0 && first.cacheHit ? { cacheHit: first.cacheHit } : {}),
+    ...(continuationsUsed === 0 && first.cacheSource ? { cacheSource: first.cacheSource } : {}),
     continuationsUsed,
   };
 }
@@ -675,8 +699,11 @@ async function executeUpstreamModelCall(
         const probeLease = cb.acquire('gemini');
         let probeConsumed = false;
         const circuitState: { openedErr: CircuitBreakerOpenError | null } = { openedErr: null };
+        let slotAcquired = false;
         let resp: Awaited<ReturnType<typeof ai.models.generateContent>>;
         try {
+          await llmRateScheduler.acquireSlot('gemini', { signal: params.signal, maxWaitMs: 30_000 });
+          slotAcquired = true;
           resp = await callWithTransientRetry(
             (_attempt, attemptSignal) =>
               ai.models.generateContent({
@@ -699,11 +726,11 @@ async function executeUpstreamModelCall(
               label: `Gemini ${candidate}`,
               randomFn: params.randomFn,
               isRetryable: (err) => {
+                const msg = err instanceof Error ? err.message : String(err ?? '');
+                if (isDailyQuotaErrorMessage(msg)) return false;
                 if (isRateLimit429Error(err)) {
                   probeConsumed = true;
-                  const snap = cb.record429('gemini', {
-                    error: err instanceof Error ? err.message : String(err),
-                  });
+                  const snap = cb.record429('gemini', { error: msg });
                   if (snap.state === 'OPEN') {
                     const retryAfterMs = Math.max(
                       0,
@@ -720,6 +747,13 @@ async function executeUpstreamModelCall(
           probeConsumed = true;
           cb.recordSuccess('gemini');
         } catch (gemErr) {
+          const gemMsg = gemErr instanceof Error ? gemErr.message : String(gemErr ?? '');
+          if (slotAcquired) {
+            llmRateScheduler.recordOutcome('gemini', Date.now() - startedAt, gemMsg);
+          }
+          if (isDailyQuotaErrorMessage(gemMsg)) {
+            markGeminiModelExhausted(candidate);
+          }
           if (!probeConsumed) {
             cb.releaseAbortedProbe('gemini', probeLease.isHalfOpenProbe);
           }
@@ -727,11 +761,22 @@ async function executeUpstreamModelCall(
             throw circuitState.openedErr;
           }
           throw gemErr;
+        } finally {
+          if (slotAcquired) {
+            llmRateScheduler.release('gemini');
+          }
         }
+        const thinkingText = extractThoughtsFromResponse(
+          resp as unknown as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
+          },
+        );
         const finishReason = extractGeminiFinishReason(resp);
         const text = (resp.text ?? '').trim();
         const truncated = isTruncatedFinishReason(finishReason);
         const usage = extractGeminiUsage(resp);
+        const durationMs = Date.now() - startedAt;
+        llmRateScheduler.recordOutcome('gemini', durationMs, undefined);
         recordActiveLlmTelemetry({
           model: candidate,
           agentName: params.agentName,
@@ -745,7 +790,8 @@ async function executeUpstreamModelCall(
         return {
           text,
           usedModel: candidate,
-          durationMs: Date.now() - startedAt,
+          ...(thinkingText ? { thinkingText } : {}),
+          durationMs,
           ...(finishReason ? { finishReason } : {}),
           truncated,
           ...(usage ? { usage } : {}),
