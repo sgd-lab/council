@@ -273,6 +273,9 @@ export function useStudioDraftState({
         setSavedToast(false);
         savedToastTimerRef.current = null;
       }, 2200);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to save report changes.';
+      showToast(`Save failed: ${msg}`, 4000);
     } finally {
       setSaving(false);
     }

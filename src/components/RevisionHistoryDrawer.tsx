@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   BookmarkPlus,
@@ -88,25 +88,39 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
   const [diffMode, setDiffMode] = useState<'diff' | 'snapshot'>('diff');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const loadRevisions = async () => {
+  const loadSeqRef = useRef(0);
+
+  const loadRevisions = async (resetSelection = false) => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setErrorMessage(null);
+    if (resetSelection) {
+      setSelectedId(null);
+    }
     try {
       const res = await councilClient.listRevisions(councilId);
+      if (seq !== loadSeqRef.current) return;
       const list = Array.isArray(res.revisions) ? res.revisions : [];
       setRevisions(list);
-      if (list.length > 0 && !selectedId) {
-        setSelectedId(list[0].id);
-      }
+      setSelectedId((prev) => {
+        if (!resetSelection && prev && list.some((r) => r.id === prev)) return prev;
+        return list.length > 0 ? list[0].id : null;
+      });
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setErrorMessage(err instanceof Error ? err.message : 'Unable to load revision history.');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    void loadRevisions();
+    void loadRevisions(true);
+    return () => {
+      loadSeqRef.current += 1;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [councilId]);
 
