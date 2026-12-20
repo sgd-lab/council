@@ -357,7 +357,7 @@ export function stitchContinuationText(accumulated: string, continuation: string
     !accumulated.endsWith('-') &&
     !cleanCont.startsWith('-');
   return needsSpace
-    ? `${accumulated}${cleanCont.startsWith('#') ? '\n\n' : ''}${cleanCont}`
+    ? `${accumulated}${cleanCont.startsWith('#') ? '\n\n' : ' '}${cleanCont}`
     : `${accumulated}${cleanCont}`;
 }
 
@@ -621,7 +621,12 @@ async function executeUpstreamModelCall(
       candidates.unshift(effectivePrimary);
     }
     if (isLlmProviderConfigured(primaryProv)) {
+      const allowedSet =
+        activePolicy?.allowedModelIds && activePolicy.allowedModelIds.length > 0
+          ? new Set(activePolicy.allowedModelIds)
+          : null;
       for (const fb of sameProviderFallbacks) {
+        if (allowedSet && !allowedSet.has(fb)) continue;
         if (!candidates.includes(fb)) candidates.push(fb);
       }
     }
@@ -758,6 +763,7 @@ async function executeUpstreamModelCall(
             cb.releaseAbortedProbe('gemini', probeLease.isHalfOpenProbe);
           }
           if (circuitState.openedErr) {
+            llmRateScheduler.markRateLimited('gemini', Math.max(1_000, circuitState.openedErr.retryAfterMs));
             throw circuitState.openedErr;
           }
           throw gemErr;
@@ -1023,8 +1029,13 @@ async function executeUpstreamModelCall(
   }).filter((id) => !isKnownNonChatModelId(id));
 
   const blockedSet = new Set(activePolicy?.blockedProviders ?? []);
+  const allowedCrossSet =
+    activePolicy?.allowedModelIds && activePolicy.allowedModelIds.length > 0
+      ? new Set(activePolicy.allowedModelIds)
+      : null;
   for (const m of catalogModels) {
     if (crossCandidates.length >= 4) break;
+    if (allowedCrossSet && !allowedCrossSet.has(m.id)) continue;
     const prov = m.provider ?? getProviderFromModelId(m.id);
     if (prov === 'gemini' || blockedSet.has(prov)) continue;
     if (!m.available || !isLlmProviderConfigured(prov)) continue;
@@ -1120,4 +1131,3 @@ export async function callWithCascadingModelRouting(
     callModel: params.callModel ?? callGeminiWithThinkingFallback,
   });
 }
-
