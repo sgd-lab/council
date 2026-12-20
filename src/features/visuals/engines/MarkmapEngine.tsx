@@ -53,6 +53,7 @@ function setFoldRecursive(node: MarkmapTreeNode, depth: number, maxOpenDepth: nu
 export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const mmRef = useRef<Markmap | null>(null);
+  const expandFitTimerRef = useRef<number | null>(null);
   const [selectedNote, setSelectedNote] = useState<{ heading: string; note: string } | null>(null);
   const visualTheme = useVisualTheme();
   const branchPalette = visualTheme.series;
@@ -121,6 +122,10 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
 
     return () => {
       window.clearTimeout(fitTimer);
+      if (expandFitTimerRef.current !== null) {
+        window.clearTimeout(expandFitTimerRef.current);
+        expandFitTimerRef.current = null;
+      }
       cancelAnimationFrame(resizeRaf);
       svgEl.removeEventListener('click', handleClick);
       ro.disconnect();
@@ -142,7 +147,15 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
       hydrateKatexRecursive(root as MarkmapTreeNode);
       setFoldRecursive(root as MarkmapTreeNode, 0, level);
       void mm.setData(root);
-      window.setTimeout(() => void mm.fit(), 80);
+      if (expandFitTimerRef.current !== null) {
+        window.clearTimeout(expandFitTimerRef.current);
+      }
+      expandFitTimerRef.current = window.setTimeout(() => {
+        expandFitTimerRef.current = null;
+        if (mmRef.current === mm) {
+          void mm.fit();
+        }
+      }, 80);
     },
     [transformer, spec.markdown],
   );
