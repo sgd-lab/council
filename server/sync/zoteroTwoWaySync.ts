@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { assertSafeResolvedUrl } from '../ssrfGuard';
 import fs from 'node:fs';
 import {
   computeSha256,
@@ -582,8 +583,13 @@ export class HttpZoteroApiClient implements ZoteroApiClient {
     }
   }
 
+  private async safeFetch(url: string, init?: RequestInit): Promise<Response> {
+    await assertSafeResolvedUrl(url);
+    return fetch(url, { ...init, redirect: 'error' });
+  }
+
   public async getLibraryVersion(): Promise<number> {
-    const res = await fetch(`${this.baseUrl}/items?limit=1&format=versions`, {
+    const res = await this.safeFetch(`${this.baseUrl}/items?limit=1&format=versions`, {
       headers: this.headers,
     });
     if (!res.ok) {
@@ -606,7 +612,7 @@ export class HttpZoteroApiClient implements ZoteroApiClient {
     if (params?.sinceVersion && params.sinceVersion > 0) {
       query.set('since', String(params.sinceVersion));
     }
-    const res = await fetch(`${this.baseUrl}/items/top?${query.toString()}`, {
+    const res = await this.safeFetch(`${this.baseUrl}/items/top?${query.toString()}`, {
       headers: this.headers,
     });
     if (!res.ok) {
@@ -632,7 +638,7 @@ export class HttpZoteroApiClient implements ZoteroApiClient {
     if (params?.sinceVersion && params.sinceVersion > 0) {
       query.set('since', String(params.sinceVersion));
     }
-    const res = await fetch(`${this.baseUrl}/items?${query.toString()}`, {
+    const res = await this.safeFetch(`${this.baseUrl}/items?${query.toString()}`, {
       headers: this.headers,
     });
     if (!res.ok) {
@@ -673,7 +679,7 @@ export class HttpZoteroApiClient implements ZoteroApiClient {
       ...(typeof item.version === 'number' ? { version: item.version } : {}),
       ...item.data,
     }));
-    const res = await fetch(`${this.baseUrl}/items`, {
+    const res = await this.safeFetch(`${this.baseUrl}/items`, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
@@ -718,7 +724,7 @@ export class HttpZoteroApiClient implements ZoteroApiClient {
       parentItem: ann.parentItem,
       ...ann.data,
     }));
-    const res = await fetch(`${this.baseUrl}/items`, {
+    const res = await this.safeFetch(`${this.baseUrl}/items`, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
