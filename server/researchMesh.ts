@@ -833,6 +833,7 @@ async function runGoogleSearchGrounding(
   query: string,
   maxResults: number,
   preferredModel?: string,
+  signal?: AbortSignal,
 ) {
   if (!isProviderConfigured('google_search')) {
     throw new Error('GEMINI_API_KEY is not configured in server Secrets.');
@@ -857,12 +858,16 @@ async function runGoogleSearchGrounding(
   let allDailyExhausted = true;
 
   for (const model of candidates) {
+    if (signal?.aborted) {
+      throw Object.assign(new Error('Google Search grounding aborted.'), { name: 'AbortError' });
+    }
     try {
       const response = await ai.models.generateContent({
         model,
         contents: `Conduct a fast, concrete factual web search for: "${query}". Provide ${maxResults} distinct factual bullet points with concrete figures, years, and source institutions.`,
         config: {
           tools: [{ googleSearch: {} }],
+          ...(signal ? { abortSignal: signal } : {}),
           systemInstruction:
             'You are a high-speed precision research retriever. Return concise, verifiable factual findings grounded strictly in Google Search results with concrete numbers and dates.',
         },
@@ -959,7 +964,7 @@ async function invokeProviderAdapter(
         results = await runFirecrawlSearch(query, maxResults, signal);
         break;
       case 'google_search':
-        results = await runGoogleSearchGrounding(query, maxResults, preferredGroundingModel);
+        results = await runGoogleSearchGrounding(query, maxResults, preferredGroundingModel, signal);
         break;
       case 'openalex':
       case 'arxiv':
