@@ -1366,7 +1366,8 @@ export async function executeParallelResearchBatch(params: {
       const task = tasks[idx];
       try {
         const taskProvider: ProviderRoutingMode =
-          task.preferredProvider && isAcademicProvider(task.preferredProvider)
+          task.preferredProvider &&
+          (isAcademicProvider(task.preferredProvider) || policy.mode === 'auto')
             ? task.preferredProvider
             : policy.mode === 'auto'
               ? 'auto'
@@ -1900,4 +1901,3 @@ export {
   type IterativeDiscoveryOptions,
   type IterativeDiscoveryResult,
 };
-
