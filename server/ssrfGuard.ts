@@ -115,6 +115,7 @@ export async function safeFetchWithManualRedirects(
       if (!loc) {
         return { response: res, finalUrl: currentUrl, hops };
       }
+      void res.body?.cancel().catch(() => {});
       if (attempt >= maxRedirects) {
         throw new Error(`Exceeded maximum redirect hops (${maxRedirects}).`);
       }

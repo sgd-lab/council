@@ -508,7 +508,7 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
 
     this.insertL1(entry);
 
-    if (this.persistToDisk) {
+    if (this.persistToDisk && entry.bytes <= this.maxBytes) {
       this.ensureDiskLoaded();
       if (this.l2.has(key)) this.l2.delete(key);
       this.l2.set(key, entry);

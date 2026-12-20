@@ -289,9 +289,18 @@ async function saveCouncilSessionAsync(session: CouncilSession, expectedGen: num
   await Promise.all(
     dirty.map(async ({ filePath, content, hash }) => {
       if ((saveGenerationByCouncil.get(session.id) ?? 0) !== expectedGen) return;
-      await atomicWriteFileAsync(filePath, content);
+      const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+      await fs.promises.writeFile(tmp, content, 'utf8');
+      if ((saveGenerationByCouncil.get(session.id) ?? 0) !== expectedGen) {
+        await fs.promises.unlink(tmp).catch(() => {});
+        return;
+      }
+      await fs.promises.rename(tmp, filePath);
       if ((saveGenerationByCouncil.get(session.id) ?? 0) === expectedGen) {
         lastWrittenHash.set(filePath, hash);
+      } else {
+        // A newer synchronous save raced with the rename; invalidate hash so next save rewrites cleanly.
+        lastWrittenHash.delete(filePath);
       }
     }),
   );

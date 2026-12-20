@@ -359,6 +359,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     if (!writeOk) {
       if (set.size === 0) {
         clientsByCouncil.delete(session.id);
+        scheduleIdleCleanup(session.id);
       }
       return () => {};
     }
