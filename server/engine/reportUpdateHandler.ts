@@ -626,6 +626,21 @@ export async function handleChatQa(params: HandleChatQaParams): Promise<ChatMess
     deps.broadcastSession(session, { immediate: true });
     return meta;
   } catch (err) {
+    if (signal.aborted) {
+      if (assistantMsg && assistantMsg.stage !== 'done') {
+        assistantMsg.stage = 'stopped';
+        attachRoutingMeta(assistantMsg, meta);
+      }
+      updateLiveActivity(session, act.id, {
+        status: 'done',
+        title: 'Conversational reply stopped',
+      });
+      session.orchestrationStage = 'stopped';
+      session.updatedAt = nowIso();
+      rebuildNarratorView(session);
+      deps.broadcastSession(session, { immediate: true });
+      return meta;
+    }
     const errMsg = err instanceof Error ? err.message : 'Unable to generate conversational reply.';
     if (assistantMsg) {
       assistantMsg.text = sanitizeChatOutput(`Unable to reply right now: ${errMsg}`);
@@ -885,13 +900,29 @@ export async function handleReportEdit(
     deps.broadcastSession(session, { immediate: true });
     return meta;
   } catch (err) {
-    const errMsg = err instanceof Error ? err.message : 'Unable to apply report edit.';
     const meta: ChatMessageRoutingMeta = {
       intent: 'report_edit',
       updatedReport: false,
       subAgentsUsed: 0,
       partsCompleted: 0,
     };
+    if (signal.aborted) {
+      if (assistantMsg && assistantMsg.stage !== 'done') {
+        assistantMsg.stage = 'stopped';
+        assistantMsg.reportUpdated = false;
+        attachRoutingMeta(assistantMsg, meta);
+      }
+      updateLiveActivity(session, act.id, {
+        status: 'done',
+        title: 'Surgical report edit stopped',
+      });
+      session.orchestrationStage = 'stopped';
+      session.updatedAt = nowIso();
+      rebuildNarratorView(session);
+      deps.broadcastSession(session, { immediate: true });
+      return meta;
+    }
+    const errMsg = err instanceof Error ? err.message : 'Unable to apply report edit.';
     if (assistantMsg) {
       assistantMsg.text = sanitizeChatOutput(`Could not update the report: ${errMsg}`);
       assistantMsg.stage = 'error';
@@ -995,6 +1026,7 @@ export async function handleTargetedResearchAppend(
       query: searchParams.query,
       provider: session.providerPolicy?.mode ?? 'auto',
       maxResults: 5,
+      signal: searchParams.signal,
     });
     return res.results.map((h) => ({
       title: h.title,
@@ -1130,9 +1162,9 @@ export async function handleTargetedResearchAppend(
             .replace(/^-+|-+$/g, '') || 'targeted-section',
           claimText: `Targeted research finding citing ${ev.title}`,
           evidenceId: ev.id,
-          verdict: 'verified',
+          verdict: 'unaudited',
           auditor: verifierAgent?.name ?? 'verifier-1',
-          auditorNote: `Verified by ${verifierAgent?.name ?? 'verifier-1'} during targeted research update.`,
+          auditorNote: 'Added during targeted research update; pending adversarial citation audit.',
           checkedAt: updatedAt,
         };
         session.citations.push(check);
@@ -1188,13 +1220,29 @@ export async function handleTargetedResearchAppend(
     deps.broadcastSession(session, { immediate: true });
     return meta;
   } catch (err) {
-    const errMsg = err instanceof Error ? err.message : 'Targeted research failed.';
     const meta: ChatMessageRoutingMeta = {
       intent: 'targeted_research_append',
       updatedReport: false,
       subAgentsUsed: activeSquad.length,
       partsCompleted: 0,
     };
+    if (signal.aborted) {
+      if (assistantMsg && assistantMsg.stage !== 'done') {
+        assistantMsg.stage = 'stopped';
+        assistantMsg.reportUpdated = false;
+        attachRoutingMeta(assistantMsg, meta);
+      }
+      updateLiveActivity(session, act.id, {
+        status: 'done',
+        title: 'Targeted research stopped',
+      });
+      session.orchestrationStage = 'stopped';
+      session.updatedAt = nowIso();
+      rebuildNarratorView(session);
+      deps.broadcastSession(session, { immediate: true });
+      return meta;
+    }
+    const errMsg = err instanceof Error ? err.message : 'Targeted research failed.';
     if (assistantMsg) {
       assistantMsg.text = sanitizeChatOutput(`Targeted research encountered an error: ${errMsg}`);
       assistantMsg.stage = 'error';
