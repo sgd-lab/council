@@ -147,6 +147,43 @@ const ALLOWED_MEDIA_MIME = new Set([
   'image/avif',
 ]);
 
+async function readResponseBufferBounded(res: Response, maxBytes: number): Promise<Buffer | null> {
+  const rawLen = res.headers.get('content-length');
+  if (rawLen !== null) {
+    const parsedLen = Number(rawLen);
+    if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+      void res.body?.cancel().catch(() => {});
+      return null;
+    }
+  }
+  if (!res.body) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    return buf.length <= maxBytes ? buf : null;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    await reader.cancel().catch(() => {});
+    return null;
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
+
 const COMPRESSIBLE_MIME_RE =
   /^(?:text\/|application\/(?:json|javascript|xml|xhtml\+xml|x-javascript|wasm)|image\/svg\+xml)/i;
 const MIN_COMPRESS_BYTES = 1024;
@@ -389,13 +426,19 @@ async function startServer() {
               'User-Agent': 'Mozilla/5.0 (compatible; CouncilFaviconProxy/2.0)',
             },
           });
-          if (!upstream.ok) continue;
+          if (!upstream.ok) {
+            void upstream.body?.cancel().catch(() => {});
+            continue;
+          }
 
           const rawCt = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-          if (rawCt && !ALLOWED_FAVICON_MIME.has(rawCt)) continue;
+          if (rawCt && !ALLOWED_FAVICON_MIME.has(rawCt)) {
+            void upstream.body?.cancel().catch(() => {});
+            continue;
+          }
 
-          const buf = Buffer.from(await upstream.arrayBuffer());
-          if (buf.length < 40 || buf.length > 200_000) continue;
+          const buf = await readResponseBufferBounded(upstream, 200_000);
+          if (!buf || buf.length < 40) continue;
 
           const contentType = detectImageMagicBytes(buf, { allowIco: true });
           if (!contentType) continue;
@@ -459,25 +502,21 @@ async function startServer() {
       });
 
       if (!upstream || !upstream.ok) {
+        void upstream?.body?.cancel().catch(() => {});
         res.status(204).end();
         return;
       }
 
       const rawMime = (upstream.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
       if (!ALLOWED_MEDIA_MIME.has(rawMime)) {
+        void upstream.body?.cancel().catch(() => {});
         res.status(204).end();
         return;
       }
 
-      const contentLen = Number(upstream.headers.get('content-length') ?? '0');
       const MAX_IMAGE_BYTES = 5_000_000;
-      if (contentLen > MAX_IMAGE_BYTES) {
-        res.status(204).end();
-        return;
-      }
-
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      if (buf.length === 0 || buf.length > MAX_IMAGE_BYTES) {
+      const buf = await readResponseBufferBounded(upstream, MAX_IMAGE_BYTES);
+      if (!buf || buf.length === 0) {
         res.status(204).end();
         return;
       }
