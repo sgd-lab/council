@@ -674,6 +674,9 @@ export class ExtractionQueueStore {
     if (job.status === 'cancelled') {
       return this.getJobStatus(options.jobId)!;
     }
+    if (this.activeAbortControllers.has(options.jobId)) {
+      return this.getJobStatus(options.jobId)!;
+    }
 
     this.recoverStaleRunningCells(options.jobId);
     this.setJobState(options.jobId, 'running', null);
@@ -707,10 +710,6 @@ export class ExtractionQueueStore {
       evidence: evById.get(evidenceId)!,
       columns: cols,
     }));
-
-    if (this.activeAbortControllers.has(options.jobId)) {
-      return this.getJobStatus(options.jobId)!;
-    }
 
     const controller = new AbortController();
     this.activeAbortControllers.set(options.jobId, controller);
@@ -953,6 +952,7 @@ export class ExtractionQueueStore {
     if (fatalError) {
       if (this.db) {
         const msg = fatalError instanceof Error ? fatalError.message : String(fatalError);
+        this.recoverStaleRunningCells(options.jobId);
         this.setJobState(options.jobId, 'failed', msg.slice(0, 240));
       }
       throw fatalError;
