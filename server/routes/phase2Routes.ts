@@ -70,8 +70,21 @@ import { executeResearchSearch } from '../researchMesh';
 
 export function createPhase2Router(): express.Router {
   const router = express.Router();
+  const MAX_CACHED_PHASE2_COUNCILS = 200;
   const prisma2020ByCouncil = new Map<string, Prisma2020State>();
   const robByCouncil = new Map<string, Map<string, RiskOfBiasAssessment>>();
+
+  function pruneOldestCouncilEntries(): void {
+    for (const key of prisma2020ByCouncil.keys()) {
+      if (prisma2020ByCouncil.size <= MAX_CACHED_PHASE2_COUNCILS) break;
+      prisma2020ByCouncil.delete(key);
+      robByCouncil.delete(key);
+    }
+    for (const key of robByCouncil.keys()) {
+      if (robByCouncil.size <= MAX_CACHED_PHASE2_COUNCILS) break;
+      robByCouncil.delete(key);
+    }
+  }
 
   function getOrInitPrisma2020State(session: NonNullable<ReturnType<typeof getCouncilSession>>): Prisma2020State {
     const existing = prisma2020ByCouncil.get(session.id);
@@ -80,6 +93,7 @@ export function createPhase2Router(): express.Router {
     }
     const fresh = createInitialPrisma2020State(session.evidence, session.prismaScreening);
     prisma2020ByCouncil.set(session.id, fresh);
+    pruneOldestCouncilEntries();
     return fresh;
   }
 
@@ -750,7 +764,11 @@ export function createPhase2Router(): express.Router {
       res.status(404).json({ error: 'Extraction job not found.' });
       return;
     }
-    if (existing.status === 'cancelled' || existing.status === 'completed') {
+    if (
+      existing.status === 'cancelled' ||
+      existing.status === 'completed' ||
+      existing.status === 'running'
+    ) {
       res.status(409).json({
         error: `Cannot resume extraction job in "${existing.status}" state.`,
         job: existing,
