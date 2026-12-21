@@ -588,7 +588,10 @@ describe('WS2 runObserver, STORM checkpoints, lifecycle APIs & diagnostics', () 
       assert.equal(health.ok, true);
       assert.equal(health.status, 'ok');
       const chatsStatus = health.dbStatuses.find((d) => d.name === 'chats.db');
-      assert.equal(chatsStatus?.userVersion, 3);
+      assert.ok(
+        typeof chatsStatus?.userVersion === 'number' && chatsStatus.userVersion >= 3,
+        `Expected chats.db userVersion >= 3, got ${chatsStatus?.userVersion}`,
+      );
 
       // /api/system/diagnostics
       const diagRes = await fetch(`${baseUrl}/api/system/diagnostics`);

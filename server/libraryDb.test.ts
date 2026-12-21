@@ -20,6 +20,7 @@ import {
   getVectorCacheStats,
   hybridSearchLibrary,
   invalidateVectorCache,
+  isVectorQuantizationEnabled,
   listAllLibraryTags,
   listDocumentAnnotations,
   listLibraryCollections,
@@ -467,7 +468,10 @@ test(
 
     const cacheStats = getVectorCacheStats();
     assert.equal(cacheStats.totalVectors, totalChunks);
-    assert.equal(cacheStats.totalBytes, totalChunks * dim * 4);
+    const expectedCacheBytes = isVectorQuantizationEnabled()
+      ? totalChunks * (dim + 4)
+      : totalChunks * dim * 4;
+    assert.equal(cacheStats.totalBytes, expectedCacheBytes);
 
     const latenciesMs: number[] = [];
     for (let run = 0; run < 20; run += 1) {

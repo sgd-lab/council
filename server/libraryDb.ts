@@ -657,69 +657,79 @@ function scanTopKVectorsInt8WithRescore(
   }
 
   const oversampleK = Math.min(count, Math.max(topK * oversampleFactor, topK));
-  const topScores = new Float64Array(oversampleK);
-  const topIndices = new Int32Array(oversampleK);
-  let filled = 0;
-  let minIdx = 0;
+  // Binary min-heap of size oversampleK for O(log oversampleK) top-K maintenance.
+  const heapScores = new Float64Array(oversampleK);
+  const heapIndices = new Int32Array(oversampleK);
+  let heapSize = 0;
   // Slightly relax the quantized pre-filter floor so exact rescore catches boundary hits.
   let minVal = Math.max(-1, minCosine - 0.08);
-  const dim4 = dim - (dim & 3);
+  const dim8 = dim - (dim & 7);
 
   for (let i = 0; i < count; i += 1) {
     if (allowedDocSet && !allowedDocSet.has(docIds[i])) continue;
     const base = i * dim;
     let idot = 0;
     let j = 0;
-    for (; j < dim4; j += 4) {
-      idot +=
-        q8Vectors[base + j] * qInt8[j] +
-        q8Vectors[base + j + 1] * qInt8[j + 1] +
-        q8Vectors[base + j + 2] * qInt8[j + 2] +
-        q8Vectors[base + j + 3] * qInt8[j + 3];
+    for (; j < dim8; j += 8) {
+      const b = base + j;
+      idot =
+        (idot +
+          q8Vectors[b] * qInt8[j] +
+          q8Vectors[b + 1] * qInt8[j + 1] +
+          q8Vectors[b + 2] * qInt8[j + 2] +
+          q8Vectors[b + 3] * qInt8[j + 3] +
+          q8Vectors[b + 4] * qInt8[j + 4] +
+          q8Vectors[b + 5] * qInt8[j + 5] +
+          q8Vectors[b + 6] * qInt8[j + 6] +
+          q8Vectors[b + 7] * qInt8[j + 7]) |
+        0;
     }
     for (; j < dim; j += 1) {
-      idot += q8Vectors[base + j] * qInt8[j];
+      idot = (idot + q8Vectors[base + j] * qInt8[j]) | 0;
     }
     const approx = idot * q8Scales[i] * qScale;
     if (approx <= minVal) continue;
 
-    if (filled < oversampleK) {
-      topScores[filled] = approx;
-      topIndices[filled] = i;
-      filled += 1;
-      if (filled === oversampleK) {
-        let localMin = topScores[0];
-        let localMinIdx = 0;
-        for (let k = 1; k < oversampleK; k += 1) {
-          if (topScores[k] < localMin) {
-            localMin = topScores[k];
-            localMinIdx = k;
-          }
-        }
-        minVal = localMin;
-        minIdx = localMinIdx;
+    if (heapSize < oversampleK) {
+      let pos = heapSize;
+      heapSize += 1;
+      while (pos > 0) {
+        const parent = (pos - 1) >> 1;
+        if (heapScores[parent] <= approx) break;
+        heapScores[pos] = heapScores[parent];
+        heapIndices[pos] = heapIndices[parent];
+        pos = parent;
+      }
+      heapScores[pos] = approx;
+      heapIndices[pos] = i;
+      if (heapSize === oversampleK) {
+        minVal = heapScores[0];
       }
     } else {
-      topScores[minIdx] = approx;
-      topIndices[minIdx] = i;
-      let localMin = topScores[0];
-      let localMinIdx = 0;
-      for (let k = 1; k < oversampleK; k += 1) {
-        if (topScores[k] < localMin) {
-          localMin = topScores[k];
-          localMinIdx = k;
+      let pos = 0;
+      const half = heapSize >> 1;
+      while (pos < half) {
+        let child = (pos << 1) + 1;
+        const right = child + 1;
+        if (right < heapSize && heapScores[right] < heapScores[child]) {
+          child = right;
         }
+        if (approx <= heapScores[child]) break;
+        heapScores[pos] = heapScores[child];
+        heapIndices[pos] = heapIndices[child];
+        pos = child;
       }
-      minVal = localMin;
-      minIdx = localMinIdx;
+      heapScores[pos] = approx;
+      heapIndices[pos] = i;
+      minVal = heapScores[0];
     }
   }
 
-  if (filled === 0) return [];
+  if (heapSize === 0) return [];
 
-  const candidateIds: string[] = new Array(filled);
-  for (let k = 0; k < filled; k += 1) {
-    candidateIds[k] = chunkIds[topIndices[k]];
+  const candidateIds: string[] = new Array(heapSize);
+  for (let k = 0; k < heapSize; k += 1) {
+    candidateIds[k] = chunkIds[heapIndices[k]];
   }
 
   // Exact Float32 rescore against stored SQLite blobs for high recall@k.
@@ -2603,10 +2613,11 @@ export function hybridSearchLibrary(params: HybridSearchLibraryParams): HybridSe
     const mode = isVectorQuantizationEnabled() ? 'int8' : 'float32';
     const bucket = getOrLoadVectorBucket(db, params.queryEmbedding.length, mode);
     const allowedDocSet = allowedDocIds ? new Set(allowedDocIds) : null;
+    const vecTopK = Math.min(60, Math.max(topK * 4, 24));
     vecCandidates =
       mode === 'int8'
-        ? scanTopKVectorsInt8WithRescore(db, bucket, params.queryEmbedding, allowedDocSet, 60, 0.05, 5)
-        : scanTopKVectors(bucket, params.queryEmbedding, allowedDocSet, 60, 0.05);
+        ? scanTopKVectorsInt8WithRescore(db, bucket, params.queryEmbedding, allowedDocSet, vecTopK, 0.05, 3)
+        : scanTopKVectors(bucket, params.queryEmbedding, allowedDocSet, vecTopK, 0.05);
     for (const item of vecCandidates) {
       vecScoreMap.set(item.id, item.score);
     }

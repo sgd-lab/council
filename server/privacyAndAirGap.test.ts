@@ -415,7 +415,7 @@ describe('WS7: Data Inventory, One-Click Wipe Project, and Privacy REST API', ()
       assert.ok(chatsEntry.tables.some((t) => t.name === 'sync_targets'));
 
       const libEntry = report.databases.find((d) => d.name === 'library.db')!;
-      assert.equal(libEntry.userVersion, 2);
+      assert.equal(libEntry.userVersion, 3);
       for (const tbl of [
         'citation_graph_nodes',
         'citation_graph_edges',
