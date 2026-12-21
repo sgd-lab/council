@@ -238,13 +238,16 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
     };
   }, [session.id, session.evidence.length]);
 
+  const activeJobId = activeJob?.id;
+  const activeJobStatus = activeJob?.status;
+
   useEffect(() => {
-    if (!activeJob || (activeJob.status !== 'running' && activeJob.status !== 'queued')) {
+    if (!activeJobId || (activeJobStatus !== 'running' && activeJobStatus !== 'queued')) {
       return;
     }
     let cancelled = false;
     const timer = window.setInterval(() => {
-      getExtractionJob(session.id, activeJob.id)
+      getExtractionJob(session.id, activeJobId)
         .then((res) => {
           if (cancelled) return;
           setActiveJob(res.job);
@@ -258,7 +261,7 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [activeJob, session.id]);
+  }, [activeJobId, activeJobStatus, session.id]);
 
   useEffect(() => {
     if (subMode !== 'prisma' || session.evidence.length === 0) return;
