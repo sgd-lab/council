@@ -9,6 +9,7 @@ import {
   Loader2,
   MessageSquareText,
   Plus,
+  ScrollText,
   ShieldCheck,
   Sparkles,
   Zap,
@@ -37,8 +38,11 @@ const SubAgentChatView = lazy(() =>
 const RunTimelineView = lazy(() =>
   import('./runs/RunTimelineView').then((m) => ({ default: m.RunTimelineView })),
 );
+const ResearchProtocolPanel = lazy(() =>
+  import('./protocol/ResearchProtocolPanel').then((m) => ({ default: m.ResearchProtocolPanel })),
+);
 
-export type CouncilTraceSubView = 'overview' | 'board' | 'agents' | 'timeline';
+export type CouncilTraceSubView = 'overview' | 'board' | 'agents' | 'timeline' | 'protocol';
 
 export interface CouncilTraceViewProps {
   session: CouncilSession;
@@ -248,6 +252,7 @@ export const CouncilTraceView = memo(function CouncilTraceView(props: CouncilTra
                 { id: 'board', label: `Board (#${session.boardSeq})`, icon: MessageSquareText },
                 { id: 'agents', label: `Sub-Agents (${activeMembers})`, icon: Bot },
                 { id: 'timeline', label: 'Timeline', icon: History },
+                { id: 'protocol', label: 'Protocol', icon: ScrollText },
               ] as const
             ).map(({ id, label, icon: Icon }) => {
               const active = subView === id;
@@ -494,6 +499,13 @@ export const CouncilTraceView = memo(function CouncilTraceView(props: CouncilTra
         ) : subView === 'timeline' ? (
           <Suspense fallback={<SubViewFallback label="Run Timeline" />}>
             <RunTimelineView
+              councilId={session.id}
+              onSessionUpdated={() => onSelectSession(session.id)}
+            />
+          </Suspense>
+        ) : subView === 'protocol' ? (
+          <Suspense fallback={<SubViewFallback label="Research Protocol" />}>
+            <ResearchProtocolPanel
               councilId={session.id}
               onSessionUpdated={() => onSelectSession(session.id)}
             />

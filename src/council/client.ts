@@ -51,6 +51,12 @@ import type {
   ProviderRoutingPolicy,
   ReasoningOverrideMode,
   ReliabilitySettings,
+  CouncilProtocolResponse,
+  ProtocolRunDiff,
+  ProtocolRunRecord,
+  ResearchProtocolDateWindow,
+  ResearchProtocolRecord,
+  ResearchProtocolSettings,
   ReportProvenanceResponse,
   ReportRevisionSnapshot,
   RerunnableStage,
@@ -2076,6 +2082,84 @@ export class CouncilClient {
     return this.request(
       `/api/councils/${encodeURIComponent(councilId)}/claim-reviews/${encodeURIComponent(claimId)}`,
       { method: 'DELETE' },
+    );
+  }
+
+  // ── WS11: Reproducibility & Research Protocol ─────────────────────────────
+
+  getCouncilProtocol(councilId: string): Promise<CouncilProtocolResponse> {
+    return this.request(`/api/councils/${encodeURIComponent(councilId)}/protocol`);
+  }
+
+  captureCouncilProtocol(
+    councilId: string,
+    body?: {
+      title?: string;
+      includeRedactedPrompts?: boolean;
+      captureBaselineRun?: boolean;
+      dateWindow?: Partial<ResearchProtocolDateWindow>;
+      searchStrings?: string[];
+      databases?: string[];
+      inclusionCriteria?: string[];
+      exclusionCriteria?: string[];
+      settings?: Partial<ResearchProtocolSettings>;
+    },
+  ): Promise<{ protocol: ResearchProtocolRecord; baselineRun: ProtocolRunRecord | null }> {
+    return this.request(`/api/councils/${encodeURIComponent(councilId)}/protocol/capture`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    });
+  }
+
+  updateCouncilProtocol(
+    councilId: string,
+    body: {
+      title?: string;
+      searchStrings?: string[];
+      databases?: string[];
+      dateWindow?: Partial<ResearchProtocolDateWindow>;
+      inclusionCriteria?: string[];
+      exclusionCriteria?: string[];
+      settings?: Partial<ResearchProtocolSettings>;
+      includeRedactedPrompts?: boolean;
+    },
+  ): Promise<{ protocol: ResearchProtocolRecord }> {
+    return this.request(`/api/councils/${encodeURIComponent(councilId)}/protocol`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+  }
+
+  rerunCouncilProtocol(
+    councilId: string,
+    protocolId: string,
+    body?: { baselineRunId?: string | null; mode?: 'deterministic' | 'live' },
+  ): Promise<{
+    protocolRun: ProtocolRunRecord;
+    diff: ProtocolRunDiff | null;
+    baselineRun: ProtocolRunRecord | null;
+  }> {
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/protocol/${encodeURIComponent(protocolId)}/rerun`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body ?? {}),
+      },
+    );
+  }
+
+  getProtocolRunDiff(
+    councilId: string,
+    runId: string,
+    baselineRunId?: string | null,
+  ): Promise<{
+    protocolRun: ProtocolRunRecord;
+    baselineRun: ProtocolRunRecord | null;
+    diff: ProtocolRunDiff | null;
+  }> {
+    const qs = baselineRunId ? `?baselineRunId=${encodeURIComponent(baselineRunId)}` : '';
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/protocol/runs/${encodeURIComponent(runId)}/diff${qs}`,
     );
   }
 }

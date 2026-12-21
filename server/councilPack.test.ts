@@ -211,7 +211,17 @@ test('buildCouncilPack produces RO-Crate 1.1 compliant bundle with all required 
   assert.ok(rootDataset);
   assert.equal(rootDataset['@type'], 'Dataset');
   assert.ok(Array.isArray(rootDataset.hasPart));
-  assert.equal(rootDataset.hasPart.length, 7);
+  assert.equal(rootDataset.hasPart.length, 9);
+  assert.equal(typeof bundle.files['protocol/research-protocol.json'], 'string');
+  assert.equal(typeof bundle.files['protocol/protocol-summary.md'], 'string');
+  const protoJson = JSON.parse(bundle.files['protocol/research-protocol.json']) as {
+    protocolSha256: string;
+    protocol: { searchStrings: string[]; databases: string[]; honestyNote: string };
+  };
+  assert.equal(protoJson.protocolSha256.length, 64);
+  assert.ok(protoJson.protocol.searchStrings.length >= 1);
+  assert.ok(protoJson.protocol.databases.includes('openalex'));
+  assert.ok(protoJson.protocol.honestyNote.toLowerCase().includes('non-deterministic'));
 
   const createAction = roCrate['@graph'].find((n) => n['@type'] === 'CreateAction');
   assert.ok(createAction);
@@ -234,7 +244,7 @@ test('buildCouncilPack produces RO-Crate 1.1 compliant bundle with all required 
   assert.equal(check.valid, true);
   assert.equal(check.roCrateValid, true);
   assert.equal(check.integrityValid, true);
-  assert.equal(check.checkedFiles, 8);
+  assert.equal(check.checkedFiles, 10);
   assert.equal(check.errors.length, 0);
   assert.equal(check.rootDigest, bundle.rootDigest);
 });

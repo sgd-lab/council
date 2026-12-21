@@ -1795,6 +1795,7 @@ export interface ResearchAuditManifest {
     citationStance?: CitationStanceSummary;
     contentSha256: string;
   }>;
+  protocol?: ResearchProtocolManifestEntry;
 }
 
 // ---------------------------------------------------------------------------
@@ -2370,4 +2371,212 @@ export interface McpServerStatusResponse {
     mimeType?: string;
   }>;
   clientConfigs: McpClientConfigSnippets;
+}
+
+// ---------------------------------------------------------------------------
+// WS11: Reproducibility & Research Protocol
+// ---------------------------------------------------------------------------
+
+export interface ResearchProtocolDateWindow {
+  fromDate: string | null;
+  toDate: string | null;
+  executedAt: string;
+}
+
+export interface ResearchProtocolModelAssignment {
+  role: string;
+  agentName?: string;
+  provider: string;
+  modelId: string;
+  resolvedVersion?: string | null;
+  routingPreset?: string;
+}
+
+export interface ResearchProtocolPrompts {
+  systemPromptSha256: string;
+  researchPromptSha256: string;
+  templatesSha256?: string;
+  includeRedactedPrompts: boolean;
+  systemPromptRedacted?: string;
+  researchPromptRedacted?: string;
+}
+
+export interface ResearchProtocolSettings {
+  researchMode: string;
+  thinkingLevel: string;
+  maxHops: number;
+  compactionRatio: number;
+  temperature: number | null;
+  blockTier4Sources: boolean;
+  airGapEnabled: boolean;
+  routingPreset?: string;
+}
+
+export interface ResearchProtocolSpec {
+  schemaVersion: '1.0';
+  title: string;
+  searchStrings: string[];
+  databases: string[];
+  dateWindow: ResearchProtocolDateWindow;
+  inclusionCriteria: string[];
+  exclusionCriteria: string[];
+  models: ResearchProtocolModelAssignment[];
+  prompts: ResearchProtocolPrompts;
+  settings: ResearchProtocolSettings;
+  discoveryRunIds: string[];
+  honestyNote: string;
+  softwareVersion: string;
+}
+
+export interface ResearchProtocolRecord {
+  id: string;
+  councilId: string;
+  version: number;
+  title: string;
+  protocol: ResearchProtocolSpec;
+  protocolSha256: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ResearchProtocolManifestEntry {
+  id: string;
+  version: number;
+  title: string;
+  sha256: string;
+  createdAt: string;
+  updatedAt: string;
+  spec: ResearchProtocolSpec;
+}
+
+export type ProtocolRunStatus = 'running' | 'completed' | 'failed' | 'aborted';
+
+export interface ProtocolSnapshotEvidenceItem {
+  id: string;
+  title: string;
+  doi?: string;
+  url?: string;
+  provider: string;
+  epistemicTier: 1 | 2 | 3 | 4;
+}
+
+export interface ProtocolSnapshotCitationItem {
+  id: string;
+  evidenceId: string;
+  claimId?: string;
+  verdict: string;
+  auditVerdict?: string;
+}
+
+export interface ProtocolSnapshotClaimItem {
+  claimId: string;
+  sentenceHash: string;
+  sectionSlug: string;
+  auditVerdict: string;
+  confidence: number;
+  sentenceText: string;
+}
+
+export interface ProtocolSnapshotSectionItem {
+  slug: string;
+  title: string;
+  wordCount: number;
+  sha256: string;
+}
+
+export interface ProtocolRunSnapshot {
+  runId: string | null;
+  protocolId: string;
+  protocolVersion: number;
+  capturedAt: string;
+  evidenceItems: ProtocolSnapshotEvidenceItem[];
+  citations: ProtocolSnapshotCitationItem[];
+  claimProvenance: ProtocolSnapshotClaimItem[];
+  tierMix: Record<'1' | '2' | '3' | '4', number>;
+  totalCostUsd: number;
+  totalLatencyMs: number;
+  reportSections: ProtocolSnapshotSectionItem[];
+}
+
+export interface ProtocolVerdictShift {
+  claimKey: string;
+  evidenceId?: string;
+  before: string;
+  after: string;
+}
+
+export interface ProtocolClaimChangeDetail {
+  claimId: string;
+  sectionSlug: string;
+  status: 'added' | 'removed' | 'verdict_changed' | 'text_changed';
+  beforeVerdict?: string;
+  afterVerdict?: string;
+  beforeText?: string;
+  afterText?: string;
+}
+
+export interface ProtocolSectionDiffItem {
+  slug: string;
+  title: string;
+  status: 'added' | 'removed' | 'modified' | 'unchanged';
+  wordCountBefore: number;
+  wordCountAfter: number;
+  wordCountDelta: number;
+}
+
+export interface ProtocolRunDiff {
+  baselineRunId: string | null;
+  rerunRunId: string | null;
+  label: 'drift_vs_baseline';
+  honestyNote: string;
+  evidence: {
+    added: ProtocolSnapshotEvidenceItem[];
+    removed: ProtocolSnapshotEvidenceItem[];
+    unchangedCount: number;
+  };
+  verdictShifts: ProtocolVerdictShift[];
+  claimChanges: {
+    added: number;
+    removed: number;
+    verdictChanged: number;
+    textChanged: number;
+    details: ProtocolClaimChangeDetail[];
+  };
+  tierMixDelta: Record<'1' | '2' | '3' | '4', number>;
+  costDeltaUsd: number;
+  latencyDeltaMs: number;
+  sections: ProtocolSectionDiffItem[];
+}
+
+export interface ProtocolRunRecord {
+  id: string;
+  protocolId: string;
+  councilId: string;
+  runId: string | null;
+  baselineRunId: string | null;
+  status: ProtocolRunStatus;
+  snapshot: ProtocolRunSnapshot;
+  diff: ProtocolRunDiff | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface ProtocolDiscoveryRunSummary {
+  runId: string;
+  initialPrompt: string;
+  providers: string[];
+  status: string;
+  totalQueries: number;
+  totalUniquePapers: number;
+  replayManifestSha256: string | null;
+  startedAt: string;
+  completedAt: string | null;
+}
+
+export interface CouncilProtocolResponse {
+  councilId: string;
+  latest: ResearchProtocolRecord | null;
+  versions: ResearchProtocolRecord[];
+  runs: ProtocolRunRecord[];
+  discoveryRuns: ProtocolDiscoveryRunSummary[];
 }

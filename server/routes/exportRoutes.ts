@@ -23,6 +23,11 @@ import {
   type CouncilPackModelLedgerEntry,
   type CouncilPackSourceDigest,
 } from '../councilPack';
+import {
+  formatProtocolSummaryMarkdown,
+  resolveLatestProtocolSafe,
+  toProtocolManifestEntry,
+} from '../engine/researchProtocol';
 
 function safeFileSlug(raw: string): string {
   return (
@@ -78,7 +83,12 @@ export function createExportRouter(): Router {
               },
             }
           : session;
-      const buffer = await exportReportToDocxBuffer(exportSession, style, { includeReferences });
+      const protocolRecord = resolveLatestProtocolSafe(session.id);
+      const protocolEntry = protocolRecord ? toProtocolManifestEntry(protocolRecord) : null;
+      const buffer = await exportReportToDocxBuffer(exportSession, style, {
+        includeReferences,
+        protocol: protocolEntry,
+      });
       const slug = safeFileSlug(session.report?.title || session.title || session.id);
       res.setHeader(
         'Content-Type',
@@ -106,7 +116,12 @@ export function createExportRouter(): Router {
       }
       const style = normalizeCslStyle(req.query.style, 'ieee');
       const includeReferences = parseIncludeReferencesParam(req.query.includeReferences, true);
-      const typst = exportReportToTypst(session, style, { includeReferences });
+      const protocolRecord = resolveLatestProtocolSafe(session.id);
+      const protocolEntry = protocolRecord ? toProtocolManifestEntry(protocolRecord) : null;
+      const typst = exportReportToTypst(session, style, {
+        includeReferences,
+        protocol: protocolEntry,
+      });
       const slug = safeFileSlug(session.report?.title || session.title || session.id);
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
@@ -170,9 +185,11 @@ export function createExportRouter(): Router {
       const style = normalizeCslStyle(req.query.style, 'apa');
       const includeReferences = parseIncludeReferencesParam(req.query.includeReferences, true);
       const slug = safeFileSlug(session.report?.title || session.title || session.id);
+      const protocolRecord = resolveLatestProtocolSafe(session.id);
+      const protocolEntry = protocolRecord ? toProtocolManifestEntry(protocolRecord) : null;
 
       if (format === 'json') {
-        const manifest = buildAuditManifest(session);
+        const manifest = buildAuditManifest(session, { protocol: protocolEntry });
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Disposition', `attachment; filename="${slug}-audit.json"`);
@@ -180,7 +197,10 @@ export function createExportRouter(): Router {
         return;
       }
 
-      const html = exportAuditProofBundleHtml(session, style, { includeReferences });
+      const html = exportAuditProofBundleHtml(session, style, {
+        includeReferences,
+        protocol: protocolEntry,
+      });
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Disposition', `attachment; filename="${slug}-proof-bundle.html"`);
@@ -203,9 +223,14 @@ export function createExportRouter(): Router {
       const style = normalizeCslStyle(req.query.style, 'apa');
       const includeReferences = parseIncludeReferencesParam(req.query.includeReferences, true);
       const slug = safeFileSlug(session.report?.title || session.title || session.id);
+      const protocolRecord = resolveLatestProtocolSafe(session.id);
+      const protocolEntry = protocolRecord ? toProtocolManifestEntry(protocolRecord) : null;
 
       if (format === 'tex' || format === 'latex') {
-        const tex = exportReportToLaTeX(session, style, { includeReferences });
+        const tex = exportReportToLaTeX(session, style, {
+          includeReferences,
+          protocol: protocolEntry,
+        });
         res.setHeader('Content-Type', 'application/x-tex; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Disposition', `attachment; filename="${slug}-${style}.tex"`);
@@ -226,9 +251,12 @@ export function createExportRouter(): Router {
       }
 
       const bodyOnly = stripManuscriptReferences(session.report?.markdown || '');
-      const markdown = includeReferences
+      const baseMarkdown = includeReferences
         ? formatReportMarkdownWithCsl(bodyOnly, session.evidence ?? [], style).markdown
         : `${formatInlineCitationsInMarkdown(bodyOnly, session.evidence ?? [], style).markdown}\n`;
+      const markdown = protocolRecord
+        ? `${baseMarkdown.trimEnd()}\n\n${formatProtocolSummaryMarkdown(protocolRecord)}`
+        : baseMarkdown;
       res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Disposition', `attachment; filename="${slug}-${style}.md"`);
@@ -294,6 +322,7 @@ export function createExportRouter(): Router {
         alpha: typeof body.alpha === 'number' ? body.alpha : undefined,
         grimItems: typeof body.grimItems === 'number' ? body.grimItems : undefined,
       });
+      const protocolRecord = resolveLatestProtocolSafe(session.id);
       const bundle = buildCouncilPack({
         session,
         forensicsReport,
@@ -301,6 +330,7 @@ export function createExportRouter(): Router {
         modelLedger: Array.isArray(body.modelLedger) ? body.modelLedger : undefined,
         nliClaimAudit: body.nliClaimAudit,
         sourceDigests: Array.isArray(body.sourceDigests) ? body.sourceDigests : undefined,
+        protocol: protocolRecord,
       });
       const slug = safeFileSlug(session.report?.title || session.title || session.id);
       res.setHeader('Content-Type', 'application/json; charset=utf-8');

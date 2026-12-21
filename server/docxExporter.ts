@@ -14,7 +14,7 @@ import {
   WidthType,
   type ParagraphChild,
 } from 'docx';
-import type { CouncilSession, CslStyleId } from '../src/council/types';
+import type { CouncilSession, CslStyleId, ResearchProtocolManifestEntry } from '../src/council/types';
 import {
   formatBibliography,
   formatInlineCitationsInMarkdown,
@@ -23,6 +23,7 @@ import { stripManuscriptReferences } from '../src/council/referenceVisibility';
 
 export interface DocxExportOptions {
   includeReferences?: boolean;
+  protocol?: ResearchProtocolManifestEntry | null;
 }
 
 function parseInlineRuns(text: string): ParagraphChild[] {
@@ -624,6 +625,66 @@ export async function exportReportToDocxBuffer(
         }),
       );
     }
+  }
+
+  if (options.protocol) {
+    const pr = options.protocol;
+    const spec = pr.spec;
+    children.push(
+      new Paragraph({
+        heading: HeadingLevel.HEADING_1,
+        spacing: { before: 320, after: 140 },
+        children: [
+          new TextRun({
+            text: 'Appendix: Research Protocol & Reproducibility',
+            bold: true,
+            font: 'Georgia',
+            size: 30,
+            color: '12171D',
+          }),
+        ],
+      }),
+      new Paragraph({
+        spacing: { after: 80 },
+        children: parseInlineRuns(
+          `**Protocol:** ${pr.title} (v${pr.version}, \`${pr.id}\`) · **SHA-256:** \`${pr.sha256}\``,
+        ),
+      }),
+      new Paragraph({
+        spacing: { after: 80 },
+        children: parseInlineRuns(
+          `**Date Window:** ${spec.dateWindow.fromDate || 'unbounded'} to ${spec.dateWindow.toDate || 'present'} · **Databases:** ${spec.databases.join(', ') || 'none recorded'}`,
+        ),
+      }),
+      new Paragraph({
+        spacing: { after: 80 },
+        children: parseInlineRuns(
+          `**Search Strings:** ${spec.searchStrings.join(' | ') || 'none recorded'}`,
+        ),
+      }),
+      new Paragraph({
+        spacing: { after: 80 },
+        children: parseInlineRuns(
+          `**Inclusion Criteria:** ${spec.inclusionCriteria.join('; ') || 'none recorded'}`,
+        ),
+      }),
+      new Paragraph({
+        spacing: { after: 80 },
+        children: parseInlineRuns(
+          `**Exclusion Criteria:** ${spec.exclusionCriteria.join('; ') || 'none recorded'}`,
+        ),
+      }),
+      new Paragraph({
+        spacing: { after: 80 },
+        children: parseInlineRuns(
+          `**Prompt Fingerprints:** system=\`${spec.prompts.systemPromptSha256.slice(0, 16)}\` · research=\`${spec.prompts.researchPromptSha256.slice(0, 16)}\``,
+        ),
+      }),
+      new Paragraph({
+        spacing: { after: 120 },
+        children: parseInlineRuns(`**Reproducibility Note:** ${spec.honestyNote}`),
+      }),
+    );
   }
 
   const doc = new Document({

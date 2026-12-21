@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { runMigrations, type SchemaMigration } from './dbMigrations';
 
 export type DiscoveryOperationType =
   | 'provider_search'
@@ -249,57 +250,77 @@ export function computeManifestSha256(params: {
   );
 }
 
+export const DISCOVERY_AUDIT_DB_MIGRATIONS: readonly SchemaMigration[] = [
+  {
+    version: 1,
+    name: 'baseline_discovery_audit_schema_v1',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS discovery_runs (
+          run_id TEXT PRIMARY KEY,
+          initial_prompt TEXT NOT NULL,
+          decomposed_sub_queries_json TEXT NOT NULL,
+          providers_json TEXT NOT NULL,
+          config_json TEXT NOT NULL,
+          status TEXT NOT NULL,
+          total_queries INTEGER NOT NULL DEFAULT 0,
+          total_raw_hits INTEGER NOT NULL DEFAULT 0,
+          total_unique_papers INTEGER NOT NULL DEFAULT 0,
+          saturation_metrics_json TEXT NOT NULL,
+          replay_manifest_sha256 TEXT,
+          started_at TEXT NOT NULL,
+          completed_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS discovery_query_log (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          run_id TEXT NOT NULL REFERENCES discovery_runs(run_id) ON DELETE CASCADE,
+          sequence_index INTEGER NOT NULL,
+          round_number INTEGER NOT NULL,
+          operation_type TEXT NOT NULL,
+          provider_name TEXT NOT NULL,
+          sub_query TEXT NOT NULL,
+          query_params_json TEXT NOT NULL,
+          replay_key_sha256 TEXT NOT NULL,
+          executed_at TEXT NOT NULL,
+          latency_ms INTEGER NOT NULL DEFAULT 0,
+          raw_hit_count INTEGER NOT NULL DEFAULT 0,
+          newly_discovered_paper_ids_json TEXT NOT NULL,
+          cumulative_unique_count INTEGER NOT NULL DEFAULT 0,
+          saturation_metrics_json TEXT NOT NULL,
+          error_message TEXT
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_discovery_query_log_run_seq
+          ON discovery_query_log (run_id, sequence_index);
+
+        CREATE INDEX IF NOT EXISTS idx_discovery_query_log_replay_key
+          ON discovery_query_log (replay_key_sha256);
+
+        CREATE INDEX IF NOT EXISTS idx_discovery_runs_started_at
+          ON discovery_runs (started_at DESC);
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_discovery_runs_started_at;
+        DROP INDEX IF EXISTS idx_discovery_query_log_replay_key;
+        DROP INDEX IF EXISTS idx_discovery_query_log_run_seq;
+        DROP TABLE IF EXISTS discovery_query_log;
+        DROP TABLE IF EXISTS discovery_runs;
+      `);
+    },
+  },
+];
+
 function initializeDiscoveryAuditSchema(db: DatabaseSync): void {
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
     PRAGMA foreign_keys = ON;
     PRAGMA busy_timeout = 5000;
-
-    CREATE TABLE IF NOT EXISTS discovery_runs (
-      run_id TEXT PRIMARY KEY,
-      initial_prompt TEXT NOT NULL,
-      decomposed_sub_queries_json TEXT NOT NULL,
-      providers_json TEXT NOT NULL,
-      config_json TEXT NOT NULL,
-      status TEXT NOT NULL,
-      total_queries INTEGER NOT NULL DEFAULT 0,
-      total_raw_hits INTEGER NOT NULL DEFAULT 0,
-      total_unique_papers INTEGER NOT NULL DEFAULT 0,
-      saturation_metrics_json TEXT NOT NULL,
-      replay_manifest_sha256 TEXT,
-      started_at TEXT NOT NULL,
-      completed_at TEXT
-    );
-
-    CREATE TABLE IF NOT EXISTS discovery_query_log (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      run_id TEXT NOT NULL REFERENCES discovery_runs(run_id) ON DELETE CASCADE,
-      sequence_index INTEGER NOT NULL,
-      round_number INTEGER NOT NULL,
-      operation_type TEXT NOT NULL,
-      provider_name TEXT NOT NULL,
-      sub_query TEXT NOT NULL,
-      query_params_json TEXT NOT NULL,
-      replay_key_sha256 TEXT NOT NULL,
-      executed_at TEXT NOT NULL,
-      latency_ms INTEGER NOT NULL DEFAULT 0,
-      raw_hit_count INTEGER NOT NULL DEFAULT 0,
-      newly_discovered_paper_ids_json TEXT NOT NULL,
-      cumulative_unique_count INTEGER NOT NULL DEFAULT 0,
-      saturation_metrics_json TEXT NOT NULL,
-      error_message TEXT
-    );
-
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_discovery_query_log_run_seq
-      ON discovery_query_log (run_id, sequence_index);
-
-    CREATE INDEX IF NOT EXISTS idx_discovery_query_log_replay_key
-      ON discovery_query_log (replay_key_sha256);
-
-    CREATE INDEX IF NOT EXISTS idx_discovery_runs_started_at
-      ON discovery_runs (started_at DESC);
   `);
+  runMigrations(db, DISCOVERY_AUDIT_DB_MIGRATIONS);
 }
 
 export function getDiscoveryAuditDb(explicitPath?: string): DatabaseSync {

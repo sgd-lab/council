@@ -61,6 +61,7 @@ interface StudioToolbarProps {
   exportingFormat: string | null;
   onExportFormat: (kind: ExportFormatKind, filename: string) => void;
   onPrintPdf?: () => void;
+  onOpenProtocol?: () => void;
   showMoreMenu: boolean;
   onToggleMoreMenu: () => void;
   onCloseMoreMenu: () => void;
@@ -129,6 +130,7 @@ export function StudioToolbar({
   exportingFormat,
   onExportFormat,
   onPrintPdf,
+  onOpenProtocol,
   showMoreMenu,
   onToggleMoreMenu,
   onCloseMoreMenu,
@@ -360,6 +362,7 @@ export function StudioToolbar({
           exportingFormat={exportingFormat}
           onExportFormat={onExportFormat}
           onPrintPdf={onPrintPdf}
+          onOpenProtocol={onOpenProtocol}
         />
 
         <StudioMoreMenu

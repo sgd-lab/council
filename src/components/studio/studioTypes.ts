@@ -57,6 +57,7 @@ export interface ReportStudioViewProps {
   onRunCitationAudit?: () => Promise<void>;
   auditBusy?: boolean;
   onOpenOverview?: () => void;
+  onOpenProtocol?: () => void;
   onOpenLibraryPassage?: (focus: LibraryPassageFocus) => void;
   onAskChatWithExcerpt?: (payload: ReportExcerptPayload) => void;
   pendingChatAction?: ChatManuscriptActionPayload | null;

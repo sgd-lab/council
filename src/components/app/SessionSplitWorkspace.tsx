@@ -569,6 +569,10 @@ export function SessionSplitWorkspace({
                       onRunCitationAudit={onRunCitationAudit}
                       auditBusy={auditBusy}
                       onOpenOverview={onOpenTraceOverview}
+                      onOpenProtocol={() => {
+                        setStudioPanelMode('trace');
+                        setTraceSubView('protocol');
+                      }}
                       onOpenLibraryPassage={onOpenLibraryPassage}
                       onAskChatWithExcerpt={onAskChatWithExcerpt}
                       pendingChatAction={pendingManuscriptAction}

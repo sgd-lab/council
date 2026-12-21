@@ -23,7 +23,13 @@ import type {
   NarratorView,
   OrchestrationStage,
   PrismaScreeningState,
+  ProtocolRunDiff,
+  ProtocolRunRecord,
+  ProtocolRunSnapshot,
+  ProtocolRunStatus,
   ProviderRoutingPolicy,
+  ResearchProtocolRecord,
+  ResearchProtocolSpec,
   SessionModelPolicy,
   StormRoundtableData,
 } from '../src/council/types';
@@ -862,6 +868,56 @@ export const CHATS_DB_MIGRATIONS: readonly SchemaMigration[] = [
         DROP INDEX IF EXISTS idx_claim_reviews_council_decision;
         DROP INDEX IF EXISTS idx_claim_reviews_council_updated;
         DROP TABLE IF EXISTS claim_reviews;
+      `);
+    },
+  },
+  {
+    version: 6,
+    name: 'research_protocols_v6',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS research_protocols (
+          id TEXT PRIMARY KEY,
+          council_id TEXT NOT NULL,
+          version INTEGER NOT NULL,
+          title TEXT NOT NULL,
+          protocol_json TEXT NOT NULL,
+          protocol_sha256 TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY(council_id) REFERENCES chat_sessions(id) ON DELETE CASCADE,
+          UNIQUE(council_id, version)
+        );
+        CREATE INDEX IF NOT EXISTS idx_research_protocols_council_version
+          ON research_protocols(council_id, version DESC);
+
+        CREATE TABLE IF NOT EXISTS protocol_runs (
+          id TEXT PRIMARY KEY,
+          protocol_id TEXT NOT NULL,
+          council_id TEXT NOT NULL,
+          run_id TEXT,
+          baseline_run_id TEXT,
+          status TEXT NOT NULL CHECK(status IN ('running','completed','failed','aborted')),
+          snapshot_json TEXT NOT NULL,
+          diff_json TEXT,
+          started_at TEXT NOT NULL,
+          finished_at TEXT,
+          FOREIGN KEY(protocol_id) REFERENCES research_protocols(id) ON DELETE CASCADE,
+          FOREIGN KEY(council_id) REFERENCES chat_sessions(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_protocol_runs_council_started
+          ON protocol_runs(council_id, started_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_protocol_runs_protocol_started
+          ON protocol_runs(protocol_id, started_at DESC);
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_protocol_runs_protocol_started;
+        DROP INDEX IF EXISTS idx_protocol_runs_council_started;
+        DROP TABLE IF EXISTS protocol_runs;
+        DROP INDEX IF EXISTS idx_research_protocols_council_version;
+        DROP TABLE IF EXISTS research_protocols;
       `);
     },
   },
@@ -3516,6 +3572,19 @@ export function deleteCouncilSessionFromDb(councilId: string): boolean {
     if (hasClaimReviewsTable?.name) {
       db.prepare('DELETE FROM claim_reviews WHERE council_id = ?').run(councilId);
     }
+    // Belt-and-suspenders cleanup for protocol_runs & research_protocols (also covered by ON DELETE CASCADE).
+    const hasProtocolRunsTable = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'protocol_runs'")
+      .get() as { name?: string } | undefined;
+    if (hasProtocolRunsTable?.name) {
+      db.prepare('DELETE FROM protocol_runs WHERE council_id = ?').run(councilId);
+    }
+    const hasProtocolsTable = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'research_protocols'")
+      .get() as { name?: string } | undefined;
+    if (hasProtocolsTable?.name) {
+      db.prepare('DELETE FROM research_protocols WHERE council_id = ?').run(councilId);
+    }
     const res = db.prepare('DELETE FROM chat_sessions WHERE id = ?').run(councilId);
     return { deleted: Number(res.changes ?? 0) > 0, candidatePaths: paths };
   });
@@ -4249,4 +4318,317 @@ export function deleteClaimReviewsForCouncil(councilId: string): number {
   const db = getChatsDb();
   const res = db.prepare('DELETE FROM claim_reviews WHERE council_id = ?').run(cleanCouncil);
   return Number(res.changes ?? 0);
+}
+
+// ---------------------------------------------------------------------------
+// WS11: Research Protocols & Protocol Runs (chats.db v6)
+// ---------------------------------------------------------------------------
+
+interface ResearchProtocolRow {
+  id: string;
+  council_id: string;
+  version: number;
+  title: string;
+  protocol_json: string;
+  protocol_sha256: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface ProtocolRunRow {
+  id: string;
+  protocol_id: string;
+  council_id: string;
+  run_id: string | null;
+  baseline_run_id: string | null;
+  status: ProtocolRunStatus;
+  snapshot_json: string;
+  diff_json: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+const VALID_PROTOCOL_RUN_STATUSES = new Set<ProtocolRunStatus>([
+  'running',
+  'completed',
+  'failed',
+  'aborted',
+]);
+
+function mapResearchProtocolRow(row: ResearchProtocolRow): ResearchProtocolRecord {
+  return {
+    id: row.id,
+    councilId: row.council_id,
+    version: Number(row.version),
+    title: row.title,
+    protocol: safeJsonParse<ResearchProtocolSpec>(row.protocol_json, {
+      schemaVersion: '1.0',
+      title: row.title,
+      searchStrings: [],
+      databases: [],
+      dateWindow: { fromDate: null, toDate: null, executedAt: row.created_at },
+      inclusionCriteria: [],
+      exclusionCriteria: [],
+      models: [],
+      prompts: {
+        systemPromptSha256: '',
+        researchPromptSha256: '',
+        includeRedactedPrompts: false,
+      },
+      settings: {
+        researchMode: 'deep',
+        thinkingLevel: 'HIGH',
+        maxHops: 1,
+        compactionRatio: 0.7,
+        temperature: null,
+        blockTier4Sources: false,
+        airGapEnabled: false,
+      },
+      discoveryRunIds: [],
+      honestyNote: '',
+      softwareVersion: '0.3.0',
+    }),
+    protocolSha256: row.protocol_sha256,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapProtocolRunRow(row: ProtocolRunRow): ProtocolRunRecord {
+  return {
+    id: row.id,
+    protocolId: row.protocol_id,
+    councilId: row.council_id,
+    runId: row.run_id ?? null,
+    baselineRunId: row.baseline_run_id ?? null,
+    status: row.status,
+    snapshot: safeJsonParse<ProtocolRunSnapshot>(row.snapshot_json, {
+      runId: row.run_id ?? null,
+      protocolId: row.protocol_id,
+      protocolVersion: 1,
+      capturedAt: row.started_at,
+      evidenceItems: [],
+      citations: [],
+      claimProvenance: [],
+      tierMix: { '1': 0, '2': 0, '3': 0, '4': 0 },
+      totalCostUsd: 0,
+      totalLatencyMs: 0,
+      reportSections: [],
+    }),
+    diff: row.diff_json ? safeJsonParse<ProtocolRunDiff | null>(row.diff_json, null) : null,
+    startedAt: row.started_at,
+    finishedAt: row.finished_at ?? null,
+  };
+}
+
+export function insertResearchProtocol(params: {
+  id?: string;
+  councilId: string;
+  version?: number;
+  title: string;
+  protocol: ResearchProtocolSpec;
+  protocolSha256: string;
+}): ResearchProtocolRecord {
+  const councilId = params.councilId.trim();
+  const title = params.title.trim();
+  const sha = params.protocolSha256.trim();
+  if (!councilId || !title || !sha) {
+    throw new Error('councilId, title, and protocolSha256 are required to persist a research protocol.');
+  }
+  const db = getChatsDb();
+  const now = new Date().toISOString();
+  const id = params.id?.trim() || `proto-${crypto.randomBytes(6).toString('hex')}`;
+  let version = params.version;
+  if (!Number.isInteger(version) || (version as number) < 1) {
+    const maxRow = db
+      .prepare('SELECT COALESCE(MAX(version), 0) AS max_ver FROM research_protocols WHERE council_id = ?')
+      .get(councilId) as { max_ver?: number } | undefined;
+    version = Number(maxRow?.max_ver ?? 0) + 1;
+  }
+
+  db.prepare(
+    `INSERT INTO research_protocols (
+      id, council_id, version, title, protocol_json, protocol_sha256, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, councilId, version, title, JSON.stringify(params.protocol), sha, now, now);
+
+  const row = db
+    .prepare('SELECT * FROM research_protocols WHERE id = ?')
+    .get(id) as unknown as ResearchProtocolRow;
+  return mapResearchProtocolRow(row);
+}
+
+export function getLatestResearchProtocol(councilId: string): ResearchProtocolRecord | null {
+  const cleanCouncil = councilId.trim();
+  if (!cleanCouncil) return null;
+  const db = getChatsDb();
+  const row = db
+    .prepare(
+      `SELECT * FROM research_protocols
+       WHERE council_id = ?
+       ORDER BY version DESC, created_at DESC
+       LIMIT 1`,
+    )
+    .get(cleanCouncil) as unknown as ResearchProtocolRow | undefined;
+  return row ? mapResearchProtocolRow(row) : null;
+}
+
+export function getResearchProtocolById(
+  councilId: string,
+  protocolId: string,
+): ResearchProtocolRecord | null {
+  const cleanCouncil = councilId.trim();
+  const cleanId = protocolId.trim();
+  if (!cleanCouncil || !cleanId) return null;
+  const db = getChatsDb();
+  const row = db
+    .prepare('SELECT * FROM research_protocols WHERE council_id = ? AND id = ?')
+    .get(cleanCouncil, cleanId) as unknown as ResearchProtocolRow | undefined;
+  return row ? mapResearchProtocolRow(row) : null;
+}
+
+export function listResearchProtocols(councilId: string): ResearchProtocolRecord[] {
+  const cleanCouncil = councilId.trim();
+  if (!cleanCouncil) return [];
+  const db = getChatsDb();
+  const rows = db
+    .prepare(
+      `SELECT * FROM research_protocols
+       WHERE council_id = ?
+       ORDER BY version DESC, created_at DESC`,
+    )
+    .all(cleanCouncil) as unknown as ResearchProtocolRow[];
+  return rows.map(mapResearchProtocolRow);
+}
+
+export function insertProtocolRun(params: {
+  id?: string;
+  protocolId: string;
+  councilId: string;
+  runId?: string | null;
+  baselineRunId?: string | null;
+  status: ProtocolRunStatus;
+  snapshot: ProtocolRunSnapshot;
+  diff?: ProtocolRunDiff | null;
+  startedAt?: string;
+  finishedAt?: string | null;
+}): ProtocolRunRecord {
+  const protocolId = params.protocolId.trim();
+  const councilId = params.councilId.trim();
+  if (!protocolId || !councilId) {
+    throw new Error('protocolId and councilId are required to insert a protocol run.');
+  }
+  if (!VALID_PROTOCOL_RUN_STATUSES.has(params.status)) {
+    throw new Error(`Invalid protocol run status: ${String(params.status)}`);
+  }
+  const db = getChatsDb();
+  const id = params.id?.trim() || `prun-${crypto.randomBytes(6).toString('hex')}`;
+  const startedAt = params.startedAt ?? new Date().toISOString();
+  const finishedAt = params.finishedAt ?? (params.status === 'running' ? null : startedAt);
+
+  db.prepare(
+    `INSERT INTO protocol_runs (
+      id, protocol_id, council_id, run_id, baseline_run_id, status, snapshot_json, diff_json, started_at, finished_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    protocolId,
+    councilId,
+    params.runId ?? null,
+    params.baselineRunId ?? null,
+    params.status,
+    JSON.stringify(params.snapshot),
+    params.diff ? JSON.stringify(params.diff) : null,
+    startedAt,
+    finishedAt,
+  );
+
+  const row = db
+    .prepare('SELECT * FROM protocol_runs WHERE id = ?')
+    .get(id) as unknown as ProtocolRunRow;
+  return mapProtocolRunRow(row);
+}
+
+export function updateProtocolRun(params: {
+  id: string;
+  councilId: string;
+  runId?: string | null;
+  status?: ProtocolRunStatus;
+  snapshot?: ProtocolRunSnapshot;
+  diff?: ProtocolRunDiff | null;
+  finishedAt?: string | null;
+}): ProtocolRunRecord | null {
+  const db = getChatsDb();
+  const existing = db
+    .prepare('SELECT * FROM protocol_runs WHERE council_id = ? AND id = ?')
+    .get(params.councilId.trim(), params.id.trim()) as unknown as ProtocolRunRow | undefined;
+  if (!existing) return null;
+
+  const nextStatus = params.status ?? existing.status;
+  if (!VALID_PROTOCOL_RUN_STATUSES.has(nextStatus)) {
+    throw new Error(`Invalid protocol run status: ${String(nextStatus)}`);
+  }
+  const nextRunId = params.runId !== undefined ? params.runId : existing.run_id;
+  const nextSnapshotJson =
+    params.snapshot !== undefined ? JSON.stringify(params.snapshot) : existing.snapshot_json;
+  const nextDiffJson =
+    params.diff !== undefined ? (params.diff ? JSON.stringify(params.diff) : null) : existing.diff_json;
+  const nextFinishedAt =
+    params.finishedAt !== undefined
+      ? params.finishedAt
+      : nextStatus === 'running'
+        ? existing.finished_at
+        : existing.finished_at ?? new Date().toISOString();
+
+  db.prepare(
+    `UPDATE protocol_runs
+     SET run_id = ?, status = ?, snapshot_json = ?, diff_json = ?, finished_at = ?
+     WHERE council_id = ? AND id = ?`,
+  ).run(
+    nextRunId,
+    nextStatus,
+    nextSnapshotJson,
+    nextDiffJson,
+    nextFinishedAt,
+    params.councilId.trim(),
+    params.id.trim(),
+  );
+
+  const row = db
+    .prepare('SELECT * FROM protocol_runs WHERE council_id = ? AND id = ?')
+    .get(params.councilId.trim(), params.id.trim()) as unknown as ProtocolRunRow;
+  return mapProtocolRunRow(row);
+}
+
+export function getProtocolRunById(councilId: string, id: string): ProtocolRunRecord | null {
+  const cleanCouncil = councilId.trim();
+  const cleanId = id.trim();
+  if (!cleanCouncil || !cleanId) return null;
+  const db = getChatsDb();
+  const row = db
+    .prepare('SELECT * FROM protocol_runs WHERE council_id = ? AND id = ?')
+    .get(cleanCouncil, cleanId) as unknown as ProtocolRunRow | undefined;
+  return row ? mapProtocolRunRow(row) : null;
+}
+
+export function listProtocolRuns(councilId: string, protocolId?: string): ProtocolRunRecord[] {
+  const cleanCouncil = councilId.trim();
+  if (!cleanCouncil) return [];
+  const db = getChatsDb();
+  const rows = protocolId?.trim()
+    ? (db
+        .prepare(
+          `SELECT * FROM protocol_runs
+           WHERE council_id = ? AND protocol_id = ?
+           ORDER BY started_at DESC, rowid DESC`,
+        )
+        .all(cleanCouncil, protocolId.trim()) as unknown as ProtocolRunRow[])
+    : (db
+        .prepare(
+          `SELECT * FROM protocol_runs
+           WHERE council_id = ?
+           ORDER BY started_at DESC, rowid DESC`,
+        )
+        .all(cleanCouncil) as unknown as ProtocolRunRow[]);
+  return rows.map(mapProtocolRunRow);
 }

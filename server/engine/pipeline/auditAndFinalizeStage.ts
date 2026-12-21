@@ -17,6 +17,7 @@ import { computeContextBudget, estimateTextTokens } from '../tokenCounter';
 import { getProviderFromModelId } from '../../../src/council/modelCapabilities';
 import { nowIso } from '../engineUtils';
 import { loadReviewerFeedbackPromptBlock } from '../claimProvenance';
+import { captureResearchProtocol } from '../researchProtocol';
 import { callWithBoundedContinuation } from '../modelGateway';
 import {
   applyCitedOnlyReferenceLedger,
@@ -575,5 +576,15 @@ export async function runAuditAndFinalizeStage(
   }
 
   session.lastFailedPrompt = undefined;
+  try {
+    if (hasCouncilSessionInDb(session.id)) {
+      captureResearchProtocol(session, {
+        captureBaselineRun: true,
+        latencyMs: elapsedMs,
+      });
+    }
+  } catch {
+    // Non-fatal: protocol auto-capture must never fail a completed research run.
+  }
   setStage('done', completionText, true);
 }

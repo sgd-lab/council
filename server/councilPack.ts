@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
-import type { CouncilSession } from '../src/council/types';
+import type { CouncilSession, ResearchProtocolRecord, ResearchProtocolSpec } from '../src/council/types';
+import {
+  buildProtocolSpecFromSession,
+  computeProtocolSha256,
+  formatProtocolSummaryMarkdown,
+} from './engine/researchProtocol';
 import {
   runStatisticalForensics,
   type StatisticalForensicsReport,
@@ -17,6 +22,8 @@ export const REQUIRED_COUNCIL_PACK_FILES = [
   'audit/extraction-matrix.json',
   'audit/model-ledger.json',
   'audit/verification-report.json',
+  'protocol/research-protocol.json',
+  'protocol/protocol-summary.md',
   'manifest.sha256.json',
 ] as const;
 
@@ -35,6 +42,7 @@ export interface CouncilPackModelLedgerEntry {
   agentName?: string;
   stage?: string;
   prompt?: string;
+  promptSha256?: string;
   temperature?: number | null;
   promptTokens: number;
   completionTokens: number;
@@ -59,6 +67,7 @@ export interface CouncilPackInput {
   modelLedger?: CouncilPackModelLedgerEntry[];
   nliClaimAudit?: unknown;
   sourceDigests?: CouncilPackSourceDigest[];
+  protocol?: ResearchProtocolRecord | ResearchProtocolSpec | null;
   generatedAt?: string;
   softwareVersion?: string;
 }
@@ -173,15 +182,21 @@ function extractSourceDigests(session: CouncilSession): CouncilPackSourceDigest[
   });
 }
 
-function extractModelLedger(session: CouncilSession): CouncilPackModelLedgerEntry[] {
+function extractModelLedger(
+  session: CouncilSession,
+  protocolRecord?: ResearchProtocolRecord,
+): CouncilPackModelLedgerEntry[] {
   const records = session.usageSummary?.recentRecords ?? [];
+  const temperature = protocolRecord?.protocol.settings.temperature ?? null;
+  const promptSha256 = protocolRecord?.protocol.prompts.researchPromptSha256;
   return records.map((rec) => ({
     timestamp: rec.timestamp,
     provider: rec.provider,
     model: rec.model,
     agentName: rec.agentName,
     stage: rec.stage,
-    temperature: null,
+    ...(promptSha256 ? { promptSha256 } : {}),
+    temperature,
     promptTokens: rec.promptTokens,
     completionTokens: rec.completionTokens,
     cachedTokens: rec.cachedTokens,
@@ -197,6 +212,30 @@ export function buildCouncilPack(input: CouncilPackInput): CouncilPackBundle {
   const title = session.report?.title || session.title || `Council ${session.id}`;
   const manuscriptMarkdown = session.report?.markdown ?? '';
 
+  const protocolRecord: ResearchProtocolRecord = (() => {
+    const provided = input.protocol;
+    if (provided && 'protocolSha256' in provided && 'protocol' in provided) {
+      return provided;
+    }
+    const spec: ResearchProtocolSpec =
+      provided && 'searchStrings' in provided
+        ? provided
+        : buildProtocolSpecFromSession(session, {
+            softwareVersion,
+            executedAt: generatedAt,
+          });
+    return {
+      id: `proto-snapshot-${session.id}`,
+      councilId: session.id,
+      version: 1,
+      title: spec.title,
+      protocol: spec,
+      protocolSha256: computeProtocolSha256(spec),
+      createdAt: generatedAt,
+      updatedAt: generatedAt,
+    };
+  })();
+
   const forensicsReport =
     input.forensicsReport ??
     runStatisticalForensics({
@@ -206,7 +245,7 @@ export function buildCouncilPack(input: CouncilPackInput): CouncilPackBundle {
 
   const discoveryQueries = input.discoveryQueries ?? extractDiscoveryQueries(session);
   const sourceDigests = input.sourceDigests ?? extractSourceDigests(session);
-  const modelLedger = input.modelLedger ?? extractModelLedger(session);
+  const modelLedger = input.modelLedger ?? extractModelLedger(session, protocolRecord);
 
   const prismaLog = {
     generatedAt,
@@ -317,6 +356,27 @@ export function buildCouncilPack(input: CouncilPackInput): CouncilPackBundle {
       name: 'NLI Claim Audit and Deterministic Statistical Forensics Report',
       encodingFormat: 'application/json',
       content: canonicalJson(verificationReportPayload),
+    },
+    {
+      path: 'protocol/research-protocol.json',
+      name: 'Canonical Research Protocol Specification (SHA-256 hashed)',
+      encodingFormat: 'application/json',
+      content: canonicalJson({
+        id: protocolRecord.id,
+        councilId: protocolRecord.councilId,
+        version: protocolRecord.version,
+        title: protocolRecord.title,
+        protocolSha256: protocolRecord.protocolSha256,
+        createdAt: protocolRecord.createdAt,
+        updatedAt: protocolRecord.updatedAt,
+        protocol: protocolRecord.protocol,
+      }),
+    },
+    {
+      path: 'protocol/protocol-summary.md',
+      name: 'Human-Readable Research Protocol & Reproducibility Appendix',
+      encodingFormat: 'text/markdown',
+      content: formatProtocolSummaryMarkdown(protocolRecord),
     },
   ];
 

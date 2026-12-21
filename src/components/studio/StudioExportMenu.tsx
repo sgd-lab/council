@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Check, ChevronDown, Copy, Download, Printer } from 'lucide-react';
+import { Check, ChevronDown, Copy, Download, Printer, ScrollText } from 'lucide-react';
 import type { CslStyleId } from '../../council/types';
 import { COUNCIL_MOTION } from '../../design/motion';
 import { CSL_STYLE_OPTIONS, type ExportFormatKind } from './studioTypes';
@@ -21,6 +21,7 @@ interface StudioExportMenuProps {
   exportingFormat: string | null;
   onExportFormat: (kind: ExportFormatKind, filename: string) => void;
   onPrintPdf?: () => void;
+  onOpenProtocol?: () => void;
 }
 
 export function StudioExportMenu({
@@ -39,6 +40,7 @@ export function StudioExportMenu({
   exportingFormat,
   onExportFormat,
   onPrintPdf,
+  onOpenProtocol,
 }: StudioExportMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -310,6 +312,30 @@ export function StudioExportMenu({
             <div className="px-2 pt-1.5 border-t border-hairline text-[10px] font-mono uppercase tracking-[0.06em] text-ink-faint">
               References &amp; Verifiable Dossier
             </div>
+            {onOpenProtocol && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onClose();
+                  onOpenProtocol();
+                }}
+                data-testid="export-open-protocol-btn"
+                className="w-full text-left flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-recessed transition-colors"
+              >
+                <div className="min-w-0 flex items-start gap-2">
+                  <ScrollText className="w-3.5 h-3.5 text-accent shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-medium text-ink leading-snug">
+                      Research Protocol
+                    </div>
+                    <div className="text-[11px] text-ink-muted leading-snug">
+                      View SHA-256 protocol, edit criteria &amp; diff re-runs
+                    </div>
+                  </div>
+                </div>
+              </button>
+            )}
             {dossierItems.map((item) => (
               <button
                 key={item.kind}

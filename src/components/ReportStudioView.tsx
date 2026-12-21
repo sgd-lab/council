@@ -72,6 +72,7 @@ export const ReportStudioView = memo(function ReportStudioView({
   onRunCitationAudit,
   auditBusy,
   onOpenOverview,
+  onOpenProtocol,
   onOpenLibraryPassage,
   onAskChatWithExcerpt,
   pendingChatAction,
@@ -791,6 +792,7 @@ export const ReportStudioView = memo(function ReportStudioView({
           exportingFormat={exportingFormat}
           onExportFormat={(kind, filename) => void handleExportFormat(kind, filename)}
           onPrintPdf={() => void handlePrintPdf()}
+          onOpenProtocol={onOpenProtocol}
           showMoreMenu={showMoreMenu}
           onToggleMoreMenu={() => {
             setShowExportMenu(false);
