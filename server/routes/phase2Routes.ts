@@ -37,6 +37,7 @@ import {
   type PaperColumnExtractionOutput,
 } from '../extractionQueue';
 import {
+  computePrisma2020Counts,
   createInitialPrisma2020State,
   deduplicatePrismaRecords,
   detectPrismaConflicts,
@@ -656,15 +657,23 @@ export function createPhase2Router(): express.Router {
       typeof req.body?.concurrency === 'number' ? req.body.concurrency : undefined;
     const maxRetries = typeof req.body?.maxRetries === 'number' ? req.body.maxRetries : undefined;
     const store = getExtractionQueueStore();
-    const job = store.createJob({
-      councilId: session.id,
-      evidence: activeEvidence,
-      columns: rawCols,
-      existingMatrix: session.extractionMatrix,
-      model,
-      concurrency,
-      maxRetries,
-    });
+    let job;
+    try {
+      job = store.createJob({
+        councilId: session.id,
+        evidence: activeEvidence,
+        columns: rawCols,
+        existingMatrix: session.extractionMatrix,
+        model,
+        concurrency,
+        maxRetries,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to create extraction job.',
+      });
+      return;
+    }
     if (req.body?.autoStart !== false) {
       launchBackgroundExtractionJob(session, job.id, concurrency);
     }
@@ -741,6 +750,13 @@ export function createPhase2Router(): express.Router {
       res.status(404).json({ error: 'Extraction job not found.' });
       return;
     }
+    if (existing.status === 'cancelled' || existing.status === 'completed') {
+      res.status(409).json({
+        error: `Cannot resume extraction job in "${existing.status}" state.`,
+        job: existing,
+      });
+      return;
+    }
     const concurrency =
       typeof req.body?.concurrency === 'number' ? req.body.concurrency : undefined;
     store.recoverStaleRunningCells(existing.id);
@@ -800,6 +816,7 @@ export function createPhase2Router(): express.Router {
       ? {
           ...prev,
           deduplication,
+          counts: computePrisma2020Counts(deduplication, prev.records),
           updatedAt: new Date().toISOString(),
         }
       : createInitialPrisma2020State(session.evidence, session.prismaScreening);
