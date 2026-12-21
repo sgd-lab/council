@@ -618,7 +618,12 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
     }
 
     Promise.resolve()
-      .then(() => fetcher(upstreamController.signal))
+      .then(() => {
+        if (upstreamController.signal.aborted) {
+          throw createCacheAbortError(upstreamController.signal.reason);
+        }
+        return fetcher(upstreamController.signal);
+      })
       .then(
         (value) => {
           const isNegative = options.isNegativeValue ? options.isNegativeValue(value) : false;

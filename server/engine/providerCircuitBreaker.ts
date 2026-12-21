@@ -227,8 +227,11 @@ export class ProviderCircuitBreaker {
   /**
    * Records a successful response from the provider. Closes HALF_OPEN circuits and clears failure streak.
    */
-  public recordSuccess(provider: LlmProviderId): void {
+  public recordSuccess(provider: LlmProviderId, nowMs = this.nowFn()): void {
     const entry = this.getOrCreate(provider);
+    this.refreshState(entry, nowMs);
+    // Do not let a stale in-flight success prematurely close an actively OPEN circuit.
+    if (entry.state === 'OPEN') return;
     entry.state = 'CLOSED';
     entry.consecutiveFailures = 0;
     entry.openCount = 0;
@@ -252,6 +255,17 @@ export class ProviderCircuitBreaker {
     entry.lastFailureAtMs = nowMs;
     if (options?.error) {
       entry.lastError = options.error.slice(0, 240);
+    }
+
+    if (entry.state === 'OPEN') {
+      // Circuit is already OPEN; do not re-escalate openCount on concurrent in-flight 429s.
+      if (typeof options?.retryAfterMs === 'number' && options.retryAfterMs > 0) {
+        const cappedUntil = nowMs + Math.min(this.config.maxOpenDurationMs, options.retryAfterMs);
+        if (cappedUntil > entry.openedUntilMs) {
+          entry.openedUntilMs = cappedUntil;
+        }
+      }
+      return this.getSnapshot(provider, nowMs);
     }
 
     if (entry.state === 'HALF_OPEN') {
