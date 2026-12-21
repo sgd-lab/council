@@ -158,6 +158,15 @@ export async function runCritiqueAndMatrixStage(
       }
     } catch (err) {
       if (err instanceof BudgetExceededError) throw err;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.warn(`[critique] STORM roundtable failed: ${errMsg}`);
+      postBoardInternal(
+        session,
+        'coordinator',
+        `STORM peer-review roundtable failed (${errMsg}). Continuing with indexed evidence; retry STORM after checking provider health.`,
+        'verification',
+        { skipWake: true },
+      );
     } finally {
       if (coordinator) coordinator.state = 'waiting';
     }
@@ -318,6 +327,15 @@ export async function runCritiqueAndMatrixStage(
       }
     } catch (err) {
       if (err instanceof BudgetExceededError) throw err;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.warn(`[critique] Mid-run gap-fill verification failed: ${errMsg}`);
+      postBoardInternal(
+        session,
+        'coordinator',
+        `Mid-run verification gap-fill wave failed (${errMsg}). Proceeding to synthesis with ${session.evidence.length} existing sources.`,
+        'sources',
+        { skipWake: true },
+      );
     } finally {
       if (coordinator) coordinator.state = 'waiting';
     }

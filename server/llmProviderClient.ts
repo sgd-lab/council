@@ -37,6 +37,7 @@ import {
 import { resolveReasoningSupport } from './reasoningRegistry';
 import {
   CircuitBreakerOpenError,
+  classifyCircuitFailure,
   computeExponentialBackoffWithJitterMs,
   createAbortError,
   providerCircuitBreaker,
@@ -46,7 +47,14 @@ import {
 import type { CachedPromptPrefix } from './engine/promptPrefixCache';
 import { resolveModelWindowAndPricing } from './modelCatalog';
 import { runWithoutCoarenaInterceptorRetry } from './coarenaFetchInterceptor';
-import { PartialStreamError } from './engine/streamingHelper';
+import { nextWithIdleTimeout, PartialStreamError, StreamStallError } from './engine/streamingHelper';
+import {
+  getReliabilitySettings,
+  parseRetryAfterHeaderMs,
+  ProviderHttpError,
+  providerTelemetry,
+  resolveEffectiveStreamStallTimeoutMs,
+} from './engine/providerReliability';
 
 export const llmRateScheduler = new LlmRateScheduler();
 
@@ -107,6 +115,10 @@ export interface OpenAiCompatCallParams {
   circuitBreaker?: ProviderCircuitBreaker;
   /** Optional deterministic random generator for jitter backoff tests. */
   randomFn?: () => number;
+  /** Optional request timeout override (ms). */
+  timeoutMs?: number;
+  /** Optional inter-chunk idle stream-stall timeout override (ms; null/0 disables). */
+  streamStallTimeoutMs?: number | null;
 }
 
 export interface OllamaDiscoveredModel {
@@ -267,7 +279,9 @@ async function withTimeoutSignal<T>(
     rejectOnAbort = reject;
   });
   const timer = setTimeout(() => {
-    controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+    const timeoutErr = new Error(`Request timed out after ${timeoutMs}ms`);
+    timeoutErr.name = 'TimeoutError';
+    controller.abort(timeoutErr);
   }, timeoutMs);
   const onAbort = () => {
     controller.abort(parentSignal?.reason ?? createAbortError('Request aborted.'));
@@ -565,7 +579,7 @@ async function executeScheduledLlmCall(
 
         if (res.status === 429) {
           const retryMs =
-            parseDurationOrResetMs(res.headers.get('retry-after')) ??
+            parseRetryAfterHeaderMs(res.headers) ??
             parseDurationOrResetMs(res.headers.get(cfg.resetHeader)) ??
             (res.headers.get(cfg.fallbackResetHeader)
               ? parseRateLimitResetMs(res.headers.get('retry-after'), res.headers.get(cfg.fallbackResetHeader))
@@ -582,7 +596,13 @@ async function executeScheduledLlmCall(
         if (!res.ok) {
           const rawErr = bufferedErrText ?? (await res.text().catch(() => ''));
           const errText = rawErr.slice(0, cfg.errSnippetLimit);
-          throw new Error(`${def.name} HTTP ${res.status}${errText ? `: ${errText}` : ''}`);
+          const retryAfterMs = parseRetryAfterHeaderMs(res.headers);
+          throw new ProviderHttpError({
+            message: `${def.name} HTTP ${res.status}${errText ? `: ${errText}` : ''}`,
+            status: res.status,
+            provider: cfg.provider,
+            retryAfterMs,
+          });
         }
 
         const parsed = cfg.parsePayload(await res.json(), effectiveModelId);
@@ -611,11 +631,18 @@ async function executeScheduledLlmCall(
         probeConsumed = true;
         cb.recordSuccess(cfg.provider);
         llmRateScheduler.recordOutcome(cfg.provider, outcome.elapsed, undefined);
+        providerTelemetry.record(cfg.provider, { durationMs: outcome.elapsed, ok: true });
         return outcome.result;
       }
 
       // HTTP 429 path: update circuit breaker and perform exponential backoff with jitter
       probeConsumed = true;
+      providerTelemetry.record(cfg.provider, {
+        durationMs: Date.now() - startedAt,
+        ok: false,
+        failureKind: 'rate_limit',
+        error: outcome.errMsg,
+      });
       const snap = cb.record429(cfg.provider, {
         retryAfterMs: outcome.retryMs,
         error: outcome.errMsg,
@@ -626,7 +653,7 @@ async function executeScheduledLlmCall(
         if (cb === providerCircuitBreaker) {
           llmRateScheduler.markRateLimited(cfg.provider, openRetryMs);
         }
-        throw new CircuitBreakerOpenError(cfg.provider, openRetryMs, 'OPEN');
+        throw new CircuitBreakerOpenError(cfg.provider, openRetryMs, 'OPEN', 'rate_limit');
       }
 
       if (attempt429 < max429Retries) {
@@ -644,16 +671,41 @@ async function executeScheduledLlmCall(
       if (cb === providerCircuitBreaker) {
         llmRateScheduler.markRateLimited(cfg.provider, outcome.retryMs ?? 20_000);
       }
-      throw new Error(outcome.errMsg);
+      throw new ProviderHttpError({
+        message: outcome.errMsg,
+        status: 429,
+        provider: cfg.provider,
+        retryAfterMs: outcome.retryMs,
+      });
     }
 
-    throw new Error(`${def.name} HTTP 429: Rate limit retries exhausted.`);
+    throw new ProviderHttpError({
+      message: `${def.name} HTTP 429: Rate limit retries exhausted.`,
+      status: 429,
+      provider: cfg.provider,
+    });
   } catch (err) {
     if (!probeConsumed) {
-      cb.releaseAbortedProbe(cfg.provider, probeLease.isHalfOpenProbe);
+      const failureKind = classifyCircuitFailure(err);
+      if (failureKind) {
+        probeConsumed = true;
+        cb.recordFailure(cfg.provider, failureKind, {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } else {
+        cb.releaseAbortedProbe(cfg.provider, probeLease.isHalfOpenProbe);
+      }
     }
     if (!(err instanceof Error && err.name === 'AbortError')) {
-      llmRateScheduler.recordOutcome(cfg.provider, Date.now() - startedAt, err instanceof Error ? err.message : String(err));
+      const elapsed = Date.now() - startedAt;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      llmRateScheduler.recordOutcome(cfg.provider, elapsed, errMsg);
+      providerTelemetry.record(cfg.provider, {
+        durationMs: elapsed,
+        ok: false,
+        failureKind: classifyCircuitFailure(err),
+        error: errMsg,
+      });
     }
     throw err;
   } finally {
@@ -931,12 +983,23 @@ export interface StreamLlmCallParams extends OpenAiCompatCallParams {
 export async function* parseSseStreamEvents(
   body: ReadableStream<Uint8Array>,
   signal?: AbortSignal,
+  options?: {
+    idleTimeoutMs?: number | null;
+    provider?: string;
+    model?: string;
+    getPartialText?: () => string;
+    onStall?: (err: StreamStallError) => void;
+  },
 ): AsyncGenerator<{ event?: string; data: string }> {
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
   let currentEvent: string | undefined;
   let dataLines: string[] = [];
+  const idleTimeoutMs =
+    typeof options?.idleTimeoutMs === 'number' && options.idleTimeoutMs > 0
+      ? Math.max(10, Math.round(options.idleTimeoutMs))
+      : null;
 
   const flushEvent = (): { event?: string; data: string } | null => {
     if (dataLines.length === 0) {
@@ -957,7 +1020,16 @@ export async function* parseSseStreamEvents(
       if (signal?.aborted) {
         throw createAbortError('Stream aborted.');
       }
-      const { value, done } = await reader.read();
+      const readPromise = reader.read();
+      const { value, done } = idleTimeoutMs
+        ? await nextWithIdleTimeout(readPromise, {
+            idleTimeoutMs,
+            provider: options?.provider,
+            model: options?.model,
+            partialText: options?.getPartialText?.(),
+            onStall: options?.onStall,
+          })
+        : await readPromise;
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
 
@@ -1150,6 +1222,10 @@ async function streamAnthropicCompletion(
   let outputTokens = 0;
   let cachedTokens = 0;
 
+  const configuredAnthropicTimeout =
+    params.timeoutMs ?? getReliabilitySettings().providerTimeoutMs?.anthropic ?? 120_000;
+  const stallTimeoutMs = resolveEffectiveStreamStallTimeoutMs(params.streamStallTimeoutMs);
+
   try {
     await llmRateScheduler.acquireSlot(provider, { signal: params.signal, maxWaitMs: 35_000 });
     slotAcquired = true;
@@ -1171,8 +1247,12 @@ async function streamAnthropicCompletion(
       return params.disableInterceptorRetry ? runWithoutCoarenaInterceptorRetry(req) : req();
     };
 
-    return await withTimeoutSignal(120_000, params.signal, async (signal) => {
-      const res = await doSend(body, signal);
+    return await withTimeoutSignal(configuredAnthropicTimeout, params.signal, async (signal) => {
+      const stallCtrl = new AbortController();
+      const onOuterAbort = () => stallCtrl.abort(signal.reason ?? createAbortError('Request aborted.'));
+      signal.addEventListener('abort', onOuterAbort, { once: true });
+      try {
+      const res = await doSend(body, stallCtrl.signal);
       llmRateScheduler.recordHeaders(provider, res.headers);
 
       if (!res.ok) {
@@ -1191,11 +1271,17 @@ async function streamAnthropicCompletion(
           await emitTextDeltaSafely(params.onDelta, fallback.text, 0, fallback.thoughtText);
           return fallback;
         }
+        const retryAfterMs = parseRetryAfterHeaderMs(res.headers);
         if (res.status === 429) {
           probeConsumed = true;
-          cb.record429(provider, { error: errText.slice(0, 280) });
+          cb.record429(provider, { retryAfterMs, error: errText.slice(0, 280) });
         }
-        throw new Error(`${def.name} HTTP ${res.status}${errText ? `: ${errText.slice(0, 280)}` : ''}`);
+        throw new ProviderHttpError({
+          message: `${def.name} HTTP ${res.status}${errText ? `: ${errText.slice(0, 280)}` : ''}`,
+          status: res.status,
+          provider,
+          retryAfterMs,
+        });
       }
 
       const ct = (res.headers.get('content-type') ?? '').toLowerCase();
@@ -1230,6 +1316,7 @@ async function streamAnthropicCompletion(
         cb.recordSuccess(provider);
         const durationMs = Date.now() - startedAt;
         llmRateScheduler.recordOutcome(provider, durationMs, undefined);
+        providerTelemetry.record(provider, { durationMs, ok: true });
         return {
           text: cleanedText,
           usedModel,
@@ -1244,7 +1331,13 @@ async function streamAnthropicCompletion(
         };
       }
 
-      for await (const ev of parseSseStreamEvents(res.body, signal)) {
+      for await (const ev of parseSseStreamEvents(res.body, stallCtrl.signal, {
+        idleTimeoutMs: stallTimeoutMs,
+        provider,
+        model: usedModel,
+        getPartialText: () => accumulatedText,
+        onStall: (stallErr) => stallCtrl.abort(stallErr),
+      })) {
         if (ev.data === '[DONE]') break;
         let parsed: Record<string, unknown>;
         try {
@@ -1301,6 +1394,7 @@ async function streamAnthropicCompletion(
       cb.recordSuccess(provider);
       const durationMs = Date.now() - startedAt;
       llmRateScheduler.recordOutcome(provider, durationMs, undefined);
+      providerTelemetry.record(provider, { durationMs, ok: true });
       const usage: LlmTokenUsage | undefined =
         inputTokens > 0 || outputTokens > 0
           ? { promptTokens: inputTokens, completionTokens: outputTokens, cachedTokens, totalTokens: inputTokens + outputTokens }
@@ -1315,13 +1409,32 @@ async function streamAnthropicCompletion(
         truncated: isTruncatedFinishReason(finishReason),
         ...(usage ? { usage } : {}),
       };
+      } finally {
+        signal.removeEventListener('abort', onOuterAbort);
+      }
     });
   } catch (err) {
     if (!probeConsumed) {
-      cb.releaseAbortedProbe(provider, probeLease.isHalfOpenProbe);
+      const failureKind = classifyCircuitFailure(err);
+      if (failureKind) {
+        probeConsumed = true;
+        cb.recordFailure(provider, failureKind, {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } else {
+        cb.releaseAbortedProbe(provider, probeLease.isHalfOpenProbe);
+      }
     }
     if (!(err instanceof Error && err.name === 'AbortError')) {
-      llmRateScheduler.recordOutcome(provider, Date.now() - startedAt, err instanceof Error ? err.message : String(err));
+      const elapsed = Date.now() - startedAt;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      llmRateScheduler.recordOutcome(provider, elapsed, errMsg);
+      providerTelemetry.record(provider, {
+        durationMs: elapsed,
+        ok: false,
+        failureKind: classifyCircuitFailure(err),
+        error: errMsg,
+      });
     }
     if (accumulatedText.length > 0 && !(err instanceof PartialStreamError)) {
       throw new PartialStreamError({
@@ -1329,6 +1442,7 @@ async function streamAnthropicCompletion(
         partialText: accumulatedText,
         usedModel,
         originalError: err,
+        code: err instanceof StreamStallError ? err.code : undefined,
       });
     }
     throw err;
@@ -1379,6 +1493,10 @@ async function streamOpenAiCompatCompletion(
   let usage: LlmTokenUsage | undefined;
   const thinkFilter = createThinkTagStreamFilter();
 
+  const configuredOpenAiTimeout =
+    params.timeoutMs ?? getReliabilitySettings().providerTimeoutMs?.[provider] ?? (def.isLocal ? 180_000 : 120_000);
+  const stallTimeoutMs = resolveEffectiveStreamStallTimeoutMs(params.streamStallTimeoutMs);
+
   try {
     await llmRateScheduler.acquireSlot(provider, { signal: params.signal, maxWaitMs: 35_000 });
     slotAcquired = true;
@@ -1397,8 +1515,12 @@ async function streamOpenAiCompatCompletion(
       return params.disableInterceptorRetry ? runWithoutCoarenaInterceptorRetry(req) : req();
     };
 
-    return await withTimeoutSignal(def.isLocal ? 180_000 : 120_000, params.signal, async (signal) => {
-      let res = await doSend(streamBody, signal);
+    return await withTimeoutSignal(configuredOpenAiTimeout, params.signal, async (signal) => {
+      const stallCtrl = new AbortController();
+      const onOuterAbort = () => stallCtrl.abort(signal.reason ?? createAbortError('Request aborted.'));
+      signal.addEventListener('abort', onOuterAbort, { once: true });
+      try {
+      let res = await doSend(streamBody, stallCtrl.signal);
       llmRateScheduler.recordHeaders(provider, res.headers);
 
       if ((res.status === 400 || res.status === 422) && 'stream_options' in streamBody) {
@@ -1409,7 +1531,7 @@ async function streamOpenAiCompatCompletion(
         if (/stream_options|include_usage|unknown parameter|extra_forbidden/i.test(errText)) {
           const retryPayload = { ...streamBody };
           delete retryPayload.stream_options;
-          res = await doSend(retryPayload, signal);
+          res = await doSend(retryPayload, stallCtrl.signal);
           llmRateScheduler.recordHeaders(provider, res.headers);
         } else if (shouldFallbackFromStreamRejection(res.status, errText)) {
           probeConsumed = true;
@@ -1439,11 +1561,17 @@ async function streamOpenAiCompatCompletion(
           await emitTextDeltaSafely(params.onDelta, fallback.text, 0, fallback.thoughtText);
           return fallback;
         }
+        const retryAfterMs = parseRetryAfterHeaderMs(res.headers);
         if (res.status === 429) {
           probeConsumed = true;
-          cb.record429(provider, { error: errText.slice(0, 260) });
+          cb.record429(provider, { retryAfterMs, error: errText.slice(0, 260) });
         }
-        throw new Error(`${def.name} HTTP ${res.status}${errText ? `: ${errText.slice(0, 260)}` : ''}`);
+        throw new ProviderHttpError({
+          message: `${def.name} HTTP ${res.status}${errText ? `: ${errText.slice(0, 260)}` : ''}`,
+          status: res.status,
+          provider,
+          retryAfterMs,
+        });
       }
 
       const ct = (res.headers.get('content-type') ?? '').toLowerCase();
@@ -1471,6 +1599,7 @@ async function streamOpenAiCompatCompletion(
         cb.recordSuccess(provider);
         const durationMs = Date.now() - startedAt;
         llmRateScheduler.recordOutcome(provider, durationMs, undefined);
+        providerTelemetry.record(provider, { durationMs, ok: true });
         return {
           text: cleanedText,
           usedModel,
@@ -1485,7 +1614,13 @@ async function streamOpenAiCompatCompletion(
         };
       }
 
-      for await (const ev of parseSseStreamEvents(res.body, signal)) {
+      for await (const ev of parseSseStreamEvents(res.body, stallCtrl.signal, {
+        idleTimeoutMs: stallTimeoutMs,
+        provider,
+        model: usedModel,
+        getPartialText: () => accumulatedText,
+        onStall: (stallErr) => stallCtrl.abort(stallErr),
+      })) {
         if (ev.data === '[DONE]') break;
         let parsed: {
           model?: string;
@@ -1560,6 +1695,7 @@ async function streamOpenAiCompatCompletion(
       cb.recordSuccess(provider);
       const durationMs = Date.now() - startedAt;
       llmRateScheduler.recordOutcome(provider, durationMs, undefined);
+      providerTelemetry.record(provider, { durationMs, ok: true });
       return {
         text: finalText,
         usedModel,
@@ -1570,13 +1706,32 @@ async function streamOpenAiCompatCompletion(
         truncated: isTruncatedFinishReason(finishReason),
         ...(usage ? { usage } : {}),
       };
+      } finally {
+        signal.removeEventListener('abort', onOuterAbort);
+      }
     });
   } catch (err) {
     if (!probeConsumed) {
-      cb.releaseAbortedProbe(provider, probeLease.isHalfOpenProbe);
+      const failureKind = classifyCircuitFailure(err);
+      if (failureKind) {
+        probeConsumed = true;
+        cb.recordFailure(provider, failureKind, {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } else {
+        cb.releaseAbortedProbe(provider, probeLease.isHalfOpenProbe);
+      }
     }
     if (!(err instanceof Error && err.name === 'AbortError')) {
-      llmRateScheduler.recordOutcome(provider, Date.now() - startedAt, err instanceof Error ? err.message : String(err));
+      const elapsed = Date.now() - startedAt;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      llmRateScheduler.recordOutcome(provider, elapsed, errMsg);
+      providerTelemetry.record(provider, {
+        durationMs: elapsed,
+        ok: false,
+        failureKind: classifyCircuitFailure(err),
+        error: errMsg,
+      });
     }
     if (accumulatedText.length > 0 && !(err instanceof PartialStreamError)) {
       throw new PartialStreamError({
@@ -1584,6 +1739,7 @@ async function streamOpenAiCompatCompletion(
         partialText: accumulatedText,
         usedModel,
         originalError: err,
+        code: err instanceof StreamStallError ? err.code : undefined,
       });
     }
     throw err;
@@ -1631,11 +1787,19 @@ export async function streamUniversalLlmCompletion(
     ? `${params.cachedPrefix.content.trim()}\n\n${params.systemInstruction}`.trim()
     : params.systemInstruction;
 
+  const configuredGeminiTimeout =
+    params.timeoutMs ?? getReliabilitySettings().providerTimeoutMs?.gemini ?? 120_000;
+  const stallTimeoutMs = resolveEffectiveStreamStallTimeoutMs(params.streamStallTimeoutMs);
+
   try {
     await llmRateScheduler.acquireSlot('gemini', { signal: params.signal, maxWaitMs: 30_000 });
     slotAcquired = true;
 
-    return await withTimeoutSignal(120_000, params.signal, async (signal) => {
+    return await withTimeoutSignal(configuredGeminiTimeout, params.signal, async (signal) => {
+      const stallCtrl = new AbortController();
+      const onOuterAbort = () => stallCtrl.abort(signal.reason ?? createAbortError('Gemini stream aborted.'));
+      signal.addEventListener('abort', onOuterAbort, { once: true });
+      try {
       const modelsApi = ai.models as unknown as {
         generateContentStream?: (args: Record<string, unknown>) => Promise<AsyncIterable<Record<string, unknown>>>;
         generateContent: (args: Record<string, unknown>) => Promise<Record<string, unknown>>;
@@ -1643,7 +1807,7 @@ export async function streamUniversalLlmCompletion(
 
       const requestConfig: Record<string, unknown> = {
         systemInstruction,
-        abortSignal: signal,
+        abortSignal: stallCtrl.signal,
         ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
         ...(params.jsonMode ? { responseMimeType: 'application/json' } : {}),
       };
@@ -1655,41 +1819,67 @@ export async function streamUniversalLlmCompletion(
             contents: geminiContents,
             config: requestConfig,
           });
-          for await (const chunk of stream) {
-            if (signal.aborted) throw createAbortError('Gemini stream aborted.');
-            const chunkUsage = extractGeminiUsage(chunk);
-            if (chunkUsage) usage = chunkUsage;
-            const candidates = chunk.candidates as
-              | Array<{
-                  finishReason?: string | null;
-                  content?: { parts?: Array<{ text?: string; thought?: boolean }> };
-                }>
-              | undefined;
-            const cand = candidates?.[0];
-            if (typeof cand?.finishReason === 'string' && cand.finishReason.trim()) {
-              finishReason = cand.finishReason.trim();
-            }
-            const parts = cand?.content?.parts;
-            if (Array.isArray(parts)) {
-              for (const part of parts) {
-                if (typeof part?.text !== 'string' || !part.text) continue;
-                if (part.thought) {
-                  accumulatedThought += part.text;
-                  await emitTextDeltaSafely(params.onDelta, '', accumulatedText.length, part.text);
-                } else {
-                  const offset = accumulatedText.length;
-                  accumulatedText += part.text;
-                  await emitTextDeltaSafely(params.onDelta, part.text, offset);
-                }
+          const iterator = stream[Symbol.asyncIterator]();
+          try {
+            while (true) {
+              if (stallCtrl.signal.aborted) throw createAbortError('Gemini stream aborted.');
+              const step = stallTimeoutMs
+                ? await nextWithIdleTimeout(iterator.next(), {
+                    idleTimeoutMs: stallTimeoutMs,
+                    provider: 'gemini',
+                    model: params.model,
+                    partialText: accumulatedText,
+                    onStall: (stallErr) => stallCtrl.abort(stallErr),
+                  })
+                : await iterator.next();
+              if (step.done) break;
+              const chunk = step.value;
+              if (stallCtrl.signal.aborted) throw createAbortError('Gemini stream aborted.');
+              const chunkUsage = extractGeminiUsage(chunk);
+              if (chunkUsage) usage = chunkUsage;
+              const candidates = chunk.candidates as
+                | Array<{
+                    finishReason?: string | null;
+                    content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+                  }>
+                | undefined;
+              const cand = candidates?.[0];
+              if (typeof cand?.finishReason === 'string' && cand.finishReason.trim()) {
+                finishReason = cand.finishReason.trim();
               }
-            } else if (typeof chunk.text === 'string' && chunk.text) {
-              const offset = accumulatedText.length;
-              accumulatedText += chunk.text;
-              await emitTextDeltaSafely(params.onDelta, chunk.text, offset);
+              const parts = cand?.content?.parts;
+              if (Array.isArray(parts)) {
+                for (const part of parts) {
+                  if (typeof part?.text !== 'string' || !part.text) continue;
+                  if (part.thought) {
+                    accumulatedThought += part.text;
+                    await emitTextDeltaSafely(params.onDelta, '', accumulatedText.length, part.text);
+                  } else {
+                    const offset = accumulatedText.length;
+                    accumulatedText += part.text;
+                    await emitTextDeltaSafely(params.onDelta, part.text, offset);
+                  }
+                }
+              } else if (typeof chunk.text === 'string' && chunk.text) {
+                const offset = accumulatedText.length;
+                accumulatedText += chunk.text;
+                await emitTextDeltaSafely(params.onDelta, chunk.text, offset);
+              }
+            }
+          } finally {
+            try {
+              await iterator.return?.();
+            } catch {
+              // ignore stream close error
             }
           }
         } catch (streamErr) {
-          if (accumulatedText.length > 0 || signal.aborted || isContextOverflowError(streamErr)) {
+          if (
+            accumulatedText.length > 0 ||
+            stallCtrl.signal.aborted ||
+            streamErr instanceof StreamStallError ||
+            isContextOverflowError(streamErr)
+          ) {
             throw streamErr;
           }
           // Fall back cleanly to non-streaming generateContent when stream endpoint rejected pre-token.
@@ -1730,6 +1920,7 @@ export async function streamUniversalLlmCompletion(
       cb.recordSuccess('gemini');
       const durationMs = Date.now() - startedAt;
       llmRateScheduler.recordOutcome('gemini', durationMs, undefined);
+      providerTelemetry.record('gemini', { durationMs, ok: true });
       return {
         text: finalText,
         usedModel: params.model,
@@ -1740,13 +1931,32 @@ export async function streamUniversalLlmCompletion(
         truncated: isTruncatedFinishReason(finishReason),
         ...(usage ? { usage } : {}),
       };
+      } finally {
+        signal.removeEventListener('abort', onOuterAbort);
+      }
     });
   } catch (err) {
     if (!probeConsumed) {
-      cb.releaseAbortedProbe('gemini', probeLease.isHalfOpenProbe);
+      const failureKind = classifyCircuitFailure(err);
+      if (failureKind) {
+        probeConsumed = true;
+        cb.recordFailure('gemini', failureKind, {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } else {
+        cb.releaseAbortedProbe('gemini', probeLease.isHalfOpenProbe);
+      }
     }
     if (!(err instanceof Error && err.name === 'AbortError')) {
-      llmRateScheduler.recordOutcome('gemini', Date.now() - startedAt, err instanceof Error ? err.message : String(err));
+      const elapsed = Date.now() - startedAt;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      llmRateScheduler.recordOutcome('gemini', elapsed, errMsg);
+      providerTelemetry.record('gemini', {
+        durationMs: elapsed,
+        ok: false,
+        failureKind: classifyCircuitFailure(err),
+        error: errMsg,
+      });
     }
     if (accumulatedText.length > 0 && !(err instanceof PartialStreamError)) {
       throw new PartialStreamError({
@@ -1754,6 +1964,7 @@ export async function streamUniversalLlmCompletion(
         partialText: accumulatedText,
         usedModel: params.model,
         originalError: err,
+        code: err instanceof StreamStallError ? err.code : undefined,
       });
     }
     throw err;
@@ -2015,16 +2226,22 @@ export function getLlmProviderStatuses(models: ModelCatalogEntry[]): LlmProvider
     const baseUrl = getResolvedProviderBaseUrl(id);
     const configured = isProviderConfiguredInStore(id);
     const snap = llmRateScheduler.getSnapshot(id, nowMs);
+    const cbSnap = providerCircuitBreaker.getSnapshot(id, nowMs);
+    const telSnap = providerTelemetry.getSnapshot(id);
     const provModels = models.filter((m) => (m.provider ?? getProviderFromModelId(m.id)) === id);
     const health: LlmProviderStatus['health'] = !configured
       ? 'unconfigured'
-      : snap.cooldownUntilMs && snap.cooldownUntilMs > nowMs
-        ? 'cooldown'
-        : snap.lastError
-          ? 'degraded'
-          : def.isLocal && provModels.length === 0
-            ? 'unconfigured'
-            : 'healthy';
+      : cbSnap.state === 'OPEN'
+        ? 'circuit_open'
+        : snap.cooldownUntilMs && snap.cooldownUntilMs > nowMs
+          ? 'cooldown'
+          : (telSnap.sampleCount > 0 && telSnap.errorRate >= 0.5) ||
+              cbSnap.state === 'HALF_OPEN' ||
+              Boolean(snap.lastError)
+            ? 'degraded'
+            : def.isLocal && provModels.length === 0
+              ? 'unconfigured'
+              : 'healthy';
 
     return {
       id,
@@ -2045,9 +2262,18 @@ export function getLlmProviderStatuses(models: ModelCatalogEntry[]): LlmProvider
       concurrencyLimit: snap.concurrencyLimit,
       limitSource: snap.limitSource,
       cooldownUntil: snap.cooldownUntilMs ? new Date(snap.cooldownUntilMs).toISOString() : undefined,
-      lastLatencyMs: snap.lastLatencyMs,
-      lastError: snap.lastError,
+      lastLatencyMs: telSnap.lastLatencyMs ?? snap.lastLatencyMs,
+      lastError: telSnap.lastError ?? cbSnap.lastError ?? snap.lastError,
       health,
+      circuitState: cbSnap.state,
+      openedUntilMs: cbSnap.openedUntilMs,
+      consecutiveFailures: cbSnap.consecutiveFailures,
+      ...(cbSnap.lastFailureKind ? { lastFailureKind: cbSnap.lastFailureKind } : {}),
+      ...(telSnap.p50LatencyMs !== undefined ? { p50LatencyMs: telSnap.p50LatencyMs } : {}),
+      ...(telSnap.p95LatencyMs !== undefined ? { p95LatencyMs: telSnap.p95LatencyMs } : {}),
+      successRate: telSnap.successRate,
+      errorRate: telSnap.errorRate,
+      sampleCount: telSnap.sampleCount,
       protocol: def.protocol,
       requiresKey: def.requiresKey,
       isLocal: def.isLocal,

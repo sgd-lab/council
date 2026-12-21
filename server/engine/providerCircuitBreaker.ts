@@ -2,21 +2,35 @@ import type { LlmProviderId } from '../../src/council/types';
 
 export type CircuitBreakerState = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
 
+export type CircuitFailureKind = 'rate_limit' | 'server_5xx' | 'timeout' | 'network' | 'stall';
+
 export interface ProviderCircuitBreakerConfig {
   /** Number of consecutive 429 / rate-limit failures before opening the circuit. */
   failureThreshold: number;
+  /** Number of consecutive HTTP 5xx / overload failures before opening the circuit. */
+  serverErrorThreshold: number;
+  /** Number of consecutive request timeouts before opening the circuit. */
+  timeoutThreshold: number;
+  /** Number of consecutive network / DNS / connection reset failures before opening the circuit. */
+  networkThreshold: number;
+  /** Number of consecutive mid-stream stalls before opening the circuit. */
+  stallThreshold: number;
   /** Base cooldown duration when circuit opens (ms). */
   openDurationMs: number;
   /** Maximum open duration after repeated half-open probe failures (ms). */
   maxOpenDurationMs: number;
   /** Maximum concurrent probes allowed while HALF_OPEN. */
   halfOpenMaxProbes: number;
-  /** Sliding window after which stale failures decay if no new 429 occurs (ms). */
+  /** Sliding window after which stale failures decay if no new failure occurs (ms). */
   failureResetWindowMs: number;
 }
 
 export const DEFAULT_CIRCUIT_BREAKER_CONFIG: ProviderCircuitBreakerConfig = {
   failureThreshold: 3,
+  serverErrorThreshold: 3,
+  timeoutThreshold: 3,
+  networkThreshold: 3,
+  stallThreshold: 2,
   openDurationMs: 15_000,
   maxOpenDurationMs: 120_000,
   halfOpenMaxProbes: 1,
@@ -31,7 +45,27 @@ export interface ProviderCircuitSnapshot {
   openedUntilMs: number | null;
   halfOpenInFlight: number;
   lastFailureAtMs: number | null;
+  lastFailureKind?: CircuitFailureKind;
+  failuresByKind: Record<CircuitFailureKind, number>;
   lastError?: string;
+}
+
+const FAILURE_REASON_LABEL: Record<CircuitFailureKind, string> = {
+  rate_limit: 'repeated HTTP 429 rate limits',
+  server_5xx: 'repeated HTTP 5xx server outages',
+  timeout: 'repeated request timeouts',
+  network: 'repeated network/DNS connection errors',
+  stall: 'repeated stream stalls',
+};
+
+function createEmptyFailureCounts(): Record<CircuitFailureKind, number> {
+  return {
+    rate_limit: 0,
+    server_5xx: 0,
+    timeout: 0,
+    network: 0,
+    stall: 0,
+  };
 }
 
 export class CircuitBreakerOpenError extends Error {
@@ -39,15 +73,23 @@ export class CircuitBreakerOpenError extends Error {
   readonly provider: LlmProviderId;
   readonly retryAfterMs: number;
   readonly state: CircuitBreakerState;
+  readonly lastFailureKind?: CircuitFailureKind;
 
-  constructor(provider: LlmProviderId, retryAfterMs: number, state: CircuitBreakerState = 'OPEN') {
+  constructor(
+    provider: LlmProviderId,
+    retryAfterMs: number,
+    state: CircuitBreakerState = 'OPEN',
+    lastFailureKind?: CircuitFailureKind,
+  ) {
+    const reasonLabel = lastFailureKind ? FAILURE_REASON_LABEL[lastFailureKind] : FAILURE_REASON_LABEL.rate_limit;
     super(
-      `Circuit breaker ${state} for provider "${provider}" after repeated HTTP 429 rate limits; retry after ${Math.ceil(Math.max(0, retryAfterMs) / 1000)}s.`,
+      `Circuit breaker ${state} for provider "${provider}" after ${reasonLabel}; retry after ${Math.ceil(Math.max(0, retryAfterMs) / 1000)}s.`,
     );
     this.name = 'CircuitBreakerOpenError';
     this.provider = provider;
     this.retryAfterMs = Math.max(0, Math.round(retryAfterMs));
     this.state = state;
+    this.lastFailureKind = lastFailureKind;
   }
 }
 
@@ -61,7 +103,7 @@ export interface ExponentialBackoffJitterParams {
 }
 
 /**
- * Computes exponential backoff with jitter for HTTP 429 retries.
+ * Computes exponential backoff with jitter for transient retries.
  * - `equal` jitter (default): `cap / 2 + rand * (cap / 2)` (guarantees non-zero spacing while breaking thundering herds)
  * - `full` jitter: `rand * cap`
  * Honors provider `retryAfterMs` as a minimum floor (clamped to `maxDelayMs`), plus bounded jitter.
@@ -101,6 +143,55 @@ export function isRateLimit429Error(err: unknown): boolean {
   return /\b429\b|too many requests|resource_exhausted|rate[ _-]?limit/i.test(msg);
 }
 
+/**
+ * Classifies an error into a circuit-breaker failure class, or returns `null`
+ * for non-outage errors (user abort, context overflow, auth/400/404, budget cap).
+ */
+export function classifyCircuitFailure(err: unknown): CircuitFailureKind | null {
+  if (!err) return null;
+  if (err instanceof CircuitBreakerOpenError) return null;
+  if (typeof err === 'object' && err !== null) {
+    const errRec = err as { name?: string; code?: string; status?: number; statusCode?: number; originalError?: unknown };
+    if (errRec.name === 'BudgetExceededError' || errRec.name === 'AbortError') return null;
+    if (errRec.name === 'StreamStallError' || errRec.code === 'STREAM_STALL') return 'stall';
+    if (errRec.name === 'TimeoutError' || errRec.code === 'ETIMEDOUT' || errRec.code === 'UND_ERR_HEADERS_TIMEOUT') {
+      return 'timeout';
+    }
+    if (errRec.code === 'ECONNRESET' || errRec.code === 'ECONNREFUSED' || errRec.code === 'ENOTFOUND' || errRec.code === 'EAI_AGAIN' || errRec.code === 'UND_ERR_SOCKET') {
+      return 'network';
+    }
+    const status = typeof errRec.status === 'number' ? errRec.status : typeof errRec.statusCode === 'number' ? errRec.statusCode : undefined;
+    if (status === 429) return 'rate_limit';
+    if (typeof status === 'number' && status >= 500 && status <= 599) return 'server_5xx';
+    if (errRec.originalError && errRec.originalError !== err) {
+      const nested = classifyCircuitFailure(errRec.originalError);
+      if (nested) return nested;
+    }
+  }
+
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (!msg) return null;
+  if (/context_length_exceeded|maximum context length|prompt is too long|budget exceeded|aborted|cancelled|err_air_gap_violation/i.test(msg)) {
+    return null;
+  }
+  if (/stream stall|no chunks received|idle chunk timeout/i.test(msg)) {
+    return 'stall';
+  }
+  if (/\b429\b|too many requests|resource_exhausted|rate[ _-]?limit/i.test(msg)) {
+    return 'rate_limit';
+  }
+  if (/\b(500|502|503|504|520|521|522|524|529)\b|overloaded|internal server error|bad gateway|service unavailable|gateway timeout|deadline_exceeded/i.test(msg)) {
+    return 'server_5xx';
+  }
+  if (/timed? ?out|timeout|etimedout|headers_timeout/i.test(msg)) {
+    return 'timeout';
+  }
+  if (/econnreset|econnrefused|enotfound|eai_again|socket hang up|fetch failed|network error|ehostunreach|enetunreach|err_tls|connection reset/i.test(msg)) {
+    return 'network';
+  }
+  return null;
+}
+
 export function createAbortError(message = 'Operation aborted.'): Error {
   const err = new Error(message);
   err.name = 'AbortError';
@@ -128,6 +219,8 @@ export function sleepWithImmediateAbort(ms: number, signal?: AbortSignal): Promi
 interface ProviderCircuitEntry {
   state: CircuitBreakerState;
   consecutiveFailures: number;
+  failuresByKind: Record<CircuitFailureKind, number>;
+  lastFailureKind?: CircuitFailureKind;
   openCount: number;
   openedUntilMs: number;
   halfOpenInFlight: number;
@@ -148,12 +241,29 @@ export class ProviderCircuitBreaker {
     this.nowFn = options?.nowFn ?? (() => Date.now());
   }
 
+  private thresholdForKind(kind: CircuitFailureKind): number {
+    switch (kind) {
+      case 'server_5xx':
+        return Math.max(1, this.config.serverErrorThreshold);
+      case 'timeout':
+        return Math.max(1, this.config.timeoutThreshold);
+      case 'network':
+        return Math.max(1, this.config.networkThreshold);
+      case 'stall':
+        return Math.max(1, this.config.stallThreshold);
+      case 'rate_limit':
+      default:
+        return Math.max(1, this.config.failureThreshold);
+    }
+  }
+
   private getOrCreate(provider: LlmProviderId): ProviderCircuitEntry {
     let entry = this.entries.get(provider);
     if (!entry) {
       entry = {
         state: 'CLOSED',
         consecutiveFailures: 0,
+        failuresByKind: createEmptyFailureCounts(),
         openCount: 0,
         openedUntilMs: 0,
         halfOpenInFlight: 0,
@@ -175,6 +285,8 @@ export class ProviderCircuitBreaker {
       nowMs - entry.lastFailureAtMs > this.config.failureResetWindowMs
     ) {
       entry.consecutiveFailures = 0;
+      entry.failuresByKind = createEmptyFailureCounts();
+      entry.lastFailureKind = undefined;
     }
   }
 
@@ -187,12 +299,17 @@ export class ProviderCircuitBreaker {
     this.refreshState(entry, nowMs);
 
     if (entry.state === 'OPEN') {
-      throw new CircuitBreakerOpenError(provider, Math.max(0, entry.openedUntilMs - nowMs), 'OPEN');
+      throw new CircuitBreakerOpenError(
+        provider,
+        Math.max(0, entry.openedUntilMs - nowMs),
+        'OPEN',
+        entry.lastFailureKind,
+      );
     }
 
     if (entry.state === 'HALF_OPEN') {
       if (entry.halfOpenInFlight >= this.config.halfOpenMaxProbes) {
-        throw new CircuitBreakerOpenError(provider, 1_000, 'HALF_OPEN');
+        throw new CircuitBreakerOpenError(provider, 1_000, 'HALF_OPEN', entry.lastFailureKind);
       }
       entry.halfOpenInFlight += 1;
       return { isHalfOpenProbe: true };
@@ -231,6 +348,8 @@ export class ProviderCircuitBreaker {
     const entry = this.getOrCreate(provider);
     entry.state = 'CLOSED';
     entry.consecutiveFailures = 0;
+    entry.failuresByKind = createEmptyFailureCounts();
+    entry.lastFailureKind = undefined;
     entry.openCount = 0;
     entry.openedUntilMs = 0;
     entry.halfOpenInFlight = 0;
@@ -238,11 +357,13 @@ export class ProviderCircuitBreaker {
   }
 
   /**
-   * Records an HTTP 429 / rate-limit failure. Opens circuit once failureThreshold is hit,
+   * Records a classified failure (429, 5xx, timeout, network, or stream stall).
+   * Opens circuit when either the class-specific threshold or total consecutive threshold is hit,
    * or immediately re-opens if a HALF_OPEN probe fails.
    */
-  public record429(
+  public recordFailure(
     provider: LlmProviderId,
+    kind: CircuitFailureKind,
     options?: { retryAfterMs?: number | null; error?: string; nowMs?: number },
   ): ProviderCircuitSnapshot {
     const nowMs = options?.nowMs ?? this.nowFn();
@@ -250,6 +371,8 @@ export class ProviderCircuitBreaker {
     this.refreshState(entry, nowMs);
 
     entry.lastFailureAtMs = nowMs;
+    entry.lastFailureKind = kind;
+    entry.failuresByKind[kind] = (entry.failuresByKind[kind] ?? 0) + 1;
     if (options?.error) {
       entry.lastError = options.error.slice(0, 240);
     }
@@ -272,7 +395,12 @@ export class ProviderCircuitBreaker {
     }
 
     entry.consecutiveFailures += 1;
-    if (entry.consecutiveFailures >= this.config.failureThreshold) {
+    const classThreshold = this.thresholdForKind(kind);
+    const shouldOpen =
+      entry.failuresByKind[kind] >= classThreshold ||
+      entry.consecutiveFailures >= Math.max(this.config.failureThreshold, classThreshold);
+
+    if (shouldOpen) {
       entry.openCount += 1;
       const scaledMs = Math.min(
         this.config.maxOpenDurationMs,
@@ -289,6 +417,16 @@ export class ProviderCircuitBreaker {
     return this.getSnapshot(provider, nowMs);
   }
 
+  /**
+   * Convenience wrapper for HTTP 429 / rate-limit failures.
+   */
+  public record429(
+    provider: LlmProviderId,
+    options?: { retryAfterMs?: number | null; error?: string; nowMs?: number },
+  ): ProviderCircuitSnapshot {
+    return this.recordFailure(provider, 'rate_limit', options);
+  }
+
   public getSnapshot(provider: LlmProviderId, nowMs = this.nowFn()): ProviderCircuitSnapshot {
     const entry = this.getOrCreate(provider);
     this.refreshState(entry, nowMs);
@@ -300,8 +438,14 @@ export class ProviderCircuitBreaker {
       openedUntilMs: entry.state === 'OPEN' ? entry.openedUntilMs : null,
       halfOpenInFlight: entry.halfOpenInFlight,
       lastFailureAtMs: entry.lastFailureAtMs || null,
+      ...(entry.lastFailureKind ? { lastFailureKind: entry.lastFailureKind } : {}),
+      failuresByKind: { ...entry.failuresByKind },
       ...(entry.lastError ? { lastError: entry.lastError } : {}),
     };
+  }
+
+  public getAllSnapshots(nowMs = this.nowFn()): ProviderCircuitSnapshot[] {
+    return Array.from(this.entries.keys()).map((provider) => this.getSnapshot(provider, nowMs));
   }
 
   public reset(provider?: LlmProviderId): void {

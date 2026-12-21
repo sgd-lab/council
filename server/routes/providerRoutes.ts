@@ -7,20 +7,30 @@ import {
 import {
   discoverOllamaModels,
   getLlmProviderStatuses,
+  llmRateScheduler,
   syncLlmRatePoliciesFromStore,
+  testApiKeyConnection,
   testCustomOpenAiEndpoint,
 } from '../llmProviderClient';
 import {
+  buildProviderHealthReport,
+  getReliabilitySettings,
+  probeProvidersHealth,
+  updateReliabilitySettings,
+} from '../engine/providerReliability';
+import {
+  getCachedModelCatalog,
   invalidateModelCatalogCache,
   refreshLiveModelCatalog,
 } from '../modelCatalog';
 import {
   isApiKeyProviderId,
   listProviderKeySummaries,
+  LLM_PROVIDER_IDS,
   setProviderKey,
 } from '../providerKeyStore';
 import { getResearchProviderStatuses } from '../researchMesh';
-import type { SessionUsageSummary } from '../../src/council/types';
+import type { LlmProviderId, SessionUsageSummary } from '../../src/council/types';
 
 function formatUsageResponse(summary: SessionUsageSummary) {
   return {
@@ -78,6 +88,75 @@ export function createProviderRouter(): Router {
         latencyMs: 0,
         models: [],
         message: err instanceof Error ? err.message : 'Custom endpoint test failed.',
+      });
+    }
+  });
+
+  // Live provider health telemetry (circuit breaker state, p50/p95 latency, success rate)
+  router.get('/api/providers/health', (_req, res) => {
+    try {
+      syncLlmRatePoliciesFromStore();
+      const models = getCachedModelCatalog().models;
+      const report = buildProviderHealthReport(models, {
+        getSchedulerSnapshot: (id, nowMs) => llmRateScheduler.getSnapshot(id, nowMs),
+      });
+      res.json(report);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to compute provider health report.',
+      });
+    }
+  });
+
+  // Opt-in active health probe (respects air-gap mode)
+  router.post('/api/providers/health/probe', async (req, res) => {
+    try {
+      syncLlmRatePoliciesFromStore();
+      const rawIds = Array.isArray(req.body?.providerIds)
+        ? req.body.providerIds.map((v: unknown) => String(v).trim()).filter(Boolean)
+        : undefined;
+      const providerIds = rawIds?.filter((id): id is LlmProviderId =>
+        (LLM_PROVIDER_IDS as readonly string[]).includes(id),
+      );
+      const results = await probeProvidersHealth({
+        providerIds: providerIds && providerIds.length > 0 ? providerIds : undefined,
+        testConnection: (providerId) => testApiKeyConnection(providerId),
+      });
+      const models = getCachedModelCatalog().models;
+      const report = buildProviderHealthReport(models, {
+        getSchedulerSnapshot: (id, nowMs) => llmRateScheduler.getSnapshot(id, nowMs),
+      });
+      res.json({ results, report });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Provider health probe failed.',
+      });
+    }
+  });
+
+  // Persisted reliability settings (fallback chains, timeouts, stall detection, JSON repair retries)
+  router.get('/api/settings/reliability', (_req, res) => {
+    try {
+      res.json({ settings: getReliabilitySettings() });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to read reliability settings.',
+      });
+    }
+  });
+
+  router.put('/api/settings/reliability', (req, res) => {
+    try {
+      const settings = updateReliabilitySettings(req.body ?? {});
+      const models = getCachedModelCatalog().models;
+      const report = buildProviderHealthReport(models, {
+        getSchedulerSnapshot: (id, nowMs) => llmRateScheduler.getSnapshot(id, nowMs),
+        settings,
+      });
+      res.json({ settings, report });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Invalid reliability settings.',
       });
     }
   });

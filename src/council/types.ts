@@ -126,6 +126,94 @@ export interface ProviderKeySummary {
   defaultBaseUrl?: string;
 }
 
+export type CircuitBreakerStateType = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
+
+export type CircuitFailureKindType = 'rate_limit' | 'server_5xx' | 'timeout' | 'network' | 'stall';
+
+export type ProviderErrorCode =
+  | 'PROVIDER_AUTH'
+  | 'PROVIDER_QUOTA'
+  | 'PROVIDER_RATE_LIMIT'
+  | 'PROVIDER_CIRCUIT_OPEN'
+  | 'PROVIDER_TIMEOUT'
+  | 'PROVIDER_STREAM_STALL'
+  | 'PROVIDER_NETWORK'
+  | 'PROVIDER_SERVER_ERROR'
+  | 'PROVIDER_CONTEXT_OVERFLOW'
+  | 'PROVIDER_UNREACHABLE_LOCAL'
+  | 'STRUCTURED_OUTPUT_INVALID'
+  | 'ALL_PROVIDERS_FAILED'
+  | 'AIR_GAP_BLOCKED';
+
+export interface RetryAttemptSummary {
+  model: string;
+  provider: LlmProviderId;
+  attempt: number;
+  outcome: 'ok' | 'retry' | 'fallback' | 'failed' | 'skipped_circuit';
+  failureKind?: CircuitFailureKindType;
+  errorCode?: ProviderErrorCode;
+  durationMs: number;
+  error?: string;
+}
+
+export interface ReliabilitySettings {
+  autoFallbackEnabled: boolean;
+  providerFallbackChain: string[];
+  fallbackChains: Record<string, string[]>;
+  streamStallTimeoutMs: number;
+  streamStallEnabled: boolean;
+  providerTimeoutMs: Record<string, number>;
+  structuredRepairMaxAttempts: number;
+}
+
+export interface ProviderHealthEntry {
+  id: LlmProviderId;
+  name: string;
+  configured: boolean;
+  isLocal: boolean;
+  baseUrl?: string;
+  modelCount: number;
+  status: 'healthy' | 'degraded' | 'cooldown' | 'circuit_open' | 'unconfigured';
+  circuitState: CircuitBreakerStateType;
+  consecutiveFailures: number;
+  openedUntilMs: number | null;
+  lastFailureKind?: CircuitFailureKindType;
+  failuresByKind: Record<CircuitFailureKindType, number>;
+  sampleCount: number;
+  successRate: number;
+  errorRate: number;
+  p50LatencyMs?: number;
+  p95LatencyMs?: number;
+  lastLatencyMs?: number;
+  lastError?: string;
+  lastErrorAt?: string;
+  lastSuccessAt?: string;
+  rpmUsed: number;
+  rpmLimit: number;
+  inFlight: number;
+  concurrencyLimit: number;
+  cooldownUntil?: string;
+  activeFallbackChain: string[];
+  effectiveTimeoutMs: number;
+}
+
+export interface ProviderHealthReport {
+  generatedAt: string;
+  airGapEnabled: boolean;
+  settings: ReliabilitySettings;
+  providers: ProviderHealthEntry[];
+}
+
+export interface ProviderProbeResult {
+  providerId: LlmProviderId;
+  ok: boolean;
+  skipped?: boolean;
+  skippedAirGap?: boolean;
+  errorCode?: ProviderErrorCode;
+  latencyMs: number;
+  message: string;
+}
+
 export interface LlmProviderStatus {
   id: LlmProviderId;
   name: string;
@@ -147,7 +235,16 @@ export interface LlmProviderStatus {
   cooldownUntil?: string;
   lastLatencyMs?: number;
   lastError?: string;
-  health: 'healthy' | 'degraded' | 'cooldown' | 'unconfigured';
+  health: 'healthy' | 'degraded' | 'cooldown' | 'circuit_open' | 'unconfigured';
+  circuitState?: CircuitBreakerStateType;
+  openedUntilMs?: number | null;
+  consecutiveFailures?: number;
+  lastFailureKind?: CircuitFailureKindType;
+  p50LatencyMs?: number;
+  p95LatencyMs?: number;
+  successRate?: number;
+  errorRate?: number;
+  sampleCount?: number;
   protocol?: LlmProviderProtocol;
   requiresKey?: boolean;
   isLocal?: boolean;

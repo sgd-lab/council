@@ -1,4 +1,4 @@
-import { Cpu, Gauge, KeyRound, Search } from 'lucide-react';
+import { Activity, Cpu, Gauge, KeyRound, Search } from 'lucide-react';
 import type {
   CouncilSession,
   LlmProviderId,
@@ -30,7 +30,7 @@ export interface ProvidersViewProps {
   onUpdatePolicy: (policy: ProviderRoutingPolicy) => Promise<void>;
 }
 
-export type SourcesSubTab = 'vault' | 'models' | 'limits' | 'search';
+export type SourcesSubTab = 'vault' | 'models' | 'limits' | 'health' | 'search';
 export type ProviderFilter = 'all' | LlmProviderId;
 
 export interface BannerMessage {
@@ -61,6 +61,7 @@ export const SUB_TABS: Array<{ id: SourcesSubTab; label: string; icon: typeof Ke
   { id: 'vault', label: 'API Vault & Providers', icon: KeyRound },
   { id: 'models', label: 'Model Registry & Reasoning', icon: Cpu },
   { id: 'limits', label: 'Rate Limits & Pool', icon: Gauge },
+  { id: 'health', label: 'Health & Fallbacks', icon: Activity },
   { id: 'search', label: 'Search Mesh & Sandbox', icon: Search },
 ];
 

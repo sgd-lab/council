@@ -111,11 +111,20 @@ export async function runAuditAndFinalizeStage(
     });
   } catch (err) {
     if (err instanceof BudgetExceededError) throw err;
+    const errMsg = err instanceof Error ? err.message : String(err);
+    console.warn(`[audit] Adversarial citation audit failed for ${auditorPiece.model}: ${errMsg}`);
+    postBoardInternal(
+      session,
+      auditorPiece.name,
+      `Citation audit deferred due to provider error (${errMsg}). Manuscript preserved intact; re-run audit after verifying provider health.`,
+      'verification',
+      { skipWake: true },
+    );
     auditOutcome = {
       checks: [],
       usedModel: auditorPiece.model,
       durationMs: 0,
-      thinkingText: 'Audit pass deferred due to transient model error; manuscript preserved intact.',
+      thinkingText: `Audit pass deferred due to provider error: ${errMsg}. Check Settings > Providers > Health & Fallbacks and retry.`,
     };
   }
   let auditedCitations = auditOutcome.checks;

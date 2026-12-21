@@ -17,6 +17,7 @@ import type {
   LibraryCollection,
   LibraryDocumentMetadata,
   LibraryPassage,
+  LlmProviderId,
   LlmProviderStatus,
   MemberRole,
   ModelCatalogEntry,
@@ -24,10 +25,13 @@ import type {
   PdfBbox,
   PrismaDecision,
   PrismaScreeningState,
+  ProviderHealthReport,
   ProviderKeySummary,
+  ProviderProbeResult,
   ProviderRoutingMode,
   ProviderRoutingPolicy,
   ReasoningOverrideMode,
+  ReliabilitySettings,
   ReportRevisionSnapshot,
   ResearchMode,
   ResearchProviderStatus,
@@ -724,6 +728,34 @@ export class CouncilClient {
     return this.request(`/api/providers/${encodeURIComponent(providerId)}/limits`, {
       method: 'PUT',
       body: JSON.stringify(body),
+    });
+  }
+
+  getProvidersHealth(): Promise<ProviderHealthReport> {
+    return this.request('/api/providers/health');
+  }
+
+  probeProvidersHealth(providerIds?: LlmProviderId[]): Promise<{
+    results: ProviderProbeResult[];
+    report: ProviderHealthReport;
+  }> {
+    return this.request('/api/providers/health/probe', {
+      method: 'POST',
+      body: JSON.stringify(providerIds ? { providerIds } : {}),
+      timeoutMs: 45_000,
+    });
+  }
+
+  getReliabilitySettings(): Promise<{ settings: ReliabilitySettings }> {
+    return this.request('/api/settings/reliability');
+  }
+
+  updateReliabilitySettings(
+    patch: Partial<ReliabilitySettings>,
+  ): Promise<{ settings: ReliabilitySettings; report: ProviderHealthReport }> {
+    return this.request('/api/settings/reliability', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
     });
   }
 

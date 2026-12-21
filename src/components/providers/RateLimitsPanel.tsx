@@ -120,25 +120,30 @@ export const RateLimitsPanel = memo(function RateLimitsPanel({
                 : 'Default';
 
           const healthBadge =
-            cooldownSecs > 0 || lp.health === 'cooldown'
+            lp.health === 'circuit_open' || lp.circuitState === 'OPEN'
               ? {
-                  label: cooldownSecs > 0 ? `Cooldown ${cooldownSecs}s` : 'Cooldown',
-                  cls: 'bg-warn-tint text-signal-warn border-warn-border',
+                  label: 'Circuit Open',
+                  cls: 'bg-error-tint text-signal-error border-error-border',
                 }
-              : !lp.configured || lp.health === 'unconfigured'
+              : cooldownSecs > 0 || lp.health === 'cooldown'
                 ? {
-                    label: 'Unconfigured',
-                    cls: 'bg-recessed text-ink-muted border-hairline',
+                    label: cooldownSecs > 0 ? `Cooldown ${cooldownSecs}s` : 'Cooldown',
+                    cls: 'bg-warn-tint text-signal-warn border-warn-border',
                   }
-                : lp.health === 'degraded'
+                : !lp.configured || lp.health === 'unconfigured'
                   ? {
-                      label: 'Degraded',
-                      cls: 'bg-error-tint text-signal-error border-error-border',
+                      label: 'Unconfigured',
+                      cls: 'bg-recessed text-ink-muted border-hairline',
                     }
-                  : {
-                      label: 'Healthy',
-                      cls: 'bg-done-tint text-signal-done border-done-border',
-                    };
+                  : lp.health === 'degraded'
+                    ? {
+                        label: 'Degraded',
+                        cls: 'bg-error-tint text-signal-error border-error-border',
+                      }
+                    : {
+                        label: 'Healthy',
+                        cls: 'bg-done-tint text-signal-done border-done-border',
+                      };
 
           return (
             <div
@@ -159,7 +164,12 @@ export const RateLimitsPanel = memo(function RateLimitsPanel({
                     </div>
                     <div className="font-mono tabular-nums text-[11px] text-ink-muted mt-0.5">
                       {lp.modelCount} models · {provenanceLabel}
-                      {typeof lp.lastLatencyMs === 'number' ? ` · ${lp.lastLatencyMs}ms` : ''}
+                      {lp.circuitState ? ` · ${lp.circuitState}` : ''}
+                      {typeof lp.p50LatencyMs === 'number' ? ` · p50 ${lp.p50LatencyMs}ms` : typeof lp.lastLatencyMs === 'number' ? ` · ${lp.lastLatencyMs}ms` : ''}
+                      {typeof lp.p95LatencyMs === 'number' ? ` · p95 ${lp.p95LatencyMs}ms` : ''}
+                      {typeof lp.sampleCount === 'number' && lp.sampleCount > 0 && typeof lp.successRate === 'number'
+                        ? ` · ${Math.round(lp.successRate * 100)}% ok`
+                        : ''}
                     </div>
                   </div>
                   <SlidersHorizontal

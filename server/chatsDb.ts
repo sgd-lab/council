@@ -701,6 +701,22 @@ export const CHATS_DB_MIGRATIONS: readonly SchemaMigration[] = [
       `);
     },
   },
+  {
+    version: 2,
+    name: 'app_settings_v2',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS app_settings (
+          key TEXT PRIMARY KEY,
+          value_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec('DROP TABLE IF EXISTS app_settings;');
+    },
+  },
 ];
 
 export function setChatsDbWorkspacesRootProvider(provider: () => string): void {
@@ -3448,4 +3464,80 @@ export function recoverInterruptedRunsOnStartup(): CrashRecoveryReport {
       interruptedRunIds,
     };
   });
+}
+
+// ---------------------------------------------------------------------------
+// Key-Value App Settings (chats.db v2: app_settings)
+// ---------------------------------------------------------------------------
+
+export interface AppSettingRecord<T = unknown> {
+  key: string;
+  value: T;
+  updatedAt: string;
+}
+
+export function getAppSetting<T = unknown>(key: string): T | null {
+  const cleanKey = key.trim();
+  if (!cleanKey) return null;
+  const db = getChatsDb();
+  const row = db
+    .prepare('SELECT value_json FROM app_settings WHERE key = ?')
+    .get(cleanKey) as { value_json?: string } | undefined;
+  if (!row || typeof row.value_json !== 'string') return null;
+  return safeJsonParse<T | null>(row.value_json, null);
+}
+
+export function setAppSetting<T = unknown>(key: string, value: T): AppSettingRecord<T> {
+  const cleanKey = key.trim();
+  if (!cleanKey) {
+    throw new Error('App setting key must be a non-empty string.');
+  }
+  const now = new Date().toISOString();
+  const valueJson = JSON.stringify(value);
+  const db = getChatsDb();
+  db.prepare(
+    `INSERT INTO app_settings (key, value_json, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET
+       value_json = excluded.value_json,
+       updated_at = excluded.updated_at`,
+  ).run(cleanKey, valueJson, now);
+  return { key: cleanKey, value, updatedAt: now };
+}
+
+export function listAppSettings(prefix?: string): AppSettingRecord[] {
+  const db = getChatsDb();
+  const cleanPrefix = typeof prefix === 'string' ? prefix.trim() : '';
+  const rows = (
+    cleanPrefix
+      ? db
+          .prepare(
+            `SELECT key, value_json, updated_at
+             FROM app_settings
+             WHERE key LIKE ?
+             ORDER BY key ASC`,
+          )
+          .all(`${cleanPrefix.replace(/[\\%_]/g, '\\$&')}%`)
+      : db
+          .prepare(
+            `SELECT key, value_json, updated_at
+             FROM app_settings
+             ORDER BY key ASC`,
+          )
+          .all()
+  ) as Array<{ key: string; value_json: string; updated_at: string }>;
+
+  return rows.map((row) => ({
+    key: row.key,
+    value: safeJsonParse<unknown>(row.value_json, null),
+    updatedAt: row.updated_at,
+  }));
+}
+
+export function deleteAppSetting(key: string): boolean {
+  const cleanKey = key.trim();
+  if (!cleanKey) return false;
+  const db = getChatsDb();
+  const res = db.prepare('DELETE FROM app_settings WHERE key = ?').run(cleanKey);
+  return Number(res.changes ?? 0) > 0;
 }

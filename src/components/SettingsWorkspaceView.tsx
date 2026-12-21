@@ -14,6 +14,9 @@ import { SETTINGS_SHORTCUTS, formatShortcutKeys } from '../design/keyboard';
 import type { SettingsSectionId } from './WorkspaceTabBar';
 
 const ProvidersView = lazy(() => import('./ProvidersView').then((m) => ({ default: m.ProvidersView })));
+const ProviderHealthPanel = lazy(() =>
+  import('./providers/ProviderHealthPanel').then((m) => ({ default: m.ProviderHealthPanel })),
+);
 
 export interface SettingsWorkspaceViewProps {
   section: SettingsSectionId;
@@ -213,12 +216,20 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                 </Suspense>
               </div>
             ) : (
-              <div className="rounded-2xl border border-hairline bg-paper p-8 text-center space-y-2">
-                <Cpu className="w-6 h-6 text-ink-muted mx-auto" aria-hidden="true" />
-                <div className="text-[14px] font-medium text-ink">No active research session</div>
-                <p className="text-[13px] text-ink-muted">
-                  Open or start a research session to configure per-session provider routing policies.
-                </p>
+              <div className="space-y-4">
+                <div className="rounded-2xl border border-hairline bg-paper p-6 text-center space-y-2">
+                  <Cpu className="w-6 h-6 text-ink-muted mx-auto" aria-hidden="true" />
+                  <div className="text-[14px] font-medium text-ink">No active research session</div>
+                  <p className="text-[13px] text-ink-muted">
+                    Open or start a research session to configure per-session provider routing policies. Live provider health and global fallback chains remain editable below.
+                  </p>
+                </div>
+                <Suspense fallback={<div className="p-6 text-center text-[13px] text-ink-muted">Loading Provider Health…</div>}>
+                  <ProviderHealthPanel
+                    models={models}
+                    onRefreshCatalog={() => onRefreshCatalog(false)}
+                  />
+                </Suspense>
               </div>
             )}
           </div>

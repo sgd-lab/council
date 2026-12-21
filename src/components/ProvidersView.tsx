@@ -6,6 +6,7 @@ import { COUNCIL_MOTION } from '../design/motion';
 import { AnimatedCounter } from './AnimatedCounter';
 import { KeyVaultPanel } from './providers/KeyVaultPanel';
 import { ModelCatalogPanel } from './providers/ModelCatalogPanel';
+import { ProviderHealthPanel } from './providers/ProviderHealthPanel';
 import { RateLimitsPanel } from './providers/RateLimitsPanel';
 import { SearchMeshPanel } from './providers/SearchMeshPanel';
 import {
@@ -256,6 +257,13 @@ export const ProvidersView = memo(function ProvidersView({
             <RateLimitsPanel
               llmProviders={llmProviders}
               onSnapshotUpdated={onSnapshotUpdated}
+            />
+          )}
+
+          {activeSubTab === 'health' && (
+            <ProviderHealthPanel
+              models={models}
+              onRefreshCatalog={() => onRefreshCatalog(false)}
             />
           )}
 

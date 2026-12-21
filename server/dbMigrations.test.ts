@@ -133,51 +133,69 @@ describe('dbMigrations runner', () => {
     }
   });
 
-  it('round-trips CHATS_DB_MIGRATIONS v0 -> v1 -> v0 -> v1 cleanly', () => {
+  it('round-trips CHATS_DB_MIGRATIONS v0 -> v2 -> v0 -> v2 and v1 -> v2 -> v1 preserving rows', () => {
     const db = new DatabaseSync(':memory:');
     db.exec('PRAGMA foreign_keys = ON;');
+    const v1Tables = [
+      'chat_sessions',
+      'chat_branches',
+      'chat_messages',
+      'chat_board_messages',
+      'chat_artifacts',
+      'pinned_memory',
+      'compaction_summaries',
+      'run_checkpoints',
+      'research_ledger',
+      'chat_fts',
+      'chat_embeddings',
+    ];
     try {
-      runMigrations(db, CHATS_DB_MIGRATIONS);
+      // Incremental v0 -> v1 -> insert row -> v2 -> rollback v1 preserves row
+      runMigrations(db, CHATS_DB_MIGRATIONS, 1);
       assert.equal(getSchemaUserVersion(db), 1);
-      for (const tbl of [
-        'chat_sessions',
-        'chat_branches',
-        'chat_messages',
-        'chat_board_messages',
-        'chat_artifacts',
-        'pinned_memory',
-        'compaction_summaries',
-        'run_checkpoints',
-        'research_ledger',
-        'chat_fts',
-        'chat_embeddings',
-      ]) {
-        assert.equal(tableExists(db, tbl), true, `Expected table ${tbl} to exist after v1 up`);
+      assert.equal(tableExists(db, 'app_settings'), false);
+
+      const now = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO chat_sessions (
+          id, title, research_brief, default_model, provider_policy_json, monitor_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run('sess-v1', 'Preserved Session', 'Test brief', 'gemini-2.5-flash', '{}', '{}', now, now);
+
+      runMigrations(db, CHATS_DB_MIGRATIONS);
+      assert.equal(getSchemaUserVersion(db), 2);
+      for (const tbl of [...v1Tables, 'app_settings']) {
+        assert.equal(tableExists(db, tbl), true, `Expected table ${tbl} to exist after v2 up`);
       }
+
+      db.prepare(
+        'INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)',
+      ).run('reliability.autoFallbackEnabled', 'true', now);
+      const settingRow = db
+        .prepare('SELECT value_json FROM app_settings WHERE key = ?')
+        .get('reliability.autoFallbackEnabled') as { value_json?: string } | undefined;
+      assert.equal(settingRow?.value_json, 'true');
+
+      rollbackMigrations(db, CHATS_DB_MIGRATIONS, 1);
+      assert.equal(getSchemaUserVersion(db), 1);
+      assert.equal(tableExists(db, 'app_settings'), false);
+      const preserved = db
+        .prepare('SELECT id, title FROM chat_sessions WHERE id = ?')
+        .get('sess-v1') as { id?: string; title?: string } | undefined;
+      assert.equal(preserved?.title, 'Preserved Session');
 
       rollbackMigrations(db, CHATS_DB_MIGRATIONS, 0);
       assert.equal(getSchemaUserVersion(db), 0);
-      for (const tbl of [
-        'chat_sessions',
-        'chat_branches',
-        'chat_messages',
-        'chat_board_messages',
-        'chat_artifacts',
-        'pinned_memory',
-        'compaction_summaries',
-        'run_checkpoints',
-        'research_ledger',
-        'chat_fts',
-        'chat_embeddings',
-      ]) {
+      for (const tbl of [...v1Tables, 'app_settings']) {
         assert.equal(tableExists(db, tbl), false, `Expected table ${tbl} to be dropped after v0 down`);
       }
 
-      // Re-apply cleanly.
+      // Re-apply cleanly v0 -> v2.
       runMigrations(db, CHATS_DB_MIGRATIONS);
-      assert.equal(getSchemaUserVersion(db), 1);
+      assert.equal(getSchemaUserVersion(db), 2);
       assert.equal(tableExists(db, 'chat_sessions'), true);
       assert.equal(tableExists(db, 'chat_fts'), true);
+      assert.equal(tableExists(db, 'app_settings'), true);
     } finally {
       db.close();
     }

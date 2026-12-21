@@ -26,6 +26,7 @@ import {
   type ModelGenerationParams,
   type ModelGenerationResult,
 } from './modelGateway';
+import { parseAndValidateStructuredJson } from './structuredOutputRepair';
 import {
   computeContextBudget,
   estimateTextTokens,
@@ -716,7 +717,11 @@ async function summarizeWithVerificationAndRetry(params: {
       });
     }
 
-    const parsedJson = parseJsonObjectSafely(res.text);
+    const repairedCheck = parseAndValidateStructuredJson(
+      res.text,
+      StructuredCompactionSummarySchema,
+    );
+    const parsedJson = repairedCheck.ok ? repairedCheck.data : parseJsonObjectSafely(res.text);
     const checked = verifyCompactionSummary({
       rawCandidate: parsedJson,
       rawSourceText: params.rawText,

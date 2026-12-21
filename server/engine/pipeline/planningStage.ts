@@ -240,12 +240,15 @@ export async function runPlanningStage(
       },
     }).catch((err): ModelGenerationResult => {
       if (err instanceof BudgetExceededError || signal.aborted) throw err;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.warn(`[planning] Planner LLM call failed for ${model}: ${errMsg}`);
+      logMonitor(`Planner warning (${model}): ${errMsg}. Falling back to deterministic multi-topic decomposition.`);
       return {
         text: '',
         usedModel: model,
         durationMs: 0,
         truncated: false,
-        fallbackNote: 'Used deterministic multi-topic decomposition after transient planner error.',
+        fallbackNote: `Used deterministic multi-topic decomposition after planner error: ${errMsg}`,
       };
     }),
     retrieveVaultEvidenceForCouncil(
