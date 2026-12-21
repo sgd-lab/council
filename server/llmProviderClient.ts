@@ -92,6 +92,8 @@ export interface OpenAiCompatCallParams {
   circuitBreaker?: ProviderCircuitBreaker;
   /** Optional deterministic random generator for jitter backoff tests. */
   randomFn?: () => number;
+  /** Optional allowlist of permitted model IDs for internal same-provider fallbacks. */
+  allowedModelIds?: string[];
 }
 
 export interface OllamaDiscoveredModel {
@@ -808,14 +810,19 @@ export async function callOpenAiCompatCompletion(
       if (def.isLocal && 'response_format' in stripped) delete stripped.response_format;
       return Object.keys(stripped).length !== Object.keys(orig).length ? stripped : null;
     },
-    retryModelFallbacks: () =>
-      getSameProviderChatFallbackModels(provider, rawModel).map((fallbackRaw) => {
-        const fallbackModelId = `${provider}:${fallbackRaw}`;
-        return {
+    retryModelFallbacks: () => {
+      const allowedSet =
+        params.allowedModelIds && params.allowedModelIds.length > 0
+          ? new Set(params.allowedModelIds)
+          : null;
+      return getSameProviderChatFallbackModels(provider, rawModel)
+        .map((fallbackRaw) => `${provider}:${fallbackRaw}`)
+        .filter((fallbackModelId) => !allowedSet || allowedSet.has(fallbackModelId))
+        .map((fallbackModelId) => ({
           modelId: fallbackModelId,
           body: buildOpenAiCompatRequestBody(provider, fallbackModelId, params),
-        };
-      }),
+        }));
+    },
     parsePayload: (raw, effectiveModelId) => {
       const data = raw as {
         model?: string;
