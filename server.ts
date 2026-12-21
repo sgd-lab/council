@@ -267,7 +267,7 @@ async function startServer() {
 
   if (enforceApiAuth) {
     app.use('/api', (req, res, next) => {
-      if (req.path === '/health') {
+      if (req.path === '/health' || req.path === '/mcp') {
         next();
         return;
       }

@@ -10,7 +10,8 @@ import { isAirGapEnabled } from '../airGapGuard';
 import { getAppSetting, loadCouncilSessionFromDb } from '../chatsDb';
 import { getActiveRunsSnapshot, startChatResearchCouncil, updateCouncilBudgetCap } from '../councilEngine';
 import { callGeminiWithThinkingFallback } from '../engine/modelGateway';
-import { PiiBlockedError } from '../engine/piiScanner';
+import { applyPreEgressPiiGuard, isStrictlyLocalLlmTarget, PiiBlockedError } from '../engine/piiScanner';
+import { getProviderFromModelId } from '../../src/council/modelCapabilities';
 import { classifyEpistemicTier } from '../epistemicEngine';
 import {
   exportDocumentAnnotations,
@@ -970,8 +971,46 @@ export function createCouncilMcpTools(context: CouncilMcpToolContext = {}): McpT
       }
       const scopedDocIds = optionalStringArray(args, 'scopedDocIds');
 
+      const targetModel = model || context.defaultModel || 'gemini-2.5-flash';
+      const targetProvider = getProviderFromModelId(targetModel);
+      const isLocalTarget =
+        providerModeRaw === 'local_only' || isStrictlyLocalLlmTarget(targetProvider);
+
+      if (isAirGapEnabled() && !isLocalTarget) {
+        throw new McpRpcError(
+          JsonRpcErrorCode.FORBIDDEN,
+          `Air-Gap Mode is enabled and blocks cloud research model "${targetModel}" (${targetProvider}). Pass providerMode="local_only" with a local Ollama/LM Studio model or disable Air-Gap Mode.`,
+          { code: 'ERR_AIR_GAP_VIOLATION', model: targetModel, provider: targetProvider },
+        );
+      }
+
+      let safePrompt = prompt;
+      if (!isLocalTarget) {
+        try {
+          const guard = applyPreEgressPiiGuard({
+            provider: targetProvider,
+            model: targetModel,
+            contents: prompt,
+          });
+          if (typeof guard.contents === 'string') {
+            safePrompt = guard.contents;
+          }
+        } catch (err) {
+          if (err instanceof PiiBlockedError) {
+            throw new McpRpcError(JsonRpcErrorCode.FORBIDDEN, err.message, {
+              code: err.code,
+              statusCode: err.statusCode,
+              categories: err.categories,
+              findingCount: err.findingCount,
+              fixHint: err.fixHint,
+            });
+          }
+          throw err;
+        }
+      }
+
       const startParams: CouncilMcpStartResearchParams = {
-        prompt,
+        prompt: safePrompt,
         model,
         researchMode: researchModeRaw as ResearchMode | undefined,
         thinkingLevel: thinkingRaw as ThinkingLevelOption | undefined,

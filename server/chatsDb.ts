@@ -3677,6 +3677,13 @@ export function deleteCouncilSessionFromDb(councilId: string): boolean {
     if (hasCommentsTable?.name) {
       db.prepare('DELETE FROM report_comments WHERE council_id = ?').run(councilId);
     }
+    // Clean up council-scoped sync_targets (no ON DELETE CASCADE FK).
+    const hasSyncTargetsTable = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sync_targets'")
+      .get() as { name?: string } | undefined;
+    if (hasSyncTargetsTable?.name) {
+      db.prepare('DELETE FROM sync_targets WHERE council_id = ?').run(councilId);
+    }
     const res = db.prepare('DELETE FROM chat_sessions WHERE id = ?').run(councilId);
     return { deleted: Number(res.changes ?? 0) > 0, candidatePaths: paths };
   });
@@ -3837,7 +3844,7 @@ export function listAppSettings(prefix?: string): AppSettingRecord[] {
           .prepare(
             `SELECT key, value_json, updated_at
              FROM app_settings
-             WHERE key LIKE ?
+             WHERE key LIKE ? ESCAPE '\\'
              ORDER BY key ASC`,
           )
           .all(`${cleanPrefix.replace(/[\\%_]/g, '\\$&')}%`)

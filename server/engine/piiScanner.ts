@@ -664,6 +664,7 @@ export function applyPreEgressPiiGuard<
   }
 
   try {
+    // Store category counts & metadata only in SQLite; never persist surrounding prompt prose.
     insertPiiAuditEvent({
       councilId: input.councilId ?? null,
       provider: input.provider,
@@ -671,14 +672,14 @@ export function applyPreEgressPiiGuard<
       action: mode,
       categories: catsForDb,
       findingCount: state.findingCount,
-      previewRedacted,
+      previewRedacted: '',
     });
   } catch {
     // Do not break LLM calls or mask PiiBlockedError if DB is closed/uninitialized in unit tests.
   }
 
   if (mode === 'block') {
-    structuredLogger.warn('Pre-egress PII scanner blocked outbound LLM call', {
+    structuredLogger.warn('piiScanner', 'Pre-egress PII scanner blocked outbound LLM call', {
       councilId: input.councilId ?? undefined,
       stage: 'privacy_guard',
       meta: {
@@ -698,7 +699,7 @@ export function applyPreEgressPiiGuard<
   }
 
   if (mode === 'warn') {
-    structuredLogger.warn('Pre-egress PII scanner detected sensitive data (warn mode)', {
+    structuredLogger.warn('piiScanner', 'Pre-egress PII scanner detected sensitive data (warn mode)', {
       councilId: input.councilId ?? undefined,
       stage: 'privacy_guard',
       meta: {
@@ -724,7 +725,7 @@ export function applyPreEgressPiiGuard<
   }
 
   // 'redact'
-  structuredLogger.info('Pre-egress PII scanner redacted sensitive data before egress', {
+  structuredLogger.info('piiScanner', 'Pre-egress PII scanner redacted sensitive data before egress', {
     councilId: input.councilId ?? undefined,
     stage: 'privacy_guard',
     meta: {

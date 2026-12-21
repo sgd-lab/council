@@ -189,9 +189,9 @@ function isPinnedPrivateLanIp(host: string): boolean {
     }
     return false;
   }
-  // IPv6 Unique Local Address (fc00::/7 => fc** or fd**)
+  // IPv6 Unique Local Address (fc00::/7 => fc** or fd** with full 4-hex first hextet)
   if (net.isIPv6(normalized)) {
-    return /^f[cd][0-9a-f]{2}:/i.test(normalized) || /^f[cd][0-9a-f]{0,2}:/i.test(normalized);
+    return /^f[cd][0-9a-f]{2}:/i.test(normalized);
   }
   return false;
 }

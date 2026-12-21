@@ -253,8 +253,14 @@ export class StdioFrameDecoder {
       this.stripLeadingEmptyLines();
       if (this.buffer.length === 0) break;
 
-      const preview = this.buffer.subarray(0, Math.min(this.buffer.length, 32)).toString('utf8');
-      if (/^content-length\s*:/i.test(preview)) {
+      const headerPreview = this.buffer
+        .subarray(0, Math.min(this.buffer.length, Math.min(this.maxHeaderBytes, 1024)))
+        .toString('utf8');
+      const isHeaderFramed =
+        /^content-length\s*:/i.test(headerPreview) ||
+        (/^[a-z][a-z0-9-]*\s*:/i.test(headerPreview) &&
+          /(?:^|\r?\n)content-length\s*:/i.test(headerPreview));
+      if (isHeaderFramed) {
         const headerInfo = this.findHeaderSeparator();
         if (!headerInfo) {
           if (this.buffer.length > this.maxHeaderBytes) {
@@ -287,7 +293,7 @@ export class StdioFrameDecoder {
 
         const contentLength = Number.parseInt(match[1], 10);
         if (!Number.isSafeInteger(contentLength) || contentLength < 0) {
-          this.buffer = this.buffer.subarray(headerInfo.index + headerInfo.separatorLength);
+          this.buffer = Buffer.alloc(0);
           throw new McpRpcError(
             JsonRpcErrorCode.INVALID_REQUEST,
             `Invalid Content-Length header value: ${match[1]}`,

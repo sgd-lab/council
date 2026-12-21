@@ -923,6 +923,7 @@ export function wipeProject(
   }
   const remainingChatsSessions = countRowsWhereCouncil(chatsDb, 'chat_sessions', cleanId);
   const remainingPiiEvents = countRowsWhereCouncil(chatsDb, 'pii_audit_events', cleanId);
+  const remainingSyncTargets = countRowsWhereCouncil(chatsDb, 'sync_targets', cleanId);
   const remainingRevisions = countExternalDbCouncilRows(getRevisionsDbPath(), 'report_revisions', cleanId);
   let extractionDbPath = path.join(getWorkspacesRoot(), 'extraction_queue.db');
   try {
@@ -945,6 +946,7 @@ export function wipeProject(
   const verifiedClean =
     remainingChatsSessions === 0 &&
     remainingPiiEvents === 0 &&
+    remainingSyncTargets === 0 &&
     remainingRevisions === 0 &&
     remainingExtractionJobs === 0 &&
     remainingDiscoveryRuns === 0 &&

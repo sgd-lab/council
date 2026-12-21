@@ -78,13 +78,14 @@ function extractBearerToken(headerValue: string | undefined): string {
   return match?.[1]?.trim() ?? '';
 }
 
-function resolveClientId(req: express.Request): string {
-  const explicit = req.headers['x-mcp-client-id'];
-  if (typeof explicit === 'string' && explicit.trim().length > 0) {
-    return explicit.trim().slice(0, 64);
+function resolveClientId(req: express.Request, verifiedToken?: string): string {
+  // Never trust client-spoofable headers (e.g., X-MCP-Client-Id) for rate-limit keys.
+  const peer = String(req.socket?.remoteAddress || req.ip || 'http-client').slice(0, 48);
+  if (verifiedToken) {
+    const tokenTag = crypto.createHash('sha256').update(verifiedToken, 'utf8').digest('hex').slice(0, 12);
+    return `${peer}:${tokenTag}`;
   }
-  const ip = req.ip || req.socket?.remoteAddress || 'http-client';
-  return String(ip).slice(0, 64);
+  return peer;
 }
 
 export function buildMcpClientConfigSnippets(params: {
@@ -289,7 +290,7 @@ export function createMcpRouter(options: McpRouterOptions = {}): express.Router 
       return;
     }
 
-    const clientId = resolveClientId(req);
+    const clientId = resolveClientId(req, suppliedToken);
     const server = buildServer();
 
     let response;

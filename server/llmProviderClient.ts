@@ -2204,13 +2204,28 @@ export async function embedTexts(
   }
   const fetchFn = options.fetchImpl ?? fetch;
 
+  const guardEmbeddingTexts = (
+    provider: LlmProviderId,
+    model: string,
+    baseUrl?: string,
+  ): string[] => {
+    const guarded = applyPreEgressPiiGuard({
+      provider,
+      model,
+      baseUrl,
+      messages: cleaned.map((t) => ({ role: 'user' as const, content: t || ' ' })),
+    });
+    return guarded.messages?.map((m) => m.content) ?? cleaned.map((t) => t || ' ');
+  };
+
   const tryGemini = async (): Promise<EmbedTextsResult> => {
     const apiKey = getResolvedApiKey('gemini');
     if (!apiKey) throw new Error('GEMINI_API_KEY not configured');
     const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
     const model = options.model ?? 'gemini-embedding-001';
+    const safeInputs = guardEmbeddingTexts('gemini', model);
     const vectors: number[][] = [];
-    for (const text of cleaned) {
+    for (const text of safeInputs) {
       const resp = await ai.models.embedContent({ model, contents: text || ' ' });
       vectors.push(Array.from(resp.embeddings?.[0]?.values ?? []));
     }
@@ -2228,11 +2243,13 @@ export async function embedTexts(
           ? 'text-embedding-3-small'
           : process.env.LOCAL_EMBED_MODEL?.trim() || 'text-embedding-nomic-embed-text-v1.5';
     const model = options.model ?? defaultModel;
+    const baseUrl = getOpenAiProviderBaseUrl(provider);
+    const safeInputs = guardEmbeddingTexts(provider, model, baseUrl);
 
-    const res = await fetchFn(`${getOpenAiProviderBaseUrl(provider)}/embeddings`, {
+    const res = await fetchFn(`${baseUrl}/embeddings`, {
       method: 'POST',
       headers: buildOpenAiCompatHeaders(provider, key, { 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ model, input: cleaned.map((t) => t || ' ') }),
+      body: JSON.stringify({ model, input: safeInputs }),
       signal: options.signal,
     });
     if (!res.ok) {
