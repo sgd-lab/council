@@ -349,18 +349,20 @@ export async function runSynthesisStage(
         if (!spec || signal.aborted || waveSignal.aborted) return null;
 
         const chAlloc = assignmentByAgent.get(spec.name);
-        const chapterPiece = deps.addPieceToCouncil(session, {
-          name: spec.name,
-          role: 'author',
-          title: spec.title,
-          brief: `Draft Chapter ${String(idx + 2).padStart(2, '0')} ("${branch.topic}") answering all ${tb.researchQuestions?.length ?? 0} assigned research questions with empirical citations, Markdown tables, and grounded visuals.`,
-          model: chAlloc?.model || leadAuthor.model || planRes.usedModel,
-          modelRationale: chAlloc?.rationale,
-          parentAgent: 'coordinator',
-          channels: ['drafting'],
-          addedBy: 'coordinator',
-          skipWake: true,
-        })[0];
+        const chapterPiece =
+          session.members.find((m) => m.name === spec.name) ??
+          deps.addPieceToCouncil(session, {
+            name: spec.name,
+            role: 'author',
+            title: spec.title,
+            brief: `Draft Chapter ${String(idx + 2).padStart(2, '0')} ("${branch.topic}") answering all ${tb.researchQuestions?.length ?? 0} assigned research questions with empirical citations, Markdown tables, and grounded visuals.`,
+            model: chAlloc?.model || leadAuthor.model || planRes.usedModel,
+            modelRationale: chAlloc?.rationale,
+            parentAgent: 'coordinator',
+            channels: ['drafting'],
+            addedBy: 'coordinator',
+            skipWake: true,
+          })[0];
 
         chapterPiece.state = 'working';
         const branchIds = branchCollectedIds.get(tb.id) ?? [];
