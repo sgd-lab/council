@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "maxCitationPrecisionDrop": 0.02,
+  "maxCitationRecallDrop": 0.02,
+  "maxUnsupportedClaimRateIncrease": 0.02,
+  "maxHallucinatedRefRateIncrease": 0.01,
+  "maxCostRegressionFactor": 1.25,
+  "maxLatencyRegressionFactor": 1.5,
+  "minCitationPrecision": 0.85,
+  "minCitationRecall": 0.85,
+  "maxUnsupportedClaimRate": 0.35,
+  "maxHallucinatedRefRate": 0.25
+}

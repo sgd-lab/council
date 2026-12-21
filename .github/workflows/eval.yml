@@ -1,0 +1,87 @@
+name: Eval & CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+    inputs:
+      model:
+        description: 'Live eval model ID (when COUNCIL_ENABLE_LIVE_EVAL=true)'
+        required: false
+        default: 'gemini-3.1-flash-lite'
+      max_usd:
+        description: 'Hard spend cap in USD for live eval'
+        required: false
+        default: '1.00'
+
+permissions:
+  contents: read
+
+jobs:
+  eval-mock:
+    name: Lint, Build & Mock Eval
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - run: npm run eval
+      - name: Upload eval reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report-mock
+          path: |
+            eval/reports/latest.md
+            eval/reports/latest.json
+          if-no-files-found: warn
+
+  eval-live:
+    name: Live Model Eval (Opt-In)
+    if: >-
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      vars.COUNCIL_ENABLE_LIVE_EVAL == 'true'
+    runs-on: ubuntu-latest
+    env:
+      COUNCIL_EVAL_MODE: live
+      COUNCIL_EVAL_MAX_USD: '1.00'
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Verify provider secret is configured
+        run: |
+          if [ -z "$GEMINI_API_KEY" ] && [ -z "$OPENAI_API_KEY" ] && [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "No live eval provider secret configured (GEMINI_API_KEY, OPENAI_API_KEY, or ANTHROPIC_API_KEY)."
+            exit 1
+          fi
+      - name: Run budget-capped live eval
+        run: >-
+          npm run eval --
+          --mode live
+          --model "${{ inputs.model || vars.COUNCIL_EVAL_MODEL || 'gemini-3.1-flash-lite' }}"
+          --max-usd "${{ inputs.max_usd || '1.00' }}"
+      - name: Upload live eval reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report-live
+          path: |
+            eval/reports/latest.md
+            eval/reports/latest.json
+          if-no-files-found: warn

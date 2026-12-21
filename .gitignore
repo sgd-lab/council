@@ -9,3 +9,4 @@ coverage/
 .council-workspaces/
 .council-workspaces/provider_keys.json
 .council-workspaces/cache/
+eval/reports/

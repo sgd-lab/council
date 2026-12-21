@@ -11,6 +11,7 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "mcp": "tsx server/mcp/stdioServer.ts",
+    "eval": "node --import tsx server/eval/evalCli.ts",
     "test": "node --import tsx --test \"src/**/*.test.ts\" \"server/**/*.test.ts\" \"extensions/**/*.test.ts\""
   },
   "dependencies": {

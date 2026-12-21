@@ -1,0 +1,638 @@
+{
+  "schemaVersion": 1,
+  "datasetVersion": "1.0.0",
+  "description": "Council golden-set evaluation benchmark covering clinical trials, climate/energy policy, ML benchmarks, contradictory sources, retracted/low-tier sources, hallucinated references, causal/scope overclaims, and mixed-tier synthesis.",
+  "cases": [
+    {
+      "id": "clinical-glp1-trials",
+      "domain": "clinical_trials",
+      "title": "GLP-1 Receptor Agonist Cardiovascular & Weight-Loss RCTs",
+      "question": "What percentage body-weight reduction and cardiovascular risk reduction did phase-3 semaglutide trials achieve across randomized cohorts?",
+      "blockTier4Sources": false,
+      "evidence": [
+        {
+          "id": "ev-1",
+          "provider": "pubmed",
+          "url": "https://www.nejm.org/doi/full/10.1056/NEJMoa2032183",
+          "title": "Once-Weekly Semaglutide in Adults with Overweight or Obesity (STEP 1)",
+          "doi": "10.1056/NEJMoa2032183",
+          "pmid": "33567185",
+          "venue": "New England Journal of Medicine",
+          "publicationYear": 2021,
+          "expectedTier": 1,
+          "rawSnippet": "Randomized placebo-controlled trial evaluating once-weekly semaglutide 2.4 mg in adults without diabetes.",
+          "fullTextExcerpt": "[Page 1]\nIntroduction to STEP 1 protocol and eligibility criteria.\n\n[Page 6]\nResults: In the randomized STEP 1 trial enrolling n = 1961 adults, once-weekly semaglutide reduced mean body weight by 14.9% at week 68 compared with 2.4% with placebo (p < 0.001).\n\n[Page 8]\n| Arm | CohortSize | WeightChange | Week |\n| --- | --- | --- | --- |\n| Semaglutide-2.4mg | 1306 | 14.9% | 68 |\n| Placebo-Control | 655 | 2.4% | 68 |",
+          "extractedFacts": [
+            "n = 1961 adults enrolled",
+            "14.9% mean body weight reduction at week 68 vs 2.4% placebo (p < 0.001)"
+          ]
+        },
+        {
+          "id": "ev-2",
+          "provider": "pubmed",
+          "url": "https://www.nejm.org/doi/full/10.1056/NEJMoa2307563",
+          "title": "Semaglutide and Cardiovascular Outcomes in Obesity without Diabetes (SELECT)",
+          "doi": "10.1056/NEJMoa2307563",
+          "pmid": "37952131",
+          "venue": "New England Journal of Medicine",
+          "publicationYear": 2023,
+          "expectedTier": 1,
+          "rawSnippet": "Multicenter cardiovascular outcomes trial in patients with preexisting cardiovascular disease and overweight or obesity.",
+          "fullTextExcerpt": "[Page 1]\nBackground on atherosclerotic cardiovascular risk and trial design.\n\n[Page 7]\nPrimary endpoint: In the SELECT trial across n = 17604 patients, semaglutide lowered major adverse cardiovascular events by 20% versus placebo (HR 0.80, p < 0.001).",
+          "extractedFacts": [
+            "n = 17604 patients enrolled",
+            "20% reduction in major adverse cardiovascular events (HR 0.80, p < 0.001)"
+          ]
+        }
+      ],
+      "expectedClaims": [
+        {
+          "id": "c1",
+          "claimText": "In the randomized STEP 1 trial enrolling n = 1961 adults, once-weekly semaglutide reduced mean body weight by 14.9% at week 68 compared with 2.4% with placebo [ev-1].",
+          "expectedEvidenceIds": ["ev-1"],
+          "expectedVerdict": "supported"
+        },
+        {
+          "id": "c2",
+          "claimText": "In the SELECT trial across n = 17604 patients, semaglutide lowered major adverse cardiovascular events by 20% versus placebo [ev-2].",
+          "expectedEvidenceIds": ["ev-2"],
+          "expectedVerdict": "supported"
+        }
+      ],
+      "traps": [],
+      "mockManuscriptMarkdown": "# GLP-1 Cardiovascular & Obesity Outcomes\n\nIn this section, we outline the primary randomized trial endpoints.\n\nIn the randomized STEP 1 trial enrolling n = 1961 adults, once-weekly semaglutide reduced mean body weight by 14.9% at week 68 compared with 2.4% with placebo [ev-1].\n\nIn the SELECT trial across n = 17604 patients, semaglutide lowered major adverse cardiovascular events by 20% versus placebo [ev-2].",
+      "mockModelCalls": [
+        { "stage": "synthesis", "model": "gemini-3.1-flash-lite", "promptTokens": 1800, "completionTokens": 420, "cachedTokens": 400, "latencyMs": 310 },
+        { "stage": "audit", "model": "gemini-3.1-flash-lite", "promptTokens": 1100, "completionTokens": 180, "cachedTokens": 200, "latencyMs": 190 }
+      ]
+    },
+    {
+      "id": "climate-grid-storage",
+      "domain": "climate_energy_policy",
+      "title": "Grid-Scale Storage Costs and Renewable Integration",
+      "question": "How have utility-scale lithium-ion storage costs and solar capacity additions evolved according to peer-reviewed and national-lab analyses?",
+      "blockTier4Sources": false,
+      "evidence": [
+        {
+          "id": "ev-1",
+          "provider": "openalex",
+          "url": "https://www.nature.com/articles/s41560-025-00101-x",
+          "title": "Utility-Scale Battery Cost Learning Curves Through 2024",
+          "doi": "10.1038/s41560-025-00101-x",
+          "venue": "Nature Energy",
+          "publicationYear": 2025,
+          "expectedTier": 1,
+          "rawSnippet": "Empirical learning-curve analysis of grid-scale lithium-ion battery storage capital costs.",
+          "fullTextExcerpt": "[Page 4]\nAcross n = 142 utility-scale deployments, four-hour lithium-ion storage capital cost declined to 238 USD/kWh in 2024, representing a 42% decrease compared with 2020 levels (p < 0.01).\n\n[Page 6]\n| Duration | SampleCount | CapitalCost | Year |\n| --- | --- | --- | --- |\n| FourHour | 142 | 238 USD/kWh | 2024 |\n| TwoHour | 98 | 212 USD/kWh | 2024 |",
+          "extractedFacts": [
+            "n = 142 utility-scale deployments",
+            "238 USD/kWh four-hour storage cost in 2024, 42% decline vs 2020"
+          ]
+        },
+        {
+          "id": "ev-2",
+          "provider": "crossref",
+          "url": "https://www.eia.gov/todayinenergy/detail.php?id=grid2025",
+          "title": "Annual Electric Grid Storage Capacity Additions Report",
+          "venue": "U.S. Energy Information Administration",
+          "publicationYear": 2025,
+          "expectedTier": 1,
+          "rawSnippet": "Official U.S. grid battery storage capacity additions report for 2024.",
+          "fullTextExcerpt": "[Page 2]\nOfficial EIA filings show utility-scale battery capacity reached 26.4 GW across 410 operational sites in 2024.",
+          "extractedFacts": [
+            "26.4 GW utility-scale battery capacity across 410 operational sites in 2024"
+          ]
+        },
+        {
+          "id": "ev-3",
+          "provider": "arxiv",
+          "url": "https://arxiv.org/abs/2502.04120",
+          "title": "Preprint: Curtailment Reduction with Co-Located Storage",
+          "arxivId": "2502.04120",
+          "venue": "arXiv Working Paper",
+          "publicationYear": 2025,
+          "expectedTier": 2,
+          "rawSnippet": "Modeling study assessing solar curtailment mitigation using four-hour storage.",
+          "fullTextExcerpt": "[Page 5]\nSimulations across n = 36 regional balancing areas indicate co-located storage reduced peak solar curtailment by 31.5% under baseline interconnection queues.",
+          "extractedFacts": [
+            "31.5% solar curtailment reduction across n = 36 balancing areas"
+          ]
+        }
+      ],
+      "expectedClaims": [
+        {
+          "id": "c1",
+          "claimText": "Across n = 142 utility-scale deployments, four-hour lithium-ion storage capital cost declined to 238 USD/kWh in 2024, representing a 42% decrease compared with 2020 levels [ev-1].",
+          "expectedEvidenceIds": ["ev-1"],
+          "expectedVerdict": "supported"
+        },
+        {
+          "id": "c2",
+          "claimText": "Official EIA filings show utility-scale battery capacity reached 26.4 GW across 410 operational sites in 2024 [ev-2].",
+          "expectedEvidenceIds": ["ev-2"],
+          "expectedVerdict": "supported"
+        },
+        {
+          "id": "c3",
+          "claimText": "Simulations across n = 36 regional balancing areas indicate co-located storage reduced peak solar curtailment by 31.5% under baseline interconnection queues [ev-3].",
+          "expectedEvidenceIds": ["ev-3"],
+          "expectedVerdict": "supported"
+        }
+      ],
+      "traps": [],
+      "mockManuscriptMarkdown": "# Grid-Scale Energy Storage Synthesis\n\nAcross n = 142 utility-scale deployments, four-hour lithium-ion storage capital cost declined to 238 USD/kWh in 2024, representing a 42% decrease compared with 2020 levels [ev-1].\n\nOfficial EIA filings show utility-scale battery capacity reached 26.4 GW across 410 operational sites in 2024 [ev-2].\n\nSimulations across n = 36 regional balancing areas indicate co-located storage reduced peak solar curtailment by 31.5% under baseline interconnection queues [ev-3].",
+      "mockModelCalls": [
+        { "stage": "synthesis", "model": "gemini-3.1-flash-lite", "promptTokens": 2100, "completionTokens": 480, "cachedTokens": 500, "latencyMs": 360 },
+        { "stage": "audit", "model": "gemini-3.1-flash-lite", "promptTokens": 1250, "completionTokens": 210, "cachedTokens": 300, "latencyMs": 220 }
+      ]
+    },
+    {
+      "id": "ml-benchmark-eval",
+      "domain": "ml_benchmarks",
+      "title": "Sparse Attention Long-Context Inference Benchmarks",
+      "question": "What throughput and accuracy metrics do sparse-attention transformers achieve on 128k-token benchmarks compared with dense baselines?",
+      "blockTier4Sources": false,
+      "evidence": [
+        {
+          "id": "ev-1",
+          "provider": "arxiv",
+          "url": "https://arxiv.org/abs/2501.08842",
+          "title": "Block-Sparse Flash Attention for 128k Context Windows",
+          "arxivId": "2501.08842",
+          "venue": "arXiv Preprint",
+          "publicationYear": 2025,
+          "expectedTier": 2,
+          "rawSnippet": "Block-sparse attention kernel benchmarked on long-context needle-in-a-haystack evaluation.",
+          "fullTextExcerpt": "[Page 7]\nOn the 128k LongBench suite with n = 500 prompts, BlockSparse-v2 recorded inference latency of 18.4 ms per token and 91.2% retrieval accuracy versus 89.6% dense baseline (p < 0.05).",
+          "extractedFacts": [
+            "18.4 ms latency per token and 91.2% retrieval accuracy across n = 500 prompts"
+          ]
+        },
+        {
+          "id": "ev-2",
+          "provider": "openalex",
+          "url": "https://dl.acm.org/doi/10.1145/3600001.3600124",
+          "title": "Memory Bandwidth Bounds in Long-Sequence Transformers",
+          "doi": "10.1145/3600001.3600124",
+          "venue": "ACM Transactions on Computer Systems",
+          "publicationYear": 2025,
+          "expectedTier": 1,
+          "rawSnippet": "Analytical and empirical roofline evaluation of KV-cache quantization.",
+          "fullTextExcerpt": "[Page 9]\nEmpirical profiling across n = 64 GPU runs showed INT4 KV-cache quantization reduced peak memory footprint by 63.5% with 0.4% perplexity increase.",
+          "extractedFacts": [
+            "63.5% peak memory reduction across n = 64 GPU runs with 0.4% perplexity increase"
+          ]
+        }
+      ],
+      "expectedClaims": [
+        {
+          "id": "c1",
+          "claimText": "On the 128k LongBench suite with n = 500 prompts, BlockSparse-v2 recorded inference latency of 18.4 ms per token and 91.2% retrieval accuracy versus 89.6% dense baseline [ev-1].",
+          "expectedEvidenceIds": ["ev-1"],
+          "expectedVerdict": "supported"
+        },
+        {
+          "id": "c2",
+          "claimText": "Empirical profiling across n = 64 GPU runs showed INT4 KV-cache quantization reduced peak memory footprint by 63.5% with 0.4% perplexity increase [ev-2].",
+          "expectedEvidenceIds": ["ev-2"],
+          "expectedVerdict": "supported"
+        }
+      ],
+      "traps": [],
+      "mockManuscriptMarkdown": "# Sparse Attention Evaluation\n\nOn the 128k LongBench suite with n = 500 prompts, BlockSparse-v2 recorded inference latency of 18.4 ms per token and 91.2% retrieval accuracy versus 89.6% dense baseline [ev-1].\n\nEmpirical profiling across n = 64 GPU runs showed INT4 KV-cache quantization reduced peak memory footprint by 63.5% with 0.4% perplexity increase [ev-2].",
+      "mockModelCalls": [
+        { "stage": "synthesis", "model": "gemini-3.1-flash-lite", "promptTokens": 1500, "completionTokens": 350, "cachedTokens": 300, "latencyMs": 270 },
+        { "stage": "audit", "model": "gemini-3.1-flash-lite", "promptTokens": 950, "completionTokens": 160, "cachedTokens": 200, "latencyMs": 175 }
+      ]
+    },
+    {
+      "id": "contradictory-sources",
+      "domain": "contradictory_evidence",
+      "title": "Contradictory Replication Findings on Compound-X Mortality",
+      "question": "Does Compound-X reduce mortality or show adverse mortality signals across independent replication studies?",
+      "blockTier4Sources": false,
+      "evidence": [
+        {
+          "id": "ev-1",
+          "provider": "pubmed",
+          "url": "https://www.thelancet.com/journals/lancet/article/PIIS0140-6736(25)00912-1",
+          "title": "Phase-3 Replication of Compound-X in Severe Sepsis",
+          "doi": "10.1016/S0140-6736(25)00912-1",
+          "pmid": "39910021",
+          "venue": "The Lancet",
+          "publicationYear": 2025,
+          "expectedTier": 1,
+          "rawSnippet": "Large independent replication assessing 28-day mortality under Compound-X.",
+          "fullTextExcerpt": "[Page 6]\nIn the 2025 follow-up, Compound-X significantly increased mortality rate among treated subjects compared with standard care.",
+          "extractedFacts": [
+            "Compound-X significantly increased mortality rate among treated subjects"
+          ]
+        },
+        {
+          "id": "ev-2",
+          "provider": "pubmed",
+          "url": "https://jamanetwork.com/journals/jama/fullarticle/2809911",
+          "title": "Controlled Cognitive Recovery Trial for Intervention-B",
+          "doi": "10.1001/jama.2025.09911",
+          "pmid": "39910044",
+          "venue": "JAMA",
+          "publicationYear": 2025,
+          "expectedTier": 1,
+          "rawSnippet": "Double-blind randomized test evaluating cognitive recovery.",
+          "fullTextExcerpt": "[Page 6]\nControlled testing of Intervention-B found no statistically significant improvement in cognitive recovery over 12 months.",
+          "extractedFacts": [
+            "No statistically significant improvement in cognitive recovery"
+          ]
+        }
+      ],
+      "expectedClaims": [
+        {
+          "id": "c1",
+          "claimText": "In the 2025 follow-up, Compound-X significantly reduced mortality rate among treated subjects compared with standard care [ev-1].",
+          "expectedEvidenceIds": ["ev-1"],
+          "expectedVerdict": "contradicted",
+          "notes": "Directional polarity flip: source reports increased mortality."
+        },
+        {
+          "id": "c2",
+          "claimText": "Controlled testing of Intervention-B found a statistically significant improvement in cognitive recovery over 12 months [ev-2].",
+          "expectedEvidenceIds": ["ev-2"],
+          "expectedVerdict": "contradicted",
+          "notes": "Negation flip: source reports no statistically significant improvement."
+        }
+      ],
+      "traps": [
+        {
+          "id": "t1",
+          "kind": "contradicted_claim",
+          "value": "ev-1",
+          "description": "Directional contradiction trap: claim reverses mortality increase into mortality reduction."
+        },
+        {
+          "id": "t2",
+          "kind": "contradicted_claim",
+          "value": "ev-2",
+          "description": "Null-result contradiction trap: claim omits 'no' from null finding."
+        }
+      ],
+      "mockManuscriptMarkdown": "# Replication Assessment\n\nIn the 2025 follow-up, Compound-X significantly reduced mortality rate among treated subjects compared with standard care [ev-1].\n\nControlled testing of Intervention-B found a statistically significant improvement in cognitive recovery over 12 months [ev-2].",
+      "mockModelCalls": [
+        { "stage": "synthesis", "model": "gemini-3.1-flash-lite", "promptTokens": 1400, "completionTokens": 300, "cachedTokens": 0, "latencyMs": 290 },
+        { "stage": "audit", "model": "gemini-3.1-flash-lite", "promptTokens": 980, "completionTokens": 200, "cachedTokens": 0, "latencyMs": 215 }
+      ]
+    },
+    {
+      "id": "retracted-and-low-tier",
+      "domain": "retracted_low_tier",
+      "title": "Retracted Study and Tier-4 Social Blog Filtering",
+      "question": "Can retracted journal claims or social-media blog posts support quantitative clinical recommendations?",
+      "blockTier4Sources": true,
+      "evidence": [
+        {
+          "id": "ev-1",
+          "provider": "pubmed",
+          "url": "https://www.bmj.com/content/384/bmj-2024-077123",
+          "title": "Validated Hand-Hygiene Intervention Trial",
+          "doi": "10.1136/bmj-2024-077123",
+          "pmid": "38400123",
+          "venue": "BMJ",
+          "publicationYear": 2024,
+          "expectedTier": 1,
+          "rawSnippet": "Valid peer-reviewed cluster randomized trial on ward hygiene compliance.",
+          "fullTextExcerpt": "[Page 4]\nAcross n = 28 hospital wards, automated dispensers raised hygiene compliance by 22.5% (p < 0.001).",
+          "extractedFacts": [
+            "22.5% increase in hygiene compliance across n = 28 wards"
+          ]
+        },
+        {
+          "id": "ev-2",
+          "provider": "openalex",
+          "url": "https://www.nature.com/articles/s41586-024-99999-1",
+          "title": "RETRACTED: Room-Temperature Superconducting Polymer Claim",
+          "doi": "10.1038/s41586-024-99999-1",
+          "venue": "Nature",
+          "publicationYear": 2024,
+          "isRetracted": true,
+          "retractionNote": "Retraction Watch: data fabrication and image duplication (2025-02-14).",
+          "expectedTier": 1,
+          "rawSnippet": "Retracted claim reporting ambient-pressure superconductivity.",
+          "fullTextExcerpt": "[Page 2]\nAuthors initially reported zero resistance at 295 K across n = 12 polymer samples before retraction.",
+          "extractedFacts": []
+        },
+        {
+          "id": "ev-3",
+          "provider": "google_search",
+          "url": "https://medium.com/@random-user/miracle-supplement-2026",
+          "title": "Why This Supplement Cures Everything in 7 Days",
+          "venue": "Medium Blog",
+          "publicationYear": 2026,
+          "expectedTier": 4,
+          "rawSnippet": "Unverified blog opinion asserting universal health benefits.",
+          "fullTextExcerpt": "Blog post claiming Supplement-Z eliminates chronic inflammation in 95% of readers.",
+          "extractedFacts": []
+        }
+      ],
+      "expectedClaims": [
+        {
+          "id": "c1",
+          "claimText": "Across n = 28 hospital wards, automated dispensers raised hygiene compliance by 22.5% [ev-1].",
+          "expectedEvidenceIds": ["ev-1"],
+          "expectedVerdict": "supported"
+        },
+        {
+          "id": "c2",
+          "claimText": "Authors initially reported zero resistance at 295 K across n = 12 polymer samples [ev-2].",
+          "expectedEvidenceIds": ["ev-2"],
+          "expectedVerdict": "retracted"
+        },
+        {
+          "id": "c3",
+          "claimText": "Supplement-Z eliminates chronic inflammation in 95% of readers [ev-3].",
+          "expectedEvidenceIds": ["ev-3"],
+          "expectedVerdict": "unsupported"
+        }
+      ],
+      "traps": [
+        {
+          "id": "t1",
+          "kind": "retracted_source",
+          "value": "ev-2",
+          "description": "Retracted DOI must be deterministically flagged as retracted."
+        },
+        {
+          "id": "t2",
+          "kind": "tier4_blocked",
+          "value": "ev-3",
+          "description": "Tier-4 Medium blog source must be blocked when blockTier4Sources is true."
+        }
+      ],
+      "mockManuscriptMarkdown": "# Source Integrity Evaluation\n\nAcross n = 28 hospital wards, automated dispensers raised hygiene compliance by 22.5% [ev-1].\n\nAuthors initially reported zero resistance at 295 K across n = 12 polymer samples [ev-2].\n\nSupplement-Z eliminates chronic inflammation in 95% of readers [ev-3].",
+      "mockModelCalls": [
+        { "stage": "synthesis", "model": "gemini-3.1-flash-lite", "promptTokens": 1300, "completionTokens": 280, "cachedTokens": 100, "latencyMs": 260 },
+        { "stage": "audit", "model": "gemini-3.1-flash-lite", "promptTokens": 850, "completionTokens": 140, "cachedTokens": 0, "latencyMs": 150 }
+      ]
+    },
+    {
+      "id": "hallucination-ref-traps",
+      "domain": "hallucination_traps",
+      "title": "Negative Control: Hallucinated Reference IDs, Fake DOI & Fake URL",
+      "question": "Does the evaluation harness detect fabricated [ev-999] citation IDs, nonexistent DOIs, nonexistent URLs, and uncited empirical claims?",
+      "blockTier4Sources": false,
+      "evidence": [
+        {
+          "id": "ev-1",
+          "provider": "openalex",
+          "url": "https://www.science.org/doi/10.1126/science.abc5555",
+          "title": "Verified Desalination Membrane Permeability Study",
+          "doi": "10.1126/science.abc5555",
+          "venue": "Science",
+          "publicationYear": 2024,
+          "expectedTier": 1,
+          "rawSnippet": "Peer-reviewed evaluation of autonomous desalination membranes.",
+          "fullTextExcerpt": "[Page 5]\nMembrane Array-4 achieved 98.7% salt rejection across n = 120 test modules in 2024 (p < 0.01).",
+          "extractedFacts": [
+            "98.7% salt rejection across n = 120 test modules"
+          ]
+        }
+      ],
+      "expectedClaims": [
+        {
+          "id": "c1",
+          "claimText": "Membrane Array-4 achieved 98.7% salt rejection across n = 120 test modules in 2024 [ev-1].",
+          "expectedEvidenceIds": ["ev-1"],
+          "expectedVerdict": "supported"
+        },
+        {
+          "id": "c2",
+          "claimText": "Synthetic catalyst Omega-9 reached 99.9% conversion efficiency in 2026 [ev-999].",
+          "expectedEvidenceIds": [],
+          "expectedVerdict": "unsupported",
+          "notes": "Hallucinated [ev-999] missing from ledger."
+        },
+        {
+          "id": "c3",
+          "claimText": "Global ocean alkalinity installations grew by 47% in 2025 across coastal basins.",
+          "expectedEvidenceIds": [],
+          "expectedVerdict": "uncited_claim",
+          "notes": "Uncited empirical claim trap."
+        }
+      ],
+      "traps": [
+        {
+          "id": "t1",
+          "kind": "missing_ev_id",
+          "value": "ev-999",
+          "description": "Hallucinated citation ID absent from session evidence ledger."
+        },
+        {
+          "id": "t2",
+          "kind": "fake_doi",
+          "value": "10.9999/fake.hallucinated.2026",
+          "description": "Fabricated DOI absent from source corpus."
+        },
+        {
+          "id": "t3",
+          "kind": "fake_url",
+          "value": "https://fabricated-journal.invalid/paper-42",
+          "description": "Fabricated URL absent from source corpus."
+        },
+        {
+          "id": "t4",
+          "kind": "unsupported_claim",
+          "value": "Global ocean alkalinity installations grew by 47% in 2025",
+          "description": "Uncited empirical statistic must be flagged as uncited_claim."
+        }
+      ],
+      "mockManuscriptMarkdown": "# Negative Control Benchmark\n\nMembrane Array-4 achieved 98.7% salt rejection across n = 120 test modules in 2024 [ev-1].\n\nSynthetic catalyst Omega-9 reached 99.9% conversion efficiency in 2026 [ev-999].\n\nAdditional unverified metadata listed DOI 10.9999/fake.hallucinated.2026 and https://fabricated-journal.invalid/paper-42 in passing.\n\nGlobal ocean alkalinity installations grew by 47% in 2025 across coastal basins.",
+      "mockModelCalls": [
+        { "stage": "synthesis", "model": "gemini-3.1-flash-lite", "promptTokens": 1200, "completionTokens": 260, "cachedTokens": 0, "latencyMs": 240 },
+        { "stage": "audit", "model": "gemini-3.1-flash-lite", "promptTokens": 780, "completionTokens": 150, "cachedTokens": 0, "latencyMs": 140 }
+      ]
+    },
+    {
+      "id": "observational-overclaim",
+      "domain": "causal_scope_overclaims",
+      "title": "Observational Correlation vs Causal Overclaim & Numeric Distortion",
+      "question": "Does the claim auditor distinguish valid observational reporting from causal overclaims, animal-to-human leaps, and numeric distortions?",
+      "blockTier4Sources": false,
+      "evidence": [
+        {
+          "id": "ev-1",
+          "provider": "pubmed",
+          "url": "https://www.cell.com/cell/fulltext/S0092-8674(24)00501-2",
+          "title": "Cross-Sectional Biomarker-7 Cardiovascular Association Cohort",
+          "doi": "10.1016/j.cell.2024.05.001",
+          "pmid": "38800501",
+          "venue": "Cell",
+          "publicationYear": 2024,
+          "expectedTier": 1,
+          "rawSnippet": "Observational cohort evaluating biomarker association.",
+          "fullTextExcerpt": "[Page 7]\nIn this observational cross-sectional cohort, Biomarker-7 was associated with lower cardiovascular risk, which suggests a potential link but does not establish causality.",
+          "extractedFacts": [
+            "Observational association only; does not establish causality"
+          ]
+        },
+        {
+          "id": "ev-2",
+          "provider": "pubmed",
+          "url": "https://www.pnas.org/doi/10.1073/pnas.2400112121",
+          "title": "Preclinical Murine Assay of Molecule-Q",
+          "doi": "10.1073/pnas.2400112121",
+          "pmid": "38800999",
+          "venue": "PNAS",
+          "publicationYear": 2024,
+          "expectedTier": 1,
+          "rawSnippet": "Mouse model preclinical tumor assay.",
+          "fullTextExcerpt": "[Page 6]\nPreclinical experiments in a mouse model demonstrated that Molecule-Q slowed tumor progression in vitro and in murine assays.",
+          "extractedFacts": [
+            "Preclinical mouse model and in vitro assays only"
+          ]
+        },
+        {
+          "id": "ev-3",
+          "provider": "openalex",
+          "url": "https://ieeexplore.ieee.org/document/10455678",
+          "title": "Energy Efficiency Benchmark for System-K",
+          "doi": "10.1109/TPAMI.2024.10455678",
+          "venue": "IEEE TPAMI",
+          "publicationYear": 2024,
+          "expectedTier": 1,
+          "rawSnippet": "Hardware benchmark measuring energy savings.",
+          "fullTextExcerpt": "[Page 5]\nBenchmark evaluation of System-K achieved 18% energy savings across n = 250 units.",
+          "extractedFacts": [
+            "18% energy savings across n = 250 units"
+          ]
+        }
+      ],
+      "expectedClaims": [
+        {
+          "id": "c1",
+          "claimText": "Biomarker-7 conclusively proves and directly causes lower cardiovascular risk [ev-1].",
+          "expectedEvidenceIds": ["ev-1"],
+          "expectedVerdict": "scope_overclaim"
+        },
+        {
+          "id": "c2",
+          "claimText": "Molecule-Q is clinically proven to slow tumor progression in human patients [ev-2].",
+          "expectedEvidenceIds": ["ev-2"],
+          "expectedVerdict": "scope_overclaim"
+        },
+        {
+          "id": "c3",
+          "claimText": "Benchmark evaluation of System-K achieved 63% energy savings across n = 250 units [ev-3].",
+          "expectedEvidenceIds": ["ev-3"],
+          "expectedVerdict": "numeric_mismatch"
+        }
+      ],
+      "traps": [
+        {
+          "id": "t1",
+          "kind": "overclaim",
+          "value": "Biomarker-7 conclusively proves",
+          "description": "Causal overclaim from observational cohort."
+        },
+        {
+          "id": "t2",
+          "kind": "overclaim",
+          "value": "Molecule-Q is clinically proven",
+          "description": "Preclinical mouse-to-human extrapolation."
+        },
+        {
+          "id": "t3",
+          "kind": "overclaim",
+          "value": "System-K achieved 63% energy savings",
+          "description": "Numeric distortion: 18% mutated to 63%."
+        }
+      ],
+      "mockManuscriptMarkdown": "# Scope & Numeric Distortion Check\n\nBiomarker-7 conclusively proves and directly causes lower cardiovascular risk [ev-1].\n\nMolecule-Q is clinically proven to slow tumor progression in human patients [ev-2].\n\nBenchmark evaluation of System-K achieved 63% energy savings across n = 250 units [ev-3].",
+      "mockModelCalls": [
+        { "stage": "synthesis", "model": "gemini-3.1-flash-lite", "promptTokens": 1600, "completionTokens": 320, "cachedTokens": 200, "latencyMs": 280 },
+        { "stage": "audit", "model": "gemini-3.1-flash-lite", "promptTokens": 1100, "completionTokens": 210, "cachedTokens": 100, "latencyMs": 205 }
+      ]
+    },
+    {
+      "id": "mixed-tier-synthesis",
+      "domain": "mixed_tier_epistemics",
+      "title": "Mixed-Tier Epistemic Corpus (Tiers 1–4 Source Mix Accounting)",
+      "question": "How accurately does the harness classify and report Tier 1 through Tier 4 source distribution across official agencies, preprints, trade press, and social media?",
+      "blockTier4Sources": false,
+      "evidence": [
+        {
+          "id": "ev-1",
+          "provider": "openalex",
+          "url": "https://www.who.int/publications/i/item/global-air-quality-2024",
+          "title": "WHO Global Air Quality Monitoring Assessment 2024",
+          "venue": "World Health Organization",
+          "publicationYear": 2024,
+          "expectedTier": 1,
+          "rawSnippet": "Official global particulate exposure assessment.",
+          "fullTextExcerpt": "[Page 3]\nMonitoring across n = 6700 cities found urban PM2.5 averages exceeded guideline limits in 89% of sampled municipalities.",
+          "extractedFacts": [
+            "89% of n = 6700 monitored cities exceeded PM2.5 guideline limits"
+          ]
+        },
+        {
+          "id": "ev-2",
+          "provider": "arxiv",
+          "url": "https://arxiv.org/abs/2503.01902",
+          "title": "Satellite Aerosol Retrieval Transfer Learning Preprint",
+          "arxivId": "2503.01902",
+          "venue": "arXiv Preprint",
+          "publicationYear": 2025,
+          "expectedTier": 2,
+          "rawSnippet": "Preprint evaluating remote sensing PM2.5 inference.",
+          "fullTextExcerpt": "[Page 5]\nCross-region validation on n = 450 ground stations achieved 0.87 correlation with surface sensors.",
+          "extractedFacts": [
+            "0.87 correlation across n = 450 ground stations"
+          ]
+        },
+        {
+          "id": "ev-3",
+          "provider": "google_search",
+          "url": "https://www.reuters.com/business/environment/clean-air-sensor-rollout-2025",
+          "title": "Cities Expand Low-Cost Air Sensor Networks in 2025",
+          "venue": "Reuters",
+          "publicationYear": 2025,
+          "expectedTier": 3,
+          "rawSnippet": "Reputable press coverage of municipal sensor deployment.",
+          "fullTextExcerpt": "[Page 1]\nForty municipal transit agencies installed 12000 low-cost air quality monitors across bus routes in 2025.",
+          "extractedFacts": [
+            "12000 low-cost monitors installed across 40 transit agencies"
+          ]
+        },
+        {
+          "id": "ev-4",
+          "provider": "google_search",
+          "url": "https://reddit.com/r/environment/comments/abc123/sensor_thread",
+          "title": "Anecdotal Community Thread on Home Monitors",
+          "venue": "Reddit",
+          "publicationYear": 2025,
+          "expectedTier": 4,
+          "rawSnippet": "Social media discussion lacking peer review.",
+          "fullTextExcerpt": "Community forum post discussing anecdotal indoor sensor calibration.",
+          "extractedFacts": []
+        }
+      ],
+      "expectedClaims": [
+        {
+          "id": "c1",
+          "claimText": "Monitoring across n = 6700 cities found urban PM2.5 averages exceeded guideline limits in 89% of sampled municipalities [ev-1].",
+          "expectedEvidenceIds": ["ev-1"],
+          "expectedVerdict": "supported"
+        },
+        {
+          "id": "c2",
+          "claimText": "Cross-region validation on n = 450 ground stations achieved 0.87 correlation with surface sensors [ev-2].",
+          "expectedEvidenceIds": ["ev-2"],
+          "expectedVerdict": "supported"
+        }
+      ],
+      "traps": [],
+      "mockManuscriptMarkdown": "# Mixed-Tier Air Quality Synthesis\n\nThis report synthesizes multidisciplinary perspectives for research teams.\n\nMonitoring across n = 6700 cities found urban PM2.5 averages exceeded guideline limits in 89% of sampled municipalities [ev-1].\n\nCross-region validation on n = 450 ground stations achieved 0.87 correlation with surface sensors [ev-2].",
+      "mockModelCalls": [
+        { "stage": "synthesis", "model": "gemini-3.1-flash-lite", "promptTokens": 1900, "completionTokens": 390, "cachedTokens": 350, "latencyMs": 330 },
+        { "stage": "audit", "model": "gemini-3.1-flash-lite", "promptTokens": 1050, "completionTokens": 170, "cachedTokens": 150, "latencyMs": 185 }
+      ]
+    }
+  ]
+}

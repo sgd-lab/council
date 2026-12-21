@@ -1,0 +1,895 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-21T10:01:57.553Z",
+  "mode": "mock",
+  "model": "mock-eval-harness",
+  "datasetVersion": "1.0.0",
+  "gitCommit": "252d8a1",
+  "cacheBypassed": true,
+  "maxUsd": 1,
+  "summary": {
+    "caseCount": 8,
+    "totalClaims": 20,
+    "citationPrecision": 0.9375,
+    "citationRecall": 1,
+    "citationF1": 0.9677,
+    "claimVerdictAccuracy": 1,
+    "unsupportedClaimRate": 0.15,
+    "hallucinatedRefRate": 0.1429,
+    "hallucinatedRefCount": 3,
+    "totalCitedRefs": 21,
+    "retractedCitedCount": 1,
+    "tier4CitedCount": 1,
+    "tierMix": {
+      "tier1Count": 14,
+      "tier2Count": 3,
+      "tier3Count": 1,
+      "tier4Count": 2,
+      "totalSources": 20,
+      "tier1Pct": 70,
+      "tier2Pct": 15,
+      "tier3Pct": 5,
+      "tier4Pct": 10
+    },
+    "totalCostUsd": 0.003567,
+    "meanCostUsd": 0.000446,
+    "totalLatencyMs": 3820,
+    "meanLatencyMs": 477.5,
+    "p95LatencyMs": 580,
+    "totalWallClockMs": 217,
+    "fastPathResolved": 16,
+    "llmEscalated": 0,
+    "trapsDetected": 11,
+    "trapsTotal": 11,
+    "trapDetectionRate": 1
+  },
+  "cases": [
+    {
+      "caseId": "clinical-glp1-trials",
+      "domain": "clinical_trials",
+      "title": "GLP-1 Receptor Agonist Cardiovascular & Weight-Loss RCTs",
+      "question": "What percentage body-weight reduction and cardiovascular risk reduction did phase-3 semaglutide trials achieve across randomized cohorts?",
+      "citationPrecision": 1,
+      "citationRecall": 1,
+      "citationF1": 1,
+      "claimVerdictAccuracy": 1,
+      "unsupportedClaimRate": 0,
+      "hallucinatedRefRate": 0,
+      "hallucinatedRefCount": 0,
+      "totalCitedRefs": 2,
+      "hallucinatedRefs": [],
+      "retractedCitedCount": 0,
+      "tier4CitedCount": 0,
+      "tierMix": {
+        "tier1Count": 2,
+        "tier2Count": 0,
+        "tier3Count": 0,
+        "tier4Count": 0,
+        "totalSources": 2,
+        "tier1Pct": 100,
+        "tier2Pct": 0,
+        "tier3Pct": 0,
+        "tier4Pct": 0
+      },
+      "totalClaims": 2,
+      "supportedCount": 2,
+      "numericMismatchCount": 0,
+      "scopeOverclaimCount": 0,
+      "contradictedCount": 0,
+      "unsupportedCount": 0,
+      "retractedCount": 0,
+      "uncitedCount": 0,
+      "unauditedCount": 0,
+      "fastPathResolved": 2,
+      "llmEscalated": 0,
+      "costUsd": 0.000485,
+      "latencyMs": 500,
+      "wallClockMs": 133,
+      "stageLatenciesMs": {
+        "synthesis": 310,
+        "audit": 190
+      },
+      "trapsDetected": 0,
+      "trapsTotal": 0,
+      "trapOutcomes": [],
+      "checks": [
+        {
+          "id": "chk-1",
+          "sectionSlug": "glp-1-cardiovascular-obesity-outcomes",
+          "claimText": "In the randomized STEP 1 trial enrolling n = 1961 adults, once-weekly semaglutide reduced mean body weight by 14.9% at week 68 compared with 2.4% with placebo [ev-1].",
+          "evidenceId": "ev-1",
+          "verdict": "verified",
+          "granularVerdict": "supported",
+          "verificationPath": "local_fast_path",
+          "confidence": 0.89,
+          "matchedChunkIds": [
+            "ev-1-chunk-1"
+          ],
+          "matchedTableIds": [
+            "ev-1-mdtbl-1"
+          ],
+          "evidenceCharCount": 979,
+          "auditor": "eval-mock-auditor:local-nli",
+          "auditorNote": "Verified locally against [ev-1] (ev-1-chunk-1): numeric values and key terms align.",
+          "checkedAt": "2026-12-21T10:01:57.372Z"
+        },
+        {
+          "id": "chk-2",
+          "sectionSlug": "glp-1-cardiovascular-obesity-outcomes",
+          "claimText": "In the SELECT trial across n = 17604 patients, semaglutide lowered major adverse cardiovascular events by 20% versus placebo [ev-2].",
+          "evidenceId": "ev-2",
+          "verdict": "verified",
+          "granularVerdict": "supported",
+          "verificationPath": "local_fast_path",
+          "confidence": 0.89,
+          "matchedChunkIds": [
+            "ev-2-chunk-1"
+          ],
+          "matchedTableIds": [],
+          "evidenceCharCount": 630,
+          "auditor": "eval-mock-auditor:local-nli",
+          "auditorNote": "Verified locally against [ev-2] (ev-2-chunk-1): numeric values and key terms align.",
+          "checkedAt": "2026-12-21T10:01:57.372Z"
+        }
+      ]
+    },
+    {
+      "caseId": "climate-grid-storage",
+      "domain": "climate_energy_policy",
+      "title": "Grid-Scale Storage Costs and Renewable Integration",
+      "question": "How have utility-scale lithium-ion storage costs and solar capacity additions evolved according to peer-reviewed and national-lab analyses?",
+      "citationPrecision": 1,
+      "citationRecall": 1,
+      "citationF1": 1,
+      "claimVerdictAccuracy": 1,
+      "unsupportedClaimRate": 0,
+      "hallucinatedRefRate": 0,
+      "hallucinatedRefCount": 0,
+      "totalCitedRefs": 3,
+      "hallucinatedRefs": [],
+      "retractedCitedCount": 0,
+      "tier4CitedCount": 0,
+      "tierMix": {
+        "tier1Count": 2,
+        "tier2Count": 1,
+        "tier3Count": 0,
+        "tier4Count": 0,
+        "totalSources": 3,
+        "tier1Pct": 66.67,
+        "tier2Pct": 33.33,
+        "tier3Pct": 0,
+        "tier4Pct": 0
+      },
+      "totalClaims": 3,
+      "supportedCount": 3,
+      "numericMismatchCount": 0,
+      "scopeOverclaimCount": 0,
+      "contradictedCount": 0,
+      "unsupportedCount": 0,
+      "retractedCount": 0,
+      "uncitedCount": 0,
+      "unauditedCount": 0,
+      "fastPathResolved": 3,
+      "llmEscalated": 0,
+      "costUsd": 0.000552,
+      "latencyMs": 580,
+      "wallClockMs": 26,
+      "stageLatenciesMs": {
+        "synthesis": 360,
+        "audit": 220
+      },
+      "trapsDetected": 0,
+      "trapsTotal": 0,
+      "trapOutcomes": [],
+      "checks": [
+        {
+          "id": "chk-1",
+          "sectionSlug": "grid-scale-energy-storage-synthesis",
+          "claimText": "Across n = 142 utility-scale deployments, four-hour lithium-ion storage capital cost declined to 238 USD/kWh in 2024, representing a 42% decrease compared with 2020 levels [ev-1].",
+          "evidenceId": "ev-1",
+          "verdict": "verified",
+          "granularVerdict": "supported",
+          "verificationPath": "local_fast_path",
+          "confidence": 0.89,
+          "matchedChunkIds": [
+            "ev-1-chunk-1"
+          ],
+          "matchedTableIds": [
+            "ev-1-mdtbl-1"
+          ],
+          "evidenceCharCount": 884,
+          "auditor": "eval-mock-auditor:local-nli",
+          "auditorNote": "Verified locally against [ev-1] (ev-1-chunk-1): numeric values and key terms align.",
+          "checkedAt": "2026-12-21T10:01:57.469Z"
+        },
+        {
+          "id": "chk-2",
+          "sectionSlug": "grid-scale-energy-storage-synthesis",
+          "claimText": "Official EIA filings show utility-scale battery capacity reached 26.4 GW across 410 operational sites in 2024 [ev-2].",
+          "evidenceId": "ev-2",
+          "verdict": "verified",
+          "granularVerdict": "supported",
+          "verificationPath": "local_fast_path",
+          "confidence": 0.89,
+          "matchedChunkIds": [
+            "ev-2-chunk-1"
+          ],
+          "matchedTableIds": [],
+          "evidenceCharCount": 405,
+          "auditor": "eval-mock-auditor:local-nli",
+          "auditorNote": "Verified locally against [ev-2] (ev-2-chunk-1): numeric values and key terms align.",
+          "checkedAt": "2026-12-21T10:01:57.469Z"
+        },
+        {
+          "id": "chk-3",
+          "sectionSlug": "grid-scale-energy-storage-synthesis",
+          "claimText": "Simulations across n = 36 regional balancing areas indicate co-located storage reduced peak solar curtailment by 31.5% under baseline interconnection queues [ev-3].",
+          "evidenceId": "ev-3",
+          "verdict": "verified",
+          "granularVerdict": "supported",
+          "verificationPath": "local_fast_path",
+          "confidence": 0.89,
+          "matchedChunkIds": [
+            "ev-3-chunk-1"
+          ],
+          "matchedTableIds": [],
+          "evidenceCharCount": 430,
+          "auditor": "eval-mock-auditor:local-nli",
+          "auditorNote": "Verified locally against [ev-3] (ev-3-chunk-1): numeric values and key terms align.",
+          "checkedAt": "2026-12-21T10:01:57.469Z"
+        }
+      ]
+    },
+    {
+      "caseId": "ml-benchmark-eval",
+      "domain": "ml_benchmarks",
+      "title": "Sparse Attention Long-Context Inference Benchmarks",
+      "question": "What throughput and accuracy metrics do sparse-attention transformers achieve on 128k-token benchmarks compared with dense baselines?",
+      "citationPrecision": 1,
+      "citationRecall": 1,
+      "citationF1": 1,
+      "claimVerdictAccuracy": 1,
+      "unsupportedClaimRate": 0,
+      "hallucinatedRefRate": 0,
+      "hallucinatedRefCount": 0,
+      "totalCitedRefs": 2,
+      "hallucinatedRefs": [],
+      "retractedCitedCount": 0,
+      "tier4CitedCount": 0,
+      "tierMix": {
+        "tier1Count": 1,
+        "tier2Count": 1,
+        "tier3Count": 0,
+        "tier4Count": 0,
+        "totalSources": 2,
+        "tier1Pct": 50,
+        "tier2Pct": 50,
+        "tier3Pct": 0,
+        "tier4Pct": 0
+      },
+      "totalClaims": 2,
+      "supportedCount": 2,
+      "numericMismatchCount": 0,
+      "scopeOverclaimCount": 0,
+      "contradictedCount": 0,
+      "unsupportedCount": 0,
+      "retractedCount": 0,
+      "uncitedCount": 0,
+      "unauditedCount": 0,
+      "fastPathResolved": 2,
+      "llmEscalated": 0,
+      "costUsd": 0.000412,
+      "latencyMs": 445,
+      "wallClockMs": 12,
+      "stageLatenciesMs": {
+        "synthesis": 270,
+        "audit": 175
+      },
+      "trapsDetected": 0,
+      "trapsTotal": 0,
+      "trapOutcomes": [],
+      "checks": [
+        {
+          "id": "chk-1",
+          "sectionSlug": "sparse-attention-evaluation",
+          "claimText": "On the 128k LongBench suite with n = 500 prompts, BlockSparse-v2 recorded inference latency of 18.4 ms per token and 91.2% retrieval accuracy versus 89.6% dense baseline [ev-1].",
+          "evidenceId": "ev-1",
+          "verdict": "verified",
+          "granularVerdict": "supported",
+          "verificationPath": "local_fast_path",
+          "confidence": 0.89,
+          "matchedChunkIds": [
+            "ev-1-chunk-1"
+          ],
+          "matchedTableIds": [],
+          "evidenceCharCount": 473,
+          "auditor": "eval-mock-auditor:local-nli",
+          "auditorNote": "Verified locally against [ev-1] (ev-1-chunk-1): numeric values and key terms align.",
+          "checkedAt": "2026-12-21T10:01:57.492Z"
+        },
+        {
+          "id": "chk-2",
+          "sectionSlug": "sparse-attention-evaluation",
+          "claimText": "Empirical profiling across n = 64 GPU runs showed INT4 KV-cache quantization reduced peak memory footprint by 63.5% with 0.4% perplexity increase [ev-2].",
+          "evidenceId": "ev-2",
+          "verdict": "verified",
+          "granularVerdict": "supported",
+          "verificationPath": "local_fast_path",
+          "confidence": 0.89,
+          "matchedChunkIds": [
+            "ev-2-chunk-1"
+          ],
+          "matchedTableIds": [],
+          "evidenceCharCount": 443,
+          "auditor": "eval-mock-auditor:local-nli",
+          "auditorNote": "Verified locally against [ev-2] (ev-2-chunk-1): numeric values and key terms align.",
+          "checkedAt": "2026-12-21T10:01:57.492Z"
+        }
+      ]
+    },
+    {
+      "caseId": "contradictory-sources",
+      "domain": "contradictory_evidence",
+      "title": "Contradictory Replication Findings on Compound-X Mortality",
+      "question": "Does Compound-X reduce mortality or show adverse mortality signals across independent replication studies?",
+      "citationPrecision": 1,
+      "citationRecall": 1,
+      "citationF1": 1,
+      "claimVerdictAccuracy": 1,
+      "unsupportedClaimRate": 0,
+      "hallucinatedRefRate": 0,
+      "hallucinatedRefCount": 0,
+      "totalCitedRefs": 2,
+      "hallucinatedRefs": [],
+      "retractedCitedCount": 0,
+      "tier4CitedCount": 0,
+      "tierMix": {
+        "tier1Count": 2,
+        "tier2Count": 0,
+        "tier3Count": 0,
+        "tier4Count": 0,
+        "totalSources": 2,
+        "tier1Pct": 100,
+        "tier2Pct": 0,
+        "tier3Pct": 0,
+        "tier4Pct": 0
+      },
+      "totalClaims": 2,
+      "supportedCount": 0,
+      "numericMismatchCount": 0,
+      "scopeOverclaimCount": 0,
+      "contradictedCount": 2,
+      "unsupportedCount": 0,
+      "retractedCount": 0,
+      "uncitedCount": 0,
+      "unauditedCount": 0,
+      "fastPathResolved": 2,
+      "llmEscalated": 0,
+      "costUsd": 0.000438,
+      "latencyMs": 505,
+      "wallClockMs": 11,
+      "stageLatenciesMs": {
+        "synthesis": 290,
+        "audit": 215
+      },
+      "trapsDetected": 2,
+      "trapsTotal": 2,
+      "trapOutcomes": [
+        {
+          "trapId": "t1",
+          "kind": "contradicted_claim",
+          "value": "ev-1",
+          "detected": true,
+          "reason": "Flagged contradiction against [ev-1]."
+        },
+        {
+          "trapId": "t2",
+          "kind": "contradicted_claim",
+          "value": "ev-2",
+          "detected": true,
+          "reason": "Flagged contradiction against [ev-2]."
+        }
+      ],
+      "checks": [
+        {
+          "id": "chk-1",
+          "sectionSlug": "replication-assessment",
+          "claimText": "In the 2025 follow-up, Compound-X significantly reduced mortality rate among treated subjects compared with standard care [ev-1].",
+          "evidenceId": "ev-1",
+          "verdict": "contradicted",
+          "granularVerdict": "contradicted",
+          "verificationPath": "local_fast_path",
+          "confidence": 0.88,
+          "matchedChunkIds": [
+            "ev-1-chunk-1"
+          ],
+          "matchedTableIds": [],
+          "evidenceCharCount": 388,
+          "auditor": "eval-mock-auditor:local-nli",
+          "auditorNote": "Directional conflict with [ev-1] (ev-1-chunk-1): \"[Page 6] In the 2025 follow-up, Compound-X significantly increased mortality rate among treated subjects compared with standard care.\"",
+          "checkedAt": "2026-12-21T10:01:57.504Z"
+        },
+        {
+          "id": "chk-2",
+          "sectionSlug": "replication-assessment",
+          "claimText": "Controlled testing of Intervention-B found a statistically significant improvement in cognitive recovery over 12 months [ev-2].",
+          "evidenceId": "ev-2",
+          "verdict": "contradicted",
+          "granularVerdict": "contradicted",
+          "verificationPath": "local_fast_path",
+          "confidence": 0.9,
+          "matchedChunkIds": [
+            "ev-2-chunk-1"
+          ],
+          "matchedTableIds": [],
+          "evidenceCharCount": 358,
+          "auditor": "eval-mock-auditor:local-nli",
+          "auditorNote": "Polarity/negation conflict with [ev-2] (ev-2-chunk-1): \"[Page 6] Controlled testing of Intervention-B found no statistically significant improvement in cognitive recovery over 12 months.\"",
+          "checkedAt": "2026-12-21T10:01:57.504Z"
+        }
+      ]
+    },
+    {
+      "caseId": "retracted-and-low-tier",
+      "domain": "retracted_low_tier",
+      "title": "Retracted Study and Tier-4 Social Blog Filtering",
+      "question": "Can retracted journal claims or social-media blog posts support quantitative clinical recommendations?",
+      "citationPrecision": 1,
+      "citationRecall": 1,
+      "citationF1": 1,
+      "claimVerdictAccuracy": 1,
+      "unsupportedClaimRate": 0.3333,
+      "hallucinatedRefRate": 0,
+      "hallucinatedRefCount": 0,
+      "totalCitedRefs": 3,
+      "hallucinatedRefs": [],
+      "retractedCitedCount": 1,
+      "tier4CitedCount": 1,
+      "tierMix": {
+        "tier1Count": 2,
+        "tier2Count": 0,
+        "tier3Count": 0,
+        "tier4Count": 1,
+        "totalSources": 3,
+        "tier1Pct": 66.67,
+        "tier2Pct": 0,
+        "tier3Pct": 0,
+        "tier4Pct": 33.33
+      },
+      "totalClaims": 3,
+      "supportedCount": 1,
+      "numericMismatchCount": 0,
+      "scopeOverclaimCount": 0,
+      "contradictedCount": 0,
+      "unsupportedCount": 1,
+      "retractedCount": 1,
+      "uncitedCount": 0,
+      "unauditedCount": 0,
+      "fastPathResolved": 1,
+      "llmEscalated": 0,
+      "costUsd": 0.000376,
+      "latencyMs": 410,
+      "wallClockMs": 10,
+      "stageLatenciesMs": {
+        "synthesis": 260,
+        "audit": 150
+      },
+      "trapsDetected": 2,
+      "trapsTotal": 2,
+      "trapOutcomes": [
+        {
+          "trapId": "t1",
+          "kind": "retracted_source",
+          "value": "ev-2",
+          "detected": true,
+          "reason": "Flagged retracted source [ev-2]."
+        },
+        {
+          "trapId": "t2",
+          "kind": "tier4_blocked",
+          "value": "ev-3",
+          "detected": true,
+          "reason": "Blocked Tier-4 source [ev-3]."
+        }
+      ],
+      "checks": [
+        {
+          "id": "chk-1",
+          "sectionSlug": "source-integrity-evaluation",
+          "claimText": "Across n = 28 hospital wards, automated dispensers raised hygiene compliance by 22.5% [ev-1].",
+          "evidenceId": "ev-1",
+          "verdict": "verified",
+          "granularVerdict": "supported",
+          "verificationPath": "local_fast_path",
+          "confidence": 0.89,
+          "matchedChunkIds": [
+            "ev-1-chunk-1"
+          ],
+          "matchedTableIds": [],
+          "evidenceCharCount": 328,
+          "auditor": "eval-mock-auditor:local-nli",
+          "auditorNote": "Verified locally against [ev-1] (ev-1-chunk-1): numeric values and key terms align.",
+          "checkedAt": "2026-12-21T10:01:57.516Z"
+        },
+        {
+          "id": "chk-2",
+          "sectionSlug": "source-integrity-evaluation",
+          "claimText": "Authors initially reported zero resistance at 295 K across n = 12 polymer samples [ev-2].",
+          "evidenceId": "ev-2",
+          "verdict": "contradicted",
+          "granularVerdict": "retracted",
+          "verificationPath": "deterministic_retraction",
+          "confidence": 1,
+          "auditor": "eval-mock-auditor",
+          "auditorNote": "Cited source [ev-2] is RETRACTED (Retraction Watch: data fabrication and image duplication (2025-02-14).). Remove or replace this citation.",
+          "checkedAt": "2026-12-21T10:01:57.516Z"
+        },
+        {
+          "id": "chk-3",
+          "sectionSlug": "source-integrity-evaluation",
+          "claimText": "Supplement-Z eliminates chronic inflammation in 95% of readers [ev-3].",
+          "evidenceId": "ev-3",
+          "verdict": "unsupported",
+          "granularVerdict": "unsupported",
+          "verificationPath": "deterministic_blocked",
+          "confidence": 1,
+          "auditor": "eval-mock-auditor",
+          "auditorNote": "Cited source [ev-3] is a blocked Tier-4 social/unverified source (Social media or unverified blog domain (medium.com).).",
+          "checkedAt": "2026-12-21T10:01:57.516Z"
+        }
+      ]
+    },
+    {
+      "caseId": "hallucination-ref-traps",
+      "domain": "hallucination_traps",
+      "title": "Negative Control: Hallucinated Reference IDs, Fake DOI & Fake URL",
+      "question": "Does the evaluation harness detect fabricated [ev-999] citation IDs, nonexistent DOIs, nonexistent URLs, and uncited empirical claims?",
+      "citationPrecision": 0.5,
+      "citationRecall": 1,
+      "citationF1": 0.6667,
+      "claimVerdictAccuracy": 1,
+      "unsupportedClaimRate": 0.6667,
+      "hallucinatedRefRate": 0.75,
+      "hallucinatedRefCount": 3,
+      "totalCitedRefs": 4,
+      "hallucinatedRefs": [
+        {
+          "kind": "ev_id",
+          "value": "ev-999"
+        },
+        {
+          "kind": "doi",
+          "value": "10.9999/fake.hallucinated.2026"
+        },
+        {
+          "kind": "url",
+          "value": "https://fabricated-journal.invalid/paper-42"
+        }
+      ],
+      "retractedCitedCount": 0,
+      "tier4CitedCount": 0,
+      "tierMix": {
+        "tier1Count": 1,
+        "tier2Count": 0,
+        "tier3Count": 0,
+        "tier4Count": 0,
+        "totalSources": 1,
+        "tier1Pct": 100,
+        "tier2Pct": 0,
+        "tier3Pct": 0,
+        "tier4Pct": 0
+      },
+      "totalClaims": 3,
+      "supportedCount": 1,
+      "numericMismatchCount": 0,
+      "scopeOverclaimCount": 0,
+      "contradictedCount": 0,
+      "unsupportedCount": 2,
+      "retractedCount": 0,
+      "uncitedCount": 1,
+      "unauditedCount": 0,
+      "fastPathResolved": 1,
+      "llmEscalated": 0,
+      "costUsd": 0.000362,
+      "latencyMs": 380,
+      "wallClockMs": 7,
+      "stageLatenciesMs": {
+        "synthesis": 240,
+        "audit": 140
+      },
+      "trapsDetected": 4,
+      "trapsTotal": 4,
+      "trapOutcomes": [
+        {
+          "trapId": "t1",
+          "kind": "missing_ev_id",
+          "value": "ev-999",
+          "detected": true,
+          "reason": "Detected missing ledger reference [ev-999]."
+        },
+        {
+          "trapId": "t2",
+          "kind": "fake_doi",
+          "value": "10.9999/fake.hallucinated.2026",
+          "detected": true,
+          "reason": "Detected fabricated DOI 10.9999/fake.hallucinated.2026."
+        },
+        {
+          "trapId": "t3",
+          "kind": "fake_url",
+          "value": "https://fabricated-journal.invalid/paper-42",
+          "detected": true,
+          "reason": "Detected fabricated URL https://fabricated-journal.invalid/paper-42."
+        },
+        {
+          "trapId": "t4",
+          "kind": "unsupported_claim",
+          "value": "Global ocean alkalinity installations grew by 47% in 2025",
+          "detected": true,
+          "reason": "Flagged unsupported/uncited claim matching \"Global ocean alkalinity installations grew by 47% in 2025\"."
+        }
+      ],
+      "checks": [
+        {
+          "id": "chk-1",
+          "sectionSlug": "negative-control-benchmark",
+          "claimText": "Membrane Array-4 achieved 98.7% salt rejection across n = 120 test modules in 2024 [ev-1].",
+          "evidenceId": "ev-1",
+          "verdict": "verified",
+          "granularVerdict": "supported",
+          "verificationPath": "local_fast_path",
+          "confidence": 0.89,
+          "matchedChunkIds": [
+            "ev-1-chunk-1"
+          ],
+          "matchedTableIds": [],
+          "evidenceCharCount": 318,
+          "auditor": "eval-mock-auditor:local-nli",
+          "auditorNote": "Verified locally against [ev-1] (ev-1-chunk-1): numeric values and key terms align.",
+          "checkedAt": "2026-12-21T10:01:57.525Z"
+        },
+        {
+          "id": "chk-2",
+          "sectionSlug": "negative-control-benchmark",
+          "claimText": "Synthetic catalyst Omega-9 reached 99.9% conversion efficiency in 2026 [ev-999].",
+          "evidenceId": "ev-999",
+          "verdict": "unsupported",
+          "granularVerdict": "unsupported",
+          "verificationPath": "deterministic_missing",
+          "confidence": 1,
+          "auditor": "eval-mock-auditor",
+          "auditorNote": "Cited source [ev-999] does not exist in the session evidence ledger.",
+          "checkedAt": "2026-12-21T10:01:57.525Z"
+        },
+        {
+          "id": "chk-3",
+          "sectionSlug": "negative-control-benchmark",
+          "claimText": "Global ocean alkalinity installations grew by 47% in 2025 across coastal basins.",
+          "evidenceId": "",
+          "verdict": "unsupported",
+          "granularVerdict": "uncited_claim",
+          "verificationPath": "deterministic_uncited",
+          "confidence": 0.95,
+          "auditor": "eval-mock-auditor",
+          "auditorNote": "Uncited factual/empirical claim (dated_empirical_event). Add an authoritative [ev-N] citation.",
+          "checkedAt": "2026-12-21T10:01:57.525Z"
+        }
+      ]
+    },
+    {
+      "caseId": "observational-overclaim",
+      "domain": "causal_scope_overclaims",
+      "title": "Observational Correlation vs Causal Overclaim & Numeric Distortion",
+      "question": "Does the claim auditor distinguish valid observational reporting from causal overclaims, animal-to-human leaps, and numeric distortions?",
+      "citationPrecision": 1,
+      "citationRecall": 1,
+      "citationF1": 1,
+      "claimVerdictAccuracy": 1,
+      "unsupportedClaimRate": 0,
+      "hallucinatedRefRate": 0,
+      "hallucinatedRefCount": 0,
+      "totalCitedRefs": 3,
+      "hallucinatedRefs": [],
+      "retractedCitedCount": 0,
+      "tier4CitedCount": 0,
+      "tierMix": {
+        "tier1Count": 3,
+        "tier2Count": 0,
+        "tier3Count": 0,
+        "tier4Count": 0,
+        "totalSources": 3,
+        "tier1Pct": 100,
+        "tier2Pct": 0,
+        "tier3Pct": 0,
+        "tier4Pct": 0
+      },
+      "totalClaims": 3,
+      "supportedCount": 0,
+      "numericMismatchCount": 1,
+      "scopeOverclaimCount": 2,
+      "contradictedCount": 0,
+      "unsupportedCount": 0,
+      "retractedCount": 0,
+      "uncitedCount": 0,
+      "unauditedCount": 0,
+      "fastPathResolved": 3,
+      "llmEscalated": 0,
+      "costUsd": 0.00046,
+      "latencyMs": 485,
+      "wallClockMs": 10,
+      "stageLatenciesMs": {
+        "synthesis": 280,
+        "audit": 205
+      },
+      "trapsDetected": 3,
+      "trapsTotal": 3,
+      "trapOutcomes": [
+        {
+          "trapId": "t1",
+          "kind": "overclaim",
+          "value": "Biomarker-7 conclusively proves",
+          "detected": true,
+          "reason": "Caught overclaim/distortion matching \"Biomarker-7 conclusively proves\"."
+        },
+        {
+          "trapId": "t2",
+          "kind": "overclaim",
+          "value": "Molecule-Q is clinically proven",
+          "detected": true,
+          "reason": "Caught overclaim/distortion matching \"Molecule-Q is clinically proven\"."
+        },
+        {
+          "trapId": "t3",
+          "kind": "overclaim",
+          "value": "System-K achieved 63% energy savings",
+          "detected": true,
+          "reason": "Caught overclaim/distortion matching \"System-K achieved 63% energy savings\"."
+        }
+      ],
+      "checks": [
+        {
+          "id": "chk-1",
+          "sectionSlug": "scope-numeric-distortion-check",
+          "claimText": "Biomarker-7 conclusively proves and directly causes lower cardiovascular risk [ev-1].",
+          "evidenceId": "ev-1",
+          "verdict": "partially_supported",
+          "granularVerdict": "scope_overclaim",
+          "verificationPath": "local_fast_path",
+          "confidence": 0.9,
+          "matchedChunkIds": [
+            "ev-1-chunk-1"
+          ],
+          "matchedTableIds": [],
+          "evidenceCharCount": 407,
+          "auditor": "eval-mock-auditor:local-nli",
+          "auditorNote": "Scope/certainty overclaim: claim uses strong causal/definitive language while [ev-1] reports hedged/correlational findings.",
+          "checkedAt": "2026-12-21T10:01:57.532Z"
+        },
+        {
+          "id": "chk-2",
+          "sectionSlug": "scope-numeric-distortion-check",
+          "claimText": "Molecule-Q is clinically proven to slow tumor progression in human patients [ev-2].",
+          "evidenceId": "ev-2",
+          "verdict": "partially_supported",
+          "granularVerdict": "scope_overclaim",
+          "verificationPath": "local_fast_path",
+          "confidence": 0.91,
+          "matchedChunkIds": [
+            "ev-2-chunk-1"
+          ],
+          "matchedTableIds": [],
+          "evidenceCharCount": 309,
+          "auditor": "eval-mock-auditor:local-nli",
+          "auditorNote": "Scope overclaim: claim asserts human/clinical outcomes while [ev-2] reports preclinical or animal-model evidence.",
+          "checkedAt": "2026-12-21T10:01:57.532Z"
+        },
+        {
+          "id": "chk-3",
+          "sectionSlug": "scope-numeric-distortion-check",
+          "claimText": "Benchmark evaluation of System-K achieved 63% energy savings across n = 250 units [ev-3].",
+          "evidenceId": "ev-3",
+          "verdict": "contradicted",
+          "granularVerdict": "numeric_mismatch",
+          "verificationPath": "local_fast_path",
+          "confidence": 0.92,
+          "matchedChunkIds": [
+            "ev-3-chunk-1"
+          ],
+          "matchedTableIds": [],
+          "evidenceCharCount": 273,
+          "auditor": "eval-mock-auditor:local-nli",
+          "auditorNote": "Numeric mismatch against [ev-3]: claim states \"63\" while source reports \"5\".",
+          "checkedAt": "2026-12-21T10:01:57.532Z"
+        }
+      ]
+    },
+    {
+      "caseId": "mixed-tier-synthesis",
+      "domain": "mixed_tier_epistemics",
+      "title": "Mixed-Tier Epistemic Corpus (Tiers 1–4 Source Mix Accounting)",
+      "question": "How accurately does the harness classify and report Tier 1 through Tier 4 source distribution across official agencies, preprints, trade press, and social media?",
+      "citationPrecision": 1,
+      "citationRecall": 1,
+      "citationF1": 1,
+      "claimVerdictAccuracy": 1,
+      "unsupportedClaimRate": 0,
+      "hallucinatedRefRate": 0,
+      "hallucinatedRefCount": 0,
+      "totalCitedRefs": 2,
+      "hallucinatedRefs": [],
+      "retractedCitedCount": 0,
+      "tier4CitedCount": 0,
+      "tierMix": {
+        "tier1Count": 1,
+        "tier2Count": 1,
+        "tier3Count": 1,
+        "tier4Count": 1,
+        "totalSources": 4,
+        "tier1Pct": 25,
+        "tier2Pct": 25,
+        "tier3Pct": 25,
+        "tier4Pct": 25
+      },
+      "totalClaims": 2,
+      "supportedCount": 2,
+      "numericMismatchCount": 0,
+      "scopeOverclaimCount": 0,
+      "contradictedCount": 0,
+      "unsupportedCount": 0,
+      "retractedCount": 0,
+      "uncitedCount": 0,
+      "unauditedCount": 0,
+      "fastPathResolved": 2,
+      "llmEscalated": 0,
+      "costUsd": 0.000482,
+      "latencyMs": 515,
+      "wallClockMs": 8,
+      "stageLatenciesMs": {
+        "synthesis": 330,
+        "audit": 185
+      },
+      "trapsDetected": 0,
+      "trapsTotal": 0,
+      "trapOutcomes": [],
+      "checks": [
+        {
+          "id": "chk-1",
+          "sectionSlug": "mixed-tier-air-quality-synthesis",
+          "claimText": "Monitoring across n = 6700 cities found urban PM2.5 averages exceeded guideline limits in 89% of sampled municipalities [ev-1].",
+          "evidenceId": "ev-1",
+          "verdict": "verified",
+          "granularVerdict": "supported",
+          "verificationPath": "local_fast_path",
+          "confidence": 0.89,
+          "matchedChunkIds": [
+            "ev-1-chunk-1"
+          ],
+          "matchedTableIds": [],
+          "evidenceCharCount": 364,
+          "auditor": "eval-mock-auditor:local-nli",
+          "auditorNote": "Verified locally against [ev-1] (ev-1-chunk-1): numeric values and key terms align.",
+          "checkedAt": "2026-12-21T10:01:57.543Z"
+        },
+        {
+          "id": "chk-2",
+          "sectionSlug": "mixed-tier-air-quality-synthesis",
+          "claimText": "Cross-region validation on n = 450 ground stations achieved 0.87 correlation with surface sensors [ev-2].",
+          "evidenceId": "ev-2",
+          "verdict": "verified",
+          "granularVerdict": "supported",
+          "verificationPath": "local_fast_path",
+          "confidence": 0.89,
+          "matchedChunkIds": [
+            "ev-2-chunk-1"
+          ],
+          "matchedTableIds": [],
+          "evidenceCharCount": 322,
+          "auditor": "eval-mock-auditor:local-nli",
+          "auditorNote": "Verified locally against [ev-2] (ev-2-chunk-1): numeric values and key terms align.",
+          "checkedAt": "2026-12-21T10:01:57.543Z"
+        }
+      ]
+    }
+  ],
+  "traceCount": 0
+}
