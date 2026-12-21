@@ -251,8 +251,8 @@ export function splitReportIntoAuditChunks(reportMarkdown: string): ReportAuditC
     .filter(Boolean);
 
   const nonRefParts = rawParts.filter((part) => {
-    const firstLine = part.split('\n')[0] ?? '';
-    return !/^##\s+(?:grounded\s+)?(?:reference\s+ledger|references|sources)\b/i.test(firstLine);
+    const firstLine = (part.split('\n')[0] ?? '').trim();
+    return !TRAILING_REFERENCE_HEADING_RE.test(firstLine);
   });
   const candidateParts = nonRefParts.length > 0 ? nonRefParts : rawParts;
 
