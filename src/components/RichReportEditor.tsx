@@ -271,6 +271,16 @@ export const RichReportEditor = memo(function RichReportEditor({
   const citePopoverRef = useRef<HTMLDivElement>(null);
   const citeFilterInputRef = useRef<HTMLInputElement>(null);
   const slashRangeRef = useRef({ from: 0, to: 0 });
+  const copilotSeqRef = useRef(0);
+  useEffect(() => {
+    copilotSeqRef.current += 1;
+    setCopilotBusyAction(null);
+    setCopilotDiff(null);
+    setCopilotError(null);
+    return () => {
+      copilotSeqRef.current += 1;
+    };
+  }, [sessionId]);
   slashRangeRef.current = { from: slashMenu.rangeFrom, to: slashMenu.rangeTo };
   onChangeRef.current = onChangeMarkdown;
   onSaveRef.current = onSaveShortcut;
@@ -550,6 +560,7 @@ export const RichReportEditor = memo(function RichReportEditor({
     if (!editor || copilotBusyAction || !bubbleState.selectedText) return;
     const { from, to, selectedText } = bubbleState;
     const surroundingContext = editor.state.doc.textBetween(Math.max(0, from - 360), Math.min(editor.state.doc.content.size, to + 360), '\n').trim();
+    const seq = ++copilotSeqRef.current;
     setCopilotBusyAction(action);
     setCopilotError(null);
     setBubbleState((prev) => ({ ...prev, visible: false }));
@@ -560,6 +571,7 @@ export const RichReportEditor = memo(function RichReportEditor({
         surroundingContext,
         scopedDocIds: scopedDocIds?.length ? scopedDocIds : undefined,
       });
+      if (seq !== copilotSeqRef.current) return;
       const r = res.result;
       const actionLabel = COPILOT_ACTIONS.find((a) => a.id === action)?.label ?? 'Writing Copilot';
       setCopilotDiff({
@@ -577,9 +589,12 @@ export const RichReportEditor = memo(function RichReportEditor({
         },
       });
     } catch (err) {
+      if (seq !== copilotSeqRef.current) return;
       setCopilotError(err instanceof Error ? err.message : 'Writing copilot request failed.');
     } finally {
-      setCopilotBusyAction(null);
+      if (seq === copilotSeqRef.current) {
+        setCopilotBusyAction(null);
+      }
     }
   };
 
@@ -962,7 +977,7 @@ export const RichReportEditor = memo(function RichReportEditor({
                         className="w-full pl-7 pr-2 py-1 text-[12px] bg-desk border border-hairline rounded-lg text-ink focus:outline-none focus:border-accent"
                       />
                     </div>
-                    <button type="button" onClick={() => setSlashMenu((p) => ({ ...p, open: false, mode: 'commands' }))} aria-label="Close cite search" className="p-1 text-ink-muted hover:text-ink">
+                    <button type="button" onClick={() => setSlashMenu((p) => ({ ...p, open: false, mode: 'commands' })); }} aria-label="Close cite search" className="p-1 text-ink-muted hover:text-ink">
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
