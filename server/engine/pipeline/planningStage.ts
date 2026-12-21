@@ -258,7 +258,11 @@ export async function runPlanningStage(
       peekNextEvidenceNum(session),
       12,
       scopedDocIds && scopedDocIds.length > 0 ? scopedDocIds : deps.getScopedDocIds(session.id),
-    ).catch(() => [] as EvidenceRecord[]),
+    ).catch((err) => {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      logMonitor(`Vault retrieval warning during planning: ${errMsg}. Continuing with web/academic discovery.`);
+      return [] as EvidenceRecord[];
+    }),
   ]);
 
   if (signal.aborted || !ctx.isRunOwner()) {

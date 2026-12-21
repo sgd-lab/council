@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 export type StructuredLogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 export interface StructuredLogEntry {
@@ -205,7 +208,34 @@ export class StructuredLogger {
       else console.log(line);
     }
 
+    const logFilePath = process.env.COUNCIL_LOG_FILE?.trim();
+    if (logFilePath) {
+      this.appendNdjsonFile(logFilePath, entry);
+    }
+
     return entry;
+  }
+
+  private appendNdjsonFile(filePath: string, entry: StructuredLogEntry): void {
+    try {
+      const maxBytes = Number(process.env.COUNCIL_LOG_MAX_BYTES) || 10 * 1024 * 1024;
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      if (fs.existsSync(filePath)) {
+        const stat = fs.statSync(filePath);
+        if (stat.size >= maxBytes) {
+          const rotated = `${filePath}.1`;
+          try {
+            if (fs.existsSync(rotated)) fs.unlinkSync(rotated);
+            fs.renameSync(filePath, rotated);
+          } catch {
+            // ignore rotation race
+          }
+        }
+      }
+      fs.appendFileSync(filePath, `${JSON.stringify(entry)}\n`, 'utf8');
+    } catch {
+      // Never crash request paths if optional NDJSON file sink is unwritable.
+    }
   }
 
   public debug(

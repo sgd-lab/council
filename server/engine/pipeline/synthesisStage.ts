@@ -200,11 +200,13 @@ export async function runSynthesisStage(
     preferDistinctFromModel: liveAuthorRoute.model,
   });
   const effectiveAuthorModel =
-    liveAuthorRoute.source === 'preset' && session.routingPreset === 'fast'
+    liveAuthorRoute.source === 'override' ||
+    (liveAuthorRoute.source === 'preset' && Boolean(session.routingPreset))
       ? liveAuthorRoute.model
       : authorAlloc?.model || liveAuthorRoute.model || planRes.usedModel;
   const effectiveAuditorModel =
-    liveAuditorRoute.source === 'preset' && session.routingPreset === 'fast'
+    liveAuditorRoute.source === 'override' ||
+    (liveAuditorRoute.source === 'preset' && Boolean(session.routingPreset))
       ? liveAuditorRoute.model
       : auditorAlloc?.model || liveAuditorRoute.model || fastHelperModel;
 

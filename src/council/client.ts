@@ -2390,6 +2390,10 @@ export class CouncilClient {
     file: File,
     options?: { newTitle?: string; conflictPolicy?: 'new_id' | 'skip' },
   ): Promise<ProjectBundleImportResponse> {
+    if (file.name.toLowerCase().endsWith('.json') || file.type === 'application/json') {
+      const raw = JSON.parse(await file.text()) as Record<string, unknown>;
+      return this.importCouncilPack(raw, options?.newTitle);
+    }
     const form = new FormData();
     form.append('file', file);
     if (options?.newTitle?.trim()) form.append('newTitle', options.newTitle.trim());
@@ -2403,6 +2407,54 @@ export class CouncilClient {
       throw new Error((data as { error?: string }).error || `Bundle import failed (HTTP ${res.status})`);
     }
     return data as ProjectBundleImportResponse;
+  }
+
+  importCouncilPack(
+    bundle: Record<string, unknown>,
+    newTitle?: string,
+  ): Promise<ProjectBundleImportResponse> {
+    return this.request('/api/councils/import/councilpack', {
+      method: 'POST',
+      body: JSON.stringify({ bundle, ...(newTitle?.trim() ? { newTitle: newTitle.trim() } : {}) }),
+    });
+  }
+
+  importProtocolYaml(
+    councilId: string,
+    yaml: string,
+  ): Promise<{ protocol: ResearchProtocolRecord }> {
+    return this.request(`/api/councils/${encodeURIComponent(councilId)}/protocol/import`, {
+      method: 'POST',
+      body: JSON.stringify({ yaml }),
+    });
+  }
+
+  getLibraryPage(params: {
+    limit?: number;
+    offset?: number;
+    collectionId?: string;
+    tag?: string;
+    q?: string;
+    councilId?: string;
+    kind?: string;
+  }): Promise<{
+    documents: LibraryDocument[];
+    collections: LibraryCollection[];
+    tags: string[];
+    total: number;
+    limit: number;
+    offset: number;
+    hasMore: boolean;
+  }> {
+    const qs = new URLSearchParams();
+    qs.set('limit', String(params.limit ?? 50));
+    qs.set('offset', String(params.offset ?? 0));
+    if (params.collectionId) qs.set('collectionId', params.collectionId);
+    if (params.tag) qs.set('tag', params.tag);
+    if (params.q) qs.set('q', params.q);
+    if (params.councilId) qs.set('councilId', params.councilId);
+    if (params.kind) qs.set('kind', params.kind);
+    return this.request(`/api/library?${qs.toString()}`);
   }
 
   listSyncTargets(): Promise<{ ok: true; targets: SyncTargetRecord[] }> {

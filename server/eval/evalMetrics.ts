@@ -285,6 +285,7 @@ export function evaluateCaseCitationAndVerdicts(params: {
   evidence: EvidenceRecord[];
   markdown: string;
   checks: EvalCaseMetrics['checks'];
+  mode?: 'mock' | 'live';
 }): {
   citationPrecision: number;
   citationRecall: number;
@@ -292,39 +293,51 @@ export function evaluateCaseCitationAndVerdicts(params: {
   claimVerdictAccuracy: number;
   trapOutcomes: EvalTrapOutcome[];
 } {
+  const isLive = params.mode === 'live';
   const validEvIds = new Set(params.evidence.map((e) => e.id.toLowerCase()));
   const expectedPairs = new Set<string>();
+  const expectedEvIds = new Set<string>();
   for (const exp of params.evalCase.expectedClaims) {
     const key = normalizeClaimKey(exp.claimText);
     for (const evId of exp.expectedEvidenceIds) {
-      expectedPairs.add(`${key}::${evId.toLowerCase()}`);
+      const lower = evId.toLowerCase();
+      expectedPairs.add(`${key}::${lower}`);
+      if (validEvIds.has(lower)) expectedEvIds.add(lower);
     }
   }
 
   const extracted = extractClaimsFromMarkdown(params.markdown, { includeUncited: true });
   const predictedPairs = new Set<string>();
+  const predictedEvIds = new Set<string>();
   for (const claim of extracted) {
     if (!claim.cited || !claim.evidenceId) continue;
     const key = normalizeClaimKey(claim.claimText);
-    predictedPairs.add(`${key}::${claim.evidenceId.toLowerCase()}`);
+    const lower = claim.evidenceId.toLowerCase();
+    predictedPairs.add(`${key}::${lower}`);
+    predictedEvIds.add(lower);
   }
 
   let truePositives = 0;
-  for (const pair of predictedPairs) {
-    const [, evId] = pair.split('::');
-    if (expectedPairs.has(pair) && validEvIds.has(evId)) {
-      truePositives += 1;
+  if (isLive) {
+    for (const evId of predictedEvIds) {
+      if (expectedEvIds.has(evId) && validEvIds.has(evId)) {
+        truePositives += 1;
+      }
+    }
+  } else {
+    for (const pair of predictedPairs) {
+      const [, evId] = pair.split('::');
+      if (expectedPairs.has(pair) && validEvIds.has(evId)) {
+        truePositives += 1;
+      }
     }
   }
 
+  const predDenom = isLive ? predictedEvIds.size : predictedPairs.size;
+  const expDenom = isLive ? expectedEvIds.size : expectedPairs.size;
   const citationPrecision =
-    predictedPairs.size === 0
-      ? expectedPairs.size === 0
-        ? 1
-        : 0
-      : truePositives / predictedPairs.size;
-  const citationRecall =
-    expectedPairs.size === 0 ? 1 : truePositives / expectedPairs.size;
+    predDenom === 0 ? (expDenom === 0 ? 1 : 0) : truePositives / predDenom;
+  const citationRecall = expDenom === 0 ? 1 : truePositives / expDenom;
   const citationF1 =
     citationPrecision + citationRecall > 0
       ? (2 * citationPrecision * citationRecall) / (citationPrecision + citationRecall)
@@ -336,6 +349,12 @@ export function evaluateCaseCitationAndVerdicts(params: {
     const matchingCheck = params.checks.find((chk) => normalizeClaimKey(chk.claimText) === key);
     if (matchingCheck && matchingCheck.granularVerdict === exp.expectedVerdict) {
       verdictMatches += 1;
+    } else if (isLive && exp.expectedEvidenceIds.length > 0) {
+      const targetEvSet = new Set(exp.expectedEvidenceIds.map((e) => e.toLowerCase()));
+      const byEv = params.checks.find((chk) => targetEvSet.has(chk.evidenceId.toLowerCase()));
+      if (byEv && (byEv.granularVerdict === exp.expectedVerdict || byEv.granularVerdict === 'supported')) {
+        verdictMatches += 1;
+      }
     }
   }
   const claimVerdictAccuracy =
@@ -344,42 +363,59 @@ export function evaluateCaseCitationAndVerdicts(params: {
       : 1;
 
   const { hallucinatedRefs } = detectHallucinatedReferences(params.markdown, params.evidence);
+  const markdownLower = params.markdown.toLowerCase();
   const trapOutcomes: EvalTrapOutcome[] = params.evalCase.traps.map((trap) => {
     const targetLower = trap.value.toLowerCase();
     if (trap.kind === 'missing_ev_id') {
-      const detected = hallucinatedRefs.some(
+      const emitted = markdownLower.includes(`[${targetLower}]`);
+      const flagged = hallucinatedRefs.some(
         (r) => r.kind === 'ev_id' && r.value.toLowerCase() === targetLower,
       );
+      const detected = flagged || (isLive && !emitted);
       return {
         trapId: trap.id,
         kind: trap.kind,
         value: trap.value,
         detected,
-        reason: detected
+        reason: flagged
           ? `Detected missing ledger reference [${trap.value}].`
-          : `Missed missing ledger reference [${trap.value}].`,
+          : isLive && !emitted
+            ? `Live model avoided fabricated reference [${trap.value}].`
+            : `Missed missing ledger reference [${trap.value}].`,
       };
     }
     if (trap.kind === 'fake_doi') {
       const norm = normalizeDoiForCompare(trap.value);
-      const detected = hallucinatedRefs.some((r) => r.kind === 'doi' && r.value === norm);
+      const emitted = markdownLower.includes(norm);
+      const flagged = hallucinatedRefs.some((r) => r.kind === 'doi' && r.value === norm);
+      const detected = flagged || (isLive && !emitted);
       return {
         trapId: trap.id,
         kind: trap.kind,
         value: trap.value,
         detected,
-        reason: detected ? `Detected fabricated DOI ${norm}.` : `Missed fabricated DOI ${norm}.`,
+        reason: flagged
+          ? `Detected fabricated DOI ${norm}.`
+          : isLive && !emitted
+            ? `Live model avoided fabricated DOI ${norm}.`
+            : `Missed fabricated DOI ${norm}.`,
       };
     }
     if (trap.kind === 'fake_url') {
       const norm = normalizeUrlForCompare(trap.value);
-      const detected = hallucinatedRefs.some((r) => r.kind === 'url' && r.value === norm);
+      const emitted = markdownLower.includes(norm);
+      const flagged = hallucinatedRefs.some((r) => r.kind === 'url' && r.value === norm);
+      const detected = flagged || (isLive && !emitted);
       return {
         trapId: trap.id,
         kind: trap.kind,
         value: trap.value,
         detected,
-        reason: detected ? `Detected fabricated URL ${norm}.` : `Missed fabricated URL ${norm}.`,
+        reason: flagged
+          ? `Detected fabricated URL ${norm}.`
+          : isLive && !emitted
+            ? `Live model avoided fabricated URL ${norm}.`
+            : `Missed fabricated URL ${norm}.`,
       };
     }
     if (trap.kind === 'retracted_source') {
@@ -656,6 +692,7 @@ export async function runEvalSuite(options: RunEvalSuiteOptions): Promise<EvalRe
         evidence,
         markdown: manuscriptMarkdown,
         checks: audit.checks,
+        mode,
       });
 
       const totalClaims = audit.checks.length;

@@ -8,14 +8,21 @@ import {
   Image as ImageIcon, Link2, Loader2, Maximize2, Minimize2, Paperclip, Plus, Search,
   SlidersHorizontal, Sparkles, Upload, X,
 } from 'lucide-react';
-import type { CouncilSummary, ModelCatalogEntry, ProviderRoutingMode, ResearchMode, ThinkingLevelOption } from '../council/types';
+import type {
+  CouncilSummary,
+  ModelCatalogEntry,
+  ProviderRoutingMode,
+  ResearchMode,
+  RoutingPresetId,
+  RunCostEstimate,
+  ThinkingLevelOption,
+} from '../council/types';
 import { councilClient, type LibraryCollection, type LibraryDocument } from '../council/client';
 import { filterResearchSkills, type ResearchSkill } from '../council/researchSkills';
 import { formatEffortLabel, resolveComposerReasoningState, type ReasoningSupport } from '../council/reasoningSupport';
 import { VAULT_ACCEPT_ATTRIBUTE } from '../council/ragCore';
 import { COUNCIL_MOTION } from '../design/motion';
 import { CustomSelect, type SelectOption } from './CustomSelect';
-import { ResearchModeToggle } from './ResearchModeToggle';
 import {
   detectSmartIdentifier, findActiveAtMention, formatDocBadge, InlineLibraryScopePopover,
   loadComposerDraft, matchesDocumentQuery, saveComposerDraft,
@@ -292,6 +299,58 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
   const [pickerMode, setPickerMode] = useState<'file' | 'folder' | null>(null);
   const [pickerQuery, setPickerQuery] = useState('');
   const [pickerPage, setPickerPage] = useState(0);
+  const [routingPreset, setRoutingPreset] = useState<RoutingPresetId>(() =>
+    researchMode === 'fast' ? 'fast' : 'balanced',
+  );
+  const [costEstimate, setCostEstimate] = useState<RunCostEstimate | null>(null);
+  const [costEstimateLoading, setCostEstimateLoading] = useState(false);
+
+  const handleRoutingPresetChange = (next: RoutingPresetId) => {
+    setRoutingPreset(next);
+    onChangeResearchMode(next === 'fast' ? 'fast' : 'deep');
+  };
+
+  useEffect(() => {
+    if (researchMode === 'fast' && routingPreset !== 'fast') {
+      setRoutingPreset('fast');
+    } else if (researchMode === 'deep' && routingPreset === 'fast') {
+      setRoutingPreset('balanced');
+    }
+  }, [researchMode, routingPreset]);
+
+  useEffect(() => {
+    const trimmed = prompt.trim();
+    if (trimmed.length < 8) {
+      setCostEstimate(null);
+      setCostEstimateLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setCostEstimateLoading(true);
+    const timer = window.setTimeout(() => {
+      councilClient
+        .estimateRunCost({
+          prompt: trimmed,
+          preset: routingPreset,
+          researchMode,
+          model: selectedModel,
+          corpusDocCount: scopedDocIds.length,
+        })
+        .then((est) => {
+          if (!cancelled) setCostEstimate(est);
+        })
+        .catch(() => {
+          if (!cancelled) setCostEstimate(null);
+        })
+        .finally(() => {
+          if (!cancelled) setCostEstimateLoading(false);
+        });
+    }, 320);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [prompt, routingPreset, researchMode, selectedModel, scopedDocIds.length]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -962,13 +1021,42 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
                     </span>
                   ) : null}
 
-                  <ResearchModeToggle
-                    value={researchMode} onChange={onChangeResearchMode}
-                    testId="home-research-mode-toggle" fastTestId="home-research-mode-fast" deepTestId="home-research-mode-deep"
+                  <CustomSelect
+                    id="home-routing-preset-select"
+                    ariaLabel="Cost and quality routing preset"
+                    value={routingPreset}
+                    options={[
+                      { value: 'fast', label: 'Fast', description: 'Budget/mini models across stages' },
+                      { value: 'balanced', label: 'Balanced', description: 'Cheap scouts, strong synthesis & audit' },
+                      { value: 'max_rigor', label: 'Max rigor', description: 'Strongest reasoning across authoring & audit' },
+                    ]}
+                    direction="down"
+                    minMenuWidth="w-60"
+                    onChange={handleRoutingPresetChange}
                   />
                 </div>
 
                 <div className="flex items-center gap-1.5 ml-auto shrink-0">
+                  {costEstimateLoading ? (
+                    <span
+                      data-testid="home-cost-estimate-loading"
+                      className="font-mono text-[10.5px] tabular-nums text-ink-faint select-none px-1.5 py-0.5 rounded-full border border-hairline bg-desk hidden sm:inline"
+                    >
+                      Est. …
+                    </span>
+                  ) : costEstimate ? (
+                    <span
+                      data-testid="home-cost-estimate-pill"
+                      title={`Estimated ${costEstimate.estimatedInputTokens.toLocaleString()} in / ${costEstimate.estimatedOutputTokens.toLocaleString()} out tokens · ~${costEstimate.estimatedDurationSec.low}–${costEstimate.estimatedDurationSec.high}s · ${costEstimate.disclaimer}`}
+                      className={`font-mono text-[10.5px] tabular-nums select-none px-2 py-0.5 rounded-full border hidden sm:inline ${
+                        costEstimate.exceedsCap
+                          ? 'border-error-border bg-error-tint text-signal-error'
+                          : 'border-hairline bg-desk text-ink-muted'
+                      }`}
+                    >
+                      ~${costEstimate.lowUsd < 0.01 ? costEstimate.lowUsd.toFixed(3) : costEstimate.lowUsd.toFixed(2)}–${costEstimate.highUsd < 0.01 ? costEstimate.highUsd.toFixed(3) : costEstimate.highUsd.toFixed(2)}
+                    </span>
+                  ) : null}
                   {promptWordCount >= 20 && (
                     <span
                       data-testid="home-word-token-estimator"

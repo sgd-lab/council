@@ -4,6 +4,7 @@ import {
   normalizeOpenAlexId,
 } from '../src/council/academicGraph';
 import { isSafeExternalUrl } from '../src/council/protocol';
+import { ProviderRateScheduler } from '../src/council/rateLimiter';
 import type {
   CitationGraphCluster,
   CitationGraphEdge,
@@ -566,7 +567,32 @@ export function analyzeCitationGraph(
     }
   });
 
-  // Compute seminal influence score
+  // Compute local damped PageRank (12 power iterations) + seminal influence score
+  const prDamping = 0.85;
+  const prN = Math.max(1, sortedKeys.length);
+  let pageRank = new Map<string, number>();
+  for (const k of sortedKeys) pageRank.set(k, 1 / prN);
+  for (let iter = 0; iter < 12; iter += 1) {
+    const nextPr = new Map<string, number>();
+    let danglingSum = 0;
+    for (const k of sortedKeys) {
+      if ((referencesByPaper.get(k)?.size ?? 0) === 0) {
+        danglingSum += pageRank.get(k) ?? 0;
+      }
+    }
+    const base = (1 - prDamping) / prN + (prDamping * danglingSum) / prN;
+    for (const k of sortedKeys) {
+      let incoming = 0;
+      for (const citer of citersByPaper.get(k) ?? []) {
+        const out = referencesByPaper.get(citer)?.size ?? 1;
+        incoming += (pageRank.get(citer) ?? 0) / Math.max(1, out);
+      }
+      nextPr.set(k, base + prDamping * incoming);
+    }
+    pageRank = nextPr;
+  }
+  const maxPageRank = Math.max(1e-9, ...Array.from(pageRank.values()));
+
   const coCitSum = new Map<string, number>();
   for (const edge of coCitedEdges) {
     coCitSum.set(edge.sourceKey, (coCitSum.get(edge.sourceKey) ?? 0) + edge.weight);
@@ -593,6 +619,7 @@ export function analyzeCitationGraph(
     const coWeight = coCitSum.get(k) ?? 0;
     const age = Math.max(1, currentYear - (node.year ?? currentYear) + 1);
     const vel = (node.citationCount ?? 0) / age;
+    const prNorm = (pageRank.get(k) ?? 0) / maxPageRank;
 
     const neighborClusters = new Set<number>();
     for (const nb of weightedAdj.get(k)?.keys() ?? []) {
@@ -603,10 +630,11 @@ export function analyzeCitationGraph(
     }
 
     const score =
-      (inDeg / maxIn) * 32 +
-      (Math.log10((node.citationCount ?? 0) + 1) / maxCitLog) * 24 +
-      (vel / maxVel) * 18 +
-      (coWeight / maxCoCit) * 16 +
+      (inDeg / maxIn) * 24 +
+      prNorm * 14 +
+      (Math.log10((node.citationCount ?? 0) + 1) / maxCitLog) * 22 +
+      (vel / maxVel) * 16 +
+      (coWeight / maxCoCit) * 14 +
       (neighborClusters.size / maxBridge) * 10;
 
     node.inDegree = inDeg;
@@ -740,8 +768,15 @@ export function findMissingKeyPapers(
     });
   }
 
-  return missing
-    .sort((a, b) => b._rank - a._rank || b.citationCount - a.citationCount)
+  // Filter out 0-ref disconnected noise; strictly prioritize >=2 corpus-referenced papers first.
+  const referencedMissing = missing
+    .filter((m) => m.citedBySeedCount >= 1 || m.coCitationCount >= 1 || m.isSeminal)
+    .sort((a, b) => {
+      const aMulti = a.citedBySeedCount >= 2 || a.coCitationCount >= 2 ? 1 : 0;
+      const bMulti = b.citedBySeedCount >= 2 || b.coCitationCount >= 2 ? 1 : 0;
+      return bMulti - aMulti || b._rank - a._rank || b.citationCount - a.citationCount;
+    });
+  return referencedMissing
     .slice(0, Math.max(1, limit))
     .map(({ _rank: _drop, ...item }) => item);
 }
@@ -945,8 +980,15 @@ export async function buildOrExpandCitationGraph(
   const evMaps = buildEvidenceLookupMaps(evidence);
   const libraryMaps = buildLibraryLookupMaps();
   const maxSeeds = Math.min(20, Math.max(1, Math.floor(params.maxSeeds ?? 8)));
+  const maxHops: 1 | 2 = params.maxHops === 2 ? 2 : 1;
   const includeRelated = params.includeRelated !== false;
   const includeForward = params.includeForward !== false;
+  const rateScheduler =
+    fetchImpl === fetch
+      ? new ProviderRateScheduler({ minIntervalMs: 120, maxConcurrency: 3 })
+      : null;
+  const scheduleFetch = async <T>(provider: string, fn: () => Promise<T>): Promise<T> =>
+    rateScheduler ? rateScheduler.schedule(provider, fn, params.signal) : fn();
 
   // Gather seed identifiers
   interface SeedCandidate {
@@ -1048,10 +1090,12 @@ export async function buildOrExpandCitationGraph(
 
       let oaWork: AcademicPaperResult | null = null;
       if (seed.openAlexId || seed.doi) {
-        oaWork = await fetchOpenAlexWorkByIdentifier(seed.openAlexId ?? seed.doi!, {
-          signal: params.signal,
-          fetchImpl,
-        });
+        oaWork = await scheduleFetch('openalex', () =>
+          fetchOpenAlexWorkByIdentifier(seed.openAlexId ?? seed.doi!, {
+            signal: params.signal,
+            fetchImpl,
+          }),
+        );
       }
 
       if (oaWork) {
@@ -1197,11 +1241,13 @@ export async function buildOrExpandCitationGraph(
       // Crossref DOI reference enrichment (fills references when OpenAlex misses them or lacks DOI edges)
       if (seed.doi && (!oaWork || (oaWork.referencedWorkIds?.length ?? 0) === 0)) {
         await assertNetworkUrlAllowed(`https://api.crossref.org/works/${encodeURIComponent(seed.doi)}`, fetchImpl);
-        const crMeta = await lookupCrossrefDoiMetadata(seed.doi, {
-          signal: params.signal,
-          fetchImpl,
-          bypassCache: fetchImpl !== fetch,
-        });
+        const crMeta = await scheduleFetch('crossref', () =>
+          lookupCrossrefDoiMetadata(seed.doi!, {
+            signal: params.signal,
+            fetchImpl,
+            bypassCache: fetchImpl !== fetch,
+          }),
+        );
         if (crMeta?.found) {
           fetchedCount += 1;
           runLibraryTransaction((db) => {
@@ -1229,6 +1275,61 @@ export async function buildOrExpandCitationGraph(
                 provider: 'crossref',
               });
               upsertEdgeIntoDb(db, seedKey, refKey, 'cites', 1.0, 'crossref');
+              touchedKeys.push(refKey);
+            }
+          });
+        }
+      }
+    }
+    // Optional Hop-2 expansion over top newly discovered 1-hop neighbors when maxHops === 2.
+    if (maxHops >= 2 && !params.signal?.aborted) {
+      const hop1Db = getLibraryDb();
+      const seedKeySet = new Set(touchedKeys.slice(0, activeSeeds.length));
+      const hop1Candidates = Array.from(new Set(touchedKeys))
+        .filter((k) => !seedKeySet.has(k))
+        .slice(0, Math.min(maxSeeds, 6));
+      for (const hopKey of hop1Candidates) {
+        if (params.signal?.aborted) break;
+        const row = hop1Db
+          .prepare('SELECT openalex_id, doi FROM citation_graph_nodes WHERE paper_key = ?')
+          .get(hopKey) as { openalex_id: string | null; doi: string | null } | undefined;
+        const lookupId = row?.openalex_id || row?.doi;
+        if (!lookupId) continue;
+        const hopWork = await scheduleFetch('openalex', () =>
+          fetchOpenAlexWorkByIdentifier(lookupId, {
+            signal: params.signal,
+            fetchImpl,
+          }),
+        );
+        if (!hopWork) continue;
+        fetchedCount += 1;
+        const hop2RefIds = (hopWork.referencedWorkIds ?? []).slice(0, 10);
+        if (hop2RefIds.length > 0) {
+          const hop2Refs = await scheduleFetch('openalex', () =>
+            fetchOpenAlexWorksByIds(hop2RefIds, {
+              signal: params.signal,
+              fetchImpl,
+            }),
+          );
+          fetchedCount += hop2Refs.length;
+          runLibraryTransaction((db) => {
+            for (const ref of hop2Refs) {
+              const refKey = upsertNodeIntoDb(db, {
+                doi: ref.doi,
+                openAlexId: ref.openAlexId,
+                title: ref.title,
+                authors: ref.authors,
+                year: ref.publicationYear ?? null,
+                venue: ref.venue ?? null,
+                citationCount: ref.citationCount ?? 0,
+                inLibraryDocId: findMatchingLibraryDocId(ref.doi, ref.title, libraryMaps.byDoi, libraryMaps.byTitle),
+                url: ref.url,
+                abstract: ref.abstract,
+                councilId,
+                isSeed: false,
+                provider: 'openalex',
+              });
+              upsertEdgeIntoDb(db, hopKey, refKey, 'cites', 0.85, 'openalex');
               touchedKeys.push(refKey);
             }
           });

@@ -1407,7 +1407,29 @@ async function startServer() {
   app.use(createMcpRouter({ apiToken: activeApiToken || undefined }));
   app.use(createPluginRouter());
   app.use(createProvenanceRouter());
-  app.use(createProtocolRouter());
+  app.use(
+    createProtocolRouter({
+      rerunExecutor: async (protocolRecord, targetSession) => {
+        const startMs = Date.now();
+        const protoSettings = protocolRecord.protocol.settings;
+        const fresh = getCouncilSession(targetSession.id) ?? targetSession;
+        if (protoSettings.researchMode === 'fast' || protoSettings.researchMode === 'deep') {
+          fresh.researchMode = protoSettings.researchMode;
+        }
+        if (protoSettings.thinkingLevel) {
+          fresh.thinkingLevel = protoSettings.thinkingLevel;
+        }
+        fresh.blockTier4Sources = Boolean(protoSettings.blockTier4Sources);
+        const audited = await withSessionLock(fresh.id, () => runManualCitationAuditPass(fresh.id));
+        const finalSession = audited ?? getCouncilSession(fresh.id) ?? fresh;
+        return {
+          session: finalSession,
+          runId: `proto-rerun-${Date.now()}`,
+          latencyMs: Date.now() - startMs,
+        };
+      },
+    }),
+  );
   app.use(createCollabRouter());
 app.use(createBackupRouter());
 

@@ -9,7 +9,8 @@ import {
   updateBackupScheduleConfig,
   verifyFullBackup,
 } from '../backupService';
-import { exportProjectBundleZip, importProjectBundle } from '../projectBundle';
+import { exportProjectBundleZip, importCouncilPack, importProjectBundle } from '../projectBundle';
+import type { CouncilPackBundle } from '../councilPack';
 import { buildOverleafZipBundle } from '../sync/overleafGitBridge';
 import { getCouncilSession } from '../councilEngine';
 import { normalizeCslStyle } from '../../src/council/cslFormatter';
@@ -251,6 +252,25 @@ export function createBackupRouter(): Router {
       });
     }
   };
+
+  router.post('/api/councils/import/councilpack', (req: Request, res: Response) => {
+    try {
+      const body = req.body ?? {};
+      const bundle = (body.bundle ?? body) as CouncilPackBundle;
+      if (!bundle || typeof bundle !== 'object' || typeof bundle.files !== 'object') {
+        res.status(400).json({ error: 'Invalid .councilpack.json payload: expected RO-Crate bundle with files.' });
+        return;
+      }
+      const newTitle =
+        typeof body.newTitle === 'string' && body.newTitle.trim() ? body.newTitle.trim() : undefined;
+      const result = importCouncilPack(bundle, { newTitle });
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to import CouncilPack bundle.',
+      });
+    }
+  });
 
   router.post(
     '/api/councils/bundle/import',

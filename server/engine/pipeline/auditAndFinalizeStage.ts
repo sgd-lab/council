@@ -89,7 +89,10 @@ export async function runAuditAndFinalizeStage(
     isExplicitOverride: Boolean(ctx.explicitPinnedModel),
     preferDistinctFromModel: leadAuthor.model,
   });
-  if (session.routingPreset === 'fast' && liveAuditRoute.source === 'preset') {
+  if (
+    liveAuditRoute.source === 'override' ||
+    (Boolean(session.routingPreset) && liveAuditRoute.source === 'preset')
+  ) {
     auditorPiece.model = liveAuditRoute.model;
     auditorPiece.modelRationale = liveAuditRoute.reason;
   }

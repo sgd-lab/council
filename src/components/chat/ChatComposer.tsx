@@ -917,15 +917,7 @@ export const ChatComposer = memo(function ChatComposer({
                 </span>
               ) : null}
 
-              <ResearchModeToggle
-                value={researchMode}
-                onChange={onChangeResearchMode}
-                testId="research-mode-toggle"
-                fastTestId="research-mode-fast"
-                deepTestId="research-mode-deep"
-              />
-
-              {onChangeRoutingPreset && (
+              {onChangeRoutingPreset ? (
                 <CustomSelect
                   id="routing-preset-select"
                   ariaLabel="Cost and quality routing preset"
@@ -937,7 +929,18 @@ export const ChatComposer = memo(function ChatComposer({
                   ]}
                   direction="up"
                   minMenuWidth="w-60"
-                  onChange={onChangeRoutingPreset}
+                  onChange={(next) => {
+                    onChangeRoutingPreset(next);
+                    onChangeResearchMode(next === 'fast' ? 'fast' : 'deep');
+                  }}
+                />
+              ) : (
+                <ResearchModeToggle
+                  value={researchMode}
+                  onChange={onChangeResearchMode}
+                  testId="research-mode-toggle"
+                  fastTestId="research-mode-fast"
+                  deepTestId="research-mode-deep"
                 />
               )}
             </div>

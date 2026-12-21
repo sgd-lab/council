@@ -274,10 +274,27 @@ describe('WS2 runObserver, STORM checkpoints, lifecycle APIs & diagnostics', () 
       circuitState: 'CLOSED',
     });
 
-    assert.doesNotMatch(step1.promptRedacted, /supersecretbearer/);
+    assert.equal(step1.promptRedacted, '');
+    assert.ok(typeof step1.metadata.promptSha256 === 'string' && step1.metadata.promptSha256.length === 64);
     assert.doesNotMatch(step1.responseRedacted, /sk-proj-/);
-    assert.match(step1.promptRedacted, /truncated/);
     assert.equal(step1.metadata.fallbackFromModel, 'openai:gpt-5');
+
+    // When captureRedactedPrompts is explicitly enabled, prompt is captured redacted and truncated
+    updateDebugTraceSettings({ captureRedactedPrompts: true });
+    const capturedStep = recordRunStepTrace({
+      runId: 'run-ws2-capture-only',
+      councilId: sess.id,
+      stage: 'planning',
+      agentName: 'coordinator',
+      provider: 'gemini',
+      model: 'gemini-2.5-flash',
+      prompt: `Authorization: Bearer supersecretbearer123456789\n${'B'.repeat(9000)}`,
+      response: 'ok',
+      status: 'ok',
+    });
+    assert.doesNotMatch(capturedStep.promptRedacted, /supersecretbearer/);
+    assert.match(capturedStep.promptRedacted, /truncated/);
+    updateDebugTraceSettings({ captureRedactedPrompts: false });
 
     // Old trace beyond retention window
     recordRunStepTrace({

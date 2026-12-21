@@ -13,6 +13,7 @@ import {
   captureResearchProtocol,
   computeProtocolRunDiff,
   executeProtocolRerun,
+  importResearchProtocolFromYaml,
   serializeProtocolToYaml,
   summarizeDiscoveryRunsForCouncil,
   updateResearchProtocolVersion,
@@ -208,6 +209,43 @@ export function createProtocolRouter(options?: {
       });
     }
   });
+
+  router.post(
+    '/api/councils/:id/protocol/import',
+    express.text({ type: ['application/yaml', 'text/yaml', 'text/plain'], limit: '1mb' }),
+    (req, res) => {
+      const councilId = String(req.params.id ?? '').trim();
+      const session = getSession(councilId);
+      if (!session) {
+        res.status(404).json({ error: 'Council session not found.' });
+        return;
+      }
+      if (!hasCouncilSessionInDb(councilId)) {
+        res.status(409).json({
+          error: 'Council session is not persisted in chats.db; cannot import protocol.',
+        });
+        return;
+      }
+      const yamlText =
+        typeof req.body === 'string'
+          ? req.body
+          : typeof req.body?.yaml === 'string'
+            ? req.body.yaml
+            : '';
+      if (!yamlText.trim()) {
+        res.status(400).json({ error: 'Missing .council.yaml content in request body.' });
+        return;
+      }
+      try {
+        const protocol = importResearchProtocolFromYaml(session, yamlText);
+        res.status(201).json({ protocol });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Failed to parse .council.yaml protocol.',
+        });
+      }
+    },
+  );
 
   router.post('/api/councils/:id/protocol/:protocolId/rerun', async (req, res) => {
     const councilId = String(req.params.id ?? '').trim();

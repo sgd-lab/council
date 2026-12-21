@@ -15,6 +15,7 @@ import {
   hasCouncilSessionInDb,
   upsertRunCheckpoint,
 } from '../chatsDb';
+import { loadReviewerFeedbackPromptBlock } from './claimProvenance';
 import type { StormCheckpointSnapshot } from './stormStateMachine';
 import { structuredLogger } from '../structuredLogger';
 import {
@@ -637,6 +638,11 @@ export async function runSessionStormRoundtable(
     broadcastSession(session);
   };
 
+  const reviewerFeedbackBlock = loadReviewerFeedbackPromptBlock(session.id);
+  const effectiveFocusPrompt = reviewerFeedbackBlock
+    ? [focusPrompt?.trim(), reviewerFeedbackBlock].filter(Boolean).join('\n\n')
+    : focusPrompt;
+
   let roundtable: StormRoundtableData;
   try {
     roundtable = await runWithTelemetryContext(
@@ -649,7 +655,7 @@ export async function runSessionStormRoundtable(
           branches: lastTopicPlan?.branches ?? [],
           reportExcerpt: session.report.markdown,
           evidence: session.evidence,
-          focusPrompt,
+          focusPrompt: effectiveFocusPrompt,
           personaModels,
           synthesisModel: frontierModel,
           smallModel,

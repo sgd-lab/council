@@ -434,6 +434,17 @@ export function initCouncilEngine(): CrashRecoveryReport & { recoveredExtraction
   if (prunedTraces > 0) {
     structuredLogger.info('run-observer', `Pruned ${prunedTraces} expired step trace record(s) on startup.`);
   }
+  const tracePruneTimer = setInterval(() => {
+    try {
+      const removed = pruneExpiredStepTraces();
+      if (removed > 0) {
+        structuredLogger.info('run-observer', `Periodic TTL cleanup pruned ${removed} expired step trace record(s).`);
+      }
+    } catch {
+      // ignore if DB closed during shutdown
+    }
+  }, 6 * 60 * 60 * 1000);
+  tracePruneTimer.unref?.();
 
   if (
     dbRecovery.recoveredCheckpoints > 0 ||

@@ -72,7 +72,12 @@ import {
   resolveEffectiveStreamStallTimeoutMs,
   resolveEffectiveTimeoutMs,
 } from './providerReliability';
-import { repairJsonText } from './structuredOutputRepair';
+import {
+  callStructuredJsonWithRepair,
+  repairJsonText,
+  StructuredOutputError,
+  type ZodLikeSchema,
+} from './structuredOutputRepair';
 import type { CachedPromptPrefix } from './promptPrefixCache';
 import {
   computeLlmResponseCacheKey,
@@ -103,7 +108,52 @@ export type {
   CascadingRouteParams,
   CascadingRouteResult,
 };
-export { DEFAULT_CASCADE_MIN_CONFIDENCE };
+export { DEFAULT_CASCADE_MIN_CONFIDENCE, StructuredOutputError };
+
+/**
+ * Production wrapper executing a schema-validated structured JSON LLM call through
+ * `callGeminiWithThinkingFallback` + bounded repair retries driven by persisted
+ * `reliability.structuredRepairMaxAttempts` (`app_settings`).
+ */
+export async function callStructuredJsonWithReliability<T>(
+  params: ModelGenerationParams & {
+    schema: ZodLikeSchema<T>;
+    stageLabel?: string;
+    maxRepairAttempts?: number;
+  },
+): Promise<{
+  data: T;
+  usedModel: string;
+  attempts: number;
+  repaired: boolean;
+  repairsApplied: string[];
+}> {
+  const { schema, stageLabel, maxRepairAttempts, ...genParams } = params;
+  const effectiveMaxRepairs =
+    maxRepairAttempts ?? getReliabilitySettings().structuredRepairMaxAttempts;
+  return callStructuredJsonWithRepair<T>({
+    schema,
+    stageLabel: stageLabel ?? genParams.stage,
+    maxRepairAttempts: effectiveMaxRepairs,
+    callInitial: async () => {
+      const res = await callGeminiWithThinkingFallback({
+        ...genParams,
+        responseMimeType: 'application/json',
+      });
+      return { text: res.text, usedModel: res.usedModel };
+    },
+    callRepair: async (repairPrompt) => {
+      const res = await callGeminiWithThinkingFallback({
+        ...genParams,
+        messages: undefined,
+        contents: `${genParams.contents}\n\n${repairPrompt}`,
+        responseMimeType: 'application/json',
+        bypassCache: true,
+      });
+      return { text: res.text, usedModel: res.usedModel };
+    },
+  });
+}
 
 const DEFAULT_MODEL_TIMEOUT_MS = 90_000;
 const DEFAULT_SUBAGENT_TIMEOUT_MS = 45_000;
@@ -2236,6 +2286,98 @@ export async function streamUniversalModelCompletion(
               ...(fbStream.usage ? { usage: fbStream.usage } : {}),
               attempts,
               fallbackNote: `${params.model} failed before emitting tokens; streamed with fallback ${fbStream.usedModel}.`,
+            };
+          } else {
+            // Gemini fallback model in reliability.providerFallbackChain (pre-token only).
+            const ai = getGeminiClient();
+            const fbContents =
+              params.messages && params.messages.length > 0
+                ? normalizeProviderMessages(params.messages).map((m) => ({
+                    role: m.role === 'assistant' ? 'model' : 'user',
+                    parts: [{ text: m.content }],
+                  }))
+                : params.contents;
+            const fbConfig: Record<string, unknown> = {
+              ...(params.systemInstruction ? { systemInstruction: params.systemInstruction } : {}),
+              ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
+              ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
+            };
+            const fbModelsApi = ai.models as unknown as {
+              generateContentStream?: (req: unknown) => Promise<AsyncIterable<Record<string, unknown>>>;
+              generateContent: (req: unknown) => Promise<Record<string, unknown>>;
+            };
+            let fbUsage: LlmTokenUsage | undefined;
+            let fbFinishReason: string | undefined;
+            if (typeof fbModelsApi.generateContentStream === 'function') {
+              const stream = await fbModelsApi.generateContentStream({
+                model: fallbackId,
+                contents: fbContents,
+                config: fbConfig,
+              });
+              const iter = stream[Symbol.asyncIterator]();
+              try {
+                while (true) {
+                  const next = await nextWithIdleTimeout(iter, {
+                    stallTimeoutMs: effectiveStallMs,
+                    signal: params.signal,
+                    provider: 'gemini',
+                    model: fallbackId,
+                  });
+                  if (next.done) break;
+                  const chunk = next.value;
+                  const cu = extractGeminiUsage(chunk);
+                  if (cu) fbUsage = cu;
+                  if (typeof chunk.text === 'string' && chunk.text) {
+                    await forwardDelta(chunk.text, accumulatedText.length);
+                  }
+                }
+              } finally {
+                try {
+                  await iter.return?.();
+                } catch {
+                  // ignore close error
+                }
+              }
+            } else {
+              const resp = await fbModelsApi.generateContent({
+                model: fallbackId,
+                contents: fbContents,
+                config: fbConfig,
+              });
+              const txt = (typeof resp.text === 'string' ? resp.text : '').trim();
+              if (txt) await forwardDelta(txt, 0);
+              fbUsage = extractGeminiUsage(resp) ?? fbUsage;
+              fbFinishReason = extractGeminiFinishReason(resp) ?? fbFinishReason;
+            }
+            const fbDurationMs = Date.now() - fbStart;
+            const fbTruncated = isTruncatedFinishReason(fbFinishReason);
+            pushAttempt({
+              model: fallbackId,
+              provider: 'gemini',
+              attempt: attempts.length + 1,
+              outcome: 'ok',
+              durationMs: fbDurationMs,
+            });
+            recordActiveLlmTelemetry({
+              model: fallbackId,
+              agentName: params.agentName,
+              stage: params.stage,
+              idempotencyKey: callIdempotencyKey,
+              usage: fbUsage,
+              promptChars,
+              completionChars: accumulatedText.length,
+              truncated: fbTruncated,
+            });
+            return {
+              text: accumulatedText,
+              usedModel: fallbackId,
+              durationMs: fbDurationMs,
+              ...(accumulatedThinking ? { thinkingText: accumulatedThinking } : {}),
+              ...(fbFinishReason ? { finishReason: fbFinishReason } : {}),
+              truncated: fbTruncated,
+              ...(fbUsage ? { usage: fbUsage } : {}),
+              attempts,
+              fallbackNote: `${params.model} failed before emitting tokens; streamed with Gemini fallback ${fallbackId}.`,
             };
           }
         } catch (fbErr) {

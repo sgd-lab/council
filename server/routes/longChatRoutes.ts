@@ -358,8 +358,11 @@ export function createLongChatRouter(): express.Router {
           typeof existingCp.checkpoint?.focusPrompt === 'string' && existingCp.checkpoint.focusPrompt.trim()
             ? existingCp.checkpoint.focusPrompt.trim()
             : undefined;
+        const savedCustomPersonas = Array.isArray(existingCp.checkpoint?.customPersonas)
+          ? (existingCp.checkpoint.customPersonas as Parameters<typeof runSessionStormRoundtable>[2])
+          : undefined;
         const result = await withSessionLock(councilId, () =>
-          runSessionStormRoundtable(session, focusPrompt, undefined, undefined, { resumeRunId: runId }),
+          runSessionStormRoundtable(session, focusPrompt, savedCustomPersonas, undefined, { resumeRunId: runId }),
         );
         const streamSeq = getSessionStreamSeq(councilId);
         res.setHeader('X-Council-Stream-Seq', String(streamSeq));

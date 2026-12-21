@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { z } from 'zod';
 import type {
   CouncilSession,
   ProtocolClaimChangeDetail,
@@ -1034,6 +1035,242 @@ export function serializeProtocolToYaml(record: ResearchProtocolRecord): string 
     '',
   ];
   return lines.join('\n');
+}
+
+const ImportedProtocolYamlSchema = z.object({
+  schemaVersion: z.string().min(1),
+  title: z.string().min(1),
+  softwareVersion: z.string().min(1).optional(),
+  dateWindow: z
+    .object({
+      fromDate: z.string().nullable().optional(),
+      toDate: z.string().nullable().optional(),
+      executedAt: z.string().min(1).optional(),
+    })
+    .optional(),
+  databases: z.array(z.string()).default([]),
+  searchStrings: z.array(z.string()).default([]),
+  inclusionCriteria: z.array(z.string()).default([]),
+  exclusionCriteria: z.array(z.string()).default([]),
+  models: z
+    .array(
+      z.object({
+        role: z.string().min(1),
+        agentName: z.string().optional(),
+        provider: z.string().min(1),
+        modelId: z.string().min(1),
+        resolvedVersion: z.string().nullable().optional(),
+      }),
+    )
+    .default([]),
+  prompts: z
+    .object({
+      systemPromptSha256: z.string().optional(),
+      researchPromptSha256: z.string().optional(),
+      includeRedactedPrompts: z.boolean().optional(),
+    })
+    .optional(),
+  settings: z
+    .object({
+      researchMode: z.string().optional(),
+      thinkingLevel: z.string().optional(),
+      maxHops: z.number().optional(),
+      compactionRatio: z.number().optional(),
+      temperature: z.number().nullable().optional(),
+      blockTier4Sources: z.boolean().optional(),
+      airGapEnabled: z.boolean().optional(),
+    })
+    .optional(),
+  honestyNote: z.string().optional(),
+});
+
+function parseYamlScalar(raw: string): unknown {
+  const s = raw.trim();
+  if (s === '' || s === 'null' || s === '~') return null;
+  if (s === 'true') return true;
+  if (s === 'false') return false;
+  if (s === '[]') return [];
+  if (s === '{}') return {};
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    if (s.startsWith('"')) {
+      return JSON.parse(s);
+    }
+    return s.slice(1, -1).replace(/''/g, "'");
+  }
+  if (/^-?\d+(?:\.\d+)?$/.test(s)) {
+    const n = Number(s);
+    if (Number.isFinite(n)) return n;
+  }
+  return s;
+}
+
+/**
+ * Strict, zero-dependency parser for Council's `.council.yaml` protocol format.
+ * Rejects malformed YAML syntax, tabs, and schema violations cleanly via Zod.
+ */
+export function parseProtocolFromYaml(yamlText: string): {
+  title: string;
+  spec: ResearchProtocolSpec;
+} {
+  if (typeof yamlText !== 'string' || !yamlText.trim()) {
+    throw new Error('Malformed .council.yaml: input is empty.');
+  }
+  const rawLines = yamlText.replace(/\r\n/g, '\n').split('\n');
+  const root: Record<string, unknown> = {};
+  let currentSection: string | null = null;
+  let currentObjectItem: Record<string, unknown> | null = null;
+
+  for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx += 1) {
+    const line = rawLines[lineIdx];
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (line.startsWith('\t')) {
+      throw new Error(`Malformed .council.yaml at line ${lineIdx + 1}: tab indentation is not allowed.`);
+    }
+    const indent = line.length - line.trimStart().length;
+
+    if (indent === 0) {
+      currentObjectItem = null;
+      const colonIdx = trimmed.indexOf(':');
+      if (colonIdx <= 0) {
+        throw new Error(`Malformed .council.yaml at line ${lineIdx + 1}: expected "key: value".`);
+      }
+      const key = trimmed.slice(0, colonIdx).trim();
+      const rest = trimmed.slice(colonIdx + 1).trim();
+      if (rest === '') {
+        currentSection = key;
+        if (!(key in root)) root[key] = {};
+      } else {
+        currentSection = null;
+        root[key] = parseYamlScalar(rest);
+      }
+      continue;
+    }
+
+    if (!currentSection) {
+      throw new Error(`Malformed .council.yaml at line ${lineIdx + 1}: unexpected indented line without section.`);
+    }
+
+    if (indent === 2 && trimmed === '[]') {
+      root[currentSection] = [];
+      currentObjectItem = null;
+      continue;
+    }
+
+    if (indent === 2 && trimmed.startsWith('- ')) {
+      if (!Array.isArray(root[currentSection])) {
+        root[currentSection] = [];
+      }
+      const arr = root[currentSection] as unknown[];
+      const itemBody = trimmed.slice(2).trim();
+      const colonIdx = itemBody.indexOf(':');
+      const looksLikeKv =
+        colonIdx > 0 &&
+        !itemBody.startsWith('"') &&
+        !itemBody.startsWith("'") &&
+        /^[A-Za-z_][A-Za-z0-9_]*$/.test(itemBody.slice(0, colonIdx).trim());
+      if (looksLikeKv) {
+        const k = itemBody.slice(0, colonIdx).trim();
+        const v = parseYamlScalar(itemBody.slice(colonIdx + 1));
+        const obj: Record<string, unknown> = { [k]: v };
+        arr.push(obj);
+        currentObjectItem = obj;
+      } else {
+        arr.push(parseYamlScalar(itemBody));
+        currentObjectItem = null;
+      }
+      continue;
+    }
+
+    if (indent === 4 && currentObjectItem) {
+      const colonIdx = trimmed.indexOf(':');
+      if (colonIdx <= 0) {
+        throw new Error(`Malformed .council.yaml at line ${lineIdx + 1}: invalid list object property.`);
+      }
+      const k = trimmed.slice(0, colonIdx).trim();
+      const v = parseYamlScalar(trimmed.slice(colonIdx + 1));
+      currentObjectItem[k] = v;
+      continue;
+    }
+
+    if (indent === 2) {
+      const colonIdx = trimmed.indexOf(':');
+      if (colonIdx <= 0) {
+        throw new Error(`Malformed .council.yaml at line ${lineIdx + 1}: expected "key: value".`);
+      }
+      const k = trimmed.slice(0, colonIdx).trim();
+      const v = parseYamlScalar(trimmed.slice(colonIdx + 1));
+      if (Array.isArray(root[currentSection]) || typeof root[currentSection] !== 'object' || root[currentSection] === null) {
+        root[currentSection] = {};
+      }
+      (root[currentSection] as Record<string, unknown>)[k] = v;
+      currentObjectItem = null;
+      continue;
+    }
+
+    throw new Error(`Malformed .council.yaml at line ${lineIdx + 1}: unsupported indentation level ${indent}.`);
+  }
+
+  const parsed = ImportedProtocolYamlSchema.safeParse(root);
+  if (!parsed.success) {
+    const details = parsed.error.issues.map((i) => `${i.path.join('.') || 'root'}: ${i.message}`).join('; ');
+    throw new Error(`Invalid .council.yaml protocol schema: ${details}`);
+  }
+  const d = parsed.data;
+  const now = new Date().toISOString();
+  const researchMode: ResearchProtocolSettings['researchMode'] =
+    d.settings?.researchMode === 'fast' ? 'fast' : 'deep';
+  const spec: ResearchProtocolSpec = {
+    schemaVersion: PROTOCOL_SCHEMA_VERSION,
+    softwareVersion: d.softwareVersion ?? DEFAULT_SOFTWARE_VERSION,
+    searchStrings: dedupeStrings(d.searchStrings),
+    databases: dedupeStrings(d.databases),
+    dateWindow: {
+      fromDate: d.dateWindow?.fromDate ?? null,
+      toDate: d.dateWindow?.toDate ?? null,
+      executedAt: d.dateWindow?.executedAt ?? now,
+    },
+    inclusionCriteria: dedupeStrings(d.inclusionCriteria),
+    exclusionCriteria: dedupeStrings(d.exclusionCriteria),
+    models: d.models.map((m) => ({
+      role: m.role,
+      ...(m.agentName ? { agentName: m.agentName } : {}),
+      provider: m.provider,
+      modelId: m.modelId,
+      resolvedVersion: m.resolvedVersion ?? m.modelId,
+    })),
+    prompts: {
+      systemPromptSha256: d.prompts?.systemPromptSha256 || sha256Hex(DEFAULT_SYSTEM_PROMPT_TEMPLATE),
+      researchPromptSha256: d.prompts?.researchPromptSha256 || sha256Hex(d.title),
+      includeRedactedPrompts: Boolean(d.prompts?.includeRedactedPrompts),
+    },
+    settings: {
+      researchMode,
+      thinkingLevel: (d.settings?.thinkingLevel as ResearchProtocolSettings['thinkingLevel']) ?? 'MEDIUM',
+      maxHops: typeof d.settings?.maxHops === 'number' ? d.settings.maxHops : 1,
+      compactionRatio: typeof d.settings?.compactionRatio === 'number' ? d.settings.compactionRatio : 0.7,
+      temperature: d.settings?.temperature ?? null,
+      blockTier4Sources: Boolean(d.settings?.blockTier4Sources),
+      airGapEnabled: Boolean(d.settings?.airGapEnabled),
+    },
+    discoveryRunIds: [],
+    honestyNote: d.honestyNote || PROTOCOL_HONESTY_NOTE,
+  };
+  return { title: d.title, spec };
+}
+
+export function importResearchProtocolFromYaml(
+  session: CouncilSession,
+  yamlText: string,
+): ResearchProtocolRecord {
+  const { title, spec } = parseProtocolFromYaml(yamlText);
+  const protocolSha256 = sha256Hex(canonicalJsonStringify(spec));
+  return insertResearchProtocol({
+    councilId: session.id,
+    title,
+    protocol: spec,
+    protocolSha256,
+  });
 }
 
 export function resolveLatestProtocolSafe(councilId: string): ResearchProtocolRecord | null {

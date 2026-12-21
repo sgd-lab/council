@@ -119,7 +119,6 @@ export function isLlmCallCacheable(input: LlmCacheEligibilityInput): boolean {
   if (typeof input.temperature === 'number' && Number.isFinite(input.temperature) && input.temperature <= 0.2) {
     return true;
   }
-  if (input.cachePolicy === 'deterministic') return true;
   if (input.jsonMode) return true;
   return matchesDeterministicStage(input.stage);
 }

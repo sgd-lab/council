@@ -300,7 +300,22 @@ export function isVectorQuantizationEnabled(): boolean {
   if (vectorQuantizationOverride !== null) return vectorQuantizationOverride;
   const envVal = process.env.COUNCIL_VECTOR_QUANTIZATION?.trim().toLowerCase();
   if (envVal === '0' || envVal === 'false' || envVal === 'off') return false;
+  if (envVal === '1' || envVal === 'true' || envVal === 'int8') return true;
+  if (persistedVectorQuantizationMode === 'off') return false;
   return true;
+}
+
+let persistedVectorQuantizationMode: 'off' | 'int8' | 'auto' = 'auto';
+
+export function setPersistedVectorQuantizationMode(mode: 'off' | 'int8' | 'auto'): void {
+  if (persistedVectorQuantizationMode !== mode) {
+    persistedVectorQuantizationMode = mode;
+    invalidateVectorCache();
+  }
+}
+
+export function getPersistedVectorQuantizationMode(): 'off' | 'int8' | 'auto' {
+  return persistedVectorQuantizationMode;
 }
 
 function vectorCacheKey(dim: number, mode: 'int8' | 'float32'): string {

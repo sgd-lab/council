@@ -47,6 +47,7 @@ export function parseEvalCliArgs(
     help: false,
   };
 
+  let explicitBaseline = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = () => {
@@ -68,6 +69,7 @@ export function parseEvalCliArgs(
       opts.datasetPath = path.resolve(next());
     } else if (arg === '--baseline') {
       opts.baselinePath = path.resolve(next());
+      explicitBaseline = true;
     } else if (arg === '--thresholds') {
       opts.thresholdsPath = path.resolve(next());
     } else if (arg === '--out-dir') {
@@ -89,6 +91,10 @@ export function parseEvalCliArgs(
     } else {
       throw new Error(`Unknown CLI flag: ${arg}`);
     }
+  }
+
+  if (!explicitBaseline && opts.mode === 'live') {
+    opts.baselinePath = path.resolve('eval/baseline-live.json');
   }
 
   return opts;

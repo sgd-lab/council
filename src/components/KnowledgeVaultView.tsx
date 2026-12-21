@@ -165,22 +165,13 @@ const DocumentCard = memo(function DocumentCard({
   const bucket = normalizeKindBucket(doc);
   const authors = formatAuthors(doc.authors);
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      aria-label={`Open ${doc.title}`}
+    <article
+      aria-label={doc.title}
       draggable
       onDragStart={(e) => { e.dataTransfer.setData(COUNCIL_DOC_DRAG_MIME, doc.id); e.dataTransfer.effectAllowed = 'move'; actions.onDragStart(doc.id); }}
       onDragEnd={actions.onDragEnd}
       onClick={(e) => { if (!(e.target as HTMLElement).closest('button, input, select, a, form, [data-custom-select="true"]')) actions.onOpenReader(doc); }}
-      onKeyDown={(e) => {
-        if (e.target !== e.currentTarget) return;
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          actions.onOpenReader(doc);
-        }
-      }}
-      className={`rounded-2xl border p-4 bg-paper transition-all space-y-2 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${isDragging ? 'opacity-50 ring-1 ring-accent/50' : ''} ${
+      className={`rounded-2xl border p-4 bg-paper transition-all space-y-2 cursor-pointer ${isDragging ? 'opacity-50 ring-1 ring-accent/50' : ''} ${
         isActiveReader ? 'border-accent bg-accent-tint/20 shadow-xs' : 'border-hairline hover:border-hairline-strong hover:bg-elevated/60'
       }`}
     >
@@ -257,7 +248,7 @@ const DocumentCard = memo(function DocumentCard({
           )}
         </div>
       </div>
-    </div>
+    </article>
   );
 });
 

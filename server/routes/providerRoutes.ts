@@ -206,8 +206,8 @@ export function createProviderRouter(): Router {
     }
   });
 
-  // WS4: Deterministic pre-run cost estimate
-  router.post('/api/councils/estimate-cost', (req, res) => {
+  // WS4: Deterministic pre-run cost estimate (supports both /api/councils/estimate-cost and /api/chat/estimate)
+  const handleEstimateCost = (req: express.Request, res: express.Response) => {
     try {
       const body = req.body ?? {};
       const prompt = typeof body.prompt === 'string' ? body.prompt : '';
@@ -266,7 +266,9 @@ export function createProviderRouter(): Router {
         error: err instanceof Error ? err.message : 'Unable to estimate run cost.',
       });
     }
-  });
+  };
+  router.post('/api/councils/estimate-cost', handleEstimateCost);
+  router.post('/api/chat/estimate', handleEstimateCost);
 
   // WS4: Per-session routing preset override
   router.post('/api/councils/:id/routing-preset', (req, res) => {

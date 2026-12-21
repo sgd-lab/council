@@ -16,6 +16,7 @@ import {
   ScrollText,
   Search,
   ShieldCheck,
+  Upload,
   X,
 } from 'lucide-react';
 import type {
@@ -290,6 +291,36 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <label className="btn-subtle inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer">
+              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Import YAML</span>
+              <input
+                type="file"
+                accept=".yaml,.yml,.council.yaml"
+                className="sr-only"
+                data-testid="protocol-import-yaml-input"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  setBusyAction('save');
+                  setError(null);
+                  setNotice(null);
+                  file
+                    .text()
+                    .then((yamlText) => councilClient.importProtocolYaml(councilId, yamlText))
+                    .then(async (res) => {
+                      setNotice(`Imported protocol v${res.protocol.version} from ${file.name}.`);
+                      await loadProtocol();
+                      await onSessionUpdated?.();
+                    })
+                    .catch((err) => {
+                      setError(err instanceof Error ? err.message : 'Failed to import .council.yaml.');
+                    })
+                    .finally(() => setBusyAction(null));
+                }}
+              />
+            </label>
             <button
               type="button"
               onClick={() => void loadProtocol()}

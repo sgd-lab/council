@@ -121,19 +121,17 @@ export function sanitizeTraceText(text: string | undefined, maxChars: number): s
 
 export function recordRunStepTrace(input: RecordRunStepTraceInput): RunStepTraceRecord {
   const settings = getDebugTraceSettings();
-  const promptCap = settings.captureRedactedPrompts
-    ? PROMPT_EXTENDED_MAX_CHARS
-    : PROMPT_PREVIEW_MAX_CHARS;
-  const responseCap = settings.captureRedactedPrompts
-    ? RESPONSE_EXTENDED_MAX_CHARS
-    : RESPONSE_PREVIEW_MAX_CHARS;
-
   const rawPrompt = input.prompt ?? '';
   const promptSha256 = rawPrompt
     ? crypto.createHash('sha256').update(rawPrompt, 'utf8').digest('hex')
     : null;
-  const promptRedacted = sanitizeTraceText(rawPrompt, promptCap);
-  const responseRedacted = sanitizeTraceText(input.response ?? '', responseCap);
+  // Privacy-by-default: omit prompt bodies when debug.captureRedactedPrompts is false; always keep promptSha256.
+  const promptRedacted = settings.captureRedactedPrompts
+    ? sanitizeTraceText(rawPrompt, PROMPT_EXTENDED_MAX_CHARS)
+    : '';
+  const responseRedacted = settings.captureRedactedPrompts
+    ? sanitizeTraceText(input.response ?? '', RESPONSE_EXTENDED_MAX_CHARS)
+    : sanitizeTraceText(input.response ?? '', 240);
   const errorMessage = input.errorMessage
     ? sanitizeTraceText(input.errorMessage, ERROR_MESSAGE_MAX_CHARS)
     : null;

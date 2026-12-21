@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   eval-mock:
-    name: Lint, Build & Mock Eval
+    name: Lint, Build, Tests & Mock Eval
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
@@ -34,6 +34,7 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run build
+      - run: npm test
       - run: npm run eval
       - name: Upload eval reports
         if: always()

@@ -108,6 +108,7 @@ export interface RestoreBackupOptions {
   restoreKeys?: boolean;
   keyVaultPath?: string;
   safetyBackupDir?: string;
+  allowSkipSafetyBackup?: boolean;
 }
 
 export interface RestoreBackupReceipt {
@@ -694,17 +695,21 @@ export function restoreFullBackup(
 
   // Take automatic pre-restore safety snapshot before touching live files
   let safetyBackupPath: string | null = null;
-  try {
-    const safety = createFullBackup({
-      kind: 'manual',
-      targetDir: options.safetyBackupDir ?? getBackupScheduleConfig().targetDir,
-      archiveFilename: `pre-restore-${makeTimestampSlug()}.council-backup.zip`,
-      includeKeys: false,
-      skipRecord: true,
-    });
-    safetyBackupPath = safety.run.archivePath;
-  } catch {
-    safetyBackupPath = null;
+  if (!options.allowSkipSafetyBackup) {
+    try {
+      const safety = createFullBackup({
+        kind: 'manual',
+        targetDir: options.safetyBackupDir ?? getBackupScheduleConfig().targetDir,
+        archiveFilename: `pre-restore-${makeTimestampSlug()}.council-backup.zip`,
+        includeKeys: false,
+        skipRecord: true,
+      });
+      safetyBackupPath = safety.run.archivePath;
+    } catch (err) {
+      throw new Error(
+        `Restore aborted: failed to create pre-restore safety snapshot (${err instanceof Error ? err.message : String(err)}). Free disk space or pass allowSkipSafetyBackup: true to override.`,
+      );
+    }
   }
 
   const dbTargets: Record<string, string> = {

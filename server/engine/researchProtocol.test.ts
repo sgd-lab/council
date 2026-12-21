@@ -583,11 +583,30 @@ describe('WS11: Research Protocol Recorder, Redaction, Versioning, Diff & Export
       assert.equal(d2.protocol.version, 2);
       assert.notEqual(d2.protocol.protocolSha256, d1.protocol.protocolSha256);
 
-      // 4. YAML export
+      // 4. YAML export + round-trip YAML import + malformed YAML rejection
       const rYaml = await fetch(`${base}/api/councils/${session.id}/protocol?format=yaml`);
       assert.equal(rYaml.status, 200);
       const yamlText = await rYaml.text();
       assert.ok(yamlText.includes('Peer-reviewed DSC calorimetry'));
+
+      const rImportBad = await fetch(`${base}/api/councils/${session.id}/protocol/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ yaml: 'not_valid_yaml_without_colon' }),
+      });
+      assert.equal(rImportBad.status, 400);
+
+      const rImportOk = await fetch(`${base}/api/councils/${session.id}/protocol/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ yaml: yamlText }),
+      });
+      assert.equal(rImportOk.status, 201);
+      const dImported = (await rImportOk.json()) as {
+        protocol: { version: number; protocol: { inclusionCriteria: string[] } };
+      };
+      assert.equal(dImported.protocol.version, 3);
+      assert.ok(dImported.protocol.protocol.inclusionCriteria.includes('Peer-reviewed DSC calorimetry'));
 
       // 5. Re-run protocol v2
       const r3 = await fetch(`${base}/api/councils/${session.id}/protocol/${d2.protocol.id}/rerun`, {
@@ -611,7 +630,7 @@ describe('WS11: Research Protocol Recorder, Redaction, Versioning, Diff & Export
       assert.equal(d4.diff.evidence.added.length, 1);
 
       // 7. Cascade deletion check
-      assert.equal(listResearchProtocols(session.id).length, 2);
+      assert.equal(listResearchProtocols(session.id).length, 3);
       assert.equal(listProtocolRuns(session.id).length, 2);
       assert.equal(deleteCouncilSessionFromDb(session.id), true);
       assert.equal(listResearchProtocols(session.id).length, 0);
