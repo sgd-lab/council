@@ -1,8 +1,12 @@
 import type { Readable, Writable } from 'node:stream';
+import { PiiBlockedError } from '../engine/piiScanner';
+import { McpRateLimitError, type McpRateLimiter } from './rateLimit';
 
 export const JSONRPC_VERSION = '2.0' as const;
 export const MCP_PROTOCOL_VERSION = '2024-11-05' as const;
 export const SUPPORTED_MCP_PROTOCOL_VERSIONS = ['2024-11-05', '2025-03-26'] as const;
+export const DEFAULT_MAX_FRAME_BYTES = 16 * 1024 * 1024;
+export const DEFAULT_MAX_HEADER_BYTES = 16 * 1024;
 
 export const JsonRpcErrorCode = {
   PARSE_ERROR: -32700,
@@ -10,6 +14,9 @@ export const JsonRpcErrorCode = {
   METHOD_NOT_FOUND: -32601,
   INVALID_PARAMS: -32602,
   INTERNAL_ERROR: -32603,
+  FRAME_TOO_LARGE: -32000,
+  FORBIDDEN: -32003,
+  RATE_LIMITED: -32029,
 } as const;
 
 export type JsonRpcErrorCodeValue = (typeof JsonRpcErrorCode)[keyof typeof JsonRpcErrorCode];
@@ -140,6 +147,27 @@ export class McpRpcError extends Error {
   }
 }
 
+export class McpFrameTooLargeError extends McpRpcError {
+  public readonly maxBytes: number;
+  public readonly actualBytes: number;
+
+  constructor(maxBytes: number, actualBytes: number, detail?: string) {
+    super(
+      JsonRpcErrorCode.FRAME_TOO_LARGE,
+      detail ??
+        `MCP frame exceeds maximum allowed size (${actualBytes} bytes > ${maxBytes} bytes).`,
+      {
+        code: 'ERR_MCP_FRAME_TOO_LARGE',
+        maxBytes,
+        actualBytes,
+      },
+    );
+    this.name = 'McpFrameTooLargeError';
+    this.maxBytes = maxBytes;
+    this.actualBytes = actualBytes;
+  }
+}
+
 export function createSuccessResponse(id: JsonRpcId, result: unknown): JsonRpcSuccessResponse {
   return {
     jsonrpc: JSONRPC_VERSION,
@@ -178,13 +206,47 @@ export interface DecodedStdioFrame {
   mode: StdioFramingMode;
 }
 
+export interface StdioFrameDecoderOptions {
+  maxFrameBytes?: number;
+  maxHeaderBytes?: number;
+}
+
 export class StdioFrameDecoder {
+  public readonly maxFrameBytes: number;
+  public readonly maxHeaderBytes: number;
+  private readonly maxBufferBytes: number;
   private buffer: Buffer = Buffer.alloc(0);
+
+  constructor(options: StdioFrameDecoderOptions = {}) {
+    this.maxFrameBytes = Math.max(256, Math.floor(options.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES));
+    this.maxHeaderBytes = Math.max(256, Math.floor(options.maxHeaderBytes ?? DEFAULT_MAX_HEADER_BYTES));
+    this.maxBufferBytes = this.maxFrameBytes + this.maxHeaderBytes;
+  }
+
+  public getBufferedBytes(): number {
+    return this.buffer.length;
+  }
+
+  public reset(): void {
+    this.buffer = Buffer.alloc(0);
+  }
 
   public push(chunk: Buffer | string): DecodedStdioFrame[] {
     const incoming = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
     if (incoming.length === 0) return [];
-    this.buffer = Buffer.concat([this.buffer, incoming]);
+
+    // Enforce strict buffer ceiling BEFORE allocating via Buffer.concat to prevent OOM DoS.
+    const projectedBytes = this.buffer.length + incoming.length;
+    if (projectedBytes > this.maxBufferBytes) {
+      this.buffer = Buffer.alloc(0);
+      throw new McpFrameTooLargeError(
+        this.maxFrameBytes,
+        projectedBytes,
+        `MCP stdio buffer limit exceeded (${projectedBytes} bytes > ${this.maxBufferBytes} byte cap).`,
+      );
+    }
+
+    this.buffer = this.buffer.length === 0 ? incoming : Buffer.concat([this.buffer, incoming]);
     const frames: DecodedStdioFrame[] = [];
 
     while (this.buffer.length > 0) {
@@ -194,7 +256,26 @@ export class StdioFrameDecoder {
       const preview = this.buffer.subarray(0, Math.min(this.buffer.length, 32)).toString('utf8');
       if (/^content-length\s*:/i.test(preview)) {
         const headerInfo = this.findHeaderSeparator();
-        if (!headerInfo) break;
+        if (!headerInfo) {
+          if (this.buffer.length > this.maxHeaderBytes) {
+            const actual = this.buffer.length;
+            this.buffer = Buffer.alloc(0);
+            throw new McpFrameTooLargeError(
+              this.maxHeaderBytes,
+              actual,
+              `MCP Content-Length header exceeded maximum allowed size (${actual} bytes > ${this.maxHeaderBytes} bytes).`,
+            );
+          }
+          break;
+        }
+        if (headerInfo.index > this.maxHeaderBytes) {
+          this.buffer = Buffer.alloc(0);
+          throw new McpFrameTooLargeError(
+            this.maxHeaderBytes,
+            headerInfo.index,
+            `MCP Content-Length header exceeded maximum allowed size (${headerInfo.index} bytes > ${this.maxHeaderBytes} bytes).`,
+          );
+        }
 
         const headerText = this.buffer.subarray(0, headerInfo.index).toString('utf8');
         const match = headerText.match(/content-length\s*:\s*(\d+)/i);
@@ -205,6 +286,22 @@ export class StdioFrameDecoder {
         }
 
         const contentLength = Number.parseInt(match[1], 10);
+        if (!Number.isSafeInteger(contentLength) || contentLength < 0) {
+          this.buffer = this.buffer.subarray(headerInfo.index + headerInfo.separatorLength);
+          throw new McpRpcError(
+            JsonRpcErrorCode.INVALID_REQUEST,
+            `Invalid Content-Length header value: ${match[1]}`,
+          );
+        }
+        if (contentLength > this.maxFrameBytes) {
+          this.buffer = Buffer.alloc(0);
+          throw new McpFrameTooLargeError(
+            this.maxFrameBytes,
+            contentLength,
+            `MCP Content-Length (${contentLength} bytes) exceeds maximum allowed frame size (${this.maxFrameBytes} bytes).`,
+          );
+        }
+
         const bodyStart = headerInfo.index + headerInfo.separatorLength;
         const bodyEnd = bodyStart + contentLength;
         if (this.buffer.length < bodyEnd) break;
@@ -216,7 +313,26 @@ export class StdioFrameDecoder {
       }
 
       const newlineIdx = this.buffer.indexOf(0x0a);
-      if (newlineIdx === -1) break;
+      if (newlineIdx === -1) {
+        if (this.buffer.length > this.maxFrameBytes) {
+          const actual = this.buffer.length;
+          this.buffer = Buffer.alloc(0);
+          throw new McpFrameTooLargeError(
+            this.maxFrameBytes,
+            actual,
+            `MCP NDJSON frame exceeds maximum allowed size (${actual} bytes > ${this.maxFrameBytes} bytes).`,
+          );
+        }
+        break;
+      }
+      if (newlineIdx > this.maxFrameBytes) {
+        this.buffer = Buffer.alloc(0);
+        throw new McpFrameTooLargeError(
+          this.maxFrameBytes,
+          newlineIdx,
+          `MCP NDJSON frame exceeds maximum allowed size (${newlineIdx} bytes > ${this.maxFrameBytes} bytes).`,
+        );
+      }
       const line = this.buffer.subarray(0, newlineIdx).toString('utf8').replace(/\r$/, '');
       this.buffer = this.buffer.subarray(newlineIdx + 1);
       if (line.trim().length > 0) {
@@ -228,6 +344,11 @@ export class StdioFrameDecoder {
   }
 
   public flushRemaining(): DecodedStdioFrame[] {
+    if (this.buffer.length > this.maxFrameBytes) {
+      const actual = this.buffer.length;
+      this.buffer = Buffer.alloc(0);
+      throw new McpFrameTooLargeError(this.maxFrameBytes, actual);
+    }
     const remaining = this.buffer.toString('utf8').trim();
     this.buffer = Buffer.alloc(0);
     if (!remaining) return [];
@@ -266,10 +387,19 @@ export interface CouncilMcpServerOptions {
   tools?: McpToolHandler[];
   resources?: McpResourceHandler[];
   defaultFraming?: StdioFramingMode;
+  maxFrameBytes?: number;
+  maxHeaderBytes?: number;
+  rateLimiter?: McpRateLimiter;
+  defaultClientId?: string;
+}
+
+export interface McpRequestContext {
+  clientId?: string;
 }
 
 export interface AttachStreamsOptions {
   framing?: StdioFramingMode;
+  clientId?: string;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -285,6 +415,10 @@ export class CouncilMcpServer {
   private readonly toolsByName = new Map<string, McpToolHandler>();
   private readonly resourcesByUri = new Map<string, McpResourceHandler>();
   private readonly defaultFraming?: StdioFramingMode;
+  private readonly maxFrameBytes: number;
+  private readonly maxHeaderBytes: number;
+  private readonly rateLimiter?: McpRateLimiter;
+  private readonly defaultClientId: string;
   private initialized = false;
   private clientInfo: McpImplementationInfo | null = null;
 
@@ -294,12 +428,24 @@ export class CouncilMcpServer {
       version: options.version ?? '0.3.0',
     };
     this.defaultFraming = options.defaultFraming;
+    this.maxFrameBytes = Math.max(256, Math.floor(options.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES));
+    this.maxHeaderBytes = Math.max(256, Math.floor(options.maxHeaderBytes ?? DEFAULT_MAX_HEADER_BYTES));
+    this.rateLimiter = options.rateLimiter;
+    this.defaultClientId = options.defaultClientId?.trim() || 'stdio';
     for (const tool of options.tools ?? []) {
       this.toolsByName.set(tool.definition.name, tool);
     }
     for (const resource of options.resources ?? []) {
       this.resourcesByUri.set(resource.definition.uri, resource);
     }
+  }
+
+  public getMaxFrameBytes(): number {
+    return this.maxFrameBytes;
+  }
+
+  public getRateLimiter(): McpRateLimiter | undefined {
+    return this.rateLimiter;
   }
 
   public isInitialized(): boolean {
@@ -318,7 +464,15 @@ export class CouncilMcpServer {
     return Array.from(this.resourcesByUri.values()).map((handler) => handler.definition);
   }
 
-  public async handleRawMessage(raw: string): Promise<JsonRpcResponse | null> {
+  public async handleRawMessage(
+    raw: string,
+    context: McpRequestContext = {},
+  ): Promise<JsonRpcResponse | null> {
+    const byteLength = Buffer.byteLength(raw, 'utf8');
+    if (byteLength > this.maxFrameBytes) {
+      const err = new McpFrameTooLargeError(this.maxFrameBytes, byteLength);
+      return createErrorResponse(null, err.code, err.message, err.data);
+    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
@@ -326,10 +480,13 @@ export class CouncilMcpServer {
       const detail = err instanceof Error ? err.message : String(err);
       return createErrorResponse(null, JsonRpcErrorCode.PARSE_ERROR, 'Parse error', detail);
     }
-    return this.handleParsedMessage(parsed);
+    return this.handleParsedMessage(parsed, context);
   }
 
-  public async handleParsedMessage(parsed: unknown): Promise<JsonRpcResponse | null> {
+  public async handleParsedMessage(
+    parsed: unknown,
+    context: McpRequestContext = {},
+  ): Promise<JsonRpcResponse | null> {
     if (!isPlainObject(parsed)) {
       return createErrorResponse(
         null,
@@ -383,7 +540,7 @@ export class CouncilMcpServer {
     }
 
     try {
-      const result = await this.dispatchRequest(method, params);
+      const result = await this.dispatchRequest(method, params, context);
       return createSuccessResponse(responseId, result);
     } catch (err) {
       if (err instanceof McpRpcError) {
@@ -399,12 +556,26 @@ export class CouncilMcpServer {
     output: Writable,
     options: AttachStreamsOptions = {},
   ): () => void {
-    const decoder = new StdioFrameDecoder();
+    const decoder = new StdioFrameDecoder({
+      maxFrameBytes: this.maxFrameBytes,
+      maxHeaderBytes: this.maxHeaderBytes,
+    });
+    const clientId = options.clientId ?? this.defaultClientId;
     let chain = Promise.resolve();
+    let lastFraming: StdioFramingMode = options.framing ?? this.defaultFraming ?? 'content-length';
+
+    const writeErrorResponse = (err: McpRpcError, framing: StdioFramingMode) => {
+      chain = chain.then(() => {
+        output.write(
+          formatStdioMessage(createErrorResponse(null, err.code, err.message, err.data), framing),
+        );
+      });
+    };
 
     const enqueueFrame = (frame: DecodedStdioFrame) => {
+      lastFraming = options.framing ?? this.defaultFraming ?? frame.mode;
       chain = chain.then(async () => {
-        const response = await this.handleRawMessage(frame.raw);
+        const response = await this.handleRawMessage(frame.raw, { clientId });
         if (!response) return;
         const framing = options.framing ?? this.defaultFraming ?? frame.mode;
         output.write(formatStdioMessage(response, framing));
@@ -412,16 +583,38 @@ export class CouncilMcpServer {
     };
 
     const onData = (chunk: Buffer | string) => {
-      const frames = decoder.push(chunk);
-      for (const frame of frames) {
-        enqueueFrame(frame);
+      try {
+        const frames = decoder.push(chunk);
+        for (const frame of frames) {
+          enqueueFrame(frame);
+        }
+      } catch (err) {
+        const rpcErr =
+          err instanceof McpRpcError
+            ? err
+            : new McpRpcError(
+                JsonRpcErrorCode.INVALID_REQUEST,
+                err instanceof Error ? err.message : String(err),
+              );
+        writeErrorResponse(rpcErr, options.framing ?? this.defaultFraming ?? lastFraming);
       }
     };
 
     const onEnd = () => {
-      const remaining = decoder.flushRemaining();
-      for (const frame of remaining) {
-        enqueueFrame(frame);
+      try {
+        const remaining = decoder.flushRemaining();
+        for (const frame of remaining) {
+          enqueueFrame(frame);
+        }
+      } catch (err) {
+        const rpcErr =
+          err instanceof McpRpcError
+            ? err
+            : new McpRpcError(
+                JsonRpcErrorCode.INVALID_REQUEST,
+                err instanceof Error ? err.message : String(err),
+              );
+        writeErrorResponse(rpcErr, options.framing ?? this.defaultFraming ?? lastFraming);
       }
     };
 
@@ -440,7 +633,11 @@ export class CouncilMcpServer {
     }
   }
 
-  private async dispatchRequest(method: string, params: Record<string, unknown>): Promise<unknown> {
+  private async dispatchRequest(
+    method: string,
+    params: Record<string, unknown>,
+    context: McpRequestContext = {},
+  ): Promise<unknown> {
     switch (method) {
       case 'initialize':
         return this.handleInitialize(params as McpInitializeParams);
@@ -449,7 +646,7 @@ export class CouncilMcpServer {
       case 'tools/list':
         return { tools: this.listTools() };
       case 'tools/call':
-        return this.handleToolsCall(params);
+        return this.handleToolsCall(params, context);
       case 'resources/list':
         return { resources: this.listResources() };
       case 'resources/read':
@@ -488,7 +685,10 @@ export class CouncilMcpServer {
     };
   }
 
-  private async handleToolsCall(params: Record<string, unknown>): Promise<McpToolCallResult> {
+  private async handleToolsCall(
+    params: Record<string, unknown>,
+    context: McpRequestContext = {},
+  ): Promise<McpToolCallResult> {
     const name = params.name;
     if (typeof name !== 'string' || name.trim().length === 0) {
       throw new McpRpcError(
@@ -513,6 +713,23 @@ export class CouncilMcpServer {
       );
     }
 
+    const clientId = context.clientId ?? this.defaultClientId;
+    let lease: { release: () => void } | null = null;
+    if (this.rateLimiter) {
+      try {
+        lease = this.rateLimiter.acquire(clientId, name);
+      } catch (err) {
+        if (err instanceof McpRateLimitError) {
+          throw new McpRpcError(JsonRpcErrorCode.RATE_LIMITED, err.message, {
+            code: err.code,
+            retryAfterMs: err.retryAfterMs,
+            scope: err.scope,
+          });
+        }
+        throw err;
+      }
+    }
+
     const args = (rawArgs as Record<string, unknown> | undefined) ?? {};
     try {
       return await handler.execute(args);
@@ -520,11 +737,29 @@ export class CouncilMcpServer {
       if (err instanceof McpRpcError) {
         throw err;
       }
+      if (err instanceof PiiBlockedError) {
+        const payload: Record<string, unknown> = {
+          error: err.message,
+          code: err.code,
+          statusCode: err.statusCode,
+          fixHint: err.fixHint,
+          findingCount: err.findingCount,
+          categories: err.categories,
+          previewRedacted: err.previewRedacted,
+        };
+        return {
+          isError: true,
+          content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+          structuredContent: payload,
+        };
+      }
       const message = err instanceof Error ? err.message : String(err);
       return {
         isError: true,
         content: [{ type: 'text', text: message }],
       };
+    } finally {
+      lease?.release();
     }
   }
 

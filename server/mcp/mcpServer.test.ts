@@ -406,11 +406,15 @@ describe('Council MCP JSON-RPC 2.0 Server', () => {
         const listedTools = (toolsListResp.result as { tools: Array<{ name: string }> }).tools;
         const toolNames = listedTools.map((t) => t.name).sort();
         assert.deepEqual(toolNames, [
+          'council_ask_library',
           'council_get_document',
           'council_get_matrix',
+          'council_get_report',
           'council_list_annotations',
           'council_run_forensics',
+          'council_run_research',
           'council_search_library',
+          'council_verify_claim',
           'council_verify_claims',
         ]);
 

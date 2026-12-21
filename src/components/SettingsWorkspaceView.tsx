@@ -26,6 +26,9 @@ const DiagnosticsPanel = lazy(() =>
 const PrivacyPanel = lazy(() =>
   import('./settings/PrivacyPanel').then((m) => ({ default: m.PrivacyPanel })),
 );
+const PluginsAndMcpPanel = lazy(() =>
+  import('./settings/PluginsAndMcpPanel').then((m) => ({ default: m.PluginsAndMcpPanel })),
+);
 
 export interface SettingsWorkspaceViewProps {
   section: SettingsSectionId;
@@ -384,6 +387,10 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                 <SkillCard key={skill.id} skill={skill} onUse={onUseSkill} onEdit={handleEditSkill} onDelete={onDeleteCustomSkill} />
               ))}
             </div>
+
+            <Suspense fallback={<div className="p-6 text-center text-[13px] text-ink-muted">Loading Plugins &amp; MCP…</div>}>
+              <PluginsAndMcpPanel onUseSkill={onUseSkill} />
+            </Suspense>
           </div>
         ) : section === 'usage' ? (
           <div className="space-y-6">

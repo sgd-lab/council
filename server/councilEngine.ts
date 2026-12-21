@@ -2062,6 +2062,7 @@ export function startChatResearchCouncil(params: {
   chatMode?: ChatRoutingMode;
   subAgentCount?: number;
   pinnedModel?: string;
+  budgetCapUsd?: number;
   depsOverride?: ReportUpdateDeps;
 }): CouncilSession {
   const prompt = params.prompt.trim();
@@ -2091,6 +2092,12 @@ export function startChatResearchCouncil(params: {
   });
   session.researchMode = selectedMode;
   if (params.modelPolicy) session.modelPolicy = params.modelPolicy;
+  if (typeof params.budgetCapUsd === 'number' && Number.isFinite(params.budgetCapUsd) && params.budgetCapUsd > 0) {
+    const summary = setSessionBudgetCap(session.id, params.budgetCapUsd);
+    session.budgetCapUsd = summary.budgetCapUsd;
+    session.usageSummary = summary;
+    setCouncilBudgetCapInDb(session.id, summary.budgetCapUsd ?? null);
+  }
 
   const [userMsg, assistantMsg] = createChatTurnMessages(
     prompt,

@@ -14,6 +14,8 @@ import {
 import { getGeminiClient, isProviderConfigured } from './researchMesh';
 import { embedTexts, extractGeminiUsage, isLlmProviderConfigured } from './llmProviderClient';
 import { executeManagedGeminiCall, parseJsonObjectSafely } from './engine/modelGateway';
+import { isAirGapEnabled } from './airGapGuard';
+import { applyPreEgressPiiGuard, PiiBlockedError } from './engine/piiScanner';
 import { recordSessionLlmUsage } from './costLedger';
 import { TwoTierCache } from './engine/unifiedCache';
 import {
@@ -971,6 +973,7 @@ export async function askLibraryQuestion(params: {
   councilId?: string;
   topK?: number;
   maxTokenBudget?: number;
+  extractiveOnly?: boolean;
 }): Promise<LibraryAskMessage> {
   const startedAt = Date.now();
   const question = params.question.trim();
@@ -1041,21 +1044,35 @@ export async function askLibraryQuestion(params: {
     };
   };
 
-  if (!isProviderConfigured('google_search')) {
+  if (params.extractiveOnly || isAirGapEnabled()) {
+    buildExtractiveFallback(
+      isAirGapEnabled()
+        ? 'air-gap mode active — local offline SQLite FTS5 extractive synthesis'
+        : 'extractive mode requested — local offline SQLite FTS5 synthesis',
+    );
+  } else if (!isProviderConfigured('google_search')) {
     buildExtractiveFallback('offline SQLite FTS5 hybrid mode — configure an LLM API key for neural synthesis');
   } else {
     const ai = getGeminiClient();
+    const rawPromptText = [
+      `You are a deep-research RAG synthesis analyst. Answer the researcher's question strictly using the retrieved document passages below.`,
+      `Rules:`,
+      `- Cite EVERY factual claim, metric, date, or comparison inline using its exact bracketed key like [C1], [C2], or [C1][C3].`,
+      `- Never invent statistics or facts not present in the retrieved passages. If part of the question is not answered by the indexed documents, state that explicitly.`,
+      `- Use concise, structured Markdown (short paragraphs, bold lead-ins, or a compact Markdown table when comparing figures).`,
+      `- Return strictly valid JSON matching the schema.`,
+      `\nRESEARCHER QUESTION:\n${question}`,
+      `\nRETRIEVED LIBRARY PASSAGES:\n${contextBlocks.join('\n\n---\n\n')}`,
+    ].join('\n');
+    const piiOutcome = applyPreEgressPiiGuard({
+      provider: 'gemini',
+      model: OCR_MODEL,
+      systemInstruction: '',
+      contents: rawPromptText,
+      councilId: params.councilId,
+    });
+    const promptText = piiOutcome.contents || rawPromptText;
     try {
-      const promptText = [
-        `You are a deep-research RAG synthesis analyst. Answer the researcher's question strictly using the retrieved document passages below.`,
-        `Rules:`,
-        `- Cite EVERY factual claim, metric, date, or comparison inline using its exact bracketed key like [C1], [C2], or [C1][C3].`,
-        `- Never invent statistics or facts not present in the retrieved passages. If part of the question is not answered by the indexed documents, state that explicitly.`,
-        `- Use concise, structured Markdown (short paragraphs, bold lead-ins, or a compact Markdown table when comparing figures).`,
-        `- Return strictly valid JSON matching the schema.`,
-        `\nRESEARCHER QUESTION:\n${question}`,
-        `\nRETRIEVED LIBRARY PASSAGES:\n${contextBlocks.join('\n\n---\n\n')}`,
-      ].join('\n');
       const result = await generateContentWithFallback(
         ai,
         {
@@ -1098,6 +1115,9 @@ export async function askLibraryQuestion(params: {
       modelUsed = result.modelUsed;
       parsed = parseJsonObjectSafely<typeof parsed>(result.response.text ?? '') ?? {};
     } catch (err) {
+      if (err instanceof PiiBlockedError) {
+        throw err;
+      }
       if (!isQuotaOrTransientError(err)) {
         buildExtractiveFallback(err instanceof Error ? err.message : 'LLM synthesis fallback');
       } else {

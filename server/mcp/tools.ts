@@ -1,4 +1,16 @@
-import type { EvidenceRecord, ExtractionMatrixRow } from '../../src/council/types';
+import type {
+  CouncilSession,
+  EvidenceRecord,
+  ExtractionMatrixRow,
+  ProviderRoutingMode,
+  ResearchMode,
+  ThinkingLevelOption,
+} from '../../src/council/types';
+import { isAirGapEnabled } from '../airGapGuard';
+import { getAppSetting, loadCouncilSessionFromDb } from '../chatsDb';
+import { getActiveRunsSnapshot, startChatResearchCouncil, updateCouncilBudgetCap } from '../councilEngine';
+import { callGeminiWithThinkingFallback } from '../engine/modelGateway';
+import { PiiBlockedError } from '../engine/piiScanner';
 import { classifyEpistemicTier } from '../epistemicEngine';
 import {
   exportDocumentAnnotations,
@@ -12,6 +24,7 @@ import {
   deduplicatePrismaRecords,
   type PrismaStageDecisionRecord,
 } from '../prismaEngine';
+import { askLibraryQuestion, type LibraryAskMessage } from '../ragVault';
 import type { StructuredModelCaller } from '../scholarlyPipeline';
 import { runStatisticalForensics } from '../statisticalForensics';
 import {
@@ -29,9 +42,121 @@ import {
   type McpToolHandler,
 } from './protocol';
 
+export const DEFAULT_MCP_MAX_BUDGET_USD = 0.5;
+export const MCP_SETTING_KEYS = {
+  httpEnabled: 'mcp.httpEnabled',
+  allowResearch: 'mcp.allowResearch',
+  maxBudgetUsd: 'mcp.maxBudgetUsd',
+} as const;
+
+export interface CouncilMcpStartResearchParams {
+  prompt: string;
+  model?: string;
+  thinkingLevel?: ThinkingLevelOption;
+  providerMode?: ProviderRoutingMode;
+  researchMode?: ResearchMode;
+  scopedDocIds?: string[];
+  chatMode?: 'auto' | 'research' | 'chat';
+  budgetCapUsd: number;
+}
+
 export interface CouncilMcpToolContext {
   callModel?: StructuredModelCaller;
   defaultModel?: string;
+  allowResearch?: boolean;
+  maxBudgetUsd?: number;
+  askLibraryFn?: (params: {
+    question: string;
+    scopedDocIds?: string[];
+    councilId?: string;
+    topK?: number;
+    maxTokenBudget?: number;
+    extractiveOnly?: boolean;
+  }) => Promise<LibraryAskMessage>;
+  startResearchFn?: (params: CouncilMcpStartResearchParams) => {
+    session: CouncilSession;
+    runId: string | null;
+  };
+}
+
+function loadSessionAuthoritative(sessionId: string): CouncilSession | null {
+  try {
+    const fromDb = loadCouncilSessionFromDb(sessionId);
+    if (fromDb) return fromDb;
+  } catch {
+    // Fall through to legacy/workspace loader if chats.db isn't initialized for this workspace yet.
+  }
+  return loadCouncilSession(sessionId);
+}
+
+export function resolveMcpAllowResearch(context: CouncilMcpToolContext = {}): boolean {
+  if (typeof context.allowResearch === 'boolean') return context.allowResearch;
+  const envVal = (process.env.COUNCIL_MCP_ALLOW_RESEARCH ?? '').trim().toLowerCase();
+  if (envVal === '1' || envVal === 'true' || envVal === 'yes') return true;
+  if (envVal === '0' || envVal === 'false' || envVal === 'no') return false;
+  try {
+    return getAppSetting<boolean>(MCP_SETTING_KEYS.allowResearch) === true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveMcpMaxBudgetUsd(context: CouncilMcpToolContext = {}): number {
+  if (
+    typeof context.maxBudgetUsd === 'number' &&
+    Number.isFinite(context.maxBudgetUsd) &&
+    context.maxBudgetUsd > 0
+  ) {
+    return context.maxBudgetUsd;
+  }
+  const envRaw = process.env.COUNCIL_MCP_MAX_BUDGET_USD?.trim();
+  if (envRaw) {
+    const parsed = Number(envRaw);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  try {
+    const stored = getAppSetting<number>(MCP_SETTING_KEYS.maxBudgetUsd);
+    if (typeof stored === 'number' && Number.isFinite(stored) && stored > 0) {
+      return stored;
+    }
+  } catch {
+    // Ignore DB fallback errors.
+  }
+  return DEFAULT_MCP_MAX_BUDGET_USD;
+}
+
+export function createLiveStructuredModelCaller(options?: {
+  defaultModel?: string;
+}): StructuredModelCaller {
+  return async (params) => {
+    if (isAirGapEnabled()) {
+      const offlineFallback = createOfflineFallbackModelCaller(
+        params.model || options?.defaultModel || 'local-nli',
+      );
+      return offlineFallback(params);
+    }
+    const result = await callGeminiWithThinkingFallback({
+      model: params.model || options?.defaultModel || 'gemini-2.5-flash',
+      thinkingLevel: params.thinkingLevel,
+      maxOutputTokens: params.maxOutputTokens,
+      signal: params.signal,
+      systemInstruction: params.systemInstruction,
+      contents: params.contents,
+      responseMimeType: params.responseMimeType,
+      responseSchema: params.responseSchema,
+      cachedPrefix: params.cachedPrefix,
+      idempotencyKey: params.idempotencyKey,
+      stage: params.stage ?? 'mcp_verify',
+      isSubAgent: true,
+      agentName: 'council-mcp',
+    });
+    return {
+      text: result.text,
+      usedModel: result.usedModel,
+      durationMs: result.durationMs,
+      thinkingText: result.thinkingText,
+    };
+  };
 }
 
 function toJsonToolResult(payload: Record<string, unknown>, isError = false): McpToolCallResult {
@@ -402,7 +527,7 @@ export function createCouncilMcpTools(context: CouncilMcpToolContext = {}): McpT
       const sessionId = requireString(args, 'sessionId');
       const verifiedOnly = optionalBoolean(args, 'verifiedOnly') ?? false;
 
-      const session = loadCouncilSession(sessionId);
+      const session = loadSessionAuthoritative(sessionId);
       if (!session) {
         return toJsonToolResult({ error: `Council session not found: ${sessionId}`, sessionId }, true);
       }
@@ -542,7 +667,7 @@ export function createCouncilMcpTools(context: CouncilMcpToolContext = {}): McpT
 
       const evidenceById = new Map<string, EvidenceRecord>();
       if (sessionId) {
-        const session = loadCouncilSession(sessionId);
+        const session = loadSessionAuthoritative(sessionId);
         if (!session) {
           return toJsonToolResult(
             { error: `Council session not found: ${sessionId}`, sessionId },
@@ -632,7 +757,7 @@ export function createCouncilMcpTools(context: CouncilMcpToolContext = {}): McpT
       let matrix = undefined;
 
       if (sessionId) {
-        const session = loadCouncilSession(sessionId);
+        const session = loadSessionAuthoritative(sessionId);
         if (!session) {
           return toJsonToolResult(
             { error: `Council session not found: ${sessionId}`, sessionId },
@@ -659,12 +784,540 @@ export function createCouncilMcpTools(context: CouncilMcpToolContext = {}): McpT
     },
   };
 
+  const askLibraryTool: McpToolHandler = {
+    definition: {
+      name: 'council_ask_library',
+      description:
+        'Ask a grounded question over the local Council SQLite document library, returning an answer with citations and verbatim excerpts. Automatically switches to offline extractive synthesis when Air-Gap mode is active.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          question: { type: 'string', description: 'Research question to answer from indexed documents.' },
+          topK: { type: 'integer', minimum: 1, maximum: 30, description: 'Maximum candidate passages to retrieve.' },
+          councilId: { type: 'string', description: 'Optional council session scope.' },
+          scopedDocIds: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional explicit document IDs to restrict retrieval.',
+          },
+          maxTokenBudget: {
+            type: 'integer',
+            minimum: 500,
+            maximum: 24000,
+            description: 'Context packing token budget (default 4000).',
+          },
+        },
+        required: ['question'],
+        additionalProperties: false,
+      },
+    },
+    execute: async (args) => {
+      const question = requireString(args, 'question');
+      const topK = optionalNumber(args, 'topK');
+      const councilId = optionalString(args, 'councilId');
+      const scopedDocIds = optionalStringArray(args, 'scopedDocIds');
+      const maxTokenBudget = optionalNumber(args, 'maxTokenBudget');
+      const airGapActive = isAirGapEnabled();
+
+      const askFn = context.askLibraryFn ?? askLibraryQuestion;
+      const message = await askFn({
+        question,
+        topK: topK !== undefined ? Math.round(topK) : undefined,
+        councilId,
+        scopedDocIds,
+        maxTokenBudget: maxTokenBudget !== undefined ? Math.round(maxTokenBudget) : undefined,
+        extractiveOnly: airGapActive,
+      });
+
+      const excerpts = message.citations.map((c) => ({
+        citationKey: c.citationKey,
+        docId: c.docId,
+        docTitle: c.docTitle,
+        pageNumber: c.pageNumber,
+        sectionHeading: c.sectionHeading,
+        excerpt: c.quote,
+        hybridScore: c.hybridScore,
+      }));
+
+      return toJsonToolResult({
+        question: message.question,
+        answer: message.answer,
+        groundingSummary: message.groundingSummary,
+        model: message.model,
+        latencyMs: message.latencyMs,
+        airGapActive,
+        citations: message.citations,
+        excerpts,
+        retrievedHits: message.retrievedHits,
+        packingTelemetry: message.packingTelemetry ?? null,
+      });
+    },
+  };
+
+  const runResearchTool: McpToolHandler = {
+    definition: {
+      name: 'council_run_research',
+      description:
+        'Start a Council research run with a mandatory USD budget cap. Disabled by default (read-only MCP mode); requires --allow-research, COUNCIL_MCP_ALLOW_RESEARCH=1, or mcp.allowResearch=true.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: 'Research topic or question.' },
+          maxBudgetUsd: {
+            type: 'number',
+            exclusiveMinimum: 0,
+            description: 'Mandatory hard USD budget cap for this run (must not exceed configured MCP ceiling).',
+          },
+          model: { type: 'string', description: 'Optional preferred model identifier.' },
+          researchMode: {
+            type: 'string',
+            enum: ['fast', 'deep'],
+            description: 'Optional research depth mode (fast or deep).',
+          },
+          thinkingLevel: {
+            type: 'string',
+            enum: ['MINIMAL', 'LOW', 'MEDIUM', 'HIGH'],
+            description: 'Optional reasoning/thinking level.',
+          },
+          providerMode: {
+            type: 'string',
+            enum: ['auto', 'free_only', 'paid_allowed', 'local_only', 'search_mesh_only'],
+            description: 'Optional search/provider routing mode.',
+          },
+          scopedDocIds: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional document IDs to scope the run.',
+          },
+          chatMode: {
+            type: 'string',
+            enum: ['auto', 'research', 'chat'],
+            description: 'Optional chat routing override.',
+          },
+        },
+        required: ['prompt', 'maxBudgetUsd'],
+        additionalProperties: false,
+      },
+    },
+    execute: async (args) => {
+      if (!resolveMcpAllowResearch(context)) {
+        throw new McpRpcError(
+          JsonRpcErrorCode.FORBIDDEN,
+          'council_run_research is disabled in read-only MCP mode. Enable via --allow-research, COUNCIL_MCP_ALLOW_RESEARCH=1, or app_settings mcp.allowResearch=true.',
+          { code: 'ERR_MCP_RESEARCH_DISABLED' },
+        );
+      }
+
+      const prompt = requireString(args, 'prompt');
+      const maxBudgetUsd = optionalNumber(args, 'maxBudgetUsd');
+      if (maxBudgetUsd === undefined || maxBudgetUsd <= 0) {
+        throw new McpRpcError(
+          JsonRpcErrorCode.INVALID_PARAMS,
+          'Invalid params: "maxBudgetUsd" is required and must be a finite number greater than 0.',
+        );
+      }
+
+      const ceiling = resolveMcpMaxBudgetUsd(context);
+      if (maxBudgetUsd > ceiling) {
+        throw new McpRpcError(
+          JsonRpcErrorCode.INVALID_PARAMS,
+          `Invalid params: "maxBudgetUsd" (${maxBudgetUsd}) exceeds the configured MCP budget ceiling (${ceiling}). Raise COUNCIL_MCP_MAX_BUDGET_USD or lower maxBudgetUsd.`,
+          { code: 'ERR_MCP_BUDGET_CEILING_EXCEEDED', maxBudgetUsd, ceilingUsd: ceiling },
+        );
+      }
+
+      const model = optionalString(args, 'model');
+      const researchModeRaw = optionalString(args, 'researchMode');
+      if (researchModeRaw !== undefined && researchModeRaw !== 'fast' && researchModeRaw !== 'deep') {
+        throw new McpRpcError(
+          JsonRpcErrorCode.INVALID_PARAMS,
+          'Invalid params: "researchMode" must be "fast" or "deep"',
+        );
+      }
+      const thinkingRaw = optionalString(args, 'thinkingLevel');
+      const validThinking = new Set(['MINIMAL', 'LOW', 'MEDIUM', 'HIGH']);
+      if (thinkingRaw !== undefined && !validThinking.has(thinkingRaw)) {
+        throw new McpRpcError(
+          JsonRpcErrorCode.INVALID_PARAMS,
+          'Invalid params: "thinkingLevel" must be one of MINIMAL, LOW, MEDIUM, HIGH',
+        );
+      }
+      const providerModeRaw = optionalString(args, 'providerMode');
+      const validProviderModes = new Set([
+        'auto',
+        'free_only',
+        'paid_allowed',
+        'local_only',
+        'search_mesh_only',
+      ]);
+      if (providerModeRaw !== undefined && !validProviderModes.has(providerModeRaw)) {
+        throw new McpRpcError(
+          JsonRpcErrorCode.INVALID_PARAMS,
+          'Invalid params: unsupported "providerMode"',
+        );
+      }
+      const chatModeRaw = optionalString(args, 'chatMode');
+      if (
+        chatModeRaw !== undefined &&
+        chatModeRaw !== 'auto' &&
+        chatModeRaw !== 'research' &&
+        chatModeRaw !== 'chat'
+      ) {
+        throw new McpRpcError(
+          JsonRpcErrorCode.INVALID_PARAMS,
+          'Invalid params: "chatMode" must be "auto", "research", or "chat"',
+        );
+      }
+      const scopedDocIds = optionalStringArray(args, 'scopedDocIds');
+
+      const startParams: CouncilMcpStartResearchParams = {
+        prompt,
+        model,
+        researchMode: researchModeRaw as ResearchMode | undefined,
+        thinkingLevel: thinkingRaw as ThinkingLevelOption | undefined,
+        providerMode: providerModeRaw as ProviderRoutingMode | undefined,
+        scopedDocIds,
+        chatMode: chatModeRaw as 'auto' | 'research' | 'chat' | undefined,
+        budgetCapUsd: maxBudgetUsd,
+      };
+
+      const started = context.startResearchFn
+        ? context.startResearchFn(startParams)
+        : (() => {
+            const session = startChatResearchCouncil({
+              prompt: startParams.prompt,
+              model: startParams.model,
+              thinkingLevel: startParams.thinkingLevel,
+              providerMode: startParams.providerMode,
+              researchMode: startParams.researchMode,
+              scopedDocIds: startParams.scopedDocIds,
+              chatMode: startParams.chatMode,
+              budgetCapUsd: startParams.budgetCapUsd,
+            });
+            updateCouncilBudgetCap(session.id, startParams.budgetCapUsd);
+            const active = getActiveRunsSnapshot().find((entry) => entry.councilId === session.id);
+            return { session, runId: active?.runId ?? null };
+          })();
+
+      return toJsonToolResult({
+        sessionId: started.session.id,
+        runId: started.runId,
+        status: started.session.orchestrationStage,
+        title: started.session.title,
+        maxBudgetUsd,
+        researchMode: started.session.researchMode ?? 'deep',
+        model: started.session.defaultModel,
+      });
+    },
+  };
+
+  const getReportTool: McpToolHandler = {
+    definition: {
+      name: 'council_get_report',
+      description:
+        'Retrieve a Council research session report markdown, sections, citation audit status summary counts, truncation flag, and provenance metadata directly from chats.db.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sessionId: { type: 'string', description: 'Council session ID.' },
+          includeMarkdown: { type: 'boolean', description: 'Include full report markdown (default true).' },
+          includeSections: { type: 'boolean', description: 'Include structured sections (default true).' },
+          includeCitations: {
+            type: 'boolean',
+            description: 'Include full citation check entries (default false).',
+          },
+        },
+        required: ['sessionId'],
+        additionalProperties: false,
+      },
+    },
+    execute: async (args) => {
+      const sessionId = requireString(args, 'sessionId');
+      const includeMarkdown = optionalBoolean(args, 'includeMarkdown') ?? true;
+      const includeSections = optionalBoolean(args, 'includeSections') ?? true;
+      const includeCitations = optionalBoolean(args, 'includeCitations') ?? false;
+
+      const session = loadSessionAuthoritative(sessionId);
+      if (!session) {
+        return toJsonToolResult({ error: `Council session not found: ${sessionId}`, sessionId }, true);
+      }
+
+      const evidenceById = new Map<string, EvidenceRecord>();
+      let retractedEvidenceCount = 0;
+      for (const ev of session.evidence) {
+        evidenceById.set(ev.id.toLowerCase(), ev);
+        if (ev.isRetracted) retractedEvidenceCount += 1;
+      }
+
+      const citationCounts = {
+        total: session.citations.length,
+        supported: 0,
+        contradicted: 0,
+        unsupported: 0,
+        uncited: 0,
+        retracted: 0,
+        unaudited: 0,
+      };
+
+      for (const check of session.citations) {
+        const granular = (check as Partial<GranularCitationCheck>).granularVerdict;
+        const linkedEv = check.evidenceId
+          ? evidenceById.get(check.evidenceId.toLowerCase())
+          : undefined;
+        if (granular === 'retracted' || linkedEv?.isRetracted) {
+          citationCounts.retracted += 1;
+          continue;
+        }
+        if (granular === 'uncited_claim' || !check.evidenceId) {
+          citationCounts.uncited += 1;
+          continue;
+        }
+        if (granular === 'supported' || check.verdict === 'verified') {
+          citationCounts.supported += 1;
+        } else if (granular === 'contradicted' || check.verdict === 'contradicted') {
+          citationCounts.contradicted += 1;
+        } else if (
+          granular === 'unsupported' ||
+          granular === 'numeric_mismatch' ||
+          granular === 'scope_overclaim' ||
+          check.verdict === 'unsupported' ||
+          check.verdict === 'partially_supported'
+        ) {
+          citationCounts.unsupported += 1;
+        } else {
+          citationCounts.unaudited += 1;
+        }
+      }
+
+      return toJsonToolResult({
+        sessionId: session.id,
+        title: session.title,
+        status: session.status,
+        orchestrationStage: session.orchestrationStage,
+        truncated: Boolean(session.report?.truncated),
+        truncationWarning: session.report?.truncationWarning ?? null,
+        report: {
+          title: session.report?.title ?? session.title,
+          ...(includeMarkdown ? { markdown: session.report?.markdown ?? '' } : {}),
+          wordCount: session.report?.wordCount ?? 0,
+          revision: session.report?.revision ?? 0,
+          updatedAt: session.report?.updatedAt ?? session.updatedAt,
+          editedByUser: Boolean(session.report?.editedByUser),
+          truncated: Boolean(session.report?.truncated),
+          truncationWarning: session.report?.truncationWarning ?? null,
+        },
+        ...(includeSections ? { sections: session.sections } : {}),
+        citationSummary: {
+          ...citationCounts,
+          retractedEvidenceCount,
+          evidenceCount: session.evidence.length,
+        },
+        ...(includeCitations ? { citations: session.citations } : {}),
+        provenance: {
+          defaultModel: session.defaultModel,
+          defaultThinkingLevel: session.defaultThinkingLevel,
+          researchMode: session.researchMode ?? 'deep',
+          providerPolicy: session.providerPolicy,
+          createdAt: session.createdAt,
+          updatedAt: session.updatedAt,
+          boardSeq: session.boardSeq,
+          evidenceCount: session.evidence.length,
+          citationCount: session.citations.length,
+          budgetCapUsd: session.budgetCapUsd ?? null,
+          totalCostUsd: session.usageSummary?.totalCostUsd ?? null,
+        },
+      });
+    },
+  };
+
+  const verifyClaimTool: McpToolHandler = {
+    definition: {
+      name: 'council_verify_claim',
+      description:
+        'Verify a single factual claim against session evidence, inline evidence records, and the local SQLite library, returning verdict, confidence, supporting passages, contradicting passages, and evidence IDs.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          claim: { type: 'string', description: 'Single factual claim (optionally containing [ev-N] citations).' },
+          sessionId: {
+            type: 'string',
+            description: 'Optional Council session ID whose evidence corpus is loaded from chats.db.',
+          },
+          evidence: {
+            type: 'array',
+            description: 'Optional inline evidence records keyed by id (e.g. ev-1).',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                title: { type: 'string' },
+                authors: { type: 'array', items: { type: 'string' } },
+                year: { type: 'number' },
+                doi: { type: 'string' },
+                url: { type: 'string' },
+                snippet: { type: 'string' },
+                retracted: { type: 'boolean' },
+                retractionNote: { type: 'string' },
+                epistemicTier: { type: 'integer', minimum: 1, maximum: 4 },
+              },
+              required: ['id', 'title'],
+            },
+          },
+          blockTier4Sources: {
+            type: 'boolean',
+            description: 'Reject Tier-4 unverified/social sources deterministically (default false).',
+          },
+          enableLocalFastPath: {
+            type: 'boolean',
+            description: 'Enable deterministic local NLI fast-path before LLM escalation (default true).',
+          },
+          model: { type: 'string', description: 'Optional model identifier for escalation.' },
+        },
+        required: ['claim'],
+        additionalProperties: false,
+      },
+    },
+    execute: async (args) => {
+      const claim = requireString(args, 'claim');
+      const sessionId = optionalString(args, 'sessionId');
+      const blockTier4Sources = optionalBoolean(args, 'blockTier4Sources') ?? false;
+      const enableLocalFastPath = optionalBoolean(args, 'enableLocalFastPath') ?? true;
+      const model = optionalString(args, 'model') ?? context.defaultModel ?? 'local-nli';
+
+      const evidenceById = new Map<string, EvidenceRecord>();
+      if (sessionId) {
+        const session = loadSessionAuthoritative(sessionId);
+        if (!session) {
+          return toJsonToolResult(
+            { error: `Council session not found: ${sessionId}`, sessionId },
+            true,
+          );
+        }
+        for (const ev of session.evidence) {
+          evidenceById.set(ev.id.toLowerCase(), ev);
+        }
+      }
+
+      const inlineEvidence = normalizeInlineEvidence(args.evidence);
+      for (const ev of inlineEvidence) {
+        evidenceById.set(ev.id.toLowerCase(), ev);
+      }
+
+      let candidateMarkdown = claim;
+      let extracted = extractClaimsFromMarkdown(candidateMarkdown, { includeUncited: true });
+      const hasCited = extracted.some((c) => c.cited && c.evidenceId);
+      if (!hasCited && evidenceById.size > 0) {
+        const evTags = Array.from(evidenceById.values())
+          .slice(0, 6)
+          .map((ev) => `[${ev.id}]`)
+          .join(' ');
+        candidateMarkdown = `${claim.replace(/\s*$/, '')} ${evTags}`;
+        extracted = extractClaimsFromMarkdown(candidateMarkdown, { includeUncited: false });
+      }
+
+      const checkedAt = new Date().toISOString();
+      const callModel = context.callModel ?? createOfflineFallbackModelCaller(model);
+      const result = await runHybridClaimVerification({
+        claims: extracted,
+        evidenceById,
+        model,
+        callModel,
+        auditorName: 'council-mcp-verifier',
+        checkedAt,
+        blockTier4Sources,
+        classifyTier: (ev) => classifyEpistemicTier(ev).tier,
+        chunkLoader: createLibraryChunkLoader(),
+        enableLocalFastPath,
+      });
+
+      const supportingPassages: Array<{
+        evidenceId: string;
+        title: string;
+        excerpt: string;
+        verdict: string;
+        note: string;
+      }> = [];
+      const contradictingPassages: Array<{
+        evidenceId: string;
+        title: string;
+        excerpt: string;
+        verdict: string;
+        note: string;
+      }> = [];
+      const matchedEvidenceIds = new Set<string>();
+
+      for (const check of result.checks) {
+        if (check.evidenceId) matchedEvidenceIds.add(check.evidenceId);
+        const ev = check.evidenceId
+          ? evidenceById.get(check.evidenceId.toLowerCase())
+          : undefined;
+        const passage = {
+          evidenceId: check.evidenceId,
+          title: ev?.title ?? '',
+          excerpt: (ev?.fullTextExcerpt || ev?.rawSnippet || '').slice(0, 400),
+          verdict: check.granularVerdict,
+          note: check.auditorNote,
+        };
+        if (check.granularVerdict === 'supported') {
+          supportingPassages.push(passage);
+        } else if (
+          check.granularVerdict === 'contradicted' ||
+          check.granularVerdict === 'numeric_mismatch' ||
+          check.granularVerdict === 'scope_overclaim'
+        ) {
+          contradictingPassages.push(passage);
+        }
+      }
+
+      const severityOrder: Record<GranularVerdict, number> = {
+        retracted: 7,
+        contradicted: 6,
+        numeric_mismatch: 5,
+        scope_overclaim: 4,
+        unsupported: 3,
+        uncited_claim: 2,
+        unaudited: 1,
+        supported: 0,
+      };
+      const primaryCheck =
+        result.checks.length === 0
+          ? null
+          : result.checks.reduce((best, current) => {
+              if (current.granularVerdict === 'supported' && best.granularVerdict !== 'supported') {
+                return supportingPassages.length > 0 && contradictingPassages.length === 0
+                  ? current
+                  : best;
+              }
+              return severityOrder[current.granularVerdict] > severityOrder[best.granularVerdict]
+                ? current
+                : best;
+            });
+
+      return toJsonToolResult({
+        claim,
+        verdict: primaryCheck?.verdict ?? 'unaudited',
+        granularVerdict: primaryCheck?.granularVerdict ?? 'unaudited',
+        confidence: primaryCheck?.confidence ?? 0,
+        verificationPath: primaryCheck?.verificationPath ?? null,
+        supportingPassages,
+        contradictingPassages,
+        evidenceIds: Array.from(matchedEvidenceIds),
+        usedModel: result.usedModel,
+        checks: result.checks,
+      });
+    },
+  };
+
   return [
     searchLibraryTool,
+    askLibraryTool,
     getDocumentTool,
     listAnnotationsTool,
     getMatrixTool,
+    getReportTool,
+    verifyClaimTool,
     verifyClaimsTool,
     runForensicsTool,
+    runResearchTool,
   ];
 }

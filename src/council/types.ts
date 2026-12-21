@@ -2073,3 +2073,133 @@ export interface WipeProjectReport {
     workspaceDirExists: boolean;
   };
 }
+
+// ── WS6: Sandboxed Plugins & MCP Server ─────────────────────────────────────
+
+export type PluginAllowedToolName =
+  | 'search_library'
+  | 'recall'
+  | 'read_artifact'
+  | 'verify_claim'
+  | 'citation_graph'
+  | 'list_annotations'
+  | 'run_forensics'
+  | 'get_matrix'
+  | 'get_report';
+
+export type PluginAllowedPermissionName =
+  | 'library:read'
+  | 'session:read'
+  | 'artifacts:read'
+  | 'verification:run'
+  | 'citation_graph:read';
+
+export interface LoadedFolderPluginSummary {
+  id: string;
+  slug: string;
+  version: string;
+  title: string;
+  description: string;
+  category: 'verification' | 'synthesis' | 'review' | 'writing' | 'custom';
+  badge?: string;
+  promptTemplate: string;
+  promptSource: 'inline' | 'file';
+  promptFile?: string;
+  allowedTools: PluginAllowedToolName[];
+  permissions: PluginAllowedPermissionName[];
+  recommendedMode: 'fast' | 'deep' | 'balanced' | 'max_rigor';
+  inputSchema?: Record<string, unknown>;
+  enabled: boolean;
+  effectiveEnabled: boolean;
+  valid: true;
+  builtIn: false;
+  folderName: string;
+  manifestPath: string;
+}
+
+export interface PluginManifestErrorSummary {
+  folderName: string;
+  code: string;
+  message: string;
+  issues?: string[];
+}
+
+export interface PluginsSnapshotResponse {
+  globalEnabled: boolean;
+  pluginsDir: string;
+  builtInSkills: Array<{
+    id: string;
+    slug: string;
+    title: string;
+    description: string;
+    category: 'verification' | 'synthesis' | 'review' | 'writing' | 'custom';
+    promptTemplate: string;
+    builtIn: boolean;
+    recommendedMode?: ResearchMode;
+    badge?: string;
+  }>;
+  plugins: LoadedFolderPluginSummary[];
+  errors: PluginManifestErrorSummary[];
+  allowedTools: PluginAllowedToolName[];
+  allowedPermissions: PluginAllowedPermissionName[];
+  reloadedAt: string;
+}
+
+export interface CreatePluginPayload {
+  id?: string;
+  slug: string;
+  version?: string;
+  title: string;
+  description: string;
+  category?: 'verification' | 'synthesis' | 'review' | 'writing' | 'custom';
+  badge?: string;
+  promptTemplate: string;
+  savePromptAsFile?: boolean;
+  allowedTools: PluginAllowedToolName[];
+  recommendedMode?: 'fast' | 'deep' | 'balanced' | 'max_rigor';
+}
+
+export interface McpToolSummary {
+  name: string;
+  description: string;
+  requiredParams: string[];
+  isWrite: boolean;
+}
+
+export interface McpClientConfigSnippets {
+  claudeDesktop: string;
+  cursor: string;
+  antigravity: string;
+}
+
+export interface McpServerStatusResponse {
+  httpEnabled: boolean;
+  tokenConfigured: boolean;
+  tokenEnvVars: string[];
+  allowResearch: boolean;
+  maxBudgetUsd: number;
+  maxRpm: number;
+  maxConcurrency: number;
+  maxFrameBytes: number;
+  airGapActive: boolean;
+  endpointPath: string;
+  stdioCommand: string;
+  rateLimiterStats: {
+    maxRpm: number;
+    maxConcurrency: number;
+    windowMs: number;
+    activeCalls: number;
+    trackedClients: number;
+    totalAllowed: number;
+    totalRejected: number;
+    toolMaxRpm: Record<string, number>;
+  };
+  tools: McpToolSummary[];
+  resources: Array<{
+    uri: string;
+    name: string;
+    description?: string;
+    mimeType?: string;
+  }>;
+  clientConfigs: McpClientConfigSnippets;
+}

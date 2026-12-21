@@ -3,6 +3,7 @@ import { createCouncilMcpResources } from './resources';
 import { createCouncilMcpTools, type CouncilMcpToolContext } from './tools';
 
 export * from './protocol';
+export * from './rateLimit';
 export * from './tools';
 export * from './resources';
 export * from './stdioServer';

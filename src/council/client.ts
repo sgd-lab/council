@@ -9,6 +9,7 @@ import type {
   CostEstimateResult,
   CouncilSession,
   CouncilSummary,
+  CreatePluginPayload,
   CslStyleId,
   CustomPiiPattern,
   CustomStormPersona,
@@ -25,6 +26,8 @@ import type {
   LibraryPassage,
   LlmProviderId,
   LlmProviderStatus,
+  LoadedFolderPluginSummary,
+  McpServerStatusResponse,
   MemberRole,
   ModelCatalogEntry,
   ModelCatalogMeta,
@@ -32,6 +35,7 @@ import type {
   PiiAuditEventRecord,
   PiiMode,
   PiiScanResult,
+  PluginsSnapshotResponse,
   PrismaDecision,
   PrismaScreeningState,
   PrivacySettings,
@@ -1955,6 +1959,51 @@ export class CouncilClient {
       method: 'POST',
       body: JSON.stringify(body),
     });
+  }
+
+  // ── WS6: Sandboxed Plugins & MCP Server ───────────────────────────────────
+
+  getPlugins(): Promise<PluginsSnapshotResponse> {
+    return this.request('/api/plugins');
+  }
+
+  reloadPlugins(): Promise<PluginsSnapshotResponse> {
+    return this.request('/api/plugins/reload', { method: 'POST' });
+  }
+
+  setPluginsGlobalEnabled(globalEnabled: boolean): Promise<PluginsSnapshotResponse> {
+    return this.request('/api/plugins', {
+      method: 'PATCH',
+      body: JSON.stringify({ globalEnabled }),
+    });
+  }
+
+  togglePlugin(id: string, enabled: boolean): Promise<PluginsSnapshotResponse> {
+    return this.request(`/api/plugins/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    });
+  }
+
+  createPlugin(
+    body: CreatePluginPayload,
+  ): Promise<{ plugin: LoadedFolderPluginSummary; snapshot: PluginsSnapshotResponse }> {
+    return this.request('/api/plugins', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  deletePlugin(
+    id: string,
+  ): Promise<{ ok: boolean; deletedId: string; deletedSlug: string; snapshot: PluginsSnapshotResponse }> {
+    return this.request(`/api/plugins/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  getMcpStatus(): Promise<McpServerStatusResponse> {
+    return this.request('/api/mcp/status');
   }
 }
 
