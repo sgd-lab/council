@@ -2580,3 +2580,94 @@ export interface CouncilProtocolResponse {
   runs: ProtocolRunRecord[];
   discoveryRuns: ProtocolDiscoveryRunSummary[];
 }
+
+// ---------------------------------------------------------------------------
+// WS10: Collaboration, Report Comments/Suggestions, Diffs & Shareable HTML
+// ---------------------------------------------------------------------------
+
+export type ReportCommentKind = 'comment' | 'suggestion';
+export type ReportCommentStatus = 'open' | 'resolved' | 'accepted' | 'dismissed';
+
+export interface ReportCommentRecord {
+  id: string;
+  councilId: string;
+  parentId: string | null;
+  sectionId: string | null;
+  anchorText: string;
+  kind: ReportCommentKind;
+  body: string;
+  suggestedText: string | null;
+  authorName: string;
+  status: ReportCommentStatus;
+  resolvedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  replies?: ReportCommentRecord[];
+}
+
+export interface ReportCommentsCounts {
+  total: number;
+  open: number;
+  resolved: number;
+  accepted: number;
+  dismissed: number;
+}
+
+export interface ReportCommentsResponse {
+  councilId: string;
+  comments: ReportCommentRecord[];
+  threads: ReportCommentRecord[];
+  counts: ReportCommentsCounts;
+  localAuthorName: string;
+}
+
+export type DiffLineType = 'equal' | 'add' | 'remove';
+
+export interface DiffLineEntry {
+  type: DiffLineType;
+  text: string;
+  oldLineNo: number | null;
+  newLineNo: number | null;
+}
+
+export interface DiffHunk {
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  lines: DiffLineEntry[];
+}
+
+export interface SectionDiffSummary {
+  heading: string;
+  status: 'added' | 'removed' | 'modified' | 'unchanged';
+  addedLines: number;
+  removedLines: number;
+}
+
+export interface WordDiffSegment {
+  type: DiffLineType;
+  text: string;
+}
+
+export interface RevisionCompareMeta {
+  id: string;
+  revision: number;
+  label: string;
+  author: string;
+  wordCount: number;
+  summary?: string;
+  createdAt: string;
+}
+
+export interface RevisionCompareResult {
+  fromMeta: RevisionCompareMeta;
+  toMeta: RevisionCompareMeta;
+  addedLines: number;
+  removedLines: number;
+  unchangedLines: number;
+  hunks: DiffHunk[];
+  lines: DiffLineEntry[];
+  sectionChanges: SectionDiffSummary[];
+  algorithm: 'myers' | 'patience-myers' | 'chunked-fallback';
+}

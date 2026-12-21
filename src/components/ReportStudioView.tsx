@@ -14,6 +14,7 @@ import { stripManuscriptReferences } from '../council/referenceVisibility';
 import { councilClient } from '../council/client';
 import { ExtractionMatrixPanel } from './ExtractionMatrixPanel';
 import { RevisionHistoryDrawer } from './RevisionHistoryDrawer';
+import { ReportCommentsDrawer } from './studio/ReportCommentsDrawer';
 import type { ReportExcerptActionMode, ReportExcerptPayload } from './RichReportEditor';
 import { StormRoundtablePanel } from './StormRoundtablePanel';
 import {
@@ -118,7 +119,10 @@ export const ReportStudioView = memo(function ReportStudioView({
   const [showStyleSection, setShowStyleSection] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [exportIncludeReferences, setExportIncludeReferences] = useState(false);
+  const [exportIncludeComments, setExportIncludeComments] = useState(false);
   const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
+  const [showCommentsDrawer, setShowCommentsDrawer] = useState(false);
+  const [openCommentsCount, setOpenCommentsCount] = useState(0);
   const [cslStyle, setCslStyle] = useState<CslStyleId>('apa');
   const [nliAuditBusy, setNliAuditBusy] = useState(false);
   const [scholarlyToggleBusy, setScholarlyToggleBusy] = useState(false);
@@ -197,6 +201,7 @@ export const ReportStudioView = memo(function ReportStudioView({
     setProvenanceData(null);
     setProvenanceError(null);
     setShowHistoryDrawer(false);
+    setShowCommentsDrawer(false);
     setReadProgress(0);
     setActiveHeadingId(null);
   }, []);
@@ -302,6 +307,21 @@ export const ReportStudioView = memo(function ReportStudioView({
     } finally {
       setProvenanceLoading(false);
     }
+  }, [session.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    councilClient
+      .listReportComments(session.id, { status: 'open' })
+      .then((res) => {
+        if (!cancelled) setOpenCommentsCount(res.counts.open);
+      })
+      .catch(() => {
+        // non-fatal comment badge fetch
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [session.id]);
 
   useEffect(() => {
@@ -458,7 +478,13 @@ export const ReportStudioView = memo(function ReportStudioView({
       const baseUrl =
         kind === 'csv'
           ? councilClient.getExportUrl(session.id, 'csv')
-          : councilClient.getPublicationExportUrl(session.id, kind, cslStyle);
+          : kind === 'share-html'
+            ? councilClient.getShareHtmlUrl(session.id, cslStyle, {
+                includeReferences: exportIncludeReferences,
+                includeComments: exportIncludeComments,
+                includeProvenance: true,
+              })
+            : councilClient.getPublicationExportUrl(session.id, kind, cslStyle);
       const supportsRefToggle =
         kind === 'docx' ||
         kind === 'typst' ||
@@ -496,6 +522,22 @@ export const ReportStudioView = memo(function ReportStudioView({
       });
     });
   }, [ensureSavedBeforeAction, surfaceMode, setSurfaceMode]);
+
+  const handlePrintWithProvenance = useCallback(async () => {
+    setShowExportMenu(false);
+    try {
+      await ensureSavedBeforeAction();
+    } catch {
+      // still allow opening last saved copy for printing
+    }
+    const url = councilClient.getShareHtmlUrl(session.id, cslStyle, {
+      includeReferences: true,
+      includeComments: exportIncludeComments,
+      includeProvenance: true,
+      print: true,
+    });
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }, [ensureSavedBeforeAction, session.id, cslStyle, exportIncludeComments]);
 
   const handleToggleScholarlyMode = async () => {
     if (scholarlyToggleBusy) return;
@@ -761,14 +803,24 @@ export const ReportStudioView = memo(function ReportStudioView({
           onToggleHistoryDrawer={() => {
             setInspectedEvidenceId(null);
             setSelectedClaimId(null);
+            setShowCommentsDrawer(false);
             setShowHistoryDrawer((v) => !v);
           }}
+          showCommentsDrawer={showCommentsDrawer}
+          onToggleCommentsDrawer={() => {
+            setInspectedEvidenceId(null);
+            setSelectedClaimId(null);
+            setShowHistoryDrawer(false);
+            setShowCommentsDrawer((v) => !v);
+          }}
+          openCommentsCount={openCommentsCount}
           showReferences={showReferences}
           onToggleReferences={toggleReferences}
           referencesCount={referencesCount}
           reviewerMode={reviewerMode}
           onToggleReviewerMode={() => {
             setShowHistoryDrawer(false);
+            setShowCommentsDrawer(false);
             setInspectedEvidenceId(null);
             setReviewerMode((prev) => {
               const next = !prev;
@@ -779,6 +831,8 @@ export const ReportStudioView = memo(function ReportStudioView({
           disagreementCount={provenanceData?.summary.disagreementCount ?? 0}
           exportIncludeReferences={exportIncludeReferences}
           onToggleExportIncludeReferences={() => setExportIncludeReferences((v) => !v)}
+          exportIncludeComments={exportIncludeComments}
+          onToggleExportIncludeComments={() => setExportIncludeComments((v) => !v)}
           showExportMenu={showExportMenu}
           onToggleExportMenu={() => {
             setShowMoreMenu(false);
@@ -792,6 +846,7 @@ export const ReportStudioView = memo(function ReportStudioView({
           exportingFormat={exportingFormat}
           onExportFormat={(kind, filename) => void handleExportFormat(kind, filename)}
           onPrintPdf={() => void handlePrintPdf()}
+          onPrintWithProvenance={() => void handlePrintWithProvenance()}
           onOpenProtocol={onOpenProtocol}
           showMoreMenu={showMoreMenu}
           onToggleMoreMenu={() => {
@@ -969,6 +1024,23 @@ export const ReportStudioView = memo(function ReportStudioView({
                   handleRestoreSnapshot(nextSession, snap.markdown);
                   onSessionUpdated?.(nextSession);
                   showToast(`Restored "${snap.label}" (Rev ${snap.revision}).`, 3200);
+                }}
+              />
+            )}
+            {showCommentsDrawer && (
+              <ReportCommentsDrawer
+                councilId={session.id}
+                onClose={() => setShowCommentsDrawer(false)}
+                onCountsChange={(counts) => setOpenCommentsCount(counts.open)}
+                onSuggestionAccepted={(nextSession, snap) => {
+                  handleRestoreSnapshot(nextSession, nextSession.report.markdown);
+                  onSessionUpdated?.(nextSession);
+                  showToast(
+                    snap
+                      ? `Suggestion applied & snapshotted ("${snap.label}").`
+                      : `Suggestion applied (Rev ${nextSession.report.revision}).`,
+                    3200,
+                  );
                 }}
               />
             )}

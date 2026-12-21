@@ -8,6 +8,7 @@ import {
   History,
   Loader2,
   Maximize2,
+  MessageSquare,
   Minimize2,
   RotateCcw,
   Save,
@@ -43,6 +44,9 @@ interface StudioToolbarProps {
   onSave: () => void;
   showHistoryDrawer: boolean;
   onToggleHistoryDrawer: () => void;
+  showCommentsDrawer?: boolean;
+  onToggleCommentsDrawer?: () => void;
+  openCommentsCount?: number;
   showReferences: boolean;
   onToggleReferences: () => void;
   referencesCount: number;
@@ -51,6 +55,8 @@ interface StudioToolbarProps {
   disagreementCount?: number;
   exportIncludeReferences: boolean;
   onToggleExportIncludeReferences: () => void;
+  exportIncludeComments?: boolean;
+  onToggleExportIncludeComments?: () => void;
   showExportMenu: boolean;
   onToggleExportMenu: () => void;
   onCloseExportMenu: () => void;
@@ -61,6 +67,7 @@ interface StudioToolbarProps {
   exportingFormat: string | null;
   onExportFormat: (kind: ExportFormatKind, filename: string) => void;
   onPrintPdf?: () => void;
+  onPrintWithProvenance?: () => void;
   onOpenProtocol?: () => void;
   showMoreMenu: boolean;
   onToggleMoreMenu: () => void;
@@ -112,6 +119,9 @@ export function StudioToolbar({
   onSave,
   showHistoryDrawer,
   onToggleHistoryDrawer,
+  showCommentsDrawer = false,
+  onToggleCommentsDrawer,
+  openCommentsCount = 0,
   showReferences,
   onToggleReferences,
   referencesCount,
@@ -120,6 +130,8 @@ export function StudioToolbar({
   disagreementCount = 0,
   exportIncludeReferences,
   onToggleExportIncludeReferences,
+  exportIncludeComments = false,
+  onToggleExportIncludeComments,
   showExportMenu,
   onToggleExportMenu,
   onCloseExportMenu,
@@ -130,6 +142,7 @@ export function StudioToolbar({
   exportingFormat,
   onExportFormat,
   onPrintPdf,
+  onPrintWithProvenance,
   onOpenProtocol,
   showMoreMenu,
   onToggleMoreMenu,
@@ -328,6 +341,35 @@ export function StudioToolbar({
                 {showReferences ? `Hide Refs (${referencesCount})` : `Show Refs (${referencesCount})`}
               </span>
             </button>
+            {onToggleCommentsDrawer && (
+              <button
+                type="button"
+                onClick={onToggleCommentsDrawer}
+                aria-pressed={showCommentsDrawer}
+                aria-label="Review comments and suggestions"
+                data-testid="report-comments-btn"
+                title="Open review comments & suggestions"
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  showCommentsDrawer
+                    ? 'bg-ink text-paper border-ink'
+                    : 'bg-desk text-ink-secondary border-hairline hover:text-ink hover:bg-recessed'
+                }`}
+              >
+                <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Comments</span>
+                {openCommentsCount > 0 && (
+                  <span
+                    className={`font-mono text-[10px] tabular-nums px-1 rounded ${
+                      showCommentsDrawer
+                        ? 'bg-paper/20 text-paper'
+                        : 'bg-warn-tint text-signal-warn'
+                    }`}
+                  >
+                    {openCommentsCount}
+                  </span>
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={onToggleHistoryDrawer}
@@ -359,9 +401,13 @@ export function StudioToolbar({
           includeReferences={exportIncludeReferences}
           onToggleIncludeReferences={onToggleExportIncludeReferences}
           referencesCount={referencesCount}
+          includeCommentsInShare={exportIncludeComments}
+          onToggleIncludeCommentsInShare={onToggleExportIncludeComments}
+          openCommentsCount={openCommentsCount}
           exportingFormat={exportingFormat}
           onExportFormat={onExportFormat}
           onPrintPdf={onPrintPdf}
+          onPrintWithProvenance={onPrintWithProvenance}
           onOpenProtocol={onOpenProtocol}
         />
 

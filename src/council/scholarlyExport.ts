@@ -8,6 +8,8 @@ import type {
   ExtractionMatrixCell,
   ExtractionMatrixColumn,
   ExtractionMatrixRow,
+  ReportCommentRecord,
+  ReportProvenanceResponse,
   ResearchAuditManifest,
   ResearchProtocolManifestEntry,
 } from './types';
@@ -1040,6 +1042,670 @@ export function exportAuditProofBundleHtml(
   </div>
   <script type="application/json" id="council-audit-manifest">${manifestJsonSafe}</script>
   <script>(function(){var b=document.querySelectorAll('.filter-btn'),c=document.querySelectorAll('.claim-card');b.forEach(function(x){x.addEventListener('click',function(){b.forEach(function(y){y.classList.remove('active')});x.classList.add('active');var f=x.getAttribute('data-filter');c.forEach(function(k){k.style.display=f==='all'||k.getAttribute('data-verdict')===f?'':'none'})})})})();</script>
+</body>
+</html>
+`;
+}
+
+// ---------------------------------------------------------------------------
+// WS10: Self-Contained Read-Only Shareable HTML & Print-Ready PDF Provenance
+// ---------------------------------------------------------------------------
+
+export interface ShareableReportHtmlOptions extends ScholarlyExportOptions {
+  provenance?: ReportProvenanceResponse | null;
+  comments?: ReportCommentRecord[];
+  includeComments?: boolean;
+  includeProvenanceAppendix?: boolean;
+  protocolMarkdown?: string | null;
+  printMode?: boolean;
+}
+
+function sanitizeSafeUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^#[a-zA-Z0-9._:-]+$/.test(trimmed)) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function renderInlineSafeMarkdown(
+  rawLine: string,
+  verdictByEvId: Map<string, string>,
+): string {
+  const tokens: string[] = [];
+  const stash = (html: string): string => {
+    const key = `@@TOK${tokens.length}@@`;
+    tokens.push(html);
+    return key;
+  };
+
+  // First escape raw text completely so user/HTML payloads cannot inject tags or attrs.
+  let working = escapeHtml(rawLine);
+
+  // Inline code spans (already escaped).
+  working = working.replace(/`([^`]+)`/g, (_m, code: string) =>
+    stash(`<code>${code}</code>`),
+  );
+
+  // Safe links [label](url): reject javascript:, data:, vbscript:.
+  working = working.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label: string, rawUrlEscaped: string) => {
+    const unescaped = rawUrlEscaped
+      .replace(/&amp;/g, '&')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'");
+    const safeUrl = sanitizeSafeUrl(unescaped);
+    if (!safeUrl) return stash(label);
+    const external = safeUrl.startsWith('http://') || safeUrl.startsWith('https://');
+    return stash(
+      `<a href="${escapeHtml(safeUrl)}"${external ? ' target="_blank" rel="noopener noreferrer"' : ''}>${label}</a>`,
+    );
+  });
+
+  // Inline clickable [ev-N] citations linking straight to the Evidence Ledger.
+  working = working.replace(/\[((?:ev-\d+)(?:\s*,\s*ev-\d+)*)\]/g, (_m, group: string) => {
+    const pills = group
+      .split(/\s*,\s*/)
+      .map((rawId) => {
+        const id = rawId.trim();
+        const verdict = verdictByEvId.get(id) ?? 'unaudited';
+        return `<a class="cite-pill cite-${escapeHtml(verdict)}" href="#evidence-${escapeHtml(id)}" data-ev-ref="${escapeHtml(id)}" title="Jump to evidence ${escapeHtml(id)}">[${escapeHtml(id)}]</a>`;
+      })
+      .join(' ');
+    return stash(pills);
+  });
+
+  // Bold and italic formatting on escaped prose.
+  working = working
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+
+  return working.replace(/@@TOK(\d+)@@/g, (_m, idx: string) => tokens[Number(idx)] ?? '');
+}
+
+function splitMarkdownTableRow(rowLine: string): string[] {
+  const trimmed = rowLine.trim().replace(/^\|/, '').replace(/\|$/, '');
+  return trimmed.split('|').map((cell) => cell.trim());
+}
+
+/**
+ * Pure, strictly XSS-escaped Markdown → HTML renderer for offline read-only reports.
+ */
+export function renderMarkdownToSafeHtml(
+  markdown: string,
+  verdictByEvId: Map<string, string> = new Map(),
+): string {
+  const lines = markdown.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const out: string[] = [];
+  let figIndex = 0;
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+
+    // Fenced code blocks & Council visual blocks
+    if (trimmed.startsWith('```')) {
+      const lang = trimmed.slice(3).trim().toLowerCase();
+      const bodyLines: string[] = [];
+      i += 1;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        bodyLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      const body = bodyLines.join('\n');
+
+      if (lang === 'council-visual' || lang === 'council-figure') {
+        figIndex += 1;
+        const parsed = parseVisualFenceForExport(body, figIndex);
+        let tableHtml = '';
+        if (parsed.columns && parsed.rows && parsed.rows.length > 0) {
+          const ths = parsed.columns.map((c) => `<th>${escapeHtml(c)}</th>`).join('');
+          const trs = parsed.rows
+            .map((r) => `<tr>${r.map((cell) => `<td>${escapeHtml(String(cell))}</td>`).join('')}</tr>`)
+            .join('');
+          tableHtml = `<div class="table-wrap"><table class="data-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
+        } else if (parsed.nodeSummary?.length) {
+          tableHtml = `<ul class="fig-nodes">${parsed.nodeSummary.map((n) => `<li>${escapeHtml(n)}</li>`).join('')}</ul>`;
+        }
+        const srcLinks = parsed.sourceIds
+          .map((id) => `<a class="cite-pill" href="#evidence-${escapeHtml(id)}">[${escapeHtml(id)}]</a>`)
+          .join(' ');
+        out.push(
+          `<figure class="report-figure"><figcaption><strong>Figure ${figIndex}:</strong> ${escapeHtml(parsed.title)}${parsed.caption && parsed.caption !== parsed.title ? ` — ${escapeHtml(parsed.caption)}` : ''}${srcLinks ? ` ${srcLinks}` : ''}</figcaption>${tableHtml}</figure>`,
+        );
+      } else {
+        out.push(
+          `<pre class="code-block"><code>${escapeHtml(body)}</code></pre>`,
+        );
+      }
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
+      out.push('<hr />');
+      i += 1;
+      continue;
+    }
+
+    // Headings
+    const hm = trimmed.match(/^(#{1,6})\s+(.+)$/);
+    if (hm) {
+      const level = Math.min(4, hm[1].length + 0);
+      const slug = sanitizeAsciiSlug(hm[2]) || `sec-${i}`;
+      out.push(
+        `<h${level} id="sec-${escapeHtml(slug)}-${i}">${renderInlineSafeMarkdown(hm[2], verdictByEvId)}</h${level}>`,
+      );
+      i += 1;
+      continue;
+    }
+
+    // Blockquotes / callouts
+    if (trimmed.startsWith('>')) {
+      const bq = readBlockquote(lines, i);
+      i = bq.nextIndex;
+      const callout = bq.calloutLabel
+        ? `<div class="callout-label">${escapeHtml(bq.calloutLabel)}</div>`
+        : '';
+      out.push(
+        `<blockquote class="report-quote">${callout}<p>${renderInlineSafeMarkdown(bq.joined, verdictByEvId)}</p></blockquote>`,
+      );
+      continue;
+    }
+
+    // Pipe tables
+    if (
+      trimmed.includes('|') &&
+      i + 1 < lines.length &&
+      /^\|?[\s:|-]+\|[\s:|-]*$/.test(lines[i + 1].trim())
+    ) {
+      const headers = splitMarkdownTableRow(lines[i]);
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].trim().includes('|') && lines[i].trim().length > 0) {
+        rows.push(splitMarkdownTableRow(lines[i]));
+        i += 1;
+      }
+      const thead = `<thead><tr>${headers.map((h) => `<th>${renderInlineSafeMarkdown(h, verdictByEvId)}</th>`).join('')}</tr></thead>`;
+      const tbody = `<tbody>${rows.map((r) => `<tr>${headers.map((_h, idx) => `<td>${renderInlineSafeMarkdown(r[idx] ?? '', verdictByEvId)}</td>`).join('')}</tr>`).join('')}</tbody>`;
+      out.push(`<div class="table-wrap"><table class="data-table">${thead}${tbody}</table></div>`);
+      continue;
+    }
+
+    // Unordered list
+    if (/^[-*+]\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
+        items.push(`<li>${renderInlineSafeMarkdown(lines[i].trim().replace(/^[-*+]\s+/, ''), verdictByEvId)}</li>`);
+        i += 1;
+      }
+      out.push(`<ul>${items.join('')}</ul>`);
+      continue;
+    }
+
+    // Ordered list
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+        items.push(`<li>${renderInlineSafeMarkdown(lines[i].trim().replace(/^\d+\.\s+/, ''), verdictByEvId)}</li>`);
+        i += 1;
+      }
+      out.push(`<ol>${items.join('')}</ol>`);
+      continue;
+    }
+
+    // Paragraph (join consecutive plain text lines)
+    const para: string[] = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() !== '' &&
+      !/^(#{1,6}\s+|```|>|[-*+]\s+|\d+\.\s+|(?:---+|\*\*\*+|___+)$)/.test(lines[i].trim())
+    ) {
+      if (
+        lines[i].trim().includes('|') &&
+        i + 1 < lines.length &&
+        /^\|?[\s:|-]+\|[\s:|-]*$/.test(lines[i + 1].trim())
+      ) {
+        break;
+      }
+      para.push(lines[i].trim());
+      i += 1;
+    }
+    if (para.length > 0) {
+      out.push(`<p>${renderInlineSafeMarkdown(para.join(' '), verdictByEvId)}</p>`);
+    }
+  }
+
+  return out.join('\n');
+}
+
+function buildThreadedCommentsForHtml(comments: readonly ReportCommentRecord[]): ReportCommentRecord[] {
+  const byId = new Map<string, ReportCommentRecord>();
+  const ordered = [...comments].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  for (const c of ordered) byId.set(c.id, { ...c, replies: [] });
+  const roots: ReportCommentRecord[] = [];
+  for (const c of ordered) {
+    const node = byId.get(c.id)!;
+    if (c.parentId && byId.has(c.parentId)) byId.get(c.parentId)!.replies!.push(node);
+    else roots.push(node);
+  }
+  return roots.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+function renderCommentHtml(comment: ReportCommentRecord, depth = 0): string {
+  const kindLabel = comment.kind === 'suggestion' ? 'Suggestion' : 'Comment';
+  const anchorBlock = comment.anchorText
+    ? `<div class="comment-anchor"><strong>Anchor:</strong> <blockquote>${escapeHtml(comment.anchorText)}</blockquote></div>`
+    : '';
+  const diffBlock =
+    comment.kind === 'suggestion' && comment.suggestedText !== null
+      ? `<div class="comment-diff"><span class="diff-del">- ${escapeHtml(comment.anchorText || '(insertion)')}</span><span class="diff-add">+ ${escapeHtml(comment.suggestedText)}</span></div>`
+      : '';
+  const repliesHtml =
+    comment.replies && comment.replies.length > 0
+      ? `<div class="comment-replies">${comment.replies.map((r) => renderCommentHtml(r, depth + 1)).join('')}</div>`
+      : '';
+  return `<article class="comment-card${depth > 0 ? ' comment-reply' : ''}">
+    <div class="comment-head">
+      <span class="badge">${escapeHtml(kindLabel)}</span>
+      <span class="badge status-${escapeHtml(comment.status)}">${escapeHtml(comment.status)}</span>
+      <strong>${escapeHtml(comment.authorName)}</strong>
+      ${comment.sectionId ? `<span class="mono muted">§ ${escapeHtml(comment.sectionId)}</span>` : ''}
+      <span class="meta-right mono">${escapeHtml(comment.createdAt)}</span>
+    </div>
+    ${anchorBlock}
+    <p class="comment-body">${escapeHtml(comment.body)}</p>
+    ${diffBlock}
+    ${repliesHtml}
+  </article>`;
+}
+
+/**
+ * Produces a 100% self-contained, offline, read-only HTML publication containing:
+ * 1. Full rendered report with clickable [ev-N] citation links & inline popovers
+ * 2. Claim-Level Provenance & Trust Summary (WS9 buildSentenceProvenance)
+ * 3. Evidence Ledger & Source References with tiers, DOIs/URLs, quotes & SHA-256
+ * 4. Optional Review Comments & Suggestions Appendix
+ * 5. Research Protocol Appendix (WS11)
+ *
+ * Includes zero external CDN requests, strict CSP meta tag, complete XSS escaping,
+ * and calibrated @media print pagination for clean Save-as-PDF output.
+ */
+export function exportShareableReportHtml(
+  session: Pick<CouncilSession, 'id' | 'title' | 'report' | 'evidence' | 'citations' | 'defaultModel'>,
+  style: CslStyleId = 'apa',
+  options: ShareableReportHtmlOptions = {},
+): string {
+  const includeReferences = options.includeReferences ?? true;
+  const includeProvenance = options.includeProvenanceAppendix ?? true;
+  const includeComments = options.includeComments ?? false;
+  const printMode = options.printMode ?? false;
+
+  const manifest = buildAuditManifest(session, { protocol: options.protocol });
+  const bibliography = includeReferences ? formatBibliography(session.evidence, style) : [];
+  const bibByEvId = new Map(bibliography.map((b) => [b.evidenceId, b.formatted]));
+
+  const verdictByEvId = new Map<string, string>();
+  for (const c of session.citations ?? []) {
+    const existing = verdictByEvId.get(c.evidenceId);
+    if (!existing || c.verdict === 'contradicted' || c.verdict === 'unsupported') {
+      verdictByEvId.set(c.evidenceId, c.verdict);
+    }
+  }
+
+  const bodyMarkdown = includeReferences
+    ? stripManuscriptReferences(session.report?.markdown || '')
+    : session.report?.markdown || '';
+  const renderedReportHtml = renderMarkdownToSafeHtml(
+    bodyMarkdown || '_No report manuscript available yet._',
+    verdictByEvId,
+  );
+
+  // 2. Claim-level Provenance & Trust Summary
+  const prov = options.provenance ?? null;
+  const provenanceSectionHtml = includeProvenance
+    ? (() => {
+        const claims = prov?.sentences ?? [];
+        const avgConf =
+          claims.length > 0
+            ? Math.round(
+                (claims.reduce((acc, s) => acc + (Number.isFinite(s.confidence) ? s.confidence : 0), 0) /
+                  claims.length) *
+                  100,
+              )
+            : null;
+        const producingModels = prov?.summary.producingModels?.length
+          ? prov.summary.producingModels.join(', ')
+          : session.defaultModel || 'unspecified';
+        const auditorModels = prov?.summary.auditorModels?.length
+          ? prov.summary.auditorModels.join(', ')
+          : 'none recorded';
+
+        const cardsHtml =
+          prov && prov.sentences.length > 0
+            ? prov.sentences
+                .map((s, idx) => {
+                  const confPct = Math.round(Math.max(0, Math.min(1, s.confidence)) * 100);
+                  const cites = s.evidenceIds
+                    .map(
+                      (id) =>
+                        `<a class="cite-pill cite-${escapeHtml(s.legacyVerdict)}" href="#evidence-${escapeHtml(id)}">[${escapeHtml(id)}]</a>`,
+                    )
+                    .join(' ');
+                  const conflictHtml =
+                    s.hasDisagreement || s.contradictingEvidence.length > 0
+                      ? `<div class="conflict-box"><strong>Conflict Disclosure:</strong> ${escapeHtml(s.disagreementSummary || 'Conflicting evidence detected for this claim.')}${
+                          s.contradictingEvidence.length > 0
+                            ? `<ul>${s.contradictingEvidence
+                                .map(
+                                  (ce) =>
+                                    `<li><a href="#evidence-${escapeHtml(ce.evidenceId)}">[${escapeHtml(ce.evidenceId)}]</a> ${escapeHtml(ce.sourceTitle)}: “${escapeHtml(ce.excerpt)}”</li>`,
+                                )
+                                .join('')}</ul>`
+                            : ''
+                        }</div>`
+                      : '';
+                  const reviewPill = s.review
+                    ? `<span class="badge review-${escapeHtml(s.review.decision)}">Review: ${escapeHtml(s.review.decision)}${s.reviewStale ? ' (stale)' : ''}</span>`
+                    : '';
+                  return `<article class="claim-card">
+                    <div class="claim-head">
+                      <span class="badge verdict-${escapeHtml(s.legacyVerdict)}">${escapeHtml(s.auditVerdict.replace(/_/g, ' '))}</span>
+                      <span class="badge mono">${confPct}% conf</span>
+                      ${reviewPill}
+                      <span class="meta-right mono">#${idx + 1} · ${escapeHtml(s.sectionTitle || s.sectionSlug)}</span>
+                    </div>
+                    <p class="claim-text">${escapeHtml(s.sentenceText)} ${cites}</p>
+                    <div class="prov-meta mono">Producer: ${escapeHtml(s.producingModel)} · Auditor: ${escapeHtml(s.auditorModel)}${s.checkedAt ? ` · Checked: ${escapeHtml(s.checkedAt)}` : ''}</div>
+                    ${s.rationale ? `<div class="prov-note">${escapeHtml(s.rationale)}</div>` : ''}
+                    ${conflictHtml}
+                  </article>`;
+                })
+                .join('\n')
+            : manifest.claims
+                .map(
+                  (c, idx) => `<article class="claim-card">
+                    <div class="claim-head">
+                      <span class="badge verdict-${escapeHtml(c.verdict)}">${escapeHtml(VERDICT_LABELS[c.verdict] || 'Unaudited')}</span>
+                      <a class="cite-pill" href="#evidence-${escapeHtml(c.evidenceId)}">[${escapeHtml(c.evidenceId)}]</a>
+                      <span class="meta-right mono">#${idx + 1} · ${escapeHtml(c.sectionSlug)}</span>
+                    </div>
+                    <p class="claim-text">${escapeHtml(c.claimText)}</p>
+                    <div class="prov-meta mono">Auditor: ${escapeHtml(c.auditor)} · Checked: ${escapeHtml(c.checkedAt)}</div>
+                  </article>`,
+                )
+                .join('\n');
+
+        const summaryStats: Array<[string | number, string]> = prov
+          ? [
+              [prov.summary.factualSentences, 'Factual Claims'],
+              [prov.summary.supportedCount, 'Supported'],
+              [prov.summary.flaggedCount, 'Flagged'],
+              [prov.summary.unauditedCount, 'Unaudited'],
+              [prov.summary.disagreementCount, 'Conflicts'],
+              [avgConf !== null ? `${avgConf}%` : '—', 'Avg Confidence'],
+              [prov.summary.approvedCount, 'Reviewer Approved'],
+              [prov.summary.rejectedCount, 'Reviewer Rejected'],
+            ]
+          : [
+              [manifest.summary.totalClaims, 'Total Claims'],
+              [manifest.summary.verified, 'Verified'],
+              [manifest.summary.partiallySupported, 'Partial'],
+              [manifest.summary.contradicted, 'Contradicted'],
+              [manifest.summary.unsupported, 'Unsupported'],
+              [manifest.summary.unaudited, 'Unaudited'],
+            ];
+
+        return `<section id="appendix-provenance" class="appendix-section">
+          <h2>Claim-Level Provenance &amp; Trust Summary</h2>
+          <div class="scoreboard">${summaryStats.map(([v, label]) => `<div class="stat"><div class="stat-num mono">${escapeHtml(String(v))}</div><div class="stat-label">${escapeHtml(label)}</div></div>`).join('')}</div>
+          <p class="muted mono" style="font-size:11.5px;margin:0 0 14px">Producing models: ${escapeHtml(producingModels)} · Auditor models: ${escapeHtml(auditorModels)}</p>
+          <div class="claims-stack">${cardsHtml || '<p class="muted">No claim-level provenance records captured.</p>'}</div>
+        </section>`;
+      })()
+    : '';
+
+  // 3. Evidence Ledger & Source References
+  const evidenceItemsHtml = manifest.sources
+    .map((src) => {
+      const evRecord = session.evidence.find((e) => e.id === src.evidenceId);
+      const rawHref = src.doi
+        ? `https://doi.org/${encodeURIComponent(src.doi)}`
+        : src.url || '';
+      const safeHref = sanitizeSafeUrl(rawHref);
+      const bibFormatted = bibByEvId.get(src.evidenceId);
+      const authorsText = src.authors?.length ? src.authors.join(', ') : '';
+      const quote = evRecord?.rawSnippet || evRecord?.fullTextExcerpt || '';
+      return `<article class="evidence-card" id="evidence-${escapeHtml(src.evidenceId)}">
+        <div class="claim-head">
+          <span class="badge mono ev-anchor">[${escapeHtml(src.evidenceId)}]</span>
+          ${src.epistemicTier ? `<span class="badge tier">Tier ${src.epistemicTier}</span>` : ''}
+          ${src.isRetracted ? '<span class="badge verdict-contradicted">RETRACTED</span>' : ''}
+          ${src.publicationYear ? `<span class="badge mono">${src.publicationYear}</span>` : ''}
+          ${src.venue ? `<span class="muted" style="font-size:11.5px">${escapeHtml(src.venue)}</span>` : ''}
+        </div>
+        <div class="source-title">${safeHref ? `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(src.title)}</a>` : escapeHtml(src.title)}</div>
+        ${authorsText ? `<div class="muted" style="font-size:12px;margin-bottom:4px">${escapeHtml(authorsText)}</div>` : ''}
+        ${bibFormatted ? `<div class="bib-line">${escapeHtml(bibFormatted).replace(/\*([^*]+)\*/g, '<em>$1</em>')}</div>` : ''}
+        ${quote ? `<blockquote class="report-quote"><p>“${escapeHtml(truncateClean(quote, 600))}”</p></blockquote>` : ''}
+        <div class="hash-row mono">SHA-256: ${escapeHtml(src.contentSha256)}${src.doi ? ` · DOI: ${escapeHtml(src.doi)}` : ''}</div>
+      </article>`;
+    })
+    .join('\n');
+
+  const evidenceSectionHtml = `<section id="appendix-evidence" class="appendix-section">
+    <h2>Evidence Ledger &amp; Source References (${manifest.sources.length})</h2>
+    <div class="evidence-stack">${evidenceItemsHtml || '<p class="muted">No evidence records indexed.</p>'}</div>
+  </section>`;
+
+  // 4. Optional Review Comments Appendix
+  const commentsList = options.comments ?? [];
+  const commentsSectionHtml = includeComments
+    ? (() => {
+        const threaded = buildThreadedCommentsForHtml(commentsList);
+        const openCount = commentsList.filter((c) => c.status === 'open').length;
+        const resolvedCount = commentsList.filter((c) => c.status !== 'open').length;
+        return `<section id="appendix-comments" class="appendix-section">
+          <h2>Review Comments &amp; Suggestions Appendix (${commentsList.length})</h2>
+          <p class="muted mono" style="font-size:11.5px;margin:0 0 12px">${openCount} open · ${resolvedCount} resolved / accepted / dismissed</p>
+          <div class="comments-stack">${threaded.map((c) => renderCommentHtml(c, 0)).join('\n') || '<p class="muted">No review comments recorded for this report.</p>'}</div>
+        </section>`;
+      })()
+    : '';
+
+  // 5. Research Protocol Appendix (reusing WS11 resolveLatestProtocolSafe + formatProtocolSummaryMarkdown)
+  const protocolSectionHtml = (() => {
+    if (options.protocolMarkdown && options.protocolMarkdown.trim()) {
+      return `<section id="appendix-protocol" class="appendix-section">
+        <h2>Research Protocol &amp; Reproducibility Appendix</h2>
+        <div class="protocol-box">${renderMarkdownToSafeHtml(options.protocolMarkdown, verdictByEvId)}</div>
+      </section>`;
+    }
+    if (!manifest.protocol) return '';
+    const pr = manifest.protocol;
+    const spec = pr.spec;
+    return `<section id="appendix-protocol" class="appendix-section">
+      <h2>Research Protocol &amp; Reproducibility Appendix</h2>
+      <div class="protocol-box">
+        <div class="hash-row mono">Protocol: ${escapeHtml(pr.title)} (v${pr.version}) · ID: ${escapeHtml(pr.id)} · SHA-256: ${escapeHtml(pr.sha256)}</div>
+        <p><strong>Databases:</strong> ${escapeHtml(spec.databases.join(', ') || 'None recorded')} · <strong>Date window:</strong> ${escapeHtml(spec.dateWindow.fromDate || 'unbounded')} to ${escapeHtml(spec.dateWindow.toDate || 'present')}</p>
+        <p><strong>Search Strings:</strong> ${escapeHtml(spec.searchStrings.join(' | ') || 'None recorded')}</p>
+        <p><strong>Inclusion Criteria:</strong> ${escapeHtml(spec.inclusionCriteria.join('; ') || 'None recorded')}</p>
+        <p><strong>Exclusion Criteria:</strong> ${escapeHtml(spec.exclusionCriteria.join('; ') || 'None recorded')}</p>
+        <p class="muted">${escapeHtml(spec.honestyNote)}</p>
+      </div>
+    </section>`;
+  })();
+
+  const printBannerHtml = printMode
+    ? `<div class="print-banner print-hide">
+        <div>
+          <strong>Print / Save as PDF with Provenance</strong> — This self-contained edition includes calibrated pagination, inline citations, provenance audit, evidence ledger${includeComments ? ', review comments' : ''}, and research protocol.
+        </div>
+        <button type="button" class="print-btn" id="council-print-trigger">Print / Save PDF</button>
+      </div>`
+    : '';
+
+  const popoverDataMap: Record<string, { title: string; tier: string; verdict: string; snippet: string }> = {};
+  for (const src of manifest.sources) {
+    const evRecord = session.evidence.find((e) => e.id === src.evidenceId);
+    popoverDataMap[src.evidenceId] = {
+      title: src.title,
+      tier: src.epistemicTier ? `Tier ${src.epistemicTier}` : 'Unclassified',
+      verdict: verdictByEvId.get(src.evidenceId) ?? 'unaudited',
+      snippet: truncateClean(evRecord?.rawSnippet || '', 260),
+    };
+  }
+  const safeJson = (val: unknown) =>
+    JSON.stringify(val).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
+
+  const manifestJsonSafe = safeJson({
+    manifest,
+    includeProvenance,
+    includeComments,
+    commentCount: includeComments ? commentsList.length : 0,
+    readOnly: true,
+  });
+  const popoverJsonSafe = safeJson(popoverDataMap);
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none';" />
+  <title>${escapeHtml(manifest.title)} — Council Read-Only Report</title>
+  <style>
+    :root{--paper:#FAF9F6;--card:#FFFFFF;--ink:#14181F;--muted:#525D6B;--border:#DDD7CA;--accent:#164E63;--accent-bg:#EAF3F6;--ok:#166534;--ok-bg:#DCFCE7;--warn:#92400E;--warn-bg:#FEF3C7;--bad:#991B1B;--bad-bg:#FEE2E2;--recessed:#F2EFE8}
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--paper);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;line-height:1.6;font-size:15px}
+    .wrap{max-width:920px;margin:0 auto;padding:36px 24px 72px}
+    .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
+    .muted{color:var(--muted)}
+    .print-banner{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 16px;margin-bottom:20px;border:1px solid var(--accent);background:var(--accent-bg);border-radius:10px;font-size:13px}
+    .print-btn{border:1px solid var(--ink);background:var(--ink);color:var(--paper);padding:7px 14px;border-radius:8px;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap}
+    .doc-header{border-bottom:2px solid var(--ink);padding-bottom:18px;margin-bottom:24px}
+    .eyebrow{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--accent);font-weight:600}
+    h1,h2,h3,h4{font-family:Georgia,"Times New Roman",serif;line-height:1.25;color:var(--ink)}
+    h1{font-size:30px;margin:8px 0 10px}
+    h2{font-size:21px;margin:34px 0 12px;border-bottom:1px solid var(--border);padding-bottom:6px}
+    h3{font-size:17px;margin:22px 0 8px}
+    h4{font-size:15px;margin:16px 0 6px}
+    .submeta{font-size:11.5px;color:var(--muted);display:flex;flex-wrap:wrap;gap:12px}
+    .toc-nav{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 24px;padding:10px 12px;background:var(--recessed);border:1px solid var(--border);border-radius:10px;font-size:12px}
+    .toc-nav a{color:var(--accent);text-decoration:none;font-weight:500}
+    .toc-nav a:hover{text-decoration:underline}
+    .report-body p{margin:0 0 14px}
+    .report-body ul,.report-body ol{padding-left:22px;margin:0 0 14px}
+    .report-body li{margin-bottom:5px}
+    .report-body a{color:var(--accent)}
+    .report-body code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9em;background:var(--recessed);padding:1px 5px;border-radius:4px}
+    .code-block{background:var(--recessed);border:1px solid var(--border);border-radius:8px;padding:12px 14px;overflow-x:auto;font-size:12.5px}
+    .report-quote{margin:12px 0;padding:8px 14px;background:var(--recessed);border-left:3px solid var(--accent);border-radius:0 6px 6px 0}
+    .report-quote p{margin:0}
+    .callout-label{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--accent);margin-bottom:4px}
+    .table-wrap{overflow-x:auto;margin:14px 0}
+    .data-table{width:100%;border-collapse:collapse;font-size:13px;background:var(--card)}
+    .data-table th,.data-table td{border:1px solid var(--border);padding:7px 10px;text-align:left;vertical-align:top}
+    .data-table th{background:var(--recessed);font-weight:600}
+    .report-figure{margin:18px 0;padding:12px 14px;background:var(--card);border:1px solid var(--border);border-radius:10px}
+    .report-figure figcaption{font-size:12.5px;margin-bottom:8px;color:var(--muted)}
+    .cite-pill{display:inline-block;padding:0 5px;margin:0 1px;border-radius:4px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;text-decoration:none;background:var(--accent-bg);color:var(--accent);border:1px solid var(--border);font-weight:600;white-space:nowrap}
+    .cite-verified{background:var(--ok-bg);color:var(--ok)}
+    .cite-partially_supported{background:var(--warn-bg);color:var(--warn)}
+    .cite-contradicted,.cite-unsupported{background:var(--bad-bg);color:var(--bad)}
+    .scoreboard{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin:14px 0 18px}
+    .stat{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+    .stat-num{font-size:20px;font-weight:700}
+    .stat-label{font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+    .claim-card,.evidence-card,.comment-card,.protocol-box{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:13px 16px;margin-bottom:11px}
+    .claim-head,.comment-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:7px;font-size:12.5px}
+    .meta-right{margin-left:auto;font-size:11px;color:var(--muted)}
+    .badge{display:inline-block;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:600;background:var(--recessed);color:var(--ink)}
+    .verdict-verified,.review-approved,.status-accepted,.status-resolved{background:var(--ok-bg);color:var(--ok)}
+    .verdict-partially_supported,.review-needs_revision,.status-open{background:var(--warn-bg);color:var(--warn)}
+    .verdict-contradicted,.verdict-unsupported,.review-rejected,.status-dismissed{background:var(--bad-bg);color:var(--bad)}
+    .claim-text,.comment-body{margin:0 0 6px;font-size:14px}
+    .prov-meta,.hash-row{font-size:11px;color:var(--muted);word-break:break-all}
+    .prov-note{font-size:12.5px;color:var(--muted);margin-top:4px}
+    .conflict-box{margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid var(--bad);background:var(--bad-bg);font-size:12.5px}
+    .conflict-box ul{margin:6px 0 0;padding-left:18px}
+    .source-title{font-weight:600;margin-bottom:4px;font-size:14.5px}
+    .source-title a{color:var(--accent);text-decoration:none}
+    .bib-line{font-size:12.5px;color:var(--muted);margin-bottom:6px}
+    .comment-replies{margin-top:10px;padding-left:16px;border-left:2px solid var(--border)}
+    .comment-reply{background:var(--paper);margin-bottom:8px}
+    .comment-diff{margin-top:6px;display:flex;flex-direction:column;gap:2px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px}
+    .diff-del{background:var(--bad-bg);color:var(--bad);padding:2px 6px;border-radius:4px}
+    .diff-add{background:var(--ok-bg);color:var(--ok);padding:2px 6px;border-radius:4px}
+    .ev-popover{position:fixed;right:20px;bottom:20px;max-width:380px;background:var(--card);border:1px solid var(--ink);border-radius:10px;padding:12px 14px;box-shadow:0 8px 24px rgba(0,0,0,.14);font-size:12.5px;z-index:50;display:none}
+    .ev-popover.open{display:block}
+    .ev-popover-close{float:right;border:none;background:none;font-size:16px;cursor:pointer;color:var(--muted)}
+    .doc-footer{margin-top:42px;padding-top:14px;border-top:1px solid var(--border);font-size:11.5px;color:var(--muted)}
+    @page{margin:16mm 14mm}
+    @media print{
+      body{background:#FFFFFF;color:#000000;font-size:11pt;line-height:1.45;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+      .wrap{max-width:none;padding:0;margin:0}
+      .print-hide,.ev-popover{display:none !important}
+      .appendix-section{break-before:page}
+      h1,h2,h3,h4{break-after:avoid;page-break-after:avoid}
+      .claim-card,.evidence-card,.comment-card,.report-figure,.protocol-box,.data-table tr{break-inside:avoid;page-break-inside:avoid}
+      a{color:#164E63;text-decoration:none}
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    ${printBannerHtml}
+    <header class="doc-header">
+      <div class="eyebrow">Council Read-Only Research Report · Self-Contained Provenance Edition</div>
+      <h1>${escapeHtml(manifest.title)}</h1>
+      <div class="submeta mono">
+        <span>Council: ${escapeHtml(manifest.councilId)}</span>
+        <span>Rev: ${manifest.reportRevision}</span>
+        <span>Style: ${escapeHtml(style.toUpperCase())}</span>
+        <span>SHA-256: ${escapeHtml(manifest.reportSha256.slice(0, 16))}…</span>
+        <span>Generated: ${escapeHtml(manifest.generatedAt)}</span>
+      </div>
+    </header>
+    <nav class="toc-nav print-hide" aria-label="Document sections">
+      <a href="#report-main">Report</a>
+      ${includeProvenance ? '<a href="#appendix-provenance">Provenance &amp; Trust</a>' : ''}
+      <a href="#appendix-evidence">Evidence Ledger (${manifest.sources.length})</a>
+      ${includeComments ? `<a href="#appendix-comments">Review Comments (${commentsList.length})</a>` : ''}
+      ${options.protocolMarkdown || manifest.protocol ? '<a href="#appendix-protocol">Research Protocol</a>' : ''}
+    </nav>
+    <main id="report-main" class="report-body">
+      ${renderedReportHtml}
+    </main>
+    ${provenanceSectionHtml}
+    ${evidenceSectionHtml}
+    ${commentsSectionHtml}
+    ${protocolSectionHtml}
+    <footer class="doc-footer mono">
+      Read-only offline snapshot generated by Council · Report SHA-256: ${escapeHtml(manifest.reportSha256)} · Zero external scripts or network calls required.
+    </footer>
+  </div>
+  <div id="ev-popover" class="ev-popover print-hide" role="dialog" aria-label="Evidence quick preview">
+    <button type="button" class="ev-popover-close" id="ev-popover-close" aria-label="Close preview">×</button>
+    <div id="ev-popover-body"></div>
+  </div>
+  <script type="application/json" id="council-share-manifest">${manifestJsonSafe}</script>
+  <script type="application/json" id="council-ev-map">${popoverJsonSafe}</script>
+  <script>(function(){var btn=document.getElementById('council-print-trigger');if(btn){btn.addEventListener('click',function(){window.print();});}var mapEl=document.getElementById('council-ev-map');var pop=document.getElementById('ev-popover');var body=document.getElementById('ev-popover-body');var close=document.getElementById('ev-popover-close');var data={};try{data=JSON.parse(mapEl.textContent||'{}');}catch(e){}function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}if(close&&pop){close.addEventListener('click',function(){pop.classList.remove('open');});}document.querySelectorAll('[data-ev-ref]').forEach(function(a){a.addEventListener('click',function(){var id=a.getAttribute('data-ev-ref');var rec=data[id];if(!rec||!pop||!body)return;body.innerHTML='<div class="mono" style="font-size:11px;margin-bottom:4px"><strong>['+esc(id)+']</strong> · '+esc(rec.tier)+' · '+esc(rec.verdict)+'</div><div style="font-weight:600;margin-bottom:4px">'+esc(rec.title)+'</div>'+(rec.snippet?'<div style="color:#525D6B">'+esc(rec.snippet)+'</div>':'');pop.classList.add('open');});});})();</script>
 </body>
 </html>
 `;

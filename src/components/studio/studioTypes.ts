@@ -37,6 +37,7 @@ export type ExportFormatKind =
   | 'csl-json'
   | 'proof-html'
   | 'proof-json'
+  | 'share-html'
   | 'councilpack'
   | 'csv';
 

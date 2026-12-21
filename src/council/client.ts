@@ -54,11 +54,17 @@ import type {
   CouncilProtocolResponse,
   ProtocolRunDiff,
   ProtocolRunRecord,
+  ReportCommentKind,
+  ReportCommentRecord,
+  ReportCommentsCounts,
+  ReportCommentsResponse,
+  ReportCommentStatus,
   ResearchProtocolDateWindow,
   ResearchProtocolRecord,
   ResearchProtocolSettings,
   ReportProvenanceResponse,
   ReportRevisionSnapshot,
+  RevisionCompareResult,
   RerunnableStage,
   ResearchAlertHitRecord,
   ResearchAlertRecord,
@@ -1041,7 +1047,18 @@ export class CouncilClient {
 
   getPublicationExportUrl(
     councilId: string,
-    kind: 'docx' | 'typst' | 'tex' | 'md' | 'bib' | 'ris' | 'csl-json' | 'proof-html' | 'proof-json' | 'councilpack',
+    kind:
+      | 'docx'
+      | 'typst'
+      | 'tex'
+      | 'md'
+      | 'bib'
+      | 'ris'
+      | 'csl-json'
+      | 'proof-html'
+      | 'proof-json'
+      | 'share-html'
+      | 'councilpack',
     style: CslStyleId = 'apa',
   ): string {
     const id = encodeURIComponent(councilId);
@@ -1059,6 +1076,8 @@ export class CouncilClient {
         return `${this.base}/api/councils/${id}/export/proof-bundle?format=html&style=${s}`;
       case 'proof-json':
         return `${this.base}/api/councils/${id}/export/proof-bundle?format=json&style=${s}`;
+      case 'share-html':
+        return `${this.base}/api/councils/${id}/export/share-html?style=${s}`;
       case 'councilpack':
         return `${this.base}/api/councils/${id}/export/councilpack?download=1`;
       case 'tex':
@@ -1066,6 +1085,32 @@ export class CouncilClient {
       case 'bib':
         return `${this.base}/api/councils/${id}/export/formatted?format=${encodeURIComponent(kind)}&style=${s}`;
     }
+  }
+
+  getShareHtmlUrl(
+    councilId: string,
+    style: CslStyleId = 'apa',
+    opts?: {
+      includeReferences?: boolean;
+      includeComments?: boolean;
+      includeProvenance?: boolean;
+      print?: boolean;
+    },
+  ): string {
+    const params = new URLSearchParams({ style });
+    if (opts?.includeReferences !== undefined) {
+      params.set('includeReferences', opts.includeReferences ? '1' : '0');
+    }
+    if (opts?.includeComments !== undefined) {
+      params.set('includeComments', opts.includeComments ? '1' : '0');
+    }
+    if (opts?.includeProvenance !== undefined) {
+      params.set('includeProvenance', opts.includeProvenance ? '1' : '0');
+    }
+    if (opts?.print) {
+      params.set('print', '1');
+    }
+    return `${this.base}/api/councils/${encodeURIComponent(councilId)}/export/share-html?${params.toString()}`;
   }
 
   // ── Phase 2: Epistemic Rigor, Matrix/PRISMA, Closed-Loop STORM, Revisions & Copilot ──
@@ -2160,6 +2205,118 @@ export class CouncilClient {
     const qs = baselineRunId ? `?baselineRunId=${encodeURIComponent(baselineRunId)}` : '';
     return this.request(
       `/api/councils/${encodeURIComponent(councilId)}/protocol/runs/${encodeURIComponent(runId)}/diff${qs}`,
+    );
+  }
+
+  // ── WS10: Comments, Suggestions, Named Snapshots & Revision Compare ──
+
+  listReportComments(
+    councilId: string,
+    opts?: { status?: ReportCommentStatus | 'all'; sectionId?: string },
+  ): Promise<ReportCommentsResponse> {
+    const params = new URLSearchParams();
+    if (opts?.status) params.set('status', opts.status);
+    if (opts?.sectionId) params.set('sectionId', opts.sectionId);
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return this.request(`/api/councils/${encodeURIComponent(councilId)}/comments${qs}`);
+  }
+
+  createReportComment(
+    councilId: string,
+    body: {
+      parentId?: string | null;
+      sectionId?: string | null;
+      anchorText?: string;
+      kind?: ReportCommentKind;
+      body: string;
+      suggestedText?: string | null;
+      authorName?: string;
+      persistAuthorName?: boolean;
+    },
+  ): Promise<{
+    comment: ReportCommentRecord;
+    counts: ReportCommentsCounts;
+    localAuthorName: string;
+  }> {
+    return this.request(`/api/councils/${encodeURIComponent(councilId)}/comments`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  updateReportComment(
+    councilId: string,
+    commentId: string,
+    patch: {
+      body?: string;
+      suggestedText?: string | null;
+      anchorText?: string;
+      sectionId?: string | null;
+      status?: ReportCommentStatus;
+      action?: 'accept' | 'resolve' | 'reopen' | 'dismiss';
+      authorName?: string;
+    },
+  ): Promise<{
+    comment: ReportCommentRecord;
+    counts: ReportCommentsCounts;
+    applied: boolean;
+    session?: CouncilSession;
+    snapshot?: ReportRevisionSnapshot;
+  }> {
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/comments/${encodeURIComponent(commentId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+  }
+
+  deleteReportComment(
+    councilId: string,
+    commentId: string,
+  ): Promise<{ deleted: boolean; commentId: string; counts: ReportCommentsCounts }> {
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/comments/${encodeURIComponent(commentId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  createNamedRevisionSnapshot(
+    councilId: string,
+    body: { label: string; note?: string; author?: string; markdown?: string },
+  ): Promise<{ snapshot: ReportRevisionSnapshot }> {
+    return this.request(`/api/councils/${encodeURIComponent(councilId)}/revisions/snapshot`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  labelRevisionSnapshot(
+    councilId: string,
+    revisionOrId: string | number,
+    label: string,
+  ): Promise<{ snapshot: ReportRevisionSnapshot }> {
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/revisions/${encodeURIComponent(String(revisionOrId))}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ label }),
+      },
+    );
+  }
+
+  compareRevisions(
+    councilId: string,
+    fromRev: string | number,
+    toRev: string | number,
+  ): Promise<RevisionCompareResult> {
+    const params = new URLSearchParams({
+      from: String(fromRev),
+      to: String(toRev),
+    });
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/revisions/compare?${params.toString()}`,
     );
   }
 }

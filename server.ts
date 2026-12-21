@@ -129,6 +129,7 @@ import { createMcpRouter } from './server/routes/mcpRoutes';
 import { createPluginRouter } from './server/routes/pluginRoutes';
 import { createProvenanceRouter } from './server/routes/provenanceRoutes';
 import { createProtocolRouter } from './server/routes/protocolRoutes';
+import { createCollabRouter } from './server/routes/collabRoutes';
 import { applyPersistedPrivacyOnStartup } from './server/privacySettings';
 import { startResearchAlertsScheduler, stopResearchAlertsScheduler } from './server/researchAlerts';
 import { closeLibraryDb, migrateAllLegacyVaultsOnStartup } from './server/libraryDb';
@@ -1405,6 +1406,7 @@ async function startServer() {
   app.use(createPluginRouter());
   app.use(createProvenanceRouter());
   app.use(createProtocolRouter());
+  app.use(createCollabRouter());
 
   const vaultUpload = createDiskUploadMiddleware({
     maxFileBytes: MAX_VAULT_FILE_BYTES,

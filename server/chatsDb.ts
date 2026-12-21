@@ -28,6 +28,9 @@ import type {
   ProtocolRunSnapshot,
   ProtocolRunStatus,
   ProviderRoutingPolicy,
+  ReportCommentKind,
+  ReportCommentRecord,
+  ReportCommentStatus,
   ResearchProtocolRecord,
   ResearchProtocolSpec,
   SessionModelPolicy,
@@ -918,6 +921,42 @@ export const CHATS_DB_MIGRATIONS: readonly SchemaMigration[] = [
         DROP TABLE IF EXISTS protocol_runs;
         DROP INDEX IF EXISTS idx_research_protocols_council_version;
         DROP TABLE IF EXISTS research_protocols;
+      `);
+    },
+  },
+  {
+    version: 7,
+    name: 'report_comments_v7',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS report_comments (
+          id TEXT PRIMARY KEY,
+          council_id TEXT NOT NULL,
+          parent_id TEXT,
+          section_id TEXT,
+          anchor_text TEXT NOT NULL DEFAULT '',
+          kind TEXT NOT NULL CHECK(kind IN ('comment','suggestion')),
+          body TEXT NOT NULL,
+          suggested_text TEXT,
+          author_name TEXT NOT NULL DEFAULT 'Local Reviewer',
+          status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','resolved','accepted','dismissed')),
+          resolved_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY(council_id) REFERENCES chat_sessions(id) ON DELETE CASCADE,
+          FOREIGN KEY(parent_id) REFERENCES report_comments(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_report_comments_council_status_created
+          ON report_comments(council_id, status, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_report_comments_council_section
+          ON report_comments(council_id, section_id);
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_report_comments_council_section;
+        DROP INDEX IF EXISTS idx_report_comments_council_status_created;
+        DROP TABLE IF EXISTS report_comments;
       `);
     },
   },
@@ -3585,6 +3624,13 @@ export function deleteCouncilSessionFromDb(councilId: string): boolean {
     if (hasProtocolsTable?.name) {
       db.prepare('DELETE FROM research_protocols WHERE council_id = ?').run(councilId);
     }
+    // Belt-and-suspenders cleanup for report_comments (also covered by ON DELETE CASCADE).
+    const hasCommentsTable = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'report_comments'")
+      .get() as { name?: string } | undefined;
+    if (hasCommentsTable?.name) {
+      db.prepare('DELETE FROM report_comments WHERE council_id = ?').run(councilId);
+    }
     const res = db.prepare('DELETE FROM chat_sessions WHERE id = ?').run(councilId);
     return { deleted: Number(res.changes ?? 0) > 0, candidatePaths: paths };
   });
@@ -4631,4 +4677,269 @@ export function listProtocolRuns(councilId: string, protocolId?: string): Protoc
         )
         .all(cleanCouncil) as unknown as ProtocolRunRow[]);
   return rows.map(mapProtocolRunRow);
+}
+
+// ---------------------------------------------------------------------------
+// WS10: Report Comments & Suggestions (chats.db v7)
+// ---------------------------------------------------------------------------
+
+interface ReportCommentRow {
+  id: string;
+  council_id: string;
+  parent_id: string | null;
+  section_id: string | null;
+  anchor_text: string;
+  kind: ReportCommentKind;
+  body: string;
+  suggested_text: string | null;
+  author_name: string;
+  status: ReportCommentStatus;
+  resolved_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+const VALID_COMMENT_KINDS = new Set<ReportCommentKind>(['comment', 'suggestion']);
+const VALID_COMMENT_STATUSES = new Set<ReportCommentStatus>(['open', 'resolved', 'accepted', 'dismissed']);
+
+function mapReportCommentRow(row: ReportCommentRow): ReportCommentRecord {
+  return {
+    id: row.id,
+    councilId: row.council_id,
+    parentId: row.parent_id ?? null,
+    sectionId: row.section_id ?? null,
+    anchorText: row.anchor_text ?? '',
+    kind: row.kind,
+    body: row.body,
+    suggestedText: row.suggested_text ?? null,
+    authorName: row.author_name || 'Local Reviewer',
+    status: row.status,
+    resolvedAt: row.resolved_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function createReportComment(params: {
+  id?: string;
+  councilId: string;
+  parentId?: string | null;
+  sectionId?: string | null;
+  anchorText?: string;
+  kind?: ReportCommentKind;
+  body: string;
+  suggestedText?: string | null;
+  authorName?: string;
+  status?: ReportCommentStatus;
+}): ReportCommentRecord {
+  const councilId = params.councilId.trim();
+  const body = params.body.trim();
+  if (!councilId) throw new Error('councilId is required to create a report comment.');
+  if (!body) throw new Error('Comment body must not be empty.');
+
+  const kind: ReportCommentKind = params.kind ?? 'comment';
+  if (!VALID_COMMENT_KINDS.has(kind)) {
+    throw new Error(`Invalid comment kind: ${String(kind)}`);
+  }
+  const status: ReportCommentStatus = params.status ?? 'open';
+  if (!VALID_COMMENT_STATUSES.has(status)) {
+    throw new Error(`Invalid comment status: ${String(status)}`);
+  }
+
+  const db = getChatsDb();
+  const parentId = params.parentId?.trim() || null;
+  let inheritedSectionId: string | null = null;
+  if (parentId) {
+    const parent = db
+      .prepare('SELECT id, section_id FROM report_comments WHERE council_id = ? AND id = ?')
+      .get(councilId, parentId) as { id?: string; section_id?: string | null } | undefined;
+    if (!parent?.id) {
+      throw new Error(`Parent comment "${parentId}" not found for council "${councilId}".`);
+    }
+    inheritedSectionId = parent.section_id ?? null;
+  }
+
+  const id = params.id?.trim() || `cmt-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+  const now = new Date().toISOString();
+  const sectionId = params.sectionId?.trim().slice(0, 128) || inheritedSectionId || null;
+  const anchorText = (params.anchorText ?? '').slice(0, 4000);
+  const suggestedText =
+    kind === 'suggestion'
+      ? params.suggestedText !== undefined && params.suggestedText !== null
+        ? String(params.suggestedText).slice(0, 8000)
+        : ''
+      : null;
+  const authorName = (params.authorName?.trim() || 'Local Reviewer').slice(0, 80);
+  const resolvedAt = status === 'open' ? null : now;
+
+  db.prepare(
+    `INSERT INTO report_comments (
+      id, council_id, parent_id, section_id, anchor_text, kind, body, suggested_text,
+      author_name, status, resolved_at, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    councilId,
+    parentId,
+    sectionId,
+    anchorText,
+    kind,
+    body.slice(0, 8000),
+    suggestedText,
+    authorName,
+    status,
+    resolvedAt,
+    now,
+    now,
+  );
+
+  const row = db
+    .prepare('SELECT * FROM report_comments WHERE id = ?')
+    .get(id) as unknown as ReportCommentRow;
+  return mapReportCommentRow(row);
+}
+
+export function getReportCommentById(
+  councilId: string,
+  commentId: string,
+): ReportCommentRecord | null {
+  const cleanCouncil = councilId.trim();
+  const cleanId = commentId.trim();
+  if (!cleanCouncil || !cleanId) return null;
+  const db = getChatsDb();
+  const row = db
+    .prepare('SELECT * FROM report_comments WHERE council_id = ? AND id = ?')
+    .get(cleanCouncil, cleanId) as unknown as ReportCommentRow | undefined;
+  return row ? mapReportCommentRow(row) : null;
+}
+
+export function listReportComments(
+  councilId: string,
+  filter?: { status?: ReportCommentStatus | 'all'; sectionId?: string },
+): ReportCommentRecord[] {
+  const cleanCouncil = councilId.trim();
+  if (!cleanCouncil) return [];
+  const db = getChatsDb();
+  const clauses: string[] = ['council_id = ?'];
+  const args: Array<string> = [cleanCouncil];
+
+  if (filter?.status && filter.status !== 'all') {
+    clauses.push('status = ?');
+    args.push(filter.status);
+  }
+  if (filter?.sectionId?.trim()) {
+    clauses.push('section_id = ?');
+    args.push(filter.sectionId.trim());
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT * FROM report_comments
+       WHERE ${clauses.join(' AND ')}
+       ORDER BY created_at DESC, rowid DESC`,
+    )
+    .all(...args) as unknown as ReportCommentRow[];
+  return rows.map(mapReportCommentRow);
+}
+
+export function threadReportComments(comments: readonly ReportCommentRecord[]): ReportCommentRecord[] {
+  const byId = new Map<string, ReportCommentRecord>();
+  // Sort chronologically so replies appear in natural reading order.
+  const ordered = [...comments].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  for (const c of ordered) {
+    byId.set(c.id, { ...c, replies: [] });
+  }
+  const roots: ReportCommentRecord[] = [];
+  for (const c of ordered) {
+    const node = byId.get(c.id)!;
+    if (c.parentId && byId.has(c.parentId)) {
+      byId.get(c.parentId)!.replies!.push(node);
+    } else {
+      roots.push(node);
+    }
+  }
+  return roots.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export function updateReportComment(
+  councilId: string,
+  commentId: string,
+  patch: {
+    body?: string;
+    suggestedText?: string | null;
+    anchorText?: string;
+    sectionId?: string | null;
+    status?: ReportCommentStatus;
+    resolvedAt?: string | null;
+  },
+): ReportCommentRecord | null {
+  const cleanCouncil = councilId.trim();
+  const cleanId = commentId.trim();
+  if (!cleanCouncil || !cleanId) return null;
+  const db = getChatsDb();
+  const existing = db
+    .prepare('SELECT * FROM report_comments WHERE council_id = ? AND id = ?')
+    .get(cleanCouncil, cleanId) as unknown as ReportCommentRow | undefined;
+  if (!existing) return null;
+
+  const nextStatus = patch.status ?? existing.status;
+  if (!VALID_COMMENT_STATUSES.has(nextStatus)) {
+    throw new Error(`Invalid comment status: ${String(nextStatus)}`);
+  }
+
+  const now = new Date().toISOString();
+  const nextBody = patch.body !== undefined ? patch.body.trim().slice(0, 8000) : existing.body;
+  if (!nextBody) throw new Error('Comment body must not be empty.');
+
+  const nextSuggested =
+    patch.suggestedText !== undefined
+      ? patch.suggestedText === null
+        ? null
+        : String(patch.suggestedText).slice(0, 8000)
+      : existing.suggested_text;
+  const nextAnchor =
+    patch.anchorText !== undefined ? String(patch.anchorText).slice(0, 4000) : existing.anchor_text;
+  const nextSection =
+    patch.sectionId !== undefined
+      ? patch.sectionId?.trim().slice(0, 128) || null
+      : existing.section_id;
+  const nextResolvedAt =
+    patch.resolvedAt !== undefined
+      ? patch.resolvedAt
+      : nextStatus === 'open'
+        ? null
+        : existing.resolved_at ?? now;
+
+  db.prepare(
+    `UPDATE report_comments
+     SET body = ?, suggested_text = ?, anchor_text = ?, section_id = ?,
+         status = ?, resolved_at = ?, updated_at = ?
+     WHERE council_id = ? AND id = ?`,
+  ).run(
+    nextBody,
+    nextSuggested,
+    nextAnchor,
+    nextSection,
+    nextStatus,
+    nextResolvedAt,
+    now,
+    cleanCouncil,
+    cleanId,
+  );
+
+  const row = db
+    .prepare('SELECT * FROM report_comments WHERE council_id = ? AND id = ?')
+    .get(cleanCouncil, cleanId) as unknown as ReportCommentRow;
+  return mapReportCommentRow(row);
+}
+
+export function deleteReportComment(councilId: string, commentId: string): boolean {
+  const cleanCouncil = councilId.trim();
+  const cleanId = commentId.trim();
+  if (!cleanCouncil || !cleanId) return false;
+  const db = getChatsDb();
+  const res = db
+    .prepare('DELETE FROM report_comments WHERE council_id = ? AND id = ?')
+    .run(cleanCouncil, cleanId);
+  return Number(res.changes ?? 0) > 0;
 }

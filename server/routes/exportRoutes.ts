@@ -1,5 +1,11 @@
 import { Router, type Request, type Response } from 'express';
 import { getCouncilSession } from '../councilEngine';
+import {
+  hasCouncilSessionInDb,
+  listReportComments,
+  loadCouncilSessionFromDb,
+} from '../chatsDb';
+import { buildSentenceProvenance } from '../engine/claimProvenance';
 import { exportReportToDocxBuffer } from '../docxExporter';
 import {
   exportEvidenceToRIS,
@@ -15,7 +21,9 @@ import {
   exportEvidenceToBibTeX,
   exportReportToLaTeX,
   exportReportToTypst,
+  exportShareableReportHtml,
 } from '../../src/council/scholarlyExport';
+import type { CouncilSession } from '../../src/council/types';
 import { runStatisticalForensics } from '../statisticalForensics';
 import {
   buildCouncilPack,
@@ -51,6 +59,22 @@ function parseIncludeReferencesParam(value: unknown, defaultValue = true): boole
     }
   }
   return defaultValue;
+}
+
+function resolveExportSession(id: string): CouncilSession | null {
+  const cleanId = id.trim();
+  if (!cleanId) return null;
+  if (hasCouncilSessionInDb(cleanId)) {
+    const dbSession = loadCouncilSessionFromDb(cleanId);
+    if (dbSession) {
+      const mem = getCouncilSession(cleanId);
+      if (mem && (mem.report?.revision ?? 0) >= (dbSession.report?.revision ?? 0)) {
+        return mem;
+      }
+      return dbSession;
+    }
+  }
+  return getCouncilSession(cleanId) ?? null;
 }
 
 export function createExportRouter(): Router {
@@ -208,6 +232,64 @@ export function createExportRouter(): Router {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to generate Audit Proof Bundle',
+      });
+    }
+  });
+
+  router.get('/api/councils/:id/export/share-html', (req: Request, res: Response) => {
+    try {
+      const session = resolveExportSession(req.params.id);
+      if (!session) {
+        res.status(404).json({ error: 'Council session not found' });
+        return;
+      }
+      const style = normalizeCslStyle(req.query.style, 'apa');
+      const includeReferences = parseIncludeReferencesParam(req.query.includeReferences, true);
+      const includeProvenance = parseIncludeReferencesParam(req.query.includeProvenance, true);
+      const includeComments = parseIncludeReferencesParam(req.query.includeComments, false);
+      const printMode = parseIncludeReferencesParam(req.query.print, false);
+      const slug = safeFileSlug(session.report?.title || session.title || session.id);
+
+      const protocolRecord = resolveLatestProtocolSafe(session.id);
+      const protocolEntry = protocolRecord ? toProtocolManifestEntry(protocolRecord) : null;
+      const protocolMarkdown = protocolRecord ? formatProtocolSummaryMarkdown(protocolRecord) : null;
+
+      let provenance = null;
+      if (includeProvenance) {
+        try {
+          provenance = buildSentenceProvenance(session, { includeNonFactual: false });
+        } catch {
+          provenance = null;
+        }
+      }
+
+      const comments =
+        includeComments && hasCouncilSessionInDb(session.id)
+          ? listReportComments(session.id)
+          : [];
+
+      const html = exportShareableReportHtml(session, style, {
+        includeReferences,
+        includeProvenanceAppendix: includeProvenance,
+        includeComments,
+        printMode,
+        provenance,
+        comments,
+        protocol: protocolEntry,
+        protocolMarkdown,
+      });
+
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader(
+        'Content-Disposition',
+        `${printMode ? 'inline' : 'attachment'}; filename="${slug}-share.html"`,
+      );
+      res.send(html);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to generate shareable HTML export',
       });
     }
   });

@@ -10,6 +10,7 @@ import {
 } from './dbMigrations';
 import { CHATS_DB_MIGRATIONS } from './chatsDb';
 import { DISCOVERY_AUDIT_DB_MIGRATIONS } from './discoveryAuditLog';
+import { REVISIONS_DB_MIGRATIONS } from './revisionsDb';
 
 function tableExists(db: DatabaseSync, tableName: string): boolean {
   const row = db
@@ -134,7 +135,7 @@ describe('dbMigrations runner', () => {
     }
   });
 
-  it('round-trips CHATS_DB_MIGRATIONS v0 -> v6 -> v0 -> v6 and v5 -> v6 -> v5 preserving rows', () => {
+  it('round-trips CHATS_DB_MIGRATIONS v0 -> v7 -> v0 -> v7 and v6 -> v7 -> v6 preserving rows', () => {
     const db = new DatabaseSync(':memory:');
     db.exec('PRAGMA foreign_keys = ON;');
     const v1Tables = [
@@ -245,10 +246,11 @@ describe('dbMigrations runner', () => {
       });
 
       // Apply v5 -> v6
-      runMigrations(db, CHATS_DB_MIGRATIONS);
+      runMigrations(db, CHATS_DB_MIGRATIONS, 6);
       assert.equal(getSchemaUserVersion(db), 6);
       assert.equal(tableExists(db, 'research_protocols'), true);
       assert.equal(tableExists(db, 'protocol_runs'), true);
+      assert.equal(tableExists(db, 'report_comments'), false);
       assert.equal(indexExists('idx_research_protocols_council_version'), true);
       assert.equal(indexExists('idx_protocol_runs_council_started'), true);
       assert.equal(indexExists('idx_protocol_runs_protocol_started'), true);
@@ -278,6 +280,48 @@ describe('dbMigrations runner', () => {
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run('prun-bad', 'proto-1', 'sess-v2', 'run-bad', null, 'invalid_status', '{}', null, now, null);
       });
+
+      // Apply v6 -> v7
+      runMigrations(db, CHATS_DB_MIGRATIONS);
+      assert.equal(getSchemaUserVersion(db), 7);
+      assert.equal(tableExists(db, 'report_comments'), true);
+      assert.equal(indexExists('idx_report_comments_council_status_created'), true);
+      assert.equal(indexExists('idx_report_comments_council_section'), true);
+
+      // Verify CHECK constraints on report_comments kind & status
+      db.prepare(
+        `INSERT INTO report_comments (
+          id, council_id, parent_id, section_id, anchor_text, kind, body, suggested_text,
+          author_name, status, resolved_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run('cmt-1', 'sess-v2', null, 'sec-1', 'anchor', 'suggestion', 'Fix typo', 'new text', 'Alice', 'open', null, now, now);
+      assert.throws(() => {
+        db.prepare(
+          `INSERT INTO report_comments (
+            id, council_id, parent_id, section_id, anchor_text, kind, body, suggested_text,
+            author_name, status, resolved_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run('cmt-bad-kind', 'sess-v2', null, null, '', 'invalid_kind', 'Body', null, 'Alice', 'open', null, now, now);
+      });
+      assert.throws(() => {
+        db.prepare(
+          `INSERT INTO report_comments (
+            id, council_id, parent_id, section_id, anchor_text, kind, body, suggested_text,
+            author_name, status, resolved_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run('cmt-bad-status', 'sess-v2', null, null, '', 'comment', 'Body', null, 'Alice', 'bogus_status', null, now, now);
+      });
+
+      // Roll back v7 -> v6 preserving research_protocols & earlier rows
+      rollbackMigrations(db, CHATS_DB_MIGRATIONS, 6);
+      assert.equal(getSchemaUserVersion(db), 6);
+      assert.equal(tableExists(db, 'report_comments'), false);
+      assert.equal(indexExists('idx_report_comments_council_status_created'), false);
+      assert.equal(indexExists('idx_report_comments_council_section'), false);
+      const preservedProto = db
+        .prepare('SELECT id FROM research_protocols WHERE id = ?')
+        .get('proto-1') as { id?: string } | undefined;
+      assert.equal(preservedProto?.id, 'proto-1');
 
       // Roll back v6 -> v5 preserving claim_reviews and earlier rows
       rollbackMigrations(db, CHATS_DB_MIGRATIONS, 5);
@@ -336,13 +380,13 @@ describe('dbMigrations runner', () => {
       // Roll back v2 -> v0
       rollbackMigrations(db, CHATS_DB_MIGRATIONS, 0);
       assert.equal(getSchemaUserVersion(db), 0);
-      for (const tbl of [...v1Tables, 'app_settings', 'run_step_traces', 'pii_audit_events', 'claim_reviews', 'research_protocols', 'protocol_runs']) {
+      for (const tbl of [...v1Tables, 'app_settings', 'run_step_traces', 'pii_audit_events', 'claim_reviews', 'research_protocols', 'protocol_runs', 'report_comments']) {
         assert.equal(tableExists(db, tbl), false, `Expected table ${tbl} to be dropped after v0 down`);
       }
 
-      // Re-apply cleanly v0 -> v6 and confirm cascade delete works
+      // Re-apply cleanly v0 -> v7 and confirm cascade delete works
       runMigrations(db, CHATS_DB_MIGRATIONS);
-      assert.equal(getSchemaUserVersion(db), 6);
+      assert.equal(getSchemaUserVersion(db), 7);
       assert.equal(tableExists(db, 'chat_sessions'), true);
       assert.equal(tableExists(db, 'chat_fts'), true);
       assert.equal(tableExists(db, 'app_settings'), true);
@@ -351,6 +395,7 @@ describe('dbMigrations runner', () => {
       assert.equal(tableExists(db, 'claim_reviews'), true);
       assert.equal(tableExists(db, 'research_protocols'), true);
       assert.equal(tableExists(db, 'protocol_runs'), true);
+      assert.equal(tableExists(db, 'report_comments'), true);
 
       db.prepare(
         `INSERT INTO chat_sessions (
@@ -377,6 +422,18 @@ describe('dbMigrations runner', () => {
           id, protocol_id, council_id, run_id, baseline_run_id, status, snapshot_json, diff_json, started_at, finished_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run('prun-casc', 'proto-casc', 'sess-cascade', 'run-casc', null, 'completed', '{}', null, now, now);
+      db.prepare(
+        `INSERT INTO report_comments (
+          id, council_id, parent_id, section_id, anchor_text, kind, body, suggested_text,
+          author_name, status, resolved_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run('cmt-casc', 'sess-cascade', null, 'intro', 'old', 'comment', 'Root note', null, 'Reviewer', 'open', null, now, now);
+      db.prepare(
+        `INSERT INTO report_comments (
+          id, council_id, parent_id, section_id, anchor_text, kind, body, suggested_text,
+          author_name, status, resolved_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run('cmt-casc-reply', 'sess-cascade', 'cmt-casc', 'intro', '', 'comment', 'Reply note', null, 'Reviewer', 'open', null, now, now);
       db.prepare('DELETE FROM chat_sessions WHERE id = ?').run('sess-cascade');
       const afterCascade = db
         .prepare('SELECT id FROM run_step_traces WHERE id = ?')
@@ -394,6 +451,10 @@ describe('dbMigrations runner', () => {
         .prepare('SELECT id FROM protocol_runs WHERE id = ?')
         .get('prun-casc') as { id?: string } | undefined;
       assert.equal(afterProtoRunCascade, undefined, 'Expected ON DELETE CASCADE to remove protocol_runs row');
+      const afterCommentCascade = db
+        .prepare('SELECT COUNT(*) AS cnt FROM report_comments WHERE council_id = ?')
+        .get('sess-cascade') as { cnt: number };
+      assert.equal(afterCommentCascade.cnt, 0, 'Expected ON DELETE CASCADE to remove report_comments rows');
     } finally {
       db.close();
     }
@@ -448,6 +509,60 @@ describe('dbMigrations runner', () => {
       assert.equal(getSchemaUserVersion(db), 1);
       assert.equal(tableExists(db, 'discovery_runs'), true);
       assert.equal(tableExists(db, 'discovery_query_log'), true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('wraps REVISIONS_DB_MIGRATIONS v1 baseline cleanly on existing v0 databases (including missing label/summary)', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec('PRAGMA foreign_keys = ON;');
+    try {
+      // Simulate a legacy v0 report_revisions table without label/summary columns.
+      db.exec(`
+        CREATE TABLE report_revisions (
+          id TEXT PRIMARY KEY,
+          council_id TEXT NOT NULL,
+          revision INTEGER NOT NULL,
+          markdown TEXT NOT NULL,
+          author TEXT NOT NULL,
+          word_count INTEGER NOT NULL,
+          created_at TEXT NOT NULL
+        );
+      `);
+      db.prepare(
+        `INSERT INTO report_revisions (id, council_id, revision, markdown, author, word_count, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run('rev-legacy', 'c-legacy', 1, '# Legacy Draft', 'user', 2, '2026-01-01T00:00:00.000Z');
+
+      const up = runMigrations(db, REVISIONS_DB_MIGRATIONS);
+      assert.equal(up.fromVersion, 0);
+      assert.equal(up.toVersion, 1);
+      assert.equal(getSchemaUserVersion(db), 1);
+      assert.equal(tableExists(db, 'report_revisions'), true);
+
+      const cols = db
+        .prepare('PRAGMA table_info(report_revisions)')
+        .all() as Array<{ name: string }>;
+      const colNames = new Set(cols.map((c) => c.name));
+      assert.equal(colNames.has('label'), true);
+      assert.equal(colNames.has('summary'), true);
+
+      const preserved = db
+        .prepare('SELECT id, label, markdown FROM report_revisions WHERE id = ?')
+        .get('rev-legacy') as { id?: string; label?: string; markdown?: string } | undefined;
+      assert.equal(preserved?.id, 'rev-legacy');
+      assert.equal(preserved?.markdown, '# Legacy Draft');
+      assert.equal(preserved?.label, '');
+
+      // Verify clean rollback to v0 and re-apply to v1
+      const down = rollbackMigrations(db, REVISIONS_DB_MIGRATIONS, 0);
+      assert.equal(down.toVersion, 0);
+      assert.equal(tableExists(db, 'report_revisions'), false);
+
+      runMigrations(db, REVISIONS_DB_MIGRATIONS);
+      assert.equal(getSchemaUserVersion(db), 1);
+      assert.equal(tableExists(db, 'report_revisions'), true);
     } finally {
       db.close();
     }

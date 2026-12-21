@@ -2,7 +2,55 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { ReportRevisionSnapshot } from '../src/council/types';
+import type {
+  ReportRevisionSnapshot,
+  RevisionCompareMeta,
+  RevisionCompareResult,
+} from '../src/council/types';
+import { computeLineDiff } from '../src/council/diffEngine';
+import { runMigrations, type SchemaMigration } from './dbMigrations';
+
+export const REVISIONS_DB_MIGRATIONS: readonly SchemaMigration[] = [
+  {
+    version: 1,
+    name: 'baseline_revisions_schema_v1',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS report_revisions (
+          id TEXT PRIMARY KEY,
+          council_id TEXT NOT NULL,
+          revision INTEGER NOT NULL,
+          markdown TEXT NOT NULL,
+          label TEXT NOT NULL DEFAULT '',
+          author TEXT NOT NULL,
+          word_count INTEGER NOT NULL,
+          summary TEXT,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_report_revisions_council
+          ON report_revisions (council_id, created_at DESC, revision DESC);
+      `);
+      // Idempotent guard if a legacy v0 table existed without label/summary columns.
+      const cols = db
+        .prepare('PRAGMA table_info(report_revisions)')
+        .all() as Array<{ name: string }>;
+      const colNames = new Set(cols.map((c) => c.name));
+      if (!colNames.has('label')) {
+        db.exec("ALTER TABLE report_revisions ADD COLUMN label TEXT NOT NULL DEFAULT ''");
+      }
+      if (!colNames.has('summary')) {
+        db.exec('ALTER TABLE report_revisions ADD COLUMN summary TEXT');
+      }
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_report_revisions_council;
+        DROP TABLE IF EXISTS report_revisions;
+      `);
+    },
+  },
+];
 
 const DEFAULT_REVISIONS_DB_PATH = path.resolve(
   process.cwd(),
@@ -49,22 +97,8 @@ export function getRevisionsDb(): DatabaseSync {
     PRAGMA synchronous = NORMAL;
     PRAGMA foreign_keys = ON;
     PRAGMA busy_timeout = 5000;
-
-    CREATE TABLE IF NOT EXISTS report_revisions (
-      id TEXT PRIMARY KEY,
-      council_id TEXT NOT NULL,
-      revision INTEGER NOT NULL,
-      markdown TEXT NOT NULL,
-      label TEXT NOT NULL,
-      author TEXT NOT NULL,
-      word_count INTEGER NOT NULL,
-      summary TEXT,
-      created_at TEXT NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_report_revisions_council
-      ON report_revisions (council_id, created_at DESC, revision DESC);
   `);
+  runMigrations(db, REVISIONS_DB_MIGRATIONS);
 
   dbInstance = db;
   dbInstancePath = targetPath;
@@ -197,4 +231,100 @@ export function deleteCouncilRevisions(councilId: string): number {
     .prepare(`DELETE FROM report_revisions WHERE council_id = ?`)
     .run(councilId);
   return Number(res.changes ?? 0);
+}
+
+/**
+ * Resolves a revision snapshot by exact snapshot id first, or latest row matching an integer revision number.
+ */
+export function resolveRevisionSnapshot(
+  councilId: string,
+  revisionOrId: string | number,
+): ReportRevisionSnapshot | null {
+  const cleanCouncil = councilId.trim();
+  const rawKey = String(revisionOrId).trim();
+  if (!cleanCouncil || !rawKey) return null;
+
+  const byId = getReportRevisionById(cleanCouncil, rawKey);
+  if (byId) return byId;
+
+  if (/^\d+$/.test(rawKey)) {
+    const revNum = Number(rawKey);
+    const db = getRevisionsDb();
+    const row = db
+      .prepare(
+        `SELECT id, council_id, revision, markdown, label, author, word_count, summary, created_at
+         FROM report_revisions
+         WHERE council_id = ? AND revision = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT 1`,
+      )
+      .get(cleanCouncil, revNum) as unknown as RevisionRow | undefined;
+    return row ? mapRow(row) : null;
+  }
+
+  return null;
+}
+
+/**
+ * Updates the human-readable label on an existing revision snapshot (matched by snapshot id or revision number).
+ */
+export function labelRevisionSnapshot(
+  councilId: string,
+  revisionOrId: string | number,
+  label: string,
+): ReportRevisionSnapshot | null {
+  const cleanLabel = label.trim().slice(0, 120);
+  if (!cleanLabel) {
+    throw new Error('Snapshot label must not be empty.');
+  }
+  const target = resolveRevisionSnapshot(councilId, revisionOrId);
+  if (!target) return null;
+  const db = getRevisionsDb();
+  db.prepare(`UPDATE report_revisions SET label = ? WHERE council_id = ? AND id = ?`).run(
+    cleanLabel,
+    councilId.trim(),
+    target.id,
+  );
+  return {
+    ...target,
+    label: cleanLabel,
+  };
+}
+
+function toCompareMeta(snap: ReportRevisionSnapshot): RevisionCompareMeta {
+  return {
+    id: snap.id,
+    revision: snap.revision,
+    label: snap.label,
+    author: snap.author,
+    wordCount: snap.wordCount,
+    ...(snap.summary ? { summary: snap.summary } : {}),
+    createdAt: snap.createdAt,
+  };
+}
+
+/**
+ * Compares two revision snapshots (by id or revision number) using Myers/patience-safe line diffing.
+ */
+export function compareRevisions(
+  councilId: string,
+  fromRev: string | number,
+  toRev: string | number,
+): RevisionCompareResult | null {
+  const fromSnap = resolveRevisionSnapshot(councilId, fromRev);
+  const toSnap = resolveRevisionSnapshot(councilId, toRev);
+  if (!fromSnap || !toSnap) return null;
+
+  const diff = computeLineDiff(fromSnap.markdown, toSnap.markdown);
+  return {
+    fromMeta: toCompareMeta(fromSnap),
+    toMeta: toCompareMeta(toSnap),
+    addedLines: diff.addedLines,
+    removedLines: diff.removedLines,
+    unchangedLines: diff.unchangedLines,
+    hunks: diff.hunks,
+    lines: diff.lines,
+    sectionChanges: diff.sectionChanges,
+    algorithm: diff.algorithm,
+  };
 }

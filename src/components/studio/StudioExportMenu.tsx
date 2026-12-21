@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Check, ChevronDown, Copy, Download, Printer, ScrollText } from 'lucide-react';
+import { Check, ChevronDown, Copy, Download, GlobeLock, Printer, ScrollText } from 'lucide-react';
 import type { CslStyleId } from '../../council/types';
 import { COUNCIL_MOTION } from '../../design/motion';
 import { CSL_STYLE_OPTIONS, type ExportFormatKind } from './studioTypes';
@@ -18,9 +18,13 @@ interface StudioExportMenuProps {
   includeReferences: boolean;
   onToggleIncludeReferences: () => void;
   referencesCount: number;
+  includeCommentsInShare?: boolean;
+  onToggleIncludeCommentsInShare?: () => void;
+  openCommentsCount?: number;
   exportingFormat: string | null;
   onExportFormat: (kind: ExportFormatKind, filename: string) => void;
   onPrintPdf?: () => void;
+  onPrintWithProvenance?: () => void;
   onOpenProtocol?: () => void;
 }
 
@@ -37,9 +41,13 @@ export function StudioExportMenu({
   includeReferences,
   onToggleIncludeReferences,
   referencesCount,
+  includeCommentsInShare = false,
+  onToggleIncludeCommentsInShare,
+  openCommentsCount = 0,
   exportingFormat,
   onExportFormat,
   onPrintPdf,
+  onPrintWithProvenance,
   onOpenProtocol,
 }: StudioExportMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
@@ -102,6 +110,13 @@ export function StudioExportMenu({
   ] as const;
 
   const dossierItems = [
+    {
+      kind: 'share-html' as const,
+      label: 'Share Read-Only HTML',
+      ext: '.html',
+      desc: 'Self-contained report + provenance, evidence & protocol',
+      filename: `${sessionId}-share.html`,
+    },
     {
       kind: 'proof-html' as const,
       label: 'Audit Proof Bundle (HTML)',
@@ -218,6 +233,61 @@ export function StudioExportMenu({
                 <span>{copied ? 'Copied' : 'Copy MD'}</span>
               </button>
             </div>
+
+            {onPrintWithProvenance && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onClose();
+                  onPrintWithProvenance();
+                }}
+                data-testid="report-print-provenance-btn"
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-accent-tint hover:bg-recessed border border-hairline text-[11.5px] font-medium text-ink transition-colors"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <GlobeLock className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
+                  <span>Print / PDF with Provenance</span>
+                </span>
+                <span className="font-mono text-[10px] text-accent">PDF</span>
+              </button>
+            )}
+
+            {onToggleIncludeCommentsInShare && (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={includeCommentsInShare}
+                data-testid="export-include-comments-toggle"
+                onClick={onToggleIncludeCommentsInShare}
+                className="w-full px-2.5 py-1.5 rounded-lg bg-desk hover:bg-recessed border border-hairline flex items-center justify-between gap-2 text-left transition-colors"
+              >
+                <div className="min-w-0">
+                  <div className="text-[11px] font-medium text-ink leading-snug">
+                    Include Comments in Share HTML
+                  </div>
+                  <div className="text-[10px] text-ink-muted leading-snug font-mono tabular-nums">
+                    {openCommentsCount} open thread{openCommentsCount === 1 ? '' : 's'}
+                  </div>
+                </div>
+                <span
+                  aria-hidden="true"
+                  className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors ${
+                    includeCommentsInShare
+                      ? 'bg-accent border-accent'
+                      : 'bg-paper border-hairline-strong'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3 w-3 rounded-full transition-transform ${
+                      includeCommentsInShare
+                        ? 'translate-x-3 bg-paper'
+                        : 'translate-x-0.5 bg-ink-muted'
+                    }`}
+                  />
+                </span>
+              </button>
+            )}
 
             <button
               type="button"
