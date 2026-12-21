@@ -364,10 +364,12 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
         },
         { signal: controller.signal },
       );
+      if (controller.signal.aborted || runAbortRef.current !== controller) return;
       setRoundtable(res.roundtable);
       onSessionUpdated?.(res.session);
       setSelectedPersonaId('all');
     } catch (err) {
+      if (runAbortRef.current !== controller) return;
       const isAbort =
         controller.signal.aborted ||
         (err instanceof Error && (err.name === 'AbortError' || /abort/i.test(err.message)));
@@ -379,8 +381,8 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
     } finally {
       if (runAbortRef.current === controller) {
         runAbortRef.current = null;
+        setRunning(false);
       }
-      setRunning(false);
     }
   };
 
