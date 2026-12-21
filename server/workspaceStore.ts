@@ -295,7 +295,12 @@ async function saveCouncilSessionAsync(session: CouncilSession, expectedGen: num
         await fs.promises.unlink(tmp).catch(() => {});
         return;
       }
-      await fs.promises.rename(tmp, filePath);
+      try {
+        await fs.promises.rename(tmp, filePath);
+      } catch (err) {
+        await fs.promises.unlink(tmp).catch(() => {});
+        throw err;
+      }
       if ((saveGenerationByCouncil.get(session.id) ?? 0) === expectedGen) {
         lastWrittenHash.set(filePath, hash);
       } else {

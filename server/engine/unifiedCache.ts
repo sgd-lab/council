@@ -514,6 +514,11 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
       this.l2.set(key, entry);
       this.trimL2ToLimit();
       this.scheduleDiskFlush();
+    } else if (this.persistToDisk) {
+      this.ensureDiskLoaded();
+      if (this.l2.delete(key)) {
+        this.scheduleDiskFlush();
+      }
     }
 
     return entry;

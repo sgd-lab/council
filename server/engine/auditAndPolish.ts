@@ -185,8 +185,9 @@ export function splitMarkdownIntoSections(markdown: string, owner: string): Manu
   for (const part of parts) {
     const trimmed = part.trim();
     if (!trimmed.startsWith('## ')) continue;
-    const headingLine = trimmed.split('\n')[0].replace(/^##\s+/, '').trim();
-    if (/reference ledger|references|sources/i.test(headingLine)) continue;
+    const firstLine = trimmed.split('\n')[0].trim();
+    if (TRAILING_REFERENCE_HEADING_RE.test(firstLine)) continue;
+    const headingLine = firstLine.replace(/^##\s+/, '').trim();
     const slug = validateSafeSlug(headingLine) ?? `section-${order}`;
     const evidenceIds = extractCitedEvidenceIds(trimmed);
     sections.push({
