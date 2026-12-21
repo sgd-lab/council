@@ -1255,6 +1255,7 @@ export async function executeResearchSearch(params: {
             results: safeResults,
           };
         } catch (err) {
+          if (params.signal?.aborted) throw err;
           lastError = err;
           const isDailyExhausted = err instanceof DailyQuotaExhaustedError;
           const isRateErr =
@@ -1298,7 +1299,7 @@ export async function executeResearchSearch(params: {
         }
       }
 
-      if (!isAcademicProvider(requestedProvider)) {
+      if (!params.signal?.aborted && !isAcademicProvider(requestedProvider)) {
         const fallbackStart = Date.now();
         const keylessResults = await runKeylessWebFallbackSearch(query, maxResults, params.signal);
         if (keylessResults.length > 0) {
