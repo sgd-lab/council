@@ -10,7 +10,7 @@ Built for PhD scholars, clinical & technical researchers, policy analysts, and i
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-12171D.svg)](#license)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-164E63.svg)](#quick-start)
-[![Tests](https://img.shields.io/badge/Tests-188%20passing-15803D.svg)](#verification)
+[![Tests](https://img.shields.io/badge/Tests-599%20passing-15803D.svg)](#verification)
 [![Local-First SQLite](https://img.shields.io/badge/Storage-Local%20SQLite%20WAL-C2410C.svg)](#global-library--local-pdf-grounding)
 
 </div>
@@ -98,12 +98,14 @@ npm run dev
 
 Open **`http://localhost:3000`** in your browser.
 
-### Verification
+### Verification & Ecosystem CLIs
 
 ```bash
 npm run lint    # TypeScript strict type-check (tsc --noEmit)
-npm test        # 188 unit & integration tests across 23 suites
+npm test        # 599 unit, integration, adversarial & soak tests across 94 suites
+npm run eval    # Golden-set citation & claim regression benchmark (JSON + Markdown)
 npm run build   # Production Vite bundle
+npm run mcp     # Local stdio Model Context Protocol (MCP) server (see docs/MCP.md)
 ```
 
 ---
@@ -144,9 +146,11 @@ council/
 ## Essential Documentation
 
 - **[Architecture](docs/ARCHITECTURE.md)** — Runtime architecture, SQLite schema, epistemic pipeline, and 7-engine visual stack.
-- **[Design System](DESIGN.md)** — `Alabaster Paper` / `Archival Folio` / `Obsidian Telemetry` tokens, typography, motion, and Quorum Seal branding.
-- **[Roadmap](docs/ROADMAP.md)** — Shipped capabilities and upcoming Phase 3 milestones (MCP Server, Air-Gap Mode, Citation Graph, Obsidian/Overleaf Sync).
-- **[Security](SECURITY.md)** — Local-first trust boundaries, AES-256-GCM key storage, loopback auth, and SSRF hardening.
+- **[MCP Server & Plugin Guide](docs/MCP.md)** — Stdio/HTTP MCP setup for Claude Desktop, Cursor, and Antigravity plus sandboxed declarative plugins.
+- **[Design System](DESIGN.md)** — `Alabaster Paper` / `Archival Folio` / `Obsidian Telemetry` tokens, WCAG AA contrast, typography, motion, and Quorum Seal branding.
+- **[Next-Phase Audit & Plan](docs/next/PLAN.md)** — Complete 12-workstream blueprint, schema migration registry (`chats.db` v8, `library.db` v3), and feature flags ([Audit](docs/next/AUDIT.md)).
+- **[Roadmap](docs/ROADMAP.md)** — Shipped capabilities and future milestones.
+- **[Security](SECURITY.md)** — Local-first trust boundaries, Air-Gap & PII scanner, AES-256-GCM key storage, loopback auth, and SSRF hardening.
 - **[Contributing](CONTRIBUTING.md)** & **[Changelog](CHANGELOG.md)**.
 
 ## License
