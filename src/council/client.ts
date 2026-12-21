@@ -1,4 +1,5 @@
 import type {
+  AirGapStatus,
   ApiKeyProviderId,
   BoardMessage,
   CitationCheck,
@@ -9,7 +10,9 @@ import type {
   CouncilSession,
   CouncilSummary,
   CslStyleId,
+  CustomPiiPattern,
   CustomStormPersona,
+  DataInventoryReport,
   EpistemicTier,
   EvidenceExtractionMatrix,
   EvidenceRecord,
@@ -26,8 +29,14 @@ import type {
   ModelCatalogEntry,
   ModelCatalogMeta,
   PdfBbox,
+  PiiAuditEventRecord,
+  PiiMode,
+  PiiScanResult,
   PrismaDecision,
   PrismaScreeningState,
+  PrivacySettings,
+  PrivacySettingsResponse,
+  ProjectWipePreview,
   ProviderHealthReport,
   ProviderKeySummary,
   ProviderProbeResult,
@@ -56,6 +65,7 @@ import type {
   SystemDiagnosticsResponse,
   ThinkingLevelOption,
   UnifiedCacheTelemetry,
+  WipeProjectReport,
 } from './types';
 
 export type { LibraryCollection, LibraryDocumentMetadata, LibraryPassage, PdfBbox, SessionUsageSummary };
@@ -1855,6 +1865,93 @@ export class CouncilClient {
     skippedDuplicate?: boolean;
   }> {
     return this.request(`/api/research-alerts/hits/${encodeURIComponent(hitId)}/ack`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  // --- WS7: Air-Gap & Privacy Mode ---
+
+  getAirGapStatus(): Promise<AirGapStatus> {
+    return this.request('/api/system/air-gap');
+  }
+
+  setAirGapMode(
+    enabled: boolean,
+    allowedLocalEndpoints?: string[],
+  ): Promise<AirGapStatus> {
+    return this.request('/api/system/air-gap', {
+      method: 'POST',
+      body: JSON.stringify({
+        enabled,
+        ...(allowedLocalEndpoints !== undefined ? { allowedLocalEndpoints } : {}),
+      }),
+    });
+  }
+
+  getPrivacySettings(): Promise<PrivacySettingsResponse> {
+    return this.request('/api/settings/privacy');
+  }
+
+  updatePrivacySettings(
+    patch: Partial<PrivacySettings>,
+  ): Promise<PrivacySettingsResponse> {
+    return this.request('/api/settings/privacy', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  }
+
+  scanTextForPii(body: {
+    text: string;
+    mode?: PiiMode;
+    customPatterns?: CustomPiiPattern[];
+  }): Promise<PiiScanResult> {
+    return this.request('/api/privacy/scan', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  getPiiAuditEvents(params?: {
+    limit?: number;
+    councilId?: string;
+    action?: 'warn' | 'redact' | 'block';
+  }): Promise<{ events: PiiAuditEventRecord[]; total: number }> {
+    const qs = new URLSearchParams();
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.councilId) qs.set('councilId', params.councilId);
+    if (params?.action) qs.set('action', params.action);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return this.request(`/api/privacy/audit${suffix}`);
+  }
+
+  clearPiiAuditEvents(councilId?: string): Promise<{ ok: boolean; cleared: number }> {
+    const suffix = councilId ? `?councilId=${encodeURIComponent(councilId)}` : '';
+    return this.request(`/api/privacy/audit${suffix}`, { method: 'DELETE' });
+  }
+
+  getDataInventory(): Promise<DataInventoryReport> {
+    return this.request('/api/system/data-inventory?format=json');
+  }
+
+  async downloadDataInventoryCsv(): Promise<string> {
+    const res = await fetch('/api/system/data-inventory?format=csv');
+    if (!res.ok) {
+      throw new Error(`Data inventory CSV export failed (HTTP ${res.status}).`);
+    }
+    return res.text();
+  }
+
+  getProjectWipePreview(councilId: string): Promise<ProjectWipePreview> {
+    return this.request(`/api/councils/${encodeURIComponent(councilId)}/wipe-preview`);
+  }
+
+  wipeProject(
+    councilId: string,
+    body: { includeExclusiveLibraryDocs?: boolean; confirmCouncilId: string },
+  ): Promise<WipeProjectReport> {
+    return this.request(`/api/councils/${encodeURIComponent(councilId)}/wipe`, {
       method: 'POST',
       body: JSON.stringify(body),
     });

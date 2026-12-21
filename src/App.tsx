@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MessageSquare } from 'lucide-react';
 import type {
+  AirGapStatus,
   CouncilMember,
   CouncilSession,
   CouncilSummary,
@@ -13,6 +14,7 @@ import type {
   ResearchProviderStatus,
   SessionUsageSummary,
   ThinkingLevelOption,
+  WipeProjectReport,
 } from './council/types';
 import {
   councilClient,
@@ -125,6 +127,7 @@ export default function App() {
   const [models, setModels] = useState<ModelCatalogEntry[]>([]);
   const [catalogMeta, setCatalogMeta] = useState<ModelCatalogMeta | null>(null);
   const [catalogRefreshing, setCatalogRefreshing] = useState(false);
+  const [airGapStatus, setAirGapStatus] = useState<AirGapStatus | null>(null);
 
   const [selectedModel, setSelectedModel] = useState<string>('gemini-4-hydrogen');
   const [selectedThinking, setSelectedThinking] = useState<ThinkingLevelOption>('AUTO');
@@ -291,13 +294,15 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
-        const [councilsRes, providersRes] = await Promise.all([
+        const [councilsRes, providersRes, airGapRes] = await Promise.all([
           councilClient.listCouncils(),
           councilClient.getProviders(false),
+          councilClient.getAirGapStatus().catch(() => null),
         ]);
         if (cancelled) return;
         setSummaries(councilsRes.councils);
         applyProvidersSnapshot(providersRes);
+        if (airGapRes) setAirGapStatus(airGapRes);
 
         const preferred = selectPreferredSessionId(councilsRes.councils, initialRoute.councilId);
         if (preferred) {
@@ -911,6 +916,20 @@ export default function App() {
 
   const effectiveFullWidth = layoutSize === 'full' || readingMode;
 
+  const handleProjectWiped = useCallback(
+    (report: WipeProjectReport) => {
+      setSummaries((prev) => prev.filter((s) => s.id !== report.wipedCouncilId));
+      setTabs((prev) => prev.filter((t) => t.councilId !== report.wipedCouncilId));
+      if (activeId === report.wipedCouncilId) {
+        setActiveId('');
+        clearSession();
+      }
+      void refreshSummaries();
+      void refreshLibrary();
+    },
+    [activeId, clearSession, refreshLibrary, refreshSummaries, setActiveId, setTabs],
+  );
+
   return (
     <div className="min-h-screen h-screen flex bg-desk text-ink overflow-hidden">
       {!readingMode && (
@@ -946,6 +965,7 @@ export default function App() {
           onToggleScopeFolder={actions.handleToggleScopeFolder}
           liveCostUsd={liveCostUsd}
           liveBudgetCap={liveBudgetCap}
+          airGapEnabled={Boolean(airGapStatus?.enabled)}
         />
       )}
 
@@ -984,6 +1004,8 @@ export default function App() {
             sseStatus={sseStatus}
             streamHealth={streamHealth}
             onResyncStream={resyncNow}
+            airGapStatus={airGapStatus}
+            onOpenPrivacySettings={() => handleOpenSettingsSection('privacy')}
             theme={theme}
             onChangeTheme={setTheme}
           />
@@ -1091,6 +1113,9 @@ export default function App() {
               libraryDocCount={libraryDocCount}
               onOpenImportModal={() => setImportModalOpen(true)}
               onOpenLibrary={handleOpenLibraryTab}
+              summaries={summaries}
+              onAirGapChanged={setAirGapStatus}
+              onProjectWiped={handleProjectWiped}
             />
           </Suspense>
         ) : activeTab.kind === 'library' || activeTab.kind === 'pdf' ? (

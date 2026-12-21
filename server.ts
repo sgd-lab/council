@@ -124,6 +124,8 @@ import { createSyncRouter } from './server/routes/syncRoutes';
 import { createClipperRouter } from './server/routes/clipperRoutes';
 import { createWordAddinRouter } from './server/routes/wordAddinRoutes';
 import { createCitationGraphRouter } from './server/routes/citationGraphRoutes';
+import { createPrivacyRouter } from './server/routes/privacyRoutes';
+import { applyPersistedPrivacyOnStartup } from './server/privacySettings';
 import { startResearchAlertsScheduler, stopResearchAlertsScheduler } from './server/researchAlerts';
 import { closeLibraryDb, migrateAllLegacyVaultsOnStartup } from './server/libraryDb';
 import { closeRevisionsDb } from './server/revisionsDb';
@@ -131,9 +133,6 @@ import { closeExtractionQueueStore } from './server/extractionQueue';
 import { closeDiscoveryAuditDb } from './server/discoveryAuditLog';
 import { closeChatsDb } from './server/chatsDb';
 import {
-  disableAirGapMode,
-  enableAirGapMode,
-  getAirGapStatus,
   installAirGapGuard,
   isAirGapEnabled,
   parseAirGapConfig,
@@ -198,14 +197,16 @@ function setStreamSeqHeader(res: express.Response, councilId: string): number {
 
 async function startServer() {
   const airGapConfig = parseAirGapConfig(process.argv, process.env);
-  const airGapStatus = installAirGapGuard({
+  installAirGapGuard({
     enabled: airGapConfig.enabled,
     argv: process.argv,
     env: process.env,
   });
+  // Load persisted privacy.airGapEnabled & allowedLocalEndpoints BEFORE any outbound sync or alert scheduler.
+  const airGapStatus = applyPersistedPrivacyOnStartup(airGapConfig);
   if (airGapStatus.enabled) {
     console.warn(
-      `[security] Air-gap mode ACTIVE (source=${airGapStatus.source}). All non-loopback outbound network egress is blocked.`,
+      `[security] Air-gap mode ACTIVE (source=${airGapStatus.source}). All non-loopback/non-allowlisted outbound network egress is blocked.`,
     );
   }
 
@@ -280,10 +281,6 @@ async function startServer() {
     });
   }
 
-  app.get('/api/system/air-gap', (_req, res) => {
-    res.json(getAirGapStatus());
-  });
-
   app.get('/api/system/diagnostics', (req, res) => {
     const rawLevel = typeof req.query.logLevel === 'string' ? req.query.logLevel.trim().toLowerCase() : 'all';
     const validLevels = new Set(['all', 'debug', 'info', 'warn', 'error']);
@@ -300,17 +297,15 @@ async function startServer() {
     res.json(diagnostics);
   });
 
-  app.post('/api/system/air-gap', (req, res) => {
-    const enabled = req.body?.enabled;
-    if (typeof enabled !== 'boolean') {
-      res.status(400).json({ error: 'Body field "enabled" (boolean) is required.' });
+  app.get('/api/favicon', async (req, res) => {
+    if (isAirGapEnabled()) {
+      res.status(403).json({
+        error: 'Favicon proxy is disabled in Air-Gap mode.',
+        code: 'ERR_AIR_GAP_VIOLATION',
+        airGapBlocked: true,
+      });
       return;
     }
-    const nextStatus = enabled ? enableAirGapMode('runtime') : disableAirGapMode();
-    res.json(nextStatus);
-  });
-
-  app.get('/api/favicon', async (req, res) => {
     const rawDomain = String(req.query.domain ?? '').trim().toLowerCase().replace(/^www\./, '');
     if (!isValidPublicDomain(rawDomain)) {
       res.status(400).end();
@@ -387,6 +382,14 @@ async function startServer() {
   });
 
   app.get('/api/media', async (req, res) => {
+    if (isAirGapEnabled()) {
+      res.status(403).json({
+        error: 'Media proxy is disabled in Air-Gap mode.',
+        code: 'ERR_AIR_GAP_VIOLATION',
+        airGapBlocked: true,
+      });
+      return;
+    }
     const rawUrl = String(req.query.url ?? '').trim();
     if (!rawUrl || !isSafeExternalUrl(rawUrl)) {
       res.status(400).json({ error: 'Blocked invalid or non-public image URL.' });
@@ -483,7 +486,7 @@ async function startServer() {
   });
 
   const buildProvidersSnapshot = async (forceRefresh: boolean) => {
-    if (forceRefresh) {
+    if (forceRefresh && !isAirGapEnabled()) {
       await syncModelsDevCache(false).catch(() => {});
     }
     const snapshot = await refreshLiveModelCatalog(forceRefresh);
@@ -1393,6 +1396,7 @@ async function startServer() {
   app.use(createSyncRouter());
   app.use(createWordAddinRouter());
   app.use(createCitationGraphRouter());
+  app.use(createPrivacyRouter());
 
   const vaultUpload = createDiskUploadMiddleware({
     maxFileBytes: MAX_VAULT_FILE_BYTES,

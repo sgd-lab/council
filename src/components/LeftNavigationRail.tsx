@@ -2,8 +2,8 @@ import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from 'reac
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity, ArrowLeft, BookOpen, Check, Cpu, DollarSign, FilePlus2, FileText, Folder, FolderPlus, Home,
-  Link2, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Plug, Plus, Search, Settings,
-  SlidersHorizontal, Sparkles, Trash2, Upload, X,
+  Link2, Lock, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Plug, Plus, Search, Settings,
+  ShieldOff, SlidersHorizontal, Sparkles, Trash2, Upload, X,
 } from 'lucide-react';
 import type { CouncilSummary } from '../council/types';
 import type { LibraryCollection, LibraryDocument } from '../council/client';
@@ -45,6 +45,7 @@ export interface LeftNavigationRailProps {
   onToggleScopeFolder?: (collection: LibraryCollection) => void;
   liveCostUsd: number;
   liveBudgetCap: number | null;
+  airGapEnabled?: boolean;
 }
 
 const SETTINGS_NAV_GROUPS = [
@@ -61,6 +62,7 @@ const SETTINGS_NAV_GROUPS = [
     items: [
       { id: 'providers' as const, label: 'Providers & Models', icon: Cpu },
       { id: 'connectors' as const, label: 'Connectors & Search', icon: Plug },
+      { id: 'privacy' as const, label: 'Privacy & Air-Gap', icon: Lock },
       { id: 'diagnostics' as const, label: 'Diagnostics', icon: Activity },
     ],
   },
@@ -192,7 +194,7 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
     onBackToApp, onCreateDeepResearch, onCreateBlankReport, onCreateCollection, onUploadFiles,
     onOpenImportModal, summaries, documents, collections, onSelectSession, onRenameSession,
     onDeleteSession, onOpenDocument, onChatWithFolder, scopedDocIds = [], onToggleScopeDocument,
-    onToggleScopeFolder, liveCostUsd, liveBudgetCap,
+    onToggleScopeFolder, liveCostUsd, liveBudgetCap, airGapEnabled = false,
   } = props;
 
   const scopedSet = useMemo(() => new Set(scopedDocIds), [scopedDocIds]);
@@ -605,6 +607,20 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
           )}
 
           <div className="shrink-0 p-2 border-t border-hairline space-y-0.5">
+            {airGapEnabled && (
+              <button
+                type="button"
+                onClick={runAndClose(() => onOpenSettings('privacy'))}
+                data-testid="rail-air-gap-badge"
+                title="Offline / Air-Gap Mode active — open Privacy & Air-Gap settings"
+                className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-warn-border bg-warn-tint text-signal-warn text-[11px] font-mono font-medium mb-1 hover:opacity-90 transition-opacity ${
+                  collapsed ? 'justify-center' : ''
+                }`}
+              >
+                <ShieldOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                {!collapsed && <span className="truncate">Offline / Air-Gap</span>}
+              </button>
+            )}
             {footerItems.map((item) => {
               const Icon = item.icon;
               return (

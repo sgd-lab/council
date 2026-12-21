@@ -133,7 +133,7 @@ describe('dbMigrations runner', () => {
     }
   });
 
-  it('round-trips CHATS_DB_MIGRATIONS v0 -> v3 -> v0 -> v3 and v2 -> v3 -> v2 preserving rows', () => {
+  it('round-trips CHATS_DB_MIGRATIONS v0 -> v4 -> v0 -> v4 and v3 -> v4 -> v3 preserving rows', () => {
     const db = new DatabaseSync(':memory:');
     db.exec('PRAGMA foreign_keys = ON;');
     const v1Tables = [
@@ -156,11 +156,12 @@ describe('dbMigrations runner', () => {
       return Boolean(row?.name);
     };
     try {
-      // Incremental v0 -> v2 -> insert rows -> v3 -> rollback v2 preserves rows
+      // Incremental v0 -> v2 -> insert rows -> v3 -> insert trace -> v4 -> rollback v3 preserves rows
       runMigrations(db, CHATS_DB_MIGRATIONS, 2);
       assert.equal(getSchemaUserVersion(db), 2);
       assert.equal(tableExists(db, 'app_settings'), true);
       assert.equal(tableExists(db, 'run_step_traces'), false);
+      assert.equal(tableExists(db, 'pii_audit_events'), false);
 
       const now = new Date().toISOString();
       db.prepare(
@@ -173,11 +174,12 @@ describe('dbMigrations runner', () => {
       ).run('reliability.autoFallbackEnabled', 'true', now);
 
       // Apply v2 -> v3
-      runMigrations(db, CHATS_DB_MIGRATIONS);
+      runMigrations(db, CHATS_DB_MIGRATIONS, 3);
       assert.equal(getSchemaUserVersion(db), 3);
       for (const tbl of [...v1Tables, 'app_settings', 'run_step_traces']) {
         assert.equal(tableExists(db, tbl), true, `Expected table ${tbl} to exist after v3 up`);
       }
+      assert.equal(tableExists(db, 'pii_audit_events'), false);
       assert.equal(indexExists('idx_run_step_traces_run_started'), true);
       assert.equal(indexExists('idx_run_step_traces_council_started'), true);
       assert.equal(indexExists('idx_run_checkpoints_council_kind'), true);
@@ -188,10 +190,39 @@ describe('dbMigrations runner', () => {
           id, run_id, council_id, stage, agent_name, provider, model, started_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run('step-1', 'run-1', 'sess-v2', 'planning', 'coordinator', 'gemini', 'gemini-2.5-flash', now);
-      const stepRow = db
-        .prepare('SELECT id, council_id FROM run_step_traces WHERE id = ?')
-        .get('step-1') as { id?: string; council_id?: string } | undefined;
-      assert.equal(stepRow?.council_id, 'sess-v2');
+
+      // Apply v3 -> v4
+      runMigrations(db, CHATS_DB_MIGRATIONS);
+      assert.equal(getSchemaUserVersion(db), 4);
+      assert.equal(tableExists(db, 'pii_audit_events'), true);
+      assert.equal(indexExists('idx_pii_audit_events_created'), true);
+      assert.equal(indexExists('idx_pii_audit_events_council_created'), true);
+
+      // Verify CHECK constraint on action ('warn','redact','block')
+      db.prepare(
+        `INSERT INTO pii_audit_events (
+          id, council_id, provider, model, action, categories_json, finding_count, preview_redacted, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run('pii-1', 'sess-v2', 'openai', 'gpt-4o', 'redact', '{"email":1}', 1, 'Contact [REDACTED:EMAIL_1]', now);
+      assert.throws(() => {
+        db.prepare(
+          `INSERT INTO pii_audit_events (
+            id, council_id, provider, model, action, categories_json, finding_count, preview_redacted, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run('pii-bad', 'sess-v2', 'openai', 'gpt-4o', 'ignore', '{}', 0, '', now);
+      });
+
+      // Roll back v4 -> v3 preserving chat_sessions, app_settings, and run_step_traces
+      rollbackMigrations(db, CHATS_DB_MIGRATIONS, 3);
+      assert.equal(getSchemaUserVersion(db), 3);
+      assert.equal(tableExists(db, 'pii_audit_events'), false);
+      assert.equal(indexExists('idx_pii_audit_events_created'), false);
+      assert.equal(indexExists('idx_pii_audit_events_council_created'), false);
+      assert.equal(tableExists(db, 'run_step_traces'), true);
+      const preservedTrace = db
+        .prepare('SELECT id FROM run_step_traces WHERE id = ?')
+        .get('step-1') as { id?: string } | undefined;
+      assert.equal(preservedTrace?.id, 'step-1');
 
       // Roll back v3 -> v2 preserving chat_sessions & app_settings
       rollbackMigrations(db, CHATS_DB_MIGRATIONS, 2);
@@ -213,17 +244,18 @@ describe('dbMigrations runner', () => {
       // Roll back v2 -> v0
       rollbackMigrations(db, CHATS_DB_MIGRATIONS, 0);
       assert.equal(getSchemaUserVersion(db), 0);
-      for (const tbl of [...v1Tables, 'app_settings', 'run_step_traces']) {
+      for (const tbl of [...v1Tables, 'app_settings', 'run_step_traces', 'pii_audit_events']) {
         assert.equal(tableExists(db, tbl), false, `Expected table ${tbl} to be dropped after v0 down`);
       }
 
-      // Re-apply cleanly v0 -> v3 and confirm cascade delete works
+      // Re-apply cleanly v0 -> v4 and confirm cascade delete works
       runMigrations(db, CHATS_DB_MIGRATIONS);
-      assert.equal(getSchemaUserVersion(db), 3);
+      assert.equal(getSchemaUserVersion(db), 4);
       assert.equal(tableExists(db, 'chat_sessions'), true);
       assert.equal(tableExists(db, 'chat_fts'), true);
       assert.equal(tableExists(db, 'app_settings'), true);
       assert.equal(tableExists(db, 'run_step_traces'), true);
+      assert.equal(tableExists(db, 'pii_audit_events'), true);
 
       db.prepare(
         `INSERT INTO chat_sessions (

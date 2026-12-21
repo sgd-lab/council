@@ -1837,3 +1837,239 @@ export interface SystemDiagnosticsResponse {
     entries: StructuredLogEntry[];
   };
 }
+
+// ---------------------------------------------------------------------------
+// WS7: Air-Gap & Privacy Mode Types
+// ---------------------------------------------------------------------------
+
+export type AirGapLayer =
+  | 'fetch'
+  | 'http.request'
+  | 'http.get'
+  | 'https.request'
+  | 'https.get'
+  | 'net.connect'
+  | 'tls.connect';
+
+export type AirGapSource = 'cli' | 'env' | 'persisted' | 'runtime' | 'none';
+
+export interface AirGapDisabledFeature {
+  id: string;
+  label: string;
+  description: string;
+}
+
+export interface AirGapBlockedAttempt {
+  timestamp: string;
+  layer: AirGapLayer;
+  target: string;
+  host: string;
+}
+
+export interface AirGapStatus {
+  enabled: boolean;
+  installed: boolean;
+  source: AirGapSource;
+  enabledAt: string | null;
+  blockedCount: number;
+  recentBlocked: AirGapBlockedAttempt[];
+  allowedLocalEndpoints: string[];
+  disabledFeatures: AirGapDisabledFeature[];
+  bypassCaveat: string;
+}
+
+export type PiiMode = 'off' | 'warn' | 'redact' | 'block';
+
+export type PiiCategory =
+  | 'api_key'
+  | 'private_key'
+  | 'email'
+  | 'phone'
+  | 'ssn'
+  | 'credit_card'
+  | 'iban'
+  | 'custom';
+
+export interface CustomPiiPattern {
+  id: string;
+  label: string;
+  pattern: string;
+  category?: PiiCategory;
+  enabled?: boolean;
+}
+
+export interface PiiFinding {
+  category: PiiCategory;
+  ruleId: string;
+  label: string;
+  placeholder: string;
+  count: number;
+  sampleMasked: string;
+}
+
+export interface PiiScanResult {
+  mode: PiiMode;
+  hasFindings: boolean;
+  findingCount: number;
+  categories: Partial<Record<PiiCategory, number>>;
+  findings: PiiFinding[];
+  redactedText: string;
+  previewRedacted: string;
+}
+
+export interface PiiAuditEventRecord {
+  id: string;
+  councilId: string | null;
+  provider: string;
+  model: string;
+  action: 'warn' | 'redact' | 'block';
+  categories: Record<string, number>;
+  findingCount: number;
+  previewRedacted: string;
+  createdAt: string;
+}
+
+export interface PrivacySettings {
+  airGapEnabled: boolean;
+  allowedLocalEndpoints: string[];
+  piiMode: PiiMode;
+  customPiiPatterns: CustomPiiPattern[];
+}
+
+export interface PrivacySettingsResponse extends PrivacySettings {
+  airGapStatus: AirGapStatus;
+}
+
+export interface DataInventoryTableEntry {
+  name: string;
+  rowCount: number;
+  note?: string;
+}
+
+export interface DataInventoryDbEntry {
+  name: string;
+  path: string;
+  exists: boolean;
+  byteSize: number;
+  walBytes: number;
+  shmBytes: number;
+  userVersion: number;
+  encryption: {
+    encrypted: boolean;
+    mode: string;
+  };
+  totalRows: number;
+  tables: DataInventoryTableEntry[];
+  error?: string;
+}
+
+export interface DataInventoryProviderEntry {
+  id: string;
+  name: string;
+  category: 'llm' | 'search';
+  configured: boolean;
+  source: string;
+  baseUrl?: string;
+}
+
+export interface DataInventoryReport {
+  generatedAt: string;
+  workspacesRoot: string;
+  databases: DataInventoryDbEntry[];
+  artifactStore: {
+    path: string;
+    fileCount: number;
+    totalBytes: number;
+  };
+  libraryFiles: {
+    path: string;
+    fileCount: number;
+    totalBytes: number;
+  };
+  workspaces: {
+    totalDirs: number;
+    totalFiles: number;
+    totalBytes: number;
+    items: Array<{
+      councilId: string;
+      fileCount: number;
+      totalBytes: number;
+    }>;
+  };
+  encryption: {
+    libraryEncrypted: boolean;
+    libraryMode: string;
+    keyStoreConfigured: boolean;
+    envFlags: {
+      encryptLibrary: boolean;
+      encryptWorkspace: boolean;
+      customDbKey: boolean;
+    };
+  };
+  providers: {
+    cloud: DataInventoryProviderEntry[];
+    local: DataInventoryProviderEntry[];
+  };
+  totals: {
+    totalBytes: number;
+    totalDbBytes: number;
+    totalFileBytes: number;
+    totalDbRows: number;
+    configuredCloudProviders: number;
+    configuredLocalProviders: number;
+  };
+}
+
+export interface ProjectWipePreview {
+  councilId: string;
+  exists: boolean;
+  title: string | null;
+  chatsDbRows: Record<string, number>;
+  chatsDbTotalRows: number;
+  revisionsDbRows: number;
+  extractionQueueRows: number;
+  discoveryAuditRows: number;
+  researchAlertsRows: number;
+  researchAlertHitsRows: number;
+  piiAuditEventsRows: number;
+  artifactBlobsUnreferenced: number;
+  workspaceDirExists: boolean;
+  workspaceFileCount: number;
+  workspaceBytes: number;
+  exclusiveLibraryDocs: Array<{ id: string; title: string }>;
+  exclusiveLibraryDocCount: number;
+  sharedLibraryDocCount: number;
+  totalRowsToRemove: number;
+}
+
+export interface WipeProjectReport {
+  wipedCouncilId: string;
+  wipedAt: string;
+  removedDbRows: {
+    chatsDb: Record<string, number>;
+    revisionsDb: number;
+    extractionQueueDb: number;
+    discoveryAuditDb: number;
+    libraryResearchAlerts: number;
+    libraryResearchAlertHits: number;
+    libraryCouncilDocLinks: number;
+    piiAuditEvents: number;
+    total: number;
+  };
+  removedArtifactBlobs: number;
+  removedWorkspaceDir: boolean;
+  removedWorkspaceBytes: number;
+  removedExclusiveLibraryDocs: number;
+  preservedSharedLibraryDocs: number;
+  purgedCaches: string[];
+  verifiedClean: boolean;
+  remainingCheck: {
+    chatsSessions: number;
+    revisions: number;
+    extractionJobs: number;
+    discoveryRuns: number;
+    researchAlerts: number;
+    piiAuditEvents: number;
+    workspaceDirExists: boolean;
+  };
+}

@@ -35,6 +35,7 @@ import {
   sanitizeBaseUrl,
 } from './providerKeyStore';
 import { resolveReasoningSupport } from './reasoningRegistry';
+import { applyPreEgressPiiGuard } from './engine/piiScanner';
 import {
   CircuitBreakerOpenError,
   classifyCircuitFailure,
@@ -119,6 +120,8 @@ export interface OpenAiCompatCallParams {
   timeoutMs?: number;
   /** Optional inter-chunk idle stream-stall timeout override (ms; null/0 disables). */
   streamStallTimeoutMs?: number | null;
+  /** Optional council ID for PII audit attribution. */
+  councilId?: string | null;
 }
 
 export interface OllamaDiscoveredModel {
@@ -771,11 +774,34 @@ export async function callAnthropicCompletion(
     rawThinkingBudget && effectiveMaxTokens > 2048
       ? Math.min(rawThinkingBudget, effectiveMaxTokens - 1024)
       : null;
-  const systemText = params.jsonMode
-    ? `${params.systemInstruction}\n\nRespond with valid raw JSON only (no markdown code fences).`.trim()
-    : params.systemInstruction;
+  const piiOutcome = applyPreEgressPiiGuard({
+    provider,
+    model: params.model,
+    councilId: params.councilId,
+    endpointBaseUrl: getAnthropicBaseUrl(),
+    systemInstruction: params.systemInstruction,
+    contents: params.contents,
+    messages: params.messages,
+    cachedPrefixContent: params.cachedPrefix?.content ?? null,
+  });
+  const effectiveParams: OpenAiCompatCallParams =
+    piiOutcome.summary.action === 'redact'
+      ? {
+          ...params,
+          systemInstruction: piiOutcome.systemInstruction,
+          contents: piiOutcome.contents,
+          messages: piiOutcome.messages,
+          ...(params.cachedPrefix
+            ? { cachedPrefix: { ...params.cachedPrefix, content: piiOutcome.cachedPrefixContent ?? '' } }
+            : {}),
+        }
+      : params;
 
-  const cachedPrefixContent = params.cachedPrefix?.content?.trim() || '';
+  const systemText = effectiveParams.jsonMode
+    ? `${effectiveParams.systemInstruction}\n\nRespond with valid raw JSON only (no markdown code fences).`.trim()
+    : effectiveParams.systemInstruction;
+
+  const cachedPrefixContent = effectiveParams.cachedPrefix?.content?.trim() || '';
   const systemField: unknown = cachedPrefixContent
     ? [
         {
@@ -787,7 +813,7 @@ export async function callAnthropicCompletion(
       ]
     : systemText || undefined;
 
-  const normalizedMessages = normalizeProviderMessages(params, { coalesceAdjacent: true });
+  const normalizedMessages = normalizeProviderMessages(effectiveParams, { coalesceAdjacent: true });
   const body: Record<string, unknown> = {
     model: rawModel,
     max_tokens: effectiveMaxTokens,
@@ -915,10 +941,33 @@ export async function callOpenAiCompatCompletion(
     throw new Error(`${def.envVar} is not configured. Add it in Settings > Providers.`);
   }
 
-  const rawModel = stripProviderPrefix(params.model);
-  const body = buildOpenAiCompatRequestBody(provider, params.model, params, params.reasoningSupport);
+  const piiOutcome = applyPreEgressPiiGuard({
+    provider,
+    model: params.model,
+    councilId: params.councilId,
+    endpointBaseUrl: getOpenAiProviderBaseUrl(provider),
+    systemInstruction: params.systemInstruction,
+    contents: params.contents,
+    messages: params.messages,
+    cachedPrefixContent: params.cachedPrefix?.content ?? null,
+  });
+  const effectiveParams: OpenAiCompatCallParams =
+    piiOutcome.summary.action === 'redact'
+      ? {
+          ...params,
+          systemInstruction: piiOutcome.systemInstruction,
+          contents: piiOutcome.contents,
+          messages: piiOutcome.messages,
+          ...(params.cachedPrefix
+            ? { cachedPrefix: { ...params.cachedPrefix, content: piiOutcome.cachedPrefixContent ?? '' } }
+            : {}),
+        }
+      : params;
 
-  return executeScheduledLlmCall(params, {
+  const rawModel = stripProviderPrefix(effectiveParams.model);
+  const body = buildOpenAiCompatRequestBody(provider, effectiveParams.model, effectiveParams, effectiveParams.reasoningSupport);
+
+  return executeScheduledLlmCall(effectiveParams, {
     provider,
     endpoint: `${getOpenAiProviderBaseUrl(provider)}/chat/completions`,
     headers: buildOpenAiCompatHeaders(provider, key, { 'Content-Type': 'application/json' }),
@@ -938,7 +987,7 @@ export async function callOpenAiCompatCompletion(
         const fallbackModelId = `${provider}:${fallbackRaw}`;
         return {
           modelId: fallbackModelId,
-          body: buildOpenAiCompatRequestBody(provider, fallbackModelId, params),
+          body: buildOpenAiCompatRequestBody(provider, fallbackModelId, effectiveParams),
         };
       }),
     parsePayload: (raw, effectiveModelId) => {
@@ -1186,10 +1235,33 @@ async function streamAnthropicCompletion(
     rawThinkingBudget && effectiveMaxTokens > 2048
       ? Math.min(rawThinkingBudget, effectiveMaxTokens - 1024)
       : null;
-  const systemText = params.jsonMode
-    ? `${params.systemInstruction}\n\nRespond with valid raw JSON only (no markdown code fences).`.trim()
-    : params.systemInstruction;
-  const cachedPrefixContent = params.cachedPrefix?.content?.trim() || '';
+  const piiOutcome = applyPreEgressPiiGuard({
+    provider,
+    model: params.model,
+    councilId: params.councilId,
+    endpointBaseUrl: getAnthropicBaseUrl(),
+    systemInstruction: params.systemInstruction,
+    contents: params.contents,
+    messages: params.messages,
+    cachedPrefixContent: params.cachedPrefix?.content ?? null,
+  });
+  const effectiveParams: StreamLlmCallParams =
+    piiOutcome.summary.action === 'redact'
+      ? {
+          ...params,
+          systemInstruction: piiOutcome.systemInstruction,
+          contents: piiOutcome.contents,
+          messages: piiOutcome.messages,
+          ...(params.cachedPrefix
+            ? { cachedPrefix: { ...params.cachedPrefix, content: piiOutcome.cachedPrefixContent ?? '' } }
+            : {}),
+        }
+      : params;
+
+  const systemText = effectiveParams.jsonMode
+    ? `${effectiveParams.systemInstruction}\n\nRespond with valid raw JSON only (no markdown code fences).`.trim()
+    : effectiveParams.systemInstruction;
+  const cachedPrefixContent = effectiveParams.cachedPrefix?.content?.trim() || '';
   const systemField: unknown = cachedPrefixContent
     ? [
         { type: 'text', text: cachedPrefixContent, cache_control: { type: 'ephemeral' } },
@@ -1202,10 +1274,10 @@ async function streamAnthropicCompletion(
     max_tokens: effectiveMaxTokens,
     stream: true,
     ...(systemField ? { system: systemField } : {}),
-    messages: normalizeProviderMessages(params, { coalesceAdjacent: true }),
+    messages: normalizeProviderMessages(effectiveParams, { coalesceAdjacent: true }),
     ...(thinkingBudget
       ? { thinking: { type: 'enabled', budget_tokens: thinkingBudget } }
-      : { temperature: params.jsonMode ? 0.2 : 0.35 }),
+      : { temperature: effectiveParams.jsonMode ? 0.2 : 0.35 }),
   };
 
   const cb = params.circuitBreaker ?? providerCircuitBreaker;
@@ -1471,9 +1543,32 @@ async function streamOpenAiCompatCompletion(
   }
   if (params.signal?.aborted) throw createAbortError('Request aborted before dispatch.');
 
+  const piiOutcome = applyPreEgressPiiGuard({
+    provider,
+    model: params.model,
+    councilId: params.councilId,
+    endpointBaseUrl: getOpenAiProviderBaseUrl(provider),
+    systemInstruction: params.systemInstruction,
+    contents: params.contents,
+    messages: params.messages,
+    cachedPrefixContent: params.cachedPrefix?.content ?? null,
+  });
+  const effectiveParams: StreamLlmCallParams =
+    piiOutcome.summary.action === 'redact'
+      ? {
+          ...params,
+          systemInstruction: piiOutcome.systemInstruction,
+          contents: piiOutcome.contents,
+          messages: piiOutcome.messages,
+          ...(params.cachedPrefix
+            ? { cachedPrefix: { ...params.cachedPrefix, content: piiOutcome.cachedPrefixContent ?? '' } }
+            : {}),
+        }
+      : params;
+
   const startedAt = Date.now();
-  const rawModel = stripProviderPrefix(params.model);
-  const baseBody = buildOpenAiCompatRequestBody(provider, params.model, params, params.reasoningSupport);
+  const rawModel = stripProviderPrefix(effectiveParams.model);
+  const baseBody = buildOpenAiCompatRequestBody(provider, effectiveParams.model, effectiveParams, effectiveParams.reasoningSupport);
   const streamBody: Record<string, unknown> = {
     ...baseBody,
     stream: true,

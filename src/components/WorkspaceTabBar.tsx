@@ -14,6 +14,7 @@ import {
   Plus,
   RotateCcw,
   Settings,
+  ShieldOff,
   Sun,
   WifiOff,
   X,
@@ -21,6 +22,7 @@ import {
 import { COUNCIL_THEMES, type CouncilTheme } from '../design/theme';
 import { COUNCIL_MOTION } from '../design/motion';
 import type { StreamHealthInfo } from '../council/longChatTypes';
+import type { AirGapStatus } from '../council/types';
 
 export type WorkspaceTabKind = 'home' | 'session' | 'library' | 'pdf' | 'settings';
 
@@ -30,6 +32,7 @@ export type SettingsSectionId =
   | 'usage'
   | 'providers'
   | 'connectors'
+  | 'privacy'
   | 'diagnostics';
 
 export interface WorkspaceTab {
@@ -67,6 +70,8 @@ export interface WorkspaceTabBarProps {
   sseStatus: 'connected' | 'reconnecting' | 'idle';
   streamHealth?: StreamHealthInfo;
   onResyncStream?: () => void;
+  airGapStatus?: AirGapStatus | null;
+  onOpenPrivacySettings?: () => void;
   theme: CouncilTheme;
   onChangeTheme: (theme: CouncilTheme) => void;
 }
@@ -115,6 +120,8 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
   sseStatus,
   streamHealth,
   onResyncStream,
+  airGapStatus,
+  onOpenPrivacySettings,
   theme,
   onChangeTheme,
 }: WorkspaceTabBarProps) {
@@ -124,6 +131,26 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
     y: number;
   } | null>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
+  const [airGapPopoverOpen, setAirGapPopoverOpen] = useState(false);
+  const airGapPopoverRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!airGapPopoverOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (airGapPopoverRef.current && !airGapPopoverRef.current.contains(e.target as Node)) {
+        setAirGapPopoverOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAirGapPopoverOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [airGapPopoverOpen]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -459,6 +486,92 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
               )}
               <span className="hidden xl:inline">{studioOpen ? 'Studio' : 'Open Studio'}</span>
             </button>
+          </div>
+        )}
+
+        {/* Persistent Offline / Air-Gap badge (WS7) */}
+        {airGapStatus?.enabled && (
+          <div ref={airGapPopoverRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setAirGapPopoverOpen((open) => !open)}
+              aria-expanded={airGapPopoverOpen}
+              aria-haspopup="dialog"
+              data-testid="air-gap-status-badge"
+              title="Air-Gap Mode is active — click to inspect disabled features"
+              className="inline-flex items-center gap-1 px-2 h-6 rounded-md border border-warn-border bg-warn-tint text-signal-warn font-mono text-[10.5px] font-medium tabular-nums hover:opacity-90 transition-opacity whitespace-nowrap"
+            >
+              <ShieldOff className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>Offline / Air-Gap</span>
+            </button>
+            <AnimatePresence>
+              {airGapPopoverOpen && (
+                <motion.div
+                  role="dialog"
+                  aria-label="Air-Gap Mode Status"
+                  data-testid="air-gap-popover"
+                  initial={{ opacity: 0, y: 4, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 4, scale: 0.98 }}
+                  transition={COUNCIL_MOTION.springSnappy}
+                  className="absolute right-0 mt-1.5 w-80 max-w-[90vw] z-50 rounded-xl border border-hairline-strong bg-elevated shadow-[var(--shadow-float)] p-3.5 space-y-2.5 text-left"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-[12.5px] font-semibold text-ink">Offline / Air-Gap Active</div>
+                      <div className="font-mono text-[10.5px] text-ink-muted tabular-nums">
+                        source: {airGapStatus.source} · {airGapStatus.blockedCount} blocked
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setAirGapPopoverOpen(false)}
+                      aria-label="Close Air-Gap popover"
+                      className="w-5 h-5 rounded inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-recessed"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-[10.5px] font-mono uppercase tracking-[0.05em] text-ink-muted">
+                      Disabled Features
+                    </div>
+                    <ul className="space-y-1">
+                      {airGapStatus.disabledFeatures.map((feat) => (
+                        <li key={feat.id} className="text-[11.5px] text-ink-secondary flex items-start gap-1.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-signal-warn shrink-0 mt-1.5" aria-hidden="true" />
+                          <span>{feat.label}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                  {airGapStatus.allowedLocalEndpoints.length > 0 && (
+                    <div className="pt-1 border-t border-hairline space-y-1">
+                      <div className="text-[10.5px] font-mono uppercase tracking-[0.05em] text-ink-muted">
+                        Allowed Local Endpoints
+                      </div>
+                      <div className="space-y-0.5">
+                        {airGapStatus.allowedLocalEndpoints.slice(0, 4).map((ep) => (
+                          <div key={ep} className="font-mono text-[10.5px] text-ink-secondary truncate tabular-nums">
+                            {ep}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAirGapPopoverOpen(false);
+                      onOpenPrivacySettings?.();
+                    }}
+                    className="btn-ink w-full h-7.5 rounded-lg text-[11.5px] font-medium"
+                  >
+                    Open Privacy &amp; Air-Gap Settings
+                  </button>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
         )}
 

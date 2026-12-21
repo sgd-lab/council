@@ -800,6 +800,36 @@ export const CHATS_DB_MIGRATIONS: readonly SchemaMigration[] = [
       `);
     },
   },
+  {
+    version: 4,
+    name: 'pii_audit_events_v4',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS pii_audit_events (
+          id TEXT PRIMARY KEY,
+          council_id TEXT,
+          provider TEXT NOT NULL,
+          model TEXT NOT NULL,
+          action TEXT NOT NULL CHECK (action IN ('warn', 'redact', 'block')),
+          categories_json TEXT NOT NULL DEFAULT '{}',
+          finding_count INTEGER NOT NULL DEFAULT 0,
+          preview_redacted TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_pii_audit_events_created
+          ON pii_audit_events(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_pii_audit_events_council_created
+          ON pii_audit_events(council_id, created_at DESC);
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_pii_audit_events_council_created;
+        DROP INDEX IF EXISTS idx_pii_audit_events_created;
+        DROP TABLE IF EXISTS pii_audit_events;
+      `);
+    },
+  },
 ];
 
 export function setChatsDbWorkspacesRootProvider(provider: () => string): void {
@@ -3437,6 +3467,13 @@ export function deleteCouncilSessionFromDb(councilId: string): boolean {
 
     // Explicitly purge FTS5 rows because SQLite ON DELETE CASCADE does not fire row triggers.
     db.prepare('DELETE FROM chat_fts WHERE council_id = ?').run(councilId);
+    // Remove PII audit records scoped to this council if v4 table exists.
+    const hasPiiTable = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'pii_audit_events'")
+      .get() as { name?: string } | undefined;
+    if (hasPiiTable?.name) {
+      db.prepare('DELETE FROM pii_audit_events WHERE council_id = ?').run(councilId);
+    }
     const res = db.prepare('DELETE FROM chat_sessions WHERE id = ?').run(councilId);
     return { deleted: Number(res.changes ?? 0) > 0, candidatePaths: paths };
   });
@@ -3865,5 +3902,134 @@ export function pruneRunStepTraces(retentionDays = 14): number {
   const res = db
     .prepare('DELETE FROM run_step_traces WHERE started_at < ?')
     .run(cutoffIso);
+  return Number(res.changes ?? 0);
+}
+
+// ---------------------------------------------------------------------------
+// PII & Secret Audit Events (chats.db v4: pii_audit_events)
+// ---------------------------------------------------------------------------
+
+export type PiiAuditAction = 'warn' | 'redact' | 'block';
+
+export interface PiiAuditEventRecord {
+  id: string;
+  councilId: string | null;
+  provider: string;
+  model: string;
+  action: PiiAuditAction;
+  categories: Record<string, number>;
+  findingCount: number;
+  previewRedacted: string;
+  createdAt: string;
+}
+
+interface PiiAuditEventRow {
+  id: string;
+  council_id: string | null;
+  provider: string;
+  model: string;
+  action: PiiAuditAction;
+  categories_json: string;
+  finding_count: number;
+  preview_redacted: string;
+  created_at: string;
+}
+
+function mapPiiAuditEventRow(row: PiiAuditEventRow): PiiAuditEventRecord {
+  const parsedCats = safeJsonParse<Record<string, unknown>>(row.categories_json, {});
+  const categories: Record<string, number> = {};
+  if (parsedCats && typeof parsedCats === 'object' && !Array.isArray(parsedCats)) {
+    for (const [k, v] of Object.entries(parsedCats)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        categories[k] = Math.floor(v);
+      }
+    }
+  }
+  return {
+    id: row.id,
+    councilId: row.council_id,
+    provider: row.provider,
+    model: row.model,
+    action: row.action,
+    categories,
+    findingCount: Number(row.finding_count ?? 0),
+    previewRedacted: row.preview_redacted ?? '',
+    createdAt: row.created_at,
+  };
+}
+
+export function insertPiiAuditEvent(params: {
+  id?: string;
+  councilId?: string | null;
+  provider: string;
+  model: string;
+  action: PiiAuditAction;
+  categories: Record<string, number>;
+  findingCount: number;
+  previewRedacted?: string;
+  createdAt?: string;
+}): PiiAuditEventRecord {
+  const db = getChatsDb();
+  const id = params.id?.trim() || `pii-${crypto.randomBytes(6).toString('hex')}`;
+  const createdAt = params.createdAt ?? new Date().toISOString();
+  const councilId = params.councilId?.trim() || null;
+  const safePreview = (params.previewRedacted ?? '').slice(0, 280);
+  const categoriesJson = JSON.stringify(params.categories ?? {});
+  const findingCount = Math.max(0, Math.floor(params.findingCount ?? 0));
+
+  db.prepare(
+    `INSERT INTO pii_audit_events (
+      id, council_id, provider, model, action, categories_json, finding_count, preview_redacted, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    councilId,
+    params.provider,
+    params.model,
+    params.action,
+    categoriesJson,
+    findingCount,
+    safePreview,
+    createdAt,
+  );
+
+  const row = db
+    .prepare('SELECT * FROM pii_audit_events WHERE id = ?')
+    .get(id) as unknown as PiiAuditEventRow;
+  return mapPiiAuditEventRow(row);
+}
+
+export function listPiiAuditEvents(options?: {
+  limit?: number;
+  councilId?: string | null;
+  action?: PiiAuditAction;
+}): PiiAuditEventRecord[] {
+  const db = getChatsDb();
+  const limit = Math.max(1, Math.min(500, Math.floor(options?.limit ?? 100)));
+  const where: string[] = [];
+  const params: Array<string | number> = [];
+
+  if (options?.councilId && options.councilId.trim()) {
+    where.push('council_id = ?');
+    params.push(options.councilId.trim());
+  }
+  if (options?.action) {
+    where.push('action = ?');
+    params.push(options.action);
+  }
+
+  const sql = `SELECT * FROM pii_audit_events ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, rowid DESC LIMIT ?`;
+  params.push(limit);
+  const rows = db.prepare(sql).all(...params) as unknown as PiiAuditEventRow[];
+  return rows.map(mapPiiAuditEventRow);
+}
+
+export function clearPiiAuditEvents(councilId?: string | null): number {
+  const db = getChatsDb();
+  if (councilId && councilId.trim()) {
+    const res = db.prepare('DELETE FROM pii_audit_events WHERE council_id = ?').run(councilId.trim());
+    return Number(res.changes ?? 0);
+  }
+  const res = db.prepare('DELETE FROM pii_audit_events').run();
   return Number(res.changes ?? 0);
 }

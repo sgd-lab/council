@@ -4,8 +4,8 @@ import {
   Play, Plug, Plus, Search, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Trash2, X, type LucideIcon,
 } from 'lucide-react';
 import type {
-  CouncilSession, LlmProviderStatus, ModelCatalogEntry, ModelCatalogMeta,
-  ProviderKeySummary, ProviderRoutingPolicy, ResearchProviderStatus, SessionUsageSummary,
+  AirGapStatus, CouncilSession, CouncilSummary, LlmProviderStatus, ModelCatalogEntry, ModelCatalogMeta,
+  ProviderKeySummary, ProviderRoutingPolicy, ResearchProviderStatus, SessionUsageSummary, WipeProjectReport,
 } from '../council/types';
 import type { CouncilUsage, ProvidersSnapshotResponse } from '../council/client';
 import { filterResearchSkills, type ResearchSkill, type ResearchSkillCategory } from '../council/researchSkills';
@@ -22,6 +22,9 @@ const CostRoutingPanel = lazy(() =>
 );
 const DiagnosticsPanel = lazy(() =>
   import('./settings/DiagnosticsPanel').then((m) => ({ default: m.DiagnosticsPanel })),
+);
+const PrivacyPanel = lazy(() =>
+  import('./settings/PrivacyPanel').then((m) => ({ default: m.PrivacyPanel })),
 );
 
 export interface SettingsWorkspaceViewProps {
@@ -59,6 +62,9 @@ export interface SettingsWorkspaceViewProps {
   libraryDocCount: number;
   onOpenImportModal: () => void;
   onOpenLibrary: () => void;
+  summaries?: CouncilSummary[];
+  onAirGapChanged?: (status: AirGapStatus) => void;
+  onProjectWiped?: (report: WipeProjectReport) => void;
 }
 
 interface EditingSkillState {
@@ -135,7 +141,7 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
   onDeleteCustomSkill, usage, budgetUsd, currentCostUsd, onSetBudget, session, providers,
   llmProviders, apiKeys, models, catalogMeta, catalogRefreshing, onRefreshCatalog,
   onSnapshotUpdated, onModelsUpdated, onUpdateVisibleModels, onUpdatePolicy,
-  libraryDocCount, onOpenImportModal, onOpenLibrary,
+  libraryDocCount, onOpenImportModal, onOpenLibrary, summaries, onAirGapChanged, onProjectWiped,
 }: SettingsWorkspaceViewProps) {
   const [budgetDraft, setBudgetDraft] = useState(budgetUsd != null ? String(budgetUsd) : '');
   const [savingBudget, setSavingBudget] = useState(false);
@@ -468,6 +474,21 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
 
             <Suspense fallback={<div className="p-6 text-center text-[13px] text-ink-muted">Loading Cost &amp; Routing…</div>}>
               <CostRoutingPanel models={models} councilId={session?.id} />
+            </Suspense>
+          </div>
+        ) : section === 'privacy' ? (
+          <div className="space-y-6">
+            <SectionHeading
+              title="Privacy & Air-Gap"
+              subtitle="Persist offline Air-Gap enforcement, pin local LAN endpoints, configure pre-egress PII/secret scanning, inspect local data inventory, or wipe a project completely."
+            />
+            <Suspense fallback={<div className="p-6 text-center text-[13px] text-ink-muted">Loading Privacy &amp; Air-Gap…</div>}>
+              <PrivacyPanel
+                session={session}
+                summaries={summaries}
+                onAirGapChanged={onAirGapChanged}
+                onProjectWiped={onProjectWiped}
+              />
             </Suspense>
           </div>
         ) : section === 'diagnostics' ? (

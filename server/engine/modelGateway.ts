@@ -35,6 +35,7 @@ import {
 } from '../llmProviderClient';
 import { nextWithIdleTimeout, PartialStreamError, StreamStallError } from './streamingHelper';
 import { BudgetExceededError } from '../costLedger';
+import { applyPreEgressPiiGuard, PiiBlockedError } from './piiScanner';
 import {
   DEFAULT_MODEL,
   FAST_MODEL,
@@ -154,6 +155,7 @@ export function parseJsonObjectSafely<
 
 export function isTransientModelError(err: unknown): boolean {
   if (err instanceof BudgetExceededError) return false;
+  if (err instanceof PiiBlockedError) return false;
   if (err instanceof CircuitBreakerOpenError) return false;
   if (err instanceof Error && err.name === 'AbortError') return false;
   if (isContextOverflowError(err)) return false;
@@ -386,6 +388,8 @@ export interface ModelGenerationParams {
   fallbackChain?: string[];
   /** Optional observer invoked for each attempt/retry/fallback step. */
   onAttempt?: (attempt: RetryAttemptSummary) => void;
+  /** Optional council ID for PII audit attribution. */
+  councilId?: string | null;
 }
 
 export interface ModelGenerationResult {
@@ -978,6 +982,7 @@ async function executeUpstreamModelCall(
                 timeoutMs: candTimeoutMs,
                 cachedPrefix: params.cachedPrefix,
                 idempotencyKey: callIdempotencyKey,
+                councilId: params.councilId ?? activeTelemetryStorage.getStore()?.session?.id ?? null,
                 max429Retries: 0,
                 disableInterceptorRetry: true,
                 retryBaseDelayMs,
@@ -1036,6 +1041,25 @@ async function executeUpstreamModelCall(
         }
 
         const ai = getGeminiClient();
+        const fbGemPii = applyPreEgressPiiGuard({
+          provider: 'gemini',
+          model: candidate,
+          councilId: params.councilId ?? activeTelemetryStorage.getStore()?.session?.id ?? null,
+          systemInstruction: params.systemInstruction,
+          cachedPrefixContent: params.cachedPrefix?.content ?? null,
+          contents: params.contents,
+          messages: params.messages,
+        });
+        const fbEffectiveSystem =
+          fbGemPii.summary.action === 'redact'
+            ? (fbGemPii.cachedPrefixContent?.trim()
+                ? `${fbGemPii.cachedPrefixContent.trim()}\n\n${fbGemPii.systemInstruction}`.trim()
+                : fbGemPii.systemInstruction)
+            : effectiveGeminiSystem;
+        const fbGemParams: ModelGenerationParams =
+          fbGemPii.summary.action === 'redact'
+            ? { ...params, contents: fbGemPii.contents, messages: fbGemPii.messages }
+            : params;
         const sdkLvl =
           String(params.thinkingLevel).toUpperCase() === 'AUTO'
             ? undefined
@@ -1049,9 +1073,9 @@ async function executeUpstreamModelCall(
             (_attempt, attemptSignal) =>
               ai.models.generateContent({
                 model: candidate,
-                contents: toGeminiContents(params),
+                contents: toGeminiContents(fbGemParams),
                 config: {
-                  systemInstruction: effectiveGeminiSystem,
+                  systemInstruction: fbEffectiveSystem,
                   abortSignal: attemptSignal,
                   ...(sdkLvl ? { thinkingConfig: { thinkingLevel: sdkLvl } } : {}),
                   ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
@@ -1144,6 +1168,7 @@ async function executeUpstreamModelCall(
         };
       } catch (err) {
         if (err instanceof BudgetExceededError) throw err;
+        if (err instanceof PiiBlockedError) throw err;
         if (params.signal?.aborted) throw createAbortError();
         if (isContextOverflowError(err)) {
           settleActiveBudgetReservation(reservation);
@@ -1197,6 +1222,25 @@ async function executeUpstreamModelCall(
   }
 
   const ai = getGeminiClient();
+  const primaryGemPii = applyPreEgressPiiGuard({
+    provider: 'gemini',
+    model: params.model,
+    councilId: params.councilId ?? activeTelemetryStorage.getStore()?.session?.id ?? null,
+    systemInstruction: params.systemInstruction,
+    cachedPrefixContent: params.cachedPrefix?.content ?? null,
+    contents: params.contents,
+    messages: params.messages,
+  });
+  const effectivePrimaryGemSystem =
+    primaryGemPii.summary.action === 'redact'
+      ? (primaryGemPii.cachedPrefixContent?.trim()
+          ? `${primaryGemPii.cachedPrefixContent.trim()}\n\n${primaryGemPii.systemInstruction}`.trim()
+          : primaryGemPii.systemInstruction)
+      : effectiveGeminiSystem;
+  const primaryGemParams: ModelGenerationParams =
+    primaryGemPii.summary.action === 'redact'
+      ? { ...params, contents: primaryGemPii.contents, messages: primaryGemPii.messages }
+      : params;
   const isAutoThinking = String(params.thinkingLevel ?? 'AUTO').trim().toUpperCase() === 'AUTO';
   const buildConfig = (
     modelId: string,
@@ -1208,7 +1252,7 @@ async function executeUpstreamModelCall(
       ? undefined
       : toSdkThinkingLevel(normalizeThinkingLevel(modelId, lvl));
     return {
-      systemInstruction: effectiveGeminiSystem,
+      systemInstruction: effectivePrimaryGemSystem,
       ...(abortSignal ? { abortSignal } : {}),
       ...(sdkLevel
         ? {
@@ -1230,7 +1274,7 @@ async function executeUpstreamModelCall(
   ).filter((m) => !isGeminiModelExhausted(m));
   const candidates = cascade.length > 0 ? cascade : [params.model, FAST_MODEL];
 
-  const geminiContents = toGeminiContents(params);
+  const geminiContents = toGeminiContents(primaryGemParams);
   let lastErr: unknown;
   for (let i = 0; i < candidates.length; i += 1) {
     if (params.signal?.aborted) {
@@ -1371,6 +1415,7 @@ async function executeUpstreamModelCall(
         cb.releaseAbortedProbe('gemini', probeLease.isHalfOpenProbe);
       }
       if (err instanceof BudgetExceededError) throw err;
+      if (err instanceof PiiBlockedError) throw err;
       if (params.signal?.aborted) throw createAbortError();
       if (isContextOverflowError(err)) {
         settleActiveBudgetReservation(reservation);
@@ -1506,6 +1551,7 @@ async function executeUpstreamModelCall(
             timeoutMs: fbTimeoutMs,
             cachedPrefix: params.cachedPrefix,
             idempotencyKey: callIdempotencyKey,
+            councilId: params.councilId ?? activeTelemetryStorage.getStore()?.session?.id ?? null,
             max429Retries: 0,
             disableInterceptorRetry: true,
             retryBaseDelayMs,
@@ -1834,6 +1880,7 @@ export async function streamUniversalModelCompletion(
         streamStallTimeoutMs: params.streamStallTimeoutMs,
         cachedPrefix: params.cachedPrefix,
         idempotencyKey: callIdempotencyKey,
+        councilId: params.councilId ?? activeTelemetryStorage.getStore()?.session?.id ?? null,
         disableInterceptorRetry: true,
         fetchImpl: params.fetchImpl,
         circuitBreaker: cb,
@@ -1875,11 +1922,30 @@ export async function streamUniversalModelCompletion(
 
     // Native Gemini streaming via getGeminiClient() so mocks & API keys stay centralized.
     const ai = getGeminiClient();
+    const streamGemPii = applyPreEgressPiiGuard({
+      provider: 'gemini',
+      model: params.model,
+      councilId: params.councilId ?? activeTelemetryStorage.getStore()?.session?.id ?? null,
+      systemInstruction: params.systemInstruction,
+      cachedPrefixContent: params.cachedPrefix?.content ?? null,
+      contents: params.contents,
+      messages: params.messages,
+    });
+    const streamEffectiveSystem =
+      streamGemPii.summary.action === 'redact'
+        ? (streamGemPii.cachedPrefixContent?.trim()
+            ? `${streamGemPii.cachedPrefixContent.trim()}\n\n${streamGemPii.systemInstruction}`.trim()
+            : streamGemPii.systemInstruction)
+        : effectiveSystem;
+    const streamGemParams: ModelGenerationParams =
+      streamGemPii.summary.action === 'redact'
+        ? { ...params, contents: streamGemPii.contents, messages: streamGemPii.messages }
+        : params;
     const isAutoThinking = String(params.thinkingLevel ?? 'AUTO').trim().toUpperCase() === 'AUTO';
     const sdkLevel = isAutoThinking
       ? undefined
       : toSdkThinkingLevel(normalizeThinkingLevel(params.model, params.thinkingLevel));
-    const geminiContents = toGeminiContents(params);
+    const geminiContents = toGeminiContents(streamGemParams);
     const probeLease = cb.acquire('gemini');
     let probeConsumed = false;
     let slotAcquired = false;
@@ -1901,7 +1967,7 @@ export async function streamUniversalModelCompletion(
             generateContent: (args: Record<string, unknown>) => Promise<Record<string, unknown>>;
           };
           const config: Record<string, unknown> = {
-            systemInstruction: effectiveSystem,
+            systemInstruction: streamEffectiveSystem,
             abortSignal: stallCtrl.signal,
             ...(sdkLevel ? { thinkingConfig: { thinkingLevel: sdkLevel } } : {}),
             ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
@@ -2080,6 +2146,7 @@ export async function streamUniversalModelCompletion(
     }
   } catch (err) {
     if (err instanceof BudgetExceededError) throw err;
+    if (err instanceof PiiBlockedError) throw err;
     if (err instanceof PartialStreamError) throw err;
     if (emittedAnyText) {
       throw new PartialStreamError({
@@ -2135,6 +2202,7 @@ export async function streamUniversalModelCompletion(
               streamStallTimeoutMs: params.streamStallTimeoutMs,
               cachedPrefix: params.cachedPrefix,
               idempotencyKey: callIdempotencyKey,
+              councilId: params.councilId ?? activeTelemetryStorage.getStore()?.session?.id ?? null,
               disableInterceptorRetry: true,
               fetchImpl: params.fetchImpl,
               circuitBreaker: cb,
@@ -2172,6 +2240,7 @@ export async function streamUniversalModelCompletion(
           }
         } catch (fbErr) {
           if (fbErr instanceof BudgetExceededError) throw fbErr;
+          if (fbErr instanceof PiiBlockedError) throw fbErr;
           if (fbErr instanceof PartialStreamError || emittedAnyText) {
             throw fbErr instanceof PartialStreamError
               ? fbErr
