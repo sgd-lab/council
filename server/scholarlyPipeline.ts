@@ -1141,11 +1141,12 @@ export async function proposeStormCritiquePatchWithLLM(params: {
 }): Promise<StormCritiquePatchProposal> {
   const citedIds = params.citedEvidenceIds ?? [];
   const target = findBestTargetParagraph(params.reportMarkdown, params.critiquePoint, citedIds);
-  const relevantEvidence = activeEvidenceOf(params.evidence).filter(
+  const activeEvidence = activeEvidenceOf(params.evidence);
+  const relevantEvidence = activeEvidence.filter(
     (e) => citedIds.length === 0 || citedIds.includes(e.id),
   );
   const evidenceContext = buildCompactEvidenceForAnalysis(
-    relevantEvidence.length > 0 ? relevantEvidence : params.evidence,
+    relevantEvidence.length > 0 ? relevantEvidence : activeEvidence,
     10,
   );
 
@@ -1177,7 +1178,7 @@ Return JSON with \`proposedText\`, \`rationale\`, and \`citationsUsed\`.`,
     });
 
     const parsed = JSON.parse(res.text) as { proposedText?: string; rationale?: string; citationsUsed?: string[] };
-    const validIds = new Set(params.evidence.map((e) => e.id));
+    const validIds = new Set(activeEvidence.map((e) => e.id));
     return {
       personaName: params.personaName,
       targetSectionHeading: target.heading,
@@ -1187,6 +1188,7 @@ Return JSON with \`proposedText\`, \`rationale\`, and \`citationsUsed\`.`,
       citationsUsed: (parsed.citationsUsed ?? []).filter((id) => validIds.has(id)),
     };
   } catch (err) {
+    if (isBudgetErr(err)) throw err;
     return {
       personaName: params.personaName,
       targetSectionHeading: target.heading,
