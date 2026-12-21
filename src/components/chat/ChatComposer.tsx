@@ -36,8 +36,10 @@ import {
 } from 'lucide-react';
 import type {
   ChatMessage,
+  CostEstimateResult,
   ProviderRoutingMode,
   ResearchMode,
+  RoutingPresetId,
   ThinkingLevelOption,
 } from '../../council/types';
 import type { ResearchSkill } from '../../council/researchSkills';
@@ -158,6 +160,10 @@ export interface ChatComposerProps {
   onSubmit: (e?: FormEvent) => Promise<void>;
   onStop: () => Promise<void>;
   contextMeter?: ReactNode;
+  routingPreset?: RoutingPresetId;
+  onChangeRoutingPreset?: (preset: RoutingPresetId) => void;
+  costEstimate?: CostEstimateResult | null;
+  costEstimateLoading?: boolean;
 }
 
 export const ChatComposer = memo(function ChatComposer({
@@ -217,6 +223,10 @@ export const ChatComposer = memo(function ChatComposer({
   onSubmit,
   onStop,
   contextMeter,
+  routingPreset = 'balanced',
+  onChangeRoutingPreset,
+  costEstimate,
+  costEstimateLoading = false,
 }: ChatComposerProps) {
   const [cursorPos, setCursorPos] = useState(0);
   const [dismissedIdentifier, setDismissedIdentifier] = useState<string | null>(null);
@@ -907,9 +917,46 @@ export const ChatComposer = memo(function ChatComposer({
                 fastTestId="research-mode-fast"
                 deepTestId="research-mode-deep"
               />
+
+              {onChangeRoutingPreset && (
+                <CustomSelect
+                  id="routing-preset-select"
+                  ariaLabel="Cost and quality routing preset"
+                  value={routingPreset}
+                  options={[
+                    { value: 'fast', label: 'Fast', description: 'Budget/mini models across stages' },
+                    { value: 'balanced', label: 'Balanced', description: 'Cheap scouts, strong synthesis & audit' },
+                    { value: 'max_rigor', label: 'Max rigor', description: 'Strongest reasoning across authoring & audit' },
+                  ]}
+                  direction="up"
+                  minMenuWidth="w-60"
+                  onChange={onChangeRoutingPreset}
+                />
+              )}
             </div>
 
             <div className="flex items-center gap-1.5 ml-auto shrink-0">
+              {costEstimateLoading ? (
+                <span
+                  data-testid="composer-cost-estimate-loading"
+                  className="font-mono text-[10.5px] tabular-nums text-ink-faint select-none px-1.5 py-0.5 rounded-full border border-hairline bg-desk hidden sm:inline"
+                >
+                  Est. …
+                </span>
+              ) : costEstimate ? (
+                <span
+                  data-testid="composer-cost-estimate-pill"
+                  title={`Estimated ${costEstimate.estimatedInputTokens.toLocaleString()} in / ${costEstimate.estimatedOutputTokens.toLocaleString()} out tokens · ~${costEstimate.estimatedDurationSec.low}–${costEstimate.estimatedDurationSec.high}s · ${costEstimate.disclaimer}`}
+                  className={`font-mono text-[10.5px] tabular-nums select-none px-2 py-0.5 rounded-full border hidden sm:inline ${
+                    costEstimate.exceedsCap
+                      ? 'border-error-border bg-error-tint text-signal-error'
+                      : 'border-hairline bg-desk text-ink-muted'
+                  }`}
+                >
+                  ~${costEstimate.lowUsd < 0.01 ? costEstimate.lowUsd.toFixed(3) : costEstimate.lowUsd.toFixed(2)}–${costEstimate.highUsd < 0.01 ? costEstimate.highUsd.toFixed(3) : costEstimate.highUsd.toFixed(2)}
+                </span>
+              ) : null}
+
               {contextMeter}
 
               {draftWordCount >= 20 && (

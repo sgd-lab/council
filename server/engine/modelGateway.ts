@@ -80,6 +80,7 @@ import {
   type CachedLlmResponse,
   type LlmCachePolicy,
 } from './llmResponseCache';
+import { getRoutingSettings } from './costQualityRouter';
 import type { TwoTierCache } from './unifiedCache';
 import {
   DEFAULT_CASCADE_MIN_CONFIDENCE,
@@ -365,6 +366,10 @@ export interface ModelGenerationParams {
   circuitBreaker?: ProviderCircuitBreaker;
   /** Optional RNG override for deterministic jitter backoff tests. */
   randomFn?: () => number;
+  /** Optional sampling temperature (<= 0.2 enables deterministic content-hash caching). */
+  temperature?: number;
+  /** Optional tool definitions (included canonically in LLM response cache hash). */
+  tools?: unknown;
   /** Deterministic response cache policy override ('off' | 'deterministic' | 'auto'). */
   cachePolicy?: LlmCachePolicy;
   /** Force bypass of the deterministic LLM response cache for this call. */
@@ -523,15 +528,17 @@ export async function callGeminiWithThinkingFallback(
   }
 
   const jsonMode = params.responseMimeType === 'application/json';
-  const hasMultiTurnMessages = Array.isArray(params.messages) && params.messages.length > 0;
-  const cacheEligible =
-    !hasMultiTurnMessages &&
-    isLlmCallCacheable({
-      jsonMode,
-      stage: params.stage,
-      cachePolicy: params.cachePolicy,
-      bypassCache: params.bypassCache,
-    });
+  const routingSettings = getRoutingSettings();
+  const effectivePolicy: LlmCachePolicy | undefined =
+    params.cachePolicy ?? (routingSettings.cachePolicy === 'auto' ? 'auto' : routingSettings.cachePolicy === 'off' ? 'off' : undefined);
+  const cacheEligible = isLlmCallCacheable({
+    jsonMode,
+    stage: params.stage,
+    cachePolicy: effectivePolicy,
+    cacheEnabled: routingSettings.cacheLlmEnabled,
+    bypassCache: params.bypassCache,
+    temperature: params.temperature,
+  });
 
   if (!cacheEligible) {
     return executeUpstreamModelCall(params);
@@ -548,15 +555,21 @@ export async function callGeminiWithThinkingFallback(
     cachedPrefixContent: params.cachedPrefix?.content,
     systemInstruction: params.systemInstruction,
     contents: params.contents,
+    messages: params.messages,
+    tools: params.tools,
+    temperature: params.temperature,
     maxOutputTokens: params.maxOutputTokens,
   });
   const ttlMs = resolveLlmCacheTtlMs(params.stage);
 
   const startedAt = Date.now();
+  const messagesChars = Array.isArray(params.messages)
+    ? params.messages.reduce((sum, m) => sum + (m.content?.length ?? 0), 0)
+    : 0;
   const promptChars =
     (params.cachedPrefix?.content?.trim().length ?? 0) +
     (params.systemInstruction?.length ?? 0) +
-    (params.contents?.length ?? 0);
+    Math.max(params.contents?.length ?? 0, messagesChars);
 
   const sf = await cache.singleflight(
     cacheKey,
@@ -878,6 +891,7 @@ async function executeUpstreamModelCall(
                   abortSignal: attemptSignal,
                   ...(sdkLvl ? { thinkingConfig: { thinkingLevel: sdkLvl } } : {}),
                   ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
+                  ...(typeof params.temperature === 'number' ? { temperature: params.temperature } : {}),
                   ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
                   ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
                 },
@@ -1041,6 +1055,7 @@ async function executeUpstreamModelCall(
           }
         : {}),
       ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
+      ...(typeof params.temperature === 'number' ? { temperature: params.temperature } : {}),
       ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
       ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
     };

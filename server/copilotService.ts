@@ -7,14 +7,14 @@ import type {
   EvidenceRecord,
 } from '../src/council/types';
 import { hybridSearchLibraryAsync } from './libraryDb';
-import { embedTexts } from './llmProviderClient';
+import { embedTextsWithCache } from './ragVault';
 import type { StructuredModelCaller } from './scholarlyPipeline';
 
 async function embedCopilotQuerySafe(query: string): Promise<number[] | undefined> {
   const clean = query.trim();
   if (!clean) return undefined;
   try {
-    const res = await embedTexts([clean.slice(0, 4000)]);
+    const res = await embedTextsWithCache([clean.slice(0, 4000)]);
     const vec = res.vectors[0];
     return Array.isArray(vec) && vec.length > 0 ? vec : undefined;
   } catch {

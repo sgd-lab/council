@@ -153,12 +153,39 @@ export function getLedgerCacheSize(): number {
 const dirtyLedgers = new Set<string>();
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const reservedUsdByCouncil = new Map<string, Map<string, number>>();
+export const DEFAULT_DOWNGRADE_THRESHOLD_PCT = 0.8;
 let budgetCapFallbackProvider: ((councilId: string) => number | null) | null = null;
+let softCapThresholdProvider: (() => number) | null = null;
 
 export function setCostLedgerBudgetCapFallbackProvider(
   fn: ((councilId: string) => number | null) | null,
 ): void {
   budgetCapFallbackProvider = fn;
+}
+
+export function setSoftCapThresholdProvider(fn: (() => number) | null): void {
+  softCapThresholdProvider = fn;
+}
+
+export function normalizeDowngradeThresholdPct(raw?: number | null): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return DEFAULT_DOWNGRADE_THRESHOLD_PCT;
+  }
+  return Math.round(Math.min(0.99, Math.max(0.5, raw)) * 1000) / 1000;
+}
+
+function resolveSoftCapThresholdPct(explicitThreshold?: number): number {
+  if (typeof explicitThreshold === 'number' && Number.isFinite(explicitThreshold)) {
+    return normalizeDowngradeThresholdPct(explicitThreshold);
+  }
+  if (softCapThresholdProvider) {
+    try {
+      return normalizeDowngradeThresholdPct(softCapThresholdProvider());
+    } catch {
+      return DEFAULT_DOWNGRADE_THRESHOLD_PCT;
+    }
+  }
+  return DEFAULT_DOWNGRADE_THRESHOLD_PCT;
 }
 
 export function setCostLedgerRootDirForTests(dir: string | null): void {
@@ -469,7 +496,9 @@ function summarizeFromTotals(
   totals: CumulativeUsageTotals,
   recentRecords: CostUsageRecord[],
   budgetCapUsd: number | null,
+  explicitThresholdPct?: number,
 ): SessionUsageSummary {
+  const thresholdPct = resolveSoftCapThresholdPct(explicitThresholdPct);
   const budgetExceeded = budgetCapUsd !== null && totals.totalCostUsd >= budgetCapUsd;
   const budgetExceededAt = budgetExceeded
     ? totals.budgetExceededAt ?? totals.updatedAt
@@ -478,6 +507,17 @@ function summarizeFromTotals(
     budgetCapUsd !== null && budgetCapUsd > 0
       ? Math.round((totals.totalCostUsd / budgetCapUsd) * 10_000) / 10_000
       : null;
+  const budgetRemainingUsd =
+    budgetCapUsd !== null && budgetCapUsd > 0
+      ? roundUsd(Math.max(0, budgetCapUsd - totals.totalCostUsd))
+      : null;
+  const budgetUtilizationPct =
+    budgetUsedFraction !== null ? Math.round(budgetUsedFraction * 1000) / 10 : null;
+  const budgetWarningTriggered =
+    budgetCapUsd !== null &&
+    budgetCapUsd > 0 &&
+    totals.totalCostUsd >= budgetCapUsd * thresholdPct;
+  const suggestedDowngradePreset = budgetWarningTriggered ? 'fast' : null;
 
   return {
     totalCalls: totals.totalCalls,
@@ -495,6 +535,11 @@ function summarizeFromTotals(
     budgetExceeded,
     ...(budgetExceededAt ? { budgetExceededAt } : {}),
     budgetUsedFraction,
+    budgetRemainingUsd,
+    budgetUtilizationPct,
+    budgetWarningTriggered,
+    suggestedDowngradePreset,
+    downgradeThresholdPct: thresholdPct,
     updatedAt: totals.updatedAt,
     recentRecords: recentRecords.slice(-MAX_RECENT_RECORDS),
   };
@@ -503,9 +548,10 @@ function summarizeFromTotals(
 export function summarizeUsageLedger(
   records: CostUsageRecord[],
   budgetCapUsd: number | null,
+  downgradeThresholdPct?: number,
 ): SessionUsageSummary {
   const totals = computeTotalsFromRecords(records, budgetCapUsd);
-  return summarizeFromTotals(totals, records, budgetCapUsd);
+  return summarizeFromTotals(totals, records, budgetCapUsd, downgradeThresholdPct);
 }
 
 function normalizeIdempotencyKey(raw?: string | null): string | undefined {
@@ -822,13 +868,14 @@ export function settleSessionBudgetReservation(councilId: string, reservationId:
 export function getSessionUsageSummary(
   councilId: string,
   fallbackCap?: number | null,
+  downgradeThresholdPct?: number,
 ): SessionUsageSummary {
   const ledger = loadSessionUsageLedger(councilId);
   const cap =
     ledger.budgetCapUsd !== null
       ? ledger.budgetCapUsd
       : normalizeBudgetCapUsd(fallbackCap);
-  return summarizeFromTotals(ledger.totals, ledger.records, cap);
+  return summarizeFromTotals(ledger.totals, ledger.records, cap, downgradeThresholdPct);
 }
 
 export function setSessionBudgetCap(

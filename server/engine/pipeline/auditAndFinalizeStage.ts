@@ -11,6 +11,8 @@ import {
   updateResearchLedgerVerdict,
 } from '../../chatsDb';
 import { BudgetExceededError } from '../../costLedger';
+import { getCachedModelCatalog } from '../../modelCatalog';
+import { resolveTaskModel } from '../costQualityRouter';
 import { computeContextBudget, estimateTextTokens } from '../tokenCounter';
 import { getProviderFromModelId } from '../../../src/council/modelCapabilities';
 import { nowIso } from '../engineUtils';
@@ -76,6 +78,19 @@ export async function runAuditAndFinalizeStage(
   } = synthesized;
 
   let reportTruncated = synthesized.reportTruncated;
+
+  const liveAuditRoute = resolveTaskModel({
+    task: 'audit',
+    requestedModel: auditorPiece.model,
+    session,
+    catalog: getCachedModelCatalog().models,
+    isExplicitOverride: Boolean(ctx.explicitPinnedModel),
+    preferDistinctFromModel: leadAuthor.model,
+  });
+  if (session.routingPreset === 'fast' && liveAuditRoute.source === 'preset') {
+    auditorPiece.model = liveAuditRoute.model;
+    auditorPiece.modelRationale = liveAuditRoute.reason;
+  }
 
   auditorPiece.state = 'working';
   const auditAct = recordLiveActivity(session, {
@@ -372,6 +387,18 @@ export async function runAuditAndFinalizeStage(
           { skipWake: true },
         );
 
+        const liveAuditRoute = resolveTaskModel({
+          task: 'audit',
+          requestedModel: auditorPiece.model,
+          session,
+          catalog: getCachedModelCatalog().models,
+          isExplicitOverride: Boolean(ctx.explicitPinnedModel),
+          preferDistinctFromModel: leadAuthor.model,
+        });
+        if (session.routingPreset === 'fast' && liveAuditRoute.source === 'preset') {
+          auditorPiece.model = liveAuditRoute.model;
+          auditorPiece.modelRationale = liveAuditRoute.reason;
+        }
         auditorPiece.state = 'working';
         setStage(
           'auditing',

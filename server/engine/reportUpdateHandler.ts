@@ -4,6 +4,7 @@ import type {
   CouncilSession,
   EvidenceRecord,
   ModelCatalogEntry,
+  RoutingTaskKind,
   ThinkingLevelOption,
 } from '../../src/council/types';
 import { countMarkdownWords } from '../../src/council/protocol';
@@ -26,6 +27,7 @@ import {
 } from '../chatsDb';
 import { executeResearchSearch } from '../researchMesh';
 import { getCachedModelCatalog } from '../modelCatalog';
+import { resolveTaskModel } from './costQualityRouter';
 import { nowIso, uid } from './engineUtils';
 import { assembleChatContext } from './contextAssembler';
 import {
@@ -566,9 +568,36 @@ function isVisualLeakRepairPrompt(prompt: string): boolean {
   );
 }
 
+function resolveRoutedChatModel(
+  task: RoutingTaskKind,
+  requestedModel: string,
+  session: CouncilSession,
+  deps: ReportUpdateDeps,
+  isExplicitOverride = false,
+): string {
+  const base = resolveEffectiveChatModel(requestedModel, session);
+  if (isExplicitOverride) return base;
+  const catalog = deps.getModelCatalog ? deps.getModelCatalog() : getCachedModelCatalog().models;
+  if (!Array.isArray(catalog) || catalog.length === 0) return base;
+  const routed = resolveTaskModel({
+    task,
+    requestedModel: base,
+    session,
+    catalog,
+    isExplicitOverride,
+  });
+  return routed.model || base;
+}
+
 export async function handleChatQa(params: HandleChatQaParams): Promise<ChatMessageRoutingMeta> {
   const { session, prompt, assistantMsgId, model, thinkingLevel, signal, deps } = params;
-  const effectiveModel = resolveEffectiveChatModel(model, session);
+  const effectiveModel = resolveRoutedChatModel(
+    'chat',
+    model,
+    session,
+    deps,
+    Boolean(params.classification?.requestedPinnedModel),
+  );
   const callModel = deps.callModel ?? callGeminiWithThinkingFallback;
   const isRunOwner = () => (deps.isActiveRun ? deps.isActiveRun() : true);
   const runId = deps.runId ?? uid('run');
@@ -798,7 +827,13 @@ export async function handleReportEdit(
 ): Promise<ChatMessageRoutingMeta> {
   const { session, prompt, assistantMsgId, model, thinkingLevel, classification, signal, deps } =
     params;
-  const effectiveModel = resolveEffectiveChatModel(model, session);
+  const effectiveModel = resolveRoutedChatModel(
+    'authoring',
+    model,
+    session,
+    deps,
+    Boolean(classification?.requestedPinnedModel),
+  );
   const callModel = deps.callModel ?? callGeminiWithThinkingFallback;
   const saveSnapshot = deps.saveRevisionSnapshot ?? saveReportRevisionSnapshot;
   const isRunOwner = () => (deps.isActiveRun ? deps.isActiveRun() : true);
@@ -1227,7 +1262,13 @@ export async function handleTargetedResearchAppend(
 ): Promise<ChatMessageRoutingMeta> {
   const { session, prompt, assistantMsgId, model, thinkingLevel, classification, signal, deps } =
     params;
-  const effectiveModel = resolveEffectiveChatModel(model, session);
+  const effectiveModel = resolveRoutedChatModel(
+    'scouting',
+    model,
+    session,
+    deps,
+    Boolean(classification?.requestedPinnedModel),
+  );
   const callModel = deps.callModel ?? callGeminiWithThinkingFallback;
   const saveSnapshot = deps.saveRevisionSnapshot ?? saveReportRevisionSnapshot;
   const getCatalog = deps.getModelCatalog ?? (() => getCachedModelCatalog().models);

@@ -4,6 +4,7 @@ import { RefreshCw, ShieldCheck } from 'lucide-react';
 import type { LlmProviderId, LlmProviderStatus } from '../council/types';
 import { COUNCIL_MOTION } from '../design/motion';
 import { AnimatedCounter } from './AnimatedCounter';
+import { CostRoutingPanel } from './providers/CostRoutingPanel';
 import { KeyVaultPanel } from './providers/KeyVaultPanel';
 import { ModelCatalogPanel } from './providers/ModelCatalogPanel';
 import { ProviderHealthPanel } from './providers/ProviderHealthPanel';
@@ -258,6 +259,10 @@ export const ProvidersView = memo(function ProvidersView({
               llmProviders={llmProviders}
               onSnapshotUpdated={onSnapshotUpdated}
             />
+          )}
+
+          {activeSubTab === 'routing' && (
+            <CostRoutingPanel models={models} councilId={session.id} />
           )}
 
           {activeSubTab === 'health' && (

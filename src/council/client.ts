@@ -4,6 +4,7 @@ import type {
   CitationCheck,
   CopilotAssistRequest,
   CopilotAssistResult,
+  CostEstimateResult,
   CouncilSession,
   CouncilSummary,
   CslStyleId,
@@ -35,12 +36,15 @@ import type {
   ReportRevisionSnapshot,
   ResearchMode,
   ResearchProviderStatus,
+  RoutingPresetId,
+  RoutingSettings,
   SearchQueryResult,
   SessionUsageSummary,
   StormBlindSpot,
   StormCritiquePatchProposal,
   StormRoundtableData,
   ThinkingLevelOption,
+  UnifiedCacheTelemetry,
 } from './types';
 
 export type { LibraryCollection, LibraryDocumentMetadata, LibraryPassage, PdfBbox, SessionUsageSummary };
@@ -756,6 +760,113 @@ export class CouncilClient {
     return this.request('/api/settings/reliability', {
       method: 'PUT',
       body: JSON.stringify(patch),
+    });
+  }
+
+  getRoutingSettings(): Promise<{
+    settings: RoutingSettings;
+    presets: Array<{ id: RoutingPresetId; label: string; tagline: string; description: string }>;
+  }> {
+    return this.request('/api/settings/routing');
+  }
+
+  updateRoutingSettings(
+    patch: Partial<Omit<RoutingSettings, 'taskOverrides'>> & {
+      taskOverrides?: Record<string, string | null | undefined>;
+    },
+  ): Promise<{
+    settings: RoutingSettings;
+    presets: Array<{ id: RoutingPresetId; label: string; tagline: string; description: string }>;
+  }> {
+    return this.request('/api/settings/routing', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  }
+
+  estimateRunCost(input: {
+    prompt: string;
+    councilId?: string;
+    preset?: RoutingPresetId;
+    researchMode?: ResearchMode;
+    model?: string;
+    corpusTokens?: number;
+    corpusDocCount?: number;
+    budgetCapUsd?: number | null;
+    currentSpendUsd?: number;
+  }): Promise<CostEstimateResult> {
+    return this.request('/api/councils/estimate-cost', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  setCouncilRoutingPreset(
+    councilId: string,
+    preset: RoutingPresetId | null,
+  ): Promise<{ ok: boolean; routingPreset: RoutingPresetId | null; session: CouncilSession }> {
+    return this.request(`/api/councils/${encodeURIComponent(councilId)}/routing-preset`, {
+      method: 'POST',
+      body: JSON.stringify({ preset }),
+    });
+  }
+
+  performBudgetAction(
+    councilId: string,
+    payload: {
+      action: 'downgrade_fast' | 'raise_cap' | 'stop';
+      newCapUsd?: number | null;
+      raiseByPct?: number;
+    },
+  ): Promise<{
+    ok: boolean;
+    action: 'downgrade_fast' | 'raise_cap' | 'stop';
+    message: string;
+    routingPreset: RoutingPresetId | null;
+    usage: CouncilUsage;
+    session: CouncilSession;
+  }> {
+    return this.request(`/api/councils/${encodeURIComponent(councilId)}/budget-action`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  getCacheStats(councilId?: string): Promise<
+    UnifiedCacheTelemetry & {
+      totals: {
+        hits: number;
+        l1Hits: number;
+        l2Hits: number;
+        misses: number;
+        coalesced: number;
+        entries: number;
+        diskEntries: number;
+        bytesUsed: number;
+        diskBytes: number;
+        hitRate: number;
+      };
+      savings: {
+        aggregate: {
+          exactResponseHits: number;
+          singleflightCoalesced: number;
+          providerPrefixHits: number;
+          savedPromptTokens: number;
+          savedCompletionTokens: number;
+          providerCachedTokens: number;
+          estimatedSavedUsd: number;
+        };
+      };
+    }
+  > {
+    const qs = councilId ? `?councilId=${encodeURIComponent(councilId)}` : '';
+    return this.request(`/api/cache/stats${qs}`);
+  }
+
+  clearCache(namespace?: string): Promise<{ ok: boolean; cleared: string[] }> {
+    return this.request('/api/cache/clear', {
+      method: 'POST',
+      body: JSON.stringify(namespace ? { namespace } : {}),
     });
   }
 

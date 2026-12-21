@@ -19,7 +19,12 @@ import type {
   PinnedMemoryKind,
   RunCheckpointItem,
 } from '../council/longChatTypes';
-import type { ChatMessage, ThinkingLevelOption } from '../council/types';
+import type {
+  ChatMessage,
+  CostEstimateResult,
+  RoutingPresetId,
+  ThinkingLevelOption,
+} from '../council/types';
 import { resolveComposerReasoningState } from '../council/reasoningSupport';
 import {
   extractQuotedContextForAssistant,
@@ -38,6 +43,7 @@ import { ChatHeaderBar } from './chat/ChatHeaderBar';
 import { ChatMessageList } from './chat/ChatMessageList';
 import { ContextMeter, ModelSwitchWarningStrip } from './chat/ContextMeter';
 import {
+  BudgetBurnDownBanner,
   CompactingBanner,
   InterruptedRunBanner,
   LongChatNoticeBanner,
@@ -176,6 +182,13 @@ export const ChatPane = memo(function ChatPane({
   const [nextBeforeSeq, setNextBeforeSeq] = useState<number | null>(null);
   const [loadingMoreMessages, setLoadingMoreMessages] = useState(false);
   const [quotaBannerMsg, setQuotaBannerMsg] = useState<string | null>(null);
+  const [routingPreset, setRoutingPreset] = useState<RoutingPresetId>(
+    session?.routingPreset ?? session?.modelPolicy?.routingPreset ?? 'balanced',
+  );
+  const [costEstimate, setCostEstimate] = useState<CostEstimateResult | null>(null);
+  const [costEstimateLoading, setCostEstimateLoading] = useState(false);
+  const [dismissedBudgetCapKey, setDismissedBudgetCapKey] = useState<string | null>(null);
+  const [budgetBusyAction, setBudgetBusyAction] = useState<'downgrade_fast' | 'raise_cap' | 'stop' | null>(null);
   const [pendingModelSwitch, setPendingModelSwitch] = useState<{
     modelId: string;
     label: string;
@@ -216,8 +229,101 @@ export const ChatPane = memo(function ChatPane({
     setEditDraft('');
     setLargePaste(null);
     setPendingModelSwitch(null);
+    setDismissedBudgetCapKey(null);
     setDraft(loadComposerDraft(draftStorageKey));
   }, [draftStorageKey]);
+
+  // Sync routing preset from active session or global routing defaults
+  useEffect(() => {
+    if (session?.routingPreset || session?.modelPolicy?.routingPreset) {
+      setRoutingPreset(session.routingPreset ?? session.modelPolicy?.routingPreset ?? 'balanced');
+      return;
+    }
+    let cancelled = false;
+    councilClient
+      .getRoutingSettings()
+      .then((res) => {
+        if (!cancelled && res.settings?.preset) {
+          setRoutingPreset(res.settings.preset);
+        }
+      })
+      .catch(() => {
+        // Keep current preset fallback quietly if server is unreachable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, session?.routingPreset, session?.modelPolicy?.routingPreset]);
+
+  // Debounced pre-run cost estimate (WS4)
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      setCostEstimateLoading(true);
+      councilClient
+        .estimateRunCost({
+          prompt: draft.trim(),
+          councilId: sessionId || undefined,
+          preset: routingPreset,
+          researchMode,
+          model: selectedModel,
+          corpusDocCount: scopedDocIds.length,
+        })
+        .then((res) => {
+          if (!cancelled) setCostEstimate(res);
+        })
+        .catch(() => {
+          if (!cancelled) setCostEstimate(null);
+        })
+        .finally(() => {
+          if (!cancelled) setCostEstimateLoading(false);
+        });
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [draft, sessionId, routingPreset, researchMode, selectedModel, scopedDocIds.length]);
+
+  const handleChangeRoutingPreset = useCallback(
+    (nextPreset: RoutingPresetId) => {
+      setRoutingPreset(nextPreset);
+      if (sessionId) {
+        void councilClient.setCouncilRoutingPreset(sessionId, nextPreset).catch((err) => {
+          setFormError(err instanceof Error ? err.message : 'Unable to update routing preset.');
+        });
+      }
+    },
+    [sessionId],
+  );
+
+  const handleBudgetAction = useCallback(
+    async (action: 'downgrade_fast' | 'raise_cap' | 'stop', newCapUsd?: number) => {
+      if (!sessionId) return;
+      setBudgetBusyAction(action);
+      try {
+        if (action === 'stop') {
+          await onStopRun();
+          return;
+        }
+        const res = await councilClient.performBudgetAction(sessionId, {
+          action,
+          ...(typeof newCapUsd === 'number' ? { newCapUsd } : {}),
+        });
+        if (action === 'downgrade_fast' && res.routingPreset) {
+          setRoutingPreset(res.routingPreset);
+        }
+        if (action === 'raise_cap') {
+          setDismissedBudgetCapKey(null);
+        }
+      } catch (err) {
+        setFormError(err instanceof Error ? err.message : 'Unable to apply budget action.');
+      } finally {
+        setBudgetBusyAction(null);
+      }
+    },
+    [sessionId, onStopRun],
+  );
 
   // Debounce composer draft persistence by 250ms (C-34)
   useEffect(() => {
@@ -902,6 +1008,30 @@ export const ChatPane = memo(function ChatPane({
           />
         )}
         {compacting && <CompactingBanner />}
+        {(() => {
+          const usage = session?.usageSummary;
+          if (!usage || !usage.budgetCapUsd || !usage.budgetWarningTriggered) return null;
+          const capKey = `${sessionId}:${usage.budgetCapUsd}:${usage.budgetExceeded ? 'ex' : 'warn'}`;
+          if (!usage.budgetExceeded && dismissedBudgetCapKey === capKey) return null;
+          const pct = usage.budgetUtilizationPct ?? (usage.budgetUsedFraction !== null ? usage.budgetUsedFraction * 100 : 0);
+          const rem = usage.budgetRemainingUsd ?? Math.max(0, usage.budgetCapUsd - usage.totalCostUsd);
+          return (
+            <BudgetBurnDownBanner
+              totalCostUsd={usage.totalCostUsd}
+              budgetCapUsd={usage.budgetCapUsd}
+              budgetRemainingUsd={rem}
+              utilizationPct={pct}
+              exceeded={usage.budgetExceeded}
+              isOrchestrating={isOrchestrating}
+              alreadyFast={routingPreset === 'fast'}
+              busyAction={budgetBusyAction}
+              onDowngradeFast={() => void handleBudgetAction('downgrade_fast')}
+              onRaiseCap={(nextCap) => void handleBudgetAction('raise_cap', nextCap)}
+              onStopRun={() => void handleBudgetAction('stop')}
+              onDismiss={() => setDismissedBudgetCapKey(capKey)}
+            />
+          );
+        })()}
         {visibleInterrupted && onResumeRun && (
           <InterruptedRunBanner
             checkpoint={visibleInterrupted}
@@ -1025,6 +1155,10 @@ export const ChatPane = memo(function ChatPane({
         onDismissLargePaste={() => setLargePaste(null)}
         onSubmit={handleSubmit}
         onStop={handleStop}
+        routingPreset={routingPreset}
+        onChangeRoutingPreset={handleChangeRoutingPreset}
+        costEstimate={costEstimate}
+        costEstimateLoading={costEstimateLoading}
         contextMeter={
           sessionId ? (
             <ContextMeter

@@ -26,6 +26,7 @@ import {
   getCachedModelCatalog,
   refreshLiveModelCatalog,
 } from '../../modelCatalog';
+import { buildSessionRoutingAllocationParams } from '../costQualityRouter';
 import { BudgetExceededError } from '../../costLedger';
 import {
   allocateSessionEvidenceId,
@@ -374,10 +375,7 @@ export async function runPlanningStage(
 
   const allocationPlan: SubAgentAllocationPlan = allocateSubAgentModels({
     catalog: liveCatalog.models,
-    geminiConfigured: liveCatalog.geminiConfigured,
-    subqConfigured: liveCatalog.subqConfigured,
-    coarenaConfigured: liveCatalog.coarenaConfigured,
-    crowllmConfigured: liveCatalog.crowllmConfigured,
+    ...buildSessionRoutingAllocationParams(liveCatalog, session),
     preferredCoordinatorModel: model,
     exhaustedModelIds: exhaustedIds,
     modelPolicy: session.modelPolicy,

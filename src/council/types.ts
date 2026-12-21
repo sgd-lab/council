@@ -1000,11 +1000,78 @@ export type ChatIntentKind =
   | 'verify_or_audit'
   | 'deep_research';
 
+export type RoutingPresetId = 'fast' | 'balanced' | 'max_rigor';
+
+export type RoutingTaskKind =
+  | 'scouting'
+  | 'extraction'
+  | 'compaction'
+  | 'authoring'
+  | 'audit'
+  | 'synthesis'
+  | 'chat'
+  | 'other';
+
+export interface RoutingSettings {
+  enabled: boolean;
+  preset: RoutingPresetId;
+  taskOverrides: Partial<Record<RoutingTaskKind, string>>;
+  downgradeThresholdPct: number;
+  cacheLlmEnabled: boolean;
+  cachePolicy: 'off' | 'deterministic' | 'auto';
+}
+
+export interface CostEstimateStageBreakdown {
+  stage: string;
+  task: RoutingTaskKind;
+  model: string;
+  provider: LlmProviderId;
+  calls: number;
+  estimatedInputTokens: number;
+  estimatedOutputTokens: number;
+  lowUsd: number;
+  expectedUsd: number;
+  highUsd: number;
+  pricingSource: CostPricingSource;
+}
+
+export interface CostEstimateResult {
+  lowUsd: number;
+  expectedUsd: number;
+  highUsd: number;
+  estimatedInputTokens: number;
+  estimatedOutputTokens: number;
+  estimatedDurationSec: { low: number; high: number };
+  stageBreakdown: CostEstimateStageBreakdown[];
+  routedModels: Partial<Record<RoutingTaskKind, string>>;
+  preset: RoutingPresetId;
+  researchMode: ResearchMode;
+  exceedsCap: boolean;
+  budgetCapUsd: number | null;
+  remainingCapUsd: number | null;
+  disclaimer: string;
+}
+
+export interface UnifiedCacheTelemetry {
+  llmHits: number;
+  llmMisses: number;
+  llmCoalesced: number;
+  llmSavedUsd: number;
+  embeddingHits: number;
+  embeddingMisses: number;
+  diskBytes: number;
+  entryCount: number;
+  diskEntryCount: number;
+  cacheLlmEnabled: boolean;
+  cachePolicy: 'off' | 'deterministic' | 'auto';
+}
+
 export interface SessionModelPolicy {
   allowedModelIds?: string[];
   subAgentAllowedModelIds?: string[];
   blockedProviders?: LlmProviderId[];
   preferredProvider?: LlmProviderId;
+  routingPreset?: RoutingPresetId;
   note?: string;
 }
 
@@ -1036,6 +1103,8 @@ export interface CouncilSession {
   monitor: MonitorState;
   providerPolicy: ProviderRoutingPolicy;
   modelPolicy?: SessionModelPolicy;
+  /** Per-session cost & quality routing preset override (fast | balanced | max_rigor). */
+  routingPreset?: RoutingPresetId;
   lastFailedPrompt?: string;
   /** Hard USD budget cap for this session; null/undefined = unlimited. */
   budgetCapUsd?: number | null;
@@ -1134,6 +1203,16 @@ export interface SessionUsageSummary {
   budgetExceededAt?: string;
   /** 0..1+ fraction of budget consumed (null when no cap). */
   budgetUsedFraction: number | null;
+  /** Remaining USD before hitting budgetCapUsd (null when no cap). */
+  budgetRemainingUsd?: number | null;
+  /** 0..100+ percent of budget consumed (null when no cap). */
+  budgetUtilizationPct?: number | null;
+  /** True once spend crosses downgradeThresholdPct (default 80%) of budgetCapUsd. */
+  budgetWarningTriggered?: boolean;
+  /** Suggested lower-cost preset when budgetWarningTriggered is true. */
+  suggestedDowngradePreset?: RoutingPresetId | null;
+  /** Active soft burn-down warning threshold fraction (0.50..0.99). */
+  downgradeThresholdPct?: number;
   updatedAt: string;
   /** Most recent records (newest last, capped ~50) for live telemetry UI. */
   recentRecords: CostUsageRecord[];

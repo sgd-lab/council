@@ -12,6 +12,7 @@ import type {
   ProviderRoutingMode,
   ProviderRoutingPolicy,
   ResearchMode,
+  RoutingPresetId,
   SessionModelPolicy,
   SessionUsageSummary,
   ThinkingLevelOption,
@@ -67,6 +68,7 @@ import {
   isLlmProviderConfigured,
 } from './llmProviderClient';
 import { clearSessionUsageCache, getSessionUsageSummary, setSessionBudgetCap } from './costLedger';
+import { normalizeRoutingPreset } from './engine/costQualityRouter';
 import { createSseSessionHub } from './engine/sseDiff';
 import {
   ALL_RESEARCH_PROVIDERS,
@@ -547,6 +549,98 @@ export function updateCouncilBudgetCap(councilId: string, budgetCapUsd: number |
   return summary;
 }
 
+export function updateCouncilRoutingPreset(
+  councilId: string,
+  preset: RoutingPresetId | null,
+): CouncilSession | null {
+  const session = getCouncilSession(councilId);
+  if (!session) return null;
+  if (preset === null) {
+    delete session.routingPreset;
+    if (session.modelPolicy) {
+      const nextPolicy = { ...session.modelPolicy };
+      delete nextPolicy.routingPreset;
+      session.modelPolicy = Object.keys(nextPolicy).length > 0 ? nextPolicy : undefined;
+    }
+  } else {
+    const normalized = normalizeRoutingPreset(preset);
+    session.routingPreset = normalized;
+    session.modelPolicy = {
+      ...(session.modelPolicy ?? {}),
+      routingPreset: normalized,
+    };
+  }
+  session.updatedAt = nowIso();
+  broadcastSession(session, { immediate: true });
+  return session;
+}
+
+export function performCouncilBudgetAction(
+  councilId: string,
+  params: {
+    action: 'downgrade_fast' | 'raise_cap' | 'stop';
+    newCapUsd?: number | null;
+    raiseByPct?: number;
+  },
+): {
+  ok: boolean;
+  action: 'downgrade_fast' | 'raise_cap' | 'stop';
+  session: CouncilSession;
+  usage: SessionUsageSummary;
+  message: string;
+} | null {
+  const session = getCouncilSession(councilId);
+  if (!session) return null;
+
+  if (params.action === 'downgrade_fast') {
+    updateCouncilRoutingPreset(councilId, 'fast');
+    const note =
+      'Budget burn-down action: switched session routing preset to Fast for subsequent stages and calls.';
+    postBoardInternal(session, 'monitor-watchdog', `@all [budget] ${note}`, 'main', {
+      skipWake: true,
+    });
+    const usage = getCouncilUsage(councilId)!;
+    broadcastSession(session, { immediate: true });
+    return { ok: true, action: 'downgrade_fast', session, usage, message: note };
+  }
+
+  if (params.action === 'raise_cap') {
+    const current = getSessionUsageSummary(session.id, session.budgetCapUsd);
+    const currentCap = current.budgetCapUsd ?? Math.max(0.5, current.totalCostUsd);
+    let nextCap: number | null;
+    if (params.newCapUsd === null) {
+      nextCap = null;
+    } else if (typeof params.newCapUsd === 'number' && Number.isFinite(params.newCapUsd) && params.newCapUsd > 0) {
+      nextCap = Math.round(params.newCapUsd * 10_000) / 10_000;
+    } else {
+      const pct = typeof params.raiseByPct === 'number' && Number.isFinite(params.raiseByPct) && params.raiseByPct > 0
+        ? params.raiseByPct
+        : 0.5;
+      nextCap = Math.round(Math.max(currentCap * (1 + pct), currentCap + 0.25) * 100) / 100;
+    }
+    const usage = updateCouncilBudgetCap(councilId, nextCap)!;
+    const msg =
+      nextCap === null
+        ? 'Budget cap cleared (unlimited).'
+        : `Budget cap raised to $${nextCap.toFixed(2)}.`;
+    postBoardInternal(session, 'monitor-watchdog', `@all [budget] ${msg}`, 'main', {
+      skipWake: true,
+    });
+    broadcastSession(session, { immediate: true });
+    return { ok: true, action: 'raise_cap', session, usage, message: msg };
+  }
+
+  stopChatResearch(session);
+  const usage = getCouncilUsage(councilId)!;
+  return {
+    ok: true,
+    action: 'stop',
+    session,
+    usage,
+    message: 'Active research run stopped cleanly to preserve remaining budget.',
+  };
+}
+
 export function registerSessionAbortController(
   councilId: string,
   externalSignal?: AbortSignal,
@@ -639,7 +733,7 @@ export function removeCouncilSession(councilId: string): boolean {
 export function createCouncilSession(params: {
   title: string;
   researchBrief: string;
-  preset?: 'balanced' | 'deep_investigation' | 'rapid_brief';
+  preset?: 'fast' | 'balanced' | 'max_rigor' | 'deep_investigation' | 'rapid_brief';
   providerPolicy?: ProviderRoutingPolicy;
   autoRun?: boolean;
   model?: string;
@@ -671,6 +765,7 @@ export function createCouncilSession(params: {
     updatedAt: ts,
     defaultModel: selectedModel,
     defaultThinkingLevel: selectedThinking,
+    ...(params.preset ? { routingPreset: normalizeRoutingPreset(params.preset) } : {}),
     boardSeq: 0,
     channels: [
       { name: 'main', topic: 'Council decisions, cross-area asks, and final publication sign-off', createdBy: 'coordinator', createdAt: ts, archived: false },

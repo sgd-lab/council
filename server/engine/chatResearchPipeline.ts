@@ -48,6 +48,10 @@ import { runSynthesisStage } from './pipeline/synthesisStage';
 import { runAuditAndFinalizeStage } from './pipeline/auditAndFinalizeStage';
 import { allocateSubAgentModels } from '../../src/council/subAgentAllocator';
 import { getCachedModelCatalog } from '../modelCatalog';
+import {
+  buildSessionRoutingAllocationParams,
+  resolveTaskModel,
+} from './costQualityRouter';
 
 export type { ChatResearchPipelineOptions } from './pipeline/types';
 
@@ -64,10 +68,7 @@ function hydratePlanningFromCheckpoint(
   }
   const allocationPlan = allocateSubAgentModels({
     catalog: liveCatalog.models,
-    geminiConfigured: liveCatalog.geminiConfigured,
-    subqConfigured: liveCatalog.subqConfigured,
-    coarenaConfigured: liveCatalog.coarenaConfigured,
-    crowllmConfigured: liveCatalog.crowllmConfigured,
+    ...buildSessionRoutingAllocationParams(liveCatalog, session),
     preferredCoordinatorModel: model,
     exhaustedModelIds: [],
     modelPolicy: session.modelPolicy,
@@ -279,10 +280,18 @@ export async function executeChatResearchPipeline(
     return;
   }
 
-  const fastHelperModel =
-    isNonGeminiModelId(effectiveModel) && !isLlmProviderConfigured('gemini')
-      ? effectiveModel
-      : FAST_MODEL;
+  const cachedCatalogForRouting = getCachedModelCatalog();
+  const routedFastHelper = resolveTaskModel({
+    task: 'extraction',
+    requestedModel:
+      isNonGeminiModelId(effectiveModel) && !isLlmProviderConfigured('gemini')
+        ? effectiveModel
+        : FAST_MODEL,
+    session,
+    catalog: cachedCatalogForRouting.models,
+    isExplicitOverride: Boolean(options?.pinnedModel?.trim()),
+  });
+  const fastHelperModel = routedFastHelper.model;
 
   const ctx: PipelineContext = {
     runId,

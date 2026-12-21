@@ -1,8 +1,11 @@
 import { Router, type Request, type Response } from 'express';
 import {
+  getCouncilSession,
   getCouncilUsage,
+  performCouncilBudgetAction,
   renameCouncilSession,
   updateCouncilBudgetCap,
+  updateCouncilRoutingPreset,
 } from '../councilEngine';
 import {
   discoverOllamaModels,
@@ -19,6 +22,15 @@ import {
   updateReliabilitySettings,
 } from '../engine/providerReliability';
 import {
+  getRoutingSettings,
+  normalizeRoutingPreset,
+  ROUTING_PRESET_DESCRIPTORS,
+  ROUTING_PRESET_IDS,
+  updateRoutingSettings,
+} from '../engine/costQualityRouter';
+import { estimateResearchRunCost } from '../engine/costEstimator';
+import { getSessionUsageSummary } from '../costLedger';
+import {
   getCachedModelCatalog,
   invalidateModelCatalogCache,
   refreshLiveModelCatalog,
@@ -30,7 +42,12 @@ import {
   setProviderKey,
 } from '../providerKeyStore';
 import { getResearchProviderStatuses } from '../researchMesh';
-import type { LlmProviderId, SessionUsageSummary } from '../../src/council/types';
+import type {
+  LlmProviderId,
+  ResearchMode,
+  RoutingPresetId,
+  SessionUsageSummary,
+} from '../../src/council/types';
 
 function formatUsageResponse(summary: SessionUsageSummary) {
   return {
@@ -159,6 +176,166 @@ export function createProviderRouter(): Router {
         error: err instanceof Error ? err.message : 'Invalid reliability settings.',
       });
     }
+  });
+
+  // WS4: Persisted Cost & Quality Routing settings + cache controls
+  router.get('/api/settings/routing', (_req, res) => {
+    try {
+      res.json({
+        settings: getRoutingSettings(),
+        presets: ROUTING_PRESET_DESCRIPTORS,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to read routing settings.',
+      });
+    }
+  });
+
+  router.put('/api/settings/routing', (req, res) => {
+    try {
+      const settings = updateRoutingSettings(req.body ?? {});
+      res.json({
+        settings,
+        presets: ROUTING_PRESET_DESCRIPTORS,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Invalid routing settings.',
+      });
+    }
+  });
+
+  // WS4: Deterministic pre-run cost estimate
+  router.post('/api/councils/estimate-cost', (req, res) => {
+    try {
+      const body = req.body ?? {};
+      const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+      const councilId = typeof body.councilId === 'string' ? body.councilId.trim() : '';
+      const session = councilId ? getCouncilSession(councilId) : null;
+      const rawPreset = typeof body.preset === 'string' ? body.preset.trim() : undefined;
+      const preset: RoutingPresetId | undefined = rawPreset
+        ? normalizeRoutingPreset(rawPreset)
+        : session?.routingPreset;
+      const researchMode: ResearchMode | undefined =
+        body.researchMode === 'fast' || body.researchMode === 'deep'
+          ? body.researchMode
+          : session?.researchMode;
+      const requestedModel =
+        typeof body.model === 'string' && body.model.trim()
+          ? body.model.trim()
+          : session?.defaultModel;
+      const corpusTokens =
+        typeof body.corpusTokens === 'number' && Number.isFinite(body.corpusTokens)
+          ? Math.max(0, body.corpusTokens)
+          : undefined;
+      const corpusDocCount =
+        typeof body.corpusDocCount === 'number' && Number.isFinite(body.corpusDocCount)
+          ? Math.max(0, body.corpusDocCount)
+          : undefined;
+
+      const sessionUsage = session
+        ? getSessionUsageSummary(session.id, session.budgetCapUsd)
+        : null;
+      const budgetCapUsd =
+        body.budgetCapUsd !== undefined
+          ? body.budgetCapUsd === null || body.budgetCapUsd === ''
+            ? null
+            : Number(body.budgetCapUsd)
+          : (sessionUsage?.budgetCapUsd ?? session?.budgetCapUsd ?? null);
+      const currentSpendUsd =
+        typeof body.currentSpendUsd === 'number' && Number.isFinite(body.currentSpendUsd)
+          ? Math.max(0, body.currentSpendUsd)
+          : (sessionUsage?.totalCostUsd ?? 0);
+
+      const catalog = getCachedModelCatalog();
+      const estimate = estimateResearchRunCost({
+        prompt,
+        preset,
+        researchMode,
+        requestedModel,
+        corpusTokens,
+        corpusDocCount,
+        budgetCapUsd,
+        currentSpendUsd,
+        catalog: catalog.models,
+      });
+      res.json(estimate);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to estimate run cost.',
+      });
+    }
+  });
+
+  // WS4: Per-session routing preset override
+  router.post('/api/councils/:id/routing-preset', (req, res) => {
+    const councilId = String(req.params.id ?? '');
+    const rawPreset = req.body?.preset;
+    let preset: RoutingPresetId | null;
+    if (rawPreset === null || rawPreset === undefined || rawPreset === '') {
+      preset = null;
+    } else if (
+      typeof rawPreset === 'string' &&
+      (ROUTING_PRESET_IDS as readonly string[]).includes(rawPreset.trim())
+    ) {
+      preset = rawPreset.trim() as RoutingPresetId;
+    } else {
+      res.status(400).json({
+        error: `preset must be one of: ${ROUTING_PRESET_IDS.join(', ')}, or null.`,
+      });
+      return;
+    }
+    const updated = updateCouncilRoutingPreset(councilId, preset);
+    if (!updated) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      routingPreset: updated.routingPreset ?? null,
+      session: updated,
+    });
+  });
+
+  // WS4: Live burn-down action (downgrade_fast | raise_cap | stop)
+  router.post('/api/councils/:id/budget-action', (req, res) => {
+    const councilId = String(req.params.id ?? '');
+    const action = typeof req.body?.action === 'string' ? req.body.action.trim() : '';
+    if (action !== 'downgrade_fast' && action !== 'raise_cap' && action !== 'stop') {
+      res.status(400).json({
+        error: "action must be one of 'downgrade_fast', 'raise_cap', or 'stop'.",
+      });
+      return;
+    }
+    const newCapUsd =
+      req.body?.newCapUsd === null
+        ? null
+        : typeof req.body?.newCapUsd === 'number' && Number.isFinite(req.body.newCapUsd)
+          ? req.body.newCapUsd
+          : undefined;
+    const raiseByPct =
+      typeof req.body?.raiseByPct === 'number' && Number.isFinite(req.body.raiseByPct)
+        ? req.body.raiseByPct
+        : undefined;
+    const result = performCouncilBudgetAction(councilId, {
+      action,
+      newCapUsd,
+      raiseByPct,
+    });
+    if (!result) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const formattedUsage = formatUsageResponse(result.usage);
+    res.json({
+      ok: true,
+      action: result.action,
+      message: result.message,
+      routingPreset: result.session.routingPreset ?? null,
+      usage: formattedUsage,
+      session: result.session,
+    });
   });
 
   // Configure universal provider baseUrl + optional apiKey + rate limits

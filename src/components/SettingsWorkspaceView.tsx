@@ -17,6 +17,9 @@ const ProvidersView = lazy(() => import('./ProvidersView').then((m) => ({ defaul
 const ProviderHealthPanel = lazy(() =>
   import('./providers/ProviderHealthPanel').then((m) => ({ default: m.ProviderHealthPanel })),
 );
+const CostRoutingPanel = lazy(() =>
+  import('./providers/CostRoutingPanel').then((m) => ({ default: m.CostRoutingPanel })),
+);
 
 export interface SettingsWorkspaceViewProps {
   section: SettingsSectionId;
@@ -229,6 +232,9 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                     models={models}
                     onRefreshCatalog={() => onRefreshCatalog(false)}
                   />
+                </Suspense>
+                <Suspense fallback={<div className="p-6 text-center text-[13px] text-ink-muted">Loading Cost &amp; Routing…</div>}>
+                  <CostRoutingPanel models={models} />
                 </Suspense>
               </div>
             )}
@@ -456,6 +462,10 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                 </div>
               </section>
             )}
+
+            <Suspense fallback={<div className="p-6 text-center text-[13px] text-ink-muted">Loading Cost &amp; Routing…</div>}>
+              <CostRoutingPanel models={models} councilId={session?.id} />
+            </Suspense>
           </div>
         ) : (
           <div className="space-y-6">

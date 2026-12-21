@@ -565,5 +565,43 @@ test('costLedger tracks exact-response, coalesced, and provider-prefix cacheSavi
   });
 });
 
+test('costLedger computes live burn-down telemetry and triggers soft warning at downgradeThresholdPct', async () => {
+  await withTempLedgerRoot(() => {
+    const cid = 'burndown-test-session';
+    setSessionBudgetCap(cid, 1.0);
+
+    // 70% consumed -> below default 80% threshold
+    const r1 = recordSessionLlmUsage({
+      councilId: cid,
+      provider: 'openai',
+      model: 'openai:gpt-4o',
+      usage: { promptTokens: 200_000, completionTokens: 20_000, cachedTokens: 0, totalTokens: 220_000 },
+    }); // $0.50 + $0.20 = $0.70
+    assert.equal(r1.summary.budgetRemainingUsd, 0.3);
+    assert.equal(r1.summary.budgetUtilizationPct, 70);
+    assert.equal(r1.summary.budgetWarningTriggered, false);
+    assert.equal(r1.summary.suggestedDowngradePreset, null);
+
+    // Custom 65% threshold triggers warning at 70%
+    const customSummary = getSessionUsageSummary(cid, 1.0, 0.65);
+    assert.equal(customSummary.budgetWarningTriggered, true);
+    assert.equal(customSummary.suggestedDowngradePreset, 'fast');
+    assert.equal(customSummary.downgradeThresholdPct, 0.65);
+
+    // 85% consumed -> triggers default 80% threshold BEFORE hard cap
+    const r2 = recordSessionLlmUsage({
+      councilId: cid,
+      provider: 'openai',
+      model: 'openai:gpt-4o',
+      usage: { promptTokens: 20_000, completionTokens: 10_000, cachedTokens: 0, totalTokens: 30_000 },
+    }); // +$0.05 + $0.10 = $0.85
+    assert.equal(r2.summary.budgetExceeded, false);
+    assert.equal(r2.summary.budgetRemainingUsd, 0.15);
+    assert.equal(r2.summary.budgetUtilizationPct, 85);
+    assert.equal(r2.summary.budgetWarningTriggered, true);
+    assert.equal(r2.summary.suggestedDowngradePreset, 'fast');
+  });
+});
+
 
 

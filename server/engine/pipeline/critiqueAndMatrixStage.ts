@@ -15,6 +15,8 @@ import {
   runStormPeerReviewWithLLM,
 } from '../../scholarlyPipeline';
 import { BudgetExceededError } from '../../costLedger';
+import { getCachedModelCatalog } from '../../modelCatalog';
+import { resolveTaskModel } from '../costQualityRouter';
 import { extractHostname } from '../engineUtils';
 import {
   callGeminiWithThinkingFallback,
@@ -80,10 +82,25 @@ export async function runCritiqueAndMatrixStage(
           ].filter(Boolean),
         ),
       );
-      const frontierSynthesisModel =
-        allocationPlan.availablePool.find((m) => m.tier === 'deep')?.id ||
-        planRes.usedModel ||
-        model;
+      const liveCatForStorm = getCachedModelCatalog();
+      const stormSynthRoute = resolveTaskModel({
+        task: 'synthesis',
+        requestedModel:
+          allocationPlan.availablePool.find((m) => m.tier === 'deep')?.id ||
+          planRes.usedModel ||
+          model,
+        session,
+        catalog: liveCatForStorm.models,
+        isExplicitOverride: Boolean(ctx.explicitPinnedModel),
+      });
+      const stormSmallRoute = resolveTaskModel({
+        task: 'scouting',
+        requestedModel: fastHelperModel,
+        session,
+        catalog: liveCatForStorm.models,
+        isExplicitOverride: Boolean(ctx.explicitPinnedModel),
+      });
+      const frontierSynthesisModel = stormSynthRoute.model;
       const liveTransitions: StormStateTransition[] = [];
       const liveNodeMap = new Map<string, StormDagNodeTrace>();
       const publishLiveStormProgress = (statusText?: string) => {
@@ -117,7 +134,7 @@ export async function runCritiqueAndMatrixStage(
         evidence: session.evidence,
         personaModels: personaModelPool,
         synthesisModel: frontierSynthesisModel,
-        smallModel: fastHelperModel,
+        smallModel: stormSmallRoute.model,
         frontierModel: frontierSynthesisModel,
         catalog: allocationPlan.availablePool,
         signal,
@@ -348,11 +365,18 @@ export async function runCritiqueAndMatrixStage(
         `Extracting structured Evidence Matrix across ${Math.min(18, session.evidence.length)} verified sources...`,
       );
       try {
+        const matrixRoute = resolveTaskModel({
+          task: 'extraction',
+          requestedModel: fastHelperModel,
+          session,
+          catalog: getCachedModelCatalog().models,
+          isExplicitOverride: Boolean(ctx.explicitPinnedModel),
+        });
         session.extractionMatrix = await extractEvidenceMatrixWithLLM({
           topic: polishedTitle,
           mainThesis: plan.mainThesis,
           evidence: session.evidence,
-          model: fastHelperModel,
+          model: matrixRoute.model,
           signal,
           callModel: (p) => callGeminiWithThinkingFallback(p),
         });

@@ -103,6 +103,7 @@ import { createPhase2Router } from './server/routes/phase2Routes';
 import { createLongChatRouter } from './server/routes/longChatRoutes';
 import { unifiedCacheRegistry } from './server/engine/unifiedCache';
 import { llmResponseCache } from './server/engine/llmResponseCache';
+import { getRoutingSettings } from './server/engine/costQualityRouter';
 import { sharedPromptPrefixCache } from './server/engine/promptPrefixCache';
 import {
   academicSearchCache,
@@ -749,8 +750,22 @@ async function startServer() {
       },
     );
     const totalRequests = totals.hits + totals.misses + totals.coalesced;
+    const llmNs = namespaces.find((ns) => ns.namespace === 'llm-responses');
+    const embNs = namespaces.find((ns) => ns.namespace === 'embeddings');
+    const routingSettings = getRoutingSettings();
 
     res.json({
+      llmHits: llmNs?.hits ?? 0,
+      llmMisses: llmNs?.misses ?? 0,
+      llmCoalesced: llmNs?.coalesced ?? 0,
+      llmSavedUsd: savings.aggregate.estimatedSavedUsd ?? 0,
+      embeddingHits: embNs?.hits ?? 0,
+      embeddingMisses: embNs?.misses ?? 0,
+      diskBytes: totals.diskBytes,
+      entryCount: totals.entries,
+      diskEntryCount: totals.diskEntries,
+      cacheLlmEnabled: routingSettings.cacheLlmEnabled,
+      cachePolicy: routingSettings.cachePolicy,
       namespaces,
       promptPrefix,
       fastCaches,

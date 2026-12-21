@@ -32,6 +32,12 @@ export interface LlmResponseCacheKeyInput {
   cachedPrefixHash?: string;
   systemInstruction: string;
   contents: string;
+  /** Optional structured multi-turn history hashed canonically into the key. */
+  messages?: Array<{ role: string; content: string }>;
+  /** Optional tool definitions hashed canonically into the key. */
+  tools?: unknown;
+  /** Optional sampling temperature (included in hash when provided). */
+  temperature?: number | null;
   maxOutputTokens?: number;
 }
 
@@ -40,6 +46,8 @@ export interface LlmCacheEligibilityInput {
   stage?: string;
   cachePolicy?: LlmCachePolicy;
   bypassCache?: boolean;
+  temperature?: number | null;
+  cacheEnabled?: boolean;
 }
 
 export interface CachedLlmResponse {
@@ -93,13 +101,24 @@ function matchesDeterministicStage(stage?: string): boolean {
 
 /**
  * Strict cacheability gate:
- * - Never caches when `bypassCache === true` or `cachePolicy === 'off'`.
- * - Caches when `cachePolicy === 'deterministic'`, `jsonMode === true`, or `stage` is one of
+ * - Never caches when `bypassCache === true`, `cacheEnabled === false`, or `cachePolicy === 'off'`.
+ * - Never caches high-temperature calls (`temperature > 0.2`).
+ * - Caches when `temperature <= 0.2`, `cachePolicy === 'auto'`, `jsonMode === true`, or `stage` is one of
  *   `['nli_verification', 'matrix_extraction', 'claim_decomposition', 'rerank', 'storm']`.
+ * - When `cachePolicy === 'deterministic'`, deterministic/low-temp/json/stage calls are cached
+ *   (and untagged calls without explicit temperature remain uncached unless `jsonMode` or deterministic stage).
  */
 export function isLlmCallCacheable(input: LlmCacheEligibilityInput): boolean {
   if (input.bypassCache) return false;
+  if (input.cacheEnabled === false) return false;
   if (input.cachePolicy === 'off') return false;
+  if (typeof input.temperature === 'number' && Number.isFinite(input.temperature) && input.temperature > 0.2) {
+    return false;
+  }
+  if (input.cachePolicy === 'auto') return true;
+  if (typeof input.temperature === 'number' && Number.isFinite(input.temperature) && input.temperature <= 0.2) {
+    return true;
+  }
   if (input.cachePolicy === 'deterministic') return true;
   if (input.jsonMode) return true;
   return matchesDeterministicStage(input.stage);
@@ -145,7 +164,15 @@ export function computeLlmResponseCacheKey(input: LlmResponseCacheKeyInput): str
       ? sha256Hex(input.cachedPrefixContent.trim())
       : '';
 
-  const canonical = stableJsonStringify({
+  const normalizedMessages =
+    Array.isArray(input.messages) && input.messages.length > 0
+      ? input.messages.map((m) => ({
+          role: String(m.role ?? '').trim().toLowerCase(),
+          content: String(m.content ?? ''),
+        }))
+      : null;
+
+  const payload: Record<string, unknown> = {
     provider: String(input.provider).trim().toLowerCase(),
     model: String(input.model).trim(),
     thinkingLevel: String(input.thinkingLevel ?? 'AUTO').trim().toUpperCase(),
@@ -155,9 +182,18 @@ export function computeLlmResponseCacheKey(input: LlmResponseCacheKeyInput): str
     systemInstruction: input.systemInstruction ?? '',
     contents: input.contents ?? '',
     maxOutputTokens: typeof input.maxOutputTokens === 'number' ? input.maxOutputTokens : null,
-  });
+  };
+  if (normalizedMessages) {
+    payload.messages = normalizedMessages;
+  }
+  if (input.tools !== undefined && input.tools !== null) {
+    payload.toolsHash = sha256Hex(stableJsonStringify(input.tools));
+  }
+  if (typeof input.temperature === 'number' && Number.isFinite(input.temperature)) {
+    payload.temperature = Math.round(input.temperature * 10_000) / 10_000;
+  }
 
-  return sha256Hex(canonical);
+  return sha256Hex(stableJsonStringify(payload));
 }
 
 /**

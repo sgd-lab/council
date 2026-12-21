@@ -20,6 +20,7 @@ import {
   type SubAgentAllocationPlan,
 } from '../../src/council/subAgentAllocator';
 import { refreshLiveModelCatalog } from '../modelCatalog';
+import { buildSessionRoutingAllocationParams } from './costQualityRouter';
 import {
   buildFallbackExtractionMatrix,
   exportEvidenceToBibTeX,
@@ -288,10 +289,7 @@ export async function reallocateCouncilSubAgentModels(
   const activeMembers = session.members.filter((m) => m.state !== 'killed');
   const plan = allocateSubAgentModels({
     catalog: liveCatalog.models,
-    geminiConfigured: liveCatalog.geminiConfigured,
-    subqConfigured: liveCatalog.subqConfigured,
-    coarenaConfigured: liveCatalog.coarenaConfigured,
-    crowllmConfigured: liveCatalog.crowllmConfigured,
+    ...buildSessionRoutingAllocationParams(liveCatalog, session),
     preferredCoordinatorModel: preferredModel || session.defaultModel,
     exhaustedModelIds: exhaustedIds,
     modelPolicy: session.modelPolicy,
@@ -495,10 +493,7 @@ export async function runSessionStormRoundtable(
     .map((m) => m.id);
   const alloc = allocateSubAgentModels({
     catalog: liveCatalog.models,
-    geminiConfigured: liveCatalog.geminiConfigured,
-    subqConfigured: liveCatalog.subqConfigured,
-    coarenaConfigured: liveCatalog.coarenaConfigured,
-    crowllmConfigured: liveCatalog.crowllmConfigured,
+    ...buildSessionRoutingAllocationParams(liveCatalog, session),
     preferredCoordinatorModel: session.defaultModel,
     exhaustedModelIds: exhaustedIds,
     modelPolicy: session.modelPolicy,

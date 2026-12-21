@@ -29,6 +29,8 @@ import {
 } from '../../epistemicEngine';
 import { saveReportRevisionSnapshot } from '../../revisionsDb';
 import { BudgetExceededError } from '../../costLedger';
+import { getCachedModelCatalog } from '../../modelCatalog';
+import { resolveTaskModel } from '../costQualityRouter';
 import { nowIso } from '../engineUtils';
 import { callWithBoundedContinuation } from '../modelGateway';
 import {
@@ -180,6 +182,30 @@ export async function runSynthesisStage(
 
   const authorAlloc = assignmentByAgent.get(plannedAuthorName);
   const auditorAlloc = assignmentByAgent.get(plannedAuditorName);
+  const liveCatForSynth = getCachedModelCatalog();
+  const liveAuthorRoute = resolveTaskModel({
+    task: 'synthesis',
+    requestedModel: authorAlloc?.model || planRes.usedModel,
+    session,
+    catalog: liveCatForSynth.models,
+    isExplicitOverride: Boolean(ctx.explicitPinnedModel),
+  });
+  const liveAuditorRoute = resolveTaskModel({
+    task: 'audit',
+    requestedModel: auditorAlloc?.model || fastHelperModel,
+    session,
+    catalog: liveCatForSynth.models,
+    isExplicitOverride: Boolean(ctx.explicitPinnedModel),
+    preferDistinctFromModel: liveAuthorRoute.model,
+  });
+  const effectiveAuthorModel =
+    liveAuthorRoute.source === 'preset' && session.routingPreset === 'fast'
+      ? liveAuthorRoute.model
+      : authorAlloc?.model || liveAuthorRoute.model || planRes.usedModel;
+  const effectiveAuditorModel =
+    liveAuditorRoute.source === 'preset' && session.routingPreset === 'fast'
+      ? liveAuditorRoute.model
+      : auditorAlloc?.model || liveAuditorRoute.model || fastHelperModel;
 
   let leadAuthor = session.members.find((m) => m.role === 'author' && m.state !== 'killed');
   if (!leadAuthor) {
@@ -188,16 +214,18 @@ export async function runSynthesisStage(
       role: 'author',
       title: 'Chief Synthesis Author',
       brief: `Compile all council evidence into the publication-grade Markdown report with source-grounded interactive charts and diagrams for "${session.title}".`,
-      model: authorAlloc?.model || planRes.usedModel,
-      modelRationale: authorAlloc?.rationale,
+      model: effectiveAuthorModel,
+      modelRationale:
+        session.routingPreset === 'fast' ? liveAuthorRoute.reason : authorAlloc?.rationale,
       parentAgent: 'coordinator',
       channels: ['drafting'],
       addedBy: 'coordinator',
       skipWake: true,
     })[0];
-  } else if (authorAlloc) {
-    leadAuthor.model = authorAlloc.model;
-    leadAuthor.modelRationale = authorAlloc.rationale;
+  } else if (authorAlloc || session.routingPreset === 'fast') {
+    leadAuthor.model = effectiveAuthorModel;
+    leadAuthor.modelRationale =
+      session.routingPreset === 'fast' ? liveAuthorRoute.reason : authorAlloc?.rationale;
     leadAuthor.parentAgent = leadAuthor.parentAgent || 'coordinator';
   }
 
@@ -208,16 +236,18 @@ export async function runSynthesisStage(
       role: 'auditor',
       title: 'Citation Auditor',
       brief: 'Adversarially verify inline [ev-*] citations against raw retrieved evidence snippets and full-page excerpts.',
-      model: auditorAlloc?.model || fastHelperModel,
-      modelRationale: auditorAlloc?.rationale,
+      model: effectiveAuditorModel,
+      modelRationale:
+        session.routingPreset === 'fast' ? liveAuditorRoute.reason : auditorAlloc?.rationale,
       parentAgent: 'coordinator',
       channels: ['verification', 'drafting'],
       addedBy: 'coordinator',
       skipWake: true,
     })[0];
-  } else if (auditorAlloc) {
-    auditorPiece.model = auditorAlloc.model;
-    auditorPiece.modelRationale = auditorAlloc.rationale;
+  } else if (auditorAlloc || session.routingPreset === 'fast') {
+    auditorPiece.model = effectiveAuditorModel;
+    auditorPiece.modelRationale =
+      session.routingPreset === 'fast' ? liveAuditorRoute.reason : auditorAlloc?.rationale;
     auditorPiece.parentAgent = auditorPiece.parentAgent || 'coordinator';
   }
 

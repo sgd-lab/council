@@ -3,12 +3,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
+  CouncilSession,
   EvidenceExtractionMatrix,
   EvidenceRecord,
   ExtractionMatrixCell,
   ExtractionMatrixColumn,
   PdfBbox,
+  RoutingPresetId,
 } from '../src/council/types';
+import { getCachedModelCatalog } from './modelCatalog';
+import { resolveTaskModel } from './engine/costQualityRouter';
 
 export type ExtractionJobState =
   | 'queued'
@@ -85,6 +89,30 @@ export interface CreateExtractionJobInput {
   model: string;
   concurrency?: number;
   maxRetries?: number;
+  /** When true, routes the job model via WS4 costQualityRouter ('extraction' task). */
+  useTaskRouter?: boolean;
+  routingPreset?: RoutingPresetId;
+  session?: Pick<CouncilSession, 'routingPreset' | 'modelPolicy' | 'defaultModel' | 'researchMode'>;
+}
+
+export function resolveExtractionTaskModel(
+  requestedModel: string,
+  options?: {
+    preset?: RoutingPresetId;
+    session?: Pick<CouncilSession, 'routingPreset' | 'modelPolicy' | 'defaultModel' | 'researchMode'>;
+    isExplicitOverride?: boolean;
+  },
+): string {
+  const catalog = getCachedModelCatalog().models;
+  if (!Array.isArray(catalog) || catalog.length === 0) return requestedModel;
+  return resolveTaskModel({
+    task: 'extraction',
+    requestedModel,
+    preset: options?.preset,
+    session: options?.session,
+    catalog,
+    isExplicitOverride: options?.isExplicitOverride,
+  }).model;
 }
 
 export interface RunExtractionJobOptions {
@@ -337,13 +365,19 @@ export class ExtractionQueueStore {
       ) VALUES (?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?)
     `);
 
+    const resolvedModel = input.useTaskRouter
+      ? resolveExtractionTaskModel(input.model, {
+          preset: input.routingPreset,
+          session: input.session,
+        })
+      : input.model;
     db.exec('BEGIN IMMEDIATE');
     try {
       insertJob.run(
         jobId,
         input.councilId,
         'queued',
-        input.model,
+        resolvedModel,
         JSON.stringify(input.columns),
         concurrency,
         maxRetries,
