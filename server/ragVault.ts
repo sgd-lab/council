@@ -140,21 +140,22 @@ export function computeEmbeddingCacheKey(embeddingModel: string, text: string): 
     .digest('hex');
 }
 
-function resolvePreferredEmbeddingModelHint(explicitModel?: string): string {
-  if (explicitModel && explicitModel.trim()) return explicitModel.trim();
-  if (isLlmProviderConfigured('openai')) return 'openai:text-embedding-3-small';
-  if (isLlmProviderConfigured('gemini')) return 'gemini:gemini-embedding-001';
-  if (isLlmProviderConfigured('openrouter')) return 'openrouter:openai/text-embedding-3-small';
+function resolveConfiguredEmbeddingModelHints(explicitModel?: string): string[] {
+  if (explicitModel && explicitModel.trim()) return [explicitModel.trim()];
+  const hints: string[] = [];
+  if (isLlmProviderConfigured('openai')) hints.push('openai:text-embedding-3-small');
+  if (isLlmProviderConfigured('gemini')) hints.push('gemini:gemini-embedding-001');
+  if (isLlmProviderConfigured('openrouter')) hints.push('openrouter:openai/text-embedding-3-small');
   if (isLlmProviderConfigured('ollama')) {
-    return `ollama:${process.env.OLLAMA_EMBED_MODEL?.trim() || 'nomic-embed-text'}`;
+    hints.push(`ollama:${process.env.OLLAMA_EMBED_MODEL?.trim() || 'nomic-embed-text'}`);
   }
   if (isLlmProviderConfigured('lmstudio')) {
-    return `lmstudio:${process.env.LOCAL_EMBED_MODEL?.trim() || 'text-embedding-nomic-embed-text-v1.5'}`;
+    hints.push(`lmstudio:${process.env.LOCAL_EMBED_MODEL?.trim() || 'text-embedding-nomic-embed-text-v1.5'}`);
   }
   if (isLlmProviderConfigured('custom')) {
-    return `custom:${process.env.LOCAL_EMBED_MODEL?.trim() || 'text-embedding-nomic-embed-text-v1.5'}`;
+    hints.push(`custom:${process.env.LOCAL_EMBED_MODEL?.trim() || 'text-embedding-nomic-embed-text-v1.5'}`);
   }
-  return 'default:embedding';
+  return hints.length > 0 ? hints : ['default:embedding'];
 }
 
 export async function embedTextsWithCache(
@@ -179,7 +180,8 @@ export async function embedTextsWithCache(
   }
 
   const cache = options?.cache ?? embeddingTwoTierCache;
-  const modelHint = resolvePreferredEmbeddingModelHint(options?.model);
+  const candidateHints = resolveConfiguredEmbeddingModelHints(options?.model);
+  const modelHint = candidateHints[0];
   const vectors: Array<number[] | undefined> = new Array(texts.length).fill(undefined);
   let resolvedModel: string | undefined;
   let cacheHits = 0;
@@ -193,8 +195,16 @@ export async function embedTextsWithCache(
     if (!normalizedText) continue;
     const key = computeEmbeddingCacheKey(modelHint, normalizedText);
     if (!options?.bypassCache) {
-      const cached = cache.get(key);
-      if (cached && Array.isArray(cached.vector) && cached.vector.length > 0) {
+      let cached: CachedEmbeddingEntry | undefined;
+      for (const hint of candidateHints) {
+        const probeKey = hint === modelHint ? key : computeEmbeddingCacheKey(hint, normalizedText);
+        const hit = cache.get(probeKey);
+        if (hit && Array.isArray(hit.vector) && hit.vector.length > 0) {
+          cached = hit;
+          break;
+        }
+      }
+      if (cached) {
         vectors[i] = cached.vector;
         resolvedModel = resolvedModel ?? cached.model;
         cacheHits += 1;
