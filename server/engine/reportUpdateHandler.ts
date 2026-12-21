@@ -432,7 +432,16 @@ export function validateAndNormalizeVisualBlock(
   const validIdSet = new Set(evidenceIds);
 
   const tryRepairVisualJson = (rawJson: string): ValidatedVisualResult | null => {
-    const repaired = repairAndNormalizeVisualSpec(rawJson, validIdSet, provenanceContext);
+    let inputJson = rawJson;
+    if (evidenceIds.length > 0) {
+      const parsed = tryParseJsonObject(rawJson);
+      const hasSourceIds = Array.isArray(parsed?.sourceIds) && parsed.sourceIds.length > 0;
+      const hasSourcesAlias = Array.isArray(parsed?.sources) && parsed.sources.length > 0;
+      if (parsed && !hasSourceIds && !hasSourcesAlias) {
+        inputJson = JSON.stringify({ ...parsed, sourceIds: evidenceIds.slice(0, 4) });
+      }
+    }
+    const repaired = repairAndNormalizeVisualSpec(inputJson, validIdSet, provenanceContext);
     if (repaired.spec) {
       const specObj = repaired.spec as Record<string, unknown>;
       if ((!Array.isArray(specObj.sourceIds) || specObj.sourceIds.length === 0) && evidenceIds.length > 0) {

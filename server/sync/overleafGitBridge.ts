@@ -706,7 +706,7 @@ export function syncOverleafGitFolder(options: OverleafGitSyncOptions): Overleaf
         } else {
           fs.writeFileSync(destPath, fig.content, 'utf8');
         }
-        figuresWritten.push(path.join(figuresSubdir, safeName));
+        figuresWritten.push(path.posix.join(figuresSubdir, safeName));
       }
     }
 

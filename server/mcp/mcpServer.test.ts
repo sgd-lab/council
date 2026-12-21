@@ -498,7 +498,10 @@ describe('Council MCP JSON-RPC 2.0 Server', () => {
         assert.deepEqual(Object.keys(matrixPayload.matrix.rows[0].cells), ['conductivity']);
         assert.equal(matrixPayload.prisma.computedCounts.identified, 2);
         assert.equal(matrixPayload.prisma.computedCounts.duplicatesRemoved, 0);
-        assert.equal(matrixPayload.prisma.computedCounts.unscreenedCount, 2);
+        assert.equal(matrixPayload.prisma.computedCounts.unscreenedCount, 0);
+        assert.equal(matrixPayload.prisma.computedCounts.recordsScreened, 2);
+        assert.equal(matrixPayload.prisma.computedCounts.studiesIncluded, 1);
+        assert.equal(matrixPayload.prisma.computedCounts.recordsExcludedTitleAbstract, 1);
 
         const verifyMarkdown = [
           '## Findings',
