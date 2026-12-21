@@ -196,12 +196,14 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
 
   useEffect(() => {
     setLocalPrisma(session.prismaScreening ?? null);
-    if (session.prismaScreening?.inclusionCriteria) {
-      setInclusionCriteria(session.prismaScreening.inclusionCriteria);
-    }
-    if (session.prismaScreening?.exclusionCriteria) {
-      setExclusionCriteria(session.prismaScreening.exclusionCriteria);
-    }
+    setInclusionCriteria(
+      session.prismaScreening?.inclusionCriteria ??
+        'Peer-reviewed empirical studies, primary regulatory filings, or quantitative benchmarks published within scope.',
+    );
+    setExclusionCriteria(
+      session.prismaScreening?.exclusionCriteria ??
+        'Unverified social media posts, opinion blogs without primary data, duplicate press releases, or out-of-scope geographies.',
+    );
   }, [session.id, session.prismaScreening]);
 
   useEffect(() => {
