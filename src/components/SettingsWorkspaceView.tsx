@@ -26,6 +26,9 @@ const DiagnosticsPanel = lazy(() =>
 const PrivacyPanel = lazy(() =>
   import('./settings/PrivacyPanel').then((m) => ({ default: m.PrivacyPanel })),
 );
+const BackupAndSyncPanel = lazy(() =>
+  import('./settings/BackupAndSyncPanel').then((m) => ({ default: m.BackupAndSyncPanel })),
+);
 const PluginsAndMcpPanel = lazy(() =>
   import('./settings/PluginsAndMcpPanel').then((m) => ({ default: m.PluginsAndMcpPanel })),
 );
@@ -496,6 +499,16 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                 onAirGapChanged={onAirGapChanged}
                 onProjectWiped={onProjectWiped}
               />
+            </Suspense>
+          </div>
+        ) : section === 'backups' ? (
+          <div className="space-y-6">
+            <SectionHeading
+              title="Backup & Portability"
+              subtitle="Create verified full backups with optional AES-256-GCM encryption, configure scheduled local snapshots, import/export portable project bundles, and sync Obsidian vaults or Overleaf LaTeX archives."
+            />
+            <Suspense fallback={<div className="p-6 text-center text-[13px] text-ink-muted">Loading Backup &amp; Portability…</div>}>
+              <BackupAndSyncPanel session={session} summaries={summaries} />
             </Suspense>
           </div>
         ) : section === 'diagnostics' ? (

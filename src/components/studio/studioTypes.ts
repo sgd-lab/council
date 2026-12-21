@@ -31,6 +31,7 @@ export type ExportFormatKind =
   | 'docx'
   | 'typst'
   | 'tex'
+  | 'overleaf-zip'
   | 'md'
   | 'bib'
   | 'ris'
@@ -39,6 +40,7 @@ export type ExportFormatKind =
   | 'proof-json'
   | 'share-html'
   | 'councilpack'
+  | 'project-bundle'
   | 'csv';
 
 export interface ReportStudioViewProps {

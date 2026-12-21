@@ -2671,3 +2671,103 @@ export interface RevisionCompareResult {
   sectionChanges: SectionDiffSummary[];
   algorithm: 'myers' | 'patience-myers' | 'chunked-fallback';
 }
+
+// ---------------------------------------------------------------------------
+// WS8: Backup, Sync & Portability Types
+// ---------------------------------------------------------------------------
+
+export type BackupRunKind = 'manual' | 'scheduled' | 'project_bundle';
+export type BackupRunStatus = 'completed' | 'failed' | 'verified' | 'restored';
+export type SyncTargetProvider = 'obsidian' | 'overleaf';
+
+export interface BackupRunRecord {
+  id: string;
+  kind: BackupRunKind;
+  archivePath: string;
+  encrypted: boolean;
+  includesKeys: boolean;
+  sizeBytes: number;
+  sha256: string;
+  status: BackupRunStatus;
+  manifest: Record<string, unknown>;
+  errorMessage: string | null;
+  createdAt: string;
+}
+
+export interface BackupScheduleConfig {
+  scheduleEnabled: boolean;
+  intervalHours: number;
+  retentionCount: number;
+  targetDir: string;
+}
+
+export interface SyncTargetRecord {
+  id: string;
+  councilId: string | null;
+  provider: SyncTargetProvider;
+  targetPath: string;
+  config: Record<string, unknown>;
+  lastSyncedAt: string | null;
+  lastStatus: string | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BackupListResponse {
+  ok: true;
+  runs: BackupRunRecord[];
+  schedule: BackupScheduleConfig;
+  syncTargets: SyncTargetRecord[];
+}
+
+export interface BackupVerifyResponse {
+  valid: boolean;
+  encrypted: boolean;
+  archiveSha256: string;
+  errors: string[];
+  manifest: {
+    formatVersion: number;
+    createdAt: string;
+    dbVersions: Record<string, number>;
+    includesKeys: boolean;
+    libraryEncryptionMode?: string;
+    files: Record<string, { sha256: string; bytes: number }>;
+  } | null;
+}
+
+export interface BackupRestoreReceipt {
+  ok: true;
+  restoredAt: string;
+  archivePath: string;
+  safetyBackupPath: string | null;
+  restoredDatabases: string[];
+  restoredFiles: number;
+  keysRestored: boolean;
+}
+
+export interface ProjectBundleImportCounts {
+  branches: number;
+  messages: number;
+  boardMessages: number;
+  artifacts: number;
+  pinnedMemory: number;
+  compactions: number;
+  ledgerEntries: number;
+  claimReviews: number;
+  protocols: number;
+  protocolRuns: number;
+  comments: number;
+  revisions: number;
+  discoveryRuns: number;
+  discoveryQueries: number;
+}
+
+export interface ProjectBundleImportResponse {
+  ok: true;
+  skipped: boolean;
+  councilId: string;
+  sourceCouncilId: string;
+  title: string;
+  importedCounts: ProjectBundleImportCounts;
+}

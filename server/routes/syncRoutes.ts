@@ -1,5 +1,11 @@
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
+import {
+  deleteSyncTarget,
+  listSyncTargets,
+  upsertSyncTarget,
+  type SyncTargetRecord,
+} from '../chatsDb';
 import { getCouncilSession } from '../councilEngine';
 import { listLibraryDocuments } from '../libraryDb';
 import { normalizeYear } from '../sync/canonicalKey';
@@ -108,6 +114,7 @@ export interface SyncStatusSnapshot {
   ok: true;
   libraryDocumentCount: number;
   zoteroTrackedCount: number;
+  syncTargets: SyncTargetRecord[];
   bridges: {
     zotero: SyncBridgeTelemetry<ZoteroTwoWaySyncResult>;
     obsidian: SyncBridgeTelemetry<ObsidianVaultSyncResult>;
@@ -134,16 +141,48 @@ export function createSyncRouter(deps: SyncRouterDeps = {}): Router {
     try {
       const docs = listLibraryDocuments();
       const zoteroStates = listZoteroSyncStates();
+      let syncTargets: SyncTargetRecord[] = [];
+      try {
+        syncTargets = listSyncTargets();
+      } catch {
+        syncTargets = [];
+      }
       const payload: SyncStatusSnapshot = {
         ok: true,
         libraryDocumentCount: docs.length,
         zoteroTrackedCount: zoteroStates.length,
+        syncTargets,
         bridges: telemetry,
       };
       res.json(payload);
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Unable to read sync status.',
+      });
+    }
+  });
+
+  router.get('/api/sync/targets', (_req: Request, res: Response) => {
+    try {
+      res.json({ ok: true, targets: listSyncTargets() });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to list sync targets.',
+      });
+    }
+  });
+
+  router.delete('/api/sync/targets/:id', (req: Request, res: Response) => {
+    try {
+      const deleted = deleteSyncTarget(req.params.id);
+      if (!deleted) {
+        res.status(404).json({ error: 'Sync target not found.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to delete sync target.',
       });
     }
   });
@@ -232,14 +271,20 @@ export function createSyncRouter(deps: SyncRouterDeps = {}): Router {
     const body = parsed.data;
     try {
       const manuscripts = body.manuscripts ? [...body.manuscripts] : [];
-      if (body.councilId && manuscripts.length === 0) {
+      let evidence = undefined;
+      if (body.councilId) {
         const session = resolveSession(body.councilId);
-        if (session?.report?.markdown) {
-          manuscripts.push({
-            id: session.id,
-            title: session.report.title || session.title || session.id,
-            markdown: session.report.markdown,
-          });
+        if (session) {
+          if (session.report?.markdown && manuscripts.length === 0) {
+            manuscripts.push({
+              id: session.id,
+              title: session.report.title || session.title || session.id,
+              markdown: session.report.markdown,
+            });
+          }
+          if (session.evidence && session.evidence.length > 0) {
+            evidence = session.evidence;
+          }
         }
       }
 
@@ -251,6 +296,7 @@ export function createSyncRouter(deps: SyncRouterDeps = {}): Router {
         councilId: body.councilId,
         collectionId: body.collectionId,
         manuscripts,
+        evidence,
       });
 
       telemetry.obsidian = {
@@ -258,10 +304,39 @@ export function createSyncRouter(deps: SyncRouterDeps = {}): Router {
         lastError: null,
         lastResult: result,
       };
+      try {
+        upsertSyncTarget({
+          councilId: body.councilId ?? null,
+          provider: 'obsidian',
+          targetPath: body.vaultDir,
+          config: {
+            direction: body.direction,
+            literatureSubdir: body.literatureSubdir ?? 'Literature',
+            manuscriptsSubdir: body.manuscriptsSubdir ?? 'Manuscripts',
+          },
+          lastSyncedAt: result.syncedAt,
+          lastStatus: 'ok',
+          lastError: null,
+        });
+      } catch {
+        // non-fatal if chats.db unavailable in isolated tests
+      }
       res.json(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Obsidian vault sync failed.';
       telemetry.obsidian.lastError = message;
+      try {
+        upsertSyncTarget({
+          councilId: body.councilId ?? null,
+          provider: 'obsidian',
+          targetPath: body.vaultDir,
+          config: { direction: body.direction },
+          lastStatus: 'error',
+          lastError: message,
+        });
+      } catch {
+        // non-fatal
+      }
       res.status(400).json({ error: message });
     }
   });
@@ -332,10 +407,40 @@ export function createSyncRouter(deps: SyncRouterDeps = {}): Router {
         lastError: null,
         lastResult: result,
       };
+      try {
+        upsertSyncTarget({
+          councilId: body.councilId ?? null,
+          provider: 'overleaf',
+          targetPath: body.repoDir,
+          config: {
+            direction: body.direction,
+            texFilename: body.texFilename ?? 'main.tex',
+            bibFilename: body.bibFilename ?? 'references.bib',
+            figuresSubdir: body.figuresSubdir ?? 'figures',
+          },
+          lastSyncedAt: result.syncedAt,
+          lastStatus: 'ok',
+          lastError: null,
+        });
+      } catch {
+        // non-fatal
+      }
       res.json(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Overleaf Git folder sync failed.';
       telemetry.overleaf.lastError = message;
+      try {
+        upsertSyncTarget({
+          councilId: body.councilId ?? null,
+          provider: 'overleaf',
+          targetPath: body.repoDir,
+          config: { direction: body.direction },
+          lastStatus: 'error',
+          lastError: message,
+        });
+      } catch {
+        // non-fatal
+      }
       res.status(400).json({ error: message });
     }
   });

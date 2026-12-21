@@ -130,6 +130,8 @@ import { createPluginRouter } from './server/routes/pluginRoutes';
 import { createProvenanceRouter } from './server/routes/provenanceRoutes';
 import { createProtocolRouter } from './server/routes/protocolRoutes';
 import { createCollabRouter } from './server/routes/collabRoutes';
+import { createBackupRouter } from './server/routes/backupRoutes';
+import { startBackupScheduler, stopBackupScheduler } from './server/backupService';
 import { applyPersistedPrivacyOnStartup } from './server/privacySettings';
 import { startResearchAlertsScheduler, stopResearchAlertsScheduler } from './server/researchAlerts';
 import { closeLibraryDb, migrateAllLegacyVaultsOnStartup } from './server/libraryDb';
@@ -1407,6 +1409,7 @@ async function startServer() {
   app.use(createProvenanceRouter());
   app.use(createProtocolRouter());
   app.use(createCollabRouter());
+app.use(createBackupRouter());
 
   const vaultUpload = createDiskUploadMiddleware({
     maxFileBytes: MAX_VAULT_FILE_BYTES,
@@ -1742,6 +1745,7 @@ async function startServer() {
 
   const httpServer = app.listen(PORT, HOST, () => {
     const displayHost = HOST === '127.0.0.1' ? 'localhost' : HOST;
+    startBackupScheduler();
     structuredLogger.info('server', `/council server listening on http://${displayHost}:${PORT} (bound to ${HOST})`);
     console.log(`/council server listening on http://${displayHost}:${PORT} (bound to ${HOST})`);
   });
@@ -1753,6 +1757,7 @@ async function startServer() {
     const forceTimer = setTimeout(() => process.exit(0), 8000);
     forceTimer.unref?.();
     try {
+      stopBackupScheduler();
       stopResearchAlertsScheduler();
       abortAllActiveRuns();
       const flushedAsync = await flushPendingWorkspaceSaves();

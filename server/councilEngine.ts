@@ -478,6 +478,10 @@ export function subscribeToCouncilStream(
   return sseHub.registerClient(session, res, { ...options, initialSeq });
 }
 
+export function clearCouncilSessionCache(): void {
+  sessionsMap.clear();
+}
+
 export function getCouncilSession(councilId: string): CouncilSession | null {
   const cached = sessions.get(councilId);
   if (cached) {

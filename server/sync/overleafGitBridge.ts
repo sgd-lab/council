@@ -11,6 +11,12 @@ import {
   normalizePmid,
   normalizeYear,
 } from './canonicalKey';
+import { buildZipArchive, type ZipEntryInput } from '../zipArchive';
+import {
+  exportEvidenceToBibTeX,
+  exportReportToLaTeX,
+} from '../../src/council/scholarlyExport';
+import type { CouncilSession, CslStyleId, ProtocolManifestEntry } from '../../src/council/types';
 
 export const OVERLEAF_MANUSCRIPT_START = '% COUNCIL:MANUSCRIPT:START';
 export const OVERLEAF_MANUSCRIPT_END = '% COUNCIL:MANUSCRIPT:END';
@@ -747,5 +753,88 @@ export function syncOverleafGitFolder(options: OverleafGitSyncOptions): Overleaf
     importedBibEntries,
     gitStatus,
     syncedAt: new Date().toISOString(),
+  };
+}
+
+export interface OverleafZipBundleResult {
+  buffer: Buffer;
+  filename: string;
+  entries: string[];
+}
+
+/**
+ * Generates an Overleaf-ready `.zip` bundle containing `main.tex`,
+ * `references.bib`, optional `figures/*` (POSIX paths only), and an optional
+ * reproducibility `protocol-appendix.md` ready for 1-click upload to Overleaf.
+ */
+export function buildOverleafZipBundle(options: {
+  session: CouncilSession;
+  style?: CslStyleId;
+  includeReferences?: boolean;
+  protocol?: ProtocolManifestEntry | null;
+  protocolMarkdown?: string | null;
+  figures?: OverleafFigureAsset[];
+}): OverleafZipBundleResult {
+  const { session } = options;
+  const style = options.style ?? 'apa';
+  const includeReferences = options.includeReferences !== false;
+  const slug =
+    (session.report?.title || session.title || session.id)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'council-overleaf';
+
+  const tex = exportReportToLaTeX(session, style, {
+    includeReferences,
+    protocol: options.protocol ?? null,
+  });
+  const { bibtex } = exportEvidenceToBibTeX(
+    session.evidence ?? [],
+    session.report?.title || session.title,
+  );
+
+  const zipEntries: ZipEntryInput[] = [
+    { name: 'main.tex', data: tex },
+    { name: 'references.bib', data: bibtex },
+  ];
+
+  const seenFigs = new Set<string>();
+  for (const fig of options.figures ?? []) {
+    const safeName = sanitizeFigureFilename(fig.filename);
+    const zipPath = path.posix.join('figures', safeName);
+    if (seenFigs.has(zipPath)) continue;
+    seenFigs.add(zipPath);
+    zipEntries.push({
+      name: zipPath,
+      data: Buffer.isBuffer(fig.content) ? fig.content : Buffer.from(fig.content, 'utf8'),
+    });
+  }
+
+  // Also add lightweight README noting Overleaf compilation settings
+  zipEntries.push({
+    name: 'README-OVERLEAF.txt',
+    data: [
+      `Council Research Studio — Overleaf LaTeX Bundle`,
+      `Project: ${session.report?.title || session.title || session.id}`,
+      `Citation style: ${style.toUpperCase()}`,
+      `Compiler: pdfLaTeX or XeLaTeX (main document: main.tex)`,
+      `Generated: ${new Date().toISOString()}`,
+      '',
+    ].join('\n'),
+  });
+
+  if (options.protocolMarkdown?.trim()) {
+    zipEntries.push({
+      name: 'protocol-appendix.md',
+      data: options.protocolMarkdown,
+    });
+  }
+
+  const buffer = buildZipArchive(zipEntries);
+  return {
+    buffer,
+    filename: `${slug}-overleaf.zip`,
+    entries: zipEntries.map((e) => e.name),
   };
 }

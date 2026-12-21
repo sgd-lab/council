@@ -1,7 +1,14 @@
 import type {
   AirGapStatus,
   ApiKeyProviderId,
+  BackupListResponse,
+  BackupRestoreReceipt,
+  BackupRunRecord,
+  BackupScheduleConfig,
+  BackupVerifyResponse,
   BoardMessage,
+  ProjectBundleImportResponse,
+  SyncTargetRecord,
   CitationCheck,
   CitationGraphPayload,
   ClaimContradictionsResponse,
@@ -2318,6 +2325,113 @@ export class CouncilClient {
     return this.request(
       `/api/councils/${encodeURIComponent(councilId)}/revisions/compare?${params.toString()}`,
     );
+  }
+
+  // --- WS8: Backup, Sync & Portability ---
+
+  listBackups(): Promise<BackupListResponse> {
+    return this.request('/api/backups');
+  }
+
+  createFullBackup(body: {
+    passphrase?: string;
+    includeKeys?: boolean;
+    targetDir?: string;
+  }): Promise<{ ok: true; run: BackupRunRecord; manifest: Record<string, unknown>; prunedPaths: string[] }> {
+    return this.request('/api/backups/create', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  verifyFullBackup(body: {
+    runId?: string;
+    archivePath?: string;
+    passphrase?: string;
+  }): Promise<BackupVerifyResponse> {
+    return this.request('/api/backups/verify', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  restoreFullBackup(body: {
+    runId?: string;
+    archivePath?: string;
+    passphrase?: string;
+    restoreKeys?: boolean;
+  }): Promise<BackupRestoreReceipt> {
+    return this.request('/api/backups/restore', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  updateBackupSchedule(patch: Partial<BackupScheduleConfig>): Promise<{ ok: true; schedule: BackupScheduleConfig }> {
+    return this.request('/api/backups/schedule', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  }
+
+  getProjectBundleExportUrl(councilId: string): string {
+    return `${this.base}/api/councils/${encodeURIComponent(councilId)}/bundle/export`;
+  }
+
+  getOverleafZipUrl(councilId: string, style: CslStyleId = 'apa', includeReferences = true): string {
+    const params = new URLSearchParams({
+      style,
+      includeReferences: includeReferences ? 'true' : 'false',
+    });
+    return `${this.base}/api/councils/${encodeURIComponent(councilId)}/export/overleaf-zip?${params.toString()}`;
+  }
+
+  async importProjectBundleFile(
+    file: File,
+    options?: { newTitle?: string; conflictPolicy?: 'new_id' | 'skip' },
+  ): Promise<ProjectBundleImportResponse> {
+    const form = new FormData();
+    form.append('file', file);
+    if (options?.newTitle?.trim()) form.append('newTitle', options.newTitle.trim());
+    if (options?.conflictPolicy) form.append('conflictPolicy', options.conflictPolicy);
+    const res = await fetch(`${this.base}/api/councils/bundle/import`, {
+      method: 'POST',
+      body: form,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error((data as { error?: string }).error || `Bundle import failed (HTTP ${res.status})`);
+    }
+    return data as ProjectBundleImportResponse;
+  }
+
+  listSyncTargets(): Promise<{ ok: true; targets: SyncTargetRecord[] }> {
+    return this.request('/api/sync/targets');
+  }
+
+  triggerObsidianSync(body: {
+    vaultDir: string;
+    direction?: 'bidirectional' | 'export' | 'import';
+    councilId?: string;
+    literatureSubdir?: string;
+    manuscriptsSubdir?: string;
+  }): Promise<Record<string, unknown>> {
+    return this.request('/api/sync/obsidian', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  triggerOverleafSync(body: {
+    repoDir: string;
+    direction?: 'bidirectional' | 'export' | 'import';
+    councilId?: string;
+    initGitIfMissing?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return this.request('/api/sync/overleaf', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
   }
 }
 

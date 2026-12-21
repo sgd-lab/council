@@ -135,7 +135,7 @@ describe('dbMigrations runner', () => {
     }
   });
 
-  it('round-trips CHATS_DB_MIGRATIONS v0 -> v7 -> v0 -> v7 and v6 -> v7 -> v6 preserving rows', () => {
+  it('round-trips CHATS_DB_MIGRATIONS v0 -> v8 -> v0 -> v8 and v7 -> v8 -> v7 preserving rows', () => {
     const db = new DatabaseSync(':memory:');
     db.exec('PRAGMA foreign_keys = ON;');
     const v1Tables = [
@@ -282,9 +282,11 @@ describe('dbMigrations runner', () => {
       });
 
       // Apply v6 -> v7
-      runMigrations(db, CHATS_DB_MIGRATIONS);
+      runMigrations(db, CHATS_DB_MIGRATIONS, 7);
       assert.equal(getSchemaUserVersion(db), 7);
       assert.equal(tableExists(db, 'report_comments'), true);
+      assert.equal(tableExists(db, 'backup_runs'), false);
+      assert.equal(tableExists(db, 'sync_targets'), false);
       assert.equal(indexExists('idx_report_comments_council_status_created'), true);
       assert.equal(indexExists('idx_report_comments_council_section'), true);
 
@@ -311,6 +313,59 @@ describe('dbMigrations runner', () => {
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run('cmt-bad-status', 'sess-v2', null, null, '', 'comment', 'Body', null, 'Alice', 'bogus_status', null, now, now);
       });
+
+      // Apply v7 -> v8
+      runMigrations(db, CHATS_DB_MIGRATIONS);
+      assert.equal(getSchemaUserVersion(db), 8);
+      assert.equal(tableExists(db, 'backup_runs'), true);
+      assert.equal(tableExists(db, 'sync_targets'), true);
+      assert.equal(indexExists('idx_backup_runs_created'), true);
+      assert.equal(indexExists('idx_sync_targets_provider_updated'), true);
+
+      // Verify CHECK constraints on backup_runs and sync_targets
+      db.prepare(
+        `INSERT INTO backup_runs (
+          id, kind, archive_path, encrypted, includes_keys, size_bytes, sha256, status, manifest_json, error_message, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run('bkp-1', 'manual', '/tmp/a.zip', 0, 0, 128, 'abc', 'completed', '{}', null, now);
+      assert.throws(() => {
+        db.prepare(
+          `INSERT INTO backup_runs (
+            id, kind, archive_path, encrypted, includes_keys, size_bytes, sha256, status, manifest_json, error_message, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run('bkp-bad-kind', 'invalid', '/tmp/b.zip', 0, 0, 0, '', 'completed', '{}', null, now);
+      });
+      assert.throws(() => {
+        db.prepare(
+          `INSERT INTO backup_runs (
+            id, kind, archive_path, encrypted, includes_keys, size_bytes, sha256, status, manifest_json, error_message, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run('bkp-bad-status', 'manual', '/tmp/b.zip', 0, 0, 0, '', 'invalid', '{}', null, now);
+      });
+      db.prepare(
+        `INSERT INTO sync_targets (
+          id, council_id, provider, target_path, config_json, last_synced_at, last_status, last_error, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run('sync-1', 'sess-v2', 'obsidian', '/tmp/vault', '{}', now, 'ok', null, now, now);
+      assert.throws(() => {
+        db.prepare(
+          `INSERT INTO sync_targets (
+            id, council_id, provider, target_path, config_json, last_synced_at, last_status, last_error, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run('sync-bad', 'sess-v2', 'dropbox', '/tmp/bad', '{}', now, 'ok', null, now, now);
+      });
+
+      // Roll back v8 -> v7 preserving report_comments & earlier rows
+      rollbackMigrations(db, CHATS_DB_MIGRATIONS, 7);
+      assert.equal(getSchemaUserVersion(db), 7);
+      assert.equal(tableExists(db, 'backup_runs'), false);
+      assert.equal(tableExists(db, 'sync_targets'), false);
+      assert.equal(indexExists('idx_backup_runs_created'), false);
+      assert.equal(indexExists('idx_sync_targets_provider_updated'), false);
+      const preservedComment = db
+        .prepare('SELECT id FROM report_comments WHERE id = ?')
+        .get('cmt-1') as { id?: string } | undefined;
+      assert.equal(preservedComment?.id, 'cmt-1');
 
       // Roll back v7 -> v6 preserving research_protocols & earlier rows
       rollbackMigrations(db, CHATS_DB_MIGRATIONS, 6);
@@ -380,13 +435,13 @@ describe('dbMigrations runner', () => {
       // Roll back v2 -> v0
       rollbackMigrations(db, CHATS_DB_MIGRATIONS, 0);
       assert.equal(getSchemaUserVersion(db), 0);
-      for (const tbl of [...v1Tables, 'app_settings', 'run_step_traces', 'pii_audit_events', 'claim_reviews', 'research_protocols', 'protocol_runs', 'report_comments']) {
+      for (const tbl of [...v1Tables, 'app_settings', 'run_step_traces', 'pii_audit_events', 'claim_reviews', 'research_protocols', 'protocol_runs', 'report_comments', 'backup_runs', 'sync_targets']) {
         assert.equal(tableExists(db, tbl), false, `Expected table ${tbl} to be dropped after v0 down`);
       }
 
-      // Re-apply cleanly v0 -> v7 and confirm cascade delete works
+      // Re-apply cleanly v0 -> v8 and confirm cascade delete works
       runMigrations(db, CHATS_DB_MIGRATIONS);
-      assert.equal(getSchemaUserVersion(db), 7);
+      assert.equal(getSchemaUserVersion(db), 8);
       assert.equal(tableExists(db, 'chat_sessions'), true);
       assert.equal(tableExists(db, 'chat_fts'), true);
       assert.equal(tableExists(db, 'app_settings'), true);
@@ -396,6 +451,8 @@ describe('dbMigrations runner', () => {
       assert.equal(tableExists(db, 'research_protocols'), true);
       assert.equal(tableExists(db, 'protocol_runs'), true);
       assert.equal(tableExists(db, 'report_comments'), true);
+      assert.equal(tableExists(db, 'backup_runs'), true);
+      assert.equal(tableExists(db, 'sync_targets'), true);
 
       db.prepare(
         `INSERT INTO chat_sessions (

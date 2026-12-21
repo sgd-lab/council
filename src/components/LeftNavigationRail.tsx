@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  Activity, ArrowLeft, BookOpen, Check, Cpu, DollarSign, FilePlus2, FileText, Folder, FolderPlus, Home,
+  Activity, Archive, ArrowLeft, BookOpen, Check, Cpu, DollarSign, FilePlus2, FileText, Folder, FolderPlus, Home,
   Link2, Lock, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Plug, Plus, Search, Settings,
   ShieldOff, SlidersHorizontal, Sparkles, Trash2, Upload, X,
 } from 'lucide-react';
@@ -63,6 +63,7 @@ const SETTINGS_NAV_GROUPS = [
       { id: 'providers' as const, label: 'Providers & Models', icon: Cpu },
       { id: 'connectors' as const, label: 'Connectors & Search', icon: Plug },
       { id: 'privacy' as const, label: 'Privacy & Air-Gap', icon: Lock },
+      { id: 'backups' as const, label: 'Backup & Portability', icon: Archive },
       { id: 'diagnostics' as const, label: 'Diagnostics', icon: Activity },
     ],
   },

@@ -99,6 +99,13 @@ export function StudioExportMenu({
       filename: `${sessionId}-${cslStyle}.tex`,
     },
     {
+      kind: 'overleaf-zip' as const,
+      label: 'Overleaf LaTeX (.zip)',
+      ext: '.zip',
+      desc: 'Ready-to-upload main.tex, references.bib & protocol',
+      filename: `${sessionId}-overleaf.zip`,
+    },
+    {
       kind: 'md' as const,
       label: 'Formatted Markdown',
       ext: '.md',
@@ -158,6 +165,13 @@ export function StudioExportMenu({
       ext: '.councilpack.json',
       desc: 'Full portable session, forensics & evidence bundle',
       filename: `${sessionId}.councilpack.json`,
+    },
+    {
+      kind: 'project-bundle' as const,
+      label: 'Export Project Bundle (.zip)',
+      ext: '.zip',
+      desc: 'Lossless re-importable project, chats, reviews & revisions',
+      filename: `${sessionId}.council-project.zip`,
     },
     {
       kind: 'csv' as const,

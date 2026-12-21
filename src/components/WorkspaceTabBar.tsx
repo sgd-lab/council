@@ -33,6 +33,7 @@ export type SettingsSectionId =
   | 'providers'
   | 'connectors'
   | 'privacy'
+  | 'backups'
   | 'diagnostics';
 
 export interface WorkspaceTab {

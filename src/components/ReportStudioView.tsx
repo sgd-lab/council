@@ -484,7 +484,11 @@ export const ReportStudioView = memo(function ReportStudioView({
                 includeComments: exportIncludeComments,
                 includeProvenance: true,
               })
-            : councilClient.getPublicationExportUrl(session.id, kind, cslStyle);
+            : kind === 'overleaf-zip'
+              ? councilClient.getOverleafZipUrl(session.id, cslStyle, exportIncludeReferences)
+              : kind === 'project-bundle'
+                ? councilClient.getProjectBundleExportUrl(session.id)
+                : councilClient.getPublicationExportUrl(session.id, kind, cslStyle);
       const supportsRefToggle =
         kind === 'docx' ||
         kind === 'typst' ||

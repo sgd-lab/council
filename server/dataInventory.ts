@@ -164,6 +164,8 @@ const TABLE_NOTES: Record<string, string> = {
   research_protocols: 'Versioned reproducible research protocols (queries, databases, criteria, models, redacted prompt hashes).',
   protocol_runs: 'Protocol execution snapshots and drift diffs comparing re-runs against baseline runs.',
   report_comments: 'Local review comments, inline suggestions, threads, and resolve/accept status.',
+  backup_runs: 'Full backup, scheduled snapshot, and project bundle metadata (SHA-256, encryption, key flag).',
+  sync_targets: 'Configured local Obsidian vault and Overleaf Git sync targets and last run telemetry.',
   research_alerts: 'May hold user query text (council_id scoped or global NULL).',
   research_alert_hits: 'Alert discovery hits linked to research_alerts (cascades on alert delete).',
   citation_graph_nodes: 'Shared OpenAlex/Crossref citation graph nodes cached locally.',

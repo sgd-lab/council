@@ -960,6 +960,52 @@ export const CHATS_DB_MIGRATIONS: readonly SchemaMigration[] = [
       `);
     },
   },
+  {
+    version: 8,
+    name: 'sync_state_and_backup_runs_v8',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS backup_runs (
+          id TEXT PRIMARY KEY,
+          kind TEXT NOT NULL CHECK(kind IN ('manual','scheduled','project_bundle')),
+          archive_path TEXT NOT NULL,
+          encrypted INTEGER NOT NULL DEFAULT 0,
+          includes_keys INTEGER NOT NULL DEFAULT 0,
+          size_bytes INTEGER NOT NULL DEFAULT 0,
+          sha256 TEXT NOT NULL,
+          status TEXT NOT NULL CHECK(status IN ('completed','failed','verified','restored')),
+          manifest_json TEXT NOT NULL DEFAULT '{}',
+          error_message TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_backup_runs_created
+          ON backup_runs(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS sync_targets (
+          id TEXT PRIMARY KEY,
+          council_id TEXT,
+          provider TEXT NOT NULL CHECK(provider IN ('obsidian','overleaf')),
+          target_path TEXT NOT NULL,
+          config_json TEXT NOT NULL DEFAULT '{}',
+          last_synced_at TEXT,
+          last_status TEXT,
+          last_error TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_sync_targets_provider_updated
+          ON sync_targets(provider, updated_at DESC);
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_sync_targets_provider_updated;
+        DROP TABLE IF EXISTS sync_targets;
+        DROP INDEX IF EXISTS idx_backup_runs_created;
+        DROP TABLE IF EXISTS backup_runs;
+      `);
+    },
+  },
 ];
 
 export function setChatsDbWorkspacesRootProvider(provider: () => string): void {
@@ -4941,5 +4987,345 @@ export function deleteReportComment(councilId: string, commentId: string): boole
   const res = db
     .prepare('DELETE FROM report_comments WHERE council_id = ? AND id = ?')
     .run(cleanCouncil, cleanId);
+  return Number(res.changes ?? 0) > 0;
+}
+
+// ---------------------------------------------------------------------------
+// WS8: Backup Runs & Sync Targets (chats.db v8)
+// ---------------------------------------------------------------------------
+
+export type BackupRunKind = 'manual' | 'scheduled' | 'project_bundle';
+export type BackupRunStatus = 'completed' | 'failed' | 'verified' | 'restored';
+export type SyncTargetProvider = 'obsidian' | 'overleaf';
+
+export interface BackupRunRecord {
+  id: string;
+  kind: BackupRunKind;
+  archivePath: string;
+  encrypted: boolean;
+  includesKeys: boolean;
+  sizeBytes: number;
+  sha256: string;
+  status: BackupRunStatus;
+  manifest: Record<string, unknown>;
+  errorMessage: string | null;
+  createdAt: string;
+}
+
+export interface SyncTargetRecord {
+  id: string;
+  councilId: string | null;
+  provider: SyncTargetProvider;
+  targetPath: string;
+  config: Record<string, unknown>;
+  lastSyncedAt: string | null;
+  lastStatus: string | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface BackupRunRow {
+  id: string;
+  kind: BackupRunKind;
+  archive_path: string;
+  encrypted: number;
+  includes_keys: number;
+  size_bytes: number;
+  sha256: string;
+  status: BackupRunStatus;
+  manifest_json: string;
+  error_message: string | null;
+  created_at: string;
+}
+
+interface SyncTargetRow {
+  id: string;
+  council_id: string | null;
+  provider: SyncTargetProvider;
+  target_path: string;
+  config_json: string;
+  last_synced_at: string | null;
+  last_status: string | null;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapBackupRunRow(row: BackupRunRow): BackupRunRecord {
+  let manifest: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(row.manifest_json || '{}');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      manifest = parsed as Record<string, unknown>;
+    }
+  } catch {
+    manifest = {};
+  }
+  return {
+    id: row.id,
+    kind: row.kind,
+    archivePath: row.archive_path,
+    encrypted: Boolean(row.encrypted),
+    includesKeys: Boolean(row.includes_keys),
+    sizeBytes: Number(row.size_bytes ?? 0),
+    sha256: row.sha256,
+    status: row.status,
+    manifest,
+    errorMessage: row.error_message,
+    createdAt: row.created_at,
+  };
+}
+
+function mapSyncTargetRow(row: SyncTargetRow): SyncTargetRecord {
+  let config: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(row.config_json || '{}');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      config = parsed as Record<string, unknown>;
+    }
+  } catch {
+    config = {};
+  }
+  return {
+    id: row.id,
+    councilId: row.council_id,
+    provider: row.provider,
+    targetPath: row.target_path,
+    config,
+    lastSyncedAt: row.last_synced_at,
+    lastStatus: row.last_status,
+    lastError: row.last_error,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function insertBackupRun(params: {
+  id?: string;
+  kind: BackupRunKind;
+  archivePath: string;
+  encrypted?: boolean;
+  includesKeys?: boolean;
+  sizeBytes?: number;
+  sha256?: string;
+  status: BackupRunStatus;
+  manifest?: Record<string, unknown>;
+  errorMessage?: string | null;
+  createdAt?: string;
+}): BackupRunRecord {
+  const db = getChatsDb();
+  const id = params.id ?? `bkp-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+  const createdAt = params.createdAt ?? new Date().toISOString();
+  const manifestJson = JSON.stringify(params.manifest ?? {});
+  const sizeBytes = Math.max(0, Math.round(params.sizeBytes ?? 0));
+  const sha256 = params.sha256 ?? '';
+
+  db.prepare(
+    `INSERT INTO backup_runs (
+      id, kind, archive_path, encrypted, includes_keys, size_bytes,
+      sha256, status, manifest_json, error_message, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    params.kind,
+    params.archivePath,
+    params.encrypted ? 1 : 0,
+    params.includesKeys ? 1 : 0,
+    sizeBytes,
+    sha256,
+    params.status,
+    manifestJson,
+    params.errorMessage ?? null,
+    createdAt,
+  );
+
+  return {
+    id,
+    kind: params.kind,
+    archivePath: params.archivePath,
+    encrypted: Boolean(params.encrypted),
+    includesKeys: Boolean(params.includesKeys),
+    sizeBytes,
+    sha256,
+    status: params.status,
+    manifest: params.manifest ?? {},
+    errorMessage: params.errorMessage ?? null,
+    createdAt,
+  };
+}
+
+export function updateBackupRunStatus(
+  id: string,
+  status: BackupRunStatus,
+  errorMessage?: string | null,
+): BackupRunRecord | null {
+  const cleanId = id.trim();
+  if (!cleanId) return null;
+  const db = getChatsDb();
+  const existing = db
+    .prepare('SELECT * FROM backup_runs WHERE id = ?')
+    .get(cleanId) as unknown as BackupRunRow | undefined;
+  if (!existing) return null;
+  const nextErr = errorMessage === undefined ? existing.error_message : errorMessage;
+  db.prepare('UPDATE backup_runs SET status = ?, error_message = ? WHERE id = ?').run(
+    status,
+    nextErr,
+    cleanId,
+  );
+  const updated = db
+    .prepare('SELECT * FROM backup_runs WHERE id = ?')
+    .get(cleanId) as unknown as BackupRunRow;
+  return mapBackupRunRow(updated);
+}
+
+export function getBackupRunById(id: string): BackupRunRecord | null {
+  const cleanId = id.trim();
+  if (!cleanId) return null;
+  const db = getChatsDb();
+  const row = db
+    .prepare('SELECT * FROM backup_runs WHERE id = ?')
+    .get(cleanId) as unknown as BackupRunRow | undefined;
+  return row ? mapBackupRunRow(row) : null;
+}
+
+export function listBackupRuns(options: { kind?: BackupRunKind; limit?: number } = {}): BackupRunRecord[] {
+  const db = getChatsDb();
+  const limit = Math.max(1, Math.min(500, Math.round(options.limit ?? 100)));
+  const rows = options.kind
+    ? (db
+        .prepare('SELECT * FROM backup_runs WHERE kind = ? ORDER BY created_at DESC LIMIT ?')
+        .all(options.kind, limit) as unknown as BackupRunRow[])
+    : (db
+        .prepare('SELECT * FROM backup_runs ORDER BY created_at DESC LIMIT ?')
+        .all(limit) as unknown as BackupRunRow[]);
+  return rows.map(mapBackupRunRow);
+}
+
+export function deleteBackupRun(id: string): boolean {
+  const cleanId = id.trim();
+  if (!cleanId) return false;
+  const db = getChatsDb();
+  const res = db.prepare('DELETE FROM backup_runs WHERE id = ?').run(cleanId);
+  return Number(res.changes ?? 0) > 0;
+}
+
+export function upsertSyncTarget(params: {
+  id?: string;
+  councilId?: string | null;
+  provider: SyncTargetProvider;
+  targetPath: string;
+  config?: Record<string, unknown>;
+  lastSyncedAt?: string | null;
+  lastStatus?: string | null;
+  lastError?: string | null;
+}): SyncTargetRecord {
+  const db = getChatsDb();
+  const now = new Date().toISOString();
+  const normalizedPath = params.targetPath.trim();
+  const deterministicId =
+    params.id?.trim() ||
+    `sync-${params.provider}-${crypto
+      .createHash('sha256')
+      .update(`${params.provider}|${params.councilId ?? ''}|${normalizedPath.toLowerCase()}`)
+      .digest('hex')
+      .slice(0, 12)}`;
+  const existing = db
+    .prepare('SELECT * FROM sync_targets WHERE id = ?')
+    .get(deterministicId) as unknown as SyncTargetRow | undefined;
+
+  if (existing) {
+    const nextConfigJson =
+      params.config !== undefined ? JSON.stringify(params.config) : existing.config_json;
+    const nextLastSyncedAt =
+      params.lastSyncedAt !== undefined ? params.lastSyncedAt : existing.last_synced_at;
+    const nextLastStatus =
+      params.lastStatus !== undefined ? params.lastStatus : existing.last_status;
+    const nextLastError =
+      params.lastError !== undefined ? params.lastError : existing.last_error;
+    db.prepare(
+      `UPDATE sync_targets
+       SET council_id = ?, target_path = ?, config_json = ?,
+           last_synced_at = ?, last_status = ?, last_error = ?, updated_at = ?
+       WHERE id = ?`,
+    ).run(
+      params.councilId === undefined ? existing.council_id : params.councilId,
+      normalizedPath,
+      nextConfigJson,
+      nextLastSyncedAt,
+      nextLastStatus,
+      nextLastError,
+      now,
+      deterministicId,
+    );
+  } else {
+    db.prepare(
+      `INSERT INTO sync_targets (
+        id, council_id, provider, target_path, config_json,
+        last_synced_at, last_status, last_error, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      deterministicId,
+      params.councilId ?? null,
+      params.provider,
+      normalizedPath,
+      JSON.stringify(params.config ?? {}),
+      params.lastSyncedAt ?? null,
+      params.lastStatus ?? null,
+      params.lastError ?? null,
+      now,
+      now,
+    );
+  }
+
+  const row = db
+    .prepare('SELECT * FROM sync_targets WHERE id = ?')
+    .get(deterministicId) as unknown as SyncTargetRow;
+  return mapSyncTargetRow(row);
+}
+
+export function getSyncTargetById(id: string): SyncTargetRecord | null {
+  const cleanId = id.trim();
+  if (!cleanId) return null;
+  const db = getChatsDb();
+  const row = db
+    .prepare('SELECT * FROM sync_targets WHERE id = ?')
+    .get(cleanId) as unknown as SyncTargetRow | undefined;
+  return row ? mapSyncTargetRow(row) : null;
+}
+
+export function listSyncTargets(options: { provider?: SyncTargetProvider; councilId?: string } = {}): SyncTargetRecord[] {
+  const db = getChatsDb();
+  if (options.provider && options.councilId) {
+    const rows = db
+      .prepare(
+        'SELECT * FROM sync_targets WHERE provider = ? AND council_id = ? ORDER BY updated_at DESC',
+      )
+      .all(options.provider, options.councilId) as unknown as SyncTargetRow[];
+    return rows.map(mapSyncTargetRow);
+  }
+  if (options.provider) {
+    const rows = db
+      .prepare('SELECT * FROM sync_targets WHERE provider = ? ORDER BY updated_at DESC')
+      .all(options.provider) as unknown as SyncTargetRow[];
+    return rows.map(mapSyncTargetRow);
+  }
+  if (options.councilId) {
+    const rows = db
+      .prepare('SELECT * FROM sync_targets WHERE council_id = ? ORDER BY updated_at DESC')
+      .all(options.councilId) as unknown as SyncTargetRow[];
+    return rows.map(mapSyncTargetRow);
+  }
+  const rows = db
+    .prepare('SELECT * FROM sync_targets ORDER BY updated_at DESC')
+    .all() as unknown as SyncTargetRow[];
+  return rows.map(mapSyncTargetRow);
+}
+
+export function deleteSyncTarget(id: string): boolean {
+  const cleanId = id.trim();
+  if (!cleanId) return false;
+  const db = getChatsDb();
+  const res = db.prepare('DELETE FROM sync_targets WHERE id = ?').run(cleanId);
   return Number(res.changes ?? 0) > 0;
 }

@@ -22,6 +22,8 @@ import {
   normalizeZoteroKey,
 } from './canonicalKey';
 import { listZoteroSyncStates } from './zoteroTwoWaySync';
+import { resolveSafeChildPath } from '../fsAtomic';
+import type { EvidenceRecord } from '../../src/council/types';
 
 export const OBSIDIAN_MANAGED_START = '%% COUNCIL:SYNC:START %%';
 export const OBSIDIAN_MANAGED_END = '%% COUNCIL:SYNC:END %%';
@@ -80,16 +82,19 @@ export interface ObsidianVaultSyncOptions {
   vaultDir: string;
   literatureSubdir?: string;
   manuscriptsSubdir?: string;
+  sourcesSubdir?: string;
   direction?: 'bidirectional' | 'export' | 'import';
   councilId?: string | null;
   collectionId?: string | null;
   manuscripts?: ObsidianManuscriptInput[];
+  evidence?: EvidenceRecord[];
 }
 
 export interface ObsidianVaultSyncResult {
   ok: true;
   vaultDir: string;
   literatureDir: string;
+  sourcesExported: number;
   direction: 'bidirectional' | 'export' | 'import';
   notesExportedNew: number;
   notesExportedUpdated: number;
@@ -569,13 +574,18 @@ export function syncObsidianVault(options: ObsidianVaultSyncOptions): ObsidianVa
   const vaultDir = path.resolve(options.vaultDir);
   const literatureSubdir = options.literatureSubdir ?? 'Literature';
   const manuscriptsSubdir = options.manuscriptsSubdir ?? 'Manuscripts';
+  const sourcesSubdir = options.sourcesSubdir ?? 'Sources';
   const direction = options.direction ?? 'bidirectional';
-  const literatureDir = path.join(vaultDir, literatureSubdir);
-  const manuscriptsDir = path.join(vaultDir, manuscriptsSubdir);
+  const literatureDir = resolveSafeChildPath(vaultDir, literatureSubdir);
+  const manuscriptsDir = resolveSafeChildPath(vaultDir, manuscriptsSubdir);
+  const sourcesDir = resolveSafeChildPath(vaultDir, sourcesSubdir);
 
   fs.mkdirSync(literatureDir, { recursive: true });
   if (options.manuscripts && options.manuscripts.length > 0) {
     fs.mkdirSync(manuscriptsDir, { recursive: true });
+  }
+  if (options.evidence && options.evidence.length > 0 && direction !== 'import') {
+    fs.mkdirSync(sourcesDir, { recursive: true });
   }
 
   const registry = new CanonicalIdentityRegistry();
@@ -834,10 +844,48 @@ export function syncObsidianVault(options: ObsidianVaultSyncOptions): ObsidianVa
     }
   }
 
+  let sourcesExported = 0;
+  if (options.evidence && options.evidence.length > 0 && direction !== 'import') {
+    for (const ev of options.evidence) {
+      const safeEvId = ev.id.replace(/[^a-zA-Z0-9._-]+/g, '-') || 'ev';
+      const evPath = resolveSafeChildPath(sourcesDir, `${safeEvId}.md`);
+      const fm = serializeObsidianFrontmatter({
+        evidence_id: ev.id,
+        council_id: options.councilId ?? undefined,
+        title: ev.title,
+        authors: ev.authors ?? [],
+        doi: normalizeDoi(ev.doi) ?? undefined,
+        venue: ev.venue ?? undefined,
+        year: normalizeYear(ev.publishedDate) ?? undefined,
+        epistemic_tier: ev.epistemicTier ?? undefined,
+        url: ev.url ?? undefined,
+        tags: ['council-source', ev.id],
+      });
+      const snippet = (ev.rawSnippet || ev.fullTextExcerpt || '').trim();
+      const lines = [
+        fm,
+        '',
+        OBSIDIAN_MANAGED_START,
+        `# ${ev.title}`,
+        '',
+        `- **Evidence ID**: [[${ev.id}]]`,
+        ...(ev.doi ? [`- **DOI**: \`${ev.doi}\``] : []),
+        ...(ev.url ? [`- **URL**: ${ev.url}`] : []),
+        ...(ev.epistemicTier ? [`- **Epistemic Tier**: T${ev.epistemicTier}`] : []),
+        '',
+        ...(snippet ? ['## Excerpt', '', snippet, ''] : []),
+        OBSIDIAN_MANAGED_END,
+        '',
+      ];
+      fs.writeFileSync(evPath, lines.join('\n'), 'utf8');
+      sourcesExported += 1;
+    }
+  }
+
   const manuscriptsSynced: ObsidianManuscriptSynced[] = [];
   for (const ms of options.manuscripts ?? []) {
     const slug = ms.id.replace(/[^a-zA-Z0-9._-]+/g, '-') || 'manuscript';
-    const msPath = path.join(manuscriptsDir, `${slug}.md`);
+    const msPath = resolveSafeChildPath(manuscriptsDir, `${slug}.md`);
     if (fs.existsSync(msPath) && direction !== 'export') {
       const diskContent = fs.readFileSync(msPath, 'utf8');
       const { body } = parseObsidianFrontmatter(diskContent);
@@ -856,11 +904,22 @@ export function syncObsidianVault(options: ObsidianVaultSyncOptions): ObsidianVa
         title: ms.title,
         tags: ['council-manuscript'],
       });
+      const evidenceLinks =
+        options.evidence && options.evidence.length > 0
+          ? options.evidence.map((ev) => `[[${ev.id}]]`)
+          : [];
+      const allRefLinks = Array.from(
+        new Set([...(ms.citekeys ?? []).map((k) => `[[${k}]]`), ...evidenceLinks]),
+      );
       const linkFooter =
-        ms.citekeys && ms.citekeys.length > 0
-          ? `\n\n## References\n\n${ms.citekeys.map((k) => `- [[${k}]]`).join('\n')}\n`
+        allRefLinks.length > 0
+          ? `\n\n## References\n\n${allRefLinks.map((k) => `- ${k}`).join('\n')}\n`
           : '\n';
-      const content = `${fm}\n\n${ms.markdown.trim()}${linkFooter}`;
+      const markdownWithLinks =
+        options.evidence && options.evidence.length > 0
+          ? ms.markdown.trim().replace(/\[(ev-\d+)\]/g, '[[$1]]')
+          : ms.markdown.trim();
+      const content = `${fm}\n\n${markdownWithLinks}${linkFooter}`;
       fs.writeFileSync(msPath, content, 'utf8');
       manuscriptsSynced.push({
         id: ms.id,
@@ -876,6 +935,7 @@ export function syncObsidianVault(options: ObsidianVaultSyncOptions): ObsidianVa
     ok: true,
     vaultDir,
     literatureDir,
+    sourcesExported,
     direction,
     notesExportedNew,
     notesExportedUpdated,
