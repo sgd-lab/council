@@ -661,6 +661,24 @@ export interface StormReportingStandardResolver {
   >;
 }
 
+export interface StormCheckpointSnapshot {
+  runId: string;
+  prefixHash: string;
+  state: StormMachineState;
+  atomicClaims?: StormAtomicClaim[];
+  completedPersonas: Storm20PersonaCritique[];
+  failedPersonas?: StormFailedPersona[];
+  completedNodeIds: string[];
+  completedIdempotencyKeys: string[];
+  synthesis?: {
+    consensusPoints?: string[];
+    unresolvedTensions?: Array<{ topic: string; positionA: string; positionB: string; evidenceIds: string[] }>;
+    blindSpots?: Array<{ title: string; description: string; raisedBy: string; severity: string; suggestedQuery?: string }>;
+    targetedFollowUpQueries?: string[];
+  } | null;
+  updatedAt: string;
+}
+
 export interface RunStormStateMachineParams {
   runId?: string;
   topic: string;
@@ -686,6 +704,10 @@ export interface RunStormStateMachineParams {
   concurrency?: number;
   /** Optional isolated PromptPrefixCache instance (defaults to sharedPromptPrefixCache). */
   prefixCache?: PromptPrefixCache;
+  /** Optional prior checkpoint snapshot for resuming completed Knight/Rook/Bishop DAG nodes. */
+  resumeFromCheckpoint?: StormCheckpointSnapshot | null;
+  /** Invoked after each DAG checkpoint boundary (Knight decomp, each Rook, Bishop synthesis). */
+  onCheckpoint?: (snapshot: StormCheckpointSnapshot) => void;
   signal?: AbortSignal;
   callModel: StructuredModelCaller;
   standardResolver: StormReportingStandardResolver;
@@ -794,10 +816,23 @@ export async function runStormStateMachine(
     rookNodeIdByPersonaId.set(bp.id, `rook:${bp.id}`);
   }
 
-  let atomicClaims: StormAtomicClaim[] = [];
+  const resumeSnap =
+    params.resumeFromCheckpoint &&
+    params.resumeFromCheckpoint.prefixHash === sharedPdf.prefix.contentHash
+      ? params.resumeFromCheckpoint
+      : null;
+  const resumedNodeIds = new Set<string>(resumeSnap?.completedNodeIds ?? []);
+  const resumedIdempotencyKeys = new Set<string>(resumeSnap?.completedIdempotencyKeys ?? []);
+  const resumedPersonasById = new Map<string, Storm20PersonaCritique>(
+    (resumeSnap?.completedPersonas ?? []).map((p) => [p.id, p]),
+  );
+
+  let atomicClaims: StormAtomicClaim[] = resumeSnap?.atomicClaims ? [...resumeSnap.atomicClaims] : [];
   let latestPrefixStats: StormPrefixCacheStats | undefined;
   const completedPersonasById = new Map<string, Storm20PersonaCritique>();
   const failedPersonasById = new Map<string, StormFailedPersona>();
+  const completedNodeIdsSet = new Set<string>();
+  const completedIdempotencyKeysSet = new Set<string>();
   type StormSynthesisPayload = {
     consensusPoints?: string[];
     unresolvedTensions?: Array<{ topic: string; positionA: string; positionB: string; evidenceIds: string[] }>;
@@ -806,6 +841,32 @@ export async function runStormStateMachine(
   };
   const synthesisState: { parsed: StormSynthesisPayload | null; error?: string } = {
     parsed: null,
+  };
+
+  const emitCheckpoint = () => {
+    if (!params.onCheckpoint) return;
+    const orderedCompletedPersonas = personaBlueprints
+      .map((bp) => completedPersonasById.get(bp.id))
+      .filter((p): p is Storm20PersonaCritique => Boolean(p));
+    const orderedFailedPersonas = personaBlueprints
+      .map((bp) => failedPersonasById.get(bp.id))
+      .filter((p): p is StormFailedPersona => Boolean(p));
+    try {
+      params.onCheckpoint({
+        runId,
+        prefixHash: sharedPdf.prefix.contentHash,
+        state: fsm.state,
+        atomicClaims: [...atomicClaims],
+        completedPersonas: orderedCompletedPersonas,
+        failedPersonas: orderedFailedPersonas,
+        completedNodeIds: Array.from(completedNodeIdsSet),
+        completedIdempotencyKeys: Array.from(completedIdempotencyKeysSet),
+        synthesis: synthesisState.parsed ?? null,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch {
+      // Checkpoint observer errors must not corrupt in-flight STORM execution.
+    }
   };
 
   // Build DAG Nodes: Knights -> Rooks -> Bishop
@@ -853,6 +914,25 @@ export async function runStormStateMachine(
       const accessed = prefixCache.access(cachedPrefix);
       latestPrefixStats = accessed.stats;
       markPrefixCacheHit(accessed.hit);
+
+      if (
+        resumedNodeIds.has(knightDecompNodeId) &&
+        resumeSnap?.atomicClaims &&
+        resumeSnap.atomicClaims.length > 0
+      ) {
+        atomicClaims = [...resumeSnap.atomicClaims];
+        completedNodeIdsSet.add(knightDecompNodeId);
+        completedIdempotencyKeysSet.add(
+          deriveStormNodeIdempotencyKey({
+            runId,
+            nodeId: knightDecompNodeId,
+            model: modelCascade.smallModel,
+            prefixHash: sharedPdf.prefix.contentHash,
+          }),
+        );
+        emitCheckpoint();
+        return atomicClaims;
+      }
 
       try {
         const res = await params.callModel({
@@ -914,6 +994,16 @@ Return JSON with \`atomicClaims\`.`,
           parsedClaims.length > 0
             ? parsedClaims
             : decomposeClaimsDeterministically(indexedManuscript, validIds);
+        completedNodeIdsSet.add(knightDecompNodeId);
+        completedIdempotencyKeysSet.add(
+          deriveStormNodeIdempotencyKey({
+            runId,
+            nodeId: knightDecompNodeId,
+            model: modelCascade.smallModel,
+            prefixHash: sharedPdf.prefix.contentHash,
+          }),
+        );
+        emitCheckpoint();
         return atomicClaims;
       } catch (err) {
         if (isBudgetErr(err)) throw err;
@@ -922,6 +1012,8 @@ Return JSON with \`atomicClaims\`.`,
         }
         // Deterministic graceful fallback so Rook critique nodes still run and surface exact persona outcomes.
         atomicClaims = decomposeClaimsDeterministically(indexedManuscript, validIds);
+        completedNodeIdsSet.add(knightDecompNodeId);
+        emitCheckpoint();
         return atomicClaims;
       }
     },
@@ -963,6 +1055,18 @@ Return JSON with \`atomicClaims\`.`,
         const accessed = prefixCache.access(cachedPrefix);
         latestPrefixStats = accessed.stats;
         markPrefixCacheHit(accessed.hit);
+
+        const resumedPersona = resumedPersonasById.get(bp.id);
+        if (
+          resumedPersona &&
+          (resumedIdempotencyKeys.has(rookIdempotencyKey) || resumedNodeIds.has(rookId))
+        ) {
+          completedPersonasById.set(bp.id, resumedPersona);
+          completedNodeIdsSet.add(rookId);
+          completedIdempotencyKeysSet.add(rookIdempotencyKey);
+          emitCheckpoint();
+          return resumedPersona;
+        }
 
         const claimsFromKnight =
           (upstreamResults.get(knightDecompNodeId) as StormAtomicClaim[] | undefined) ?? atomicClaims;
@@ -1069,6 +1173,9 @@ Return structured JSON.`,
             recommendedQueries: parsed.recommendedQueries ?? [],
           };
           completedPersonasById.set(bp.id, persona);
+          completedNodeIdsSet.add(rookId);
+          completedIdempotencyKeysSet.add(rookIdempotencyKey);
+          emitCheckpoint();
           return persona;
         } catch (err) {
           if (isBudgetErr(err)) throw err;
@@ -1083,6 +1190,7 @@ Return structured JSON.`,
             reportingStandard: bp.reportingStandard,
             error: errMsg(err),
           });
+          emitCheckpoint();
           throw err;
         }
       },
@@ -1132,6 +1240,17 @@ Return structured JSON.`,
       latestPrefixStats = accessed.stats;
       markPrefixCacheHit(accessed.hit);
 
+      if (
+        resumeSnap?.synthesis &&
+        (resumedIdempotencyKeys.has(bishopIdempotencyKey) || resumedNodeIds.has(bishopNodeId))
+      ) {
+        synthesisState.parsed = resumeSnap.synthesis;
+        completedNodeIdsSet.add(bishopNodeId);
+        completedIdempotencyKeysSet.add(bishopIdempotencyKey);
+        emitCheckpoint();
+        return synthesisState.parsed;
+      }
+
       const critiquesDigest = orderedCompleted
         .map(
           (p) =>
@@ -1175,6 +1294,9 @@ Return structured JSON.`,
           throw new Error('Malformed JSON response from Bishop synthesis.');
         }
         synthesisState.parsed = parsedSynth;
+        completedNodeIdsSet.add(bishopNodeId);
+        completedIdempotencyKeysSet.add(bishopIdempotencyKey);
+        emitCheckpoint();
         return synthesisState.parsed;
       } catch (err) {
         if (isBudgetErr(err)) throw err;
@@ -1182,6 +1304,7 @@ Return structured JSON.`,
           throw createAbortError('STORM aborted during Bishop synthesis.');
         }
         synthesisState.error = errMsg(err);
+        emitCheckpoint();
         throw err;
       }
     },

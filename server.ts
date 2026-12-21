@@ -4,6 +4,8 @@ import express from 'express';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import { createAsyncCompressionMiddleware } from './server/httpCompression';
+import { buildLivenessHealth, buildSystemDiagnostics } from './server/systemDiagnostics';
+import { structuredLogger, type StructuredLogLevel } from './server/structuredLogger';
 import {
   cleanupUploadedFiles,
   createDiskUploadMiddleware,
@@ -37,6 +39,7 @@ import {
   createCouncilSession,
   editChatMessageAndResend,
   exportSessionScholarly,
+  getActiveRunsSnapshot,
   getAllCouncilSummaries,
   getCouncilSession,
   getSessionStreamSeq,
@@ -240,8 +243,15 @@ async function startServer() {
     );
   }
 
+  // Unauthenticated lightweight liveness probe (WS2)
+  app.get('/health', (_req, res) => {
+    const health = buildLivenessHealth();
+    res.status(health.ok ? 200 : 503).json(health);
+  });
+
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, timestamp: new Date().toISOString() });
+    const health = buildLivenessHealth();
+    res.status(health.ok ? 200 : 503).json(health);
   });
 
   if (enforceApiAuth) {
@@ -269,6 +279,22 @@ async function startServer() {
 
   app.get('/api/system/air-gap', (_req, res) => {
     res.json(getAirGapStatus());
+  });
+
+  app.get('/api/system/diagnostics', (req, res) => {
+    const rawLevel = typeof req.query.logLevel === 'string' ? req.query.logLevel.trim().toLowerCase() : 'all';
+    const validLevels = new Set(['all', 'debug', 'info', 'warn', 'error']);
+    const logLevel = (validLevels.has(rawLevel) ? rawLevel : 'all') as StructuredLogLevel | 'all';
+    const parsedLimit = Number(req.query.logLimit);
+    const logLimit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(500, Math.floor(parsedLimit)) : 100;
+    const logSearch = typeof req.query.logSearch === 'string' ? req.query.logSearch : undefined;
+    const diagnostics = buildSystemDiagnostics({
+      activeRuns: getActiveRunsSnapshot(),
+      logLevel,
+      logLimit,
+      logSearch,
+    });
+    res.json(diagnostics);
   });
 
   app.post('/api/system/air-gap', (req, res) => {
@@ -1698,6 +1724,7 @@ async function startServer() {
 
   const httpServer = app.listen(PORT, HOST, () => {
     const displayHost = HOST === '127.0.0.1' ? 'localhost' : HOST;
+    structuredLogger.info('server', `/council server listening on http://${displayHost}:${PORT} (bound to ${HOST})`);
     console.log(`/council server listening on http://${displayHost}:${PORT} (bound to ${HOST})`);
   });
 

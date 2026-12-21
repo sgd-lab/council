@@ -29,7 +29,8 @@ export type SettingsSectionId =
   | 'skills'
   | 'usage'
   | 'providers'
-  | 'connectors';
+  | 'connectors'
+  | 'diagnostics';
 
 export interface WorkspaceTab {
   id: string;

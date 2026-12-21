@@ -14,6 +14,7 @@ import type {
   EvidenceRecord,
   ExtractionMatrixCell,
   FinalReportDocument,
+  HealthResponse,
   KeyTestResult,
   LibraryCollection,
   LibraryDocumentMetadata,
@@ -34,15 +35,20 @@ import type {
   ReasoningOverrideMode,
   ReliabilitySettings,
   ReportRevisionSnapshot,
+  RerunnableStage,
   ResearchMode,
   ResearchProviderStatus,
   RoutingPresetId,
   RoutingSettings,
+  RunSummaryRecord,
+  RunTimelineResponse,
   SearchQueryResult,
   SessionUsageSummary,
   StormBlindSpot,
   StormCritiquePatchProposal,
   StormRoundtableData,
+  StructuredLogLevel,
+  SystemDiagnosticsResponse,
   ThinkingLevelOption,
   UnifiedCacheTelemetry,
 } from './types';
@@ -1628,6 +1634,85 @@ export class CouncilClient {
       `/api/councils/${encodeURIComponent(councilId)}/runs/${encodeURIComponent(runId)}/resume`,
       { method: 'POST', timeoutMs: 90_000 },
     );
+  }
+
+  listCouncilRuns(
+    councilId: string,
+    opts?: { status?: RunCheckpointStatus; kind?: string; limit?: number },
+  ): Promise<{ runs: RunSummaryRecord[] }> {
+    const params = new URLSearchParams();
+    if (opts?.status) params.set('status', opts.status);
+    if (opts?.kind) params.set('kind', opts.kind);
+    if (opts?.limit !== undefined) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/runs${qs ? `?${qs}` : ''}`,
+    );
+  }
+
+  getCouncilRunTimeline(
+    councilId: string,
+    runId: string,
+    opts?: { limit?: number },
+  ): Promise<RunTimelineResponse> {
+    const params = new URLSearchParams();
+    if (opts?.limit !== undefined) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/runs/${encodeURIComponent(runId)}/timeline${qs ? `?${qs}` : ''}`,
+    );
+  }
+
+  cancelCouncilRun(
+    councilId: string,
+    runId: string,
+  ): Promise<{ ok: boolean; runId: string; status: string; streamSeq?: number; session: CouncilSession }> {
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/runs/${encodeURIComponent(runId)}/cancel`,
+      { method: 'POST' },
+    );
+  }
+
+  replayCouncilRun(
+    councilId: string,
+    runId: string,
+  ): Promise<{ ok: boolean; runId: string; replayedFromRunId: string; kind: string; streamSeq?: number; session: CouncilSession }> {
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/runs/${encodeURIComponent(runId)}/replay`,
+      { method: 'POST', timeoutMs: 90_000 },
+    );
+  }
+
+  rerunCouncilRunFromStage(
+    councilId: string,
+    runId: string,
+    stage: RerunnableStage,
+  ): Promise<{ ok: boolean; runId: string; rerunFromRunId: string; stage: RerunnableStage; kind: string; streamSeq?: number; session: CouncilSession }> {
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/runs/${encodeURIComponent(runId)}/rerun-from`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ stage }),
+        timeoutMs: 90_000,
+      },
+    );
+  }
+
+  getSystemHealth(): Promise<HealthResponse> {
+    return this.request('/health');
+  }
+
+  getSystemDiagnostics(opts?: {
+    logLevel?: StructuredLogLevel | 'all';
+    logLimit?: number;
+    logSearch?: string;
+  }): Promise<SystemDiagnosticsResponse> {
+    const params = new URLSearchParams();
+    if (opts?.logLevel) params.set('logLevel', opts.logLevel);
+    if (opts?.logLimit !== undefined) params.set('logLimit', String(opts.logLimit));
+    if (opts?.logSearch) params.set('logSearch', opts.logSearch);
+    const qs = params.toString();
+    return this.request(`/api/system/diagnostics${qs ? `?${qs}` : ''}`);
   }
 
   recallChat(

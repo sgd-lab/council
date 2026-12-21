@@ -38,6 +38,7 @@ export const ALL_RESEARCH_PROVIDERS: ResearchProviderId[] = [
 
 export interface ActiveTelemetryContext {
   session: CouncilSession;
+  runId?: string;
   agentName?: string;
   stage?: string;
 }

@@ -1,0 +1,429 @@
+import { memo, useCallback, useEffect, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  Check,
+  Copy,
+  Database,
+  HardDrive,
+  RefreshCw,
+  Search,
+  Shield,
+  Terminal,
+} from 'lucide-react';
+import type {
+  StructuredLogLevel,
+  SystemDiagnosticsResponse,
+} from '../../council/types';
+import { councilClient } from '../../council/client';
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes >= 1_073_741_824) return `${(bytes / 1_073_741_824).toFixed(2)} GB`;
+  if (bytes >= 1_048_576) return `${(bytes / 1_048_576).toFixed(1)} MB`;
+  if (bytes >= 1_024) return `${(bytes / 1_024).toFixed(1)} KB`;
+  return `${Math.round(bytes)} B`;
+}
+
+function formatUptime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0s';
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = Math.floor(sec % 60);
+  if (h > 0) return `${h}h ${m}m ${s}s`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+function logLevelBadge(level: StructuredLogLevel): string {
+  switch (level) {
+    case 'error':
+      return 'bg-error-tint text-signal-error border-error-border';
+    case 'warn':
+      return 'bg-warn-tint text-signal-warn border-warn-border';
+    case 'debug':
+      return 'bg-recessed text-ink-muted border-hairline';
+    case 'info':
+    default:
+      return 'bg-accent-tint text-accent border-hairline-strong';
+  }
+}
+
+export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
+  const [data, setData] = useState<SystemDiagnosticsResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [logLevel, setLogLevel] = useState<StructuredLogLevel | 'all'>('all');
+  const [logSearch, setLogSearch] = useState('');
+  const [copied, setCopied] = useState(false);
+
+  const loadDiagnostics = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const next = await councilClient.getSystemDiagnostics({
+        logLevel,
+        logLimit: 150,
+        logSearch: logSearch.trim() || undefined,
+      });
+      setData(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to fetch system diagnostics.');
+    } finally {
+      setLoading(false);
+    }
+  }, [logLevel, logSearch]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void loadDiagnostics();
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [loadDiagnostics]);
+
+  const handleCopyJson = async () => {
+    if (!data) return;
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(data, null, 2));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  if (loading && !data) {
+    return (
+      <div data-testid="diagnostics-loading" className="space-y-4">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="h-20 rounded-2xl border border-hairline bg-recessed/70" />
+          <div className="h-20 rounded-2xl border border-hairline bg-recessed/60" />
+          <div className="h-20 rounded-2xl border border-hairline bg-recessed/60" />
+          <div className="h-20 rounded-2xl border border-hairline bg-recessed/50" />
+        </div>
+        <div className="h-48 rounded-2xl border border-hairline bg-recessed/60" />
+        <div className="h-56 rounded-2xl border border-hairline bg-recessed/50" />
+      </div>
+    );
+  }
+
+  if (error && !data) {
+    return (
+      <div
+        data-testid="diagnostics-error"
+        className="rounded-2xl border border-error-border bg-error-tint p-5 space-y-3"
+      >
+        <div className="flex items-start gap-2.5 text-signal-error">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="space-y-1">
+            <div className="text-[13.5px] font-semibold">Diagnostics unavailable</div>
+            <p className="text-[12.5px] text-ink-secondary">{error}</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadDiagnostics()}
+          className="btn-subtle h-8 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5"
+        >
+          <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Retry</span>
+        </button>
+      </div>
+    );
+  }
+
+  if (!data) {
+    return (
+      <div
+        data-testid="diagnostics-empty"
+        className="rounded-2xl border border-hairline bg-paper p-6 text-center space-y-2"
+      >
+        <Activity className="w-6 h-6 text-ink-muted mx-auto" aria-hidden="true" />
+        <div className="text-[13.5px] font-medium text-ink">No diagnostics snapshot loaded</div>
+        <button
+          type="button"
+          onClick={() => void loadDiagnostics()}
+          className="btn-subtle h-8 px-3 rounded-lg text-[12px]"
+        >
+          Load Diagnostics
+        </button>
+      </div>
+    );
+  }
+
+  const healthyProviders = data.providers.providers.filter(
+    (p) => p.status === 'healthy',
+  ).length;
+  const openBreakers = data.providers.providers.filter(
+    (p) => p.status === 'circuit_open' || p.status === 'cooldown',
+  ).length;
+  const llmTotal = data.cache.llmHits + data.cache.llmMisses;
+  const llmHitPct = llmTotal > 0 ? Math.round((data.cache.llmHits / llmTotal) * 100) : 0;
+  const embTotal = data.cache.embeddingHits + data.cache.embeddingMisses;
+  const embHitPct = embTotal > 0 ? Math.round((data.cache.embeddingHits / embTotal) * 100) : 0;
+
+  return (
+    <div data-testid="diagnostics-panel" className="space-y-5">
+      {/* Header toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`px-2.5 py-1 rounded-full border text-[11px] font-mono uppercase inline-flex items-center gap-1.5 ${
+              data.health.ok
+                ? 'bg-done-tint border-done-border text-signal-done'
+                : 'bg-error-tint border-error-border text-signal-error'
+            }`}
+          >
+            <Activity className="w-3 h-3" aria-hidden="true" />
+            <span>{data.health.ok ? 'Health OK' : 'Degraded'}</span>
+          </span>
+          <span className="text-[11.5px] font-mono text-ink-muted tabular-nums">
+            v{data.health.version} · {data.health.nodeVersion} · up {formatUptime(data.process.uptimeSec)}
+          </span>
+          {data.airGap.enabled && (
+            <span className="px-2 py-0.5 rounded-full border border-warn-border bg-warn-tint text-signal-warn text-[10.5px] font-mono inline-flex items-center gap-1">
+              <Shield className="w-3 h-3" aria-hidden="true" />
+              Air-Gap Active
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleCopyJson()}
+            className="btn-subtle h-8 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5"
+          >
+            {copied ? (
+              <Check className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            <span>{copied ? 'Copied JSON' : 'Copy Diagnostics JSON'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadDiagnostics()}
+            disabled={loading}
+            className="btn-subtle h-8 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>Refresh</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Telemetry summary cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="rounded-2xl border border-hairline bg-paper p-4 space-y-1 shadow-[var(--shadow-paper)]">
+          <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
+            Process Memory (RSS)
+          </div>
+          <div className="text-[20px] font-mono font-medium text-ink tabular-nums">
+            {formatBytes(data.process.memory.rssBytes)}
+          </div>
+          <div className="text-[11px] font-mono text-ink-muted tabular-nums">
+            Heap {formatBytes(data.process.memory.heapUsedBytes)} / {formatBytes(data.process.memory.heapTotalBytes)}
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-hairline bg-paper p-4 space-y-1 shadow-[var(--shadow-paper)]">
+          <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
+            Active / Interrupted Runs
+          </div>
+          <div className="text-[20px] font-mono font-medium text-ink tabular-nums">
+            {data.runs.activeInMemory.length} / {data.runs.interruptedCheckpoints.length}
+          </div>
+          <div className="text-[11px] font-mono text-ink-muted tabular-nums">
+            {data.runs.runningCheckpoints.length} running checkpoint(s)
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-hairline bg-paper p-4 space-y-1 shadow-[var(--shadow-paper)]">
+          <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
+            Provider Health
+          </div>
+          <div className="text-[20px] font-mono font-medium text-ink tabular-nums">
+            {healthyProviders} healthy
+          </div>
+          <div className="text-[11px] font-mono text-ink-muted tabular-nums">
+            {openBreakers > 0 ? `${openBreakers} breaker/cooldown` : 'No open breakers'}
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-hairline bg-paper p-4 space-y-1 shadow-[var(--shadow-paper)]">
+          <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
+            Cache Hit Rates
+          </div>
+          <div className="text-[20px] font-mono font-medium text-ink tabular-nums">
+            {llmHitPct}% / {embHitPct}%
+          </div>
+          <div className="text-[11px] font-mono text-ink-muted tabular-nums">
+            Saved ${data.cache.llmSavedUsd.toFixed(4)} · {formatBytes(data.cache.diskBytes)}
+          </div>
+        </div>
+      </div>
+
+      {/* SQLite Databases */}
+      <section className="rounded-2xl border border-hairline bg-paper overflow-hidden shadow-[var(--shadow-paper)]">
+        <div className="px-5 py-3.5 border-b border-hairline flex items-center gap-2">
+          <Database className="w-4 h-4 text-accent" aria-hidden="true" />
+          <h2 className="text-[14px] font-semibold text-ink">SQLite Databases</h2>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-hairline bg-desk/60 text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
+                <th className="px-4 py-2.5">Database</th>
+                <th className="px-4 py-2.5">Status</th>
+                <th className="px-4 py-2.5">Schema Ver</th>
+                <th className="px-4 py-2.5">Journal</th>
+                <th className="px-4 py-2.5 text-right">DB Size</th>
+                <th className="px-4 py-2.5 text-right">WAL Size</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-hairline text-[12.5px] font-mono tabular-nums">
+              {data.databases.map((db) => (
+                <tr key={db.name} className="hover:bg-desk/40">
+                  <td className="px-4 py-2.5 text-ink font-medium">{db.name}</td>
+                  <td className="px-4 py-2.5">
+                    <span
+                      className={`px-2 py-0.5 rounded-full border text-[10px] uppercase ${
+                        db.status === 'ok'
+                          ? 'bg-done-tint border-done-border text-signal-done'
+                          : db.status === 'missing'
+                            ? 'bg-recessed border-hairline text-ink-muted'
+                            : 'bg-error-tint border-error-border text-signal-error'
+                      }`}
+                    >
+                      {db.status}
+                    </span>
+                  </td>
+                  <td className="px-4 py-2.5 text-ink-secondary">
+                    v{db.userVersion}
+                    {db.migrationCount > 0 ? ` (${db.migrationCount})` : ''}
+                  </td>
+                  <td className="px-4 py-2.5 text-ink-muted">{db.journalMode}</td>
+                  <td className="px-4 py-2.5 text-right text-ink">{formatBytes(db.sizeBytes)}</td>
+                  <td className="px-4 py-2.5 text-right text-ink-muted">{formatBytes(db.walBytes)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Cache summary */}
+      <section className="rounded-2xl border border-hairline bg-paper p-5 space-y-3 shadow-[var(--shadow-paper)]">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <HardDrive className="w-4 h-4 text-accent" aria-hidden="true" />
+            <h2 className="text-[14px] font-semibold text-ink">Cache Telemetry</h2>
+          </div>
+          <span className="text-[11px] font-mono text-ink-muted">
+            Policy: {data.cache.cachePolicy} ({data.cache.cacheLlmEnabled ? 'LLM cache on' : 'LLM cache off'})
+          </span>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px] font-mono tabular-nums">
+          <div className="p-3 rounded-xl border border-hairline bg-desk/50">
+            <div className="text-[10.5px] text-ink-muted uppercase">LLM Hits / Misses</div>
+            <div className="text-ink mt-1">
+              {data.cache.llmHits} / {data.cache.llmMisses} ({llmHitPct}%)
+            </div>
+          </div>
+          <div className="p-3 rounded-xl border border-hairline bg-desk/50">
+            <div className="text-[10.5px] text-ink-muted uppercase">Embedding Hits / Misses</div>
+            <div className="text-ink mt-1">
+              {data.cache.embeddingHits} / {data.cache.embeddingMisses} ({embHitPct}%)
+            </div>
+          </div>
+          <div className="p-3 rounded-xl border border-hairline bg-desk/50">
+            <div className="text-[10.5px] text-ink-muted uppercase">Total Entries</div>
+            <div className="text-ink mt-1">
+              {data.cache.entryCount} mem / {data.cache.diskEntryCount} disk
+            </div>
+          </div>
+          <div className="p-3 rounded-xl border border-hairline bg-desk/50">
+            <div className="text-[10.5px] text-ink-muted uppercase">Estimated Saved</div>
+            <div className="text-ink mt-1">${data.cache.llmSavedUsd.toFixed(4)}</div>
+          </div>
+        </div>
+      </section>
+
+      {/* Redacted Structured Logs */}
+      <section className="rounded-2xl border border-hairline bg-paper overflow-hidden shadow-[var(--shadow-paper)]">
+        <div className="px-5 py-3.5 border-b border-hairline flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2">
+            <Terminal className="w-4 h-4 text-accent" aria-hidden="true" />
+            <h2 className="text-[14px] font-semibold text-ink">
+              Recent Structured Logs ({data.logs.entries.length} / {data.logs.stats.bufferedCount})
+            </h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search
+                className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={logSearch}
+                onChange={(e) => setLogSearch(e.target.value)}
+                placeholder="Search logs…"
+                aria-label="Search structured logs"
+                className="h-8 pl-8 pr-2.5 w-48 rounded-lg border border-hairline bg-desk text-[12px] text-ink focus:outline-none focus:border-accent"
+              />
+            </div>
+            <select
+              value={logLevel}
+              onChange={(e) => setLogLevel(e.target.value as StructuredLogLevel | 'all')}
+              aria-label="Filter log level"
+              className="h-8 px-2 rounded-lg border border-hairline bg-desk text-[11.5px] font-mono text-ink focus:outline-none focus:border-accent"
+            >
+              <option value="all">all levels</option>
+              <option value="debug">debug</option>
+              <option value="info">info</option>
+              <option value="warn">warn</option>
+              <option value="error">error</option>
+            </select>
+          </div>
+        </div>
+
+        {data.logs.entries.length === 0 ? (
+          <div className="p-6 text-center text-[12.5px] text-ink-muted">
+            No structured logs match the active filter.
+          </div>
+        ) : (
+          <div className="max-h-96 overflow-y-auto divide-y divide-hairline">
+            {data.logs.entries.map((entry) => (
+              <div key={entry.seq} className="px-4 py-2.5 hover:bg-desk/40 space-y-1">
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono tabular-nums">
+                  <span className="text-ink-faint">#{entry.seq}</span>
+                  <span className="text-ink-muted">
+                    {new Date(entry.ts).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      second: '2-digit',
+                    })}
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded border text-[9.5px] uppercase ${logLevelBadge(entry.level)}`}
+                  >
+                    {entry.level}
+                  </span>
+                  <span className="text-accent">[{entry.scope}]</span>
+                  {entry.runId && <span className="text-ink-muted">run={entry.runId}</span>}
+                  {entry.stage && <span className="text-ink-muted">stage={entry.stage}</span>}
+                </div>
+                <div className="text-[12px] font-mono text-ink-secondary break-words">
+                  {entry.message}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+});
+
+export default DiagnosticsPanel;

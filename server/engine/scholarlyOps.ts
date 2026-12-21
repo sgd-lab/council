@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type {
   CitationCheck,
   CouncilMember,
@@ -9,6 +10,13 @@ import type {
   StormRoundtableData,
   StormStateTransition,
 } from '../../src/council/types';
+import {
+  getRunCheckpoint,
+  hasCouncilSessionInDb,
+  upsertRunCheckpoint,
+} from '../chatsDb';
+import type { StormCheckpointSnapshot } from './stormStateMachine';
+import { structuredLogger } from '../structuredLogger';
 import {
   isSystemObserver,
   validateSafeSlug,
@@ -486,7 +494,8 @@ export async function runSessionStormRoundtable(
   focusPrompt?: string,
   customPersonas?: CustomStormPersona[],
   signal?: AbortSignal,
-): Promise<{ roundtable: StormRoundtableData; session: CouncilSession }> {
+  options?: { runId?: string; resumeRunId?: string },
+): Promise<{ roundtable: StormRoundtableData; session: CouncilSession; runId: string }> {
   const liveCatalog = await refreshLiveModelCatalog();
   const exhaustedIds = liveCatalog.models
     .filter((m) => isGeminiModelExhausted(m.id))
@@ -533,6 +542,78 @@ export async function runSessionStormRoundtable(
   const previousRoundtable = session.stormRoundtable;
   const liveTransitions: StormStateTransition[] = [];
   const liveNodeMap = new Map<string, StormDagNodeTrace>();
+  const resumeCheckpoint =
+    options?.resumeRunId && hasCouncilSessionInDb(session.id)
+      ? getRunCheckpoint(options.resumeRunId)
+      : null;
+  const resumeSnap =
+    resumeCheckpoint &&
+    resumeCheckpoint.councilId === session.id &&
+    resumeCheckpoint.kind === 'storm' &&
+    resumeCheckpoint.checkpoint?.stormSnapshot
+      ? (resumeCheckpoint.checkpoint.stormSnapshot as StormCheckpointSnapshot)
+      : null;
+  const runId =
+    options?.runId?.trim() ||
+    (resumeCheckpoint && resumeCheckpoint.councilId === session.id ? resumeCheckpoint.runId : '') ||
+    `storm-${crypto.randomBytes(6).toString('hex')}`;
+  const stormStartedAt = resumeCheckpoint?.startedAt ?? nowIso();
+  const stormAttempts = resumeCheckpoint ? resumeCheckpoint.attempts + 1 : 1;
+  let latestStormSnapshot: StormCheckpointSnapshot | null = resumeSnap;
+
+  const persistStormCheckpoint = (
+    status: 'running' | 'completed' | 'failed' | 'interrupted' | 'cancelled',
+    currentStage: string,
+    extra?: { errorMessage?: string | null; completedAt?: string | null },
+  ) => {
+    if (!hasCouncilSessionInDb(session.id)) return;
+    try {
+      const completedStages = Array.from(
+        new Set([
+          ...(latestStormSnapshot?.completedNodeIds ?? []),
+          ...(status === 'completed' ? ['storm'] : []),
+        ]),
+      );
+      upsertRunCheckpoint({
+        runId,
+        councilId: session.id,
+        branchId: session.activeBranchId ?? 'main',
+        kind: 'storm',
+        status,
+        currentStage,
+        completedStages,
+        checkpoint: {
+          focusPrompt: focusPrompt ?? previousRoundtable?.focusPrompt ?? '',
+          userPrompt: focusPrompt || `STORM Peer Review: ${session.title}`,
+          model: frontierModel,
+          smallModel,
+          personaModels,
+          customPersonas: customPersonas ?? session.customStormPersonas ?? [],
+          ...(latestStormSnapshot ? { stormSnapshot: latestStormSnapshot } : {}),
+        },
+        model: frontierModel,
+        errorMessage: extra?.errorMessage ?? null,
+        attempts: stormAttempts,
+        startedAt: stormStartedAt,
+        heartbeatAt: nowIso(),
+        completedAt: extra?.completedAt ?? null,
+      });
+    } catch (err) {
+      structuredLogger.warn(
+        'storm',
+        `Failed to persist STORM checkpoint: ${err instanceof Error ? err.message : String(err)}`,
+        { runId, councilId: session.id, stage: currentStage },
+      );
+    }
+  };
+
+  persistStormCheckpoint('running', 'storm_init');
+  structuredLogger.info('storm', `Starting STORM roundtable (${personaModels.length} persona model(s))`, {
+    runId,
+    councilId: session.id,
+    stage: 'storm',
+    meta: { resumed: Boolean(resumeSnap), resumedNodes: resumeSnap?.completedNodeIds.length ?? 0 },
+  });
 
   const publishLiveStormProgress = () => {
     if (signal?.aborted) return;
@@ -547,6 +628,7 @@ export async function runSessionStormRoundtable(
         targetedFollowUpQueries: [],
       }),
       focusPrompt: focusPrompt ?? previousRoundtable?.focusPrompt,
+      runId,
       stateMachineState: latestState,
       transitions: [...liveTransitions],
       dagNodes: Array.from(liveNodeMap.values()),
@@ -558,9 +640,10 @@ export async function runSessionStormRoundtable(
   let roundtable: StormRoundtableData;
   try {
     roundtable = await runWithTelemetryContext(
-      { session, agentName: 'storm-panel', stage: 'storm_roundtable' },
+      { session, runId, agentName: 'storm-panel', stage: 'storm' },
       () =>
         runStormPeerReviewWithLLM({
+          runId,
           topic: session.title,
           mainThesis: lastTopicPlan?.mainThesis || session.view?.goal?.line || session.researchBrief,
           branches: lastTopicPlan?.branches ?? [],
@@ -573,8 +656,13 @@ export async function runSessionStormRoundtable(
           frontierModel,
           catalog: liveCatalog.models,
           customPersonas: customPersonas && customPersonas.length > 0 ? customPersonas : session.customStormPersonas,
+          resumeFromCheckpoint: resumeSnap,
+          onCheckpoint: (snapshot) => {
+            latestStormSnapshot = snapshot;
+            persistStormCheckpoint('running', `storm_${snapshot.state.toLowerCase()}`);
+          },
           signal,
-          callModel: (p) => callGeminiWithThinkingFallback(p),
+          callModel: (p) => callGeminiWithThinkingFallback({ ...p, stage: 'storm', agentName: 'storm-panel' }),
           onStateTransition: (transition) => {
             liveTransitions.push(transition);
             publishLiveStormProgress();
@@ -587,18 +675,44 @@ export async function runSessionStormRoundtable(
     );
   } catch (err) {
     if (signal?.aborted) {
+      persistStormCheckpoint('interrupted', 'storm_aborted', {
+        errorMessage: 'STORM roundtable aborted.',
+      });
       session.stormRoundtable = previousRoundtable;
       broadcastSession(session);
+    } else {
+      persistStormCheckpoint('failed', 'storm_error', {
+        errorMessage: err instanceof Error ? err.message : String(err),
+        completedAt: nowIso(),
+      });
     }
     throw err;
   }
 
   if (signal?.aborted) {
+    persistStormCheckpoint('interrupted', 'storm_aborted', {
+      errorMessage: 'STORM roundtable aborted.',
+    });
     session.stormRoundtable = previousRoundtable;
     broadcastSession(session);
   } else {
     session.stormRoundtable = roundtable;
     session.updatedAt = nowIso();
+    const terminalStatus =
+      roundtable.status === 'failed'
+        ? 'failed'
+        : roundtable.stateMachineState === 'ABORTED'
+          ? 'cancelled'
+          : 'completed';
+    persistStormCheckpoint(terminalStatus, terminalStatus === 'completed' ? 'done' : 'storm_failed', {
+      errorMessage: roundtable.error ?? null,
+      completedAt: nowIso(),
+    });
+    structuredLogger.info(
+      'storm',
+      `STORM roundtable finished with status=${terminalStatus} (${roundtable.personas.length} personas, ${roundtable.blindSpots.length} blind spots)`,
+      { runId, councilId: session.id, stage: 'storm' },
+    );
     postBoardInternal(
       session,
       'coordinator',
@@ -609,7 +723,7 @@ export async function runSessionStormRoundtable(
     saveCouncilSession(session);
     broadcastSession(session);
   }
-  return { roundtable, session };
+  return { roundtable, session, runId };
 }
 
 export async function callCouncilStructuredModel(

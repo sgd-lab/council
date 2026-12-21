@@ -20,6 +20,9 @@ const ProviderHealthPanel = lazy(() =>
 const CostRoutingPanel = lazy(() =>
   import('./providers/CostRoutingPanel').then((m) => ({ default: m.CostRoutingPanel })),
 );
+const DiagnosticsPanel = lazy(() =>
+  import('./settings/DiagnosticsPanel').then((m) => ({ default: m.DiagnosticsPanel })),
+);
 
 export interface SettingsWorkspaceViewProps {
   section: SettingsSectionId;
@@ -465,6 +468,16 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
 
             <Suspense fallback={<div className="p-6 text-center text-[13px] text-ink-muted">Loading Cost &amp; Routing…</div>}>
               <CostRoutingPanel models={models} councilId={session?.id} />
+            </Suspense>
+          </div>
+        ) : section === 'diagnostics' ? (
+          <div className="space-y-6">
+            <SectionHeading
+              title="System Diagnostics"
+              subtitle="Inspect /health liveness, SQLite database versions and WAL sizes, memory telemetry, provider health, cache hit rates, and redacted structured logs."
+            />
+            <Suspense fallback={<div className="p-6 text-center text-[13px] text-ink-muted">Loading Diagnostics…</div>}>
+              <DiagnosticsPanel />
             </Suspense>
           </div>
         ) : (

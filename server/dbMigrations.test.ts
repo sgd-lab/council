@@ -133,7 +133,7 @@ describe('dbMigrations runner', () => {
     }
   });
 
-  it('round-trips CHATS_DB_MIGRATIONS v0 -> v2 -> v0 -> v2 and v1 -> v2 -> v1 preserving rows', () => {
+  it('round-trips CHATS_DB_MIGRATIONS v0 -> v3 -> v0 -> v3 and v2 -> v3 -> v2 preserving rows', () => {
     const db = new DatabaseSync(':memory:');
     db.exec('PRAGMA foreign_keys = ON;');
     const v1Tables = [
@@ -149,53 +149,97 @@ describe('dbMigrations runner', () => {
       'chat_fts',
       'chat_embeddings',
     ];
+    const indexExists = (name: string) => {
+      const row = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?")
+        .get(name) as { name?: string } | undefined;
+      return Boolean(row?.name);
+    };
     try {
-      // Incremental v0 -> v1 -> insert row -> v2 -> rollback v1 preserves row
-      runMigrations(db, CHATS_DB_MIGRATIONS, 1);
-      assert.equal(getSchemaUserVersion(db), 1);
-      assert.equal(tableExists(db, 'app_settings'), false);
+      // Incremental v0 -> v2 -> insert rows -> v3 -> rollback v2 preserves rows
+      runMigrations(db, CHATS_DB_MIGRATIONS, 2);
+      assert.equal(getSchemaUserVersion(db), 2);
+      assert.equal(tableExists(db, 'app_settings'), true);
+      assert.equal(tableExists(db, 'run_step_traces'), false);
 
       const now = new Date().toISOString();
       db.prepare(
         `INSERT INTO chat_sessions (
           id, title, research_brief, default_model, provider_policy_json, monitor_json, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run('sess-v1', 'Preserved Session', 'Test brief', 'gemini-2.5-flash', '{}', '{}', now, now);
-
-      runMigrations(db, CHATS_DB_MIGRATIONS);
-      assert.equal(getSchemaUserVersion(db), 2);
-      for (const tbl of [...v1Tables, 'app_settings']) {
-        assert.equal(tableExists(db, tbl), true, `Expected table ${tbl} to exist after v2 up`);
-      }
-
+      ).run('sess-v2', 'Preserved Session', 'Test brief', 'gemini-2.5-flash', '{}', '{}', now, now);
       db.prepare(
         'INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)',
       ).run('reliability.autoFallbackEnabled', 'true', now);
-      const settingRow = db
+
+      // Apply v2 -> v3
+      runMigrations(db, CHATS_DB_MIGRATIONS);
+      assert.equal(getSchemaUserVersion(db), 3);
+      for (const tbl of [...v1Tables, 'app_settings', 'run_step_traces']) {
+        assert.equal(tableExists(db, tbl), true, `Expected table ${tbl} to exist after v3 up`);
+      }
+      assert.equal(indexExists('idx_run_step_traces_run_started'), true);
+      assert.equal(indexExists('idx_run_step_traces_council_started'), true);
+      assert.equal(indexExists('idx_run_checkpoints_council_kind'), true);
+
+      // Insert a trace row linked to sess-v2
+      db.prepare(
+        `INSERT INTO run_step_traces (
+          id, run_id, council_id, stage, agent_name, provider, model, started_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run('step-1', 'run-1', 'sess-v2', 'planning', 'coordinator', 'gemini', 'gemini-2.5-flash', now);
+      const stepRow = db
+        .prepare('SELECT id, council_id FROM run_step_traces WHERE id = ?')
+        .get('step-1') as { id?: string; council_id?: string } | undefined;
+      assert.equal(stepRow?.council_id, 'sess-v2');
+
+      // Roll back v3 -> v2 preserving chat_sessions & app_settings
+      rollbackMigrations(db, CHATS_DB_MIGRATIONS, 2);
+      assert.equal(getSchemaUserVersion(db), 2);
+      assert.equal(tableExists(db, 'run_step_traces'), false);
+      assert.equal(indexExists('idx_run_step_traces_run_started'), false);
+      assert.equal(indexExists('idx_run_step_traces_council_started'), false);
+      assert.equal(indexExists('idx_run_checkpoints_council_kind'), false);
+      assert.equal(tableExists(db, 'app_settings'), true);
+      const preservedSession = db
+        .prepare('SELECT title FROM chat_sessions WHERE id = ?')
+        .get('sess-v2') as { title?: string } | undefined;
+      assert.equal(preservedSession?.title, 'Preserved Session');
+      const preservedSetting = db
         .prepare('SELECT value_json FROM app_settings WHERE key = ?')
         .get('reliability.autoFallbackEnabled') as { value_json?: string } | undefined;
-      assert.equal(settingRow?.value_json, 'true');
+      assert.equal(preservedSetting?.value_json, 'true');
 
-      rollbackMigrations(db, CHATS_DB_MIGRATIONS, 1);
-      assert.equal(getSchemaUserVersion(db), 1);
-      assert.equal(tableExists(db, 'app_settings'), false);
-      const preserved = db
-        .prepare('SELECT id, title FROM chat_sessions WHERE id = ?')
-        .get('sess-v1') as { id?: string; title?: string } | undefined;
-      assert.equal(preserved?.title, 'Preserved Session');
-
+      // Roll back v2 -> v0
       rollbackMigrations(db, CHATS_DB_MIGRATIONS, 0);
       assert.equal(getSchemaUserVersion(db), 0);
-      for (const tbl of [...v1Tables, 'app_settings']) {
+      for (const tbl of [...v1Tables, 'app_settings', 'run_step_traces']) {
         assert.equal(tableExists(db, tbl), false, `Expected table ${tbl} to be dropped after v0 down`);
       }
 
-      // Re-apply cleanly v0 -> v2.
+      // Re-apply cleanly v0 -> v3 and confirm cascade delete works
       runMigrations(db, CHATS_DB_MIGRATIONS);
-      assert.equal(getSchemaUserVersion(db), 2);
+      assert.equal(getSchemaUserVersion(db), 3);
       assert.equal(tableExists(db, 'chat_sessions'), true);
       assert.equal(tableExists(db, 'chat_fts'), true);
       assert.equal(tableExists(db, 'app_settings'), true);
+      assert.equal(tableExists(db, 'run_step_traces'), true);
+
+      db.prepare(
+        `INSERT INTO chat_sessions (
+          id, title, research_brief, default_model, provider_policy_json, monitor_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run('sess-cascade', 'Cascade Test', 'Brief', 'gemini-2.5-flash', '{}', '{}', now, now);
+      db.prepare(
+        `INSERT INTO run_step_traces (
+          id, run_id, council_id, stage, agent_name, provider, model, started_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run('step-casc', 'run-casc', 'sess-cascade', 'scout', 'scout-1', 'openai', 'gpt-4o-mini', now);
+      db.prepare('DELETE FROM chat_sessions WHERE id = ?').run('sess-cascade');
+      const afterCascade = db
+        .prepare('SELECT id FROM run_step_traces WHERE id = ?')
+        .get('step-casc') as { id?: string } | undefined;
+      assert.equal(afterCascade, undefined, 'Expected ON DELETE CASCADE to remove run_step_traces row');
     } finally {
       db.close();
     }

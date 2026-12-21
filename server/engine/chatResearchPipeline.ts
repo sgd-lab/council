@@ -25,7 +25,9 @@ import {
 import {
   FAST_MODEL,
   hydrateSessionUsage,
+  runWithTelemetryContext,
 } from './engineUtils';
+import { structuredLogger } from '../structuredLogger';
 import {
   appendConversation,
   postBoardInternal,
@@ -248,6 +250,12 @@ export async function executeChatResearchPipeline(
       errorMessage: 'Run paused by stop signal.',
     });
     logMonitor('Pipeline paused by user stop signal; all workers returned to waiting.');
+    structuredLogger.warn('pipeline', `Pipeline stopped: ${session.orchestrationStage || 'stopped'}`, {
+      runId,
+      councilId: session.id,
+      stage: session.orchestrationStage || 'stopped',
+      agent: 'coordinator',
+    });
     setStage(
       'stopped',
       'Research run stopped. You can edit your message above and resend, or click Resume Run to continue from the last completed checkpoint.',
@@ -339,6 +347,13 @@ export async function executeChatResearchPipeline(
   };
 
   saveCheckpoint(resumeCp?.currentStage || 'planning', { status: 'running' });
+  structuredLogger.info('pipeline', `Pipeline ${resumeCp ? 'resumed' : 'started'} (${researchMode}, model=${effectiveModel})`, {
+    runId,
+    councilId: session.id,
+    stage: resumeCp?.currentStage || 'planning',
+    agent: 'coordinator',
+    meta: { attempts, resumedStages: Array.from(completedStages) },
+  });
 
   try {
     // Stage 1: Planning (skip if already completed in resume checkpoint)
@@ -351,7 +366,10 @@ export async function executeChatResearchPipeline(
       );
       logMonitor(`Resumed run ${runId}: skipped completed stage "planning".`);
     } else {
-      planned = await runPlanningStage(ctx);
+      planned = await runWithTelemetryContext(
+        { session, runId, agentName: 'coordinator', stage: 'planning' },
+        () => runPlanningStage(ctx),
+      );
       if (!planned || !isRunOwner()) return;
       saveCheckpoint('scout_r1', {
         markCompletedStage: 'planning',
@@ -383,7 +401,10 @@ export async function executeChatResearchPipeline(
       ctx.metrics.scoutRoundsCompleted = savedScout.roundsCompleted ?? ctx.metrics.scoutRoundsCompleted;
       logMonitor(`Resumed run ${runId}: skipped completed stage "scout".`);
     } else {
-      scouted = await runScoutStage(ctx, planned);
+      scouted = await runWithTelemetryContext(
+        { session, runId, agentName: 'scout', stage: 'scout' },
+        () => runScoutStage(ctx, planned!),
+      );
       if (!scouted || !isRunOwner()) return;
       saveCheckpoint('critique_matrix', {
         markCompletedStage: 'scout',
@@ -403,7 +424,10 @@ export async function executeChatResearchPipeline(
     if (completedStages.has('critique_matrix')) {
       logMonitor(`Resumed run ${runId}: skipped completed stage "critique_matrix".`);
     } else {
-      const readyForSynthesis = await runCritiqueAndMatrixStage(ctx, planned, scouted);
+      const readyForSynthesis = await runWithTelemetryContext(
+        { session, runId, agentName: 'extractor', stage: 'critique_matrix' },
+        () => runCritiqueAndMatrixStage(ctx, planned!, scouted!),
+      );
       if (!readyForSynthesis || !isRunOwner()) return;
       saveCheckpoint('synthesis', {
         markCompletedStage: 'critique_matrix',
@@ -415,19 +439,79 @@ export async function executeChatResearchPipeline(
       });
     }
 
-    // Stage 4: Synthesis (chapter waves resume cleanly via waveExecutor completedIds/previousResults)
-    const synthesized = await runSynthesisStage(ctx, planned, scouted);
-    if (!synthesized || !isRunOwner()) return;
-    saveCheckpoint('audit', {
-      markCompletedStage: 'synthesis',
-      data: {
-        chaptersDrafted: ctx.metrics.chaptersDrafted,
-        reportRevision: session.report.revision,
-      },
-    });
+    // Stage 4: Synthesis (skip if already completed and manuscript exists, e.g. rerun-from audit)
+    let synthesized;
+    if (completedStages.has('synthesis') && session.report?.markdown?.trim().length > 0) {
+      const leadAuthor =
+        session.members.find((m) => m.name === planned.plannedAuthorName) ||
+        session.members.find((m) => m.role === 'author' && m.state !== 'killed') ||
+        session.members.find((m) => m.name === 'coordinator') ||
+        session.members[0];
+      const auditorPiece =
+        session.members.find((m) => m.name === planned.plannedAuditorName) ||
+        session.members.find((m) => m.role === 'auditor' && m.state !== 'killed') ||
+        session.members.find((m) => m.name === 'coordinator') ||
+        session.members[0];
+      const cleanedReport = session.report.markdown;
+      const validEvidenceIds = new Set(session.evidence.map((e) => e.id));
+      const citedIds = Array.from(
+        new Set(
+          Array.from(cleanedReport.matchAll(/\[(ev-\d+)\]/gi))
+            .map((m) => m[1])
+            .filter((id) => validEvidenceIds.has(id)),
+        ),
+      );
+      const allowedImageUrls = new Set(
+        session.evidence.map((e) => e.imageUrl).filter((u): u is string => Boolean(u)),
+      );
+      synthesized = {
+        leadAuthor,
+        auditorPiece,
+        finalTitle: session.report.title || planned.polishedTitle || session.title,
+        cleanedReport,
+        citedIds,
+        reportRes: {
+          text: cleanedReport,
+          usedModel: leadAuthor?.model || effectiveModel,
+          durationMs: 0,
+          continuationsUsed: 0,
+          truncated: Boolean(session.report.truncated),
+        },
+        sanitized: {
+          markdown: cleanedReport,
+          keptVisuals: 0,
+          keptCharts: 0,
+          keptDiagrams: 0,
+          keptFigures: 0,
+          droppedBlocks: 0,
+        },
+        totalInteractiveVisuals: 0,
+        reportTruncated: Boolean(session.report.truncated),
+        validEvidenceIds,
+        allowedImageUrls,
+        buildTruncationWarning: () => session.report.truncationWarning || '',
+      };
+      logMonitor(`Resumed run ${runId}: skipped completed stage "synthesis".`);
+    } else {
+      synthesized = await runWithTelemetryContext(
+        { session, runId, agentName: planned.plannedAuthorName || 'author', stage: 'synthesis' },
+        () => runSynthesisStage(ctx, planned!, scouted!),
+      );
+      if (!synthesized || !isRunOwner()) return;
+      saveCheckpoint('audit', {
+        markCompletedStage: 'synthesis',
+        data: {
+          chaptersDrafted: ctx.metrics.chaptersDrafted,
+          reportRevision: session.report.revision,
+        },
+      });
+    }
 
     // Stage 5: Audit & Remediation
-    await runAuditAndFinalizeStage(ctx, planned, synthesized);
+    await runWithTelemetryContext(
+      { session, runId, agentName: planned.plannedAuditorName || 'auditor', stage: 'audit' },
+      () => runAuditAndFinalizeStage(ctx, planned!, synthesized!),
+    );
     if (!isRunOwner()) return;
     saveCheckpoint('done', {
       status: 'completed',
@@ -436,6 +520,13 @@ export async function executeChatResearchPipeline(
       data: {
         remediationApplied: ctx.metrics.remediationApplied,
       },
+    });
+    structuredLogger.info('pipeline', `Pipeline completed cleanly`, {
+      runId,
+      councilId: session.id,
+      stage: 'done',
+      agent: 'coordinator',
+      meta: { durationMs: Date.now() - ctx.metrics.runStartMs },
     });
   } catch (err) {
     // Strict run-ownership guard (C-01): superseded runs MUST NOT overwrite active run state.
@@ -482,6 +573,12 @@ export async function executeChatResearchPipeline(
       friendly = `Provider API quota reached (${rawMsg}). Switch models or configure another provider in Settings > Providers.`;
     }
     logMonitor(`Pipeline error: ${rawMsg}`);
+    structuredLogger.error('pipeline', `Pipeline error: ${rawMsg}`, {
+      runId,
+      councilId: session.id,
+      stage: session.orchestrationStage || 'error',
+      agent: 'coordinator',
+    });
     recordLiveActivity(session, {
       agentName: 'coordinator',
       role: 'coordinator',

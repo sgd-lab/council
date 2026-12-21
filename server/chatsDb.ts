@@ -170,6 +170,44 @@ export interface RunCheckpointRecord {
   completedAt: string | null;
 }
 
+export type RunStepTraceStatus = 'ok' | 'cached' | 'error' | 'aborted';
+
+export interface RunStepTraceRecord {
+  id: string;
+  runId: string;
+  councilId: string;
+  stage: string;
+  agentName: string;
+  provider: string;
+  model: string;
+  promptRedacted: string;
+  responseRedacted: string;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  costUsd: number;
+  latencyMs: number;
+  retries: number;
+  status: RunStepTraceStatus;
+  errorCode: string | null;
+  errorMessage: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+  metadata: Record<string, unknown>;
+}
+
+export interface RunCheckpointSummary extends RunCheckpointRecord {
+  stepCount: number;
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  totalCachedTokens: number;
+  totalCostUsd: number;
+  totalLatencyMs: number;
+  totalRetries: number;
+  errorCount: number;
+  cacheHitCount: number;
+}
+
 export interface ChatFtsSearchHit {
   itemId: string;
   councilId: string;
@@ -715,6 +753,51 @@ export const CHATS_DB_MIGRATIONS: readonly SchemaMigration[] = [
     },
     down(db: DatabaseSync): void {
       db.exec('DROP TABLE IF EXISTS app_settings;');
+    },
+  },
+  {
+    version: 3,
+    name: 'run_step_traces_v3',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS run_step_traces (
+          id TEXT PRIMARY KEY,
+          run_id TEXT NOT NULL,
+          council_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+          stage TEXT NOT NULL,
+          agent_name TEXT NOT NULL,
+          provider TEXT NOT NULL,
+          model TEXT NOT NULL,
+          prompt_redacted TEXT NOT NULL DEFAULT '',
+          response_redacted TEXT NOT NULL DEFAULT '',
+          prompt_tokens INTEGER NOT NULL DEFAULT 0,
+          completion_tokens INTEGER NOT NULL DEFAULT 0,
+          cached_tokens INTEGER NOT NULL DEFAULT 0,
+          cost_usd REAL NOT NULL DEFAULT 0,
+          latency_ms INTEGER NOT NULL DEFAULT 0,
+          retries INTEGER NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'ok' CHECK (status IN ('ok', 'cached', 'error', 'aborted')),
+          error_code TEXT,
+          error_message TEXT,
+          started_at TEXT NOT NULL,
+          finished_at TEXT,
+          metadata_json TEXT NOT NULL DEFAULT '{}'
+        );
+        CREATE INDEX IF NOT EXISTS idx_run_step_traces_run_started
+          ON run_step_traces(run_id, started_at);
+        CREATE INDEX IF NOT EXISTS idx_run_step_traces_council_started
+          ON run_step_traces(council_id, started_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_run_checkpoints_council_kind
+          ON run_checkpoints(council_id, kind, heartbeat_at DESC);
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_run_checkpoints_council_kind;
+        DROP INDEX IF EXISTS idx_run_step_traces_council_started;
+        DROP INDEX IF EXISTS idx_run_step_traces_run_started;
+        DROP TABLE IF EXISTS run_step_traces;
+      `);
     },
   },
 ];
@@ -3540,4 +3623,247 @@ export function deleteAppSetting(key: string): boolean {
   const db = getChatsDb();
   const res = db.prepare('DELETE FROM app_settings WHERE key = ?').run(cleanKey);
   return Number(res.changes ?? 0) > 0;
+}
+
+// ---------------------------------------------------------------------------
+// Run Step Traces (chats.db v3: run_step_traces)
+// ---------------------------------------------------------------------------
+
+interface RunStepTraceRow {
+  id: string;
+  run_id: string;
+  council_id: string;
+  stage: string;
+  agent_name: string;
+  provider: string;
+  model: string;
+  prompt_redacted: string;
+  response_redacted: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cached_tokens: number;
+  cost_usd: number;
+  latency_ms: number;
+  retries: number;
+  status: RunStepTraceStatus;
+  error_code: string | null;
+  error_message: string | null;
+  started_at: string;
+  finished_at: string | null;
+  metadata_json: string;
+}
+
+function mapRunStepTraceRow(row: RunStepTraceRow): RunStepTraceRecord {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    councilId: row.council_id,
+    stage: row.stage,
+    agentName: row.agent_name,
+    provider: row.provider,
+    model: row.model,
+    promptRedacted: row.prompt_redacted ?? '',
+    responseRedacted: row.response_redacted ?? '',
+    promptTokens: Number(row.prompt_tokens ?? 0),
+    completionTokens: Number(row.completion_tokens ?? 0),
+    cachedTokens: Number(row.cached_tokens ?? 0),
+    costUsd: Number(row.cost_usd ?? 0),
+    latencyMs: Number(row.latency_ms ?? 0),
+    retries: Number(row.retries ?? 0),
+    status: row.status,
+    errorCode: row.error_code ?? null,
+    errorMessage: row.error_message ?? null,
+    startedAt: row.started_at,
+    finishedAt: row.finished_at ?? null,
+    metadata: safeJsonParse<Record<string, unknown>>(row.metadata_json, {}),
+  };
+}
+
+export function insertRunStepTrace(params: {
+  id?: string;
+  runId: string;
+  councilId: string;
+  stage: string;
+  agentName: string;
+  provider: string;
+  model: string;
+  promptRedacted?: string;
+  responseRedacted?: string;
+  promptTokens?: number;
+  completionTokens?: number;
+  cachedTokens?: number;
+  costUsd?: number;
+  latencyMs?: number;
+  retries?: number;
+  status?: RunStepTraceStatus;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  startedAt?: string;
+  finishedAt?: string | null;
+  metadata?: Record<string, unknown>;
+}): RunStepTraceRecord {
+  const db = getChatsDb();
+  const id = params.id?.trim() || `step-${crypto.randomBytes(6).toString('hex')}`;
+  const now = new Date().toISOString();
+  const startedAt = params.startedAt ?? now;
+  const finishedAt = params.finishedAt !== undefined ? params.finishedAt : now;
+  const status: RunStepTraceStatus = params.status ?? 'ok';
+  const metadataJson = JSON.stringify(params.metadata ?? {});
+
+  db.prepare(
+    `INSERT INTO run_step_traces (
+      id, run_id, council_id, stage, agent_name, provider, model,
+      prompt_redacted, response_redacted,
+      prompt_tokens, completion_tokens, cached_tokens, cost_usd, latency_ms, retries,
+      status, error_code, error_message, started_at, finished_at, metadata_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    params.runId,
+    params.councilId,
+    params.stage,
+    params.agentName,
+    params.provider,
+    params.model,
+    params.promptRedacted ?? '',
+    params.responseRedacted ?? '',
+    Math.max(0, Math.floor(params.promptTokens ?? 0)),
+    Math.max(0, Math.floor(params.completionTokens ?? 0)),
+    Math.max(0, Math.floor(params.cachedTokens ?? 0)),
+    Number.isFinite(params.costUsd ?? 0) ? Math.max(0, params.costUsd ?? 0) : 0,
+    Math.max(0, Math.round(params.latencyMs ?? 0)),
+    Math.max(0, Math.floor(params.retries ?? 0)),
+    status,
+    params.errorCode ?? null,
+    params.errorMessage ?? null,
+    startedAt,
+    finishedAt,
+    metadataJson,
+  );
+
+  const row = db
+    .prepare('SELECT * FROM run_step_traces WHERE id = ?')
+    .get(id) as unknown as RunStepTraceRow;
+  return mapRunStepTraceRow(row);
+}
+
+export function listRunStepTraces(
+  runId: string,
+  options?: { limit?: number; councilId?: string },
+): RunStepTraceRecord[] {
+  const db = getChatsDb();
+  const limit = Math.max(1, Math.min(2_000, Math.floor(options?.limit ?? 500)));
+  const rows = options?.councilId
+    ? (db
+        .prepare(
+          `SELECT * FROM run_step_traces
+           WHERE run_id = ? AND council_id = ?
+           ORDER BY started_at ASC, rowid ASC
+           LIMIT ?`,
+        )
+        .all(runId, options.councilId, limit) as unknown as RunStepTraceRow[])
+    : (db
+        .prepare(
+          `SELECT * FROM run_step_traces
+           WHERE run_id = ?
+           ORDER BY started_at ASC, rowid ASC
+           LIMIT ?`,
+        )
+        .all(runId, limit) as unknown as RunStepTraceRow[]);
+  return rows.map(mapRunStepTraceRow);
+}
+
+export function listRunCheckpointsWithSummary(
+  councilId: string,
+  options?: { status?: RunCheckpointStatus; kind?: RunCheckpointKind; limit?: number },
+): RunCheckpointSummary[] {
+  const db = getChatsDb();
+  const limit = Math.max(1, Math.min(200, Math.floor(options?.limit ?? 50)));
+  const clauses: string[] = ['cp.council_id = ?'];
+  const params: Array<string | number> = [councilId];
+  if (options?.status) {
+    clauses.push('cp.status = ?');
+    params.push(options.status);
+  }
+  if (options?.kind) {
+    clauses.push('cp.kind = ?');
+    params.push(options.kind);
+  }
+  params.push(limit);
+
+  const rows = db
+    .prepare(
+      `SELECT
+        cp.*,
+        COALESCE(COUNT(st.id), 0) AS step_count,
+        COALESCE(SUM(st.prompt_tokens), 0) AS total_prompt_tokens,
+        COALESCE(SUM(st.completion_tokens), 0) AS total_completion_tokens,
+        COALESCE(SUM(st.cached_tokens), 0) AS total_cached_tokens,
+        COALESCE(SUM(st.cost_usd), 0) AS total_cost_usd,
+        COALESCE(SUM(st.latency_ms), 0) AS total_latency_ms,
+        COALESCE(SUM(st.retries), 0) AS total_retries,
+        COALESCE(SUM(CASE WHEN st.status = 'error' THEN 1 ELSE 0 END), 0) AS error_count,
+        COALESCE(SUM(CASE WHEN st.status = 'cached' THEN 1 ELSE 0 END), 0) AS cache_hit_count
+       FROM run_checkpoints cp
+       LEFT JOIN run_step_traces st ON st.run_id = cp.run_id
+       WHERE ${clauses.join(' AND ')}
+       GROUP BY cp.run_id
+       ORDER BY cp.heartbeat_at DESC
+       LIMIT ?`,
+    )
+    .all(...params) as unknown as Array<
+      RunCheckpointRow & {
+        step_count: number;
+        total_prompt_tokens: number;
+        total_completion_tokens: number;
+        total_cached_tokens: number;
+        total_cost_usd: number;
+        total_latency_ms: number;
+        total_retries: number;
+        error_count: number;
+        cache_hit_count: number;
+      }
+    >;
+
+  return rows.map((row) => ({
+    ...mapRunCheckpointRow(row),
+    stepCount: Number(row.step_count ?? 0),
+    totalPromptTokens: Number(row.total_prompt_tokens ?? 0),
+    totalCompletionTokens: Number(row.total_completion_tokens ?? 0),
+    totalCachedTokens: Number(row.total_cached_tokens ?? 0),
+    totalCostUsd: Number(row.total_cost_usd ?? 0),
+    totalLatencyMs: Number(row.total_latency_ms ?? 0),
+    totalRetries: Number(row.total_retries ?? 0),
+    errorCount: Number(row.error_count ?? 0),
+    cacheHitCount: Number(row.cache_hit_count ?? 0),
+  }));
+}
+
+export function listRecentCheckpointsByStatuses(
+  statuses: RunCheckpointStatus[],
+  limit = 25,
+): RunCheckpointRecord[] {
+  if (statuses.length === 0) return [];
+  const db = getChatsDb();
+  const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  const placeholders = statuses.map(() => '?').join(', ');
+  const rows = db
+    .prepare(
+      `SELECT * FROM run_checkpoints
+       WHERE status IN (${placeholders})
+       ORDER BY heartbeat_at DESC
+       LIMIT ?`,
+    )
+    .all(...statuses, safeLimit) as unknown as RunCheckpointRow[];
+  return rows.map(mapRunCheckpointRow);
+}
+
+export function pruneRunStepTraces(retentionDays = 14): number {
+  const db = getChatsDb();
+  const safeDays = Math.max(1, Math.min(365, Math.floor(retentionDays)));
+  const cutoffIso = new Date(Date.now() - safeDays * 86_400_000).toISOString();
+  const res = db
+    .prepare('DELETE FROM run_step_traces WHERE started_at < ?')
+    .run(cutoffIso);
+  return Number(res.changes ?? 0);
 }

@@ -7,6 +7,7 @@ import {
   getBoardMessagesPage,
   getChatMessagesPage,
   getCompactionSummaryMessages,
+  getRunCheckpoint,
   getSessionCompactionSettings,
   hasCouncilSessionInDb,
   listArtifacts,
@@ -14,18 +15,29 @@ import {
   listCompactionSummaries,
   listPinnedMemory,
   listRunCheckpoints,
+  listRunCheckpointsWithSummary,
+  listRunStepTraces,
   loadCouncilSessionFromDb,
   updatePinnedMemory,
   updateSessionCompactionSettings,
   type PinnedMemoryKind,
+  type RunCheckpointKind,
   type RunCheckpointStatus,
 } from '../chatsDb';
 import {
+  cancelCouncilRun,
   getCouncilSession,
   getSessionStreamSeq,
+  isCouncilRunActive,
+  replayCouncilRun,
+  RERUNNABLE_PIPELINE_STAGES,
+  rerunCouncilRunFromStage,
   resumeInterruptedRun,
+  runSessionStormRoundtable,
   withSessionLock,
+  type RerunnableStage,
 } from '../councilEngine';
+import { buildReplayFromTraces } from '../engine/runObserver';
 import { getWorkspacesRoot } from '../workspaceStore';
 import { migrateSingleLegacyWorkspace } from '../legacySessionMigrator';
 import { runSessionCompaction } from '../engine/compactionEngine';
@@ -53,6 +65,21 @@ const VALID_CHECKPOINT_STATUSES = new Set<RunCheckpointStatus>([
   'failed',
   'cancelled',
   'interrupted',
+]);
+
+const VALID_CHECKPOINT_KINDS = new Set<RunCheckpointKind>([
+  'full_deep_research',
+  'targeted_research_append',
+  'chat_qa',
+  'report_edit',
+  'member_turn',
+  'storm',
+  'compaction',
+]);
+
+const VALID_RERUNNABLE_STAGES = new Set<RerunnableStage>([
+  ...RERUNNABLE_PIPELINE_STAGES,
+  'storm',
 ]);
 
 function ensureCouncilExists(councilId: string): boolean {
@@ -311,7 +338,7 @@ export function createLongChatRouter(): express.Router {
     res.json({ checkpoints });
   });
 
-  // Resume an interrupted/paused/failed deep-research run checkpoint (C-07, C-08)
+  // Resume an interrupted/paused/failed deep-research or STORM run checkpoint (C-07, C-08, WS2)
   router.post('/api/councils/:id/runs/:runId/resume', async (req, res) => {
     const councilId = req.params.id;
     const runId = req.params.runId;
@@ -320,12 +347,194 @@ export function createLongChatRouter(): express.Router {
       return;
     }
     try {
+      const existingCp = getRunCheckpoint(runId);
+      if (existingCp && existingCp.councilId === councilId && existingCp.kind === 'storm') {
+        const session = getCouncilSession(councilId);
+        if (!session) {
+          res.status(404).json({ error: 'Council session not found.' });
+          return;
+        }
+        const focusPrompt =
+          typeof existingCp.checkpoint?.focusPrompt === 'string' && existingCp.checkpoint.focusPrompt.trim()
+            ? existingCp.checkpoint.focusPrompt.trim()
+            : undefined;
+        const result = await withSessionLock(councilId, () =>
+          runSessionStormRoundtable(session, focusPrompt, undefined, undefined, { resumeRunId: runId }),
+        );
+        const streamSeq = getSessionStreamSeq(councilId);
+        res.setHeader('X-Council-Stream-Seq', String(streamSeq));
+        res.json({ ok: true, runId: result.runId, kind: 'storm', streamSeq, roundtable: result.roundtable, session: { ...result.session, streamSeq } });
+        return;
+      }
+
       const resumed = await withSessionLock(councilId, () => resumeInterruptedRun(councilId, runId));
       const streamSeq = getSessionStreamSeq(councilId);
       res.setHeader('X-Council-Stream-Seq', String(streamSeq));
       res.json({ ok: true, runId: resumed.runId, streamSeq, session: { ...resumed.session, streamSeq } });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to resume run checkpoint.';
+      const status = /not found/i.test(msg) ? 404 : 400;
+      res.status(status).json({ ok: false, error: msg });
+    }
+  });
+
+  // WS2: List all runs/checkpoints with aggregate tokens, cost, latency, retries & status
+  router.get('/api/councils/:id/runs', (req, res) => {
+    const councilId = req.params.id;
+    if (!ensureCouncilExists(councilId)) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const rawStatus = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+    const status = VALID_CHECKPOINT_STATUSES.has(rawStatus as RunCheckpointStatus)
+      ? (rawStatus as RunCheckpointStatus)
+      : undefined;
+    const rawKind = typeof req.query.kind === 'string' ? req.query.kind.trim() : '';
+    const kind = VALID_CHECKPOINT_KINDS.has(rawKind as RunCheckpointKind)
+      ? (rawKind as RunCheckpointKind)
+      : undefined;
+    const limit = parseOptionalInt(req.query.limit) ?? 50;
+    const runs = listRunCheckpointsWithSummary(councilId, { status, kind, limit }).map((run) => ({
+      ...run,
+      isActive: isCouncilRunActive(councilId, run.runId),
+      replayableStages:
+        run.kind === 'storm' ? ['storm'] : [...RERUNNABLE_PIPELINE_STAGES, 'storm'],
+    }));
+    res.json({ runs });
+  });
+
+  // WS2: Ordered step-trace timeline + checkpoint snapshot + offline replay preview
+  router.get('/api/councils/:id/runs/:runId/timeline', (req, res) => {
+    const councilId = req.params.id;
+    const runId = req.params.runId;
+    if (!ensureCouncilExists(councilId)) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const checkpoint = getRunCheckpoint(runId);
+    if (!checkpoint || checkpoint.councilId !== councilId) {
+      res.status(404).json({ error: `Run "${runId}" not found for council "${councilId}".` });
+      return;
+    }
+    const limit = parseOptionalInt(req.query.limit) ?? 500;
+    const steps = listRunStepTraces(runId, { councilId, limit });
+    const summary = steps.reduce(
+      (acc, st) => {
+        acc.stepCount += 1;
+        acc.totalPromptTokens += st.promptTokens;
+        acc.totalCompletionTokens += st.completionTokens;
+        acc.totalCachedTokens += st.cachedTokens;
+        acc.totalCostUsd += st.costUsd;
+        acc.totalLatencyMs += st.latencyMs;
+        acc.totalRetries += st.retries;
+        if (st.status === 'error') acc.errorCount += 1;
+        if (st.status === 'cached') acc.cacheHitCount += 1;
+        return acc;
+      },
+      {
+        stepCount: 0,
+        totalPromptTokens: 0,
+        totalCompletionTokens: 0,
+        totalCachedTokens: 0,
+        totalCostUsd: 0,
+        totalLatencyMs: 0,
+        totalRetries: 0,
+        errorCount: 0,
+        cacheHitCount: 0,
+      },
+    );
+    const replayableStages =
+      checkpoint.kind === 'storm' ? ['storm'] : [...RERUNNABLE_PIPELINE_STAGES, 'storm'];
+    res.json({
+      checkpoint,
+      steps,
+      summary,
+      replayableStages,
+      replayPreview: buildReplayFromTraces(runId),
+      isActive: isCouncilRunActive(councilId, runId),
+    });
+  });
+
+  // WS2: Cancel an active run cleanly
+  router.post('/api/councils/:id/runs/:runId/cancel', async (req, res) => {
+    const councilId = req.params.id;
+    const runId = req.params.runId;
+    if (!ensureCouncilExists(councilId)) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    try {
+      const result = await withSessionLock(councilId, () => cancelCouncilRun(councilId, runId));
+      const streamSeq = getSessionStreamSeq(councilId);
+      res.setHeader('X-Council-Stream-Seq', String(streamSeq));
+      res.json({ ...result, streamSeq, session: { ...result.session, streamSeq } });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to cancel run.';
+      const status = /not found/i.test(msg) ? 404 : 400;
+      res.status(status).json({ ok: false, error: msg });
+    }
+  });
+
+  // WS2: Replay a run with same prompt/mode/config under a fresh runId
+  router.post('/api/councils/:id/runs/:runId/replay', async (req, res) => {
+    const councilId = req.params.id;
+    const runId = req.params.runId;
+    if (!ensureCouncilExists(councilId)) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    try {
+      const replayed = await withSessionLock(councilId, () => replayCouncilRun(councilId, runId));
+      const streamSeq = getSessionStreamSeq(councilId);
+      res.setHeader('X-Council-Stream-Seq', String(streamSeq));
+      res.json({
+        ok: true,
+        runId: replayed.runId,
+        replayedFromRunId: replayed.replayedFromRunId,
+        kind: replayed.kind,
+        streamSeq,
+        session: { ...replayed.session, streamSeq },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to replay run.';
+      const status = /not found/i.test(msg) ? 404 : 400;
+      res.status(status).json({ ok: false, error: msg });
+    }
+  });
+
+  // WS2: Fork checkpoint keeping stages strictly prior to `stage` and re-execute downstream
+  router.post('/api/councils/:id/runs/:runId/rerun-from', async (req, res) => {
+    const councilId = req.params.id;
+    const runId = req.params.runId;
+    if (!ensureCouncilExists(councilId)) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const rawStage = String(req.body?.stage ?? '').trim() as RerunnableStage;
+    if (!VALID_RERUNNABLE_STAGES.has(rawStage)) {
+      res.status(400).json({
+        ok: false,
+        error: `Invalid stage "${rawStage}". Expected one of: ${Array.from(VALID_RERUNNABLE_STAGES).join(', ')}.`,
+      });
+      return;
+    }
+    try {
+      const rerun = await withSessionLock(councilId, () =>
+        rerunCouncilRunFromStage(councilId, runId, rawStage),
+      );
+      const streamSeq = getSessionStreamSeq(councilId);
+      res.setHeader('X-Council-Stream-Seq', String(streamSeq));
+      res.json({
+        ok: true,
+        runId: rerun.runId,
+        rerunFromRunId: rerun.rerunFromRunId,
+        stage: rerun.stage,
+        kind: rerun.kind,
+        streamSeq,
+        session: { ...rerun.session, streamSeq },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to re-run from stage.';
       const status = /not found/i.test(msg) ? 404 : 400;
       res.status(status).json({ ok: false, error: msg });
     }

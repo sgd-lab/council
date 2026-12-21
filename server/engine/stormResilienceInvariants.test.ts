@@ -1050,6 +1050,11 @@ test('HALF_OPEN probe acquired on 429 retry is released on HTTP 500 or abort and
       0,
       'HALF_OPEN probe slot must return to 0 after HTTP 500 on retry',
     );
+    // WS3 generalized circuit breakers to trip on HTTP 5xx during HALF_OPEN; advance past cooldown to confirm recovery without deadlock.
+    const snap500 = breaker500.getSnapshot('openai', nowMs);
+    if (snap500.state === 'OPEN' && snap500.openedUntilMs) {
+      nowMs = snap500.openedUntilMs + 1;
+    }
     // Next call must NOT deadlock with CircuitBreakerOpenError
     const recovered500 = await callOpenAiCompatCompletion({
       model: 'openai:gpt-4o',
@@ -1140,11 +1145,18 @@ test('Gemini OPEN circuit breaker throws CircuitBreakerOpenError with real remai
           contents: 'hello',
           circuitBreaker: breaker,
         }),
-      (err: unknown) =>
-        err instanceof CircuitBreakerOpenError &&
-        err.provider === 'gemini' &&
-        err.retryAfterMs > 30_000 &&
-        err.retryAfterMs <= 45_000,
+      (err: unknown) => {
+        const inner =
+          err instanceof CircuitBreakerOpenError
+            ? err
+            : (err as { originalError?: unknown })?.originalError;
+        return (
+          inner instanceof CircuitBreakerOpenError &&
+          inner.provider === 'gemini' &&
+          inner.retryAfterMs > 30_000 &&
+          inner.retryAfterMs <= 45_000
+        );
+      },
     );
   });
 });

@@ -5,6 +5,7 @@ import {
   Cpu,
   DollarSign,
   GitBranch,
+  History,
   Loader2,
   MessageSquareText,
   Plus,
@@ -33,8 +34,11 @@ const BoardView = lazy(() =>
 const SubAgentChatView = lazy(() =>
   import('./SubAgentChatView').then((m) => ({ default: m.SubAgentChatView })),
 );
+const RunTimelineView = lazy(() =>
+  import('./runs/RunTimelineView').then((m) => ({ default: m.RunTimelineView })),
+);
 
-export type CouncilTraceSubView = 'overview' | 'board' | 'agents';
+export type CouncilTraceSubView = 'overview' | 'board' | 'agents' | 'timeline';
 
 export interface CouncilTraceViewProps {
   session: CouncilSession;
@@ -243,6 +247,7 @@ export const CouncilTraceView = memo(function CouncilTraceView(props: CouncilTra
                 { id: 'overview', label: 'Graph & Overview', icon: GitBranch },
                 { id: 'board', label: `Board (#${session.boardSeq})`, icon: MessageSquareText },
                 { id: 'agents', label: `Sub-Agents (${activeMembers})`, icon: Bot },
+                { id: 'timeline', label: 'Timeline', icon: History },
               ] as const
             ).map(({ id, label, icon: Icon }) => {
               const active = subView === id;
@@ -486,6 +491,13 @@ export const CouncilTraceView = memo(function CouncilTraceView(props: CouncilTra
               />
             </Suspense>
           </div>
+        ) : subView === 'timeline' ? (
+          <Suspense fallback={<SubViewFallback label="Run Timeline" />}>
+            <RunTimelineView
+              councilId={session.id}
+              onSessionUpdated={() => onSelectSession(session.id)}
+            />
+          </Suspense>
         ) : (
           <div className="flex-1 min-h-0 flex flex-col bg-paper overflow-hidden">
             <Suspense fallback={<SubViewFallback label="Sub-Agents" />}>

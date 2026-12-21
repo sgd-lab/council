@@ -1476,3 +1476,212 @@ export interface ResearchAuditManifest {
     contentSha256: string;
   }>;
 }
+
+// ---------------------------------------------------------------------------
+// WS2 — Resumable, Observable Research Runs & System Diagnostics
+// ---------------------------------------------------------------------------
+
+export type RunStepTraceStatus = 'ok' | 'cached' | 'error' | 'aborted';
+
+export type RerunnableStage =
+  | 'planning'
+  | 'scout'
+  | 'critique_matrix'
+  | 'synthesis'
+  | 'audit'
+  | 'storm';
+
+export interface RunStepTraceRecord {
+  id: string;
+  runId: string;
+  councilId: string;
+  stage: string;
+  agentName: string;
+  provider: string;
+  model: string;
+  promptRedacted: string;
+  responseRedacted: string;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  costUsd: number;
+  latencyMs: number;
+  retries: number;
+  status: RunStepTraceStatus;
+  errorCode: string | null;
+  errorMessage: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+  metadata: Record<string, unknown>;
+}
+
+export interface RunSummaryRecord {
+  runId: string;
+  councilId: string;
+  branchId: string;
+  assistantMsgId: string | null;
+  kind: string;
+  status: string;
+  currentStage: string;
+  completedStages: string[];
+  checkpoint: Record<string, unknown>;
+  model: string;
+  errorMessage: string | null;
+  attempts: number;
+  startedAt: string;
+  heartbeatAt: string;
+  completedAt: string | null;
+  stepCount: number;
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  totalCachedTokens: number;
+  totalCostUsd: number;
+  totalLatencyMs: number;
+  totalRetries: number;
+  errorCount: number;
+  cacheHitCount: number;
+  isActive?: boolean;
+  replayableStages?: RerunnableStage[];
+}
+
+export interface RunTimelineResponse {
+  checkpoint: RunSummaryRecord;
+  steps: RunStepTraceRecord[];
+  summary: {
+    stepCount: number;
+    totalPromptTokens: number;
+    totalCompletionTokens: number;
+    totalCachedTokens: number;
+    totalCostUsd: number;
+    totalLatencyMs: number;
+    totalRetries: number;
+    errorCount: number;
+    cacheHitCount: number;
+  };
+  replayableStages: RerunnableStage[];
+  replayPreview: {
+    mode: 'offline_trace_replay';
+    runId: string;
+    totalSteps: number;
+    replayedSteps: Array<Record<string, unknown>>;
+    note: string;
+  };
+  isActive: boolean;
+}
+
+export type StructuredLogLevel = 'debug' | 'info' | 'warn' | 'error';
+
+export interface StructuredLogEntry {
+  seq: number;
+  ts: string;
+  level: StructuredLogLevel;
+  scope: string;
+  message: string;
+  runId?: string;
+  councilId?: string;
+  stage?: string;
+  agent?: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface DatabaseDiagnosticEntry {
+  name: string;
+  path: string;
+  exists: boolean;
+  sizeBytes: number;
+  walBytes: number;
+  shmBytes: number;
+  journalMode: string;
+  userVersion: number;
+  migrationCount: number;
+  status: 'ok' | 'missing' | 'error';
+  error?: string;
+}
+
+export interface HealthResponse {
+  ok: boolean;
+  status: 'ok' | 'degraded';
+  timestamp: string;
+  uptimeSec: number;
+  version: string;
+  nodeVersion: string;
+  airGapEnabled: boolean;
+  dbStatuses: Array<{
+    name: string;
+    status: 'ok' | 'missing' | 'error';
+    userVersion: number;
+    sizeBytes: number;
+  }>;
+}
+
+export interface SystemDiagnosticsResponse {
+  health: HealthResponse;
+  process: {
+    pid: number;
+    version: string;
+    nodeVersion: string;
+    platform: string;
+    arch: string;
+    uptimeSec: number;
+    memory: {
+      rssBytes: number;
+      heapUsedBytes: number;
+      heapTotalBytes: number;
+      externalBytes: number;
+      arrayBuffersBytes: number;
+    };
+  };
+  airGap: {
+    enabled: boolean;
+    source: string;
+    recentBlockedCount?: number;
+    recentBlocked?: Array<{ url?: string; host?: string; timestamp?: string }>;
+  };
+  databases: DatabaseDiagnosticEntry[];
+  runs: {
+    activeInMemory: Array<{ councilId: string; runId: string }>;
+    runningCheckpoints: Array<{
+      runId: string;
+      councilId: string;
+      kind: string;
+      status: string;
+      currentStage: string;
+      heartbeatAt: string;
+      errorMessage: string | null;
+    }>;
+    interruptedCheckpoints: Array<{
+      runId: string;
+      councilId: string;
+      kind: string;
+      status: string;
+      currentStage: string;
+      heartbeatAt: string;
+      errorMessage: string | null;
+    }>;
+  };
+  providers: ProviderHealthReport;
+  cache: {
+    llmHits: number;
+    llmMisses: number;
+    llmCoalesced: number;
+    llmSavedUsd: number;
+    embeddingHits: number;
+    embeddingMisses: number;
+    diskBytes: number;
+    entryCount: number;
+    diskEntryCount: number;
+    hitRate: number;
+    cacheLlmEnabled: boolean;
+    cachePolicy: string;
+  };
+  logs: {
+    stats: {
+      bufferedCount: number;
+      maxEntries: number;
+      totalDropped: number;
+      nextSeq: number;
+      format: 'json' | 'text';
+    };
+    entries: StructuredLogEntry[];
+  };
+}

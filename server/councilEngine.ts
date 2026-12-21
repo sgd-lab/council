@@ -50,8 +50,11 @@ import {
   saveCouncilSessionToDb,
   setCouncilBudgetCapInDb,
   setSessionStreamSeqInDb,
+  upsertRunCheckpoint,
   type CrashRecoveryReport,
 } from './chatsDb';
+import { pruneExpiredStepTraces } from './engine/runObserver';
+import { structuredLogger } from './structuredLogger';
 import { migrateLegacyWorkspacesOnStartup } from './legacySessionMigrator';
 import { getExtractionQueueStore } from './extractionQueue';
 import { deleteDiscoveryRunsForCouncil } from './discoveryAuditLog';
@@ -425,6 +428,11 @@ export function initCouncilEngine(): CrashRecoveryReport & { recoveredExtraction
   // Only inspect lightweight monitor metadata; never eagerly load all sessions into RAM (A-04, C-04).
   for (const councilId of listActiveMonitorCouncilIds()) {
     ensureMonitorTimer(councilId);
+  }
+
+  const prunedTraces = pruneExpiredStepTraces();
+  if (prunedTraces > 0) {
+    structuredLogger.info('run-observer', `Pruned ${prunedTraces} expired step trace record(s) on startup.`);
   }
 
   if (
@@ -1332,7 +1340,7 @@ function launchPipelineAsync(
     untrackSessionTimer(session.id, timer);
     if (!isActiveRun(session.id, runId)) return;
     runWithModelPolicy(session.modelPolicy, () =>
-      runWithTelemetryContext({ session, agentName: 'coordinator', stage: 'research' }, async () => {
+      runWithTelemetryContext({ session, runId, agentName: 'coordinator', stage: 'research' }, async () => {
         try {
           await executeChatResearchPipeline(
             session,
@@ -1424,7 +1432,7 @@ function launchChatIntentAsync(
     untrackSessionTimer(session.id, timer);
     if (!isActiveRun(session.id, runId)) return;
     runWithModelPolicy(session.modelPolicy, () =>
-      runWithTelemetryContext({ session, agentName: 'coordinator', stage: classification.intent }, async () => {
+      runWithTelemetryContext({ session, runId, agentName: 'coordinator', stage: classification.intent }, async () => {
         try {
           const handler = INTENT_HANDLERS[classification.intent as keyof typeof INTENT_HANDLERS];
           if (handler) {
@@ -1440,6 +1448,451 @@ function launchChatIntentAsync(
   timer.unref?.();
   trackSessionTimer(session.id, timer);
   return runId;
+}
+
+export const RERUNNABLE_PIPELINE_STAGES = [
+  'planning',
+  'scout',
+  'critique_matrix',
+  'synthesis',
+  'audit',
+] as const;
+
+export type RerunnableStage = (typeof RERUNNABLE_PIPELINE_STAGES)[number] | 'storm';
+
+export function getActiveRunsSnapshot(): Array<{ councilId: string; runId: string }> {
+  return Array.from(activeRuns.entries()).map(([councilId, entry]) => ({
+    councilId,
+    runId: entry.runId,
+  }));
+}
+
+export function isCouncilRunActive(councilId: string, runId: string): boolean {
+  return isActiveRun(councilId, runId);
+}
+
+export function cancelCouncilRun(
+  councilId: string,
+  runId: string,
+): { ok: boolean; runId: string; status: string; session: CouncilSession } {
+  const session = getCouncilSession(councilId);
+  if (!session) {
+    throw new Error('Council session not found.');
+  }
+  const checkpoint = getRunCheckpoint(runId);
+  if (!checkpoint || checkpoint.councilId !== councilId) {
+    throw new Error(`Run checkpoint "${runId}" not found for council "${councilId}".`);
+  }
+  if (isActiveRun(councilId, runId)) {
+    stopChatResearch(session);
+  } else {
+    for (const m of session.members) {
+      if (m.state === 'working') m.state = 'waiting';
+    }
+  }
+  const now = nowIso();
+  const nextStatus = checkpoint.status === 'completed' ? 'completed' : 'cancelled';
+  upsertRunCheckpoint({
+    runId: checkpoint.runId,
+    councilId: checkpoint.councilId,
+    branchId: checkpoint.branchId,
+    assistantMsgId: checkpoint.assistantMsgId,
+    kind: checkpoint.kind,
+    status: nextStatus,
+    currentStage: checkpoint.currentStage,
+    completedStages: checkpoint.completedStages,
+    checkpoint: checkpoint.checkpoint,
+    model: checkpoint.model,
+    errorMessage:
+      nextStatus === 'cancelled'
+        ? 'Run cancelled by user.'
+        : checkpoint.errorMessage,
+    attempts: checkpoint.attempts,
+    startedAt: checkpoint.startedAt,
+    heartbeatAt: now,
+    completedAt: nextStatus === 'cancelled' ? now : checkpoint.completedAt,
+  });
+  structuredLogger.warn('runs', `Cancelled run ${runId} (status=${nextStatus})`, {
+    runId,
+    councilId,
+    stage: checkpoint.currentStage,
+  });
+  return { ok: true, runId, status: nextStatus, session };
+}
+
+export function pruneCheckpointForRerunFrom(
+  completedStages: string[],
+  checkpointData: Record<string, unknown>,
+  targetStage: Exclude<RerunnableStage, 'storm'>,
+): { completedStages: string[]; checkpointData: Record<string, unknown> } {
+  const targetIdx = RERUNNABLE_PIPELINE_STAGES.indexOf(targetStage);
+  if (targetIdx < 0) {
+    throw new Error(`Unsupported rerun stage "${targetStage}".`);
+  }
+  const allowedPrior = new Set<string>(RERUNNABLE_PIPELINE_STAGES.slice(0, targetIdx));
+  const keptStages = completedStages.filter((s) => allowedPrior.has(s));
+  const nextData: Record<string, unknown> = { ...checkpointData };
+
+  if (targetIdx <= 0) {
+    delete nextData.planning;
+    delete nextData.scout;
+    delete nextData.scoutRoundsCompleted;
+    delete nextData.scoutBriefsCount;
+    delete nextData.academicPapersIndexed;
+    delete nextData.citationGraphExpanded;
+    delete nextData.totalDeepPagesRead;
+    delete nextData.totalImagesFound;
+    delete nextData.gapFillRuns;
+    delete nextData.chapterWaves;
+    delete nextData.chaptersDrafted;
+    delete nextData.reportRevision;
+    delete nextData.remediationApplied;
+  } else if (targetIdx === 1) {
+    delete nextData.scout;
+    delete nextData.scoutRoundsCompleted;
+    delete nextData.scoutBriefsCount;
+    delete nextData.academicPapersIndexed;
+    delete nextData.citationGraphExpanded;
+    delete nextData.totalDeepPagesRead;
+    delete nextData.totalImagesFound;
+    delete nextData.gapFillRuns;
+    delete nextData.chapterWaves;
+    delete nextData.chaptersDrafted;
+    delete nextData.reportRevision;
+    delete nextData.remediationApplied;
+  } else if (targetIdx === 2) {
+    delete nextData.gapFillRuns;
+    delete nextData.chapterWaves;
+    delete nextData.chaptersDrafted;
+    delete nextData.reportRevision;
+    delete nextData.remediationApplied;
+  } else if (targetIdx === 3) {
+    delete nextData.chapterWaves;
+    delete nextData.chaptersDrafted;
+    delete nextData.reportRevision;
+    delete nextData.remediationApplied;
+  } else if (targetIdx === 4) {
+    delete nextData.remediationApplied;
+  }
+
+  return { completedStages: keptStages, checkpointData: nextData };
+}
+
+export function replayCouncilRun(
+  councilId: string,
+  sourceRunId: string,
+): { runId: string; replayedFromRunId: string; session: CouncilSession; kind: string } {
+  const session = getCouncilSession(councilId);
+  if (!session) {
+    throw new Error('Council session not found.');
+  }
+  const source = getRunCheckpoint(sourceRunId);
+  if (!source || source.councilId !== councilId) {
+    throw new Error(`Run checkpoint "${sourceRunId}" not found for council "${councilId}".`);
+  }
+  const cpData = source.checkpoint ?? {};
+  const prompt =
+    typeof cpData.userPrompt === 'string' && cpData.userPrompt.trim()
+      ? cpData.userPrompt
+      : session.researchBrief;
+  const model = resolveCatalogModel(
+    typeof cpData.model === 'string' ? cpData.model : source.model,
+    session.defaultModel,
+  );
+  const thinkingLevel = normalizeThinkingLevel(
+    model,
+    typeof cpData.thinkingLevel === 'string'
+      ? (cpData.thinkingLevel as ThinkingLevelOption)
+      : session.defaultThinkingLevel,
+  );
+  const researchMode = normalizeResearchMode(
+    typeof cpData.researchMode === 'string'
+      ? (cpData.researchMode as ResearchMode)
+      : session.researchMode,
+  );
+  const newRunId = uid('run');
+
+  if (source.kind === 'storm') {
+    const focusPrompt =
+      typeof cpData.focusPrompt === 'string' && cpData.focusPrompt.trim()
+        ? cpData.focusPrompt.trim()
+        : undefined;
+    const customPersonas = Array.isArray(cpData.customPersonas)
+      ? (cpData.customPersonas as CustomStormPersona[])
+      : undefined;
+    const now = nowIso();
+    upsertRunCheckpoint({
+      runId: newRunId,
+      councilId,
+      branchId: source.branchId || session.activeBranchId || 'main',
+      kind: 'storm',
+      status: 'queued',
+      currentStage: 'storm_init',
+      completedStages: [],
+      checkpoint: {
+        focusPrompt: focusPrompt ?? '',
+        userPrompt: prompt,
+        model,
+        replayedFromRunId: sourceRunId,
+      },
+      model,
+      attempts: 1,
+      startedAt: now,
+      heartbeatAt: now,
+      completedAt: null,
+    });
+    const timer = setTimeout(() => {
+      untrackSessionTimer(councilId, timer);
+      void runSessionStormRoundtable(session, focusPrompt, customPersonas, undefined, {
+        runId: newRunId,
+      }).catch((err) => {
+        structuredLogger.error('storm', `Replayed STORM run failed: ${err instanceof Error ? err.message : String(err)}`, {
+          runId: newRunId,
+          councilId,
+          stage: 'storm',
+        });
+      });
+    }, 20);
+    timer.unref?.();
+    trackSessionTimer(councilId, timer);
+    return { runId: newRunId, replayedFromRunId: sourceRunId, session, kind: 'storm' };
+  }
+
+  const now = nowIso();
+  const assistantMsg: ChatMessage = {
+    id: uid('chat'),
+    role: 'assistant',
+    text: `Replaying run ${sourceRunId} with fresh run ${newRunId}...`,
+    timestamp: now,
+    startedAt: now,
+    updatedAt: now,
+    branchId: source.branchId || session.activeBranchId || 'main',
+    status: 'streaming',
+    model,
+    thinkingLevel,
+    researchMode,
+    stage: 'planning',
+    runId: newRunId,
+  };
+  session.chat.push(assistantMsg);
+  session.status = 'active';
+  session.orchestrationStage = 'planning';
+  session.updatedAt = now;
+  rebuildNarratorView(session);
+  broadcastSession(session, { immediate: true });
+
+  const replayCp = upsertRunCheckpoint({
+    runId: newRunId,
+    councilId,
+    branchId: source.branchId || session.activeBranchId || 'main',
+    assistantMsgId: assistantMsg.id,
+    kind: source.kind,
+    status: 'queued',
+    currentStage: 'planning',
+    completedStages: [],
+    checkpoint: {
+      userPrompt: prompt,
+      model,
+      thinkingLevel,
+      researchMode,
+      isFollowUp: Boolean(cpData.isFollowUp),
+      targetedResearchMode: Boolean(cpData.targetedResearchMode),
+      replayedFromRunId: sourceRunId,
+    },
+    model,
+    attempts: 1,
+    startedAt: now,
+    heartbeatAt: now,
+    completedAt: null,
+  });
+
+  const scopedDocIds = sessionScopedDocIdsMap.get(session.id);
+  launchPipelineAsync(
+    session,
+    prompt,
+    assistantMsg.id,
+    model,
+    thinkingLevel,
+    researchMode,
+    Boolean(cpData.isFollowUp),
+    scopedDocIds,
+    {
+      runId: newRunId,
+      targetedResearchMode: Boolean(cpData.targetedResearchMode),
+      resumeCheckpoint: replayCp,
+    },
+  );
+  structuredLogger.info('runs', `Replayed ${sourceRunId} -> ${newRunId}`, {
+    runId: newRunId,
+    councilId,
+    stage: 'planning',
+    meta: { replayedFromRunId: sourceRunId },
+  });
+  return { runId: newRunId, replayedFromRunId: sourceRunId, session, kind: source.kind };
+}
+
+export function rerunCouncilRunFromStage(
+  councilId: string,
+  sourceRunId: string,
+  stage: RerunnableStage,
+): { runId: string; rerunFromRunId: string; stage: RerunnableStage; session: CouncilSession; kind: string } {
+  const session = getCouncilSession(councilId);
+  if (!session) {
+    throw new Error('Council session not found.');
+  }
+  const source = getRunCheckpoint(sourceRunId);
+  if (!source || source.councilId !== councilId) {
+    throw new Error(`Run checkpoint "${sourceRunId}" not found for council "${councilId}".`);
+  }
+
+  const cpData = source.checkpoint ?? {};
+  const prompt =
+    typeof cpData.userPrompt === 'string' && cpData.userPrompt.trim()
+      ? cpData.userPrompt
+      : session.researchBrief;
+  const model = resolveCatalogModel(
+    typeof cpData.model === 'string' ? cpData.model : source.model,
+    session.defaultModel,
+  );
+  const newRunId = uid('run');
+  const now = nowIso();
+
+  if (stage === 'storm') {
+    const focusPrompt =
+      typeof cpData.focusPrompt === 'string' && cpData.focusPrompt.trim()
+        ? cpData.focusPrompt.trim()
+        : undefined;
+    const customPersonas = Array.isArray(cpData.customPersonas)
+      ? (cpData.customPersonas as CustomStormPersona[])
+      : undefined;
+    upsertRunCheckpoint({
+      runId: newRunId,
+      councilId,
+      branchId: source.branchId || session.activeBranchId || 'main',
+      kind: 'storm',
+      status: 'queued',
+      currentStage: 'storm_init',
+      completedStages: [],
+      checkpoint: {
+        focusPrompt: focusPrompt ?? '',
+        userPrompt: prompt,
+        model,
+        rerunFromRunId: sourceRunId,
+        rerunFromStage: 'storm',
+      },
+      model,
+      attempts: 1,
+      startedAt: now,
+      heartbeatAt: now,
+      completedAt: null,
+    });
+    const timer = setTimeout(() => {
+      untrackSessionTimer(councilId, timer);
+      void runSessionStormRoundtable(session, focusPrompt, customPersonas, undefined, {
+        runId: newRunId,
+      }).catch((err) => {
+        structuredLogger.error('storm', `Rerun STORM failed: ${err instanceof Error ? err.message : String(err)}`, {
+          runId: newRunId,
+          councilId,
+          stage: 'storm',
+        });
+      });
+    }, 20);
+    timer.unref?.();
+    trackSessionTimer(councilId, timer);
+    return { runId: newRunId, rerunFromRunId: sourceRunId, stage, session, kind: 'storm' };
+  }
+
+  const pruned = pruneCheckpointForRerunFrom(source.completedStages, cpData, stage);
+  const thinkingLevel = normalizeThinkingLevel(
+    model,
+    typeof cpData.thinkingLevel === 'string'
+      ? (cpData.thinkingLevel as ThinkingLevelOption)
+      : session.defaultThinkingLevel,
+  );
+  const researchMode = normalizeResearchMode(
+    typeof cpData.researchMode === 'string'
+      ? (cpData.researchMode as ResearchMode)
+      : session.researchMode,
+  );
+
+  const assistantMsg: ChatMessage = {
+    id: uid('chat'),
+    role: 'assistant',
+    text: `Re-running from stage "${stage}" (forked from ${sourceRunId})...`,
+    timestamp: now,
+    startedAt: now,
+    updatedAt: now,
+    branchId: source.branchId || session.activeBranchId || 'main',
+    status: 'streaming',
+    model,
+    thinkingLevel,
+    researchMode,
+    stage:
+      stage === 'planning'
+        ? 'planning'
+        : stage === 'scout' || stage === 'critique_matrix'
+          ? 'researching'
+          : stage === 'synthesis'
+            ? 'synthesizing'
+            : 'auditing',
+    runId: newRunId,
+  };
+  session.chat.push(assistantMsg);
+  session.status = 'active';
+  session.orchestrationStage = assistantMsg.stage ?? 'planning';
+  session.updatedAt = now;
+  rebuildNarratorView(session);
+  broadcastSession(session, { immediate: true });
+
+  const clonedCp = upsertRunCheckpoint({
+    runId: newRunId,
+    councilId,
+    branchId: source.branchId || session.activeBranchId || 'main',
+    assistantMsgId: assistantMsg.id,
+    kind: source.kind === 'storm' ? 'full_deep_research' : source.kind,
+    status: 'queued',
+    currentStage: stage,
+    completedStages: pruned.completedStages,
+    checkpoint: {
+      ...pruned.checkpointData,
+      userPrompt: prompt,
+      model,
+      thinkingLevel,
+      researchMode,
+      rerunFromRunId: sourceRunId,
+      rerunFromStage: stage,
+    },
+    model,
+    attempts: 1,
+    startedAt: now,
+    heartbeatAt: now,
+    completedAt: null,
+  });
+
+  const scopedDocIds = sessionScopedDocIdsMap.get(session.id);
+  launchPipelineAsync(
+    session,
+    prompt,
+    assistantMsg.id,
+    model,
+    thinkingLevel,
+    researchMode,
+    Boolean(cpData.isFollowUp),
+    scopedDocIds,
+    {
+      runId: newRunId,
+      targetedResearchMode: Boolean(cpData.targetedResearchMode),
+      resumeCheckpoint: clonedCp,
+    },
+  );
+  structuredLogger.info('runs', `Re-running ${sourceRunId} -> ${newRunId} from stage "${stage}"`, {
+    runId: newRunId,
+    councilId,
+    stage,
+    meta: { rerunFromRunId: sourceRunId, keptStages: pruned.completedStages },
+  });
+  return { runId: newRunId, rerunFromRunId: sourceRunId, stage, session, kind: clonedCp.kind };
 }
 
 export function resumeInterruptedRun(
@@ -1985,6 +2438,7 @@ export const runSessionStormRoundtable = async (
   focusPrompt?: string,
   customPersonas?: CustomStormPersona[],
   externalSignal?: AbortSignal,
+  options?: { runId?: string; resumeRunId?: string },
 ) => {
   const { controller, release } = registerSessionAbortController(session.id, externalSignal);
   try {
@@ -1994,6 +2448,7 @@ export const runSessionStormRoundtable = async (
       focusPrompt,
       customPersonas,
       controller.signal,
+      options,
     );
   } finally {
     release();

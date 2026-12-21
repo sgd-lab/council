@@ -38,6 +38,7 @@ import { BudgetExceededError } from '../costLedger';
 import {
   DEFAULT_MODEL,
   FAST_MODEL,
+  activeTelemetryStorage,
   checkActiveBudgetBeforeLlmCall,
   recordActiveCacheSaving,
   recordActiveLlmTelemetry,
@@ -45,6 +46,7 @@ import {
   settleActiveBudgetReservation,
   toSdkThinkingLevel,
 } from './engineUtils';
+import { recordRunStepTraceSafe } from './runObserver';
 import {
   calibrateTokenEstimator,
   estimateMessagesTokens,
@@ -516,6 +518,110 @@ function cachedEntryToModelResult(
   };
 }
 
+function buildPromptPreviewText(params: ModelGenerationParams): string {
+  const parts: string[] = [];
+  if (params.systemInstruction?.trim()) {
+    parts.push(`[system]\n${params.systemInstruction.trim()}`);
+  }
+  if (params.contents?.trim()) {
+    parts.push(params.contents.trim());
+  } else if (Array.isArray(params.messages) && params.messages.length > 0) {
+    parts.push(params.messages.map((m) => `[${m.role}] ${m.content}`).join('\n'));
+  }
+  return parts.join('\n\n');
+}
+
+function recordGatewayTraceFromResult(
+  params: ModelGenerationParams,
+  res: ModelGenerationResult,
+  meta: { startedAtMs: number; startedAtIso: string; cacheHit?: boolean; cacheSource?: string },
+): void {
+  const ctx = activeTelemetryStorage.getStore();
+  if (!ctx?.session || !ctx.runId) return;
+  const usedModel = res.usedModel || params.model;
+  const provider = isNonGeminiModelId(usedModel) ? getProviderFromModelId(usedModel) : 'gemini';
+  const circuitSnap = providerCircuitBreaker.getSnapshot(provider);
+  const attemptsCount = Array.isArray(res.attempts) ? res.attempts.length : 0;
+  const retries = meta.cacheHit ? 0 : Math.max(0, attemptsCount - 1);
+  const promptTokens = res.usage?.promptTokens ?? 0;
+  const completionTokens = res.usage?.completionTokens ?? 0;
+  const cachedTokens = res.usage?.cachedTokens ?? 0;
+  const finishedAt = new Date().toISOString();
+  recordRunStepTraceSafe({
+    runId: ctx.runId,
+    councilId: ctx.session.id,
+    stage: params.stage ?? ctx.stage ?? ctx.session.orchestrationStage ?? 'research',
+    agentName: params.agentName ?? ctx.agentName ?? 'coordinator',
+    provider,
+    model: usedModel,
+    prompt: buildPromptPreviewText(params),
+    response: res.text,
+    promptTokens,
+    completionTokens,
+    cachedTokens,
+    costUsd: meta.cacheHit ? 0 : undefined,
+    latencyMs: res.durationMs ?? Math.max(0, Date.now() - meta.startedAtMs),
+    retries,
+    status: meta.cacheHit ? 'cached' : 'ok',
+    startedAt: meta.startedAtIso,
+    finishedAt,
+    fallbackFromModel: usedModel !== params.model ? params.model : null,
+    circuitState: circuitSnap?.state ?? null,
+    cacheHit: Boolean(meta.cacheHit),
+    metadata: {
+      requestedModel: params.model,
+      truncated: Boolean(res.truncated),
+      ...(res.finishReason ? { finishReason: res.finishReason } : {}),
+      ...(meta.cacheSource ? { cacheSource: meta.cacheSource } : {}),
+      ...(res.fallbackNote ? { fallbackNote: res.fallbackNote } : {}),
+    },
+  });
+}
+
+function recordGatewayTraceFromError(
+  params: ModelGenerationParams,
+  err: unknown,
+  meta: { startedAtMs: number; startedAtIso: string },
+): void {
+  const ctx = activeTelemetryStorage.getStore();
+  if (!ctx?.session || !ctx.runId) return;
+  const provider = isNonGeminiModelId(params.model) ? getProviderFromModelId(params.model) : 'gemini';
+  const circuitSnap = providerCircuitBreaker.getSnapshot(provider);
+  const isAbort =
+    Boolean(params.signal?.aborted) || (err instanceof Error && err.name === 'AbortError');
+  const errAttempts = (err as { attempts?: RetryAttemptSummary[] })?.attempts;
+  const retries = Array.isArray(errAttempts) ? Math.max(0, errAttempts.length - 1) : 0;
+  const errCode =
+    (err as { code?: string })?.code ?? classifyProviderErrorCode(err);
+  const finishedAt = new Date().toISOString();
+  recordRunStepTraceSafe({
+    runId: ctx.runId,
+    councilId: ctx.session.id,
+    stage: params.stage ?? ctx.stage ?? ctx.session.orchestrationStage ?? 'research',
+    agentName: params.agentName ?? ctx.agentName ?? 'coordinator',
+    provider,
+    model: params.model,
+    prompt: buildPromptPreviewText(params),
+    response: '',
+    promptTokens: 0,
+    completionTokens: 0,
+    cachedTokens: 0,
+    costUsd: 0,
+    latencyMs: Math.max(0, Date.now() - meta.startedAtMs),
+    retries,
+    status: isAbort ? 'aborted' : 'error',
+    errorCode: errCode ?? null,
+    errorMessage: err instanceof Error ? err.message : String(err),
+    startedAt: meta.startedAtIso,
+    finishedAt,
+    circuitState: circuitSnap?.state ?? null,
+    cacheHit: false,
+    metadata: {
+      requestedModel: params.model,
+    },
+  });
+}
+
 export async function callGeminiWithThinkingFallback(
   params: ModelGenerationParams,
 ): Promise<ModelGenerationResult> {
@@ -523,8 +629,24 @@ export async function callGeminiWithThinkingFallback(
     throw createAbortError();
   }
 
+  const callStartedAtMs = Date.now();
+  const callStartedAtIso = new Date(callStartedAtMs).toISOString();
+
   if (params.onDelta) {
-    return streamUniversalModelCompletion(params);
+    try {
+      const streamed = await streamUniversalModelCompletion(params);
+      recordGatewayTraceFromResult(params, streamed, {
+        startedAtMs: callStartedAtMs,
+        startedAtIso: callStartedAtIso,
+      });
+      return streamed;
+    } catch (err) {
+      recordGatewayTraceFromError(params, err, {
+        startedAtMs: callStartedAtMs,
+        startedAtIso: callStartedAtIso,
+      });
+      throw err;
+    }
   }
 
   const jsonMode = params.responseMimeType === 'application/json';
@@ -541,7 +663,20 @@ export async function callGeminiWithThinkingFallback(
   });
 
   if (!cacheEligible) {
-    return executeUpstreamModelCall(params);
+    try {
+      const res = await executeUpstreamModelCall(params);
+      recordGatewayTraceFromResult(params, res, {
+        startedAtMs: callStartedAtMs,
+        startedAtIso: callStartedAtIso,
+      });
+      return res;
+    } catch (err) {
+      recordGatewayTraceFromError(params, err, {
+        startedAtMs: callStartedAtMs,
+        startedAtIso: callStartedAtIso,
+      });
+      throw err;
+    }
   }
 
   const cache = params.responseCache ?? llmResponseCache;
@@ -562,7 +697,7 @@ export async function callGeminiWithThinkingFallback(
   });
   const ttlMs = resolveLlmCacheTtlMs(params.stage);
 
-  const startedAt = Date.now();
+  const startedAt = callStartedAtMs;
   const messagesChars = Array.isArray(params.messages)
     ? params.messages.reduce((sum, m) => sum + (m.content?.length ?? 0), 0)
     : 0;
@@ -571,34 +706,49 @@ export async function callGeminiWithThinkingFallback(
     (params.systemInstruction?.length ?? 0) +
     Math.max(params.contents?.length ?? 0, messagesChars);
 
-  const sf = await cache.singleflight(
-    cacheKey,
-    async (upstreamSignal) => {
-      const upstream = await executeUpstreamModelCall({
-        ...params,
-        signal: upstreamSignal,
-      });
-      return {
-        text: upstream.text,
-        usedModel: upstream.usedModel,
-        ...(upstream.thinkingText ? { thinkingText: upstream.thinkingText } : {}),
-        ...(upstream.finishReason ? { finishReason: upstream.finishReason } : {}),
-        ...(upstream.fallbackNote ? { fallbackNote: upstream.fallbackNote } : {}),
-        ...(upstream.truncated ? { truncated: true } : {}),
-        ...(upstream.usage ? { usage: upstream.usage } : {}),
-        promptTokensEstimate:
-          upstream.usage?.promptTokens ?? Math.max(1, Math.ceil(promptChars / 4)),
-        completionTokensEstimate:
-          upstream.usage?.completionTokens ?? Math.max(1, Math.ceil(upstream.text.length / 4)),
-        cachedAt: new Date().toISOString(),
-      };
-    },
-    {
-      signal: params.signal,
-      ttlMs,
-      shouldCache: (candidate) => isCacheableLlmResponse(candidate),
-    },
-  );
+  let sf;
+  try {
+    sf = await cache.singleflight(
+      cacheKey,
+      async (upstreamSignal) => {
+        const upstreamStartedAtMs = Date.now();
+        const upstreamStartedAtIso = new Date(upstreamStartedAtMs).toISOString();
+        const upstream = await executeUpstreamModelCall({
+          ...params,
+          signal: upstreamSignal,
+        });
+        recordGatewayTraceFromResult(params, upstream, {
+          startedAtMs: upstreamStartedAtMs,
+          startedAtIso: upstreamStartedAtIso,
+        });
+        return {
+          text: upstream.text,
+          usedModel: upstream.usedModel,
+          ...(upstream.thinkingText ? { thinkingText: upstream.thinkingText } : {}),
+          ...(upstream.finishReason ? { finishReason: upstream.finishReason } : {}),
+          ...(upstream.fallbackNote ? { fallbackNote: upstream.fallbackNote } : {}),
+          ...(upstream.truncated ? { truncated: true } : {}),
+          ...(upstream.usage ? { usage: upstream.usage } : {}),
+          promptTokensEstimate:
+            upstream.usage?.promptTokens ?? Math.max(1, Math.ceil(promptChars / 4)),
+          completionTokensEstimate:
+            upstream.usage?.completionTokens ?? Math.max(1, Math.ceil(upstream.text.length / 4)),
+          cachedAt: new Date().toISOString(),
+        };
+      },
+      {
+        signal: params.signal,
+        ttlMs,
+        shouldCache: (candidate) => isCacheableLlmResponse(candidate),
+      },
+    );
+  } catch (err) {
+    recordGatewayTraceFromError(params, err, {
+      startedAtMs: callStartedAtMs,
+      startedAtIso: callStartedAtIso,
+    });
+    throw err;
+  }
 
   if (sf.source === 'L1' || sf.source === 'L2' || sf.source === 'stale') {
     recordActiveCacheSaving({
@@ -607,11 +757,18 @@ export async function callGeminiWithThinkingFallback(
       savedPromptTokens: sf.value.usage?.promptTokens ?? sf.value.promptTokensEstimate,
       savedCompletionTokens: sf.value.usage?.completionTokens ?? sf.value.completionTokensEstimate,
     });
-    return cachedEntryToModelResult(sf.value, params.model, {
+    const cachedRes = cachedEntryToModelResult(sf.value, params.model, {
       durationMs: 0,
       cacheHit: true,
       cacheSource: sf.source,
     });
+    recordGatewayTraceFromResult(params, cachedRes, {
+      startedAtMs: callStartedAtMs,
+      startedAtIso: callStartedAtIso,
+      cacheHit: true,
+      cacheSource: sf.source,
+    });
+    return cachedRes;
   }
 
   if (sf.source === 'coalesced') {
@@ -621,11 +778,18 @@ export async function callGeminiWithThinkingFallback(
       savedPromptTokens: sf.value.usage?.promptTokens ?? sf.value.promptTokensEstimate,
       savedCompletionTokens: sf.value.usage?.completionTokens ?? sf.value.completionTokensEstimate,
     });
-    return cachedEntryToModelResult(sf.value, params.model, {
+    const coalescedRes = cachedEntryToModelResult(sf.value, params.model, {
       durationMs: 0,
       cacheHit: true,
       cacheSource: 'coalesced',
     });
+    recordGatewayTraceFromResult(params, coalescedRes, {
+      startedAtMs: callStartedAtMs,
+      startedAtIso: callStartedAtIso,
+      cacheHit: true,
+      cacheSource: 'coalesced',
+    });
+    return coalescedRes;
   }
 
   return cachedEntryToModelResult(sf.value, params.model, {

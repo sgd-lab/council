@@ -27,7 +27,11 @@ import {
   type CachedPromptPrefix,
   type PromptPrefixCache,
 } from './engine/promptPrefixCache';
-import { runStormStateMachine, type StormCatalogModelHint } from './engine/stormStateMachine';
+import {
+  runStormStateMachine,
+  type StormCatalogModelHint,
+  type StormCheckpointSnapshot,
+} from './engine/stormStateMachine';
 import type { StormDagNodeTrace, StormStateTransition } from '../src/council/types';
 
 export interface StructuredModelCallParams {
@@ -1051,6 +1055,8 @@ export async function runStormPeerReviewWithLLM(params: {
   rookDependencies?: Record<string, string[]>;
   concurrency?: number;
   prefixCache?: PromptPrefixCache;
+  resumeFromCheckpoint?: StormCheckpointSnapshot | null;
+  onCheckpoint?: (snapshot: StormCheckpointSnapshot) => void;
   signal?: AbortSignal;
   callModel: StructuredModelCaller;
   onStateTransition?: (transition: StormStateTransition) => void;
