@@ -391,6 +391,7 @@ async function startServer() {
     const cached = faviconCache.get(rawDomain);
     if (cached && Date.now() - cached.fetchedAt < 86_400_000) {
       res.setHeader('Content-Type', cached.contentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'public, max-age=86400');
       res.send(cached.buf);
       return;
@@ -1549,17 +1550,21 @@ async function startServer() {
   });
 
   app.delete('/api/councils/:id/vault/documents/:docId', async (req, res) => {
-    const session = getCouncilSession(req.params.id);
-    if (!session) {
-      res.status(404).json({ error: 'Council session not found.' });
-      return;
+    try {
+      const session = getCouncilSession(req.params.id);
+      if (!session) {
+        res.status(404).json({ error: 'Council session not found.' });
+        return;
+      }
+      const removed = await deleteVaultDocument(session.id, req.params.docId);
+      if (!removed) {
+        res.status(404).json({ error: 'Vault document not found.' });
+        return;
+      }
+      res.json({ ok: true, vault: getVaultWorkspaceState(session.id) });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to delete vault document.' });
     }
-    const removed = await deleteVaultDocument(session.id, req.params.docId);
-    if (!removed) {
-      res.status(404).json({ error: 'Vault document not found.' });
-      return;
-    }
-    res.json({ ok: true, vault: getVaultWorkspaceState(session.id) });
   });
 
   app.post('/api/councils/:id/vault/search', async (req, res) => {
@@ -1684,6 +1689,19 @@ async function startServer() {
     });
   }
 
+  app.use('/api', (err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const status =
+      typeof (err as { status?: unknown })?.status === 'number'
+        ? (err as { status: number }).status
+        : 500;
+    const message = err instanceof Error ? err.message : 'Internal server error.';
+    res.status(status).json({ error: message });
+  });
+
   const httpServer = app.listen(PORT, HOST, () => {
     const displayHost = HOST === '127.0.0.1' ? 'localhost' : HOST;
     console.log(`/council server listening on http://${displayHost}:${PORT} (bound to ${HOST})`);
@@ -1693,6 +1711,11 @@ async function startServer() {
   const gracefulShutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    const forceExitTimer = setTimeout(() => process.exit(0), 3000);
+    forceExitTimer.unref();
+    await new Promise<void>((resolve) => {
+      httpServer.close(() => resolve());
+    });
     try {
       const flushedAsync = await flushPendingWorkspaceSaves();
       const flushedSync = flushAllPendingSaves();
@@ -1706,10 +1729,8 @@ async function startServer() {
     } catch (err) {
       console.error('Error flushing pending workspace saves:', err);
     }
-    httpServer.close(() => {
-      process.exit(0);
-    });
-    setTimeout(() => process.exit(0), 3000).unref();
+    clearTimeout(forceExitTimer);
+    process.exit(0);
   };
 
   process.once('SIGINT', () => void gracefulShutdown('SIGINT'));
