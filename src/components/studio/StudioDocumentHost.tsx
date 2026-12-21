@@ -7,6 +7,8 @@ import type {
   CouncilSession,
   CslStyleId,
   EvidenceRecord,
+  ReportProvenanceResponse,
+  SentenceProvenanceRecord,
 } from '../../council/types';
 import {
   buildLiveCitationIndex,
@@ -15,6 +17,7 @@ import {
 import { LiveCitationContext } from '../CitationBadge';
 import { InlineDiffBanner, type InlineDiffProposal } from '../InlineDiffBanner';
 import { RichReportEditor, type ReportExcerptPayload } from '../RichReportEditor';
+import { ReviewerModeSurface, type ReviewerFilterKind } from './ReviewerModeSurface';
 import { StudioReferencesDossier } from './StudioReferencesDossier';
 import {
   getWidthMeasureClass,
@@ -67,6 +70,17 @@ interface StudioDocumentHostProps {
   paperViewportRef: RefObject<HTMLDivElement | null>;
   editorContainerRef: RefObject<HTMLDivElement | null>;
   onPaperScroll: () => void;
+  reviewerMode?: boolean;
+  provenance?: ReportProvenanceResponse | null;
+  provenanceLoading?: boolean;
+  provenanceError?: string | null;
+  reviewerFilter?: ReviewerFilterKind;
+  onChangeReviewerFilter?: (next: ReviewerFilterKind) => void;
+  selectedClaimId?: string | null;
+  onSelectClaim?: (claim: SentenceProvenanceRecord) => void;
+  onRefreshProvenance?: () => void;
+  onExitReviewerMode?: () => void;
+  onNavigateClaim?: (direction: 'prev' | 'next') => void;
 }
 
 export function StudioDocumentHost({
@@ -112,6 +126,17 @@ export function StudioDocumentHost({
   paperViewportRef,
   editorContainerRef,
   onPaperScroll,
+  reviewerMode = false,
+  provenance = null,
+  provenanceLoading = false,
+  provenanceError = null,
+  reviewerFilter = 'all',
+  onChangeReviewerFilter,
+  selectedClaimId = null,
+  onSelectClaim,
+  onRefreshProvenance,
+  onExitReviewerMode,
+  onNavigateClaim,
 }: StudioDocumentHostProps) {
   const measureClass = getWidthMeasureClass(widthMeasure);
   const liveCitationIndex = useMemo(
@@ -228,27 +253,42 @@ export function StudioDocumentHost({
           )}
         </AnimatePresence>
 
-        <LiveCitationContext.Provider value={liveCitationDisplayMap}>
-          <RichReportEditor
-            sessionId={session.id}
-            revision={syncedRevision}
-            markdown={visibleMarkdown}
-            evidence={evidence}
-            verdictMap={verdictMap}
-            citationMap={citationMap}
-            activeEvidenceId={inspectedEvidenceId}
-            fontStyle={fontStyle}
-            textScale={textScale}
-            hideToolbar={readingMode}
-            scopedDocIds={scopedDocIds}
-            onChangeMarkdown={onChangeMarkdown}
-            onInspectEvidence={onInspectEvidence}
-            onSaveShortcut={onSaveShortcut}
-            onRequestInsertMatrix={onRequestInsertMatrix}
-            onAskChatWithExcerpt={onAskChatWithExcerpt}
-            editorContainerRef={editorContainerRef}
+        {reviewerMode && onChangeReviewerFilter && onSelectClaim && onRefreshProvenance && onExitReviewerMode && onNavigateClaim ? (
+          <ReviewerModeSurface
+            provenance={provenance}
+            loading={provenanceLoading}
+            error={provenanceError}
+            filter={reviewerFilter}
+            onChangeFilter={onChangeReviewerFilter}
+            selectedClaimId={selectedClaimId}
+            onSelectClaim={onSelectClaim}
+            onRefresh={onRefreshProvenance}
+            onExitReviewerMode={onExitReviewerMode}
+            onNavigateClaim={onNavigateClaim}
           />
-        </LiveCitationContext.Provider>
+        ) : (
+          <LiveCitationContext.Provider value={liveCitationDisplayMap}>
+            <RichReportEditor
+              sessionId={session.id}
+              revision={syncedRevision}
+              markdown={visibleMarkdown}
+              evidence={evidence}
+              verdictMap={verdictMap}
+              citationMap={citationMap}
+              activeEvidenceId={inspectedEvidenceId}
+              fontStyle={fontStyle}
+              textScale={textScale}
+              hideToolbar={readingMode}
+              scopedDocIds={scopedDocIds}
+              onChangeMarkdown={onChangeMarkdown}
+              onInspectEvidence={onInspectEvidence}
+              onSaveShortcut={onSaveShortcut}
+              onRequestInsertMatrix={onRequestInsertMatrix}
+              onAskChatWithExcerpt={onAskChatWithExcerpt}
+              editorContainerRef={editorContainerRef}
+            />
+          </LiveCitationContext.Provider>
+        )}
 
         <StudioReferencesDossier
           citedEvidence={citedEvidence}

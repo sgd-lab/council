@@ -105,6 +105,11 @@ export interface GranularCitationCheck extends CitationCheck {
   matchedChunkIds?: string[];
   matchedTableIds?: string[];
   evidenceCharCount?: number;
+  claimId?: string;
+  sentenceHash?: string;
+  producingModel?: string;
+  auditorModel?: string;
+  contradictingEvidenceIds?: string[];
 }
 
 export interface RetractionWatchEntry {

@@ -34,6 +34,7 @@ interface StudioEvidenceDossierDrawerProps {
   citationMap: Map<string, CitationCheck>;
   onSelectEvidence: (id: string | null) => void;
   onOpenLibraryPassage?: (focus: LibraryPassageFocus) => void;
+  onInspectClaimProvenance?: (claim: CitationCheck) => void;
 }
 
 export function StudioEvidenceDossierDrawer({
@@ -45,6 +46,7 @@ export function StudioEvidenceDossierDrawer({
   citationMap,
   onSelectEvidence,
   onOpenLibraryPassage,
+  onInspectClaimProvenance,
 }: StudioEvidenceDossierDrawerProps) {
   return (
     <AnimatePresence>
@@ -380,6 +382,15 @@ export function StudioEvidenceDossierDrawer({
                       <div className="text-[11px] text-ink-muted">
                         Audited by {claim.auditor} · {claim.auditorNote}
                       </div>
+                      {onInspectClaimProvenance && (
+                        <button
+                          type="button"
+                          onClick={() => onInspectClaimProvenance(claim)}
+                          className="inline-flex items-center gap-1 pt-0.5 text-[11px] font-medium text-accent hover:underline"
+                        >
+                          Why do you believe this?
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>

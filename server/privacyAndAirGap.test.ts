@@ -405,8 +405,9 @@ describe('WS7: Data Inventory, One-Click Wipe Project, and Privacy REST API', ()
       ]);
 
       const chatsEntry = report.databases.find((d) => d.name === 'chats.db')!;
-      assert.equal(chatsEntry.userVersion, 4);
+      assert.equal(chatsEntry.userVersion, 5);
       assert.ok(chatsEntry.tables.some((t) => t.name === 'pii_audit_events'));
+      assert.ok(chatsEntry.tables.some((t) => t.name === 'claim_reviews'));
 
       const libEntry = report.databases.find((d) => d.name === 'library.db')!;
       assert.equal(libEntry.userVersion, 2);

@@ -12,6 +12,7 @@ import {
   RotateCcw,
   Save,
   Scale,
+  ShieldCheck,
   Table2,
 } from 'lucide-react';
 import type { CslStyleId } from '../../council/types';
@@ -45,6 +46,9 @@ interface StudioToolbarProps {
   showReferences: boolean;
   onToggleReferences: () => void;
   referencesCount: number;
+  reviewerMode?: boolean;
+  onToggleReviewerMode?: () => void;
+  disagreementCount?: number;
   exportIncludeReferences: boolean;
   onToggleExportIncludeReferences: () => void;
   showExportMenu: boolean;
@@ -110,6 +114,9 @@ export function StudioToolbar({
   showReferences,
   onToggleReferences,
   referencesCount,
+  reviewerMode = false,
+  onToggleReviewerMode,
+  disagreementCount = 0,
   exportIncludeReferences,
   onToggleExportIncludeReferences,
   showExportMenu,
@@ -268,6 +275,35 @@ export function StudioToolbar({
 
         {surfaceMode === 'document' && (
           <>
+            {onToggleReviewerMode && (
+              <button
+                type="button"
+                onClick={onToggleReviewerMode}
+                aria-pressed={reviewerMode}
+                aria-label={reviewerMode ? 'Exit Reviewer Mode' : 'Open Reviewer Mode'}
+                data-testid="studio-toggle-reviewer-btn"
+                title="Toggle inline sentence-level trust indicators & claim review"
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  reviewerMode
+                    ? 'bg-accent text-paper border-accent'
+                    : 'bg-desk text-ink-secondary border-hairline hover:text-ink hover:bg-recessed'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Reviewer</span>
+                {disagreementCount > 0 && (
+                  <span
+                    className={`font-mono text-[10px] tabular-nums px-1 rounded ${
+                      reviewerMode
+                        ? 'bg-paper/20 text-paper'
+                        : 'bg-error-tint text-signal-error'
+                    }`}
+                  >
+                    {disagreementCount}
+                  </span>
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={onToggleReferences}

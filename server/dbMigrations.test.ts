@@ -133,7 +133,7 @@ describe('dbMigrations runner', () => {
     }
   });
 
-  it('round-trips CHATS_DB_MIGRATIONS v0 -> v4 -> v0 -> v4 and v3 -> v4 -> v3 preserving rows', () => {
+  it('round-trips CHATS_DB_MIGRATIONS v0 -> v5 -> v0 -> v5 and v4 -> v5 -> v4 preserving rows', () => {
     const db = new DatabaseSync(':memory:');
     db.exec('PRAGMA foreign_keys = ON;');
     const v1Tables = [
@@ -192,9 +192,10 @@ describe('dbMigrations runner', () => {
       ).run('step-1', 'run-1', 'sess-v2', 'planning', 'coordinator', 'gemini', 'gemini-2.5-flash', now);
 
       // Apply v3 -> v4
-      runMigrations(db, CHATS_DB_MIGRATIONS);
+      runMigrations(db, CHATS_DB_MIGRATIONS, 4);
       assert.equal(getSchemaUserVersion(db), 4);
       assert.equal(tableExists(db, 'pii_audit_events'), true);
+      assert.equal(tableExists(db, 'claim_reviews'), false);
       assert.equal(indexExists('idx_pii_audit_events_created'), true);
       assert.equal(indexExists('idx_pii_audit_events_council_created'), true);
 
@@ -211,6 +212,46 @@ describe('dbMigrations runner', () => {
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run('pii-bad', 'sess-v2', 'openai', 'gpt-4o', 'ignore', '{}', 0, '', now);
       });
+
+      // Apply v4 -> v5
+      runMigrations(db, CHATS_DB_MIGRATIONS);
+      assert.equal(getSchemaUserVersion(db), 5);
+      assert.equal(tableExists(db, 'claim_reviews'), true);
+      assert.equal(indexExists('idx_claim_reviews_council_updated'), true);
+      assert.equal(indexExists('idx_claim_reviews_council_decision'), true);
+
+      // Verify CHECK constraint & UNIQUE(council_id, claim_id) on claim_reviews
+      db.prepare(
+        `INSERT INTO claim_reviews (
+          id, council_id, claim_id, sentence_hash, sentence_text, decision, note, reviewer, evidence_ids_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run('crev-1', 'sess-v2', 'clm-abc123', 'hash1234', 'Battery efficiency hit 92%.', 'approved', 'Matches p.4 table', 'local-user', '["ev-1"]', now, now);
+      assert.throws(() => {
+        db.prepare(
+          `INSERT INTO claim_reviews (
+            id, council_id, claim_id, sentence_hash, sentence_text, decision, note, reviewer, evidence_ids_json, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run('crev-bad', 'sess-v2', 'clm-bad', 'hashbad', 'Text', 'invalid_decision', null, 'local-user', '[]', now, now);
+      });
+      assert.throws(() => {
+        db.prepare(
+          `INSERT INTO claim_reviews (
+            id, council_id, claim_id, sentence_hash, sentence_text, decision, note, reviewer, evidence_ids_json, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run('crev-dup', 'sess-v2', 'clm-abc123', 'hash1234', 'Dup', 'rejected', null, 'local-user', '[]', now, now);
+      });
+
+      // Roll back v5 -> v4 preserving chat_sessions, app_settings, run_step_traces, and pii_audit_events
+      rollbackMigrations(db, CHATS_DB_MIGRATIONS, 4);
+      assert.equal(getSchemaUserVersion(db), 4);
+      assert.equal(tableExists(db, 'claim_reviews'), false);
+      assert.equal(indexExists('idx_claim_reviews_council_updated'), false);
+      assert.equal(indexExists('idx_claim_reviews_council_decision'), false);
+      assert.equal(tableExists(db, 'pii_audit_events'), true);
+      const preservedPii = db
+        .prepare('SELECT id FROM pii_audit_events WHERE id = ?')
+        .get('pii-1') as { id?: string } | undefined;
+      assert.equal(preservedPii?.id, 'pii-1');
 
       // Roll back v4 -> v3 preserving chat_sessions, app_settings, and run_step_traces
       rollbackMigrations(db, CHATS_DB_MIGRATIONS, 3);
@@ -244,18 +285,19 @@ describe('dbMigrations runner', () => {
       // Roll back v2 -> v0
       rollbackMigrations(db, CHATS_DB_MIGRATIONS, 0);
       assert.equal(getSchemaUserVersion(db), 0);
-      for (const tbl of [...v1Tables, 'app_settings', 'run_step_traces', 'pii_audit_events']) {
+      for (const tbl of [...v1Tables, 'app_settings', 'run_step_traces', 'pii_audit_events', 'claim_reviews']) {
         assert.equal(tableExists(db, tbl), false, `Expected table ${tbl} to be dropped after v0 down`);
       }
 
-      // Re-apply cleanly v0 -> v4 and confirm cascade delete works
+      // Re-apply cleanly v0 -> v5 and confirm cascade delete works
       runMigrations(db, CHATS_DB_MIGRATIONS);
-      assert.equal(getSchemaUserVersion(db), 4);
+      assert.equal(getSchemaUserVersion(db), 5);
       assert.equal(tableExists(db, 'chat_sessions'), true);
       assert.equal(tableExists(db, 'chat_fts'), true);
       assert.equal(tableExists(db, 'app_settings'), true);
       assert.equal(tableExists(db, 'run_step_traces'), true);
       assert.equal(tableExists(db, 'pii_audit_events'), true);
+      assert.equal(tableExists(db, 'claim_reviews'), true);
 
       db.prepare(
         `INSERT INTO chat_sessions (
@@ -267,11 +309,20 @@ describe('dbMigrations runner', () => {
           id, run_id, council_id, stage, agent_name, provider, model, started_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run('step-casc', 'run-casc', 'sess-cascade', 'scout', 'scout-1', 'openai', 'gpt-4o-mini', now);
+      db.prepare(
+        `INSERT INTO claim_reviews (
+          id, council_id, claim_id, sentence_hash, sentence_text, decision, note, reviewer, evidence_ids_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run('crev-casc', 'sess-cascade', 'clm-casc', 'hash-casc', 'Test sentence.', 'needs_revision', 'Check source', 'local-user', '["ev-1"]', now, now);
       db.prepare('DELETE FROM chat_sessions WHERE id = ?').run('sess-cascade');
       const afterCascade = db
         .prepare('SELECT id FROM run_step_traces WHERE id = ?')
         .get('step-casc') as { id?: string } | undefined;
       assert.equal(afterCascade, undefined, 'Expected ON DELETE CASCADE to remove run_step_traces row');
+      const afterReviewCascade = db
+        .prepare('SELECT id FROM claim_reviews WHERE id = ?')
+        .get('crev-casc') as { id?: string } | undefined;
+      assert.equal(afterReviewCascade, undefined, 'Expected ON DELETE CASCADE to remove claim_reviews row');
     } finally {
       db.close();
     }

@@ -127,6 +127,7 @@ import { createCitationGraphRouter } from './server/routes/citationGraphRoutes';
 import { createPrivacyRouter } from './server/routes/privacyRoutes';
 import { createMcpRouter } from './server/routes/mcpRoutes';
 import { createPluginRouter } from './server/routes/pluginRoutes';
+import { createProvenanceRouter } from './server/routes/provenanceRoutes';
 import { applyPersistedPrivacyOnStartup } from './server/privacySettings';
 import { startResearchAlertsScheduler, stopResearchAlertsScheduler } from './server/researchAlerts';
 import { closeLibraryDb, migrateAllLegacyVaultsOnStartup } from './server/libraryDb';
@@ -1401,6 +1402,7 @@ async function startServer() {
   app.use(createPrivacyRouter());
   app.use(createMcpRouter({ apiToken: activeApiToken || undefined }));
   app.use(createPluginRouter());
+  app.use(createProvenanceRouter());
 
   const vaultUpload = createDiskUploadMiddleware({
     maxFileBytes: MAX_VAULT_FILE_BYTES,

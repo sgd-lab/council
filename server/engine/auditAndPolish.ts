@@ -178,7 +178,11 @@ export function polishAndVerifyReportMarkdown(
   return out;
 }
 
-export function splitMarkdownIntoSections(markdown: string, owner: string): ManuscriptSection[] {
+export function splitMarkdownIntoSections(
+  markdown: string,
+  owner: string,
+  options?: { producingModel?: string; auditorModel?: string },
+): ManuscriptSection[] {
   const parts = markdown.split(/\n(?=##\s+)/);
   const sections: ManuscriptSection[] = [];
   let order = 1;
@@ -200,6 +204,8 @@ export function splitMarkdownIntoSections(markdown: string, owner: string): Manu
       evidenceIds,
       updatedAt: nowIso(),
       revision: 1,
+      ...(options?.producingModel ? { producingModel: options.producingModel } : {}),
+      ...(options?.auditorModel ? { auditorModel: options.auditorModel } : {}),
     });
     order += 1;
   }
@@ -341,6 +347,7 @@ export async function runAdversarialCitationAudit(params: {
   reportMarkdown: string;
   auditorName: string;
   auditorModel?: string;
+  producingModel?: string;
   signal: AbortSignal;
   callModel?: (p: ModelGenerationParams) => Promise<ModelGenerationResult>;
 }): Promise<{
@@ -356,6 +363,8 @@ export async function runAdversarialCitationAudit(params: {
     evidence: params.session.evidence,
     model: preferredModel,
     auditorName: params.auditorName,
+    producingModel: params.producingModel ?? params.session.report?.producingModel,
+    auditorModel: preferredModel,
     signal: params.signal,
     blockTier4Sources: Boolean(params.session.blockTier4Sources),
     boardSeq: params.session.boardSeq + 1,

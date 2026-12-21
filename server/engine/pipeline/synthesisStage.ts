@@ -32,6 +32,7 @@ import { BudgetExceededError } from '../../costLedger';
 import { getCachedModelCatalog } from '../../modelCatalog';
 import { resolveTaskModel } from '../costQualityRouter';
 import { nowIso } from '../engineUtils';
+import { loadReviewerFeedbackPromptBlock } from '../claimProvenance';
 import { callWithBoundedContinuation } from '../modelGateway';
 import {
   applyCitedOnlyReferenceLedger,
@@ -321,6 +322,10 @@ export async function runSynthesisStage(
   });
   const visualBlueprintsGuide = formatVisualBlueprintsForPrompt(recommendedBlueprints);
   const stormCritiqueBrief = formatStormCritiqueForSynthesis(session.stormRoundtable);
+  const reviewerFeedbackBlock = loadReviewerFeedbackPromptBlock(session.id);
+  const reviewerFeedbackSection = reviewerFeedbackBlock
+    ? `\n\n${reviewerFeedbackBlock}`
+    : '';
   const rawScoutBriefsCombined = [...scoutBriefSections, stormCritiqueBrief]
     .filter(Boolean)
     .join('\n\n');
@@ -689,7 +694,7 @@ ${scoutBriefsBlock || '(Included in chapters above)'}
 ${execVisualBlueprint ? `\nExecutive Visual Blueprint:\n${execVisualBlueprint}` : ''}
 
 Top Evidence Ledger for Executive Synthesis (cite inline as [ev-N]):
-${evidenceBlock}`,
+${evidenceBlock}${reviewerFeedbackSection}`,
       },
       { maxContinuations: depthProfile.maxContinuations },
     );
@@ -754,7 +759,7 @@ Researched Tracks & Questions:
 ${branchesOutline}${scoutBriefsBlock}
 
 Indexed Evidence Ledger (${synthesisEvidence.length} sources — cite inline strictly as [ev-N]):
-${evidenceBlock || '(No external evidence returned)'}`,
+${evidenceBlock || '(No external evidence returned)'}${reviewerFeedbackSection}`,
       },
       { maxContinuations: 3 },
     );
@@ -786,8 +791,8 @@ ${evidenceBlock || '(No external evidence returned)'}`,
         : '';
     const synthPrompt =
       isFollowUp && existingContextForFollowUp
-        ? `Update and deepen the existing Markdown report (${modeProfile.label} mode · target ${targetRangeLabel}) based on the user's follow-up instruction while preserving the central thesis, existing verified evidence, and structured visual blocks.\n\nUser Follow-Up Instruction: ${userPrompt}\n\nMain Thesis Anchor: ${plan.mainThesis}\n\nNew/Updated Research Tracks & Questions:\n${branchesOutline}${scoutBriefsBlock}${visualBlueprintsGuide ? `\n\n${visualBlueprintsGuide}` : ''}\n\nExisting Report Markdown:\n${existingContextForFollowUp}\n\nAll Indexed Evidence Ledger (cite inline strictly as [ev-N]):\n${evidenceBlock || '(No external evidence returned)'}`
-        : `Write a sharp, institutional Markdown research report (**${modeProfile.label} mode · target length: ${targetRangeLabel}**) synthesizing ALL explored tracks, sub-topics, and explicit Research Questions without losing sight of the central thesis.\n\nReport Title: ${polishedTitle}\nUser Request: ${userPrompt}\nMain Thesis Anchor: ${plan.mainThesis}\n\nExplored Research Tracks, Sub-Topics & Research Questions:\n${branchesOutline}${scoutBriefsBlock}${visualBlueprintsGuide ? `\n\n${visualBlueprintsGuide}` : ''}\n\nAll Indexed Evidence Ledger (${synthesisEvidence.length} sources — cite inline strictly as [ev-N]):\n${evidenceBlock || '(No external evidence returned)'}`;
+        ? `Update and deepen the existing Markdown report (${modeProfile.label} mode · target ${targetRangeLabel}) based on the user's follow-up instruction while preserving the central thesis, existing verified evidence, and structured visual blocks.\n\nUser Follow-Up Instruction: ${userPrompt}\n\nMain Thesis Anchor: ${plan.mainThesis}\n\nNew/Updated Research Tracks & Questions:\n${branchesOutline}${scoutBriefsBlock}${visualBlueprintsGuide ? `\n\n${visualBlueprintsGuide}` : ''}${reviewerFeedbackSection}\n\nExisting Report Markdown:\n${existingContextForFollowUp}\n\nAll Indexed Evidence Ledger (cite inline strictly as [ev-N]):\n${evidenceBlock || '(No external evidence returned)'}`
+        : `Write a sharp, institutional Markdown research report (**${modeProfile.label} mode · target length: ${targetRangeLabel}**) synthesizing ALL explored tracks, sub-topics, and explicit Research Questions without losing sight of the central thesis.\n\nReport Title: ${polishedTitle}\nUser Request: ${userPrompt}\nMain Thesis Anchor: ${plan.mainThesis}\n\nExplored Research Tracks, Sub-Topics & Research Questions:\n${branchesOutline}${scoutBriefsBlock}${visualBlueprintsGuide ? `\n\n${visualBlueprintsGuide}` : ''}${reviewerFeedbackSection}\n\nAll Indexed Evidence Ledger (${synthesisEvidence.length} sources — cite inline strictly as [ev-N]):\n${evidenceBlock || '(No external evidence returned)'}`;
 
     reportRes = await callWithBoundedContinuation(
       {
@@ -856,6 +861,8 @@ ${visualSchemaGuide}`,
     revision: (session.report?.revision ?? 0) + 1,
     wordCount: wordCountCompiled,
     editedByUser: false,
+    producingModel: reportRes.usedModel || leadAuthor.model || planRes.usedModel,
+    auditorModel: auditorPiece.model,
     ...(reportTruncated
       ? { truncated: true, truncationWarning: buildTruncationWarning() }
       : {}),
@@ -876,7 +883,10 @@ ${visualSchemaGuide}`,
     });
   } catch {}
 
-  const parsedSections = splitMarkdownIntoSections(cleanedReport, leadAuthor.name);
+  const parsedSections = splitMarkdownIntoSections(cleanedReport, leadAuthor.name, {
+    producingModel: reportRes.usedModel || leadAuthor.model || planRes.usedModel,
+    auditorModel: auditorPiece.model,
+  });
   if (parsedSections.length > 0) {
     session.sections = parsedSections;
     leadAuthor.ownedSections = parsedSections.map((s) => s.slug);

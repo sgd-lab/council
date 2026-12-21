@@ -787,6 +787,8 @@ export async function runFullManuscriptClaimAudit(params: {
   enableLocalFastPath?: boolean;
   chunkLoader?: EvidenceChunkLoader;
   maxContextChars?: number;
+  producingModel?: string;
+  auditorModel?: string;
 }): Promise<FullManuscriptAuditResult> {
   const startedAt = Date.now();
   const auditorName = params.auditorName || 'epistemic-auditor';
@@ -823,6 +825,8 @@ export async function runFullManuscriptClaimAudit(params: {
     chunkLoader: params.chunkLoader,
     enableLocalFastPath: params.enableLocalFastPath ?? true,
     maxContextChars: params.maxContextChars,
+    producingModel: params.producingModel,
+    auditorModel: params.auditorModel ?? params.model,
   });
 
   const allChecks = hybrid.checks.map((check) =>

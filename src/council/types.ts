@@ -565,6 +565,30 @@ export interface CitationCheck {
   auditorNote: string;
   checkedAt: string;
   boardSeq?: number;
+  claimId?: string;
+  sentenceHash?: string;
+  producingModel?: string;
+  auditorModel?: string;
+  granularVerdict?:
+    | 'supported'
+    | 'numeric_mismatch'
+    | 'scope_overclaim'
+    | 'contradicted'
+    | 'unsupported'
+    | 'retracted'
+    | 'uncited_claim'
+    | 'unaudited';
+  verificationPath?:
+    | 'deterministic_retraction'
+    | 'deterministic_uncited'
+    | 'deterministic_missing'
+    | 'deterministic_blocked'
+    | 'local_fast_path'
+    | 'llm_frontier';
+  confidence?: number;
+  matchedChunkIds?: string[];
+  matchedTableIds?: string[];
+  contradictingEvidenceIds?: string[];
 }
 
 export interface ManuscriptSection {
@@ -578,6 +602,8 @@ export interface ManuscriptSection {
   evidenceIds: string[];
   updatedAt: string;
   revision: number;
+  producingModel?: string;
+  auditorModel?: string;
 }
 
 export interface ResearchTopicBranch {
@@ -666,6 +692,148 @@ export interface FinalReportDocument {
   editedByUser?: boolean;
   truncated?: boolean;
   truncationWarning?: string;
+  producingModel?: string;
+  auditorModel?: string;
+}
+
+// ---------------------------------------------------------------------------
+// WS9: Claim-Level Provenance & Reviewer Mode
+// ---------------------------------------------------------------------------
+
+export type ClaimReviewDecision = 'approved' | 'rejected' | 'needs_revision';
+
+export type ClaimAuditVerdict =
+  | 'supported'
+  | 'numeric_mismatch'
+  | 'scope_overclaim'
+  | 'contradicted'
+  | 'unsupported'
+  | 'retracted'
+  | 'uncited_claim'
+  | 'unaudited';
+
+export interface ClaimReviewRecord {
+  id: string;
+  councilId: string;
+  claimId: string;
+  sentenceHash: string;
+  sentenceText: string;
+  decision: ClaimReviewDecision;
+  note: string | null;
+  reviewer: string;
+  evidenceIds: string[];
+  createdAt: string;
+  updatedAt: string;
+  stale?: boolean;
+}
+
+export interface ProvenanceSourceSummary {
+  id: string;
+  title: string;
+  url: string;
+  doi?: string;
+  tier?: EpistemicTier;
+  tierLabel?: EpistemicTierLabel;
+  provider: EvidenceProviderId;
+  passage: string;
+  pageNumber?: number;
+  vaultDocId?: string;
+  vaultBboxes?: PdfBbox[];
+  isRetracted?: boolean;
+  retractionNote?: string;
+  stanceSupporting?: number;
+  stanceContrasting?: number;
+}
+
+export type ContradictionKind =
+  | 'nli_contradicted'
+  | 'citation_stance'
+  | 'numeric_conflict'
+  | 'directional_conflict'
+  | 'storm_tension'
+  | 'retracted';
+
+export interface ContradictingEvidenceItem {
+  evidenceId: string;
+  title: string;
+  url: string;
+  doi?: string;
+  tier?: EpistemicTier;
+  passage: string;
+  pageNumber?: number;
+  reason: string;
+  kind: ContradictionKind;
+  fromTitle?: string;
+  severity: 'high' | 'medium';
+}
+
+export interface SentenceProvenanceRecord {
+  claimId: string;
+  sentenceHash: string;
+  sentenceText: string;
+  sectionSlug: string;
+  sectionTitle: string;
+  paragraphIndex: number;
+  sentenceIndex: number;
+  isFactual: boolean;
+  factualSignals: string[];
+  evidenceIds: string[];
+  sources: ProvenanceSourceSummary[];
+  auditVerdict: ClaimAuditVerdict;
+  legacyVerdict: CitationVerdict;
+  verificationPath?:
+    | 'deterministic_retraction'
+    | 'deterministic_uncited'
+    | 'deterministic_missing'
+    | 'deterministic_blocked'
+    | 'local_fast_path'
+    | 'llm_frontier';
+  confidence: number;
+  rationale: string;
+  producingModel: string;
+  auditorModel: string;
+  checkedAt?: string;
+  hasDisagreement: boolean;
+  disagreementSummary: string | null;
+  contradictingEvidence: ContradictingEvidenceItem[];
+  review: ClaimReviewRecord | null;
+  reviewStale: boolean;
+  matchedChunkIds?: string[];
+  matchedTableIds?: string[];
+}
+
+export interface ProvenanceSummaryStats {
+  totalSentences: number;
+  factualSentences: number;
+  citedSentences: number;
+  supportedCount: number;
+  flaggedCount: number;
+  unauditedCount: number;
+  disagreementCount: number;
+  approvedCount: number;
+  rejectedCount: number;
+  needsRevisionCount: number;
+  staleReviewCount: number;
+  producingModels: string[];
+  auditorModels: string[];
+}
+
+export interface ReportProvenanceResponse {
+  councilId: string;
+  reportRevision: number;
+  generatedAt: string;
+  sentences: SentenceProvenanceRecord[];
+  summary: ProvenanceSummaryStats;
+}
+
+export interface ClaimContradictionsResponse {
+  councilId: string;
+  claimId: string;
+  sentenceText: string;
+  hasDisagreement: boolean;
+  disagreementSummary: string | null;
+  contradictingEvidence: ContradictingEvidenceItem[];
+  sources: ProvenanceSourceSummary[];
 }
 
 export type OrchestrationStage =

@@ -160,6 +160,7 @@ export interface WipeProjectReport {
 
 const TABLE_NOTES: Record<string, string> = {
   pii_audit_events: 'Redacted counts & typed placeholder preview only; never stores raw secrets or PII.',
+  claim_reviews: 'Claim-level reviewer decisions (approved, rejected, needs_revision) feeding later drafts.',
   research_alerts: 'May hold user query text (council_id scoped or global NULL).',
   research_alert_hits: 'Alert discovery hits linked to research_alerts (cascades on alert delete).',
   citation_graph_nodes: 'Shared OpenAlex/Crossref citation graph nodes cached locally.',
@@ -661,6 +662,7 @@ export function getProjectWipePreview(councilId: string): ProjectWipePreview {
     'compaction_summaries',
     'run_checkpoints',
     'run_step_traces',
+    'claim_reviews',
     'research_ledger',
     'chat_embeddings',
     'chat_fts',

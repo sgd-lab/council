@@ -1,6 +1,12 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence } from 'motion/react';
-import type { CslStyleId } from '../council/types';
+import type {
+  CitationCheck,
+  ClaimReviewDecision,
+  CslStyleId,
+  ReportProvenanceResponse,
+  SentenceProvenanceRecord,
+} from '../council/types';
 import { buildCitationStatusMaps } from '../council/citationStatus';
 import { countMarkdownWords } from '../council/protocol';
 import { buildReportToc, type TocNode } from '../council/reportToc';
@@ -33,6 +39,11 @@ import { StudioOutlineSidebar } from './studio/StudioOutlineSidebar';
 import { StudioDocumentHost } from './studio/StudioDocumentHost';
 import { StudioMarkdownSourceEditor } from './studio/StudioMarkdownSourceEditor';
 import { StudioEvidenceDossierDrawer } from './studio/StudioEvidenceDossierDrawer';
+import { ClaimProvenanceDrawer } from './studio/ClaimProvenanceDrawer';
+import {
+  filterProvenanceClaims,
+  type ReviewerFilterKind,
+} from './studio/ReviewerModeSurface';
 
 export type {
   ReportExcerptActionMode,
@@ -114,6 +125,12 @@ export const ReportStudioView = memo(function ReportStudioView({
   const [exportingFormat, setExportingFormat] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [inspectedEvidenceId, setInspectedEvidenceId] = useState<string | null>(null);
+  const [reviewerMode, setReviewerMode] = useState(false);
+  const [reviewerFilter, setReviewerFilter] = useState<ReviewerFilterKind>('all');
+  const [provenanceData, setProvenanceData] = useState<ReportProvenanceResponse | null>(null);
+  const [provenanceLoading, setProvenanceLoading] = useState(false);
+  const [provenanceError, setProvenanceError] = useState<string | null>(null);
+  const [selectedClaimId, setSelectedClaimId] = useState<string | null>(null);
   const [expandedRefSnippets, setExpandedRefSnippets] = useState<Record<string, boolean>>({});
   const [readProgress, setReadProgress] = useState(0);
   const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
@@ -175,6 +192,9 @@ export const ReportStudioView = memo(function ReportStudioView({
 
   const resetSessionSelection = useCallback(() => {
     setInspectedEvidenceId(null);
+    setSelectedClaimId(null);
+    setProvenanceData(null);
+    setProvenanceError(null);
     setShowHistoryDrawer(false);
     setReadProgress(0);
     setActiveHeadingId(null);
@@ -264,6 +284,154 @@ export const ReportStudioView = memo(function ReportStudioView({
   const updatedLabel = useMemo(
     () => formatUpdatedDateLabel(session.report.updatedAt, session.updatedAt),
     [session.report.updatedAt, session.updatedAt],
+  );
+
+  const fetchProvenance = useCallback(async () => {
+    setProvenanceLoading(true);
+    setProvenanceError(null);
+    try {
+      const res = await councilClient.getReportProvenance(session.id);
+      setProvenanceData(res);
+      return res;
+    } catch (err) {
+      setProvenanceError(
+        err instanceof Error ? err.message : 'Unable to load sentence-level provenance.',
+      );
+      return null;
+    } finally {
+      setProvenanceLoading(false);
+    }
+  }, [session.id]);
+
+  useEffect(() => {
+    if (!reviewerMode && !selectedClaimId) return;
+    void fetchProvenance();
+  }, [reviewerMode, session.report.revision, fetchProvenance]);
+
+  const filteredReviewerClaims = useMemo(
+    () => filterProvenanceClaims(provenanceData?.sentences ?? [], reviewerFilter),
+    [provenanceData?.sentences, reviewerFilter],
+  );
+
+  const selectedClaim = useMemo(
+    () => provenanceData?.sentences.find((s) => s.claimId === selectedClaimId) ?? null,
+    [provenanceData?.sentences, selectedClaimId],
+  );
+
+  const selectedClaimIndex = useMemo(
+    () =>
+      selectedClaim
+        ? filteredReviewerClaims.findIndex((s) => s.claimId === selectedClaim.claimId)
+        : -1,
+    [filteredReviewerClaims, selectedClaim],
+  );
+
+  const handleNavigateClaim = useCallback(
+    (direction: 'prev' | 'next') => {
+      const queue =
+        filteredReviewerClaims.length > 0
+          ? filteredReviewerClaims
+          : (provenanceData?.sentences ?? []);
+      if (queue.length === 0) return;
+      const currentIdx = selectedClaimId
+        ? queue.findIndex((c) => c.claimId === selectedClaimId)
+        : -1;
+      const nextIdx =
+        currentIdx < 0
+          ? direction === 'next'
+            ? 0
+            : queue.length - 1
+          : (currentIdx + (direction === 'next' ? 1 : -1) + queue.length) % queue.length;
+      setInspectedEvidenceId(null);
+      setShowHistoryDrawer(false);
+      setSelectedClaimId(queue[nextIdx].claimId);
+    },
+    [filteredReviewerClaims, provenanceData?.sentences, selectedClaimId],
+  );
+
+  const handleSaveClaimReview = useCallback(
+    async (params: {
+      claim: SentenceProvenanceRecord;
+      decision: ClaimReviewDecision;
+      note: string;
+    }) => {
+      const res = await councilClient.upsertClaimReview(session.id, params.claim.claimId, {
+        sentenceHash: params.claim.sentenceHash,
+        sentenceText: params.claim.sentenceText,
+        decision: params.decision,
+        note: params.note.trim() ? params.note.trim() : null,
+        evidenceIds: params.claim.evidenceIds,
+      });
+      setProvenanceData((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          summary: res.summary,
+          sentences: prev.sentences.map((s) =>
+            s.claimId === params.claim.claimId
+              ? { ...s, review: { ...res.review, stale: false }, reviewStale: false }
+              : s,
+          ),
+        };
+      });
+      showToast(
+        params.decision === 'approved'
+          ? 'Claim approved for future drafts.'
+          : params.decision === 'rejected'
+            ? 'Claim rejected — future drafts will remove or re-ground it.'
+            : 'Claim marked needs revision.',
+        2800,
+      );
+    },
+    [session.id, showToast],
+  );
+
+  const handleDeleteClaimReview = useCallback(
+    async (claimId: string) => {
+      const res = await councilClient.deleteClaimReview(session.id, claimId);
+      setProvenanceData((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          summary: res.summary,
+          sentences: prev.sentences.map((s) =>
+            s.claimId === claimId ? { ...s, review: null, reviewStale: false } : s,
+          ),
+        };
+      });
+      showToast('Claim review cleared.', 2400);
+    },
+    [session.id, showToast],
+  );
+
+  const handleInspectClaimFromDossier = useCallback(
+    async (claimCheck: CitationCheck) => {
+      setInspectedEvidenceId(null);
+      setShowHistoryDrawer(false);
+      const data = provenanceData ?? (await fetchProvenance());
+      if (!data) return;
+      const byExact = data.sentences.find(
+        (s) =>
+          (claimCheck.claimId && s.claimId === claimCheck.claimId) ||
+          (claimCheck.sentenceHash && s.sentenceHash === claimCheck.sentenceHash),
+      );
+      const byText =
+        byExact ??
+        data.sentences.find(
+          (s) =>
+            s.evidenceIds.includes(claimCheck.evidenceId) &&
+            s.sentenceText
+              .toLowerCase()
+              .includes(claimCheck.claimText.slice(0, 36).toLowerCase()),
+        ) ??
+        data.sentences.find((s) => s.evidenceIds.includes(claimCheck.evidenceId));
+      if (byText) {
+        setSelectedClaimId(byText.claimId);
+      } else {
+        showToast('Could not match that citation check to a sentence in the current draft.', 3200);
+      }
+    },
+    [provenanceData, fetchProvenance, showToast],
   );
 
   const inspectedEvidence = inspectedEvidenceId ? evidenceMap.get(inspectedEvidenceId) ?? null : null;
@@ -591,11 +759,23 @@ export const ReportStudioView = memo(function ReportStudioView({
           showHistoryDrawer={showHistoryDrawer}
           onToggleHistoryDrawer={() => {
             setInspectedEvidenceId(null);
+            setSelectedClaimId(null);
             setShowHistoryDrawer((v) => !v);
           }}
           showReferences={showReferences}
           onToggleReferences={toggleReferences}
           referencesCount={referencesCount}
+          reviewerMode={reviewerMode}
+          onToggleReviewerMode={() => {
+            setShowHistoryDrawer(false);
+            setInspectedEvidenceId(null);
+            setReviewerMode((prev) => {
+              const next = !prev;
+              if (!next) setSelectedClaimId(null);
+              return next;
+            });
+          }}
+          disagreementCount={provenanceData?.summary.disagreementCount ?? 0}
           exportIncludeReferences={exportIncludeReferences}
           onToggleExportIncludeReferences={() => setExportIncludeReferences((v) => !v)}
           showExportMenu={showExportMenu}
@@ -693,8 +873,27 @@ export const ReportStudioView = memo(function ReportStudioView({
               inspectedEvidenceId={inspectedEvidenceId}
               onInspectEvidence={(id) => {
                 setShowHistoryDrawer(false);
+                setSelectedClaimId(null);
                 setInspectedEvidenceId(id);
               }}
+              reviewerMode={reviewerMode}
+              provenance={provenanceData}
+              provenanceLoading={provenanceLoading}
+              provenanceError={provenanceError}
+              reviewerFilter={reviewerFilter}
+              onChangeReviewerFilter={setReviewerFilter}
+              selectedClaimId={selectedClaimId}
+              onSelectClaim={(claim) => {
+                setShowHistoryDrawer(false);
+                setInspectedEvidenceId(null);
+                setSelectedClaimId(claim.claimId);
+              }}
+              onRefreshProvenance={() => void fetchProvenance()}
+              onExitReviewerMode={() => {
+                setReviewerMode(false);
+                setSelectedClaimId(null);
+              }}
+              onNavigateClaim={handleNavigateClaim}
               readingMode={readingMode}
               fontStyle={fontStyle}
               textScale={textScale}
@@ -728,6 +927,7 @@ export const ReportStudioView = memo(function ReportStudioView({
               session={session}
               onInspectEvidence={(id) => {
                 setShowHistoryDrawer(false);
+                setSelectedClaimId(null);
                 setInspectedEvidenceId(id);
               }}
               onOpenOverview={onOpenOverview}
@@ -741,6 +941,7 @@ export const ReportStudioView = memo(function ReportStudioView({
               models={models}
               onInspectEvidence={(id) => {
                 setShowHistoryDrawer(false);
+                setSelectedClaimId(null);
                 setInspectedEvidenceId(id);
               }}
               onApplyManuscriptPatch={handleApplyStormPatch}
@@ -780,6 +981,28 @@ export const ReportStudioView = memo(function ReportStudioView({
             citationMap={citationMap}
             onSelectEvidence={setInspectedEvidenceId}
             onOpenLibraryPassage={onOpenLibraryPassage}
+            onInspectClaimProvenance={(claim) => void handleInspectClaimFromDossier(claim)}
+          />
+
+          <ClaimProvenanceDrawer
+            councilId={session.id}
+            claim={selectedClaim}
+            claimIndex={selectedClaimIndex}
+            totalClaims={
+              filteredReviewerClaims.length > 0
+                ? filteredReviewerClaims.length
+                : (provenanceData?.sentences.length ?? 0)
+            }
+            onClose={() => setSelectedClaimId(null)}
+            onNavigateClaim={handleNavigateClaim}
+            onInspectEvidence={(evId) => {
+              setSelectedClaimId(null);
+              setShowHistoryDrawer(false);
+              setInspectedEvidenceId(evId);
+            }}
+            onOpenLibraryPassage={onOpenLibraryPassage}
+            onSaveReview={handleSaveClaimReview}
+            onDeleteReview={handleDeleteClaimReview}
           />
         </div>
       )}

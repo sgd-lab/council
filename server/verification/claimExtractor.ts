@@ -1,4 +1,27 @@
+import crypto from 'node:crypto';
 import type { ExtractedClaim } from './types';
+
+export function normalizeSentenceText(text: string): string {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/\[ev-\d+(?:\s*[,;]\s*ev-\d+)*\]/gi, ' ')
+    .replace(/[`*_~>#]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/[.,;:!?]+$/g, '')
+    .trim();
+}
+
+export function computeSentenceHash(sentenceText: string): string {
+  const normalized = normalizeSentenceText(sentenceText);
+  return crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+}
+
+export function computeStableClaimId(sectionSlug: string, sentenceText: string): string {
+  const slug = slugifyHeading(sectionSlug || 'section');
+  const normalized = normalizeSentenceText(sentenceText);
+  const digest = crypto.createHash('sha256').update(`${slug}::${normalized}`).digest('hex').slice(0, 14);
+  return `clm-${digest}`;
+}
 
 const ABBREVIATIONS = [
   'e.g.',

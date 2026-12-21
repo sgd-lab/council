@@ -1,0 +1,430 @@
+import { useMemo } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Edit3,
+  Loader2,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  X,
+  XCircle,
+} from 'lucide-react';
+import type {
+  ReportProvenanceResponse,
+  SentenceProvenanceRecord,
+} from '../../council/types';
+
+export type ReviewerFilterKind =
+  | 'all'
+  | 'disagreements'
+  | 'needs_check'
+  | 'approved'
+  | 'rejected'
+  | 'needs_revision';
+
+interface ReviewerModeSurfaceProps {
+  provenance: ReportProvenanceResponse | null;
+  loading: boolean;
+  error: string | null;
+  filter: ReviewerFilterKind;
+  onChangeFilter: (next: ReviewerFilterKind) => void;
+  selectedClaimId: string | null;
+  onSelectClaim: (claim: SentenceProvenanceRecord) => void;
+  onRefresh: () => void;
+  onExitReviewerMode: () => void;
+  onNavigateClaim: (direction: 'prev' | 'next') => void;
+}
+
+function getSentenceTrustChip(claim: SentenceProvenanceRecord): {
+  label: string;
+  chipClass: string;
+  highlightClass: string;
+  icon: 'approved' | 'rejected' | 'revision' | 'disagreement' | 'supported' | 'warn' | 'unaudited';
+} {
+  if (claim.review && !claim.reviewStale) {
+    if (claim.review.decision === 'approved') {
+      return {
+        label: 'Approved',
+        chipClass: 'bg-done-tint border-done-border text-signal-done',
+        highlightClass: 'border-done-border bg-done-tint/40',
+        icon: 'approved',
+      };
+    }
+    if (claim.review.decision === 'rejected') {
+      return {
+        label: 'Rejected',
+        chipClass: 'bg-error-tint border-error-border text-signal-error',
+        highlightClass: 'border-error-border bg-error-tint/45',
+        icon: 'rejected',
+      };
+    }
+    if (claim.review.decision === 'needs_revision') {
+      return {
+        label: 'Needs revision',
+        chipClass: 'bg-warn-tint border-warn-border text-signal-warn',
+        highlightClass: 'border-warn-border bg-warn-tint/45',
+        icon: 'revision',
+      };
+    }
+  }
+
+  if (claim.hasDisagreement || claim.auditVerdict === 'contradicted' || claim.auditVerdict === 'retracted') {
+    return {
+      label: 'Disagreement',
+      chipClass: 'bg-error-tint border-error-border text-signal-error',
+      highlightClass: 'border-error-border bg-error-tint/35',
+      icon: 'disagreement',
+    };
+  }
+
+  if (claim.auditVerdict === 'supported') {
+    return {
+      label: 'Supported',
+      chipClass: 'bg-done-tint border-done-border text-signal-done',
+      highlightClass: 'border-hairline hover:border-done-border bg-paper',
+      icon: 'supported',
+    };
+  }
+
+  if (
+    claim.auditVerdict === 'numeric_mismatch' ||
+    claim.auditVerdict === 'scope_overclaim' ||
+    claim.auditVerdict === 'unsupported' ||
+    claim.auditVerdict === 'uncited_claim'
+  ) {
+    return {
+      label: 'Needs check',
+      chipClass: 'bg-warn-tint border-warn-border text-signal-warn',
+      highlightClass: 'border-warn-border bg-warn-tint/30',
+      icon: 'warn',
+    };
+  }
+
+  return {
+    label: 'Needs check',
+    chipClass: 'bg-desk border-hairline text-ink-secondary',
+    highlightClass: 'border-hairline bg-paper',
+    icon: 'unaudited',
+  };
+}
+
+export function filterProvenanceClaims(
+  sentences: SentenceProvenanceRecord[],
+  filter: ReviewerFilterKind,
+): SentenceProvenanceRecord[] {
+  switch (filter) {
+    case 'disagreements':
+      return sentences.filter((s) => s.hasDisagreement);
+    case 'needs_check':
+      return sentences.filter(
+        (s) =>
+          s.auditVerdict !== 'supported' ||
+          s.hasDisagreement ||
+          s.review?.decision === 'needs_revision',
+      );
+    case 'approved':
+      return sentences.filter((s) => s.review?.decision === 'approved');
+    case 'rejected':
+      return sentences.filter((s) => s.review?.decision === 'rejected');
+    case 'needs_revision':
+      return sentences.filter((s) => s.review?.decision === 'needs_revision');
+    case 'all':
+    default:
+      return sentences;
+  }
+}
+
+export function ReviewerModeSurface({
+  provenance,
+  loading,
+  error,
+  filter,
+  onChangeFilter,
+  selectedClaimId,
+  onSelectClaim,
+  onRefresh,
+  onExitReviewerMode,
+  onNavigateClaim,
+}: ReviewerModeSurfaceProps) {
+  const allSentences = provenance?.sentences ?? [];
+  const filteredSentences = useMemo(
+    () => filterProvenanceClaims(allSentences, filter),
+    [allSentences, filter],
+  );
+
+  const groupedSections = useMemo(() => {
+    const map = new Map<
+      string,
+      { sectionSlug: string; sectionTitle: string; claims: SentenceProvenanceRecord[] }
+    >();
+    for (const claim of filteredSentences) {
+      const existing = map.get(claim.sectionSlug);
+      if (existing) {
+        existing.claims.push(claim);
+      } else {
+        map.set(claim.sectionSlug, {
+          sectionSlug: claim.sectionSlug,
+          sectionTitle: claim.sectionTitle,
+          claims: [claim],
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [filteredSentences]);
+
+  const summary = provenance?.summary;
+
+  const filterButtons: Array<{ id: ReviewerFilterKind; label: string; count: number }> = [
+    { id: 'all', label: 'All', count: allSentences.length },
+    { id: 'disagreements', label: 'Disagreements', count: summary?.disagreementCount ?? 0 },
+    {
+      id: 'needs_check',
+      label: 'Needs check',
+      count: allSentences.filter((s) => s.auditVerdict !== 'supported' || s.hasDisagreement).length,
+    },
+    { id: 'approved', label: 'Approved', count: summary?.approvedCount ?? 0 },
+    { id: 'needs_revision', label: 'Revisions', count: summary?.needsRevisionCount ?? 0 },
+    { id: 'rejected', label: 'Rejected', count: summary?.rejectedCount ?? 0 },
+  ];
+
+  return (
+    <div data-testid="reviewer-mode-surface" className="space-y-5">
+      {/* Sticky Summary Bar */}
+      <div className="sticky top-0 z-10 -mx-2 px-3 py-2.5 rounded-xl bg-desk/95 backdrop-blur-xs border border-hairline-strong space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px]">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
+              <ShieldCheck className="w-4 h-4 text-accent" aria-hidden="true" />
+              Reviewer Mode
+            </span>
+            {summary && (
+              <span
+                data-testid="reviewer-summary-stats"
+                className="font-mono text-[11px] tabular-nums text-ink-muted"
+              >
+                {summary.approvedCount} approved · {summary.rejectedCount} rejected ·{' '}
+                {summary.disagreementCount} disagreement{summary.disagreementCount === 1 ? '' : 's'}
+                {summary.needsRevisionCount > 0 ? ` · ${summary.needsRevisionCount} revision` : ''}
+                {summary.staleReviewCount > 0 ? ` · ${summary.staleReviewCount} stale` : ''}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1">
+            {filteredSentences.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onNavigateClaim('prev')}
+                  aria-label="Previous claim in reviewer queue"
+                  className="p-1 rounded-md border border-hairline bg-paper text-ink-secondary hover:text-ink hover:border-hairline-strong transition-colors"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigateClaim('next')}
+                  aria-label="Next claim in reviewer queue"
+                  className="p-1 rounded-md border border-hairline bg-paper text-ink-secondary hover:text-ink hover:border-hairline-strong transition-colors"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={loading}
+              aria-label="Refresh claim provenance"
+              className="p-1 rounded-md border border-hairline bg-paper text-ink-secondary hover:text-ink hover:border-hairline-strong transition-colors disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
+            <button
+              type="button"
+              onClick={onExitReviewerMode}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-hairline bg-paper text-[11px] font-medium text-ink-secondary hover:text-ink hover:border-hairline-strong transition-colors"
+            >
+              <X className="w-3 h-3" aria-hidden="true" />
+              Exit
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1">
+          {filterButtons.map((btn) => {
+            const active = filter === btn.id;
+            return (
+              <button
+                key={btn.id}
+                type="button"
+                aria-pressed={active}
+                data-testid={`reviewer-filter-${btn.id}`}
+                onClick={() => onChangeFilter(btn.id)}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors ${
+                  active
+                    ? 'bg-ink text-paper border-ink'
+                    : 'bg-paper text-ink-secondary border-hairline hover:text-ink hover:border-hairline-strong'
+                }`}
+              >
+                <span>{btn.label}</span>
+                <span
+                  className={`font-mono text-[10px] tabular-nums ${
+                    active ? 'text-paper/80' : 'text-ink-muted'
+                  }`}
+                >
+                  {btn.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Explicit Loading / Error / Empty / Success States */}
+      {loading && !provenance ? (
+        <div
+          data-testid="reviewer-loading-state"
+          className="rounded-xl border border-hairline bg-desk px-4 py-8 text-center space-y-2"
+        >
+          <Loader2 className="w-5 h-5 animate-spin text-accent mx-auto" aria-hidden="true" />
+          <div className="text-[12.5px] font-medium text-ink">
+            Linking sentences to sources, verdicts, and models…
+          </div>
+          <p className="text-[11.5px] text-ink-muted">
+            Computing deterministic claim IDs and cross-source conflict signals.
+          </p>
+        </div>
+      ) : error ? (
+        <div
+          role="alert"
+          data-testid="reviewer-error-state"
+          className="rounded-xl border border-error-border bg-error-tint px-4 py-4 space-y-2.5"
+        >
+          <div className="text-[12.5px] font-semibold text-signal-error">
+            Unable to load claim provenance
+          </div>
+          <p className="text-[12px] text-ink-secondary">{error}</p>
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="px-3 py-1.5 rounded-lg border border-error-border bg-paper text-ink text-[11.5px] font-medium hover:bg-recessed transition-colors"
+          >
+            Retry
+          </button>
+        </div>
+      ) : allSentences.length === 0 ? (
+        <div
+          data-testid="reviewer-empty-state"
+          className="rounded-xl border border-hairline bg-desk px-4 py-8 text-center space-y-2"
+        >
+          <div className="text-[13px] font-semibold text-ink">No factual claims to review yet</div>
+          <p className="text-[12px] text-ink-muted max-w-md mx-auto">
+            Draft or generate a research report with factual sentences and citations, then re-open Reviewer Mode to inspect provenance.
+          </p>
+        </div>
+      ) : filteredSentences.length === 0 ? (
+        <div className="rounded-xl border border-hairline bg-desk px-4 py-6 text-center space-y-2">
+          <div className="text-[12.5px] font-medium text-ink">
+            No claims match the &ldquo;{filter.replace('_', ' ')}&rdquo; filter
+          </div>
+          <button
+            type="button"
+            onClick={() => onChangeFilter('all')}
+            className="px-3 py-1 rounded-lg border border-hairline bg-paper text-ink text-[11.5px] font-medium hover:bg-recessed transition-colors"
+          >
+            Show all claims
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-6">
+          {groupedSections.map((group) => (
+            <section key={group.sectionSlug} className="space-y-2.5">
+              <h2 className="font-editorial text-[19px] font-medium text-ink border-b border-hairline pb-1.5">
+                {group.sectionTitle}
+              </h2>
+              <div className="space-y-2">
+                {group.claims.map((claim) => {
+                  const chip = getSentenceTrustChip(claim);
+                  const isSelected = selectedClaimId === claim.claimId;
+                  const confidencePct = Math.round(
+                    Math.max(0, Math.min(1, claim.confidence)) * 100,
+                  );
+                  return (
+                    <button
+                      key={claim.claimId}
+                      type="button"
+                      data-testid={`reviewer-claim-${claim.claimId}`}
+                      onClick={() => onSelectClaim(claim)}
+                      aria-pressed={isSelected}
+                      className={`w-full text-left rounded-xl border px-3.5 py-2.5 transition-colors space-y-1.5 ${
+                        chip.highlightClass
+                      } ${isSelected ? 'ring-2 ring-accent border-accent' : ''}`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10.5px] font-medium ${chip.chipClass}`}
+                          >
+                            {chip.icon === 'approved' || chip.icon === 'supported' ? (
+                              <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                            ) : chip.icon === 'rejected' ? (
+                              <XCircle className="w-3 h-3" aria-hidden="true" />
+                            ) : chip.icon === 'revision' ? (
+                              <Edit3 className="w-3 h-3" aria-hidden="true" />
+                            ) : chip.icon === 'disagreement' ? (
+                              <ShieldAlert className="w-3 h-3" aria-hidden="true" />
+                            ) : (
+                              <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                            )}
+                            {chip.label}
+                          </span>
+
+                          {claim.evidenceIds.length > 0 && (
+                            <span className="font-mono text-[10px] tabular-nums text-accent">
+                              {claim.evidenceIds.slice(0, 3).map((id) => `[${id}]`).join(' ')}
+                              {claim.evidenceIds.length > 3 ? ` +${claim.evidenceIds.length - 3}` : ''}
+                            </span>
+                          )}
+
+                          {claim.reviewStale && (
+                            <span className="font-mono text-[9.5px] px-1.5 py-0.5 rounded border bg-warn-tint border-warn-border text-signal-warn">
+                              Stale
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2 font-mono text-[10px] tabular-nums text-ink-muted">
+                          {claim.auditVerdict !== 'unaudited' && <span>{confidencePct}%</span>}
+                          <span className="truncate max-w-[130px]" title={claim.producingModel}>
+                            {claim.producingModel}
+                          </span>
+                        </div>
+                      </div>
+
+                      <p className="font-editorial text-[14.5px] text-ink leading-relaxed">
+                        {claim.sentenceText}
+                      </p>
+
+                      {(claim.hasDisagreement && claim.disagreementSummary) && (
+                        <div className="text-[11px] text-signal-error font-medium">
+                          {claim.disagreementSummary}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

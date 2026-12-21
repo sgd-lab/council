@@ -8,6 +8,8 @@ import type {
   ChatMessage,
   ChatMessageStatus,
   CitationCheck,
+  ClaimReviewDecision,
+  ClaimReviewRecord,
   CouncilChannel,
   CouncilMember,
   CouncilSession,
@@ -827,6 +829,39 @@ export const CHATS_DB_MIGRATIONS: readonly SchemaMigration[] = [
         DROP INDEX IF EXISTS idx_pii_audit_events_council_created;
         DROP INDEX IF EXISTS idx_pii_audit_events_created;
         DROP TABLE IF EXISTS pii_audit_events;
+      `);
+    },
+  },
+  {
+    version: 5,
+    name: 'claim_reviews_v5',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS claim_reviews (
+          id TEXT PRIMARY KEY,
+          council_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+          claim_id TEXT NOT NULL,
+          sentence_hash TEXT NOT NULL,
+          sentence_text TEXT NOT NULL,
+          decision TEXT NOT NULL CHECK (decision IN ('approved', 'rejected', 'needs_revision')),
+          note TEXT,
+          reviewer TEXT NOT NULL DEFAULT 'local-user',
+          evidence_ids_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(council_id, claim_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_claim_reviews_council_updated
+          ON claim_reviews(council_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_claim_reviews_council_decision
+          ON claim_reviews(council_id, decision);
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_claim_reviews_council_decision;
+        DROP INDEX IF EXISTS idx_claim_reviews_council_updated;
+        DROP TABLE IF EXISTS claim_reviews;
       `);
     },
   },
@@ -3474,6 +3509,13 @@ export function deleteCouncilSessionFromDb(councilId: string): boolean {
     if (hasPiiTable?.name) {
       db.prepare('DELETE FROM pii_audit_events WHERE council_id = ?').run(councilId);
     }
+    // Belt-and-suspenders cleanup for claim_reviews (also covered by ON DELETE CASCADE).
+    const hasClaimReviewsTable = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'claim_reviews'")
+      .get() as { name?: string } | undefined;
+    if (hasClaimReviewsTable?.name) {
+      db.prepare('DELETE FROM claim_reviews WHERE council_id = ?').run(councilId);
+    }
     const res = db.prepare('DELETE FROM chat_sessions WHERE id = ?').run(councilId);
     return { deleted: Number(res.changes ?? 0) > 0, candidatePaths: paths };
   });
@@ -4031,5 +4073,180 @@ export function clearPiiAuditEvents(councilId?: string | null): number {
     return Number(res.changes ?? 0);
   }
   const res = db.prepare('DELETE FROM pii_audit_events').run();
+  return Number(res.changes ?? 0);
+}
+
+// ---------------------------------------------------------------------------
+// Claim-Level Provenance Reviews (chats.db v5: claim_reviews)
+// ---------------------------------------------------------------------------
+
+interface ClaimReviewRow {
+  id: string;
+  council_id: string;
+  claim_id: string;
+  sentence_hash: string;
+  sentence_text: string;
+  decision: ClaimReviewDecision;
+  note: string | null;
+  reviewer: string;
+  evidence_ids_json: string;
+  created_at: string;
+  updated_at: string;
+}
+
+const VALID_CLAIM_REVIEW_DECISIONS = new Set<ClaimReviewDecision>([
+  'approved',
+  'rejected',
+  'needs_revision',
+]);
+
+function mapClaimReviewRow(row: ClaimReviewRow): ClaimReviewRecord {
+  const parsedEvidence = safeJsonParse<unknown>(row.evidence_ids_json, []);
+  const evidenceIds = Array.isArray(parsedEvidence)
+    ? parsedEvidence.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    : [];
+  return {
+    id: row.id,
+    councilId: row.council_id,
+    claimId: row.claim_id,
+    sentenceHash: row.sentence_hash,
+    sentenceText: row.sentence_text,
+    decision: row.decision,
+    note: row.note ?? null,
+    reviewer: row.reviewer || 'local-user',
+    evidenceIds,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function upsertClaimReview(params: {
+  id?: string;
+  councilId: string;
+  claimId: string;
+  sentenceHash: string;
+  sentenceText: string;
+  decision: ClaimReviewDecision;
+  note?: string | null;
+  reviewer?: string;
+  evidenceIds?: string[];
+}): ClaimReviewRecord {
+  const councilId = params.councilId.trim();
+  const claimId = params.claimId.trim();
+  const sentenceHash = params.sentenceHash.trim();
+  const sentenceText = params.sentenceText.trim();
+  if (!councilId || !claimId || !sentenceHash || !sentenceText) {
+    throw new Error('councilId, claimId, sentenceHash, and sentenceText are required for claim review.');
+  }
+  if (!VALID_CLAIM_REVIEW_DECISIONS.has(params.decision)) {
+    throw new Error(`Invalid claim review decision: ${String(params.decision)}`);
+  }
+  const db = getChatsDb();
+  const now = new Date().toISOString();
+  const id = params.id?.trim() || `crev-${crypto.randomBytes(6).toString('hex')}`;
+  const note =
+    typeof params.note === 'string' && params.note.trim().length > 0
+      ? params.note.trim().slice(0, 2000)
+      : null;
+  const reviewer =
+    typeof params.reviewer === 'string' && params.reviewer.trim().length > 0
+      ? params.reviewer.trim().slice(0, 120)
+      : 'local-user';
+  const evidenceIds = Array.from(
+    new Set(
+      (params.evidenceIds ?? [])
+        .map((e) => String(e).trim())
+        .filter(Boolean),
+    ),
+  );
+  const evidenceIdsJson = JSON.stringify(evidenceIds);
+
+  db.prepare(
+    `INSERT INTO claim_reviews (
+      id, council_id, claim_id, sentence_hash, sentence_text, decision, note, reviewer, evidence_ids_json, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(council_id, claim_id) DO UPDATE SET
+      sentence_hash = excluded.sentence_hash,
+      sentence_text = excluded.sentence_text,
+      decision = excluded.decision,
+      note = excluded.note,
+      reviewer = excluded.reviewer,
+      evidence_ids_json = excluded.evidence_ids_json,
+      updated_at = excluded.updated_at`,
+  ).run(
+    id,
+    councilId,
+    claimId,
+    sentenceHash,
+    sentenceText,
+    params.decision,
+    note,
+    reviewer,
+    evidenceIdsJson,
+    now,
+    now,
+  );
+
+  const row = db
+    .prepare('SELECT * FROM claim_reviews WHERE council_id = ? AND claim_id = ?')
+    .get(councilId, claimId) as unknown as ClaimReviewRow;
+  return mapClaimReviewRow(row);
+}
+
+export function getClaimReview(councilId: string, claimId: string): ClaimReviewRecord | null {
+  const cleanCouncil = councilId.trim();
+  const cleanClaim = claimId.trim();
+  if (!cleanCouncil || !cleanClaim) return null;
+  const db = getChatsDb();
+  const row = db
+    .prepare('SELECT * FROM claim_reviews WHERE council_id = ? AND claim_id = ?')
+    .get(cleanCouncil, cleanClaim) as unknown as ClaimReviewRow | undefined;
+  return row ? mapClaimReviewRow(row) : null;
+}
+
+export function listClaimReviews(
+  councilId: string,
+  options?: { decision?: ClaimReviewDecision; limit?: number },
+): ClaimReviewRecord[] {
+  const cleanCouncil = councilId.trim();
+  if (!cleanCouncil) return [];
+  const db = getChatsDb();
+  const limit = Math.max(1, Math.min(2000, Math.floor(options?.limit ?? 500)));
+  const rows = options?.decision
+    ? (db
+        .prepare(
+          `SELECT * FROM claim_reviews
+           WHERE council_id = ? AND decision = ?
+           ORDER BY updated_at DESC, rowid DESC
+           LIMIT ?`,
+        )
+        .all(cleanCouncil, options.decision, limit) as unknown as ClaimReviewRow[])
+    : (db
+        .prepare(
+          `SELECT * FROM claim_reviews
+           WHERE council_id = ?
+           ORDER BY updated_at DESC, rowid DESC
+           LIMIT ?`,
+        )
+        .all(cleanCouncil, limit) as unknown as ClaimReviewRow[]);
+  return rows.map(mapClaimReviewRow);
+}
+
+export function deleteClaimReview(councilId: string, claimId: string): boolean {
+  const cleanCouncil = councilId.trim();
+  const cleanClaim = claimId.trim();
+  if (!cleanCouncil || !cleanClaim) return false;
+  const db = getChatsDb();
+  const res = db
+    .prepare('DELETE FROM claim_reviews WHERE council_id = ? AND claim_id = ?')
+    .run(cleanCouncil, cleanClaim);
+  return Number(res.changes ?? 0) > 0;
+}
+
+export function deleteClaimReviewsForCouncil(councilId: string): number {
+  const cleanCouncil = councilId.trim();
+  if (!cleanCouncil) return 0;
+  const db = getChatsDb();
+  const res = db.prepare('DELETE FROM claim_reviews WHERE council_id = ?').run(cleanCouncil);
   return Number(res.changes ?? 0);
 }

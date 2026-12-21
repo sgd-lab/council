@@ -4,6 +4,9 @@ import type {
   BoardMessage,
   CitationCheck,
   CitationGraphPayload,
+  ClaimContradictionsResponse,
+  ClaimReviewDecision,
+  ClaimReviewRecord,
   CopilotAssistRequest,
   CopilotAssistResult,
   CostEstimateResult,
@@ -48,6 +51,7 @@ import type {
   ProviderRoutingPolicy,
   ReasoningOverrideMode,
   ReliabilitySettings,
+  ReportProvenanceResponse,
   ReportRevisionSnapshot,
   RerunnableStage,
   ResearchAlertHitRecord,
@@ -2004,6 +2008,75 @@ export class CouncilClient {
 
   getMcpStatus(): Promise<McpServerStatusResponse> {
     return this.request('/api/mcp/status');
+  }
+
+  // ── WS9: Claim-Level Provenance & Reviewer Mode ───────────────────────────
+
+  getReportProvenance(
+    councilId: string,
+    options?: { includeNonFactual?: boolean },
+  ): Promise<ReportProvenanceResponse> {
+    const qs = options?.includeNonFactual ? '?includeNonFactual=true' : '';
+    return this.request(`/api/councils/${encodeURIComponent(councilId)}/provenance${qs}`);
+  }
+
+  getClaimContradictions(
+    councilId: string,
+    claimId: string,
+  ): Promise<ClaimContradictionsResponse> {
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/claims/${encodeURIComponent(claimId)}/contradictions`,
+    );
+  }
+
+  listClaimReviews(
+    councilId: string,
+    decision?: ClaimReviewDecision,
+  ): Promise<{
+    councilId: string;
+    reviews: ClaimReviewRecord[];
+    counts: { approved: number; rejected: number; needsRevision: number; total: number };
+  }> {
+    const qs = decision ? `?decision=${encodeURIComponent(decision)}` : '';
+    return this.request(`/api/councils/${encodeURIComponent(councilId)}/claim-reviews${qs}`);
+  }
+
+  upsertClaimReview(
+    councilId: string,
+    claimId: string,
+    body: {
+      sentenceHash: string;
+      sentenceText: string;
+      decision: ClaimReviewDecision;
+      note?: string | null;
+      reviewer?: string;
+      evidenceIds?: string[];
+    },
+  ): Promise<{
+    review: ClaimReviewRecord;
+    summary: ReportProvenanceResponse['summary'];
+  }> {
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/claim-reviews/${encodeURIComponent(claimId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  deleteClaimReview(
+    councilId: string,
+    claimId: string,
+  ): Promise<{
+    ok: boolean;
+    deleted: boolean;
+    summary: ReportProvenanceResponse['summary'];
+  }> {
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/claim-reviews/${encodeURIComponent(claimId)}`,
+      { method: 'DELETE' },
+    );
   }
 }
 

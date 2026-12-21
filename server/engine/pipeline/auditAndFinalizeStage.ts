@@ -16,6 +16,7 @@ import { resolveTaskModel } from '../costQualityRouter';
 import { computeContextBudget, estimateTextTokens } from '../tokenCounter';
 import { getProviderFromModelId } from '../../../src/council/modelCapabilities';
 import { nowIso } from '../engineUtils';
+import { loadReviewerFeedbackPromptBlock } from '../claimProvenance';
 import { callWithBoundedContinuation } from '../modelGateway';
 import {
   applyCitedOnlyReferenceLedger,
@@ -122,6 +123,7 @@ export async function runAuditAndFinalizeStage(
       reportMarkdown: cleanedReport,
       auditorName: auditorPiece.name,
       auditorModel: auditorPiece.model,
+      producingModel: session.report.producingModel || leadAuthor.model,
       signal,
     });
   } catch (err) {
@@ -151,6 +153,10 @@ export async function runAuditAndFinalizeStage(
   }
 
   session.citations = auditedCitations;
+  session.report = {
+    ...session.report,
+    auditorModel: auditOutcome.usedModel || auditorPiece.model,
+  };
   // Sync audit verdicts to research_ledger and auto-promote top verified items to pinned_memory.
   if (hasCouncilSessionInDb(session.id)) {
     const pinnedCandidates: Array<{ title: string; content: string; priority: number; sourceMessageId?: string | null }> = [];
@@ -201,6 +207,7 @@ export async function runAuditAndFinalizeStage(
 
   for (const sec of session.sections) {
     sec.status = computeSectionStatusFromChecks(sec, auditedCitations);
+    sec.auditorModel = auditOutcome.usedModel || auditorPiece.model;
   }
 
   appendConversation(auditorPiece, {
@@ -298,6 +305,7 @@ export async function runAuditAndFinalizeStage(
         bodyTokens > maxRemBodyTokens
           ? rawBodyForRemediation.slice(0, Math.floor(maxRemBodyTokens * 3.4))
           : rawBodyForRemediation;
+      const reviewerFeedbackBlock = loadReviewerFeedbackPromptBlock(session.id);
       const remediationRes = await callWithBoundedContinuation(
         {
           model: leadAuthor.model || planRes.usedModel,
@@ -307,7 +315,7 @@ export async function runAuditAndFinalizeStage(
           isSubAgent: true,
           systemInstruction:
             'You are the Chief Research Analyst executing a surgical citation remediation pass. Revise ONLY the specific sentences containing the flagged claims so they strictly match the verbatim evidence snippets (narrow scope, qualify ranges, or drop unsupported assertions). CRITICAL: Preserve ALL headings, ALL chapters at full length (do NOT summarize or shorten), ALL Markdown tables, ALL ```council-visual JSON blocks, ALL ```council-figure blocks, and ALL other verified prose unchanged. Do NOT append a References section. Return the complete clean Markdown report without wrapping in a ```markdown fence.',
-          contents: `Flagged Claims to Remediate:\n${flaggedBrief}\n\nCurrent Report Markdown:\n${bodyForRemediation}`,
+          contents: `Flagged Claims to Remediate:\n${flaggedBrief}${reviewerFeedbackBlock ? `\n\n${reviewerFeedbackBlock}` : ''}\n\nCurrent Report Markdown:\n${bodyForRemediation}`,
         },
         { maxContinuations: researchMode === 'deep' ? 5 : 3 },
       );
@@ -342,6 +350,7 @@ export async function runAuditAndFinalizeStage(
           updatedAt: nowIso(),
           revision: session.report.revision + 1,
           wordCount: remediatedWords,
+          producingModel: remediationRes.usedModel || leadAuthor.model || planRes.usedModel,
           ...(reportTruncated
             ? { truncated: true, truncationWarning: buildTruncationWarning() }
             : { truncated: false, truncationWarning: undefined }),
@@ -356,7 +365,10 @@ export async function runAuditAndFinalizeStage(
             summary: `Remediated ${flaggedChecks.length} flagged claim(s)`,
           });
         } catch {}
-        const reSections = splitMarkdownIntoSections(polishedRemediated, leadAuthor.name);
+        const reSections = splitMarkdownIntoSections(polishedRemediated, leadAuthor.name, {
+          producingModel: remediationRes.usedModel || leadAuthor.model || planRes.usedModel,
+          auditorModel: auditorPiece.model,
+        });
         if (reSections.length > 0) {
           session.sections = reSections;
         }
@@ -410,12 +422,18 @@ export async function runAuditAndFinalizeStage(
             reportMarkdown: polishedRemediated,
             auditorName: auditorPiece.name,
             auditorModel: auditorPiece.model,
+            producingModel: remediationRes.usedModel || leadAuthor.model,
             signal,
           });
           auditedCitations = reAuditOutcome.checks;
           session.citations = auditedCitations;
+          session.report = {
+            ...session.report,
+            auditorModel: reAuditOutcome.usedModel || auditorPiece.model,
+          };
           for (const sec of session.sections) {
             sec.status = computeSectionStatusFromChecks(sec, auditedCitations);
+            sec.auditorModel = reAuditOutcome.usedModel || auditorPiece.model;
           }
           const reVerified = auditedCitations.filter((c) => c.verdict === 'verified').length;
           const reUnaudited = auditedCitations.filter((c) => c.verdict === 'unaudited').length;

@@ -7,7 +7,11 @@ import {
   sharedPromptPrefixCache,
   type PromptPrefixCache,
 } from '../engine/promptPrefixCache';
-import { splitIntoSentences } from './claimExtractor';
+import {
+  computeSentenceHash,
+  computeStableClaimId,
+  splitIntoSentences,
+} from './claimExtractor';
 import { retrieveEvidenceContextForClaim, tokenizeForRetrieval } from './passageRetriever';
 import {
   mapGranularToLegacyVerdict,
@@ -129,7 +133,7 @@ export function extractNumericMentions(text: string): NumericMention[] {
     });
   }
 
-  for (const m of cleaned.matchAll(/\b(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:%|percent)\b/gi)) {
+  for (const m of cleaned.matchAll(/\b(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:%|percent\b)/gi)) {
     const start = m.index ?? 0;
     addMatch(start, start + m[0].length, {
       kind: 'percent',
@@ -569,6 +573,8 @@ export interface HybridVerifyBatchParams {
   topic?: string;
   mainThesis?: string;
   prefixCache?: PromptPrefixCache;
+  producingModel?: string;
+  auditorModel?: string;
 }
 
 export interface HybridVerifyResult {
@@ -909,7 +915,17 @@ Return JSON with \`results\` array.`,
   }
 
   return {
-    checks: [...deterministicChecks, ...llmChecks],
+    checks: [...deterministicChecks, ...llmChecks].map((check) => ({
+      ...check,
+      claimId: check.claimId ?? computeStableClaimId(check.sectionSlug, check.claimText),
+      sentenceHash: check.sentenceHash ?? computeSentenceHash(check.claimText),
+      ...(params.producingModel ? { producingModel: check.producingModel ?? params.producingModel } : {}),
+      auditorModel:
+        check.auditorModel ??
+        (check.verificationPath === 'llm_frontier'
+          ? lastUsedModel || params.auditorModel || params.model
+          : params.auditorModel || check.verificationPath || 'deterministic'),
+    })),
     usedModel: lastUsedModel,
     thinkingParts,
     fastPathResolved,

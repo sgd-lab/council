@@ -29,6 +29,7 @@ import { executeResearchSearch } from '../researchMesh';
 import { getCachedModelCatalog } from '../modelCatalog';
 import { resolveTaskModel } from './costQualityRouter';
 import { nowIso, uid } from './engineUtils';
+import { loadReviewerFeedbackPromptBlock } from './claimProvenance';
 import { assembleChatContext } from './contextAssembler';
 import {
   createPartialTextFlusher,
@@ -637,11 +638,13 @@ export async function handleChatQa(params: HandleChatQaParams): Promise<ChatMess
   });
   deps.broadcastSession(session, { immediate: true });
 
+  const reviewerFeedbackBlock = loadReviewerFeedbackPromptBlock(session.id);
   const systemInstruction = [
     'You are the Council Chair replying concisely and accurately in the left conversational chat pane.',
     'Answer the user directly using the existing report, indexed evidence, pinned memory, compacted history, and conversation history when relevant.',
     'Cite evidence IDs like [ev-1] when referencing facts from the evidence ledger.',
     'Do NOT rewrite the entire report in chat unless asked; give a crisp, helpful conversational answer.',
+    ...(reviewerFeedbackBlock ? [reviewerFeedbackBlock] : []),
   ].join(' ');
 
   try {
@@ -944,6 +947,7 @@ export async function handleReportEdit(
   const evidenceIds = session.evidence.map((e) => e.id);
   const evidenceDigest = buildEvidenceDigest(session.evidence, 16);
 
+  const reviewerFeedbackBlock = loadReviewerFeedbackPromptBlock(session.id);
   const systemInstruction = isVisualInsert
     ? [
         'You are the Council Chief Editor inserting a publication-grade visual or table into an existing research report.',
@@ -954,6 +958,7 @@ export async function handleReportEdit(
         'You are the Council Chief Editor performing a surgical section edit on an existing research report.',
         'Output ONLY the updated Markdown for the requested section (starting with its ## heading).',
         'Do NOT output other untouched sections. Preserve existing [ev-N] citations and factual accuracy.',
+        ...(reviewerFeedbackBlock ? [reviewerFeedbackBlock] : []),
       ].join(' ');
 
   const editPrompt = [
@@ -963,6 +968,7 @@ export async function handleReportEdit(
     targetSection
       ? `\nTARGET SECTION CURRENT CONTENT:\n${targetSection.headingLine}\n\n${targetSection.body}`
       : '',
+    !isVisualInsert && reviewerFeedbackBlock ? `\n${reviewerFeedbackBlock}` : '',
   ]
     .filter(Boolean)
     .join('\n');
@@ -1096,6 +1102,7 @@ export async function handleReportEdit(
       updatedAt,
       wordCount: countMarkdownWords(cleanMarkdown),
       editedByUser: false,
+      producingModel: result.usedModel || effectiveModel,
     };
     session.updatedAt = updatedAt;
 
@@ -1431,6 +1438,7 @@ export async function handleTargetedResearchAppend(
     session.orchestrationStage = 'synthesizing';
     deps.broadcastSession(session);
 
+    const reviewerFeedbackBlock = loadReviewerFeedbackPromptBlock(session.id);
     const synthesisPrompt = isRecheck
       ? [
           `TASK: Recheck and update ONLY the target section "${targetSection!.headingText}" using newly gathered sources.`,
@@ -1438,6 +1446,7 @@ export async function handleTargetedResearchAppend(
           `\nEXISTING SECTION:\n${targetSection!.headingLine}\n\n${targetSection!.body}`,
           `\nNEWLY RETRIEVED EVIDENCE:\n${newEvidenceText || '(no new external hits returned; verify against existing evidence)'}`,
           `\nPRIOR EVIDENCE CONTEXT:\n${priorEvidenceText}`,
+          ...(reviewerFeedbackBlock ? [`\n${reviewerFeedbackBlock}`] : []),
           '\nOutput ONLY the updated Markdown section starting with its ## heading. Cite every claim with valid [ev-N] IDs.',
         ].join('\n')
       : [
@@ -1446,11 +1455,13 @@ export async function handleTargetedResearchAppend(
           `\nEXISTING REPORT OUTLINE:\n${parsed.sections.map((s) => s.headingLine).join('\n') || '(none)'}`,
           `\nNEWLY RETRIEVED EVIDENCE:\n${newEvidenceText || '(synthesize carefully with available context)'}`,
           `\nPRIOR EVIDENCE CONTEXT:\n${priorEvidenceText}`,
+          ...(reviewerFeedbackBlock ? [`\n${reviewerFeedbackBlock}`] : []),
           '\nOutput ONLY the new Markdown section starting with a clean ## heading (e.g. "## Additional Topic"). Cite evidence IDs as [ev-N]. Do NOT rewrite existing sections.',
         ].join('\n');
 
-    const synthSystemInstruction =
-      'You are the Council Lead Researcher drafting a focused, evidence-cited Markdown section for surgical insertion into an existing research report.';
+    const synthSystemInstruction = reviewerFeedbackBlock
+      ? `You are the Council Lead Researcher drafting a focused, evidence-cited Markdown section for surgical insertion into an existing research report.\n\n${reviewerFeedbackBlock}`
+      : 'You are the Council Lead Researcher drafting a focused, evidence-cited Markdown section for surgical insertion into an existing research report.';
     const assembled = await assembleChatContext({
       session,
       prompt: synthesisPrompt,
@@ -1535,6 +1546,7 @@ export async function handleTargetedResearchAppend(
       updatedAt,
       wordCount: countMarkdownWords(cleanMarkdown),
       editedByUser: false,
+      producingModel: synthResult.usedModel || effectiveModel,
     };
 
     const verifierAgent = verifiers[0];
@@ -1551,6 +1563,9 @@ export async function handleTargetedResearchAppend(
           claimText: `Targeted research finding citing ${ev.title}`,
           evidenceId: ev.id,
           verdict: 'unaudited',
+          granularVerdict: 'unaudited',
+          producingModel: synthResult.usedModel || effectiveModel,
+          auditorModel: verifierAgent?.model ?? 'pending',
           auditor: verifierAgent?.name ?? 'verifier-1',
           auditorNote: `Collected by targeted research; awaiting adversarial verification pass.`,
           checkedAt: updatedAt,
