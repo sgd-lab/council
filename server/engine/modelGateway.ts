@@ -656,6 +656,7 @@ async function executeUpstreamModelCall(
                 fetchImpl: params.fetchImpl,
                 circuitBreaker: cb,
                 randomFn: params.randomFn,
+                ...(activePolicy?.allowedModelIds?.length ? { allowedModelIds: activePolicy.allowedModelIds } : {}),
               }),
             {
               maxRetries: perCandidateRetries,
@@ -763,7 +764,9 @@ async function executeUpstreamModelCall(
             cb.releaseAbortedProbe('gemini', probeLease.isHalfOpenProbe);
           }
           if (circuitState.openedErr) {
-            llmRateScheduler.markRateLimited('gemini', Math.max(1_000, circuitState.openedErr.retryAfterMs));
+            if (cb === providerCircuitBreaker) {
+              llmRateScheduler.markRateLimited('gemini', Math.max(1_000, circuitState.openedErr.retryAfterMs));
+            }
             throw circuitState.openedErr;
           }
           throw gemErr;
@@ -854,10 +857,20 @@ async function executeUpstreamModelCall(
     };
   };
 
-  const cascade = Array.from(
+  const allowedGeminiSet =
+    activePolicy?.allowedModelIds && activePolicy.allowedModelIds.length > 0
+      ? new Set(activePolicy.allowedModelIds)
+      : null;
+  const rawCascade = Array.from(
     new Set([params.model, DEFAULT_MODEL, FAST_MODEL, 'gemini-2.5-flash']),
-  ).filter((m) => !isGeminiModelExhausted(m));
-  const candidates = cascade.length > 0 ? cascade : [params.model, FAST_MODEL];
+  ).filter((m, idx) => idx === 0 || !allowedGeminiSet || allowedGeminiSet.has(m));
+  const cascade = rawCascade.filter((m) => !isGeminiModelExhausted(m));
+  const candidates =
+    cascade.length > 0
+      ? cascade
+      : allowedGeminiSet && !allowedGeminiSet.has(FAST_MODEL)
+        ? [params.model]
+        : [params.model, FAST_MODEL];
 
   let lastErr: unknown;
   for (let i = 0; i < candidates.length; i += 1) {
@@ -1067,6 +1080,7 @@ async function executeUpstreamModelCall(
             fetchImpl: params.fetchImpl,
             circuitBreaker: cb,
             randomFn: params.randomFn,
+            ...(activePolicy?.allowedModelIds?.length ? { allowedModelIds: activePolicy.allowedModelIds } : {}),
           }),
         {
           maxRetries: perCandidateRetries,
