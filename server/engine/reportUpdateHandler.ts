@@ -792,6 +792,7 @@ export async function handleReportEdit(
       agentName: 'coordinator',
       stage: 'report_edit',
     });
+    if (signal.aborted) throw new Error('Report edit aborted');
 
     const rawText = sanitizeReportMarkdown(result.text.trim());
     let blockToApply = rawText;
@@ -816,6 +817,7 @@ export async function handleReportEdit(
           agentName: 'coordinator',
           stage: 'report_edit',
         });
+        if (signal.aborted) throw new Error('Report edit aborted');
         const retryRaw = sanitizeReportMarkdown(retryResult.text.trim());
         const retryValidated = validateAndNormalizeVisualBlock(retryRaw, editSubKind, evidenceIds, provenanceContext);
         if (retryValidated.valid) {
@@ -1058,6 +1060,9 @@ export async function handleTargetedResearchAppend(
         return { agent: ctx.item, query, hits };
       },
     });
+    if (signal.aborted || waveSummary.abortedEarly) {
+      throw new Error('Targeted research aborted');
+    }
 
     const existingUrls = new Set(session.evidence.map((e) => e.url.trim().toLowerCase()));
     let nextNum = nextEvidenceIdNumber(session.evidence);
@@ -1128,6 +1133,7 @@ export async function handleTargetedResearchAppend(
       agentName: 'coordinator',
       stage: 'targeted_research_append',
     });
+    if (signal.aborted) throw new Error('Targeted research aborted');
 
     const draftedSection = sanitizeReportMarkdown(synthResult.text.trim());
     const surgical = applySurgicalSectionUpdate(
