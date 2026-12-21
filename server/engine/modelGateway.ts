@@ -534,7 +534,8 @@ export async function callGeminiWithThinkingFallback(
     {
       signal: params.signal,
       ttlMs,
-      shouldCache: (candidate) => isCacheableLlmResponse(candidate),
+      shouldCache: (candidate) =>
+        isCacheableLlmResponse(candidate) && candidate.usedModel === params.model,
     },
   );
 
@@ -617,14 +618,21 @@ async function executeUpstreamModelCall(
       crowllmConfigured: isLlmProviderConfigured('crowllm'),
       maxCandidates: 5,
     }).filter((id) => !isKnownNonChatModelId(id));
-    if (!candidates.includes(effectivePrimary) && isLlmProviderConfigured(primaryProv)) {
+    const allowedSet =
+      activePolicy?.allowedModelIds && activePolicy.allowedModelIds.length > 0
+        ? new Set(activePolicy.allowedModelIds)
+        : null;
+    const blockedProviders = new Set(activePolicy?.blockedProviders ?? []);
+    const primaryAllowed =
+      isLlmProviderConfigured(primaryProv) && !blockedProviders.has(primaryProv);
+    if (
+      primaryAllowed &&
+      (!allowedSet || allowedSet.has(effectivePrimary)) &&
+      !candidates.includes(effectivePrimary)
+    ) {
       candidates.unshift(effectivePrimary);
     }
-    if (isLlmProviderConfigured(primaryProv)) {
-      const allowedSet =
-        activePolicy?.allowedModelIds && activePolicy.allowedModelIds.length > 0
-          ? new Set(activePolicy.allowedModelIds)
-          : null;
+    if (primaryAllowed) {
       for (const fb of sameProviderFallbacks) {
         if (allowedSet && !allowedSet.has(fb)) continue;
         if (!candidates.includes(fb)) candidates.push(fb);
@@ -759,6 +767,16 @@ async function executeUpstreamModelCall(
           }
           if (isDailyQuotaErrorMessage(gemMsg)) {
             markGeminiModelExhausted(candidate);
+          } else if (!probeConsumed && isRateLimit429Error(gemErr)) {
+            probeConsumed = true;
+            const snap = cb.record429('gemini', { error: gemMsg });
+            if (snap.state === 'OPEN') {
+              const retryAfterMs = Math.max(
+                0,
+                (snap.openedUntilMs ?? Date.now() + 15_000) - Date.now(),
+              );
+              circuitState.openedErr = new CircuitBreakerOpenError('gemini', retryAfterMs, 'OPEN');
+            }
           }
           if (!probeConsumed) {
             cb.releaseAbortedProbe('gemini', probeLease.isHalfOpenProbe);
@@ -985,11 +1003,33 @@ async function executeUpstreamModelCall(
             : undefined,
       };
     } catch (err) {
+      if (err instanceof BudgetExceededError) {
+        if (!probeConsumed) {
+          cb.releaseAbortedProbe('gemini', probeLease.isHalfOpenProbe);
+        }
+        throw err;
+      }
+      if (params.signal?.aborted) {
+        if (!probeConsumed) {
+          cb.releaseAbortedProbe('gemini', probeLease.isHalfOpenProbe);
+        }
+        throw createAbortError();
+      }
+      const errMsg = err instanceof Error ? err.message : String(err ?? '');
+      if (!probeConsumed && !isDailyQuotaErrorMessage(errMsg) && isRateLimit429Error(err)) {
+        probeConsumed = true;
+        const snap = cb.record429('gemini', { error: errMsg });
+        if (snap.state === 'OPEN') {
+          const retryAfterMs = Math.max(
+            0,
+            (snap.openedUntilMs ?? Date.now() + 15_000) - Date.now(),
+          );
+          circuitState.openedErr = new CircuitBreakerOpenError('gemini', retryAfterMs, 'OPEN');
+        }
+      }
       if (!probeConsumed) {
         cb.releaseAbortedProbe('gemini', probeLease.isHalfOpenProbe);
       }
-      if (err instanceof BudgetExceededError) throw err;
-      if (params.signal?.aborted) throw createAbortError();
       if (circuitState.openedErr) {
         lastErr = circuitState.openedErr;
         if (cb === providerCircuitBreaker) {
