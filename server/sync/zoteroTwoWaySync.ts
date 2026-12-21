@@ -593,9 +593,11 @@ export class HttpZoteroApiClient implements ZoteroApiClient {
       headers: this.headers,
     });
     if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
       throw new Error(`Zotero Web API version check failed with HTTP ${res.status}.`);
     }
     const headerVal = Number.parseInt(res.headers.get('Last-Modified-Version') ?? '0', 10);
+    await res.body?.cancel().catch(() => {});
     return Number.isFinite(headerVal) ? headerVal : 0;
   }
 
@@ -604,25 +606,44 @@ export class HttpZoteroApiClient implements ZoteroApiClient {
     limit?: number;
     start?: number;
   }): Promise<{ items: ZoteroSyncItem[]; libraryVersion: number }> {
-    const query = new URLSearchParams({
-      format: 'json',
-      limit: String(Math.min(100, Math.max(1, params?.limit ?? 100))),
-      start: String(Math.max(0, params?.start ?? 0)),
-    });
-    if (params?.sinceVersion && params.sinceVersion > 0) {
-      query.set('since', String(params.sinceVersion));
+    const singlePage = params?.limit !== undefined || params?.start !== undefined;
+    const pageLimit = Math.min(100, Math.max(1, params?.limit ?? 100));
+    let start = Math.max(0, params?.start ?? 0);
+    let libraryVersion = 0;
+    const items: ZoteroSyncItem[] = [];
+
+    for (let page = 0; page < 500; page += 1) {
+      const query = new URLSearchParams({
+        format: 'json',
+        limit: String(pageLimit),
+        start: String(start),
+      });
+      if (params?.sinceVersion && params.sinceVersion > 0) {
+        query.set('since', String(params.sinceVersion));
+      }
+      const res = await this.safeFetch(`${this.baseUrl}/items/top?${query.toString()}`, {
+        headers: this.headers,
+      });
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        throw new Error(`Zotero fetchItems failed with HTTP ${res.status}.`);
+      }
+      libraryVersion = Math.max(
+        libraryVersion,
+        Number.parseInt(res.headers.get('Last-Modified-Version') ?? '0', 10) || 0,
+      );
+      const totalResultsHeader = res.headers.get('Total-Results');
+      const totalResults = totalResultsHeader ? Number.parseInt(totalResultsHeader, 10) : Number.NaN;
+      const raw = (await res.json()) as ZoteroSyncItem[];
+      for (const i of raw) {
+        if (i.data && i.data.itemType !== 'attachment' && i.data.itemType !== 'note' && i.data.itemType !== 'annotation') {
+          items.push(i);
+        }
+      }
+      if (singlePage || raw.length < pageLimit) break;
+      start += raw.length;
+      if (Number.isFinite(totalResults) && start >= totalResults) break;
     }
-    const res = await this.safeFetch(`${this.baseUrl}/items/top?${query.toString()}`, {
-      headers: this.headers,
-    });
-    if (!res.ok) {
-      throw new Error(`Zotero fetchItems failed with HTTP ${res.status}.`);
-    }
-    const libraryVersion = Number.parseInt(res.headers.get('Last-Modified-Version') ?? '0', 10) || 0;
-    const raw = (await res.json()) as ZoteroSyncItem[];
-    const items = raw.filter(
-      (i) => i.data && i.data.itemType !== 'attachment' && i.data.itemType !== 'note' && i.data.itemType !== 'annotation',
-    );
     return { items, libraryVersion };
   }
 
@@ -630,38 +651,54 @@ export class HttpZoteroApiClient implements ZoteroApiClient {
     sinceVersion?: number;
     parentKeys?: string[];
   }): Promise<{ annotations: ZoteroSyncAnnotation[]; libraryVersion: number }> {
-    const query = new URLSearchParams({
-      format: 'json',
-      itemType: 'annotation || note',
-      limit: '100',
-    });
-    if (params?.sinceVersion && params.sinceVersion > 0) {
-      query.set('since', String(params.sinceVersion));
-    }
-    const res = await this.safeFetch(`${this.baseUrl}/items?${query.toString()}`, {
-      headers: this.headers,
-    });
-    if (!res.ok) {
-      throw new Error(`Zotero fetchAnnotations failed with HTTP ${res.status}.`);
-    }
-    const libraryVersion = Number.parseInt(res.headers.get('Last-Modified-Version') ?? '0', 10) || 0;
-    const raw = (await res.json()) as Array<{
-      key: string;
-      version: number;
-      data: ZoteroSyncAnnotation['data'] & { parentItem?: string };
-    }>;
+    const pageLimit = 100;
+    let start = 0;
+    let libraryVersion = 0;
     const allowedParents = params?.parentKeys ? new Set(params.parentKeys) : null;
     const annotations: ZoteroSyncAnnotation[] = [];
-    for (const entry of raw) {
-      const parentItem = entry.data?.parentItem ?? '';
-      if (!parentItem) continue;
-      if (allowedParents && !allowedParents.has(parentItem)) continue;
-      annotations.push({
-        key: entry.key,
-        version: entry.version,
-        parentItem,
-        data: entry.data,
+
+    for (let page = 0; page < 500; page += 1) {
+      const query = new URLSearchParams({
+        format: 'json',
+        itemType: 'annotation || note',
+        limit: String(pageLimit),
+        start: String(start),
       });
+      if (params?.sinceVersion && params.sinceVersion > 0) {
+        query.set('since', String(params.sinceVersion));
+      }
+      const res = await this.safeFetch(`${this.baseUrl}/items?${query.toString()}`, {
+        headers: this.headers,
+      });
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        throw new Error(`Zotero fetchAnnotations failed with HTTP ${res.status}.`);
+      }
+      libraryVersion = Math.max(
+        libraryVersion,
+        Number.parseInt(res.headers.get('Last-Modified-Version') ?? '0', 10) || 0,
+      );
+      const totalResultsHeader = res.headers.get('Total-Results');
+      const totalResults = totalResultsHeader ? Number.parseInt(totalResultsHeader, 10) : Number.NaN;
+      const raw = (await res.json()) as Array<{
+        key: string;
+        version: number;
+        data: ZoteroSyncAnnotation['data'] & { parentItem?: string };
+      }>;
+      for (const entry of raw) {
+        const parentItem = entry.data?.parentItem ?? '';
+        if (!parentItem) continue;
+        if (allowedParents && !allowedParents.has(parentItem)) continue;
+        annotations.push({
+          key: entry.key,
+          version: entry.version,
+          parentItem,
+          data: entry.data,
+        });
+      }
+      if (raw.length < pageLimit) break;
+      start += raw.length;
+      if (Number.isFinite(totalResults) && start >= totalResults) break;
     }
     return { annotations, libraryVersion };
   }
@@ -686,6 +723,7 @@ export class HttpZoteroApiClient implements ZoteroApiClient {
     });
     const libraryVersion = Number.parseInt(res.headers.get('Last-Modified-Version') ?? '0', 10) || 0;
     if (res.status === 412) {
+      await res.body?.cancel().catch(() => {});
       return {
         status: 412,
         libraryVersion,
@@ -695,6 +733,7 @@ export class HttpZoteroApiClient implements ZoteroApiClient {
       };
     }
     if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
       throw new Error(`Zotero upsertItems failed with HTTP ${res.status}.`);
     }
     const json = (await res.json()) as {
@@ -731,6 +770,7 @@ export class HttpZoteroApiClient implements ZoteroApiClient {
     });
     const libraryVersion = Number.parseInt(res.headers.get('Last-Modified-Version') ?? '0', 10) || 0;
     if (res.status === 412) {
+      await res.body?.cancel().catch(() => {});
       return {
         status: 412,
         libraryVersion,
@@ -740,6 +780,7 @@ export class HttpZoteroApiClient implements ZoteroApiClient {
       };
     }
     if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
       throw new Error(`Zotero upsertAnnotations failed with HTTP ${res.status}.`);
     }
     const json = (await res.json()) as {
@@ -1195,6 +1236,14 @@ export async function runZoteroTwoWaySync(
     canonicalKey: string;
     zoteroKey: string;
     writeAnnotations: ZoteroWriteAnnotation[];
+    syncRecord?: {
+      docId: string;
+      zoteroVersion: number;
+      nextRemoteItem: ZoteroSyncItem;
+      baseRemoteAnns: ZoteroSyncAnnotation[];
+      localHash: string;
+      aliases: string[];
+    };
   }> = [];
 
   const nowIso = new Date().toISOString();
@@ -1473,56 +1522,94 @@ export async function runZoteroTwoWaySync(
         )
         .map((a) => buildZoteroWriteAnnotation(a, ok.key));
 
-      if (missingRemoteAnns.length > 0) {
-        pendingAnnotationPushes.push({
-          canonicalKey: entry.canonicalKey,
-          zoteroKey: ok.key,
-          writeAnnotations: missingRemoteAnns,
-        });
-      }
-
       const nextRemoteItem: ZoteroSyncItem = {
         key: ok.key,
         version: ok.version,
         data: entry.writeItem.data,
       };
-      const combinedRemoteAnns: ZoteroSyncAnnotation[] = [
-        ...entry.remoteAnns,
-        ...missingRemoteAnns.map((wa, aIdx) => ({
-          key: `PENDING_${aIdx}`,
-          version: ok.version,
-          parentItem: ok.key,
-          data: wa.data,
-        })),
-      ];
       const localHash = computeDocFingerprintHash(entry.doc, entry.localAnns);
-      const remoteHash = computeRemoteFingerprintHash(nextRemoteItem, combinedRemoteAnns);
       const aliases = Array.from(
         new Set([...registry.getAliases(entry.canonicalKey), `zotero:${ok.key}`]),
       ).sort();
 
-      saveZoteroSyncState({
-        canonical_key: entry.canonicalKey,
-        doc_id: entry.doc.id,
-        zotero_key: ok.key,
-        zotero_version: ok.version,
-        local_hash: localHash,
-        remote_hash: remoteHash,
-        aliases_json: JSON.stringify(aliases),
-        last_synced_at: nowIso,
-      });
+      if (missingRemoteAnns.length > 0) {
+        pendingAnnotationPushes.push({
+          canonicalKey: entry.canonicalKey,
+          zoteroKey: ok.key,
+          writeAnnotations: missingRemoteAnns,
+          syncRecord: {
+            docId: entry.doc.id,
+            zoteroVersion: ok.version,
+            nextRemoteItem,
+            baseRemoteAnns: entry.remoteAnns,
+            localHash,
+            aliases,
+          },
+        });
+      } else {
+        const remoteHash = computeRemoteFingerprintHash(nextRemoteItem, entry.remoteAnns);
+        saveZoteroSyncState({
+          canonical_key: entry.canonicalKey,
+          doc_id: entry.doc.id,
+          zotero_key: ok.key,
+          zotero_version: ok.version,
+          local_hash: localHash,
+          remote_hash: remoteHash,
+          aliases_json: JSON.stringify(aliases),
+          last_synced_at: nowIso,
+        });
+      }
     }
   }
 
-  const allPendingAnns: ZoteroWriteAnnotation[] = [];
+  const confirmedAnnsByCanonical = new Map<string, ZoteroSyncAnnotation[]>();
+  const allPendingAnnRefs: Array<{ canonicalKey: string; zoteroKey: string; writeAnn: ZoteroWriteAnnotation }> = [];
   for (const group of pendingAnnotationPushes) {
-    allPendingAnns.push(...group.writeAnnotations);
+    for (const wa of group.writeAnnotations) {
+      allPendingAnnRefs.push({ canonicalKey: group.canonicalKey, zoteroKey: group.zoteroKey, writeAnn: wa });
+    }
   }
-  for (let i = 0; i < allPendingAnns.length; i += batchSize) {
-    const batch = allPendingAnns.slice(i, i + batchSize);
-    const annRes = await options.client.upsertAnnotations(batch, currentRemoteLibraryVersion);
+  for (let i = 0; i < allPendingAnnRefs.length; i += batchSize) {
+    const refBatch = allPendingAnnRefs.slice(i, i + batchSize);
+    const annRes = await options.client.upsertAnnotations(
+      refBatch.map((r) => r.writeAnn),
+      currentRemoteLibraryVersion,
+    );
     currentRemoteLibraryVersion = Math.max(currentRemoteLibraryVersion, annRes.libraryVersion);
     annotationsPushed += Object.keys(annRes.successful).length;
+    for (let bIdx = 0; bIdx < refBatch.length; bIdx += 1) {
+      const okAnn = annRes.successful[String(bIdx)];
+      if (!okAnn) continue;
+      const ref = refBatch[bIdx];
+      const list = confirmedAnnsByCanonical.get(ref.canonicalKey) ?? [];
+      list.push({
+        key: okAnn.key,
+        version: okAnn.version,
+        parentItem: ref.zoteroKey,
+        data: ref.writeAnn.data,
+      });
+      confirmedAnnsByCanonical.set(ref.canonicalKey, list);
+    }
+  }
+  for (const group of pendingAnnotationPushes) {
+    if (!group.syncRecord) continue;
+    const confirmed = confirmedAnnsByCanonical.get(group.canonicalKey) ?? [];
+    const combinedRemoteAnns: ZoteroSyncAnnotation[] = [
+      ...group.syncRecord.baseRemoteAnns,
+      ...confirmed,
+    ];
+    const remoteHash = computeRemoteFingerprintHash(group.syncRecord.nextRemoteItem, combinedRemoteAnns);
+    const maxAnnVersion = confirmed.reduce((acc, a) => Math.max(acc, a.version), group.syncRecord.zoteroVersion);
+    saveZoteroSyncState({
+      canonical_key: group.canonicalKey,
+      doc_id: group.syncRecord.docId,
+      zotero_key: group.zoteroKey,
+      zotero_version: Math.max(group.syncRecord.zoteroVersion, maxAnnVersion),
+      local_hash: group.syncRecord.localHash,
+      remote_hash: remoteHash,
+      aliases_json: JSON.stringify(group.syncRecord.aliases),
+      last_synced_at: nowIso,
+    });
   }
 
   return {
