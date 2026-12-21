@@ -1,7 +1,7 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type ReactNode } from 'react';
 import {
-  BookOpen, Check, CheckSquare, Edit3, FileSpreadsheet, FileText, Folder, FolderPlus, Link2, Loader2,
-  MessageSquare, Plus, RefreshCw, Search, Send, Sparkles, Square, Tag, Trash2, Upload, X,
+  Bell, BookOpen, Check, CheckSquare, Edit3, FileSpreadsheet, FileText, Folder, FolderPlus, Link2, Loader2,
+  MessageSquare, Network, Plus, RefreshCw, Search, Send, Sparkles, Square, Tag, Trash2, Upload, X,
 } from 'lucide-react';
 import { councilClient, type LibraryCollection, type LibraryDocument, type LibraryDocumentDetail, type LibraryImportResult } from '../council/client';
 import type { PdfBbox } from '../council/types';
@@ -10,6 +10,8 @@ import { CustomSelect } from './CustomSelect';
 
 const PdfPassageViewer = lazy(() => import('./PdfPassageViewer').then((m) => ({ default: m.PdfPassageViewer })));
 const ImportSourcesModal = lazy(() => import('./ImportSourcesModal').then((m) => ({ default: m.ImportSourcesModal })));
+const CitationGraphView = lazy(() => import('./citationGraph/CitationGraphView').then((m) => ({ default: m.CitationGraphView })));
+const ResearchAlertsPanel = lazy(() => import('./citationGraph/ResearchAlertsPanel').then((m) => ({ default: m.ResearchAlertsPanel })));
 
 export interface LibraryPassageFocus {
   docId: string;
@@ -34,7 +36,7 @@ export interface KnowledgeVaultViewProps {
 type CollectionFilter = 'all' | 'linked' | 'unfiled' | string;
 type SortKey = 'recent' | 'title' | 'year' | 'pages';
 type KindFilter = 'all' | 'pdf' | 'office' | 'text';
-type CenterMode = 'documents' | 'qa';
+type CenterMode = 'documents' | 'qa' | 'graph' | 'alerts';
 type CitationWithBbox = VaultCitation & { page?: number; bbox?: PdfBbox | [number, number, number, number]; bboxes?: PdfBbox[] };
 type SelectOpt = { value: string; label: string; icon?: ReactNode };
 
@@ -48,8 +50,11 @@ const KIND_PILLS: ReadonlyArray<{ id: KindFilter; label: string }> = [
 const SORT_OPTIONS: Array<{ value: SortKey; label: string }> = [
   { value: 'recent', label: 'Recent' }, { value: 'title', label: 'Title A–Z' }, { value: 'year', label: 'Year' }, { value: 'pages', label: 'Pages' },
 ];
-const CENTER_TABS: ReadonlyArray<{ id: CenterMode; label: string; spark?: boolean }> = [
-  { id: 'documents', label: 'Documents' }, { id: 'qa', label: 'Library Q&A', spark: true },
+const CENTER_TABS: ReadonlyArray<{ id: CenterMode; label: string; spark?: boolean; graph?: boolean; alerts?: boolean }> = [
+  { id: 'documents', label: 'Documents' },
+  { id: 'qa', label: 'Library Q&A', spark: true },
+  { id: 'graph', label: 'Citation Graph', graph: true },
+  { id: 'alerts', label: 'Alerts', alerts: true },
 ];
 
 const isInternalDocDrag = (e: DragEvent): boolean => Array.from(e.dataTransfer.types).includes(COUNCIL_DOC_DRAG_MIME);
@@ -321,6 +326,20 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
   const [qaInput, setQaInput] = useState('');
   const [qaAsking, setQaAsking] = useState(false);
   const [qaError, setQaError] = useState<string | null>(null);
+  const [unreadAlertCount, setUnreadAlertCount] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    councilClient
+      .listResearchAlerts(councilId ?? undefined)
+      .then((res) => {
+        if (!cancelled) setUnreadAlertCount(res.unreadCount ?? 0);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [councilId]);
 
   // C-29 / A-06: hydrate persisted vault Q&A history (max 25) when switching council session
   useEffect(() => {
@@ -726,7 +745,15 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
               <div className="inline-flex p-0.5 rounded-lg bg-desk border border-hairline">
                 {CENTER_TABS.map((tab) => (
                   <button key={tab.id} type="button" onClick={() => setCenterMode(tab.id)} className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-colors ${centerMode === tab.id ? 'bg-elevated text-ink shadow-xs' : 'text-ink-muted hover:text-ink'}`}>
-                    {tab.spark && <Sparkles className="w-3 h-3" />}{tab.label}
+                    {tab.spark && <Sparkles className="w-3 h-3" />}
+                    {tab.graph && <Network className="w-3 h-3" />}
+                    {tab.alerts && <Bell className="w-3 h-3" />}
+                    <span>{tab.label}</span>
+                    {tab.alerts && unreadAlertCount > 0 && (
+                      <span className="ml-0.5 px-1.5 py-0 rounded-full bg-accent-tint text-accent font-mono tabular-nums text-[10px]">
+                        {unreadAlertCount}
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>
@@ -783,7 +810,22 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
           )}
         </div>
 
-        {centerMode === 'documents' ? (
+        {centerMode === 'graph' ? (
+          <Suspense fallback={<div className="flex-1 flex items-center justify-center gap-2 text-xs font-mono text-ink-muted bg-desk"><Loader2 className="w-4 h-4 animate-spin text-accent" />Loading citation graph…</div>}>
+            <CitationGraphView
+              councilId={councilId}
+              onNotice={onNotice}
+            />
+          </Suspense>
+        ) : centerMode === 'alerts' ? (
+          <Suspense fallback={<div className="flex-1 flex items-center justify-center gap-2 text-xs font-mono text-ink-muted bg-desk"><Loader2 className="w-4 h-4 animate-spin text-accent" />Loading research alerts…</div>}>
+            <ResearchAlertsPanel
+              councilId={councilId}
+              onNotice={onNotice}
+              onUnreadCountChange={setUnreadAlertCount}
+            />
+          </Suspense>
+        ) : centerMode === 'documents' ? (
           <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-3">
             {uploadingDrop && (
               <div className="p-3 rounded-xl bg-elevated border border-hairline flex items-center gap-2 text-[12px] text-ink">

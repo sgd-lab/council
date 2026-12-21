@@ -185,6 +185,7 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
   const [screeningBusy, setScreeningBusy] = useState(false);
   const [dedupBusy, setDedupBusy] = useState(false);
   const [rankingBusy, setRankingBusy] = useState(false);
+  const [snowballBusy, setSnowballBusy] = useState(false);
   const [prismaStage, setPrismaStage] = useState<PrismaStage>('title_abstract');
   const [prisma2020Counts, setPrisma2020Counts] = useState<Prisma2020Counts | null>(null);
   const [deduplication, setDeduplication] = useState<PrismaDeduplicationResult | null>(null);
@@ -475,6 +476,37 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
       }
     },
     [onSessionUpdated, prismaStage, session.id],
+  );
+
+  const handleRunSnowball = useCallback(
+    async (direction: 'backward' | 'forward' | 'both') => {
+      setSnowballBusy(true);
+      setErrorMessage(null);
+      try {
+        const res = await councilClient.snowballCitationGraph(session.id, {
+          direction,
+          limit: 25,
+        });
+        if (res.session) {
+          onSessionUpdated?.(res.session);
+          if (res.session.prismaScreening) {
+            setLocalPrisma(res.session.prismaScreening);
+          }
+        }
+        const refreshed = await getPrisma2020Counts(session.id).catch(() => null);
+        if (refreshed) {
+          setPrisma2020Counts(refreshed.counts);
+          setDeduplication(refreshed.deduplication);
+        }
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Unable to snowball citations into PRISMA queue.',
+        );
+      } finally {
+        setSnowballBusy(false);
+      }
+    },
+    [onSessionUpdated, session.id],
   );
 
   const keyboardRowIds = useMemo(() => {
@@ -1261,6 +1293,7 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
             screeningBusy={screeningBusy}
             dedupBusy={dedupBusy}
             rankingBusy={rankingBusy}
+            snowballBusy={snowballBusy}
             onChangeInclusionCriteria={setInclusionCriteria}
             onChangeExclusionCriteria={setExclusionCriteria}
             onChangeStage={setPrismaStage}
@@ -1269,6 +1302,7 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
             onRunAiScreening={() => void handleRunPrismaScreening()}
             onRunDeduplicate={() => void handleRunDeduplicate()}
             onRunActiveLearningRank={() => void handleRunActiveLearningRank()}
+            onRunSnowball={(dir) => void handleRunSnowball(dir)}
             onStageDecision={({ evidenceId, stage, decision, exclusionReasonCode, reason }) =>
               void handlePrismaOverride(evidenceId, decision, reason, stage, exclusionReasonCode)
             }

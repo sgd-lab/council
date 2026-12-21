@@ -474,9 +474,13 @@ export async function runScoutStage(
     }
 
     if (round === modeProfile.scoutRounds && modeProfile.runCitationGraphExpansion && !signal.aborted) {
+      const maxHopsSetting = Number(
+        (await import('../../chatsDb')).getAppSetting<number>('discovery.citationGraphDefaultMaxHops') ?? 1,
+      );
+      const effectiveMaxHops: 1 | 2 = maxHopsSetting >= 2 ? 2 : 1;
       setStage(
         'researching',
-        `Round ${round}/${modeProfile.scoutRounds} · Expanding 1-hop citation graph (references & cited-by) and verifying DOIs via Crossref...`,
+        `Round ${round}/${modeProfile.scoutRounds} · Expanding ${effectiveMaxHops}-hop citation graph (references & cited-by) and verifying DOIs via Crossref...`,
       );
       const seedInputs = session.evidence
         .filter((ev) => Boolean(ev.openAlexId))
@@ -497,6 +501,7 @@ export async function runScoutStage(
           existingUrls: seenUrls,
           existingDois: seenDois,
           maxExpandedPapers: modeProfile.citationGraphMaxPapers,
+          maxHops: effectiveMaxHops,
           signal,
         }).catch(() => ({ expanded: [], seedsCrawled: 0, backwardCount: 0, forwardCount: 0 })),
         verifyEvidenceDoisViaCrossref(session.evidence, signal, 10).catch(() => ({
@@ -543,7 +548,7 @@ export async function runScoutStage(
             title: paper.title,
             rawSnippet: paper.abstract.slice(0, 900),
             extractedFacts: [
-              `${paper.authors.slice(0, 3).join(', ')}${paper.authors.length > 3 ? ' et al.' : ''}${paper.publicationYear ? ` (${paper.publicationYear})` : ''}${paper.venue ? ` · ${paper.venue}` : ''}${paper.citationCount ? ` · ${paper.citationCount} citations` : ''}${paper.doi ? ` · DOI: ${paper.doi}` : ''} · 1-hop ${paper.citationRelation === 'cited_by' ? 'forward citation' : 'backward reference'} from [${paper.citedFromEvidenceId ?? 'seed'}]`,
+              `${paper.authors.slice(0, 3).join(', ')}${paper.authors.length > 3 ? ' et al.' : ''}${paper.publicationYear ? ` (${paper.publicationYear})` : ''}${paper.venue ? ` · ${paper.venue}` : ''}${paper.citationCount ? ` · ${paper.citationCount} citations` : ''}${paper.doi ? ` · DOI: ${paper.doi}` : ''} · ${paper.citationHop ?? effectiveMaxHops}-hop ${paper.citationRelation === 'cited_by' ? 'forward citation' : 'backward reference'} from [${paper.citedFromEvidenceId ?? 'seed'}]`,
             ],
             retrievedBy: targetBranchId ? scoutByBranchId.get(targetBranchId)?.name || 'coordinator' : 'coordinator',
             retrievedAt: nowIso(),
@@ -556,9 +561,13 @@ export async function runScoutStage(
             openAlexId: paper.openAlexId,
             isOpenAccess: paper.isOpenAccess,
             isRetracted: paper.isRetracted,
-            citationHop: 1,
+            citationHop: paper.citationHop ?? effectiveMaxHops,
             citationRelation: paper.citationRelation,
             citedFromEvidenceId: paper.citedFromEvidenceId,
+            identificationSource:
+              paper.citationRelation === 'cited_by'
+                ? 'citation_snowballing_forward'
+                : 'citation_snowballing_backward',
           };
 
           session.evidence.push(record);
@@ -580,7 +589,7 @@ export async function runScoutStage(
           appendConversation(coordinator, {
             role: 'tool',
             kind: 'search',
-            title: `1-Hop Citation-Graph Crawl (${graphRes.seedsCrawled} seeds → +${metrics.citationGraphExpanded} papers)`,
+            title: `${effectiveMaxHops}-Hop Citation-Graph Crawl (${graphRes.seedsCrawled} seeds → +${metrics.citationGraphExpanded} papers)`,
             model: coordinator.model,
             toolName: 'citation_graph_expand',
             searchProvider: 'openalex',
@@ -592,7 +601,7 @@ export async function runScoutStage(
         postBoardInternal(
           session,
           'coordinator',
-          `1-hop citation-graph crawl added +${metrics.citationGraphExpanded} foundational & follow-up peer-reviewed papers (${graphRes.backwardCount} references, ${graphRes.forwardCount} cited-by; Crossref checked ${doiVerifyRes.checked} DOIs).`,
+          `${effectiveMaxHops}-hop citation-graph crawl added +${metrics.citationGraphExpanded} foundational & follow-up peer-reviewed papers (${graphRes.backwardCount} references, ${graphRes.forwardCount} cited-by; Crossref checked ${doiVerifyRes.checked} DOIs).`,
           'sources',
           { skipWake: true },
         );

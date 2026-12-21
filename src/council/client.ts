@@ -2,6 +2,7 @@ import type {
   ApiKeyProviderId,
   BoardMessage,
   CitationCheck,
+  CitationGraphPayload,
   CopilotAssistRequest,
   CopilotAssistResult,
   CostEstimateResult,
@@ -36,6 +37,9 @@ import type {
   ReliabilitySettings,
   ReportRevisionSnapshot,
   RerunnableStage,
+  ResearchAlertHitRecord,
+  ResearchAlertRecord,
+  ResearchAlertsSnapshotResponse,
   ResearchMode,
   ResearchProviderStatus,
   RoutingPresetId,
@@ -44,6 +48,7 @@ import type {
   RunTimelineResponse,
   SearchQueryResult,
   SessionUsageSummary,
+  SnowballToPrismaResponse,
   StormBlindSpot,
   StormCritiquePatchProposal,
   StormRoundtableData,
@@ -1738,6 +1743,121 @@ export class CouncilClient {
     return this.request(
       `/api/councils/${encodeURIComponent(councilId)}/recall?${params.toString()}`,
     );
+  }
+
+  // ── WS5: Citation Graph, Snowballing & Local Research Alerts ──
+
+  buildCitationGraph(body: {
+    councilId?: string;
+    seedDois?: string[];
+    seedOpenAlexIds?: string[];
+    maxSeeds?: number;
+    maxHops?: 1 | 2;
+    includeRelated?: boolean;
+    includeForward?: boolean;
+    offlineOnly?: boolean;
+  }): Promise<{
+    graph: CitationGraphPayload;
+    builtAt: string;
+    offlineOnly: boolean;
+    airGapEnabled: boolean;
+    seedsProcessed: number;
+    fetchedCount: number;
+  }> {
+    return this.request('/api/citation-graph/build', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      timeoutMs: 60_000,
+    });
+  }
+
+  getCitationGraph(councilId: string): Promise<CitationGraphPayload> {
+    return this.request(`/api/citation-graph/${encodeURIComponent(councilId)}`);
+  }
+
+  snowballCitationGraph(
+    councilId: string,
+    body: {
+      direction: 'backward' | 'forward' | 'both';
+      seedKeys?: string[];
+      paperKeys?: string[];
+      limit?: number;
+      offlineOnly?: boolean;
+    },
+  ): Promise<SnowballToPrismaResponse> {
+    return this.request(`/api/citation-graph/${encodeURIComponent(councilId)}/snowball`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      timeoutMs: 45_000,
+    });
+  }
+
+  listResearchAlerts(councilId?: string): Promise<ResearchAlertsSnapshotResponse> {
+    const qs = councilId ? `?councilId=${encodeURIComponent(councilId)}` : '';
+    return this.request(`/api/research-alerts${qs}`);
+  }
+
+  createResearchAlert(body: {
+    councilId?: string | null;
+    query: string;
+    providerScope?: string[];
+    intervalHours?: number;
+    enabled?: boolean;
+  }): Promise<{ alert: ResearchAlertRecord; airGapEnabled: boolean }> {
+    return this.request('/api/research-alerts', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  updateResearchAlert(
+    id: string,
+    body: {
+      query?: string;
+      providerScope?: string[];
+      intervalHours?: number;
+      enabled?: boolean;
+    },
+  ): Promise<{ alert: ResearchAlertRecord }> {
+    return this.request(`/api/research-alerts/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  }
+
+  deleteResearchAlert(id: string): Promise<{ ok: boolean; id: string }> {
+    return this.request(`/api/research-alerts/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  checkResearchAlert(id: string): Promise<{
+    checked: boolean;
+    blockedByAirGap: boolean;
+    alertId: string;
+    newHits: ResearchAlertHitRecord[];
+    totalSeen: number;
+    checkedAt?: string;
+    error?: string;
+  }> {
+    return this.request(`/api/research-alerts/${encodeURIComponent(id)}/check`, {
+      method: 'POST',
+      timeoutMs: 30_000,
+    });
+  }
+
+  ackResearchAlertHit(
+    hitId: string,
+    body: { seen?: boolean; sendToPrisma?: boolean; councilId?: string },
+  ): Promise<{
+    hit: ResearchAlertHitRecord;
+    importedEvidenceId?: string;
+    skippedDuplicate?: boolean;
+  }> {
+    return this.request(`/api/research-alerts/hits/${encodeURIComponent(hitId)}/ack`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
   }
 }
 

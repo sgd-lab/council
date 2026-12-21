@@ -123,6 +123,8 @@ import { createExportRouter } from './server/routes/exportRoutes';
 import { createSyncRouter } from './server/routes/syncRoutes';
 import { createClipperRouter } from './server/routes/clipperRoutes';
 import { createWordAddinRouter } from './server/routes/wordAddinRoutes';
+import { createCitationGraphRouter } from './server/routes/citationGraphRoutes';
+import { startResearchAlertsScheduler, stopResearchAlertsScheduler } from './server/researchAlerts';
 import { closeLibraryDb, migrateAllLegacyVaultsOnStartup } from './server/libraryDb';
 import { closeRevisionsDb } from './server/revisionsDb';
 import { closeExtractionQueueStore } from './server/extractionQueue';
@@ -211,6 +213,7 @@ async function startServer() {
   syncLlmRatePoliciesFromStore();
   initCouncilEngine();
   migrateAllLegacyVaultsOnStartup();
+  startResearchAlertsScheduler();
 
   if (!isAirGapEnabled()) {
     void syncModelsDevCache(false)
@@ -1389,6 +1392,7 @@ async function startServer() {
   app.use(createExportRouter());
   app.use(createSyncRouter());
   app.use(createWordAddinRouter());
+  app.use(createCitationGraphRouter());
 
   const vaultUpload = createDiskUploadMiddleware({
     maxFileBytes: MAX_VAULT_FILE_BYTES,
@@ -1735,6 +1739,7 @@ async function startServer() {
     const forceTimer = setTimeout(() => process.exit(0), 8000);
     forceTimer.unref?.();
     try {
+      stopResearchAlertsScheduler();
       abortAllActiveRuns();
       const flushedAsync = await flushPendingWorkspaceSaves();
       const flushedSync = flushAllPendingSaves();

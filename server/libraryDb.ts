@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { runMigrations, type SchemaMigration } from './dbMigrations';
 import {
   DEFAULT_PAGE_SIZE,
   EncryptedPageStore,
@@ -635,163 +636,290 @@ function applyPerformancePragmas(db: DatabaseSync, isMemory = false): void {
   }
 }
 
+export const LIBRARY_DB_MIGRATIONS: SchemaMigration[] = [
+  {
+    version: 1,
+    name: 'baseline_library_schema_v1',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS collections (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          color TEXT,
+          parent_id TEXT REFERENCES collections(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS documents (
+          id TEXT PRIMARY KEY,
+          sha256 TEXT NOT NULL,
+          filename TEXT NOT NULL,
+          file_path TEXT,
+          title TEXT NOT NULL,
+          authors_json TEXT NOT NULL DEFAULT '[]',
+          year INTEGER,
+          venue TEXT,
+          doi TEXT,
+          arxiv_id TEXT,
+          pmid TEXT,
+          source_url TEXT,
+          kind TEXT NOT NULL,
+          mime_type TEXT NOT NULL,
+          size_bytes INTEGER NOT NULL DEFAULT 0,
+          page_count INTEGER NOT NULL DEFAULT 0,
+          word_count INTEGER NOT NULL DEFAULT 0,
+          executive_summary TEXT NOT NULL DEFAULT '',
+          key_points_json TEXT NOT NULL DEFAULT '[]',
+          entities_json TEXT NOT NULL DEFAULT '[]',
+          tags_json TEXT NOT NULL DEFAULT '[]',
+          ocr_engine TEXT NOT NULL DEFAULT '',
+          embedding_model TEXT NOT NULL DEFAULT 'bm25-lexical',
+          status TEXT NOT NULL DEFAULT 'ready',
+          error_message TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_documents_sha256 ON documents(sha256);
+        CREATE INDEX IF NOT EXISTS idx_documents_doi ON documents(doi);
+        CREATE INDEX IF NOT EXISTS idx_documents_arxiv ON documents(arxiv_id);
+        CREATE INDEX IF NOT EXISTS idx_documents_pmid ON documents(pmid);
+        CREATE INDEX IF NOT EXISTS idx_documents_created_at ON documents(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS document_pages (
+          doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+          page_number INTEGER NOT NULL,
+          heading TEXT,
+          text TEXT NOT NULL,
+          width REAL,
+          height REAL,
+          word_count INTEGER NOT NULL DEFAULT 0,
+          has_tables INTEGER NOT NULL DEFAULT 0,
+          has_figures INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (doc_id, page_number)
+        );
+
+        CREATE TABLE IF NOT EXISTS document_chunks (
+          id TEXT PRIMARY KEY,
+          doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+          page_number INTEGER NOT NULL,
+          section_heading TEXT NOT NULL DEFAULT '',
+          chunk_index INTEGER NOT NULL DEFAULT 0,
+          text TEXT NOT NULL,
+          token_estimate INTEGER NOT NULL DEFAULT 0,
+          char_start INTEGER NOT NULL DEFAULT 0,
+          char_end INTEGER NOT NULL DEFAULT 0,
+          is_table_chunk INTEGER NOT NULL DEFAULT 0,
+          bbox_json TEXT,
+          embedding_blob BLOB,
+          embedding_dim INTEGER NOT NULL DEFAULT 0,
+          embedding_model TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_chunks_doc_id ON document_chunks(doc_id);
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS document_chunks_fts USING fts5(
+          chunk_id UNINDEXED,
+          doc_id UNINDEXED,
+          doc_title,
+          section_heading,
+          text,
+          tokenize='porter unicode61'
+        );
+
+        CREATE TABLE IF NOT EXISTS document_tables (
+          id TEXT NOT NULL,
+          doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+          title TEXT NOT NULL,
+          page_number INTEGER NOT NULL,
+          headers_json TEXT NOT NULL,
+          rows_json TEXT NOT NULL,
+          PRIMARY KEY (doc_id, id)
+        );
+
+        CREATE TABLE IF NOT EXISTS document_metrics (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+          label TEXT NOT NULL,
+          value TEXT NOT NULL,
+          unit TEXT,
+          page_number INTEGER,
+          context TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_metrics_doc_id ON document_metrics(doc_id);
+
+        CREATE TABLE IF NOT EXISTS document_collections (
+          doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+          collection_id TEXT NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+          added_at TEXT NOT NULL,
+          PRIMARY KEY (doc_id, collection_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS council_documents (
+          council_id TEXT NOT NULL,
+          doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+          linked_at TEXT NOT NULL,
+          PRIMARY KEY (council_id, doc_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_council_docs_council ON council_documents(council_id);
+        CREATE INDEX IF NOT EXISTS idx_council_docs_doc ON council_documents(doc_id);
+
+        CREATE TABLE IF NOT EXISTS vault_queries (
+          id TEXT PRIMARY KEY,
+          council_id TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_vault_queries_council ON vault_queries(council_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS migrated_legacy_vaults (
+          council_id TEXT PRIMARY KEY,
+          migrated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS annotations (
+          id TEXT PRIMARY KEY,
+          doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+          page INTEGER NOT NULL,
+          rects_json TEXT NOT NULL DEFAULT '[]',
+          quote TEXT NOT NULL DEFAULT '',
+          note TEXT NOT NULL DEFAULT '',
+          color TEXT NOT NULL DEFAULT 'yellow',
+          tags_json TEXT NOT NULL DEFAULT '[]',
+          linked_claim_ids_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_annotations_doc_id ON annotations(doc_id);
+      `);
+    },
+    down(db) {
+      // Safety guard: never wipe populated library documents on baseline rollback.
+      const row = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'documents'")
+        .get() as { name?: string } | undefined;
+      if (row?.name) {
+        const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM documents').get() as
+          | { cnt?: number }
+          | undefined;
+        if (Number(countRow?.cnt ?? 0) > 0) {
+          throw new Error(
+            'Refusing to rollback baseline_library_schema_v1 while documents table is non-empty.',
+          );
+        }
+      }
+      db.exec(`
+        DROP TABLE IF EXISTS annotations;
+        DROP TABLE IF EXISTS migrated_legacy_vaults;
+        DROP TABLE IF EXISTS vault_queries;
+        DROP TABLE IF EXISTS council_documents;
+        DROP TABLE IF EXISTS document_collections;
+        DROP TABLE IF EXISTS document_metrics;
+        DROP TABLE IF EXISTS document_tables;
+        DROP TABLE IF EXISTS document_chunks_fts;
+        DROP TABLE IF EXISTS document_chunks;
+        DROP TABLE IF EXISTS document_pages;
+        DROP TABLE IF EXISTS documents;
+        DROP TABLE IF EXISTS collections;
+      `);
+    },
+  },
+  {
+    version: 2,
+    name: 'citation_graph_and_alerts_v2',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS citation_graph_nodes (
+          paper_key TEXT PRIMARY KEY,
+          doi TEXT,
+          openalex_id TEXT,
+          title TEXT NOT NULL,
+          authors_json TEXT NOT NULL DEFAULT '[]',
+          year INTEGER,
+          venue TEXT,
+          citation_count INTEGER NOT NULL DEFAULT 0,
+          influential_score REAL NOT NULL DEFAULT 0,
+          is_seminal INTEGER NOT NULL DEFAULT 0,
+          cluster_id INTEGER,
+          in_library_doc_id TEXT,
+          metadata_json TEXT NOT NULL DEFAULT '{}',
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_citation_nodes_doi ON citation_graph_nodes(doi);
+        CREATE INDEX IF NOT EXISTS idx_citation_nodes_openalex ON citation_graph_nodes(openalex_id);
+        CREATE INDEX IF NOT EXISTS idx_citation_nodes_cluster ON citation_graph_nodes(cluster_id);
+
+        CREATE TABLE IF NOT EXISTS citation_graph_edges (
+          source_key TEXT NOT NULL,
+          target_key TEXT NOT NULL,
+          relation TEXT NOT NULL CHECK(relation IN ('cites','cited_by','related','co_cited')),
+          weight REAL NOT NULL DEFAULT 1.0,
+          provider TEXT NOT NULL DEFAULT 'openalex',
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (source_key, target_key, relation)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_citation_edges_source ON citation_graph_edges(source_key);
+        CREATE INDEX IF NOT EXISTS idx_citation_edges_target ON citation_graph_edges(target_key);
+        CREATE INDEX IF NOT EXISTS idx_citation_edges_relation ON citation_graph_edges(relation);
+
+        CREATE TABLE IF NOT EXISTS research_alerts (
+          id TEXT PRIMARY KEY,
+          council_id TEXT,
+          query TEXT NOT NULL,
+          provider_scope TEXT NOT NULL DEFAULT 'openalex,crossref',
+          interval_hours REAL NOT NULL DEFAULT 24,
+          enabled INTEGER NOT NULL DEFAULT 0,
+          last_checked_at TEXT,
+          last_seen_keys_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_research_alerts_council ON research_alerts(council_id);
+
+        CREATE TABLE IF NOT EXISTS research_alert_hits (
+          id TEXT PRIMARY KEY,
+          alert_id TEXT NOT NULL REFERENCES research_alerts(id) ON DELETE CASCADE,
+          paper_key TEXT NOT NULL,
+          doi TEXT,
+          title TEXT NOT NULL,
+          year INTEGER,
+          venue TEXT,
+          url TEXT,
+          summary TEXT NOT NULL DEFAULT '',
+          seen INTEGER NOT NULL DEFAULT 0,
+          imported_to_prisma INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          UNIQUE(alert_id, paper_key)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_alert_hits_alert ON research_alert_hits(alert_id, seen, created_at DESC);
+      `);
+    },
+    down(db) {
+      db.exec(`
+        DROP TABLE IF EXISTS research_alert_hits;
+        DROP TABLE IF EXISTS research_alerts;
+        DROP TABLE IF EXISTS citation_graph_edges;
+        DROP TABLE IF EXISTS citation_graph_nodes;
+      `);
+    },
+  },
+];
+
+export function runLibraryTransaction<T>(fn: (db: DatabaseSync) => T): T {
+  const db = getLibraryDb();
+  return runInTransaction(db, () => fn(db));
+}
+
 function initSchema(db: DatabaseSync, isMemory = false): void {
   applyPerformancePragmas(db, isMemory);
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS collections (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      color TEXT,
-      parent_id TEXT REFERENCES collections(id) ON DELETE SET NULL,
-      created_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS documents (
-      id TEXT PRIMARY KEY,
-      sha256 TEXT NOT NULL,
-      filename TEXT NOT NULL,
-      file_path TEXT,
-      title TEXT NOT NULL,
-      authors_json TEXT NOT NULL DEFAULT '[]',
-      year INTEGER,
-      venue TEXT,
-      doi TEXT,
-      arxiv_id TEXT,
-      pmid TEXT,
-      source_url TEXT,
-      kind TEXT NOT NULL,
-      mime_type TEXT NOT NULL,
-      size_bytes INTEGER NOT NULL DEFAULT 0,
-      page_count INTEGER NOT NULL DEFAULT 0,
-      word_count INTEGER NOT NULL DEFAULT 0,
-      executive_summary TEXT NOT NULL DEFAULT '',
-      key_points_json TEXT NOT NULL DEFAULT '[]',
-      entities_json TEXT NOT NULL DEFAULT '[]',
-      tags_json TEXT NOT NULL DEFAULT '[]',
-      ocr_engine TEXT NOT NULL DEFAULT '',
-      embedding_model TEXT NOT NULL DEFAULT 'bm25-lexical',
-      status TEXT NOT NULL DEFAULT 'ready',
-      error_message TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_documents_sha256 ON documents(sha256);
-    CREATE INDEX IF NOT EXISTS idx_documents_doi ON documents(doi);
-    CREATE INDEX IF NOT EXISTS idx_documents_arxiv ON documents(arxiv_id);
-    CREATE INDEX IF NOT EXISTS idx_documents_pmid ON documents(pmid);
-    CREATE INDEX IF NOT EXISTS idx_documents_created_at ON documents(created_at DESC);
-
-    CREATE TABLE IF NOT EXISTS document_pages (
-      doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-      page_number INTEGER NOT NULL,
-      heading TEXT,
-      text TEXT NOT NULL,
-      width REAL,
-      height REAL,
-      word_count INTEGER NOT NULL DEFAULT 0,
-      has_tables INTEGER NOT NULL DEFAULT 0,
-      has_figures INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (doc_id, page_number)
-    );
-
-    CREATE TABLE IF NOT EXISTS document_chunks (
-      id TEXT PRIMARY KEY,
-      doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-      page_number INTEGER NOT NULL,
-      section_heading TEXT NOT NULL DEFAULT '',
-      chunk_index INTEGER NOT NULL DEFAULT 0,
-      text TEXT NOT NULL,
-      token_estimate INTEGER NOT NULL DEFAULT 0,
-      char_start INTEGER NOT NULL DEFAULT 0,
-      char_end INTEGER NOT NULL DEFAULT 0,
-      is_table_chunk INTEGER NOT NULL DEFAULT 0,
-      bbox_json TEXT,
-      embedding_blob BLOB,
-      embedding_dim INTEGER NOT NULL DEFAULT 0,
-      embedding_model TEXT
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_chunks_doc_id ON document_chunks(doc_id);
-
-    CREATE VIRTUAL TABLE IF NOT EXISTS document_chunks_fts USING fts5(
-      chunk_id UNINDEXED,
-      doc_id UNINDEXED,
-      doc_title,
-      section_heading,
-      text,
-      tokenize='porter unicode61'
-    );
-
-    CREATE TABLE IF NOT EXISTS document_tables (
-      id TEXT NOT NULL,
-      doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-      title TEXT NOT NULL,
-      page_number INTEGER NOT NULL,
-      headers_json TEXT NOT NULL,
-      rows_json TEXT NOT NULL,
-      PRIMARY KEY (doc_id, id)
-    );
-
-    CREATE TABLE IF NOT EXISTS document_metrics (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-      label TEXT NOT NULL,
-      value TEXT NOT NULL,
-      unit TEXT,
-      page_number INTEGER,
-      context TEXT
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_metrics_doc_id ON document_metrics(doc_id);
-
-    CREATE TABLE IF NOT EXISTS document_collections (
-      doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-      collection_id TEXT NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
-      added_at TEXT NOT NULL,
-      PRIMARY KEY (doc_id, collection_id)
-    );
-
-    CREATE TABLE IF NOT EXISTS council_documents (
-      council_id TEXT NOT NULL,
-      doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-      linked_at TEXT NOT NULL,
-      PRIMARY KEY (council_id, doc_id)
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_council_docs_council ON council_documents(council_id);
-    CREATE INDEX IF NOT EXISTS idx_council_docs_doc ON council_documents(doc_id);
-
-    CREATE TABLE IF NOT EXISTS vault_queries (
-      id TEXT PRIMARY KEY,
-      council_id TEXT NOT NULL,
-      payload_json TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_vault_queries_council ON vault_queries(council_id, created_at DESC);
-
-    CREATE TABLE IF NOT EXISTS migrated_legacy_vaults (
-      council_id TEXT PRIMARY KEY,
-      migrated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS annotations (
-      id TEXT PRIMARY KEY,
-      doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-      page INTEGER NOT NULL,
-      rects_json TEXT NOT NULL DEFAULT '[]',
-      quote TEXT NOT NULL DEFAULT '',
-      note TEXT NOT NULL DEFAULT '',
-      color TEXT NOT NULL DEFAULT 'yellow',
-      tags_json TEXT NOT NULL DEFAULT '[]',
-      linked_claim_ids_json TEXT NOT NULL DEFAULT '[]',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_annotations_doc_id ON annotations(doc_id);
-  `);
+  runMigrations(db, LIBRARY_DB_MIGRATIONS);
 }
 
 export function getLibraryDb(): DatabaseSync {

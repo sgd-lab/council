@@ -505,8 +505,15 @@ export interface EvidenceRecord {
   isOpenAccess?: boolean;
   isRetracted?: boolean;
   citationHop?: number;
-  citationRelation?: 'seed' | 'reference' | 'cited_by';
+  citationRelation?: 'seed' | 'reference' | 'cited_by' | 'related' | 'co_cited';
   citedFromEvidenceId?: string;
+  identificationSource?:
+    | 'search'
+    | 'library'
+    | 'citation_snowballing_backward'
+    | 'citation_snowballing_forward'
+    | 'research_alert'
+    | string;
   epistemicTier?: EpistemicTier;
   epistemicTierLabel?: EpistemicTierLabel;
   epistemicTierReason?: string;
@@ -1356,6 +1363,151 @@ export interface PrismaScreeningState {
   records: PrismaScreeningRecord[];
   counts?: PrismaCounts;
   updatedAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// WS5: Citation Graph, Co-Citation Clusters, Snowballing & Research Alerts
+// ---------------------------------------------------------------------------
+
+export type CitationGraphEdgeRelation = 'cites' | 'cited_by' | 'related' | 'co_cited';
+
+export interface CitationGraphNode {
+  paperKey: string;
+  doi?: string | null;
+  openAlexId?: string | null;
+  title: string;
+  authors: string[];
+  year?: number | null;
+  venue?: string | null;
+  citationCount: number;
+  influentialScore: number;
+  isSeminal: boolean;
+  clusterId?: number | null;
+  inLibraryDocId?: string | null;
+  inEvidenceIds?: string[];
+  isSeed?: boolean;
+  url?: string | null;
+  abstract?: string | null;
+  inDegree?: number;
+  outDegree?: number;
+  coCitationWeight?: number;
+  updatedAt: string;
+}
+
+export interface CitationGraphEdge {
+  sourceKey: string;
+  targetKey: string;
+  relation: CitationGraphEdgeRelation;
+  weight: number;
+  provider: string;
+  createdAt: string;
+}
+
+export interface CitationGraphCluster {
+  clusterId: number;
+  label: string;
+  nodeCount: number;
+  seminalCount: number;
+  topPaperKeys: string[];
+}
+
+export interface MissingKeyPaper {
+  paperKey: string;
+  doi?: string | null;
+  openAlexId?: string | null;
+  title: string;
+  authors: string[];
+  year?: number | null;
+  venue?: string | null;
+  url?: string | null;
+  citationCount: number;
+  influentialScore: number;
+  isSeminal: boolean;
+  citedBySeedCount: number;
+  coCitationCount: number;
+  rationale: string;
+}
+
+export interface CitationGraphPayload {
+  councilId?: string | null;
+  nodes: CitationGraphNode[];
+  edges: CitationGraphEdge[];
+  clusters: CitationGraphCluster[];
+  seminalPapers: CitationGraphNode[];
+  missingKeyPapers: MissingKeyPaper[];
+  stats: {
+    nodeCount: number;
+    edgeCount: number;
+    clusterCount: number;
+    seminalCount: number;
+    missingCount: number;
+    inLibraryCount: number;
+    inEvidenceCount: number;
+    edgeCountsByRelation: Record<CitationGraphEdgeRelation, number>;
+  };
+  airGapEnabled: boolean;
+}
+
+export interface SnowballCandidateResult {
+  paperKey: string;
+  evidenceId: string;
+  title: string;
+  doi?: string | null;
+  year?: number | null;
+  direction: 'backward' | 'forward';
+  identificationSource: 'citation_snowballing_backward' | 'citation_snowballing_forward';
+}
+
+export interface SnowballToPrismaResponse {
+  addedCount: number;
+  skippedDuplicates: number;
+  backwardAdded: number;
+  forwardAdded: number;
+  candidates: SnowballCandidateResult[];
+  prismaCounts?: {
+    identified: number;
+    duplicatesRemoved: number;
+    recordsScreened: number;
+    unscreenedCount: number;
+    studiesIncluded: number;
+  };
+  session?: CouncilSession;
+}
+
+export interface ResearchAlertRecord {
+  id: string;
+  councilId?: string | null;
+  query: string;
+  providerScope: string[];
+  intervalHours: number;
+  enabled: boolean;
+  lastCheckedAt?: string | null;
+  unreadCount: number;
+  totalHits: number;
+  createdAt: string;
+}
+
+export interface ResearchAlertHitRecord {
+  id: string;
+  alertId: string;
+  paperKey: string;
+  doi?: string | null;
+  title: string;
+  year?: number | null;
+  venue?: string | null;
+  url?: string | null;
+  summary: string;
+  seen: boolean;
+  importedToPrisma: boolean;
+  createdAt: string;
+}
+
+export interface ResearchAlertsSnapshotResponse {
+  featureEnabled: boolean;
+  airGapEnabled: boolean;
+  unreadCount: number;
+  alerts: ResearchAlertRecord[];
+  hits: ResearchAlertHitRecord[];
 }
 
 export interface ReportRevisionSnapshot {

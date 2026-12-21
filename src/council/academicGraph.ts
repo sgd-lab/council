@@ -26,8 +26,10 @@ export interface AcademicPaperResult {
   isOpenAccess?: boolean;
   isRetracted?: boolean;
   referencedWorkIds?: string[];
+  relatedWorkIds?: string[];
+  referencedDois?: string[];
   citationHop?: number;
-  citationRelation?: 'seed' | 'reference' | 'cited_by';
+  citationRelation?: 'seed' | 'reference' | 'cited_by' | 'related';
   citedFromEvidenceId?: string;
 }
 

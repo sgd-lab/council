@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   CopyCheck,
+  GitBranch,
   HelpCircle,
   Loader2,
   Pencil,
@@ -59,6 +60,7 @@ interface Prisma2020PanelProps {
   screeningBusy: boolean;
   dedupBusy: boolean;
   rankingBusy: boolean;
+  snowballBusy?: boolean;
   onChangeInclusionCriteria: (value: string) => void;
   onChangeExclusionCriteria: (value: string) => void;
   onChangeStage: (stage: PrismaStage) => void;
@@ -67,6 +69,7 @@ interface Prisma2020PanelProps {
   onRunAiScreening: () => void;
   onRunDeduplicate: () => void;
   onRunActiveLearningRank: () => void;
+  onRunSnowball?: (direction: 'backward' | 'forward' | 'both') => void;
   onStageDecision: (params: {
     evidenceId: string;
     stage: PrismaStage;
@@ -194,6 +197,7 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
   screeningBusy,
   dedupBusy,
   rankingBusy,
+  snowballBusy = false,
   onChangeInclusionCriteria,
   onChangeExclusionCriteria,
   onChangeStage,
@@ -202,6 +206,7 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
   onRunAiScreening,
   onRunDeduplicate,
   onRunActiveLearningRank,
+  onRunSnowball,
   onStageDecision,
   onInspectEvidence,
 }: Prisma2020PanelProps) {
@@ -251,6 +256,16 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
     () => deduplication?.pairs ?? deduplication?.auditLog ?? [],
     [deduplication],
   );
+
+  const snowballStats = useMemo(() => {
+    let backward = 0;
+    let forward = 0;
+    for (const ev of evidence) {
+      if (ev.identificationSource === 'citation_snowballing_backward') backward += 1;
+      else if (ev.identificationSource === 'citation_snowballing_forward') forward += 1;
+    }
+    return { backward, forward, total: backward + forward };
+  }, [evidence]);
 
   const exclusionReasonEntries = useMemo(() => {
     if (!prisma2020Counts?.fullTextExclusionReasons) return [];
@@ -549,10 +564,34 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
             <span className="px-2 py-1 rounded-lg bg-warn-tint border border-warn-border text-signal-warn">
               Maybe: {prisma2020Counts?.maybeCount ?? prismaCounts.maybe}
             </span>
+            {snowballStats.total > 0 && (
+              <span
+                title={`${snowballStats.backward} backward references · ${snowballStats.forward} forward citations`}
+                className="px-2 py-1 rounded-lg bg-accent-tint border border-accent/30 text-accent"
+              >
+                Snowballed: {snowballStats.total} ({snowballStats.backward}B/{snowballStats.forward}F)
+              </span>
+            )}
           </div>
         </div>
 
         <div className="flex items-center gap-2">
+          {onRunSnowball && (
+            <button
+              type="button"
+              disabled={snowballBusy || evidence.length === 0}
+              onClick={() => onRunSnowball('both')}
+              data-testid="prisma-snowball-btn"
+              className="btn-subtle inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg disabled:opacity-50"
+            >
+              {snowballBusy ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <GitBranch className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              Snowball citations
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowPrismaDiagram((v) => !v)}

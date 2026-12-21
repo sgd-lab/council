@@ -61,6 +61,7 @@ export interface PrismaReviewerVote {
 
 export interface PrismaStageDecisionRecord {
   evidenceId: string;
+  identificationSource?: string;
   titleAbstract: {
     decision: PrismaDecision;
     reason?: string;

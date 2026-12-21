@@ -177,6 +177,7 @@ interface OpenAlexWork {
   is_retracted?: boolean;
   abstract_inverted_index?: Record<string, number[]> | null;
   referenced_works?: string[];
+  related_works?: string[];
   open_access?: {
     is_oa?: boolean;
     oa_url?: string | null;
@@ -197,7 +198,7 @@ interface OpenAlexWork {
 
 function mapOpenAlexWorkToPaper(
   work: OpenAlexWork,
-  relation: 'seed' | 'reference' | 'cited_by' = 'seed',
+  relation: 'seed' | 'reference' | 'cited_by' | 'related' = 'seed',
   citationHop = 0,
   citedFromEvidenceId?: string,
 ): AcademicPaperResult | null {
@@ -226,6 +227,11 @@ function mapOpenAlexWorkToPaper(
   const referencedWorkIds = (work.referenced_works ?? [])
     .map((rw) => normalizeOpenAlexId(rw))
     .filter((id): id is string => Boolean(id))
+    .slice(0, 16);
+
+  const relatedWorkIds = (work.related_works ?? [])
+    .map((rw) => normalizeOpenAlexId(rw))
+    .filter((id): id is string => Boolean(id))
     .slice(0, 12);
 
   return {
@@ -243,6 +249,7 @@ function mapOpenAlexWorkToPaper(
     isOpenAccess: Boolean(work.open_access?.is_oa),
     isRetracted: Boolean(work.is_retracted),
     referencedWorkIds,
+    relatedWorkIds,
     citationHop,
     citationRelation: relation,
     citedFromEvidenceId,
@@ -270,7 +277,7 @@ export async function searchOpenAlex(
         'per-page': String(limit),
         filter: 'is_retracted:false',
         select:
-          'id,doi,display_name,publication_year,publication_date,cited_by_count,is_retracted,abstract_inverted_index,referenced_works,open_access,primary_location,authorships',
+          'id,doi,display_name,publication_year,publication_date,cited_by_count,is_retracted,abstract_inverted_index,referenced_works,related_works,open_access,primary_location,authorships',
       });
       const data = await fetchJsonWithTimeout<{ results?: OpenAlexWork[] }>(
         `https://api.openalex.org/works?${params.toString()}`,
@@ -465,7 +472,7 @@ export async function searchCrossref(
       const params = new URLSearchParams({
         query: cleanQuery,
         rows: String(limit),
-        select: 'DOI,title,author,container-title,published,is-referenced-by-count,abstract,URL,update-to',
+        select: 'DOI,title,author,container-title,published,is-referenced-by-count,abstract,URL,update-to,reference',
       });
       const data = await fetchJsonWithTimeout<{
         message?: {
@@ -479,6 +486,7 @@ export async function searchCrossref(
             abstract?: string;
             URL?: string;
             'update-to'?: Array<{ type?: string; label?: string }>;
+            reference?: Array<{ DOI?: string; 'article-title'?: string; year?: string }>;
           }>;
         };
       }>(`https://api.crossref.org/works?${params.toString()}`, 9_000, signal, undefined, fetchImpl);
@@ -508,6 +516,14 @@ export async function searchCrossref(
           ? item.abstract.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1500)
           : `${title}${venue ? ` — ${venue}` : ''}${publicationYear ? ` (${publicationYear})` : ''}. Verified DOI: ${doi} (${item['is-referenced-by-count'] ?? 0} citations).`;
 
+        const referencedDois = Array.from(
+          new Set(
+            (item.reference ?? [])
+              .map((ref) => normalizeDoi(ref.DOI))
+              .filter((d): d is string => Boolean(d)),
+          ),
+        ).slice(0, 40);
+
         results.push({
           provider: 'crossref',
           title,
@@ -521,6 +537,7 @@ export async function searchCrossref(
           citationCount: item['is-referenced-by-count'] ?? 0,
           isOpenAccess: false,
           isRetracted,
+          referencedDois: referencedDois.length > 0 ? referencedDois : undefined,
           citationHop: 0,
           citationRelation: 'seed',
         });
@@ -946,7 +963,7 @@ export async function expandAcademicCitationGraph(params: {
 
   const seedOpenAlexIds = new Set(openAlexSeeds.map((s) => s.openAlexId!));
   const selectFields =
-    'id,doi,display_name,publication_year,publication_date,cited_by_count,is_retracted,abstract_inverted_index,referenced_works,open_access,primary_location,authorships';
+    'id,doi,display_name,publication_year,publication_date,cited_by_count,is_retracted,abstract_inverted_index,referenced_works,related_works,open_access,primary_location,authorships';
 
   const fetchOpenAlexBatchByIds = async (
     idToOrigin: Map<string, string>,
@@ -1135,10 +1152,15 @@ export async function expandAcademicCitationGraph(params: {
 export interface CrossrefDoiLookupResult {
   found: boolean;
   doi: string;
+  title?: string;
+  authors?: string[];
   citationCount?: number;
   venue?: string;
   publicationYear?: number;
+  abstract?: string;
+  url?: string;
   isRetracted?: boolean;
+  referencedDois?: string[];
 }
 
 /**
@@ -1168,10 +1190,15 @@ export async function lookupCrossrefDoiMetadata(
     async (upstreamSignal) => {
       const resp = await fetchJsonWithStatus<{
         message?: {
+          title?: string[];
+          author?: Array<{ given?: string; family?: string; name?: string }>;
+          abstract?: string;
+          URL?: string;
           'is-referenced-by-count'?: number;
           'container-title'?: string[];
           published?: { 'date-parts'?: number[][] };
           'update-to'?: Array<{ type?: string; label?: string }>;
+          reference?: Array<{ DOI?: string; 'article-title'?: string; year?: string }>;
         };
       }>(
         `https://api.crossref.org/works/${encodeURIComponent(cleanDoi)}`,
@@ -1196,10 +1223,29 @@ export async function lookupCrossrefDoiMetadata(
       const retracted = (msg['update-to'] ?? []).some((u) =>
         /retract/i.test(`${u.type ?? ''} ${u.label ?? ''}`),
       );
+      const referencedDois = Array.from(
+        new Set(
+          (msg.reference ?? [])
+            .map((ref) => normalizeDoi(ref.DOI))
+            .filter((d): d is string => Boolean(d)),
+        ),
+      ).slice(0, 40);
+      const authors = (msg.author ?? [])
+        .map((a) => (a.name ? a.name : `${a.given ?? ''} ${a.family ?? ''}`).trim())
+        .filter(Boolean)
+        .slice(0, 10);
+      const title = (msg.title?.[0] ?? '').replace(/<[^>]+>/g, '').trim() || undefined;
+      const abstract = msg.abstract
+        ? msg.abstract.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1500)
+        : undefined;
 
       return {
         found: true,
         doi: cleanDoi,
+        ...(title ? { title } : {}),
+        ...(authors.length > 0 ? { authors } : {}),
+        ...(abstract ? { abstract } : {}),
+        ...(msg.URL ? { url: msg.URL } : {}),
         ...(typeof msg['is-referenced-by-count'] === 'number'
           ? { citationCount: msg['is-referenced-by-count'] }
           : {}),
@@ -1207,6 +1253,7 @@ export async function lookupCrossrefDoiMetadata(
         ...(msg.published?.['date-parts']?.[0]?.[0]
           ? { publicationYear: msg.published['date-parts'][0][0] }
           : {}),
+        ...(referencedDois.length > 0 ? { referencedDois } : {}),
         isRetracted: retracted,
       } satisfies CrossrefDoiLookupResult;
     },
@@ -1681,6 +1728,105 @@ export async function resolveSemanticScholarPaper(
     landingUrl: val.landingUrl,
     metadata: val.metadata,
   };
+}
+
+export const OPENALEX_GRAPH_SELECT_FIELDS =
+  'id,doi,display_name,publication_year,publication_date,cited_by_count,is_retracted,abstract_inverted_index,referenced_works,related_works,open_access,primary_location,authorships';
+
+export async function fetchOpenAlexWorkByIdentifier(
+  identifier: string,
+  options?: {
+    signal?: AbortSignal;
+    fetchImpl?: typeof fetch;
+    bypassCache?: boolean;
+  },
+): Promise<AcademicPaperResult | null> {
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const cleanDoi = normalizeDoi(identifier);
+  const cleanOa = normalizeOpenAlexId(identifier);
+  const pathSegment = cleanDoi
+    ? `https://doi.org/${encodeURIComponent(cleanDoi)}`
+    : cleanOa
+      ? cleanOa
+      : '';
+  if (!pathSegment) return null;
+  const url = `https://api.openalex.org/works/${pathSegment}?select=${OPENALEX_GRAPH_SELECT_FIELDS}`;
+  const data = await fetchJsonWithTimeout<OpenAlexWork>(
+    url,
+    9_000,
+    options?.signal,
+    undefined,
+    fetchImpl,
+  );
+  if (!data) return null;
+  return mapOpenAlexWorkToPaper(data, 'seed', 0);
+}
+
+export async function fetchOpenAlexWorksByIds(
+  openAlexIds: string[],
+  options?: {
+    relation?: 'seed' | 'reference' | 'cited_by' | 'related';
+    hop?: number;
+    signal?: AbortSignal;
+    fetchImpl?: typeof fetch;
+  },
+): Promise<AcademicPaperResult[]> {
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const relation = options?.relation ?? 'reference';
+  const hop = options?.hop ?? 1;
+  const uniqueIds = Array.from(
+    new Set(openAlexIds.map((id) => normalizeOpenAlexId(id)).filter((id): id is string => Boolean(id))),
+  );
+  if (uniqueIds.length === 0 || options?.signal?.aborted) return [];
+  const batchSize = 50;
+  const results: AcademicPaperResult[] = [];
+  for (let i = 0; i < uniqueIds.length; i += batchSize) {
+    if (options?.signal?.aborted) break;
+    const batch = uniqueIds.slice(i, i + batchSize);
+    const idFilter = batch.join('|');
+    const url = `https://api.openalex.org/works?filter=openalex:${encodeURIComponent(idFilter)},is_retracted:false&per-page=${batch.length}&sort=cited_by_count:desc&select=${OPENALEX_GRAPH_SELECT_FIELDS}`;
+    const data = await fetchJsonWithTimeout<{ results?: OpenAlexWork[] }>(
+      url,
+      9_500,
+      options?.signal,
+      undefined,
+      fetchImpl,
+    );
+    if (!data?.results) continue;
+    for (const w of data.results) {
+      const mapped = mapOpenAlexWorkToPaper(w, relation, hop);
+      if (mapped) results.push(mapped);
+    }
+  }
+  return results;
+}
+
+export async function fetchOpenAlexCitingWorks(
+  openAlexId: string,
+  options?: {
+    limit?: number;
+    hop?: number;
+    signal?: AbortSignal;
+    fetchImpl?: typeof fetch;
+  },
+): Promise<AcademicPaperResult[]> {
+  const cleanId = normalizeOpenAlexId(openAlexId);
+  if (!cleanId || options?.signal?.aborted) return [];
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const limit = Math.min(50, Math.max(1, Math.floor(options?.limit ?? 15)));
+  const hop = options?.hop ?? 1;
+  const url = `https://api.openalex.org/works?filter=cites:${encodeURIComponent(cleanId)},is_retracted:false&per-page=${limit}&sort=publication_year:desc,cited_by_count:desc&select=${OPENALEX_GRAPH_SELECT_FIELDS}`;
+  const data = await fetchJsonWithTimeout<{ results?: OpenAlexWork[] }>(
+    url,
+    9_000,
+    options?.signal,
+    undefined,
+    fetchImpl,
+  );
+  if (!data?.results) return [];
+  return data.results
+    .map((w) => mapOpenAlexWorkToPaper(w, 'cited_by', hop))
+    .filter((p): p is AcademicPaperResult => Boolean(p));
 }
 
 export async function resolveOpenAccessFullText(
