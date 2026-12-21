@@ -185,12 +185,15 @@ export async function computeElkGraphLayout(spec: ReactFlowVisualSpec): Promise<
   };
 
   try {
+    let timeoutId: number | undefined;
     const laidOut = await Promise.race([
       elk.layout(graph),
-      new Promise<never>((_, reject) =>
-        window.setTimeout(() => reject(new Error('ELK layout worker timed out')), 4500),
-      ),
-    ]);
+      new Promise<never>((_, reject) => {
+        timeoutId = window.setTimeout(() => reject(new Error('ELK layout worker timed out')), 4500);
+      }),
+    ]).finally(() => {
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+    });
 
     const positions: Record<string, PositionedReactFlowNode> = {};
     for (const child of laidOut.children ?? []) {

@@ -380,7 +380,7 @@ export function StudioOutlineSidebar({
     <AnimatePresence>
       {visible && flatNodes.length > 0 && (
         isOverlayMode ? (
-          <div className="print-hide fixed inset-0 z-40 flex">
+          <div key="toc-overlay-drawer" className="print-hide fixed inset-0 z-40 flex">
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}

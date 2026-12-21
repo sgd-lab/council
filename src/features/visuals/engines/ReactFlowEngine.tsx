@@ -337,7 +337,7 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
   const handleExportSvg = useCallback(() => {
     const svgStr = buildExportSvgString(spec, positions);
     if (!svgStr) return;
-    const slug = spec.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 42);
+    const slug = sanitizeDownloadSlug(spec.title, 'diagram');
     triggerDownload(new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' }), `${slug}.svg`);
   }, [spec, positions]);
 
@@ -357,7 +357,7 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
         ctx.drawImage(img, 0, 0);
         canvas.toBlob((pngBlob) => {
           if (pngBlob) {
-            const slug = spec.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 42);
+            const slug = sanitizeDownloadSlug(spec.title, 'diagram');
             triggerDownload(pngBlob, `${slug}.png`);
           }
         }, 'image/png');
