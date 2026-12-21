@@ -344,8 +344,9 @@ export const ReportStudioView = memo(function ReportStudioView({
         3200,
       );
     } catch (err) {
-      setEpistemicToast(
+      showToast(
         err instanceof Error ? err.message : 'Unable to update Scholarly Mode setting.',
+        4500,
       );
     } finally {
       setScholarlyToggleBusy(false);
@@ -367,7 +368,7 @@ export const ReportStudioView = memo(function ReportStudioView({
       if (onRunCitationAudit) {
         await onRunCitationAudit();
       } else {
-        setEpistemicToast(err instanceof Error ? err.message : 'Full NLI audit failed.');
+        showToast(err instanceof Error ? err.message : 'Full NLI audit failed.', 4500);
       }
     } finally {
       setNliAuditBusy(false);
