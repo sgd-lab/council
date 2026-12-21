@@ -393,7 +393,7 @@ describe('WS5: Citation Graph, Clustering, Snowballing & Research Alerts', () =>
       ).run('doc-legacy-1', 'abc123', 'paper.pdf', 'Legacy Solid Electrolyte Paper', 'pdf', 'application/pdf', now, now);
 
       // Apply v1 baseline + v2 citation_graph_and_alerts_v2
-      const res = runMigrations(db, LIBRARY_DB_MIGRATIONS);
+      const res = runMigrations(db, LIBRARY_DB_MIGRATIONS, 2);
       assert.equal(res.fromVersion, 0);
       assert.equal(res.toVersion, 2);
       assert.deepEqual(res.applied, [1, 2]);

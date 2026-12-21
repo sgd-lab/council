@@ -10,6 +10,7 @@ import {
 } from './dbMigrations';
 import { CHATS_DB_MIGRATIONS } from './chatsDb';
 import { DISCOVERY_AUDIT_DB_MIGRATIONS } from './discoveryAuditLog';
+import { LIBRARY_DB_MIGRATIONS } from './libraryDb';
 import { REVISIONS_DB_MIGRATIONS } from './revisionsDb';
 
 function tableExists(db: DatabaseSync, tableName: string): boolean {
@@ -620,6 +621,90 @@ describe('dbMigrations runner', () => {
       runMigrations(db, REVISIONS_DB_MIGRATIONS);
       assert.equal(getSchemaUserVersion(db), 1);
       assert.equal(tableExists(db, 'report_revisions'), true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('round-trips LIBRARY_DB_MIGRATIONS v2 -> v3 -> v2 preserving documents and chunks', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec('PRAGMA foreign_keys = ON;');
+    const colNames = (table: string) =>
+      new Set(
+        (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map(
+          (c) => c.name,
+        ),
+      );
+    const indexExists = (name: string) => {
+      const row = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?")
+        .get(name) as { name?: string } | undefined;
+      return Boolean(row?.name);
+    };
+
+    try {
+      const up2 = runMigrations(db, LIBRARY_DB_MIGRATIONS, 2);
+      assert.equal(up2.toVersion, 2);
+      assert.equal(getSchemaUserVersion(db), 2);
+      assert.equal(colNames('document_chunks').has('embedding_i8_blob'), false);
+      assert.equal(colNames('document_chunks').has('embedding_i8_scale'), false);
+      assert.equal(indexExists('idx_documents_created_id'), false);
+      assert.equal(indexExists('idx_chunks_doc_chunk_idx'), false);
+
+      const now = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO documents (id, sha256, filename, title, kind, mime_type, tags_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run('doc-v2', 'sha-v2', 'v2.pdf', 'Preserved V2 Doc', 'pdf', 'application/pdf', '["energy"]', now, now);
+      db.prepare(
+        `INSERT INTO document_chunks (id, doc_id, page_number, section_heading, chunk_index, text, embedding_dim)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run('doc-v2#c01', 'doc-v2', 1, 'Intro', 0, 'Preserved chunk text', 0);
+
+      // Upgrade v2 -> v3
+      const up3 = runMigrations(db, LIBRARY_DB_MIGRATIONS, 3);
+      assert.equal(up3.fromVersion, 2);
+      assert.equal(up3.toVersion, 3);
+      assert.deepEqual(up3.applied, [3]);
+      assert.equal(getSchemaUserVersion(db), 3);
+      assert.equal(colNames('document_chunks').has('embedding_i8_blob'), true);
+      assert.equal(colNames('document_chunks').has('embedding_i8_scale'), true);
+      assert.equal(indexExists('idx_documents_created_id'), true);
+      assert.equal(indexExists('idx_chunks_doc_chunk_idx'), true);
+
+      // Populate nullable int8 columns on v3 row
+      db.prepare(
+        `UPDATE document_chunks SET embedding_i8_blob = ?, embedding_i8_scale = ? WHERE id = ?`,
+      ).run(new Uint8Array([1, -2, 3]), 0.01, 'doc-v2#c01');
+
+      // Rollback v3 -> v2
+      const rb2 = rollbackMigrations(db, LIBRARY_DB_MIGRATIONS, 2);
+      assert.equal(rb2.fromVersion, 3);
+      assert.equal(rb2.toVersion, 2);
+      assert.deepEqual(rb2.rolledBack, [3]);
+      assert.equal(getSchemaUserVersion(db), 2);
+      assert.equal(colNames('document_chunks').has('embedding_i8_blob'), false);
+      assert.equal(colNames('document_chunks').has('embedding_i8_scale'), false);
+      assert.equal(indexExists('idx_documents_created_id'), false);
+      assert.equal(indexExists('idx_chunks_doc_chunk_idx'), false);
+
+      // Existing rows preserved intact
+      const doc = db.prepare('SELECT title FROM documents WHERE id = ?').get('doc-v2') as
+        | { title?: string }
+        | undefined;
+      const chunk = db.prepare('SELECT text FROM document_chunks WHERE id = ?').get('doc-v2#c01') as
+        | { text?: string }
+        | undefined;
+      assert.equal(doc?.title, 'Preserved V2 Doc');
+      assert.equal(chunk?.text, 'Preserved chunk text');
+
+      // Re-apply v2 -> v3 cleanly
+      const reUp3 = runMigrations(db, LIBRARY_DB_MIGRATIONS);
+      assert.equal(reUp3.toVersion, 3);
+      assert.equal(colNames('document_chunks').has('embedding_i8_blob'), true);
+      assert.equal(colNames('document_chunks').has('embedding_i8_scale'), true);
+      assert.equal(indexExists('idx_documents_created_id'), true);
+      assert.equal(indexExists('idx_chunks_doc_chunk_idx'), true);
     } finally {
       db.close();
     }

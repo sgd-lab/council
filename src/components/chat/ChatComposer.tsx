@@ -48,6 +48,7 @@ import type { resolveComposerReasoningState } from '../../council/reasoningSuppo
 import type { LibraryCollection, LibraryDocument } from '../../council/client';
 import { COUNCIL_MOTION } from '../../design/motion';
 import { CustomSelect, type SelectOption } from '../CustomSelect';
+import { ActionableErrorBanner } from '../ActionableErrorBanner';
 import { ResearchModeToggle } from '../ResearchModeToggle';
 import {
   detectSmartIdentifier,
@@ -341,9 +342,15 @@ export const ChatComposer = memo(function ChatComposer({
     <form onSubmit={onSubmit} className="shrink-0 px-4 pb-4 pt-2 bg-paper">
       <div className="max-w-3xl mx-auto space-y-2 relative">
         {formError && (
-          <div role="alert" className="text-[12px] text-signal-error px-1">
-            {formError}
-          </div>
+          <ActionableErrorBanner
+            error={formError}
+            handlers={{
+              open_providers: onOpenModelSettings,
+              retry: () => setFormError(null),
+            }}
+            onDismiss={() => setFormError(null)}
+            testId="chat-form-error"
+          />
         )}
 
         {onUploadVaultFiles && (

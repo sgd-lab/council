@@ -21,6 +21,7 @@ import {
   loadComposerDraft, matchesDocumentQuery, saveComposerDraft,
 } from './InlineLibraryScopePopover';
 import { validatePromptSize, validateUploadBatch } from './chat/longChatHelpers';
+import { OnboardingChecklistCard } from './OnboardingChecklistCard';
 
 export interface HomeLaunchpadViewProps {
   summaries: CouncilSummary[];
@@ -52,6 +53,8 @@ export interface HomeLaunchpadViewProps {
   onChatWithFolder: (collection: LibraryCollection) => void;
   onOpenDocument?: (doc: LibraryDocument) => void;
   onQuickImportIdentifier?: (identifier: string) => Promise<void>;
+  hasProviderConfigured?: boolean;
+  onOpenAudit?: () => void;
 }
 
 const PROVIDER_SHORT_LABEL: Record<string, string> = {
@@ -1064,6 +1067,17 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
             ))}
           </div>
         </section>
+
+        <OnboardingChecklistCard
+          hasProvider={Boolean(hasProviderConfigured)}
+          docCount={documents.length}
+          sessionCount={summaries.length}
+          hasAuditedClaim={summaries.some((s) => (s.evidenceCount ?? 0) > 0)}
+          onOpenProviders={onOpenModelSettings}
+          onOpenImport={onOpenImportModal}
+          onStartResearch={onStartNewResearch}
+          onOpenAudit={onOpenAudit ?? onStartNewResearch}
+        />
 
         <section className="space-y-3">
           <div className="flex items-center justify-between">

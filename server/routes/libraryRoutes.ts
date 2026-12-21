@@ -24,6 +24,7 @@ import {
   listDocumentAnnotations,
   listLibraryCollections,
   listLibraryDocuments,
+  listLibraryDocumentsPage,
   migrateAllLegacyVaultsOnStartup,
   setDocumentCouncilLink,
   updateDocumentAnnotation,
@@ -51,7 +52,7 @@ export function createLibraryRouter(): express.Router {
 
   // ── Library Documents ───────────────────────────────────────────────────────
 
-  router.get('/api/library/documents', (req, res) => {
+  const handleListLibraryDocuments = (req: express.Request, res: express.Response) => {
     try {
       migrateAllLegacyVaultsOnStartup();
       const collectionId =
@@ -65,7 +66,9 @@ export function createLibraryRouter(): express.Router {
       const q =
         typeof req.query.q === 'string' && req.query.q.trim()
           ? req.query.q.trim()
-          : undefined;
+          : typeof req.query.search === 'string' && req.query.search.trim()
+            ? req.query.search.trim()
+            : undefined;
       const councilId =
         typeof req.query.councilId === 'string' && req.query.councilId.trim()
           ? req.query.councilId.trim()
@@ -75,17 +78,47 @@ export function createLibraryRouter(): express.Router {
           ? req.query.kind.trim()
           : undefined;
 
-      const documents = listLibraryDocuments({ collectionId, tag, q, councilId, kind });
+      const hasPagination =
+        req.query.limit !== undefined || req.query.offset !== undefined;
+
       const collections = listLibraryCollections();
       const tags = listAllLibraryTags();
 
+      if (hasPagination) {
+        const parsedLimit = Number(req.query.limit);
+        const parsedOffset = Number(req.query.offset);
+        const page = listLibraryDocumentsPage({
+          limit: Number.isFinite(parsedLimit) ? parsedLimit : 50,
+          offset: Number.isFinite(parsedOffset) ? parsedOffset : 0,
+          collectionId,
+          tag,
+          search: q,
+          councilId,
+          kind,
+        });
+        res.json({
+          documents: page.documents,
+          collections,
+          tags,
+          total: page.total,
+          limit: page.limit,
+          offset: page.offset,
+          hasMore: page.hasMore,
+        });
+        return;
+      }
+
+      const documents = listLibraryDocuments({ collectionId, tag, q, councilId, kind });
       res.json({ documents, collections, tags });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Unable to load Library documents.',
       });
     }
-  });
+  };
+
+  router.get('/api/library', handleListLibraryDocuments);
+  router.get('/api/library/documents', handleListLibraryDocuments);
 
   router.get('/api/library/documents/:docId', (req, res) => {
     try {

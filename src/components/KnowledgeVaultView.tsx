@@ -7,6 +7,8 @@ import { councilClient, type LibraryCollection, type LibraryDocument, type Libra
 import type { PdfBbox } from '../council/types';
 import type { VaultAskMessage, VaultCitation } from '../council/ragCore';
 import { CustomSelect } from './CustomSelect';
+import { ActionableErrorBanner } from './ActionableErrorBanner';
+import { useVirtualRows } from './matrix/useVirtualRows';
 
 const PdfPassageViewer = lazy(() => import('./PdfPassageViewer').then((m) => ({ default: m.PdfPassageViewer })));
 const ImportSourcesModal = lazy(() => import('./ImportSourcesModal').then((m) => ({ default: m.ImportSourcesModal })));
@@ -164,11 +166,21 @@ const DocumentCard = memo(function DocumentCard({
   const authors = formatAuthors(doc.authors);
   return (
     <div
+      role="button"
+      tabIndex={0}
+      aria-label={`Open ${doc.title}`}
       draggable
       onDragStart={(e) => { e.dataTransfer.setData(COUNCIL_DOC_DRAG_MIME, doc.id); e.dataTransfer.effectAllowed = 'move'; actions.onDragStart(doc.id); }}
       onDragEnd={actions.onDragEnd}
       onClick={(e) => { if (!(e.target as HTMLElement).closest('button, input, select, a, form, [data-custom-select="true"]')) actions.onOpenReader(doc); }}
-      className={`rounded-2xl border p-4 bg-paper transition-all space-y-2 cursor-pointer ${isDragging ? 'opacity-50 ring-1 ring-accent/50' : ''} ${
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          actions.onOpenReader(doc);
+        }
+      }}
+      className={`rounded-2xl border p-4 bg-paper transition-all space-y-2 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${isDragging ? 'opacity-50 ring-1 ring-accent/50' : ''} ${
         isActiveReader ? 'border-accent bg-accent-tint/20 shadow-xs' : 'border-hairline hover:border-hairline-strong hover:bg-elevated/60'
       }`}
     >
@@ -453,6 +465,17 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
         return docDateMs(b) - docDateMs(a);
       });
   }, [documents, collectionFilter, councilId, activeTag, kindFilter, searchQuery, sortBy]);
+
+  const docsVirtual = useVirtualRows({
+    totalCount: filteredDocs.length,
+    estimatedRowHeight: 112,
+    overscan: 6,
+    defaultViewportHeight: 640,
+  });
+  const visibleFilteredDocs =
+    filteredDocs.length > 0 && docsVirtual.endIndex >= docsVirtual.startIndex
+      ? filteredDocs.slice(docsVirtual.startIndex, docsVirtual.endIndex + 1)
+      : [];
 
   const handleToggleScope = useCallback((docId: string) => {
     const cur = refs.current.scopedDocIds;
@@ -826,13 +849,26 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
             />
           </Suspense>
         ) : centerMode === 'documents' ? (
-          <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-3">
+          <div
+            ref={docsVirtual.containerRef}
+            onScroll={docsVirtual.onScroll}
+            className="flex-1 min-h-0 overflow-y-auto p-5"
+          >
             {uploadingDrop && (
-              <div className="p-3 rounded-xl bg-elevated border border-hairline flex items-center gap-2 text-[12px] text-ink">
+              <div className="mb-3 p-3 rounded-xl bg-elevated border border-hairline flex items-center gap-2 text-[12px] text-ink">
                 <Loader2 className="w-4 h-4 animate-spin text-accent" />Indexing dropped files into Global Library…
               </div>
             )}
-            {loadError && <div className="p-3 rounded-xl bg-error-tint border border-error-border text-[12px] text-signal-error">{loadError}</div>}
+            {loadError && (
+              <ActionableErrorBanner
+                error={loadError}
+                fallbackMessage="Unable to load Global Library."
+                handlers={{ retry: () => void fetchLibrary(false, false) }}
+                onDismiss={() => setLoadError(null)}
+                className="mb-3"
+                testId="library-load-error"
+              />
+            )}
 
             {!loading && filteredDocs.length === 0 ? (
               <div className="paper-sheet rounded-2xl p-10 text-center space-y-3 max-w-lg mx-auto mt-6">
@@ -855,17 +891,27 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
                 </div>
               </div>
             ) : (
-              filteredDocs.map((doc) => (
-                <DocumentCard
-                  key={doc.id} doc={doc} councilId={councilId}
-                  isSelected={selectedIds.has(doc.id)} isScoped={scopedSet.has(doc.id)}
-                  isLinked={Boolean(councilId && (doc.linkedCouncilIds ?? []).includes(councilId))}
-                  isActiveReader={readerFocus?.docId === doc.id} isDragging={draggingDocId === doc.id}
-                  isAddingTag={addingTagDocId === doc.id} newTagValue={addingTagDocId === doc.id ? newTagValue : ''}
-                  isConfirmDelete={confirmDeleteDocId === doc.id} hasCollections={collections.length > 0}
-                  collectionSelectOptions={collectionSelectOptions} actions={docActions}
-                />
-              ))
+              <div>
+                {docsVirtual.topSpacerHeight > 0 && (
+                  <div style={{ height: docsVirtual.topSpacerHeight }} aria-hidden="true" />
+                )}
+                <div className="space-y-3">
+                  {visibleFilteredDocs.map((doc) => (
+                    <DocumentCard
+                      key={doc.id} doc={doc} councilId={councilId}
+                      isSelected={selectedIds.has(doc.id)} isScoped={scopedSet.has(doc.id)}
+                      isLinked={Boolean(councilId && (doc.linkedCouncilIds ?? []).includes(councilId))}
+                      isActiveReader={readerFocus?.docId === doc.id} isDragging={draggingDocId === doc.id}
+                      isAddingTag={addingTagDocId === doc.id} newTagValue={addingTagDocId === doc.id ? newTagValue : ''}
+                      isConfirmDelete={confirmDeleteDocId === doc.id} hasCollections={collections.length > 0}
+                      collectionSelectOptions={collectionSelectOptions} actions={docActions}
+                    />
+                  ))}
+                </div>
+                {docsVirtual.bottomSpacerHeight > 0 && (
+                  <div style={{ height: docsVirtual.bottomSpacerHeight }} aria-hidden="true" />
+                )}
+              </div>
             )}
           </div>
         ) : (
@@ -883,7 +929,14 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
               ) : (
                 qaMessages.map((msg) => <QaMessageCard key={msg.id} msg={msg} onOpenCitation={openCitationInReader} onAskInCouncilChat={onAskInCouncilChat} />)
               )}
-              {qaError && <div className="p-3 rounded-xl bg-error-tint border border-error-border text-[12px] text-signal-error">{qaError}</div>}
+              {qaError && (
+                <ActionableErrorBanner
+                  error={qaError}
+                  fallbackMessage="Library Q&A failed."
+                  onDismiss={() => setQaError(null)}
+                  testId="library-qa-error"
+                />
+              )}
             </div>
 
             <form onSubmit={handleAskLibrary} className="shrink-0 p-3 border-t border-hairline bg-paper flex items-center gap-2">

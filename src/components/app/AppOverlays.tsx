@@ -11,6 +11,8 @@ import type {
 import { COUNCIL_MOTION } from '../../design/motion';
 import type { CommandPaletteAction } from '../CommandPalette';
 import { KeyboardShortcutsModal } from '../KeyboardShortcutsModal';
+import { WhatsNewModal } from '../WhatsNewModal';
+import { ActionableErrorBanner } from '../ActionableErrorBanner';
 import type { ToastNotice } from './workspaceNavigation';
 
 const ImportSourcesModal = lazy(() =>
@@ -56,6 +58,12 @@ export interface AppOverlaysProps {
   }) => Promise<void>;
   shortcutsOpen: boolean;
   onCloseShortcuts: () => void;
+  whatsNewOpen?: boolean;
+  onCloseWhatsNew?: () => void;
+  globalError?: string | null;
+  onDismissGlobalError?: () => void;
+  onOpenProvidersSettings?: () => void;
+  onOpenPrivacySettings?: () => void;
   toastNotice: ToastNotice | null;
   onDismissToast: () => void;
   onToastHoverChange: (hovered: boolean) => void;
@@ -83,6 +91,12 @@ export function AppOverlays({
   onSpawnPiece,
   shortcutsOpen,
   onCloseShortcuts,
+  whatsNewOpen = false,
+  onCloseWhatsNew,
+  globalError = null,
+  onDismissGlobalError,
+  onOpenProvidersSettings,
+  onOpenPrivacySettings,
   toastNotice,
   onDismissToast,
   onToastHoverChange,
@@ -137,6 +151,21 @@ export function AppOverlays({
       )}
 
       <KeyboardShortcutsModal open={shortcutsOpen} onClose={onCloseShortcuts} />
+      {onCloseWhatsNew && <WhatsNewModal open={whatsNewOpen} onClose={onCloseWhatsNew} />}
+
+      {globalError && (
+        <div className="print:hidden fixed top-12 left-1/2 -translate-x-1/2 z-50 w-full max-w-lg px-4">
+          <ActionableErrorBanner
+            error={globalError}
+            handlers={{
+              open_providers: onOpenProvidersSettings,
+              open_privacy: onOpenPrivacySettings,
+            }}
+            onDismiss={onDismissGlobalError}
+            testId="global-load-error-banner"
+          />
+        </div>
+      )}
 
       <AnimatePresence>
         {toastNotice && (

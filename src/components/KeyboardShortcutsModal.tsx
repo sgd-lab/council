@@ -1,4 +1,4 @@
-import React, { memo, useEffect } from 'react';
+import React, { memo, useEffect, useRef } from 'react';
 import { Keyboard, X } from 'lucide-react';
 import { SHORTCUT_GROUPS } from '../design/keyboard';
 
@@ -9,16 +9,43 @@ export interface KeyboardShortcutsModalProps {
 
 export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = memo(
   ({ open, onClose }) => {
+    const dialogRef = useRef<HTMLDivElement>(null);
+
     useEffect(() => {
       if (!open) return;
+      const prev = document.activeElement as HTMLElement | null;
+      dialogRef.current?.focus();
+
       const handleKeyDown = (e: KeyboardEvent) => {
         if (e.key === 'Escape') {
           e.preventDefault();
           onClose();
+          return;
+        }
+        if (e.key === 'Tab' && dialogRef.current) {
+          const els = dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]),input:not([disabled]),textarea,select,a[href],[tabindex]:not([tabindex="-1"])',
+          );
+          if (!els.length) return;
+          const first = els[0];
+          const last = els[els.length - 1];
+          if (
+            e.shiftKey &&
+            (document.activeElement === first || document.activeElement === dialogRef.current)
+          ) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
         }
       };
       window.addEventListener('keydown', handleKeyDown);
-      return () => window.removeEventListener('keydown', handleKeyDown);
+      return () => {
+        window.removeEventListener('keydown', handleKeyDown);
+        prev?.focus?.();
+      };
     }, [open, onClose]);
 
     if (!open) return null;
@@ -33,8 +60,10 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = mem
         className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-backdrop backdrop-blur-[2px]"
       >
         <div
+          ref={dialogRef}
+          tabIndex={-1}
           onClick={(e) => e.stopPropagation()}
-          className="w-full max-w-2xl rounded-2xl bg-paper border border-hairline-strong shadow-2xl overflow-hidden"
+          className="w-full max-w-2xl rounded-2xl bg-paper border border-hairline-strong shadow-2xl overflow-hidden focus:outline-none"
         >
           {/* Header */}
           <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-hairline bg-elevated">

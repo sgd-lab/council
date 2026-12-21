@@ -70,6 +70,7 @@ import {
   type ToastNotice,
 } from './components/app/workspaceNavigation';
 import { WorkspaceViewFallback } from './components/app/WorkspaceViewFallback';
+import { hasUnreadWhatsNew, markWhatsNewSeen } from './council/whatsNew';
 
 export type { StudioMode };
 
@@ -109,7 +110,12 @@ export default function App() {
   const [readingMode, setReadingMode] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
+  const [unreadWhatsNew, setUnreadWhatsNew] = useState<boolean>(() => hasUnreadWhatsNew());
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [liveAnnouncement, setLiveAnnouncement] = useState<string>('');
+  const prevStageRef = useRef<string | null>(null);
+  const prevAuditBusyRef = useRef(false);
   const [mobileFocus, setMobileFocus] = useState<'chat' | 'workspace'>('chat');
 
   const [summaries, setSummaries] = useState<CouncilSummary[]>([]);
@@ -930,8 +936,54 @@ export default function App() {
     [activeId, clearSession, refreshLibrary, refreshSummaries, setActiveId, setTabs],
   );
 
+  useEffect(() => {
+    const stage = session?.orchestrationStage ?? null;
+    const prevStage = prevStageRef.current;
+    if (
+      prevStage &&
+      prevStage !== stage &&
+      (stage === 'complete' || stage === 'completed' || stage === 'done' || stage === 'idle') &&
+      (prevStage === 'planning' ||
+        prevStage === 'researching' ||
+        prevStage === 'synthesizing' ||
+        prevStage === 'auditing')
+    ) {
+      setLiveAnnouncement('Research synthesis complete.');
+    }
+    prevStageRef.current = stage;
+  }, [session?.orchestrationStage]);
+
+  useEffect(() => {
+    if (prevAuditBusyRef.current && !auditBusy) {
+      setLiveAnnouncement('Citation claim audit finished.');
+    }
+    prevAuditBusyRef.current = auditBusy;
+  }, [auditBusy]);
+
+  const handleOpenWhatsNew = useCallback(() => {
+    setWhatsNewOpen(true);
+    markWhatsNewSeen();
+    setUnreadWhatsNew(false);
+  }, []);
+
+  const hasProviderConfigured = useMemo(
+    () =>
+      llmProviders.some((p) => p.status === 'healthy' || p.status === 'degraded' || p.status === 'cooldown' || p.configured) ||
+      apiKeys.length > 0,
+    [llmProviders, apiKeys],
+  );
+
   return (
     <div className="min-h-screen h-screen flex bg-desk text-ink overflow-hidden">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[100] focus:px-3 focus:py-2 focus:rounded-lg focus:bg-paper focus:text-ink focus:border focus:border-accent focus:shadow-md text-[12.5px] font-medium"
+      >
+        Skip to main content
+      </a>
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only" data-testid="a11y-live-announcer">
+        {liveAnnouncement}
+      </div>
       {!readingMode && (
         <LeftNavigationRail
           collapsed={railCollapsed}
@@ -966,6 +1018,8 @@ export default function App() {
           liveCostUsd={liveCostUsd}
           liveBudgetCap={liveBudgetCap}
           airGapEnabled={Boolean(airGapStatus?.enabled)}
+          onOpenWhatsNew={handleOpenWhatsNew}
+          hasUnreadWhatsNew={unreadWhatsNew}
         />
       )}
 
@@ -1045,6 +1099,11 @@ export default function App() {
           </nav>
         )}
 
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden focus:outline-none"
+        >
         {activeTab.kind === 'home' ? (
           <Suspense fallback={<WorkspaceViewFallback label="Home Launchpad" />}>
             <HomeLaunchpadView
@@ -1077,6 +1136,8 @@ export default function App() {
               onChatWithFolder={handleChatWithFolder}
               onOpenDocument={handleOpenDocumentTab}
               onQuickImportIdentifier={actions.handleQuickImportIdentifier}
+              hasProviderConfigured={hasProviderConfigured}
+              onOpenAudit={actions.handleRunCitationAudit}
             />
           </Suspense>
         ) : activeTab.kind === 'settings' ? (
@@ -1246,6 +1307,7 @@ export default function App() {
             />
           </Suspense>
         )}
+        </main>
       </div>
 
       <AppOverlays
@@ -1270,6 +1332,12 @@ export default function App() {
         onSpawnPiece={actions.handleSpawnPiece}
         shortcutsOpen={shortcutsOpen}
         onCloseShortcuts={() => setShortcutsOpen(false)}
+        whatsNewOpen={whatsNewOpen}
+        onCloseWhatsNew={() => setWhatsNewOpen(false)}
+        globalError={loadError}
+        onDismissGlobalError={() => setLoadError(null)}
+        onOpenProvidersSettings={handleOpenProvidersSettings}
+        onOpenPrivacySettings={() => handleOpenSettingsSection('privacy')}
         toastNotice={toastNotice}
         onDismissToast={() => setToastNotice(null)}
         onToastHoverChange={setToastHovered}

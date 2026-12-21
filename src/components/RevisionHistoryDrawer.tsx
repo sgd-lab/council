@@ -22,6 +22,7 @@ import type {
 import { computeLineDiff, computeWordDiff } from '../council/diffEngine';
 import { councilClient } from '../council/client';
 import { COUNCIL_MOTION } from '../design/motion';
+import { ActionableErrorBanner } from './ActionableErrorBanner';
 
 const CURRENT_DRAFT_KEY = '__current__';
 
@@ -300,12 +301,14 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
       </form>
 
       {errorMessage && (
-        <div
-          role="alert"
-          className="mx-5 mt-3 rounded-lg border border-error-border bg-error-tint px-3 py-2 text-[12px] text-signal-error"
-        >
-          {errorMessage}
-        </div>
+        <ActionableErrorBanner
+          error={errorMessage}
+          fallbackMessage="Unable to load or restore revision history."
+          handlers={{ retry: () => void loadRevisions() }}
+          onDismiss={() => setErrorMessage(null)}
+          className="mx-5 mt-3"
+          testId="revision-history-error"
+        />
       )}
 
       {noticeMessage && (

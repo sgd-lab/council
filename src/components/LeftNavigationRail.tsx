@@ -9,6 +9,7 @@ import type { CouncilSummary } from '../council/types';
 import type { LibraryCollection, LibraryDocument } from '../council/client';
 import { VAULT_ACCEPT_ATTRIBUTE } from '../council/ragCore';
 import { COUNCIL_MOTION } from '../design/motion';
+import { LATEST_RELEASE_VERSION } from '../council/whatsNew';
 import { CouncilLogo } from './CouncilLogo';
 import { useVirtualRows } from './matrix/useVirtualRows';
 import type { SettingsSectionId, WorkspaceTabKind } from './WorkspaceTabBar';
@@ -46,6 +47,8 @@ export interface LeftNavigationRailProps {
   liveCostUsd: number;
   liveBudgetCap: number | null;
   airGapEnabled?: boolean;
+  onOpenWhatsNew?: () => void;
+  hasUnreadWhatsNew?: boolean;
 }
 
 const SETTINGS_NAV_GROUPS = [
@@ -196,6 +199,7 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
     onOpenImportModal, summaries, documents, collections, onSelectSession, onRenameSession,
     onDeleteSession, onOpenDocument, onChatWithFolder, scopedDocIds = [], onToggleScopeDocument,
     onToggleScopeFolder, liveCostUsd, liveBudgetCap, airGapEnabled = false,
+    onOpenWhatsNew, hasUnreadWhatsNew = false,
   } = props;
 
   const scopedSet = useMemo(() => new Set(scopedDocIds), [scopedDocIds]);
@@ -247,11 +251,25 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
 
   const sortedDocuments = useMemo(
     () =>
-      [...documents]
-        .sort((a, b) => Date.parse(b.updatedAt || b.createdAt || b.addedAt || '') - Date.parse(a.updatedAt || a.createdAt || a.addedAt || ''))
-        .slice(0, 40),
+      [...documents].sort(
+        (a, b) =>
+          Date.parse(b.updatedAt || b.createdAt || b.addedAt || '') -
+          Date.parse(a.updatedAt || a.createdAt || a.addedAt || ''),
+      ),
     [documents],
   );
+
+  const documentsVirtual = useVirtualRows({
+    totalCount: sortedDocuments.length,
+    estimatedRowHeight: 34,
+    overscan: 8,
+    defaultViewportHeight: 320,
+  });
+
+  const visibleDocuments =
+    sortedDocuments.length > 0 && documentsVirtual.endIndex >= documentsVirtual.startIndex
+      ? sortedDocuments.slice(documentsVirtual.startIndex, documentsVirtual.endIndex + 1)
+      : [];
 
   const folderDocIdsById = useMemo(() => {
     const map = new Map<string, string[]>();
@@ -541,13 +559,28 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
                         + Upload PDFs or notes…
                       </button>
                     ) : (
-                      sortedDocuments.map((doc) => (
-                        <DocumentRow
-                          key={doc.id} doc={doc} active={activeTabKind === 'pdf' && activeDocId === doc.id}
-                          isScoped={scopedSet.has(doc.id)} onOpen={runAndClose(() => onOpenDocument(doc))}
-                          onToggleScope={onToggleScopeDocument ? () => onToggleScopeDocument(doc) : undefined}
-                        />
-                      ))
+                      <div
+                        ref={documentsVirtual.containerRef}
+                        onScroll={documentsVirtual.onScroll}
+                        className="max-h-[360px] overflow-y-auto"
+                        data-testid="rail-documents-virtual-list"
+                      >
+                        {documentsVirtual.topSpacerHeight > 0 && (
+                          <div style={{ height: documentsVirtual.topSpacerHeight }} aria-hidden="true" />
+                        )}
+                        {visibleDocuments.map((doc) => (
+                          <div key={doc.id} className="pb-0.5">
+                            <DocumentRow
+                              doc={doc} active={activeTabKind === 'pdf' && activeDocId === doc.id}
+                              isScoped={scopedSet.has(doc.id)} onOpen={runAndClose(() => onOpenDocument(doc))}
+                              onToggleScope={onToggleScopeDocument ? () => onToggleScopeDocument(doc) : undefined}
+                            />
+                          </div>
+                        ))}
+                        {documentsVirtual.bottomSpacerHeight > 0 && (
+                          <div style={{ height: documentsVirtual.bottomSpacerHeight }} aria-hidden="true" />
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -638,6 +671,29 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
                 </button>
               );
             })}
+            {onOpenWhatsNew && (
+              <button
+                type="button"
+                onClick={runAndClose(onOpenWhatsNew)}
+                data-testid="rail-whats-new-btn"
+                title={`What's new in Council v${LATEST_RELEASE_VERSION}`}
+                aria-label={`What's new in Council version ${LATEST_RELEASE_VERSION}${hasUnreadWhatsNew ? ' (unread updates)' : ''}`}
+                className={`w-full flex items-center gap-2 px-2.5 py-1 rounded-lg text-[11px] font-mono tabular-nums text-ink-muted hover:text-ink hover:bg-desk transition-colors ${
+                  collapsed ? 'justify-center' : 'justify-between'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  {hasUnreadWhatsNew && (
+                    <span
+                      className="w-1.5 h-1.5 rounded-full bg-accent shrink-0"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="truncate">{collapsed ? 'New' : `v${LATEST_RELEASE_VERSION}`}</span>
+                </span>
+                {!collapsed && <span className="font-sans text-[11px]">What&apos;s New</span>}
+              </button>
+            )}
           </div>
         </>
       )}

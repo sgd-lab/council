@@ -275,45 +275,111 @@ function removeTempWorkingFiles(workingPath: string): void {
 interface VectorDimBucket {
   dim: number;
   count: number;
+  mode: 'int8' | 'float32';
   chunkIds: string[];
   docIds: string[];
   vectors: Float32Array;
+  q8Vectors: Int8Array;
+  q8Scales: Float32Array;
+  byteLength: number;
 }
 
 export const MAX_VECTOR_CACHE_BYTES = 128 * 1024 * 1024;
-const vectorCacheByDim = new Map<number, VectorDimBucket>();
+const vectorCacheByKey = new Map<string, VectorDimBucket>();
 let vectorCacheDbPath: string | null = null;
+let vectorQuantizationOverride: boolean | null = null;
+
+export function setVectorQuantizationEnabled(enabled: boolean | null): void {
+  if (vectorQuantizationOverride !== enabled) {
+    vectorQuantizationOverride = enabled;
+    invalidateVectorCache();
+  }
+}
+
+export function isVectorQuantizationEnabled(): boolean {
+  if (vectorQuantizationOverride !== null) return vectorQuantizationOverride;
+  const envVal = process.env.COUNCIL_VECTOR_QUANTIZATION?.trim().toLowerCase();
+  if (envVal === '0' || envVal === 'false' || envVal === 'off') return false;
+  return true;
+}
+
+function vectorCacheKey(dim: number, mode: 'int8' | 'float32'): string {
+  return `${dim}:${mode}`;
+}
+
+export function quantizeVectorToInt8(vec: ArrayLike<number>): {
+  q8: Int8Array;
+  scale: number;
+  blob: Uint8Array;
+} {
+  const len = vec.length;
+  const q8 = new Int8Array(len);
+  if (len === 0) {
+    return { q8, scale: 0, blob: new Uint8Array(q8.buffer, q8.byteOffset, 0) };
+  }
+  let normSq = 0;
+  for (let j = 0; j < len; j += 1) {
+    const raw = Number(vec[j]);
+    const v = Number.isFinite(raw) ? raw : 0;
+    normSq += v * v;
+  }
+  if (normSq <= 0) {
+    return { q8, scale: 0, blob: new Uint8Array(q8.buffer, q8.byteOffset, q8.byteLength) };
+  }
+  const invNorm = 1 / Math.sqrt(normSq);
+  let maxAbs = 0;
+  for (let j = 0; j < len; j += 1) {
+    const raw = Number(vec[j]);
+    const nv = (Number.isFinite(raw) ? raw : 0) * invNorm;
+    const abs = nv < 0 ? -nv : nv;
+    if (abs > maxAbs) maxAbs = abs;
+  }
+  if (maxAbs <= 0) {
+    return { q8, scale: 0, blob: new Uint8Array(q8.buffer, q8.byteOffset, q8.byteLength) };
+  }
+  const scale = maxAbs / 127;
+  const invScale = 127 / maxAbs;
+  for (let j = 0; j < len; j += 1) {
+    const raw = Number(vec[j]);
+    const nv = (Number.isFinite(raw) ? raw : 0) * invNorm;
+    let q = Math.round(nv * invScale);
+    if (q > 127) q = 127;
+    else if (q < -127) q = -127;
+    q8[j] = q;
+  }
+  return { q8, scale, blob: new Uint8Array(q8.buffer, q8.byteOffset, q8.byteLength) };
+}
 
 function getTotalVectorCacheBytes(): number {
   let total = 0;
-  for (const bucket of vectorCacheByDim.values()) {
-    total += bucket.vectors.byteLength;
+  for (const bucket of vectorCacheByKey.values()) {
+    total += bucket.byteLength;
   }
   return total;
 }
 
-function storeVectorBucketWithCap(dim: number, bucket: VectorDimBucket): void {
-  const newBytes = bucket.vectors.byteLength;
-  if (vectorCacheByDim.has(dim)) {
-    vectorCacheByDim.delete(dim);
+function storeVectorBucketWithCap(key: string, bucket: VectorDimBucket): void {
+  const newBytes = bucket.byteLength;
+  if (vectorCacheByKey.has(key)) {
+    vectorCacheByKey.delete(key);
   }
   if (newBytes > MAX_VECTOR_CACHE_BYTES) {
     // Do not retain a single bucket larger than the global byte cap in memory.
     return;
   }
   while (
-    vectorCacheByDim.size > 0 &&
+    vectorCacheByKey.size > 0 &&
     getTotalVectorCacheBytes() + newBytes > MAX_VECTOR_CACHE_BYTES
   ) {
-    const oldestDim = vectorCacheByDim.keys().next().value;
-    if (oldestDim === undefined) break;
-    vectorCacheByDim.delete(oldestDim);
+    const oldestKey = vectorCacheByKey.keys().next().value;
+    if (oldestKey === undefined) break;
+    vectorCacheByKey.delete(oldestKey);
   }
-  vectorCacheByDim.set(dim, bucket);
+  vectorCacheByKey.set(key, bucket);
 }
 
 export function invalidateVectorCache(): void {
-  vectorCacheByDim.clear();
+  vectorCacheByKey.clear();
   vectorCacheDbPath = null;
 }
 
@@ -322,34 +388,50 @@ export function getVectorCacheStats(): {
   dimensions: number[];
   totalVectors: number;
   totalBytes: number;
+  quantizedEnabled: boolean;
+  modes: Array<'int8' | 'float32'>;
 } {
-  const dimensions: number[] = [];
+  const dimSet = new Set<number>();
+  const modeSet = new Set<'int8' | 'float32'>();
   let totalVectors = 0;
   let totalBytes = 0;
-  for (const [dim, bucket] of vectorCacheByDim.entries()) {
-    dimensions.push(dim);
+  for (const bucket of vectorCacheByKey.values()) {
+    dimSet.add(bucket.dim);
+    modeSet.add(bucket.mode);
     totalVectors += bucket.count;
-    totalBytes += bucket.vectors.byteLength;
+    totalBytes += bucket.byteLength;
   }
   return {
     dbPath: vectorCacheDbPath,
-    dimensions,
+    dimensions: Array.from(dimSet),
     totalVectors,
     totalBytes,
+    quantizedEnabled: isVectorQuantizationEnabled(),
+    modes: Array.from(modeSet),
   };
 }
 
-function getOrLoadVectorBucket(db: DatabaseSync, dim: number): VectorDimBucket {
+function tableHasColumn(db: DatabaseSync, table: string, column: string): boolean {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  return cols.some((c) => c.name === column);
+}
+
+function getOrLoadVectorBucket(
+  db: DatabaseSync,
+  dim: number,
+  mode: 'int8' | 'float32' = isVectorQuantizationEnabled() ? 'int8' : 'float32',
+): VectorDimBucket {
   const currentPath = getLibraryDbPath();
   if (vectorCacheDbPath !== currentPath) {
-    vectorCacheByDim.clear();
+    vectorCacheByKey.clear();
     vectorCacheDbPath = currentPath;
   }
-  const existing = vectorCacheByDim.get(dim);
+  const key = vectorCacheKey(dim, mode);
+  const existing = vectorCacheByKey.get(key);
   if (existing) {
     // Refresh LRU order
-    vectorCacheByDim.delete(dim);
-    vectorCacheByDim.set(dim, existing);
+    vectorCacheByKey.delete(key);
+    vectorCacheByKey.set(key, existing);
     return existing;
   }
 
@@ -362,23 +444,123 @@ function getOrLoadVectorBucket(db: DatabaseSync, dim: number): VectorDimBucket {
     const empty: VectorDimBucket = {
       dim,
       count: 0,
+      mode,
       chunkIds: [],
       docIds: [],
       vectors: new Float32Array(0),
+      q8Vectors: new Int8Array(0),
+      q8Scales: new Float32Array(0),
+      byteLength: 0,
     };
-    vectorCacheByDim.set(dim, empty);
+    vectorCacheByKey.set(key, empty);
     return empty;
   }
 
-  const vectors = new Float32Array(expectedCount * dim);
   const chunkIds = new Array<string>(expectedCount);
   const docIds = new Array<string>(expectedCount);
+  const expectedBytes = dim * 4;
+  let written = 0;
+
+  if (mode === 'int8') {
+    const hasI8Cols =
+      tableHasColumn(db, 'document_chunks', 'embedding_i8_blob') &&
+      tableHasColumn(db, 'document_chunks', 'embedding_i8_scale');
+    const q8Vectors = new Int8Array(expectedCount * dim);
+    const q8Scales = new Float32Array(expectedCount);
+    const stmt = prepareCached(
+      db,
+      hasI8Cols
+        ? 'SELECT id, doc_id, embedding_blob, embedding_i8_blob, embedding_i8_scale FROM document_chunks WHERE embedding_dim = ? AND embedding_blob IS NOT NULL'
+        : 'SELECT id, doc_id, embedding_blob, NULL AS embedding_i8_blob, NULL AS embedding_i8_scale FROM document_chunks WHERE embedding_dim = ? AND embedding_blob IS NOT NULL',
+    );
+    const scratch = new Float32Array(dim);
+    for (const rawRow of stmt.iterate(dim)) {
+      const row = rawRow as {
+        id: string;
+        doc_id: string;
+        embedding_blob: Uint8Array | null;
+        embedding_i8_blob: Uint8Array | null;
+        embedding_i8_scale: number | null;
+      };
+      if (written >= expectedCount) break;
+      const offset = written * dim;
+      const i8Blob = row.embedding_i8_blob;
+      if (
+        i8Blob &&
+        i8Blob.byteLength === dim &&
+        typeof row.embedding_i8_scale === 'number' &&
+        Number.isFinite(row.embedding_i8_scale)
+      ) {
+        const srcQ8 = new Int8Array(i8Blob.buffer, i8Blob.byteOffset, dim);
+        q8Vectors.set(srcQ8, offset);
+        q8Scales[written] = row.embedding_i8_scale;
+      } else {
+        const blob = row.embedding_blob;
+        if (!blob || blob.byteLength !== expectedBytes) continue;
+        let normSq = 0;
+        if (blob.byteOffset % 4 === 0) {
+          const src = new Float32Array(blob.buffer, blob.byteOffset, dim);
+          for (let j = 0; j < dim; j += 1) {
+            const v = src[j];
+            scratch[j] = v;
+            normSq += v * v;
+          }
+        } else {
+          const dv = new DataView(blob.buffer, blob.byteOffset, expectedBytes);
+          for (let j = 0; j < dim; j += 1) {
+            const v = dv.getFloat32(j * 4, true);
+            scratch[j] = v;
+            normSq += v * v;
+          }
+        }
+        if (normSq > 0) {
+          const invNorm = 1 / Math.sqrt(normSq);
+          let maxAbs = 0;
+          for (let j = 0; j < dim; j += 1) {
+            const nv = scratch[j] * invNorm;
+            scratch[j] = nv;
+            const abs = nv < 0 ? -nv : nv;
+            if (abs > maxAbs) maxAbs = abs;
+          }
+          if (maxAbs > 0) {
+            q8Scales[written] = maxAbs / 127;
+            const invScale = 127 / maxAbs;
+            for (let j = 0; j < dim; j += 1) {
+              let q = Math.round(scratch[j] * invScale);
+              if (q > 127) q = 127;
+              else if (q < -127) q = -127;
+              q8Vectors[offset + j] = q;
+            }
+          }
+        }
+      }
+      chunkIds[written] = row.id;
+      docIds[written] = row.doc_id;
+      written += 1;
+    }
+
+    const finalQ8 = written === expectedCount ? q8Vectors : q8Vectors.subarray(0, written * dim);
+    const finalScales = written === expectedCount ? q8Scales : q8Scales.subarray(0, written);
+    const finalBucket: VectorDimBucket = {
+      dim,
+      count: written,
+      mode: 'int8',
+      chunkIds: written === expectedCount ? chunkIds : chunkIds.slice(0, written),
+      docIds: written === expectedCount ? docIds : docIds.slice(0, written),
+      vectors: new Float32Array(0),
+      q8Vectors: finalQ8,
+      q8Scales: finalScales,
+      byteLength: finalQ8.byteLength + finalScales.byteLength,
+    };
+    storeVectorBucketWithCap(key, finalBucket);
+    return finalBucket;
+  }
+
+  const vectors = new Float32Array(expectedCount * dim);
   const stmt = prepareCached(
     db,
     'SELECT id, doc_id, embedding_blob FROM document_chunks WHERE embedding_dim = ? AND embedding_blob IS NOT NULL',
   );
-  const expectedBytes = dim * 4;
-  let written = 0;
 
   for (const rawRow of stmt.iterate(dim)) {
     const row = rawRow as { id: string; doc_id: string; embedding_blob: Uint8Array | null };
@@ -418,15 +600,203 @@ function getOrLoadVectorBucket(db: DatabaseSync, dim: number): VectorDimBucket {
     written += 1;
   }
 
+  const finalVecs = written === expectedCount ? vectors : vectors.subarray(0, written * dim);
   const finalBucket: VectorDimBucket = {
     dim,
     count: written,
+    mode: 'float32',
     chunkIds: written === expectedCount ? chunkIds : chunkIds.slice(0, written),
     docIds: written === expectedCount ? docIds : docIds.slice(0, written),
-    vectors: written === expectedCount ? vectors : vectors.subarray(0, written * dim),
+    vectors: finalVecs,
+    q8Vectors: new Int8Array(0),
+    q8Scales: new Float32Array(0),
+    byteLength: finalVecs.byteLength,
   };
-  storeVectorBucketWithCap(dim, finalBucket);
+  storeVectorBucketWithCap(key, finalBucket);
   return finalBucket;
+}
+
+function scanTopKVectorsInt8WithRescore(
+  db: DatabaseSync,
+  bucket: VectorDimBucket,
+  queryEmbedding: number[],
+  allowedDocSet: Set<string> | null,
+  topK: number,
+  minCosine: number,
+  oversampleFactor = 5,
+): Array<{ id: string; score: number }> {
+  const { dim, count, chunkIds, docIds, q8Vectors, q8Scales } = bucket;
+  if (count === 0 || dim === 0 || queryEmbedding.length !== dim) return [];
+
+  const qNorm = new Float32Array(dim);
+  let qNormSq = 0;
+  for (let j = 0; j < dim; j += 1) {
+    const v = Number.isFinite(queryEmbedding[j]) ? queryEmbedding[j] : 0;
+    qNorm[j] = v;
+    qNormSq += v * v;
+  }
+  if (qNormSq <= 0) return [];
+  const invQNorm = 1 / Math.sqrt(qNormSq);
+  let qMaxAbs = 0;
+  for (let j = 0; j < dim; j += 1) {
+    const nv = qNorm[j] * invQNorm;
+    qNorm[j] = nv;
+    const abs = nv < 0 ? -nv : nv;
+    if (abs > qMaxAbs) qMaxAbs = abs;
+  }
+  if (qMaxAbs <= 0) return [];
+
+  const qScale = qMaxAbs / 127;
+  const invQScale = 127 / qMaxAbs;
+  const qInt8 = new Int8Array(dim);
+  for (let j = 0; j < dim; j += 1) {
+    let q = Math.round(qNorm[j] * invQScale);
+    if (q > 127) q = 127;
+    else if (q < -127) q = -127;
+    qInt8[j] = q;
+  }
+
+  const oversampleK = Math.min(count, Math.max(topK * oversampleFactor, topK));
+  const topScores = new Float64Array(oversampleK);
+  const topIndices = new Int32Array(oversampleK);
+  let filled = 0;
+  let minIdx = 0;
+  // Slightly relax the quantized pre-filter floor so exact rescore catches boundary hits.
+  let minVal = Math.max(-1, minCosine - 0.08);
+  const dim4 = dim - (dim & 3);
+
+  for (let i = 0; i < count; i += 1) {
+    if (allowedDocSet && !allowedDocSet.has(docIds[i])) continue;
+    const base = i * dim;
+    let idot = 0;
+    let j = 0;
+    for (; j < dim4; j += 4) {
+      idot +=
+        q8Vectors[base + j] * qInt8[j] +
+        q8Vectors[base + j + 1] * qInt8[j + 1] +
+        q8Vectors[base + j + 2] * qInt8[j + 2] +
+        q8Vectors[base + j + 3] * qInt8[j + 3];
+    }
+    for (; j < dim; j += 1) {
+      idot += q8Vectors[base + j] * qInt8[j];
+    }
+    const approx = idot * q8Scales[i] * qScale;
+    if (approx <= minVal) continue;
+
+    if (filled < oversampleK) {
+      topScores[filled] = approx;
+      topIndices[filled] = i;
+      filled += 1;
+      if (filled === oversampleK) {
+        let localMin = topScores[0];
+        let localMinIdx = 0;
+        for (let k = 1; k < oversampleK; k += 1) {
+          if (topScores[k] < localMin) {
+            localMin = topScores[k];
+            localMinIdx = k;
+          }
+        }
+        minVal = localMin;
+        minIdx = localMinIdx;
+      }
+    } else {
+      topScores[minIdx] = approx;
+      topIndices[minIdx] = i;
+      let localMin = topScores[0];
+      let localMinIdx = 0;
+      for (let k = 1; k < oversampleK; k += 1) {
+        if (topScores[k] < localMin) {
+          localMin = topScores[k];
+          localMinIdx = k;
+        }
+      }
+      minVal = localMin;
+      minIdx = localMinIdx;
+    }
+  }
+
+  if (filled === 0) return [];
+
+  const candidateIds: string[] = new Array(filled);
+  for (let k = 0; k < filled; k += 1) {
+    candidateIds[k] = chunkIds[topIndices[k]];
+  }
+
+  // Exact Float32 rescore against stored SQLite blobs for high recall@k.
+  const expectedBytes = dim * 4;
+  const rescored: Array<{ id: string; score: number }> = [];
+  const BATCH_SIZE = 400;
+  for (let start = 0; start < candidateIds.length; start += BATCH_SIZE) {
+    const batch = candidateIds.slice(start, start + BATCH_SIZE);
+    const placeholders = batch.map(() => '?').join(',');
+    const rows = db
+      .prepare(`SELECT id, embedding_blob FROM document_chunks WHERE id IN (${placeholders})`)
+      .all(...batch) as Array<{ id: string; embedding_blob: Uint8Array | null }>;
+    for (const row of rows) {
+      const blob = row.embedding_blob;
+      if (!blob || blob.byteLength !== expectedBytes) continue;
+      let dot = 0;
+      let normSq = 0;
+      if (blob.byteOffset % 4 === 0) {
+        const src = new Float32Array(blob.buffer, blob.byteOffset, dim);
+        for (let j = 0; j < dim; j += 1) {
+          const v = src[j];
+          dot += v * qNorm[j];
+          normSq += v * v;
+        }
+      } else {
+        const dv = new DataView(blob.buffer, blob.byteOffset, expectedBytes);
+        for (let j = 0; j < dim; j += 1) {
+          const v = dv.getFloat32(j * 4, true);
+          dot += v * qNorm[j];
+          normSq += v * v;
+        }
+      }
+      if (normSq <= 0) continue;
+      const exactCosine = dot / Math.sqrt(normSq);
+      if (exactCosine > minCosine) {
+        rescored.push({ id: row.id, score: Math.min(1, Math.max(0, exactCosine)) });
+      }
+    }
+  }
+
+  rescored.sort((a, b) => b.score - a.score);
+  return rescored.slice(0, topK);
+}
+
+export function searchVectorsDirect(
+  queryEmbedding: number[],
+  opts: {
+    topK?: number;
+    minCosine?: number;
+    allowedDocIds?: string[] | null;
+    mode?: 'int8' | 'float32';
+    oversampleFactor?: number;
+    bypassCache?: boolean;
+  } = {},
+): Array<{ id: string; score: number }> {
+  const db = getLibraryDb();
+  if (!queryEmbedding || queryEmbedding.length === 0) return [];
+  const mode = opts.mode ?? (isVectorQuantizationEnabled() ? 'int8' : 'float32');
+  const topK = Math.max(1, opts.topK ?? 10);
+  const minCosine = opts.minCosine ?? 0.05;
+  const allowedDocSet = opts.allowedDocIds ? new Set(opts.allowedDocIds) : null;
+  if (opts.bypassCache) {
+    vectorCacheByKey.delete(vectorCacheKey(queryEmbedding.length, mode));
+  }
+  const bucket = getOrLoadVectorBucket(db, queryEmbedding.length, mode);
+  if (mode === 'int8') {
+    return scanTopKVectorsInt8WithRescore(
+      db,
+      bucket,
+      queryEmbedding,
+      allowedDocSet,
+      topK,
+      minCosine,
+      opts.oversampleFactor ?? 5,
+    );
+  }
+  return scanTopKVectors(bucket, queryEmbedding, allowedDocSet, topK, minCosine);
 }
 
 function scanTopKVectors(
@@ -910,6 +1280,38 @@ export const LIBRARY_DB_MIGRATIONS: SchemaMigration[] = [
       `);
     },
   },
+  {
+    version: 3,
+    name: 'vector_quantization_and_pagination_v3',
+    up(db) {
+      const cols = db.prepare('PRAGMA table_info(document_chunks)').all() as Array<{ name: string }>;
+      const colNames = new Set(cols.map((c) => c.name));
+      if (!colNames.has('embedding_i8_blob')) {
+        db.exec('ALTER TABLE document_chunks ADD COLUMN embedding_i8_blob BLOB;');
+      }
+      if (!colNames.has('embedding_i8_scale')) {
+        db.exec('ALTER TABLE document_chunks ADD COLUMN embedding_i8_scale REAL;');
+      }
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_documents_created_id ON documents(created_at DESC, id);
+        CREATE INDEX IF NOT EXISTS idx_chunks_doc_chunk_idx ON document_chunks(doc_id, chunk_index);
+      `);
+    },
+    down(db) {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_chunks_doc_chunk_idx;
+        DROP INDEX IF EXISTS idx_documents_created_id;
+      `);
+      const cols = db.prepare('PRAGMA table_info(document_chunks)').all() as Array<{ name: string }>;
+      const colNames = new Set(cols.map((c) => c.name));
+      if (colNames.has('embedding_i8_scale')) {
+        db.exec('ALTER TABLE document_chunks DROP COLUMN embedding_i8_scale;');
+      }
+      if (colNames.has('embedding_i8_blob')) {
+        db.exec('ALTER TABLE document_chunks DROP COLUMN embedding_i8_blob;');
+      }
+    },
+  },
 ];
 
 export function runLibraryTransaction<T>(fn: (db: DatabaseSync) => T): T {
@@ -1321,11 +1723,20 @@ export function upsertLibraryDocument(input: UpsertLibraryDocumentInput): Librar
 
     db.prepare('DELETE FROM document_chunks_fts WHERE doc_id = ?').run(docId);
     db.prepare('DELETE FROM document_chunks WHERE doc_id = ?').run(docId);
+    const hasI8Cols =
+      tableHasColumn(db, 'document_chunks', 'embedding_i8_blob') &&
+      tableHasColumn(db, 'document_chunks', 'embedding_i8_scale');
     const insertChunk = db.prepare(
-      `INSERT INTO document_chunks (
-        id, doc_id, page_number, section_heading, chunk_index, text, token_estimate,
-        char_start, char_end, is_table_chunk, bbox_json, embedding_blob, embedding_dim, embedding_model
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      hasI8Cols
+        ? `INSERT INTO document_chunks (
+            id, doc_id, page_number, section_heading, chunk_index, text, token_estimate,
+            char_start, char_end, is_table_chunk, bbox_json, embedding_blob, embedding_dim, embedding_model,
+            embedding_i8_blob, embedding_i8_scale
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        : `INSERT INTO document_chunks (
+            id, doc_id, page_number, section_heading, chunk_index, text, token_estimate,
+            char_start, char_end, is_table_chunk, bbox_json, embedding_blob, embedding_dim, embedding_model
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const insertFts = db.prepare(
       `INSERT INTO document_chunks_fts (chunk_id, doc_id, doc_title, section_heading, text)
@@ -1338,22 +1749,44 @@ export function upsertLibraryDocument(input: UpsertLibraryDocumentInput): Librar
         c.bboxes && c.bboxes.length > 0 ? c.bboxes : c.bbox ? [c.bbox] : undefined;
       const embBlob = encodeEmbedding(c.embedding);
       const embDim = c.embedding?.length ?? 0;
-      insertChunk.run(
-        chunkId,
-        docId,
-        c.pageNumber,
-        c.sectionHeading || input.title,
-        Number.isFinite(c.chunkIndex) ? c.chunkIndex : i,
-        c.text,
-        c.tokenEstimate ?? 0,
-        c.charStart ?? 0,
-        c.charEnd ?? c.text.length,
-        c.isTableChunk ? 1 : 0,
-        bboxes ? JSON.stringify(bboxes) : null,
-        embBlob,
-        embDim,
-        c.embeddingModel ?? (embDim > 0 ? embeddingModel : null),
-      );
+      const quant = embBlob && c.embedding && embDim > 0 ? quantizeVectorToInt8(c.embedding) : null;
+      if (hasI8Cols) {
+        insertChunk.run(
+          chunkId,
+          docId,
+          c.pageNumber,
+          c.sectionHeading || input.title,
+          Number.isFinite(c.chunkIndex) ? c.chunkIndex : i,
+          c.text,
+          c.tokenEstimate ?? 0,
+          c.charStart ?? 0,
+          c.charEnd ?? c.text.length,
+          c.isTableChunk ? 1 : 0,
+          bboxes ? JSON.stringify(bboxes) : null,
+          embBlob,
+          embDim,
+          c.embeddingModel ?? (embDim > 0 ? embeddingModel : null),
+          quant ? quant.blob : null,
+          quant ? quant.scale : null,
+        );
+      } else {
+        insertChunk.run(
+          chunkId,
+          docId,
+          c.pageNumber,
+          c.sectionHeading || input.title,
+          Number.isFinite(c.chunkIndex) ? c.chunkIndex : i,
+          c.text,
+          c.tokenEstimate ?? 0,
+          c.charStart ?? 0,
+          c.charEnd ?? c.text.length,
+          c.isTableChunk ? 1 : 0,
+          bboxes ? JSON.stringify(bboxes) : null,
+          embBlob,
+          embDim,
+          c.embeddingModel ?? (embDim > 0 ? embeddingModel : null),
+        );
+      }
       insertFts.run(chunkId, docId, input.title, c.sectionHeading || input.title, c.text);
     }
 
@@ -1411,8 +1844,14 @@ export function upsertLibraryDocument(input: UpsertLibraryDocumentInput): Librar
   return detail;
 }
 
-export function listLibraryDocuments(filter: ListLibraryDocumentsFilter = {}): LibraryDocumentFull[] {
-  const db = getLibraryDb();
+function buildDocumentsWhereClause(filter: {
+  councilId?: string;
+  collectionId?: string;
+  kind?: string;
+  tag?: string;
+  search?: string;
+  q?: string;
+}): { whereSql: string; params: Array<string | number> } {
   const where: string[] = [];
   const params: Array<string | number> = [];
 
@@ -1430,24 +1869,82 @@ export function listLibraryDocuments(filter: ListLibraryDocumentsFilter = {}): L
     where.push('LOWER(d.kind) = ?');
     params.push(filter.kind.trim().toLowerCase());
   }
-  if (filter.q && filter.q.trim()) {
-    const q = `%${filter.q.trim().toLowerCase()}%`;
+  if (filter.tag && filter.tag.trim()) {
+    where.push('EXISTS (SELECT 1 FROM json_each(d.tags_json) WHERE LOWER(value) = ?)');
+    params.push(filter.tag.trim().toLowerCase());
+  }
+  const searchRaw = (filter.search ?? filter.q ?? '').trim();
+  if (searchRaw) {
+    const q = `%${searchRaw.toLowerCase()}%`;
     where.push(
       '(LOWER(d.title) LIKE ? OR LOWER(d.filename) LIKE ? OR LOWER(COALESCE(d.doi, \'\')) LIKE ? OR LOWER(d.authors_json) LIKE ? OR LOWER(d.tags_json) LIKE ?)',
     );
     params.push(q, q, q, q, q);
   }
 
-  const sql = `SELECT d.* FROM documents d ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY d.created_at DESC`;
-  const rows = db.prepare(sql).all(...params) as unknown as DocumentRow[];
-  let hydrated = hydrateDocumentRows(db, rows, filter.councilId ?? 'global');
+  return {
+    whereSql: where.length ? `WHERE ${where.join(' AND ')}` : '',
+    params,
+  };
+}
 
-  if (filter.tag && filter.tag.trim()) {
-    const targetTag = filter.tag.trim().toLowerCase();
-    hydrated = hydrated.filter((doc) => doc.tags.includes(targetTag));
+export interface ListLibraryDocumentsPageParams {
+  limit?: number;
+  offset?: number;
+  tag?: string;
+  search?: string;
+  q?: string;
+  collectionId?: string;
+  councilId?: string;
+  kind?: string;
+}
+
+export interface ListLibraryDocumentsPageResult {
+  documents: LibraryDocumentFull[];
+  total: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+}
+
+export function listLibraryDocumentsPage(
+  params: ListLibraryDocumentsPageParams = {},
+): ListLibraryDocumentsPageResult {
+  const db = getLibraryDb();
+  const limit = Math.max(1, Math.min(500, Math.floor(params.limit ?? 50)));
+  const offset = Math.max(0, Math.floor(params.offset ?? 0));
+  const { whereSql, params: whereParams } = buildDocumentsWhereClause(params);
+
+  const countRow = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM documents d ${whereSql}`)
+    .get(...whereParams) as { cnt: number };
+  const total = Number(countRow?.cnt) || 0;
+
+  if (total === 0 || offset >= total) {
+    return { documents: [], total, limit, offset, hasMore: false };
   }
 
-  return hydrated;
+  const rows = db
+    .prepare(
+      `SELECT d.* FROM documents d ${whereSql} ORDER BY d.created_at DESC, d.id DESC LIMIT ? OFFSET ?`,
+    )
+    .all(...whereParams, limit, offset) as unknown as DocumentRow[];
+  const documents = hydrateDocumentRows(db, rows, params.councilId ?? 'global');
+  return {
+    documents,
+    total,
+    limit,
+    offset,
+    hasMore: offset + documents.length < total,
+  };
+}
+
+export function listLibraryDocuments(filter: ListLibraryDocumentsFilter = {}): LibraryDocumentFull[] {
+  const db = getLibraryDb();
+  const { whereSql, params } = buildDocumentsWhereClause(filter);
+  const sql = `SELECT d.* FROM documents d ${whereSql} ORDER BY d.created_at DESC, d.id DESC`;
+  const rows = db.prepare(sql).all(...params) as unknown as DocumentRow[];
+  return hydrateDocumentRows(db, rows, filter.councilId ?? 'global');
 }
 
 export function listAllLibraryTags(): string[] {
@@ -1941,14 +2438,24 @@ export function saveChunkEmbeddings(
   if (updates.length === 0) return;
   const db = getLibraryDb();
   runInTransaction(db, () => {
+    const hasI8Cols =
+      tableHasColumn(db, 'document_chunks', 'embedding_i8_blob') &&
+      tableHasColumn(db, 'document_chunks', 'embedding_i8_scale');
     const updChunk = db.prepare(
-      `UPDATE document_chunks SET embedding_blob = ?, embedding_dim = ?, embedding_model = ? WHERE id = ?`,
+      hasI8Cols
+        ? `UPDATE document_chunks SET embedding_blob = ?, embedding_dim = ?, embedding_model = ?, embedding_i8_blob = ?, embedding_i8_scale = ? WHERE id = ?`
+        : `UPDATE document_chunks SET embedding_blob = ?, embedding_dim = ?, embedding_model = ? WHERE id = ?`,
     );
     const touchedDocs = new Map<string, string>();
     for (const u of updates) {
       const blob = encodeEmbedding(u.embedding);
       if (!blob) continue;
-      updChunk.run(blob, u.embedding.length, u.model, u.chunkId);
+      if (hasI8Cols) {
+        const quant = quantizeVectorToInt8(u.embedding);
+        updChunk.run(blob, u.embedding.length, u.model, quant.blob, quant.scale, u.chunkId);
+      } else {
+        updChunk.run(blob, u.embedding.length, u.model, u.chunkId);
+      }
       touchedDocs.set(u.docId, u.model);
     }
     const updDoc = db.prepare(`UPDATE documents SET embedding_model = ?, updated_at = ? WHERE id = ?`);
@@ -2093,9 +2600,13 @@ export function hybridSearchLibrary(params: HybridSearchLibraryParams): HybridSe
   let usedVectorSearch = false;
 
   if (params.queryEmbedding && params.queryEmbedding.length > 0) {
-    const bucket = getOrLoadVectorBucket(db, params.queryEmbedding.length);
+    const mode = isVectorQuantizationEnabled() ? 'int8' : 'float32';
+    const bucket = getOrLoadVectorBucket(db, params.queryEmbedding.length, mode);
     const allowedDocSet = allowedDocIds ? new Set(allowedDocIds) : null;
-    vecCandidates = scanTopKVectors(bucket, params.queryEmbedding, allowedDocSet, 60, 0.05);
+    vecCandidates =
+      mode === 'int8'
+        ? scanTopKVectorsInt8WithRescore(db, bucket, params.queryEmbedding, allowedDocSet, 60, 0.05, 5)
+        : scanTopKVectors(bucket, params.queryEmbedding, allowedDocSet, 60, 0.05);
     for (const item of vecCandidates) {
       vecScoreMap.set(item.id, item.score);
     }
