@@ -1013,16 +1013,19 @@ function launchPipelineAsync(
           pipelineOptions,
         );
         sanitizeSessionOutputs(session);
+        const supersededByNewRun =
+          activeRunControllers.has(session.id) && activeRunControllers.get(session.id) !== controller;
         const msg = session.chat.find((m) => m.id === assistantMsgId) as ChatMessageWithRoutingMeta | undefined;
-        if (msg && (!msg.routingMeta || (!msg.routingMeta.updatedReport && msg.routingMeta.partsCompleted === 0))) {
+        if (!supersededByNewRun && msg && (!msg.routingMeta || (!msg.routingMeta.updatedReport && msg.routingMeta.partsCompleted === 0))) {
           const subAgentsUsed = Math.max(
             pipelineOptions?.subAgentCount ?? 0,
             session.members.filter((m) => m.state !== 'killed' && !isSystemObserver(m.name) && m.role !== 'coordinator').length,
           );
           const partsCompleted = Math.max(1, msg.researchStats?.chaptersDrafted ?? session.sections.length ?? 1);
+          const isStoppedOrError = msg.stage === 'error' || msg.stage === 'stopped' || controller.signal.aborted;
           attachRoutingMeta(msg, {
             intent: pipelineOptions?.targetedResearchMode ? 'targeted_research_append' : 'full_deep_research',
-            updatedReport: msg.stage === 'error' ? false : Boolean(msg.reportUpdated || session.report.markdown.trim().length > 0),
+            updatedReport: isStoppedOrError ? Boolean(msg.reportUpdated) : Boolean(msg.reportUpdated || session.report.markdown.trim().length > 0),
             subAgentsUsed,
             partsCompleted: msg.stage === 'done' ? partsCompleted : 0,
           });
