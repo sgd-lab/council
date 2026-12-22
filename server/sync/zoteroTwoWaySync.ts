@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import {
   computeSha256,
   createDocumentAnnotation,
+  flushLibraryDb,
   getLibraryDb,
+  runLibraryDbTransaction,
   listDocumentAnnotations,
   listLibraryDocuments,
   normalizeTags,
@@ -207,6 +209,7 @@ export function ensureZoteroSyncStateTable(): void {
     CREATE INDEX IF NOT EXISTS idx_sync_zotero_doc ON sync_zotero_state(doc_id);
     CREATE INDEX IF NOT EXISTS idx_sync_zotero_key ON sync_zotero_state(zotero_key);
   `);
+  flushLibraryDb();
 }
 
 export function listZoteroSyncStates(): ZoteroSyncStateRow[] {
@@ -222,29 +225,30 @@ export function listZoteroSyncStates(): ZoteroSyncStateRow[] {
 
 function saveZoteroSyncState(row: ZoteroSyncStateRow): void {
   ensureZoteroSyncStateTable();
-  const db = getLibraryDb();
-  db.prepare(
-    `INSERT INTO sync_zotero_state (
-      canonical_key, doc_id, zotero_key, zotero_version, local_hash, remote_hash, aliases_json, last_synced_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(canonical_key) DO UPDATE SET
-      doc_id = excluded.doc_id,
-      zotero_key = excluded.zotero_key,
-      zotero_version = excluded.zotero_version,
-      local_hash = excluded.local_hash,
-      remote_hash = excluded.remote_hash,
-      aliases_json = excluded.aliases_json,
-      last_synced_at = excluded.last_synced_at`,
-  ).run(
-    row.canonical_key,
-    row.doc_id,
-    row.zotero_key,
-    row.zotero_version,
-    row.local_hash,
-    row.remote_hash,
-    row.aliases_json,
-    row.last_synced_at,
-  );
+  runLibraryDbTransaction((db) => {
+    db.prepare(
+      `INSERT INTO sync_zotero_state (
+        canonical_key, doc_id, zotero_key, zotero_version, local_hash, remote_hash, aliases_json, last_synced_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(canonical_key) DO UPDATE SET
+        doc_id = excluded.doc_id,
+        zotero_key = excluded.zotero_key,
+        zotero_version = excluded.zotero_version,
+        local_hash = excluded.local_hash,
+        remote_hash = excluded.remote_hash,
+        aliases_json = excluded.aliases_json,
+        last_synced_at = excluded.last_synced_at`,
+    ).run(
+      row.canonical_key,
+      row.doc_id,
+      row.zotero_key,
+      row.zotero_version,
+      row.local_hash,
+      row.remote_hash,
+      row.aliases_json,
+      row.last_synced_at,
+    );
+  });
 }
 
 function listAllAnnotationsGroupedByDocId(): Map<string, PdfAnnotationRecord[]> {
@@ -1023,12 +1027,13 @@ function upsertRemoteItemIntoCouncil(params: {
       tags: mergedTags,
     });
     if (summary && summary !== (existingDoc.executiveSummary ?? '')) {
-      const db = getLibraryDb();
-      db.prepare('UPDATE documents SET executive_summary = ?, updated_at = ? WHERE id = ?').run(
-        summary,
-        new Date().toISOString(),
-        existingDoc.id,
-      );
+      runLibraryDbTransaction((db) => {
+        db.prepare('UPDATE documents SET executive_summary = ?, updated_at = ? WHERE id = ?').run(
+          summary,
+          new Date().toISOString(),
+          existingDoc.id,
+        );
+      });
       if (updated) {
         updated.executiveSummary = summary;
       }
