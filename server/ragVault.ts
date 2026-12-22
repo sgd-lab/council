@@ -187,16 +187,20 @@ export async function embedTextsWithCache(
   let cacheHits = 0;
 
   // Deduplicate missing texts by content-addressed key within this batch
+  const hitModels: Array<string | undefined> = new Array(texts.length).fill(undefined);
+  const normalizedTexts: Array<string | undefined> = new Array(texts.length).fill(undefined);
   const missingOrder: Array<{ key: string; normalizedText: string; indices: number[] }> = [];
   const missingByKey = new Map<string, { key: string; normalizedText: string; indices: number[] }>();
 
   for (let i = 0; i < texts.length; i += 1) {
     const normalizedText = normalizeEmbeddingText(texts[i]);
     if (!normalizedText) continue;
+    normalizedTexts[i] = normalizedText;
     const key = computeEmbeddingCacheKey(modelHint, normalizedText);
     if (!options?.bypassCache) {
       let cached: CachedEmbeddingEntry | undefined;
-      for (const hint of candidateHints) {
+      const probeHints = resolvedModel ? [resolvedModel] : candidateHints;
+      for (const hint of probeHints) {
         const probeKey = hint === modelHint ? key : computeEmbeddingCacheKey(hint, normalizedText);
         const hit = cache.get(probeKey);
         if (hit && Array.isArray(hit.vector) && hit.vector.length > 0) {
@@ -206,6 +210,7 @@ export async function embedTextsWithCache(
       }
       if (cached) {
         vectors[i] = cached.vector;
+        hitModels[i] = cached.model;
         resolvedModel = resolvedModel ?? cached.model;
         cacheHits += 1;
         continue;
@@ -265,11 +270,61 @@ export async function embedTextsWithCache(
     }
   }
 
+  const mismatchedOrder: Array<{ normalizedText: string; indices: number[] }> = [];
+  const mismatchedByText = new Map<string, { normalizedText: string; indices: number[] }>();
+  for (let i = 0; i < texts.length; i += 1) {
+    if (hitModels[i] && hitModels[i] !== actualModel) {
+      const norm = normalizedTexts[i];
+      vectors[i] = undefined;
+      cacheHits = Math.max(0, cacheHits - 1);
+      if (!norm) continue;
+      if (!options?.bypassCache) {
+        const actualHit = cache.get(computeEmbeddingCacheKey(actualModel, norm));
+        if (actualHit && Array.isArray(actualHit.vector) && actualHit.vector.length > 0) {
+          vectors[i] = actualHit.vector;
+          hitModels[i] = actualModel;
+          cacheHits += 1;
+          continue;
+        }
+      }
+      const existing = mismatchedByText.get(norm);
+      if (existing) {
+        existing.indices.push(i);
+      } else {
+        const bucket = { normalizedText: norm, indices: [i] };
+        mismatchedByText.set(norm, bucket);
+        mismatchedOrder.push(bucket);
+      }
+    }
+  }
+
+  if (mismatchedOrder.length > 0) {
+    const recomputed = await embedImpl(mismatchedOrder.map((m) => m.normalizedText));
+    if ((recomputed.model || actualModel) === actualModel) {
+      for (let idx = 0; idx < mismatchedOrder.length; idx += 1) {
+        const bucket = mismatchedOrder[idx];
+        const vec = recomputed.vectors[idx];
+        if (!Array.isArray(vec) || vec.length === 0) continue;
+        for (const targetIndex of bucket.indices) {
+          vectors[targetIndex] = vec;
+        }
+        if (!options?.bypassCache) {
+          cache.set(computeEmbeddingCacheKey(actualModel, bucket.normalizedText), {
+            vector: vec,
+            model: actualModel,
+            dimensions: vec.length,
+            cachedAt: nowIso,
+          });
+        }
+      }
+    }
+  }
+
   return {
     vectors,
     model: resolvedModel,
     cacheHits,
-    cacheMisses: missingOrder.length,
+    cacheMisses: missingOrder.length + mismatchedOrder.length,
   };
 }
 

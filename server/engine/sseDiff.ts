@@ -390,7 +390,9 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
         set?.delete(entry);
         if (set && set.size === 0) {
           clientsByCouncil.delete(session.id);
-          scheduleIdleCleanup(session.id);
+          if (lastSnapshotByCouncil.has(session.id) || historyByCouncil.has(session.id)) {
+            scheduleIdleCleanup(session.id);
+          }
         }
       },
     };
@@ -476,6 +478,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     }
     clients.clear();
     clientsByCouncil.delete(councilId);
+    cancelIdleCleanup(councilId);
   };
 
   return {
