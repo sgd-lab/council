@@ -328,14 +328,19 @@ export const ReportStudioView = memo(function ReportStudioView({
     });
   }, [ensureSavedBeforeAction, surfaceMode, setSurfaceMode]);
 
+  const activeSessionIdRef = useRef(session.id);
+  activeSessionIdRef.current = session.id;
+
   const handleToggleScholarlyMode = async () => {
     if (scholarlyToggleBusy) return;
+    const targetSessionId = session.id;
     setScholarlyToggleBusy(true);
     try {
       const nextValue = !Boolean(session.blockTier4Sources);
-      const res = await councilClient.updateEpistemicSettings(session.id, {
+      const res = await councilClient.updateEpistemicSettings(targetSessionId, {
         blockTier4Sources: nextValue,
       });
+      if (activeSessionIdRef.current !== targetSessionId) return;
       onSessionUpdated?.(res.session);
       showToast(
         nextValue
@@ -344,6 +349,7 @@ export const ReportStudioView = memo(function ReportStudioView({
         3200,
       );
     } catch (err) {
+      if (activeSessionIdRef.current !== targetSessionId) return;
       showToast(
         err instanceof Error ? err.message : 'Unable to update Scholarly Mode setting.',
         4500,
@@ -355,16 +361,20 @@ export const ReportStudioView = memo(function ReportStudioView({
 
   const handleRunFullNliAudit = async () => {
     if (nliAuditBusy || auditBusy) return;
+    const targetSessionId = session.id;
     setNliAuditBusy(true);
     try {
       await ensureSavedBeforeAction();
-      const res = await councilClient.runFullNliAudit(session.id);
+      if (activeSessionIdRef.current !== targetSessionId) return;
+      const res = await councilClient.runFullNliAudit(targetSessionId);
+      if (activeSessionIdRef.current !== targetSessionId) return;
       onSessionUpdated?.(res.session);
       showToast(
         `Full NLI audit complete: ${res.summary.verified} verified, ${res.summary.partiallySupported} partial, ${res.summary.contradicted} conflicts, ${res.summary.unsupported} unsupported.`,
         4500,
       );
     } catch (err) {
+      if (activeSessionIdRef.current !== targetSessionId) return;
       if (onRunCitationAudit) {
         await onRunCitationAudit();
       } else {

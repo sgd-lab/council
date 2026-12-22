@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import {
   councilClient,
@@ -106,6 +106,8 @@ export function useCouncilSessionActions({
   refreshLibrary,
   showToast,
 }: UseCouncilSessionActionsOptions) {
+  const activeSessionIdRef = useRef(session?.id ?? '');
+  activeSessionIdRef.current = session?.id ?? '';
   const handleModelChange = useCallback(
     (model: string) => {
       const targetModel = models.find((m) => m.id === model);
@@ -272,9 +274,12 @@ export function useCouncilSessionActions({
           setActiveTabId(nextTab.id);
           await refreshSummaries();
         } else {
-          const updated = await councilClient.continueChat(session.id, requestBody);
-          setSession(updated);
-          openOrFocusTab(makeSessionTab(updated.id, updated.title));
+          const targetSessionId = session.id;
+          const updated = await councilClient.continueChat(targetSessionId, requestBody);
+          if (activeSessionIdRef.current === targetSessionId) {
+            setSession(updated);
+            openOrFocusTab(makeSessionTab(updated.id, updated.title));
+          }
           await refreshSummaries();
         }
       } finally {
@@ -305,15 +310,19 @@ export function useCouncilSessionActions({
 
   const handleStopRun = useCallback(async () => {
     if (!session) return;
-    const updated = await councilClient.stopChatResearch(session.id);
-    setSession(updated);
+    const targetSessionId = session.id;
+    const updated = await councilClient.stopChatResearch(targetSessionId);
+    if (activeSessionIdRef.current === targetSessionId) {
+      setSession(updated);
+    }
     await refreshSummaries();
   }, [session, setSession, refreshSummaries]);
 
   const handleEditMessage = useCallback(
     async (messageId: string, prompt: string, opts?: { chatMode?: 'auto' | 'chat' | 'edit_report' | 'research' }) => {
       if (!session) return;
-      const updated = await councilClient.editChatMessage(session.id, messageId, {
+      const targetSessionId = session.id;
+      const updated = await councilClient.editChatMessage(targetSessionId, messageId, {
         prompt,
         model: selectedModel,
         thinkingLevel: selectedThinking,
@@ -321,7 +330,9 @@ export function useCouncilSessionActions({
         researchMode: selectedResearchMode,
         chatMode: opts?.chatMode,
       });
-      setSession(updated);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setSession(updated);
+      }
       await refreshSummaries();
     },
     [
@@ -338,14 +349,17 @@ export function useCouncilSessionActions({
   const handleRetryMessage = useCallback(
     async (messageId: string, opts?: { chatMode?: 'auto' | 'chat' | 'edit_report' | 'research' }) => {
       if (!session) return;
-      const updated = await councilClient.retryChatMessage(session.id, messageId, {
+      const targetSessionId = session.id;
+      const updated = await councilClient.retryChatMessage(targetSessionId, messageId, {
         model: selectedModel,
         thinkingLevel: selectedThinking,
         providerMode: selectedProvider,
         researchMode: selectedResearchMode,
         chatMode: opts?.chatMode,
       });
-      setSession(updated);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setSession(updated);
+      }
       await refreshSummaries();
     },
     [
@@ -401,8 +415,11 @@ export function useCouncilSessionActions({
   const handleSaveReport = useCallback(
     async (markdown: string, title?: string) => {
       if (!session) return;
-      const res = await councilClient.saveReport(session.id, { markdown, title });
-      setSession((prev) => (prev ? { ...prev, title: res.title, report: res.report } : prev));
+      const targetSessionId = session.id;
+      const res = await councilClient.saveReport(targetSessionId, { markdown, title });
+      if (activeSessionIdRef.current === targetSessionId) {
+        setSession((prev) => (prev && prev.id === targetSessionId ? { ...prev, title: res.title, report: res.report } : prev));
+      }
       await refreshSummaries();
     },
     [session, setSession, refreshSummaries],
@@ -411,7 +428,9 @@ export function useCouncilSessionActions({
   const handleSetBudget = useCallback(
     async (budgetUsd: number | null) => {
       if (!session) return;
-      const res = await councilClient.setBudget(session.id, budgetUsd);
+      const targetSessionId = session.id;
+      const res = await councilClient.setBudget(targetSessionId, budgetUsd);
+      if (activeSessionIdRef.current !== targetSessionId) return;
       if (res.usage) {
         setSessionUsage(res.usage);
       } else {
@@ -419,7 +438,7 @@ export function useCouncilSessionActions({
           prev ? { ...prev, budgetCapUsd: budgetUsd, budgetUsd } : prev,
         );
       }
-      setSession((prev) => (prev ? { ...prev, budgetCapUsd: budgetUsd } : prev));
+      setSession((prev) => (prev && prev.id === targetSessionId ? { ...prev, budgetCapUsd: budgetUsd } : prev));
       showToast(
         budgetUsd != null
           ? `Session budget cap set to $${budgetUsd.toFixed(2)}.`
@@ -437,10 +456,13 @@ export function useCouncilSessionActions({
       const formatted = text.trim().toLowerCase().startsWith(`@${agentName.toLowerCase()}`)
         ? text.trim()
         : `@${agentName} ${text.trim()}`;
-      await councilClient.postMessage(session.id, { text: formatted, channel });
-      await councilClient.runPieceTurn(session.id, agentName).catch(() => {});
-      const fresh = await councilClient.getCouncil(session.id);
-      setSession(fresh);
+      const targetSessionId = session.id;
+      await councilClient.postMessage(targetSessionId, { text: formatted, channel });
+      await councilClient.runPieceTurn(targetSessionId, agentName).catch(() => {});
+      const fresh = await councilClient.getCouncil(targetSessionId);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setSession(fresh);
+      }
       await refreshSummaries();
     },
     [session, setSession, refreshSummaries],
@@ -457,8 +479,10 @@ export function useCouncilSessionActions({
       n?: number;
     }) => {
       if (!session) return;
-      await councilClient.spawnPiece(session.id, payload);
-      const fresh = await councilClient.getCouncil(session.id);
+      const targetSessionId = session.id;
+      await councilClient.spawnPiece(targetSessionId, payload);
+      const fresh = await councilClient.getCouncil(targetSessionId);
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setSession(fresh);
       showToast(`Spawned piece "${payload.name}" on #${payload.channels[0] ?? 'main'}.`);
     },
@@ -468,9 +492,12 @@ export function useCouncilSessionActions({
   const handlePostMessage = useCallback(
     async (text: string, channel: string) => {
       if (!session) return;
-      await councilClient.postMessage(session.id, { text, channel });
-      const fresh = await councilClient.getCouncil(session.id);
-      setSession(fresh);
+      const targetSessionId = session.id;
+      await councilClient.postMessage(targetSessionId, { text, channel });
+      const fresh = await councilClient.getCouncil(targetSessionId);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setSession(fresh);
+      }
       await refreshSummaries();
     },
     [session, setSession, refreshSummaries],
@@ -479,9 +506,12 @@ export function useCouncilSessionActions({
   const handleCreateChannel = useCallback(
     async (channel: string, topic: string) => {
       if (!session) return;
-      await councilClient.manageChannel(session.id, { op: 'create', channel, topic });
-      const fresh = await councilClient.getCouncil(session.id);
-      setSession(fresh);
+      const targetSessionId = session.id;
+      await councilClient.manageChannel(targetSessionId, { op: 'create', channel, topic });
+      const fresh = await councilClient.getCouncil(targetSessionId);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setSession(fresh);
+      }
     },
     [session, setSession],
   );
@@ -489,19 +519,24 @@ export function useCouncilSessionActions({
   const handleRelayFeedback = useCallback(
     async (feedback: string, isDefault: boolean) => {
       if (!session) return;
-      await councilClient.relayFeedback(session.id, { feedback, isDefault });
-      const fresh = await councilClient.getCouncil(session.id);
-      setSession(fresh);
+      const targetSessionId = session.id;
+      await councilClient.relayFeedback(targetSessionId, { feedback, isDefault });
+      const fresh = await councilClient.getCouncil(targetSessionId);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setSession(fresh);
+      }
     },
     [session, setSession],
   );
 
   const handleRunMonitorTick = useCallback(async () => {
     if (!session) return;
+    const targetSessionId = session.id;
     setMonitorBusy(true);
     try {
-      const res = await councilClient.runMonitorTick(session.id);
-      const fresh = await councilClient.getCouncil(session.id);
+      const res = await councilClient.runMonitorTick(targetSessionId);
+      const fresh = await councilClient.getCouncil(targetSessionId);
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setSession(fresh);
       showToast(`Monitor tick: ${res.decision.reason}`);
     } finally {
@@ -512,8 +547,10 @@ export function useCouncilSessionActions({
   const handleUpdateProviderPolicy = useCallback(
     async (policy: ProviderRoutingPolicy) => {
       if (!session) return;
-      await councilClient.updateProviderPolicy(session.id, policy);
-      const fresh = await councilClient.getCouncil(session.id);
+      const targetSessionId = session.id;
+      await councilClient.updateProviderPolicy(targetSessionId, policy);
+      const fresh = await councilClient.getCouncil(targetSessionId);
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setSession(fresh);
       setSelectedProvider(fresh.providerPolicy.mode);
     },
@@ -523,9 +560,12 @@ export function useCouncilSessionActions({
   const handleSwitchModel = useCallback(
     async (name: string, model: string) => {
       if (!session) return;
-      await councilClient.switchPieceModel(session.id, name, model);
-      const fresh = await councilClient.getCouncil(session.id);
-      setSession(fresh);
+      const targetSessionId = session.id;
+      await councilClient.switchPieceModel(targetSessionId, name, model);
+      const fresh = await councilClient.getCouncil(targetSessionId);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setSession(fresh);
+      }
     },
     [session, setSession],
   );
@@ -542,8 +582,10 @@ export function useCouncilSessionActions({
   const handleKillPiece = useCallback(
     async (name: string) => {
       if (!session) return;
-      await councilClient.killPiece(session.id, name);
-      const fresh = await councilClient.getCouncil(session.id);
+      const targetSessionId = session.id;
+      await councilClient.killPiece(targetSessionId, name);
+      const fresh = await councilClient.getCouncil(targetSessionId);
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setSession(fresh);
       showToast(`Retired ${name} permanently.`);
     },
@@ -552,9 +594,11 @@ export function useCouncilSessionActions({
 
   const handleWakeAllPieces = useCallback(async () => {
     if (!session) return;
+    const targetSessionId = session.id;
     setWakeAllBusy(true);
     try {
-      const res = await councilClient.wakeAllPieces(session.id);
+      const res = await councilClient.wakeAllPieces(targetSessionId);
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setSession(res.session);
       showToast(
         res.woken.length > 0
@@ -562,7 +606,9 @@ export function useCouncilSessionActions({
           : 'All eligible pieces are already active.',
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to wake council pieces.');
+      if (activeSessionIdRef.current === targetSessionId) {
+        showToast(err instanceof Error ? err.message : 'Unable to wake council pieces.');
+      }
     } finally {
       setWakeAllBusy(false);
     }
@@ -570,15 +616,19 @@ export function useCouncilSessionActions({
 
   const handleAllocateModels = useCallback(async () => {
     if (!session) return;
+    const targetSessionId = session.id;
     setAllocateBusy(true);
     try {
-      const res = await councilClient.allocateSubAgentModels(session.id, selectedModel);
+      const res = await councilClient.allocateSubAgentModels(targetSessionId, selectedModel);
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setSession(res.session);
       showToast(res.plan.summary);
     } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : 'Unable to allocate sub-agent models.',
-      );
+      if (activeSessionIdRef.current === targetSessionId) {
+        showToast(
+          err instanceof Error ? err.message : 'Unable to allocate sub-agent models.',
+        );
+      }
     } finally {
       setAllocateBusy(false);
     }
@@ -586,15 +636,19 @@ export function useCouncilSessionActions({
 
   const handleRunCitationAudit = useCallback(async () => {
     if (!session) return;
+    const targetSessionId = session.id;
     setAuditBusy(true);
     try {
-      const res = await councilClient.runCitationAuditPass(session.id);
+      const res = await councilClient.runCitationAuditPass(targetSessionId);
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setSession(res.session);
       showToast(
         `Citation audit complete: ${res.verifiedCount}/${res.checkedCount} verified${res.flaggedCount > 0 ? `, ${res.flaggedCount} flagged for review` : ''}.`,
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Citation audit failed.');
+      if (activeSessionIdRef.current === targetSessionId) {
+        showToast(err instanceof Error ? err.message : 'Citation audit failed.');
+      }
     } finally {
       setAuditBusy(false);
     }

@@ -357,6 +357,9 @@ export const ChatPane = memo(function ChatPane({
     }
   };
 
+  const activeDraftKeyRef = useRef(draftStorageKey);
+  activeDraftKeyRef.current = draftStorageKey;
+
   const handleSubmit = async (e?: FormEvent) => {
     e?.preventDefault();
     const cleaned = draft.trim();
@@ -364,19 +367,21 @@ export const ChatPane = memo(function ChatPane({
       setFormError('Enter a question, report edit, or research brief first.');
       return;
     }
+    const submittedKey = draftStorageKey;
     const finalPrompt = quotedExcerpt
       ? buildQuotedExcerptPrompt(quotedExcerpt, cleaned)
       : cleaned;
     setFormError(null);
     setDraft('');
     setLargePaste(null);
-    saveComposerDraft(draftStorageKey, '');
+    saveComposerDraft(submittedKey, '');
     if (quotedExcerpt) {
       onClearQuotedExcerpt?.();
     }
     try {
       await onSendPrompt(finalPrompt, { chatMode: activeChatMode });
     } catch (err) {
+      if (activeDraftKeyRef.current !== submittedKey) return;
       setFormError(err instanceof Error ? err.message : 'Unable to send prompt.');
       setDraft(cleaned);
     }
@@ -413,6 +418,7 @@ export const ChatPane = memo(function ChatPane({
 
   const handleSaveLargePasteAsMd = async () => {
     if (!largePaste || !onUploadVaultFiles || savingLargePaste) return;
+    const submittedKey = draftStorageKey;
     setSavingLargePaste(true);
     setFormError(null);
     const filename = `pasted-notes-${formatCompactTimestamp()}.md`;
@@ -420,11 +426,13 @@ export const ChatPane = memo(function ChatPane({
     const textToRemove = largePaste.text;
     try {
       await onUploadVaultFiles([file]);
+      if (activeDraftKeyRef.current !== submittedKey) return;
       setDraft((prev) =>
         prev.replace(textToRemove, '').replace(/\n{3,}/g, '\n\n').trim(),
       );
       setLargePaste(null);
     } catch (err) {
+      if (activeDraftKeyRef.current !== submittedKey) return;
       setFormError(
         err instanceof Error ? err.message : 'Unable to save pasted notes to library.',
       );
