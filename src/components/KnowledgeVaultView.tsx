@@ -843,7 +843,7 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
           <div
             ref={docsVirtual.containerRef}
             onScroll={docsVirtual.onScroll}
-            className="flex-1 min-h-0 overflow-y-auto p-5"
+            className="virtualized-scroller flex-1 min-h-0 overflow-y-auto p-5"
           >
             {uploadingDrop && (
               <div className="mb-3 p-3 rounded-xl bg-elevated border border-hairline flex items-center gap-2 text-[12px] text-ink">

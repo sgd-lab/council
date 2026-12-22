@@ -128,6 +128,13 @@ export interface ChatPaneProps {
   onOpenReport: () => void;
   onOpenOverview?: () => void;
   onOpenSubAgentChat?: (agentName: string) => void;
+  onOpenSubAgentInSidePane?: (subagentId: string) => void;
+  onRespondToChildApproval?: (
+    threadId: string,
+    requestId: string,
+    decision: 'approved' | 'rejected' | 'answered',
+    response?: string,
+  ) => Promise<void> | void;
   onOpenBoard: () => void;
   onOpenModelSettings: () => void;
   vaultDocumentCount?: number;

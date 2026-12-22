@@ -196,7 +196,7 @@ export const VirtualizedMatrixGrid = memo(function VirtualizedMatrixGrid({
         ref={virtual.containerRef}
         onScroll={virtual.onScroll}
         data-testid="virtualized-matrix-viewport"
-        className="overflow-auto max-h-[68vh]"
+        className="virtualized-scroller overflow-auto max-h-[68vh]"
       >
         <table className="w-full border-collapse text-left min-w-[780px]">
           <thead className="sticky top-0 z-20">

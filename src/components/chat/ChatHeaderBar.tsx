@@ -22,6 +22,10 @@ import {
 import type { CouncilSession, CouncilSummary } from '../../council/types';
 import { COUNCIL_MOTION } from '../../design/motion';
 import { summarizeSwarmProgress } from './LiveCouncilActivityDrawer';
+import {
+  WORK_GROUP_FILTER_MODES,
+  type WorkGroupFilterMode,
+} from './TimelineWorkGroupRows.logic';
 
 export interface ChatHeaderBarProps {
   session: CouncilSession | null;
@@ -49,6 +53,8 @@ export interface ChatHeaderBarProps {
   onCopyChatAsMarkdown: () => Promise<void>;
   pinnedMemoryCount?: number;
   onOpenPinnedMemory?: () => void;
+  workGroupFilterMode?: WorkGroupFilterMode;
+  onChangeWorkGroupFilterMode?: (mode: WorkGroupFilterMode) => void;
 }
 
 export const ChatHeaderBar = memo(function ChatHeaderBar({
@@ -77,6 +83,8 @@ export const ChatHeaderBar = memo(function ChatHeaderBar({
   onCopyChatAsMarkdown,
   pinnedMemoryCount = 0,
   onOpenPinnedMemory,
+  workGroupFilterMode,
+  onChangeWorkGroupFilterMode,
 }: ChatHeaderBarProps) {
   const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
   const [sessionSearch, setSessionSearch] = useState('');
@@ -242,7 +250,45 @@ export const ChatHeaderBar = memo(function ChatHeaderBar({
                   <div className="text-[13px] font-semibold text-ink leading-snug">
                     {isDraftNewChat ? 'New Research Draft' : session?.title || 'Untitled Research'}
                   </div>
-                  {session && !isDraftNewChat && (
+                  {onChangeWorkGroupFilterMode && (
+                  <>
+                    <div className="my-1 border-t border-hairline" />
+                    <div
+                      role="group"
+                      aria-label="Activity log filter"
+                      data-testid="chat-menu-activity-filter"
+                      className="px-2 py-1.5 space-y-1"
+                    >
+                      <div className="text-[10px] font-mono uppercase tracking-[0.06em] text-ink-faint px-0.5">
+                        Activity log
+                      </div>
+                      <div className="grid grid-cols-2 gap-1">
+                        {WORK_GROUP_FILTER_MODES.map((opt) => {
+                          const active = workGroupFilterMode === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              aria-pressed={active}
+                              title={opt.description}
+                              data-testid={`chat-menu-work-filter-${opt.id}`}
+                              onClick={() => onChangeWorkGroupFilterMode(opt.id)}
+                              className={`px-2 py-1 rounded-md text-[11px] font-medium text-left transition-colors ${
+                                active
+                                  ? 'bg-accent-tint text-accent'
+                                  : 'bg-desk/70 text-ink-secondary hover:bg-recessed hover:text-ink'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {session && !isDraftNewChat && (
                     <div className="text-[11px] font-mono tabular-nums text-ink-muted">
                       {session.evidence.length} sources · {session.members.length} pieces
                       {session.citations.length > 0 ? ` · ${session.citations.length} citations` : ''}
@@ -673,6 +719,44 @@ export const ChatHeaderBar = memo(function ChatHeaderBar({
                     <Eraser className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
                     <span>Clear Draft</span>
                   </button>
+                )}
+
+                {onChangeWorkGroupFilterMode && (
+                  <>
+                    <div className="my-1 border-t border-hairline" />
+                    <div
+                      role="group"
+                      aria-label="Activity log filter"
+                      data-testid="chat-menu-activity-filter"
+                      className="px-2 py-1.5 space-y-1"
+                    >
+                      <div className="text-[10px] font-mono uppercase tracking-[0.06em] text-ink-faint px-0.5">
+                        Activity log
+                      </div>
+                      <div className="grid grid-cols-2 gap-1">
+                        {WORK_GROUP_FILTER_MODES.map((opt) => {
+                          const active = workGroupFilterMode === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              aria-pressed={active}
+                              title={opt.description}
+                              data-testid={`chat-menu-work-filter-${opt.id}`}
+                              onClick={() => onChangeWorkGroupFilterMode(opt.id)}
+                              className={`px-2 py-1 rounded-md text-[11px] font-medium text-left transition-colors ${
+                                active
+                                  ? 'bg-accent-tint text-accent'
+                                  : 'bg-desk/70 text-ink-secondary hover:bg-recessed hover:text-ink'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
                 )}
 
                 {session && !isDraftNewChat && (

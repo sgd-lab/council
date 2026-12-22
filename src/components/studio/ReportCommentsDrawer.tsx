@@ -23,6 +23,7 @@ import type {
 } from '../../council/types';
 import { councilClient } from '../../council/client';
 import { COUNCIL_MOTION } from '../../design/motion';
+import { VoiceDictationControl } from '../chat/VoiceInputPill';
 
 type CommentFilterTab = 'open' | 'resolved' | 'all';
 
@@ -593,6 +594,14 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
             required
             data-testid="comment-body-input"
             className="w-full px-2.5 py-1.5 text-[12px] text-ink placeholder:text-ink-faint bg-desk border border-hairline rounded-lg focus:outline-none focus:border-accent resize-y"
+          />
+
+          <VoiceDictationControl
+            ownerKey={`studio-comment:${councilId}`}
+            getText={() => draftBody}
+            setDraftText={(next) => setDraftBody(next)}
+            testId="studio-comment-voice-dictate-btn"
+            label="Dictate review comment"
           />
 
           {draftKind === 'suggestion' && (

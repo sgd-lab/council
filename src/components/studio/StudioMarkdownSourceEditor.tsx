@@ -1,4 +1,5 @@
 import type { RefObject } from 'react';
+import { VoiceDictationControl } from '../chat/VoiceInputPill';
 
 interface StudioMarkdownSourceEditorProps {
   draftMarkdown: string;
@@ -17,11 +18,20 @@ export function StudioMarkdownSourceEditor({
 }: StudioMarkdownSourceEditorProps) {
   return (
     <div className="flex-1 min-w-0 h-full flex flex-col bg-paper">
-      <div className="shrink-0 border-b border-hairline px-6 py-2 flex items-center justify-between text-[11.5px] text-ink-muted">
+      <div className="shrink-0 border-b border-hairline px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-ink-muted">
         <span>Raw Markdown source — changes sync directly with Document view</span>
-        <span className="font-mono tabular-nums">
-          {wordCount.toLocaleString()} words · {draftMarkdown.split('\n').length} lines
-        </span>
+        <div className="flex items-center gap-3 ml-auto">
+          <VoiceDictationControl
+            ownerKey="studio-markdown-source"
+            getText={() => draftMarkdown}
+            setDraftText={onChangeMarkdown}
+            testId="studio-source-voice-dictate-btn"
+            label="Dictate markdown draft"
+          />
+          <span className="font-mono tabular-nums whitespace-nowrap">
+            {wordCount.toLocaleString()} words · {draftMarkdown.split('\n').length} lines
+          </span>
+        </div>
       </div>
       <label htmlFor="report-markdown-source" className="sr-only">
         Raw Markdown source editor

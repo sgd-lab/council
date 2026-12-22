@@ -21,6 +21,7 @@ import {
   type HighlightColor,
   type PdfAnnotationRecord,
 } from './annotations';
+import { VoiceDictationControl } from '../chat/VoiceInputPill';
 
 export interface AnnotationsSidebarProps {
   docId: string;
@@ -284,6 +285,13 @@ export function AnnotationsSidebar({
                       placeholder="Write a margin note…"
                       aria-label="Margin note"
                       className="w-full rounded-md bg-paper border border-hairline-strong px-2 py-1.5 text-[11.5px] text-ink placeholder:text-ink-muted focus:outline-none focus:border-accent resize-y"
+                    />
+                    <VoiceDictationControl
+                      ownerKey={`pdf-annotation:${docId}:${ann.id}`}
+                      getText={() => draftNote}
+                      setDraftText={(next) => setDraftNote(next)}
+                      testId="pdf-annotation-voice-dictate-btn"
+                      label="Dictate margin note"
                     />
                     <div className="flex items-center justify-end gap-1.5">
                       <button

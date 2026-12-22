@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeScrollToRowOffset, computeVirtualWindow } from './useVirtualRows';
+import {
+  clampScrollTop,
+  computeScrollCompensationDelta,
+  computeScrollToRowOffset,
+  computeVirtualWindow,
+  pruneMeasuredHeights,
+} from './useVirtualRows';
 
 test('computeVirtualWindow renders O(visible) slice for 1,000 rows', () => {
   const win = computeVirtualWindow({
@@ -119,4 +125,76 @@ test('computeScrollToRowOffset aligns rows for auto, start, center, and end', ()
     align: 'start',
   });
   assert.equal(clampedEnd, 1000 * 60 - 600);
+});
+
+test('computeScrollCompensationDelta pins viewport when rows above shrink or grow', () => {
+  const prev = new Map<number, number>([
+    [0, 120],
+    [1, 120],
+  ]);
+  // User is scrolled to 3648; rows 0 and 1 shrink from 120 to 60 (-120 total),
+  // row 2 transitions from unmeasured estimate 100 to 64 (-36 total).
+  const delta = computeScrollCompensationDelta({
+    totalCount: 100,
+    scrollTop: 3648,
+    estimatedRowHeight: 100,
+    previousMeasuredHeights: prev,
+    updates: [
+      { index: 0, height: 60 },
+      { index: 1, height: 60 },
+      { index: 2, height: 64 },
+      // Row 50 is below viewport -> must NOT shift scrollTop
+      { index: 50, height: 260 },
+    ],
+  });
+  assert.equal(delta, -156);
+
+  // Deadband ignores sub-2px oscillation jitter.
+  const jitter = computeScrollCompensationDelta({
+    totalCount: 100,
+    scrollTop: 3648,
+    estimatedRowHeight: 100,
+    previousMeasuredHeights: prev,
+    updates: [{ index: 0, height: 121 }],
+  });
+  assert.equal(jitter, 0);
+
+  // Scroll at top never compensates.
+  assert.equal(
+    computeScrollCompensationDelta({
+      totalCount: 100,
+      scrollTop: 0,
+      estimatedRowHeight: 100,
+      previousMeasuredHeights: prev,
+      updates: [{ index: 0, height: 40 }],
+    }),
+    0,
+  );
+});
+
+test('pruneMeasuredHeights and clampScrollTop prevent phantom scroll ranges', () => {
+  const map = new Map<number, number>([
+    [0, 80],
+    [4, 90],
+    [5, 110],
+    [12, 130],
+  ]);
+  assert.equal(pruneMeasuredHeights(map, 5), true);
+  assert.deepEqual([...map.keys()], [0, 4]);
+  assert.equal(pruneMeasuredHeights(map, 5), false);
+
+  assert.equal(clampScrollTop(3648, 2800, 600), 2200);
+  assert.equal(clampScrollTop(-50, 2800, 600), 0);
+  assert.equal(clampScrollTop(Number.NaN, 2800, 600), 0);
+  assert.equal(clampScrollTop(300, 400, 600), 0);
+
+  const clampedWin = computeVirtualWindow({
+    totalCount: 50,
+    scrollTop: 99999,
+    viewportHeight: 600,
+    estimatedRowHeight: 60,
+    overscan: 2,
+  });
+  assert.equal(clampedWin.endIndex, 49);
+  assert.ok(clampedWin.startIndex <= clampedWin.endIndex);
 });

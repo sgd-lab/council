@@ -64,6 +64,7 @@ import {
   type PdfAnnotationRecord,
 } from './pdf/annotations';
 import { AnnotationsSidebar } from './pdf/AnnotationsSidebar';
+import { VoiceDictationControl } from './chat/VoiceInputPill';
 
 export type { CitedPdfQuotePayload };
 
@@ -1865,6 +1866,13 @@ export function PdfPassageViewer({
                     rows={2}
                     placeholder="Add a margin note for this passage…"
                     className="w-full rounded-md bg-desk border border-hairline-strong px-2 py-1.5 text-[11.5px] text-ink placeholder:text-ink-muted focus:outline-none focus:border-accent resize-y"
+                  />
+                  <VoiceDictationControl
+                    ownerKey={`pdf-note:${docId}:${selectionBubble.page}`}
+                    getText={() => noteDraft}
+                    setDraftText={(next) => setNoteDraft(next)}
+                    testId="pdf-voice-dictate-btn"
+                    label="Dictate margin note"
                   />
                   <div className="flex items-center justify-end gap-1.5">
                     <button

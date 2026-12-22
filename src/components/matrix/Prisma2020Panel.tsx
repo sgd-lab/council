@@ -644,7 +644,7 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
       <div
         ref={virtual.containerRef}
         onScroll={virtual.onScroll}
-        className="overflow-auto max-h-[54vh] rounded-xl border border-hairline"
+        className="virtualized-scroller overflow-auto max-h-[54vh] rounded-xl border border-hairline"
       >
         <table className="w-full border-collapse text-left min-w-[740px]">
           <thead className="sticky top-0 z-20">
