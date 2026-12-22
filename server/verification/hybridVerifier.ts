@@ -1,6 +1,7 @@
 import { Type } from '@google/genai';
 import type { EvidenceRecord } from '../../src/council/types';
 import { BudgetExceededError } from '../costLedger';
+import { parseJsonObjectSafely } from '../engine/modelGateway';
 import type { StructuredModelCaller } from '../scholarlyPipeline';
 import {
   buildSharedPdfPrefixContext,
@@ -823,9 +824,12 @@ Return JSON with \`results\` array.`,
         if (res.usedModel) lastUsedModel = res.usedModel;
         if (res.thinkingText) thinkingParts.push(res.thinkingText);
 
-        const parsed = JSON.parse(res.text) as {
+        const parsed = parseJsonObjectSafely<{
           results?: Array<{ claimIndex: number; verdict?: string; auditorNote?: string }>;
-        };
+        }>(res.text);
+        if (!parsed) {
+          throw new Error('Malformed JSON response from NLI auditor.');
+        }
         const byIndex = new Map<number, { granularVerdict: GranularVerdict; auditorNote: string }>();
         for (const entry of parsed.results ?? []) {
           if (typeof entry.claimIndex === 'number') {

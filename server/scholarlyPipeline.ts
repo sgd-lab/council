@@ -27,6 +27,7 @@ import {
   type CachedPromptPrefix,
   type PromptPrefixCache,
 } from './engine/promptPrefixCache';
+import { parseJsonObjectSafely } from './engine/modelGateway';
 import { runStormStateMachine, type StormCatalogModelHint } from './engine/stormStateMachine';
 import type { StormDagNodeTrace, StormStateTransition } from '../src/council/types';
 
@@ -947,9 +948,12 @@ Return JSON with \`decisions\` array.`,
         responseSchema: PRISMA_SCHEMA,
       });
 
-      const parsed = JSON.parse(res.text) as {
+      const parsed = parseJsonObjectSafely<{
         decisions?: Array<{ evidenceId: string; decision?: string; reason?: string; confidence?: number; criteriaMatched?: string[] }>;
-      };
+      }>(res.text);
+      if (!parsed) {
+        throw new Error('Malformed JSON response from PRISMA screener.');
+      }
       const byId = new Map((parsed.decisions ?? []).map((d) => [d.evidenceId.trim(), d]));
 
       return batch.map<PrismaScreeningRecord>((ev) => {
