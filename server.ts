@@ -212,7 +212,7 @@ function createCompressionMiddleware(): express.RequestHandler {
     let bypassed = false;
 
     const shouldBypass = (): boolean => {
-      if (bypassed) return true;
+      if (bypassed || res.headersSent) return true;
       if (res.statusCode === 204 || res.statusCode === 304) return true;
       if (res.getHeader('content-encoding')) return true;
       const ct = String(res.getHeader('content-type') ?? '').toLowerCase();
@@ -1193,9 +1193,8 @@ async function startServer() {
       const researchMode = req.body?.researchMode
         ? (String(req.body.researchMode).toLowerCase() as 'fast' | 'deep')
         : undefined;
-      const chatMode = req.body?.chatMode
-        ? (String(req.body.chatMode).toLowerCase() as 'auto' | 'chat' | 'edit_report' | 'research')
-        : undefined;
+      const chatMode =
+        req.body?.chatMode !== undefined ? normalizeChatRoutingMode(req.body.chatMode) : undefined;
       const updated = editChatMessageAndResend(session, req.params.messageId, {
         prompt,
         model,
@@ -1227,9 +1226,8 @@ async function startServer() {
       const researchMode = req.body?.researchMode
         ? (String(req.body.researchMode).toLowerCase() as 'fast' | 'deep')
         : undefined;
-      const chatMode = req.body?.chatMode
-        ? (String(req.body.chatMode).toLowerCase() as 'auto' | 'chat' | 'edit_report' | 'research')
-        : undefined;
+      const chatMode =
+        req.body?.chatMode !== undefined ? normalizeChatRoutingMode(req.body.chatMode) : undefined;
       const updated = retryChatMessage(session, req.params.messageId, {
         model,
         thinkingLevel,
@@ -1713,9 +1711,17 @@ async function startServer() {
     shuttingDown = true;
     const forceExitTimer = setTimeout(() => process.exit(0), 3000);
     forceExitTimer.unref();
-    await new Promise<void>((resolve) => {
-      httpServer.close(() => resolve());
-    });
+    await Promise.race([
+      new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+        httpServer.closeIdleConnections?.();
+        httpServer.closeAllConnections?.();
+      }),
+      new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 1000);
+        t.unref();
+      }),
+    ]);
     try {
       const flushedAsync = await flushPendingWorkspaceSaves();
       const flushedSync = flushAllPendingSaves();
