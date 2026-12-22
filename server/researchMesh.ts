@@ -1191,7 +1191,13 @@ export async function executeResearchSearch(params: {
   const requestedProvider: ProviderRoutingMode = params.provider ?? policy.mode;
   const cacheKey = buildSearchCacheKey(requestedProvider, query, maxResults);
 
-  return searchQueryCache.getOrFetch(
+  if (params.signal?.aborted) {
+    const abortErr = new Error('Research search aborted.');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
+
+  const sharedPromise = searchQueryCache.getOrFetch(
     cacheKey,
     async (): Promise<SearchQueryResult> => {
       const pool =
@@ -1226,7 +1232,6 @@ export async function executeResearchSearch(params: {
         const chosen = await researchScheduler.acquireWithWait(remainingCandidates, {
           preferred: failedThisQuery.has(preferred) ? undefined : preferred,
           preferExact: requestedProvider !== 'auto',
-          signal: params.signal,
           onWait: params.onRateWait,
         });
 
@@ -1235,7 +1240,7 @@ export async function executeResearchSearch(params: {
             chosen,
             query,
             maxResults,
-            params.signal,
+            undefined,
             params.preferredGroundingModel,
           );
           const safeResults = results.filter((r) => !r.url || isSafeExternalUrl(r.url));
@@ -1255,7 +1260,6 @@ export async function executeResearchSearch(params: {
             results: safeResults,
           };
         } catch (err) {
-          if (params.signal?.aborted) throw err;
           lastError = err;
           const isDailyExhausted = err instanceof DailyQuotaExhaustedError;
           const isRateErr =
@@ -1299,9 +1303,9 @@ export async function executeResearchSearch(params: {
         }
       }
 
-      if (!params.signal?.aborted && !isAcademicProvider(requestedProvider)) {
+      if (!isAcademicProvider(requestedProvider)) {
         const fallbackStart = Date.now();
-        const keylessResults = await runKeylessWebFallbackSearch(query, maxResults, params.signal);
+        const keylessResults = await runKeylessWebFallbackSearch(query, maxResults, undefined);
         if (keylessResults.length > 0) {
           return {
             requestedProvider,
@@ -1321,6 +1325,35 @@ export async function executeResearchSearch(params: {
     },
     { bypassCache: params.bypassCache },
   );
+
+  const callerSignal = params.signal;
+  if (!callerSignal) {
+    return sharedPromise;
+  }
+  return new Promise<SearchQueryResult>((resolve, reject) => {
+    if (callerSignal.aborted) {
+      const abortErr = new Error('Research search aborted.');
+      abortErr.name = 'AbortError';
+      reject(abortErr);
+      return;
+    }
+    const onAbort = () => {
+      const abortErr = new Error('Research search aborted.');
+      abortErr.name = 'AbortError';
+      reject(abortErr);
+    };
+    callerSignal.addEventListener('abort', onAbort, { once: true });
+    sharedPromise.then(
+      (val) => {
+        callerSignal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        callerSignal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 export interface ParallelBatchTask {
