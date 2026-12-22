@@ -140,6 +140,16 @@ import { closeExtractionQueueStore } from './server/extractionQueue';
 import { closeDiscoveryAuditDb } from './server/discoveryAuditLog';
 import { closeChatsDb } from './server/chatsDb';
 import {
+  attachOrchestrationWebSocket,
+  createOrchestrationRouter,
+  Orchestrator,
+  setGlobalSubagentOrchestrator,
+} from './server/orchestration';
+import {
+  attachSpeechWebSocket,
+  createSpeechRouter,
+} from './server/speech';
+import {
   installAirGapGuard,
   isAirGapEnabled,
   parseAirGapConfig,
@@ -221,6 +231,9 @@ async function startServer() {
   syncLlmRatePoliciesFromStore();
   initCouncilEngine();
   migrateAllLegacyVaultsOnStartup();
+  const orchestrator = new Orchestrator();
+  await orchestrator.init();
+  setGlobalSubagentOrchestrator(orchestrator);
   startResearchAlertsScheduler();
 
   if (!isAirGapEnabled()) {
@@ -1416,12 +1429,9 @@ async function startServer() {
         if (protoSettings.researchMode === 'fast' || protoSettings.researchMode === 'deep') {
           fresh.researchMode = protoSettings.researchMode;
         }
-        if (protoSettings.thinkingLevel) {
-          fresh.thinkingLevel = protoSettings.thinkingLevel;
-        }
         fresh.blockTier4Sources = Boolean(protoSettings.blockTier4Sources);
-        const audited = await withSessionLock(fresh.id, () => runManualCitationAuditPass(fresh.id));
-        const finalSession = audited ?? getCouncilSession(fresh.id) ?? fresh;
+        const audited = await withSessionLock(fresh.id, () => runManualCitationAuditPass(fresh));
+        const finalSession = audited?.session ?? getCouncilSession(fresh.id) ?? fresh;
         return {
           session: finalSession,
           runId: `proto-rerun-${Date.now()}`,
@@ -1432,6 +1442,8 @@ async function startServer() {
   );
   app.use(createCollabRouter());
 app.use(createBackupRouter());
+  app.use(createOrchestrationRouter(orchestrator));
+  app.use(createSpeechRouter());
 
   const vaultUpload = createDiskUploadMiddleware({
     maxFileBytes: MAX_VAULT_FILE_BYTES,
@@ -1771,6 +1783,12 @@ app.use(createBackupRouter());
     structuredLogger.info('server', `/council server listening on http://${displayHost}:${PORT} (bound to ${HOST})`);
     console.log(`/council server listening on http://${displayHost}:${PORT} (bound to ${HOST})`);
   });
+  const orchestrationWs = attachOrchestrationWebSocket(httpServer, orchestrator, {
+    apiToken: enforceApiAuth ? activeApiToken : undefined,
+  });
+  const speechWs = attachSpeechWebSocket(httpServer, {
+    apiToken: enforceApiAuth ? activeApiToken : undefined,
+  });
 
   let shuttingDown = false;
   const gracefulShutdown = async (signal: string) => {
@@ -1782,6 +1800,9 @@ app.use(createBackupRouter());
       stopBackupScheduler();
       stopResearchAlertsScheduler();
       abortAllActiveRuns();
+      await speechWs.close();
+      await orchestrationWs.close();
+      await orchestrator.close();
       const flushedAsync = await flushPendingWorkspaceSaves();
       const flushedSync = flushAllPendingSaves();
       const flushed = flushedAsync + flushedSync;

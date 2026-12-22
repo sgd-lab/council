@@ -2485,6 +2485,108 @@ export class CouncilClient {
       body: JSON.stringify(body),
     });
   }
+
+  // ── Unified Subagent & Thread Orchestration APIs (Phase 1 contract) ─────
+  getThreadFamily(
+    threadId: string,
+  ): Promise<import('../stores/orchestrationTypes').ThreadFamilyResponse> {
+    return this.request(`/api/orchestration/threads/${encodeURIComponent(threadId)}/family`);
+  }
+
+  getThreadSubagents(
+    threadId: string,
+  ): Promise<import('../stores/orchestrationTypes').ThreadSubagentsResponse> {
+    return this.request(`/api/orchestration/threads/${encodeURIComponent(threadId)}/subagents`);
+  }
+
+  getCouncilSubagents(
+    councilId: string,
+  ): Promise<import('../stores/orchestrationTypes').ThreadSubagentsResponse> {
+    return this.request(`/api/orchestration/councils/${encodeURIComponent(councilId)}/subagents`);
+  }
+
+  steerThread(
+    threadId: string,
+    body: {
+      text: string;
+      attachments?: ReadonlyArray<import('../stores/orchestrationTypes').OrchestrationChatAttachment>;
+      commandId?: string;
+      messageId?: string;
+      modelSelection?: import('../stores/orchestrationTypes').OrchestrationModelSelection;
+    },
+  ): Promise<{
+    committed: boolean;
+    mode: 'steered_active_run' | 'dispatched_turn';
+    threadId: string;
+    commandId: string;
+    messageId: string;
+    storedEvents: unknown[];
+  }> {
+    return this.request(`/api/orchestration/threads/${encodeURIComponent(threadId)}/steer`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  stopSubagentThread(
+    threadId: string,
+    body?: { reason?: string; commandId?: string },
+  ): Promise<Record<string, unknown>> {
+    return this.request(`/api/orchestration/threads/${encodeURIComponent(threadId)}/stop`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    });
+  }
+
+  retrySubagentThread(
+    threadId: string,
+    body?: {
+      modelSelection?: import('../stores/orchestrationTypes').OrchestrationModelSelection;
+      promptOverride?: string;
+      commandId?: string;
+    },
+  ): Promise<{
+    committed: boolean;
+    threadId: string;
+    commandId: string;
+    messageId: string;
+    modelSwitched: boolean;
+  }> {
+    return this.request(`/api/orchestration/threads/${encodeURIComponent(threadId)}/retry`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    });
+  }
+
+  stopWave(
+    threadId: string,
+    body?: { wavePhase?: string; reason?: string; commandId?: string },
+  ): Promise<Record<string, unknown>> {
+    return this.request(`/api/orchestration/threads/${encodeURIComponent(threadId)}/stop-wave`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    });
+  }
+
+  respondToRuntimeRequest(
+    threadId: string,
+    requestId: string,
+    body: {
+      decision: 'approved' | 'rejected' | 'answered';
+      response?: string;
+      answeredBy?: string;
+      attachments?: ReadonlyArray<import('../stores/orchestrationTypes').OrchestrationChatAttachment>;
+      commandId?: string;
+    },
+  ): Promise<Record<string, unknown>> {
+    return this.request(
+      `/api/orchestration/threads/${encodeURIComponent(threadId)}/requests/${encodeURIComponent(requestId)}/respond`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
 }
 
 export const councilClient = new CouncilClient();

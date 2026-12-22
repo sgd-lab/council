@@ -132,7 +132,7 @@ export function createProviderRouter(): Router {
       const rawIds = Array.isArray(req.body?.providerIds)
         ? req.body.providerIds.map((v: unknown) => String(v).trim()).filter(Boolean)
         : undefined;
-      const providerIds = rawIds?.filter((id): id is LlmProviderId =>
+      const providerIds = rawIds?.filter((id: string): id is LlmProviderId =>
         (LLM_PROVIDER_IDS as readonly string[]).includes(id),
       );
       const results = await probeProvidersHealth({
@@ -207,7 +207,7 @@ export function createProviderRouter(): Router {
   });
 
   // WS4: Deterministic pre-run cost estimate (supports both /api/councils/estimate-cost and /api/chat/estimate)
-  const handleEstimateCost = (req: express.Request, res: express.Response) => {
+  const handleEstimateCost = (req: Request, res: Response) => {
     try {
       const body = req.body ?? {};
       const prompt = typeof body.prompt === 'string' ? body.prompt : '';

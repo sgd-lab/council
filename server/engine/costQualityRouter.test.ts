@@ -175,7 +175,7 @@ test('resolveTaskModel honors Fast, Balanced, Max rigor presets, per-task overri
       anthropic: true,
     };
     const subCatalog = TEN_PROVIDER_CATALOG.filter((m) =>
-      ['gemini', 'openai', 'anthropic'].includes(m.provider),
+      Boolean(m.provider && ['gemini', 'openai', 'anthropic'].includes(m.provider)),
     );
 
     const enabledSettings = {
@@ -326,7 +326,7 @@ test('estimateResearchRunCost is deterministic, orders fast <= balanced <= max_r
       anthropic: true,
     };
     const subCatalog = TEN_PROVIDER_CATALOG.filter((m) =>
-      ['gemini', 'openai', 'anthropic'].includes(m.provider),
+      Boolean(m.provider && ['gemini', 'openai', 'anthropic'].includes(m.provider)),
     );
     const baseSettings = {
       enabled: true,

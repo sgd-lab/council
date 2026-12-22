@@ -70,7 +70,8 @@ export type ApiKeyProviderId =
   | 'tinyfish'
   | 'brave'
   | 'exa'
-  | 'firecrawl';
+  | 'firecrawl'
+  | 'elevenlabs';
 
 export type ReasoningMode = 'effort' | 'toggle' | 'fixed' | 'none';
 

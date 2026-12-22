@@ -143,7 +143,11 @@ export function buildWindowedWireSession(
           const nextRes = slimToolPayload(entry.toolResult);
           if (nextArgs !== entry.toolArgs || nextRes !== entry.toolResult) {
             mutated = true;
-            return { ...entry, toolArgs: nextArgs, toolResult: nextRes };
+            return {
+              ...entry,
+              toolArgs: nextArgs as Record<string, unknown> | undefined,
+              toolResult: nextRes,
+            };
           }
           return entry;
         });

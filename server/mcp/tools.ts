@@ -990,6 +990,7 @@ export function createCouncilMcpTools(context: CouncilMcpToolContext = {}): McpT
           const guard = applyPreEgressPiiGuard({
             provider: targetProvider,
             model: targetModel,
+            systemInstruction: '',
             contents: prompt,
           });
           if (typeof guard.contents === 'string') {

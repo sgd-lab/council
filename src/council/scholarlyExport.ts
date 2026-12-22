@@ -1412,7 +1412,7 @@ export function exportShareableReportHtml(
                             ? `<ul>${s.contradictingEvidence
                                 .map(
                                   (ce) =>
-                                    `<li><a href="#evidence-${escapeHtml(ce.evidenceId)}">[${escapeHtml(ce.evidenceId)}]</a> ${escapeHtml(ce.sourceTitle)}: “${escapeHtml(ce.excerpt)}”</li>`,
+                                    `<li><a href="#evidence-${escapeHtml(ce.evidenceId)}">[${escapeHtml(ce.evidenceId)}]</a> ${escapeHtml(ce.title)}: “${escapeHtml(ce.passage)}”</li>`,
                                 )
                                 .join('')}</ul>`
                             : ''

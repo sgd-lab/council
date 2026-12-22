@@ -928,7 +928,7 @@ export function getCitationGraphForCouncil(councilId: string): CitationGraphPayl
 
 async function assertNetworkUrlAllowed(url: string, fetchImpl: typeof fetch): Promise<void> {
   if (isAirGapEnabled()) {
-    throw new AirGapViolationError(url, 'fetch', 'Outbound citation-graph lookup blocked by air-gap mode.');
+    throw new AirGapViolationError('fetch', url, 'Outbound citation-graph lookup blocked by air-gap mode.');
   }
   if (!isSafeExternalUrl(url)) {
     throw new Error(`Blocked unsafe external URL: ${url}`);
@@ -968,8 +968,8 @@ export async function buildOrExpandCitationGraph(
 
   if (!offlineOnly && airGap) {
     throw new AirGapViolationError(
-      'https://api.openalex.org/works',
       'fetch',
+      'https://api.openalex.org/works',
       'Air-gap mode is active. Use offlineOnly: true to build from cached library and evidence data.',
     );
   }
@@ -983,12 +983,18 @@ export async function buildOrExpandCitationGraph(
   const maxHops: 1 | 2 = params.maxHops === 2 ? 2 : 1;
   const includeRelated = params.includeRelated !== false;
   const includeForward = params.includeForward !== false;
-  const rateScheduler =
-    fetchImpl === fetch
-      ? new ProviderRateScheduler({ minIntervalMs: 120, maxConcurrency: 3 })
-      : null;
-  const scheduleFetch = async <T>(provider: string, fn: () => Promise<T>): Promise<T> =>
-    rateScheduler ? rateScheduler.schedule(provider, fn, params.signal) : fn();
+  const rateScheduler = fetchImpl === fetch ? new ProviderRateScheduler() : null;
+  const scheduleFetch = async <T>(provider: string, fn: () => Promise<T>): Promise<T> => {
+    if (!rateScheduler) return fn();
+    const providerId = (provider === 'openalex' || provider === 'crossref' || provider === 'pubmed' || provider === 'arxiv'
+      ? provider
+      : 'openalex') as 'openalex' | 'crossref' | 'pubmed' | 'arxiv';
+    const waitMs = rateScheduler.getWaitMs(providerId);
+    if (waitMs > 0) {
+      await new Promise((r) => setTimeout(r, Math.min(waitMs, 500)));
+    }
+    return fn();
+  };
 
   // Gather seed identifiers
   interface SeedCandidate {

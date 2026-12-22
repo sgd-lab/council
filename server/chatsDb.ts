@@ -4537,8 +4537,10 @@ export function insertResearchProtocol(params: {
   const db = getChatsDb();
   const now = new Date().toISOString();
   const id = params.id?.trim() || `proto-${crypto.randomBytes(6).toString('hex')}`;
-  let version = params.version;
-  if (!Number.isInteger(version) || (version as number) < 1) {
+  let version: number;
+  if (typeof params.version === 'number' && Number.isInteger(params.version) && params.version >= 1) {
+    version = params.version;
+  } else {
     const maxRow = db
       .prepare('SELECT COALESCE(MAX(version), 0) AS max_ver FROM research_protocols WHERE council_id = ?')
       .get(councilId) as { max_ver?: number } | undefined;

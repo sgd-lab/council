@@ -579,7 +579,7 @@ export function verifyFullBackup(
   const rawBuf = fs.readFileSync(resolved);
   const archiveSha256 = sha256Buffer(rawBuf);
   const encrypted = isEncryptedBackupBuffer(rawBuf);
-  let zipBuf = rawBuf;
+  let zipBuf: Buffer = rawBuf;
 
   if (encrypted) {
     try {

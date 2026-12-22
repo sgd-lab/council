@@ -1054,6 +1054,9 @@ export async function runStormPeerReviewWithLLM(params: {
   reportingStandards?: StormReportingStandard[];
   rookDependencies?: Record<string, string[]>;
   concurrency?: number;
+  councilId?: string;
+  parentThreadId?: string;
+  wavePhase?: string;
   prefixCache?: PromptPrefixCache;
   resumeFromCheckpoint?: StormCheckpointSnapshot | null;
   onCheckpoint?: (snapshot: StormCheckpointSnapshot) => void;

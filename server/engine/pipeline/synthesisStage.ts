@@ -49,6 +49,14 @@ import {
   recordLiveActivity,
   updateLiveActivity,
 } from '../narratorAndActivity';
+import {
+  buildUnifiedDiff,
+  completeSubagentSafe,
+  createLinkedAbortController,
+  emitSubagentWorkSafe,
+  registerPipelineSubagent,
+  rootThreadIdForCouncil,
+} from '../../orchestration/subagentBridge';
 import type {
   PipelineContext,
   PlanningStageResult,
@@ -464,6 +472,27 @@ export async function runSynthesisStage(
         });
 
         let chapterDraft: Awaited<ReturnType<typeof draftSpecialistChapter>> = null;
+        const linkedChapter = createLinkedAbortController(waveSignal);
+        const chapterTid = await registerPipelineSubagent({
+          councilId: session.id,
+          parentThreadId: rootThreadIdForCouncil(session.id),
+          parentTitle: polishedTitle || session.title,
+          agentKey: chapterPiece.name,
+          title: `Ch.${String(idx + 2).padStart(2, '0')} · ${branch.topic.slice(0, 36)}`,
+          role: 'author',
+          wavePhase: 'Synthesis',
+          source: researchMode === 'deep' ? 'deep_research' : 'fast_research',
+          model: chapterPiece.model,
+          prompt: `Draft Chapter ${String(idx + 2).padStart(2, '0')} ("${branch.topic}", ${depthProfile.chapterTargetWordsMin}–${depthProfile.chapterTargetWordsMax} words) from ${chapterEvidence.length} sources.`,
+          objective: `Author quantitative chapter covering ${tb.researchQuestions?.length ?? branch.subtopics.length} research questions.`,
+          attachedContext: [
+            { label: `Track: ${branch.topic}`, kind: 'branch', refId: tb.id },
+          ],
+          interactive: true,
+          budgetCapUsd: session.budgetCapUsd ?? null,
+          abortController: linkedChapter.controller,
+          status: 'running',
+        });
         try {
           chapterDraft = await draftSpecialistChapter({
             chapterNumber: idx + 1,
@@ -482,19 +511,29 @@ export async function runSynthesisStage(
             targetWordsMin: depthProfile.chapterTargetWordsMin,
             targetWordsMax: depthProfile.chapterTargetWordsMax,
             thinkingLevel: chapterThinking,
-            signal: waveSignal,
+            signal: linkedChapter.controller.signal,
           });
         } catch (err) {
           chapterPiece.state = 'waiting';
+          completeSubagentSafe(chapterTid, {
+            status: linkedChapter.controller.signal.aborted ? 'cancelled' : 'failed',
+            result: err instanceof Error ? err.message : String(err),
+          });
+          linkedChapter.dispose();
           if (err instanceof BudgetExceededError) {
             chapterBudgetErr = err;
             return null;
           }
           return null;
         }
+        linkedChapter.dispose();
 
         chapterPiece.state = 'waiting';
         if (!chapterDraft || !chapterDraft.markdown || chapterDraft.markdown.length < 180) {
+          completeSubagentSafe(chapterTid, {
+            status: linkedChapter.controller.signal.aborted ? 'cancelled' : 'failed',
+            result: 'Deferred to Chief Editor',
+          });
           appendConversation(chapterPiece, {
             role: 'assistant',
             kind: 'processing',
@@ -506,6 +545,37 @@ export async function runSynthesisStage(
         }
 
         const chapterWords = countMarkdownWords(chapterDraft.markdown);
+        if (chapterTid) {
+          if (chapterDraft.thinkingText) {
+            emitSubagentWorkSafe(chapterTid, {
+              type: 'reasoning',
+              title: `Chapter ${String(idx + 2).padStart(2, '0')} planning`,
+              text: chapterDraft.thinkingText,
+              streaming: false,
+            });
+          }
+          const chDiff = buildUnifiedDiff(
+            '',
+            chapterDraft.markdown,
+            `chapters/ch-${String(idx + 2).padStart(2, '0')}.md`,
+          );
+          emitSubagentWorkSafe(chapterTid, {
+            type: 'draft_write',
+            title: `Chapter ${String(idx + 2).padStart(2, '0')}: ${branch.topic}`,
+            targetPath: `chapters/ch-${String(idx + 2).padStart(2, '0')}.md`,
+            sectionTitle: branch.topic,
+            diff: chDiff.diff,
+            additions: chDiff.additions,
+            deletions: chDiff.deletions,
+            wordCount: chapterWords,
+            changeKind: 'create',
+          });
+          completeSubagentSafe(chapterTid, {
+            status: 'completed',
+            result: `Drafted ${chapterWords.toLocaleString()} words.`,
+            currentActionPreview: `Completed · ${chapterWords.toLocaleString()} words`,
+          });
+        }
         if (chapterDraft.thinkingText) {
           appendConversation(chapterPiece, {
             role: 'assistant',

@@ -364,13 +364,21 @@ export async function checkResearchAlertNow(
   const seenKeysList = safeJsonParse<string[]>(alert.last_seen_keys_json, []);
   const seenKeys = new Set<string>(seenKeysList);
 
-  const collected = [];
+  const collected: Array<{
+    doi?: string;
+    openAlexId?: string;
+    title: string;
+    publicationYear?: number;
+    abstract?: string;
+    venue?: string;
+    url?: string;
+  }> = [];
   for (const provider of providers) {
     if (options?.signal?.aborted) break;
     if (isAirGapEnabled()) {
       throw new AirGapViolationError(
-        `alert:${provider}`,
         'fetch',
+        `alert:${provider}`,
         'Air-gap mode activated during alert check.',
       );
     }

@@ -24,6 +24,14 @@ import {
 } from './promptPrefixCache';
 import { createAbortError } from './providerCircuitBreaker';
 import { parseJsonObjectSafely } from './modelGateway';
+import {
+  buildUnifiedDiff,
+  completeSubagentSafe,
+  createLinkedAbortController,
+  emitSubagentWorkSafe,
+  registerPipelineSubagent,
+  rootThreadIdForCouncil,
+} from '../orchestration/subagentBridge';
 import type {
   AuditedStormRoundtableData,
   Storm20CritiqueItem,
@@ -702,6 +710,12 @@ export interface RunStormStateMachineParams {
   rookDependencies?: Record<string, string[]>;
   /** Concurrency cap for parallel DAG execution (default 4). */
   concurrency?: number;
+  /** Optional council ID for unified child-thread projection & live work-log streaming. */
+  councilId?: string;
+  /** Optional parent orchestration thread ID for STORM subagent lineage. */
+  parentThreadId?: string;
+  /** Optional grouping label (defaults to 'STORM'). */
+  wavePhase?: string;
   /** Optional isolated PromptPrefixCache instance (defaults to sharedPromptPrefixCache). */
   prefixCache?: PromptPrefixCache;
   /** Optional prior checkpoint snapshot for resuming completed Knight/Rook/Bishop DAG nodes. */
@@ -1050,6 +1064,34 @@ Return JSON with \`atomicClaims\`.`,
           transition('CRITIQUING', 'Knight decomposition complete; dispatching parallel Rook persona critiques.', rookId);
         }
 
+        const linkedRook = createLinkedAbortController(signal);
+        const rookTid = params.councilId
+          ? await registerPipelineSubagent({
+              councilId: params.councilId,
+              parentThreadId: params.parentThreadId ?? rootThreadIdForCouncil(params.councilId),
+              parentTitle: params.topic,
+              agentKey: `storm-${runId}-${bp.id}`,
+              title: `STORM · ${bp.personaName}`,
+              role: 'verifier',
+              wavePhase: params.wavePhase ?? 'STORM',
+              source: 'storm',
+              model: assignedModel,
+              prompt: `Critique "${params.topic}" through lens "${bp.disciplineLens}" (${standardSpec.id}). Mandate: ${bp.mandate}`,
+              objective: bp.mandate,
+              attachedContext: [
+                {
+                  label: `${standardSpec.id} Reporting Standard`,
+                  kind: 'note',
+                  snippet: standardSpec.focus,
+                },
+              ],
+              interactive: true,
+              abortController: linkedRook.controller,
+              status: 'running',
+            })
+          : null;
+        const rookSignal = linkedRook.controller.signal;
+
         const cachedPrefix =
           (upstreamResults.get(knightPrefixNodeId) as CachedPromptPrefix | undefined) ?? sharedPdf.prefix;
         const accessed = prefixCache.access(cachedPrefix);
@@ -1094,7 +1136,7 @@ Return JSON with \`atomicClaims\`.`,
             model: assignedModel,
             thinkingLevel: 'LOW',
             maxOutputTokens: 1800,
-            signal,
+            signal: rookSignal,
             cachedPrefix: accessed.prefix,
             idempotencyKey: rookIdempotencyKey,
             systemInstruction: `You are ${bp.personaName}, an adversarial scientific peer reviewer (Rook track) specializing in "${bp.disciplineLens}".
@@ -1175,11 +1217,31 @@ Return structured JSON.`,
           completedPersonasById.set(bp.id, persona);
           completedNodeIdsSet.add(rookId);
           completedIdempotencyKeysSet.add(rookIdempotencyKey);
+          if (rookTid) {
+            emitSubagentWorkSafe(rookTid, {
+              type: 'reasoning',
+              title: `${bp.personaName} critique`,
+              text: `${persona.coreThesisChallenge}\n\n${enrichedCritiques.map((c) => `[${c.severity}] ${c.point}`).join('\n')}`,
+              streaming: false,
+            });
+            completeSubagentSafe(rookTid, {
+              status: 'completed',
+              result: persona.coreThesisChallenge,
+              currentActionPreview: `Completed · ${enrichedCritiques.length} critiques`,
+            });
+          }
+          linkedRook.dispose();
           emitCheckpoint();
           return persona;
         } catch (err) {
-          if (isBudgetErr(err)) throw err;
-          if (signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          if (isBudgetErr(err)) {
+            completeSubagentSafe(rookTid, { status: 'cancelled', result: 'Budget cap reached' });
+            linkedRook.dispose();
+            throw err;
+          }
+          if (rookSignal.aborted || signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+            completeSubagentSafe(rookTid, { status: 'cancelled', result: `Aborted during ${bp.personaName}` });
+            linkedRook.dispose();
             throw createAbortError(`STORM aborted during Rook ${bp.personaName}.`);
           }
           failedPersonasById.set(bp.id, {
@@ -1190,6 +1252,8 @@ Return structured JSON.`,
             reportingStandard: bp.reportingStandard,
             error: errMsg(err),
           });
+          completeSubagentSafe(rookTid, { status: 'failed', result: errMsg(err) });
+          linkedRook.dispose();
           emitCheckpoint();
           throw err;
         }
@@ -1263,6 +1327,23 @@ Return structured JSON.`,
         .join('\n');
 
       try {
+        const bishopTid = params.councilId
+          ? await registerPipelineSubagent({
+              councilId: params.councilId,
+              parentThreadId: params.parentThreadId ?? rootThreadIdForCouncil(params.councilId),
+              parentTitle: params.topic,
+              agentKey: `storm-${runId}-bishop`,
+              title: 'STORM · Bishop Synthesis',
+              role: 'author',
+              wavePhase: params.wavePhase ?? 'STORM',
+              source: 'storm',
+              model: modelCascade.frontierModel,
+              prompt: `Reconcile ${orderedCompleted.length} independent STORM peer-review critiques into consensus points, unresolved tensions, and ranked blind spots.`,
+              objective: 'Synthesize STORM panel adjudication.',
+              interactive: true,
+              status: 'running',
+            })
+          : null;
         const synthRes = await params.callModel({
           model: modelCascade.frontierModel,
           thinkingLevel: 'LOW',
@@ -1296,6 +1377,26 @@ Return structured JSON.`,
         synthesisState.parsed = parsedSynth;
         completedNodeIdsSet.add(bishopNodeId);
         completedIdempotencyKeysSet.add(bishopIdempotencyKey);
+        if (bishopTid) {
+          const diffInfo = buildUnifiedDiff(
+            '',
+            JSON.stringify(parsedSynth, null, 2),
+            `storm/${runId}-adjudication.json`,
+          );
+          emitSubagentWorkSafe(bishopTid, {
+            type: 'draft_write',
+            title: 'STORM adjudication synthesis',
+            targetPath: `storm/${runId}-adjudication.json`,
+            diff: diffInfo.diff,
+            additions: diffInfo.additions,
+            deletions: diffInfo.deletions,
+            changeKind: 'create',
+          });
+          completeSubagentSafe(bishopTid, {
+            status: 'completed',
+            result: `Synthesized ${parsedSynth.consensusPoints?.length ?? 0} consensus points & ${parsedSynth.blindSpots?.length ?? 0} blind spots.`,
+          });
+        }
         emitCheckpoint();
         return synthesisState.parsed;
       } catch (err) {

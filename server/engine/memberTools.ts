@@ -632,7 +632,9 @@ export async function runMemberTurnWithDeps(
           for (let step = 0; step < maxSteps; step++) {
             if (options?.signal?.aborted) break;
             const stepStart = Date.now();
-            const response = await executeManagedGeminiCall({
+            const response = await executeManagedGeminiCall<
+              Awaited<ReturnType<typeof ai.models.generateContent>>
+            >({
               model: member.model,
               session,
               agentName: member.name,

@@ -1,0 +1,408 @@
+import crypto from 'node:crypto';
+import type http from 'node:http';
+import type { IncomingMessage } from 'node:http';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { getResolvedApiKey } from '../providerKeyStore';
+import { CloudSpeech, defaultCloudSpeech } from './CloudSpeech';
+import { SpeechPostProcessing, defaultSpeechPostProcessing } from './postProcessing';
+import {
+  CloudSpeechError,
+  DEFAULT_SPEECH_MODELS,
+  MAX_SPEECH_AUDIO_BYTES,
+  MAX_SPEECH_SESSION_MS,
+  SPEECH_SAMPLE_RATE,
+  isSpeechProviderId,
+  type SpeechCustomWordEntry,
+  type SpeechProviderId,
+  type SpeechWsClientMessage,
+  type SpeechWsServerMessage,
+} from './types';
+
+export const SPEECH_WS_PATH = '/ws/speech';
+
+export interface AttachedSpeechWs {
+  readonly wss: WebSocketServer;
+  readonly close: () => Promise<void>;
+}
+
+interface ActiveSpeechSession {
+  readonly sessionId: string;
+  readonly provider: SpeechProviderId;
+  readonly model: string;
+  readonly language?: string;
+  readonly sampleRate: number;
+  readonly removeFillers?: boolean;
+  readonly postProcess: boolean;
+  readonly customWords?: ReadonlyArray<string | SpeechCustomWordEntry>;
+  readonly contextPrompt?: string;
+  readonly correctionCue?: string;
+  readonly councilId?: string;
+  readonly budgetCapUsd?: number | null;
+  readonly abortController: AbortController;
+  readonly chunks: Buffer[];
+  totalBytes: number;
+  finalizing: boolean;
+  cancelled: boolean;
+  readonly maxTimer: ReturnType<typeof setTimeout>;
+}
+
+function timingSafeTokenMatch(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function sendJson(ws: WebSocket, payload: SpeechWsServerMessage): void {
+  if (ws.readyState !== 1 /* OPEN */) return;
+  try {
+    ws.send(JSON.stringify(payload));
+  } catch {
+    // Socket may have closed concurrently.
+  }
+}
+
+export interface AttachSpeechWsOptions {
+  readonly path?: string;
+  readonly apiToken?: string;
+  readonly cloudSpeech?: CloudSpeech;
+  readonly postProcessing?: SpeechPostProcessing;
+  readonly maxAudioBytes?: number;
+  readonly maxSessionMs?: number;
+}
+
+/**
+ * Mounts `/ws/speech` cleanly alongside `/ws/orchestration`, leaving unrelated upgrade
+ * paths (including Vite HMR) untouched. Supports permission-first streaming PCM16 capture.
+ */
+export function attachSpeechWebSocket(
+  httpServer: http.Server,
+  options?: AttachSpeechWsOptions,
+): AttachedSpeechWs {
+  const wsPath = options?.path ?? SPEECH_WS_PATH;
+  const cloudSpeech = options?.cloudSpeech ?? defaultCloudSpeech;
+  const postProcessing = options?.postProcessing ?? defaultSpeechPostProcessing;
+  const maxAudioBytes = options?.maxAudioBytes ?? MAX_SPEECH_AUDIO_BYTES;
+  const maxSessionMs = options?.maxSessionMs ?? MAX_SPEECH_SESSION_MS;
+
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
+
+  const onUpgrade = (req: IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) => {
+    let pathname = '';
+    let queryToken = '';
+    try {
+      const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+      pathname = parsed.pathname;
+      queryToken = parsed.searchParams.get('token')?.trim() ?? '';
+    } catch {
+      socket.destroy();
+      return;
+    }
+
+    if (pathname !== wsPath) {
+      // Leave /ws/orchestration and Vite HMR upgrades completely untouched.
+      return;
+    }
+
+    if (options?.apiToken) {
+      const authHeader = String(req.headers.authorization ?? '');
+      const bearer = authHeader.match(/^Bearer\s+(.+)$/i)?.[1]?.trim() ?? '';
+      const supplied = bearer || queryToken;
+      if (!supplied || !timingSafeTokenMatch(supplied, options.apiToken)) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+    }
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+  };
+
+  httpServer.on('upgrade', onUpgrade);
+
+  wss.on('connection', (ws) => {
+    let session: ActiveSpeechSession | null = null;
+
+    const cleanupSession = (abort: boolean) => {
+      if (!session) return;
+      const active = session;
+      session = null;
+      clearTimeout(active.maxTimer);
+      active.cancelled = active.cancelled || abort;
+      if (abort && !active.abortController.signal.aborted) {
+        active.abortController.abort(new Error('Speech session cancelled.'));
+      }
+      active.chunks.length = 0;
+    };
+
+    const finalizeSession = async () => {
+      if (!session || session.finalizing || session.cancelled) return;
+      const active = session;
+      active.finalizing = true;
+      clearTimeout(active.maxTimer);
+
+      const combined = Buffer.concat(active.chunks, active.totalBytes);
+      active.chunks.length = 0;
+      if (combined.byteLength === 0) {
+        session = null;
+        sendJson(ws, {
+          type: 'error',
+          sessionId: active.sessionId,
+          code: 'invalid_audio',
+          message: 'No audio frames were received before stop.',
+          retryable: false,
+        });
+        return;
+      }
+
+      try {
+        const result = await cloudSpeech.transcribe({
+          audio: new Uint8Array(combined.buffer, combined.byteOffset, combined.byteLength),
+          sampleRate: active.sampleRate,
+          encoding: 'pcm_s16le',
+          provider: active.provider,
+          model: active.model,
+          language: active.language,
+          removeFillers: active.removeFillers,
+          customWords: active.customWords,
+          contextPrompt: active.contextPrompt,
+          correctionCue: active.correctionCue,
+          councilId: active.councilId,
+          budgetCapUsd: active.budgetCapUsd,
+          signal: active.abortController.signal,
+        });
+
+        if (active.cancelled || active.abortController.signal.aborted) {
+          return;
+        }
+
+        let finalText = result.text;
+        if (active.postProcess && finalText.trim().length > 0) {
+          const cleaned = await postProcessing.process({
+            transcript: finalText,
+            provider: result.provider,
+            customWords: active.customWords,
+            correctionCue: active.correctionCue,
+            councilId: active.councilId,
+            budgetCapUsd: active.budgetCapUsd,
+            signal: active.abortController.signal,
+          });
+          if (active.cancelled || active.abortController.signal.aborted) {
+            return;
+          }
+          finalText = cleaned.text;
+        }
+
+        sendJson(ws, {
+          type: 'final',
+          sessionId: active.sessionId,
+          text: finalText,
+          rawText: result.rawText,
+          provider: result.provider,
+          model: result.model,
+          durationMs: result.durationMs,
+        });
+      } catch (err) {
+        if (active.cancelled || active.abortController.signal.aborted) {
+          return;
+        }
+        if (err instanceof CloudSpeechError) {
+          sendJson(ws, {
+            type: 'error',
+            sessionId: active.sessionId,
+            code: err.code,
+            message: err.message,
+            retryable: err.retryable,
+          });
+        } else {
+          sendJson(ws, {
+            type: 'error',
+            sessionId: active.sessionId,
+            code: 'unavailable',
+            message: err instanceof Error ? err.message : 'Speech transcription failed.',
+            retryable: true,
+          });
+        }
+      } finally {
+        if (session === active) session = null;
+      }
+    };
+
+    ws.on('close', () => cleanupSession(true));
+    ws.on('error', () => cleanupSession(true));
+
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) {
+        if (!session || session.finalizing || session.cancelled) return;
+        const buf = Buffer.isBuffer(data)
+          ? data
+          : Array.isArray(data)
+            ? Buffer.concat(data)
+            : Buffer.from(data);
+        if (buf.byteLength === 0) return;
+        if (buf.byteLength % Int16Array.BYTES_PER_ELEMENT !== 0) {
+          const sid = session.sessionId;
+          cleanupSession(true);
+          sendJson(ws, {
+            type: 'error',
+            sessionId: sid,
+            code: 'invalid_audio',
+            message: 'PCM16 binary frame must have an even byte length.',
+            retryable: false,
+          });
+          return;
+        }
+        if (session.totalBytes + buf.byteLength > maxAudioBytes) {
+          const sid = session.sessionId;
+          cleanupSession(true);
+          sendJson(ws, {
+            type: 'error',
+            sessionId: sid,
+            code: 'invalid_audio',
+            message: 'Audio session exceeded maximum allowed byte length.',
+            retryable: false,
+          });
+          return;
+        }
+        session.chunks.push(buf);
+        session.totalBytes += buf.byteLength;
+        return;
+      }
+
+      let msg: SpeechWsClientMessage;
+      try {
+        msg = JSON.parse(String(data)) as SpeechWsClientMessage;
+      } catch {
+        sendJson(ws, {
+          type: 'error',
+          code: 'invalid_request',
+          message: 'Invalid JSON frame.',
+          retryable: false,
+        });
+        return;
+      }
+
+      if (msg.type === 'start') {
+        cleanupSession(true);
+        const sessionId = typeof msg.sessionId === 'string' && msg.sessionId.trim()
+          ? msg.sessionId.trim()
+          : '';
+        if (!sessionId) {
+          sendJson(ws, {
+            type: 'error',
+            code: 'invalid_request',
+            message: 'sessionId is required in start frame.',
+            retryable: false,
+          });
+          return;
+        }
+        if (msg.sampleRate !== SPEECH_SAMPLE_RATE || msg.encoding !== 'pcm_s16le') {
+          sendJson(ws, {
+            type: 'error',
+            sessionId,
+            code: 'invalid_request',
+            message: `Only sampleRate=${SPEECH_SAMPLE_RATE} and encoding="pcm_s16le" are supported.`,
+            retryable: false,
+          });
+          return;
+        }
+
+        let provider: SpeechProviderId | null = null;
+        if (msg.provider !== undefined) {
+          if (!isSpeechProviderId(msg.provider)) {
+            sendJson(ws, {
+              type: 'error',
+              sessionId,
+              code: 'invalid_request',
+              message: `Unsupported speech provider "${String(msg.provider)}".`,
+              retryable: false,
+            });
+            return;
+          }
+          provider = msg.provider;
+        } else {
+          provider = cloudSpeech.resolveDefaultProvider();
+        }
+
+        if (!provider || !getResolvedApiKey(provider)) {
+          sendJson(ws, {
+            type: 'error',
+            sessionId,
+            code: 'missing_key',
+            message: provider
+              ? `Missing API key for speech provider "${provider}".`
+              : 'No BYOK speech provider API key is configured.',
+            retryable: false,
+          });
+          return;
+        }
+
+        const model = msg.model?.trim() || DEFAULT_SPEECH_MODELS[provider];
+        const abortController = new AbortController();
+        const maxTimer = setTimeout(() => {
+          void finalizeSession();
+        }, maxSessionMs);
+        maxTimer.unref?.();
+
+        session = {
+          sessionId,
+          provider,
+          model,
+          language: typeof msg.language === 'string' ? msg.language : undefined,
+          sampleRate: msg.sampleRate,
+          removeFillers: msg.removeFillers,
+          postProcess: Boolean(msg.postProcess),
+          customWords: Array.isArray(msg.customWords) ? msg.customWords : undefined,
+          contextPrompt: typeof msg.contextPrompt === 'string' ? msg.contextPrompt : undefined,
+          correctionCue: typeof msg.correctionCue === 'string' ? msg.correctionCue : undefined,
+          councilId: typeof msg.councilId === 'string' ? msg.councilId : undefined,
+          budgetCapUsd: typeof msg.budgetCapUsd === 'number' ? msg.budgetCapUsd : undefined,
+          abortController,
+          chunks: [],
+          totalBytes: 0,
+          finalizing: false,
+          cancelled: false,
+          maxTimer,
+        };
+
+        sendJson(ws, { type: 'ready', sessionId, provider, model });
+        return;
+      }
+
+      if (msg.type === 'stop') {
+        void finalizeSession();
+        return;
+      }
+
+      if (msg.type === 'cancel') {
+        cleanupSession(true);
+        return;
+      }
+
+      sendJson(ws, {
+        type: 'error',
+        sessionId: session?.sessionId,
+        code: 'invalid_request',
+        message: `Unknown speech WS message type "${String((msg as { type?: unknown }).type)}".`,
+        retryable: false,
+      });
+    });
+  });
+
+  return {
+    wss,
+    close: async () => {
+      httpServer.off('upgrade', onUpgrade);
+      for (const client of wss.clients) {
+        try {
+          client.close();
+        } catch {
+          // ignore
+        }
+      }
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+    },
+  };
+}

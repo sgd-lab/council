@@ -33,6 +33,13 @@ import {
   recordLiveActivity,
   updateLiveActivity,
 } from '../narratorAndActivity';
+import {
+  buildUnifiedDiff,
+  completeSubagentSafe,
+  emitSubagentWorkSafe,
+  registerPipelineSubagent,
+  rootThreadIdForCouncil,
+} from '../../orchestration/subagentBridge';
 import type {
   PipelineContext,
   PlanningStageResult,
@@ -114,6 +121,25 @@ export async function runAuditAndFinalizeStage(
     parentAgent: 'coordinator',
     model: auditorPiece.model,
     text: `Adversarially verify all inline [ev-*] claims in "${finalTitle}" (${citedIds.length} cited sources) against verbatim retrieved snippets and deep-read page excerpts.`,
+  });
+  const auditorTid = await registerPipelineSubagent({
+    councilId: session.id,
+    parentThreadId: rootThreadIdForCouncil(session.id),
+    parentTitle: finalTitle || session.title,
+    agentKey: auditorPiece.name,
+    title: `Citation Auditor (${citedIds.length} refs)`,
+    role: 'auditor',
+    wavePhase: 'Audit',
+    source: researchMode === 'deep' ? 'deep_research' : 'fast_research',
+    model: auditorPiece.model,
+    prompt: `Adversarially verify ${citedIds.length} cited [ev-*] claims in "${finalTitle}" against primary source excerpts.`,
+    objective: 'Audit claim-to-source fidelity and remediate unsupported assertions.',
+    attachedContext: [
+      { label: `Manuscript: ${finalTitle}`, kind: 'manuscript', snippet: cleanedReport.slice(0, 260) },
+    ],
+    interactive: true,
+    budgetCapUsd: session.budgetCapUsd ?? null,
+    status: 'running',
   });
   setStage(
     'auditing',
@@ -382,6 +408,21 @@ export async function runAuditAndFinalizeStage(
           data: { remediationApplied: true },
         });
 
+        const remDiff = buildUnifiedDiff(
+          bodyForRemediation,
+          polishedRemediated,
+          'report.md',
+        );
+        emitSubagentWorkSafe(auditorTid, {
+          type: 'file_edit',
+          title: `Remediated ${flaggedChecks.length} flagged claim${flaggedChecks.length === 1 ? '' : 's'}`,
+          targetPath: 'report.md',
+          diff: remDiff.diff,
+          additions: remDiff.additions,
+          deletions: remDiff.deletions,
+          wordCount: remediatedWords,
+          changeKind: 'update',
+        });
         appendConversation(leadAuthor, {
           role: 'assistant',
           kind: 'handoff',
@@ -589,5 +630,10 @@ export async function runAuditAndFinalizeStage(
   } catch {
     // Non-fatal: protocol auto-capture must never fail a completed research run.
   }
+  completeSubagentSafe(auditorTid, {
+    status: 'completed',
+    result: `Verified ${finalVerifiedCount}/${auditedCitations.length} cited claims${metrics.remediationApplied ? ' (remediated & re-audited)' : ''}.`,
+    currentActionPreview: `Completed · ${finalVerifiedCount}/${auditedCitations.length} verified`,
+  });
   setStage('done', completionText, true);
 }

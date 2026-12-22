@@ -67,6 +67,7 @@ import {
   postBoardInternal,
   rebuildNarratorView,
 } from './narratorAndActivity';
+import { rootThreadIdForCouncil } from '../orchestration/subagentBridge';
 
 export interface ScholarlyOpsDeps {
   broadcastSession: (session: CouncilSession, options?: { immediate?: boolean }) => void;
@@ -662,6 +663,9 @@ export async function runSessionStormRoundtable(
           frontierModel,
           catalog: liveCatalog.models,
           customPersonas: customPersonas && customPersonas.length > 0 ? customPersonas : session.customStormPersonas,
+          councilId: session.id,
+          parentThreadId: rootThreadIdForCouncil(session.id),
+          wavePhase: 'STORM',
           resumeFromCheckpoint: resumeSnap,
           onCheckpoint: (snapshot) => {
             latestStormSnapshot = snapshot;
@@ -704,14 +708,15 @@ export async function runSessionStormRoundtable(
   } else {
     session.stormRoundtable = roundtable;
     session.updatedAt = nowIso();
+    const rtMeta = roundtable as typeof roundtable & { status?: string; error?: string };
     const terminalStatus =
-      roundtable.status === 'failed'
+      rtMeta.status === 'failed'
         ? 'failed'
         : roundtable.stateMachineState === 'ABORTED'
           ? 'cancelled'
           : 'completed';
     persistStormCheckpoint(terminalStatus, terminalStatus === 'completed' ? 'done' : 'storm_failed', {
-      errorMessage: roundtable.error ?? null,
+      errorMessage: rtMeta.error ?? null,
       completedAt: nowIso(),
     });
     structuredLogger.info(

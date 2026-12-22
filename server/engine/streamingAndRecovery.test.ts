@@ -439,6 +439,7 @@ test('superseded run abort guard prevents Run A from clobbering Run B state (C-0
       assistantMsgId: `${session.id}-a1`,
       model: 'openai:gpt-4o-mini',
       thinkingLevel: 'LOW',
+      classification: { intent: 'chat_qa', confidence: 'high', reason: 'test', explicitOverride: false, isMultiTopicPrompt: false },
       signal: ctrlA.signal,
       deps: {
         runId: 'run-A',
@@ -493,9 +494,11 @@ test('superseded run abort guard prevents Run A from clobbering Run B state (C-0
       thinkingLevel: 'LOW',
       classification: {
         intent: 'targeted_research_append',
-        confidence: 0.95,
+        confidence: 'high',
         reason: 'test',
-        targetedKind: 'append_new_topic',
+        targetedKind: 'append_topic',
+        explicitOverride: false,
+        isMultiTopicPrompt: false,
       },
       signal: new AbortController().signal,
       deps: {
@@ -631,10 +634,14 @@ test('SSE hub enforces windowed payloads, byte budget, chat_token_delta, and bac
     text: `Board ${i + 1}`,
     timestamp: '2026-12-20T00:00:00.000Z',
     mentions: [],
+    channelMentions: [],
     isAll: false,
     isDone: false,
+    isStall: false,
+    isQuota: false,
     isFeedback: false,
     isDefaultFeedback: false,
+    refs: [],
   }));
 
   const windowed = buildWindowedWireSession(session);
@@ -771,7 +778,7 @@ test('createAsyncCompressionMiddleware compresses JSON asynchronously and bypass
       if (chunk && typeof chunk !== 'function') {
         outChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
       }
-      this.writableEnded = true;
+      (this as { writableEnded?: boolean }).writableEnded = true;
       if (typeof chunk === 'function') chunk();
       else if (typeof cb === 'function') cb();
       return this;
@@ -909,9 +916,10 @@ test('handleChatQa flushes final partial_text to SQLite when aborted mid-stream 
       thinkingLevel: 'LOW',
       classification: {
         intent: 'chat_qa',
-        confidence: 1,
+        confidence: 'high',
         reason: 'test',
-        shouldUpdateReport: false,
+        explicitOverride: false,
+        isMultiTopicPrompt: false,
       },
       signal: ctrl.signal,
       deps: {

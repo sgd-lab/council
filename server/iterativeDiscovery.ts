@@ -800,7 +800,7 @@ function mapAcademicResultToRaw(
     openAccessUrl: paper.isOpenAccess ? paper.url : undefined,
     referencedIds: paper.referencedWorkIds,
     citationHop: paper.citationHop,
-    citationRelation: paper.citationRelation,
+    citationRelation: paper.citationRelation === 'related' ? 'co_cited' : paper.citationRelation,
     citedFromPaperId: paper.citedFromEvidenceId,
     coCitationCount: extended.coCitationCount,
   };

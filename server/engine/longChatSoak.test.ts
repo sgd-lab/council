@@ -143,6 +143,8 @@ function makeSession(id: string, model: string, title = '520-Turn Boreal Spectro
     status: 'verified' as const,
     wordCount: 180,
     content: `## ${i + 1}. Analysis Domain ${i + 1}\n\nBaseline longitudinal measurements from the Boreal-9 campaign remain within operating tolerances under multi-stage calibration [ev-${i + 1}].`,
+    evidenceIds: [],
+    revision: 1,
     updatedAt: now,
   }));
   const reportMarkdown = `# ${title}\n\n${sections.map((s) => s.content).join('\n\n')}`;
@@ -631,8 +633,9 @@ test('520-turn long-chat soak: bounded memory, lossless SQLite history, hierarch
       fastClient.frames.length = 0;
     };
     consumeFastFrames();
-    assert.ok(fastWireState);
-    assert.equal(fastWireState.board.length, SSE_WINDOW_MAX_BOARD_POSTS);
+    const initialWireState = fastWireState as CouncilSession | null;
+    assert.ok(initialWireState);
+    assert.equal(initialWireState.board.length, SSE_WINDOW_MAX_BOARD_POSTS);
 
     // Slow client backpressure test (>200 pending frames triggers snapshot resync on drain)
     const slowClient = createMockSseClient({ startBackpressured: false });
@@ -1428,7 +1431,8 @@ test('520-turn long-chat soak: bounded memory, lossless SQLite history, hierarch
     // ------------------------------------------------------------------
     // 9. SSE frame metrics, fast-client delta consistency & memory bounds
     // ------------------------------------------------------------------
-    assert.ok(fastWireState);
+    const finalWireState = fastWireState as CouncilSession | null;
+    assert.ok(finalWireState);
     const backpressureUpdates = SSE_MAX_BACKPRESSURE_FRAMES + 10;
     const expectedTokenDeltas = TOTAL_TURNS - 2; // excludes simulated crash turns 140 & 310
     const expectedFastDeltas = TOTAL_TURNS + backpressureUpdates + expectedTokenDeltas;
@@ -1438,8 +1442,8 @@ test('520-turn long-chat soak: bounded memory, lossless SQLite history, hierarch
       `Fast SSE client must apply all ${expectedFastDeltas} deltas cleanly`,
     );
     assert.equal(fastAppliedTokenDeltas, expectedTokenDeltas);
-    assert.ok(fastWireState.chat.length <= SSE_WINDOW_MAX_CHAT_TURNS);
-    assert.ok(fastWireState.board.length <= SSE_WINDOW_MAX_BOARD_POSTS);
+    assert.ok(finalWireState.chat.length <= SSE_WINDOW_MAX_CHAT_TURNS);
+    assert.ok(finalWireState.board.length <= SSE_WINDOW_MAX_BOARD_POSTS);
     detachFast();
     sseHub.closeCouncilClients(COUNCIL_ID);
     assert.equal(sseHub.getActiveHeartbeatCount(), 0);

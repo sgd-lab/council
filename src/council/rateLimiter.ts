@@ -455,11 +455,11 @@ export class LlmRateScheduler {
     const cur = this.policies[provider];
     const nextRpm =
       typeof update.rpm === 'number' && Number.isFinite(update.rpm) && update.rpm >= 1
-        ? Math.min(1000, Math.floor(update.rpm))
+        ? Math.min(10_000, Math.floor(update.rpm))
         : cur.rpm;
     const nextConc =
       typeof update.maxConcurrent === 'number' && Number.isFinite(update.maxConcurrent) && update.maxConcurrent >= 1
-        ? Math.min(32, Math.floor(update.maxConcurrent))
+        ? Math.min(160, Math.floor(update.maxConcurrent))
         : cur.maxConcurrent;
     this.policies[provider] = { ...cur, rpm: nextRpm, maxConcurrent: nextConc };
     const bucket = this.getBucket(provider);

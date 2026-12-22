@@ -494,7 +494,14 @@ describe('Council MCP JSON-RPC 2.0 Server', () => {
           verifiedCellCount: number;
           matrix: { rows: Array<{ cells: Record<string, { value: string }> }> };
           prisma: {
-            computedCounts: { identified: number; duplicatesRemoved: number; unscreenedCount: number };
+            computedCounts: {
+              identified: number;
+              duplicatesRemoved: number;
+              unscreenedCount: number;
+              recordsScreened: number;
+              studiesIncluded: number;
+              recordsExcludedTitleAbstract: number;
+            };
           };
         };
         assert.equal(matrixPayload.totalCellCount, 2);

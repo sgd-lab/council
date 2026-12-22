@@ -463,12 +463,13 @@ describe('WS7: Data Inventory, One-Click Wipe Project, and Privacy REST API', ()
             query: 'test',
             url: 'https://example.org/a',
             title: 'Doc A',
-            snippet: 'Snippet A',
+            rawSnippet: 'Snippet A',
+            extractedFacts: [],
             retrievedAt: new Date().toISOString(),
             retrievedBy: 'scout-1',
           },
         ],
-        columns: [{ id: 'c1', label: 'Metric', type: 'text', instruction: 'Extract' }],
+        columns: [{ id: 'c1', label: 'Metric', description: 'Extract' }],
         model: 'openai:gpt-4o-mini',
       });
       createDiscoveryRun({
@@ -518,8 +519,8 @@ describe('WS7: Data Inventory, One-Click Wipe Project, and Privacy REST API', ()
         kind: 'other',
         mimeType: 'text/plain',
         sizeBytes: 26,
-        fullText: 'Exclusive research content',
-        pages: [{ pageNumber: 1, text: 'Exclusive research content' }],
+        pages: [{ pageNumber: 1, text: 'Exclusive research content', wordCount: 3 }],
+        chunks: [],
         councilId: target.id,
       });
       const sharedDoc = upsertLibraryDocument({
@@ -529,8 +530,8 @@ describe('WS7: Data Inventory, One-Click Wipe Project, and Privacy REST API', ()
         kind: 'other',
         mimeType: 'text/plain',
         sizeBytes: 23,
-        fullText: 'Shared research content',
-        pages: [{ pageNumber: 1, text: 'Shared research content' }],
+        pages: [{ pageNumber: 1, text: 'Shared research content', wordCount: 3 }],
+        chunks: [],
         councilId: target.id,
       });
       setDocumentCouncilLink(sharedDoc.id, keep.id, true);

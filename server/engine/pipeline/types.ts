@@ -170,6 +170,7 @@ export interface PlanningStageResult {
   }>;
   vaultInjectedCount: number;
   scoutByBranchId: Map<string, CouncilMember>;
+  scoutThreadIds?: Map<string, string>;
   branchCollectedIds: Map<string, string[]>;
   referencedWorkIdsByEvId: Map<string, string[]>;
   round1Tasks: ParallelBatchTask[];

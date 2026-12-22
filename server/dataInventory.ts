@@ -50,7 +50,7 @@ export interface DatabaseInventoryEntry {
 export interface ProviderInventoryEntry {
   id: string;
   name: string;
-  category: 'llm' | 'search';
+  category: 'llm' | 'search' | 'speech';
   configured: boolean;
   source: string;
   baseUrl?: string;

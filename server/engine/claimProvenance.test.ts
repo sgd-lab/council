@@ -140,7 +140,7 @@ function makeFixtureSession(overrides?: Partial<CouncilSession>): CouncilSession
         channels: ['drafting'],
         ownedSections: ['01-executive-findings', '02-safety-retractions'],
         workspace: 'inherit',
-        wakeMode: 'mentions_only',
+        wakeMode: 'mentions',
         waitSince: 0,
         lastReadSeq: 0,
         lastPostSeq: null,
@@ -161,7 +161,7 @@ function makeFixtureSession(overrides?: Partial<CouncilSession>): CouncilSession
         channels: ['verification'],
         ownedSections: [],
         workspace: 'inherit',
-        wakeMode: 'mentions_only',
+        wakeMode: 'mentions',
         waitSince: 0,
         lastReadSeq: 0,
         lastPostSeq: null,
@@ -279,7 +279,7 @@ function makeFixtureSession(overrides?: Partial<CouncilSession>): CouncilSession
       ticksSinceLastAlert: 0,
       repingedMembers: [],
     },
-    providerPolicy: { mode: 'auto' },
+    providerPolicy: { mode: 'auto', enabledProviders: ['openalex'], fallbackToGoogleSearch: true },
     ...overrides,
   };
 }
@@ -532,7 +532,7 @@ describe('WS9 claim-level provenance, disagreement detection, reviews & HTTP API
     const capturedPrompts: string[] = [];
     const mockDeps = {
       broadcastSession: () => {},
-      saveRevisionSnapshot: () => ({ id: 'rev-1', councilId: session.id, revision: 4, markdown: '', label: '', author: '', summary: '', createdAt: '' }),
+      saveRevisionSnapshot: () => ({ id: 'rev-1', councilId: session.id, revision: 4, markdown: '', label: '', author: '', summary: '', wordCount: 0, createdAt: '' }),
       runScoutSearch: async () => [],
       callModel: async (params: { systemInstruction?: string; contents?: string }) => {
         capturedPrompts.push(`${params.systemInstruction ?? ''}\n${params.contents ?? ''}`);
@@ -540,6 +540,7 @@ describe('WS9 claim-level provenance, disagreement detection, reviews & HTTP API
           text: '## 01. Executive Findings\n\nUpdated text [ev-1].',
           usedModel: 'openai:gpt-4o-mini',
           durationMs: 10,
+          truncated: false,
         };
       },
     };
@@ -551,7 +552,7 @@ describe('WS9 claim-level provenance, disagreement detection, reviews & HTTP API
       assistantMsgId: 'msg-qa',
       model: 'openai:gpt-4o-mini',
       thinkingLevel: 'LOW',
-      classification: { intent: 'chat_qa', confidence: 0.9, reason: 'test' },
+      classification: { intent: 'chat_qa', confidence: 'high', reason: 'test', explicitOverride: false, isMultiTopicPrompt: false },
       signal: controller.signal,
       deps: mockDeps,
     });
@@ -561,7 +562,7 @@ describe('WS9 claim-level provenance, disagreement detection, reviews & HTTP API
       assistantMsgId: 'msg-edit',
       model: 'openai:gpt-4o-mini',
       thinkingLevel: 'LOW',
-      classification: { intent: 'report_edit', editSubKind: 'section_edit', targetSectionHint: '01. Executive Findings', confidence: 0.9, reason: 'test' },
+      classification: { intent: 'report_edit', editSubKind: 'section_edit', targetSectionHint: '01. Executive Findings', confidence: 'high', reason: 'test', explicitOverride: false, isMultiTopicPrompt: false },
       signal: controller.signal,
       deps: mockDeps,
     });
@@ -571,7 +572,7 @@ describe('WS9 claim-level provenance, disagreement detection, reviews & HTTP API
       assistantMsgId: 'msg-append',
       model: 'openai:gpt-4o-mini',
       thinkingLevel: 'LOW',
-      classification: { intent: 'targeted_research_append', confidence: 0.9, reason: 'test' },
+      classification: { intent: 'targeted_research_append', confidence: 'high', reason: 'test', explicitOverride: false, isMultiTopicPrompt: false },
       signal: controller.signal,
       deps: mockDeps,
     });

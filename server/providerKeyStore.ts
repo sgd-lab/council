@@ -16,14 +16,16 @@ export type SearchKeyProviderId =
   | 'exa'
   | 'firecrawl';
 
-export type ApiKeyProviderId = LlmProviderId | SearchKeyProviderId;
+export type SpeechKeyProviderId = 'elevenlabs';
+
+export type ApiKeyProviderId = LlmProviderId | SearchKeyProviderId | SpeechKeyProviderId;
 
 export type ApiKeySource = 'vault' | 'env' | 'none';
 
 export interface ProviderKeyDefinition {
   id: ApiKeyProviderId;
   name: string;
-  category: 'llm' | 'search';
+  category: 'llm' | 'search' | 'speech';
   envVar: string;
   baseUrlEnvVar?: string;
   baseUrl?: string;
@@ -45,7 +47,7 @@ export interface ProviderLimits {
 export interface ProviderKeySummary {
   id: ApiKeyProviderId;
   name: string;
-  category: 'llm' | 'search';
+  category: 'llm' | 'search' | 'speech';
   envVar: string;
   baseUrl?: string;
   defaultBaseUrl?: string;
@@ -351,6 +353,21 @@ export const PROVIDER_KEY_DEFINITIONS: Record<ApiKeyProviderId, ProviderKeyDefin
     isLocal: false,
     supportsCustomBaseUrl: false,
   },
+  elevenlabs: {
+    id: 'elevenlabs',
+    name: 'ElevenLabs Scribe',
+    category: 'speech',
+    envVar: 'ELEVENLABS_API_KEY',
+    baseUrlEnvVar: 'ELEVENLABS_BASE_URL',
+    baseUrl: 'https://api.elevenlabs.io',
+    consoleUrl: 'https://elevenlabs.io/app/settings/api-keys',
+    defaultRpm: 30,
+    defaultConcurrency: 4,
+    description: 'Cloud speech-to-text transcription via ElevenLabs Scribe v3',
+    requiresKey: true,
+    isLocal: false,
+    supportsCustomBaseUrl: true,
+  },
 };
 
 export const LLM_PROVIDER_IDS: readonly LlmProviderId[] = [
@@ -384,6 +401,7 @@ export function getProviderKeyDefinition(id: ApiKeyProviderId): ProviderKeyDefin
 
 export function setProviderKeyStorePathForTests(customPath: string | null): void {
   vaultPathOverride = customPath;
+  vaultCache = null;
 }
 
 function getVaultPath(): string {
@@ -503,15 +521,44 @@ function isEncryptedVaultEnvelope(raw: unknown): raw is EncryptedVaultEnvelope {
   );
 }
 
+let vaultCache: {
+  filePath: string;
+  mtimeMs: number;
+  size: number;
+  vault: StoredVaultFile;
+} | null = null;
+
+function cloneVault(vault: StoredVaultFile): StoredVaultFile {
+  const providers: StoredVaultFile['providers'] = {};
+  for (const [k, v] of Object.entries(vault.providers)) {
+    if (v) providers[k as ApiKeyProviderId] = { ...v };
+  }
+  return { version: vault.version, providers };
+}
+
 function loadVault(): StoredVaultFile {
   const filePath = getVaultPath();
   try {
-    if (!fs.existsSync(filePath)) {
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(filePath);
+    } catch {
+      vaultCache = null;
       return { version: 1, providers: {} };
+    }
+    if (
+      vaultCache &&
+      vaultCache.filePath === filePath &&
+      vaultCache.mtimeMs === stat.mtimeMs &&
+      vaultCache.size === stat.size
+    ) {
+      return cloneVault(vaultCache.vault);
     }
     const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown;
     if (isEncryptedVaultEnvelope(raw)) {
-      return decryptVaultEnvelope(raw);
+      const decrypted = decryptVaultEnvelope(raw);
+      vaultCache = { filePath, mtimeMs: stat.mtimeMs, size: stat.size, vault: cloneVault(decrypted) };
+      return decrypted;
     }
     const legacy = raw as Partial<StoredVaultFile>;
     if (legacy && typeof legacy === 'object' && legacy.providers && typeof legacy.providers === 'object') {
@@ -528,6 +575,7 @@ function loadVault(): StoredVaultFile {
       return migrated;
     }
   } catch {
+    vaultCache = null;
   }
   return { version: 1, providers: {} };
 }
@@ -543,6 +591,12 @@ function saveVault(vault: StoredVaultFile): void {
     fs.chmodSync(filePath, 0o600);
   } catch {
     // chmod may be a no-op on some Windows filesystems
+  }
+  try {
+    const stat = fs.statSync(filePath);
+    vaultCache = { filePath, mtimeMs: stat.mtimeMs, size: stat.size, vault: cloneVault(vault) };
+  } catch {
+    vaultCache = null;
   }
 }
 
@@ -616,8 +670,8 @@ export function getProviderLimits(id: ApiKeyProviderId): ProviderLimits {
   const vault = loadVault();
   const rec = vault.providers[id];
   return {
-    rpmLimit: clampPositiveInt(rec?.rpmLimit, 1, 1000) ?? def.defaultRpm,
-    concurrencyLimit: clampPositiveInt(rec?.concurrencyLimit, 1, 64) ?? def.defaultConcurrency,
+    rpmLimit: clampPositiveInt(rec?.rpmLimit, 1, 10_000) ?? def.defaultRpm,
+    concurrencyLimit: clampPositiveInt(rec?.concurrencyLimit, 1, 160) ?? def.defaultConcurrency,
   };
 }
 
@@ -646,8 +700,8 @@ function buildSummary(id: ApiKeyProviderId, vault: StoredVaultFile): ProviderKey
       ? Boolean(effectiveBaseUrl)
       : Boolean(effectiveKey);
 
-  const rpmOverride = clampPositiveInt(rec?.rpmLimit, 1, 1000);
-  const concOverride = clampPositiveInt(rec?.concurrencyLimit, 1, 64);
+  const rpmOverride = clampPositiveInt(rec?.rpmLimit, 1, 10_000);
+  const concOverride = clampPositiveInt(rec?.concurrencyLimit, 1, 160);
 
   return {
     id: def.id,
@@ -709,14 +763,14 @@ export function setProviderKey(
   }
 
   if (input.rpmLimit !== undefined) {
-    const clamped = clampPositiveInt(input.rpmLimit, 1, 1000);
+    const clamped = clampPositiveInt(input.rpmLimit, 1, 10_000);
     if (clamped !== undefined) {
       next.rpmLimit = clamped;
     }
   }
 
   if (input.concurrencyLimit !== undefined) {
-    const clamped = clampPositiveInt(input.concurrencyLimit, 1, 64);
+    const clamped = clampPositiveInt(input.concurrencyLimit, 1, 160);
     if (clamped !== undefined) {
       next.concurrencyLimit = clamped;
     }
@@ -767,7 +821,7 @@ export function setProviderLimits(
   if (limits.rpmLimit === null) {
     delete next.rpmLimit;
   } else if (limits.rpmLimit !== undefined) {
-    const clamped = clampPositiveInt(limits.rpmLimit, 1, 1000);
+    const clamped = clampPositiveInt(limits.rpmLimit, 1, 10_000);
     if (clamped !== undefined) {
       next.rpmLimit = clamped;
     }
@@ -776,7 +830,7 @@ export function setProviderLimits(
   if (limits.concurrencyLimit === null) {
     delete next.concurrencyLimit;
   } else if (limits.concurrencyLimit !== undefined) {
-    const clamped = clampPositiveInt(limits.concurrencyLimit, 1, 64);
+    const clamped = clampPositiveInt(limits.concurrencyLimit, 1, 160);
     if (clamped !== undefined) {
       next.concurrencyLimit = clamped;
     }

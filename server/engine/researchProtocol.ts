@@ -165,7 +165,7 @@ function resolveDefaultMaxHops(session: CouncilSession): number {
   } catch {
     // ignore DB errors in isolated tests
   }
-  const mode = session.researchMode ?? 'deep';
+  const mode: string = session.researchMode ?? 'deep';
   return mode === 'fast' ? 1 : mode === 'max_rigor' ? 2 : 1;
 }
 
@@ -256,7 +256,8 @@ export function buildProtocolSpecFromSession(
         collectedDbs.push(normalizeDatabaseName(ev.provider));
       }
     }
-    if ((session.scopedDocIds?.length ?? 0) > 0) {
+    const scopedDocIds = (session as CouncilSession & { scopedDocIds?: string[] }).scopedDocIds;
+    if ((scopedDocIds?.length ?? 0) > 0) {
       collectedDbs.push('vault');
     }
   }
@@ -431,6 +432,7 @@ export function buildProtocolRunSnapshot(
         venue: ev.venue,
         provider: ev.provider,
         title: ev.title,
+        rawSnippet: ev.rawSnippet ?? '',
       }).tier;
     const key = String(tier) as '1' | '2' | '3' | '4';
     tierMix[key] = (tierMix[key] ?? 0) + 1;
@@ -456,7 +458,7 @@ export function buildProtocolRunSnapshot(
   if (session.report?.markdown?.trim()) {
     try {
       const prov = buildSentenceProvenance(session);
-      claimProvenance = prov.claims.map((c) => ({
+      claimProvenance = prov.sentences.map((c) => ({
         claimId: c.claimId,
         sentenceHash: c.sentenceHash,
         sectionSlug: c.sectionSlug,
@@ -1222,6 +1224,7 @@ export function parseProtocolFromYaml(yamlText: string): {
     d.settings?.researchMode === 'fast' ? 'fast' : 'deep';
   const spec: ResearchProtocolSpec = {
     schemaVersion: PROTOCOL_SCHEMA_VERSION,
+    title: d.title,
     softwareVersion: d.softwareVersion ?? DEFAULT_SOFTWARE_VERSION,
     searchStrings: dedupeStrings(d.searchStrings),
     databases: dedupeStrings(d.databases),

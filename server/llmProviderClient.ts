@@ -2212,7 +2212,9 @@ export async function embedTexts(
     const guarded = applyPreEgressPiiGuard({
       provider,
       model,
-      baseUrl,
+      endpointBaseUrl: baseUrl,
+      systemInstruction: '',
+      contents: '',
       messages: cleaned.map((t) => ({ role: 'user' as const, content: t || ' ' })),
     });
     return guarded.messages?.map((m) => m.content) ?? cleaned.map((t) => t || ' ');
@@ -2329,7 +2331,7 @@ export async function embedTexts(
   );
 }
 
-export function getLlmProviderStatuses(models: ModelCatalogEntry[]): LlmProviderStatus[] {
+export function getLlmProviderStatuses(models: ModelCatalogEntry[] = []): LlmProviderStatus[] {
   syncLlmRatePoliciesFromStore();
   const nowMs = Date.now();
 

@@ -55,6 +55,11 @@ import {
   recordLiveActivity,
   updateLiveActivity,
 } from '../narratorAndActivity';
+import {
+  emitSubagentWorkSafe,
+  registerPipelineSubagent,
+  rootThreadIdForCouncil,
+} from '../../orchestration/subagentBridge';
 import type {
   PipelineContext,
   PlanningStageResult,
@@ -496,10 +501,14 @@ export async function runPlanningStage(
   });
 
   const scoutByBranchId = new Map<string, CouncilMember>();
+  const scoutThreadIds = new Map<string, string>();
+  const scoutRegPromises: Promise<void>[] = [];
   const branchCollectedIds = new Map<string, string[]>();
   const referencedWorkIdsByEvId = new Map<string, string[]>();
   const round1Tasks: ParallelBatchTask[] = [];
   const allowedProviders = new Set<ResearchProviderId>(ALL_RESEARCH_PROVIDERS);
+  const rootThreadId = rootThreadIdForCouncil(session.id);
+  const subagentSource = researchMode === 'deep' ? 'deep_research' : 'fast_research';
 
   validBranches.forEach((branch, idx) => {
     const tb = topicBranches[idx];
@@ -551,6 +560,49 @@ export async function runPlanningStage(
       text: `Launching Round 1/${modeProfile.scoutRounds}: ${webQueries.length} web + ${academicQueries.length} academic database queries for "${branch.topic}".`,
     });
 
+    const delegationPrompt = `Investigate "${branch.topic}" across ${modeProfile.scoutRounds} iterative rounds.\nResearch Questions:\n${(tb.researchQuestions ?? []).map((q, qi) => `Q${qi + 1}: ${q}`).join('\n')}\nPlanned Web Queries: ${webQueries.join('; ')}\nPlanned Academic Queries (${academicEngines.join(', ')}): ${academicQueries.join('; ')}`;
+    scoutRegPromises.push(
+      registerPipelineSubagent({
+        councilId: session.id,
+        parentThreadId: rootThreadId,
+        parentTitle: polishedTitle || session.title,
+        agentKey: scoutMember.name,
+        title: `${branch.topic.slice(0, 48)} Scout`,
+        role: 'scout',
+        wavePhase: 'Scout',
+        source: subagentSource,
+        model: scoutModel,
+        modelLabel: modelNameById.get(scoutModel) || scoutModel,
+        prompt: delegationPrompt,
+        objective: `Answer ${tb.researchQuestions?.length ?? branch.subtopics.length} research questions for "${branch.topic}" anchored to thesis: "${plan.mainThesis}".`,
+        attachedContext: [
+          {
+            label: `Track: ${branch.topic}`,
+            kind: 'branch',
+            snippet: (branch.subtopics ?? []).join(' · '),
+            refId: tb.id,
+          },
+          ...(vaultInjectedCount > 0
+            ? [{ label: `Knowledge Vault (${vaultInjectedCount} passages)`, kind: 'document' as const }]
+            : []),
+        ],
+        interactive: true,
+        budgetCapUsd: session.budgetCapUsd ?? null,
+        status: 'running',
+      }).then((tid) => {
+        if (tid) {
+          scoutThreadIds.set(tb.id, tid);
+          emitSubagentWorkSafe(tid, {
+            type: 'reasoning',
+            title: `Round 1/${modeProfile.scoutRounds} · Planning retrieval`,
+            text: `Web queries: ${webQueries.join('; ')}\nAcademic queries: ${academicQueries.join('; ')}`,
+            streaming: false,
+            status: 'completed',
+          });
+        }
+      }),
+    );
+
     webQueries.forEach((q, qIdx) => {
       const preferred =
         branch.providerHint &&
@@ -592,6 +644,10 @@ export async function runPlanningStage(
     );
   }
 
+  if (scoutRegPromises.length > 0) {
+    await Promise.all(scoutRegPromises);
+  }
+
   return {
     plan,
     planRes,
@@ -607,6 +663,7 @@ export async function runPlanningStage(
     chapterAuthorSpecList,
     vaultInjectedCount,
     scoutByBranchId,
+    scoutThreadIds,
     branchCollectedIds,
     referencedWorkIdsByEvId,
     round1Tasks,

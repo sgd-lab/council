@@ -16,7 +16,7 @@ import {
   exportEvidenceToBibTeX,
   exportReportToLaTeX,
 } from '../../src/council/scholarlyExport';
-import type { CouncilSession, CslStyleId, ProtocolManifestEntry } from '../../src/council/types';
+import type { CouncilSession, CslStyleId } from '../../src/council/types';
 
 export const OVERLEAF_MANUSCRIPT_START = '% COUNCIL:MANUSCRIPT:START';
 export const OVERLEAF_MANUSCRIPT_END = '% COUNCIL:MANUSCRIPT:END';
@@ -771,7 +771,7 @@ export function buildOverleafZipBundle(options: {
   session: CouncilSession;
   style?: CslStyleId;
   includeReferences?: boolean;
-  protocol?: ProtocolManifestEntry | null;
+  protocol?: NonNullable<Parameters<typeof exportReportToLaTeX>[2]>['protocol'];
   protocolMarkdown?: string | null;
   figures?: OverleafFigureAsset[];
 }): OverleafZipBundleResult {

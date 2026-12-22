@@ -29,6 +29,13 @@ import {
   rebuildNarratorView,
   recordLiveActivity,
 } from '../narratorAndActivity';
+import {
+  completeSubagentSafe,
+  createLinkedAbortController,
+  drainSubagentSteersSafe,
+  emitSubagentWorkSafe,
+  getGlobalSubagentOrchestrator,
+} from '../../orchestration/subagentBridge';
 import type {
   PipelineContext,
   PlanningStageResult,
@@ -64,10 +71,23 @@ export async function runScoutStage(
     validBranches,
     topicBranches,
     scoutByBranchId,
+    scoutThreadIds,
     branchCollectedIds,
     referencedWorkIdsByEvId,
     round1Tasks,
   } = planned;
+
+  const branchIdByScoutName = new Map<string, string>();
+  for (const [bId, member] of scoutByBranchId.entries()) {
+    branchIdByScoutName.set(member.name, bId);
+  }
+  const scoutCtrlByBranch = new Map<string, { controller: AbortController; dispose: () => void }>();
+  const globalOrch = getGlobalSubagentOrchestrator();
+  for (const [bId, childTid] of (scoutThreadIds ?? new Map<string, string>()).entries()) {
+    const linked = createLinkedAbortController(signal);
+    scoutCtrlByBranch.set(bId, linked);
+    globalOrch?.registerExternalAbortController(childTid, linked.controller);
+  }
 
   const seenUrls = new Set(session.evidence.map((e) => e.url.toLowerCase()).filter(Boolean));
   const seenDois = new Set(session.evidence.map((e) => e.doi?.toLowerCase()).filter((d): d is string => Boolean(d)));
@@ -180,6 +200,25 @@ export async function runScoutStage(
           searchResults: queryResultsForTurn,
           text: `Indexed ${addedForQuery} unique ${isAcademicProvider(searchRes.usedProvider) ? 'scholarly paper' : 'source'}${addedForQuery === 1 ? '' : 's'} via ${searchRes.usedProvider} (${searchRes.latencyMs}ms).`,
         });
+        const scoutTid = outcome.task.branchId ? scoutThreadIds?.get(outcome.task.branchId) : undefined;
+        if (scoutTid) {
+          emitSubagentWorkSafe(scoutTid, {
+            type: 'search',
+            title: `Searched "${outcome.task.query.slice(0, 64)}"`,
+            engine: isAcademicProvider(searchRes.usedProvider) ? 'academic' : 'web',
+            query: outcome.task.query,
+            provider: searchRes.usedProvider,
+            resultCount: queryResultsForTurn.length,
+            durationMs: searchRes.latencyMs,
+            sources: queryResultsForTurn.map((r) => ({
+              title: r.title,
+              url: r.url,
+              domain: r.domain,
+              snippet: r.snippet,
+              evidenceId: r.evidenceId,
+            })),
+          });
+        }
         if (queryResultsForTurn.length > 0) {
           recordLiveActivity(session, {
             agentName: scoutMember.name,
@@ -257,6 +296,21 @@ export async function runScoutStage(
         })),
         text: `Deep-read ${pages.length} page${pages.length === 1 ? '' : 's'}${totalWords > 0 ? ` (~${totalWords.toLocaleString()} words extracted)` : ''} to verify primary empirical data.`,
       });
+      const targetBranchId = branchIdByScoutName.get(ownerName);
+      const targetTid = targetBranchId ? scoutThreadIds?.get(targetBranchId) : undefined;
+      if (targetTid) {
+        for (const p of pages) {
+          emitSubagentWorkSafe(targetTid, {
+            type: 'resource_read',
+            title: p.title,
+            resourceKind: 'url',
+            uri: p.url,
+            snippet: (p.fullTextExcerpt || p.rawSnippet).slice(0, 320),
+            wordCount: p.pageWordCount ?? null,
+            metadata: { evidenceId: p.id, domain: extractHostname(p.url), hasImage: Boolean(p.imageUrl), waveLabel },
+          });
+        }
+      }
     }
     return stats;
   };
@@ -354,8 +408,12 @@ export async function runScoutStage(
       execute: async ({ item: { branch, idx }, signal: waveSignal }) => {
         const tb = topicBranches[idx];
         const scoutMember = scoutByBranchId.get(tb.id);
-        if (!scoutMember || waveSignal.aborted || signal.aborted) return;
+        const scoutTid = scoutThreadIds?.get(tb.id);
+        const scoutCtrl = scoutCtrlByBranch.get(tb.id)?.controller;
+        const effectiveSignal = scoutCtrl?.signal ?? waveSignal;
+        if (!scoutMember || effectiveSignal.aborted || waveSignal.aborted || signal.aborted) return;
 
+        const steers = drainSubagentSteersSafe(scoutTid);
         const branchEv = (branchCollectedIds.get(tb.id) ?? [])
           .map((id) => evMapNow.get(id))
           .filter((e): e is EvidenceRecord => Boolean(e));
@@ -365,17 +423,28 @@ export async function runScoutStage(
             scoutMember,
             branchTitle: branch.topic,
             subtopics: branch.subtopics,
-            researchQuestions: tb.researchQuestions ?? branch.subtopics,
+            researchQuestions: [
+              ...(tb.researchQuestions ?? branch.subtopics),
+              ...steers.map((s) => `[User Steering] ${s}`),
+            ],
             mainThesis: plan.mainThesis,
             evidence: branchEv,
             roundNumber: round,
             maxFollowUpQueries: modeProfile.followUpQueriesPerScout,
             thinkingLevel: scoutThinking,
-            signal: waveSignal,
+            signal: effectiveSignal,
           });
 
           if (!critiqueRes) return;
           const c = critiqueRes.critique;
+          if (scoutTid) {
+            emitSubagentWorkSafe(scoutTid, {
+              type: 'reasoning',
+              title: `Round ${round}/${modeProfile.scoutRounds} · Self-critique`,
+              text: `${critiqueRes.thinkingText || c.thinkingSummary}\nGaps: ${c.remainingGaps.join('; ') || 'None'}`,
+              streaming: false,
+            });
+          }
 
           appendConversation(scoutMember, {
             role: 'assistant',
@@ -691,6 +760,14 @@ export async function runScoutStage(
         }
       }
 
+      const scoutTid = scoutThreadIds?.get(tb.id);
+      const scoutCtrl = scoutCtrlByBranch.get(tb.id)?.controller;
+      if (scoutCtrl?.signal.aborted) {
+        completeSubagentSafe(scoutTid, { status: 'cancelled', result: 'Stopped by user' });
+        scoutCtrlByBranch.get(tb.id)?.dispose();
+        return;
+      }
+
       if (synthesized) {
         metrics.scoutBriefsCount += 1;
         const b = synthesized.brief;
@@ -781,8 +858,30 @@ export async function runScoutStage(
         citationCount: ids.length,
         durationMs: synthesized?.durationMs,
       });
+      if (scoutTid) {
+        emitSubagentWorkSafe(scoutTid, {
+          type: 'draft_write',
+          title: `Scout dossier: ${branch.topic}`,
+          targetPath: `dossiers/${scoutMember.name}.md`,
+          sectionTitle: branch.topic,
+          diff: null,
+          afterSnippet: (scoutBriefByBranchId.get(tb.id) ?? '').slice(0, 600),
+          changeKind: 'create',
+        });
+        completeSubagentSafe(scoutTid, {
+          status: 'completed',
+          result: `Indexed ${ids.length} sources (${paperCount} academic papers, ${deepCount} full pages).`,
+          currentActionPreview: `Completed · ${ids.length} sources`,
+        });
+      }
+      scoutCtrlByBranch.get(tb.id)?.dispose();
     },
   });
+  for (const [bId, linked] of scoutCtrlByBranch.entries()) {
+    linked.dispose();
+    const tid = scoutThreadIds?.get(bId);
+    if (tid) globalOrch?.unregisterExternalAbortController(tid);
+  }
   if (briefBudgetErr) throw briefBudgetErr;
 
   if (coordinator) {

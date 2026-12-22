@@ -72,11 +72,11 @@ import {
   resolveEffectiveStreamStallTimeoutMs,
   resolveEffectiveTimeoutMs,
 } from './providerReliability';
+import type { z } from 'zod';
 import {
   callStructuredJsonWithRepair,
   repairJsonText,
   StructuredOutputError,
-  type ZodLikeSchema,
 } from './structuredOutputRepair';
 import type { CachedPromptPrefix } from './promptPrefixCache';
 import {
@@ -117,7 +117,7 @@ export { DEFAULT_CASCADE_MIN_CONFIDENCE, StructuredOutputError };
  */
 export async function callStructuredJsonWithReliability<T>(
   params: ModelGenerationParams & {
-    schema: ZodLikeSchema<T>;
+    schema: z.ZodType<T>;
     stageLabel?: string;
     maxRepairAttempts?: number;
   },
@@ -131,9 +131,9 @@ export async function callStructuredJsonWithReliability<T>(
   const { schema, stageLabel, maxRepairAttempts, ...genParams } = params;
   const effectiveMaxRepairs =
     maxRepairAttempts ?? getReliabilitySettings().structuredRepairMaxAttempts;
-  return callStructuredJsonWithRepair<T>({
+  const result = await callStructuredJsonWithRepair<T>({
     schema,
-    stageLabel: stageLabel ?? genParams.stage,
+    label: stageLabel ?? genParams.stage,
     maxRepairAttempts: effectiveMaxRepairs,
     callInitial: async () => {
       const res = await callGeminiWithThinkingFallback({
@@ -153,6 +153,10 @@ export async function callStructuredJsonWithReliability<T>(
       return { text: res.text, usedModel: res.usedModel };
     },
   });
+  return {
+    ...result,
+    usedModel: result.usedModel ?? genParams.model,
+  };
 }
 
 const DEFAULT_MODEL_TIMEOUT_MS = 90_000;
@@ -2292,7 +2296,7 @@ export async function streamUniversalModelCompletion(
             const ai = getGeminiClient();
             const fbContents =
               params.messages && params.messages.length > 0
-                ? normalizeProviderMessages(params.messages).map((m) => ({
+                ? normalizeProviderMessages({ contents: params.contents, messages: params.messages }).map((m) => ({
                     role: m.role === 'assistant' ? 'model' : 'user',
                     parts: [{ text: m.content }],
                   }))
@@ -2317,12 +2321,14 @@ export async function streamUniversalModelCompletion(
               const iter = stream[Symbol.asyncIterator]();
               try {
                 while (true) {
-                  const next = await nextWithIdleTimeout(iter, {
-                    stallTimeoutMs: effectiveStallMs,
-                    signal: params.signal,
-                    provider: 'gemini',
-                    model: fallbackId,
-                  });
+                  const next = stallTimeoutMs
+                    ? await nextWithIdleTimeout(iter.next(), {
+                        idleTimeoutMs: stallTimeoutMs,
+                        provider: 'gemini',
+                        model: fallbackId,
+                        partialText: accumulatedText,
+                      })
+                    : await iter.next();
                   if (next.done) break;
                   const chunk = next.value;
                   const cu = extractGeminiUsage(chunk);
@@ -2372,7 +2378,6 @@ export async function streamUniversalModelCompletion(
               text: accumulatedText,
               usedModel: fallbackId,
               durationMs: fbDurationMs,
-              ...(accumulatedThinking ? { thinkingText: accumulatedThinking } : {}),
               ...(fbFinishReason ? { finishReason: fbFinishReason } : {}),
               truncated: fbTruncated,
               ...(fbUsage ? { usage: fbUsage } : {}),

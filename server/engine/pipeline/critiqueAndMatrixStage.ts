@@ -30,6 +30,12 @@ import {
   appendConversation,
   postBoardInternal,
 } from '../narratorAndActivity';
+import {
+  completeSubagentSafe,
+  emitSubagentWorkSafe,
+  registerPipelineSubagent,
+  rootThreadIdForCouncil,
+} from '../../orchestration/subagentBridge';
 import type {
   PipelineContext,
   PlanningStageResult,
@@ -137,6 +143,9 @@ export async function runCritiqueAndMatrixStage(
         smallModel: stormSmallRoute.model,
         frontierModel: frontierSynthesisModel,
         catalog: allocationPlan.availablePool,
+        councilId: session.id,
+        parentThreadId: rootThreadIdForCouncil(session.id),
+        wavePhase: 'Critique',
         signal,
         callModel: (p) => callGeminiWithThinkingFallback(p),
         onStateTransition: (transition) => {
@@ -223,6 +232,35 @@ export async function runCritiqueAndMatrixStage(
           required: ['needsGapFill', 'gapSummary', 'verificationQueries'],
         },
       });
+
+      const gapChildTid = await registerPipelineSubagent({
+        councilId: session.id,
+        parentThreadId: rootThreadIdForCouncil(session.id),
+        parentTitle: polishedTitle || session.title,
+        agentKey: 'gap-check-critique',
+        title: 'Mid-run Coverage & Gap Critique',
+        role: 'verifier',
+        wavePhase: 'Critique',
+        source: researchMode === 'deep' ? 'deep_research' : 'fast_research',
+        model: gapRes.usedModel || fastHelperModel,
+        prompt: `Audit completeness across ${session.evidence.length} indexed sources against thesis: ${plan.mainThesis}`,
+        objective: 'Verify coverage, identify missing quantitative evidence, and propose gap-fill searches.',
+        interactive: true,
+        budgetCapUsd: session.budgetCapUsd ?? null,
+        status: 'running',
+      });
+      if (gapChildTid) {
+        emitSubagentWorkSafe(gapChildTid, {
+          type: 'reasoning',
+          title: 'Coverage & gap evaluation',
+          text: gapRes.thinkingText || gapRes.text.slice(0, 600),
+          streaming: false,
+        });
+        completeSubagentSafe(gapChildTid, {
+          status: 'completed',
+          result: `Audited ${session.evidence.length} sources.`,
+        });
+      }
 
       if (!signal.aborted && ctx.isRunOwner()) {
         const gapParsed =
