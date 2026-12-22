@@ -1027,6 +1027,7 @@ export async function handleTargetedResearchAppend(
     const res = await executeResearchSearch({
       query: searchParams.query,
       provider: session.providerPolicy?.mode ?? 'auto',
+      policy: session.providerPolicy,
       maxResults: 5,
       signal: searchParams.signal,
     });
