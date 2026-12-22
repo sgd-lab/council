@@ -123,7 +123,7 @@ export function createPhase2Router(): express.Router {
         },
       })
       .then((finalStatus) => {
-        if (finalStatus?.status === 'cancelled') return;
+        if (!finalStatus || finalStatus.status === 'cancelled' || finalStatus.status === 'paused') return;
         const built = store.buildMatrixFromJob(
           jobId,
           session.evidence.map((e) => e.id),
