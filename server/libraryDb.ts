@@ -537,6 +537,11 @@ function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
+export function runLibraryDbTransaction<T>(fn: (db: DatabaseSync) => T): T {
+  const db = getLibraryDb();
+  return runInTransaction(db, () => fn(db));
+}
+
 function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');
   try {
