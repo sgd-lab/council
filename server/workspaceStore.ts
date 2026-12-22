@@ -296,17 +296,14 @@ async function saveCouncilSessionAsync(session: CouncilSession, expectedGen: num
         return;
       }
       try {
-        await fs.promises.rename(tmp, filePath);
+        // Synchronous rename on the same tick as the generation check prevents a
+        // newer sync save or deleteCouncilWorkspace() from interleaving between them.
+        fs.renameSync(tmp, filePath);
       } catch (err) {
         await fs.promises.unlink(tmp).catch(() => {});
         throw err;
       }
-      if ((saveGenerationByCouncil.get(session.id) ?? 0) === expectedGen) {
-        lastWrittenHash.set(filePath, hash);
-      } else {
-        // A newer synchronous save raced with the rename; invalidate hash so next save rewrites cleanly.
-        lastWrittenHash.delete(filePath);
-      }
+      lastWrittenHash.set(filePath, hash);
     }),
   );
 }
@@ -577,10 +574,22 @@ export function listCouncilSummaries(): CouncilSummary[] {
 }
 
 export function deleteCouncilWorkspace(councilId: string): boolean {
-  bumpSaveGeneration(councilId);
+  const deleteGen = bumpSaveGeneration(councilId);
   cancelPendingWorkspaceSave(councilId);
   const dir = getCouncilDir(councilId);
   clearCachesForPrefix(dir);
+  const inFlight = inFlightAsyncSaves.get(councilId);
+  if (inFlight) {
+    void inFlight.finally(() => {
+      if ((saveGenerationByCouncil.get(councilId) ?? 0) === deleteGen && fs.existsSync(dir)) {
+        try {
+          fs.rmSync(dir, { recursive: true, force: true });
+        } catch {
+          // best-effort cleanup after in-flight async save settles
+        }
+      }
+    });
+  }
   if (!fs.existsSync(dir)) return false;
   fs.rmSync(dir, { recursive: true, force: true });
   return true;

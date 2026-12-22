@@ -104,9 +104,12 @@ const citeBodySchema = z.object({
   councilId: z.string().trim().optional(),
 });
 
+const MAX_WORD_VERIFY_CITED_IDS = 50;
+const MAX_WORD_VERIFY_CLAIMS = 120;
+
 const verifySelectionBodySchema = z.object({
   text: z.string().trim().min(1).max(60_000),
-  citedIds: z.array(z.string().trim().min(1)).optional(),
+  citedIds: z.array(z.string().trim().min(1)).max(MAX_WORD_VERIFY_CITED_IDS).optional(),
   councilId: z.string().trim().optional(),
   alpha: z.number().positive().max(0.5).optional(),
 });
@@ -503,13 +506,16 @@ export function createWordAddinRouter(deps: WordAddinRouterDeps = {}): Router {
       }).slice(0, 40);
 
       if (citedIds.length > 0 && claims.length > 0) {
+        const uniqueCitedIds = Array.from(new Set(citedIds));
         const mapped: ExtractedClaim[] = [];
         let counter = 0;
         for (const claim of claims) {
+          if (mapped.length >= MAX_WORD_VERIFY_CLAIMS) break;
           if (claim.cited && claim.evidenceId) {
             mapped.push(claim);
           } else {
-            for (const citedId of citedIds) {
+            for (const citedId of uniqueCitedIds) {
+              if (mapped.length >= MAX_WORD_VERIFY_CLAIMS) break;
               counter += 1;
               mapped.push({
                 ...claim,
