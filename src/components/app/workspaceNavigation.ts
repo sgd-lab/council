@@ -5,7 +5,7 @@ import type {
   WorkspaceTab,
 } from '../WorkspaceTabBar';
 
-export type StudioMode = 'studio' | 'library' | 'evidence' | 'trace';
+export type StudioMode = 'studio' | 'library' | 'evidence' | 'subagents';
 
 export interface ToastNotice {
   id: number;
@@ -20,7 +20,14 @@ export interface ParsedHashRoute {
   settingsSection: SettingsSectionId | null;
 }
 
-export const VALID_MODES = new Set<StudioMode>(['studio', 'library', 'evidence', 'trace']);
+export const VALID_MODES = new Set<StudioMode>(['studio', 'library', 'evidence', 'subagents']);
+
+function normalizeStudioMode(raw: string | undefined): StudioMode | null {
+  if (!raw) return null;
+  const low = raw.toLowerCase();
+  if (low === 'trace' || low === 'subagents') return 'subagents';
+  return VALID_MODES.has(low as StudioMode) ? (low as StudioMode) : null;
+}
 
 export const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionId>([
   'preferences',
@@ -72,6 +79,9 @@ export function makeSettingsTab(section: SettingsSectionId): WorkspaceTab {
     usage: 'Usage & Budget',
     providers: 'Providers & Models',
     connectors: 'Connectors & Search',
+    backups: 'Backups & Export',
+    diagnostics: 'Diagnostics',
+    privacy: 'Privacy & Air-Gap',
   };
   return {
     id: `settings:${section}`,
@@ -109,17 +119,17 @@ export function parseHashRoute(hashOverride?: string): ParsedHashRoute {
   }
   if (parts.length >= 2) {
     const cid = decodeURIComponent(parts[0]);
-    const maybeMode = parts[1].toLowerCase() as StudioMode;
+    const mode = normalizeStudioMode(parts[1]);
     return {
-      kind: maybeMode === 'library' ? 'library' : 'session',
+      kind: mode === 'library' ? 'library' : 'session',
       councilId: cid || null,
-      mode: VALID_MODES.has(maybeMode) ? maybeMode : null,
+      mode,
       settingsSection: null,
     };
   }
   if (parts.length === 1) {
-    const single = parts[0].toLowerCase() as StudioMode;
-    if (VALID_MODES.has(single)) {
+    const single = normalizeStudioMode(parts[0]);
+    if (single) {
       return {
         kind: single === 'library' ? 'library' : 'session',
         councilId: null,
@@ -154,8 +164,8 @@ export function buildHashForTab(
     const mode: StudioMode =
       studioPanelMode === 'matrix'
         ? 'evidence'
-        : studioPanelMode === 'trace'
-          ? 'trace'
+        : studioPanelMode === 'subagents'
+          ? 'subagents'
           : 'studio';
     return activeTab.councilId
       ? `#/${encodeURIComponent(activeTab.councilId)}/${mode}`

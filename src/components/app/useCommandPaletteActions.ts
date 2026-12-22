@@ -6,7 +6,6 @@ import type { CouncilSession, CouncilSummary } from '../../council/types';
 import { formatShortcutKeys, KEYBOARD_SHORTCUTS } from '../../design/keyboard';
 import { COUNCIL_THEMES, type CouncilTheme } from '../../design/theme';
 import type { CommandPaletteAction } from '../CommandPalette';
-import type { CouncilTraceSubView } from '../CouncilTraceView';
 import type { ReportSurfaceMode } from '../ReportStudioView';
 import type {
   SettingsSectionId,
@@ -48,7 +47,7 @@ interface UseCommandPaletteActionsOptions {
   handleReopenClosedTab: () => void;
   navigateToMode: (
     mode: StudioMode,
-    opts?: { reportMode?: ReportSurfaceMode; traceSub?: CouncilTraceSubView },
+    opts?: { reportMode?: ReportSurfaceMode },
   ) => void;
   handleStartNewChat: () => void;
   handleWakeAllPieces: () => Promise<void>;
@@ -147,16 +146,16 @@ export function useCommandPaletteActions({
         onSelect: handleOpenLibraryTab,
       },
       {
-        id: 'mode-trace',
+        id: 'mode-subagents',
         group: 'Navigation',
         icon: 'nav',
-        label: 'Council Trace · Graph, Board & Cost',
+        label: 'Subagents · Live Activity & Steering',
         hint: session
-          ? `#${session.boardSeq} transmissions · $${liveCostUsd.toFixed(2)}`
-          : 'Live orchestration trace',
+          ? `${Math.max(0, session.members.filter((m) => m.name !== 'coordinator' && m.state !== 'killed').length)} subagents · $${liveCostUsd.toFixed(2)}`
+          : 'Virtualized subagent list',
         shortcut: '5',
-        active: activeTab.kind === 'session' && studioPanelMode === 'trace',
-        onSelect: () => navigateToMode('trace', { traceSub: 'overview' }),
+        active: activeTab.kind === 'session' && studioPanelMode === 'subagents',
+        onSelect: () => navigateToMode('subagents'),
       },
       {
         id: 'open-shortcuts',

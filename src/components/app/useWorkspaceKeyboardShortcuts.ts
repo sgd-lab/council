@@ -6,7 +6,12 @@ import {
   resolveTabShortcut,
   resolveViewShortcut,
 } from '../../design/keyboard';
-import type { CouncilTraceSubView } from '../CouncilTraceView';
+import {
+  loadSavedKeybindingsConfig,
+  resolveShortcutCommand,
+  type ShortcutMatchContext,
+} from '../../lib/keybindings';
+import { moveWorkspaceFocus } from '../../lib/workspaceFocus';
 import type { ReportSurfaceMode } from '../ReportStudioView';
 import type { SettingsSectionId, WorkspaceTab } from '../WorkspaceTabBar';
 import type { StudioMode } from './workspaceNavigation';
@@ -33,7 +38,7 @@ interface UseWorkspaceKeyboardShortcutsOptions {
   handleOpenSettingsSection: (section: SettingsSectionId) => void;
   navigateToMode: (
     mode: StudioMode,
-    opts?: { reportMode?: ReportSurfaceMode; traceSub?: CouncilTraceSubView },
+    opts?: { reportMode?: ReportSurfaceMode },
   ) => void;
 }
 
@@ -60,7 +65,29 @@ export function useWorkspaceKeyboardShortcuts({
   navigateToMode,
 }: UseWorkspaceKeyboardShortcutsOptions) {
   useEffect(() => {
+    const keybindingsConfig = loadSavedKeybindingsConfig();
     const onKeyDown = (e: KeyboardEvent) => {
+      const editable = isEditableTarget(e.target);
+      const modalOpen = commandOpen || shortcutsOpen || importModalOpen || showSpawnModal;
+      const context: ShortcutMatchContext = {
+        editableFocus: editable,
+        modalOpen,
+        composerFocus:
+          e.target instanceof Element && Boolean(e.target.closest('[data-chat-composer-form]')),
+      };
+
+      const resolvedCmd = resolveShortcutCommand(e, keybindingsConfig, context);
+      if (resolvedCmd === 'workspace.focusNext') {
+        e.preventDefault();
+        moveWorkspaceFocus(1);
+        return;
+      }
+      if (resolvedCmd === 'workspace.focusPrevious') {
+        e.preventDefault();
+        moveWorkspaceFocus(-1);
+        return;
+      }
+
       if (isCommandPaletteShortcut(e)) {
         e.preventDefault();
         setCommandOpen((prev) => !prev);
@@ -145,10 +172,8 @@ export function useWorkspaceKeyboardShortcuts({
           else navigateToMode('studio', { reportMode: shortcut.reportMode });
         } else if (shortcut.view === 'vault') {
           navigateToMode('library');
-        } else if (shortcut.view === 'overview') {
-          navigateToMode('trace', { traceSub: 'overview' });
-        } else if (shortcut.view === 'board') {
-          navigateToMode('trace', { traceSub: 'board' });
+        } else if (shortcut.view === 'overview' || shortcut.view === 'board') {
+          navigateToMode('subagents');
         } else if (shortcut.view === 'sources') {
           handleOpenSettingsSection('providers');
         }

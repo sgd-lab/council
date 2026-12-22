@@ -18,9 +18,6 @@ import type { ToastNotice } from './workspaceNavigation';
 const ImportSourcesModal = lazy(() =>
   import('../ImportSourcesModal').then((m) => ({ default: m.ImportSourcesModal })),
 );
-const PieceInspectorDrawer = lazy(() =>
-  import('../PieceInspectorDrawer').then((m) => ({ default: m.PieceInspectorDrawer })),
-);
 const SpawnPieceModal = lazy(() =>
   import('../Modals').then((m) => ({ default: m.SpawnPieceModal })),
 );
@@ -121,20 +118,6 @@ export function AppOverlays({
             open={commandOpen}
             onClose={onCloseCommand}
             actions={commandActions}
-          />
-        </Suspense>
-      )}
-
-      {inspectedMember && (
-        <Suspense fallback={null}>
-          <PieceInspectorDrawer
-            member={inspectedMember}
-            models={models}
-            nowLine={nowLine}
-            onClose={onClosePieceDrawer}
-            onSwitchModel={onSwitchModel}
-            onRunTurn={onRunTurn}
-            onKillPiece={onKillPiece}
           />
         </Suspense>
       )}

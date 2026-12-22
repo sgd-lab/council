@@ -1,11 +1,12 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowUpRight, PanelLeftOpen } from 'lucide-react';
-import type {
-  CouncilUsage,
-  LibraryCollection,
-  LibraryDocument,
+import {
+  councilClient,
+  type CouncilUsage,
+  type LibraryCollection,
+  type LibraryDocument,
 } from '../../council/client';
 import type { ChatManuscriptActionPayload } from '../../council/manuscriptPatch';
 import type { ChatRoutingMode, SendChatPromptOptions } from '../chat/types';
@@ -26,25 +27,31 @@ import type {
 import type { CompactionResultResponse, StreamHealthInfo } from '../../council/longChatTypes';
 import { COUNCIL_MOTION } from '../../design/motion';
 import type { CouncilTheme } from '../../design/theme';
-import type { CouncilTraceSubView } from '../CouncilTraceView';
 import type { LibraryPassageFocus } from '../KnowledgeVaultView';
 import type {
   ReportSurfaceMode,
   RightPaneLayoutSize,
 } from '../ReportStudioView';
 import type { StudioPanelMode } from '../WorkspaceTabBar';
+import { ChatRightPanel } from '../chat/ChatRightPanel';
+import { SubagentsPanel } from '../chat/SubagentsPanel';
+import {
+  buildUnifiedSubagentEntries,
+  type SubagentEntry,
+} from '../chat/SubagentsPanel.logic';
+import { SideThreadPane } from '../chat/SideThreadPane';
+import { useOrchestrationStreamStore } from '../../stores/orchestrationStreamStore';
+import { useResearchPanelsStore } from '../../stores/researchPanelsStore';
+import { useUiLayoutStore } from '../../stores/uiLayoutStore';
 import { WorkspaceViewFallback } from './WorkspaceViewFallback';
 
 const loadChatPane = () =>
   import('../ChatPane').then((m) => ({ default: m.ChatPane }));
 const loadReportStudioView = () =>
   import('../ReportStudioView').then((m) => ({ default: m.ReportStudioView }));
-const loadCouncilTraceView = () =>
-  import('../CouncilTraceView').then((m) => ({ default: m.CouncilTraceView }));
 
 const ChatPane = lazy(loadChatPane);
 const ReportStudioView = lazy(loadReportStudioView);
-const CouncilTraceView = lazy(loadCouncilTraceView);
 
 export interface SessionSplitWorkspaceProps {
   splitContainerRef: RefObject<HTMLDivElement | null>;
@@ -94,9 +101,8 @@ export interface SessionSplitWorkspaceProps {
   onEditMessage: (messageId: string, prompt: string, opts?: SendChatPromptOptions) => Promise<void>;
   onRetryMessage: (messageId: string, opts?: SendChatPromptOptions) => Promise<void>;
   onOpenReport: () => void;
-  onOpenTraceOverview: () => void;
+  onOpenSubagents: () => void;
   onOpenSubAgentChat: (agentName?: string) => void;
-  onOpenTraceBoard: () => void;
   onOpenProvidersSettings: () => void;
   libraryDocCount: number;
   vaultUploading: boolean;
@@ -127,30 +133,12 @@ export interface SessionSplitWorkspaceProps {
   setStudioPanelMode: Dispatch<SetStateAction<StudioPanelMode>>;
   reportSurfaceMode: ReportSurfaceMode;
   setReportSurfaceMode: Dispatch<SetStateAction<ReportSurfaceMode>>;
-  traceSubView: CouncilTraceSubView;
-  setTraceSubView: Dispatch<SetStateAction<CouncilTraceSubView>>;
-  selectedChannel: string;
-  setSelectedChannel: Dispatch<SetStateAction<string>>;
-  highlightedSeq: number | null;
-  activeSubAgentMember: CouncilMember | null;
   liveUsage: CouncilUsage | SessionUsageSummary | null;
   onSetBudget: (budgetUsd: number | null) => Promise<void>;
   onJumpToSeq: (seq: number) => void;
-  onOpenPieceByName: (name: string) => void;
-  onRelayFeedback: (feedback: string, isDefault: boolean) => Promise<void>;
-  onPostMessage: (text: string, channel: string) => Promise<void>;
-  onCreateChannel: (channel: string, topic: string) => Promise<void>;
   onSendDirectSubAgentMessage: (agentName: string, text: string) => Promise<void>;
-  onOpenSpawnModal: () => void;
-  onRunMonitorTick: () => Promise<void>;
-  onRunTurn: (name: string) => Promise<void>;
-  onSwitchModel: (name: string, model: string) => Promise<void>;
-  onWakeAllPieces: () => Promise<void>;
-  onAllocateModels: () => Promise<void>;
-  monitorBusy: boolean;
+  onKillPiece?: (name: string) => Promise<void>;
   auditBusy: boolean;
-  wakeAllBusy: boolean;
-  allocateBusy: boolean;
   onSaveReport: (markdown: string, title?: string) => Promise<void>;
   theme: CouncilTheme;
   setTheme: Dispatch<SetStateAction<CouncilTheme>>;
@@ -184,14 +172,11 @@ export function SessionSplitWorkspace({
   streamHealth,
   onResyncStream,
   onPrependOlderMessages,
-  onPrependOlderBoard,
   onResumeRun,
   onCompactNow,
   summaries,
   visibleChatModels,
   models,
-  llmProviders,
-  apiKeys,
   selectedModel,
   selectedThinking,
   selectedProvider,
@@ -212,9 +197,8 @@ export function SessionSplitWorkspace({
   onEditMessage,
   onRetryMessage,
   onOpenReport,
-  onOpenTraceOverview,
+  onOpenSubagents,
   onOpenSubAgentChat,
-  onOpenTraceBoard,
   onOpenProvidersSettings,
   libraryDocCount,
   vaultUploading,
@@ -238,30 +222,10 @@ export function SessionSplitWorkspace({
   setStudioPanelMode,
   reportSurfaceMode,
   setReportSurfaceMode,
-  traceSubView,
-  setTraceSubView,
-  selectedChannel,
-  setSelectedChannel,
-  highlightedSeq,
-  activeSubAgentMember,
-  liveUsage,
-  onSetBudget,
   onJumpToSeq,
-  onOpenPieceByName,
-  onRelayFeedback,
-  onPostMessage,
-  onCreateChannel,
   onSendDirectSubAgentMessage,
-  onOpenSpawnModal,
-  onRunMonitorTick,
-  onRunTurn,
-  onSwitchModel,
-  onWakeAllPieces,
-  onAllocateModels,
-  monitorBusy,
+  onKillPiece,
   auditBusy,
-  wakeAllBusy,
-  allocateBusy,
   onSaveReport,
   theme,
   setTheme,
@@ -274,7 +238,6 @@ export function SessionSplitWorkspace({
     const prefetch = () => {
       void loadChatPane();
       void loadReportStudioView();
-      void loadCouncilTraceView();
     };
     const w = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
@@ -289,6 +252,313 @@ export function SessionSplitWorkspace({
   }, []);
 
   const [openExportMenuSignal, setOpenExportMenuSignal] = useState(0);
+  const rightPanelTab = useUiLayoutStore((s) => s.rightPanelTab);
+  const setRightPanelTab = useUiLayoutStore((s) => s.setRightPanelTab);
+  const setStudioOpen = useUiLayoutStore((s) => s.setStudioOpen);
+  const openSideThreadId = useUiLayoutStore((s) => s.openSideThreadId);
+  const openSideThreadTitle = useUiLayoutStore((s) => s.openSideThreadTitle);
+  const openSideThreadTabs = useUiLayoutStore((s) => s.openSideThreadTabs);
+  const mainViewSubagentId = useUiLayoutStore((s) => s.mainViewSubagentId);
+  const openSubagentInSidePane = useUiLayoutStore((s) => s.openSubagentInSidePane);
+  const closeSideThread = useUiLayoutStore((s) => s.closeSideThread);
+  const openSubagentInMainView = useUiLayoutStore((s) => s.openSubagentInMainView);
+  const closeMainViewSubagent = useUiLayoutStore((s) => s.closeMainViewSubagent);
+  const workGroupFilterMode = useUiLayoutStore((s) => s.workGroupFilterMode);
+  const setWorkGroupFilterMode = useUiLayoutStore((s) => s.setWorkGroupFilterMode);
+
+  const activePdfDoc = useResearchPanelsStore((s) => s.activePdfDoc);
+  const activePdfPage = useResearchPanelsStore((s) => s.activePdfPage);
+  const activePdfHighlight = useResearchPanelsStore((s) => s.activePdfHighlight);
+  const activePdfTextFallback = useResearchPanelsStore((s) => s.activePdfTextFallback);
+  const openPdfInRightPanel = useResearchPanelsStore((s) => s.openPdfInRightPanel);
+  const clearActivePdf = useResearchPanelsStore((s) => s.clearActivePdf);
+
+  const wsThreadsById = useOrchestrationStreamStore((s) => s.threadsById);
+  const wsSubagentsByThread = useOrchestrationStreamStore((s) => s.subagentsByThread);
+  const wsSubagentSummariesByRoot = useOrchestrationStreamStore((s) => s.subagentSummariesByRoot);
+  const wsPendingRequestsByThread = useOrchestrationStreamStore((s) => s.pendingRequestsByThread);
+  const wsStreamsByThread = useOrchestrationStreamStore((s) => s.streamsByThread);
+  const subscribeWsThread = useOrchestrationStreamStore((s) => s.subscribeThread);
+  const stopWsSubagent = useOrchestrationStreamStore((s) => s.stopSubagent);
+  const stopWsWave = useOrchestrationStreamStore((s) => s.stopWave);
+  const steerWsThread = useOrchestrationStreamStore((s) => s.steerThread);
+  const respondWsRequest = useOrchestrationStreamStore((s) => s.respondToRequest);
+  const wsStatus = useOrchestrationStreamStore((s) => s.status);
+
+  const rootThreadId = session ? `root:${session.id}` : null;
+
+  const subagentEntries = useMemo<SubagentEntry[]>(() => {
+    if (!session || isDraftNewChat) return [];
+    const subagents = rootThreadId
+      ? (wsSubagentsByThread[rootThreadId] ?? wsSubagentsByThread[session.id] ?? [])
+      : [];
+    const summariesForRoot = rootThreadId ? (wsSubagentSummariesByRoot[rootThreadId] ?? []) : [];
+    const pendingRequests = rootThreadId
+      ? (wsPendingRequestsByThread[rootThreadId] ?? wsPendingRequestsByThread[session.id] ?? [])
+      : [];
+    return buildUnifiedSubagentEntries({
+      session,
+      threadsById: wsThreadsById,
+      subagents,
+      subagentSummaries: summariesForRoot,
+      pendingRequests,
+      rootThreadId,
+    });
+  }, [
+    session,
+    isDraftNewChat,
+    rootThreadId,
+    wsThreadsById,
+    wsSubagentsByThread,
+    wsSubagentSummariesByRoot,
+    wsPendingRequestsByThread,
+  ]);
+
+  const entryById = useMemo(() => {
+    const map = new Map<string, SubagentEntry>();
+    for (const e of subagentEntries) {
+      map.set(e.id, e);
+      if (e.agentName) map.set(e.agentName, e);
+    }
+    return map;
+  }, [subagentEntries]);
+
+  const memberByName = useMemo(() => {
+    const map = new Map<string, CouncilMember>();
+    for (const m of session?.members ?? []) map.set(m.name, m);
+    return map;
+  }, [session?.members]);
+
+  const sideEntry = openSideThreadId ? (entryById.get(openSideThreadId) ?? null) : null;
+  const mainEntry = mainViewSubagentId ? (entryById.get(mainViewSubagentId) ?? null) : null;
+
+  // Subscribe to the open child thread stream so live deltas & work logs arrive immediately.
+  const activeChildThreadId =
+    (mainEntry && !mainEntry.threadId.startsWith('member:') ? mainEntry.threadId : null) ??
+    (sideEntry && !sideEntry.threadId.startsWith('member:') ? sideEntry.threadId : null);
+
+  useEffect(() => {
+    if (activeChildThreadId) {
+      void subscribeWsThread(activeChildThreadId).catch(() => {});
+    }
+  }, [activeChildThreadId, subscribeWsThread]);
+
+  const handleStopSubagent = useCallback(
+    async (entry: SubagentEntry) => {
+      if (!entry.threadId.startsWith('member:')) {
+        if (wsStatus === 'connected') {
+          await stopWsSubagent(entry.threadId, 'Stopped by user');
+        } else {
+          await councilClient.stopSubagentThread(entry.threadId, { reason: 'Stopped by user' });
+        }
+        return;
+      }
+      if (entry.agentName && onKillPiece) {
+        await onKillPiece(entry.agentName);
+      }
+    },
+    [wsStatus, stopWsSubagent, onKillPiece],
+  );
+
+  const handleStopWave = useCallback(
+    async (wavePhase?: string) => {
+      if (!rootThreadId) return;
+      if (wsStatus === 'connected') {
+        await stopWsWave(rootThreadId, wavePhase, 'Stopped by user');
+      } else {
+        await councilClient.stopWave(rootThreadId, { wavePhase, reason: 'Stopped by user' });
+      }
+    },
+    [rootThreadId, wsStatus, stopWsWave],
+  );
+
+  const handleRespondToRequest = useCallback(
+    async (
+      threadId: string,
+      requestId: string,
+      decision: 'approved' | 'rejected' | 'answered',
+      response?: string,
+    ) => {
+      if (wsStatus === 'connected') {
+        await respondWsRequest({ threadId, requestId, decision, response, answeredBy: 'user' });
+      } else {
+        await councilClient.respondToRuntimeRequest(threadId, requestId, {
+          decision,
+          response,
+          answeredBy: 'user',
+        });
+      }
+    },
+    [wsStatus, respondWsRequest],
+  );
+
+  const handleSendSubagentMessage = useCallback(
+    async (entry: SubagentEntry, text: string, modelOverride?: string) => {
+      if (!entry.threadId.startsWith('member:')) {
+        const provider =
+          (entry.provider as
+            | 'gemini'
+            | 'openai'
+            | 'anthropic'
+            | 'openrouter'
+            | 'ollama'
+            | 'lmstudio'
+            | 'custom'
+            | undefined) ?? 'gemini';
+        const modelSelection = modelOverride
+          ? {
+              instanceId: `byok:${provider}`,
+              provider,
+              model: modelOverride,
+            }
+          : undefined;
+        if (wsStatus === 'connected') {
+          await steerWsThread({ threadId: entry.threadId, text, modelSelection });
+        } else {
+          await councilClient.steerThread(entry.threadId, { text, modelSelection });
+        }
+        return;
+      }
+      if (entry.agentName) {
+        await onSendDirectSubAgentMessage(entry.agentName, text);
+      }
+    },
+    [wsStatus, steerWsThread, onSendDirectSubAgentMessage],
+  );
+
+  const handleRetrySubagent = useCallback(
+    async (entry: SubagentEntry, modelOverride?: string) => {
+      if (!entry.threadId.startsWith('member:')) {
+        const provider =
+          (entry.provider as
+            | 'gemini'
+            | 'openai'
+            | 'anthropic'
+            | 'openrouter'
+            | 'ollama'
+            | 'lmstudio'
+            | 'custom'
+            | undefined) ?? 'gemini';
+        const modelSelection = modelOverride
+          ? {
+              instanceId: `byok:${provider}`,
+              provider,
+              model: modelOverride,
+            }
+          : undefined;
+        await councilClient.retrySubagentThread(entry.threadId, { modelSelection });
+        return;
+      }
+      const retryPrompt =
+        'Re-run your delegated investigation carefully, fix any prior errors, and provide verified evidence with citations.';
+      await handleSendSubagentMessage(entry, retryPrompt, modelOverride);
+    },
+    [handleSendSubagentMessage],
+  );
+
+  const handleOpenResourceFromWork = useCallback(
+    (workItem: { resourceDocId?: string; resourcePage?: number; snippet?: string; title: string; resourcePath?: string }) => {
+      const docId = workItem.resourceDocId;
+      if (!docId) return;
+      const doc = libraryDocuments.find((d) => d.id === docId);
+      if (doc) {
+        openPdfInRightPanel({
+          doc,
+          page: workItem.resourcePage ?? 1,
+          highlight: workItem.snippet
+            ? { page: workItem.resourcePage ?? 1, text: workItem.snippet }
+            : null,
+        });
+        closeMainViewSubagent();
+        setRightPanelTab('pdf');
+        return;
+      }
+      onOpenLibraryPassage({
+        docId,
+        page: workItem.resourcePage ?? 1,
+        text: workItem.snippet || workItem.title,
+        title: workItem.resourcePath || workItem.title,
+      });
+    },
+    [libraryDocuments, openPdfInRightPanel, closeMainViewSubagent, setRightPanelTab, onOpenLibraryPassage],
+  );
+
+  const handleOpenInSidePane = useCallback(
+    (entry: SubagentEntry) => {
+      openSubagentInSidePane(entry.id, entry.title);
+    },
+    [openSubagentInSidePane],
+  );
+
+  const handleOpenInMainView = useCallback(
+    (entry: SubagentEntry) => {
+      openSubagentInMainView(entry.id);
+    },
+    [openSubagentInMainView],
+  );
+
+  const handleJumpSubagentFromChat = useCallback(
+    (subagentId: string) => {
+      const target = entryById.get(subagentId);
+      openSubagentInSidePane(target?.id ?? subagentId, target?.title ?? subagentId);
+    },
+    [entryById, openSubagentInSidePane],
+  );
+
+  // Full-width Main View takeover when a user Cmd/Ctrl-clicks, middle-clicks, or clicks `↗`
+  if (mainEntry && session && !isDraftNewChat) {
+    const projection = wsStreamsByThread[mainEntry.threadId]?.projection ?? null;
+    const legacyMember = mainEntry.agentName ? (memberByName.get(mainEntry.agentName) ?? null) : null;
+    const mainPending = [
+      ...(wsPendingRequestsByThread[mainEntry.threadId] ?? []),
+      ...(rootThreadId ? (wsPendingRequestsByThread[rootThreadId] ?? []) : []),
+    ];
+    return (
+      <div
+        ref={splitContainerRef}
+        data-testid="main-view-subagent-shell"
+        className="flex-1 min-h-0 flex flex-col bg-paper overflow-hidden"
+      >
+        <SideThreadPane
+          entry={mainEntry}
+          openTabs={openSideThreadTabs}
+          onSelectTab={(id) => openSubagentInMainView(id)}
+          onCloseTab={(id) => {
+            closeSideThread(id);
+            if (id === mainEntry.id) closeMainViewSubagent();
+          }}
+          projection={projection}
+          pendingRequests={mainPending}
+          member={legacyMember}
+          session={session}
+          models={models}
+          documents={libraryDocuments}
+          collections={libraryCollections}
+          inMainView
+          workGroupFilterMode={workGroupFilterMode}
+          onChangeWorkGroupFilterMode={setWorkGroupFilterMode}
+          onBackToSubagents={() => {
+            closeMainViewSubagent();
+            setRightPanelTab('subagents');
+          }}
+          onOpenParent={() => closeMainViewSubagent()}
+          onClose={() => closeMainViewSubagent()}
+          onStopSubagent={handleStopSubagent}
+          onRetrySubagent={handleRetrySubagent}
+          onSendMessage={handleSendSubagentMessage}
+          onRespondToRequest={handleRespondToRequest}
+          onOpenResource={handleOpenResourceFromWork}
+          onInsertIntoManuscript={onInsertIntoManuscript}
+          onProposeManuscriptPatch={onProposeManuscriptPatch}
+          onOpenReport={() => {
+            closeMainViewSubagent();
+            onOpenReport();
+          }}
+          onOpenBoard={onOpenSubagents}
+        />
+      </div>
+    );
+  }
 
   return (
     <div
@@ -305,7 +575,7 @@ export function SessionSplitWorkspace({
           }
           className={`print:hidden h-full min-w-0 shrink-0 ${
             studioOpen
-              ? `w-full lg:w-[var(--chat-w)] ${
+              ? `w-full lg:w-[clamp(310px,var(--chat-w),58%)] ${
                   mobileFocus === 'chat' ? 'flex' : 'hidden lg:flex'
                 }`
               : 'flex-1 flex'
@@ -315,69 +585,71 @@ export function SessionSplitWorkspace({
           <div className="w-full h-full min-w-0">
             <Suspense fallback={<WorkspaceViewFallback label="Research Chat" />}>
               <ChatPane
-              session={session}
-              isDraftNewChat={isDraftNewChat}
-              summaries={summaries}
-              models={visibleChatModels}
-              totalModelCount={models.length}
-              selectedModel={selectedModel}
-              selectedThinking={selectedThinking}
-              selectedProvider={selectedProvider}
-              researchMode={selectedResearchMode}
-              chatMode={selectedChatMode}
-              submitting={chatSubmitting}
-              onChangeModel={onChangeModel}
-              onChangeThinking={onChangeThinking}
-              onChangeProvider={onChangeProvider}
-              onChangeResearchMode={onChangeResearchMode}
-              onChangeChatMode={onChangeChatMode}
-              onSelectSession={onSelectSession}
-              onRenameSession={onRenameSession}
-              onDeleteSession={onDeleteSession}
-              onStartNewChat={onStartNewChat}
-              onSendPrompt={onSendChatPrompt}
-              onStopRun={onStopRun}
-              onEditMessage={onEditMessage}
-              onRetryMessage={onRetryMessage}
-              onOpenReport={onOpenReport}
-              onOpenOverview={onOpenTraceOverview}
-              onOpenSubAgentChat={onOpenSubAgentChat}
-              onOpenBoard={onOpenTraceBoard}
-              onOpenModelSettings={onOpenProvidersSettings}
-              vaultDocumentCount={libraryDocCount}
-              vaultUploading={vaultUploading}
-              onUploadVaultFiles={onUploadVaultFiles}
-              onOpenVault={onOpenLibraryTab}
-              scopedDocIds={scopedDocIds}
-              onScopedDocIdsChange={onScopedDocIdsChange}
-              onClearScopedDocs={() => onScopedDocIdsChange([])}
-              documents={libraryDocuments}
-              collections={libraryCollections}
-              onOpenDocument={onOpenDocumentTab}
-              onQuickImportIdentifier={onQuickImportIdentifier}
-              hideSessionDrawer
-              onOpenImportModal={onOpenImportModal}
-              onRunCitationAudit={onRunCitationAudit}
-              onExportReport={() => {
-                onOpenReport();
-                setOpenExportMenuSignal((n) => n + 1);
-              }}
-              onDeleteCurrentSession={
-                session ? () => onDeleteSession(session.id) : undefined
-              }
-              onOpenShortcuts={onOpenShortcuts}
-              researchSkills={chatPaneSkills}
-              quotedExcerpt={quotedExcerpt}
-              onClearQuotedExcerpt={onClearQuotedExcerpt}
-              onInsertIntoManuscript={session ? onInsertIntoManuscript : undefined}
-              onProposeManuscriptPatch={session ? onProposeManuscriptPatch : undefined}
-              streamHealth={streamHealth}
-              onResyncStream={onResyncStream}
-              onPrependOlderMessages={onPrependOlderMessages}
-              onResumeRun={onResumeRun}
-              onCompactNow={onCompactNow}
-              onJumpToSeq={onJumpToSeq}
-            />
+                session={session}
+                isDraftNewChat={isDraftNewChat}
+                summaries={summaries}
+                models={visibleChatModels}
+                totalModelCount={models.length}
+                selectedModel={selectedModel}
+                selectedThinking={selectedThinking}
+                selectedProvider={selectedProvider}
+                researchMode={selectedResearchMode}
+                chatMode={selectedChatMode}
+                submitting={chatSubmitting}
+                onChangeModel={onChangeModel}
+                onChangeThinking={onChangeThinking}
+                onChangeProvider={onChangeProvider}
+                onChangeResearchMode={onChangeResearchMode}
+                onChangeChatMode={onChangeChatMode}
+                onSelectSession={onSelectSession}
+                onRenameSession={onRenameSession}
+                onDeleteSession={onDeleteSession}
+                onStartNewChat={onStartNewChat}
+                onSendPrompt={onSendChatPrompt}
+                onStopRun={onStopRun}
+                onEditMessage={onEditMessage}
+                onRetryMessage={onRetryMessage}
+                onOpenReport={onOpenReport}
+                onOpenOverview={onOpenSubagents}
+                onOpenSubAgentChat={onOpenSubAgentChat}
+                onOpenSubAgentInSidePane={handleJumpSubagentFromChat}
+                onRespondToChildApproval={handleRespondToRequest}
+                onOpenBoard={onOpenSubagents}
+                onOpenModelSettings={onOpenProvidersSettings}
+                vaultDocumentCount={libraryDocCount}
+                vaultUploading={vaultUploading}
+                onUploadVaultFiles={onUploadVaultFiles}
+                onOpenVault={onOpenLibraryTab}
+                scopedDocIds={scopedDocIds}
+                onScopedDocIdsChange={onScopedDocIdsChange}
+                onClearScopedDocs={() => onScopedDocIdsChange([])}
+                documents={libraryDocuments}
+                collections={libraryCollections}
+                onOpenDocument={onOpenDocumentTab}
+                onQuickImportIdentifier={onQuickImportIdentifier}
+                hideSessionDrawer
+                onOpenImportModal={onOpenImportModal}
+                onRunCitationAudit={onRunCitationAudit}
+                onExportReport={() => {
+                  onOpenReport();
+                  setOpenExportMenuSignal((n) => n + 1);
+                }}
+                onDeleteCurrentSession={
+                  session ? () => onDeleteSession(session.id) : undefined
+                }
+                onOpenShortcuts={onOpenShortcuts}
+                researchSkills={chatPaneSkills}
+                quotedExcerpt={quotedExcerpt}
+                onClearQuotedExcerpt={onClearQuotedExcerpt}
+                onInsertIntoManuscript={session ? onInsertIntoManuscript : undefined}
+                onProposeManuscriptPatch={session ? onProposeManuscriptPatch : undefined}
+                streamHealth={streamHealth}
+                onResyncStream={onResyncStream}
+                onPrependOlderMessages={onPrependOlderMessages}
+                onResumeRun={onResumeRun}
+                onCompactNow={onCompactNow}
+                onJumpToSeq={onJumpToSeq}
+              />
             </Suspense>
           </div>
         </div>
@@ -488,100 +760,171 @@ export function SessionSplitWorkspace({
               </div>
             </div>
           ) : (
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={studioPanelMode}
-                initial={COUNCIL_MOTION.viewTransition.initial}
-                animate={COUNCIL_MOTION.viewTransition.animate}
-                exit={COUNCIL_MOTION.viewTransition.exit}
-                transition={COUNCIL_MOTION.viewTransition.transition}
-                className="flex-1 min-h-0 flex flex-col overflow-hidden"
-              >
-                {studioPanelMode === 'trace' ? (
-                  <Suspense fallback={<WorkspaceViewFallback label="Council Trace" />}>
-                    <CouncilTraceView
+            <ChatRightPanel
+              activeTab={rightPanelTab}
+              onSelectTab={(tab) => {
+                setRightPanelTab(tab);
+                if (tab === 'matrix') {
+                  setStudioPanelMode('matrix');
+                  setReportSurfaceMode('matrix');
+                } else if (tab === 'storm') {
+                  setStudioPanelMode('document');
+                } else if (tab === 'review') {
+                  setStudioPanelMode('review');
+                  setReportSurfaceMode('review');
+                } else if (tab === 'subagents' || tab === 'side-thread') {
+                  setStudioPanelMode('subagents');
+                } else if (tab === 'report') {
+                  setStudioPanelMode('document');
+                  setReportSurfaceMode('document');
+                }
+              }}
+              session={session}
+              models={models}
+              onSessionUpdated={onSessionUpdated}
+              onInspectEvidence={(evidenceId) => {
+                const ev = session.evidence.find((e) => e.id === evidenceId);
+                if (ev) {
+                  setRightPanelTab('report');
+                  setStudioPanelMode('document');
+                  setReportSurfaceMode('document');
+                  onOpenLibraryPassage({
+                    docId: ev.vaultDocId || ev.id,
+                    page: ev.vaultPageNumber ?? 1,
+                    text: ev.rawSnippet || ev.fullTextExcerpt || ev.title,
+                    title: ev.title,
+                  });
+                }
+              }}
+              onOpenOverview={onOpenSubagents}
+              onOpenLibrary={onOpenLibraryTab}
+              activePdfDoc={activePdfDoc}
+              activePdfPage={activePdfPage}
+              activePdfHighlight={activePdfHighlight}
+              activePdfTextFallback={activePdfTextFallback}
+              onClosePdf={() => {
+                clearActivePdf();
+                setRightPanelTab('report');
+              }}
+              libraryDocuments={libraryDocuments}
+              onSelectPdfDoc={(doc) => {
+                openPdfInRightPanel({ doc, page: 1 });
+                setRightPanelTab('pdf');
+              }}
+              sideThreadTab={
+                openSideThreadId
+                  ? {
+                      id: openSideThreadId,
+                      title: sideEntry?.title || openSideThreadTitle || 'Subagent',
+                    }
+                  : null
+              }
+              onCloseSideThreadTab={closeSideThread}
+              isMaximized={layoutSize === 'full'}
+              onToggleMaximize={() =>
+                onChangeLayoutSize(layoutSize === 'full' ? 'split' : 'full')
+              }
+              onClosePanel={() => setStudioOpen(false)}
+            >
+              <AnimatePresence mode="wait">
+                <motion.div
+                  key={rightPanelTab === 'side-thread' ? `side-${openSideThreadId}` : studioPanelMode}
+                  initial={COUNCIL_MOTION.viewTransition.initial}
+                  animate={COUNCIL_MOTION.viewTransition.animate}
+                  exit={COUNCIL_MOTION.viewTransition.exit}
+                  transition={COUNCIL_MOTION.viewTransition.transition}
+                  className="flex-1 min-h-0 flex flex-col overflow-hidden"
+                >
+                  {rightPanelTab === 'side-thread' && sideEntry ? (
+                    <SideThreadPane
+                      entry={sideEntry}
+                      openTabs={openSideThreadTabs}
+                      onSelectTab={(id) => {
+                        const target = entryById.get(id);
+                        openSubagentInSidePane(id, target?.title ?? id);
+                      }}
+                      onCloseTab={(id) => closeSideThread(id)}
+                      projection={wsStreamsByThread[sideEntry.threadId]?.projection ?? null}
+                      pendingRequests={[
+                        ...(wsPendingRequestsByThread[sideEntry.threadId] ?? []),
+                        ...(rootThreadId ? (wsPendingRequestsByThread[rootThreadId] ?? []) : []),
+                      ]}
+                      member={sideEntry.agentName ? (memberByName.get(sideEntry.agentName) ?? null) : null}
                       session={session}
-                      summaries={summaries}
                       models={models}
-                      llmProviders={llmProviders}
-                      apiKeys={apiKeys}
-                      vaultDocumentCount={libraryDocCount}
-                      subView={traceSubView}
-                      onChangeSubView={setTraceSubView}
-                      selectedChannel={selectedChannel}
-                      highlightedSeq={highlightedSeq}
-                      activeSubAgentMember={activeSubAgentMember}
-                      usage={liveUsage}
-                      onSetBudget={onSetBudget}
-                      onSelectSession={onSelectSession}
-                      onSelectChannel={setSelectedChannel}
-                      onJumpToSeq={onJumpToSeq}
-                      onOpenPieceByName={onOpenPieceByName}
-                      onOpenSubAgentChat={onOpenSubAgentChat}
-                      onOpenSettings={onOpenProvidersSettings}
+                      documents={libraryDocuments}
+                      collections={libraryCollections}
+                      workGroupFilterMode={workGroupFilterMode}
+                      onChangeWorkGroupFilterMode={setWorkGroupFilterMode}
+                      onBackToSubagents={() => setRightPanelTab('subagents')}
+                      onOpenParent={() => setRightPanelTab('report')}
+                      onOpenInMainView={() => handleOpenInMainView(sideEntry)}
+                      onClose={() => closeSideThread(sideEntry.id)}
+                      onStopSubagent={handleStopSubagent}
+                      onRetrySubagent={handleRetrySubagent}
+                      onSendMessage={handleSendSubagentMessage}
+                      onRespondToRequest={handleRespondToRequest}
+                      onOpenResource={handleOpenResourceFromWork}
+                      onInsertIntoManuscript={onInsertIntoManuscript}
+                      onProposeManuscriptPatch={onProposeManuscriptPatch}
                       onOpenReport={onOpenReport}
-                      onRelayFeedback={onRelayFeedback}
-                      onPostMessage={onPostMessage}
-                      onCreateChannel={onCreateChannel}
-                      onSendDirectSubAgentMessage={onSendDirectSubAgentMessage}
-                      onOpenSpawnModal={onOpenSpawnModal}
-                      onRunMonitorTick={onRunMonitorTick}
-                      onRunPieceTurn={onRunTurn}
-                      onSwitchPieceModel={onSwitchModel}
-                      onWakeAllPieces={onWakeAllPieces}
-                      onRunCitationAudit={onRunCitationAudit}
-                      onAllocateModels={onAllocateModels}
-                      monitorBusy={monitorBusy}
-                      auditBusy={auditBusy}
-                      wakeAllBusy={wakeAllBusy}
-                      allocateBusy={allocateBusy}
-                      onPrependOlderBoard={onPrependOlderBoard}
+                      onOpenBoard={onOpenSubagents}
                     />
-                  </Suspense>
-                ) : (
-                  <Suspense fallback={<WorkspaceViewFallback label="Publication Studio" />}>
-                    <ReportStudioView
-                      session={session}
-                      models={models}
-                      scopedDocIds={scopedDocIds}
-                      layoutSize={layoutSize}
-                      onChangeLayoutSize={onChangeLayoutSize}
-                      onSaveReport={onSaveReport}
-                      onSessionUpdated={onSessionUpdated}
-                      openExportMenuSignal={openExportMenuSignal}
-                      surfaceMode={
-                        studioPanelMode === 'matrix'
-                          ? 'matrix'
-                          : studioPanelMode === 'review'
-                            ? 'review'
-                            : reportSurfaceMode
-                      }
-                      onChangeSurfaceMode={(nextMode) => {
-                        setReportSurfaceMode(nextMode);
-                        if (nextMode === 'matrix') setStudioPanelMode('matrix');
-                        else if (nextMode === 'review') setStudioPanelMode('review');
-                        else setStudioPanelMode('document');
-                      }}
-                      theme={theme}
-                      onChangeTheme={setTheme}
-                      readingMode={readingMode}
-                      onChangeReadingMode={setReadingMode}
-                      onRunCitationAudit={onRunCitationAudit}
-                      auditBusy={auditBusy}
-                      onOpenOverview={onOpenTraceOverview}
-                      onOpenProtocol={() => {
-                        setStudioPanelMode('trace');
-                        setTraceSubView('protocol');
-                      }}
-                      onOpenLibraryPassage={onOpenLibraryPassage}
-                      onAskChatWithExcerpt={onAskChatWithExcerpt}
-                      pendingChatAction={pendingManuscriptAction}
-                      onConsumePendingChatAction={onConsumePendingChatAction}
+                  ) : studioPanelMode === 'subagents' ? (
+                    <SubagentsPanel
+                      entries={subagentEntries}
+                      selectedSubagentId={openSideThreadId}
+                      onOpenInSidePane={handleOpenInSidePane}
+                      onOpenInMainView={handleOpenInMainView}
+                      onStopSubagent={handleStopSubagent}
+                      onStopWave={handleStopWave}
                     />
-                  </Suspense>
-                )}
-              </motion.div>
-            </AnimatePresence>
+                  ) : (
+                    <Suspense fallback={<WorkspaceViewFallback label="Publication Studio" />}>
+                      <ReportStudioView
+                        session={session}
+                        models={models}
+                        scopedDocIds={scopedDocIds}
+                        layoutSize={layoutSize}
+                        onChangeLayoutSize={onChangeLayoutSize}
+                        onSaveReport={onSaveReport}
+                        onSessionUpdated={onSessionUpdated}
+                        openExportMenuSignal={openExportMenuSignal}
+                        surfaceMode={
+                          studioPanelMode === 'matrix'
+                            ? 'matrix'
+                            : studioPanelMode === 'review'
+                              ? 'review'
+                              : reportSurfaceMode
+                        }
+                        onChangeSurfaceMode={(nextMode) => {
+                          if (nextMode === 'matrix') {
+                            setStudioPanelMode('matrix');
+                          } else if (nextMode === 'review') {
+                            setStudioPanelMode('review');
+                          } else {
+                            setStudioPanelMode('document');
+                          }
+                          setReportSurfaceMode(nextMode);
+                        }}
+                        theme={theme}
+                        onChangeTheme={setTheme}
+                        readingMode={readingMode}
+                        onChangeReadingMode={setReadingMode}
+                        onRunCitationAudit={onRunCitationAudit}
+                        auditBusy={auditBusy}
+                        onOpenOverview={onOpenSubagents}
+                        onOpenProtocol={onOpenSubagents}
+                        onOpenLibraryPassage={onOpenLibraryPassage}
+                        onAskChatWithExcerpt={onAskChatWithExcerpt}
+                        pendingChatAction={pendingManuscriptAction}
+                        onConsumePendingChatAction={onConsumePendingChatAction}
+                      />
+                    </Suspense>
+                  )}
+                </motion.div>
+              </AnimatePresence>
+            </ChatRightPanel>
           )}
         </main>
       )}

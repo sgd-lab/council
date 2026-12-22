@@ -86,13 +86,25 @@ describe('workspaceNavigation helpers', () => {
       mode: 'evidence',
       settingsSection: null,
     });
+    assert.deepEqual(parseHashRoute('#/ai-grid-2026/trace'), {
+      kind: 'session',
+      councilId: 'ai-grid-2026',
+      mode: 'subagents',
+      settingsSection: null,
+    });
+    assert.deepEqual(parseHashRoute('#/ai-grid-2026/subagents'), {
+      kind: 'session',
+      councilId: 'ai-grid-2026',
+      mode: 'subagents',
+      settingsSection: null,
+    });
   });
 
   it('builds consistent hash strings for tabs', () => {
     assert.equal(buildHashForTab(makeLibraryTab(), 'document'), '#/library');
     assert.equal(buildHashForTab(makeSettingsTab('usage'), 'document'), '#/settings/usage');
     assert.equal(buildHashForTab(makeSessionTab('abc-1', 'Test'), 'matrix'), '#/abc-1/evidence');
-    assert.equal(buildHashForTab(makeSessionTab('abc-1', 'Test'), 'trace'), '#/abc-1/trace');
+    assert.equal(buildHashForTab(makeSessionTab('abc-1', 'Test'), 'subagents'), '#/abc-1/subagents');
     assert.equal(buildHashForTab(makeSessionTab('abc-1', 'Test'), 'document'), '#/abc-1/studio');
   });
 

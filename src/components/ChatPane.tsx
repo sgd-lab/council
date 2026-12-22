@@ -41,6 +41,10 @@ import {
 import { ChatComposer } from './chat/ChatComposer';
 import { ChatHeaderBar } from './chat/ChatHeaderBar';
 import { ChatMessageList } from './chat/ChatMessageList';
+import { ChildThreadApprovals, deriveChildThreadApprovals } from './chat/ChildThreadApprovals';
+import { buildUnifiedSubagentEntries } from './chat/SubagentsPanel.logic';
+import { useOrchestrationStreamStore } from '../stores/orchestrationStreamStore';
+import { useUiLayoutStore } from '../stores/uiLayoutStore';
 import { ContextMeter, ModelSwitchWarningStrip } from './chat/ContextMeter';
 import {
   BudgetBurnDownBanner,
@@ -103,6 +107,8 @@ export const ChatPane = memo(function ChatPane({
   onOpenReport,
   onOpenOverview,
   onOpenSubAgentChat,
+  onOpenSubAgentInSidePane,
+  onRespondToChildApproval,
   onOpenBoard,
   onOpenModelSettings,
   vaultDocumentCount = 0,
@@ -913,6 +919,36 @@ export const ChatPane = memo(function ChatPane({
 
   const shownCount = models.length;
   const catalogTotal = totalModelCount ?? models.length;
+  const workGroupFilterMode = useUiLayoutStore((s) => s.workGroupFilterMode);
+  const setWorkGroupFilterMode = useUiLayoutStore((s) => s.setWorkGroupFilterMode);
+  const wsThreadsById = useOrchestrationStreamStore((s) => s.threadsById);
+  const wsSubagentsByThread = useOrchestrationStreamStore((s) => s.subagentsByThread);
+  const wsSubagentSummariesByRoot = useOrchestrationStreamStore((s) => s.subagentSummariesByRoot);
+  const wsPendingRequestsByThread = useOrchestrationStreamStore((s) => s.pendingRequestsByThread);
+  const childApprovals = useMemo(() => {
+    if (!session || isDraftNewChat) return [];
+    const rootId = `root:${session.id}`;
+    const subagents = wsSubagentsByThread[rootId] ?? wsSubagentsByThread[session.id] ?? [];
+    const summariesForRoot = wsSubagentSummariesByRoot[rootId] ?? [];
+    const pendingRequests =
+      wsPendingRequestsByThread[rootId] ?? wsPendingRequestsByThread[session.id] ?? [];
+    const entries = buildUnifiedSubagentEntries({
+      session,
+      threadsById: wsThreadsById,
+      subagents,
+      subagentSummaries: summariesForRoot,
+      pendingRequests,
+      rootThreadId: rootId,
+    });
+    return deriveChildThreadApprovals(entries, pendingRequests);
+  }, [
+    session,
+    isDraftNewChat,
+    wsThreadsById,
+    wsSubagentsByThread,
+    wsSubagentSummariesByRoot,
+    wsPendingRequestsByThread,
+  ]);
   const activePinnedCount = useMemo(
     () => pinnedItems.filter((i) => i.active).length,
     [pinnedItems],
@@ -993,6 +1029,8 @@ export const ChatPane = memo(function ChatPane({
         onExportReport={onExportReport}
         onOpenReport={onOpenReport}
         onCopyChatAsMarkdown={handleCopyChatAsMarkdown}
+        workGroupFilterMode={workGroupFilterMode}
+        onChangeWorkGroupFilterMode={setWorkGroupFilterMode}
       />
 
       <AnimatePresence initial={false}>
@@ -1062,6 +1100,27 @@ export const ChatPane = memo(function ChatPane({
         )}
       </AnimatePresence>
 
+      {childApprovals.length > 0 && (
+        <ChildThreadApprovals
+          approvals={childApprovals}
+          onJumpToSubagent={(subagentId) => {
+            if (onOpenSubAgentInSidePane) {
+              onOpenSubAgentInSidePane(subagentId);
+            } else {
+              onOpenSubAgentChat?.(subagentId);
+            }
+          }}
+          onRespondToApproval={
+            onRespondToChildApproval
+              ? (item, decision, response) => {
+                  if (!item.requestId) return;
+                  return onRespondToChildApproval(item.threadId, item.requestId, decision, response);
+                }
+              : undefined
+          }
+        />
+      )}
+
       <ChatMessageList
         session={session}
         messages={messages}
@@ -1110,6 +1169,7 @@ export const ChatPane = memo(function ChatPane({
         isOrchestrating={isOrchestrating}
         stopping={stopping}
         selectedModel={selectedModel}
+        models={models}
         modelOptions={modelOptions}
         onChangeModel={handleModelSelectWithGuard}
         reasoningState={reasoningState}
