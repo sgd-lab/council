@@ -245,28 +245,38 @@ export function useStudioDraftState({
     onConsumePendingChatAction?.();
   }, [pendingChatAction, onConsumePendingChatAction]);
 
-  const clearLocalAutosave = () => {
+  const clearLocalAutosave = (targetSessionId = session.id) => {
     autosaveControllerRef.current?.cancel();
-    clearManuscriptDraft(session.id);
-    setAutosaveStatus('idle');
+    clearManuscriptDraft(targetSessionId);
+    if (draftOwnerSessionIdRef.current === targetSessionId) {
+      setAutosaveStatus('idle');
+    }
   };
 
   const ensureSavedBeforeAction = async () => {
     if (!isDirty) return;
-    await onSaveReport(draftMarkdown);
-    setBaseMarkdown(draftMarkdown);
+    const targetSessionId = session.id;
+    const markdownToSave = draftMarkdown;
+    await onSaveReport(markdownToSave);
+    clearManuscriptDraft(targetSessionId);
+    if (draftOwnerSessionIdRef.current !== targetSessionId) return;
+    setBaseMarkdown(markdownToSave);
     setPendingRemoteUpdate(null);
-    clearLocalAutosave();
+    clearLocalAutosave(targetSessionId);
   };
 
   const handleSave = async () => {
     if (saving || !isDirty) return;
+    const targetSessionId = session.id;
+    const markdownToSave = draftMarkdown;
     setSaving(true);
     try {
-      await onSaveReport(draftMarkdown);
-      setBaseMarkdown(draftMarkdown);
+      await onSaveReport(markdownToSave);
+      clearManuscriptDraft(targetSessionId);
+      if (draftOwnerSessionIdRef.current !== targetSessionId) return;
+      setBaseMarkdown(markdownToSave);
       setPendingRemoteUpdate(null);
-      clearLocalAutosave();
+      clearLocalAutosave(targetSessionId);
       setSavedToast(true);
       if (savedToastTimerRef.current !== null) window.clearTimeout(savedToastTimerRef.current);
       savedToastTimerRef.current = window.setTimeout(() => {
@@ -274,6 +284,7 @@ export function useStudioDraftState({
         savedToastTimerRef.current = null;
       }, 2200);
     } catch (err) {
+      if (draftOwnerSessionIdRef.current !== targetSessionId) return;
       const msg = err instanceof Error ? err.message : 'Unable to save report changes.';
       showToast(`Save failed: ${msg}`, 4000);
     } finally {

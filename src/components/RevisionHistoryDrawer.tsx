@@ -155,36 +155,48 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
   const handleSaveCheckpoint = async (e: React.FormEvent) => {
     e.preventDefault();
     if (savingCheckpoint) return;
+    const seq = loadSeqRef.current;
+    const targetCouncilId = councilId;
     setSavingCheckpoint(true);
     setErrorMessage(null);
     try {
-      const res = await councilClient.createRevisionCheckpoint(councilId, {
+      const res = await councilClient.createRevisionCheckpoint(targetCouncilId, {
         label: checkpointLabel.trim() || 'Manual checkpoint',
         author: 'researcher',
         markdown: currentMarkdown,
       });
+      if (seq !== loadSeqRef.current) return;
       setCheckpointLabel('');
       setRevisions((prev) => [res.snapshot, ...prev.filter((r) => r.id !== res.snapshot.id)]);
       setSelectedId(res.snapshot.id);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setErrorMessage(err instanceof Error ? err.message : 'Unable to save checkpoint.');
     } finally {
-      setSavingCheckpoint(false);
+      if (seq === loadSeqRef.current) {
+        setSavingCheckpoint(false);
+      }
     }
   };
 
   const handleRestore = async (snap: ReportRevisionSnapshot) => {
     if (restoringId) return;
+    const seq = loadSeqRef.current;
+    const targetCouncilId = councilId;
     setRestoringId(snap.id);
     setErrorMessage(null);
     try {
-      const res = await councilClient.restoreRevision(councilId, snap.id);
+      const res = await councilClient.restoreRevision(targetCouncilId, snap.id);
+      if (seq !== loadSeqRef.current) return;
       onRestored(res.session, res.snapshot);
       await loadRevisions();
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setErrorMessage(err instanceof Error ? err.message : 'Unable to restore revision.');
     } finally {
-      setRestoringId(null);
+      if (seq === loadSeqRef.current) {
+        setRestoringId(null);
+      }
     }
   };
 
