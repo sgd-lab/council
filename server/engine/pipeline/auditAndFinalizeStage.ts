@@ -258,34 +258,7 @@ export async function runAuditAndFinalizeStage(
           applyCitedOnlyReferenceLedger(polishedBody, session.evidence),
         );
         const remediatedWords = countMarkdownWords(polishedRemediated);
-        if (remediationRes.truncated) {
-          reportTruncated = true;
-        }
-        session.report = {
-          ...session.report,
-          markdown: polishedRemediated,
-          updatedAt: nowIso(),
-          revision: session.report.revision + 1,
-          wordCount: remediatedWords,
-          ...(reportTruncated
-            ? { truncated: true, truncationWarning: buildTruncationWarning() }
-            : { truncated: false, truncationWarning: undefined }),
-        };
-        try {
-          saveReportRevisionSnapshot({
-            councilId: session.id,
-            revision: session.report.revision,
-            markdown: polishedRemediated,
-            label: `Post-Remediation (rev ${session.report.revision})`,
-            author: leadAuthor.name,
-            summary: `Remediated ${flaggedChecks.length} flagged claim(s)`,
-          });
-        } catch {}
-        const reSections = splitMarkdownIntoSections(polishedRemediated, leadAuthor.name);
-        if (reSections.length > 0) {
-          session.sections = reSections;
-        }
-        metrics.remediationApplied = true;
+        const remediatedTruncated = reportTruncated || Boolean(remediationRes.truncated);
         reAuditSucceeded = false;
 
         appendConversation(leadAuthor, {
@@ -322,6 +295,32 @@ export async function runAuditAndFinalizeStage(
             auditorModel: auditorPiece.model,
             signal,
           });
+          reportTruncated = remediatedTruncated;
+          session.report = {
+            ...session.report,
+            markdown: polishedRemediated,
+            updatedAt: nowIso(),
+            revision: session.report.revision + 1,
+            wordCount: remediatedWords,
+            ...(reportTruncated
+              ? { truncated: true, truncationWarning: buildTruncationWarning() }
+              : { truncated: false, truncationWarning: undefined }),
+          };
+          try {
+            saveReportRevisionSnapshot({
+              councilId: session.id,
+              revision: session.report.revision,
+              markdown: polishedRemediated,
+              label: `Post-Remediation (rev ${session.report.revision})`,
+              author: leadAuthor.name,
+              summary: `Remediated ${flaggedChecks.length} flagged claim(s)`,
+            });
+          } catch {}
+          const reSections = splitMarkdownIntoSections(polishedRemediated, leadAuthor.name);
+          if (reSections.length > 0) {
+            session.sections = reSections;
+          }
+          metrics.remediationApplied = true;
           auditedCitations = reAuditOutcome.checks;
           session.citations = auditedCitations;
           reAuditSucceeded = true;

@@ -328,8 +328,17 @@ export async function runSynthesisStage(
 
     const chapterEvidenceById = new Map(session.evidence.map((e) => [e.id, e]));
     let chapterBudgetErr: BudgetExceededError | null = null;
+    const chapterWaveController = new AbortController();
+    const onChapterOuterAbort = () => chapterWaveController.abort(signal.reason);
+    if (signal.aborted) {
+      chapterWaveController.abort(signal.reason);
+    } else {
+      signal.addEventListener('abort', onChapterOuterAbort, { once: true });
+    }
 
-    const chapterWaveSummary = await executeBoundedWaves({
+    const chapterWaveSummary = await (async () => {
+      try {
+        return await executeBoundedWaves({
       items: validBranches.map((branch, idx) => ({ branch, idx })),
       getItemId: ({ idx }) => chapterAuthorSpecList[idx]?.name ?? `chapter-${idx + 1}`,
       getInitialModel: ({ idx }) => {
@@ -339,7 +348,7 @@ export async function runSynthesisStage(
       concurrency: 4,
       timeoutMs: depthProfile.chapterWaveTimeoutMs,
       maxRetries: 1,
-      signal,
+      signal: chapterWaveController.signal,
       onWaveComplete: () => {
         saveCouncilSession(session);
       },
@@ -420,6 +429,7 @@ export async function runSynthesisStage(
           chapterPiece.state = 'waiting';
           if (err instanceof BudgetExceededError) {
             chapterBudgetErr = err;
+            chapterWaveController.abort(err);
             return null;
           }
           return null;
@@ -493,6 +503,10 @@ export async function runSynthesisStage(
         };
       },
     });
+      } finally {
+        signal.removeEventListener('abort', onChapterOuterAbort);
+      }
+    })();
     if (chapterBudgetErr) throw chapterBudgetErr;
 
     const chapterResults = chapterWaveSummary.outcomes
