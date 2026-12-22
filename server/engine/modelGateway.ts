@@ -712,6 +712,7 @@ async function executeUpstreamModelCall(
             : toSdkThinkingLevel(normalizeThinkingLevel(candidate, params.thinkingLevel));
         const probeLease = cb.acquire('gemini');
         let probeConsumed = false;
+        let lastRecorded429Err: unknown = null;
         const circuitState: { openedErr: CircuitBreakerOpenError | null } = { openedErr: null };
         let slotAcquired = false;
         let resp: Awaited<ReturnType<typeof ai.models.generateContent>>;
@@ -744,6 +745,7 @@ async function executeUpstreamModelCall(
                 if (isDailyQuotaErrorMessage(msg)) return false;
                 if (isRateLimit429Error(err)) {
                   probeConsumed = true;
+                  lastRecorded429Err = err;
                   const snap = cb.record429('gemini', { error: msg });
                   if (snap.state === 'OPEN') {
                     const retryAfterMs = Math.max(
@@ -767,8 +769,9 @@ async function executeUpstreamModelCall(
           }
           if (isDailyQuotaErrorMessage(gemMsg)) {
             markGeminiModelExhausted(candidate);
-          } else if (!probeConsumed && isRateLimit429Error(gemErr)) {
+          } else if (gemErr !== lastRecorded429Err && isRateLimit429Error(gemErr)) {
             probeConsumed = true;
+            lastRecorded429Err = gemErr;
             const snap = cb.record429('gemini', { error: gemMsg });
             if (snap.state === 'OPEN') {
               const retryAfterMs = Math.max(
@@ -912,6 +915,7 @@ async function executeUpstreamModelCall(
     const supportsThoughtStream = !isAutoThinking && /^gemini-(3|4)/i.test(candidate);
     const probeLease = cb.acquire('gemini');
     let probeConsumed = false;
+    let lastRecorded429Err: unknown = null;
     const circuitState: { openedErr: CircuitBreakerOpenError | null } = { openedErr: null };
     let slotAcquired = false;
     try {
@@ -952,6 +956,7 @@ async function executeUpstreamModelCall(
             if (isDailyQuotaErrorMessage(msg)) return false;
             if (isRateLimit429Error(err)) {
               probeConsumed = true;
+              lastRecorded429Err = err;
               const snap = cb.record429('gemini', { error: msg });
               if (snap.state === 'OPEN') {
                 const retryAfterMs = Math.max(
@@ -1016,8 +1021,9 @@ async function executeUpstreamModelCall(
         throw createAbortError();
       }
       const errMsg = err instanceof Error ? err.message : String(err ?? '');
-      if (!probeConsumed && !isDailyQuotaErrorMessage(errMsg) && isRateLimit429Error(err)) {
+      if (err !== lastRecorded429Err && !isDailyQuotaErrorMessage(errMsg) && isRateLimit429Error(err)) {
         probeConsumed = true;
+        lastRecorded429Err = err;
         const snap = cb.record429('gemini', { error: errMsg });
         if (snap.state === 'OPEN') {
           const retryAfterMs = Math.max(
