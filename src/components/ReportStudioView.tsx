@@ -548,10 +548,12 @@ export const ReportStudioView = memo(function ReportStudioView({
       if (!container) return;
       const viewportTop = el.getBoundingClientRect().top + 96;
       const nodes = Array.from(container.querySelectorAll<HTMLElement>('[data-toc-id]'));
+      const refsEl = document.getElementById('report-references-dossier');
+      if (refsEl) nodes.push(refsEl);
       let currentId: string | null = null;
       for (const node of nodes) {
         if (node.getBoundingClientRect().top <= viewportTop) {
-          currentId = node.getAttribute('data-toc-id');
+          currentId = node.getAttribute('data-toc-id') || node.id;
         } else {
           break;
         }

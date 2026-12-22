@@ -977,7 +977,7 @@ export const RichReportEditor = memo(function RichReportEditor({
                         className="w-full pl-7 pr-2 py-1 text-[12px] bg-desk border border-hairline rounded-lg text-ink focus:outline-none focus:border-accent"
                       />
                     </div>
-                    <button type="button" onClick={() => setSlashMenu((p) => ({ ...p, open: false, mode: 'commands' })); }} aria-label="Close cite search" className="p-1 text-ink-muted hover:text-ink">
+                    <button type="button" onClick={() => setSlashMenu((p) => ({ ...p, open: false, mode: 'commands' }))} aria-label="Close cite search" className="p-1 text-ink-muted hover:text-ink">
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
