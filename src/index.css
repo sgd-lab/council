@@ -187,6 +187,36 @@
   color-scheme: dark;
 }
 
+/* Council Phase 2 semantic token aliases for @base-ui/react primitives & custom themes */
+:root {
+  --council-bg: var(--c-desk);
+  --council-surface: var(--c-paper);
+  --council-surface-elevated: var(--c-elevated);
+  --council-border: var(--c-hairline);
+  --council-border-strong: var(--c-hairline-strong);
+  --council-fg: var(--c-ink);
+  --council-fg-muted: var(--c-ink-muted);
+  --council-accent: var(--c-accent);
+  --council-accent-tint: var(--c-accent-tint);
+  --council-ring: var(--c-accent);
+  --council-font-size-ui: 14px;
+  --council-font-size-code: 13px;
+}
+
+[data-workspace-keyboard-focus] {
+  outline: 2px solid color-mix(in srgb, var(--c-accent) 65%, transparent);
+  outline-offset: -2px;
+}
+
+/* Tiptap empty editor placeholder */
+.composer-tiptap p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: var(--c-ink-faint);
+}
+
 @layer base {
   html,
   body {
@@ -196,6 +226,8 @@
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    overflow-wrap: break-word;
+    -webkit-tap-highlight-color: transparent;
     transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
       color 180ms cubic-bezier(0.22, 1, 0.36, 1);
   }
@@ -205,6 +237,21 @@
   h3,
   h4 {
     text-wrap: balance;
+  }
+
+  p,
+  li {
+    text-wrap: pretty;
+  }
+
+  :where(a, code) {
+    overflow-wrap: anywhere;
+  }
+
+  img,
+  video {
+    max-inline-size: 100%;
+    block-size: auto;
   }
 
   code,
@@ -453,6 +500,65 @@
 
 .sticky-col-shadow {
   box-shadow: 6px 0 12px -8px var(--c-shadow-md);
+}
+
+.virtualized-scroller,
+.messages-timeline-scroll {
+  overflow-anchor: none;
+}
+
+.scroll-mask-right {
+  -webkit-mask-image: linear-gradient(to left, transparent 0px, black 28px);
+  mask-image: linear-gradient(to left, transparent 0px, black 28px);
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.safe-area-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-area-bottom {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+}
+
+.safe-area-x {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+.studio-article-host {
+  container-type: inline-size;
+  container-name: studio-paper;
+}
+
+@container studio-paper (max-width: 560px) {
+  .council-prose .ProseMirror h1 {
+    font-size: 1.55rem;
+    margin-bottom: 0.9rem;
+    padding-bottom: 0.55rem;
+  }
+  .council-prose .ProseMirror h2 {
+    font-size: 1.2rem;
+    margin-top: 1.65rem;
+  }
+}
+
+@media (pointer: coarse) {
+  .touch-reveal {
+    opacity: 1 !important;
+  }
+  .touch-target {
+    min-block-size: 38px;
+    min-inline-size: 38px;
+  }
 }
 
 * {

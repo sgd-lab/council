@@ -19,6 +19,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { CustomSelect } from '../CustomSelect';
 import type {
   CouncilProtocolResponse,
   ProtocolRunDiff,
@@ -467,21 +468,22 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
                 >
                   Version
                 </label>
-                <select
+                <CustomSelect
                   id="protocol-version-select"
+                  ariaLabel="Protocol version"
                   value={activeProtocol.id}
-                  onChange={(e) => {
-                    setSelectedVersionId(e.target.value);
+                  onChange={(val) => {
+                    setSelectedVersionId(val);
                     setEditing(false);
                   }}
-                  className="rounded-lg border border-hairline bg-desk px-2.5 py-1 text-[12px] font-mono tabular-nums text-ink focus:outline-none focus:border-accent"
-                >
-                  {(data?.versions ?? []).map((ver) => (
-                    <option key={ver.id} value={ver.id}>
-                      v{ver.version} · {formatDateTime(ver.createdAt)}
-                    </option>
-                  ))}
-                </select>
+                  size="sm"
+                  minMenuWidth="w-60"
+                  options={(data?.versions ?? []).map((ver) => ({
+                    value: ver.id,
+                    label: `v${ver.version}`,
+                    meta: formatDateTime(ver.createdAt),
+                  }))}
+                />
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-hairline bg-desk font-mono tabular-nums text-[11px] text-ink-secondary">
                   <Hash className="w-3 h-3 text-accent" aria-hidden="true" />
                   SHA-256 {activeProtocol.protocolSha256.slice(0, 16)}…
@@ -777,32 +779,34 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
                 </div>
                 {runs.length >= 1 && (
                   <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      aria-label="Baseline protocol run"
+                    <CustomSelect
+                      ariaLabel="Baseline protocol run"
                       value={selectedBaselineId ?? ''}
-                      onChange={(e) => setSelectedBaselineId(e.target.value || null)}
-                      className="rounded-lg border border-hairline bg-desk px-2 py-1 text-[11.5px] font-mono text-ink"
-                    >
-                      <option value="">Baseline (auto)</option>
-                      {runs.map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.id} ({r.status})
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setSelectedBaselineId(val || null)}
+                      size="xs"
+                      minMenuWidth="w-56"
+                      options={[
+                        { value: '', label: 'Baseline (auto)', description: 'Compare against automatic baseline' },
+                        ...runs.map((r) => ({
+                          value: r.id,
+                          label: r.id,
+                          badges: [{ label: r.status, tone: 'muted' as const }],
+                        })),
+                      ]}
+                    />
                     <ArrowRightLeft className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                    <select
-                      aria-label="Target protocol run"
+                    <CustomSelect
+                      ariaLabel="Target protocol run"
                       value={selectedRunId ?? ''}
-                      onChange={(e) => setSelectedRunId(e.target.value || null)}
-                      className="rounded-lg border border-hairline bg-desk px-2 py-1 text-[11.5px] font-mono text-ink"
-                    >
-                      {runs.map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.id} ({r.status})
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setSelectedRunId(val || null)}
+                      size="xs"
+                      minMenuWidth="w-56"
+                      options={runs.map((r) => ({
+                        value: r.id,
+                        label: r.id,
+                        badges: [{ label: r.status, tone: 'muted' as const }],
+                      }))}
+                    />
                     <button
                       type="button"
                       onClick={() => void handleCompareDiff()}

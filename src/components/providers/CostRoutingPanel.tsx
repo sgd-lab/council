@@ -19,6 +19,7 @@ import type {
 } from '../../council/types';
 import { councilClient } from '../../council/client';
 import { COUNCIL_MOTION } from '../../design/motion';
+import { ModelPicker } from '../ui/ModelPicker';
 
 export interface CostRoutingPanelProps {
   models: ModelCatalogEntry[];
@@ -413,12 +414,17 @@ export const CostRoutingPanel = memo(function CostRoutingPanel({
                     <div className="text-[13px] font-medium text-ink">{row.label}</div>
                     <div className="text-[11.5px] text-ink-muted">{row.hint}</div>
                   </div>
-                  <select
-                    aria-label={`${row.label} model override`}
-                    data-testid={`routing-override-${row.task}`}
+                  <ModelPicker
+                    testId={`routing-override-${row.task}`}
+                    ariaLabel={`${row.label} model override`}
                     value={selected}
-                    onChange={(e) => {
-                      const val = e.target.value;
+                    models={uniqueModels}
+                    defaultOption={{
+                      value: '',
+                      label: `Auto (${settings.preset})`,
+                      description: 'Use active routing preset default',
+                    }}
+                    onChange={(val) => {
                       setSettings((prev) => {
                         const nextOverrides = { ...prev.taskOverrides };
                         if (!val) delete nextOverrides[row.task];
@@ -426,15 +432,12 @@ export const CostRoutingPanel = memo(function CostRoutingPanel({
                         return { ...prev, taskOverrides: nextOverrides };
                       });
                     }}
-                    className="h-8.5 px-2.5 rounded-lg bg-desk border border-hairline font-mono text-[12px] text-ink focus:outline-none focus:border-accent sm:w-72"
-                  >
-                    <option value="">Auto ({settings.preset})</option>
-                    {uniqueModels.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.shortLabel || m.id} ({m.provider})
-                      </option>
-                    ))}
-                  </select>
+                    size="sm"
+                    align="right"
+                    direction="down"
+                    fullWidth
+                    className="sm:w-72"
+                  />
                 </div>
               );
             })}

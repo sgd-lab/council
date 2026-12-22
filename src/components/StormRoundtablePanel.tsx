@@ -14,7 +14,7 @@ import { COUNCIL_MOTION } from '../design/motion';
 import { useSafeTimeout } from '../hooks/useSafeTimeout';
 import { CitationBadge } from './CitationBadge';
 import { InlineDiffBanner, type InlineDiffProposal } from './InlineDiffBanner';
-import { CustomSelect } from './CustomSelect';
+import { ModelPicker } from './ui/ModelPicker';
 import { isStormMachineActive, StormTelemetryStrip } from './StormTelemetryStrip';
 
 interface StormRoundtablePanelProps {
@@ -485,9 +485,20 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
                       <div className="text-[11.5px] text-ink-secondary line-clamp-1 mt-0.5">{p.mandate}</div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      <CustomSelect ariaLabel={`Model for ${p.personaName}`} value={p.model ?? ''}
-                        onChange={(val) => void handleUpdatePersonaModel(p.id, val)} size="sm" align="right" minMenuWidth="w-64"
-                        searchable={models.length > 6} searchPlaceholder="Filter models…" options={personaModelOptions} />
+                      <ModelPicker
+                        ariaLabel={`Model for ${p.personaName}`}
+                        value={p.model ?? ''}
+                        models={models}
+                        defaultOption={{
+                          value: '',
+                          label: 'Session default model',
+                          description: 'Inherits the active workspace model',
+                        }}
+                        onChange={(val) => void handleUpdatePersonaModel(p.id, val)}
+                        size="sm"
+                        align="right"
+                        direction="down"
+                      />
                       <button type="button" onClick={() => void handleDeletePersona(p.id)} aria-label={`Remove ${p.personaName}`}
                         className="p-1.5 text-ink-muted hover:text-signal-error rounded-lg hover:bg-recessed transition-colors">
                         <Trash2 className="w-3.5 h-3.5" />
@@ -506,9 +517,22 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
               <input type="text" value={newPersonaMandate} onChange={(e) => setNewPersonaMandate(e.target.value)}
                 placeholder="Critique mandate" className={PERSONA_INPUT_CLS} />
               <div className="flex items-center gap-1.5">
-                <CustomSelect ariaLabel="New persona model" value={newPersonaModel} onChange={setNewPersonaModel}
-                  size="sm" fullWidth align="right" minMenuWidth="w-60" searchable={models.length > 6}
-                  searchPlaceholder="Filter models…" className="flex-1 min-w-0" options={newPersonaModelOptions} />
+                <ModelPicker
+                  ariaLabel="New persona model"
+                  value={newPersonaModel}
+                  models={models}
+                  defaultOption={{
+                    value: '',
+                    label: 'Default model',
+                    description: 'Use workspace default model',
+                  }}
+                  onChange={setNewPersonaModel}
+                  size="sm"
+                  fullWidth
+                  align="right"
+                  direction="down"
+                  className="flex-1 min-w-0"
+                />
                 <button type="submit" disabled={!newPersonaName.trim() || savingPersonas} data-testid="storm-add-persona-btn"
                   className="btn-ink inline-flex items-center gap-1 px-3 py-1.5 text-[12px] font-medium rounded-lg disabled:opacity-50 whitespace-nowrap">
                   <Plus className="w-3.5 h-3.5" aria-hidden="true" />Add

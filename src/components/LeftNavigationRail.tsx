@@ -335,7 +335,9 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
     <aside
       data-testid="left-navigation-rail"
       aria-label={isSettingsMode ? 'Settings navigation' : 'Primary workspace navigation'}
-      className={`h-full flex flex-col bg-paper border-r border-hairline select-none transition-[width] duration-200 ${collapsed ? 'w-[56px]' : 'w-[252px]'}`}
+      className={`h-full flex flex-col bg-paper border-r border-hairline select-none transition-[width] duration-200 safe-area-top safe-area-bottom ${
+        collapsed ? 'w-[56px]' : 'w-[min(86vw,292px)] lg:w-[252px]'
+      }`}
     >
       <input
         ref={fileInputRef} type="file" multiple accept={VAULT_ACCEPT_ATTRIBUTE} className="hidden"
@@ -406,6 +408,12 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
                   className="hidden lg:inline-flex w-7 h-7 rounded-md items-center justify-center text-ink-muted hover:text-ink hover:bg-desk transition-colors shrink-0"
                 >
                   <PanelLeftClose className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button" onClick={onCloseMobile} aria-label="Close navigation menu" title="Close menu"
+                  className="lg:hidden inline-flex w-8 h-8 rounded-lg items-center justify-center text-ink-muted hover:text-ink hover:bg-desk transition-colors shrink-0"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
                 </button>
               </>
             ) : (
@@ -562,7 +570,7 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
                       <div
                         ref={documentsVirtual.containerRef}
                         onScroll={documentsVirtual.onScroll}
-                        className="max-h-[360px] overflow-y-auto"
+                        className="virtualized-scroller max-h-[360px] overflow-y-auto"
                         data-testid="rail-documents-virtual-list"
                       >
                         {documentsVirtual.topSpacerHeight > 0 && (
@@ -597,7 +605,7 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
                   <div
                     ref={sessionsVirtual.containerRef}
                     onScroll={sessionsVirtual.onScroll}
-                    className="flex-1 min-h-0 overflow-y-auto pb-2"
+                    className="virtualized-scroller flex-1 min-h-0 overflow-y-auto pb-2"
                   >
                     {filteredSummaries.length === 0 ? (
                       <p className="px-2 py-2 text-[11.5px] text-ink-faint">No matching sessions.</p>

@@ -153,12 +153,12 @@ export function StudioDocumentHost({
       ref={paperViewportRef}
       onScroll={onPaperScroll}
       data-csl-style={cslStyle}
-      className={`paper-scroll-viewport flex-1 min-w-0 h-full overflow-y-auto px-4 sm:px-8 ${
-        readingMode ? 'pt-16 pb-14' : 'py-6 sm:py-8'
+      className={`paper-scroll-viewport studio-article-host flex-1 min-w-0 h-full overflow-y-auto px-3 sm:px-6 lg:px-8 ${
+        readingMode ? 'pt-14 sm:pt-16 pb-14' : 'py-4 sm:py-6 lg:py-8'
       }`}
     >
       <article
-        className={`paper-sheet rounded-2xl mx-auto px-6 sm:px-12 py-8 sm:py-11 transition-[max-width] duration-200 ${measureClass}`}
+        className={`paper-sheet rounded-xl sm:rounded-2xl mx-auto px-4 py-5 sm:px-9 sm:py-9 lg:px-12 lg:py-11 transition-[max-width] duration-200 ${measureClass}`}
       >
         <header
           data-testid="publication-masthead"

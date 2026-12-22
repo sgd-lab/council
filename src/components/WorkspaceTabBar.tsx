@@ -46,7 +46,7 @@ export interface WorkspaceTab {
   pinned?: boolean;
 }
 
-export type StudioPanelMode = 'document' | 'matrix' | 'review' | 'trace';
+export type StudioPanelMode = 'document' | 'matrix' | 'review' | 'subagents';
 
 export interface WorkspaceTabBarProps {
   tabs: WorkspaceTab[];
@@ -81,7 +81,7 @@ const STUDIO_PANEL_ITEMS: Array<{ id: StudioPanelMode; label: string; shortcut: 
   { id: 'document', label: 'Report', shortcut: '1' },
   { id: 'matrix', label: 'Matrix', shortcut: '2' },
   { id: 'review', label: 'Review', shortcut: '3' },
-  { id: 'trace', label: 'Trace', shortcut: '5' },
+  { id: 'subagents', label: 'Subagents', shortcut: '5' },
 ];
 
 function TabIcon({ kind }: { kind: WorkspaceTabKind }) {
@@ -189,7 +189,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
   return (
     <header
       data-testid="workspace-tab-bar"
-      className="print:hidden h-10 shrink-0 bg-recessed/70 border-b border-hairline flex items-center justify-between gap-2 px-2 select-none"
+      className="print:hidden min-h-11 sm:min-h-10 sm:h-10 shrink-0 bg-recessed/70 border-b border-hairline flex items-center justify-between gap-1.5 sm:gap-2 px-2 select-none safe-area-top"
     >
       {/* Left: Mobile/collapsed rail button + browser-style tab strip */}
       <div
@@ -255,7 +255,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                   }
                 }}
                 title={`${tab.title}${isPinned ? ' (Pinned)' : ''}${shortcutHint} · Right-click for options`}
-                className={`group relative h-7 max-w-[200px] min-w-[92px] px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[12px] cursor-pointer transition-colors shrink-0 border ${
+                className={`group relative h-8 sm:h-7 max-w-[148px] sm:max-w-[200px] min-w-[82px] sm:min-w-[92px] px-2 sm:px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[12px] cursor-pointer transition-colors shrink-0 border ${
                   active
                     ? 'bg-paper text-ink border-hairline shadow-2xs font-medium'
                     : 'bg-transparent text-ink-muted border-transparent hover:bg-paper/55 hover:text-ink'
@@ -282,8 +282,8 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                       e.stopPropagation();
                       onCloseTab(tab.id);
                     }}
-                    className={`w-4 h-4 rounded inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-recessed transition-opacity shrink-0 ${
-                      active ? 'opacity-70 hover:opacity-100' : 'opacity-0 group-hover:opacity-80'
+                    className={`w-5 h-5 sm:w-4 sm:h-4 rounded inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-recessed transition-opacity shrink-0 ${
+                      active ? 'opacity-75 hover:opacity-100' : 'opacity-0 group-hover:opacity-80 touch-reveal'
                     }`}
                   >
                     <X className="w-3 h-3" aria-hidden="true" />
@@ -611,6 +611,27 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
             />
           </span>
         )}
+
+        {/* Mobile quick theme cycle button (< sm) */}
+        <button
+          type="button"
+          onClick={() => {
+            const idx = COUNCIL_THEMES.findIndex((t) => t.id === theme);
+            const next = COUNCIL_THEMES[(idx + 1) % COUNCIL_THEMES.length]!;
+            onChangeTheme(next.id);
+          }}
+          aria-label={`Switch paper theme (current: ${theme})`}
+          title="Switch paper theme (Light / Sepia / Dark)"
+          className="sm:hidden w-8 h-8 rounded-lg border border-hairline bg-desk/90 text-ink-secondary hover:text-ink inline-flex items-center justify-center shrink-0"
+        >
+          {theme === 'light' ? (
+            <Sun className="w-3.5 h-3.5" aria-hidden="true" />
+          ) : theme === 'sepia' ? (
+            <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+          ) : (
+            <Moon className="w-3.5 h-3.5" aria-hidden="true" />
+          )}
+        </button>
 
         {/* Compact Theme Switcher */}
         <div

@@ -22,6 +22,7 @@ import type {
 } from '../../council/types';
 import { councilClient } from '../../council/client';
 import { COUNCIL_MOTION } from '../../design/motion';
+import { ModelPicker } from '../ui/ModelPicker';
 
 export interface ProviderHealthPanelProps {
   models: ModelCatalogEntry[];
@@ -653,19 +654,21 @@ export const ProviderHealthPanel = memo(function ProviderHealthPanel({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
             <div className="flex items-center gap-2">
-              <select
+              <ModelPicker
+                ariaLabel="Choose model to add to fallback chain"
                 value={selectedModelToAdd}
-                onChange={(e) => setSelectedModelToAdd(e.target.value)}
-                aria-label="Choose model to add to fallback chain"
-                className="flex-1 h-9 px-2.5 rounded-lg bg-desk border border-hairline text-[12.5px] text-ink focus:outline-none focus:border-accent min-w-0"
-              >
-                <option value="">Select discovered model…</option>
-                {availableModelIds.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.id}
-                  </option>
-                ))}
-              </select>
+                models={availableModelIds}
+                defaultOption={{
+                  value: '',
+                  label: 'Select discovered model…',
+                  description: 'Pick a model to append to the fallback chain',
+                }}
+                onChange={setSelectedModelToAdd}
+                size="md"
+                direction="down"
+                fullWidth
+                className="flex-1 min-w-0"
+              />
               <button
                 type="button"
                 onClick={() => addFallbackModel(selectedModelToAdd)}

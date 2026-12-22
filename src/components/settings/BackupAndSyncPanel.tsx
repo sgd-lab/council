@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
+import { CustomSelect } from '../CustomSelect';
 import type {
   BackupRestoreReceipt,
   BackupRunRecord,
@@ -698,17 +699,21 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <label className="space-y-1 block">
               <span className={LABEL_CLS}>Interval (Hours)</span>
-              <select
-                value={schedInterval}
-                onChange={(e) => setSchedInterval(Number(e.target.value))}
-                className={INPUT_CLS}
-              >
-                <option value={6}>Every 6 hours</option>
-                <option value={12}>Every 12 hours</option>
-                <option value={24}>Every 24 hours</option>
-                <option value={48}>Every 48 hours</option>
-                <option value={168}>Weekly (168 hours)</option>
-              </select>
+              <CustomSelect
+                ariaLabel="Backup schedule interval"
+                value={String(schedInterval)}
+                onChange={(val) => setSchedInterval(Number(val))}
+                size="md"
+                fullWidth
+                searchable={false}
+                options={[
+                  { value: '6', label: 'Every 6 hours' },
+                  { value: '12', label: 'Every 12 hours' },
+                  { value: '24', label: 'Every 24 hours' },
+                  { value: '48', label: 'Every 48 hours' },
+                  { value: '168', label: 'Weekly (168 hours)' },
+                ]}
+              />
             </label>
             <label className="space-y-1 block">
               <span className={LABEL_CLS}>Retention Count</span>
@@ -753,22 +758,20 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="rounded-xl bg-desk border border-hairline p-4 space-y-3">
             <div className={LABEL_CLS}>Export Active Project</div>
-            <select
+            <CustomSelect
+              ariaLabel="Project to export"
               value={exportCouncilId}
-              onChange={(e) => setExportCouncilId(e.target.value)}
-              className={INPUT_CLS}
-            >
-              {summaries.length === 0 && session ? (
-                <option value={session.id}>{session.title || session.id}</option>
-              ) : (
-                summaries.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.title || s.id}
-                  </option>
-                ))
-              )}
-              {summaries.length === 0 && !session && <option value="">No projects available</option>}
-            </select>
+              onChange={setExportCouncilId}
+              size="md"
+              fullWidth
+              options={
+                summaries.length === 0 && session
+                  ? [{ value: session.id, label: session.title || session.id }]
+                  : summaries.length > 0
+                    ? summaries.map((s) => ({ value: s.id, label: s.title || s.id }))
+                    : [{ value: '', label: 'No projects available', disabled: true }]
+              }
+            />
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
@@ -810,14 +813,18 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
                 placeholder="Optional new title"
                 className={INPUT_CLS}
               />
-              <select
+              <CustomSelect<'new_id' | 'skip'>
+                ariaLabel="Import conflict policy"
                 value={conflictPolicy}
-                onChange={(e) => setConflictPolicy(e.target.value as 'new_id' | 'skip')}
-                className={INPUT_CLS}
-              >
-                <option value="new_id">Always new ID</option>
-                <option value="skip">Skip if exists</option>
-              </select>
+                onChange={setConflictPolicy}
+                size="md"
+                fullWidth
+                searchable={false}
+                options={[
+                  { value: 'new_id', label: 'Always new ID', description: 'Create a fresh project ID on collision' },
+                  { value: 'skip', label: 'Skip if exists', description: 'Leave existing projects untouched' },
+                ]}
+              />
             </div>
             <button
               type="submit"
@@ -857,15 +864,20 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
             />
           </label>
           <div className="flex items-center gap-2">
-            <select
+            <CustomSelect<'export' | 'bidirectional' | 'import'>
+              ariaLabel="Obsidian sync direction"
               value={obsidianDirection}
-              onChange={(e) => setObsidianDirection(e.target.value as 'export' | 'bidirectional' | 'import')}
-              className={INPUT_CLS}
-            >
-              <option value="export">Export</option>
-              <option value="bidirectional">Bidirectional</option>
-              <option value="import">Import</option>
-            </select>
+              onChange={setObsidianDirection}
+              size="md"
+              fullWidth
+              searchable={false}
+              className="flex-1 min-w-0"
+              options={[
+                { value: 'export', label: 'Export', description: 'Push Council notes to Obsidian vault' },
+                { value: 'bidirectional', label: 'Bidirectional', description: 'Two-way sync between Council & Obsidian' },
+                { value: 'import', label: 'Import', description: 'Pull Markdown notes from Obsidian vault' },
+              ]}
+            />
             <button
               type="submit"
               disabled={syncingObsidian}

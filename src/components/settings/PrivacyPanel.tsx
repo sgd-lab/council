@@ -13,6 +13,7 @@ import {
   ShieldOff,
   Trash2,
 } from 'lucide-react';
+import { CustomSelect } from '../CustomSelect';
 import type {
   AirGapStatus,
   CouncilSession,
@@ -1131,22 +1132,23 @@ export const PrivacyPanel = memo(function PrivacyPanel({
             <div className="flex flex-wrap items-end gap-3">
               <label className="flex-1 min-w-[220px] space-y-1.5">
                 <span className={LABEL_CLS}>Target Project</span>
-                <select
+                <CustomSelect
+                  testId="wipe-target-select"
+                  ariaLabel="Target Project"
                   value={wipeTargetId}
-                  onChange={(e) => {
-                    setWipeTargetId(e.target.value);
+                  onChange={(val) => {
+                    setWipeTargetId(val);
                     setConfirmWipeId('');
                     setIncludeExclusiveDocs(false);
                   }}
-                  data-testid="wipe-target-select"
-                  className={INPUT_CLS}
-                >
-                  {projectOptions.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.title} ({opt.id})
-                    </option>
-                  ))}
-                </select>
+                  size="md"
+                  fullWidth
+                  options={projectOptions.map((opt) => ({
+                    value: opt.id,
+                    label: opt.title,
+                    meta: opt.id,
+                  }))}
+                />
               </label>
               <button
                 type="button"

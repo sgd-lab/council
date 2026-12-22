@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { Check, Pencil, Pin, Plus, Trash2, X } from 'lucide-react';
 import type { PinnedMemoryItem, PinnedMemoryKind } from '../../council/longChatTypes';
 import { COUNCIL_MOTION } from '../../design/motion';
+import { CustomSelect } from '../CustomSelect';
 import { formatTokenCount, LAYER2_PINNED_BUDGET_CAP_TOKENS } from './longChatHelpers';
 
 const MEMORY_KIND_META: Record<PinnedMemoryKind, { label: string; short: string }> = {
@@ -237,18 +238,19 @@ export const PinnedMemoryDrawer = memo(function PinnedMemoryDrawer({
                         <label htmlFor="pin-kind-select" className="sr-only">
                           Memory kind
                         </label>
-                        <select
+                        <CustomSelect<PinnedMemoryKind>
                           id="pin-kind-select"
+                          ariaLabel="Memory kind"
                           value={newKind}
-                          onChange={(e) => setNewKind(e.target.value as PinnedMemoryKind)}
-                          className="rounded-lg border border-hairline bg-paper px-2 py-1 text-[11.5px] font-mono text-ink focus:outline-none focus:border-accent"
-                        >
-                          {KIND_ORDER.map((k) => (
-                            <option key={k} value={k}>
-                              {MEMORY_KIND_META[k].short}
-                            </option>
-                          ))}
-                        </select>
+                          onChange={setNewKind}
+                          size="xs"
+                          minMenuWidth="w-44"
+                          options={KIND_ORDER.map((k) => ({
+                            value: k,
+                            label: MEMORY_KIND_META[k].short,
+                            description: MEMORY_KIND_META[k].label,
+                          }))}
+                        />
                         <input
                           type="text"
                           value={newTitle}
@@ -557,18 +559,18 @@ export const QuickPinModal = memo(function QuickPinModal({
             </div>
           )}
           <div className="flex items-center gap-2">
-            <select
+            <CustomSelect<PinnedMemoryKind>
+              ariaLabel="Memory category"
               value={kind}
-              onChange={(e) => setKind(e.target.value as PinnedMemoryKind)}
-              aria-label="Memory category"
-              className="rounded-lg border border-hairline bg-desk px-2 py-1.5 font-mono text-[11.5px] text-ink focus:outline-none focus:border-accent"
-            >
-              {KIND_ORDER.map((k) => (
-                <option key={k} value={k}>
-                  {MEMORY_KIND_META[k].short}
-                </option>
-              ))}
-            </select>
+              onChange={setKind}
+              size="sm"
+              minMenuWidth="w-44"
+              options={KIND_ORDER.map((k) => ({
+                value: k,
+                label: MEMORY_KIND_META[k].short,
+                description: MEMORY_KIND_META[k].label,
+              }))}
+            />
             <input
               type="text"
               value={title}

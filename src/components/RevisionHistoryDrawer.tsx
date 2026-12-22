@@ -20,6 +20,7 @@ import type {
   ReportRevisionSnapshot,
 } from '../council/types';
 import { computeLineDiff, computeWordDiff } from '../council/diffEngine';
+import { CustomSelect } from './CustomSelect';
 import { councilClient } from '../council/client';
 import { COUNCIL_MOTION } from '../design/motion';
 import { ActionableErrorBanner } from './ActionableErrorBanner';
@@ -462,34 +463,41 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
                 <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
                   <GitCompare className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
                   <label className="text-ink-muted shrink-0" htmlFor="rev-compare-from">From</label>
-                  <select
+                  <CustomSelect
                     id="rev-compare-from"
+                    testId="revision-compare-from"
+                    ariaLabel="Compare from revision"
                     value={fromSnapshot?.id ?? ''}
-                    onChange={(e) => setCompareFromId(e.target.value)}
-                    data-testid="revision-compare-from"
-                    className="min-w-0 flex-1 px-2 py-1 text-[11.5px] text-ink bg-desk border border-hairline rounded-md focus:outline-none focus:border-accent"
-                  >
-                    {revisions.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        Rev {r.revision} — {r.label}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setCompareFromId}
+                    size="xs"
+                    fullWidth
+                    minMenuWidth="w-56"
+                    className="min-w-0 flex-1"
+                    options={revisions.map((r) => ({
+                      value: r.id,
+                      label: `Rev ${r.revision} — ${r.label}`,
+                    }))}
+                  />
                   <label className="text-ink-muted shrink-0" htmlFor="rev-compare-to">To</label>
-                  <select
+                  <CustomSelect
                     id="rev-compare-to"
+                    testId="revision-compare-to"
+                    ariaLabel="Compare to revision"
                     value={compareToId}
-                    onChange={(e) => setCompareToId(e.target.value)}
-                    data-testid="revision-compare-to"
-                    className="min-w-0 flex-1 px-2 py-1 text-[11.5px] text-ink bg-desk border border-hairline rounded-md focus:outline-none focus:border-accent"
-                  >
-                    <option value={CURRENT_DRAFT_KEY}>Current Active Draft</option>
-                    {revisions.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        Rev {r.revision} — {r.label}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setCompareToId}
+                    size="xs"
+                    fullWidth
+                    align="right"
+                    minMenuWidth="w-56"
+                    className="min-w-0 flex-1"
+                    options={[
+                      { value: CURRENT_DRAFT_KEY, label: 'Current Active Draft' },
+                      ...revisions.map((r) => ({
+                        value: r.id,
+                        label: `Rev ${r.revision} — ${r.label}`,
+                      })),
+                    ]}
+                  />
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2">

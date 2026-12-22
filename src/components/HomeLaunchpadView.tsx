@@ -9,12 +9,12 @@ import {
   SlidersHorizontal, Sparkles, Upload, X,
 } from 'lucide-react';
 import type {
+  CostEstimateResult,
   CouncilSummary,
   ModelCatalogEntry,
   ProviderRoutingMode,
   ResearchMode,
   RoutingPresetId,
-  RunCostEstimate,
   ThinkingLevelOption,
 } from '../council/types';
 import { councilClient, type LibraryCollection, type LibraryDocument } from '../council/client';
@@ -23,6 +23,7 @@ import { formatEffortLabel, resolveComposerReasoningState, type ReasoningSupport
 import { VAULT_ACCEPT_ATTRIBUTE } from '../council/ragCore';
 import { COUNCIL_MOTION } from '../design/motion';
 import { CustomSelect, type SelectOption } from './CustomSelect';
+import { ModelPicker } from './ui/ModelPicker';
 import {
   detectSmartIdentifier, findActiveAtMention, formatDocBadge, InlineLibraryScopePopover,
   loadComposerDraft, matchesDocumentQuery, saveComposerDraft,
@@ -278,6 +279,7 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
     onOpenModelSettings, scopedDocIds, onScopedDocIdsChange, vaultUploading = false, submitting,
     onLaunchPrompt, onSelectSession, onUploadFiles, onOpenLibrary, onOpenImportModal, onStartNewResearch,
     onChatWithDocument, onChatWithFolder, onOpenDocument, onQuickImportIdentifier,
+    hasProviderConfigured, onOpenAudit,
   } = props;
 
   const [prompt, setPrompt] = useState<string>(() => loadComposerDraft('home'));
@@ -302,7 +304,7 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
   const [routingPreset, setRoutingPreset] = useState<RoutingPresetId>(() =>
     researchMode === 'fast' ? 'fast' : 'balanced',
   );
-  const [costEstimate, setCostEstimate] = useState<RunCostEstimate | null>(null);
+  const [costEstimate, setCostEstimate] = useState<CostEstimateResult | null>(null);
   const [costEstimateLoading, setCostEstimateLoading] = useState(false);
 
   const handleRoutingPresetChange = (next: RoutingPresetId) => {
@@ -999,9 +1001,15 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
 
               <div className="px-3 pb-2.5 pt-1.5 border-t border-hairline/70 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                  <CustomSelect
-                    id="home-model-select" ariaLabel="Research model" value={selectedModel}
-                    options={modelOptions} direction="down" minMenuWidth="w-72" onChange={onChangeModel}
+                  <ModelPicker
+                    id="home-model-select"
+                    ariaLabel="Research model"
+                    value={selectedModel}
+                    models={models}
+                    totalCatalogCount={catalogTotal}
+                    direction="down"
+                    onChange={onChangeModel}
+                    onManageModels={onOpenModelSettings}
                   />
 
                   {reasoningState.visible && reasoningState.interactive ? (
@@ -1160,7 +1168,7 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
           hasProvider={Boolean(hasProviderConfigured)}
           docCount={documents.length}
           sessionCount={summaries.length}
-          hasAuditedClaim={summaries.some((s) => (s.evidenceCount ?? 0) > 0)}
+          hasAuditedClaim={summaries.some((s) => (s.verifiedCitations ?? 0) > 0 || (s.totalCitations ?? 0) > 0)}
           onOpenProviders={onOpenModelSettings}
           onOpenImport={onOpenImportModal}
           onStartResearch={onStartNewResearch}

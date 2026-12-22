@@ -1,19 +1,13 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef } from 'react';
 import { MessageSquare } from 'lucide-react';
 import type {
-  AirGapStatus,
+  BoardMessage,
+  ChatMessage,
   CouncilMember,
   CouncilSession,
-  CouncilSummary,
-  LlmProviderStatus,
   ModelCatalogEntry,
   ModelCatalogMeta,
-  ProviderKeySummary,
-  ProviderRoutingMode,
-  ResearchMode,
-  ResearchProviderStatus,
   SessionUsageSummary,
-  ThinkingLevelOption,
   WipeProjectReport,
 } from './council/types';
 import {
@@ -21,20 +15,13 @@ import {
   type CouncilUsage,
   type LibraryCollection,
   type LibraryDocument,
-  type ProvidersSnapshotResponse,
 } from './council/client';
 import {
   deleteCustomResearchSkill,
-  getAllResearchSkills,
   upsertCustomResearchSkill,
   type ResearchSkill,
   type ResearchSkillCategory,
 } from './council/researchSkills';
-import {
-  applyCouncilTheme,
-  loadSavedTheme,
-  type CouncilTheme,
-} from './design/theme';
 import { getActiveTabFocusCitation } from './council/pdfTabState';
 import type { ChatManuscriptActionPayload } from './council/manuscriptPatch';
 import type {
@@ -46,7 +33,7 @@ import {
   type StudioPanelMode,
 } from './components/WorkspaceTabBar';
 import { LeftNavigationRail } from './components/LeftNavigationRail';
-import type { CouncilTraceSubView } from './components/CouncilTraceView';
+import { AppSidebarLayout } from './components/layout/AppSidebarLayout';
 import { AppOverlays } from './components/app/AppOverlays';
 import { useCommandPaletteActions } from './components/app/useCommandPaletteActions';
 import { useCouncilSessionActions } from './components/app/useCouncilSessionActions';
@@ -55,10 +42,9 @@ import {
   selectPreferredSessionId,
   useSessionSubscription,
 } from './components/app/useSessionSubscription';
-import type { ChatMessage, BoardMessage } from './council/types';
 import { useWorkspaceKeyboardShortcuts } from './components/app/useWorkspaceKeyboardShortcuts';
 import { useWorkspaceTabs } from './components/app/useWorkspaceTabs';
-import type { ChatRoutingMode, SendChatPromptOptions } from './components/chat/types';
+import type { SendChatPromptOptions } from './components/chat/types';
 import {
   formatCitedQuoteAsManuscriptAction,
   makeDraftSessionTab,
@@ -67,10 +53,18 @@ import {
   TIER4_DEFAULT_KEY,
   type CitedPdfQuotePayload,
   type StudioMode,
-  type ToastNotice,
 } from './components/app/workspaceNavigation';
 import { WorkspaceViewFallback } from './components/app/WorkspaceViewFallback';
-import { hasUnreadWhatsNew, markWhatsNewSeen } from './council/whatsNew';
+import { markWhatsNewSeen } from './council/whatsNew';
+import {
+  mapRawStatusToSubagentDisplay,
+  useComposerStore,
+  useOrchestrationStreamStore,
+  useThemeStore,
+  useThreadStore,
+  useUiLayoutStore,
+  type SubagentTreeNode,
+} from './stores';
 
 export type { StudioMode };
 
@@ -93,114 +87,193 @@ const SessionSplitWorkspace = lazy(loadSessionSplitWorkspace);
 export default function App() {
   const initialRoute = useMemo(() => parseHashRoute(), []);
 
-  const [theme, setTheme] = useState<CouncilTheme>(() => loadSavedTheme());
-  const [railCollapsed, setRailCollapsed] = useState(false);
-  const [mobileRailOpen, setMobileRailOpen] = useState(false);
+  // Theme store slices
+  const theme = useThemeStore((s) => s.theme);
+  const setTheme = useThemeStore((s) => s.setTheme);
+  const applyCurrentTheme = useThemeStore((s) => s.applyCurrentTheme);
 
-  const [studioOpen, setStudioOpen] = useState(true);
-  const [studioPanelMode, setStudioPanelMode] = useState<StudioPanelMode>(() => {
-    if (initialRoute.mode === 'evidence') return 'matrix';
-    if (initialRoute.mode === 'trace') return 'trace';
-    return 'document';
-  });
-  const [reportSurfaceMode, setReportSurfaceMode] = useState<ReportSurfaceMode>(() =>
-    initialRoute.mode === 'evidence' ? 'matrix' : 'document',
-  );
-  const [traceSubView, setTraceSubView] = useState<CouncilTraceSubView>('overview');
-  const [readingMode, setReadingMode] = useState(false);
-  const [commandOpen, setCommandOpen] = useState(false);
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
-  const [unreadWhatsNew, setUnreadWhatsNew] = useState<boolean>(() => hasUnreadWhatsNew());
-  const [importModalOpen, setImportModalOpen] = useState(false);
-  const [liveAnnouncement, setLiveAnnouncement] = useState<string>('');
+  // UI layout store slices
+  const railCollapsed = useUiLayoutStore((s) => s.railCollapsed);
+  const setRailCollapsed = useUiLayoutStore((s) => s.setRailCollapsed);
+  const mobileRailOpen = useUiLayoutStore((s) => s.mobileRailOpen);
+  const setMobileRailOpen = useUiLayoutStore((s) => s.setMobileRailOpen);
+  const subagentTreeOpen = useUiLayoutStore((s) => s.subagentTreeOpen);
+  const setSubagentTreeOpen = useUiLayoutStore((s) => s.setSubagentTreeOpen);
+  const studioOpen = useUiLayoutStore((s) => s.studioOpen);
+  const setStudioOpen = useUiLayoutStore((s) => s.setStudioOpen);
+  const studioPanelMode = useUiLayoutStore((s) => s.studioPanelMode);
+  const setStudioPanelMode = useUiLayoutStore((s) => s.setStudioPanelMode);
+  const reportSurfaceMode = useUiLayoutStore((s) => s.reportSurfaceMode);
+  const setReportSurfaceMode = useUiLayoutStore((s) => s.setReportSurfaceMode);
+  const openSubagentInSidePane = useUiLayoutStore((s) => s.openSubagentInSidePane);
+  const readingMode = useUiLayoutStore((s) => s.readingMode);
+  const setReadingMode = useUiLayoutStore((s) => s.setReadingMode);
+  const commandOpen = useUiLayoutStore((s) => s.commandOpen);
+  const setCommandOpen = useUiLayoutStore((s) => s.setCommandOpen);
+  const shortcutsOpen = useUiLayoutStore((s) => s.shortcutsOpen);
+  const setShortcutsOpen = useUiLayoutStore((s) => s.setShortcutsOpen);
+  const whatsNewOpen = useUiLayoutStore((s) => s.whatsNewOpen);
+  const setWhatsNewOpen = useUiLayoutStore((s) => s.setWhatsNewOpen);
+  const unreadWhatsNew = useUiLayoutStore((s) => s.unreadWhatsNew);
+  const setUnreadWhatsNew = useUiLayoutStore((s) => s.setUnreadWhatsNew);
+  const importModalOpen = useUiLayoutStore((s) => s.importModalOpen);
+  const setImportModalOpen = useUiLayoutStore((s) => s.setImportModalOpen);
+  const showSpawnModal = useUiLayoutStore((s) => s.showSpawnModal);
+  const setShowSpawnModal = useUiLayoutStore((s) => s.setShowSpawnModal);
+  const liveAnnouncement = useUiLayoutStore((s) => s.liveAnnouncement);
+  const setLiveAnnouncement = useUiLayoutStore((s) => s.setLiveAnnouncement);
+  const mobileFocus = useUiLayoutStore((s) => s.mobileFocus);
+  const setMobileFocus = useUiLayoutStore((s) => s.setMobileFocus);
+  const chatWidthPct = useUiLayoutStore((s) => s.chatWidthPct);
+  const setChatWidthPct = useUiLayoutStore((s) => s.setChatWidthPct);
+  const layoutSize = useUiLayoutStore((s) => s.layoutSize);
+  const setLayoutSize = useUiLayoutStore((s) => s.setLayoutSize);
+  const isDraggingSplit = useUiLayoutStore((s) => s.isDraggingSplit);
+  const setIsDraggingSplit = useUiLayoutStore((s) => s.setIsDraggingSplit);
+  const monitorBusy = useUiLayoutStore((s) => s.monitorBusy);
+  const setMonitorBusy = useUiLayoutStore((s) => s.setMonitorBusy);
+  const auditBusy = useUiLayoutStore((s) => s.auditBusy);
+  const setAuditBusy = useUiLayoutStore((s) => s.setAuditBusy);
+  const wakeAllBusy = useUiLayoutStore((s) => s.wakeAllBusy);
+  const setWakeAllBusy = useUiLayoutStore((s) => s.setWakeAllBusy);
+  const allocateBusy = useUiLayoutStore((s) => s.allocateBusy);
+  const setAllocateBusy = useUiLayoutStore((s) => s.setAllocateBusy);
+  const toastNotice = useUiLayoutStore((s) => s.toastNotice);
+  const toastHovered = useUiLayoutStore((s) => s.toastHovered);
+  const setToastHovered = useUiLayoutStore((s) => s.setToastHovered);
+  const showToast = useUiLayoutStore((s) => s.showToast);
+  const dismissToast = useUiLayoutStore((s) => s.dismissToast);
+
+  // Thread store slices
+  const summaries = useThreadStore((s) => s.summaries);
+  const setSummaries = useThreadStore((s) => s.setSummaries);
+  const activeId = useThreadStore((s) => s.activeId);
+  const setActiveId = useThreadStore((s) => s.setActiveId);
+  const isDraftNewChat = useThreadStore((s) => s.isDraftNewChat);
+  const setIsDraftNewChat = useThreadStore((s) => s.setIsDraftNewChat);
+  const session = useThreadStore((s) => s.session);
+  const setSession = useThreadStore((s) => s.setSession);
+  const sseStatus = useThreadStore((s) => s.sseStatus);
+  const setSseStatus = useThreadStore((s) => s.setSseStatus);
+  const sessionUsage = useThreadStore((s) => s.sessionUsage);
+  const setSessionUsage = useThreadStore((s) => s.setSessionUsage);
+  const loadError = useThreadStore((s) => s.loadError);
+  const setLoadError = useThreadStore((s) => s.setLoadError);
+  const providers = useThreadStore((s) => s.providers);
+  const llmProviders = useThreadStore((s) => s.llmProviders);
+  const apiKeys = useThreadStore((s) => s.apiKeys);
+  const models = useThreadStore((s) => s.models);
+  const setModels = useThreadStore((s) => s.setModels);
+  const catalogMeta = useThreadStore((s) => s.catalogMeta);
+  const setCatalogMeta = useThreadStore((s) => s.setCatalogMeta);
+  const catalogRefreshing = useThreadStore((s) => s.catalogRefreshing);
+  const setCatalogRefreshing = useThreadStore((s) => s.setCatalogRefreshing);
+  const airGapStatus = useThreadStore((s) => s.airGapStatus);
+  const setAirGapStatus = useThreadStore((s) => s.setAirGapStatus);
+  const applyProvidersSnapshot = useThreadStore((s) => s.applyProvidersSnapshot);
+  const libraryDocuments = useThreadStore((s) => s.libraryDocuments);
+  const setLibraryDocuments = useThreadStore((s) => s.setLibraryDocuments);
+  const libraryCollections = useThreadStore((s) => s.libraryCollections);
+  const setLibraryCollections = useThreadStore((s) => s.setLibraryCollections);
+  const scopedDocIds = useThreadStore((s) => s.scopedDocIds);
+  const setScopedDocIds = useThreadStore((s) => s.setScopedDocIds);
+  const libraryDocCount = useThreadStore((s) => s.libraryDocCount);
+  const setLibraryDocCount = useThreadStore((s) => s.setLibraryDocCount);
+  const researchSkills = useThreadStore((s) => s.researchSkills);
+  const setResearchSkills = useThreadStore((s) => s.setResearchSkills);
+  const blockTier4Default = useThreadStore((s) => s.blockTier4Default);
+  const setBlockTier4Default = useThreadStore((s) => s.setBlockTier4Default);
+  const selectedChannel = useThreadStore((s) => s.selectedChannel);
+  const setSelectedChannel = useThreadStore((s) => s.setSelectedChannel);
+  const highlightedSeq = useThreadStore((s) => s.highlightedSeq);
+  const setHighlightedSeq = useThreadStore((s) => s.setHighlightedSeq);
+  const inspectedPieceName = useThreadStore((s) => s.inspectedPieceName);
+  const setInspectedPieceName = useThreadStore((s) => s.setInspectedPieceName);
+  const activeSubAgentName = useThreadStore((s) => s.activeSubAgentName);
+  const setActiveSubAgentName = useThreadStore((s) => s.setActiveSubAgentName);
+
+  // Composer store slices
+  const selectedModel = useComposerStore((s) => s.selectedModel);
+  const setSelectedModel = useComposerStore((s) => s.setSelectedModel);
+  const selectedThinking = useComposerStore((s) => s.selectedThinking);
+  const setSelectedThinking = useComposerStore((s) => s.setSelectedThinking);
+  const selectedProvider = useComposerStore((s) => s.selectedProvider);
+  const setSelectedProvider = useComposerStore((s) => s.setSelectedProvider);
+  const selectedResearchMode = useComposerStore((s) => s.selectedResearchMode);
+  const setSelectedResearchMode = useComposerStore((s) => s.setSelectedResearchMode);
+  const selectedChatMode = useComposerStore((s) => s.selectedChatMode);
+  const setSelectedChatMode = useComposerStore((s) => s.setSelectedChatMode);
+  const chatSubmitting = useComposerStore((s) => s.chatSubmitting);
+  const setChatSubmitting = useComposerStore((s) => s.setChatSubmitting);
+  const vaultUploading = useComposerStore((s) => s.vaultUploading);
+  const setVaultUploading = useComposerStore((s) => s.setVaultUploading);
+  const quotedExcerpt = useComposerStore((s) => s.quotedExcerpt);
+  const setQuotedExcerpt = useComposerStore((s) => s.setQuotedExcerpt);
+  const pendingManuscriptAction = useComposerStore((s) => s.pendingManuscriptAction);
+  const setPendingManuscriptAction = useComposerStore((s) => s.setPendingManuscriptAction);
+
+  // Orchestration WS ThreadStream store slices
+  const wsSubagentTree = useOrchestrationStreamStore((s) => s.subagentTree);
+  const connectOrchestrationWs = useOrchestrationStreamStore((s) => s.connect);
+  const disconnectOrchestrationWs = useOrchestrationStreamStore((s) => s.disconnect);
+  const subscribeOrchestrationThread = useOrchestrationStreamStore((s) => s.subscribeThread);
+  const setSubagentSummaries = useOrchestrationStreamStore((s) => s.setSubagentSummaries);
+  const setPendingRequests = useOrchestrationStreamStore((s) => s.setPendingRequests);
+  const activeWsThreadId = useOrchestrationStreamStore((s) => s.activeThreadId);
+
   const prevStageRef = useRef<string | null>(null);
   const prevAuditBusyRef = useRef(false);
-  const [mobileFocus, setMobileFocus] = useState<'chat' | 'workspace'>('chat');
-
-  const [summaries, setSummaries] = useState<CouncilSummary[]>([]);
-  const [activeId, setActiveId] = useState<string>(() =>
-    resolveInitialActiveId(initialRoute.councilId),
-  );
-  const [isDraftNewChat, setIsDraftNewChat] = useState(false);
-  const [session, setSession] = useState<CouncilSession | null>(null);
-  const [sseStatus, setSseStatus] = useState<'connected' | 'reconnecting' | 'idle'>('idle');
-  const [sessionUsage, setSessionUsage] = useState<CouncilUsage | SessionUsageSummary | null>(null);
-
-  const [providers, setProviders] = useState<ResearchProviderStatus[]>([]);
-  const [llmProviders, setLlmProviders] = useState<LlmProviderStatus[]>([]);
-  const [apiKeys, setApiKeys] = useState<ProviderKeySummary[]>([]);
-  const [models, setModels] = useState<ModelCatalogEntry[]>([]);
-  const [catalogMeta, setCatalogMeta] = useState<ModelCatalogMeta | null>(null);
-  const [catalogRefreshing, setCatalogRefreshing] = useState(false);
-  const [airGapStatus, setAirGapStatus] = useState<AirGapStatus | null>(null);
-
-  const [selectedModel, setSelectedModel] = useState<string>('gemini-4-hydrogen');
-  const [selectedThinking, setSelectedThinking] = useState<ThinkingLevelOption>('AUTO');
-  const [selectedProvider, setSelectedProvider] = useState<ProviderRoutingMode>('auto');
-  const [selectedResearchMode, setSelectedResearchMode] = useState<ResearchMode>('deep');
-  const [chatSubmitting, setChatSubmitting] = useState(false);
-  const [quotedExcerpt, setQuotedExcerpt] = useState<{
-    id: string;
-    text: string;
-    sectionHeading?: string;
-  } | null>(null);
-
-  const [libraryDocuments, setLibraryDocuments] = useState<LibraryDocument[]>([]);
-  const [libraryCollections, setLibraryCollections] = useState<LibraryCollection[]>([]);
-  const [scopedDocIds, setScopedDocIds] = useState<string[]>([]);
-  const [libraryDocCount, setLibraryDocCount] = useState<number>(0);
-  const [pendingManuscriptAction, setPendingManuscriptAction] =
-    useState<ChatManuscriptActionPayload | null>(null);
-  const [vaultUploading, setVaultUploading] = useState(false);
-
-  const [researchSkills, setResearchSkills] = useState<ResearchSkill[]>(() =>
-    getAllResearchSkills(),
-  );
-  const [blockTier4Default, setBlockTier4Default] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return window.localStorage.getItem(TIER4_DEFAULT_KEY) === 'true';
-  });
-
-  const [chatWidthPct, setChatWidthPct] = useState<number>(40);
-  const [layoutSize, setLayoutSize] = useState<RightPaneLayoutSize>('split');
-  const [isDraggingSplit, setIsDraggingSplit] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement>(null);
 
-  const [selectedChannel, setSelectedChannel] = useState<string>('*');
-  const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null);
-  const [inspectedPieceName, setInspectedPieceName] = useState<string | null>(null);
-  const [activeSubAgentName, setActiveSubAgentName] = useState<string | null>(null);
-  const [showSpawnModal, setShowSpawnModal] = useState(false);
-  const [monitorBusy, setMonitorBusy] = useState(false);
-  const [auditBusy, setAuditBusy] = useState(false);
-  const [wakeAllBusy, setWakeAllBusy] = useState(false);
-  const [allocateBusy, setAllocateBusy] = useState(false);
-  const [toastNotice, setToastNotice] = useState<ToastNotice | null>(null);
-  const [toastHovered, setToastHovered] = useState(false);
-  const toastIdRef = useRef(0);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [selectedChatMode, setSelectedChatMode] = useState<ChatRoutingMode>('auto');
+  // Initialize initial route state into stores once on mount.
+  useEffect(() => {
+    const initActive = resolveInitialActiveId(initialRoute.councilId);
+    if (initActive) setActiveId(initActive);
+    if (initialRoute.mode === 'evidence') {
+      setStudioPanelMode('matrix');
+      setReportSurfaceMode('matrix');
+    } else if (initialRoute.mode === 'subagents') {
+      setStudioPanelMode('subagents');
+    }
+    connectOrchestrationWs();
+    return () => {
+      disconnectOrchestrationWs();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const showToast = useCallback(
-    (message: string, action?: { label: string; onClick: () => void }) => {
-      toastIdRef.current += 1;
-      setToastNotice({ id: toastIdRef.current, message, action });
-    },
-    [],
-  );
+  // Subscribe to `root:${activeId}` on `/ws/orchestration` and hydrate unified subagent summaries.
+  useEffect(() => {
+    if (!activeId || isDraftNewChat) return;
+    const rootThreadId = `root:${activeId}`;
+    void subscribeOrchestrationThread(rootThreadId).catch(() => {});
+    let cancelled = false;
+    void councilClient
+      .getCouncilSubagents(activeId)
+      .then((res) => {
+        if (cancelled) return;
+        setSubagentSummaries(res.rootThreadId || rootThreadId, res.subagents ?? []);
+        setPendingRequests(res.rootThreadId || rootThreadId, res.pendingRequests ?? []);
+      })
+      .catch(() => {
+        // Session may have no orchestration root thread yet; fall back quietly.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeId, isDraftNewChat, subscribeOrchestrationThread, setSubagentSummaries, setPendingRequests]);
 
   useEffect(() => {
     if (!toastNotice || toastHovered) return;
     const timer = window.setTimeout(() => {
-      setToastNotice((curr) => (curr?.id === toastNotice.id ? null : curr));
+      dismissToast(toastNotice.id);
     }, 4500);
     return () => window.clearTimeout(timer);
-  }, [toastNotice, toastHovered]);
+  }, [toastNotice, toastHovered, dismissToast]);
 
   useEffect(() => {
-    applyCouncilTheme(theme);
-  }, [theme]);
+    applyCurrentTheme();
+  }, [theme, applyCurrentTheme]);
 
   useEffect(() => {
     const prefetch = () => {
@@ -272,16 +345,8 @@ export default function App() {
       setLibraryDocCount(count);
       void refreshLibrary();
     },
-    [refreshLibrary],
+    [refreshLibrary, setLibraryDocCount],
   );
-
-  const applyProvidersSnapshot = useCallback((snapshot: Partial<ProvidersSnapshotResponse>) => {
-    if (Array.isArray(snapshot.providers)) setProviders(snapshot.providers);
-    if (Array.isArray(snapshot.llmProviders)) setLlmProviders(snapshot.llmProviders);
-    if (Array.isArray(snapshot.apiKeys)) setApiKeys(snapshot.apiKeys);
-    if (Array.isArray(snapshot.models)) setModels(snapshot.models);
-    if (snapshot.catalogMeta) setCatalogMeta(snapshot.catalogMeta);
-  }, []);
 
   const refreshCatalog = useCallback(
     async (force = false) => {
@@ -447,7 +512,7 @@ export default function App() {
   const navigateToMode = useCallback(
     (
       mode: StudioMode,
-      opts?: { reportMode?: ReportSurfaceMode; traceSub?: CouncilTraceSubView },
+      opts?: { reportMode?: ReportSurfaceMode },
     ) => {
       if (mode === 'library') {
         handleOpenLibraryTab();
@@ -469,9 +534,8 @@ export default function App() {
       if (mode === 'evidence') {
         setStudioPanelMode('matrix');
         setReportSurfaceMode('matrix');
-      } else if (mode === 'trace') {
-        setStudioPanelMode('trace');
-        if (opts?.traceSub) setTraceSubView(opts.traceSub);
+      } else if (mode === 'subagents') {
+        setStudioPanelMode('subagents');
       } else {
         const nextSurface = opts?.reportMode ?? 'document';
         setReportSurfaceMode(nextSurface);
@@ -672,12 +736,8 @@ export default function App() {
     () => navigateToMode('studio', { reportMode: 'document' }),
     [navigateToMode],
   );
-  const handleOpenTraceOverview = useCallback(
-    () => navigateToMode('trace', { traceSub: 'overview' }),
-    [navigateToMode],
-  );
-  const handleOpenTraceBoard = useCallback(
-    () => navigateToMode('trace', { traceSub: 'board' }),
+  const handleOpenSubagents = useCallback(
+    () => navigateToMode('subagents'),
     [navigateToMode],
   );
   const handleOpenProvidersSettings = useCallback(
@@ -807,7 +867,7 @@ export default function App() {
       setReadingMode(false);
       setSelectedChannel('*');
       setHighlightedSeq(seq);
-      navigateToMode('trace', { traceSub: 'board' });
+      navigateToMode('subagents');
     },
     [navigateToMode],
   );
@@ -819,10 +879,15 @@ export default function App() {
   const handleOpenSubAgentChat = useCallback(
     (agentName?: string) => {
       setReadingMode(false);
-      setActiveSubAgentName(agentName || 'coordinator');
-      navigateToMode('trace', { traceSub: 'agents' });
+      if (agentName && agentName !== 'coordinator') {
+        const targetId = agentName.startsWith('member:') || agentName.includes(':') ? agentName : `member:${agentName}`;
+        setActiveSubAgentName(agentName);
+        openSubagentInSidePane(targetId, agentName);
+        return;
+      }
+      navigateToMode('subagents');
     },
-    [navigateToMode],
+    [navigateToMode, openSubagentInSidePane],
   );
 
   const memberByName = useMemo(() => {
@@ -942,7 +1007,7 @@ export default function App() {
     if (
       prevStage &&
       prevStage !== stage &&
-      (stage === 'complete' || stage === 'completed' || stage === 'done' || stage === 'idle') &&
+      (stage === 'done' || stage === 'idle') &&
       (prevStage === 'planning' ||
         prevStage === 'researching' ||
         prevStage === 'synthesizing' ||
@@ -968,13 +1033,107 @@ export default function App() {
 
   const hasProviderConfigured = useMemo(
     () =>
-      llmProviders.some((p) => p.status === 'healthy' || p.status === 'degraded' || p.status === 'cooldown' || p.configured) ||
+      llmProviders.some((p) => p.configured || Boolean(p.cooldownUntil)) ||
       apiKeys.length > 0,
     [llmProviders, apiKeys],
   );
 
+  const combinedSubagentTree = useMemo<SubagentTreeNode[]>(() => {
+    if (wsSubagentTree.length > 0) return wsSubagentTree as SubagentTreeNode[];
+    if (!session || session.members.length === 0) return [];
+    const coord = session.members.find((m) => m.name === 'coordinator') ?? session.members[0]!;
+    const children: SubagentTreeNode[] = session.members
+      .filter((m) => m.name !== coord.name)
+      .map((m) => ({
+        id: `member:${m.name}`,
+        parentId: `member:${coord.name}`,
+        label: m.name,
+        role: m.role,
+        model: m.model,
+        status: mapRawStatusToSubagentDisplay(m.state),
+        threadId: session.id,
+        depth: 1,
+        children: [],
+        totalDescendants: 0,
+        activeDescendants: 0,
+      }));
+    const activeCount = children.filter(
+      (c) =>
+        c.status === 'running' ||
+        c.status === 'streaming' ||
+        c.status === 'queued' ||
+        c.status === 'rate-limited',
+    ).length;
+    return [
+      {
+        id: `member:${coord.name}`,
+        parentId: null,
+        label: coord.name,
+        role: coord.role,
+        model: coord.model,
+        status: mapRawStatusToSubagentDisplay(coord.state),
+        threadId: session.id,
+        depth: 0,
+        children,
+        totalDescendants: children.length,
+        activeDescendants: activeCount,
+      },
+    ];
+  }, [wsSubagentTree, session]);
+
   return (
-    <div className="min-h-screen h-screen flex bg-desk text-ink overflow-hidden">
+    <AppSidebarLayout
+      collapsed={readingMode || railCollapsed}
+      subagentTree={combinedSubagentTree}
+      subagentPanelOpen={subagentTreeOpen}
+      onToggleSubagentPanel={setSubagentTreeOpen}
+      activeSubagentThreadId={activeWsThreadId}
+      onSelectSubagent={(node) => {
+        if (node.label) {
+          handleOpenSubAgentChat(node.label);
+        }
+      }}
+      sidebarContent={
+        !readingMode ? (
+          <LeftNavigationRail
+            collapsed={railCollapsed}
+            onToggleCollapsed={() => setRailCollapsed((c) => !c)}
+            mobileOpen={mobileRailOpen}
+            onCloseMobile={() => setMobileRailOpen(false)}
+            activeTabKind={activeTab.kind}
+            activeCouncilId={activeTab.kind === 'session' ? activeTab.councilId ?? null : null}
+            activeDocId={activeTab.kind === 'pdf' ? activeTab.docId ?? null : null}
+            activeSettingsSection={activeTab.settingsSection ?? 'preferences'}
+            onOpenHome={handleOpenHomeTab}
+            onOpenLibrary={handleOpenLibraryTab}
+            onOpenSearch={() => setCommandOpen(true)}
+            onOpenSettings={handleOpenSettingsSection}
+            onBackToApp={handleBackToApp}
+            onCreateDeepResearch={handleStartNewChat}
+            onCreateBlankReport={() => void actions.handleCreateBlankReport()}
+            onCreateCollection={actions.handleCreateCollection}
+            onUploadFiles={actions.handleChatVaultUpload}
+            onOpenImportModal={() => setImportModalOpen(true)}
+            summaries={summaries}
+            documents={libraryDocuments}
+            collections={libraryCollections}
+            onSelectSession={handleSelectSession}
+            onRenameSession={actions.handleRenameSession}
+            onDeleteSession={actions.handleDeleteSession}
+            onOpenDocument={handleOpenDocumentTab}
+            onChatWithFolder={handleChatWithFolder}
+            scopedDocIds={scopedDocIds}
+            onToggleScopeDocument={actions.handleToggleScopeDocument}
+            onToggleScopeFolder={actions.handleToggleScopeFolder}
+            liveCostUsd={liveCostUsd}
+            liveBudgetCap={liveBudgetCap}
+            airGapEnabled={Boolean(airGapStatus?.enabled)}
+            onOpenWhatsNew={handleOpenWhatsNew}
+            hasUnreadWhatsNew={unreadWhatsNew}
+          />
+        ) : null
+      }
+    >
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[100] focus:px-3 focus:py-2 focus:rounded-lg focus:bg-paper focus:text-ink focus:border focus:border-accent focus:shadow-md text-[12.5px] font-medium"
@@ -984,44 +1143,6 @@ export default function App() {
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only" data-testid="a11y-live-announcer">
         {liveAnnouncement}
       </div>
-      {!readingMode && (
-        <LeftNavigationRail
-          collapsed={railCollapsed}
-          onToggleCollapsed={() => setRailCollapsed((c) => !c)}
-          mobileOpen={mobileRailOpen}
-          onCloseMobile={() => setMobileRailOpen(false)}
-          activeTabKind={activeTab.kind}
-          activeCouncilId={activeTab.kind === 'session' ? activeTab.councilId ?? null : null}
-          activeDocId={activeTab.kind === 'pdf' ? activeTab.docId ?? null : null}
-          activeSettingsSection={activeTab.settingsSection ?? 'preferences'}
-          onOpenHome={handleOpenHomeTab}
-          onOpenLibrary={handleOpenLibraryTab}
-          onOpenSearch={() => setCommandOpen(true)}
-          onOpenSettings={handleOpenSettingsSection}
-          onBackToApp={handleBackToApp}
-          onCreateDeepResearch={handleStartNewChat}
-          onCreateBlankReport={() => void actions.handleCreateBlankReport()}
-          onCreateCollection={actions.handleCreateCollection}
-          onUploadFiles={actions.handleChatVaultUpload}
-          onOpenImportModal={() => setImportModalOpen(true)}
-          summaries={summaries}
-          documents={libraryDocuments}
-          collections={libraryCollections}
-          onSelectSession={handleSelectSession}
-          onRenameSession={actions.handleRenameSession}
-          onDeleteSession={actions.handleDeleteSession}
-          onOpenDocument={handleOpenDocumentTab}
-          onChatWithFolder={handleChatWithFolder}
-          scopedDocIds={scopedDocIds}
-          onToggleScopeDocument={actions.handleToggleScopeDocument}
-          onToggleScopeFolder={actions.handleToggleScopeFolder}
-          liveCostUsd={liveCostUsd}
-          liveBudgetCap={liveBudgetCap}
-          airGapEnabled={Boolean(airGapStatus?.enabled)}
-          onOpenWhatsNew={handleOpenWhatsNew}
-          hasUnreadWhatsNew={unreadWhatsNew}
-        />
-      )}
 
       <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
         {!readingMode && (
@@ -1068,34 +1189,37 @@ export default function App() {
         {!readingMode && activeTab.kind === 'session' && studioOpen && (
           <nav
             aria-label="Mobile session pane switcher"
-            className="print:hidden lg:hidden shrink-0 border-b border-hairline bg-paper px-3 py-1 flex items-center gap-2"
+            className="print:hidden lg:hidden shrink-0 border-b border-hairline bg-paper/95 backdrop-blur-xs px-2.5 py-1.5 flex items-center gap-1 overflow-x-auto no-scrollbar"
           >
             <button
               type="button"
               onClick={() => setMobileFocus('chat')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium border-b-2 transition-colors ${
+              className={`shrink-0 inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 rounded-lg text-[12px] font-medium transition-colors ${
                 mobileFocus === 'chat'
-                  ? 'border-ink text-ink'
-                  : 'border-transparent text-ink-muted'
+                  ? 'bg-ink text-paper shadow-2xs'
+                  : 'text-ink-muted hover:text-ink hover:bg-desk'
               }`}
             >
               <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
-              Chat
+              <span>Chat</span>
             </button>
-            {(['document', 'matrix', 'review', 'trace'] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => handleChangeStudioPanelMode(m)}
-                className={`px-2.5 py-1 text-[12px] font-medium capitalize border-b-2 transition-colors ${
-                  mobileFocus === 'workspace' && studioPanelMode === m
-                    ? 'border-ink text-ink'
-                    : 'border-transparent text-ink-muted'
-                }`}
-              >
-                {m === 'document' ? 'Report' : m}
-              </button>
-            ))}
+            {(['document', 'matrix', 'review', 'subagents'] as const).map((m) => {
+              const active = mobileFocus === 'workspace' && studioPanelMode === m;
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => handleChangeStudioPanelMode(m)}
+                  className={`shrink-0 inline-flex items-center min-h-[34px] px-3 py-1 rounded-lg text-[12px] font-medium capitalize transition-colors ${
+                    active
+                      ? 'bg-accent-tint text-accent border border-accent/25 shadow-2xs'
+                      : 'text-ink-muted hover:text-ink hover:bg-desk border border-transparent'
+                  }`}
+                >
+                  {m === 'document' ? 'Report' : m}
+                </button>
+              );
+            })}
           </nav>
         )}
 
@@ -1247,9 +1371,8 @@ export default function App() {
               onEditMessage={actions.handleEditMessage}
               onRetryMessage={actions.handleRetryMessage}
               onOpenReport={handleOpenReport}
-              onOpenTraceOverview={handleOpenTraceOverview}
+              onOpenSubagents={handleOpenSubagents}
               onOpenSubAgentChat={handleOpenSubAgentChat}
-              onOpenTraceBoard={handleOpenTraceBoard}
               onOpenProvidersSettings={handleOpenProvidersSettings}
               libraryDocCount={libraryDocCount}
               vaultUploading={vaultUploading}
@@ -1273,30 +1396,12 @@ export default function App() {
               setStudioPanelMode={setStudioPanelMode}
               reportSurfaceMode={reportSurfaceMode}
               setReportSurfaceMode={setReportSurfaceMode}
-              traceSubView={traceSubView}
-              setTraceSubView={setTraceSubView}
-              selectedChannel={selectedChannel}
-              setSelectedChannel={setSelectedChannel}
-              highlightedSeq={highlightedSeq}
-              activeSubAgentMember={activeSubAgentMember}
               liveUsage={liveUsage}
               onSetBudget={actions.handleSetBudget}
               onJumpToSeq={handleJumpToSeq}
-              onOpenPieceByName={handleOpenPieceByName}
-              onRelayFeedback={actions.handleRelayFeedback}
-              onPostMessage={actions.handlePostMessage}
-              onCreateChannel={actions.handleCreateChannel}
               onSendDirectSubAgentMessage={actions.handleSendDirectSubAgentMessage}
-              onOpenSpawnModal={handleOpenSpawnModal}
-              onRunMonitorTick={actions.handleRunMonitorTick}
-              onRunTurn={actions.handleRunTurn}
-              onSwitchModel={actions.handleSwitchModel}
-              onWakeAllPieces={actions.handleWakeAllPieces}
-              onAllocateModels={actions.handleAllocateModels}
-              monitorBusy={monitorBusy}
+              onKillPiece={actions.handleKillPiece}
               auditBusy={auditBusy}
-              wakeAllBusy={wakeAllBusy}
-              allocateBusy={allocateBusy}
               onSaveReport={actions.handleSaveReport}
               theme={theme}
               setTheme={setTheme}
@@ -1339,9 +1444,9 @@ export default function App() {
         onOpenProvidersSettings={handleOpenProvidersSettings}
         onOpenPrivacySettings={() => handleOpenSettingsSection('privacy')}
         toastNotice={toastNotice}
-        onDismissToast={() => setToastNotice(null)}
+        onDismissToast={() => dismissToast()}
         onToastHoverChange={setToastHovered}
       />
-    </div>
+    </AppSidebarLayout>
   );
 }

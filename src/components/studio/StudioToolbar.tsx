@@ -176,7 +176,7 @@ export function StudioToolbar({
   return (
     <div
       data-testid="report-studio-toolbar"
-      className="print-hide h-11 shrink-0 border-b border-hairline px-3.5 flex items-center justify-between gap-2 bg-paper relative z-30"
+      className="print-hide min-h-11 shrink-0 border-b border-hairline px-2.5 sm:px-3.5 py-1.5 sm:py-0 flex items-center justify-between gap-2 bg-paper relative z-30 overflow-x-auto no-scrollbar"
     >
       {surfaceMode === 'document' && readProgress > 0.5 && (
         <div
@@ -219,7 +219,7 @@ export function StudioToolbar({
                 />
               )}
               <Icon className="w-3.5 h-3.5 relative z-10" aria-hidden="true" />
-              <span className="relative z-10">{label}</span>
+              <span className="relative z-10 hidden sm:inline">{label}</span>
             </button>
           );
         })}
@@ -305,7 +305,7 @@ export function StudioToolbar({
                 }`}
               >
                 <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Reviewer</span>
+                <span className="hidden md:inline">Reviewer</span>
                 {disagreementCount > 0 && (
                   <span
                     className={`font-mono text-[10px] tabular-nums px-1 rounded ${
@@ -337,9 +337,10 @@ export function StudioToolbar({
               ) : (
                 <Eye className="w-3.5 h-3.5" aria-hidden="true" />
               )}
-              <span>
+              <span className="hidden md:inline">
                 {showReferences ? `Hide Refs (${referencesCount})` : `Show Refs (${referencesCount})`}
               </span>
+              <span className="md:hidden font-mono text-[10px] tabular-nums">{referencesCount}</span>
             </button>
             {onToggleCommentsDrawer && (
               <button

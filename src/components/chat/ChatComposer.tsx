@@ -23,6 +23,7 @@ import {
   Loader2,
   Maximize2,
   MessageSquare,
+  Mic,
   Minimize2,
   Paperclip,
   PencilLine,
@@ -37,6 +38,7 @@ import {
 import type {
   ChatMessage,
   CostEstimateResult,
+  ModelCatalogEntry,
   ProviderRoutingMode,
   ResearchMode,
   RoutingPresetId,
@@ -48,15 +50,32 @@ import type { resolveComposerReasoningState } from '../../council/reasoningSuppo
 import type { LibraryCollection, LibraryDocument } from '../../council/client';
 import { COUNCIL_MOTION } from '../../design/motion';
 import { CustomSelect, type SelectOption } from '../CustomSelect';
+import { ModelPicker } from '../ui/ModelPicker';
 import { ActionableErrorBanner } from '../ActionableErrorBanner';
 import { ResearchModeToggle } from '../ResearchModeToggle';
 import {
   detectSmartIdentifier,
   InlineLibraryScopePopover,
 } from '../InlineLibraryScopePopover';
+import {
+  formatBytesCompact,
+  LARGE_PASTE_ATTACHMENT_BYTES,
+  shouldConvertPasteToAttachment,
+  type ComposerMentionChipData,
+} from '../../lib/composerMentions';
+import { workspaceAreaProps } from '../../lib/workspaceFocus';
+import { useComposerStore } from '../../stores/composerStore';
+import { useThreadStore } from '../../stores/threadStore';
 import { PROVIDER_OPTIONS, ScopedDocBadgeIcon } from './chatHelpers';
-import { ChatAtMentionPopover, ChatSkillsPopover } from './MentionAndSkillPopovers';
-import { useChatAutocomplete } from './useChatAutocomplete';
+import { ComposerPromptEditorTiptap, type ComposerPromptEditorHandle } from './ComposerPromptEditorTiptap';
+import { ModelMentionChip } from './ModelMentionChip';
+import { useComposerMenuItems, type ComposerMenuItem } from './useComposerMenuItems';
+import { VoiceInputPill } from './VoiceInputPill';
+import {
+  useDictationShortcut,
+  useVoiceInputSession,
+  voiceInputBlocksSubmission,
+} from '../../speech';
 import type {
   ChatPaneSkillInput,
   ChatRoutingMode,
@@ -64,6 +83,7 @@ import type {
   QuotedExcerpt,
   QuotedQuickActionMode,
 } from './types';
+import { normalizeResearchSkills } from './chatHelpers';
 
 interface ChatModeOption {
   id: ChatRoutingMode;
@@ -115,6 +135,7 @@ export interface ChatComposerProps {
   isOrchestrating: boolean;
   stopping: boolean;
   selectedModel: string;
+  models?: ModelCatalogEntry[];
   modelOptions: Array<SelectOption<string>>;
   onChangeModel: (model: string) => void;
   reasoningState: ReturnType<typeof resolveComposerReasoningState>;
@@ -178,6 +199,7 @@ export const ChatComposer = memo(function ChatComposer({
   isOrchestrating,
   stopping,
   selectedModel,
+  models: propModels,
   modelOptions,
   onChangeModel,
   reasoningState,
@@ -236,6 +258,115 @@ export const ChatComposer = memo(function ChatComposer({
 
   const plusMenuRef = useRef<HTMLDivElement>(null);
   const chatFileInputRef = useRef<HTMLInputElement>(null);
+  const tiptapRef = useRef<ComposerPromptEditorHandle | null>(null);
+  const composerFormRef = useRef<HTMLFormElement>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  const mentionChips = useComposerStore((s) => s.mentionChips);
+  const addMentionChip = useComposerStore((s) => s.addMentionChip);
+  const removeMentionChip = useComposerStore((s) => s.removeMentionChip);
+  const pasteAttachments = useComposerStore((s) => s.pasteAttachments);
+  const addPasteAttachmentFromText = useComposerStore((s) => s.addPasteAttachmentFromText);
+  const removePasteAttachment = useComposerStore((s) => s.removePasteAttachment);
+
+  const activeSession = useThreadStore((s) => s.session);
+  const catalogModels = useThreadStore((s) => s.models);
+  const recordModelSwitchDivider = useThreadStore((s) => s.recordModelSwitchDivider);
+
+  // Draft-only voice dictation: NEVER auto-sends transcripts.
+  const voice = useVoiceInputSession({
+    ownerKey: activeSession?.id || 'draft',
+    getText: () => draftRef.current,
+    setDraftText: (nextText) => {
+      setDraft(nextText);
+      tiptapRef.current?.setText(nextText);
+      if (formError) setFormError(null);
+    },
+    onDraftCommitted: () => {
+      window.requestAnimationFrame(() => tiptapRef.current?.focus());
+    },
+  });
+  const voiceBlocksSubmit = voiceInputBlocksSubmission(voice.state);
+  const dictationShortcutLabel = useDictationShortcut({
+    state: voice.state,
+    start: voice.start,
+    stop: voice.stop,
+    cancel: voice.cancel,
+    targetRef: composerFormRef,
+  });
+
+  const allSkills = useMemo<ResearchSkill[]>(
+    () => normalizeResearchSkills(researchSkills),
+    [researchSkills],
+  );
+
+  const editorModels = useMemo<ModelCatalogEntry[]>(() => {
+    if (catalogModels.length > 0) return catalogModels;
+    return modelOptions.map((opt) => ({
+      id: opt.value,
+      label: opt.label,
+      shortLabel: opt.label,
+      description: opt.description ?? '',
+      tier: 'default' as const,
+      supportedThinkingLevels: [],
+      defaultThinkingLevel: 'MEDIUM' as const,
+      quotaRemaining: 100,
+      quotaResets: '',
+      available: true,
+    }));
+  }, [catalogModels, modelOptions]);
+
+  const handleModelSwitchWithDivider = (nextModel: string) => {
+    if (nextModel && nextModel !== selectedModel && activeSession && messages.length > 0) {
+      const lastMsg = messages[messages.length - 1];
+      recordModelSwitchDivider({
+        councilId: activeSession.id,
+        fromModel: selectedModel,
+        toModel: nextModel,
+        afterMessageId: lastMsg?.id ?? null,
+        afterMessageCount: messages.length,
+      });
+    }
+    onChangeModel(nextModel);
+  };
+
+  const handleSlashAction = (item: Extract<ComposerMenuItem, { kind: 'slash' }>) => {
+    if (item.action === 'skill' && item.skill) {
+      if (item.skill.recommendedMode && item.skill.recommendedMode !== researchMode) {
+        onChangeResearchMode(item.skill.recommendedMode);
+      }
+      if (onInvokeSkill) {
+        setDraft('');
+        onInvokeSkill(item.skill);
+      } else {
+        setDraft(item.skill.promptTemplate);
+      }
+      return;
+    }
+    if (item.action === 'clear') {
+      setDraft('');
+      tiptapRef.current?.clear();
+      return;
+    }
+    if (item.action === 'model') {
+      const idx = modelOptions.findIndex((o) => o.value === selectedModel);
+      const next = modelOptions[(idx + 1) % Math.max(1, modelOptions.length)];
+      if (next) handleModelSwitchWithDivider(next.value);
+    }
+  };
+
+  const handleLargePaste = (text: string) => {
+    if (shouldConvertPasteToAttachment(text, LARGE_PASTE_ATTACHMENT_BYTES)) {
+      addPasteAttachmentFromText(text);
+    }
+  };
+
+  // Suppress unused variable notice for legacy hook args
+  void useComposerMenuItems;
+  void textareaRef;
+  void cursorPos;
+  void setCursorPos;
 
   useEffect(() => {
     if (!plusMenuOpen) return;
@@ -270,34 +401,6 @@ export const ChatComposer = memo(function ChatComposer({
 
   const docsById = useMemo(() => new Map(documents.map((d) => [d.id, d])), [documents]);
 
-  const {
-    matchedSkills,
-    skillsPopoverOpen,
-    skillActiveIndex,
-    setSkillActiveIndex,
-    matchedMentions,
-    mentionPopoverOpen,
-    mentionActiveIndex,
-    setMentionActiveIndex,
-    handleSelectMention,
-    handleSelectSkill,
-    handleAutocompleteKeyDown,
-  } = useChatAutocomplete({
-    draft,
-    setDraft: (value) => setDraft(value),
-    cursorPos,
-    setCursorPos,
-    textareaRef,
-    documents,
-    collections,
-    scopedDocIds,
-    onScopedDocIdsChange,
-    researchMode,
-    onChangeResearchMode,
-    onInvokeSkill,
-    researchSkills,
-  });
-
   const detectedIdentifier = useMemo(() => {
     const found = detectSmartIdentifier(draft);
     if (!found || found.raw === dismissedIdentifier) return null;
@@ -312,34 +415,40 @@ export const ChatComposer = memo(function ChatComposer({
   const showExpandToggle =
     composerExpanded || draft.length >= 120 || draft.split('\n').length > 2;
 
-  const handleKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (handleAutocompleteKeyDown(e)) return;
+  const handleSelectMentionChip = (chip: ComposerMentionChipData) => {
+    addMentionChip(chip);
+    if (chip.kind === 'source' && chip.docId && onScopedDocIdsChange) {
+      onScopedDocIdsChange(Array.from(new Set([...scopedDocIds, chip.docId])));
+    }
+  };
 
-    if (e.key === 'ArrowUp' && draft.trim() === '' && messages.length > 0) {
+  const handleArrowUpEmpty = () => {
+    if (draft.trim() === '' && messages.length > 0) {
       const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
       if (lastUserMsg?.text) {
-        e.preventDefault();
         setDraft(lastUserMsg.text);
-        window.requestAnimationFrame(() => {
-          const el = textareaRef.current;
-          if (el) {
-            el.setSelectionRange(lastUserMsg.text.length, lastUserMsg.text.length);
-          }
-        });
-        return;
-      }
-    }
-
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      if (!submitting && !isOrchestrating) {
-        void onSubmit();
+        tiptapRef.current?.setText(lastUserMsg.text);
       }
     }
   };
 
+  // Keep reference to handleKeyDown compatibility symbol unused safely
+  void (0 as unknown as ReactKeyboardEvent<HTMLTextAreaElement>);
+
   return (
-    <form onSubmit={onSubmit} className="shrink-0 px-4 pb-4 pt-2 bg-paper">
+    <form
+      ref={composerFormRef}
+      onSubmit={(e) => {
+        if (voiceBlocksSubmit) {
+          e.preventDefault();
+          return;
+        }
+        void onSubmit(e);
+      }}
+      data-chat-composer-form=""
+      {...workspaceAreaProps('composer', 3.5, 'Research prompt composer')}
+      className="shrink-0 px-4 pb-4 pt-2 bg-paper focus:outline-none"
+    >
       <div className="max-w-3xl mx-auto space-y-2 relative">
         {formError && (
           <ActionableErrorBanner
@@ -427,76 +536,7 @@ export const ChatComposer = memo(function ChatComposer({
           )}
         </AnimatePresence>
 
-        <ChatAtMentionPopover
-          open={mentionPopoverOpen}
-          items={matchedMentions}
-          activeIndex={mentionActiveIndex}
-          onHoverIndex={setMentionActiveIndex}
-          onSelect={handleSelectMention}
-        />
-
-        <ChatSkillsPopover
-          open={skillsPopoverOpen}
-          skills={matchedSkills}
-          activeIndex={skillActiveIndex}
-          onHoverIndex={setSkillActiveIndex}
-          onSelect={handleSelectSkill}
-        />
-
-        <AnimatePresence>
-          {pastingUploadLabel && (
-            <motion.div
-              initial={{ opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 4 }}
-              transition={COUNCIL_MOTION.springSnappy}
-              data-testid="chat-paste-uploading-chip"
-              className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-desk border border-hairline text-[12px] text-ink-secondary"
-            >
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" aria-hidden="true" />
-              <span className="truncate">{pastingUploadLabel}</span>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        <AnimatePresence>
-          {largePaste && onUploadVaultFiles && (
-            <motion.div
-              initial={{ opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 4 }}
-              transition={COUNCIL_MOTION.springSnappy}
-              data-testid="chat-large-paste-chip"
-              className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-desk border border-accent/40 text-[12px]"
-            >
-              <button
-                type="button"
-                disabled={savingLargePaste}
-                onClick={() => void onSaveLargePasteAsMd()}
-                className="inline-flex items-center gap-2 text-left text-ink hover:text-accent transition-colors min-w-0 flex-1 disabled:opacity-60"
-              >
-                {savingLargePaste ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" aria-hidden="true" />
-                ) : (
-                  <FileText className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
-                )}
-                <span className="truncate">
-                  Large paste ({largePaste.charCount.toLocaleString()} chars) — Save as .md &amp; scope
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={onDismissLargePaste}
-                aria-label="Dismiss large paste suggestion"
-                className="p-0.5 rounded text-ink-muted hover:text-ink shrink-0"
-              >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        <div onPaste={onComposerPaste} className="pill-composer rounded-2xl">
+        <div data-slot="composer-host" onPaste={onComposerPaste} className="pill-composer rounded-2xl">
           <div className="px-3 pt-2 pb-1.5 flex flex-wrap items-center justify-between gap-1.5 border-b border-hairline/60">
             <div
               role="radiogroup"
@@ -542,6 +582,69 @@ export const ChatComposer = memo(function ChatComposer({
                     : 'Smart routing'}
             </span>
           </div>
+
+          {(mentionChips.length > 0 || pasteAttachments.length > 0 || pastingUploadLabel || (largePaste && onUploadVaultFiles)) && (
+            <div className="px-3.5 pt-2 pb-0.5 flex flex-wrap items-center gap-1.5">
+              {mentionChips.map((chip) => (
+                <ModelMentionChip
+                  key={chip.id}
+                  chip={chip}
+                  compact
+                  onRemove={(id) => removeMentionChip(id)}
+                />
+              ))}
+              {pasteAttachments.map((att) => (
+                <span
+                  key={att.id}
+                  data-slot="paste-attachment-pill"
+                  data-attachment-bytes={att.byteLength}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-accent/40 bg-accent-tint/70 px-2 py-0.5 text-[11px] font-medium text-accent max-w-[230px]"
+                  title={`${att.name} (${formatBytesCompact(att.byteLength)}) — ${att.preview}`}
+                >
+                  <FileText className="size-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{att.name}</span>
+                  <span className="font-mono text-[10px] text-ink-muted shrink-0">
+                    {formatBytesCompact(att.byteLength)}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${att.name}`}
+                    onClick={() => removePasteAttachment(att.id)}
+                    className="rounded hover:bg-black/10 p-0.5 shrink-0"
+                  >
+                    <X className="size-2.5" aria-hidden="true" />
+                  </button>
+                </span>
+              ))}
+              {pastingUploadLabel && (
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-desk px-2 py-0.5 text-[11px] text-ink-secondary">
+                  <Loader2 className="size-3 animate-spin text-accent shrink-0" aria-hidden="true" />
+                  <span className="truncate">{pastingUploadLabel}</span>
+                </span>
+              )}
+              {largePaste && onUploadVaultFiles && (
+                <button
+                  type="button"
+                  disabled={savingLargePaste}
+                  onClick={() => void onSaveLargePasteAsMd()}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-accent/40 bg-desk px-2 py-0.5 text-[11px] text-accent hover:underline"
+                >
+                  <FileText className="size-3 shrink-0" aria-hidden="true" />
+                  <span>Save {largePaste.charCount.toLocaleString()} chars as .md</span>
+                </button>
+              )}
+              {largePaste && (
+                <button
+                  type="button"
+                  onClick={onDismissLargePaste}
+                  aria-label="Dismiss large paste suggestion"
+                  className="p-0.5 text-ink-muted hover:text-ink"
+                >
+                  <X className="size-3" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
 
           {scopedDocIds.length > 0 && (
             <div
@@ -834,7 +937,8 @@ export const ChatComposer = memo(function ChatComposer({
                           onClick={() => {
                             setPlusMenuOpen(false);
                             setDraft('/');
-                            window.requestAnimationFrame(() => textareaRef.current?.focus());
+                            tiptapRef.current?.setText('/');
+                            window.requestAnimationFrame(() => tiptapRef.current?.focus());
                           }}
                           className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
                         >
@@ -851,48 +955,65 @@ export const ChatComposer = memo(function ChatComposer({
               </AnimatePresence>
             </div>
 
-            <label htmlFor="chat-prompt-input" className="sr-only">
-              Research topic or follow-up instruction
-            </label>
-            <textarea
-              ref={textareaRef}
-              id="chat-prompt-input"
-              rows={1}
+            <ComposerPromptEditorTiptap
+              ref={tiptapRef}
               value={draft}
-              onChange={(e) => {
-                setDraft(e.target.value);
-                setCursorPos(e.target.selectionStart ?? e.target.value.length);
+              onChange={(nextValue) => {
+                setDraft(nextValue);
                 if (formError) setFormError(null);
               }}
-              onClick={(e) => {
-                setCursorPos(e.currentTarget.selectionStart ?? draft.length);
-              }}
-              onKeyUp={(e) => {
-                setCursorPos(e.currentTarget.selectionStart ?? draft.length);
-              }}
-              onKeyDown={handleKeyDown}
               placeholder={
                 quotedExcerpt
                   ? 'Ask anything about this report excerpt…'
                   : (CHAT_MODE_OPTIONS.find((o) => o.id === chatMode)?.placeholder ??
-                    'Ask a question, update the report, add a diagram, or research a new topic…')
+                    'Ask a question, use @model/@agent/@source, or type / for commands…')
               }
-              className={`flex-1 min-w-0 resize-none bg-transparent py-1.5 text-[14px] text-ink placeholder:text-ink-faint focus:outline-none leading-relaxed transition-[max-height] duration-150 ${
-                composerExpanded ? 'max-h-[420px]' : 'max-h-[200px]'
-              }`}
+              expanded={composerExpanded}
+              models={editorModels}
+              members={activeSession?.members ?? []}
+              documents={documents}
+              collections={collections}
+              skills={allSkills}
+              onSubmit={() => {
+                if (!submitting && !isOrchestrating && !voiceBlocksSubmit) {
+                  void onSubmit();
+                }
+              }}
+              onSelectMentionChip={handleSelectMentionChip}
+              onSlashAction={handleSlashAction}
+              onLargePasteToAttachment={handleLargePaste}
+              onArrowUpEmpty={handleArrowUpEmpty}
+              onPasteFallback={onComposerPaste}
+              className="flex-1 min-w-0"
             />
           </div>
 
+          {voice.state.phase !== 'idle' && (
+            <div className="px-3 pb-1.5">
+              <VoiceInputPill
+                state={voice.state}
+                providers={voice.providers}
+                selectedProvider={voice.selectedProvider}
+                onSelectProvider={voice.setSelectedProvider}
+                levelBus={voice.levelBus}
+                onStop={() => void voice.stop()}
+                onCancel={voice.cancel}
+                onRetry={() => void voice.start()}
+              />
+            </div>
+          )}
+
           <div className="px-3 pb-2.5 pt-1 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-              <CustomSelect
+              <ModelPicker
                 id="gemini-model-select"
                 ariaLabel="Research model"
                 value={selectedModel}
-                options={modelOptions}
+                models={propModels && propModels.length > 0 ? propModels : catalogModels}
+                totalCatalogCount={catalogTotal}
                 direction="up"
-                minMenuWidth="w-72"
-                onChange={onChangeModel}
+                onChange={handleModelSwitchWithDivider}
+                onManageModels={onOpenModelSettings}
               />
 
               {reasoningState.visible && reasoningState.interactive ? (
@@ -1003,6 +1124,49 @@ export const ChatComposer = memo(function ChatComposer({
               <motion.button
                 type="button"
                 whileTap={COUNCIL_MOTION.tactileTap}
+                onClick={() => {
+                  if (voice.state.phase === 'recording') {
+                    void voice.stop();
+                  } else if (voiceBlocksSubmit) {
+                    voice.cancel();
+                  } else {
+                    void voice.start();
+                  }
+                }}
+                aria-pressed={voice.state.phase === 'recording'}
+                aria-label={
+                  voice.state.phase === 'recording'
+                    ? 'Stop voice dictation and insert into draft'
+                    : `Dictate prompt (${dictationShortcutLabel})`
+                }
+                title={
+                  voice.state.phase === 'recording'
+                    ? 'Stop & insert into draft (never auto-sends)'
+                    : `Voice dictation (${dictationShortcutLabel}) — inserts into draft only`
+                }
+                data-testid="chat-voice-dictate-btn"
+                className={`w-8 h-8 rounded-full border flex items-center justify-center transition-colors ${
+                  voice.state.phase === 'recording'
+                    ? 'border-error-border bg-error-tint text-signal-error'
+                    : voiceBlocksSubmit
+                      ? 'border-accent/40 bg-accent-tint text-accent'
+                      : voice.state.phase === 'error'
+                        ? 'border-error-border text-signal-error hover:bg-error-tint'
+                        : 'border-transparent text-ink-muted hover:text-ink hover:bg-recessed'
+                }`}
+              >
+                {voice.state.phase === 'preparing' ||
+                voice.state.phase === 'transcribing' ||
+                voice.state.phase === 'post-processing' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Mic className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+              </motion.button>
+
+              <motion.button
+                type="button"
+                whileTap={COUNCIL_MOTION.tactileTap}
                 onClick={onToggleSearchSettings}
                 aria-expanded={showSearchSettings}
                 aria-label="Search engine and model options"
@@ -1032,7 +1196,7 @@ export const ChatComposer = memo(function ChatComposer({
                 <motion.button
                   type="submit"
                   whileTap={COUNCIL_MOTION.tactileTap}
-                  disabled={submitting || !draft.trim()}
+                  disabled={submitting || !draft.trim() || voiceBlocksSubmit}
                   aria-label={messages.length === 0 ? 'Start research' : 'Send message'}
                   title={messages.length === 0 ? 'Start research' : 'Send message'}
                   className="btn-ink w-8 h-8 rounded-full disabled:opacity-35 flex items-center justify-center shrink-0"

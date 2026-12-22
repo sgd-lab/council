@@ -16,6 +16,7 @@ import type {
   SystemDiagnosticsResponse,
 } from '../../council/types';
 import { councilClient } from '../../council/client';
+import { CustomSelect } from '../CustomSelect';
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -373,18 +374,22 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
                 className="h-8 pl-8 pr-2.5 w-48 rounded-lg border border-hairline bg-desk text-[12px] text-ink focus:outline-none focus:border-accent"
               />
             </div>
-            <select
+            <CustomSelect<StructuredLogLevel | 'all'>
+              ariaLabel="Filter log level"
               value={logLevel}
-              onChange={(e) => setLogLevel(e.target.value as StructuredLogLevel | 'all')}
-              aria-label="Filter log level"
-              className="h-8 px-2 rounded-lg border border-hairline bg-desk text-[11.5px] font-mono text-ink focus:outline-none focus:border-accent"
-            >
-              <option value="all">all levels</option>
-              <option value="debug">debug</option>
-              <option value="info">info</option>
-              <option value="warn">warn</option>
-              <option value="error">error</option>
-            </select>
+              onChange={setLogLevel}
+              size="sm"
+              align="right"
+              minMenuWidth="w-40"
+              searchable={false}
+              options={[
+                { value: 'all', label: 'All levels' },
+                { value: 'debug', label: 'Debug' },
+                { value: 'info', label: 'Info' },
+                { value: 'warn', label: 'Warn' },
+                { value: 'error', label: 'Error' },
+              ]}
+            />
           </div>
         </div>
 

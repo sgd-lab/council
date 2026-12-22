@@ -16,6 +16,7 @@ import {
   Square,
   Zap,
 } from 'lucide-react';
+import { CustomSelect } from '../CustomSelect';
 import type {
   RerunnableStage,
   RunStepTraceRecord,
@@ -619,18 +620,27 @@ export const RunTimelineView = memo(function RunTimelineView({
                   <label htmlFor="rerun-stage-select" className="text-[11px] font-mono text-ink-muted">
                     Re-run from:
                   </label>
-                  <select
+                  <CustomSelect<RerunnableStage>
                     id="rerun-stage-select"
+                    ariaLabel="Re-run from stage"
                     value={rerunStage}
-                    onChange={(e) => setRerunStage(e.target.value as RerunnableStage)}
-                    className="h-8 px-2 rounded-lg border border-hairline bg-desk text-[11.5px] font-mono text-ink focus:outline-none focus:border-accent"
-                  >
-                    {(timeline?.replayableStages ?? ['planning', 'scout', 'critique_matrix', 'synthesis', 'audit', 'storm']).map((st) => (
-                      <option key={st} value={st}>
-                        {STAGE_LABEL_BY_ID[st] ?? st}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setRerunStage}
+                    size="sm"
+                    minMenuWidth="w-52"
+                    options={(
+                      timeline?.replayableStages ?? [
+                        'planning',
+                        'scout',
+                        'critique_matrix',
+                        'synthesis',
+                        'audit',
+                        'storm',
+                      ]
+                    ).map((st) => ({
+                      value: st,
+                      label: STAGE_LABEL_BY_ID[st] ?? st,
+                    }))}
+                  />
                   <button
                     type="button"
                     onClick={() => void handleAction('rerun')}
