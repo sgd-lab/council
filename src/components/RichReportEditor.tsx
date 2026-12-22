@@ -610,7 +610,7 @@ export const RichReportEditor = memo(function RichReportEditor({
       setCopilotDiff(null);
       return;
     }
-    const html = markdownToTiptapHtml(proposal.proposedText).replace(/^<p>([\s\S]*)<\/p>$/i, '$1');
+    const html = markdownToTiptapHtml(proposal.proposedText).replace(/^<p>((?:(?!<\/p>)[\s\S])*)<\/p>$/i, '$1');
     editor.chain().focus().setTextSelection({ from, to }).insertContent(html).run();
     setCopilotDiff(null);
   };
