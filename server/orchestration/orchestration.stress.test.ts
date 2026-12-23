@@ -110,7 +110,7 @@ describe('Orchestration stress tests (Phase 1)', () => {
                 };
             res.write(`data: ${JSON.stringify(payload)}\n\n`);
             i += 1;
-            setTimeout(sendNext, 100);
+            setTimeout(sendNext, 8);
           } else {
             res.write('data: [DONE]\n\n');
             res.end();
