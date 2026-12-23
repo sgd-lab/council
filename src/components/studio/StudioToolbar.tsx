@@ -2,15 +2,13 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   Check,
   Code2,
-  Eye,
   EyeOff,
   FileText,
   History,
-  MessageSquare,
   RotateCcw,
   Save,
-  ShieldCheck,
 } from 'lucide-react';
+import { MessageAiIcon, SealCheckIcon, SentinelEyeIcon } from '../icons';
 import type { CslStyleId } from '../../council/types';
 import { COUNCIL_MOTION } from '../../design/motion';
 import type { CouncilTheme } from '../../design/theme';
@@ -306,7 +304,7 @@ export function StudioToolbar({
                 title="Toggle inline sentence-level trust indicators & claim review"
                 className="gap-1 whitespace-nowrap"
               >
-                <ShieldCheck className="size-3.5" aria-hidden="true" />
+                <SealCheckIcon className="size-3.5" aria-hidden="true" />
                 <span className="hidden md:inline">Reviewer</span>
                 {disagreementCount > 0 && (
                   <span
@@ -338,7 +336,7 @@ export function StudioToolbar({
               {showReferences ? (
                 <EyeOff className="size-3.5" aria-hidden="true" />
               ) : (
-                <Eye className="size-3.5" aria-hidden="true" />
+                <SentinelEyeIcon className="size-3.5" aria-hidden="true" />
               )}
               <span className="hidden md:inline">
                 {showReferences
@@ -358,7 +356,7 @@ export function StudioToolbar({
                 title="Open review comments & suggestions"
                 className="gap-1 whitespace-nowrap"
               >
-                <MessageSquare className="size-3.5" aria-hidden="true" />
+                <MessageAiIcon className="size-3.5" aria-hidden="true" />
                 <span className="hidden sm:inline">Comments</span>
                 {openCommentsCount > 0 && (
                   <span className="font-mono text-3xs tabular-nums px-1 rounded bg-warn-tint text-signal-warn">

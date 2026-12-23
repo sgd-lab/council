@@ -1,16 +1,15 @@
 import { useEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  BookOpen,
   BookOpenCheck,
   ChevronDown,
   ListTree,
   Loader2,
   MoreHorizontal,
   ShieldAlert,
-  ShieldCheck,
   SlidersHorizontal,
 } from 'lucide-react';
+import { BooksMethodIcon, SealCheckIcon } from '../icons';
 import { COUNCIL_MOTION } from '../../design/motion';
 import { COUNCIL_THEMES, type CouncilTheme } from '../../design/theme';
 import type {
@@ -158,7 +157,7 @@ export function StudioMoreMenu({
                   {busyAudit ? (
                     <Loader2 className="w-3.5 h-3.5 council-spinner-step text-signal-done" aria-hidden="true" />
                   ) : (
-                    <ShieldCheck className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
+                    <SealCheckIcon className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
                   )}
                   <span>{busyAudit ? 'Running NLI Audit…' : 'Run Full NLI Audit'}</span>
                 </span>
@@ -253,7 +252,7 @@ export function StudioMoreMenu({
               className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
             >
               <span className="inline-flex items-center gap-2">
-                <BookOpen className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                <BooksMethodIcon className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
                 <span>Citations Dossier</span>
               </span>
               <span className="font-mono text-[10.5px] text-ink-muted tabular-nums">

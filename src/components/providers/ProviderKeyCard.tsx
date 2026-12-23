@@ -1,16 +1,15 @@
 import { memo } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  Activity,
   ArrowUpRight,
   Check,
   CheckCircle2,
-  Eye,
   EyeOff,
   Loader2,
   Trash2,
   XCircle,
 } from 'lucide-react';
+import { HeartbeatIcon, SentinelEyeIcon } from '../icons';
 import type {
   ApiKeyProviderId,
   KeyTestResult,
@@ -222,7 +221,7 @@ export const ProviderKeyCard = memo(function ProviderKeyCard({
                     {isShowingSecret ? (
                       <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
                     ) : (
-                      <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                      <SentinelEyeIcon className="w-3.5 h-3.5" aria-hidden="true" />
                     )}
                   </button>
                 </div>
@@ -247,7 +246,7 @@ export const ProviderKeyCard = memo(function ProviderKeyCard({
                         aria-hidden="true"
                       />
                     ) : (
-                      <Activity className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                      <HeartbeatIcon className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
                     )}
                     <span>Test Connection</span>
                   </motion.button>
