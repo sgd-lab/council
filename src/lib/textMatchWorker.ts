@@ -296,7 +296,7 @@ export function scanRegexMatches(
   safeFlagsSet.add('g');
   const compiled = new RegExp(pattern, Array.from(safeFlagsSet).join(''));
   const cap = Math.max(1, Math.min(5000, Math.floor(maxMatches) || 500));
-  const ctx = Math.max(0, Math.min(200, Math.floor(contextChars) || 48));
+  const ctx = Math.max(0, Math.min(200, Number.isFinite(contextChars) ? Math.floor(contextChars) : 48));
 
   // Precompute line-start offsets for O(log L) line/column mapping
   const lineStarts: number[] = [0];
@@ -732,7 +732,7 @@ const TEXT_MATCH_WORKER_SCRIPT = `(function(req) {
     safeSet.add('g');
     var re = new RegExp(pattern, Array.from(safeSet).join(''));
     var cap = Math.max(1, Math.min(5000, Math.floor(maxMatches) || 500));
-    var ctx = Math.max(0, Math.min(200, Math.floor(contextChars) || 48));
+    var ctx = Math.max(0, Math.min(200, Number.isFinite(contextChars) ? Math.floor(contextChars) : 48));
     var lineStarts = [0];
     for (var i = 0; i < src.length; i += 1) if (src.charCodeAt(i) === 10) lineStarts.push(i + 1);
     function offsetToLineCol(offset) {
