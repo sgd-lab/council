@@ -1,16 +1,13 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Activity,
   AlertTriangle,
   Check,
   Copy,
-  Database,
-  HardDrive,
   RefreshCw,
   Search,
-  Shield,
   Terminal,
 } from 'lucide-react';
+import { DatabaseExportIcon, FingerprintLockIcon, HardDrivesIcon, HeartbeatIcon } from '../icons';
 import type {
   StructuredLogLevel,
   SystemDiagnosticsResponse,
@@ -157,7 +154,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
         data-testid="diagnostics-empty"
         className="rounded-2xl border border-hairline bg-paper p-6 text-center space-y-2"
       >
-        <Activity className="w-6 h-6 text-ink-muted mx-auto" aria-hidden="true" />
+        <HeartbeatIcon className="w-6 h-6 text-ink-muted mx-auto" aria-hidden="true" />
         <div className="text-[13.5px] font-medium text-ink">No diagnostics snapshot loaded</div>
         <button
           type="button"
@@ -193,7 +190,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
                 : 'bg-error-tint border-error-border text-signal-error'
             }`}
           >
-            <Activity className="w-3 h-3" aria-hidden="true" />
+            <HeartbeatIcon className="w-3 h-3" aria-hidden="true" />
             <span>{data.health.ok ? 'Health OK' : 'Degraded'}</span>
           </span>
           <span className="text-[11.5px] font-mono text-ink-muted tabular-nums">
@@ -201,7 +198,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
           </span>
           {data.airGap.enabled && (
             <span className="px-2 py-0.5 rounded-full border border-warn-border bg-warn-tint text-signal-warn text-[10.5px] font-mono inline-flex items-center gap-1">
-              <Shield className="w-3 h-3" aria-hidden="true" />
+              <FingerprintLockIcon className="w-3 h-3" aria-hidden="true" />
               Air-Gap Active
             </span>
           )}
@@ -285,7 +282,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
       {/* SQLite Databases */}
       <section className="rounded-2xl border border-hairline bg-paper overflow-hidden shadow-[var(--shadow-paper)]">
         <div className="px-5 py-3.5 border-b border-hairline flex items-center gap-2">
-          <Database className="w-4 h-4 text-accent" aria-hidden="true" />
+          <DatabaseExportIcon className="w-4 h-4 text-accent" aria-hidden="true" />
           <h2 className="text-[14px] font-semibold text-ink">SQLite Databases</h2>
         </div>
         <div className="overflow-x-auto">
@@ -335,7 +332,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
       <section className="rounded-2xl border border-hairline bg-paper p-5 space-y-3 shadow-[var(--shadow-paper)]">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <HardDrive className="w-4 h-4 text-accent" aria-hidden="true" />
+            <HardDrivesIcon className="w-4 h-4 text-accent" aria-hidden="true" />
             <h2 className="text-[14px] font-semibold text-ink">Cache Telemetry</h2>
           </div>
           <span className="text-[11px] font-mono text-ink-muted">

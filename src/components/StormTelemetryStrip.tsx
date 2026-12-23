@@ -7,7 +7,6 @@ import {
   ChevronRight,
   Circle,
   Clock,
-  Database,
   FileText,
   History,
   SkipForward,
@@ -15,6 +14,7 @@ import {
   XCircle,
   type LucideIcon,
 } from 'lucide-react';
+import { DatabaseExportIcon } from './icons';
 import type {
   EvidenceRecord,
   StormAtomicClaim,
@@ -214,7 +214,7 @@ const DagNodeChip = memo(function DagNodeChip({ node }: { node: StormDagNodeTrac
           className="inline-flex items-center gap-0.5 font-mono text-3xs text-signal-done"
           title="Reused shared PDF prefix cache"
         >
-          <Database className="size-2.5 shrink-0" aria-hidden="true" />
+          <DatabaseExportIcon className="size-2.5 shrink-0" aria-hidden="true" />
           <span>cached</span>
         </span>
       )}
