@@ -129,7 +129,9 @@ export function createSpeechRouter(options?: SpeechRouterOptions): Router {
 
       const abortController = new AbortController();
       const onClose = () => {
-        if (!res.writableEnded) abortController.abort();
+        // `req.close` also fires after a normal, fully buffered request body.
+        // Abort only when the client disconnected before the request completed.
+        if (!req.complete && !res.writableEnded) abortController.abort();
       };
       req.on('close', onClose);
       let result;
