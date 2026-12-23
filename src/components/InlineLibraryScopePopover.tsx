@@ -9,9 +9,9 @@ import {
   FileText,
   Folder,
   Search,
-  Sparkles,
   X,
 } from 'lucide-react';
+import { BrainResearchIcon } from './icons';
 import type { LibraryCollection, LibraryDocument } from '../council/client';
 
 /* ── Shared Composer Power-Up Utilities ─────────────────────────────────────── */
@@ -407,7 +407,7 @@ export const InlineLibraryScopePopover = memo(function InlineLibraryScopePopover
             }`}
           >
             <span className="inline-flex items-center gap-1.5 truncate">
-              <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <BrainResearchIcon className="w-3 h-3 shrink-0" aria-hidden="true" />
               <span className="truncate">
                 {allFolderDocsScoped
                   ? `Unscope folder (${folderDocIds.length})`

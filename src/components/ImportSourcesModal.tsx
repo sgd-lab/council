@@ -1,6 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { FileText, Folder, Link2, BookMarked, Library, Loader2, Upload, X, AlertCircle, CheckCircle2 } from 'lucide-react';
+import {
+  FileText,
+  Folder,
+  BookMarked,
+  Loader2,
+  Upload,
+  X,
+  AlertCircle,
+  CheckCircle2,
+} from 'lucide-react';
+import { BooksMethodIcon, BridgeIcon } from './icons';
 import { councilClient, type LibraryCollection, type LibraryImportResult } from '../council/client';
 import { COUNCIL_MOTION } from '../design/motion';
 import { OptionSelect } from './ui';
@@ -18,9 +28,9 @@ type Tab = 'files' | 'identifiers' | 'references' | 'zotero';
 
 const TABS: Array<{ id: Tab; label: string; icon: typeof FileText }> = [
   { id: 'files', label: 'Files', icon: FileText },
-  { id: 'identifiers', label: 'Identifiers', icon: Link2 },
+  { id: 'identifiers', label: 'Identifiers', icon: BridgeIcon },
   { id: 'references', label: 'BibTeX / RIS', icon: BookMarked },
-  { id: 'zotero', label: 'Zotero', icon: Library },
+  { id: 'zotero', label: 'Zotero', icon: BooksMethodIcon },
 ];
 
 const ACCEPT = '.pdf,.docx,.xlsx,.md,.csv,.txt,.pptx';
