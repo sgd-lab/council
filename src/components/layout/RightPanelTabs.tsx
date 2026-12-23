@@ -1,7 +1,6 @@
-import { memo } from 'react';
+import { memo, type ComponentType } from 'react';
 import { TopologyStarIcon } from '../icons';
 import {
-  Bot,
   FileSearch,
   FileText,
   Maximize2,
@@ -20,7 +19,7 @@ export interface RightPanelTabMeta {
   readonly id: Exclude<RightPanelTabId, 'side-thread'>;
   readonly label: string;
   readonly shortcut: string;
-  readonly icon: typeof FileText;
+  readonly icon: ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>;
   readonly description: string;
 }
 

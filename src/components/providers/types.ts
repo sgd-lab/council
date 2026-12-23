@@ -65,7 +65,7 @@ export interface ProviderLimitDraft {
   concurrencyLimit: string;
 }
 
-export const SUB_TABS: Array<{ id: SourcesSubTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+export const SUB_TABS: Array<{ id: SourcesSubTab; label: string; icon: React.ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }> }> = [
   { id: 'vault', label: 'API Vault & Providers', icon: SecretMaskBarIcon },
   { id: 'models', label: 'Model Registry & Reasoning', icon: ModelStackIcon },
   { id: 'limits', label: 'Rate Limits & Pool', icon: SpeedometerIcon },

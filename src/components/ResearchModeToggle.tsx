@@ -14,7 +14,7 @@ export interface ResearchModeToggleProps {
 const MODES: ReadonlyArray<{
   id: ResearchMode;
   label: string;
-  Icon: typeof Zap;
+  Icon: React.ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>;
 }> = [
   { id: 'fast', label: 'Fast', Icon: Zap },
   { id: 'deep', label: 'Deep', Icon: TelescopeIcon },
