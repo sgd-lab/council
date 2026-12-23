@@ -1,21 +1,16 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  BookOpen,
   ChevronRight,
-  Compass,
   FileText,
   Folder,
   Hash,
-  Keyboard,
-  MessageSquare,
-  Palette,
   RotateCcw,
   Search,
-  Sparkles,
   Wrench,
   X,
 } from 'lucide-react';
+import { BooksMethodIcon, BrainResearchIcon, KeyboardGridIcon, MessageAiIcon, PaletteStyleIcon, TelescopeIcon } from './icons';
 import type { CouncilMember } from '../council/types';
 import { cn } from '../lib/utils';
 import { ChessPieceIcon, getStateMeta } from './ChessPieceIcon';
@@ -154,17 +149,17 @@ function CommandActionIcon({ icon }: { icon?: CommandPaletteIconKind }) {
     case 'file':
       return <FileText className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />;
     case 'scope':
-      return <BookOpen className="size-3.5 text-accent shrink-0" aria-hidden="true" />;
+      return <BooksMethodIcon className="size-3.5 text-accent shrink-0" aria-hidden="true" />;
     case 'folder':
       return <Folder className="size-3.5 text-accent shrink-0" aria-hidden="true" />;
     case 'chat':
-      return <MessageSquare className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />;
+      return <MessageAiIcon className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />;
     case 'skill':
-      return <Sparkles className="size-3.5 text-accent shrink-0" aria-hidden="true" />;
+      return <BrainResearchIcon className="size-3.5 text-accent shrink-0" aria-hidden="true" />;
     case 'nav':
-      return <Compass className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />;
+      return <TelescopeIcon className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />;
     case 'keyboard':
-      return <Keyboard className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />;
+      return <KeyboardGridIcon className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />;
     case 'reopen':
       return <RotateCcw className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />;
     case 'action':
@@ -548,9 +543,9 @@ export const CommandPalette = memo(function CommandPalette({
                       >
                         <span className="flex items-center gap-2.5 min-w-0">
                           {item.icon === 'theme' ? (
-                            <Palette className="size-3.5 text-accent shrink-0" aria-hidden="true" />
+                            <PaletteStyleIcon className="size-3.5 text-accent shrink-0" aria-hidden="true" />
                           ) : (
-                            <Sparkles className="size-3.5 text-accent shrink-0" aria-hidden="true" />
+                            <BrainResearchIcon className="size-3.5 text-accent shrink-0" aria-hidden="true" />
                           )}
                           <span className="truncate font-medium">{item.title}</span>
                           <span className="text-[11px] text-muted-foreground truncate hidden sm:inline">

@@ -1,7 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  BookOpen,
   FileSearch,
   FileText,
   Home,
@@ -15,12 +14,12 @@ import {
   PinOff,
   Plus,
   RotateCcw,
-  Settings,
   ShieldOff,
   Sun,
   WifiOff,
   X,
 } from 'lucide-react';
+import { BooksMethodIcon, GearRefinedIcon } from './icons';
 import { COUNCIL_THEMES, type CouncilTheme } from '../design/theme';
 import { COUNCIL_MOTION } from '../design/motion';
 import type { StreamHealthInfo } from '../council/longChatTypes';
@@ -87,11 +86,11 @@ function TabIcon({ kind }: { kind: WorkspaceTabKind }) {
     case 'home':
       return <Home className="size-3.5 shrink-0" aria-hidden="true" />;
     case 'library':
-      return <BookOpen className="size-3.5 shrink-0" aria-hidden="true" />;
+      return <BooksMethodIcon className="size-3.5 shrink-0" aria-hidden="true" />;
     case 'pdf':
       return <FileSearch className="size-3.5 shrink-0" aria-hidden="true" />;
     case 'settings':
-      return <Settings className="size-3.5 shrink-0" aria-hidden="true" />;
+      return <GearRefinedIcon className="size-3.5 shrink-0" aria-hidden="true" />;
     case 'session':
     default:
       return <FileText className="size-3.5 shrink-0" aria-hidden="true" />;
@@ -607,7 +606,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
           {theme === 'light' ? (
             <Sun className="size-3.5" aria-hidden="true" />
           ) : theme === 'sepia' ? (
-            <BookOpen className="size-3.5" aria-hidden="true" />
+            <BooksMethodIcon className="size-3.5" aria-hidden="true" />
           ) : (
             <Moon className="size-3.5" aria-hidden="true" />
           )}
@@ -638,7 +637,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                   {t.id === 'light' ? (
                     <Sun className="size-3" aria-hidden="true" />
                   ) : t.id === 'sepia' ? (
-                    <BookOpen className="size-3" aria-hidden="true" />
+                    <BooksMethodIcon className="size-3" aria-hidden="true" />
                   ) : (
                     <Moon className="size-3" aria-hidden="true" />
                   )}
