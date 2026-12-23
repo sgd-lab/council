@@ -156,12 +156,21 @@ const ProjectChaptersDrawer = memo(function ProjectChaptersDrawer({
     return list.map((s) => ({ id: s.id, title: s.title }));
   }, [activeProject, summaries, session.id, session.title]);
 
+  useEffect(() => {
+    if (availableLinkSessions.length === 0) {
+      if (newChapterMode === 'link') setNewChapterMode('new');
+      if (linkSessionId) setLinkSessionId('');
+    } else if (!availableLinkSessions.some((s) => s.id === linkSessionId)) {
+      setLinkSessionId(availableLinkSessions[0].id);
+    }
+  }, [availableLinkSessions, newChapterMode, linkSessionId]);
+
   const refreshProjects = useCallback(
     async (focusProjectId?: string) => {
       invalidateAbortableQueryCache('projects:');
-      notifyProjectsChanged(focusProjectId);
       await refetch();
       if (focusProjectId) setSelectedProjectId(focusProjectId);
+      notifyProjectsChanged(focusProjectId);
     },
     [refetch],
   );
@@ -721,6 +730,8 @@ const ProjectChaptersDrawer = memo(function ProjectChaptersDrawer({
                                         e.preventDefault();
                                         void handleCommitRename(chapter);
                                       } else if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        e.stopPropagation();
                                         setRenamingChapterId(null);
                                       }
                                     }}
