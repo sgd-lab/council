@@ -22,17 +22,23 @@ import {
 import {
   ArrowUpLeft,
   ArrowUpRight,
-  Bot,
   Check,
   ChevronRight,
   CircleDashed,
   CircleX,
-  GitFork,
   HelpCircle,
   Search,
   Square,
   X,
 } from 'lucide-react';
+import {
+  ProviderBrandIcon,
+  SubagentCategoryMascot,
+  SubagentMascotBadge,
+  SwissMetroSplitIcon,
+  TopologyStarIcon,
+  resolveSubagentCategory,
+} from '../icons';
 import { cn } from '../../lib/utils';
 import { Button, Input, Spinner, Tooltip, TooltipPopup, TooltipTrigger } from '../ui';
 import {
@@ -76,50 +82,53 @@ const FILTER_TABS: ReadonlyArray<{ readonly id: SubagentFilterTab; readonly labe
 function SubagentProviderStatusIcon({
   status,
   provider,
+  role,
+  wavePhase,
+  title,
 }: {
   status: SubagentEntry['status'];
   provider?: string | null;
+  role?: string | null;
+  wavePhase?: string | null;
+  title?: string | null;
 }) {
   const brand = getProviderBrandMeta(provider);
+  const category = resolveSubagentCategory(role, wavePhase, title);
   const dot =
     status === 'running' ? (
-      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
+      <span className="absolute -bottom-0.5 -right-0.5 flex size-3 items-center justify-center rounded-full bg-surface ring-1 ring-hairline/70">
         <Spinner size="xs" className="size-2.5 text-signal-active" />
       </span>
     ) : status === 'waiting' ? (
       <span
-        className="absolute -bottom-0.5 -right-0.5 size-2 rounded-full bg-signal-warn ring-2 ring-surface"
+        className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full bg-signal-warn ring-2 ring-surface"
         aria-hidden="true"
       />
     ) : status === 'failed' ? (
-      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
+      <span className="absolute -bottom-0.5 -right-0.5 flex size-3 items-center justify-center rounded-full bg-surface ring-1 ring-error-border/70">
         <CircleX className="size-2.5 text-signal-error" aria-hidden="true" />
       </span>
     ) : status === 'completed' ? (
-      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
-        <Check className="size-2.5 text-signal-done" aria-hidden="true" />
+      <span className="absolute -bottom-0.5 -right-0.5 flex size-3 items-center justify-center rounded-full bg-surface ring-1 ring-done-border/70">
+        <Check className="size-2.5 text-signal-done stroke-[2.5]" aria-hidden="true" />
       </span>
     ) : status === 'cancelled' ? (
-      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
+      <span className="absolute -bottom-0.5 -right-0.5 flex size-3 items-center justify-center rounded-full bg-surface ring-1 ring-hairline">
         <Square className="size-2 text-ink-faint" aria-hidden="true" />
       </span>
     ) : (
-      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
+      <span className="absolute -bottom-0.5 -right-0.5 flex size-3 items-center justify-center rounded-full bg-surface ring-1 ring-hairline">
         <CircleDashed className="size-2.5 text-ink-faint" aria-hidden="true" />
       </span>
     );
 
   return (
-    <span
-      title={`${brand.label} · ${status}`}
-      className={cn(
-        'relative flex size-5 items-center justify-center rounded-md border font-mono text-[10px] font-semibold shrink-0 select-none',
-        brand.badgeClass,
-      )}
-    >
-      <span aria-hidden="true">{brand.code}</span>
-      {dot}
-    </span>
+    <SubagentMascotBadge
+      category={category}
+      size="md"
+      statusIndicator={dot}
+      tooltipTitle={`${wavePhase || category} · ${brand.label} · ${status}`}
+    />
   );
 }
 
@@ -320,6 +329,11 @@ export const SubagentsPanel = memo(function SubagentsPanel({
                 )}
                 aria-hidden="true"
               />
+              <SubagentCategoryMascot
+                wavePhase={item.phase}
+                className="size-3.5 text-ink-muted shrink-0"
+                aria-hidden="true"
+              />
               <span className="text-[11px] font-semibold uppercase tracking-[0.05em] text-ink-secondary truncate">
                 {item.phase}
               </span>
@@ -450,7 +464,7 @@ export const SubagentsPanel = memo(function SubagentsPanel({
                 />
               }
             >
-              <SubagentProviderStatusIcon status={entry.status} provider={entry.provider} />
+              <SubagentProviderStatusIcon status={entry.status} provider={entry.provider} role={entry.role} wavePhase={entry.wavePhase} title={entry.title} />
 
               <div className="min-w-0 flex-1 flex flex-col justify-center gap-0.5">
                 <div className="flex items-center justify-between gap-2 min-w-0">
@@ -463,7 +477,7 @@ export const SubagentsPanel = memo(function SubagentsPanel({
                         title={`${entry.forkCount} child subagent${entry.forkCount === 1 ? '' : 's'}`}
                         className="inline-flex items-center gap-0.5 rounded bg-recessed px-1 py-px font-mono tabular-nums text-[9.5px] text-ink-muted shrink-0"
                       >
-                        <GitFork className="size-2.5" aria-hidden="true" />
+                        <SwissMetroSplitIcon className="size-2.5" aria-hidden="true" />
                         {entry.forkCount}
                       </span>
                     )}
@@ -482,10 +496,16 @@ export const SubagentsPanel = memo(function SubagentsPanel({
                   </span>
                 </div>
 
-                <div className="text-[11px] text-ink-muted truncate font-mono">
-                  <span>{entry.modelLabel}</span>
-                  <span className="mx-1 text-ink-faint">·</span>
-                  <span className="font-sans">{entry.currentActionPreview}</span>
+                <div className="flex items-center gap-1 text-[11px] text-ink-muted truncate font-mono">
+                  <ProviderBrandIcon
+                    provider={entry.provider}
+                    modelId={entry.modelId}
+                    className="size-3 shrink-0 opacity-85"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{entry.modelLabel}</span>
+                  <span className="mx-0.5 text-ink-faint shrink-0">·</span>
+                  <span className="font-sans truncate">{entry.currentActionPreview}</span>
                 </div>
               </div>
             </TooltipTrigger>
@@ -730,7 +750,7 @@ export const SubagentsPanel = memo(function SubagentsPanel({
 
       {entries.length === 0 ? (
         <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2">
-          <Bot className="size-7 text-ink-faint" aria-hidden="true" />
+          <TopologyStarIcon className="size-7 text-ink-faint" aria-hidden="true" />
           <div className="text-[13px] font-medium text-ink">No subagents yet</div>
           <p className="text-[12px] text-ink-muted max-w-xs leading-relaxed">
             Delegated scouts, critics, and synthesis agents will appear here when a research run

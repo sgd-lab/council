@@ -24,11 +24,11 @@ import {
   Pin,
   Quote,
   RotateCw,
-  Sparkles,
   Square,
   Users,
   X,
 } from 'lucide-react';
+import { BrainResearchIcon, ProviderBrandIcon, SwissMetroSplitIcon } from '../icons';
 import type { CompactionSummaryItem } from '../../council/longChatTypes';
 import type { ChatMessage, CouncilSession } from '../../council/types';
 import { sanitizeChatOutput } from '../../council/outputSanitizer';
@@ -282,6 +282,28 @@ export function buildTimelineRenderItems(params: {
   return items;
 }
 
+function formatHandoffModelName(rawModel: string): string {
+  const trimmed = rawModel.trim();
+  if (!trimmed) return 'Model';
+  const colonIdx = trimmed.indexOf(':');
+  const withoutProvider = colonIdx > 0 ? trimmed.slice(colonIdx + 1) : trimmed;
+  const slashIdx = withoutProvider.lastIndexOf('/');
+  const leaf = slashIdx >= 0 ? withoutProvider.slice(slashIdx + 1) : withoutProvider;
+  return leaf
+    .replace(/:free$/i, '')
+    .replace(/-preview$/i, '')
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => {
+      if (/^gpt$/i.test(part)) return 'GPT';
+      if (/^subq$/i.test(part)) return 'SubQ';
+      if (/^o\d/i.test(part)) return part.toLowerCase();
+      if (/^\d+(\.\d+)*[a-z]?$/i.test(part)) return part;
+      return part.charAt(0).toUpperCase() + part.slice(1);
+    })
+    .join(' ');
+}
+
 const ModelSwitchDividerRow = memo(function ModelSwitchDividerRow({
   fromModel,
   toModel,
@@ -291,6 +313,12 @@ const ModelSwitchDividerRow = memo(function ModelSwitchDividerRow({
   toModel: string;
   switchedAt?: string;
 }) {
+  const fromDisplay = formatHandoffModelName(fromModel);
+  const toDisplay = formatHandoffModelName(toModel);
+  const timeLabel = switchedAt
+    ? new Date(switchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : null;
+
   return (
     <div
       data-slot="model-switch-divider"
@@ -299,21 +327,59 @@ const ModelSwitchDividerRow = memo(function ModelSwitchDividerRow({
       data-to-model={toModel}
       role="separator"
       aria-label={`Switched model from ${fromModel} to ${toModel}`}
-      className="py-2 flex items-center gap-3 text-[11px] text-ink-muted max-w-(--chat-content-max-width) mx-auto"
+      className="py-3 flex items-center gap-3 max-w-(--chat-content-max-width) mx-auto"
     >
-      <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
-      <span className="inline-flex items-center gap-1.5 rounded-md border border-accent/30 bg-accent-tint/70 px-2 py-0.5 font-mono text-[10.5px] text-accent">
-        <Sparkles className="size-3 shrink-0" aria-hidden="true" />
-        <span className="text-ink-muted line-through decoration-ink-faint/60">{fromModel}</span>
-        <span aria-hidden="true">→</span>
-        <span className="font-semibold text-accent">{toModel}</span>
-        {switchedAt && (
-          <span className="text-ink-faint pl-1 hidden sm:inline">
-            {new Date(switchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+      <span
+        className="h-px flex-1 bg-gradient-to-r from-transparent via-hairline to-hairline-strong/80"
+        aria-hidden="true"
+      />
+      <div className="inline-flex flex-col gap-1.5 rounded-xl border border-hairline/90 bg-elevated/95 px-3.5 py-2 shadow-[0_1px_3px_rgba(0,0,0,0.04)] max-w-full">
+        <div className="flex items-center justify-between gap-4">
+          <span className="inline-flex items-center gap-1.5 text-[9.5px] font-semibold uppercase tracking-[0.08em] text-ink-faint">
+            <SwissMetroSplitIcon className="size-3 text-accent shrink-0" aria-hidden="true" />
+            <span>Context Handoff</span>
           </span>
-        )}
-      </span>
-      <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
+          {timeLabel && (
+            <span className="font-mono tabular-nums text-[10px] text-ink-faint shrink-0">
+              {timeLabel}
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+          <span
+            title={fromModel}
+            className="inline-flex items-center gap-1.5 rounded-md bg-desk/90 border border-hairline/70 px-2 py-0.5 text-ink-muted whitespace-nowrap"
+          >
+            <ProviderBrandIcon
+              modelId={fromModel}
+              className="size-3.5 shrink-0 opacity-65"
+              aria-hidden="true"
+            />
+            <span className="line-through decoration-ink-faint/60">{fromDisplay}</span>
+          </span>
+          <span
+            aria-hidden="true"
+            className="inline-flex items-center justify-center size-5 rounded-full bg-accent-tint/85 text-accent text-[11px] font-semibold shrink-0"
+          >
+            →
+          </span>
+          <span
+            title={toModel}
+            className="inline-flex items-center gap-1.5 rounded-md bg-accent-tint/70 border border-accent/25 px-2 py-0.5 font-semibold text-ink whitespace-nowrap"
+          >
+            <ProviderBrandIcon
+              modelId={toModel}
+              className="size-3.5 shrink-0"
+              aria-hidden="true"
+            />
+            <span>{toDisplay}</span>
+          </span>
+        </div>
+      </div>
+      <span
+        className="h-px flex-1 bg-gradient-to-l from-transparent via-hairline to-hairline-strong/80"
+        aria-hidden="true"
+      />
     </div>
   );
 });
