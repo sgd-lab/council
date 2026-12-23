@@ -580,12 +580,14 @@ export class CouncilMcpServer {
 
     const enqueueFrame = (frame: DecodedStdioFrame) => {
       lastFraming = options.framing ?? this.defaultFraming ?? frame.mode;
-      chain = chain.then(async () => {
-        const response = await this.handleRawMessage(frame.raw, { clientId });
-        if (!response) return;
-        const framing = options.framing ?? this.defaultFraming ?? frame.mode;
-        output.write(formatStdioMessage(response, framing));
-      });
+      chain = chain
+        .then(async () => {
+          const response = await this.handleRawMessage(frame.raw, { clientId });
+          if (!response) return;
+          const framing = options.framing ?? this.defaultFraming ?? frame.mode;
+          output.write(formatStdioMessage(response, framing));
+        })
+        .catch(() => undefined);
     };
 
     const onData = (chunk: Buffer | string) => {

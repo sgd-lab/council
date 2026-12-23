@@ -272,7 +272,24 @@ function readBlockquote(lines: string[], start: number): { calloutLabel: string 
 }
 
 function readPipeTable(lines: string[], start: number, formatCell: (cell: string) => string): { headerCells: string[]; dataRows: string[][]; nextIndex: number } {
-  const parseRow = (r: string) => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => formatCell(c.trim()));
+  const parseRow = (r: string) => {
+    const trimmed = r.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '');
+    const cells: string[] = [];
+    let buf = '';
+    for (let idx = 0; idx < trimmed.length; idx += 1) {
+      if (trimmed[idx] === '\\' && trimmed[idx + 1] === '|') {
+        buf += '|';
+        idx += 1;
+      } else if (trimmed[idx] === '|') {
+        cells.push(formatCell(buf.trim()));
+        buf = '';
+      } else {
+        buf += trimmed[idx];
+      }
+    }
+    cells.push(formatCell(buf.trim()));
+    return cells;
+  };
   const headerCells = parseRow(lines[start]);
   let i = start + 2;
   const dataRows: string[][] = [];
@@ -689,7 +706,7 @@ export function exportReportToTypst(
       } else if (fenceLang.startsWith('council-')) {
         figureCounter += 1;
         const fig = parseVisualFenceForExport(fenceLines.join('\n'), figureCounter);
-        const svgContent = buildInlineSvgForVisual(fig).replace(/"/g, '\\"');
+        const svgContent = buildInlineSvgForVisual(fig).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
         const tableLines = fig.columns && fig.rows?.length
           ? [
               `  #table(columns: ${fig.columns.length}, inset: 5pt, stroke: 0.5pt + luma(210),`,

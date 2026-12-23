@@ -176,21 +176,22 @@ export function computeEmbeddingCacheKey(embeddingModel: string, text: string): 
     .digest('hex');
 }
 
-function resolvePreferredEmbeddingModelHint(explicitModel?: string): string {
-  if (explicitModel && explicitModel.trim()) return explicitModel.trim();
-  if (isLlmProviderConfigured('openai')) return 'openai:text-embedding-3-small';
-  if (isLlmProviderConfigured('gemini')) return 'gemini:gemini-embedding-001';
-  if (isLlmProviderConfigured('openrouter')) return 'openrouter:openai/text-embedding-3-small';
+function resolveConfiguredEmbeddingModelHints(explicitModel?: string): string[] {
+  if (explicitModel && explicitModel.trim()) return [explicitModel.trim()];
+  const hints: string[] = [];
+  if (isLlmProviderConfigured('openai')) hints.push('openai:text-embedding-3-small');
+  if (isLlmProviderConfigured('gemini')) hints.push('gemini:gemini-embedding-001');
+  if (isLlmProviderConfigured('openrouter')) hints.push('openrouter:openai/text-embedding-3-small');
   if (isLlmProviderConfigured('ollama')) {
-    return `ollama:${process.env.OLLAMA_EMBED_MODEL?.trim() || 'nomic-embed-text'}`;
+    hints.push(`ollama:${process.env.OLLAMA_EMBED_MODEL?.trim() || 'nomic-embed-text'}`);
   }
   if (isLlmProviderConfigured('lmstudio')) {
-    return `lmstudio:${process.env.LOCAL_EMBED_MODEL?.trim() || 'text-embedding-nomic-embed-text-v1.5'}`;
+    hints.push(`lmstudio:${process.env.LOCAL_EMBED_MODEL?.trim() || 'text-embedding-nomic-embed-text-v1.5'}`);
   }
   if (isLlmProviderConfigured('custom')) {
-    return `custom:${process.env.LOCAL_EMBED_MODEL?.trim() || 'text-embedding-nomic-embed-text-v1.5'}`;
+    hints.push(`custom:${process.env.LOCAL_EMBED_MODEL?.trim() || 'text-embedding-nomic-embed-text-v1.5'}`);
   }
-  return 'default:embedding';
+  return hints.length > 0 ? hints : ['default:embedding'];
 }
 
 export async function embedTextsWithCache(
@@ -215,23 +216,37 @@ export async function embedTextsWithCache(
   }
 
   const cache = options?.cache ?? embeddingTwoTierCache;
-  const modelHint = resolvePreferredEmbeddingModelHint(options?.model);
+  const candidateHints = resolveConfiguredEmbeddingModelHints(options?.model);
+  const modelHint = candidateHints[0];
   const vectors: Array<number[] | undefined> = new Array(texts.length).fill(undefined);
   let resolvedModel: string | undefined;
   let cacheHits = 0;
 
   // Deduplicate missing texts by content-addressed key within this batch
+  const hitModels: Array<string | undefined> = new Array(texts.length).fill(undefined);
+  const normalizedTexts: Array<string | undefined> = new Array(texts.length).fill(undefined);
   const missingOrder: Array<{ key: string; normalizedText: string; indices: number[] }> = [];
   const missingByKey = new Map<string, { key: string; normalizedText: string; indices: number[] }>();
 
   for (let i = 0; i < texts.length; i += 1) {
     const normalizedText = normalizeEmbeddingText(texts[i]);
     if (!normalizedText) continue;
+    normalizedTexts[i] = normalizedText;
     const key = computeEmbeddingCacheKey(modelHint, normalizedText);
     if (!options?.bypassCache) {
-      const cached = cache.get(key);
-      if (cached && Array.isArray(cached.vector) && cached.vector.length > 0) {
+      let cached: CachedEmbeddingEntry | undefined;
+      const probeHints = resolvedModel ? [resolvedModel] : candidateHints;
+      for (const hint of probeHints) {
+        const probeKey = hint === modelHint ? key : computeEmbeddingCacheKey(hint, normalizedText);
+        const hit = cache.get(probeKey);
+        if (hit && Array.isArray(hit.vector) && hit.vector.length > 0) {
+          cached = hit;
+          break;
+        }
+      }
+      if (cached) {
         vectors[i] = cached.vector;
+        hitModels[i] = cached.model;
         resolvedModel = resolvedModel ?? cached.model;
         cacheHits += 1;
         continue;
@@ -286,10 +301,57 @@ export async function embedTextsWithCache(
       cachedAt: nowIso,
     };
     if (!options?.bypassCache) {
-      cache.set(bucket.key, entry);
       const actualKey = computeEmbeddingCacheKey(actualModel, bucket.normalizedText);
-      if (actualKey !== bucket.key) {
-        cache.set(actualKey, entry);
+      cache.set(actualKey, entry);
+    }
+  }
+
+  const mismatchedOrder: Array<{ normalizedText: string; indices: number[] }> = [];
+  const mismatchedByText = new Map<string, { normalizedText: string; indices: number[] }>();
+  for (let i = 0; i < texts.length; i += 1) {
+    if (hitModels[i] && hitModels[i] !== actualModel) {
+      const norm = normalizedTexts[i];
+      vectors[i] = undefined;
+      cacheHits = Math.max(0, cacheHits - 1);
+      if (!norm) continue;
+      if (!options?.bypassCache) {
+        const actualHit = cache.get(computeEmbeddingCacheKey(actualModel, norm));
+        if (actualHit && Array.isArray(actualHit.vector) && actualHit.vector.length > 0) {
+          vectors[i] = actualHit.vector;
+          hitModels[i] = actualModel;
+          cacheHits += 1;
+          continue;
+        }
+      }
+      const existing = mismatchedByText.get(norm);
+      if (existing) {
+        existing.indices.push(i);
+      } else {
+        const bucket = { normalizedText: norm, indices: [i] };
+        mismatchedByText.set(norm, bucket);
+        mismatchedOrder.push(bucket);
+      }
+    }
+  }
+
+  if (mismatchedOrder.length > 0) {
+    const recomputed = await embedImpl(mismatchedOrder.map((m) => m.normalizedText));
+    if ((recomputed.model || actualModel) === actualModel) {
+      for (let idx = 0; idx < mismatchedOrder.length; idx += 1) {
+        const bucket = mismatchedOrder[idx];
+        const vec = recomputed.vectors[idx];
+        if (!Array.isArray(vec) || vec.length === 0) continue;
+        for (const targetIndex of bucket.indices) {
+          vectors[targetIndex] = vec;
+        }
+        if (!options?.bypassCache) {
+          cache.set(computeEmbeddingCacheKey(actualModel, bucket.normalizedText), {
+            vector: vec,
+            model: actualModel,
+            dimensions: vec.length,
+            cachedAt: nowIso,
+          });
+        }
       }
     }
   }
@@ -298,7 +360,7 @@ export async function embedTextsWithCache(
     vectors,
     model: resolvedModel,
     cacheHits,
-    cacheMisses: missingOrder.length,
+    cacheMisses: missingOrder.length + mismatchedOrder.length,
   };
 }
 
@@ -1027,18 +1089,32 @@ export async function askLibraryQuestion(params: {
   } = {};
   let modelUsed: string = OCR_MODEL;
 
+  const keyByChunkId = new Map<string, string>();
+  for (const [key, hit] of hitByKey.entries()) {
+    if (!keyByChunkId.has(hit.chunkId)) {
+      keyByChunkId.set(hit.chunkId, key);
+    }
+  }
+
   const buildExtractiveFallback = (reason: string) => {
     modelUsed = 'hybrid-rag-extractive';
     const topCited = hits.slice(0, 4);
-    const lines = topCited.map((h, i) => {
-      const key = `C${i + 1}`;
-      return `- **${h.docTitle} (p.${h.pageNumber} · ${h.sectionHeading}):** ${h.snippet} [${key}]`;
+    const resolvedEntries = topCited.map((h, i) => {
+      const key = keyByChunkId.get(h.chunkId) ?? `C${i + 1}`;
+      if (!hitByKey.has(key)) {
+        hitByKey.set(key, h);
+      }
+      return { hit: h, key };
     });
+    const lines = resolvedEntries.map(
+      ({ hit: h, key }) =>
+        `- **${h.docTitle} (p.${h.pageNumber} · ${h.sectionHeading}):** ${h.snippet} [${key}]`,
+    );
     parsed = {
       answer: `**Direct Evidence Synthesis (Extractive RAG Mode):**\n\n${lines.join('\n\n')}`,
       groundingSummary: `Synthesized directly from ${topCited.length} top-ranked hybrid passages (${reason}).`,
-      usedCitations: topCited.map((h, i) => ({
-        citationKey: `C${i + 1}`,
+      usedCitations: resolvedEntries.map(({ hit: h, key }) => ({
+        citationKey: key,
         quote: h.snippet,
       })),
     };

@@ -833,6 +833,7 @@ async function runGoogleSearchGrounding(
   query: string,
   maxResults: number,
   preferredModel?: string,
+  signal?: AbortSignal,
 ) {
   if (!isProviderConfigured('google_search')) {
     throw new Error('GEMINI_API_KEY is not configured in server Secrets.');
@@ -857,12 +858,16 @@ async function runGoogleSearchGrounding(
   let allDailyExhausted = true;
 
   for (const model of candidates) {
+    if (signal?.aborted) {
+      throw Object.assign(new Error('Google Search grounding aborted.'), { name: 'AbortError' });
+    }
     try {
       const response = await ai.models.generateContent({
         model,
         contents: `Conduct a fast, concrete factual web search for: "${query}". Provide ${maxResults} distinct factual bullet points with concrete figures, years, and source institutions.`,
         config: {
           tools: [{ googleSearch: {} }],
+          ...(signal ? { abortSignal: signal } : {}),
           systemInstruction:
             'You are a high-speed precision research retriever. Return concise, verifiable factual findings grounded strictly in Google Search results with concrete numbers and dates.',
         },
@@ -959,7 +964,7 @@ async function invokeProviderAdapter(
         results = await runFirecrawlSearch(query, maxResults, signal);
         break;
       case 'google_search':
-        results = await runGoogleSearchGrounding(query, maxResults, preferredGroundingModel);
+        results = await runGoogleSearchGrounding(query, maxResults, preferredGroundingModel, signal);
         break;
       case 'openalex':
       case 'arxiv':
@@ -1186,7 +1191,13 @@ export async function executeResearchSearch(params: {
   const requestedProvider: ProviderRoutingMode = params.provider ?? policy.mode;
   const cacheKey = buildSearchCacheKey(requestedProvider, query, maxResults);
 
-  return searchQueryCache.getOrFetch(
+  if (params.signal?.aborted) {
+    const abortErr = new Error('Research search aborted.');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
+
+  const sharedPromise = searchQueryCache.getOrFetch(
     cacheKey,
     async (): Promise<SearchQueryResult> => {
       const pool =
@@ -1221,7 +1232,6 @@ export async function executeResearchSearch(params: {
         const chosen = await researchScheduler.acquireWithWait(remainingCandidates, {
           preferred: failedThisQuery.has(preferred) ? undefined : preferred,
           preferExact: requestedProvider !== 'auto',
-          signal: params.signal,
           onWait: params.onRateWait,
         });
 
@@ -1230,7 +1240,7 @@ export async function executeResearchSearch(params: {
             chosen,
             query,
             maxResults,
-            params.signal,
+            undefined,
             params.preferredGroundingModel,
           );
           const safeResults = results.filter((r) => !r.url || isSafeExternalUrl(r.url));
@@ -1295,7 +1305,7 @@ export async function executeResearchSearch(params: {
 
       if (!isAcademicProvider(requestedProvider)) {
         const fallbackStart = Date.now();
-        const keylessResults = await runKeylessWebFallbackSearch(query, maxResults, params.signal);
+        const keylessResults = await runKeylessWebFallbackSearch(query, maxResults, undefined);
         if (keylessResults.length > 0) {
           return {
             requestedProvider,
@@ -1315,6 +1325,35 @@ export async function executeResearchSearch(params: {
     },
     { bypassCache: params.bypassCache },
   );
+
+  const callerSignal = params.signal;
+  if (!callerSignal) {
+    return sharedPromise;
+  }
+  return new Promise<SearchQueryResult>((resolve, reject) => {
+    if (callerSignal.aborted) {
+      const abortErr = new Error('Research search aborted.');
+      abortErr.name = 'AbortError';
+      reject(abortErr);
+      return;
+    }
+    const onAbort = () => {
+      const abortErr = new Error('Research search aborted.');
+      abortErr.name = 'AbortError';
+      reject(abortErr);
+    };
+    callerSignal.addEventListener('abort', onAbort, { once: true });
+    sharedPromise.then(
+      (val) => {
+        callerSignal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        callerSignal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 export interface ParallelBatchTask {
@@ -1366,7 +1405,8 @@ export async function executeParallelResearchBatch(params: {
       const task = tasks[idx];
       try {
         const taskProvider: ProviderRoutingMode =
-          task.preferredProvider && isAcademicProvider(task.preferredProvider)
+          task.preferredProvider &&
+          (isAcademicProvider(task.preferredProvider) || policy.mode === 'auto')
             ? task.preferredProvider
             : policy.mode === 'auto'
               ? 'auto'
@@ -1900,4 +1940,3 @@ export {
   type IterativeDiscoveryOptions,
   type IterativeDiscoveryResult,
 };
-

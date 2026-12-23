@@ -1295,7 +1295,7 @@ export function updateSessionModelSettings(
   return session;
 }
 
-export function updateReportMarkdown(session: CouncilSession, markdown: string, title?: string): CouncilSession {
+export function updateReportMarkdown(session: CouncilSession, markdown: string, title?: string, options?: { skipRevisionSnapshot?: boolean }): CouncilSession {
   const sanitizedMarkdown = sanitizeReportMarkdown(markdown);
   const firstH1 = sanitizedMarkdown.match(/^#\s+(.+)$/m)?.[1]?.trim();
   const nextTitle = (title?.trim() || firstH1 || session.report.title || session.title).slice(0, 140);
@@ -1309,15 +1309,17 @@ export function updateReportMarkdown(session: CouncilSession, markdown: string, 
   };
   session.title = nextTitle;
   session.updatedAt = session.report.updatedAt;
-  try {
-    saveReportRevisionSnapshot({
-      councilId: session.id,
-      revision: session.report.revision,
-      markdown: sanitizedMarkdown,
-      label: `Manual Edit (rev ${session.report.revision})`,
-      author: 'user',
-    });
-  } catch {}
+  if (!options?.skipRevisionSnapshot) {
+    try {
+      saveReportRevisionSnapshot({
+        councilId: session.id,
+        revision: session.report.revision,
+        markdown: sanitizedMarkdown,
+        label: `Manual Edit (rev ${session.report.revision})`,
+        author: 'user',
+      });
+    } catch {}
+  }
   rebuildNarratorView(session);
   broadcastSession(session);
   return session;
@@ -1382,15 +1384,16 @@ function launchPipelineAsync(
           if (!isActiveRun(session.id, runId)) return;
           sanitizeSessionOutputs(session);
           const msg = session.chat.find((m) => m.id === assistantMsgId) as ChatMessageWithRoutingMeta | undefined;
-          if (msg && !msg.routingMeta) {
+          if (msg && (!msg.routingMeta || (!msg.routingMeta.updatedReport && msg.routingMeta.partsCompleted === 0))) {
             const subAgentsUsed = Math.max(
               pipelineOptions?.subAgentCount ?? 0,
               session.members.filter((m) => m.state !== 'killed' && !isSystemObserver(m.name) && m.role !== 'coordinator').length,
             );
             const partsCompleted = Math.max(1, msg.researchStats?.chaptersDrafted ?? session.sections.length ?? 1);
+            const isStoppedOrError = msg.stage === 'error' || msg.stage === 'stopped' || controller.signal.aborted;
             attachRoutingMeta(msg, {
               intent: pipelineOptions?.targetedResearchMode ? 'targeted_research_append' : 'full_deep_research',
-              updatedReport: msg.stage === 'error' ? false : Boolean(msg.reportUpdated || session.report.markdown.trim().length > 0),
+              updatedReport: isStoppedOrError ? Boolean(msg.reportUpdated) : Boolean(msg.reportUpdated || session.report.markdown.trim().length > 0),
               subAgentsUsed,
               partsCompleted: msg.stage === 'done' ? partsCompleted : 0,
             });

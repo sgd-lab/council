@@ -757,9 +757,9 @@ export default function App() {
   );
   const handleAskInCouncilChat = useCallback(
     (prompt: string) => {
-      void actions.handleSendChatPrompt(prompt);
+      void actions.handleSendChatPrompt(prompt, { chatMode: selectedChatMode });
     },
-    [actions],
+    [actions, selectedChatMode],
   );
 
   const handleAskChatWithExcerpt = useCallback(
@@ -804,9 +804,9 @@ export default function App() {
           'Surface counter-evidence, methodological limitations, alternative interpretations, or blind spots that challenge this passage.',
       };
       const prompt = `Regarding this passage from the report${sectionLabel}:\n\n> "${cleanExcerpt}"\n\n${instructionByMode[payload.mode]}`;
-      void actions.handleSendChatPrompt(prompt);
+      void actions.handleSendChatPrompt(prompt, { chatMode: selectedChatMode });
     },
-    [readingMode, layoutSize, handleLayoutSizeChange, showToast, actions],
+    [readingMode, layoutSize, handleLayoutSizeChange, showToast, actions, selectedChatMode],
   );
 
   const handleRouteChatActionToManuscript = useCallback(

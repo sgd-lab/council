@@ -134,8 +134,8 @@ export function polishAndVerifyReportMarkdown(
   });
 
   out = out.replace(/\\\[([\s\S]+?)\\\]/g, (_m, inner: string) => `\n\n$$\n${inner.trim()}\n$$\n\n`);
-  out = out.replace(/([^\n])\s*\$\$([^\n$]+?)\$\$/g, '$1\n\n$$$2$$\n\n');
-  out = out.replace(/\$\$([^\n$]+?)\$\$\s*([^\n])/g, '$$$1$$\n\n$2');
+  out = out.replace(/([^\n])\s*\$\$([^\n$]+?)\$\$/g, (_m, before: string, expr: string) => `${before}\n\n$$${expr}$$\n\n`);
+  out = out.replace(/\$\$([^\n$]+?)\$\$\s*([^\n])/g, (_m, expr: string, after: string) => `$$${expr}$$\n\n${after}`);
 
   if (evidenceCount > 0) {
     out = out.replace(/\[(\s*ev-\d+(?:\s*[,;]\s*ev-\d+)*\s*)\]/gi, (_full, inner: string) => {
@@ -189,8 +189,9 @@ export function splitMarkdownIntoSections(
   for (const part of parts) {
     const trimmed = part.trim();
     if (!trimmed.startsWith('## ')) continue;
-    const headingLine = trimmed.split('\n')[0].replace(/^##\s+/, '').trim();
-    if (/reference ledger|references|sources/i.test(headingLine)) continue;
+    const firstLine = trimmed.split('\n')[0].trim();
+    if (TRAILING_REFERENCE_HEADING_RE.test(firstLine)) continue;
+    const headingLine = firstLine.replace(/^##\s+/, '').trim();
     const slug = validateSafeSlug(headingLine) ?? `section-${order}`;
     const evidenceIds = extractCitedEvidenceIds(trimmed);
     sections.push({
@@ -256,8 +257,8 @@ export function splitReportIntoAuditChunks(reportMarkdown: string): ReportAuditC
     .filter(Boolean);
 
   const nonRefParts = rawParts.filter((part) => {
-    const firstLine = part.split('\n')[0] ?? '';
-    return !/^##\s+(?:grounded\s+)?(?:reference\s+ledger|references|sources)\b/i.test(firstLine);
+    const firstLine = (part.split('\n')[0] ?? '').trim();
+    return !TRAILING_REFERENCE_HEADING_RE.test(firstLine);
   });
   const candidateParts = nonRefParts.length > 0 ? nonRefParts : rawParts;
 

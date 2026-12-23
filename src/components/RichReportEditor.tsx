@@ -271,6 +271,16 @@ export const RichReportEditor = memo(function RichReportEditor({
   const citePopoverRef = useRef<HTMLDivElement>(null);
   const citeFilterInputRef = useRef<HTMLInputElement>(null);
   const slashRangeRef = useRef({ from: 0, to: 0 });
+  const copilotSeqRef = useRef(0);
+  useEffect(() => {
+    copilotSeqRef.current += 1;
+    setCopilotBusyAction(null);
+    setCopilotDiff(null);
+    setCopilotError(null);
+    return () => {
+      copilotSeqRef.current += 1;
+    };
+  }, [sessionId]);
   slashRangeRef.current = { from: slashMenu.rangeFrom, to: slashMenu.rangeTo };
   onChangeRef.current = onChangeMarkdown;
   onSaveRef.current = onSaveShortcut;
@@ -445,9 +455,16 @@ export const RichReportEditor = memo(function RichReportEditor({
   }, [evidenceIndex, citePickerQuery]);
 
   useEffect(() => {
-    if (!slashMenu.open || slashMenu.mode !== 'cite') return;
+    if (!slashMenu.open || slashMenu.mode !== 'cite') {
+      setSearchingLibrary(false);
+      return;
+    }
     const q = citeSearch.trim();
-    if (q.length < 2) { setLibraryHits([]); return; }
+    if (q.length < 2) {
+      setLibraryHits([]);
+      setSearchingLibrary(false);
+      return;
+    }
     let cancelled = false;
     setSearchingLibrary(true);
     const timer = window.setTimeout(() => {
@@ -456,7 +473,7 @@ export const RichReportEditor = memo(function RichReportEditor({
         .catch(() => { if (!cancelled) setLibraryHits([]); })
         .finally(() => { if (!cancelled) setSearchingLibrary(false); });
     }, 180);
-    return () => { cancelled = true; window.clearTimeout(timer); };
+    return () => { cancelled = true; window.clearTimeout(timer); setSearchingLibrary(false); };
   }, [slashMenu.open, slashMenu.mode, citeSearch, scopedDocIds, sessionId]);
 
   const filteredSlashCommands = useMemo(() => {
@@ -543,6 +560,7 @@ export const RichReportEditor = memo(function RichReportEditor({
     if (!editor || copilotBusyAction || !bubbleState.selectedText) return;
     const { from, to, selectedText } = bubbleState;
     const surroundingContext = editor.state.doc.textBetween(Math.max(0, from - 360), Math.min(editor.state.doc.content.size, to + 360), '\n').trim();
+    const seq = ++copilotSeqRef.current;
     setCopilotBusyAction(action);
     setCopilotError(null);
     setBubbleState((prev) => ({ ...prev, visible: false }));
@@ -553,6 +571,7 @@ export const RichReportEditor = memo(function RichReportEditor({
         surroundingContext,
         scopedDocIds: scopedDocIds?.length ? scopedDocIds : undefined,
       });
+      if (seq !== copilotSeqRef.current) return;
       const r = res.result;
       const actionLabel = COPILOT_ACTIONS.find((a) => a.id === action)?.label ?? 'Writing Copilot';
       setCopilotDiff({
@@ -570,16 +589,29 @@ export const RichReportEditor = memo(function RichReportEditor({
         },
       });
     } catch (err) {
+      if (seq !== copilotSeqRef.current) return;
       setCopilotError(err instanceof Error ? err.message : 'Writing copilot request failed.');
     } finally {
-      setCopilotBusyAction(null);
+      if (seq === copilotSeqRef.current) {
+        setCopilotBusyAction(null);
+      }
     }
   };
 
   const handleAcceptCopilotDiff = (proposal: InlineDiffProposal) => {
     if (!editor || !copilotDiff) return;
-    const html = markdownToTiptapHtml(proposal.proposedText).replace(/^<p>([\s\S]*)<\/p>$/i, '$1');
-    editor.chain().focus().setTextSelection({ from: copilotDiff.from, to: copilotDiff.to }).insertContent(html).run();
+    const docSize = editor.state.doc.content.size;
+    const from = Math.max(0, Math.min(copilotDiff.from, docSize));
+    const to = Math.max(from, Math.min(copilotDiff.to, docSize));
+    const currentSlice = editor.state.doc.textBetween(from, to, '\n').trim();
+    const expectedOriginal = (proposal.originalText ?? '').trim();
+    if (expectedOriginal && currentSlice !== expectedOriginal) {
+      setCopilotError('The selected passage changed before accepting. Re-select the text and run Copilot again.');
+      setCopilotDiff(null);
+      return;
+    }
+    const html = markdownToTiptapHtml(proposal.proposedText).replace(/^<p>((?:(?!<\/p>)[\s\S])*)<\/p>$/i, '$1');
+    editor.chain().focus().setTextSelection({ from, to }).insertContent(html).run();
     setCopilotDiff(null);
   };
 

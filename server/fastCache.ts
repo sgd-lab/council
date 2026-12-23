@@ -35,6 +35,7 @@ export class FastCoalescingCache<T> {
   private misses = 0;
   private coalesced = 0;
   private evictions = 0;
+  private generation = 0;
 
   constructor(options: FastCacheOptions = {}) {
     this.maxEntries = Math.max(1, Math.floor(options.maxEntries ?? 256));
@@ -103,9 +104,10 @@ export class FastCoalescingCache<T> {
     }
 
     this.misses += 1;
+    const gen = this.generation;
     const promise = (async () => {
       const value = await fetcher();
-      if (options.shouldCache ? options.shouldCache(value) : true) {
+      if (gen === this.generation && (options.shouldCache ? options.shouldCache(value) : true)) {
         this.set(key, value, options.ttlMs);
       }
       return value;
@@ -125,6 +127,7 @@ export class FastCoalescingCache<T> {
   }
 
   clear(): void {
+    this.generation += 1;
     this.store.clear();
     this.inFlight.clear();
   }

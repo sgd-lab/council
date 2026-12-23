@@ -652,7 +652,7 @@ export function verifyCouncilPack(bundle: CouncilPackBundle): CouncilPackVerific
     }
 
     for (const filePath of Object.keys(files)) {
-      if (filePath !== 'manifest.sha256.json' && !manifestEntries[filePath]) {
+      if (filePath !== 'manifest.sha256.json' && !Object.hasOwn(manifestEntries, filePath)) {
         errors.push(`Unmanifested file present in bundle: ${filePath}`);
         integrityValid = false;
       }

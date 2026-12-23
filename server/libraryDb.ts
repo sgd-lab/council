@@ -967,6 +967,11 @@ function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
+export function runLibraryDbTransaction<T>(fn: (db: DatabaseSync) => T): T {
+  const db = getLibraryDb();
+  return runInTransaction(db, () => fn(db));
+}
+
 function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -2271,7 +2276,9 @@ export function unlinkOrDeleteCouncilDocument(councilId: string, docId: string):
     .prepare('SELECT 1 FROM council_documents WHERE council_id = ? AND doc_id = ?')
     .get(councilId, docId);
   if (!link) return false;
-  db.prepare('DELETE FROM council_documents WHERE council_id = ? AND doc_id = ?').run(councilId, docId);
+  runInTransaction(db, () => {
+    db.prepare('DELETE FROM council_documents WHERE council_id = ? AND doc_id = ?').run(councilId, docId);
+  });
   return true;
 }
 
@@ -2321,9 +2328,11 @@ export function createLibraryCollection(params: {
       ? params.parentId
       : null;
 
-  db.prepare(
-    `INSERT INTO collections (id, name, color, parent_id, created_at) VALUES (?, ?, ?, ?, ?)`,
-  ).run(id, name.slice(0, 80), params.color?.trim() || null, parentId, now);
+  runInTransaction(db, () => {
+    db.prepare(
+      `INSERT INTO collections (id, name, color, parent_id, created_at) VALUES (?, ?, ?, ?, ?)`,
+    ).run(id, name.slice(0, 80), params.color?.trim() || null, parentId, now);
+  });
 
   return {
     id,
@@ -2373,15 +2382,43 @@ export function updateLibraryCollection(
 
   const nextName = patch.name !== undefined && patch.name.trim() ? patch.name.trim().slice(0, 80) : existing.name;
   const nextColor = patch.color !== undefined ? patch.color : existing.color;
-  const nextParentId =
-    patch.parentId !== undefined && patch.parentId !== id ? patch.parentId : existing.parent_id;
+  let nextParentId = existing.parent_id;
+  if (patch.parentId !== undefined) {
+    if (patch.parentId === null || patch.parentId === '') {
+      nextParentId = null;
+    } else if (patch.parentId !== id) {
+      const parentExists = db.prepare('SELECT id FROM collections WHERE id = ?').get(patch.parentId);
+      if (parentExists) {
+        // Walk ancestors of candidate parent to prevent cycles.
+        let cursor: string | null = patch.parentId;
+        let createsCycle = false;
+        const seen = new Set<string>([id]);
+        while (cursor) {
+          if (seen.has(cursor)) {
+            createsCycle = true;
+            break;
+          }
+          seen.add(cursor);
+          const row = db
+            .prepare('SELECT parent_id FROM collections WHERE id = ?')
+            .get(cursor) as { parent_id: string | null } | undefined;
+          cursor = row?.parent_id ?? null;
+        }
+        if (!createsCycle) {
+          nextParentId = patch.parentId;
+        }
+      }
+    }
+  }
 
-  db.prepare('UPDATE collections SET name = ?, color = ?, parent_id = ? WHERE id = ?').run(
-    nextName,
-    nextColor,
-    nextParentId,
-    id,
-  );
+  runInTransaction(db, () => {
+    db.prepare('UPDATE collections SET name = ?, color = ?, parent_id = ? WHERE id = ?').run(
+      nextName,
+      nextColor,
+      nextParentId,
+      id,
+    );
+  });
 
   const cnt = db
     .prepare('SELECT COUNT(*) AS cnt FROM document_collections WHERE collection_id = ?')
@@ -2399,7 +2436,7 @@ export function updateLibraryCollection(
 
 export function deleteLibraryCollection(id: string): boolean {
   const db = getLibraryDb();
-  const res = db.prepare('DELETE FROM collections WHERE id = ?').run(id);
+  const res = runInTransaction(db, () => db.prepare('DELETE FROM collections WHERE id = ?').run(id));
   return Number(res.changes) > 0;
 }
 
@@ -2949,23 +2986,25 @@ export function createDocumentAnnotation(
   const id = `ann-${crypto.randomBytes(5).toString('hex')}`;
   const now = new Date().toISOString();
 
-  db.prepare(
-    `INSERT INTO annotations (
-      id, doc_id, page, rects_json, quote, note, color, tags_json, linked_claim_ids_json, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    id,
-    docId,
-    page,
-    JSON.stringify(rects),
-    quote,
-    note,
-    color,
-    JSON.stringify(tags),
-    JSON.stringify(linkedClaimIds),
-    now,
-    now,
-  );
+  runInTransaction(db, () => {
+    db.prepare(
+      `INSERT INTO annotations (
+        id, doc_id, page, rects_json, quote, note, color, tags_json, linked_claim_ids_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      docId,
+      page,
+      JSON.stringify(rects),
+      quote,
+      note,
+      color,
+      JSON.stringify(tags),
+      JSON.stringify(linkedClaimIds),
+      now,
+      now,
+    );
+  });
 
   return {
     id,
@@ -3012,22 +3051,24 @@ export function updateDocumentAnnotation(
     patch.linkedClaimIds !== undefined ? normalizeStringList(patch.linkedClaimIds) : current.linkedClaimIds;
   const updatedAt = new Date().toISOString();
 
-  db.prepare(
-    `UPDATE annotations
-     SET page = ?, rects_json = ?, quote = ?, note = ?, color = ?, tags_json = ?, linked_claim_ids_json = ?, updated_at = ?
-     WHERE id = ? AND doc_id = ?`,
-  ).run(
-    nextPage,
-    JSON.stringify(nextRects),
-    nextQuote,
-    nextNote,
-    nextColor,
-    JSON.stringify(nextTags),
-    JSON.stringify(nextLinkedClaimIds),
-    updatedAt,
-    annotationId,
-    docId,
-  );
+  runInTransaction(db, () => {
+    db.prepare(
+      `UPDATE annotations
+       SET page = ?, rects_json = ?, quote = ?, note = ?, color = ?, tags_json = ?, linked_claim_ids_json = ?, updated_at = ?
+       WHERE id = ? AND doc_id = ?`,
+    ).run(
+      nextPage,
+      JSON.stringify(nextRects),
+      nextQuote,
+      nextNote,
+      nextColor,
+      JSON.stringify(nextTags),
+      JSON.stringify(nextLinkedClaimIds),
+      updatedAt,
+      annotationId,
+      docId,
+    );
+  });
 
   return {
     id: annotationId,
@@ -3046,9 +3087,9 @@ export function updateDocumentAnnotation(
 
 export function deleteDocumentAnnotation(docId: string, annotationId: string): boolean {
   const db = getLibraryDb();
-  const res = db
-    .prepare('DELETE FROM annotations WHERE id = ? AND doc_id = ?')
-    .run(annotationId, docId);
+  const res = runInTransaction(db, () =>
+    db.prepare('DELETE FROM annotations WHERE id = ? AND doc_id = ?').run(annotationId, docId),
+  );
   return Number(res.changes) > 0;
 }
 
@@ -3288,9 +3329,11 @@ export function migrateLegacyCouncilVaultIfNeeded(councilId: string): void {
     importLegacyVaultRecords(councilId, legacy);
   }
 
-  db.prepare(
-    'INSERT OR IGNORE INTO migrated_legacy_vaults (council_id, migrated_at) VALUES (?, ?)',
-  ).run(councilId, new Date().toISOString());
+  runInTransaction(db, () => {
+    db.prepare(
+      'INSERT OR IGNORE INTO migrated_legacy_vaults (council_id, migrated_at) VALUES (?, ?)',
+    ).run(councilId, new Date().toISOString());
+  });
 }
 
 export function migrateAllLegacyVaultsOnStartup(): void {

@@ -508,12 +508,17 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
 
     this.insertL1(entry);
 
-    if (this.persistToDisk) {
+    if (this.persistToDisk && entry.bytes <= this.maxBytes) {
       this.ensureDiskLoaded();
       if (this.l2.has(key)) this.l2.delete(key);
       this.l2.set(key, entry);
       this.trimL2ToLimit();
       this.scheduleDiskFlush();
+    } else if (this.persistToDisk) {
+      this.ensureDiskLoaded();
+      if (this.l2.delete(key)) {
+        this.scheduleDiskFlush();
+      }
     }
 
     return entry;
@@ -613,7 +618,12 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
     }
 
     Promise.resolve()
-      .then(() => fetcher(upstreamController.signal))
+      .then(() => {
+        if (upstreamController.signal.aborted) {
+          throw createCacheAbortError(upstreamController.signal.reason);
+        }
+        return fetcher(upstreamController.signal);
+      })
       .then(
         (value) => {
           const isNegative = options.isNegativeValue ? options.isNegativeValue(value) : false;

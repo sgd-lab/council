@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import express from 'express';
 import { z } from 'zod';
 import {
@@ -187,24 +188,26 @@ export function createClipperRouter(deps: ClipperRouterDeps = {}): express.Route
 
   router.post(
     '/api/clipper/ingest',
+    (req, res, next) => {
+      const expectedToken = resolveExpectedToken();
+      if (expectedToken) {
+        const clipperToken =
+          typeof req.headers['x-council-token'] === 'string'
+            ? req.headers['x-council-token'].trim()
+            : '';
+        const authHeader = req.headers.authorization ?? '';
+        const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+        const supplied = clipperToken || bearerMatch?.[1]?.trim() || '';
+        if (!supplied || !timingSafeTokenEquals(supplied, expectedToken)) {
+          res.status(401).json({ error: 'Unauthorized: valid X-Council-Token header required.' });
+          return;
+        }
+      }
+      next();
+    },
     express.json({ limit: '40mb' }),
     async (req, res) => {
       try {
-        const expectedToken = resolveExpectedToken();
-        if (expectedToken) {
-          const clipperToken =
-            typeof req.headers['x-council-token'] === 'string'
-              ? req.headers['x-council-token'].trim()
-              : '';
-          const authHeader = req.headers.authorization ?? '';
-          const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
-          const supplied = clipperToken || bearerMatch?.[1]?.trim() || '';
-          if (!supplied || !timingSafeTokenEquals(supplied, expectedToken)) {
-            res.status(401).json({ error: 'Unauthorized: valid X-Council-Token header required.' });
-            return;
-          }
-        }
-
         const parsedBody = ClipperIngestPayloadSchema.safeParse(req.body);
         if (!parsedBody.success) {
           res.status(400).json({
@@ -283,47 +286,59 @@ export function createClipperRouter(deps: ClipperRouterDeps = {}): express.Route
 
         const docId = `doc-${crypto.randomBytes(5).toString('hex')}`;
         const stored = storeRawFile(buffer, filename);
-        const parsedDoc = await parseDocument(buffer, {
-          filename,
-          mimeType,
-          docId,
-        });
+        let saved: ReturnType<typeof upsertDocument>;
+        try {
+          const parsedDoc = await parseDocument(buffer, {
+            filename,
+            mimeType,
+            docId,
+          });
 
-        const mergedTags = Array.from(
-          new Set([...(parsedDoc.tags ?? []), ...(payload.tags ?? []), 'web-clipper']),
-        );
-        const mergedAuthors =
-          payload.authors.length > 0 ? payload.authors : parsedDoc.authors;
+          const mergedTags = Array.from(
+            new Set([...(parsedDoc.tags ?? []), ...(payload.tags ?? []), 'web-clipper']),
+          );
+          const mergedAuthors =
+            payload.authors.length > 0 ? payload.authors : parsedDoc.authors;
 
-        const saved = upsertDocument({
-          id: docId,
-          sha256: stored.sha256,
-          filename,
-          filePath: stored.relativePath,
-          title: payload.title || parsedDoc.title,
-          authors: mergedAuthors,
-          year: payload.year ?? parsedDoc.year ?? null,
-          venue: payload.venue ?? parsedDoc.venue ?? null,
-          doi: payload.doi ?? parsedDoc.doi ?? null,
-          arxivId: payload.arxivId ?? parsedDoc.arxivId ?? null,
-          pmid: payload.pmid ?? parsedDoc.pmid ?? null,
-          sourceUrl: payload.url,
-          kind: parsedDoc.kind,
-          mimeType: parsedDoc.mimeType,
-          sizeBytes: buffer.length,
-          executiveSummary: parsedDoc.executiveSummary,
-          keyPoints: parsedDoc.keyPoints,
-          entities: parsedDoc.entities,
-          tags: mergedTags,
-          ocrEngine: parsedDoc.ocrEngine,
-          status: 'ready',
-          pages: parsedDoc.pages,
-          chunks: parsedDoc.chunks,
-          tables: parsedDoc.tables,
-          metrics: parsedDoc.metrics,
-          collectionIds: payload.collectionId ? [payload.collectionId] : undefined,
-          councilId: payload.councilId ?? null,
-        });
+          saved = upsertDocument({
+            id: docId,
+            sha256: stored.sha256,
+            filename,
+            filePath: stored.relativePath,
+            title: payload.title || parsedDoc.title,
+            authors: mergedAuthors,
+            year: payload.year ?? parsedDoc.year ?? null,
+            venue: payload.venue ?? parsedDoc.venue ?? null,
+            doi: payload.doi ?? parsedDoc.doi ?? null,
+            arxivId: payload.arxivId ?? parsedDoc.arxivId ?? null,
+            pmid: payload.pmid ?? parsedDoc.pmid ?? null,
+            sourceUrl: payload.url,
+            kind: parsedDoc.kind,
+            mimeType: parsedDoc.mimeType,
+            sizeBytes: buffer.length,
+            executiveSummary: parsedDoc.executiveSummary,
+            keyPoints: parsedDoc.keyPoints,
+            entities: parsedDoc.entities,
+            tags: mergedTags,
+            ocrEngine: parsedDoc.ocrEngine,
+            status: 'ready',
+            pages: parsedDoc.pages,
+            chunks: parsedDoc.chunks,
+            tables: parsedDoc.tables,
+            metrics: parsedDoc.metrics,
+            collectionIds: payload.collectionId ? [payload.collectionId] : undefined,
+            councilId: payload.councilId ?? null,
+          });
+        } catch (ingestErr) {
+          if (stored.filePath && !findBySha256(stored.sha256)) {
+            try {
+              fs.unlinkSync(stored.filePath);
+            } catch {
+              // ignore cleanup errors
+            }
+          }
+          throw ingestErr;
+        }
 
         let annotationId: string | null = null;
         if (payload.highlight) {

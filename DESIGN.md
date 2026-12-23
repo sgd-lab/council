@@ -1,7 +1,7 @@
 ---
-version: "DESIGN.md Pro — Council Edition 2.0"
+version: "DESIGN.md Pro — Council Edition 2.1"
 name: "Council — Tactile Research Instrument"
-description: "A kinetic, editorial-grade research studio where warm archival paper (or obsidian telemetry in dark mode), deep slate-navy ink, tactile spring physics, and the architectural Quorum Seal turn multi-agent research into an unmistakable, joyful instrument — zero early-2026 neon slop, zero late-2026 sterile wireframe slop."
+description: "A kinetic, editorial-grade research studio where warm archival paper (or obsidian telemetry in dark mode), deep slate-navy ink, tactile spring physics, the Archival Vernier TOC, and the architectural Quorum Seal turn multi-agent research into an unmistakable, joyful instrument — zero early-2026 neon slop, zero late-2026 sterile wireframe slop."
 
 colors:
   light:
@@ -128,27 +128,29 @@ It explicitly rejects **both** waves of 2026 AI UI slop:
 - **Light (`Alabaster Paper`)** pairs warm linen desk (`#F4F2EC`) with crisp paper sheets (`#FCFBF8`) and deep slate-navy ink (`#12171D`).
 - **Sepia (`Archival Folio`)** shifts to warm bookstock (`#EFE9DC` / `#F8F4EA`) with burnt-umber ink (`#1E1915`) and terracotta accents (`#9A3412`).
 - **Dark (`Obsidian Telemetry`)** uses calibrated obsidian (`#0C0E12`) and layered graphite panels (`#131720` / `#1B212E`) with warm bone ink (`#EDEAE2`) — never blue-black neon slop.
+- **Print (`@media print`)** resets ancestor viewport clips and forces calibrated light-paper CSS variables so exported PDFs are crisp regardless of active screen theme.
 
 ### Accent Restraint
 - **Primary Action**: Solid ink (`--c-btn-ink-bg`) with crisp top-edge inner highlight (`inset 0 1px 0 rgba(255,255,255,0.14)`).
-- **Accent (`Deep Petrol / Sky` & `Signal Terracotta`)**: Reserved strictly for active focus rings, citation links `[04]`, active agent pulses, and committed selection indicators. Never flood full backgrounds with saturated color.
+- **Accent (`Deep Petrol / Sky` & `Signal Terracotta`)**: Reserved strictly for active focus rings, citation links `[04]`, Vernier active ticks, active agent pulses, and committed selection indicators. Never flood full backgrounds with saturated color.
 
 ## Typography
 
 - **Editorial Voice (`Fraunces`)**: Report titles, view headers, manuscript prose, and reviewer thesis quotes. Uses `font-optical-sizing: auto` and `font-variation-settings: "SOFT" 25, "WONK" 0`.
 - **Instrument Chrome (`Plus Jakarta Sans`)**: Navigation, buttons, labels, metadata, and dense tables.
-- **Telemetry Voice (`JetBrains Mono`)**: Board `#seq` numbers, `@piece` handles, `#channel` slugs, citation ordinals `[04]`, latency `ms`, rate pools, and keyboard hints (`⌘K`, `1`–`7`). Always enforce `tabular-nums`.
+- **Telemetry Voice (`JetBrains Mono`)**: Board `#seq` numbers, `@piece` handles, `#channel` slugs, citation ordinals `[04]`, TOC section counts, latency `ms`, rate pools, and keyboard hints (`⌘K`, `1`–`7`). Always enforce `tabular-nums`.
 
 ## Motion, Choreography & Interactive Craft
 
 Every user action must have an immediate, physically grounded response using `motion/react` (strictly honoring `prefers-reduced-motion`):
 
 1. **Shared-Element Tab Glide**: Switching views animates a single solid pill/underline using `layoutId` (`spring-snappy`).
-2. **Living Chess Pieces**: Active pieces display a concentric radar ring and live mono ticker; hovering reveals a quick-action micro-bar (`Inspect`, `Wake`).
-3. **Interactive Citation Popovers**: Hovering or focusing `[04]` opens a spring-animated floating Evidence Preview Card instead of forcing a blind jump.
-4. **Board `#seq` Flash & Magnetic Mentions**: Clicking `#seq` glides to the message and plays a 900ms warm amber ink-sweep highlight without remounting the DOM node. Typing `@` opens a keyboard-navigable piece mention popover.
-5. **Command Palette (`⌘K`)**: Instant fuzzy jump to any view, chess piece, channel, theme, or action with visible `<kbd>` shortcut keycaps.
-6. **Animated Telemetry Counters**: Live numbers roll smoothly with spring physics (`tabular-nums`).
+2. **Archival Vernier Table of Contents**: Nested H1–H4 outline with a Vernier active tick, reading progress gauge, topic filter, word/citation pills, `IntersectionObserver` scroll-spy, and `.ink-sweep-highlight` section jumps.
+3. **Living Chess Pieces**: Active pieces display a concentric radar ring and live mono ticker; hovering reveals a quick-action micro-bar (`Inspect`, `Wake`).
+4. **Interactive Citation Popovers**: Hovering or focusing `[04]` opens a spring-animated floating Evidence Preview Card instead of forcing a blind jump.
+5. **Board `#seq` Flash & Magnetic Mentions**: Clicking `#seq` glides to the message and plays a 900ms warm amber ink-sweep highlight without remounting the DOM node. Typing `@` opens a keyboard-navigable piece mention popover.
+6. **Command Palette (`⌘K`)**: Instant fuzzy jump to any view, chess piece, channel, theme, or action with visible `<kbd>` shortcut keycaps.
+7. **Animated Telemetry Counters**: Live numbers roll smoothly with spring physics (`tabular-nums`).
 
 ## Do's and Don'ts
 

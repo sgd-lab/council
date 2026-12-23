@@ -845,11 +845,15 @@ export const ChatHeaderBar = memo(function ChatHeaderBar({
                                     : onDeleteSession
                                       ? onDeleteSession(session.id)
                                       : Promise.resolve();
-                                  void prom.finally(() => {
-                                    setSessionActionBusy(false);
-                                    setConfirmDeleteCurrent(false);
-                                    setMoreMenuOpen(false);
-                                  });
+                                  void prom
+                                    .catch((err) => {
+                                      console.error('Failed to delete session:', err);
+                                    })
+                                    .finally(() => {
+                                      setSessionActionBusy(false);
+                                      setConfirmDeleteCurrent(false);
+                                      setMoreMenuOpen(false);
+                                    });
                                 }}
                                 className="px-2 py-0.5 rounded bg-signal-error text-white text-[11px] font-medium"
                               >

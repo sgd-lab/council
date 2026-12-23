@@ -27,6 +27,7 @@ import {
   type CachedPromptPrefix,
   type PromptPrefixCache,
 } from './engine/promptPrefixCache';
+import { parseJsonObjectSafely } from './engine/modelGateway';
 import {
   runStormStateMachine,
   type StormCatalogModelHint,
@@ -609,10 +610,24 @@ export async function extractEvidenceMatrixWithLLM(params: {
           })
         : {};
 
+    const abortedFallback = Boolean(params.signal?.aborted && colsToExtract.length > 0);
     const mergedCells: Record<string, ExtractionMatrixCell> = {};
     for (const col of columns) {
       const prev = existingRow?.cells[col.id];
-      mergedCells[col.id] = prev?.humanVerified ? prev : extractedCells[col.id] ?? notReportedCell();
+      if (prev?.humanVerified) {
+        mergedCells[col.id] = prev;
+      } else if (extractedCells[col.id]) {
+        mergedCells[col.id] = extractedCells[col.id];
+      } else if (abortedFallback) {
+        mergedCells[col.id] = {
+          value: '',
+          confidence: 'not_reported',
+          status: 'extraction_failed',
+          error: 'Extraction aborted before completion.',
+        } as AuditedExtractionMatrixCell;
+      } else {
+        mergedCells[col.id] = notReportedCell();
+      }
     }
     return { evidenceId: ev.id, cells: mergedCells };
   });
@@ -937,9 +952,12 @@ Return JSON with \`decisions\` array.`,
         responseSchema: PRISMA_SCHEMA,
       });
 
-      const parsed = JSON.parse(res.text) as {
+      const parsed = parseJsonObjectSafely<{
         decisions?: Array<{ evidenceId: string; decision?: string; reason?: string; confidence?: number; criteriaMatched?: string[] }>;
-      };
+      }>(res.text);
+      if (!parsed) {
+        throw new Error('Malformed JSON response from PRISMA screener.');
+      }
       const byId = new Map((parsed.decisions ?? []).map((d) => [d.evidenceId.trim(), d]));
 
       return batch.map<PrismaScreeningRecord>((ev) => {
@@ -963,6 +981,7 @@ Return JSON with \`decisions\` array.`,
         };
       });
     } catch (err) {
+      if (isBudgetErr(err)) throw err;
       const msg = errMsg(err, 100);
       return batch.map<PrismaScreeningRecord>((ev) => ({
         evidenceId: ev.id,
@@ -1135,11 +1154,12 @@ export async function proposeStormCritiquePatchWithLLM(params: {
 }): Promise<StormCritiquePatchProposal> {
   const citedIds = params.citedEvidenceIds ?? [];
   const target = findBestTargetParagraph(params.reportMarkdown, params.critiquePoint, citedIds);
-  const relevantEvidence = activeEvidenceOf(params.evidence).filter(
+  const activeEvidence = activeEvidenceOf(params.evidence);
+  const relevantEvidence = activeEvidence.filter(
     (e) => citedIds.length === 0 || citedIds.includes(e.id),
   );
   const evidenceContext = buildCompactEvidenceForAnalysis(
-    relevantEvidence.length > 0 ? relevantEvidence : params.evidence,
+    relevantEvidence.length > 0 ? relevantEvidence : activeEvidence,
     10,
   );
 
@@ -1171,7 +1191,7 @@ Return JSON with \`proposedText\`, \`rationale\`, and \`citationsUsed\`.`,
     });
 
     const parsed = JSON.parse(res.text) as { proposedText?: string; rationale?: string; citationsUsed?: string[] };
-    const validIds = new Set(params.evidence.map((e) => e.id));
+    const validIds = new Set(activeEvidence.map((e) => e.id));
     return {
       personaName: params.personaName,
       targetSectionHeading: target.heading,
@@ -1181,6 +1201,7 @@ Return JSON with \`proposedText\`, \`rationale\`, and \`citationsUsed\`.`,
       citationsUsed: (parsed.citationsUsed ?? []).filter((id) => validIds.has(id)),
     };
   } catch (err) {
+    if (isBudgetErr(err)) throw err;
     return {
       personaName: params.personaName,
       targetSectionHeading: target.heading,

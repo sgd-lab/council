@@ -122,6 +122,8 @@ export interface OpenAiCompatCallParams {
   streamStallTimeoutMs?: number | null;
   /** Optional council ID for PII audit attribution. */
   councilId?: string | null;
+  /** Optional allowlist of permitted model IDs for internal same-provider fallbacks. */
+  allowedModelIds?: string[];
 }
 
 export interface OllamaDiscoveredModel {
@@ -982,14 +984,19 @@ export async function callOpenAiCompatCompletion(
       if (def.isLocal && 'response_format' in stripped) delete stripped.response_format;
       return Object.keys(stripped).length !== Object.keys(orig).length ? stripped : null;
     },
-    retryModelFallbacks: () =>
-      getSameProviderChatFallbackModels(provider, rawModel).map((fallbackRaw) => {
-        const fallbackModelId = `${provider}:${fallbackRaw}`;
-        return {
+    retryModelFallbacks: () => {
+      const allowedSet =
+        params.allowedModelIds && params.allowedModelIds.length > 0
+          ? new Set(params.allowedModelIds)
+          : null;
+      return getSameProviderChatFallbackModels(provider, rawModel)
+        .map((fallbackRaw) => `${provider}:${fallbackRaw}`)
+        .filter((fallbackModelId) => !allowedSet || allowedSet.has(fallbackModelId))
+        .map((fallbackModelId) => ({
           modelId: fallbackModelId,
           body: buildOpenAiCompatRequestBody(provider, fallbackModelId, effectiveParams),
-        };
-      }),
+        }));
+    },
     parsePayload: (raw, effectiveModelId) => {
       const data = raw as {
         model?: string;
@@ -2228,7 +2235,16 @@ export async function embedTexts(
     const safeInputs = guardEmbeddingTexts('gemini', model);
     const vectors: number[][] = [];
     for (const text of safeInputs) {
-      const resp = await ai.models.embedContent({ model, contents: text || ' ' });
+      if (options.signal?.aborted) {
+        const abortErr = new Error('Embedding request aborted.');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      const resp = await ai.models.embedContent({
+        model,
+        contents: text || ' ',
+        ...(options.signal ? { config: { abortSignal: options.signal } } : {}),
+      });
       vectors.push(Array.from(resp.embeddings?.[0]?.values ?? []));
     }
     return { vectors, provider: 'gemini', model, dimensions: vectors[0]?.length ?? 0 };
@@ -2320,9 +2336,15 @@ export async function embedTexts(
   ];
   const errors: string[] = [];
   for (const prov of candidates) {
+    if (options.signal?.aborted) {
+      throw createAbortError('Embedding request aborted.');
+    }
     try {
       return await runProvider(prov);
     } catch (err) {
+      if (options.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        throw err;
+      }
       errors.push(`${prov}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }

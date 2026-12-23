@@ -212,6 +212,43 @@ function setStreamSeqHeader(res: express.Response, councilId: string): number {
   return seq;
 }
 
+async function readResponseBufferBounded(res: Response, maxBytes: number): Promise<Buffer | null> {
+  const rawLen = res.headers.get('content-length');
+  if (rawLen !== null) {
+    const parsedLen = Number(rawLen);
+    if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+      void res.body?.cancel().catch(() => {});
+      return null;
+    }
+  }
+  if (!res.body) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    return buf.length <= maxBytes ? buf : null;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    await reader.cancel().catch(() => {});
+    return null;
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
+
 async function startServer() {
   const airGapConfig = parseAirGapConfig(process.argv, process.env);
   installAirGapGuard({
@@ -335,6 +372,7 @@ async function startServer() {
     const cached = faviconCache.get(rawDomain);
     if (cached && Date.now() - cached.fetchedAt < 86_400_000) {
       res.setHeader('Content-Type', cached.contentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'public, max-age=86400');
       res.send(cached.buf);
       return;
@@ -370,13 +408,19 @@ async function startServer() {
               'User-Agent': 'Mozilla/5.0 (compatible; CouncilFaviconProxy/2.0)',
             },
           });
-          if (!upstream.ok) continue;
+          if (!upstream.ok) {
+            void upstream.body?.cancel().catch(() => {});
+            continue;
+          }
 
           const rawCt = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-          if (rawCt && !ALLOWED_FAVICON_MIME.has(rawCt)) continue;
+          if (rawCt && !ALLOWED_FAVICON_MIME.has(rawCt)) {
+            void upstream.body?.cancel().catch(() => {});
+            continue;
+          }
 
-          const buf = Buffer.from(await upstream.arrayBuffer());
-          if (buf.length < 40 || buf.length > 200_000) continue;
+          const buf = await readResponseBufferBounded(upstream, 200_000);
+          if (!buf || buf.length < 40) continue;
 
           const contentType = detectImageMagicBytes(buf, { allowIco: true });
           if (!contentType) continue;
@@ -448,25 +492,21 @@ async function startServer() {
       });
 
       if (!upstream || !upstream.ok) {
+        void upstream?.body?.cancel().catch(() => {});
         res.status(204).end();
         return;
       }
 
       const rawMime = (upstream.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
       if (!ALLOWED_MEDIA_MIME.has(rawMime)) {
+        void upstream.body?.cancel().catch(() => {});
         res.status(204).end();
         return;
       }
 
-      const contentLen = Number(upstream.headers.get('content-length') ?? '0');
       const MAX_IMAGE_BYTES = 5_000_000;
-      if (contentLen > MAX_IMAGE_BYTES) {
-        res.status(204).end();
-        return;
-      }
-
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      if (buf.length === 0 || buf.length > MAX_IMAGE_BYTES) {
+      const buf = await readResponseBufferBounded(upstream, MAX_IMAGE_BYTES);
+      if (!buf || buf.length === 0) {
         res.status(204).end();
         return;
       }
@@ -1176,9 +1216,8 @@ async function startServer() {
       const researchMode = req.body?.researchMode
         ? (String(req.body.researchMode).toLowerCase() as 'fast' | 'deep')
         : undefined;
-      const chatMode = req.body?.chatMode
-        ? (String(req.body.chatMode).toLowerCase() as 'auto' | 'chat' | 'edit_report' | 'research')
-        : undefined;
+      const chatMode =
+        req.body?.chatMode !== undefined ? normalizeChatRoutingMode(req.body.chatMode) : undefined;
       const updated = await withSessionLock(session.id, () =>
         editChatMessageAndResend(session, req.params.messageId, {
           prompt,
@@ -1213,9 +1252,8 @@ async function startServer() {
       const researchMode = req.body?.researchMode
         ? (String(req.body.researchMode).toLowerCase() as 'fast' | 'deep')
         : undefined;
-      const chatMode = req.body?.chatMode
-        ? (String(req.body.chatMode).toLowerCase() as 'auto' | 'chat' | 'edit_report' | 'research')
-        : undefined;
+      const chatMode =
+        req.body?.chatMode !== undefined ? normalizeChatRoutingMode(req.body.chatMode) : undefined;
       const updated = await withSessionLock(session.id, () =>
         retryChatMessage(session, req.params.messageId, {
           model,
@@ -1608,17 +1646,21 @@ app.use(createBackupRouter());
   });
 
   app.delete('/api/councils/:id/vault/documents/:docId', async (req, res) => {
-    const session = getCouncilSession(req.params.id);
-    if (!session) {
-      res.status(404).json({ error: 'Council session not found.' });
-      return;
+    try {
+      const session = getCouncilSession(req.params.id);
+      if (!session) {
+        res.status(404).json({ error: 'Council session not found.' });
+        return;
+      }
+      const removed = await deleteVaultDocument(session.id, req.params.docId);
+      if (!removed) {
+        res.status(404).json({ error: 'Vault document not found.' });
+        return;
+      }
+      res.json({ ok: true, vault: getVaultWorkspaceState(session.id) });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to delete vault document.' });
     }
-    const removed = await deleteVaultDocument(session.id, req.params.docId);
-    if (!removed) {
-      res.status(404).json({ error: 'Vault document not found.' });
-      return;
-    }
-    res.json({ ok: true, vault: getVaultWorkspaceState(session.id) });
   });
 
   app.post('/api/councils/:id/vault/search', async (req, res) => {
@@ -1777,6 +1819,19 @@ app.use(createBackupRouter());
     });
   }
 
+  app.use('/api', (err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const status =
+      typeof (err as { status?: unknown })?.status === 'number'
+        ? (err as { status: number }).status
+        : 500;
+    const message = err instanceof Error ? err.message : 'Internal server error.';
+    res.status(status).json({ error: message });
+  });
+
   const httpServer = app.listen(PORT, HOST, () => {
     const displayHost = HOST === '127.0.0.1' ? 'localhost' : HOST;
     startBackupScheduler();
@@ -1794,8 +1849,19 @@ app.use(createBackupRouter());
   const gracefulShutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    const forceTimer = setTimeout(() => process.exit(0), 8000);
-    forceTimer.unref?.();
+    const forceExitTimer = setTimeout(() => process.exit(0), 3000);
+    forceExitTimer.unref();
+    await Promise.race([
+      new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+        httpServer.closeIdleConnections?.();
+        httpServer.closeAllConnections?.();
+      }),
+      new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 1000);
+        t.unref();
+      }),
+    ]);
     try {
       stopBackupScheduler();
       stopResearchAlertsScheduler();
@@ -1818,10 +1884,8 @@ app.use(createBackupRouter());
     } catch (err) {
       console.error('Error during graceful shutdown:', err);
     }
-    httpServer.close(() => {
-      clearTimeout(forceTimer);
-      process.exit(0);
-    });
+    clearTimeout(forceExitTimer);
+    process.exit(0);
   };
 
   process.once('SIGINT', () => void gracefulShutdown('SIGINT'));

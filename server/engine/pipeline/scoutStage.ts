@@ -397,14 +397,22 @@ export async function runScoutStage(
     const evMapNow = new Map(session.evidence.map((e) => [e.id, e]));
 
     let critiqueBudgetErr: BudgetExceededError | null = null;
-    await executeBoundedWaves({
+    const critiqueWaveController = new AbortController();
+    const onCritiqueOuterAbort = () => critiqueWaveController.abort(signal.reason);
+    if (signal.aborted) {
+      critiqueWaveController.abort(signal.reason);
+    } else {
+      signal.addEventListener('abort', onCritiqueOuterAbort, { once: true });
+    }
+    try {
+      await executeBoundedWaves({
       items: validBranches.map((branch, idx) => ({ branch, idx })),
       getItemId: ({ idx }) => `${topicBranches[idx]?.id ?? `branch-${idx + 1}`}-r${round}-critique`,
       getInitialModel: ({ idx }) => scoutByBranchId.get(topicBranches[idx]?.id ?? '')?.model ?? model,
       concurrency: 6,
       timeoutMs: 26_000,
       maxRetries: 1,
-      signal,
+      signal: critiqueWaveController.signal,
       execute: async ({ item: { branch, idx }, signal: waveSignal }) => {
         const tb = topicBranches[idx];
         const scoutMember = scoutByBranchId.get(tb.id);
@@ -480,10 +488,14 @@ export async function runScoutStage(
         } catch (err) {
           if (err instanceof BudgetExceededError) {
             critiqueBudgetErr = err;
+            critiqueWaveController.abort(err);
           }
         }
       },
-    });
+      });
+    } finally {
+      signal.removeEventListener('abort', onCritiqueOuterAbort);
+    }
     if (critiqueBudgetErr) throw critiqueBudgetErr;
 
     if (signal.aborted) {
@@ -710,20 +722,27 @@ export async function runScoutStage(
   }
 
   let briefBudgetErr: BudgetExceededError | null = null;
-  await executeBoundedWaves({
+  const briefWaveController = new AbortController();
+  const onBriefOuterAbort = () => briefWaveController.abort(signal.reason);
+  if (signal.aborted) {
+    briefWaveController.abort(signal.reason);
+  } else {
+    signal.addEventListener('abort', onBriefOuterAbort, { once: true });
+  }
+  try {
+    await executeBoundedWaves({
     items: validBranches.map((branch, idx) => ({ branch, idx })),
     getItemId: ({ idx }) => `${topicBranches[idx]?.id ?? `branch-${idx + 1}`}-brief`,
     getInitialModel: ({ idx }) => scoutByBranchId.get(topicBranches[idx]?.id ?? '')?.model ?? model,
     concurrency: 6,
     timeoutMs: 32_000,
     maxRetries: 1,
-    signal,
+    signal: briefWaveController.signal,
     execute: async ({ item: { branch, idx }, signal: waveSignal }) => {
       const tb = topicBranches[idx];
       const scoutMember = scoutByBranchId.get(tb.id);
       const ids = branchCollectedIds.get(tb.id) ?? [];
-      tb.status = 'synthesized';
-      if (!scoutMember) return;
+      if (!scoutMember || waveSignal.aborted || signal.aborted) return;
 
       const branchEv = ids
         .map((id) => evidenceById.get(id))
@@ -754,6 +773,7 @@ export async function runScoutStage(
         } catch (err) {
           if (err instanceof BudgetExceededError) {
             briefBudgetErr = err;
+            briefWaveController.abort(err);
             return;
           }
           synthesized = null;
@@ -768,6 +788,7 @@ export async function runScoutStage(
         return;
       }
 
+      tb.status = 'synthesized';
       if (synthesized) {
         metrics.scoutBriefsCount += 1;
         const b = synthesized.brief;
@@ -877,10 +898,13 @@ export async function runScoutStage(
       scoutCtrlByBranch.get(tb.id)?.dispose();
     },
   });
-  for (const [bId, linked] of scoutCtrlByBranch.entries()) {
-    linked.dispose();
-    const tid = scoutThreadIds?.get(bId);
-    if (tid) globalOrch?.unregisterExternalAbortController(tid);
+  } finally {
+    signal.removeEventListener('abort', onBriefOuterAbort);
+    for (const [bId, linked] of scoutCtrlByBranch.entries()) {
+      linked.dispose();
+      const tid = scoutThreadIds?.get(bId);
+      if (tid) globalOrch?.unregisterExternalAbortController(tid);
+    }
   }
   if (briefBudgetErr) throw briefBudgetErr;
 

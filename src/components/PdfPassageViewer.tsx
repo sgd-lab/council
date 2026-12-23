@@ -818,10 +818,19 @@ export function PdfPassageViewer({
     } else if (formatMeta.isRawText && hasBinaryFile === true) {
       setLoading(true);
       (async () => {
-        const text = await councilClient.getLibraryRawText(docId);
-        if (!cancelled) {
-          setRawText(text);
-          setLoading(false);
+        try {
+          const text = await councilClient.getLibraryRawText(docId);
+          if (!cancelled) {
+            setRawText(text);
+          }
+        } catch {
+          if (!cancelled) {
+            setRawText(null);
+          }
+        } finally {
+          if (!cancelled) {
+            setLoading(false);
+          }
         }
       })();
     } else {

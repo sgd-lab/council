@@ -43,7 +43,7 @@ export function StudioReadingModeBar({
             exit={{ opacity: 0, y: -10 }}
             transition={COUNCIL_MOTION.springSnappy}
             data-testid="reading-mode-bar"
-            className="print-hide fixed top-4 left-1/2 -translate-x-1/2 z-40 popover-surface rounded-full px-3 py-1.5 flex items-center gap-2"
+            className="print-hide fixed top-4 left-1/2 -translate-x-1/2 z-50 popover-surface rounded-full px-3 py-1.5 flex items-center gap-2"
           >
             <div className="inline-flex items-center p-0.5 rounded-full bg-recessed border border-hairline">
               <button

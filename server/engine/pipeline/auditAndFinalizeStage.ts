@@ -287,6 +287,7 @@ export async function runAuditAndFinalizeStage(
     { skipWake: true },
   );
 
+  let reAuditSucceeded = false;
   const flaggedChecks = auditedCitations.filter(
     (c) => c.verdict === 'unsupported' || c.verdict === 'contradicted',
   );
@@ -371,42 +372,8 @@ export async function runAuditAndFinalizeStage(
           applyCitedOnlyReferenceLedger(polishedBody, session.evidence),
         );
         const remediatedWords = countMarkdownWords(polishedRemediated);
-        if (remediationRes.truncated) {
-          reportTruncated = true;
-        }
-        session.report = {
-          ...session.report,
-          markdown: polishedRemediated,
-          updatedAt: nowIso(),
-          revision: session.report.revision + 1,
-          wordCount: remediatedWords,
-          producingModel: remediationRes.usedModel || leadAuthor.model || planRes.usedModel,
-          ...(reportTruncated
-            ? { truncated: true, truncationWarning: buildTruncationWarning() }
-            : { truncated: false, truncationWarning: undefined }),
-        };
-        try {
-          saveReportRevisionSnapshot({
-            councilId: session.id,
-            revision: session.report.revision,
-            markdown: polishedRemediated,
-            label: `Post-Remediation (rev ${session.report.revision})`,
-            author: leadAuthor.name,
-            summary: `Remediated ${flaggedChecks.length} flagged claim(s)`,
-          });
-        } catch {}
-        const reSections = splitMarkdownIntoSections(polishedRemediated, leadAuthor.name, {
-          producingModel: remediationRes.usedModel || leadAuthor.model || planRes.usedModel,
-          auditorModel: auditorPiece.model,
-        });
-        if (reSections.length > 0) {
-          session.sections = reSections;
-        }
-        metrics.remediationApplied = true;
-        ctx.saveCheckpoint('remediation', {
-          markCompletedStage: 'remediation',
-          data: { remediationApplied: true },
-        });
+        const remediatedTruncated = reportTruncated || Boolean(remediationRes.truncated);
+        reAuditSucceeded = false;
 
         const remDiff = buildUnifiedDiff(
           bodyForRemediation,
@@ -470,12 +437,43 @@ export async function runAuditAndFinalizeStage(
             producingModel: remediationRes.usedModel || leadAuthor.model,
             signal,
           });
+          reportTruncated = remediatedTruncated;
+          session.report = {
+            ...session.report,
+            markdown: polishedRemediated,
+            updatedAt: nowIso(),
+            revision: session.report.revision + 1,
+            wordCount: remediatedWords,
+            ...(reportTruncated
+              ? { truncated: true, truncationWarning: buildTruncationWarning() }
+              : { truncated: false, truncationWarning: undefined }),
+          };
+          try {
+            saveReportRevisionSnapshot({
+              councilId: session.id,
+              revision: session.report.revision,
+              markdown: polishedRemediated,
+              label: `Post-Remediation (rev ${session.report.revision})`,
+              author: leadAuthor.name,
+              summary: `Remediated ${flaggedChecks.length} flagged claim(s)`,
+            });
+          } catch {}
+          const reSections = splitMarkdownIntoSections(polishedRemediated, leadAuthor.name);
+          if (reSections.length > 0) {
+            session.sections = reSections;
+          }
+          metrics.remediationApplied = true;
           auditedCitations = reAuditOutcome.checks;
           session.citations = auditedCitations;
           session.report = {
             ...session.report,
             auditorModel: reAuditOutcome.usedModel || auditorPiece.model,
           };
+          reAuditSucceeded = true;
+          ctx.saveCheckpoint('remediation', {
+            markCompletedStage: 'remediation',
+            data: { remediationApplied: true },
+          });
           for (const sec of session.sections) {
             sec.status = computeSectionStatusFromChecks(sec, auditedCitations);
             sec.auditorModel = reAuditOutcome.usedModel || auditorPiece.model;
@@ -510,9 +508,22 @@ export async function runAuditAndFinalizeStage(
           auditorPiece.state = 'waiting';
         }
       }
-    } catch {} finally {
+    } catch (err) {
+      if (err instanceof BudgetExceededError) throw err;
+      if (signal.aborted) {
+        handleStopped();
+        return;
+      }
+      logMonitor(
+        `Post-audit remediation or re-audit failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
       leadAuthor.state = 'waiting';
     }
+  }
+  if (signal.aborted) {
+    handleStopped();
+    return;
   }
 
   const finalVerifiedCount = session.citations.filter((c) => c.verdict === 'verified').length;
@@ -541,7 +552,7 @@ export async function runAuditAndFinalizeStage(
       durationMs: elapsedMs,
       handoffTarget: 'Report Studio',
       handoffArtifactTitle: `${finalTitle} (${session.report.wordCount.toLocaleString()} words)`,
-      handoffReportMarkdown: `Mode: **${modeProfile.label}** (${metrics.scoutRoundsCompleted} scout round${metrics.scoutRoundsCompleted === 1 ? '' : 's'}) · Assembled by **${leadAuthor.name}** (${modelNameById.get(leadAuthor.model) || leadAuthor.model})${metrics.chaptersDrafted > 0 ? ` from ${metrics.chaptersDrafted} parallel chapter authors` : ''} and audited by **${auditorPiece.name}** (${modelNameById.get(auditorPiece.model) || auditorPiece.model}).\n- Sources indexed: ${session.evidence.length} (${metrics.academicPapersIndexed} academic papers${metrics.citationGraphExpanded > 0 ? `, +${metrics.citationGraphExpanded} 1-hop citation graph` : ''}, ${metrics.totalDeepPagesRead} pages deep-read)\n- Citations verified: ${finalVerifiedCount}/${auditedCitations.length}${finalUnauditedCount > 0 ? ` (${finalUnauditedCount} unaudited)` : ''}${metrics.remediationApplied ? ' (remediated & re-audited)' : ''}\n- Interactive visuals: ${totalInteractiveVisuals}${reportTruncated ? `\n- **Warning:** ${session.report.truncationWarning}` : ''}`,
+      handoffReportMarkdown: `Mode: **${modeProfile.label}** (${metrics.scoutRoundsCompleted} scout round${metrics.scoutRoundsCompleted === 1 ? '' : 's'}) · Assembled by **${leadAuthor.name}** (${modelNameById.get(leadAuthor.model) || leadAuthor.model})${metrics.chaptersDrafted > 0 ? ` from ${metrics.chaptersDrafted} parallel chapter authors` : ''} and audited by **${auditorPiece.name}** (${modelNameById.get(auditorPiece.model) || auditorPiece.model}).\n- Sources indexed: ${session.evidence.length} (${metrics.academicPapersIndexed} academic papers${metrics.citationGraphExpanded > 0 ? `, +${metrics.citationGraphExpanded} 1-hop citation graph` : ''}, ${metrics.totalDeepPagesRead} pages deep-read)\n- Citations verified: ${finalVerifiedCount}/${auditedCitations.length}${finalUnauditedCount > 0 ? ` (${finalUnauditedCount} unaudited)` : ''}${metrics.remediationApplied ? (reAuditSucceeded ? ' (remediated & re-audited)' : ' (remediated, re-audit pending)') : ''}\n- Interactive visuals: ${totalInteractiveVisuals}${reportTruncated ? `\n- **Warning:** ${session.report.truncationWarning}` : ''}`,
       text: reportTruncated
         ? `Delivered report "${finalTitle}" in ${Math.round(elapsedMs / 1000)}s with truncation warning (hit token ceiling after continuation).`
         : `Delivered final audited report "${finalTitle}" in ${Math.round(elapsedMs / 1000)}s.`,
@@ -559,7 +570,7 @@ export async function runAuditAndFinalizeStage(
   );
 
   logMonitor(
-    `Run ${reportTruncated ? 'finished with truncation warning' : 'completed'} (${modeProfile.label}) in ${Math.round(elapsedMs / 1000)}s · ${metrics.scoutRoundsCompleted} rounds · ${session.evidence.length} sources (${metrics.academicPapersIndexed} papers, +${metrics.citationGraphExpanded} 1-hop) · ${metrics.totalDeepPagesRead} pages deep-read · ${metrics.chaptersDrafted} parallel chapters · ${finalVerifiedCount}/${auditedCitations.length} citations verified${finalUnauditedCount > 0 ? ` · ${finalUnauditedCount} unaudited` : ''}${metrics.remediationApplied ? ' · remediation re-audited' : ''}.`,
+    `Run ${reportTruncated ? 'finished with truncation warning' : 'completed'} (${modeProfile.label}) in ${Math.round(elapsedMs / 1000)}s · ${metrics.scoutRoundsCompleted} rounds · ${session.evidence.length} sources (${metrics.academicPapersIndexed} papers, +${metrics.citationGraphExpanded} 1-hop) · ${metrics.totalDeepPagesRead} pages deep-read · ${metrics.chaptersDrafted} parallel chapters · ${finalVerifiedCount}/${auditedCitations.length} citations verified${finalUnauditedCount > 0 ? ` · ${finalUnauditedCount} unaudited` : ''}${metrics.remediationApplied ? (reAuditSucceeded ? ' · remediation re-audited' : ' · remediated (re-audit pending)') : ''}.`,
   );
 
   const fallbackNotice =
@@ -592,7 +603,7 @@ export async function runAuditAndFinalizeStage(
     visualsSummaryParts.length > 0 ? ` · ${visualsSummaryParts.join(', ')}` : '';
 
   const completionText =
-    `Your ${modeProfile.label.toLowerCase()} report **${finalTitle}** is ready on the right (${session.report.wordCount.toLocaleString()} words · ${session.evidence.length} sources${scholarlyLine} · ${metrics.totalDeepPagesRead} full pages read${chaptersLine} · ${finalVerifiedCount}/${auditedCitations.length} claims verified${finalUnauditedCount > 0 ? ` · ${finalUnauditedCount} unaudited` : ''}${metrics.remediationApplied ? ' · remediated & re-audited' : ''}${visualsLine}).${truncationNotice}\n\n` +
+    `Your ${modeProfile.label.toLowerCase()} report **${finalTitle}** is ready on the right (${session.report.wordCount.toLocaleString()} words · ${session.evidence.length} sources${scholarlyLine} · ${metrics.totalDeepPagesRead} full pages read${chaptersLine} · ${finalVerifiedCount}/${auditedCitations.length} claims verified${finalUnauditedCount > 0 ? ` · ${finalUnauditedCount} unaudited` : ''}${metrics.remediationApplied ? (reAuditSucceeded ? ' · remediated & re-audited' : ' · remediated (re-audit pending)') : ''}${visualsLine}).${truncationNotice}\n\n` +
     `**Tracks covered (${metrics.scoutRoundsCompleted} scout round${metrics.scoutRoundsCompleted === 1 ? '' : 's'}):** ${topicBranches.map((b) => b.topic).join(' · ')}.\n\n` +
     `Switch between **Document**, **Matrix** (structured source comparison + custom AI columns), and **Review** (multi-perspective peer critique) in the studio bar, or export as \`.md\`, \`.tex\`, \`.bib\`, \`.csv\`, or Print/PDF.${fallbackNotice}`;
 

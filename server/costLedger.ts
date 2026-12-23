@@ -898,9 +898,10 @@ export function checkSessionBudgetOrThrow(
   overrideCap?: number | null,
 ): void {
   const ledger = loadSessionUsageLedger(councilId, { fallbackBudgetCapUsd: overrideCap });
+  const normalizedOverride = normalizeBudgetCapUsd(overrideCap);
   const effectiveCap =
-    overrideCap !== undefined
-      ? normalizeBudgetCapUsd(overrideCap)
+    normalizedOverride !== null
+      ? normalizedOverride
       : ledger.budgetCapUsd;
   if (effectiveCap === null) return;
   const reserved = getReservedBudgetUsd(councilId);

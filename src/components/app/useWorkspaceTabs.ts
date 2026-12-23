@@ -79,6 +79,8 @@ export function useWorkspaceTabs({
   const [closedTabs, setClosedTabs] = useState<WorkspaceTab[]>([]);
   const [focusCitationsByTab, setFocusCitationsByTab] = useState<PdfTabFocusMap>({});
   const lastNonSettingsTabRef = useRef<string>('home');
+  const tabsRef = useRef<WorkspaceTab[]>(tabs);
+  tabsRef.current = tabs;
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? HOME_TAB,
@@ -146,32 +148,26 @@ export function useWorkspaceTabs({
 
   const handleCloseTab = useCallback(
     (tabId: string, opts?: { force?: boolean; silent?: boolean }) => {
-      let closedTab: WorkspaceTab | null = null;
-      setTabs((prev) => {
-        const idx = prev.findIndex((t) => t.id === tabId);
-        if (idx < 0) return prev;
-        const target = prev[idx];
-        if (!opts?.force && (target.pinned || (target.kind === 'home' && prev.length === 1))) {
-          return prev;
-        }
-        closedTab = target;
-        const remaining = prev.filter((t) => t.id !== tabId);
-        if (remaining.length === 0) {
-          setActiveTabId(HOME_TAB.id);
-          return [HOME_TAB];
-        }
-        if (activeTabId === tabId) {
-          const nextTab = remaining[Math.max(0, idx - 1)] ?? remaining[0];
-          setActiveTabId(nextTab.id);
-        }
-        return remaining;
-      });
-      if (closedTab) {
-        const closedId = (closedTab as WorkspaceTab).id;
-        setFocusCitationsByTab((prev) => removeTabFocusCitation(prev, closedId));
+      const current = tabsRef.current;
+      const idx = current.findIndex((t) => t.id === tabId);
+      if (idx < 0) return;
+      const target = current[idx];
+      if (!opts?.force && (target.pinned || (target.kind === 'home' && current.length === 1))) {
+        return;
       }
-      if (closedTab && (closedTab as WorkspaceTab).kind !== 'home' && !opts?.silent) {
-        const tabToRestore = closedTab as WorkspaceTab;
+      const remaining = current.filter((t) => t.id !== tabId);
+      const nextTabs = remaining.length === 0 ? [HOME_TAB] : remaining;
+      tabsRef.current = nextTabs;
+      setTabs(nextTabs);
+      if (remaining.length === 0) {
+        setActiveTabId(HOME_TAB.id);
+      } else if (activeTabId === tabId) {
+        const nextTab = remaining[Math.max(0, idx - 1)] ?? remaining[0];
+        setActiveTabId(nextTab.id);
+      }
+      setFocusCitationsByTab((prev) => removeTabFocusCitation(prev, target.id));
+      if (target.kind !== 'home' && !opts?.silent) {
+        const tabToRestore = target;
         setClosedTabs((prev) =>
           [tabToRestore, ...prev.filter((t) => t.id !== tabToRestore.id)].slice(0, 20),
         );
@@ -198,30 +194,30 @@ export function useWorkspaceTabs({
 
   const handleCloseOtherTabs = useCallback(
     (keepTabId: string) => {
+      const current = tabsRef.current;
       const removed: WorkspaceTab[] = [];
-      setTabs((prev) => {
-        const next = prev.filter((t) => {
-          const keep = t.id === keepTabId || t.kind === 'home' || Boolean(t.pinned);
-          if (!keep) removed.push(t);
-          return keep;
-        });
-        if (next.length === 0) {
-          setActiveTabId(HOME_TAB.id);
-          return [HOME_TAB];
-        }
-        if (!next.some((t) => t.id === activeTabId)) {
-          setActiveTabId(keepTabId);
-        }
-        return next;
+      const kept = current.filter((t) => {
+        const keep = t.id === keepTabId || t.kind === 'home' || Boolean(t.pinned);
+        if (!keep) removed.push(t);
+        return keep;
       });
+      const nextTabs = kept.length === 0 ? [HOME_TAB] : kept;
+      tabsRef.current = nextTabs;
+      setTabs(nextTabs);
+      if (kept.length === 0) {
+        setActiveTabId(HOME_TAB.id);
+      } else if (!kept.some((t) => t.id === activeTabId)) {
+        setActiveTabId(keepTabId);
+      }
       if (removed.length > 0) {
+        const removedReversed = [...removed].reverse();
         setFocusCitationsByTab((prev) =>
           removeTabFocusCitations(
             prev,
             removed.map((r) => r.id),
           ),
         );
-        setClosedTabs((prev) => [...removed.reverse(), ...prev].slice(0, 20));
+        setClosedTabs((prev) => [...removedReversed, ...prev].slice(0, 20));
         showToast(`Closed ${removed.length} other tab${removed.length === 1 ? '' : 's'}`, {
           label: 'Undo',
           onClick: () => {
@@ -241,29 +237,30 @@ export function useWorkspaceTabs({
 
   const handleCloseTabsToRight = useCallback(
     (anchorTabId: string) => {
+      const current = tabsRef.current;
+      const anchorIdx = current.findIndex((t) => t.id === anchorTabId);
+      if (anchorIdx < 0) return;
       const removed: WorkspaceTab[] = [];
-      setTabs((prev) => {
-        const anchorIdx = prev.findIndex((t) => t.id === anchorTabId);
-        if (anchorIdx < 0) return prev;
-        const next = prev.filter((t, idx) => {
-          if (idx <= anchorIdx) return true;
-          const keep = t.kind === 'home' || Boolean(t.pinned);
-          if (!keep) removed.push(t);
-          return keep;
-        });
-        if (!next.some((t) => t.id === activeTabId)) {
-          setActiveTabId(anchorTabId);
-        }
-        return next;
+      const next = current.filter((t, idx) => {
+        if (idx <= anchorIdx) return true;
+        const keep = t.kind === 'home' || Boolean(t.pinned);
+        if (!keep) removed.push(t);
+        return keep;
       });
+      tabsRef.current = next;
+      setTabs(next);
+      if (!next.some((t) => t.id === activeTabId)) {
+        setActiveTabId(anchorTabId);
+      }
       if (removed.length > 0) {
+        const removedReversed = [...removed].reverse();
         setFocusCitationsByTab((prev) =>
           removeTabFocusCitations(
             prev,
             removed.map((r) => r.id),
           ),
         );
-        setClosedTabs((prev) => [...removed.reverse(), ...prev].slice(0, 20));
+        setClosedTabs((prev) => [...removedReversed, ...prev].slice(0, 20));
         showToast(
           `Closed ${removed.length} tab${removed.length === 1 ? '' : 's'} to the right`,
           {

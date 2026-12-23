@@ -481,7 +481,7 @@ export function stitchContinuationText(accumulated: string, continuation: string
     !accumulated.endsWith('-') &&
     !cleanCont.startsWith('-');
   return needsSpace
-    ? `${accumulated}${cleanCont.startsWith('#') ? '\n\n' : ''}${cleanCont}`
+    ? `${accumulated}${cleanCont.startsWith('#') ? '\n\n' : ' '}${cleanCont}`
     : `${accumulated}${cleanCont}`;
 }
 
@@ -502,6 +502,7 @@ export async function callWithBoundedContinuation(
   let totalDurationMs = first.durationMs;
   const usedModel = first.usedModel;
   const thinkingParts = first.thinkingText ? [first.thinkingText] : [];
+  let aggregatedUsage = first.usage ? { ...first.usage } : undefined;
   let continuationsUsed = 0;
 
   // Keep a compact continuation anchor instead of duplicating full params.contents (B-06).
@@ -509,19 +510,38 @@ export async function callWithBoundedContinuation(
     params.contents.length > 6_000
       ? `${params.contents.slice(0, 800).trimEnd()}\n[...original prompt truncated for continuation budget...]`
       : params.contents.slice(0, 2_400);
+  const mergeUsage = (
+    base: ModelGenerationResult['usage'],
+    next: ModelGenerationResult['usage'],
+  ): ModelGenerationResult['usage'] => {
+    if (!next) return base;
+    if (!base) return { ...next };
+    return {
+      promptTokens: (base.promptTokens ?? 0) + (next.promptTokens ?? 0),
+      completionTokens: (base.completionTokens ?? 0) + (next.completionTokens ?? 0),
+      cachedTokens: (base.cachedTokens ?? 0) + (next.cachedTokens ?? 0),
+      reasoningTokens: (base.reasoningTokens ?? 0) + (next.reasoningTokens ?? 0),
+      totalTokens: (base.totalTokens ?? 0) + (next.totalTokens ?? 0),
+    };
+  };
 
   while (truncated && continuationsUsed < maxContinuations && !params.signal?.aborted) {
     checkActiveBudgetBeforeLlmCall();
     continuationsUsed += 1;
     const tailSnippet = combinedText.slice(-4_000);
+    const continuationIdempotencyKey = params.idempotencyKey?.trim()
+      ? `${params.idempotencyKey.trim()}:cont:${continuationsUsed}`
+      : undefined;
     try {
       const contRes = await callModel({
         ...params,
         model: usedModel,
         messages: undefined,
+        ...(continuationIdempotencyKey ? { idempotencyKey: continuationIdempotencyKey } : { idempotencyKey: undefined }),
         contents: `${compactTaskAnchor}\n\n---\nPARTIAL DRAFT ALREADY GENERATED (stopped mid-output due to token limit). Continue seamlessly from the EXACT cutoff point below without repeating any earlier headings, tables, or sentences. If the cutoff happened mid-word or mid-sentence, finish that word/sentence directly and complete the remaining sections.\n\nTRAILING END OF ALREADY-GENERATED DRAFT:\n${tailSnippet}`,
       });
       totalDurationMs += contRes.durationMs;
+      aggregatedUsage = mergeUsage(aggregatedUsage, contRes.usage);
       if (contRes.thinkingText) thinkingParts.push(contRes.thinkingText);
       const beforeLen = combinedText.length;
       combinedText = stitchContinuationText(combinedText, contRes.text);
@@ -549,6 +569,9 @@ export async function callWithBoundedContinuation(
     ...(first.fallbackNote ? { fallbackNote: first.fallbackNote } : {}),
     ...(lastFinishReason ? { finishReason: lastFinishReason } : {}),
     truncated,
+    ...(aggregatedUsage ? { usage: aggregatedUsage } : {}),
+    ...(continuationsUsed === 0 && first.cacheHit ? { cacheHit: first.cacheHit } : {}),
+    ...(continuationsUsed === 0 && first.cacheSource ? { cacheSource: first.cacheSource } : {}),
     continuationsUsed,
   };
 }
@@ -797,7 +820,7 @@ export async function callGeminiWithThinkingFallback(
       {
         signal: params.signal,
         ttlMs,
-        shouldCache: (candidate) => isCacheableLlmResponse(candidate),
+        shouldCache: (candidate) => isCacheableLlmResponse(candidate) && candidate.usedModel === params.model,
       },
     );
   } catch (err) {
@@ -984,12 +1007,20 @@ async function executeUpstreamModelCall(
           maxCandidates: 3,
         }).filter((id) => !isKnownNonChatModelId(id))
       : [];
+    const allowedSet =
+      activePolicy?.allowedModelIds && activePolicy.allowedModelIds.length > 0
+        ? new Set(activePolicy.allowedModelIds)
+        : null;
+    const blockedProviders = new Set(activePolicy?.blockedProviders ?? []);
     const candidates: string[] = [];
     const pushCand = (id: string) => {
       if (!id || candidates.includes(id) || isKnownNonChatModelId(id)) return;
+      if (allowedSet && !allowedSet.has(id)) return;
       candidates.push(id);
     };
-    if (isLlmProviderConfigured(primaryProv) || !allowAutoFallback) {
+    const primaryAllowed =
+      (isLlmProviderConfigured(primaryProv) || !allowAutoFallback) && !blockedProviders.has(primaryProv);
+    if (primaryAllowed) {
       pushCand(effectivePrimary);
     }
     for (const fb of configuredFallbacks) {
@@ -997,7 +1028,7 @@ async function executeUpstreamModelCall(
       if (isLlmProviderConfigured(fbProv)) pushCand(fb);
     }
     for (const c of autoCandidates) pushCand(c);
-    if (allowAutoFallback && isLlmProviderConfigured(primaryProv)) {
+    if (allowAutoFallback && isLlmProviderConfigured(primaryProv) && !blockedProviders.has(primaryProv)) {
       for (const fb of sameProviderFallbacks) {
         if (candidates.length >= 4) break;
         pushCand(fb);
@@ -1043,6 +1074,7 @@ async function executeUpstreamModelCall(
                 fetchImpl: params.fetchImpl,
                 circuitBreaker: cb,
                 randomFn: params.randomFn,
+                ...(activePolicy?.allowedModelIds?.length ? { allowedModelIds: activePolicy.allowedModelIds } : {}),
               }),
             {
               maxRetries: perCandidateRetries,
@@ -1120,9 +1152,13 @@ async function executeUpstreamModelCall(
             : toSdkThinkingLevel(normalizeThinkingLevel(candidate, params.thinkingLevel));
         const probeLease = cb.acquire('gemini');
         let probeConsumed = false;
+        let lastRecorded429Err: unknown = null;
         const circuitState: { openedErr: CircuitBreakerOpenError | null } = { openedErr: null };
+        let slotAcquired = false;
         let resp: Awaited<ReturnType<typeof ai.models.generateContent>>;
         try {
+          await llmRateScheduler.acquireSlot('gemini', { signal: params.signal, maxWaitMs: 30_000 });
+          slotAcquired = true;
           resp = await callWithTransientRetry(
             (_attempt, attemptSignal) =>
               ai.models.generateContent({
@@ -1147,9 +1183,12 @@ async function executeUpstreamModelCall(
               randomFn: params.randomFn,
               isRetryable: (err) => {
                 if (isContextOverflowError(err)) return false;
+                const msg = err instanceof Error ? err.message : String(err ?? '');
+                if (isDailyQuotaErrorMessage(msg)) return false;
                 const failureKind = classifyCircuitFailure(err);
                 if (failureKind) {
                   probeConsumed = true;
+                  lastRecorded429Err = err;
                   const snap = cb.recordFailure('gemini', failureKind, {
                     retryAfterMs: extractRetryAfterMsFromError(err),
                     error: err instanceof Error ? err.message : String(err),
@@ -1171,6 +1210,24 @@ async function executeUpstreamModelCall(
           cb.recordSuccess('gemini');
           providerTelemetry.record('gemini', { durationMs: Date.now() - candStartedAt, ok: true });
         } catch (gemErr) {
+          const gemMsg = gemErr instanceof Error ? gemErr.message : String(gemErr ?? '');
+          if (slotAcquired) {
+            llmRateScheduler.recordOutcome('gemini', Date.now() - startedAt, gemMsg);
+          }
+          if (isDailyQuotaErrorMessage(gemMsg)) {
+            markGeminiModelExhausted(candidate);
+          } else if (gemErr !== lastRecorded429Err && isRateLimit429Error(gemErr)) {
+            probeConsumed = true;
+            lastRecorded429Err = gemErr;
+            const snap = cb.record429('gemini', { error: gemMsg });
+            if (snap.state === 'OPEN') {
+              const retryAfterMs = Math.max(
+                0,
+                (snap.openedUntilMs ?? Date.now() + 15_000) - Date.now(),
+              );
+              circuitState.openedErr = new CircuitBreakerOpenError('gemini', retryAfterMs, 'OPEN');
+            }
+          }
           if (!probeConsumed) {
             cb.releaseAbortedProbe('gemini', probeLease.isHalfOpenProbe);
           }
@@ -1181,10 +1238,22 @@ async function executeUpstreamModelCall(
             error: gemErr instanceof Error ? gemErr.message : String(gemErr),
           });
           if (circuitState.openedErr) {
+            if (cb === providerCircuitBreaker) {
+              llmRateScheduler.markRateLimited('gemini', Math.max(1_000, circuitState.openedErr.retryAfterMs));
+            }
             throw circuitState.openedErr;
           }
           throw gemErr;
+        } finally {
+          if (slotAcquired) {
+            llmRateScheduler.release('gemini');
+          }
         }
+        const thinkingText = extractThoughtsFromResponse(
+          resp as unknown as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
+          },
+        );
         const finishReason = extractGeminiFinishReason(resp);
         const text = (resp.text ?? '').trim();
         const truncated = isTruncatedFinishReason(finishReason);
@@ -1200,6 +1269,8 @@ async function executeUpstreamModelCall(
           outcome: 'ok',
           durationMs: Date.now() - candStartedAt,
         });
+        const durationMs = Date.now() - startedAt;
+        llmRateScheduler.recordOutcome('gemini', durationMs, undefined);
         recordActiveLlmTelemetry({
           model: candidate,
           agentName: params.agentName,
@@ -1213,7 +1284,8 @@ async function executeUpstreamModelCall(
         return {
           text,
           usedModel: candidate,
-          durationMs: Date.now() - startedAt,
+          ...(thinkingText ? { thinkingText } : {}),
+          durationMs,
           ...(finishReason ? { finishReason } : {}),
           truncated,
           ...(usage ? { usage } : {}),
@@ -1323,10 +1395,20 @@ async function executeUpstreamModelCall(
     };
   };
 
-  const cascade = Array.from(
+  const allowedGeminiSet =
+    activePolicy?.allowedModelIds && activePolicy.allowedModelIds.length > 0
+      ? new Set(activePolicy.allowedModelIds)
+      : null;
+  const rawCascade = Array.from(
     new Set([params.model, DEFAULT_MODEL, FAST_MODEL, 'gemini-2.5-flash']),
-  ).filter((m) => !isGeminiModelExhausted(m));
-  const candidates = cascade.length > 0 ? cascade : [params.model, FAST_MODEL];
+  ).filter((m, idx) => idx === 0 || !allowedGeminiSet || allowedGeminiSet.has(m));
+  const cascade = rawCascade.filter((m) => !isGeminiModelExhausted(m));
+  const candidates =
+    cascade.length > 0
+      ? cascade
+      : allowedGeminiSet && !allowedGeminiSet.has(FAST_MODEL)
+        ? [params.model]
+        : [params.model, FAST_MODEL];
 
   const geminiContents = toGeminiContents(primaryGemParams);
   let lastErr: unknown;
@@ -1351,6 +1433,7 @@ async function executeUpstreamModelCall(
     const supportsThoughtStream = !isAutoThinking && /^gemini-(3|4)/i.test(candidate);
     const probeLease = cb.acquire('gemini');
     let probeConsumed = false;
+    let lastRecorded429Err: unknown = null;
     const circuitState: { openedErr: CircuitBreakerOpenError | null } = { openedErr: null };
     let slotAcquired = false;
     const reservation = reserveActiveBudgetForLlmCall({
@@ -1398,6 +1481,7 @@ async function executeUpstreamModelCall(
             const failureKind = classifyCircuitFailure(err);
             if (failureKind) {
               probeConsumed = true;
+              lastRecorded429Err = err;
               const snap = cb.recordFailure('gemini', failureKind, {
                 retryAfterMs: extractRetryAfterMsFromError(err),
                 error: msg,
@@ -1465,6 +1549,31 @@ async function executeUpstreamModelCall(
             : undefined,
       };
     } catch (err) {
+      if (err instanceof BudgetExceededError) {
+        if (!probeConsumed) {
+          cb.releaseAbortedProbe('gemini', probeLease.isHalfOpenProbe);
+        }
+        throw err;
+      }
+      if (params.signal?.aborted) {
+        if (!probeConsumed) {
+          cb.releaseAbortedProbe('gemini', probeLease.isHalfOpenProbe);
+        }
+        throw createAbortError();
+      }
+      const errMsg = err instanceof Error ? err.message : String(err ?? '');
+      if (err !== lastRecorded429Err && !isDailyQuotaErrorMessage(errMsg) && isRateLimit429Error(err)) {
+        probeConsumed = true;
+        lastRecorded429Err = err;
+        const snap = cb.record429('gemini', { error: errMsg });
+        if (snap.state === 'OPEN') {
+          const retryAfterMs = Math.max(
+            0,
+            (snap.openedUntilMs ?? Date.now() + 15_000) - Date.now(),
+          );
+          circuitState.openedErr = new CircuitBreakerOpenError('gemini', retryAfterMs, 'OPEN');
+        }
+      }
       if (!probeConsumed) {
         cb.releaseAbortedProbe('gemini', probeLease.isHalfOpenProbe);
       }
@@ -1568,8 +1677,13 @@ async function executeUpstreamModelCall(
     for (const id of autoCross) pushCross(id);
 
     const blockedSet = new Set(activePolicy?.blockedProviders ?? []);
+    const allowedCrossSet =
+      activePolicy?.allowedModelIds && activePolicy.allowedModelIds.length > 0
+        ? new Set(activePolicy.allowedModelIds)
+        : null;
     for (const m of catalogModels) {
       if (crossCandidates.length >= 3) break;
+      if (allowedCrossSet && !allowedCrossSet.has(m.id)) continue;
       const prov = m.provider ?? getProviderFromModelId(m.id);
       if (prov === 'gemini' || blockedSet.has(prov)) continue;
       if (!m.available || !isLlmProviderConfigured(prov)) continue;
@@ -1612,6 +1726,7 @@ async function executeUpstreamModelCall(
             fetchImpl: params.fetchImpl,
             circuitBreaker: cb,
             randomFn: params.randomFn,
+            ...(activePolicy?.allowedModelIds?.length ? { allowedModelIds: activePolicy.allowedModelIds } : {}),
           }),
         {
           maxRetries: perCandidateRetries,
@@ -2450,4 +2565,3 @@ export async function callWithCascadingModelRouting(
     callModel: params.callModel ?? callGeminiWithThinkingFallback,
   });
 }
-
