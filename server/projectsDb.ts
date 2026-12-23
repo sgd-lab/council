@@ -129,6 +129,8 @@ export interface UpdateProjectChapterInput {
 }
 
 export interface AtomicContentHashUpdateInput {
+  projectId?: string;
+  sessionId?: string;
   content?: string;
   contentHash?: string;
   wordCount?: number;
@@ -429,8 +431,9 @@ export function listProjects(options: ListProjectsOptions = {}): ProjectWithChap
   }
 
   if (options.search && options.search.trim()) {
-    clauses.push('LOWER(p.title) LIKE ?');
-    params.push(`%${options.search.trim().toLowerCase()}%`);
+    const escapedSearch = options.search.trim().toLowerCase().replace(/[\\%_]/g, '\\$&');
+    clauses.push("LOWER(p.title) LIKE ? ESCAPE '\\'");
+    params.push(`%${escapedSearch}%`);
   }
 
   if (options.sessionId && options.sessionId.trim()) {
@@ -743,14 +746,25 @@ export function updateChapterContentHashAtomic(
   if (!cleanChapterId) return null;
 
   const db = getProjectsDb();
+  const cleanProjectId = input.projectId?.trim();
   return runImmediateTransaction(db, () => {
-    const existingRow = db
-      .prepare(
-        `SELECT id, project_id, session_id, order_index, title, word_count, content_hash, updated_at
-         FROM project_chapters
-         WHERE id = ?`,
-      )
-      .get(cleanChapterId) as unknown as ChapterRow | undefined;
+    const existingRow = (
+      cleanProjectId
+        ? db
+            .prepare(
+              `SELECT id, project_id, session_id, order_index, title, word_count, content_hash, updated_at
+               FROM project_chapters
+               WHERE id = ? AND project_id = ?`,
+            )
+            .get(cleanChapterId, cleanProjectId)
+        : db
+            .prepare(
+              `SELECT id, project_id, session_id, order_index, title, word_count, content_hash, updated_at
+               FROM project_chapters
+               WHERE id = ?`,
+            )
+            .get(cleanChapterId)
+    ) as unknown as ChapterRow | undefined;
     if (!existingRow) return null;
 
     const existing = mapChapterRow(existingRow);
@@ -788,10 +802,20 @@ export function updateChapterContentHashAtomic(
       nextTitle = trimmed;
     }
 
+    let nextSessionId = existing.sessionId;
+    if (input.sessionId !== undefined) {
+      const trimmedSession = input.sessionId.trim();
+      if (!trimmedSession) {
+        throw new Error('Chapter sessionId must not be empty.');
+      }
+      nextSessionId = trimmedSession;
+    }
+
     if (
       nextHash === existing.contentHash &&
       nextWordCount === existing.wordCount &&
-      nextTitle === existing.title
+      nextTitle === existing.title &&
+      nextSessionId === existing.sessionId
     ) {
       return {
         chapter: existing,
@@ -803,9 +827,9 @@ export function updateChapterContentHashAtomic(
     const now = Number.isFinite(input.nowMs) ? Math.floor(input.nowMs as number) : Date.now();
     db.prepare(
       `UPDATE project_chapters
-       SET title = ?, word_count = ?, content_hash = ?, updated_at = ?
-       WHERE id = ?`,
-    ).run(nextTitle, nextWordCount, nextHash, now, cleanChapterId);
+       SET title = ?, session_id = ?, word_count = ?, content_hash = ?, updated_at = ?
+       WHERE id = ? AND project_id = ?`,
+    ).run(nextTitle, nextSessionId, nextWordCount, nextHash, now, cleanChapterId, existing.projectId);
 
     db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now, existing.projectId);
 
@@ -813,6 +837,7 @@ export function updateChapterContentHashAtomic(
       chapter: {
         ...existing,
         title: nextTitle,
+        sessionId: nextSessionId,
         wordCount: nextWordCount,
         contentHash: nextHash,
         updatedAt: now,
