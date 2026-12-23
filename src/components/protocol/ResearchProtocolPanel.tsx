@@ -4,7 +4,6 @@ import {
   ArrowRightLeft,
   Calendar,
   Check,
-  Database,
   Download,
   Edit3,
   FileCode2,
@@ -15,10 +14,10 @@ import {
   RefreshCw,
   ScrollText,
   Search,
-  ShieldCheck,
   Upload,
   X,
 } from 'lucide-react';
+import { DatabaseExportIcon, SealCheckIcon } from '../icons';
 import { OptionSelect } from '../ui';
 import type {
   CouncilProtocolResponse,
@@ -377,7 +376,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
               {busyAction === 'capture' ? (
                 <Loader2 className="w-3.5 h-3.5 council-spinner-step" aria-hidden="true" />
               ) : (
-                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                <SealCheckIcon className="w-3.5 h-3.5" aria-hidden="true" />
               )}
               <span>Capture Protocol</span>
             </button>
@@ -452,7 +451,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
                 disabled={busyAction !== null}
                 className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-[12.5px] font-medium"
               >
-                <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                <SealCheckIcon className="w-4 h-4" aria-hidden="true" />
                 <span>Capture First Protocol</span>
               </button>
             </div>
@@ -608,7 +607,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div className="rounded-xl border border-hairline bg-paper p-3.5 space-y-1.5">
                 <div className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-[0.05em] text-ink-muted">
-                  <Database className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
+                  <DatabaseExportIcon className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
                   <span>Databases ({activeProtocol.protocol.databases.length})</span>
                 </div>
                 <div className="flex flex-wrap gap-1">
