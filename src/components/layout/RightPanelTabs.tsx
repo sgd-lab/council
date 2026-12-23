@@ -1,4 +1,5 @@
 import { memo } from 'react';
+import { TopologyStarIcon } from '../icons';
 import {
   Bot,
   FileSearch,
@@ -63,7 +64,7 @@ export const RIGHT_PANEL_TAB_ITEMS: ReadonlyArray<RightPanelTabMeta> = [
     id: 'subagents',
     label: 'Subagents',
     shortcut: '5',
-    icon: Bot,
+    icon: TopologyStarIcon,
     description: 'Virtualized subagent list, live status, and phase groups',
   },
 ];

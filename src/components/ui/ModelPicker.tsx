@@ -1,5 +1,6 @@
 import { memo, useMemo, useState } from 'react';
-import { ArrowUpRight, Cpu, Sparkles } from 'lucide-react';
+import { ArrowUpRight } from 'lucide-react';
+import { AnimatedReasoningIcon, ModelStackIcon, ProviderBrandIcon } from '../icons';
 import type { ModelCatalogEntry } from '../../council/types';
 import { CustomSelect, type SelectOption, type SelectOptionBadge } from '../CustomSelect';
 import { formatReasoningTag, PROVIDER_SHORT_LABEL } from '../chat/chatHelpers';
@@ -161,7 +162,7 @@ export const ModelPicker = memo(function ModelPicker({
             aria-hidden="true"
             className="inline-flex size-5.5 items-center justify-center rounded-md border border-hairline bg-desk text-ink-muted"
           >
-            <Sparkles className="size-3" />
+            <AnimatedReasoningIcon active={false} className="size-3.5" />
           </span>
         ),
       });
@@ -208,7 +209,7 @@ export const ModelPicker = memo(function ModelPicker({
         keywords: `${m.id} ${m.label} ${providerLabel} ${m.tier} ${m.isFree ? 'free' : ''} ${
           m.reasoningSupport?.supported ? 'reasoning thinking' : ''
         }`,
-        icon: <ProviderMonogram provider={prov} size="md" />,
+        icon: <ProviderBrandIcon provider={prov} modelId={m.id} className="size-4 shrink-0" />,
       });
     }
 
@@ -223,7 +224,7 @@ export const ModelPicker = memo(function ModelPicker({
           label: catalogMatch.shortLabel || catalogMatch.label || catalogMatch.id,
           description: catalogMatch.quotaNote || catalogMatch.description,
           group: 'Selected',
-          icon: <ProviderMonogram provider={prov} size="md" />,
+          icon: <ProviderBrandIcon provider={prov} modelId={value} className="size-4 shrink-0" />,
         });
       } else if (fallbackLabel) {
         const prov = inferProviderFromModel({ id: value });
@@ -241,11 +242,11 @@ export const ModelPicker = memo(function ModelPicker({
 
   const activeModel = useMemo(() => models.find((m) => m.id === value), [models, value]);
   const triggerIcon = activeModel ? (
-    <ProviderMonogram provider={inferProviderFromModel(activeModel)} size="sm" />
+    <ProviderBrandIcon provider={inferProviderFromModel(activeModel)} modelId={activeModel.id} className="size-3.5 shrink-0" />
   ) : value && defaultOption && value === defaultOption.value ? (
-    <Sparkles className="size-3 text-accent" aria-hidden="true" />
+    <AnimatedReasoningIcon active={false} className="size-3.5 text-accent" aria-hidden="true" />
   ) : (
-    <Cpu className="size-3 text-ink-muted" aria-hidden="true" />
+    <ModelStackIcon className="size-3.5 text-ink-muted" aria-hidden="true" />
   );
 
   const showProviderPills =

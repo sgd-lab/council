@@ -1,4 +1,12 @@
-import { Activity, Coins, Cpu, Gauge, KeyRound, Search } from 'lucide-react';
+import type React from 'react';
+import { Search } from 'lucide-react';
+import {
+  HeartbeatIcon,
+  ModelStackIcon,
+  ReceiptLedgerIcon,
+  SecretMaskBarIcon,
+  SpeedometerIcon,
+} from '../icons';
 import type {
   CouncilSession,
   LlmProviderId,
@@ -57,12 +65,12 @@ export interface ProviderLimitDraft {
   concurrencyLimit: string;
 }
 
-export const SUB_TABS: Array<{ id: SourcesSubTab; label: string; icon: typeof KeyRound }> = [
-  { id: 'vault', label: 'API Vault & Providers', icon: KeyRound },
-  { id: 'models', label: 'Model Registry & Reasoning', icon: Cpu },
-  { id: 'limits', label: 'Rate Limits & Pool', icon: Gauge },
-  { id: 'routing', label: 'Cost & Routing', icon: Coins },
-  { id: 'health', label: 'Health & Fallbacks', icon: Activity },
+export const SUB_TABS: Array<{ id: SourcesSubTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'vault', label: 'API Vault & Providers', icon: SecretMaskBarIcon },
+  { id: 'models', label: 'Model Registry & Reasoning', icon: ModelStackIcon },
+  { id: 'limits', label: 'Rate Limits & Pool', icon: SpeedometerIcon },
+  { id: 'routing', label: 'Cost & Routing', icon: ReceiptLedgerIcon },
+  { id: 'health', label: 'Health & Fallbacks', icon: HeartbeatIcon },
   { id: 'search', label: 'Search Mesh & Sandbox', icon: Search },
 ];
 

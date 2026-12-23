@@ -1,5 +1,6 @@
 import React, { memo } from 'react';
-import { Compass, Zap } from 'lucide-react';
+import { Zap } from 'lucide-react';
+import { TelescopeIcon } from './icons';
 import { RESEARCH_MODE_PROFILES, type ResearchMode } from '../council/researchMode';
 
 export interface ResearchModeToggleProps {
@@ -16,7 +17,7 @@ const MODES: ReadonlyArray<{
   Icon: typeof Zap;
 }> = [
   { id: 'fast', label: 'Fast', Icon: Zap },
-  { id: 'deep', label: 'Deep', Icon: Compass },
+  { id: 'deep', label: 'Deep', Icon: TelescopeIcon },
 ];
 
 export const ResearchModeToggle: React.FC<ResearchModeToggleProps> = memo(
