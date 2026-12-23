@@ -4,23 +4,21 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowUpRight,
-  BookOpen,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
-  Cpu,
   Edit3,
   Info,
   Loader2,
   ShieldAlert,
-  ShieldCheck,
   Trash2,
   X,
   XCircle,
 } from 'lucide-react';
+import { BooksMethodIcon, ModelStackIcon, SealCheckIcon } from '../icons';
 import type {
   ClaimAuditVerdict,
   ClaimContradictionsResponse,
@@ -335,7 +333,7 @@ export function ClaimProvenanceDrawer({
         >
           <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <ShieldCheck className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+              <SealCheckIcon className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
               <div className="min-w-0">
                 <div className="text-[12.5px] font-semibold text-ink truncate">
                   Why do you believe this?
@@ -460,7 +458,7 @@ export function ClaimProvenanceDrawer({
               <div className="grid grid-cols-1 gap-2">
                 <div className="flex items-center justify-between gap-2 text-[11.5px]">
                   <span className="inline-flex items-center gap-1.5 text-ink-muted">
-                    <Cpu className="w-3.5 h-3.5" aria-hidden="true" />
+                    <ModelStackIcon className="w-3.5 h-3.5" aria-hidden="true" />
                     Producing model
                   </span>
                   <span
@@ -473,7 +471,7 @@ export function ClaimProvenanceDrawer({
                 </div>
                 <div className="flex items-center justify-between gap-2 text-[11.5px]">
                   <span className="inline-flex items-center gap-1.5 text-ink-muted">
-                    <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                    <SealCheckIcon className="w-3.5 h-3.5" aria-hidden="true" />
                     Auditor model
                   </span>
                   <span
@@ -658,7 +656,7 @@ export function ClaimProvenanceDrawer({
                               onClick={() => onInspectEvidence(src.id)}
                               className="inline-flex items-center gap-1 font-medium text-ink hover:text-accent transition-colors"
                             >
-                              <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                              <BooksMethodIcon className="w-3.5 h-3.5" aria-hidden="true" />
                               Dossier
                             </button>
                             {src.vaultDocId && onOpenLibraryPassage && (

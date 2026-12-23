@@ -1,7 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  Activity,
   AlertTriangle,
   ArrowDown,
   ArrowRight,
@@ -13,6 +12,7 @@ import {
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
+import { HeartbeatIcon } from '../icons';
 import type {
   ModelCatalogEntry,
   ProviderHealthEntry,
@@ -307,7 +307,7 @@ export const ProviderHealthPanel = memo(function ProviderHealthPanel({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <Activity className="w-4 h-4 text-accent" aria-hidden="true" />
+              <HeartbeatIcon className="w-4 h-4 text-accent" aria-hidden="true" />
               <h2 className="font-editorial text-[19px] font-medium text-ink tracking-[-0.015em]">
                 Provider Health &amp; Circuit Breakers
               </h2>
@@ -343,7 +343,7 @@ export const ProviderHealthPanel = memo(function ProviderHealthPanel({
               {probing ? (
                 <Loader2 className="w-3.5 h-3.5 council-spinner-step" aria-hidden="true" />
               ) : (
-                <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                <HeartbeatIcon className="w-3.5 h-3.5" aria-hidden="true" />
               )}
               <span>{probing ? 'Probing…' : 'Probe health'}</span>
             </motion.button>
@@ -355,7 +355,7 @@ export const ProviderHealthPanel = memo(function ProviderHealthPanel({
             data-testid="provider-health-empty"
             className="rounded-xl border border-hairline bg-desk/50 p-6 text-center space-y-2"
           >
-            <Activity className="w-5 h-5 text-ink-muted mx-auto" aria-hidden="true" />
+            <HeartbeatIcon className="w-5 h-5 text-ink-muted mx-auto" aria-hidden="true" />
             <div className="text-[13.5px] font-medium text-ink">No LLM providers configured yet</div>
             <p className="text-[12.5px] text-ink-muted">
               Add an API key in API Vault &amp; Providers or start local Ollama / LM Studio to track live latency and circuit health.
