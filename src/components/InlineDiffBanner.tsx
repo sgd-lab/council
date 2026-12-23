@@ -7,9 +7,9 @@ import {
   CheckCircle2,
   GitCompare,
   Info,
-  Sparkles,
   X,
 } from 'lucide-react';
+import { BrainResearchIcon } from './icons';
 import type { CitationVerdict } from '../council/types';
 import { getCitationStatusDisplay } from '../council/citationStatus';
 import { COUNCIL_MOTION } from '../design/motion';
@@ -163,7 +163,7 @@ export const InlineDiffBanner = memo(function InlineDiffBanner({
         <div className="flex items-center gap-2 min-w-0">
           <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-accent-tint text-accent shrink-0">
             {proposal.source === 'copilot' ? (
-              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+              <BrainResearchIcon className="w-3.5 h-3.5" aria-hidden="true" />
             ) : (
               <GitCompare className="w-3.5 h-3.5" aria-hidden="true" />
             )}

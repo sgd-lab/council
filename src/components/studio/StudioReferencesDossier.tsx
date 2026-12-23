@@ -2,13 +2,13 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowUpRight,
-  BookOpen,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   EyeOff,
   Info,
 } from 'lucide-react';
+import { BooksMethodIcon } from '../icons';
 import type { CitationVerdict, EvidenceRecord } from '../../council/types';
 import {
   getCitationStatusDisplay,
@@ -262,7 +262,7 @@ export function StudioReferencesDossier({
                       aria-label={`Inspect evidence ${ev.id}`}
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-md font-mono text-[10.5px] text-ink-secondary hover:text-ink hover:bg-recessed border border-hairline transition-colors"
                     >
-                      <BookOpen className="w-3 h-3" aria-hidden="true" />
+                      <BooksMethodIcon className="w-3 h-3" aria-hidden="true" />
                       <span className="hidden sm:inline">Dossier</span>
                     </button>
                   </div>

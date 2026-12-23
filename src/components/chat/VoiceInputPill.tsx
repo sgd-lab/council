@@ -8,7 +8,13 @@
  */
 
 import { useEffect, useRef } from 'react';
-import { Loader2, Mic, RotateCcw, Square, X } from 'lucide-react';
+import {
+  Loader2,
+  RotateCcw,
+  Square,
+  X,
+} from 'lucide-react';
+import { StudioMicIcon } from '../icons';
 import { usePrefersReducedMotion } from '../../theme/panelAnimations';
 import { isMacPlatform } from '../../lib/keybindingMatching';
 import type { SpeechProviderId, SpeechProviderInfo } from '../../speech/speechWsClient';
@@ -158,7 +164,7 @@ export function VoiceInputPill({
               aria-hidden="true"
             />
           ) : (
-            <Mic className="w-3.5 h-3.5 text-signal-error shrink-0" aria-hidden="true" />
+            <StudioMicIcon className="w-3.5 h-3.5 text-signal-error shrink-0" aria-hidden="true" />
           )}
           <span
             data-slot="voice-phase-label"
@@ -341,7 +347,7 @@ export function VoiceDictationControl({
           voice.state.phase === 'post-processing' ? (
             <Loader2 className="w-3 h-3 council-spinner-step" aria-hidden="true" />
           ) : (
-            <Mic className="w-3 h-3" aria-hidden="true" />
+            <StudioMicIcon className="w-3 h-3" aria-hidden="true" />
           )}
           <span>{voice.state.phase === 'recording' ? 'Stop' : 'Dictate'}</span>
         </button>

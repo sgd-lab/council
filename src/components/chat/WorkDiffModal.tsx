@@ -5,7 +5,15 @@
  */
 
 import { memo, useEffect, useMemo, useState } from 'react';
-import { Check, Columns2, Copy, FileDiff, GitCompare, Rows3, X } from 'lucide-react';
+import {
+  Check,
+  Columns2,
+  Copy,
+  GitCompare,
+  Rows3,
+  X,
+} from 'lucide-react';
+import { FileDiffIcon } from '../icons';
 import { cn } from '../../lib/utils';
 import type { TimelineWorkEntry } from './TimelineWorkGroupRows.logic';
 
@@ -148,7 +156,7 @@ export const WorkDiffModal = memo(function WorkDiffModal({
       >
         <header className="shrink-0 px-3 sm:px-4 py-2.5 border-b border-hairline bg-desk/80 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
           <div className="flex items-center gap-2 min-w-0">
-            <FileDiff className="size-4 text-accent shrink-0" aria-hidden="true" />
+            <FileDiffIcon className="size-4 text-accent shrink-0" aria-hidden="true" />
             <div className="min-w-0">
               <div className="text-[13px] font-semibold text-ink truncate">
                 {entry.sectionTitle || entry.targetPath || entry.title}
