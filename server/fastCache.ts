@@ -140,10 +140,18 @@ export class FastCoalescingCache<T> {
   }
 
   delete(key: string): boolean {
+    this.generation += 1;
+    this.inFlight.delete(key);
     return this.removeEntry(key);
   }
 
   deleteByPrefix(prefix: string): number {
+    this.generation += 1;
+    for (const key of Array.from(this.inFlight.keys())) {
+      if (key.startsWith(prefix)) {
+        this.inFlight.delete(key);
+      }
+    }
     let removed = 0;
     for (const key of Array.from(this.store.keys())) {
       if (key.startsWith(prefix)) {

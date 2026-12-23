@@ -469,8 +469,12 @@ export class FeatureRuntime implements UnifiedCacheLike {
     }
   }
 
+  private normalizeFeatureName(feature: string): string {
+    return feature.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-');
+  }
+
   buildCacheKey(parts: FeatureCacheKeyParts): string {
-    const featureClean = parts.feature.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-');
+    const featureClean = this.normalizeFeatureName(parts.feature);
     const digest = computeStableHash([
       featureClean,
       parts.contentHash,
@@ -526,9 +530,10 @@ export class FeatureRuntime implements UnifiedCacheLike {
     const byteSize =
       Buffer.byteLength(payloadJson, 'utf8') + Buffer.byteLength(cacheKey, 'utf8');
     this.l1.set(cacheKey, value, meta.l1TtlMs ?? this.l1TtlMs, byteSize);
+    const cleanFeature = this.normalizeFeatureName(meta.feature);
     putFeatureCacheEntry({
       cacheKey,
-      feature: meta.feature,
+      feature: cleanFeature,
       contentHash: meta.contentHash,
       payloadJson,
       byteSize,
@@ -539,15 +544,23 @@ export class FeatureRuntime implements UnifiedCacheLike {
   }
 
   invalidate(cacheKey: string): boolean {
+    this.generation += 1;
+    this.inFlight.delete(cacheKey);
     const removedL1 = this.l1.delete(cacheKey);
     const removedL2 = deleteFeatureCacheEntry(cacheKey);
     return removedL1 || removedL2;
   }
 
   invalidateFeature(feature: string): number {
-    const clean = feature.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-');
+    const clean = this.normalizeFeatureName(feature);
+    this.generation += 1;
+    for (const key of Array.from(this.inFlight.keys())) {
+      if (key.startsWith(`${clean}:`)) {
+        this.inFlight.delete(key);
+      }
+    }
     this.l1.deleteByPrefix(`${clean}:`);
-    return clearFeatureCache(feature.trim());
+    return clearFeatureCache(clean);
   }
 
   clearL1(): void {
@@ -682,22 +695,27 @@ export class FeatureRuntime implements UnifiedCacheLike {
     const waiterPromise = this.attachWaiter(cacheKey, slot, true, options.signal);
     const timeoutMs = options.timeoutMs ?? this.defaultTimeoutMs;
 
-    void runWithBudget(upstreamController.signal, timeoutMs, computeFn).then(
-      ({ value, telemetry }) => {
+    void runWithBudget(upstreamController.signal, timeoutMs, computeFn)
+      .then(({ value, telemetry }) => {
         this.lastHeapUsedBytes = telemetry.heapUsedAfterBytes;
         if (telemetry.heapDeltaBytes > this.peakHeapDeltaBytes) {
           this.peakHeapDeltaBytes = telemetry.heapDeltaBytes;
         }
 
-        const shouldStore =
-          slotGeneration === this.generation &&
-          (options.shouldCache ? options.shouldCache(value) : true);
-        if (shouldStore) {
-          this.setCached(cacheKey, value, {
-            feature: options.feature,
-            contentHash: options.contentHash,
-            l1TtlMs: options.l1TtlMs,
-          });
+        try {
+          const shouldStore =
+            slotGeneration === this.generation &&
+            (!registerInFlight || this.inFlight.get(cacheKey) === (slot as InFlightComputation<unknown>)) &&
+            (options.shouldCache ? options.shouldCache(value) : true);
+          if (shouldStore) {
+            this.setCached(cacheKey, value, {
+              feature: options.feature,
+              contentHash: options.contentHash,
+              l1TtlMs: options.l1TtlMs,
+            });
+          }
+        } catch (cacheErr) {
+          console.error('[featureRuntime] Cache write failed:', cacheErr);
         }
 
         if (registerInFlight && this.inFlight.get(cacheKey) === (slot as InFlightComputation<unknown>)) {
@@ -718,8 +736,8 @@ export class FeatureRuntime implements UnifiedCacheLike {
             telemetry,
           });
         }
-      },
-      (err) => {
+      })
+      .catch((err) => {
         if (registerInFlight && this.inFlight.get(cacheKey) === (slot as InFlightComputation<unknown>)) {
           this.inFlight.delete(cacheKey);
         }
@@ -732,8 +750,7 @@ export class FeatureRuntime implements UnifiedCacheLike {
           slot.waiters.delete(waiter);
           waiter.reject(err);
         }
-      },
-    );
+      });
 
     return waiterPromise;
   }
