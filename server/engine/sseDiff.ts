@@ -33,7 +33,7 @@ export interface SseRegisterOptions {
 
 export interface SseBufferedEvent {
   seq: number;
-  eventName: 'session_snapshot' | 'session_delta';
+  eventName: 'session_snapshot' | 'session_delta' | 'chat_token_delta';
   payloadJson: string;
   bytes: number;
 }
@@ -552,6 +552,11 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
       seq: nextSeq,
     };
     const payloadJson = JSON.stringify(packet);
+    appendHistory(input.councilId, {
+      seq: nextSeq,
+      eventName: 'chat_token_delta',
+      payloadJson,
+    });
     for (const entry of Array.from(clients)) {
       if (entry.legacy) continue;
       if (!enqueueClientFrame(input.councilId, entry, nextSeq, 'chat_token_delta', payloadJson)) {
