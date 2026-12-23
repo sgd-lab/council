@@ -290,46 +290,57 @@ export function createMcpRouter(options: McpRouterOptions = {}): express.Router 
       return;
     }
 
-    const clientId = resolveClientId(req, suppliedToken);
-    const server = buildServer();
+    try {
+      const clientId = resolveClientId(req, suppliedToken);
+      const server = buildServer();
 
-    let response;
-    if (typeof req.body === 'string') {
-      response = await server.handleRawMessage(req.body, { clientId });
-    } else {
-      const encodedBytes = Buffer.byteLength(JSON.stringify(req.body ?? {}), 'utf8');
-      if (encodedBytes > maxFrameBytes) {
-        res.status(413).json(
-          createErrorResponse(
-            null,
-            JsonRpcErrorCode.FRAME_TOO_LARGE,
-            `MCP HTTP payload exceeds maximum allowed size (${encodedBytes} bytes > ${maxFrameBytes} bytes).`,
-            { code: 'ERR_MCP_FRAME_TOO_LARGE', maxBytes: maxFrameBytes, actualBytes: encodedBytes },
-          ),
-        );
+      let response;
+      if (typeof req.body === 'string') {
+        response = await server.handleRawMessage(req.body, { clientId });
+      } else {
+        const encodedBytes = Buffer.byteLength(JSON.stringify(req.body ?? {}), 'utf8');
+        if (encodedBytes > maxFrameBytes) {
+          res.status(413).json(
+            createErrorResponse(
+              null,
+              JsonRpcErrorCode.FRAME_TOO_LARGE,
+              `MCP HTTP payload exceeds maximum allowed size (${encodedBytes} bytes > ${maxFrameBytes} bytes).`,
+              { code: 'ERR_MCP_FRAME_TOO_LARGE', maxBytes: maxFrameBytes, actualBytes: encodedBytes },
+            ),
+          );
+          return;
+        }
+        response = await server.handleParsedMessage(req.body, { clientId });
+      }
+
+      if (response === null) {
+        res.status(204).end();
         return;
       }
-      response = await server.handleParsedMessage(req.body, { clientId });
-    }
 
-    if (response === null) {
-      res.status(204).end();
-      return;
-    }
+      if ('error' in response && response.error.code === JsonRpcErrorCode.RATE_LIMITED) {
+        const retryAfterMs = (response.error.data as { retryAfterMs?: number } | undefined)?.retryAfterMs ?? 1_000;
+        res.setHeader('Retry-After', String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
+        res.status(429).json(response);
+        return;
+      }
 
-    if ('error' in response && response.error.code === JsonRpcErrorCode.RATE_LIMITED) {
-      const retryAfterMs = (response.error.data as { retryAfterMs?: number } | undefined)?.retryAfterMs ?? 1_000;
-      res.setHeader('Retry-After', String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
-      res.status(429).json(response);
-      return;
-    }
+      if ('error' in response && response.error.code === JsonRpcErrorCode.FRAME_TOO_LARGE) {
+        res.status(413).json(response);
+        return;
+      }
 
-    if ('error' in response && response.error.code === JsonRpcErrorCode.FRAME_TOO_LARGE) {
-      res.status(413).json(response);
-      return;
+      res.status(200).json(response);
+    } catch (err) {
+      res.status(500).json(
+        createErrorResponse(
+          null,
+          JsonRpcErrorCode.INTERNAL_ERROR,
+          err instanceof Error ? err.message : 'Internal MCP error.',
+          { code: 'ERR_MCP_INTERNAL' },
+        ),
+      );
     }
-
-    res.status(200).json(response);
   });
 
   return router;

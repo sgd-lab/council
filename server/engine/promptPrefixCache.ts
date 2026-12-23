@@ -234,6 +234,7 @@ export class PromptPrefixCache {
       estimatedCachedTokensSaved: 0,
     };
     this.entries.set(prefix.key, fresh);
+    this.evictExpired(nowMs);
     return {
       prefix,
       hit: false,

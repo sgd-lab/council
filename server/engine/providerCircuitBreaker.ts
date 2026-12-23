@@ -224,6 +224,7 @@ interface ProviderCircuitEntry {
   openCount: number;
   openedUntilMs: number;
   halfOpenInFlight: number;
+  halfOpenProbeStartedAtMs: number[];
   lastFailureAtMs: number;
   lastError?: string;
 }
@@ -267,6 +268,7 @@ export class ProviderCircuitBreaker {
         openCount: 0,
         openedUntilMs: 0,
         halfOpenInFlight: 0,
+        halfOpenProbeStartedAtMs: [],
         lastFailureAtMs: 0,
       };
       this.entries.set(provider, entry);
@@ -277,7 +279,14 @@ export class ProviderCircuitBreaker {
   private refreshState(entry: ProviderCircuitEntry, nowMs: number): void {
     if (entry.state === 'OPEN' && nowMs >= entry.openedUntilMs) {
       entry.state = 'HALF_OPEN';
+      entry.halfOpenProbeStartedAtMs = [];
       entry.halfOpenInFlight = 0;
+    } else if (entry.state === 'HALF_OPEN' && entry.halfOpenProbeStartedAtMs.length > 0) {
+      const leaseMs = Math.max(30_000, this.config.maxOpenDurationMs);
+      entry.halfOpenProbeStartedAtMs = entry.halfOpenProbeStartedAtMs.filter(
+        (startedAt) => nowMs - startedAt < leaseMs,
+      );
+      entry.halfOpenInFlight = entry.halfOpenProbeStartedAtMs.length;
     } else if (
       entry.state === 'CLOSED' &&
       entry.consecutiveFailures > 0 &&
@@ -311,7 +320,8 @@ export class ProviderCircuitBreaker {
       if (entry.halfOpenInFlight >= this.config.halfOpenMaxProbes) {
         throw new CircuitBreakerOpenError(provider, 1_000, 'HALF_OPEN', entry.lastFailureKind);
       }
-      entry.halfOpenInFlight += 1;
+      entry.halfOpenProbeStartedAtMs.push(nowMs);
+      entry.halfOpenInFlight = entry.halfOpenProbeStartedAtMs.length;
       return { isHalfOpenProbe: true };
     }
 
@@ -338,7 +348,8 @@ export class ProviderCircuitBreaker {
     if (!isHalfOpenProbe) return;
     const entry = this.entries.get(provider);
     if (!entry) return;
-    entry.halfOpenInFlight = Math.max(0, entry.halfOpenInFlight - 1);
+    entry.halfOpenProbeStartedAtMs.shift();
+    entry.halfOpenInFlight = entry.halfOpenProbeStartedAtMs.length;
   }
 
   /**
@@ -355,6 +366,7 @@ export class ProviderCircuitBreaker {
     entry.lastFailureKind = undefined;
     entry.openCount = 0;
     entry.openedUntilMs = 0;
+    entry.halfOpenProbeStartedAtMs = [];
     entry.halfOpenInFlight = 0;
     entry.lastError = undefined;
   }
@@ -392,7 +404,8 @@ export class ProviderCircuitBreaker {
     }
 
     if (entry.state === 'HALF_OPEN') {
-      entry.halfOpenInFlight = Math.max(0, entry.halfOpenInFlight - 1);
+      entry.halfOpenProbeStartedAtMs = [];
+      entry.halfOpenInFlight = 0;
       entry.consecutiveFailures += 1;
       entry.openCount += 1;
       const escalatedMs = Math.min(
