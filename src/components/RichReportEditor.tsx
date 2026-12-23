@@ -7,10 +7,32 @@ import Placeholder from '@tiptap/extension-placeholder';
 import Typography from '@tiptap/extension-typography';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  BarChart3, Bold, BookMarked, Code, Columns2, Heading1, Heading2, Heading3, Italic, Link2, List, ListOrdered,
-  Loader2, MessageSquarePlus, MessageSquareQuote, Minus, Plus, Quote, Redo2, Rows2, Search, Sigma, Sparkles,
-  Table2, Trash2, Undo2, X,
+  BarChart3,
+  Bold,
+  BookMarked,
+  Code,
+  Columns2,
+  Heading1,
+  Heading2,
+  Heading3,
+  Italic,
+  List,
+  ListOrdered,
+  Loader2,
+  MessageSquarePlus,
+  MessageSquareQuote,
+  Minus,
+  Plus,
+  Quote,
+  Redo2,
+  Rows2,
+  Search,
+  Table2,
+  Trash2,
+  Undo2,
+  X,
 } from 'lucide-react';
+import { BrainResearchIcon, BridgeIcon, MathFunctionIcon } from './icons';
 import type { CitationCheck, CitationVerdict, CopilotActionKind, EvidenceRecord } from '../council/types';
 import { extractCitationOrdinal, extractSourceLabel, markdownToTiptapHtml, tiptapJsonToMarkdown, type TiptapNodeJSON } from '../council/markdownBridge';
 import { councilClient, type LibraryHit } from '../council/client';
@@ -81,7 +103,7 @@ const SLASH_COMMANDS: ReadonlyArray<{ id: SlashCommandId; command: string; label
   { id: 'cite', command: '/cite', label: 'Cite Source', desc: 'Fuzzy search session evidence, DOI, or Global Library', Icon: BookMarked },
   { id: 'matrix', command: '/matrix', label: 'Extraction Matrix', desc: 'Insert structured Extraction Matrix table', Icon: Table2 },
   { id: 'figure', command: '/figure', label: 'Data-Bound Figure', desc: 'Insert ECharts publication chart template', Icon: BarChart3 },
-  { id: 'equation', command: '/equation', label: 'KaTeX Equation', desc: 'Insert display mathematical formula block', Icon: Sigma },
+  { id: 'equation', command: '/equation', label: 'KaTeX Equation', desc: 'Insert display mathematical formula block', Icon: MathFunctionIcon },
   { id: 'callout', command: '/callout', label: 'Archival Callout', desc: 'Insert editorial note or methodological callout', Icon: MessageSquareQuote },
 ];
 
@@ -107,7 +129,7 @@ const TOOLBAR_GROUPS: ReadonlyArray<ReadonlyArray<{
     { label: 'Numbered list', Icon: ListOrdered, isActive: (e) => e.isFocused && e.isActive('orderedList'), run: (e) => e.chain().focus().toggleOrderedList().run() },
     { label: 'Pull quote', Icon: Quote, isActive: (e) => e.isFocused && e.isActive('blockquote'), run: (e) => e.chain().focus().toggleBlockquote().run() },
     { label: 'Insert table', Icon: Table2, isActive: (e) => e.isFocused && e.isActive('table'), run: (e) => e.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() },
-    { label: 'Insert equation', Icon: Sigma, isActive: (e) => e.isFocused && e.isActive('reportBlockMath'), run: (e) => e.chain().focus().insertContent({ type: 'reportBlockMath', attrs: { latex: 'E = mc^2' } }).run() },
+    { label: 'Insert equation', Icon: MathFunctionIcon, isActive: (e) => e.isFocused && e.isActive('reportBlockMath'), run: (e) => e.chain().focus().insertContent({ type: 'reportBlockMath', attrs: { latex: 'E = mc^2' } }).run() },
   ],
   [
     { label: 'Undo', Icon: Undo2, isActive: () => false, isDisabled: (e) => !e.can().undo(), run: (e) => e.chain().focus().undo().run() },
@@ -141,7 +163,7 @@ const BUBBLE_FORMAT_BTNS: ReadonlyArray<{
   { label: 'Inline code', Icon: Code, isActive: (e) => e.isActive('code'), run: (e) => e.chain().focus().toggleCode().run() },
   { label: 'Heading 2', Icon: Heading2, isActive: (e) => e.isActive('heading', { level: 2 }), run: (e) => e.chain().focus().toggleHeading({ level: 2 }).run() },
   { label: 'Quote', Icon: Quote, isActive: (e) => e.isActive('blockquote'), run: (e) => e.chain().focus().toggleBlockquote().run() },
-  { label: 'Add link', Icon: Link2, isActive: (e) => e.isActive('link'), run: (_e, openLink) => openLink() },
+  { label: 'Add link', Icon: BridgeIcon, isActive: (e) => e.isActive('link'), run: (_e, openLink) => openLink() },
 ];
 
 const PROSE_SCALE_CLASSES: Record<'compact' | 'standard' | 'large', string> = {
@@ -893,7 +915,7 @@ export const RichReportEditor = memo(function RichReportEditor({
 
                     <div className="pt-1 border-t border-paper/15 flex flex-wrap items-center gap-1">
                       <span className="inline-flex items-center gap-1 px-1 text-[10px] font-mono uppercase tracking-[0.05em] text-paper/65 whitespace-nowrap">
-                        <Sparkles className="w-3 h-3" aria-hidden="true" />
+                        <BrainResearchIcon className="w-3 h-3" aria-hidden="true" />
                         Edit inline
                       </span>
                       {COPILOT_ACTIONS.map((act) => (
