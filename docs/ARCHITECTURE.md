@@ -1,90 +1,114 @@
 # Council — Technical Architecture
 
-Council is a local-first, full-stack TypeScript application (**Express + Vite 8 + React 19 + Tiptap v3 + Node 22+ `node:sqlite`**) built around strict separation of concerns between retrieval, caching, synthesis, epistemic verification, and archival publication.
+Council is a local-first, full-stack TypeScript application (**Express 4 + Vite 8 + React 19 + Zustand v5 + Tiptap v3 + Node 22+ `node:sqlite`**) built around strict separation between retrieval, caching, multi-agent orchestration, epistemic verification, and archival publication.
+
+For a complete feature-by-feature inventory, see [PLATFORM_SPEC.md](./PLATFORM_SPEC.md).
 
 ---
 
 ## 1. System Topology
 
 ```text
-Browser UI (React 19 + Vite 8 + Tiptap v3 + Archival Vernier TOC + 7 Lazy Visual Engines)
-       │  REST API + Delta Server-Sent Events (/api/councils/:id/stream)
+Browser UI (React 19 + Zustand v5 + Base UI + Tiptap v3 + LegendList + 3 Lazy Visual Engines)
+       │  ~245 REST endpoints · Delta SSE (/api/councils/:id/stream)
+       │  WebSockets: /ws/orchestration (subagents) · /ws/speech (PCM16 voice)
        ▼
-Express Server (server.ts — 127.0.0.1 loopback default + optional Bearer auth + Air-Gap guard)
-  ├── Orchestration, Routing & Caching (server/engine/)
-  │   ├── councilEngine.ts          Multi-agent loop, intent dispatch & mode persistence
-  │   ├── chatIntentRouter.ts       Strict Auto / Research / Edit Report & visual routing
-  │   ├── reportUpdateHandler.ts    Section targeting, heading matching & visual spec repair
-  │   ├── cascadingRouter.ts        Model-tier & thinkingLevel escalation + circuit breaker
-  │   ├── contextPacker.ts          RRF + MMR token-budget packing with table preservation
-  │   ├── unifiedCache.ts           L1/L2 TTL + SWR + negative cache, LLM & prefix caches
-  │   ├── sseDiff.ts                Delta SSE event buffering & idle session cleanup
-  │   └── pipeline/                 Modular planning, scout, synthesis, critique & audit stages
-  ├── Verification, Forensics & Scholarly Pipeline
-  │   ├── verification/             Claim extractor, passage retriever, hybrid verifier & retractions
-  │   ├── epistemicEngine.ts        Tier 1–4 classification, Crossmark/OpenAlex checks, NLI
-  │   ├── scholarlyPipeline.ts      Evidence matrix, PRISMA 2020, Risk of Bias & STORM
-  │   ├── extractionQueue.ts        Resumable SQLite batch extraction queue
-  │   └── statisticalForensics.ts   Quantitative consistency & statistical checks
-  ├── Ecosystem & Exports
-  │   ├── mcp/                      Local Model Context Protocol stdio server
-  │   ├── sync/                     Obsidian vault, Overleaf git & Zotero two-way sync
-  │   ├── routes/                   Library, provider, Phase 2, sync, clipper, Word & export APIs
-  │   └── docxExporter.ts & councilPack.ts
-  └── Local-First Persistence (.council-workspaces/)
-      ├── library.db (SQLite WAL)   Global collections, documents, pages, chunks, bboxes, FTS5
-      ├── revisions.db (SQLite WAL) Immutable manuscript snapshots & diffs
-      ├── provider_keys.json        AES-256-GCM encrypted provider credentials
-      └── <council-id>/             state.json, board.jsonl, evidence.json, view.json
+Express Server (server.ts — 127.0.0.1 loopback default + timing-safe Bearer auth + Air-Gap guard)
+  ├── Chess-Table Research Engine & Long-Chat Runtime (server/engine/)
+  │   ├── councilEngine.ts           Multi-agent pipeline, session lock & run ownership
+  │   ├── pipeline/                  5 checkpointed stages (planning → scout → synthesis → critique → audit)
+  │   ├── contextAssembler.ts        4-layer token-budgeted prompt assembly + tokenCounter.ts
+  │   ├── compactionEngine.ts        Verified hierarchical summary rollups (never deletes raw turns)
+  │   ├── chatRecall.ts              FTS5 + Float32 vector hybrid recall & artifact offloading
+  │   ├── chatIntentRouter.ts        Auto / Research / Chat / Edit Report routing + reportUpdateHandler.ts
+  │   ├── modelGateway.ts            Retry, fallback chains, stream-stall watchdogs & continuation joins
+  │   ├── costQualityRouter.ts       fast / balanced / max_rigor presets, cascadingRouter & costEstimator
+  │   ├── unifiedCache.ts            L1/L2 TTL + SWR + singleflight, LLM & prompt-prefix caches
+  │   ├── piiScanner.ts              Pre-egress PII/secret scanning (off | warn | redact | block)
+  │   ├── claimProvenance.ts         Sentence-level provenance graph & Reviewer Mode linkage
+  │   ├── researchProtocol.ts        Canonical SHA-256 .council.yaml protocols & drift diffing
+  │   └── sseDiff.ts                 Delta SSE framing, Last-Event-ID replay & idle cleanup
+  ├── Event-Sourced Subagent Orchestrator (server/orchestration/ & server/providers/)
+  │   ├── Orchestrator.ts            Command dispatch, delegation, steering, fork/rollback & approvals
+  │   ├── EffectOutbox.ts & Worker   4-lane outbox (control | turns | titles | housekeeping)
+  │   ├── ProjectionStore.ts         SQLite event log & projections via SqliteWorkerClient
+  │   ├── ProviderSwitchService.ts   Hot model/provider switching & ContextHandoffService
+  │   ├── ByokProviderAdapter.ts     Adapts all 10 BYOK/local LLM providers to orchestrated turns
+  │   └── wsServer.ts & routes.ts    /ws/orchestration (17 JSON-RPC methods) + 19 REST endpoints
+  ├── Verification, Forensics, Scholarly Pipeline & Speech
+  │   ├── verification/              3-stage hybrid NLI verifier (extract → retrieve → verify) & retractions
+  │   ├── epistemicEngine.ts         Tier 1–4 gating, Crossmark/OpenAlex checks & stance classification
+  │   ├── scholarlyPipeline.ts       Evidence Matrix, PRISMA 2020, activeLearningScreener & STORM
+  │   ├── riskOfBias.ts              Cochrane RoB 2, ROBINS-I, NOS Cohort & NOS Case-Control
+  │   ├── statisticalForensics.ts    Deterministic GRIM, Statcheck (t/F/chi2/r/z) & percentage checks
+  │   ├── citationGraphService.ts    Multi-hop snowballing, Label Propagation clusters & local PageRank
+  │   ├── speech/                    4-provider cloud STT (OpenAI/xAI/OpenRouter/ElevenLabs) + /ws/speech
+  │   └── eval/                      8-case golden benchmark suite, baseline diffs & CI thresholds
+  ├── Ecosystem, Sync, Backups & Extensions
+  │   ├── mcp/                       Hardened stdio & opt-in HTTP MCP server (10 tools, 2 resources)
+  │   ├── pluginRegistry.ts          Symlink-confined declarative folder plugins (zero code execution)
+  │   ├── sync/                      Obsidian Vault, Overleaf Git & Zotero two-way sync bridges
+  │   ├── backupService.ts           VACUUM INTO full backups, AES-256-GCM encryption & zipArchive.ts
+  │   ├── routes/                    15 modular Express routers (library, provider, export, clipper, Word, etc.)
+  │   └── extensions/                Chrome MV3 Web Clipper & Microsoft Word Add-in
+  └── Local-First Persistence (.council-workspaces/ — 6 SQLite WAL DBs)
+      ├── chats.db (v8)              Sessions, branches, messages, board, artifacts, compaction, traces, PII, protocols, comments, backups
+      ├── library.db (v3)            Collections, documents, pages, chunks+bboxes, FTS5, Int8 vectors, annotations, citation graph, alerts
+      ├── orchestration.db (v1)      Event log, command receipts, 4-lane outbox, threads, runs & attempts
+      ├── revisions.db (v1)          Immutable manuscript revision snapshots & labels
+      ├── extraction_queue.db        Resumable batch matrix extraction jobs
+      ├── discovery-audit.db (v1)    Auditable search query logs & replay hashes
+      ├── provider_keys.json         AES-256-GCM encrypted provider credentials
+      └── .artifacts/<sha256>.blob   Content-addressed disk spill for artifacts >512 KB
 ```
 
 ---
 
-## 2. Multi-Agent Chess-Table Orchestration & Intent Routing
+## 2. Dual Orchestration Model
 
-Council decouples retrieval, drafting, and auditing across distinct roles coordinated via an append-only `#seq`-ordered message board (`board.jsonl`) and wave execution (`server/engine/waveExecutor.ts`):
+### 2.1 Chess-Table Research Pipeline (`server/councilEngine.ts`, `server/engine/pipeline/`)
+Coordinates 8 specialized roles (`coordinator`, `strategist`, `scout-*`, `author-*`, `auditor-*`, `extractor-*`, `monitor`, `narrator`) over an append-only `#seq` board and 5 checkpointed stages (`planningStage` → `scoutStage` → `synthesisStage` → `critiqueAndMatrixStage` → `auditAndFinalizeStage`).
+- **Concurrency & Ownership:** `waveExecutor.ts` respects per-provider RPM/concurrency pools; per-session `withSessionLock` mutexes and monotonic `runId` + `AbortController` guards prevent stale writes.
+- **Resumability & Observability:** Stage checkpoints (`run_checkpoints`) and redacted per-step telemetry (`run_step_traces`) enable crash resume, `rerun-from` stage truncation, full run replay, and `RunTimelineView` inspection.
+- **Strict Intent Routing:** `chatIntentRouter.ts` and `reportUpdateHandler.ts` isolate `edit_report` prompts to heading-matched manuscript edits and Zod-validated visual generation without re-launching research.
 
-| Role | Identifier | Boundary & Responsibility |
-| :--- | :--- | :--- |
-| **Chair (King)** | `coordinator` | Decomposes the brief into non-overlapping tracks, allocates models (`swarmAllocation.ts`), governs sign-off. |
-| **Strategist (Queen)** | `strategist` | Manages cross-section dependencies, shared terminology, and synthesis structure. |
-| **Scout (Knight)** | `scout-*` | Runs parallel queries across the retrieval mesh and extracts verbatim grounded snippets. |
-| **Author (Rook)** | `author-*` | Drafts isolated manuscript sections strictly from retrieved evidence records. |
-| **Auditor (Bishop)** | `auditor-*` | Runs adversarial claim-level NLI audits and flags `unsupported` / `contradicted` claims without silently editing prose. |
-| **Extractor (Pawn)** | `extractor-*` | Processes batch PDFs, tables, and matrix columns via the resumable `extractionQueue.ts`. |
-| **Monitor (Sentinel)** | `monitor` | Detects stalled runs and emits targeted wakeups referencing exact `#seq` IDs. |
-| **Narrator (Scribe)** | `narrator` | Maintains live `view.json` telemetry and attention queues. |
-
-- **Strict Chat Mode Routing (`chatIntentRouter.ts` & `reportUpdateHandler.ts`):** When the user selects **Edit Report**, prompts route exclusively to targeted section edits or inline visual/graph generation (with prompt-to-heading matching and Zod visual-spec repair + single strict retry) instead of re-triggering research. `selectedChatMode` is preserved across edits, retries, and workspace tab switches.
-- **Delta SSE Streaming (`sseDiff.ts`):** Streams incremental state diffs with bounded replay buffers and 5-minute idle cleanup, avoiding full-snapshot clones in memory.
+### 2.2 Event-Sourced Subagent Orchestrator (`server/orchestration/`)
+Provides interactive, long-lived thread trees backed by `orchestration.db` v1 and `ByokProviderAdapter`:
+- **4-Lane Effect Outbox:** Prioritizes `control` interrupts/stops ahead of `turns`, `titles`, and `housekeeping` with lease recovery.
+- **Thread Operations:** Parent→child delegation (depth ≤ 3), live steering (`POST /api/orchestration/threads/:id/steer`), single-child stop, cascading wave stop, turn retry, fork, rollback, hot model/provider switching with context handoff, runtime-mode ceilings (`read_only`, `supervised`, `auto_research`, `full_access`), and inline approval/question prompts.
+- **Streaming:** `/ws/orchestration` delivers coalesced live deltas (`ThreadLiveEventCoalescer.ts`) within replay byte budgets (`LiveStreamBudget.ts`), consumed by `src/stores/orchestrationStreamStore.ts`, `SubagentsPanel.tsx`, and `SideThreadPane.tsx`.
 
 ---
 
-## 3. Caching, Cascading Router & Context Packing
+## 3. Providers, Reliability, Caching & Cost Control
 
-- **Multi-Layer Cache (`unifiedCache.ts`, `fastCache.ts`, `llmResponseCache.ts`, `promptPrefixCache.ts`):** Combines bounded in-memory/disk TTL + stale-while-revalidate (SWR) + negative caching for academic search, metadata, Open Access full-text, and deterministic LLM calls, alongside provider-native prompt prefix caching scoped to multi-batch runs.
-- **Cascading Model Router (`cascadingRouter.ts` & `providerCircuitBreaker.ts`):** Starts eligible subtasks on fast/low-cost tiers and escalates either model tier or same-model `thinkingLevel` when confidence or validation fails.
-- **Token-Budget Context Packer (`contextPacker.ts`):** Packs retrieved RAG passages using RRF + MMR deduplication while reserving guaranteed budget for structured tables and static rubrics.
-- **Universal 10-Provider LLM Router & Cost Ledger (`llmProviderClient.ts`, `costLedger.ts`):** Supports `gemini`, `openai`, `anthropic` (`/v1/messages`), `openrouter`, `ollama`, `lmstudio`, `subq`, `coarena`, `crowllm`, and `custom` OpenAI-compatible endpoints with per-call token/USD/cache-savings tracking, bounded idempotency keys, `MAX_TOKENS` continuation guards, and hard `BudgetExceededError` caps.
-
----
-
-## 4. Epistemic Grounding & Local SQLite Global Library
-
-- **No Silent Rubber-Stamping:** `server/verification/` and `server/epistemicEngine.ts` never default failed/aborted checks to `'verified'`—failures surface explicitly as `'unaudited'`. Severity ordering (`contradicted > unsupported > partially_supported > unaudited > verified`) is shared via `src/council/citationStatus.ts`.
-- **Source Tiering, Retractions & Forensics:** Classifies sources into **Tiers 1–4**, enforces optional **Block Tier-4** gating, checks Crossref Crossmark & OpenAlex retractions, classifies citation stance, and runs statistical forensics (`statisticalForensics.ts`).
-- **Global Library (`server/libraryDb.ts`, `server/ragVault.ts`):** Uses Node's built-in `node:sqlite` (`DatabaseSync` in WAL mode) with `collections`, `documents`, `document_collections`, `council_documents`, `document_pages`, `document_chunks` (normalized PDF bounding boxes `[x, y, w, h]` + `Float32Array` embeddings), and `chunks_fts` (`porter unicode61`). Supported by `pdfjs-dist`, `mammoth`, `xlsx`, optional Docling/vision OCR, and Zotero/DOI/arXiv/PMID/BibTeX/RIS/Unpaywall/Europe PMC importers.
+- **10 LLM Providers (`server/llmProviderClient.ts`, `server/providerKeyStore.ts`):** `gemini` (`@google/genai`), `anthropic` (`/v1/messages`), `openai`, `openrouter`, zero-key local `ollama` & `lmstudio`, `subq`, `coarena`, `crowllm`, and `custom` OpenAI-compatible endpoints.
+- **13 Search & Academic Providers (`server/researchMesh.ts`, `server/academicSearch.ts`):** Built-in/keyless `openalex`, `arxiv`, `pubmed`, `crossref`, `google_search`, `context_dev`; optional BYOK `tavily`, `perplexity`, `xai`, `tinyfish`, `brave`, `exa`, `firecrawl`.
+- **4 Speech Providers (`server/speech/CloudSpeech.ts`):** `openai`, `xai`, `openrouter` (ZDR), and `elevenlabs` (`scribe_v3`), streamed over `/ws/speech` from a browser PCM16 16 kHz `AudioWorklet` or uploaded via `POST /api/speech/transcribe`.
+- **Reliability & Cost (`server/engine/providerReliability.ts`, `costQualityRouter.ts`, `costLedger.ts`):**
+  - Generalized circuit breakers (`CLOSED | OPEN | HALF_OPEN`), inter-chunk stream-stall watchdogs with `emittedAnyText` non-replay guard, `MAX_TOKENS` continuation with mid-word seam joining, persisted ordered fallback chains, and bounded Zod/JSON repair.
+  - `fast | balanced | max_rigor` presets, per-task model overrides, cascading tier/thinking escalation, pre-run USD estimates, pre-flight cost reservations, hard `BudgetExceededError` caps, and L1/L2 SWR + singleflight + deterministic LLM + prompt-prefix caches.
 
 ---
 
-## 5. Studio UI, Archival Vernier TOC, Visuals & Exports
+## 4. Durable 500+ Turn Context & High-Scale Global Library
 
-- **Archival Vernier TOC (`src/council/reportToc.ts`, `ReportHeadingExtension.ts`, `StudioOutlineSidebar.tsx`):** Parses nested H1–H4 headings + synthetic References with deduplicated slugs, attaches live ProseMirror `Decoration.node` IDs without polluting undo history, tracks active position via `IntersectionObserver`, and supports smooth `.ink-sweep-highlight` jumps in both rich-text and Markdown source modes.
-- **7 Lazy-Loaded Visual Engines (`src/features/visuals/`):** `@xyflow/react` + `elkjs`, `echarts`, `markmap`, `mafs`, `function-plot`, and opt-in `plotly` / `three` (`@react-three/fiber`), all Zod-validated and tagged with numeric provenance (`data_bound` vs `illustrative_unverified`).
-- **Unified Export & Print/PDF Pipeline (`src/council/downloadHelper.ts`, `server/routes/exportRoutes.ts`, `server/docxExporter.ts`, `server/councilPack.ts`):** All downloads go through `fetch` + `res.ok` + `Content-Disposition` + `Blob` with `Cache-Control: no-store`. Supports light-paper `@media print` PDF export (2-rAF trigger), native `.docx` (including pipe tables), LaTeX (conditional `\usepackage{svg}`), Typst, `.councilpack`, 7 CSL styles, `.bib`/`.ris`/`.csl.json`, and SHA-256 `proof-bundle.html`.
+- **Long-Chat Engine (`chats.db` v8):** 4-layer token-budgeted context assembly (`contextAssembler.ts`), verified hierarchical summary rollups (`compactionEngine.ts`) that preserve raw turns, FTS5 + vector hybrid recall (`chatRecall.ts`), automatic artifact offloading (>1.5 KB DB, >512 KB `.artifacts/<sha256>.blob`), non-destructive `chat_branches`, and throttled SQLite `partial_text` streaming durability.
+- **Global Library (`library.db` v3):** Cross-project SQLite WAL store with FTS5 (`porter unicode61`) and Int8 scalar-quantized vector cache (`embedding_i8_blob`, `embedding_i8_scale`) rescored with exact Float32 cosine similarity (~4× smaller memory footprint, 1.0000 recall@10). Supports `pdfjs-dist` bounding-box parsing, DOCX/XLSX/CSV/MD/image ingestion, optional Docling/vision OCR, persistent PDF annotations, and Zotero/DOI/arXiv/PMID/BibTeX/RIS/Unpaywall/Europe PMC importers.
 
 ---
 
-## 6. Security Boundaries
+## 5. Epistemic Verification, Scholarly Workflows & Exports
 
-See [SECURITY.md](../SECURITY.md) for loopback-default binding, optional timing-safe Bearer authentication, One-Switch Air-Gap Mode, AES-256-GCM key storage, and DNS-resolved SSRF protection.
+- **Verification & Forensics:** 3-stage hybrid NLI verifier (`server/verification/`), Tier 1–4 source classification + Block Tier-4 gate, Crossref Crossmark & OpenAlex retractions, sentence-level Claim Provenance & Reviewer Mode (`claim_reviews`), and deterministic GRIM / Statcheck / percentage forensics (`statisticalForensics.ts`).
+- **Systematic Review & Synthesis:** Full-text Evidence Matrix + resumable `extraction_queue.db`, PRISMA 2020 screening + Active Learning ranker, 4 Risk of Bias templates (`RoB 2`, `ROBINS-I`, `NOS Cohort`, `NOS Case-Control`), multi-model STORM Peer-Review Roundtable (`stormStateMachine.ts`), 6 inline Writing Copilot actions, and `.council.yaml` reproducible protocols (`researchProtocol.ts`).
+- **Frontend Studio & 3 Core Visual Engines:**
+  - Modular Zustand stores (`src/stores/`), `@base-ui/react` primitives (`src/components/ui/`), runtime palette & font engine (`src/theme/themePalette.ts`, `appearanceFonts.ts`), Tiptap v3 + nested H1–H4 Archival Vernier TOC, threaded report comments (`report_comments`), and Myers revision diffing (`revisions.db`).
+  - **3 Lazy-Loaded Tier-A Visual Engines (`src/features/visuals/`):** `echarts` (SVG + CSV export), `@xyflow/react` + `elkjs`, and `markmap`—plus KaTeX math—all Zod-validated, theme-synced, and provenance-tagged (`data_bound` vs `illustrative_unverified`).
+- **Exports & Integrations:** 7 CSL styles (APA 7, IEEE, Nature, Chicago, MLA 9, Vancouver, Harvard), native `.docx`, LaTeX, Typst, `.bib`/`.ris`/`.csl.json`, SHA-256 `proof-bundle.html`, CSP `share-html`, `@media print`, `.councilpack.json`, `.council-project.zip`, Overleaf `.zip`/Git bridge, Obsidian Vault bridge, Zotero two-way sync, Chrome Web Clipper, Word Add-in, and hardened MCP server (`docs/MCP.md`).
+
+---
+
+## 6. Security & Privacy Boundaries
+
+See [SECURITY.md](../SECURITY.md) for loopback-default binding, timing-safe Bearer auth (REST, SSE, WS, HTTP MCP), One-Switch Air-Gap Mode, pre-egress PII/secret scanning, AES-256-GCM key & backup encryption, DNS-resolved SSRF protection, and declarative plugin sandboxing.

@@ -21,7 +21,7 @@ import type {
 } from '../../council/types';
 import type { ProvidersSnapshotResponse } from '../../council/client';
 import { formatEffortLabel } from '../../council/reasoningSupport';
-import type { SelectOption } from '../CustomSelect';
+import type { SelectOption } from '../ui/option-select';
 
 export interface ProvidersViewProps {
   session?: CouncilSession | null;

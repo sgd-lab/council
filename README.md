@@ -4,14 +4,14 @@
 
 <img src="docs/assets/council-readme-v2-vernier.svg" alt="Council" width="480" />
 
-**Open-source, citation-audited multi-agent research & archival writing studio.**
+**Open-source, local-first, citation-audited multi-agent research & archival writing studio.**
 
-Built for PhD scholars, clinical & technical researchers, policy analysts, and investigative writers who refuse black-box summaries, unverified citations, and closed-source lock-in.
+Built for PhD scholars, clinical & technical researchers, policy analysts, and investigative writers who need verifiable claim provenance, BYOK/local model control, and local SQLite data ownership.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-12171D.svg)](#license)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-164E63.svg)](#quick-start)
-[![Tests](https://img.shields.io/badge/Tests-599%20passing-15803D.svg)](#verification)
-[![Local-First SQLite](https://img.shields.io/badge/Storage-Local%20SQLite%20WAL-C2410C.svg)](#global-library--local-pdf-grounding)
+[![Tests](https://img.shields.io/badge/Tests-120%20files%20%7C%20650%2B%20cases-15803D.svg)](#verification--cli-tools)
+[![Storage](https://img.shields.io/badge/Storage-Local%20SQLite%20WAL-C2410C.svg)](#core-capabilities)
 
 </div>
 
@@ -19,91 +19,77 @@ Built for PhD scholars, clinical & technical researchers, policy analysts, and i
 
 ![Council Research & Writing Studio](docs/assets/council-workspace-preview.svg)
 
+> **AI-Agent & Benchmarking Spec:** See **[`docs/PLATFORM_SPEC.md`](docs/PLATFORM_SPEC.md)** for a single-file, complete technical inventory of every shipped feature, provider, database schema, transport protocol, security control, and known scope boundary.
+
 ---
 
 ## Why Council?
 
-Most commercial AI research platforms trap your papers behind monthly subscriptions, hide which model or prompt touched a claim, and ask a single LLM to search, summarize, and grade its own homework.
-
-**Council** is local-first, model-agnostic, and epistemically adversarial by architecture:
-
-- **Adversarial Multi-Agent Orchestration:** Scouts gather verbatim passages, Section Authors draft strictly from grounded claims, and an independent **Full-Manuscript NLI Citation Auditor** verifies every claim against primary snippets—surfacing `verified`, `partially_supported`, `unsupported`, `contradicted`, and `unaudited` statuses without silently rubber-stamping prose.
-- **Zero-Lock-In BYOK & Local Models:** Connect **10 LLM providers**—Gemini, OpenAI, Anthropic, OpenRouter, SubQ, Coarena, CrowLLM, Custom OpenAI-compatible endpoints, or **zero-key local Ollama / LM Studio**—with a real-time per-call **Cost & Budget Ledger** and hard USD spend caps.
-- **Local SQLite Global Library with Pixel-Level PDF Citations:** Index PDFs, DOCX, XLSX, CSV, Markdown, and pasted screenshots into a persistent cross-project SQLite WAL + FTS5 + vector library. Every citation jumps directly to the exact **amber-highlighted PDF bounding box**, or renders full Markdown/Office/Image sources cleanly side-by-side.
-- **Publication-Ready Synthesis Studio:** Draft inside a calm Swiss-editorial Tiptap v3 canvas (`light`, `sepia`, `dark`), extract structured **Full-Text Evidence Matrices** with **PRISMA 2020** screening, run **Multi-Model STORM Peer-Review Roundtables**, and export directly to **`.docx`**, **LaTeX**, **Typst**, **7 CSL styles**, **BibTeX/RIS**, or a **SHA-256 Offline Proof Bundle**.
-
----
-
-## How Council Compares to Closed-Source Research Platforms
-
-| Capability | Council (Open Source) | Commercial Research SaaS (Anara, Elicit, Scite, Jenni) |
-| :--- | :--- | :--- |
-| **Pricing & Lock-In** | 100% open source, BYOK + free local Ollama/LM Studio, hard USD budget caps | \$15–\$60/mo per seat, opaque credit pools, proprietary cloud lock-in |
-| **Epistemic Verification** | 100% full-manuscript claim NLI audit + Tier 1–4 source gating + Crossmark/OpenAlex retraction checks | Spot-check summaries or single-pass citation matching |
-| **Multi-Model Peer Review** | Adversarial **STORM Roundtable** with per-persona model overrides + tracked inline diffs | Single-model self-critique |
-| **Evidence Extraction Matrix** | Full-text per-paper RAG extraction, custom columns, human-verified cell locks, PRISMA 2020 screening | Abstract-only or paywalled matrix row limits |
-| **Local Library & Zotero** | Local SQLite WAL + FTS5, pixel-exact PDF bbox reader, Zotero local SQLite & Web API v3, DOI/arXiv/PMID/BibTeX/RIS | Cloud-only storage; limited local Zotero sync |
-| **Publication Exports** | Native `.docx`, LaTeX (`\includesvg`), Typst, 7 CSL styles, `.bib`, `.ris`, `.csl.json`, SHA-256 Proof Bundle | Mostly Markdown/Word; rarely Typst or cryptographic audit bundles |
-| **Data Ownership** | All workspaces, SQLite indexes, and AES-256-GCM encrypted keys stay strictly on your machine | Documents uploaded to vendor servers |
+- **Adversarial Verification, Never Silent Rubber-Stamping:** Scouts gather verbatim passages, Section Authors draft strictly from grounded evidence, and a 3-stage **Hybrid NLI Citation Auditor** + **Statistical Forensics Engine (GRIM / Statcheck)** checks every claim—surfacing `verified`, `partially_supported`, `unsupported`, `contradicted`, and `unaudited` statuses explicitly.
+- **Event-Sourced Multi-Agent & Interactive Subagent Orchestration:** Run 8-role chess-table research pipelines alongside an event-sourced **Subagent Orchestrator** (`orchestration.db` + `/ws/orchestration`) with live side-thread steering, single-agent or wave stops, hot model switching, fork/rollback, and inline approval cards.
+- **Zero-Lock-In BYOK & Local Models:** Connect **10 LLM providers** (Gemini, OpenAI, Anthropic, OpenRouter, SubQ, Coarena, CrowLLM, Custom OpenAI-compatible endpoints, or zero-key local **Ollama / LM Studio**), **13 search/academic providers**, and **4 cloud speech-to-text providers** with circuit breakers, stream-stall watchdogs, fallback chains, cost estimation, and hard USD spend caps.
+- **500+ Turn Durable Local-First Architecture:** All sessions, libraries, revisions, orchestration events, and extraction queues stay in 6 local SQLite WAL databases (`node:sqlite`, zero native C++ build dependencies), with One-Switch Air-Gap Mode, pre-egress PII/secret scanning, AES-256-GCM key vault, and encrypted `VACUUM INTO` backups.
 
 ---
 
 ## Core Capabilities
 
-### 1. Muscle-Memory Research Workspace
-- **Browser-Grade Tabbed Studio:** Multi-tab workspace (`Home`, `Library`, `Settings`, open research sessions) with middle-click close, right-click tab context menus (`Pin`, `Close Others`, `Close Right`), `Alt+1`–`Alt+9` switching, and `Ctrl+Shift+T` tab restore.
-- **Stay-in-Chat Grounding:** Scope library sources without leaving your chat via the inline **5-item searchable Library Scope popover**, `@filename` / `@folder` mention autocomplete, left-rail hover `+` quick-scope, drag-and-drop file upload, and **universal `Ctrl+V` clipboard paste** (screenshots, images, PDFs, Markdown, and long text).
-- **Notion-Grade Report Selection → Ask AI:** Highlight any line or paragraph in a generated report to float **`Ask AI`** (attaches a removable `"Selected from Report"` excerpt card to Chat), 1-click **`Explain` / `Verify` / `Simplify` / `Challenge`**, or **Inline Document Edit Copilot** with tracked diffs.
-- **Global `⌘K` Command Palette & `?` Shortcuts:** Fuzzy-search every Library document, folder, chat session, research skill (`/citation-check`, `/systematic-matrix`, `/counter-evidence`, etc.), theme, and action.
+### 1. Multi-Agent Research & Event-Sourced Subagents
+- **Checkpointed 5-Stage Research Pipeline:** `planning` → `scout` → `synthesis` → `critique & matrix` → `audit & finalize` with crash resume, stage-level re-run (`rerun-from`), full replay, and redacted `run_step_traces` timeline observability.
+- **Interactive Subagent Threads:** Delegate nested subagent tasks (up to depth 3), monitor status/cost/tokens in the virtualized `SubagentsPanel` (`LegendList`), and steer or retry individual subagents inside `SideThreadPane` (split pane or full-width) with hot provider/model switching and inline approval/question cards.
+- **Strict Chat Intent Routing:** `Auto`, `Research`, `Chat`, and `Edit Report` modes (plus `Fast` / `Deep` research toggle) ensure report edits target exact headings or inline visual specs without re-triggering full research runs.
 
-### 2. Global Library & Local PDF Grounding
-- **Cross-Project SQLite Engine (`node:sqlite`):** Single-file WAL database with FTS5 full-text indexing (`porter unicode61`) and Float32 vector embeddings—zero native C++ build headaches.
-- **1-Click Multi-Source Ingestion:** Upload local PDFs, DOCX, XLSX, CSV, Markdown, and images (with optional Docling & vision OCR fallback), or import directly by **DOI, arXiv ID, PMID, URL, BibTeX, RIS, Unpaywall / Europe PMC Open Access**, or **Zotero** (read-only local `zotero.sqlite` or Web API v3).
-- **Universal Document Reader:** Interactive `pdfjs-dist` viewer with amber bounding-box passage jumps for PDFs, full formatted Markdown rendering (`Formatted | Raw | Chunks` + in-doc Find + highlight-to-ask), native image preview, and Finder-style drag-to-folder organization.
+### 2. Durable 500+ Turn Chat & Context Management (`chats.db` v8)
+- **4-Layer Token-Budgeted Context Assembly:** Per-provider self-calibrating token budgeting, `context_overflow` recovery without quarantining, and multi-turn `messages[]` formatting across all 10 LLM providers.
+- **Verified Hierarchical Compaction & Hybrid Recall:** Raw messages are never deleted; Zod-verified rollups preserve citations/anchors/numbers while FTS5 + Float32 vector hybrid recall and content-addressed artifact offloading (>1.5 KB DB, >512 KB `.artifacts/<sha256>.blob`) keep memory bounded.
+- **Non-Destructive Branching & Streaming Durability:** Edit or retry any past turn on a new `chat_branches` branch; throttled SQLite `partial_text` flushing preserves streamed output across aborts or restarts; `ContextMeter`, `CompactedMarker`, and `PinnedMemoryDrawer` expose context state transparently.
 
-### 3. Epistemic Rigor, Extraction Matrices & STORM Roundtables
-- **Epistemic Source Engine:** Classifies evidence into **Tiers 1–4** (peer-reviewed journals → preprints/institutional → journalism → unverified web) with an optional scholarly **Block Tier-4** gate, automated **Crossref Crossmark & OpenAlex retraction detection**, and open **Support / Contrast / Mention** citation stance analysis.
-- **Full-Text Evidence Extraction Matrix & PRISMA 2020:** Define domain templates or custom AI columns, re-extract single cells/rows/columns from full-text chunks, lock human-verified cells, and run PRISMA 2020 screening with human overrides.
-- **Closed-Loop Multi-Model STORM Roundtable:** Assign different LLMs to distinct reviewer personas (e.g., Methodologist, Domain Skeptic, Policy Economist), dispatch targeted scouts for blind spots, and accept critique patches via tracked inline diffs.
-- **Immutable Revision History:** Every report milestone and manual edit is snapshotted in SQLite (`revisions.db`) with instant diff comparison and rollback.
+### 3. Global Library, Universal Reader & Citation Graph (`library.db` v3)
+- **High-Scale SQLite Library:** FTS5 (`porter unicode61`) + Int8 scalar-quantized vector cache with exact Float32 rescoring (~4× smaller cache, 1.0000 recall@10, SQL-paginated API, virtualized lists).
+- **Multi-Source Ingestion:** Local PDFs (normalized `[x, y, w, h]` bounding boxes via `pdfjs-dist`), DOCX, XLSX, CSV, Markdown, JSON, images (optional self-hosted Docling + vision OCR), batch **DOI / arXiv / PMID / URL / BibTeX / RIS / Unpaywall / Europe PMC**, **Zotero** (local `zotero.sqlite` or Web API v3), and universal `Ctrl+V` clipboard paste.
+- **Universal Document Reader:** Interactive PDF viewer with amber bounding-box passage jumps and persistent annotations (`json` / `markdown` / `zotero` export), Markdown reader (`Formatted | Raw | Chunks` + Find + select-to-ask), image preview, and stay-in-chat Library Scope popover + `@filename`/`@folder` mentions.
+- **Citation Graph & Research Alerts:** Multi-hop Crossref/OpenAlex snowballing, Label Propagation co-citation clusters, local PageRank, interactive `@xyflow/react` + `elkjs` graph explorer, discovery audit replay (`discovery-audit.db`), and air-gap-aware scheduled alerts.
 
-### 4. Publication Exports & Evidence-Bound Visuals
-- **7 CSL Styles + Academic Formats:** APA 7, IEEE, Nature, Chicago, MLA 9, Vancouver, and Harvard—exported cleanly as native **`.docx`**, **LaTeX (`.tex`)**, **Typst (`.typ`)**, **Markdown**, **`.bib`**, **`.ris`**, **`.csl.json`**, and a self-contained **SHA-256 Verified Offline Proof Bundle (`proof-bundle.html`)**.
-- **7 Lazy-Loaded Open-Source Visualization Engines:** `@xyflow/react` + `elkjs` (systems & PRISMA 2020 flowcharts), `echarts` (with SVG + CSV export), `markmap` (literature trees), `mafs` + `function-plot` (2D math/physics), and opt-in `plotly` / `three` (`@react-three/fiber`)—all synced to live `light` / `sepia` / `dark` tokens and tagged with numeric provenance (`data_bound` vs `illustrative_unverified`).
+### 4. Epistemic Rigor, Systematic Reviews & STORM Roundtables
+- **3-Stage Hybrid NLI Auditor & Source Gating:** Classifies sources into Tiers 1–4 with optional **Block Tier-4** gate, Crossref Crossmark & OpenAlex retraction detection, citation stance (`support | contrast | mention`), and sentence-level **Claim Provenance ("Why do you believe this?")** + **Reviewer Mode** (`claim_reviews` fed back into prompts).
+- **Statistical Forensics:** Deterministic **GRIM** mean consistency, **Statcheck** (`t`, `F`, `chi2`, `r`, `z` p-value & decision-error checks), and ratio/table-sum percentage verification.
+- **Evidence Extraction Matrix, PRISMA 2020 & Risk of Bias:** Full-text per-paper RAG extraction, custom columns, human-verified cell locks, resumable SQLite batch queue (`extraction_queue.db`), PRISMA 2020 deduplication + dual-reviewer conflict detection + Active Learning ranking, and 4 Risk of Bias templates (**Cochrane RoB 2**, **ROBINS-I**, **NOS Cohort**, **NOS Case-Control**).
+- **Multi-Model STORM Roundtable & Writing Copilot:** Assign different LLMs to reviewer personas, dispatch scouts for blind spots, apply tracked inline diffs, and run 6 grounded Writing Copilot actions (`verify_claim`, `find_citations`, `tighten`, `counter_argument`, `check_units_scope`, `academic_tone`).
+
+### 5. Studio UX, Voice Dictation, Visuals, Exports & Ecosystem
+- **Tabbed Research Workspace:** Multi-tab studio (`Home`, `Session`, `Library`, `PDF`, `Settings`) with pinning, `Alt+1–9`, `Alt+Shift+T`, `⌘K` command palette, `?` shortcuts, Tiptap v3 manuscript canvas, nested H1–H4 **Archival Vernier TOC**, threaded report comments with 1-click **Accept Suggestion**, and immutable `revisions.db` Myers diffing.
+- **Real-Time Voice Dictation:** Browser PCM16 16 kHz `AudioWorklet` streaming over `/ws/speech` (with REST fallback) across OpenAI, xAI, OpenRouter (ZDR), and ElevenLabs Scribe v3—with silence filtering, filler-word removal, custom vocabulary aliases, and optional LLM transcript cleanup.
+- **3 Lazy-Loaded Tier-A Visual Engines + KaTeX:** `echarts` (SVG + CSV export), `@xyflow/react` + `elkjs`, and `markmap`, all Zod-validated, theme-synced across calibrated WCAG 2.1 AA `light` / `sepia` / `dark` + custom runtime themes & fonts, and tagged with numeric provenance (`data_bound` vs `illustrative_unverified`).
+- **Publication Exports, Sync, Extensions & MCP:** 7 CSL styles (APA 7, IEEE, Nature, Chicago, MLA 9, Vancouver, Harvard), native `.docx`, LaTeX, Typst, `.bib`/`.ris`/`.csl.json`, SHA-256 `proof-bundle.html`, CSP `share-html`, `@media print`, `.councilpack.json`, `.council-project.zip`, Overleaf `.zip`/Git bridge, Obsidian Vault sync, Zotero two-way sync, Chrome MV3 Web Clipper, Microsoft Word Add-in, reproducible `.council.yaml` protocols, sandboxed declarative folder plugins, and a hardened **MCP server** (10 tools, 2 resources, stdio + authenticated HTTP).
 
 ---
 
 ## Quick Start
 
 ### Prerequisites
-- **Node.js 22+** (Node 24 recommended for built-in `node:sqlite`)
+- **Node.js 22+** (Node 24 recommended for native `node:sqlite`)
 - **At least one LLM provider:**
-  - **Local / Free (Zero API Keys):** Run [Ollama](https://ollama.com/) or [LM Studio](https://lmstudio.ai/) locally—Council auto-discovers installed models.
-  - **Cloud BYOK:** Any API key for **Gemini**, **OpenAI**, **Anthropic**, **OpenRouter**, or custom OpenAI-compatible endpoints (configurable via `.env` or encrypted in-app under **Settings → Providers**).
+  - **Local / Free (Zero API Keys):** Run [Ollama](https://ollama.com/) or [LM Studio](https://lmstudio.ai/) locally—Council auto-discovers models.
+  - **Cloud BYOK:** Configure keys in `.env` or encrypted in-app under **Settings → Providers & Models** (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, or custom OpenAI-compatible endpoints).
 
 ### Install & Run
 
 ```bash
-# 1. Clone and install dependencies
 git clone https://github.com/sgd-lab/council.git
 cd council
 npm install
-
-# 2. Copy environment template (optional if configuring keys in-app or using Ollama)
-cp .env.example .env
-
-# 3. Start the full-stack studio (Express API + Vite HMR on http://127.0.0.1:3000)
-npm run dev
+cp .env.example .env   # optional when using Ollama or in-app encrypted vault
+npm run dev            # Express API + Vite dev server on http://127.0.0.1:3000
 ```
 
-Open **`http://localhost:3000`** in your browser.
+Open **`http://localhost:3000`**.
 
-### Verification & Ecosystem CLIs
+### Verification & CLI Tools
 
 ```bash
-npm run lint    # TypeScript strict type-check (tsc --noEmit)
-npm test        # 599 unit, integration, adversarial & soak tests across 94 suites
-npm run eval    # Golden-set citation & claim regression benchmark (JSON + Markdown)
+npm run lint    # Strict TypeScript type-check (tsc --noEmit)
+npm test        # Automated unit, integration, adversarial, stress & soak tests (120 files)
+npm run eval    # 8-case golden citation/claim regression benchmark (JSON + Markdown)
 npm run build   # Production Vite bundle
 npm run mcp     # Local stdio Model Context Protocol (MCP) server (see docs/MCP.md)
 ```
@@ -114,44 +100,57 @@ npm run mcp     # Local stdio Model Context Protocol (MCP) server (see docs/MCP.
 
 ```text
 council/
-├── server.ts                       # Express + Vite server entry, loopback auth & SSE stream
+├── server.ts                         # Express + Vite host, auth, SSE & WS attachment
 ├── server/
-│   ├── councilEngine.ts            # Multi-agent orchestration runtime & adversarial audit loop
-│   ├── llmProviderClient.ts        # 10-provider LLM router, embeddings & continuation guard
-│   ├── epistemicEngine.ts          # Tier 1–4 gating, retraction checks & full-manuscript NLI
-│   ├── scholarlyPipeline.ts        # Full-text extraction matrix, PRISMA 2020 & STORM roundtable
-│   ├── libraryDb.ts                # SQLite WAL + FTS5 + Float32 vector Global Library
-│   ├── documentParser.ts           # Local PDF bbox, DOCX, XLSX, Markdown & image parser
-│   ├── importers.ts                # Zotero (SQLite + API), DOI/arXiv/PMID, BibTeX/RIS & OA
-│   ├── revisionsDb.ts              # SQLite immutable manuscript revision snapshots
-│   ├── copilotService.ts           # 6 inline grounded writing copilot actions
-│   ├── docxExporter.ts             # Native .docx scholarly exporter
-│   ├── costLedger.ts               # Per-call token/USD ledger & hard budget enforcement
-│   ├── providerKeyStore.ts         # AES-256-GCM encrypted local key vault
-│   ├── ssrfGuard.ts                # DNS-resolved SSRF, redirect-hop & magic-byte protection
-│   └── routes/                     # Modular library, provider, Phase 2 & export Express routes
+│   ├── councilEngine.ts              # Multi-agent orchestration runtime & session lifecycle
+│   ├── llmProviderClient.ts          # 10-provider LLM router, streaming & embeddings
+│   ├── chatsDb.ts & libraryDb.ts     # SQLite WAL stores (chats.db v8, library.db v3)
+│   ├── epistemicEngine.ts            # Tier 1–4 gating, retractions & NLI auditing
+│   ├── scholarlyPipeline.ts          # Evidence Matrix, PRISMA 2020 & STORM helpers
+│   ├── statisticalForensics.ts       # Deterministic GRIM, Statcheck & percentage checks
+│   ├── riskOfBias.ts                 # Cochrane RoB 2, ROBINS-I, NOS Cohort & Case-Control
+│   ├── citationGraphService.ts       # Multi-hop snowballing, clustering & PageRank
+│   ├── backupService.ts & zipArchive.ts # VACUUM INTO encrypted backups & PKZIP engine
+│   ├── airGapGuard.ts & ssrfGuard.ts # Air-Gap lock & DNS-resolved SSRF protection
+│   ├── engine/                       # Pipeline stages, compaction, recall, routing, cache, PII, protocols
+│   ├── orchestration/                # Event-sourced subagent orchestrator (orchestration.db, /ws/orchestration)
+│   ├── providers/                    # ByokProviderAdapter for orchestrated subagent turns
+│   ├── speech/                       # 4-provider cloud STT, post-processing & /ws/speech
+│   ├── verification/                 # 3-stage hybrid NLI verifier & retraction index
+│   ├── mcp/                          # Hardened JSON-RPC 2.0 MCP server (stdio + HTTP)
+│   ├── eval/                         # Golden evaluation metrics, diffing & CLI
+│   ├── sync/                         # Obsidian, Overleaf Git & Zotero two-way bridges
+│   └── routes/                       # 15 modular Express API routers
 ├── src/
-│   ├── App.tsx                     # Tabbed studio shell, split panes, ⌘K, toasts & shortcuts
-│   ├── index.css                   # 3-theme Swiss-editorial CSS tokens (light / sepia / dark)
-│   ├── components/                 # Studio views, Tiptap editor, Universal Reader & composers
-│   ├── council/                    # Protocol state machine, CSL formatter, exports & skills
-│   └── features/visuals/           # Lazy-loaded 7-engine VisualRenderer & Zod schemas
+│   ├── App.tsx                       # Tabbed workspace shell, split panes & global shortcuts
+│   ├── stores/                       # Zustand stores (composer, thread, orchestration, layout, theme)
+│   ├── theme/                        # Runtime palette engine, OKLCH solver & font preferences
+│   ├── speech/                       # Browser AudioWorklet PCM16 capture & /ws/speech client
+│   ├── components/                   # Studio views, Tiptap editor, Subagents/SideThread, Reader, UI primitives
+│   ├── council/                      # Protocol state, CSL styles, exports, diff engine & skills
+│   └── features/visuals/             # 3 lazy Tier-A visual engines (ECharts, ReactFlow+ELK, Markmap)
+├── extensions/
+│   ├── web-clipper/                  # Chrome MV3 scholarly web & PDF clipper
+│   └── word-addin/                   # Microsoft Word citation & verification taskpane
+├── eval/                             # 8-case golden dataset, baseline & regression thresholds
 └── docs/
-    ├── ARCHITECTURE.md             # Technical architecture, data model & security boundaries
-    └── ROADMAP.md                  # Shipped milestones (v0.3) and upcoming Phase 3 ecosystem
+    ├── PLATFORM_SPEC.md              # Single-file complete platform spec for AI agents & benchmarking
+    ├── ARCHITECTURE.md               # System topology, 6 SQLite schemas & subsystem architecture
+    ├── MCP.md                        # MCP server setup, 10 tools, 2 resources & folder plugins
+    └── ROADMAP.md                    # Shipped milestones and real upcoming work
 ```
 
 ---
 
-## Essential Documentation
+## Documentation Index
 
-- **[Architecture](docs/ARCHITECTURE.md)** — Runtime architecture, SQLite schema, epistemic pipeline, and 7-engine visual stack.
-- **[MCP Server & Plugin Guide](docs/MCP.md)** — Stdio/HTTP MCP setup for Claude Desktop, Cursor, and Antigravity plus sandboxed declarative plugins.
-- **[Design System](DESIGN.md)** — `Alabaster Paper` / `Archival Folio` / `Obsidian Telemetry` tokens, WCAG AA contrast, typography, motion, and Quorum Seal branding.
-- **[Next-Phase Audit & Plan](docs/next/PLAN.md)** — Complete 12-workstream blueprint, schema migration registry (`chats.db` v8, `library.db` v3), and feature flags ([Audit](docs/next/AUDIT.md)).
-- **[Roadmap](docs/ROADMAP.md)** — Shipped capabilities and future milestones.
-- **[Security](SECURITY.md)** — Local-first trust boundaries, Air-Gap & PII scanner, AES-256-GCM key storage, loopback auth, and SSRF hardening.
-- **[Contributing](CONTRIBUTING.md)** & **[Changelog](CHANGELOG.md)**.
+- **[`docs/PLATFORM_SPEC.md`](docs/PLATFORM_SPEC.md)** — Complete single-file feature, architecture, API, database, and scope-boundary spec (built for AI agents & competitive comparison).
+- **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — Technical topology, orchestration engines, 6 SQLite WAL databases, caching, verification, visuals, and exports.
+- **[`docs/MCP.md`](docs/MCP.md)** — Stdio & HTTP MCP server configuration for Claude Desktop, Cursor, and Antigravity, plus declarative folder plugins.
+- **[`DESIGN.md`](DESIGN.md)** — `Alabaster Paper` / `Archival Folio` / `Obsidian Telemetry` WCAG AA tokens, runtime theme/font engine, typography, and motion.
+- **[`SECURITY.md`](SECURITY.md)** — Local-first trust model, Air-Gap & PII scanner, AES-256-GCM encryption, loopback/Bearer auth, and SSRF hardening.
+- **[`docs/ROADMAP.md`](docs/ROADMAP.md)** — Shipped releases and remaining unbuilt roadmap items.
+- **[`CHANGELOG.md`](CHANGELOG.md)** & **[`CONTRIBUTING.md`](CONTRIBUTING.md)**.
 
 ## License
 

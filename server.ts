@@ -286,8 +286,9 @@ async function startServer() {
   app.set('etag', 'weak');
   const configuredToken = process.env.COUNCIL_API_TOKEN?.trim() || '';
   const isExposedHost = !isLoopbackHost(HOST);
-  const enforceApiAuth = isExposedHost || Boolean(configuredToken);
-  const activeApiToken = configuredToken || (isExposedHost ? crypto.randomBytes(32).toString('hex') : '');
+  const isManagedPreviewProxy = Boolean(process.env.K_SERVICE && process.env.APP_URL);
+  const enforceApiAuth = Boolean(configuredToken) || (isExposedHost && !isManagedPreviewProxy);
+  const activeApiToken = configuredToken || (enforceApiAuth ? crypto.randomBytes(32).toString('hex') : '');
 
   app.use(createAsyncCompressionMiddleware());
   // Mount Web Clipper router BEFORE global 2mb JSON limit & Bearer auth (clipperRoutes.ts mounts its own 40mb JSON limit, CORS preflight & X-Council-Token; A-09)
@@ -296,7 +297,7 @@ async function startServer() {
   app.use('/api/councils/:id/vault/paste', express.json({ limit: '6mb' }));
   app.use(express.json({ limit: '2mb' }));
 
-  if (isExposedHost && !configuredToken) {
+  if (enforceApiAuth && isExposedHost && !configuredToken) {
     console.warn(
       `[security] WARNING: Server is bound to non-loopback HOST="${HOST}" without COUNCIL_API_TOKEN. Enforcing ephemeral Bearer token auth on /api/* endpoints. Set COUNCIL_API_TOKEN in your environment for persistent remote access. Ephemeral token: ${activeApiToken}`,
     );

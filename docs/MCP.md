@@ -2,7 +2,7 @@
 
 Council exposes a hardened **Model Context Protocol (MCP)** JSON-RPC 2.0 server (`2024-11-05` & `2025-03-26`) over **stdio** (`npm run mcp`) and an **optional Bearer-authenticated HTTP endpoint** (`POST /api/mcp`).
 
-All session reads use Council's authoritative SQLite WAL database (`chats.db` v4) and local document library (`library.db`), keeping external clients synchronized with live runs and studio edits.
+All session reads use Council's authoritative SQLite WAL database (`chats.db` v8) and local document library (`library.db` v3), keeping external clients synchronized with live runs and studio edits.
 
 ---
 

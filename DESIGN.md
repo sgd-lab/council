@@ -1,7 +1,7 @@
 ---
-version: "DESIGN.md Pro — Council Edition 2.1"
+version: "DESIGN.md Pro — Council Edition 2.2"
 name: "Council — Tactile Research Instrument"
-description: "A kinetic, editorial-grade research studio where warm archival paper (or obsidian telemetry in dark mode), deep slate-navy ink, tactile spring physics, the Archival Vernier TOC, and the architectural Quorum Seal turn multi-agent research into an unmistakable, joyful instrument — zero early-2026 neon slop, zero late-2026 sterile wireframe slop."
+description: "A kinetic, editorial-grade research studio where warm archival paper (or obsidian telemetry in dark mode), calibrated WCAG 2.1 AA ink tokens, tactile spring physics, the Archival Vernier TOC, and the Quorum Seal turn multi-agent research into an unmistakable instrument."
 
 colors:
   light:
@@ -11,8 +11,8 @@ colors:
     surface-elevated: "#FFFFFF"
     ink: "#12171D"
     ink-secondary: "#3A434F"
-    ink-muted: "#626C7A"
-    ink-faint: "#8E96A3"
+    ink-muted: "#545D6B"
+    ink-faint: "#636C7A"
     hairline: "#DDD8CC"
     hairline-strong: "#C5BEB0"
     primary: "#12171D"
@@ -20,9 +20,9 @@ colors:
     accent: "#164E63"
     accent-bright: "#0E7490"
     accent-tint: "#E0F2F5"
-    signal-active: "#C2410C"
-    signal-done: "#15803D"
-    signal-warn: "#B45309"
+    signal-active: "#B93D0B"
+    signal-done: "#147437"
+    signal-warn: "#9A4607"
     signal-error: "#B91C1C"
   sepia:
     canvas: "#EFE9DC"
@@ -31,8 +31,8 @@ colors:
     surface-elevated: "#FCF9F2"
     ink: "#1E1915"
     ink-secondary: "#433A32"
-    ink-muted: "#6C6156"
-    ink-faint: "#968A7D"
+    ink-muted: "#5B5147"
+    ink-faint: "#6E6357"
     hairline: "#D7CCB8"
     hairline-strong: "#BEB098"
     primary: "#1E1915"
@@ -42,7 +42,7 @@ colors:
     accent-tint: "#F9E7DD"
     signal-active: "#9A3412"
     signal-done: "#166534"
-    signal-warn: "#A16207"
+    signal-warn: "#895205"
     signal-error: "#991B1B"
   dark:
     canvas: "#0C0E12"
@@ -51,8 +51,8 @@ colors:
     surface-elevated: "#202736"
     ink: "#EDEAE2"
     ink-secondary: "#BDC4D0"
-    ink-muted: "#848F9F"
-    ink-faint: "#576171"
+    ink-muted: "#8B96A6"
+    ink-faint: "#7E899B"
     hairline: "#232A38"
     hairline-strong: "#353F52"
     primary: "#EDEAE2"
@@ -115,51 +115,41 @@ motion:
 
 ## Overview
 
-`/council` is a **Tactile Research Instrument** — built to feel like a cross between a Swiss editorial desk, a precision flight deck, and a living chess board. Every screen has physical weight, warm surface tone, crisp typographic contrast, and immediate kinetic feedback.
+`/council` is a **Tactile Research Instrument** — built to feel like a cross between a Swiss editorial desk, a precision flight deck, and a living chess board. Every screen pairs warm surface tones, WCAG 2.1 AA contrast, crisp typographic hierarchy, accessible `@base-ui/react` primitives (`src/components/ui/`), and immediate kinetic feedback.
 
-It explicitly rejects **both** waves of 2026 AI UI slop:
-1. **Early-2026 Neon Slop**: Purple/indigo gradients, glowing glassmorphism, floating orbs, `animate-pulse` everywhere, pill-badge confetti.
-2. **Late-2026 Sterile Wireframe Slop**: Lifeless `#FFFFFF` on `#FAFAFA` boxes, flat static tabs with zero transition physics, lifeless empty states, generic shadcn tables with zero personality, zero delight, and zero visual rhythm.
+## Runtime Theme & Typography Engine (`src/theme/`)
 
-## Colors
+- **Canonical Token Source (`src/theme/themePalette.ts`):** Owns all 3 built-in palettes (`light` Alabaster Paper, `sepia` Archival Folio, `dark` Obsidian Telemetry), custom user-created themes, semantic CSS variable emission (`buildThemeCssVariables`), and an **OKLCH chip contrast solver** guaranteeing >=5:1 contrast across hues in light and dark appearances.
+- **Sanitized Custom Theme CSS (`src/theme/themeCss.ts`):** Allows custom user CSS overrides while stripping `@import`, escaped `@import`, and remote `url()`/`image-set()`/`src()` fetches.
+- **Configurable Typography (`src/theme/appearanceFonts.ts`):** Defaults to `Fraunces` (editorial), `Plus Jakarta Sans` (UI chrome), and `JetBrains Mono` (tabular telemetry), with runtime user overrides for sans/serif/code/composer stacks, font sizes (interface 12–18px, prompt 12–20px, code 11–18px), font availability probing, and antialiasing.
+- **Print (`@media print`):** Resets ancestor viewport clips and forces calibrated light-paper CSS variables so exported PDFs stay crisp regardless of active screen theme.
 
-### Surface & Ink Philosophy
+## Colors & Accent Restraint
+
 - Never use pure `#000000` ink on pure `#FFFFFF` backgrounds.
-- **Light (`Alabaster Paper`)** pairs warm linen desk (`#F4F2EC`) with crisp paper sheets (`#FCFBF8`) and deep slate-navy ink (`#12171D`).
-- **Sepia (`Archival Folio`)** shifts to warm bookstock (`#EFE9DC` / `#F8F4EA`) with burnt-umber ink (`#1E1915`) and terracotta accents (`#9A3412`).
-- **Dark (`Obsidian Telemetry`)** uses calibrated obsidian (`#0C0E12`) and layered graphite panels (`#131720` / `#1B212E`) with warm bone ink (`#EDEAE2`) — never blue-black neon slop.
-- **Print (`@media print`)** resets ancestor viewport clips and forces calibrated light-paper CSS variables so exported PDFs are crisp regardless of active screen theme.
-
-### Accent Restraint
-- **Primary Action**: Solid ink (`--c-btn-ink-bg`) with crisp top-edge inner highlight (`inset 0 1px 0 rgba(255,255,255,0.14)`).
-- **Accent (`Deep Petrol / Sky` & `Signal Terracotta`)**: Reserved strictly for active focus rings, citation links `[04]`, Vernier active ticks, active agent pulses, and committed selection indicators. Never flood full backgrounds with saturated color.
-
-## Typography
-
-- **Editorial Voice (`Fraunces`)**: Report titles, view headers, manuscript prose, and reviewer thesis quotes. Uses `font-optical-sizing: auto` and `font-variation-settings: "SOFT" 25, "WONK" 0`.
-- **Instrument Chrome (`Plus Jakarta Sans`)**: Navigation, buttons, labels, metadata, and dense tables.
-- **Telemetry Voice (`JetBrains Mono`)**: Board `#seq` numbers, `@piece` handles, `#channel` slugs, citation ordinals `[04]`, TOC section counts, latency `ms`, rate pools, and keyboard hints (`⌘K`, `1`–`7`). Always enforce `tabular-nums`.
+- **Primary Action:** Solid ink (`--c-btn-ink-bg`) with crisp top-edge inner highlight (`inset 0 1px 0 rgba(255,255,255,0.14)`).
+- **Accent (`Deep Petrol / Sky` & `Signal Terracotta`):** Reserved for active focus rings, citation links `[04]`, Vernier active ticks, active agent indicators, and committed selections. Never flood full backgrounds with saturated color.
+- All muted, faint, and warning tokens are verified by automated WCAG 2.1 AA contrast tests (`src/design/a11yAndQol.test.ts` and `src/theme/themeCss.test.ts`).
 
 ## Motion, Choreography & Interactive Craft
 
-Every user action must have an immediate, physically grounded response using `motion/react` (strictly honoring `prefers-reduced-motion`):
+Every user action responds with physically grounded springs via `motion/react` wrapped in `<MotionConfig reducedMotion="user">`:
 
-1. **Shared-Element Tab Glide**: Switching views animates a single solid pill/underline using `layoutId` (`spring-snappy`).
-2. **Archival Vernier Table of Contents**: Nested H1–H4 outline with a Vernier active tick, reading progress gauge, topic filter, word/citation pills, `IntersectionObserver` scroll-spy, and `.ink-sweep-highlight` section jumps.
-3. **Living Chess Pieces**: Active pieces display a concentric radar ring and live mono ticker; hovering reveals a quick-action micro-bar (`Inspect`, `Wake`).
-4. **Interactive Citation Popovers**: Hovering or focusing `[04]` opens a spring-animated floating Evidence Preview Card instead of forcing a blind jump.
-5. **Board `#seq` Flash & Magnetic Mentions**: Clicking `#seq` glides to the message and plays a 900ms warm amber ink-sweep highlight without remounting the DOM node. Typing `@` opens a keyboard-navigable piece mention popover.
-6. **Command Palette (`⌘K`)**: Instant fuzzy jump to any view, chess piece, channel, theme, or action with visible `<kbd>` shortcut keycaps.
-7. **Animated Telemetry Counters**: Live numbers roll smoothly with spring physics (`tabular-nums`).
+1. **Shared-Element Tab Glide:** Switching views animates a single active indicator using `layoutId` (`spring-snappy`).
+2. **Archival Vernier Table of Contents:** Nested H1–H4 outline with active tick, reading progress gauge, topic filter, word/citation counts, `IntersectionObserver` scroll-spy, and `.ink-sweep-highlight` section jumps.
+3. **Living Chess Pieces & Subagent Streams:** Active pieces and subagent rows show crisp telemetry, elapsed timers, and inline steering/stop controls inside virtualized `@legendapp/list` feeds (`SubagentsPanel.tsx`) and `SideThreadPane.tsx`.
+4. **Interactive Citation Popovers & Claim Provenance:** Hovering or focusing `[04]` opens a floating Evidence Preview Card; clicking opens the "Why do you believe this?" `ClaimProvenanceDrawer`.
+5. **Board `#seq` Flash & Magnetic Mentions:** Clicking `#seq` glides to the message with a 900ms warm amber ink-sweep highlight. Typing `@` or `/` opens keyboard-navigable document/folder/model/skill popovers.
+6. **Command Palette (`⌘K`) & Customizable Shortcuts:** Fuzzy jump to any view, document, session, skill, theme, or action with `<kbd>` keycaps (`src/design/keyboard.ts`, `src/lib/keybindings.ts`).
 
 ## Do's and Don'ts
 
 ### Do
-- Use semantic CSS tokens (`var(--c-*)`) exclusively across components and all 7 visualization engines.
-- Pair `Fraunces` editorial headings with `Plus Jakarta Sans` controls and `JetBrains Mono` telemetry.
-- Keep heavy components wrapped in `React.memo` and pre-index lookups with `Map`/`Set` in `useMemo`.
+- Use semantic CSS tokens (`var(--c-*)`, `bg-desk`, `bg-paper`, `text-ink`, `border-hairline`, `text-accent`) exclusively across components and all 3 lazy-loaded visualization engines (`echarts`, `reactflow`, `markmap`).
+- Build new controls from `src/components/ui/` (`@base-ui/react` primitives), `OptionSelect`, and `ModelPicker`.
+- Keep heavy views wrapped in `React.memo`, virtualize long feeds (`@legendapp/list` / `useVirtualRows`), and pre-index lookups with `Map`/`Set` in `useMemo`.
 
 ### Don't
 - Never use purple/indigo/pink gradients, neon glows, or `animate-pulse` skeleton blobs.
-- Never ship flat, static tabs or hardcode light-mode hexes in components or charts.
-- Never disable, remove, or mock any existing `/council` API endpoint, SSE stream, TipTap editor feature, or visualization engine.
+- Never hardcode light-mode hex values in components or charts.
+- Never disable, remove, or mock any existing `/council` API endpoint, SSE/WS stream, Tiptap editor feature, or visualization engine.

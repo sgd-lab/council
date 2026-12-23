@@ -2,7 +2,7 @@ import { memo, useMemo, useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 import { AnimatedReasoningIcon, ModelStackIcon, ProviderBrandIcon } from '../icons';
 import type { ModelCatalogEntry, ResearchMode, ThinkingLevelOption } from '../../council/types';
-import { CustomSelect, type SelectOption, type SelectOptionBadge } from '../CustomSelect';
+import { OptionSelect, type SelectOption, type SelectOptionBadge } from './option-select';
 import { formatReasoningTag, PROVIDER_SHORT_LABEL } from '../chat/chatHelpers';
 import { getProviderBrandMeta } from '../chat/SubagentsPanel.logic';
 
@@ -344,7 +344,7 @@ export const ModelPicker = memo(function ModelPicker({
   );
 
   return (
-    <CustomSelect
+    <OptionSelect
       id={id}
       testId={testId}
       ariaLabel={ariaLabel}
