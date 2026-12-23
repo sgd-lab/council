@@ -195,22 +195,28 @@ export function createLongChatRouter(): express.Router {
       res.status(400).json({ error: 'title and content are required.' });
       return;
     }
-    const item = await withSessionLock(councilId, () =>
-      createPinnedMemory({
-        councilId,
-        kind: rawKind,
-        title,
-        content,
-        priority: parseOptionalInt(req.body?.priority),
-        pinnedBy: typeof req.body?.pinnedBy === 'string' && req.body.pinnedBy.trim() ? req.body.pinnedBy.trim() : 'user',
-        sourceSeqStart: parseOptionalInt(req.body?.sourceSeqStart) ?? null,
-        sourceSeqEnd: parseOptionalInt(req.body?.sourceSeqEnd) ?? null,
-        sourceMessageId: typeof req.body?.sourceMessageId === 'string' ? req.body.sourceMessageId : null,
-        active: req.body?.active !== undefined ? Boolean(req.body.active) : true,
-      }),
-    );
-    res.setHeader('X-Council-Stream-Seq', String(getSessionStreamSeq(councilId)));
-    res.status(201).json({ item, streamSeq: getSessionStreamSeq(councilId) });
+    try {
+      const item = await withSessionLock(councilId, () =>
+        createPinnedMemory({
+          councilId,
+          kind: rawKind,
+          title,
+          content,
+          priority: parseOptionalInt(req.body?.priority),
+          pinnedBy: typeof req.body?.pinnedBy === 'string' && req.body.pinnedBy.trim() ? req.body.pinnedBy.trim() : 'user',
+          sourceSeqStart: parseOptionalInt(req.body?.sourceSeqStart) ?? null,
+          sourceSeqEnd: parseOptionalInt(req.body?.sourceSeqEnd) ?? null,
+          sourceMessageId: typeof req.body?.sourceMessageId === 'string' ? req.body.sourceMessageId : null,
+          active: req.body?.active !== undefined ? Boolean(req.body.active) : true,
+        }),
+      );
+      res.setHeader('X-Council-Stream-Seq', String(getSessionStreamSeq(councilId)));
+      res.status(201).json({ item, streamSeq: getSessionStreamSeq(councilId) });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to create pinned memory item.',
+      });
+    }
   });
 
   router.patch('/api/councils/:id/pinned-memory/:itemId', async (req, res) => {
@@ -252,15 +258,21 @@ export function createLongChatRouter(): express.Router {
       patch.active = Boolean(req.body.active);
     }
 
-    const updated = await withSessionLock(councilId, () =>
-      updatePinnedMemory(councilId, req.params.itemId, patch),
-    );
-    if (!updated) {
-      res.status(404).json({ error: 'Pinned memory item not found.' });
-      return;
+    try {
+      const updated = await withSessionLock(councilId, () =>
+        updatePinnedMemory(councilId, req.params.itemId, patch),
+      );
+      if (!updated) {
+        res.status(404).json({ error: 'Pinned memory item not found.' });
+        return;
+      }
+      res.setHeader('X-Council-Stream-Seq', String(getSessionStreamSeq(councilId)));
+      res.json({ item: updated, streamSeq: getSessionStreamSeq(councilId) });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to update pinned memory item.',
+      });
     }
-    res.setHeader('X-Council-Stream-Seq', String(getSessionStreamSeq(councilId)));
-    res.json({ item: updated, streamSeq: getSessionStreamSeq(councilId) });
   });
 
   router.delete('/api/councils/:id/pinned-memory/:itemId', async (req, res) => {
@@ -269,15 +281,21 @@ export function createLongChatRouter(): express.Router {
       res.status(404).json({ error: 'Council session not found.' });
       return;
     }
-    const ok = await withSessionLock(councilId, () =>
-      deletePinnedMemory(councilId, req.params.itemId),
-    );
-    if (!ok) {
-      res.status(404).json({ error: 'Pinned memory item not found.' });
-      return;
+    try {
+      const ok = await withSessionLock(councilId, () =>
+        deletePinnedMemory(councilId, req.params.itemId),
+      );
+      if (!ok) {
+        res.status(404).json({ error: 'Pinned memory item not found.' });
+        return;
+      }
+      res.setHeader('X-Council-Stream-Seq', String(getSessionStreamSeq(councilId)));
+      res.json({ ok: true, id: req.params.itemId, streamSeq: getSessionStreamSeq(councilId) });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to delete pinned memory item.',
+      });
     }
-    res.setHeader('X-Council-Stream-Seq', String(getSessionStreamSeq(councilId)));
-    res.json({ ok: true, id: req.params.itemId, streamSeq: getSessionStreamSeq(councilId) });
   });
 
   // Branch listing
@@ -677,16 +695,22 @@ export function createLongChatRouter(): express.Router {
           ? req.body.summarizerModel.trim()
           : null;
     }
-    await withSessionLock(councilId, () => updateSessionCompactionSettings(councilId, patch));
-    const settings = getSessionCompactionSettings(councilId);
-    const streamSeq = getSessionStreamSeq(councilId);
-    res.setHeader('X-Council-Stream-Seq', String(streamSeq));
-    res.json({
-      ok: true,
-      tokenBudgetRatio: settings.tokenBudgetRatio,
-      summarizerModel: settings.summarizerModel,
-      streamSeq,
-    });
+    try {
+      await withSessionLock(councilId, () => updateSessionCompactionSettings(councilId, patch));
+      const settings = getSessionCompactionSettings(councilId);
+      const streamSeq = getSessionStreamSeq(councilId);
+      res.setHeader('X-Council-Stream-Seq', String(streamSeq));
+      res.json({
+        ok: true,
+        tokenBudgetRatio: settings.tokenBudgetRatio,
+        summarizerModel: settings.summarizerModel,
+        streamSeq,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to update context budget settings.',
+      });
+    }
   });
 
   // Hybrid retrieval recall endpoint for inspection / testing
@@ -701,12 +725,18 @@ export function createLongChatRouter(): express.Router {
         ? req.query.artifactId.trim()
         : undefined;
     if (artifactId) {
-      const result = executeReadArtifactTool(councilId, {
-        artifactId,
-        offsetChars: parseOptionalInt(req.query.offsetChars) ?? 0,
-        limitChars: parseOptionalInt(req.query.limitChars) ?? 8_000,
-      });
-      res.status('error' in result ? 404 : 200).json(result);
+      try {
+        const result = executeReadArtifactTool(councilId, {
+          artifactId,
+          offsetChars: parseOptionalInt(req.query.offsetChars) ?? 0,
+          limitChars: parseOptionalInt(req.query.limitChars) ?? 8_000,
+        });
+        res.status('error' in result ? 404 : 200).json(result);
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Unable to read artifact.',
+        });
+      }
       return;
     }
 
