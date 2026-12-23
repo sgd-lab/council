@@ -9,10 +9,10 @@ import {
   Plus,
   RefreshCw,
   Search,
-  ShieldCheck,
   Table2,
   X,
 } from 'lucide-react';
+import { SealCheckIcon } from './icons';
 import type {
   CouncilSession,
   EpistemicTier,
@@ -915,7 +915,7 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
               [
                 { id: 'matrix' as const, label: 'Matrix', icon: Table2 },
                 { id: 'prisma' as const, label: 'PRISMA 2020', icon: GitBranch },
-                { id: 'rob' as const, label: 'Risk of Bias', icon: ShieldCheck },
+                { id: 'rob' as const, label: 'Risk of Bias', icon: SealCheckIcon },
               ] as const
             ).map(({ id, label, icon: Icon }) => {
               const active = subMode === id;
