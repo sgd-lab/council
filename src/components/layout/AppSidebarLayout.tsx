@@ -15,8 +15,7 @@ import {
 } from 'react';
 import {
   AlertTriangle,
-  Bot,
-  CheckCircle2,
+  Check,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -27,6 +26,10 @@ import {
   ShieldAlert,
   XCircle,
 } from 'lucide-react';
+import {
+  SubagentMascotBadge,
+  TopologyStarIcon,
+} from '../icons';
 import { cn } from '../../lib/utils';
 import { workspaceAreaProps } from '../../lib/workspaceFocus';
 import { flattenSubagentTree } from '../../stores/threadStreamReducer';
@@ -38,11 +41,7 @@ import {
 import type { SubagentDisplayStatus, SubagentTreeNode } from '../../stores/orchestrationTypes';
 import { useVirtualRows } from '../matrix/useVirtualRows';
 import {
-  Badge,
   Button,
-  Collapsible,
-  CollapsiblePanel,
-  CollapsibleTrigger,
   Spinner,
   Tooltip,
 } from '../ui';
@@ -100,26 +99,57 @@ const STATUS_META: Readonly<
   },
 };
 
-function SubagentStatusIcon({ status }: { status: SubagentDisplayStatus }) {
-  switch (status) {
-    case 'running':
-      return <Spinner size="xs" className="text-signal-active shrink-0" />;
-    case 'streaming':
-      return <Radio className="size-3 text-accent shrink-0" aria-hidden="true" />;
-    case 'waiting':
-      return <Clock className="size-3 text-signal-warn shrink-0" aria-hidden="true" />;
-    case 'queued':
-      return <Clock className="size-3 text-ink-faint shrink-0" aria-hidden="true" />;
-    case 'completed':
-      return <CheckCircle2 className="size-3 text-signal-done shrink-0" aria-hidden="true" />;
-    case 'failed':
-      return <AlertTriangle className="size-3 text-signal-error shrink-0" aria-hidden="true" />;
-    case 'rate-limited':
-      return <ShieldAlert className="size-3 text-signal-warn shrink-0" aria-hidden="true" />;
-    case 'cancelled':
-    case 'interrupted':
-      return <XCircle className="size-3 text-ink-faint shrink-0" aria-hidden="true" />;
-  }
+function SubagentStatusIcon({
+  status,
+  role,
+  label,
+}: {
+  status: SubagentDisplayStatus;
+  role?: string | null;
+  label?: string | null;
+}) {
+  const overlay =
+    status === 'running' ? (
+      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
+        <Spinner size="xs" className="size-2 text-signal-active" />
+      </span>
+    ) : status === 'streaming' ? (
+      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
+        <Radio className="size-2 text-accent" aria-hidden="true" />
+      </span>
+    ) : status === 'waiting' ? (
+      <span className="absolute -bottom-0.5 -right-0.5 size-2 rounded-full bg-signal-warn ring-1 ring-surface" aria-hidden="true" />
+    ) : status === 'queued' ? (
+      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
+        <Clock className="size-2 text-ink-faint" aria-hidden="true" />
+      </span>
+    ) : status === 'completed' ? (
+      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface ring-1 ring-done-border/70">
+        <Check className="size-2 text-signal-done stroke-[2.5]" aria-hidden="true" />
+      </span>
+    ) : status === 'failed' ? (
+      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
+        <AlertTriangle className="size-2 text-signal-error" aria-hidden="true" />
+      </span>
+    ) : status === 'rate-limited' ? (
+      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
+        <ShieldAlert className="size-2 text-signal-warn" aria-hidden="true" />
+      </span>
+    ) : (
+      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
+        <XCircle className="size-2 text-ink-faint" aria-hidden="true" />
+      </span>
+    );
+
+  return (
+    <SubagentMascotBadge
+      role={role}
+      title={label}
+      size="sm"
+      statusIndicator={overlay}
+      tooltipTitle={`${label ?? role ?? 'Subagent'} · ${status}`}
+    />
+  );
 }
 
 export interface SubagentTreeProps {
@@ -210,8 +240,9 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
 
   if (nodes.length === 0) {
     return (
-      <div className="px-3 py-2 text-[11px] text-muted-foreground">
-        No delegated subagents active.
+      <div className="px-3 py-6 flex flex-col items-center text-center gap-1.5 text-[11px] text-muted-foreground">
+        <TopologyStarIcon className="size-5 text-ink-faint" aria-hidden="true" />
+        <span>No delegated subagents active.</span>
       </div>
     );
   }
@@ -257,7 +288,7 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
         role="tree"
         aria-label="Nested subagent tree"
         data-testid="subagent-tree-scroller"
-        className="virtualized-scroller overflow-y-auto max-h-56 min-h-0 px-1 py-1"
+        className="virtualized-scroller flex-1 overflow-y-auto min-h-0 px-0.5 py-1"
       >
         {virtual.topSpacerHeight > 0 && (
           <div style={{ height: virtual.topSpacerHeight }} aria-hidden="true" />
@@ -307,7 +338,7 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
                 className="flex-1 min-w-0 flex items-center gap-1.5 text-left rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
                 title={`${node.label} · ${meta.label}${node.model ? ` · ${node.model}` : ''}`}
               >
-                <SubagentStatusIcon status={node.status} />
+                <SubagentStatusIcon status={node.status} role={node.role} label={node.label} />
                 <span className="truncate flex-1">{node.label}</span>
                 {node.activeDescendants > 0 && (
                   <span className="font-mono tabular-nums text-[10px] px-1 rounded bg-accent-tint text-accent shrink-0">
@@ -347,11 +378,11 @@ export const AppSidebarLayout = memo(function AppSidebarLayout({
   collapsed,
   onExpandSidebar,
   sidebarContent,
-  subagentTree,
-  subagentPanelOpen = true,
-  onToggleSubagentPanel,
-  activeSubagentThreadId,
-  onSelectSubagent,
+  subagentTree: _subagentTree,
+  subagentPanelOpen: _subagentPanelOpen = false,
+  onToggleSubagentPanel: _onToggleSubagentPanel,
+  activeSubagentThreadId: _activeSubagentThreadId,
+  onSelectSubagent: _onSelectSubagent,
   children,
   className,
 }: AppSidebarLayoutProps) {
@@ -361,9 +392,7 @@ export const AppSidebarLayout = memo(function AppSidebarLayout({
   const setRailCollapsed = useUiLayoutStore((s) => s.setRailCollapsed);
 
   const [isResizingSidebar, setIsResizingSidebar] = useState(false);
-  const [localTreeOpen, setLocalTreeOpen] = useState(subagentPanelOpen);
-  const treeOpen = onToggleSubagentPanel ? subagentPanelOpen : localTreeOpen;
-  const setTreeOpen = onToggleSubagentPanel ?? setLocalTreeOpen;
+
   const draggingRef = useRef(false);
 
   const handleRestoreSidebar = useCallback(() => {
@@ -399,25 +428,7 @@ export const AppSidebarLayout = memo(function AppSidebarLayout({
     };
   }, [isResizingSidebar, setRailCollapsed, setSidebarWidth]);
 
-  const activeSubagentCount = useMemo(() => {
-    let count = 0;
-    const walk = (list: ReadonlyArray<SubagentTreeNode>) => {
-      for (const n of list) {
-        if (
-          n.status === 'running' ||
-          n.status === 'streaming' ||
-          n.status === 'waiting' ||
-          n.status === 'queued' ||
-          n.status === 'rate-limited'
-        ) {
-          count += 1;
-        }
-        walk(n.children);
-      }
-    };
-    walk(subagentTree);
-    return count;
-  }, [subagentTree]);
+
 
   return (
     <div
@@ -443,39 +454,7 @@ export const AppSidebarLayout = memo(function AppSidebarLayout({
         <div data-slot="sidebar-inner" className="flex flex-col min-h-0 h-full w-full overflow-hidden">
           <div className="flex-1 min-h-0 flex w-full overflow-hidden">{sidebarContent}</div>
 
-          {!collapsed && subagentTree.length > 0 && (
-            <div
-              {...workspaceAreaProps('subagents', 2, 'Active subagent tree')}
-              className="w-full border-t border-sidebar-border bg-sidebar shrink-0 focus:outline-none"
-              data-testid="sidebar-subagent-drawer"
-            >
-              <Collapsible open={treeOpen} onOpenChange={setTreeOpen}>
-                <CollapsibleTrigger className="w-full h-8 px-3 flex items-center justify-between gap-2 text-xs font-medium text-foreground hover:bg-sidebar-row-active/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent">
-                  <span className="flex items-center gap-1.5 min-w-0">
-                    {treeOpen ? (
-                      <ChevronDown className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
-                    ) : (
-                      <ChevronRight className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
-                    )}
-                    <Bot className="size-3.5 text-accent shrink-0" aria-hidden="true" />
-                    <span className="truncate">Subagents</span>
-                  </span>
-                  {activeSubagentCount > 0 && (
-                    <Badge variant="accent" className="font-mono tabular-nums px-1.5 py-0 text-[10px] shrink-0">
-                      {activeSubagentCount} live
-                    </Badge>
-                  )}
-                </CollapsibleTrigger>
-                <CollapsiblePanel>
-                  <NestedSubagentTree
-                    nodes={subagentTree}
-                    activeThreadId={activeSubagentThreadId}
-                    onSelectNode={onSelectSubagent}
-                  />
-                </CollapsiblePanel>
-              </Collapsible>
-            </div>
-          )}
+
         </div>
 
         {/* T3 Code 1px drag rail on right edge of sidebar (double-click resets to 256px) */}
