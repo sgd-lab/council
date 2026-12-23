@@ -1,8 +1,19 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
-  ArrowLeft, BookOpen, Check, DollarSign, Keyboard, Link2, Moon, Pencil,
-  Play, Plug, Plus, Search, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Trash2, X, type LucideIcon,
+  ArrowLeft,
+  Check,
+  Moon,
+  Pencil,
+  Play,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  Sun,
+  Trash2,
+  X,
+  type LucideIcon,
 } from 'lucide-react';
+import { ApiAppIcon, BooksMethodIcon, BrainResearchIcon, BridgeIcon, KeyboardGridIcon, ReceiptLedgerIcon, SealCheckIcon } from './icons';
 import type {
   AirGapStatus, CouncilSession, CouncilSummary, LlmProviderStatus, ModelCatalogEntry, ModelCatalogMeta,
   ProviderKeySummary, ProviderRoutingPolicy, ResearchProviderStatus, SessionUsageSummary, WipeProjectReport,
@@ -85,7 +96,7 @@ const LABEL_CLS = 'text-[11px] font-mono uppercase tracking-[0.06em] text-muted-
 
 const THEME_ICONS: Record<CouncilTheme, LucideIcon> = {
   light: Sun,
-  sepia: BookOpen,
+  sepia: BooksMethodIcon,
   dark: Moon,
 };
 
@@ -230,12 +241,12 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
 
   const prefToggles = [
     {
-      id: 'pref-toggle-tier4', Icon: ShieldCheck, title: 'Block Tier-4 Non-Scholarly Sources by Default',
+      id: 'pref-toggle-tier4', Icon: SealCheckIcon, title: 'Block Tier-4 Non-Scholarly Sources by Default',
       desc: 'Restrict research agents from citing unverified blogs, forums, or Tier-4 web pages during evidence synthesis.',
       checked: blockTier4Default, onToggle: (next: boolean) => void onToggleBlockTier4Default(next),
     },
     {
-      id: 'pref-toggle-reading', Icon: BookOpen, title: 'Distraction-Free Reading Mode',
+      id: 'pref-toggle-reading', Icon: BooksMethodIcon, title: 'Distraction-Free Reading Mode',
       desc: 'Focus the Studio manuscript on full-width archival paper without chrome.',
       checked: readingMode, onToggle: (next: boolean) => onChangeReadingMode(next),
     },
@@ -390,7 +401,7 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
 
               <section className={`${SECTION_BOX_CLS} p-5 space-y-3.5`}>
                 <div className="flex items-center gap-2">
-                  <Keyboard className="w-4 h-4 text-accent" aria-hidden="true" />
+                  <KeyboardGridIcon className="w-4 h-4 text-accent" aria-hidden="true" />
                   <h2 className="text-[13.5px] font-semibold text-foreground">Keyboard Shortcuts</h2>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -639,7 +650,7 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
 
               <section className={`${SECTION_BOX_CLS} p-5 space-y-3`}>
                 <div className="flex items-center gap-2">
-                  <DollarSign className="w-4 h-4 text-accent" aria-hidden="true" />
+                  <ReceiptLedgerIcon className="w-4 h-4 text-accent" aria-hidden="true" />
                   <h2 className="text-[13.5px] font-semibold text-foreground">Hard Budget Cap</h2>
                 </div>
                 <p className="text-[12.5px] text-muted-foreground">
@@ -745,7 +756,7 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                 <div className={`${SECTION_BOX_CLS} p-4 space-y-3`}>
                   <div className="flex items-center gap-2.5">
                     <div className="w-8 h-8 rounded-lg bg-surface border border-border flex items-center justify-center text-accent shrink-0">
-                      <Link2 className="w-4 h-4" aria-hidden="true" />
+                      <BridgeIcon className="w-4 h-4" aria-hidden="true" />
                     </div>
                     <div className="min-w-0">
                       <div className="text-[13.5px] font-semibold text-foreground">Zotero, DOI, BibTeX &amp; RIS</div>
@@ -766,7 +777,7 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                 <div className={`${SECTION_BOX_CLS} p-4 space-y-3`}>
                   <div className="flex items-center gap-2.5">
                     <div className="w-8 h-8 rounded-lg bg-surface border border-border flex items-center justify-center text-accent shrink-0">
-                      <Plug className="w-4 h-4" aria-hidden="true" />
+                      <ApiAppIcon className="w-4 h-4" aria-hidden="true" />
                     </div>
                     <div className="min-w-0">
                       <div className="text-[13.5px] font-semibold text-foreground">Search Mesh Engines</div>
@@ -779,7 +790,7 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                     Configure Tavily, Exa, Brave, Semantic Scholar, OpenAlex, and Crossref keys in Providers &amp; Models.
                   </p>
                   <Button variant="outline" size="sm" onClick={() => onChangeSection('providers')}>
-                    <Sparkles className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
+                    <BrainResearchIcon className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
                     <span>Manage Provider Keys</span>
                   </Button>
                 </div>
