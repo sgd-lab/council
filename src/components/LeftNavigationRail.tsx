@@ -2,18 +2,14 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Archive,
-  BookOpen,
   Check,
   ChevronDown,
   ChevronRight,
-  DollarSign,
   FilePlus2,
   FileText,
   Folder,
   FolderPlus,
   Home,
-  Link2,
-  MessageSquare,
   PanelLeftClose,
   Pencil,
   Pin,
@@ -21,12 +17,21 @@ import {
   Plus,
   RotateCcw,
   Search,
-  Settings,
-  Sparkles,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
+import {
+  BooksMethodIcon,
+  BrainResearchIcon,
+  BridgeIcon,
+  GearRefinedIcon,
+  MessageAiIcon,
+  ReceiptLedgerIcon,
+  TopologyStarIcon,
+} from './icons';
+import { NestedSubagentTree } from './layout/AppSidebarLayout';
+import type { SubagentTreeNode } from '../stores/orchestrationTypes';
 import type { CouncilSummary } from '../council/types';
 import type { LibraryCollection, LibraryDocument } from '../council/client';
 import { VAULT_ACCEPT_ATTRIBUTE } from '../council/ragCore';
@@ -83,6 +88,9 @@ export interface LeftNavigationRailProps {
   airGapEnabled?: boolean;
   onOpenWhatsNew?: () => void;
   hasUnreadWhatsNew?: boolean;
+  subagentTree?: ReadonlyArray<SubagentTreeNode>;
+  activeSubagentThreadId?: string | null;
+  onSelectSubagent?: (node: SubagentTreeNode) => void;
 }
 
 const PINNED_SESSIONS_KEY = 'council:pinned-sessions:v1';
@@ -284,7 +292,7 @@ const SessionRow = memo(function SessionRow({
         ) : pinned ? (
           <Pin className="size-3 text-accent shrink-0" aria-hidden="true" />
         ) : (
-          <MessageSquare className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+          <MessageAiIcon className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
         )}
         <span className="truncate text-xs">{item.title}</span>
       </button>
@@ -379,10 +387,40 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
     liveBudgetCap,
     onOpenWhatsNew,
     hasUnreadWhatsNew = false,
+    subagentTree = [],
+    activeSubagentThreadId = null,
+    onSelectSubagent,
   } = props;
 
   const scopedSet = useMemo(() => new Set(scopedDocIds), [scopedDocIds]);
-  const [segment, setSegment] = useState<'chats' | 'files'>('chats');
+  const [segment, setSegment] = useState<'chats' | 'files' | 'agents'>('chats');
+  const activeLeafAgentCount = useMemo(() => {
+    let count = 0;
+    const walk = (list: ReadonlyArray<SubagentTreeNode>) => {
+      for (const n of list) {
+        const isLeafOrChild = n.depth > 0 || n.children.length === 0;
+        if (
+          isLeafOrChild &&
+          (n.status === 'running' ||
+            n.status === 'streaming' ||
+            n.status === 'waiting' ||
+            n.status === 'queued' ||
+            n.status === 'rate-limited')
+        ) {
+          count += 1;
+        }
+        walk(n.children);
+      }
+    };
+    walk(subagentTree);
+    return count;
+  }, [subagentTree]);
+  const hasAgents = subagentTree.length > 0;
+  useEffect(() => {
+    if (!hasAgents && segment === 'agents') {
+      setSegment('chats');
+    }
+  }, [hasAgents, segment]);
   const [chatQuery, setChatQuery] = useState('');
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => loadPinnedSessionIds());
   const [collapsedShelves, setCollapsedShelves] = useState<Record<ShelfId, boolean>>({
@@ -568,7 +606,7 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
       section: 'usage' as const,
       testId: 'rail-footer-usage',
       label: 'Usage & Budget',
-      icon: DollarSign,
+      icon: ReceiptLedgerIcon,
       badge:
         liveCostUsd > 0 || liveBudgetCap != null ? (
           <span className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
@@ -580,14 +618,14 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
       section: 'skills' as const,
       testId: 'rail-footer-skills',
       label: 'Research Skills',
-      icon: Sparkles,
+      icon: BooksMethodIcon,
       badge: null,
     },
     {
       section: 'preferences' as const,
       testId: 'rail-footer-settings',
       label: 'Settings',
-      icon: Settings,
+      icon: GearRefinedIcon,
       badge: null,
     },
   ];
@@ -681,7 +719,7 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
                 onCloseMobile();
               }}
             >
-              <Sparkles className="size-3.5 text-accent shrink-0" aria-hidden="true" />
+              <BrainResearchIcon className="size-3.5 text-accent shrink-0" aria-hidden="true" />
               <div className="min-w-0 flex-1">
                 <div className="font-medium leading-tight">New Research Session</div>
                 <div className="text-[11px] text-muted-foreground truncate">Multi-agent investigation</div>
@@ -719,7 +757,7 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
                 onCloseMobile();
               }}
             >
-              <Link2 className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+              <BridgeIcon className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
               <span>Import DOI / Zotero / BibTeX</span>
             </MenuItem>
           </MenuPopup>
@@ -757,7 +795,7 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
           )}
         >
           <span className="inline-flex items-center gap-2 min-w-0">
-            <BookOpen className="size-3.5 shrink-0" aria-hidden="true" />
+            <BooksMethodIcon className="size-3.5 shrink-0" aria-hidden="true" />
             <span className="truncate">Library</span>
           </span>
           {documents.length > 0 && (
@@ -773,9 +811,12 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
         <div
           role="tablist"
           aria-label="Sidebar explorer"
-          className="grid grid-cols-2 p-0.5 rounded-lg bg-recessed/70 border border-border shrink-0"
+          className={cn(
+            'grid p-0.5 rounded-lg bg-recessed/70 border border-border shrink-0',
+            hasAgents ? 'grid-cols-3' : 'grid-cols-2',
+          )}
         >
-          {(['chats', 'files'] as const).map((tab) => (
+          {((hasAgents ? ['chats', 'files', 'agents'] : ['chats', 'files']) as ReadonlyArray<'chats' | 'files' | 'agents'>).map((tab) => (
             <button
               key={tab}
               type="button"
@@ -784,18 +825,36 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
               onClick={() => setSegment(tab)}
               data-testid={`rail-segment-${tab}`}
               className={cn(
-                'h-6 rounded-md text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
+                'h-6 rounded-md text-[11px] font-medium transition-colors inline-flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
                 segment === tab
                   ? 'bg-surface text-foreground shadow-2xs'
                   : 'text-muted-foreground hover:text-foreground',
               )}
             >
-              {tab === 'chats' ? 'Sessions' : 'Files'}
+              {tab === 'agents' && (
+                <TopologyStarIcon className="size-3 shrink-0 text-accent" aria-hidden="true" />
+              )}
+              <span>{tab === 'chats' ? 'Sessions' : tab === 'files' ? 'Files' : 'Agents'}</span>
+              {tab === 'agents' && activeLeafAgentCount > 0 && (
+                <span className="size-1.5 rounded-full bg-signal-active animate-pulse shrink-0" aria-hidden="true" />
+              )}
             </button>
           ))}
         </div>
 
-        {segment === 'chats' ? (
+        {segment === 'agents' ? (
+          <div className="flex-1 min-h-0 flex flex-col pt-2 overflow-hidden">
+            <NestedSubagentTree
+              nodes={subagentTree}
+              activeThreadId={activeSubagentThreadId}
+              onSelectNode={(node) => {
+                onSelectSubagent?.(node);
+                onCloseMobile();
+              }}
+              className="flex-1 min-h-0"
+            />
+          </div>
+        ) : segment === 'chats' ? (
           <div className="flex-1 min-h-0 flex flex-col pt-2 overflow-hidden">
             {summaries.length > 6 && (
               <div className="relative mb-2 shrink-0">
