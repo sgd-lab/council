@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  BookOpen,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
@@ -10,6 +9,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
+import { BooksMethodIcon } from '../icons';
 import type { TocNode } from '../../council/reportToc';
 import { COUNCIL_MOTION } from '../../design/motion';
 
@@ -228,7 +228,7 @@ export function StudioOutlineSidebar({
 
             <span className={`truncate leading-snug inline-flex items-center gap-1.5 min-w-0 ${levelTextClass}`}>
               {node.isReferences && (
-                <BookOpen className="w-3 h-3 shrink-0 opacity-75" aria-hidden="true" />
+                <BooksMethodIcon className="w-3 h-3 shrink-0 opacity-75" aria-hidden="true" />
               )}
               <span className="truncate">{node.text}</span>
             </span>

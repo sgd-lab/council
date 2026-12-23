@@ -5,12 +5,10 @@ import {
   BarChart3,
   Check,
   Copy,
-  GitFork,
   Maximize2,
-  Network,
-  ShieldCheck,
   X,
 } from 'lucide-react';
+import { SealCheckIcon, SwissMetroSplitIcon, TopologyStarIcon } from '../../components/icons';
 import { EvidenceRegistryContext } from '../../components/EvidenceCitationExtension';
 import { CitationBadge } from '../../components/CitationBadge';
 import { COUNCIL_MOTION } from '../../design/motion';
@@ -30,9 +28,9 @@ import { VisualErrorBoundary } from './VisualErrorBoundary';
 function EngineIcon({ kind }: { kind: VisualKind }) {
   switch (kind) {
     case 'reactflow':
-      return <Network className="h-3.5 w-3.5 text-accent" aria-hidden="true" />;
+      return <TopologyStarIcon className="h-3.5 w-3.5 text-accent" aria-hidden="true" />;
     case 'markmap':
-      return <GitFork className="h-3.5 w-3.5 text-accent" aria-hidden="true" />;
+      return <SwissMetroSplitIcon className="h-3.5 w-3.5 text-accent" aria-hidden="true" />;
     case 'echarts':
       return <BarChart3 className="h-3.5 w-3.5 text-accent" aria-hidden="true" />;
   }
@@ -254,7 +252,7 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
                         : 'Grounded in cited evidence'
                     }
                   >
-                    <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <SealCheckIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
                     <span className="truncate max-w-[220px]">
                       Data Bound{provenance?.sourceLabel ? `: ${provenance.sourceLabel}` : ''}
                     </span>

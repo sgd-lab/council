@@ -1,6 +1,10 @@
 import { memo, useMemo, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowUpRight, Search, ShieldCheck } from 'lucide-react';
+import {
+  ArrowUpRight,
+  Search,
+} from 'lucide-react';
+import { SealCheckIcon } from '../icons';
 import type {
   ProviderRoutingMode,
   ProviderRoutingPolicy,
@@ -169,7 +173,7 @@ export const SearchMeshPanel = memo(function SearchMeshPanel({
           </h2>
           <div className="flex items-center gap-3 text-[11.5px] text-ink-muted">
             <span className="inline-flex items-center gap-1">
-              <ShieldCheck className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
+              <SealCheckIcon className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
               Server Secrets Only
             </span>
             <span aria-hidden="true">·</span>
