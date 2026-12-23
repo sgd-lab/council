@@ -11,10 +11,10 @@ import {
   Loader2,
   Pencil,
   Scale,
-  Sparkles,
   X,
   XCircle,
 } from 'lucide-react';
+import { BrainResearchIcon } from '../icons';
 import type {
   CitationCheck,
   CitationVerdict,
@@ -469,7 +469,7 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
               {rankingBusy ? (
                 <Loader2 className="w-3 h-3 council-spinner-step" aria-hidden="true" />
               ) : (
-                <Sparkles className="w-3 h-3" aria-hidden="true" />
+                <BrainResearchIcon className="w-3 h-3" aria-hidden="true" />
               )}
               Rank Queue
             </button>
@@ -610,7 +610,7 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
             {screeningBusy ? (
               <Loader2 className="w-3.5 h-3.5 council-spinner-step" aria-hidden="true" />
             ) : (
-              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+              <BrainResearchIcon className="w-3.5 h-3.5" aria-hidden="true" />
             )}
             <span>{screeningBusy ? 'Screening papers…' : 'Screen Papers with AI'}</span>
           </motion.button>
