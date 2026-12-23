@@ -10,6 +10,7 @@ import {
   getCouncilSession,
   persistAndBroadcastSession,
   updateReportMarkdown,
+  withSessionLock,
 } from '../councilEngine';
 import { isAbortError } from '../engine/featureRuntime';
 import {
@@ -110,6 +111,7 @@ export function createNoveltyRouter(options: NoveltyRouterOptions = {}): express
       }
     }, 15_000);
 
+    let doneEmitted = false;
     try {
       const report = await runAnalyze(
         {
@@ -125,12 +127,13 @@ export function createNoveltyRouter(options: NoveltyRouterOptions = {}): express
         (progressEvent) => {
           if (clientClosed || abortController.signal.aborted) return;
           const eventName = progressEvent.stage === 'done' ? 'done' : 'progress';
+          if (eventName === 'done') doneEmitted = true;
           writeSseEvent(res, eventName, progressEvent);
         },
         options.engineDeps,
       );
 
-      if (!clientClosed && !abortController.signal.aborted && !res.writableEnded) {
+      if (!doneEmitted && !clientClosed && !abortController.signal.aborted && !res.writableEnded) {
         // Guarantee a final `done` frame even if custom analyzeFn didn't emit one
         writeSseEvent(res, 'done', {
           stage: 'done',
@@ -190,7 +193,7 @@ export function createNoveltyRouter(options: NoveltyRouterOptions = {}): express
   });
 
   // POST /api/novelty/:id/insert-wording — append contribution statement into active draft
-  router.post('/:id/insert-wording', (req, res) => {
+  router.post('/:id/insert-wording', async (req, res) => {
     const analysisId = String(req.params.id ?? '').trim();
     if (!analysisId) {
       res.status(400).json({ error: 'Novelty analysis id is required.' });
@@ -206,33 +209,38 @@ export function createNoveltyRouter(options: NoveltyRouterOptions = {}): express
       return;
     }
 
-    const analysis = getNoveltyAnalysisById(analysisId);
-    if (!analysis) {
-      res.status(404).json({ error: 'Novelty analysis not found.' });
-      return;
-    }
-
-    const targetSessionId = parsed.data.sessionId ?? analysis.sessionId;
-    const session = getCouncilSession(targetSessionId);
-    if (!session) {
-      res.status(404).json({
-        error: `Active report session "${targetSessionId}" was not found.`,
-      });
-      return;
-    }
-
-    const wording = parsed.data.customWording ?? analysis.report.suggestedContributionWording;
-    if (!wording.trim()) {
-      res.status(400).json({ error: 'No contribution wording available to insert.' });
-      return;
-    }
-
     try {
+      const analysis = getNoveltyAnalysisById(analysisId);
+      if (!analysis) {
+        res.status(404).json({ error: 'Novelty analysis not found.' });
+        return;
+      }
+
+      const wording = parsed.data.customWording ?? analysis.report.suggestedContributionWording;
+      if (!wording.trim()) {
+        res.status(400).json({ error: 'No contribution wording available to insert.' });
+        return;
+      }
+
+      const targetSessionId = parsed.data.sessionId ?? analysis.sessionId;
       const block = formatContributionWordingSection(wording, parsed.data.sectionHeading);
-      const currentMarkdown = (session.report?.markdown ?? '').trimEnd();
-      const nextMarkdown = currentMarkdown ? `${currentMarkdown}${block}` : block.trimStart();
-      const updated = updateReportMarkdown(session, nextMarkdown);
-      persistAndBroadcastSession(updated, true);
+
+      const updated = await withSessionLock(targetSessionId, () => {
+        const session = getCouncilSession(targetSessionId);
+        if (!session) return null;
+        const currentMarkdown = (session.report?.markdown ?? '').trimEnd();
+        const nextMarkdown = currentMarkdown ? `${currentMarkdown}${block}` : block.trimStart();
+        const nextSession = updateReportMarkdown(session, nextMarkdown);
+        persistAndBroadcastSession(nextSession, true);
+        return nextSession;
+      });
+
+      if (!updated) {
+        res.status(404).json({
+          error: `Active report session "${targetSessionId}" was not found.`,
+        });
+        return;
+      }
 
       res.json({
         ok: true,

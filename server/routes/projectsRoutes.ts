@@ -23,7 +23,7 @@ import {
   type ProjectKind,
 } from '../projectsDb';
 import { featureRuntime } from '../engine/featureRuntime';
-import { createCouncilSession, getCouncilSession } from '../councilEngine';
+import { createCouncilSession, getCouncilSession, removeCouncilSession } from '../councilEngine';
 
 const ProjectKindSchema = z.enum(PROJECT_KINDS);
 
@@ -223,6 +223,8 @@ export function createProjectsRouter(): Router {
       return;
     }
 
+    let createdProjectId: string | null = null;
+    const createdSessionIds: string[] = [];
     try {
       const project = createProject({
         id: parsed.data.id,
@@ -230,8 +232,8 @@ export function createProjectsRouter(): Router {
         kind: parsed.data.kind ?? 'paper',
         metadata: parsed.data.metadata,
       });
+      createdProjectId = project.id;
 
-      const createdSessionIds: string[] = [];
       if (parsed.data.chapters && parsed.data.chapters.length > 0) {
         for (const ch of parsed.data.chapters) {
           const { sessionId, createdSessionId } = ensureChapterSession({
@@ -265,6 +267,20 @@ export function createProjectsRouter(): Router {
         createdSessionIds,
       });
     } catch (err) {
+      if (createdProjectId) {
+        try {
+          deleteProject(createdProjectId);
+        } catch {
+          // best-effort rollback
+        }
+      }
+      for (const sid of createdSessionIds) {
+        try {
+          removeCouncilSession(sid);
+        } catch {
+          // best-effort rollback
+        }
+      }
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Unable to create project.',
       });
@@ -478,20 +494,11 @@ export function createProjectsRouter(): Router {
       let latestChapter = existing;
       let changed = false;
 
-      if (title !== undefined || sessionId !== undefined) {
-        const updatedMeta = updateProjectChapter(projectId, chapterId, {
-          title,
-          sessionId,
-          wordCount: content === undefined && contentHash === undefined ? wordCount : undefined,
-        });
-        if (updatedMeta) {
-          latestChapter = updatedMeta;
-          changed = true;
-        }
-      }
-
       if (content !== undefined || contentHash !== undefined || expectedPrevHash !== undefined) {
         const atomic = updateChapterContentHashAtomic(chapterId, {
+          projectId,
+          title,
+          sessionId,
           content,
           contentHash,
           wordCount,
@@ -502,11 +509,15 @@ export function createProjectsRouter(): Router {
           return;
         }
         latestChapter = atomic.chapter;
-        changed = changed || atomic.changed;
-      } else if (wordCount !== undefined && title === undefined && sessionId === undefined) {
-        const updatedWords = updateProjectChapter(projectId, chapterId, { wordCount });
-        if (updatedWords) {
-          latestChapter = updatedWords;
+        changed = atomic.changed;
+      } else if (title !== undefined || sessionId !== undefined || wordCount !== undefined) {
+        const updatedMeta = updateProjectChapter(projectId, chapterId, {
+          title,
+          sessionId,
+          wordCount,
+        });
+        if (updatedMeta) {
+          latestChapter = updatedMeta;
           changed = true;
         }
       }
