@@ -301,8 +301,8 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
           corruptedLines += 1;
         }
       }
-      this.trimL2ToLimit();
-      if (corruptedLines > 0) {
+      const trimmed = this.trimL2ToLimit();
+      if (corruptedLines > 0 || trimmed) {
         this.flushToDiskSync();
       }
     } catch {
@@ -311,18 +311,22 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
     }
   }
 
-  private trimL2ToLimit(): void {
+  private trimL2ToLimit(): boolean {
     let totalBytes = 0;
     for (const entry of this.l2.values()) {
       totalBytes += entry.bytes;
     }
+    let trimmed = false;
     while (this.l2.size > this.maxDiskEntries || (totalBytes > this.maxDiskBytes && this.l2.size > 1)) {
       const oldestKey = this.l2.keys().next().value;
       if (oldestKey === undefined) break;
       const oldest = this.l2.get(oldestKey);
       if (oldest) totalBytes -= oldest.bytes;
       this.l2.delete(oldestKey);
+      trimmed = true;
     }
+    this.l2DiskBytes = Math.max(0, totalBytes);
+    return trimmed;
   }
 
   flushToDiskSync(): void {
