@@ -2,17 +2,16 @@ import { memo, type FormEvent, useCallback, useEffect, useMemo, useRef, useState
 import {
   AlertTriangle,
   Check,
-  Database,
   Download,
   Lock,
   Plus,
   RefreshCw,
   ScanSearch,
-  Shield,
   ShieldAlert,
   ShieldOff,
   Trash2,
 } from 'lucide-react';
+import { DatabaseExportIcon, FingerprintLockIcon } from '../icons';
 import { OptionSelect } from '../ui';
 import type {
   AirGapStatus,
@@ -538,7 +537,7 @@ export const PrivacyPanel = memo(function PrivacyPanel({
               {isAirGapOn ? (
                 <ShieldOff className="w-4 h-4 text-signal-warn shrink-0" aria-hidden="true" />
               ) : (
-                <Shield className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+                <FingerprintLockIcon className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
               )}
               <h2 className="text-[15px] font-semibold text-ink">Air-Gap Mode (Persisted)</h2>
               <span
@@ -945,7 +944,7 @@ export const PrivacyPanel = memo(function PrivacyPanel({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <Database className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+              <DatabaseExportIcon className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
               <h2 className="text-[15px] font-semibold text-ink">Local Data Inventory</h2>
             </div>
             <p className="text-[12.5px] text-ink-secondary">
