@@ -73,7 +73,6 @@ export async function nextWithIdleTimeout<T>(
         }
         reject(stallErr);
       }, timeoutMs);
-      timer.unref?.();
       promise.then(
         (val) => {
           if (settled) return;
