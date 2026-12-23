@@ -1,18 +1,52 @@
-import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  Activity, Archive, ArrowLeft, BookOpen, Check, Cpu, DollarSign, FilePlus2, FileText, Folder, FolderPlus, Home,
-  Link2, Lock, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Plug, Plus, Search, Settings,
-  ShieldOff, SlidersHorizontal, Sparkles, Trash2, Upload, X,
+  Archive,
+  BookOpen,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  DollarSign,
+  FilePlus2,
+  FileText,
+  Folder,
+  FolderPlus,
+  Home,
+  Link2,
+  MessageSquare,
+  PanelLeftClose,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  RotateCcw,
+  Search,
+  Settings,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
 } from 'lucide-react';
 import type { CouncilSummary } from '../council/types';
 import type { LibraryCollection, LibraryDocument } from '../council/client';
 import { VAULT_ACCEPT_ATTRIBUTE } from '../council/ragCore';
 import { COUNCIL_MOTION } from '../design/motion';
 import { LATEST_RELEASE_VERSION } from '../council/whatsNew';
+import { cn, formatUsd } from '../lib/utils';
 import { CouncilLogo } from './CouncilLogo';
 import { useVirtualRows } from './matrix/useVirtualRows';
 import type { SettingsSectionId, WorkspaceTabKind } from './WorkspaceTabBar';
+import {
+  Button,
+  Input,
+  Kbd,
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+  Tooltip,
+} from './ui';
 
 export interface LeftNavigationRailProps {
   collapsed: boolean;
@@ -51,26 +85,28 @@ export interface LeftNavigationRailProps {
   hasUnreadWhatsNew?: boolean;
 }
 
-const SETTINGS_NAV_GROUPS = [
-  {
-    title: 'General',
-    items: [
-      { id: 'preferences' as const, label: 'Preferences', icon: SlidersHorizontal },
-      { id: 'skills' as const, label: 'Research Skills', icon: Sparkles },
-      { id: 'usage' as const, label: 'Usage & Budget', icon: DollarSign },
-    ],
-  },
-  {
-    title: 'AI & Sources',
-    items: [
-      { id: 'providers' as const, label: 'Providers & Models', icon: Cpu },
-      { id: 'connectors' as const, label: 'Connectors & Search', icon: Plug },
-      { id: 'privacy' as const, label: 'Privacy & Air-Gap', icon: Lock },
-      { id: 'backups' as const, label: 'Backup & Portability', icon: Archive },
-      { id: 'diagnostics' as const, label: 'Diagnostics', icon: Activity },
-    ],
-  },
-];
+const PINNED_SESSIONS_KEY = 'council:pinned-sessions:v1';
+
+function loadPinnedSessionIds(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(PINNED_SESSIONS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePinnedSessionIds(ids: string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PINNED_SESSIONS_KEY, JSON.stringify(ids));
+  } catch {
+    // ignore storage failures
+  }
+}
 
 function formatRelativeTime(iso?: string): string {
   const ms = iso ? Date.parse(iso) : NaN;
@@ -86,59 +122,115 @@ function formatRelativeTime(iso?: string): string {
 }
 
 const QuickScopeButton = memo(function QuickScopeButton({
-  testId, scoped, ariaLabel, title, onClick,
-}: { testId: string; scoped: boolean; ariaLabel: string; title: string; onClick: () => void }) {
+  testId,
+  scoped,
+  ariaLabel,
+  title,
+  onClick,
+}: {
+  testId: string;
+  scoped: boolean;
+  ariaLabel: string;
+  title: string;
+  onClick: () => void;
+}) {
   return (
-    <button
-      type="button" data-testid={testId} aria-label={ariaLabel} title={title}
-      onClick={(e) => { e.stopPropagation(); onClick(); }}
-      className={`w-5 h-5 rounded inline-flex items-center justify-center transition-all shrink-0 ${
-        scoped ? 'text-accent bg-accent-tint opacity-100' : 'opacity-0 group-hover:opacity-100 text-ink-muted hover:text-ink hover:bg-recessed'
-      }`}
+    <Button
+      variant="ghost"
+      size="icon-tiny"
+      data-testid={testId}
+      aria-label={ariaLabel}
+      title={title}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+      className={cn(
+        'shrink-0 transition-opacity',
+        scoped
+          ? 'text-accent bg-accent-tint opacity-100'
+          : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 text-muted-foreground hover:text-foreground',
+      )}
     >
-      {scoped ? <Check className="w-3 h-3" aria-hidden="true" /> : <Plus className="w-3 h-3" aria-hidden="true" />}
-    </button>
+      {scoped ? <Check className="size-3" aria-hidden="true" /> : <Plus className="size-3" aria-hidden="true" />}
+    </Button>
   );
 });
 
 const FolderRow = memo(function FolderRow({
-  col, count, allScoped, onSelect, onToggleScope,
-}: { col: LibraryCollection; count: number; allScoped: boolean; onSelect: () => void; onToggleScope?: () => void }) {
+  col,
+  count,
+  allScoped,
+  onSelect,
+  onToggleScope,
+}: {
+  col: LibraryCollection;
+  count: number;
+  allScoped: boolean;
+  onSelect: () => void;
+  onToggleScope?: () => void;
+}) {
   return (
-    <div className="group flex items-center justify-between gap-1 px-2 py-1.5 rounded-lg hover:bg-desk/80 transition-colors">
+    <div className="group flex items-center justify-between gap-1 h-7 px-2 rounded-md hover:bg-sidebar-row-active/65 transition-colors">
       <button
-        type="button" onClick={onSelect} title={`Scope "${col.name}" (${count} docs) to chat`}
-        className="flex-1 min-w-0 flex items-center gap-2 text-left text-[12.5px] text-ink-secondary group-hover:text-ink"
+        type="button"
+        onClick={onSelect}
+        title={`Scope "${col.name}" (${count} docs) to chat`}
+        className="flex-1 min-w-0 flex items-center gap-2 text-left text-xs text-ink-secondary group-hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent rounded"
       >
-        <Folder className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+        <Folder className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
         <span className="truncate">{col.name}</span>
       </button>
       {onToggleScope && count > 0 && (
         <QuickScopeButton
-          testId={`rail-quick-scope-folder-${col.id}`} scoped={allScoped}
+          testId={`rail-quick-scope-folder-${col.id}`}
+          scoped={allScoped}
           ariaLabel={allScoped ? `Remove folder ${col.name} from chat scope` : `Scope folder ${col.name} to active chat`}
           title={allScoped ? 'Scoped to chat (click to remove)' : 'Quick-scope folder to active chat'}
           onClick={onToggleScope}
         />
       )}
-      <span className="font-mono text-[10px] text-ink-faint tabular-nums shrink-0">{count}</span>
+      <span className="font-mono text-[10px] text-muted-foreground tabular-nums shrink-0">{count}</span>
     </div>
   );
 });
 
 const DocumentRow = memo(function DocumentRow({
-  doc, active, isScoped, onOpen, onToggleScope,
-}: { doc: LibraryDocument; active: boolean; isScoped: boolean; onOpen: () => void; onToggleScope?: () => void }) {
+  doc,
+  active,
+  isScoped,
+  onOpen,
+  onToggleScope,
+}: {
+  doc: LibraryDocument;
+  active: boolean;
+  isScoped: boolean;
+  onOpen: () => void;
+  onToggleScope?: () => void;
+}) {
   const label = doc.title || doc.filename;
   return (
-    <div className={`group flex items-center gap-1 px-2 py-1.5 rounded-lg transition-colors ${active ? 'bg-desk text-ink font-medium' : 'text-ink-secondary hover:text-ink hover:bg-desk/75'}`}>
-      <button type="button" onClick={onOpen} title={label} className="flex-1 min-w-0 flex items-center gap-2 text-[12.5px] text-left">
-        <FileText className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+    <div
+      className={cn(
+        'group flex items-center gap-1 h-7 px-2 rounded-md transition-colors',
+        active
+          ? 'bg-sidebar-row-active text-foreground font-medium light:ring-1 light:ring-inset light:ring-sidebar-border/70'
+          : 'text-ink-secondary hover:text-foreground hover:bg-sidebar-row-active/65',
+      )}
+    >
+      <button
+        type="button"
+        onClick={onOpen}
+        title={label}
+        className="flex-1 min-w-0 flex items-center gap-2 text-xs text-left rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+      >
+        <FileText className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
         <span className="truncate flex-1">{label}</span>
       </button>
       {onToggleScope && (
         <QuickScopeButton
-          testId={`rail-quick-scope-doc-${doc.id}`} scoped={isScoped}
+          testId={`rail-quick-scope-doc-${doc.id}`}
+          scoped={isScoped}
           ariaLabel={isScoped ? `Remove ${label} from chat scope` : `Scope ${label} to active chat`}
           title={isScoped ? 'Scoped to chat (click to remove)' : 'Quick-scope file to active chat'}
           onClick={onToggleScope}
@@ -149,105 +241,263 @@ const DocumentRow = memo(function DocumentRow({
 });
 
 const SessionRow = memo(function SessionRow({
-  item, active, onSelect, onStartRename, onDelete,
-}: { item: CouncilSummary; active: boolean; onSelect: () => void; onStartRename: () => void; onDelete: () => void }) {
+  item,
+  active,
+  pinned,
+  onSelect,
+  onTogglePin,
+  onStartRename,
+  onDelete,
+}: {
+  item: CouncilSummary;
+  active: boolean;
+  pinned: boolean;
+  onSelect: () => void;
+  onTogglePin: () => void;
+  onStartRename: () => void;
+  onDelete: () => void;
+}) {
   return (
-    <div className={`group flex items-center gap-1.5 px-2 py-1.5 rounded-lg transition-colors ${active ? 'bg-desk text-ink font-medium' : 'text-ink-secondary hover:text-ink hover:bg-desk/75'}`}>
+    <div
+      className={cn(
+        'group relative flex items-center gap-1.5 h-7.5 px-2 rounded-md transition-colors',
+        active
+          ? 'bg-sidebar-row-active text-foreground font-medium light:ring-1 light:ring-inset light:ring-sidebar-border/70'
+          : 'text-ink-secondary hover:text-foreground hover:bg-sidebar-row-active/65',
+      )}
+    >
       <button
-        type="button" onClick={onSelect} title={`${item.title} (double-click to rename)`}
-        onDoubleClick={(e) => { e.stopPropagation(); onStartRename(); }}
-        className="flex-1 min-w-0 flex items-center gap-2 text-left"
+        type="button"
+        onClick={onSelect}
+        title={`${item.title} (double-click to rename)`}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          onStartRename();
+        }}
+        className="flex-1 min-w-0 flex items-center gap-2 text-left rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
       >
         {item.status === 'active' ? (
-          <motion.span
-            animate={{ opacity: [1, 0.4, 1] }}
-            transition={{ duration: 1.8, repeat: Infinity, ease: 'easeInOut' }}
-            className="w-2 h-2 rounded-full bg-signal-active shrink-0"
+          <span
+            className="size-2 rounded-full bg-signal-active shrink-0"
             title="Research in progress"
           />
+        ) : pinned ? (
+          <Pin className="size-3 text-accent shrink-0" aria-hidden="true" />
         ) : (
-          <MessageSquare className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+          <MessageSquare className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
         )}
-        <span className="truncate text-[12.5px]">{item.title}</span>
+        <span className="truncate text-xs">{item.title}</span>
       </button>
-      <span className="font-mono text-[10px] text-ink-faint group-hover:hidden shrink-0">{formatRelativeTime(item.updatedAt)}</span>
-      <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
-        <button
-          type="button" aria-label={`Rename ${item.title}`}
-          onClick={(e) => { e.stopPropagation(); onStartRename(); }}
-          className="w-5 h-5 rounded inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-recessed"
+
+      {/* Relative timestamp fades smoothly out on hover/focus-within */}
+      <span className="font-mono text-[10px] text-muted-foreground tabular-nums shrink-0 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
+        {formatRelativeTime(item.updatedAt)}
+      </span>
+
+      {/* Keyboard-accessible hover/focus-within row actions */}
+      <div className="pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity absolute right-1 inset-y-0 flex items-center gap-0.5 pl-4 bg-gradient-to-l from-sidebar via-sidebar/95 to-transparent">
+        <Button
+          variant="ghost"
+          size="icon-tiny"
+          aria-label={pinned ? `Unpin ${item.title}` : `Pin ${item.title}`}
+          title={pinned ? 'Unpin session' : 'Pin session'}
+          onClick={(e) => {
+            e.stopPropagation();
+            onTogglePin();
+          }}
         >
-          <Pencil className="w-3 h-3" aria-hidden="true" />
-        </button>
-        <button
-          type="button" aria-label={`Delete ${item.title}`}
-          onClick={(e) => { e.stopPropagation(); onDelete(); }}
-          className="w-5 h-5 rounded inline-flex items-center justify-center text-ink-muted hover:text-signal-error hover:bg-error-tint"
+          {pinned ? <PinOff className="size-3" aria-hidden="true" /> : <Pin className="size-3" aria-hidden="true" />}
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-tiny"
+          aria-label={`Rename ${item.title}`}
+          title="Rename session"
+          onClick={(e) => {
+            e.stopPropagation();
+            onStartRename();
+          }}
         >
-          <Trash2 className="w-3 h-3" aria-hidden="true" />
-        </button>
+          <Pencil className="size-3" aria-hidden="true" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-tiny"
+          aria-label={`Delete ${item.title}`}
+          title="Delete session"
+          onClick={(e) => {
+            e.stopPropagation();
+            onDelete();
+          }}
+          className="hover:text-destructive hover:bg-error-tint"
+        >
+          <Trash2 className="size-3" aria-hidden="true" />
+        </Button>
       </div>
     </div>
   );
 });
 
+type ShelfId = 'pinned' | 'running' | 'active' | 'archived';
+
+interface PendingDeleteState {
+  id: string;
+  title: string;
+  timerId: number;
+}
+
 export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNavigationRailProps) {
   const {
-    collapsed, onToggleCollapsed, mobileOpen, onCloseMobile, activeTabKind, activeCouncilId,
-    activeDocId, activeSettingsSection, onOpenHome, onOpenLibrary, onOpenSearch, onOpenSettings,
-    onBackToApp, onCreateDeepResearch, onCreateBlankReport, onCreateCollection, onUploadFiles,
-    onOpenImportModal, summaries, documents, collections, onSelectSession, onRenameSession,
-    onDeleteSession, onOpenDocument, onChatWithFolder, scopedDocIds = [], onToggleScopeDocument,
-    onToggleScopeFolder, liveCostUsd, liveBudgetCap, airGapEnabled = false,
-    onOpenWhatsNew, hasUnreadWhatsNew = false,
+    collapsed,
+    onToggleCollapsed,
+    mobileOpen,
+    onCloseMobile,
+    activeTabKind,
+    activeCouncilId,
+    activeDocId,
+    onOpenHome,
+    onOpenLibrary,
+    onOpenSearch,
+    onOpenSettings,
+    onCreateDeepResearch,
+    onCreateBlankReport,
+    onCreateCollection,
+    onUploadFiles,
+    onOpenImportModal,
+    summaries,
+    documents,
+    collections,
+    onSelectSession,
+    onRenameSession,
+    onDeleteSession,
+    onOpenDocument,
+    onChatWithFolder,
+    scopedDocIds = [],
+    onToggleScopeDocument,
+    onToggleScopeFolder,
+    liveCostUsd,
+    liveBudgetCap,
+    onOpenWhatsNew,
+    hasUnreadWhatsNew = false,
   } = props;
 
   const scopedSet = useMemo(() => new Set(scopedDocIds), [scopedDocIds]);
-  const isSettingsMode = activeTabKind === 'settings';
-  const [segment, setSegment] = useState<'files' | 'chats'>('chats');
-  const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const [segment, setSegment] = useState<'chats' | 'files'>('chats');
   const [chatQuery, setChatQuery] = useState('');
+  const [pinnedIds, setPinnedIds] = useState<string[]>(() => loadPinnedSessionIds());
+  const [collapsedShelves, setCollapsedShelves] = useState<Record<ShelfId, boolean>>({
+    pinned: false,
+    running: false,
+    active: false,
+    archived: true,
+  });
+
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const renameCanceledRef = useRef(false);
+
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [folderDraft, setFolderDraft] = useState('');
   const [folderBusy, setFolderBusy] = useState(false);
 
-  const createMenuRef = useRef<HTMLDivElement>(null);
+  const [pendingDelete, setPendingDelete] = useState<PendingDeleteState | null>(null);
+  const pendingDeleteRef = useRef<PendingDeleteState | null>(null);
+  pendingDeleteRef.current = pendingDelete;
+
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const runAndClose = (fn: () => void) => () => { fn(); onCloseMobile(); };
+  const runAndClose = (fn: () => void) => () => {
+    fn();
+    onCloseMobile();
+  };
+
+  const togglePin = useCallback((id: string) => {
+    setPinnedIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((item) => item !== id) : [id, ...prev];
+      savePinnedSessionIds(next);
+      return next;
+    });
+  }, []);
+
+  const toggleShelf = useCallback((shelf: ShelfId) => {
+    setCollapsedShelves((prev) => ({ ...prev, [shelf]: !prev[shelf] }));
+  }, []);
+
+  // 5-second undoable delete with Cmd/Ctrl+Z intercept
+  const scheduleDeleteSession = useCallback(
+    (item: CouncilSummary) => {
+      if (pendingDeleteRef.current) {
+        window.clearTimeout(pendingDeleteRef.current.timerId);
+        void onDeleteSession(pendingDeleteRef.current.id);
+      }
+      const timerId = window.setTimeout(() => {
+        setPendingDelete(null);
+        void onDeleteSession(item.id);
+      }, 5000);
+      setPendingDelete({ id: item.id, title: item.title, timerId });
+    },
+    [onDeleteSession],
+  );
+
+  const undoPendingDelete = useCallback(() => {
+    if (!pendingDeleteRef.current) return;
+    window.clearTimeout(pendingDeleteRef.current.timerId);
+    setPendingDelete(null);
+  }, []);
 
   useEffect(() => {
-    if (!createMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (createMenuRef.current && !createMenuRef.current.contains(e.target as Node)) setCreateMenuOpen(false);
+    if (!pendingDelete) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        undoPendingDelete();
+      }
     };
-    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') setCreateMenuOpen(false); };
-    window.addEventListener('mousedown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingDelete, undoPendingDelete]);
+
+  useEffect(() => {
     return () => {
-      window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
+      if (pendingDeleteRef.current) {
+        window.clearTimeout(pendingDeleteRef.current.timerId);
+      }
     };
-  }, [createMenuOpen]);
+  }, []);
 
-  const filteredSummaries = useMemo(() => {
+  const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+
+  const { shelves, totalVisibleSessions } = useMemo(() => {
     const q = chatQuery.trim().toLowerCase();
-    const sorted = [...summaries].sort((a, b) => Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || ''));
-    return q ? sorted.filter((s) => s.title.toLowerCase().includes(q)) : sorted;
-  }, [summaries, chatQuery]);
+    const visible = summaries
+      .filter((s) => s.id !== pendingDelete?.id)
+      .filter((s) => (!q ? true : s.title.toLowerCase().includes(q)))
+      .sort((a, b) => Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || ''));
 
-  const sessionsVirtual = useVirtualRows({
-    totalCount: filteredSummaries.length,
-    estimatedRowHeight: 34,
-    overscan: 8,
-    defaultViewportHeight: 420,
-  });
+    const pinned: CouncilSummary[] = [];
+    const running: CouncilSummary[] = [];
+    const active: CouncilSummary[] = [];
+    const archived: CouncilSummary[] = [];
 
-  const visibleSummaries =
-    filteredSummaries.length > 0 && sessionsVirtual.endIndex >= sessionsVirtual.startIndex
-      ? filteredSummaries.slice(sessionsVirtual.startIndex, sessionsVirtual.endIndex + 1)
-      : [];
+    for (const s of visible) {
+      if (pinnedSet.has(s.id)) {
+        pinned.push(s);
+      } else if (s.status === 'active') {
+        running.push(s);
+      } else if ((s.status as string) === 'archived') {
+        archived.push(s);
+      } else {
+        active.push(s);
+      }
+    }
+
+    const list: Array<{ id: ShelfId; label: string; items: CouncilSummary[] }> = [];
+    if (pinned.length > 0) list.push({ id: 'pinned', label: 'Pinned', items: pinned });
+    if (running.length > 0) list.push({ id: 'running', label: 'Running', items: running });
+    list.push({ id: 'active', label: 'Active', items: active });
+    if (archived.length > 0) list.push({ id: 'archived', label: 'Archived', items: archived });
+
+    return { shelves: list, totalVisibleSessions: visible.length };
+  }, [summaries, chatQuery, pinnedSet, pendingDelete?.id]);
 
   const sortedDocuments = useMemo(
     () =>
@@ -261,9 +511,9 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
 
   const documentsVirtual = useVirtualRows({
     totalCount: sortedDocuments.length,
-    estimatedRowHeight: 34,
-    overscan: 8,
-    defaultViewportHeight: 320,
+    estimatedRowHeight: 30,
+    overscan: 10,
+    defaultViewportHeight: 360,
   });
 
   const visibleDocuments =
@@ -283,12 +533,21 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
     return map;
   }, [documents]);
 
-  const handleSubmitRename = async (e: FormEvent, id: string) => {
-    e.preventDefault();
-    const next = renameDraft.trim();
-    setRenamingId(null);
-    if (next) await onRenameSession(id, next);
-  };
+  const commitRename = useCallback(
+    async (id: string, originalTitle: string) => {
+      if (renameCanceledRef.current) {
+        renameCanceledRef.current = false;
+        setRenamingId(null);
+        return;
+      }
+      const next = renameDraft.trim();
+      setRenamingId(null);
+      if (next && next !== originalTitle) {
+        await onRenameSession(id, next);
+      }
+    },
+    [renameDraft, onRenameSession],
+  );
 
   const handleSubmitFolder = async (e: FormEvent) => {
     e.preventDefault();
@@ -304,43 +563,47 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
     }
   };
 
-  const createMenuItems = [
-    { key: 'deep', icon: Sparkles, accent: true, label: 'Deep Research Agent', subtitle: 'Multi-agent investigation', onClick: () => { setCreateMenuOpen(false); onCreateDeepResearch(); onCloseMobile(); } },
-    { key: 'blank', icon: FilePlus2, label: 'Blank Report', subtitle: 'Open clean manuscript studio', onClick: () => { setCreateMenuOpen(false); onCreateBlankReport(); onCloseMobile(); } },
-    { key: 'folder', icon: FolderPlus, label: 'New Folder / Collection', subtitle: 'Organize papers & docs', onClick: () => { setCreateMenuOpen(false); setSegment('files'); setCreatingFolder(true); if (collapsed) onToggleCollapsed(); } },
-    { key: 'upload', dividerBefore: true, icon: Upload, label: 'File Upload (PDF, DOCX, CSV)', onClick: () => { setCreateMenuOpen(false); fileInputRef.current?.click(); } },
-    { key: 'import', icon: Link2, label: 'Import DOI / Zotero / BibTeX', onClick: () => { setCreateMenuOpen(false); onOpenImportModal(); onCloseMobile(); } },
-  ];
-
-  const primaryNavItems = [
-    { testId: 'rail-nav-home', label: 'Home', title: 'Home', icon: Home, active: activeTabKind === 'home', onClick: runAndClose(onOpenHome) },
-    {
-      testId: 'rail-nav-library', label: 'Library', title: 'Library', icon: BookOpen, active: activeTabKind === 'library',
-      badge: documents.length > 0 ? <span className="font-mono text-[10.5px] text-ink-muted tabular-nums">{documents.length}</span> : null,
-      onClick: runAndClose(onOpenLibrary),
-    },
-    { testId: 'rail-nav-search', label: 'Search', title: 'Search & Command Palette (⌘K)', icon: Search, active: false, badge: <kbd className="kbd-keycap text-[10px]">⌘K</kbd>, onClick: runAndClose(onOpenSearch) },
-  ];
-
   const footerItems = [
     {
-      section: 'usage' as const, testId: 'rail-footer-usage', label: 'Usage & Budget', icon: DollarSign,
-      badge: liveCostUsd > 0 || liveBudgetCap != null ? <span className="font-mono text-[10.5px] text-ink-muted tabular-nums">${liveCostUsd.toFixed(2)}</span> : null,
+      section: 'usage' as const,
+      testId: 'rail-footer-usage',
+      label: 'Usage & Budget',
+      icon: DollarSign,
+      badge:
+        liveCostUsd > 0 || liveBudgetCap != null ? (
+          <span className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
+            {formatUsd(liveCostUsd)}
+          </span>
+        ) : null,
     },
-    { section: 'skills' as const, testId: 'rail-footer-skills', label: 'Research Skills', icon: Sparkles },
-    { section: 'preferences' as const, testId: 'rail-footer-settings', label: 'Settings', icon: Settings },
+    {
+      section: 'skills' as const,
+      testId: 'rail-footer-skills',
+      label: 'Research Skills',
+      icon: Sparkles,
+      badge: null,
+    },
+    {
+      section: 'preferences' as const,
+      testId: 'rail-footer-settings',
+      label: 'Settings',
+      icon: Settings,
+      badge: null,
+    },
   ];
 
   const railContent = (
     <aside
       data-testid="left-navigation-rail"
-      aria-label={isSettingsMode ? 'Settings navigation' : 'Primary workspace navigation'}
-      className={`h-full flex flex-col bg-paper border-r border-hairline select-none transition-[width] duration-200 safe-area-top safe-area-bottom ${
-        collapsed ? 'w-[56px]' : 'w-[min(86vw,292px)] lg:w-[252px]'
-      }`}
+      aria-label="Primary workspace navigation"
+      className="h-full w-full flex flex-col bg-sidebar select-none safe-area-top safe-area-bottom overflow-hidden"
     >
       <input
-        ref={fileInputRef} type="file" multiple accept={VAULT_ACCEPT_ATTRIBUTE} className="hidden"
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept={VAULT_ACCEPT_ATTRIBUTE}
+        className="hidden"
         onChange={(e) => {
           const files = e.target.files ? Array.from(e.target.files) : [];
           e.target.value = '';
@@ -348,379 +611,526 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
         }}
       />
 
-      {isSettingsMode ? (
-        <div className="flex-1 min-h-0 flex flex-col">
-          <div className="h-10 shrink-0 px-2.5 border-b border-hairline flex items-center justify-between gap-1">
-            <button
-              type="button" onClick={runAndClose(onBackToApp)} data-testid="settings-back-to-app" title="Back to app"
-              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[12.5px] font-medium text-ink-secondary hover:text-ink hover:bg-desk transition-colors truncate"
-            >
-              <ArrowLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              {!collapsed && <span className="truncate">Back to app</span>}
-            </button>
-            <button
-              type="button" onClick={onToggleCollapsed} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-              className="hidden lg:inline-flex w-7 h-7 rounded-md items-center justify-center text-ink-muted hover:text-ink hover:bg-desk transition-colors shrink-0"
-            >
-              {collapsed ? <PanelLeftOpen className="w-3.5 h-3.5" aria-hidden="true" /> : <PanelLeftClose className="w-3.5 h-3.5" aria-hidden="true" />}
-            </button>
-          </div>
+      {/* Top 52px header aligned with WorkspaceTabBar & RightPanelTabs */}
+      <div className="h-[52px] shrink-0 px-3 border-b border-sidebar-border flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={runAndClose(onOpenHome)}
+          className="inline-flex items-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+        >
+          <CouncilLogo />
+        </button>
+        <Tooltip content="Collapse sidebar">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={onToggleCollapsed}
+            aria-label="Collapse sidebar"
+            data-testid="rail-collapse-btn"
+            className="hidden lg:inline-flex text-muted-foreground hover:text-foreground shrink-0"
+          >
+            <PanelLeftClose className="size-3.5" aria-hidden="true" />
+          </Button>
+        </Tooltip>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onClick={onCloseMobile}
+          aria-label="Close navigation menu"
+          className="lg:hidden text-muted-foreground hover:text-foreground shrink-0"
+        >
+          <X className="size-4" aria-hidden="true" />
+        </Button>
+      </div>
 
-          <div className="flex-1 overflow-y-auto px-2 py-3 space-y-5">
-            {SETTINGS_NAV_GROUPS.map((group) => (
-              <div key={group.title} className="space-y-0.5">
-                {!collapsed && (
-                  <div className="px-2.5 pb-1 text-[10.5px] font-mono uppercase tracking-[0.07em] text-ink-faint">{group.title}</div>
-                )}
-                {group.items.map((item) => {
-                  const Icon = item.icon;
-                  const active = activeSettingsSection === item.id;
-                  return (
-                    <button
-                      key={item.id} type="button" onClick={runAndClose(() => onOpenSettings(item.id))}
-                      data-testid={`settings-nav-${item.id}`} title={item.label}
-                      className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] transition-colors ${collapsed ? 'justify-center' : ''} ${
-                        active ? 'bg-desk text-ink font-medium border border-hairline shadow-2xs' : 'text-ink-secondary hover:text-ink hover:bg-desk/70 border border-transparent'
-                      }`}
-                    >
-                      <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                      {!collapsed && <span className="truncate">{item.label}</span>}
-                    </button>
-                  );
-                })}
+      {/* Single h-8 Search + New Session row */}
+      <div className="px-2.5 pt-2.5 pb-1.5 flex items-center gap-1.5 shrink-0">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={runAndClose(onOpenSearch)}
+          data-testid="rail-nav-search"
+          className="flex-1 justify-between h-8 px-2.5 text-muted-foreground hover:text-foreground bg-surface/75 font-normal"
+        >
+          <span className="inline-flex items-center gap-2 min-w-0">
+            <Search className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate text-xs">Search…</span>
+          </span>
+          <Kbd className="text-[10px]">⌘K</Kbd>
+        </Button>
+
+        <Menu>
+          <MenuTrigger
+            render={
+              <Button
+                variant="primary"
+                size="icon-sm"
+                data-testid="rail-create-btn"
+                aria-label="Create new research, report, folder, or import"
+                title="New research, report, folder, or import"
+                className="h-8 w-8 shrink-0"
+              >
+                <Plus className="size-4" aria-hidden="true" />
+              </Button>
+            }
+          />
+          <MenuPopup align="end" sideOffset={6} data-testid="rail-create-popover" className="w-56">
+            <MenuItem
+              onClick={() => {
+                onCreateDeepResearch();
+                onCloseMobile();
+              }}
+            >
+              <Sparkles className="size-3.5 text-accent shrink-0" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <div className="font-medium leading-tight">New Research Session</div>
+                <div className="text-[11px] text-muted-foreground truncate">Multi-agent investigation</div>
               </div>
-            ))}
-          </div>
+            </MenuItem>
+            <MenuItem
+              onClick={() => {
+                onCreateBlankReport();
+                onCloseMobile();
+              }}
+            >
+              <FilePlus2 className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <div className="font-medium leading-tight">Blank Report</div>
+                <div className="text-[11px] text-muted-foreground truncate">Clean manuscript studio</div>
+              </div>
+            </MenuItem>
+            <MenuItem
+              onClick={() => {
+                setSegment('files');
+                setCreatingFolder(true);
+              }}
+            >
+              <FolderPlus className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+              <span>New Folder</span>
+            </MenuItem>
+            <MenuSeparator />
+            <MenuItem onClick={() => fileInputRef.current?.click()}>
+              <Upload className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+              <span>Upload Files (PDF, DOCX)</span>
+            </MenuItem>
+            <MenuItem
+              onClick={() => {
+                onOpenImportModal();
+                onCloseMobile();
+              }}
+            >
+              <Link2 className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+              <span>Import DOI / Zotero / BibTeX</span>
+            </MenuItem>
+          </MenuPopup>
+        </Menu>
+      </div>
+
+      {/* Primary Workspace Nav */}
+      <nav aria-label="Workspace sections" className="px-2.5 pb-2 space-y-0.5 shrink-0">
+        <button
+          type="button"
+          onClick={runAndClose(onOpenHome)}
+          data-testid="rail-nav-home"
+          className={cn(
+            'w-full h-7.5 flex items-center justify-between gap-2 px-2 rounded-md text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
+            activeTabKind === 'home'
+              ? 'bg-sidebar-row-active text-foreground font-medium light:ring-1 light:ring-inset light:ring-sidebar-border/70'
+              : 'text-ink-secondary hover:text-foreground hover:bg-sidebar-row-active/65',
+          )}
+        >
+          <span className="inline-flex items-center gap-2 min-w-0">
+            <Home className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">Home</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={runAndClose(onOpenLibrary)}
+          data-testid="rail-nav-library"
+          className={cn(
+            'w-full h-7.5 flex items-center justify-between gap-2 px-2 rounded-md text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
+            activeTabKind === 'library'
+              ? 'bg-sidebar-row-active text-foreground font-medium light:ring-1 light:ring-inset light:ring-sidebar-border/70'
+              : 'text-ink-secondary hover:text-foreground hover:bg-sidebar-row-active/65',
+          )}
+        >
+          <span className="inline-flex items-center gap-2 min-w-0">
+            <BookOpen className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">Library</span>
+          </span>
+          {documents.length > 0 && (
+            <span className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
+              {documents.length}
+            </span>
+          )}
+        </button>
+      </nav>
+
+      {/* Sessions / Files Segmented Switcher & Scrollable Explorer */}
+      <div className="flex-1 min-h-0 flex flex-col px-2.5 pt-2 border-t border-sidebar-border overflow-hidden">
+        <div
+          role="tablist"
+          aria-label="Sidebar explorer"
+          className="grid grid-cols-2 p-0.5 rounded-lg bg-recessed/70 border border-border shrink-0"
+        >
+          {(['chats', 'files'] as const).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              role="tab"
+              aria-selected={segment === tab}
+              onClick={() => setSegment(tab)}
+              data-testid={`rail-segment-${tab}`}
+              className={cn(
+                'h-6 rounded-md text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
+                segment === tab
+                  ? 'bg-surface text-foreground shadow-2xs'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              {tab === 'chats' ? 'Sessions' : 'Files'}
+            </button>
+          ))}
         </div>
-      ) : (
-        <>
-          <div className="h-10 shrink-0 px-2.5 border-b border-hairline flex items-center justify-between gap-1">
-            {!collapsed ? (
-              <>
-                <button
-                  type="button" onClick={runAndClose(onOpenHome)}
-                  className="inline-flex items-center rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-                >
-                  <CouncilLogo />
-                </button>
-                <button
-                  type="button" onClick={onToggleCollapsed} aria-label="Collapse sidebar" title="Collapse sidebar" data-testid="rail-collapse-btn"
-                  className="hidden lg:inline-flex w-7 h-7 rounded-md items-center justify-center text-ink-muted hover:text-ink hover:bg-desk transition-colors shrink-0"
-                >
-                  <PanelLeftClose className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
-                <button
-                  type="button" onClick={onCloseMobile} aria-label="Close navigation menu" title="Close menu"
-                  className="lg:hidden inline-flex w-8 h-8 rounded-lg items-center justify-center text-ink-muted hover:text-ink hover:bg-desk transition-colors shrink-0"
-                >
-                  <X className="w-4 h-4" aria-hidden="true" />
-                </button>
-              </>
-            ) : (
-              <button
-                type="button" onClick={onToggleCollapsed} aria-label="Expand sidebar" title="Expand sidebar"
-                className="w-full h-7 rounded-md inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-desk transition-colors"
-              >
-                <PanelLeftOpen className="w-4 h-4" aria-hidden="true" />
-              </button>
+
+        {segment === 'chats' ? (
+          <div className="flex-1 min-h-0 flex flex-col pt-2 overflow-hidden">
+            {summaries.length > 6 && (
+              <div className="relative mb-2 shrink-0">
+                <Search
+                  className="size-3 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <Input
+                  size="sm"
+                  value={chatQuery}
+                  onChange={(e) => setChatQuery(e.target.value)}
+                  placeholder="Filter sessions…"
+                  aria-label="Filter sessions"
+                  className="pl-7 h-7 text-xs bg-surface/80"
+                />
+              </div>
             )}
-          </div>
 
-          <div className="px-2 pt-2.5 pb-2 space-y-1 shrink-0">
-            <div ref={createMenuRef} className="relative">
-              <button
-                type="button" onClick={() => setCreateMenuOpen((o) => !o)} data-testid="rail-create-btn"
-                aria-expanded={createMenuOpen} aria-haspopup="menu" title="Create new research, report, folder, or import"
-                className={`w-full btn-ink h-8.5 rounded-lg inline-flex items-center gap-2 text-[12.5px] font-medium transition-colors ${collapsed ? 'justify-center px-0' : 'px-3 justify-between'}`}
-              >
-                <span className="inline-flex items-center gap-2">
-                  <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  {!collapsed && <span>Create</span>}
-                </span>
-              </button>
+            <div className="flex-1 min-h-0 overflow-y-auto pb-2 space-y-1">
+              {totalVisibleSessions === 0 ? (
+                <p className="px-2 py-3 text-xs text-muted-foreground">
+                  {chatQuery.trim() ? 'No matching sessions.' : 'No research sessions yet.'}
+                </p>
+              ) : (
+                shelves.map((shelf) => {
+                  const isCollapsed = collapsedShelves[shelf.id];
+                  return (
+                    <div key={shelf.id} className="space-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleShelf(shelf.id)}
+                        aria-expanded={!isCollapsed}
+                        data-testid={`rail-shelf-${shelf.id}`}
+                        className="w-full h-8 px-1.5 flex items-center justify-between gap-1.5 rounded-md text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-sidebar-row-active/45 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                      >
+                        <span className="inline-flex items-center gap-1 min-w-0">
+                          {isCollapsed ? (
+                            <ChevronRight className="size-3 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
+                          )}
+                          <span className="truncate">{shelf.label}</span>
+                        </span>
+                        <span className="font-mono text-[10px] tabular-nums text-muted-foreground/80">
+                          {shelf.items.length}
+                        </span>
+                      </button>
 
-              <AnimatePresence>
-                {createMenuOpen && (
-                  <motion.div
-                    role="menu" initial={{ opacity: 0, y: -4, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: -4, scale: 0.98 }} transition={COUNCIL_MOTION.springSnappy}
-                    data-testid="rail-create-popover"
-                    className={`absolute z-50 mt-1.5 w-60 popover-surface rounded-xl border border-hairline bg-elevated p-1.5 shadow-[var(--shadow-popover)] ${collapsed ? 'left-full top-0 ml-2 mt-0' : 'left-0 right-0'}`}
-                  >
-                    {createMenuItems.map((item) => {
-                      const Icon = item.icon;
-                      return (
-                        <div key={item.key}>
-                          {item.dividerBefore && <div className="my-1.5 border-t border-hairline" />}
-                          <button
-                            type="button" role="menuitem" onClick={item.onClick}
-                            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-desk transition-colors text-left"
-                          >
-                            <Icon className={`w-3.5 h-3.5 shrink-0 ${item.accent ? 'text-accent' : 'text-ink-muted'}`} aria-hidden="true" />
-                            {item.subtitle ? (
-                              <div className="min-w-0">
-                                <div className="font-medium leading-tight">{item.label}</div>
-                                <div className="text-[11px] text-ink-muted truncate">{item.subtitle}</div>
+                      {!isCollapsed && (
+                        <div className="space-y-0.5">
+                          {shelf.items.length === 0 ? (
+                            <p className="px-2.5 py-1 text-[11px] text-muted-foreground">
+                              No {shelf.label.toLowerCase()} sessions.
+                            </p>
+                          ) : (
+                            shelf.items.map((item) => (
+                              <div key={item.id}>
+                                {renamingId === item.id ? (
+                                  <form
+                                    onSubmit={(e) => {
+                                      e.preventDefault();
+                                      void commitRename(item.id, item.title);
+                                    }}
+                                    className="px-1 py-0.5"
+                                  >
+                                    <Input
+                                      size="sm"
+                                      value={renameDraft}
+                                      onChange={(e) => setRenameDraft(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Escape') {
+                                          e.preventDefault();
+                                          renameCanceledRef.current = true;
+                                          setRenamingId(null);
+                                        }
+                                      }}
+                                      autoFocus
+                                      onBlur={() => void commitRename(item.id, item.title)}
+                                      aria-label={`Rename ${item.title}`}
+                                      className="h-7 text-xs bg-surface border-accent"
+                                    />
+                                  </form>
+                                ) : (
+                                  <SessionRow
+                                    item={item}
+                                    active={activeTabKind === 'session' && activeCouncilId === item.id}
+                                    pinned={pinnedSet.has(item.id)}
+                                    onSelect={runAndClose(() => onSelectSession(item.id))}
+                                    onTogglePin={() => togglePin(item.id)}
+                                    onStartRename={() => {
+                                      renameCanceledRef.current = false;
+                                      setRenamingId(item.id);
+                                      setRenameDraft(item.title);
+                                    }}
+                                    onDelete={() => scheduleDeleteSession(item)}
+                                  />
+                                )}
                               </div>
-                            ) : (
-                              <span>{item.label}</span>
-                            )}
-                          </button>
+                            ))
+                          )}
                         </div>
-                      );
-                    })}
-                  </motion.div>
-                )}
-              </AnimatePresence>
+                      )}
+                    </div>
+                  );
+                })
+              )}
             </div>
-
-            {primaryNavItems.map((item) => {
-              const Icon = item.icon;
-              return (
-                <button
-                  key={item.testId} type="button" onClick={item.onClick} data-testid={item.testId} title={item.title}
-                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[13px] transition-colors ${collapsed ? 'justify-center' : ''} ${
-                    item.active ? 'bg-desk text-ink font-medium' : 'text-ink-secondary hover:text-ink hover:bg-desk/70'
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-2.5 min-w-0">
-                    <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    {!collapsed && <span className="truncate">{item.label}</span>}
-                  </span>
-                  {!collapsed && item.badge}
-                </button>
-              );
-            })}
           </div>
-
-          {!collapsed ? (
-            <div className="flex-1 min-h-0 flex flex-col px-2 pt-2 border-t border-hairline">
-              <div role="tablist" aria-label="Sidebar explorer" className="grid grid-cols-2 p-0.5 rounded-lg bg-desk border border-hairline shrink-0">
-                {(['files', 'chats'] as const).map((tab) => (
-                  <button
-                    key={tab} type="button" role="tab" aria-selected={segment === tab}
-                    onClick={() => setSegment(tab)} data-testid={`rail-segment-${tab}`}
-                    className={`py-1 rounded-md text-[11.5px] font-medium transition-colors capitalize ${
-                      segment === tab ? 'bg-paper text-ink shadow-2xs' : 'text-ink-muted hover:text-ink'
-                    }`}
-                  >
-                    {tab}
-                  </button>
-                ))}
+        ) : (
+          /* Files explorer — flat flex column with single virtualized scroll area (no nested scroll trap) */
+          <div className="flex-1 min-h-0 flex flex-col pt-2 overflow-hidden">
+            <div className="shrink-0 space-y-1 pb-2 border-b border-sidebar-border/70">
+              <div className="flex items-center justify-between h-6 px-1.5">
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  Folders <span className="font-mono tabular-nums text-[10px]">({collections.length})</span>
+                </span>
+                <Button
+                  variant="ghost"
+                  size="micro"
+                  onClick={() => setCreatingFolder((v) => !v)}
+                  data-testid="rail-create-folder-btn"
+                  className="text-muted-foreground hover:text-foreground px-1.5"
+                >
+                  <FolderPlus className="size-3" aria-hidden="true" />
+                  <span>New</span>
+                </Button>
               </div>
 
-              {segment === 'files' ? (
-                <div className="flex-1 min-h-0 overflow-y-auto py-2.5 space-y-3">
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between px-1.5">
-                      <span className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-faint">Folders</span>
-                      <button
-                        type="button" onClick={() => setCreatingFolder((v) => !v)} data-testid="rail-create-folder-btn"
-                        className="inline-flex items-center gap-1 text-[11px] text-ink-muted hover:text-ink transition-colors"
-                      >
-                        <FolderPlus className="w-3 h-3" aria-hidden="true" />
-                        <span>New</span>
-                      </button>
-                    </div>
-
-                    {creatingFolder && (
-                      <form onSubmit={handleSubmitFolder} className="px-1 flex items-center gap-1">
-                        <input
-                          type="text" value={folderDraft} onChange={(e) => setFolderDraft(e.target.value)} placeholder="Folder name…" autoFocus
-                          className="flex-1 min-w-0 h-7 px-2 rounded-md bg-desk border border-hairline text-[12px] text-ink placeholder:text-ink-faint focus:outline-none focus:border-accent"
-                        />
-                        <button type="submit" disabled={folderBusy || !folderDraft.trim()} aria-label="Save folder" className="w-7 h-7 rounded-md bg-ink text-paper inline-flex items-center justify-center disabled:opacity-40">
-                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                        <button type="button" onClick={() => { setCreatingFolder(false); setFolderDraft(''); }} aria-label="Cancel folder" className="w-7 h-7 rounded-md hover:bg-desk text-ink-muted inline-flex items-center justify-center">
-                          <X className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                      </form>
-                    )}
-
-                    {collections.length === 0 ? (
-                      <p className="px-2 py-1 text-[11.5px] text-ink-faint">No folders yet.</p>
-                    ) : (
-                      collections.map((col) => {
-                        const docIds = folderDocIdsById.get(col.id) ?? [];
-                        return (
-                          <FolderRow
-                            key={col.id} col={col} count={docIds.length}
-                            allScoped={docIds.length > 0 && docIds.every((id) => scopedSet.has(id))}
-                            onSelect={runAndClose(() => onChatWithFolder(col))}
-                            onToggleScope={onToggleScopeFolder ? () => onToggleScopeFolder(col) : undefined}
-                          />
-                        );
-                      })
-                    )}
-                  </div>
-
-                  <div className="space-y-1">
-                    <div className="px-1.5 text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-faint">
-                      Documents ({documents.length})
-                    </div>
-                    {sortedDocuments.length === 0 ? (
-                      <button
-                        type="button" onClick={() => fileInputRef.current?.click()}
-                        className="w-full px-2.5 py-2 rounded-lg border border-dashed border-hairline text-[11.5px] text-ink-muted hover:text-ink hover:border-hairline-strong transition-colors text-left"
-                      >
-                        + Upload PDFs or notes…
-                      </button>
-                    ) : (
-                      <div
-                        ref={documentsVirtual.containerRef}
-                        onScroll={documentsVirtual.onScroll}
-                        className="virtualized-scroller max-h-[360px] overflow-y-auto"
-                        data-testid="rail-documents-virtual-list"
-                      >
-                        {documentsVirtual.topSpacerHeight > 0 && (
-                          <div style={{ height: documentsVirtual.topSpacerHeight }} aria-hidden="true" />
-                        )}
-                        {visibleDocuments.map((doc) => (
-                          <div key={doc.id} className="pb-0.5">
-                            <DocumentRow
-                              doc={doc} active={activeTabKind === 'pdf' && activeDocId === doc.id}
-                              isScoped={scopedSet.has(doc.id)} onOpen={runAndClose(() => onOpenDocument(doc))}
-                              onToggleScope={onToggleScopeDocument ? () => onToggleScopeDocument(doc) : undefined}
-                            />
-                          </div>
-                        ))}
-                        {documentsVirtual.bottomSpacerHeight > 0 && (
-                          <div style={{ height: documentsVirtual.bottomSpacerHeight }} aria-hidden="true" />
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div className="flex-1 min-h-0 flex flex-col pt-2">
-                  <div className="relative mb-2 shrink-0">
-                    <Search className="w-3.5 h-3.5 text-ink-faint absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
-                    <input
-                      type="text" value={chatQuery} onChange={(e) => setChatQuery(e.target.value)} placeholder="Filter chats…"
-                      className="w-full h-7.5 pl-8 pr-2.5 rounded-lg bg-desk border border-hairline text-[12px] text-ink placeholder:text-ink-faint focus:outline-none focus:border-accent"
-                    />
-                  </div>
-
-                  <div
-                    ref={sessionsVirtual.containerRef}
-                    onScroll={sessionsVirtual.onScroll}
-                    className="virtualized-scroller flex-1 min-h-0 overflow-y-auto pb-2"
+              {creatingFolder && (
+                <form onSubmit={handleSubmitFolder} className="px-1 flex items-center gap-1">
+                  <Input
+                    size="sm"
+                    value={folderDraft}
+                    onChange={(e) => setFolderDraft(e.target.value)}
+                    placeholder="Folder name…"
+                    autoFocus
+                    className="flex-1 min-w-0 h-7 text-xs bg-surface"
+                  />
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="icon-xs"
+                    disabled={folderBusy || !folderDraft.trim()}
+                    aria-label="Save folder"
                   >
-                    {filteredSummaries.length === 0 ? (
-                      <p className="px-2 py-2 text-[11.5px] text-ink-faint">No matching sessions.</p>
-                    ) : (
-                      <>
-                        {sessionsVirtual.topSpacerHeight > 0 && (
-                          <div style={{ height: sessionsVirtual.topSpacerHeight }} aria-hidden="true" />
-                        )}
-                        {visibleSummaries.map((item) => (
-                          <div key={item.id} className="pb-0.5">
-                            {renamingId === item.id ? (
-                              <form onSubmit={(e) => void handleSubmitRename(e, item.id)} className="px-1 py-0.5 flex items-center gap-1">
-                                <input
-                                  type="text" value={renameDraft} onChange={(e) => setRenameDraft(e.target.value)}
-                                  onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setRenamingId(null); } }}
-                                  autoFocus onBlur={() => setRenamingId(null)}
-                                  className="flex-1 min-w-0 h-7 px-2 rounded-md bg-desk border border-accent text-[12px] text-ink focus:outline-none"
-                                />
-                              </form>
-                            ) : (
-                              <SessionRow
-                                item={item} active={activeTabKind === 'session' && activeCouncilId === item.id}
-                                onSelect={runAndClose(() => onSelectSession(item.id))}
-                                onStartRename={() => { setRenamingId(item.id); setRenameDraft(item.title); }}
-                                onDelete={() => void onDeleteSession(item.id)}
-                              />
-                            )}
-                          </div>
-                        ))}
-                        {sessionsVirtual.bottomSpacerHeight > 0 && (
-                          <div style={{ height: sessionsVirtual.bottomSpacerHeight }} aria-hidden="true" />
-                        )}
-                      </>
-                    )}
-                  </div>
+                    <Check className="size-3" aria-hidden="true" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() => {
+                      setCreatingFolder(false);
+                      setFolderDraft('');
+                    }}
+                    aria-label="Cancel folder"
+                  >
+                    <X className="size-3" aria-hidden="true" />
+                  </Button>
+                </form>
+              )}
+
+              {collections.length === 0 ? (
+                <p className="px-2 py-0.5 text-[11px] text-muted-foreground">No folders yet.</p>
+              ) : (
+                <div className="max-h-32 overflow-y-auto space-y-0.5">
+                  {collections.map((col) => {
+                    const docIds = folderDocIdsById.get(col.id) ?? [];
+                    return (
+                      <FolderRow
+                        key={col.id}
+                        col={col}
+                        count={docIds.length}
+                        allScoped={docIds.length > 0 && docIds.every((id) => scopedSet.has(id))}
+                        onSelect={runAndClose(() => onChatWithFolder(col))}
+                        onToggleScope={onToggleScopeFolder ? () => onToggleScopeFolder(col) : undefined}
+                      />
+                    );
+                  })}
                 </div>
               )}
             </div>
-          ) : (
-            <div className="flex-1" />
-          )}
 
-          <div className="shrink-0 p-2 border-t border-hairline space-y-0.5">
-            {airGapEnabled && (
-              <button
-                type="button"
-                onClick={runAndClose(() => onOpenSettings('privacy'))}
-                data-testid="rail-air-gap-badge"
-                title="Offline / Air-Gap Mode active — open Privacy & Air-Gap settings"
-                className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-warn-border bg-warn-tint text-signal-warn text-[11px] font-mono font-medium mb-1 hover:opacity-90 transition-opacity ${
-                  collapsed ? 'justify-center' : ''
-                }`}
-              >
-                <ShieldOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                {!collapsed && <span className="truncate">Offline / Air-Gap</span>}
-              </button>
-            )}
-            {footerItems.map((item) => {
-              const Icon = item.icon;
-              return (
-                <button
-                  key={item.testId} type="button" onClick={runAndClose(() => onOpenSettings(item.section))}
-                  data-testid={item.testId} title={item.label}
-                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[12.5px] text-ink-secondary hover:text-ink hover:bg-desk transition-colors ${collapsed ? 'justify-center' : ''}`}
-                >
-                  <span className="inline-flex items-center gap-2.5 min-w-0">
-                    <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    {!collapsed && <span className="truncate">{item.label}</span>}
-                  </span>
-                  {!collapsed && item.badge}
-                </button>
-              );
-            })}
-            {onOpenWhatsNew && (
-              <button
-                type="button"
-                onClick={runAndClose(onOpenWhatsNew)}
-                data-testid="rail-whats-new-btn"
-                title={`What's new in Council v${LATEST_RELEASE_VERSION}`}
-                aria-label={`What's new in Council version ${LATEST_RELEASE_VERSION}${hasUnreadWhatsNew ? ' (unread updates)' : ''}`}
-                className={`w-full flex items-center gap-2 px-2.5 py-1 rounded-lg text-[11px] font-mono tabular-nums text-ink-muted hover:text-ink hover:bg-desk transition-colors ${
-                  collapsed ? 'justify-center' : 'justify-between'
-                }`}
-              >
-                <span className="inline-flex items-center gap-1.5 min-w-0">
-                  {hasUnreadWhatsNew && (
-                    <span
-                      className="w-1.5 h-1.5 rounded-full bg-accent shrink-0"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span className="truncate">{collapsed ? 'New' : `v${LATEST_RELEASE_VERSION}`}</span>
+            <div className="flex-1 min-h-0 flex flex-col pt-2 overflow-hidden">
+              <div className="flex items-center justify-between h-6 px-1.5 shrink-0">
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  Documents{' '}
+                  <span className="font-mono tabular-nums text-[10px]">({documents.length})</span>
                 </span>
-                {!collapsed && <span className="font-sans text-[11px]">What&apos;s New</span>}
-              </button>
-            )}
+                <Button
+                  variant="ghost"
+                  size="micro"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="text-muted-foreground hover:text-foreground px-1.5"
+                >
+                  <Upload className="size-3" aria-hidden="true" />
+                  <span>Upload</span>
+                </Button>
+              </div>
+              {sortedDocuments.length === 0 ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="mt-1 w-full justify-start border-dashed text-muted-foreground font-normal"
+                >
+                  <Plus className="size-3.5" aria-hidden="true" />
+                  Upload PDFs or notes…
+                </Button>
+              ) : (
+                <div
+                  ref={documentsVirtual.containerRef}
+                  onScroll={documentsVirtual.onScroll}
+                  className="virtualized-scroller flex-1 min-h-0 overflow-y-auto pt-1 pb-2"
+                  data-testid="rail-documents-virtual-list"
+                >
+                  {documentsVirtual.topSpacerHeight > 0 && (
+                    <div style={{ height: documentsVirtual.topSpacerHeight }} aria-hidden="true" />
+                  )}
+                  {visibleDocuments.map((doc) => (
+                    <div key={doc.id} className="pb-0.5">
+                      <DocumentRow
+                        doc={doc}
+                        active={activeTabKind === 'pdf' && activeDocId === doc.id}
+                        isScoped={scopedSet.has(doc.id)}
+                        onOpen={runAndClose(() => onOpenDocument(doc))}
+                        onToggleScope={onToggleScopeDocument ? () => onToggleScopeDocument(doc) : undefined}
+                      />
+                    </div>
+                  ))}
+                  {documentsVirtual.bottomSpacerHeight > 0 && (
+                    <div style={{ height: documentsVirtual.bottomSpacerHeight }} aria-hidden="true" />
+                  )}
+                </div>
+              )}
+            </div>
           </div>
-        </>
-      )}
+        )}
+      </div>
+
+      {/* 5-second Undoable Session Delete Notice */}
+      <AnimatePresence>
+        {pendingDelete && (
+          <motion.div
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 6 }}
+            transition={{ duration: 0.14 }}
+            data-testid="sidebar-thread-undo-notice"
+            role="status"
+            aria-live="polite"
+            className="mx-2.5 mb-2 px-2.5 py-2 rounded-lg border border-border bg-surface-raised shadow-xs flex items-center justify-between gap-2 text-xs shrink-0"
+          >
+            <span className="truncate text-foreground">
+              Deleted “{pendingDelete.title}”
+            </span>
+            <Button
+              variant="outline"
+              size="micro"
+              onClick={undoPendingDelete}
+              data-testid="sidebar-thread-undo-btn"
+              className="shrink-0 gap-1"
+            >
+              <RotateCcw className="size-2.5" aria-hidden="true" />
+              Undo
+            </Button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Compact mt-auto Footer (Air-Gap badge removed — lives solely in WorkspaceTabBar) */}
+      <div className="mt-auto shrink-0 p-2 border-t border-sidebar-border space-y-0.5">
+        {footerItems.map((item) => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.testId}
+              type="button"
+              onClick={runAndClose(() => onOpenSettings(item.section))}
+              data-testid={item.testId}
+              title={item.label}
+              className="w-full h-7 flex items-center justify-between gap-2 px-2 rounded-md text-xs text-ink-secondary hover:text-foreground hover:bg-sidebar-row-active/65 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+            >
+              <span className="inline-flex items-center gap-2 min-w-0">
+                <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span className="truncate">{item.label}</span>
+              </span>
+              {item.badge}
+            </button>
+          );
+        })}
+        {onOpenWhatsNew && (
+          <button
+            type="button"
+            onClick={runAndClose(onOpenWhatsNew)}
+            data-testid="rail-whats-new-btn"
+            title={`What's new in Council v${LATEST_RELEASE_VERSION}`}
+            aria-label={`What's new in Council version ${LATEST_RELEASE_VERSION}${hasUnreadWhatsNew ? ' (unread updates)' : ''}`}
+            className="w-full h-6.5 flex items-center justify-between gap-2 px-2 rounded-md text-[11px] font-mono tabular-nums text-muted-foreground hover:text-foreground hover:bg-sidebar-row-active/65 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+          >
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              {hasUnreadWhatsNew && (
+                <span className="size-1.5 rounded-full bg-accent shrink-0" aria-hidden="true" />
+              )}
+              <span className="truncate">v{LATEST_RELEASE_VERSION}</span>
+            </span>
+            <span className="font-sans text-[11px]">Release Notes</span>
+          </button>
+        )}
+      </div>
     </aside>
   );
 
   return (
     <>
-      <div className="print:hidden hidden lg:flex h-full shrink-0">{railContent}</div>
+      <div className="print:hidden hidden lg:flex h-full w-full shrink-0">
+        {!collapsed && railContent}
+      </div>
       <AnimatePresence>
         {mobileOpen && (
           <motion.div
-            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.16 }}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
             onClick={onCloseMobile}
             className="print:hidden lg:hidden fixed inset-0 z-50 bg-[var(--c-backdrop)] flex"
           >
             <motion.div
-              initial={{ x: -260 }} animate={{ x: 0 }} exit={{ x: -260 }} transition={COUNCIL_MOTION.springSnappy}
-              onClick={(e) => e.stopPropagation()} className="h-full"
+              initial={{ x: -280 }}
+              animate={{ x: 0 }}
+              exit={{ x: -280 }}
+              transition={COUNCIL_MOTION.springSnappy}
+              onClick={(e) => e.stopPropagation()}
+              className="h-full w-[min(86vw,292px)] border-r border-sidebar-border shadow-xl"
             >
               {railContent}
             </motion.div>

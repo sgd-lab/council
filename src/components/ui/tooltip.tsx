@@ -1,8 +1,8 @@
 import { Tooltip as TooltipPrimitive } from '@base-ui/react/tooltip';
+import { isValidElement, type ReactElement, type ReactNode } from 'react';
 import { cn } from '../../lib/utils';
 
 export const TooltipProvider = TooltipPrimitive.Provider;
-export const Tooltip = TooltipPrimitive.Root;
 export const TooltipTrigger = TooltipPrimitive.Trigger;
 
 export function TooltipPopup({
@@ -31,4 +31,28 @@ export function TooltipPopup({
       </TooltipPrimitive.Positioner>
     </TooltipPrimitive.Portal>
   );
+}
+
+export type TooltipProps = TooltipPrimitive.Root.Props & {
+  content?: ReactNode;
+  side?: TooltipPrimitive.Positioner.Props['side'];
+  sideOffset?: number;
+};
+
+export function Tooltip({ content, side = 'top', sideOffset = 6, children, ...props }: TooltipProps) {
+  if (content !== undefined) {
+    return (
+      <TooltipPrimitive.Root {...props}>
+        {isValidElement(children) ? (
+          <TooltipPrimitive.Trigger render={children as ReactElement} />
+        ) : (
+          <TooltipPrimitive.Trigger>{children as ReactNode}</TooltipPrimitive.Trigger>
+        )}
+        <TooltipPopup side={side} sideOffset={sideOffset}>
+          {content}
+        </TooltipPopup>
+      </TooltipPrimitive.Root>
+    );
+  }
+  return <TooltipPrimitive.Root {...props}>{children}</TooltipPrimitive.Root>;
 }

@@ -20,7 +20,7 @@ import type {
   ReportRevisionSnapshot,
 } from '../council/types';
 import { computeLineDiff, computeWordDiff } from '../council/diffEngine';
-import { CustomSelect } from './CustomSelect';
+import { OptionSelect } from './ui';
 import { councilClient } from '../council/client';
 import { COUNCIL_MOTION } from '../design/motion';
 import { ActionableErrorBanner } from './ActionableErrorBanner';
@@ -290,10 +290,10 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
           whileTap={COUNCIL_MOTION.tactileTap}
           disabled={savingCheckpoint}
           data-testid="revision-save-checkpoint-btn"
-          className="btn-ink inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-lg disabled:opacity-50 whitespace-nowrap"
+          className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-lg disabled:opacity-50 whitespace-nowrap"
         >
           {savingCheckpoint ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+            <Loader2 className="w-3.5 h-3.5 council-spinner-step" aria-hidden="true" />
           ) : (
             <BookmarkPlus className="w-3.5 h-3.5" aria-hidden="true" />
           )}
@@ -463,7 +463,7 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
                 <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
                   <GitCompare className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
                   <label className="text-ink-muted shrink-0" htmlFor="rev-compare-from">From</label>
-                  <CustomSelect
+                  <OptionSelect
                     id="rev-compare-from"
                     testId="revision-compare-from"
                     ariaLabel="Compare from revision"
@@ -479,7 +479,7 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
                     }))}
                   />
                   <label className="text-ink-muted shrink-0" htmlFor="rev-compare-to">To</label>
-                  <CustomSelect
+                  <OptionSelect
                     id="rev-compare-to"
                     testId="revision-compare-to"
                     ariaLabel="Compare to revision"
@@ -557,10 +557,10 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
                       disabled={restoringId === selectedSnapshot.id}
                       data-testid="revision-restore-btn"
                       onClick={() => void handleRestore(selectedSnapshot)}
-                      className="btn-ink inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded-lg disabled:opacity-50"
+                      className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded-lg disabled:opacity-50"
                     >
                       {restoringId === selectedSnapshot.id ? (
-                        <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                        <Loader2 className="w-3 h-3 council-spinner-step" aria-hidden="true" />
                       ) : (
                         <RotateCcw className="w-3 h-3" aria-hidden="true" />
                       )}

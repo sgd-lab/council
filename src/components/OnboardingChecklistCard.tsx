@@ -1,5 +1,6 @@
 import { memo, useMemo, useState } from 'react';
 import { ArrowRight, CheckCircle2, Circle, X } from 'lucide-react';
+import { Button } from './ui';
 
 export const ONBOARDING_DISMISSED_KEY = 'council.onboardingDismissed.v1';
 export const ONBOARDING_AUDIT_SEEN_KEY = 'council.onboardingAuditSeen.v1';
@@ -91,13 +92,13 @@ export function computeOnboardingSteps(input: OnboardingStepInput): OnboardingSt
     {
       id: 'prompt',
       title: 'Run your first research prompt',
-      description: 'Start a grounded research session above or pick a skill.',
+      description: 'Start a grounded research session above or pick a preset.',
       actionLabel: 'New Research',
       completed: input.sessionCount > 0,
     },
     {
       id: 'audit',
-      title: 'Inspect a citation dossier or run a claim audit',
+      title: 'Inspect a citation dossier or audit report',
       description: 'Verify inline citations against source passages and verdicts.',
       actionLabel: 'Open Studio',
       completed: input.hasAuditedOrVisited,
@@ -142,7 +143,7 @@ export const OnboardingChecklistCard = memo(function OnboardingChecklistCard({
   const completedCount = steps.filter((s) => s.completed).length;
   const pct = Math.round((completedCount / steps.length) * 100);
 
-  if (state.dismissed) return null;
+  if (state.dismissed || completedCount === steps.length) return null;
 
   const handleDismiss = () => {
     saveOnboardingDismissed(true);
@@ -164,49 +165,50 @@ export const OnboardingChecklistCard = memo(function OnboardingChecklistCard({
     <section
       aria-label="Getting started checklist"
       data-testid="onboarding-checklist-card"
-      className="paper-sheet rounded-2xl p-5 space-y-4"
+      className="rounded-xl border border-border bg-surface-raised/60 p-4 space-y-3"
     >
       <div className="flex items-start justify-between gap-3">
-        <div className="space-y-1 min-w-0">
+        <div className="space-y-0.5 min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="font-editorial text-[16px] font-semibold text-ink">
+            <h2 className="text-[13px] font-semibold text-foreground">
               Getting Started
             </h2>
-            <span className="font-mono tabular-nums text-[10.5px] px-1.5 py-0.5 rounded bg-desk border border-hairline text-ink-muted">
+            <span className="font-mono tabular-nums text-[11px] px-1.5 py-0.5 rounded bg-surface border border-border text-muted-foreground">
               {completedCount}/{steps.length} complete
             </span>
           </div>
-          <p className="text-[12px] text-ink-muted">
+          <p className="text-[12px] text-muted-foreground">
             Four quick steps to run your first citation-audited research workflow.
           </p>
         </div>
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="xs"
           onClick={handleDismiss}
           data-testid="onboarding-dismiss-btn"
           aria-label="Dismiss getting started checklist"
-          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-ink-muted hover:text-ink hover:bg-desk transition-colors shrink-0"
+          className="shrink-0 text-muted-foreground hover:text-foreground"
         >
           <span>Hide</span>
-          <X className="w-3.5 h-3.5" aria-hidden="true" />
-        </button>
+          <X className="w-3 h-3" aria-hidden="true" />
+        </Button>
       </div>
 
-      <div className="h-1.5 w-full rounded-full bg-recessed overflow-hidden" aria-hidden="true">
+      <div className="h-1 w-full rounded-full bg-recessed overflow-hidden" aria-hidden="true">
         <div
           className="h-full rounded-full bg-accent transition-[width] duration-300"
           style={{ width: `${pct}%` }}
         />
       </div>
 
-      <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+      <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         {steps.map((step) => (
           <li
             key={step.id}
-            className={`rounded-xl border p-3 flex flex-col justify-between gap-2 transition-colors ${
+            className={`rounded-lg border p-3 flex flex-col justify-between gap-2 transition-colors ${
               step.completed
-                ? 'bg-done-tint/60 border-done-border'
-                : 'bg-desk/60 border-hairline hover:border-hairline-strong'
+                ? 'bg-done-tint/50 border-done-border'
+                : 'bg-surface border-border hover:border-border-strong'
             }`}
           >
             <div className="flex items-start gap-2">
@@ -216,30 +218,31 @@ export const OnboardingChecklistCard = memo(function OnboardingChecklistCard({
                   aria-hidden="true"
                 />
               ) : (
-                <Circle className="w-4 h-4 text-ink-muted shrink-0 mt-0.5" aria-hidden="true" />
+                <Circle className="w-4 h-4 text-muted-foreground shrink-0 mt-0.5" aria-hidden="true" />
               )}
               <div className="min-w-0 space-y-0.5">
                 <div
                   className={`text-[12.5px] font-medium leading-snug ${
-                    step.completed ? 'text-ink-secondary line-through' : 'text-ink'
+                    step.completed ? 'text-muted-foreground line-through' : 'text-foreground'
                   }`}
                 >
                   {step.title}
                 </div>
-                <p className="text-[11px] text-ink-muted leading-snug">{step.description}</p>
+                <p className="text-[11px] text-muted-foreground leading-snug">{step.description}</p>
               </div>
             </div>
             {!step.completed && (
               <div className="flex justify-end">
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="micro"
                   onClick={() => triggerStep(step.id)}
                   data-testid={`onboarding-step-${step.id}`}
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:underline"
+                  className="text-accent hover:text-accent"
                 >
                   <span>{step.actionLabel}</span>
                   <ArrowRight className="w-3 h-3" aria-hidden="true" />
-                </button>
+                </Button>
               </div>
             )}
           </li>

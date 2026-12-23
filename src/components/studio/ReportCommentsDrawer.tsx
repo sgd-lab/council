@@ -352,10 +352,10 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
               disabled={isBusy}
               data-testid={`comment-accept-${item.id}`}
               onClick={() => void handleAction(item, 'accept')}
-              className="btn-ink inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium disabled:opacity-50"
+              className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium disabled:opacity-50"
             >
               {busyId === item.id ? (
-                <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                <Loader2 className="w-3 h-3 council-spinner-step" aria-hidden="true" />
               ) : (
                 <Check className="w-3 h-3" aria-hidden="true" />
               )}
@@ -368,7 +368,7 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
               disabled={isBusy}
               data-testid={`comment-resolve-${item.id}`}
               onClick={() => void handleAction(item, 'resolve')}
-              className="btn-subtle inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium disabled:opacity-50"
+              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium disabled:opacity-50"
             >
               <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
               <span>Resolve</span>
@@ -379,7 +379,7 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
               disabled={isBusy}
               data-testid={`comment-reopen-${item.id}`}
               onClick={() => void handleAction(item, 'reopen')}
-              className="btn-subtle inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium disabled:opacity-50"
+              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium disabled:opacity-50"
             >
               <RotateCcw className="w-3 h-3" aria-hidden="true" />
               <span>Reopen</span>
@@ -432,10 +432,10 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
                 type="button"
                 disabled={!replyBody.trim() || busyId === `reply-${item.id}`}
                 onClick={() => void handleReplySubmit(item.id)}
-                className="btn-ink inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium disabled:opacity-50"
+                className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium disabled:opacity-50"
               >
                 {busyId === `reply-${item.id}` && (
-                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                  <Loader2 className="w-3 h-3 council-spinner-step" aria-hidden="true" />
                 )}
                 <span>Post Reply</span>
               </button>
@@ -514,7 +514,7 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
             type="button"
             data-testid="comments-new-btn"
             onClick={() => setShowComposer((v) => !v)}
-            className="btn-ink inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11.5px] font-medium whitespace-nowrap"
+            className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11.5px] font-medium whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{showComposer ? 'Close Form' : 'New Note'}</span>
@@ -636,9 +636,9 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
               type="submit"
               disabled={submitting || !draftBody.trim() || (draftKind === 'suggestion' && !draftAnchorText.trim())}
               data-testid="comment-submit-btn"
-              className="btn-ink inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11.5px] font-medium disabled:opacity-50"
+              className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11.5px] font-medium disabled:opacity-50"
             >
-              {submitting && <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />}
+              {submitting && <Loader2 className="w-3 h-3 council-spinner-step" aria-hidden="true" />}
               <span>{draftKind === 'suggestion' ? 'Post Suggestion' : 'Post Comment'}</span>
             </button>
           </div>
@@ -709,7 +709,7 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
               <button
                 type="button"
                 onClick={() => setShowComposer(true)}
-                className="btn-ink inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11.5px] font-medium"
+                className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11.5px] font-medium"
               >
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Add First Comment</span>

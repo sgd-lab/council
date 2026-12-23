@@ -9,7 +9,8 @@ import type {
 } from '../../council/types';
 import { COUNCIL_MOTION } from '../../design/motion';
 import { ProviderKeyCard } from './ProviderKeyCard';
-import type { BannerMessage, OllamaDiscoveryState } from './types';
+import { LLM_PROVIDER_LABELS, type BannerMessage, type OllamaDiscoveryState } from './types';
+import { Button } from '../ui';
 
 export interface KeyVaultPanelProps {
   llmKeySummaries: ProviderKeySummary[];
@@ -108,45 +109,41 @@ export const KeyVaultPanel = memo(function KeyVaultPanel({
             }`}
           >
             <span>{vaultBanner.text}</span>
-            <button
-              type="button"
-              onClick={onDismissBanner}
-              className="text-[11px] font-mono text-ink-muted hover:text-ink"
-            >
+            <Button variant="ghost" size="micro" onClick={onDismissBanner}>
               Dismiss
-            </button>
+            </Button>
           </motion.div>
         )}
       </AnimatePresence>
 
-      <section className="paper-sheet rounded-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-hairline flex flex-wrap items-baseline justify-between gap-2">
+      <section className="rounded-xl border border-border bg-surface-raised/50 overflow-hidden">
+        <div className="px-4 py-3.5 border-b border-border flex flex-wrap items-baseline justify-between gap-2">
           <div>
-            <h2 className="text-[14.5px] font-semibold text-ink">LLM Inference Providers</h2>
-            <p className="text-[12px] text-ink-muted mt-0.5">
+            <h2 className="text-[13.5px] font-semibold text-foreground">LLM Inference Providers</h2>
+            <p className="text-[12px] text-muted-foreground mt-0.5">
               Keys saved here activate immediately without restarting the server and override{' '}
-              <code className="font-mono text-[11px] text-ink">.env</code>.
+              <code className="font-mono text-[11px] text-foreground">.env</code>.
             </p>
           </div>
-          <span className="font-mono tabular-nums text-[11px] text-ink-muted">
-            {configuredLlmCount} of {llmKeySummaries.length || 4} configured
+          <span className="font-mono tabular-nums text-[11px] text-muted-foreground">
+            {configuredLlmCount} of {llmKeySummaries.length || Object.keys(LLM_PROVIDER_LABELS).length} configured
           </span>
         </div>
         <div>{llmKeySummaries.map(renderEntry)}</div>
       </section>
 
-      <section className="paper-sheet rounded-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-hairline flex flex-wrap items-baseline justify-between gap-2">
+      <section className="rounded-xl border border-border bg-surface-raised/50 overflow-hidden">
+        <div className="px-4 py-3.5 border-b border-border flex flex-wrap items-baseline justify-between gap-2">
           <div>
-            <h2 className="text-[14.5px] font-semibold text-ink">
+            <h2 className="text-[13.5px] font-semibold text-foreground">
               Search &amp; Web Extraction Keys
             </h2>
-            <p className="text-[12px] text-ink-muted mt-0.5">
+            <p className="text-[12px] text-muted-foreground mt-0.5">
               Optional high-throughput web search and scraping keys (OpenAlex, arXiv, PubMed,
               Crossref, and Context.dev require no key).
             </p>
           </div>
-          <span className="font-mono tabular-nums text-[11px] text-ink-muted">
+          <span className="font-mono tabular-nums text-[11px] text-muted-foreground">
             {searchKeySummaries.filter((k) => k.configured).length} of {searchKeySummaries.length}{' '}
             configured
           </span>

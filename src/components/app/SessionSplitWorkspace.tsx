@@ -42,7 +42,8 @@ import {
 import { SideThreadPane } from '../chat/SideThreadPane';
 import { useOrchestrationStreamStore } from '../../stores/orchestrationStreamStore';
 import { useResearchPanelsStore } from '../../stores/researchPanelsStore';
-import { useUiLayoutStore } from '../../stores/uiLayoutStore';
+import { DEFAULT_CHAT_WIDTH_PCT, useUiLayoutStore } from '../../stores/uiLayoutStore';
+import { Button, Spinner } from '../ui';
 import { WorkspaceViewFallback } from './WorkspaceViewFallback';
 
 const loadChatPane = () =>
@@ -659,275 +660,310 @@ export function SessionSplitWorkspace({
         <div
           role="separator"
           aria-orientation="vertical"
-          aria-label="Resize chat and studio panels"
+          aria-label="Resize chat and studio panels (double-click to reset)"
           aria-valuenow={Math.round(chatWidthPct)}
           aria-valuemin={26}
           aria-valuemax={62}
           tabIndex={0}
+          data-testid="workspace-split-resizer"
+          title="Drag to resize · Double-click to reset split"
           onPointerDown={(e) => {
             e.preventDefault();
             setIsDraggingSplit(true);
           }}
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowLeft') setChatWidthPct((w) => Math.max(26, w - 3));
-            if (e.key === 'ArrowRight') setChatWidthPct((w) => Math.min(62, w + 3));
+          onDoubleClick={(e) => {
+            e.preventDefault();
+            setChatWidthPct(DEFAULT_CHAT_WIDTH_PCT);
           }}
-          className="print:hidden hidden lg:flex w-[5px] -mx-[2px] z-20 shrink-0 cursor-col-resize items-center justify-center group focus:outline-none"
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              setChatWidthPct((w) => Math.max(26, w - 3));
+            } else if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              setChatWidthPct((w) => Math.min(62, w + 3));
+            } else if (e.key === 'Home') {
+              e.preventDefault();
+              setChatWidthPct(DEFAULT_CHAT_WIDTH_PCT);
+            }
+          }}
+          className="print:hidden hidden lg:flex w-1 pointer-coarse:w-2 -mx-0.5 z-20 shrink-0 cursor-col-resize items-center justify-center group focus:outline-none"
         >
-          <span className="w-[1px] h-full bg-hairline group-hover:w-[2px] group-hover:bg-accent/70 group-focus:w-[2px] group-focus:bg-accent transition-all" />
+          <span
+            className={`w-px h-full transition-colors ${
+              isDraggingSplit
+                ? 'bg-accent'
+                : 'bg-border group-hover:bg-accent/70 group-focus-visible:bg-accent'
+            }`}
+          />
         </div>
       )}
 
-      {studioOpen && (
-        <main
-          className={`flex-1 min-w-0 h-full flex flex-col bg-desk relative print:block ${
-            mobileFocus === 'workspace' ? 'flex' : 'hidden lg:flex'
-          }`}
-          data-testid="right-workspace-pane"
-        >
-          {layoutSize === 'full' && !readingMode && (
-            <div className="print:hidden hidden lg:flex items-center justify-between px-5 py-1.5 border-b border-hairline bg-paper">
-              <button
-                type="button"
-                onClick={() => onChangeLayoutSize('split')}
-                className="inline-flex items-center gap-1.5 text-[12px] font-medium text-ink hover:text-accent transition-colors"
-              >
-                <PanelLeftOpen className="w-3.5 h-3.5" aria-hidden="true" />
-                Show Chat Panel
-              </button>
-              <span className="text-[11.5px] text-ink-muted">Full-width studio mode</span>
-            </div>
-          )}
-
-          {loadError ? (
-            <div className="flex-1 flex items-center justify-center px-6">
-              <div className="paper-sheet rounded-2xl max-w-md w-full p-8 text-center space-y-2">
-                <h1 className="font-editorial text-[20px] font-medium text-ink">
-                  Workspace Unavailable
-                </h1>
-                <p className="text-[13.5px] text-signal-error">{loadError}</p>
-              </div>
-            </div>
-          ) : isDraftNewChat ? (
-            <div className="flex-1 flex flex-col items-center justify-center px-8 text-center">
-              <motion.div
-                {...COUNCIL_MOTION.viewTransition}
-                className="paper-sheet rounded-2xl max-w-lg w-full px-10 py-12 space-y-4"
-              >
-                <div className="text-[11px] font-mono uppercase tracking-[0.07em] text-ink-muted">
-                  Direct Publication Editor · Grounded Source Dossiers
-                </div>
-                <h2 className="font-editorial text-[26px] font-medium tracking-[-0.02em] text-ink leading-tight">
-                  Your report will open here
-                </h2>
-                <p className="text-[13.5px] text-ink-secondary leading-[1.7]">
-                  Send a research brief on the left, or open the Global Library to import PDFs, DOIs, BibTeX, or Zotero collections.
-                </p>
-                <div className="pt-3 flex flex-wrap items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    onClick={onOpenLibraryTab}
-                    className="btn-subtle inline-flex items-center gap-2 px-4 py-2 text-[12.5px] font-medium rounded-xl"
-                  >
-                    Open Global Library ({libraryDocCount})
-                  </button>
-                  {summaries.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => onSelectSession(summaries[0].id)}
-                      className="btn-subtle inline-flex items-center gap-2 px-4 py-2 text-[12.5px] font-medium rounded-xl"
-                    >
-                      <span>
-                        Latest: {summaries[0].title.slice(0, 32)}
-                        {summaries[0].title.length > 32 ? '…' : ''}
-                      </span>
-                      <ArrowUpRight className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-              </motion.div>
-            </div>
-          ) : !session ? (
-            <div className="max-w-3xl mx-auto w-full px-8 py-12">
-              <div className="paper-sheet rounded-2xl p-10 space-y-5">
-                <div className="h-4 w-36 bg-recessed rounded" />
-                <div className="h-9 w-4/5 bg-recessed rounded" />
-                <div className="space-y-2.5 pt-4">
-                  <div className="h-3.5 w-full bg-desk rounded" />
-                  <div className="h-3.5 w-11/12 bg-desk rounded" />
-                  <div className="h-3.5 w-4/5 bg-desk rounded" />
-                </div>
-              </div>
-            </div>
-          ) : (
-            <ChatRightPanel
-              activeTab={rightPanelTab}
-              onSelectTab={(tab) => {
-                setRightPanelTab(tab);
-                if (tab === 'matrix') {
-                  setStudioPanelMode('matrix');
-                  setReportSurfaceMode('matrix');
-                } else if (tab === 'storm') {
-                  setStudioPanelMode('document');
-                } else if (tab === 'review') {
-                  setStudioPanelMode('review');
-                  setReportSurfaceMode('review');
-                } else if (tab === 'subagents' || tab === 'side-thread') {
-                  setStudioPanelMode('subagents');
-                } else if (tab === 'report') {
-                  setStudioPanelMode('document');
-                  setReportSurfaceMode('document');
-                }
-              }}
-              session={session}
-              models={models}
-              onSessionUpdated={onSessionUpdated}
-              onInspectEvidence={(evidenceId) => {
-                const ev = session.evidence.find((e) => e.id === evidenceId);
-                if (ev) {
-                  setRightPanelTab('report');
-                  setStudioPanelMode('document');
-                  setReportSurfaceMode('document');
-                  onOpenLibraryPassage({
-                    docId: ev.vaultDocId || ev.id,
-                    page: ev.vaultPageNumber ?? 1,
-                    text: ev.rawSnippet || ev.fullTextExcerpt || ev.title,
-                    title: ev.title,
-                  });
-                }
-              }}
-              onOpenOverview={onOpenSubagents}
-              onOpenLibrary={onOpenLibraryTab}
-              activePdfDoc={activePdfDoc}
-              activePdfPage={activePdfPage}
-              activePdfHighlight={activePdfHighlight}
-              activePdfTextFallback={activePdfTextFallback}
-              onClosePdf={() => {
-                clearActivePdf();
-                setRightPanelTab('report');
-              }}
-              libraryDocuments={libraryDocuments}
-              onSelectPdfDoc={(doc) => {
-                openPdfInRightPanel({ doc, page: 1 });
-                setRightPanelTab('pdf');
-              }}
-              sideThreadTab={
-                openSideThreadId
-                  ? {
-                      id: openSideThreadId,
-                      title: sideEntry?.title || openSideThreadTitle || 'Subagent',
-                    }
-                  : null
-              }
-              onCloseSideThreadTab={closeSideThread}
-              isMaximized={layoutSize === 'full'}
-              onToggleMaximize={() =>
-                onChangeLayoutSize(layoutSize === 'full' ? 'split' : 'full')
-              }
-              onClosePanel={() => setStudioOpen(false)}
+      <section
+        aria-label="Research Studio Workspace"
+        inert={!studioOpen || undefined}
+        className={`min-w-0 h-full flex-col bg-surface relative print:block ${
+          !studioOpen
+            ? 'w-0 flex-none overflow-hidden border-0 hidden lg:flex'
+            : `flex-1 ${mobileFocus === 'workspace' ? 'flex' : 'hidden lg:flex'}`
+        }`}
+        data-testid="right-workspace-pane"
+        data-collapsed={!studioOpen ? 'true' : 'false'}
+      >
+        {layoutSize === 'full' && !readingMode && studioOpen && (
+          <div className="print:hidden hidden lg:flex items-center justify-between px-4 h-9 border-b border-border bg-surface">
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => onChangeLayoutSize('split')}
+              className="gap-1.5"
             >
-              <AnimatePresence mode="wait">
-                <motion.div
-                  key={rightPanelTab === 'side-thread' ? `side-${openSideThreadId}` : studioPanelMode}
-                  initial={COUNCIL_MOTION.viewTransition.initial}
-                  animate={COUNCIL_MOTION.viewTransition.animate}
-                  exit={COUNCIL_MOTION.viewTransition.exit}
-                  transition={COUNCIL_MOTION.viewTransition.transition}
-                  className="flex-1 min-h-0 flex flex-col overflow-hidden"
-                >
-                  {rightPanelTab === 'side-thread' && sideEntry ? (
-                    <SideThreadPane
-                      entry={sideEntry}
-                      openTabs={openSideThreadTabs}
-                      onSelectTab={(id) => {
-                        const target = entryById.get(id);
-                        openSubagentInSidePane(id, target?.title ?? id);
-                      }}
-                      onCloseTab={(id) => closeSideThread(id)}
-                      projection={wsStreamsByThread[sideEntry.threadId]?.projection ?? null}
-                      pendingRequests={[
-                        ...(wsPendingRequestsByThread[sideEntry.threadId] ?? []),
-                        ...(rootThreadId ? (wsPendingRequestsByThread[rootThreadId] ?? []) : []),
-                      ]}
-                      member={sideEntry.agentName ? (memberByName.get(sideEntry.agentName) ?? null) : null}
+              <PanelLeftOpen className="size-3.5" aria-hidden="true" />
+              Show Chat Panel
+            </Button>
+            <span className="text-xs text-muted-foreground">Full-width studio mode</span>
+          </div>
+        )}
+
+        {loadError ? (
+          <div className="flex-1 flex items-center justify-center px-6">
+            <div className="max-w-md w-full p-8 text-center space-y-2 border border-border rounded-xl bg-surface-raised">
+              <h2 className="font-editorial text-xl font-medium text-foreground">
+                Workspace Unavailable
+              </h2>
+              <p className="text-sm text-destructive">{loadError}</p>
+            </div>
+          </div>
+        ) : isDraftNewChat ? (
+          <div className="flex-1 flex flex-col items-center justify-center px-8 text-center bg-surface">
+            <motion.div
+              {...COUNCIL_MOTION.viewTransition}
+              className="max-w-md w-full px-6 py-10 space-y-3"
+            >
+              <h2 className="font-editorial text-2xl font-medium tracking-tight text-foreground leading-tight">
+                Your research studio opens here
+              </h2>
+              <p className="text-sm text-muted-foreground leading-relaxed">
+                Send a research brief on the left, or open your Library to import PDFs, DOIs, BibTeX, or Zotero collections.
+              </p>
+              <div className="pt-3 flex flex-wrap items-center justify-center gap-2">
+                <Button variant="outline" size="sm" onClick={onOpenLibraryTab}>
+                  Open Library ({libraryDocCount})
+                </Button>
+                {summaries.length > 0 && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => onSelectSession(summaries[0].id)}
+                  >
+                    <span>
+                      Latest: {summaries[0].title.slice(0, 32)}
+                      {summaries[0].title.length > 32 ? '…' : ''}
+                    </span>
+                    <ArrowUpRight className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  </Button>
+                )}
+              </div>
+            </motion.div>
+          </div>
+        ) : !session ? (
+          <div
+            role="status"
+            aria-busy="true"
+            aria-label="Loading research workspace"
+            className="flex-1 flex flex-col items-center justify-center gap-3 px-6 bg-surface text-muted-foreground"
+          >
+            <Spinner size="md" />
+            <span className="text-xs font-medium">Loading research workspace…</span>
+          </div>
+        ) : (
+          <ChatRightPanel
+            activeTab={rightPanelTab}
+            onSelectTab={(tab) => {
+              setRightPanelTab(tab);
+              if (tab === 'matrix') {
+                setStudioPanelMode('matrix');
+                setReportSurfaceMode('matrix');
+              } else if (tab === 'storm') {
+                setStudioPanelMode('document');
+              } else if (tab === 'review') {
+                setStudioPanelMode('review');
+                setReportSurfaceMode('review');
+              } else if (tab === 'subagents' || tab === 'side-thread') {
+                setStudioPanelMode('subagents');
+              } else if (tab === 'report') {
+                setStudioPanelMode('document');
+                setReportSurfaceMode('document');
+              }
+            }}
+            session={session}
+            models={models}
+            onSessionUpdated={onSessionUpdated}
+            onInspectEvidence={(evidenceId) => {
+              const ev = session.evidence.find((e) => e.id === evidenceId);
+              if (ev) {
+                setRightPanelTab('report');
+                setStudioPanelMode('document');
+                setReportSurfaceMode('document');
+                onOpenLibraryPassage({
+                  docId: ev.vaultDocId || ev.id,
+                  page: ev.vaultPageNumber ?? 1,
+                  text: ev.rawSnippet || ev.fullTextExcerpt || ev.title,
+                  title: ev.title,
+                });
+              }
+            }}
+            onApplyManuscriptPatch={(originalText, proposedText) => {
+              onProposeManuscriptPatch({
+                id: `storm-patch-${Date.now()}`,
+                messageId: `storm-patch-${Date.now()}`,
+                mode: 'patch',
+                title: 'STORM Peer Review Patch',
+                targetExcerpt: originalText,
+                content: proposedText,
+              });
+            }}
+            onInsertTableIntoManuscript={(markdown) => {
+              onInsertIntoManuscript({
+                id: `matrix-${Date.now()}`,
+                messageId: `matrix-${Date.now()}`,
+                mode: 'insert',
+                title: 'Evidence Extraction Matrix',
+                content: markdown,
+              });
+            }}
+            onOpenLibraryPassage={onOpenLibraryPassage}
+            onOpenOverview={onOpenSubagents}
+            onOpenLibrary={onOpenLibraryTab}
+            activePdfDoc={activePdfDoc}
+            activePdfPage={activePdfPage}
+            activePdfHighlight={activePdfHighlight}
+            activePdfTextFallback={activePdfTextFallback}
+            onClosePdf={() => {
+              clearActivePdf();
+              setRightPanelTab('report');
+            }}
+            libraryDocuments={libraryDocuments}
+            onSelectPdfDoc={(doc) => {
+              openPdfInRightPanel({ doc, page: 1 });
+              setRightPanelTab('pdf');
+            }}
+            sideThreadTab={
+              openSideThreadId
+                ? {
+                    id: openSideThreadId,
+                    title: sideEntry?.title || openSideThreadTitle || 'Subagent',
+                  }
+                : null
+            }
+            onCloseSideThreadTab={closeSideThread}
+            isMaximized={layoutSize === 'full'}
+            onToggleMaximize={() =>
+              onChangeLayoutSize(layoutSize === 'full' ? 'split' : 'full')
+            }
+            onClosePanel={() => setStudioOpen(false)}
+          >
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={rightPanelTab === 'side-thread' ? `side-${openSideThreadId}` : studioPanelMode}
+                initial={COUNCIL_MOTION.viewTransition.initial}
+                animate={COUNCIL_MOTION.viewTransition.animate}
+                exit={COUNCIL_MOTION.viewTransition.exit}
+                transition={COUNCIL_MOTION.viewTransition.transition}
+                className="flex-1 min-h-0 flex flex-col overflow-hidden"
+              >
+                {rightPanelTab === 'side-thread' && sideEntry ? (
+                  <SideThreadPane
+                    entry={sideEntry}
+                    openTabs={openSideThreadTabs}
+                    onSelectTab={(id) => {
+                      const target = entryById.get(id);
+                      openSubagentInSidePane(id, target?.title ?? id);
+                    }}
+                    onCloseTab={(id) => closeSideThread(id)}
+                    projection={wsStreamsByThread[sideEntry.threadId]?.projection ?? null}
+                    pendingRequests={[
+                      ...(wsPendingRequestsByThread[sideEntry.threadId] ?? []),
+                      ...(rootThreadId ? (wsPendingRequestsByThread[rootThreadId] ?? []) : []),
+                    ]}
+                    member={sideEntry.agentName ? (memberByName.get(sideEntry.agentName) ?? null) : null}
+                    session={session}
+                    models={models}
+                    documents={libraryDocuments}
+                    collections={libraryCollections}
+                    workGroupFilterMode={workGroupFilterMode}
+                    onChangeWorkGroupFilterMode={setWorkGroupFilterMode}
+                    onBackToSubagents={() => setRightPanelTab('subagents')}
+                    onOpenParent={() => setRightPanelTab('report')}
+                    onOpenInMainView={() => handleOpenInMainView(sideEntry)}
+                    onClose={() => closeSideThread(sideEntry.id)}
+                    onStopSubagent={handleStopSubagent}
+                    onRetrySubagent={handleRetrySubagent}
+                    onSendMessage={handleSendSubagentMessage}
+                    onRespondToRequest={handleRespondToRequest}
+                    onOpenResource={handleOpenResourceFromWork}
+                    onInsertIntoManuscript={onInsertIntoManuscript}
+                    onProposeManuscriptPatch={onProposeManuscriptPatch}
+                    onOpenReport={onOpenReport}
+                    onOpenBoard={onOpenSubagents}
+                  />
+                ) : studioPanelMode === 'subagents' ? (
+                  <SubagentsPanel
+                    entries={subagentEntries}
+                    selectedSubagentId={openSideThreadId}
+                    onOpenInSidePane={handleOpenInSidePane}
+                    onOpenInMainView={handleOpenInMainView}
+                    onStopSubagent={handleStopSubagent}
+                    onStopWave={handleStopWave}
+                  />
+                ) : (
+                  <Suspense fallback={<WorkspaceViewFallback label="Publication Studio" />}>
+                    <ReportStudioView
                       session={session}
                       models={models}
-                      documents={libraryDocuments}
-                      collections={libraryCollections}
-                      workGroupFilterMode={workGroupFilterMode}
-                      onChangeWorkGroupFilterMode={setWorkGroupFilterMode}
-                      onBackToSubagents={() => setRightPanelTab('subagents')}
-                      onOpenParent={() => setRightPanelTab('report')}
-                      onOpenInMainView={() => handleOpenInMainView(sideEntry)}
-                      onClose={() => closeSideThread(sideEntry.id)}
-                      onStopSubagent={handleStopSubagent}
-                      onRetrySubagent={handleRetrySubagent}
-                      onSendMessage={handleSendSubagentMessage}
-                      onRespondToRequest={handleRespondToRequest}
-                      onOpenResource={handleOpenResourceFromWork}
-                      onInsertIntoManuscript={onInsertIntoManuscript}
-                      onProposeManuscriptPatch={onProposeManuscriptPatch}
-                      onOpenReport={onOpenReport}
-                      onOpenBoard={onOpenSubagents}
-                    />
-                  ) : studioPanelMode === 'subagents' ? (
-                    <SubagentsPanel
-                      entries={subagentEntries}
-                      selectedSubagentId={openSideThreadId}
-                      onOpenInSidePane={handleOpenInSidePane}
-                      onOpenInMainView={handleOpenInMainView}
-                      onStopSubagent={handleStopSubagent}
-                      onStopWave={handleStopWave}
-                    />
-                  ) : (
-                    <Suspense fallback={<WorkspaceViewFallback label="Publication Studio" />}>
-                      <ReportStudioView
-                        session={session}
-                        models={models}
-                        scopedDocIds={scopedDocIds}
-                        layoutSize={layoutSize}
-                        onChangeLayoutSize={onChangeLayoutSize}
-                        onSaveReport={onSaveReport}
-                        onSessionUpdated={onSessionUpdated}
-                        openExportMenuSignal={openExportMenuSignal}
-                        surfaceMode={
-                          studioPanelMode === 'matrix'
-                            ? 'matrix'
-                            : studioPanelMode === 'review'
-                              ? 'review'
-                              : reportSurfaceMode
+                      scopedDocIds={scopedDocIds}
+                      layoutSize={layoutSize}
+                      onChangeLayoutSize={onChangeLayoutSize}
+                      onSaveReport={onSaveReport}
+                      onSessionUpdated={onSessionUpdated}
+                      openExportMenuSignal={openExportMenuSignal}
+                      surfaceMode={
+                        studioPanelMode === 'matrix'
+                          ? 'matrix'
+                          : studioPanelMode === 'review'
+                            ? 'review'
+                            : reportSurfaceMode
+                      }
+                      onChangeSurfaceMode={(nextMode) => {
+                        if (nextMode === 'matrix') {
+                          setStudioPanelMode('matrix');
+                        } else if (nextMode === 'review') {
+                          setStudioPanelMode('review');
+                        } else {
+                          setStudioPanelMode('document');
                         }
-                        onChangeSurfaceMode={(nextMode) => {
-                          if (nextMode === 'matrix') {
-                            setStudioPanelMode('matrix');
-                          } else if (nextMode === 'review') {
-                            setStudioPanelMode('review');
-                          } else {
-                            setStudioPanelMode('document');
-                          }
-                          setReportSurfaceMode(nextMode);
-                        }}
-                        theme={theme}
-                        onChangeTheme={setTheme}
-                        readingMode={readingMode}
-                        onChangeReadingMode={setReadingMode}
-                        onRunCitationAudit={onRunCitationAudit}
-                        auditBusy={auditBusy}
-                        onOpenOverview={onOpenSubagents}
-                        onOpenProtocol={onOpenSubagents}
-                        onOpenLibraryPassage={onOpenLibraryPassage}
-                        onAskChatWithExcerpt={onAskChatWithExcerpt}
-                        pendingChatAction={pendingManuscriptAction}
-                        onConsumePendingChatAction={onConsumePendingChatAction}
-                      />
-                    </Suspense>
-                  )}
-                </motion.div>
-              </AnimatePresence>
-            </ChatRightPanel>
-          )}
-        </main>
-      )}
+                        setReportSurfaceMode(nextMode);
+                      }}
+                      theme={theme}
+                      onChangeTheme={setTheme}
+                      readingMode={readingMode}
+                      onChangeReadingMode={setReadingMode}
+                      onRunCitationAudit={onRunCitationAudit}
+                      auditBusy={auditBusy}
+                      onOpenOverview={onOpenSubagents}
+                      onOpenProtocol={onOpenSubagents}
+                      onOpenLibraryPassage={onOpenLibraryPassage}
+                      onAskChatWithExcerpt={onAskChatWithExcerpt}
+                      pendingChatAction={pendingManuscriptAction}
+                      onConsumePendingChatAction={onConsumePendingChatAction}
+                    />
+                  </Suspense>
+                )}
+              </motion.div>
+            </AnimatePresence>
+          </ChatRightPanel>
+        )}
+      </section>
     </div>
   );
 }

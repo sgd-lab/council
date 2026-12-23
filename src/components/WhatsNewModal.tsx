@@ -153,7 +153,7 @@ export const WhatsNewModal = memo(function WhatsNewModal({ open, onClose }: What
           <button
             type="button"
             onClick={onClose}
-            className="btn-ink px-3.5 py-1.5 rounded-lg text-[12px] font-medium"
+            className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-3.5 py-1.5 rounded-lg text-[12px] font-medium"
           >
             Got it
           </button>

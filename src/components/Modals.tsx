@@ -5,7 +5,7 @@ import type { CouncilSession, MemberRole } from '../council/types';
 import { roleToChessPiece } from '../council/protocol';
 import { COUNCIL_MOTION } from '../design/motion';
 import { ChessPieceIcon } from './ChessPieceIcon';
-import { CustomSelect, type SelectOption } from './CustomSelect';
+import { OptionSelect, type SelectOption } from './ui';
 
 interface SpawnPieceModalProps {
   open: boolean;
@@ -171,7 +171,7 @@ export function SpawnPieceModal({ open, session, onClose, onSpawn }: SpawnPieceM
                   <div className="block text-[12px] font-medium text-ink-secondary mb-1.5">
                     Chess Role
                   </div>
-                  <CustomSelect
+                  <OptionSelect
                     id="spawn-piece-role"
                     ariaLabel="Chess Role"
                     value={role}
@@ -189,7 +189,7 @@ export function SpawnPieceModal({ open, session, onClose, onSpawn }: SpawnPieceM
                   <div className="block text-[12px] font-medium text-ink-secondary mb-1.5">
                     Channel
                   </div>
-                  <CustomSelect
+                  <OptionSelect
                     id="spawn-channel"
                     ariaLabel="Primary Channel"
                     value={channel}
@@ -204,7 +204,7 @@ export function SpawnPieceModal({ open, session, onClose, onSpawn }: SpawnPieceM
                   <div className="block text-[12px] font-medium text-ink-secondary mb-1.5">
                     Fork Context
                   </div>
-                  <CustomSelect
+                  <OptionSelect
                     id="spawn-fork"
                     ariaLabel="Fork Warm Context"
                     value={forkFrom}
@@ -272,7 +272,7 @@ export function SpawnPieceModal({ open, session, onClose, onSpawn }: SpawnPieceM
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="btn-ink px-4 py-2 text-[12.5px] font-medium rounded-xl disabled:opacity-50"
+                  className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-4 py-2 text-[12.5px] font-medium rounded-xl disabled:opacity-50"
                 >
                   {submitting ? 'Spawning…' : 'Spawn Piece'}
                 </button>

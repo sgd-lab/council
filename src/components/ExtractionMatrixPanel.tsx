@@ -6,7 +6,6 @@ import {
   FilePlus2,
   Filter,
   GitBranch,
-  Loader2,
   Plus,
   RefreshCw,
   Search,
@@ -32,7 +31,7 @@ import { useSafeTimeout } from '../hooks/useSafeTimeout';
 import { downloadFromUrl } from '../council/downloadHelper';
 import { COUNCIL_MOTION } from '../design/motion';
 import type { LibraryPassageFocus } from './KnowledgeVaultView';
-import { CustomSelect } from './CustomSelect';
+import { Button, Input, OptionSelect, Spinner } from './ui';
 import { ExtractionQueueBar } from './matrix/ExtractionQueueBar';
 import { Prisma2020Panel } from './matrix/Prisma2020Panel';
 import { RiskOfBiasPanel } from './matrix/RiskOfBiasPanel';
@@ -862,43 +861,36 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
 
   if (session.evidence.length === 0) {
     return (
-      <div className="flex-1 min-w-0 h-full overflow-y-auto px-5 sm:px-8 py-10 bg-desk">
-        <div className="max-w-lg mx-auto paper-sheet rounded-2xl p-9 text-center space-y-4">
-          <div className="w-11 h-11 rounded-xl bg-recessed border border-hairline text-ink flex items-center justify-center mx-auto">
-            <Table2 className="w-5 h-5" aria-hidden="true" />
+      <div className="flex-1 min-w-0 h-full overflow-y-auto px-6 py-12 bg-surface flex items-center justify-center">
+        <div className="max-w-md w-full text-center space-y-4">
+          <div className="size-10 rounded-lg bg-recessed border border-border text-foreground flex items-center justify-center mx-auto">
+            <Table2 className="size-5" aria-hidden="true" />
           </div>
           <div className="space-y-1.5">
-            <div className="font-mono text-[10.5px] uppercase tracking-[0.07em] text-ink-muted">
-              Structured Synthesis Ledger
-            </div>
-            <h2 className="font-editorial text-[22px] font-medium text-ink">
+            <h2 className="font-editorial text-xl font-medium text-foreground">
               Evidence Matrix awaits primary sources
             </h2>
-            <p className="text-[13px] text-ink-secondary leading-relaxed">
+            <p className="text-xs text-muted-foreground leading-relaxed">
               Send a research prompt in the left chat studio to harvest papers, regulatory filings, and web sources into a structured extraction table, PRISMA 2020 screening ledger, and Risk-of-Bias appraisal.
             </p>
           </div>
           <div className="pt-1 flex items-center justify-center gap-2">
-            <button
-              type="button"
+            <Button
+              variant="default"
+              size="sm"
               onClick={() => {
-                const chatInput = document.querySelector<HTMLTextAreaElement>(
-                  '[data-testid="left-chat-pane"] textarea',
+                const chatInput = document.querySelector<HTMLElement>(
+                  '[data-testid="left-chat-pane"] [contenteditable="true"], [data-chat-composer-form] [contenteditable="true"]',
                 );
                 chatInput?.focus();
               }}
-              className="btn-ink px-4 py-2 text-[12.5px] font-medium rounded-xl"
             >
               Launch Research Brief
-            </button>
+            </Button>
             {onOpenOverview && (
-              <button
-                type="button"
-                onClick={onOpenOverview}
-                className="btn-subtle px-3.5 py-2 text-[12.5px] font-medium rounded-xl"
-              >
-                Inspect Roster
-              </button>
+              <Button variant="outline" size="sm" onClick={onOpenOverview}>
+                Inspect Subagents
+              </Button>
             )}
           </div>
         </div>
@@ -909,340 +901,336 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
   return (
     <div
       data-testid="extraction-matrix-panel"
-      className="flex-1 min-w-0 h-full overflow-y-auto px-4 sm:px-6 py-5 bg-desk"
+      className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-surface"
     >
-      <div className="max-w-[1320px] mx-auto paper-sheet rounded-2xl overflow-hidden flex flex-col">
-        <div className="px-5 py-4 border-b border-hairline space-y-3 bg-paper">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-3">
-                <h2 className="font-editorial text-[19px] font-semibold text-ink leading-snug">
-                  {subMode === 'matrix'
-                    ? 'Evidence Extraction Matrix'
-                    : subMode === 'prisma'
-                      ? 'PRISMA 2020 Screening'
-                      : 'Risk-of-Bias Appraisal'}
-                </h2>
-
-                <div
-                  role="tablist"
-                  aria-label="Evidence matrix mode"
-                  className="inline-flex items-center p-0.5 rounded-lg bg-desk border border-hairline"
-                >
-                  {(
-                    [
-                      { id: 'matrix' as const, label: 'Extraction Matrix', icon: Table2 },
-                      { id: 'prisma' as const, label: 'PRISMA 2020', icon: GitBranch },
-                      { id: 'rob' as const, label: 'Risk of Bias', icon: ShieldCheck },
-                    ] as const
-                  ).map(({ id, label, icon: Icon }) => {
-                    const active = subMode === id;
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        data-testid={`matrix-submode-${id}`}
-                        onClick={() => setSubMode(id)}
-                        className={`relative inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] font-medium rounded-md transition-colors whitespace-nowrap ${
-                          active ? 'text-ink' : 'text-ink-muted hover:text-ink'
-                        }`}
-                      >
-                        {active && (
-                          <motion.span
-                            layoutId="matrix-submode-pill"
-                            transition={COUNCIL_MOTION.springSnappy}
-                            className="absolute inset-0 rounded-md bg-elevated border border-hairline-strong shadow-xs"
-                            aria-hidden="true"
-                          />
-                        )}
-                        <Icon className="w-3.5 h-3.5 relative z-10" aria-hidden="true" />
-                        <span className="relative z-10">{label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-ink-muted tabular-nums">
-                <span>{activeMatrix.rows.length} sources</span>
-                <span aria-hidden="true">·</span>
-                <span>{activeMatrix.columns.length} structured columns</span>
-                {subMode === 'prisma' && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-signal-done font-medium">
-                      {prisma2020Counts?.studiesIncluded ?? prismaCounts.included} included
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-signal-error">
-                      {(prisma2020Counts?.recordsExcludedTitleAbstract ?? prismaCounts.excluded) +
-                        (prisma2020Counts?.reportsExcludedFullText ?? 0)}{' '}
-                      excluded
-                    </span>
-                  </>
-                )}
-                {activeMatrix.model && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono text-[11px]">{activeMatrix.model}</span>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {subMode === 'matrix' && (
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                <motion.button
-                  type="button"
-                  whileTap={COUNCIL_MOTION.tactileTap}
-                  onClick={() => {
-                    setShowAddColumn((v) => !v);
-                    setErrorMessage(null);
-                  }}
-                  aria-expanded={showAddColumn}
-                  data-testid="matrix-add-column-toggle"
-                  className="btn-ink inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-lg whitespace-nowrap shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                  Add Column
-                </motion.button>
-
-                <motion.button
-                  type="button"
-                  whileTap={COUNCIL_MOTION.tactileTap}
-                  onClick={() => void handleExtractAll()}
-                  disabled={extractingAll}
-                  data-testid="matrix-ai-extract-btn"
-                  className="btn-subtle inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  {extractingAll ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                  )}
-                  <span>{extractingAll ? 'Extracting…' : 'AI Extract'}</span>
-                </motion.button>
-
-                {onInsertTableIntoManuscript && (
-                  <motion.button
-                    type="button"
-                    whileTap={COUNCIL_MOTION.tactileTap}
-                    onClick={handleInsertTable}
-                    data-testid="matrix-insert-manuscript-btn"
-                    className="btn-subtle inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg whitespace-nowrap shrink-0"
-                  >
-                    {insertedToast ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
-                        <span className="text-signal-done">Inserted</span>
-                      </>
-                    ) : (
-                      <>
-                        <FilePlus2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Insert into Manuscript</span>
-                      </>
-                    )}
-                  </motion.button>
-                )}
-
+      {/* Compact sticky h-10 primary toolbar */}
+      <div className="shrink-0 min-h-10 border-b border-border bg-surface px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+          <div
+            role="tablist"
+            aria-label="Evidence matrix mode"
+            className="inline-flex items-center p-0.5 rounded-lg bg-recessed border border-border"
+          >
+            {(
+              [
+                { id: 'matrix' as const, label: 'Matrix', icon: Table2 },
+                { id: 'prisma' as const, label: 'PRISMA 2020', icon: GitBranch },
+                { id: 'rob' as const, label: 'Risk of Bias', icon: ShieldCheck },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => {
+              const active = subMode === id;
+              return (
                 <button
+                  key={id}
                   type="button"
-                  onClick={() => {
-                    void downloadFromUrl(
-                      councilClient.getExportUrl(session.id, 'csv'),
-                      `${session.id}-matrix.csv`,
-                    ).catch((err) => {
-                      console.error('CSV export failed:', err);
-                    });
-                  }}
-                  data-testid="matrix-export-csv-link"
-                  className="btn-subtle inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg whitespace-nowrap shrink-0"
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={`matrix-submode-${id}`}
+                  onClick={() => setSubMode(id)}
+                  className={`relative inline-flex items-center gap-1.5 h-6 px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+                    active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
+                  }`}
                 >
-                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>.csv</span>
+                  {active && (
+                    <motion.span
+                      layoutId="matrix-submode-pill"
+                      transition={COUNCIL_MOTION.springSnappy}
+                      className="absolute inset-0 rounded-md bg-surface-raised border border-border-strong shadow-xs"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <Icon className="size-3.5 relative z-10" aria-hidden="true" />
+                  <span className="relative z-10">{label}</span>
                 </button>
-              </div>
-            )}
+              );
+            })}
           </div>
 
-          {subMode === 'matrix' && (
-            <>
-              <ExtractionQueueBar
-                job={activeJob}
-                failedCellCount={failedCellCount}
-                busyAction={queueBusy}
-                onStartQueue={() => void handleStartQueue()}
-                onPauseQueue={() => void handlePauseQueue()}
-                onResumeQueue={() => void handleResumeQueue()}
-                onCancelQueue={() => void handleCancelQueue()}
-                onRetryAllFailed={() => void handleRetryAllFailed()}
+          <div className="hidden sm:flex items-center gap-1.5 text-2xs font-mono text-muted-foreground tabular-nums">
+            <span>{activeMatrix.rows.length} sources</span>
+            <span aria-hidden="true">·</span>
+            <span>{activeMatrix.columns.length} cols</span>
+            {subMode === 'prisma' && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-signal-done font-medium">
+                  {prisma2020Counts?.studiesIncluded ?? prismaCounts.included} incl
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="text-signal-error">
+                  {(prisma2020Counts?.recordsExcludedTitleAbstract ?? prismaCounts.excluded) +
+                    (prisma2020Counts?.reportsExcludedFullText ?? 0)}{' '}
+                  excl
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+
+        {subMode === 'matrix' && (
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <Button
+              variant="default"
+              size="xs"
+              onClick={() => {
+                setShowAddColumn((v) => !v);
+                setErrorMessage(null);
+              }}
+              aria-expanded={showAddColumn}
+              data-testid="matrix-add-column-toggle"
+              className="gap-1 whitespace-nowrap"
+            >
+              <Plus className="size-3.5" aria-hidden="true" />
+              Add Column
+            </Button>
+
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => void handleExtractAll()}
+              disabled={extractingAll}
+              data-testid="matrix-ai-extract-btn"
+              className="gap-1 whitespace-nowrap"
+            >
+              {extractingAll ? (
+                <Spinner size="xs" />
+              ) : (
+                <RefreshCw className="size-3" aria-hidden="true" />
+              )}
+              <span>{extractingAll ? 'Extracting…' : 'AI Extract'}</span>
+            </Button>
+
+            {onInsertTableIntoManuscript && (
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={handleInsertTable}
+                data-testid="matrix-insert-manuscript-btn"
+                className="gap-1 whitespace-nowrap"
+              >
+                {insertedToast ? (
+                  <>
+                    <Check className="size-3.5 text-signal-done" aria-hidden="true" />
+                    <span className="text-signal-done">Inserted</span>
+                  </>
+                ) : (
+                  <>
+                    <FilePlus2 className="size-3" aria-hidden="true" />
+                    <span className="hidden md:inline">Insert into Manuscript</span>
+                    <span className="md:hidden">Insert</span>
+                  </>
+                )}
+              </Button>
+            )}
+
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => {
+                setErrorMessage(null);
+                void downloadFromUrl(
+                  councilClient.getExportUrl(session.id, 'csv'),
+                  `${session.id}-matrix.csv`,
+                ).catch((err) => {
+                  setErrorMessage(
+                    err instanceof Error ? `CSV export failed: ${err.message}` : 'CSV export failed.',
+                  );
+                });
+              }}
+              data-testid="matrix-export-csv-link"
+              className="gap-1 whitespace-nowrap"
+            >
+              <Download className="size-3" aria-hidden="true" />
+              <span>.csv</span>
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {/* Single compact filter/queue strip when in matrix mode */}
+      {subMode === 'matrix' && (
+        <div className="shrink-0 border-b border-border bg-surface px-3 py-2 space-y-2">
+          <ExtractionQueueBar
+            job={activeJob}
+            failedCellCount={failedCellCount}
+            busyAction={queueBusy}
+            onStartQueue={() => void handleStartQueue()}
+            onPauseQueue={() => void handlePauseQueue()}
+            onResumeQueue={() => void handleResumeQueue()}
+            onCancelQueue={() => void handleCancelQueue()}
+            onRetryAllFailed={() => void handleRetryAllFailed()}
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="relative flex-1 min-w-[180px] max-w-sm">
+              <Search
+                className="size-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <label htmlFor="matrix-search-input" className="sr-only">
+                Filter evidence matrix rows
+              </label>
+              <Input
+                id="matrix-search-input"
+                data-search-input="true"
+                size="sm"
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter by source, author, DOI, or finding…"
+                className="pl-8"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Filter className="size-3.5 text-muted-foreground mr-0.5" aria-hidden="true" />
+              <OptionSelect<'all' | ExtractionMatrixCell['confidence']>
+                ariaLabel="Filter by confidence"
+                value={confidenceFilter}
+                onChange={setConfidenceFilter}
+                size="sm"
+                minMenuWidth="w-44"
+                options={[
+                  { value: 'all', label: 'Confidence: All' },
+                  { value: 'high', label: 'High' },
+                  { value: 'medium', label: 'Medium' },
+                  { value: 'low', label: 'Low' },
+                  { value: 'not_reported', label: 'Not reported' },
+                ]}
               />
 
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="relative flex-1 min-w-[200px] max-w-sm">
-                  <Search
-                    className="w-3.5 h-3.5 text-ink-faint absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                    aria-hidden="true"
-                  />
-                  <label htmlFor="matrix-search-input" className="sr-only">
-                    Filter evidence matrix rows
-                  </label>
-                  <input
-                    id="matrix-search-input"
-                    data-search-input="true"
-                    type="search"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Filter by source, author, DOI, or finding…"
-                    className="w-full pl-8 pr-3 py-1.5 text-[12.5px] text-ink placeholder:text-ink-faint bg-desk border border-hairline rounded-lg focus:outline-none focus:bg-paper focus:border-accent transition-colors"
-                  />
-                </div>
+              <OptionSelect
+                ariaLabel="Filter by epistemic tier"
+                value={tierFilter === 'all' ? 'all' : String(tierFilter)}
+                onChange={(val) =>
+                  setTierFilter(val === 'all' ? 'all' : (Number(val) as EpistemicTier))
+                }
+                size="sm"
+                minMenuWidth="w-48"
+                options={[
+                  { value: 'all', label: 'Tier: All' },
+                  { value: '1', label: 'T1 Peer-Reviewed' },
+                  { value: '2', label: 'T2 Preprint' },
+                  { value: '3', label: 'T3 Trade/Press' },
+                  { value: '4', label: 'T4 Social/Unverified' },
+                ]}
+              />
 
-                <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
-                  <Filter className="w-3.5 h-3.5 text-ink-faint mr-0.5" aria-hidden="true" />
-                  <CustomSelect<'all' | ExtractionMatrixCell['confidence']>
-                    ariaLabel="Filter by confidence"
-                    value={confidenceFilter}
-                    onChange={setConfidenceFilter}
-                    size="sm"
-                    minMenuWidth="w-44"
-                    options={[
-                      { value: 'all', label: 'Confidence: All' },
-                      { value: 'high', label: 'High' },
-                      { value: 'medium', label: 'Medium' },
-                      { value: 'low', label: 'Low' },
-                      { value: 'not_reported', label: 'Not reported' },
-                    ]}
-                  />
-
-                  <CustomSelect
-                    ariaLabel="Filter by epistemic tier"
-                    value={tierFilter === 'all' ? 'all' : String(tierFilter)}
-                    onChange={(val) =>
-                      setTierFilter(val === 'all' ? 'all' : (Number(val) as EpistemicTier))
-                    }
-                    size="sm"
-                    minMenuWidth="w-48"
-                    options={[
-                      { value: 'all', label: 'Tier: All' },
-                      { value: '1', label: 'T1 Peer-Reviewed' },
-                      { value: '2', label: 'T2 Preprint' },
-                      { value: '3', label: 'T3 Trade/Press' },
-                      { value: '4', label: 'T4 Social/Unverified' },
-                    ]}
-                  />
-
-                  <button
-                    type="button"
-                    aria-pressed={flaggedOnly}
-                    onClick={() => setFlaggedOnly((v) => !v)}
-                    className={`px-2.5 py-1 rounded-lg border text-[11.5px] font-medium transition-colors ${
-                      flaggedOnly
-                        ? 'bg-warn-tint border-warn-border text-signal-warn'
-                        : 'bg-desk border-hairline text-ink-secondary hover:text-ink'
-                    }`}
-                  >
-                    Flagged / Conflicts
-                  </button>
-                </div>
-              </div>
-
-              <AnimatePresence initial={false}>
-                {showAddColumn && (
-                  <motion.form
-                    initial={{ opacity: 0, height: 0 }}
-                    animate={{ opacity: 1, height: 'auto' }}
-                    exit={{ opacity: 0, height: 0 }}
-                    transition={{ duration: 0.18, ease: COUNCIL_MOTION.easeEditorial }}
-                    onSubmit={handleAddColumn}
-                    noValidate
-                    data-testid="matrix-add-column-form"
-                    className="overflow-hidden"
-                  >
-                    <div className="pt-3 border-t border-hairline flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5">
-                      <div className="flex-1 min-w-0 space-y-1">
-                        <label
-                          htmlFor="matrix-new-column-label"
-                          className="block text-[11.5px] font-medium text-ink-secondary"
-                        >
-                          New Column Name
-                        </label>
-                        <input
-                          id="matrix-new-column-label"
-                          type="text"
-                          value={columnLabel}
-                          onChange={(e) => {
-                            setColumnLabel(e.target.value);
-                            if (errorMessage) setErrorMessage(null);
-                          }}
-                          placeholder="e.g., Sample Size, Effect Size, 2030 Target Metric"
-                          disabled={addingColumn}
-                          className="w-full px-3 py-1.5 text-[12.5px] text-ink placeholder:text-ink-faint bg-desk focus:bg-paper border border-hairline-strong rounded-lg focus:outline-none focus:border-accent transition-colors"
-                        />
-                      </div>
-
-                      <div className="flex-1 min-w-0 space-y-1">
-                        <label
-                          htmlFor="matrix-new-column-desc"
-                          className="block text-[11.5px] font-medium text-ink-secondary"
-                        >
-                          Extraction Prompt{' '}
-                          <span className="text-ink-faint font-normal">(optional)</span>
-                        </label>
-                        <input
-                          id="matrix-new-column-desc"
-                          type="text"
-                          value={columnDescription}
-                          onChange={(e) => setColumnDescription(e.target.value)}
-                          placeholder="Specific numbers, dates, or criteria to extract from full text"
-                          disabled={addingColumn}
-                          className="w-full px-3 py-1.5 text-[12.5px] text-ink placeholder:text-ink-faint bg-desk focus:bg-paper border border-hairline-strong rounded-lg focus:outline-none focus:border-accent transition-colors"
-                        />
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="submit"
-                          disabled={addingColumn}
-                          data-testid="matrix-submit-column-btn"
-                          className="btn-ink inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[12px] font-medium rounded-lg disabled:opacity-50 whitespace-nowrap"
-                        >
-                          {addingColumn && (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                          )}
-                          <span>{addingColumn ? 'Extracting…' : 'Extract Column'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowAddColumn(false);
-                            setErrorMessage(null);
-                          }}
-                          aria-label="Cancel adding column"
-                          className="p-1.5 text-ink-muted hover:text-ink rounded-lg hover:bg-recessed transition-colors"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-                  </motion.form>
-                )}
-              </AnimatePresence>
-            </>
-          )}
-
-          {errorMessage && (
-            <div
-              role="alert"
-              data-testid="matrix-error-alert"
-              className="text-[12px] text-signal-error bg-error-tint border border-error-border rounded-lg px-3 py-2"
-            >
-              {errorMessage}
+              <Button
+                variant={flaggedOnly ? 'secondary' : 'outline'}
+                size="xs"
+                aria-pressed={flaggedOnly}
+                onClick={() => setFlaggedOnly((v) => !v)}
+                className={flaggedOnly ? 'border-warn-border bg-warn-tint text-signal-warn' : ''}
+              >
+                Flagged / Conflicts
+              </Button>
             </div>
-          )}
+          </div>
+
+          <AnimatePresence initial={false}>
+            {showAddColumn && (
+              <motion.form
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.18, ease: COUNCIL_MOTION.easeEditorial }}
+                onSubmit={handleAddColumn}
+                noValidate
+                data-testid="matrix-add-column-form"
+                className="overflow-hidden"
+              >
+                <div className="pt-2.5 border-t border-border flex flex-col sm:flex-row items-stretch sm:items-end gap-2">
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <label
+                      htmlFor="matrix-new-column-label"
+                      className="block text-2xs font-medium text-muted-foreground"
+                    >
+                      New Column Name
+                    </label>
+                    <Input
+                      id="matrix-new-column-label"
+                      size="sm"
+                      type="text"
+                      value={columnLabel}
+                      onChange={(e) => {
+                        setColumnLabel(e.target.value);
+                        if (errorMessage) setErrorMessage(null);
+                      }}
+                      placeholder="e.g., Sample Size, Effect Size, 2030 Target Metric"
+                      disabled={addingColumn}
+                    />
+                  </div>
+
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <label
+                      htmlFor="matrix-new-column-desc"
+                      className="block text-2xs font-medium text-muted-foreground"
+                    >
+                      Extraction Prompt <span className="font-normal">(optional)</span>
+                    </label>
+                    <Input
+                      id="matrix-new-column-desc"
+                      size="sm"
+                      type="text"
+                      value={columnDescription}
+                      onChange={(e) => setColumnDescription(e.target.value)}
+                      placeholder="Specific numbers, dates, or criteria to extract from full text"
+                      disabled={addingColumn}
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Button
+                      type="submit"
+                      variant="default"
+                      size="sm"
+                      disabled={addingColumn}
+                      data-testid="matrix-submit-column-btn"
+                      className="gap-1.5 whitespace-nowrap"
+                    >
+                      {addingColumn && <Spinner size="xs" />}
+                      <span>{addingColumn ? 'Extracting…' : 'Extract Column'}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() => {
+                        setShowAddColumn(false);
+                        setErrorMessage(null);
+                      }}
+                      aria-label="Cancel adding column"
+                    >
+                      <X className="size-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              </motion.form>
+            )}
+          </AnimatePresence>
         </div>
+      )}
+
+      {errorMessage && (
+        <div
+          role="alert"
+          data-testid="matrix-error-alert"
+          className="shrink-0 mx-3 mt-2 text-xs text-signal-error bg-error-tint border border-error-border rounded-lg px-3 py-2 flex items-center justify-between gap-2"
+        >
+          <span>{errorMessage}</span>
+          <Button
+            variant="ghost"
+            size="icon-tiny"
+            onClick={() => setErrorMessage(null)}
+            aria-label="Dismiss error"
+          >
+            <X className="size-3" />
+          </Button>
+        </div>
+      )}
+
+      <div className="flex-1 min-h-0 flex flex-col overflow-y-auto">
 
         {subMode === 'matrix' ? (
           <VirtualizedMatrixGrid

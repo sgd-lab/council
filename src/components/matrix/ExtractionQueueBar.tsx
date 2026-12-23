@@ -86,7 +86,7 @@ export const ExtractionQueueBar = memo(function ExtractionQueueBar({
             <span
               className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border font-mono text-[10.5px] font-medium ${statusMeta.className}`}
             >
-              {isRunning && <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />}
+              {isRunning && <Loader2 className="w-3 h-3 council-spinner-step" aria-hidden="true" />}
               {job?.status === 'completed' && (
                 <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
               )}
@@ -125,10 +125,10 @@ export const ExtractionQueueBar = memo(function ExtractionQueueBar({
               disabled={busyAction !== null}
               onClick={onPauseQueue}
               data-testid="queue-pause-btn"
-              className="btn-subtle inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded-lg disabled:opacity-50"
+              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded-lg disabled:opacity-50"
             >
               {busyAction === 'pause' ? (
-                <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                <Loader2 className="w-3 h-3 council-spinner-step" aria-hidden="true" />
               ) : (
                 <Pause className="w-3 h-3" aria-hidden="true" />
               )}
@@ -142,10 +142,10 @@ export const ExtractionQueueBar = memo(function ExtractionQueueBar({
               disabled={busyAction !== null}
               onClick={onResumeQueue}
               data-testid="queue-resume-btn"
-              className="btn-ink inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded-lg disabled:opacity-50"
+              className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded-lg disabled:opacity-50"
             >
               {busyAction === 'resume' ? (
-                <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                <Loader2 className="w-3 h-3 council-spinner-step" aria-hidden="true" />
               ) : (
                 <Play className="w-3 h-3" aria-hidden="true" />
               )}
@@ -159,7 +159,7 @@ export const ExtractionQueueBar = memo(function ExtractionQueueBar({
               disabled={busyAction !== null}
               onClick={onCancelQueue}
               data-testid="queue-cancel-btn"
-              className="btn-subtle inline-flex items-center gap-1 px-2 py-1 text-[11.5px] font-medium rounded-lg text-ink-muted hover:text-signal-error disabled:opacity-50"
+              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 text-[11.5px] font-medium rounded-lg text-ink-muted hover:text-signal-error disabled:opacity-50"
             >
               <Square className="w-3 h-3" aria-hidden="true" />
               Cancel
@@ -175,7 +175,7 @@ export const ExtractionQueueBar = memo(function ExtractionQueueBar({
               className="inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded-lg border bg-error-tint border-error-border text-signal-error hover:opacity-90 disabled:opacity-50"
             >
               {busyAction === 'retry' ? (
-                <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                <Loader2 className="w-3 h-3 council-spinner-step" aria-hidden="true" />
               ) : (
                 <RotateCcw className="w-3 h-3" aria-hidden="true" />
               )}
@@ -189,10 +189,10 @@ export const ExtractionQueueBar = memo(function ExtractionQueueBar({
               disabled={busyAction !== null}
               onClick={onStartQueue}
               data-testid="queue-start-btn"
-              className="btn-subtle inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded-lg disabled:opacity-50"
+              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded-lg disabled:opacity-50"
             >
               {busyAction === 'start' ? (
-                <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                <Loader2 className="w-3 h-3 council-spinner-step" aria-hidden="true" />
               ) : (
                 <Play className="w-3 h-3" aria-hidden="true" />
               )}

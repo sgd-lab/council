@@ -1,10 +1,11 @@
 /**
  * ChatRightPanel: switchable, resizable right workspace container hosting Council's
- * preserved research panels untouched in behavior:
+ * research surfaces with flush bg-surface geometry and wired domain callbacks:
  *  - Report Studio (`ReportStudioView`)
  *  - Evidence Matrix / PRISMA 2020 / RoB (`ExtractionMatrixPanel`)
  *  - PDF Passage Viewer (`PdfPassageViewer`)
  *  - STORM Roundtable Panel (`StormRoundtablePanel`)
+ *  - Run Timeline (`RunTimelineView`)
  *  - Subagents list (`SubagentsPanel`) & SideThreadPane (`SideThreadPane`)
  */
 
@@ -14,6 +15,7 @@ import type { LibraryDocument } from '../../council/client';
 import type { CouncilSession, ModelCatalogEntry } from '../../council/types';
 import { workspaceAreaProps } from '../../lib/workspaceFocus';
 import type { RightPanelTabId } from '../../stores/uiLayoutStore';
+import type { LibraryPassageFocus } from '../KnowledgeVaultView';
 import { RightPanelTabs } from '../layout/RightPanelTabs';
 import type { PdfHighlight } from '../PdfPassageViewer';
 import { WorkspaceViewFallback } from '../app/WorkspaceViewFallback';
@@ -28,6 +30,9 @@ const StormRoundtablePanel = lazy(() =>
 const ExtractionMatrixPanel = lazy(() =>
   import('../ExtractionMatrixPanel').then((m) => ({ default: m.ExtractionMatrixPanel })),
 );
+const RunTimelineView = lazy(() =>
+  import('../runs/RunTimelineView').then((m) => ({ default: m.RunTimelineView })),
+);
 
 export interface ChatRightPanelProps {
   activeTab: RightPanelTabId;
@@ -36,6 +41,9 @@ export interface ChatRightPanelProps {
   models: ModelCatalogEntry[];
   onSessionUpdated?: (session: CouncilSession) => void;
   onInspectEvidence?: (evidenceId: string) => void;
+  onApplyManuscriptPatch?: (originalText: string, proposedText: string) => void;
+  onInsertTableIntoManuscript?: (markdownTable: string) => void;
+  onOpenLibraryPassage?: (focus: LibraryPassageFocus) => void;
   onOpenOverview?: () => void;
   onOpenLibrary?: () => void;
   activePdfDoc?: LibraryDocument | null;
@@ -61,6 +69,9 @@ export const ChatRightPanel = memo(function ChatRightPanel({
   models,
   onSessionUpdated,
   onInspectEvidence,
+  onApplyManuscriptPatch,
+  onInsertTableIntoManuscript,
+  onOpenLibraryPassage,
   onOpenOverview,
   onOpenLibrary,
   activePdfDoc = null,
@@ -77,18 +88,16 @@ export const ChatRightPanel = memo(function ChatRightPanel({
   onCloseSideThreadTab,
   children,
 }: ChatRightPanelProps) {
-  const effectivePdfDoc = activePdfDoc ?? libraryDocuments[0] ?? null;
-
   return (
     <div
       data-slot="right-panel"
       {...workspaceAreaProps('panel', 4, 'Research studio panel')}
-      className="flex-1 min-h-0 flex flex-col overflow-hidden bg-desk focus:outline-none"
+      className="flex-1 min-h-0 flex flex-col overflow-hidden bg-surface focus:outline-none"
     >
       <RightPanelTabs
         activeTab={activeTab}
         onSelectTab={onSelectTab}
-        hasPdfDoc={Boolean(effectivePdfDoc)}
+        hasPdfDoc={Boolean(activePdfDoc)}
         sideThreadTab={sideThreadTab}
         onCloseSideThreadTab={onCloseSideThreadTab}
         isMaximized={isMaximized}
@@ -99,52 +108,56 @@ export const ChatRightPanel = memo(function ChatRightPanel({
       <div
         data-right-panel-surface-content=""
         data-active-surface={activeTab}
-        className="flex-1 min-h-0 flex flex-col overflow-hidden"
+        className="flex-1 min-h-0 flex flex-col overflow-hidden bg-surface"
       >
         {activeTab === 'pdf' ? (
-          effectivePdfDoc ? (
+          activePdfDoc ? (
             <Suspense fallback={<WorkspaceViewFallback label="PDF Passage Viewer" />}>
-              <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-paper">
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-surface">
                 <PdfPassageViewer
-                  docId={effectivePdfDoc.id}
+                  docId={activePdfDoc.id}
                   page={activePdfPage}
                   highlight={activePdfHighlight}
                   textFallback={activePdfTextFallback ?? undefined}
-                  title={effectivePdfDoc.title || effectivePdfDoc.filename}
-                  docKind={effectivePdfDoc.kind}
-                  filename={effectivePdfDoc.filename}
-                  wordCount={effectivePdfDoc.wordCount}
+                  title={activePdfDoc.title || activePdfDoc.filename}
+                  docKind={activePdfDoc.kind}
+                  filename={activePdfDoc.filename}
+                  wordCount={activePdfDoc.wordCount}
                   onClose={onClosePdf ?? (() => onSelectTab('report'))}
                 />
               </div>
             </Suspense>
           ) : (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
-              <div className="paper-sheet rounded-2xl max-w-md w-full px-8 py-10 space-y-3">
-                <FileSearch className="size-8 text-accent mx-auto" aria-hidden="true" />
-                <h3 className="font-editorial text-[18px] font-medium text-ink">
-                  PDF Passage Viewer
-                </h3>
-                <p className="text-[13px] text-ink-muted leading-relaxed">
-                  Import a PDF or select a document from your Library to inspect bounding-box citations and annotations here.
-                </p>
-                {onOpenLibrary && (
-                  <Button variant="outline" size="sm" onClick={onOpenLibrary}>
-                    Browse Library
-                  </Button>
-                )}
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-surface">
+              <div className="max-w-md w-full space-y-4">
+                <FileSearch className="size-7 text-muted-foreground mx-auto" aria-hidden="true" />
+                <div className="space-y-1.5">
+                  <h3 className="font-editorial text-lg font-medium text-foreground">
+                    Select a document to inspect
+                  </h3>
+                  <p className="text-xs text-muted-foreground leading-relaxed">
+                    Choose a PDF or source from your Library to inspect bounding-box citations and margin annotations.
+                  </p>
+                </div>
                 {libraryDocuments.length > 0 && onSelectPdfDoc && (
-                  <div className="pt-2 space-y-1 text-left">
-                    {libraryDocuments.slice(0, 4).map((doc) => (
+                  <div className="rounded-lg border border-border divide-y divide-border text-left overflow-hidden">
+                    {libraryDocuments.slice(0, 6).map((doc) => (
                       <button
                         key={doc.id}
                         type="button"
                         onClick={() => onSelectPdfDoc(doc)}
-                        className="w-full px-2.5 py-1.5 rounded-lg text-[12px] text-ink-secondary hover:bg-desk hover:text-ink truncate text-left"
+                        className="w-full px-3 py-2 text-xs text-foreground hover:bg-recessed truncate text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
                       >
                         {doc.title || doc.filename}
                       </button>
                     ))}
+                  </div>
+                )}
+                {onOpenLibrary && (
+                  <div className="pt-1">
+                    <Button variant="outline" size="sm" onClick={onOpenLibrary}>
+                      Browse Library
+                    </Button>
                   </div>
                 )}
               </div>
@@ -152,28 +165,37 @@ export const ChatRightPanel = memo(function ChatRightPanel({
           )
         ) : activeTab === 'storm' && session ? (
           <Suspense fallback={<WorkspaceViewFallback label="STORM Roundtable" />}>
-            <div className="flex-1 min-h-0 overflow-y-auto bg-paper p-5">
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-surface">
               <StormRoundtablePanel
                 session={session}
                 models={models}
                 onInspectEvidence={(id) => {
                   onInspectEvidence?.(id);
                 }}
+                onApplyManuscriptPatch={onApplyManuscriptPatch}
                 onSessionUpdated={onSessionUpdated}
               />
             </div>
           </Suspense>
         ) : activeTab === 'matrix' && session ? (
           <Suspense fallback={<WorkspaceViewFallback label="Evidence Matrix" />}>
-            <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-paper">
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-surface">
               <ExtractionMatrixPanel
                 session={session}
                 onInspectEvidence={(id) => {
                   onInspectEvidence?.(id);
                 }}
                 onOpenOverview={onOpenOverview}
+                onOpenLibraryPassage={onOpenLibraryPassage}
+                onInsertTableIntoManuscript={onInsertTableIntoManuscript}
                 onSessionUpdated={onSessionUpdated}
               />
+            </div>
+          </Suspense>
+        ) : activeTab === 'runs' && session ? (
+          <Suspense fallback={<WorkspaceViewFallback label="Run Timeline" />}>
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-surface">
+              <RunTimelineView councilId={session.id} />
             </div>
           </Suspense>
         ) : (

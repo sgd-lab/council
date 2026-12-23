@@ -12,6 +12,7 @@ import {
   type ShortcutMatchContext,
 } from '../../lib/keybindings';
 import { moveWorkspaceFocus } from '../../lib/workspaceFocus';
+import { useUiLayoutStore } from '../../stores/uiLayoutStore';
 import type { ReportSurfaceMode } from '../ReportStudioView';
 import type { SettingsSectionId, WorkspaceTab } from '../WorkspaceTabBar';
 import type { StudioMode } from './workspaceNavigation';
@@ -124,7 +125,7 @@ export function useWorkspaceKeyboardShortcuts({
           return;
         }
         if (commandOpen) {
-          setCommandOpen(false);
+          // CommandPalette handles Escape internally (popping viewStack before closing)
           return;
         }
         if (importModalOpen) {
@@ -167,13 +168,23 @@ export function useWorkspaceKeyboardShortcuts({
       const shortcut = resolveViewShortcut(e.key);
       if (shortcut) {
         e.preventDefault();
+        const layout = useUiLayoutStore.getState();
         if (shortcut.view === 'report') {
-          if (shortcut.reportMode === 'matrix') navigateToMode('evidence');
-          else navigateToMode('studio', { reportMode: shortcut.reportMode });
+          if (shortcut.reportMode === 'matrix') {
+            navigateToMode('evidence');
+          } else {
+            navigateToMode('studio', { reportMode: shortcut.reportMode });
+          }
+        } else if (shortcut.view === 'pdf') {
+          navigateToMode('studio', { reportMode: 'document' });
+          layout.setRightPanelTab('pdf');
+        } else if (shortcut.view === 'storm') {
+          navigateToMode('studio', { reportMode: 'document' });
+          layout.setRightPanelTab('storm');
+        } else if (shortcut.view === 'subagents') {
+          navigateToMode('subagents');
         } else if (shortcut.view === 'vault') {
           navigateToMode('library');
-        } else if (shortcut.view === 'overview' || shortcut.view === 'board') {
-          navigateToMode('subagents');
         } else if (shortcut.view === 'sources') {
           handleOpenSettingsSection('providers');
         }

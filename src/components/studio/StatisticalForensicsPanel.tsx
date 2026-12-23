@@ -11,7 +11,7 @@ import {
   RefreshCw,
   Sigma,
 } from 'lucide-react';
-import { CustomSelect } from '../CustomSelect';
+import { OptionSelect } from '../ui';
 
 export type ForensicsFindingKind =
   | 'grim_inconsistency'
@@ -254,10 +254,10 @@ export const StatisticalForensicsPanel = memo(function StatisticalForensicsPanel
             disabled={running}
             onClick={() => void handleRunForensics()}
             data-testid="run-forensics-btn"
-            className="btn-ink inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-lg disabled:opacity-50"
+            className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-lg disabled:opacity-50"
           >
             {running ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              <Loader2 className="w-3.5 h-3.5 council-spinner-step" aria-hidden="true" />
             ) : (
               <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
             )}
@@ -397,7 +397,7 @@ export const StatisticalForensicsPanel = memo(function StatisticalForensicsPanel
               })}
             </div>
 
-            <CustomSelect<'all' | ForensicsSeverity>
+            <OptionSelect<'all' | ForensicsSeverity>
               ariaLabel="Filter findings by severity"
               value={severityFilter}
               onChange={setSeverityFilter}
@@ -475,7 +475,7 @@ export const StatisticalForensicsPanel = memo(function StatisticalForensicsPanel
                           <button
                             type="button"
                             onClick={() => onInspectEvidence(finding.location.evidenceId!)}
-                            className="btn-subtle px-2 py-1 rounded-md text-[11px] font-medium"
+                            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-2 py-1 rounded-md text-[11px] font-medium"
                           >
                             Inspect Source
                           </button>

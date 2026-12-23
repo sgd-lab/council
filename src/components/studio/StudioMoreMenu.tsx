@@ -156,7 +156,7 @@ export function StudioMoreMenu({
               >
                 <span className="inline-flex items-center gap-2">
                   {busyAudit ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-signal-done" aria-hidden="true" />
+                    <Loader2 className="w-3.5 h-3.5 council-spinner-step text-signal-done" aria-hidden="true" />
                   ) : (
                     <ShieldCheck className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
                   )}

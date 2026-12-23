@@ -16,7 +16,7 @@ import type {
   SystemDiagnosticsResponse,
 } from '../../council/types';
 import { councilClient } from '../../council/client';
-import { CustomSelect } from '../CustomSelect';
+import { OptionSelect } from '../ui';
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -142,7 +142,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
         <button
           type="button"
           onClick={() => void loadDiagnostics()}
-          className="btn-subtle h-8 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5"
+          className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5"
         >
           <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Retry</span>
@@ -162,7 +162,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
         <button
           type="button"
           onClick={() => void loadDiagnostics()}
-          className="btn-subtle h-8 px-3 rounded-lg text-[12px]"
+          className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg text-[12px]"
         >
           Load Diagnostics
         </button>
@@ -210,7 +210,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
           <button
             type="button"
             onClick={() => void handleCopyJson()}
-            className="btn-subtle h-8 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5"
+            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5"
           >
             {copied ? (
               <Check className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
@@ -223,9 +223,9 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
             type="button"
             onClick={() => void loadDiagnostics()}
             disabled={loading}
-            className="btn-subtle h-8 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'council-spinner-step' : ''}`} aria-hidden="true" />
             <span>Refresh</span>
           </button>
         </div>
@@ -392,7 +392,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
                 className="h-8 pl-8 pr-2.5 w-48 rounded-lg border border-hairline bg-desk text-[12px] text-ink focus:outline-none focus:border-accent"
               />
             </div>
-            <CustomSelect<StructuredLogLevel | 'all'>
+            <OptionSelect<StructuredLogLevel | 'all'>
               ariaLabel="Filter log level"
               value={logLevel}
               onChange={setLogLevel}

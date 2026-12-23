@@ -4,7 +4,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { Check, Pencil, Pin, Plus, Trash2, X } from 'lucide-react';
 import type { PinnedMemoryItem, PinnedMemoryKind } from '../../council/longChatTypes';
 import { COUNCIL_MOTION } from '../../design/motion';
-import { CustomSelect } from '../CustomSelect';
+import { OptionSelect } from '../ui';
 import { formatTokenCount, LAYER2_PINNED_BUDGET_CAP_TOKENS } from './longChatHelpers';
 
 const MEMORY_KIND_META: Record<PinnedMemoryKind, { label: string; short: string }> = {
@@ -206,7 +206,7 @@ export const PinnedMemoryDrawer = memo(function PinnedMemoryDrawer({
                   setError(null);
                 }}
                 data-testid="pinned-memory-add-toggle"
-                className="btn-ink inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium"
+                className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium"
               >
                 <Plus className="w-3 h-3" aria-hidden="true" />
                 <span>Add Memory</span>
@@ -238,7 +238,7 @@ export const PinnedMemoryDrawer = memo(function PinnedMemoryDrawer({
                         <label htmlFor="pin-kind-select" className="sr-only">
                           Memory kind
                         </label>
-                        <CustomSelect<PinnedMemoryKind>
+                        <OptionSelect<PinnedMemoryKind>
                           id="pin-kind-select"
                           ariaLabel="Memory kind"
                           value={newKind}
@@ -278,7 +278,7 @@ export const PinnedMemoryDrawer = memo(function PinnedMemoryDrawer({
                           type="submit"
                           disabled={busyId === '__add__'}
                           data-testid="pinned-memory-save-btn"
-                          className="btn-ink px-3 py-1 rounded-lg text-[11.5px] font-medium disabled:opacity-50"
+                          className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-3 py-1 rounded-lg text-[11.5px] font-medium disabled:opacity-50"
                         >
                           {busyId === '__add__' ? 'Saving…' : 'Pin Item'}
                         </button>
@@ -345,7 +345,7 @@ export const PinnedMemoryDrawer = memo(function PinnedMemoryDrawer({
                                     type="button"
                                     disabled={isBusy}
                                     onClick={() => void handleSaveEdit(item.id)}
-                                    className="btn-ink inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium"
+                                    className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium"
                                   >
                                     <Check className="w-3 h-3" aria-hidden="true" />
                                     Save
@@ -559,7 +559,7 @@ export const QuickPinModal = memo(function QuickPinModal({
             </div>
           )}
           <div className="flex items-center gap-2">
-            <CustomSelect<PinnedMemoryKind>
+            <OptionSelect<PinnedMemoryKind>
               ariaLabel="Memory category"
               value={kind}
               onChange={setKind}
@@ -597,7 +597,7 @@ export const QuickPinModal = memo(function QuickPinModal({
               type="submit"
               whileTap={COUNCIL_MOTION.tactileTap}
               disabled={saving}
-              className="btn-ink px-3.5 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
+              className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-3.5 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
             >
               {saving ? 'Pinning…' : 'Pin Verbatim'}
             </motion.button>

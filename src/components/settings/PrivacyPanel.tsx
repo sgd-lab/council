@@ -13,7 +13,7 @@ import {
   ShieldOff,
   Trash2,
 } from 'lucide-react';
-import { CustomSelect } from '../CustomSelect';
+import { OptionSelect } from '../ui';
 import type {
   AirGapStatus,
   CouncilSession,
@@ -494,7 +494,7 @@ export const PrivacyPanel = memo(function PrivacyPanel({
         <button
           type="button"
           onClick={() => void loadAll()}
-          className="btn-subtle h-8 px-3 rounded-lg text-[12px] inline-flex items-center gap-1.5"
+          className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg text-[12px] inline-flex items-center gap-1.5"
         >
           <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Retry</span>
@@ -630,7 +630,7 @@ export const PrivacyPanel = memo(function PrivacyPanel({
               type="submit"
               disabled={endpointSaving || !endpointDraft.trim()}
               data-testid="add-endpoint-btn"
-              className="btn-ink h-9 px-3.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+              className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-9 px-3.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Allow Origin</span>
@@ -677,7 +677,7 @@ export const PrivacyPanel = memo(function PrivacyPanel({
             <button
               type="button"
               onClick={() => void loadAll()}
-              className="btn-subtle h-7 px-2.5 rounded-lg text-[11px] inline-flex items-center gap-1"
+              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-7 px-2.5 rounded-lg text-[11px] inline-flex items-center gap-1"
             >
               <RefreshCw className="w-3 h-3" aria-hidden="true" />
               <span>Refresh</span>
@@ -787,7 +787,7 @@ export const PrivacyPanel = memo(function PrivacyPanel({
             <button
               type="submit"
               disabled={piiSaving || !patternLabelDraft.trim() || !patternRegexDraft.trim()}
-              className="btn-subtle h-9 px-3 rounded-lg text-[12px] font-medium disabled:opacity-50"
+              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-9 px-3 rounded-lg text-[12px] font-medium disabled:opacity-50"
             >
               Add Pattern
             </button>
@@ -839,7 +839,7 @@ export const PrivacyPanel = memo(function PrivacyPanel({
               disabled={dryRunBusy || !dryRunText.trim()}
               data-testid="pii-dryrun-btn"
               onClick={() => void handleDryRunScan()}
-              className="btn-ink h-8 px-3.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+              className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
             >
               <ScanSearch className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{dryRunBusy ? 'Scanning…' : 'Preview Scan'}</span>
@@ -886,7 +886,7 @@ export const PrivacyPanel = memo(function PrivacyPanel({
                 type="button"
                 disabled={clearingAudit}
                 onClick={() => void handleClearAudit()}
-                className="btn-subtle h-7 px-2.5 rounded-lg text-[11px] inline-flex items-center gap-1 disabled:opacity-50"
+                className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-7 px-2.5 rounded-lg text-[11px] inline-flex items-center gap-1 disabled:opacity-50"
               >
                 <Trash2 className="w-3 h-3" aria-hidden="true" />
                 <span>Clear Log</span>
@@ -958,7 +958,7 @@ export const PrivacyPanel = memo(function PrivacyPanel({
               type="button"
               disabled={inventoryLoading}
               onClick={() => void refreshInventory()}
-              className="btn-subtle h-8 px-2.5 rounded-lg text-[12px] inline-flex items-center gap-1"
+              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-2.5 rounded-lg text-[12px] inline-flex items-center gap-1"
             >
               <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Refresh</span>
@@ -968,7 +968,7 @@ export const PrivacyPanel = memo(function PrivacyPanel({
               disabled={!inventory}
               data-testid="export-inventory-json"
               onClick={handleExportJson}
-              className="btn-subtle h-8 px-3 rounded-lg text-[12px] inline-flex items-center gap-1.5"
+              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg text-[12px] inline-flex items-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Export JSON</span>
@@ -978,7 +978,7 @@ export const PrivacyPanel = memo(function PrivacyPanel({
               disabled={!inventory}
               data-testid="export-inventory-csv"
               onClick={() => void handleExportCsv()}
-              className="btn-ink h-8 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5"
+              className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Export CSV</span>
@@ -1140,7 +1140,7 @@ export const PrivacyPanel = memo(function PrivacyPanel({
             <div className="flex flex-wrap items-end gap-3">
               <label className="flex-1 min-w-[220px] space-y-1.5">
                 <span className={LABEL_CLS}>Target Project</span>
-                <CustomSelect
+                <OptionSelect
                   testId="wipe-target-select"
                   ariaLabel="Target Project"
                   value={wipeTargetId}
@@ -1269,7 +1269,7 @@ export const PrivacyPanel = memo(function PrivacyPanel({
                 type="button"
                 disabled={wiping}
                 onClick={() => setWipeModalOpen(false)}
-                className="btn-subtle h-8.5 px-3.5 rounded-lg text-[12.5px]"
+                className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8.5 px-3.5 rounded-lg text-[12.5px]"
               >
                 Cancel
               </button>

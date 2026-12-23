@@ -1,10 +1,10 @@
 /**
  * Calm, expandable timeline row primitives for Council subagent and parent streams:
- *  - `ParentDelegationBanner`: renders the parent prompt, objective & attached context cleanly
+ *  - `ParentDelegationBanner`: renders the parent prompt, objective & attached context cleanly (collapsed by default)
  *  - `ReasoningTraceEntry`: collapsible live-streaming thinking trace (folded when done)
  *  - `QuestionAnswerHistory`: Q&A history + pending-question marker
  *  - `TimelineWorkEntryRow`: unified row for resource_read, search, file_edit/draft_write
- *    (with `Open diff`), tool_call, and question_answer entries
+ *    (with `Open diff`), tool_call (with formatted inspector + copy), and question_answer entries
  */
 
 import { memo, useEffect, useRef, useState } from 'react';
@@ -14,6 +14,7 @@ import {
   Brain,
   Check,
   ChevronRight,
+  Copy,
   CornerUpRight,
   ExternalLink,
   FileDiff,
@@ -22,7 +23,6 @@ import {
   GitBranch,
   Globe,
   HelpCircle,
-  Loader2,
   Paperclip,
   Send,
   Terminal,
@@ -31,6 +31,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { Button, Input, Spinner } from '../ui';
 import {
   formatDurationMs,
   formatWorkingTimerNow,
@@ -45,24 +46,27 @@ const stopPropagation = (e: { stopPropagation: () => void }) => e.stopPropagatio
 
 export interface ParentDelegationBannerProps {
   delegation: ParentDelegationPayload;
+  defaultExpanded?: boolean;
   className?: string;
 }
 
 /**
  * Displays the structured `parent_delegation` seed cleanly at the top of a subagent thread.
+ * Defaults to collapsed so the thread opens straight to the work.
  */
 export const ParentDelegationBanner = memo(function ParentDelegationBanner({
   delegation,
+  defaultExpanded = false,
   className,
 }: ParentDelegationBannerProps) {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   return (
     <section
       data-slot="parent-delegation"
       data-testid="parent-delegation-banner"
       aria-label="Delegated task from parent"
       className={cn(
-        'rounded-xl border border-hairline bg-desk/75 px-3.5 py-2.5 text-[12.5px] space-y-1.5',
+        'rounded-lg border border-hairline bg-desk/75 px-3 py-2 text-[12.5px] space-y-1.5',
         className,
       )}
     >
@@ -70,7 +74,7 @@ export const ParentDelegationBanner = memo(function ParentDelegationBanner({
         type="button"
         onClick={() => setExpanded((v) => !v)}
         aria-expanded={expanded}
-        className="w-full flex items-center justify-between gap-2 text-left"
+        className="w-full flex items-center justify-between gap-2 text-left rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
       >
         <span className="flex items-center gap-1.5 min-w-0 font-mono text-[10.5px] uppercase tracking-[0.06em] text-ink-muted">
           <CornerUpRight className="size-3.5 text-accent shrink-0" aria-hidden="true" />
@@ -79,7 +83,9 @@ export const ParentDelegationBanner = memo(function ParentDelegationBanner({
           </span>
         </span>
         <span className="flex items-center gap-1.5 shrink-0 font-mono text-[10px] text-ink-faint">
-          {delegation.modelLabel && <span className="truncate max-w-[140px]">{delegation.modelLabel}</span>}
+          {delegation.modelLabel && (
+            <span className="truncate max-w-[140px]">{delegation.modelLabel}</span>
+          )}
           <ChevronRight
             className={cn('size-3 transition-transform duration-150', expanded && 'rotate-90')}
             aria-hidden="true"
@@ -102,7 +108,7 @@ export const ParentDelegationBanner = memo(function ParentDelegationBanner({
                 <span
                   key={`${ctx.label}-${idx}`}
                   title={ctx.detail}
-                  className="inline-flex items-center gap-1 rounded-md border border-hairline bg-paper px-2 py-0.5 text-[11px] text-ink-secondary font-mono"
+                  className="inline-flex items-center gap-1 rounded-md border border-hairline bg-surface px-2 py-0.5 text-[11px] text-ink-secondary font-mono"
                 >
                   <Paperclip className="size-2.5 text-ink-faint shrink-0" aria-hidden="true" />
                   <span className="truncate max-w-[200px]">{ctx.label}</span>
@@ -163,13 +169,16 @@ export const ReasoningTraceEntry = memo(function ReasoningTraceEntry({
         onClick={() => setManualOpen(!open)}
         aria-expanded={open}
         data-testid={`reasoning-toggle-${entry.id}`}
-        className="group flex w-full min-h-6 items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-[12px] text-ink-muted hover:text-ink transition-colors"
+        className="group flex w-full min-h-6 items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-[12px] text-ink-muted hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
       >
         <span className="flex size-4 items-center justify-center shrink-0">
           {isLive ? (
-            <Loader2 className="size-3.5 text-accent animate-spin" aria-hidden="true" />
+            <Spinner size="xs" className="text-accent" />
           ) : (
-            <Brain className="size-3.5 text-ink-faint group-hover:text-accent transition-colors" aria-hidden="true" />
+            <Brain
+              className="size-3.5 text-ink-faint group-hover:text-accent transition-colors"
+              aria-hidden="true"
+            />
           )}
         </span>
         <span className="font-medium truncate">{label}</span>
@@ -220,7 +229,10 @@ export const QuestionAnswerHistory = memo(function QuestionAnswerHistory({
 }: QuestionAnswerHistoryProps) {
   const [replyText, setReplyText] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const answered = Boolean(payload.answer && payload.answer.trim().length > 0) || payload.status === 'answered' || payload.status === 'dismissed';
+  const answered =
+    Boolean(payload.answer && payload.answer.trim().length > 0) ||
+    payload.status === 'answered' ||
+    payload.status === 'dismissed';
   const reqId = payload.requestId ?? payload.questionId;
   const canReply = !answered && Boolean(onRespondToQuestion && reqId);
 
@@ -239,7 +251,10 @@ export const QuestionAnswerHistory = memo(function QuestionAnswerHistory({
     <div
       data-slot="question-answer-history"
       onClick={stopPropagation}
-      className={cn('ml-5 mt-1 border-l border-hairline pl-3 py-1 space-y-1.5 text-[12px]', className)}
+      className={cn(
+        'ml-5 mt-1 border-l border-hairline pl-3 py-1 space-y-1.5 text-[12px]',
+        className,
+      )}
     >
       <div className="space-y-0.5">
         <div className="font-mono text-[10px] uppercase tracking-[0.05em] text-ink-faint">
@@ -263,54 +278,58 @@ export const QuestionAnswerHistory = memo(function QuestionAnswerHistory({
         </div>
       ) : (
         <div className="space-y-2 pt-0.5">
-          <div className="font-mono text-[10.5px] text-signal-warn">
-            Awaiting user response
-          </div>
+          <div className="font-mono text-[10.5px] text-signal-warn">Awaiting user response</div>
           {canReply && (
             <div className="space-y-1.5">
               {payload.options && payload.options.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {payload.options.map((opt) => (
-                    <button
+                    <Button
                       key={opt}
                       type="button"
+                      variant="outline"
+                      size="xs"
                       disabled={submitting}
                       onClick={() => void sendResponse('answered', opt)}
-                      className="rounded-md border border-hairline-strong bg-paper hover:bg-accent-tint hover:text-accent hover:border-accent/40 px-2 py-0.5 text-[11px] text-ink transition-colors disabled:opacity-50"
                     >
                       {opt}
-                    </button>
+                    </Button>
                   ))}
                 </div>
               )}
               <div className="flex flex-wrap items-center gap-1.5">
                 {payload.kind === 'approval' && (
                   <>
-                    <button
+                    <Button
                       type="button"
+                      variant="outline"
+                      size="xs"
                       disabled={submitting}
                       onClick={() => void sendResponse('approved', 'Approved')}
                       data-testid={`qa-approve-${reqId}`}
-                      className="inline-flex items-center gap-1 rounded-md bg-done-tint border border-done-border px-2 py-1 text-[11px] font-medium text-signal-done hover:opacity-90 disabled:opacity-50"
+                      className="bg-done-tint border-done-border text-signal-done hover:opacity-90"
                     >
                       <Check className="size-3" aria-hidden="true" />
                       <span>Approve</span>
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
+                      variant="outline"
+                      size="xs"
                       disabled={submitting}
                       onClick={() => void sendResponse('rejected', 'Rejected')}
                       data-testid={`qa-reject-${reqId}`}
-                      className="inline-flex items-center gap-1 rounded-md bg-error-tint border border-error-border px-2 py-1 text-[11px] font-medium text-signal-error hover:opacity-90 disabled:opacity-50"
+                      className="bg-error-tint border-error-border text-signal-error hover:opacity-90"
                     >
                       <X className="size-3" aria-hidden="true" />
                       <span>Reject</span>
-                    </button>
+                    </Button>
                   </>
                 )}
                 <div className="flex-1 min-w-[160px] flex items-center gap-1">
-                  <input
+                  <Input
                     type="text"
+                    size="sm"
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
                     onKeyDown={(e) => {
@@ -321,17 +340,18 @@ export const QuestionAnswerHistory = memo(function QuestionAnswerHistory({
                     }}
                     placeholder="Type answer…"
                     disabled={submitting}
-                    className="flex-1 min-w-0 h-7 px-2 rounded-md border border-hairline bg-paper text-[11.5px] text-ink placeholder:text-ink-faint focus:outline-none focus:border-accent"
+                    className="flex-1 min-w-0 h-7 text-[11.5px]"
                   />
-                  <button
+                  <Button
                     type="button"
+                    variant="primary"
+                    size="xs"
                     disabled={submitting || !replyText.trim()}
                     onClick={() => void sendResponse('answered', replyText.trim())}
-                    className="btn-ink h-7 px-2 rounded-md inline-flex items-center gap-1 text-[11px] disabled:opacity-40"
                   >
-                    {submitting ? <Loader2 className="size-3 animate-spin" /> : <Send className="size-3" />}
+                    {submitting ? <Spinner size="xs" /> : <Send className="size-3" aria-hidden="true" />}
                     <span>Reply</span>
-                  </button>
+                  </Button>
                 </div>
               </div>
             </div>
@@ -371,15 +391,16 @@ export const QuestionAnswerHistory = memo(function QuestionAnswerHistory({
 function UnifiedDiffPreview({ diff }: { diff: string }) {
   const lines = diff.split('\n');
   return (
-    <pre className="max-h-72 overflow-auto rounded-lg border border-hairline bg-paper p-2.5 font-mono text-[11px] leading-[1.55] select-text">
+    <pre className="max-h-72 overflow-auto rounded-lg border border-hairline bg-surface p-2.5 font-mono text-[11px] leading-[1.55] select-text">
       {lines.map((line, i) => {
-        const cls = line.startsWith('+') && !line.startsWith('+++')
-          ? 'bg-done-tint/70 text-signal-done'
-          : line.startsWith('-') && !line.startsWith('---')
-            ? 'bg-error-tint/70 text-signal-error'
-            : line.startsWith('@@')
-              ? 'text-accent'
-              : 'text-ink-secondary';
+        const cls =
+          line.startsWith('+') && !line.startsWith('+++')
+            ? 'bg-done-tint/70 text-signal-done'
+            : line.startsWith('-') && !line.startsWith('---')
+              ? 'bg-error-tint/70 text-signal-error'
+              : line.startsWith('@@')
+                ? 'text-accent'
+                : 'text-ink-secondary';
         return (
           <div key={i} className={cn('px-1 whitespace-pre-wrap break-all', cls)}>
             {line || ' '}
@@ -390,9 +411,73 @@ function UnifiedDiffPreview({ diff }: { diff: string }) {
   );
 }
 
+function ToolPayloadInspector({
+  toolInput,
+  toolOutput,
+}: {
+  toolInput?: unknown;
+  toolOutput?: unknown;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  const formatted = [
+    toolInput !== undefined
+      ? `input:\n${typeof toolInput === 'string' ? toolInput : JSON.stringify(toolInput, null, 2)}`
+      : '',
+    toolOutput !== undefined
+      ? `output:\n${typeof toolOutput === 'string' ? toolOutput : JSON.stringify(toolOutput, null, 2)}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(formatted);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // Clipboard unavailable in restricted contexts.
+    }
+  };
+
+  return (
+    <div className="ml-5 rounded-lg border border-hairline bg-surface overflow-hidden">
+      <div className="flex items-center justify-between px-2.5 py-1 border-b border-hairline bg-desk/70">
+        <span className="font-mono text-[10px] uppercase tracking-[0.05em] text-ink-muted">
+          Tool payload
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="micro"
+          onClick={() => void handleCopy()}
+          aria-label="Copy tool payload"
+          className="h-5 px-1.5 text-[10.5px]"
+        >
+          {copied ? (
+            <>
+              <Check className="size-3 text-signal-done" aria-hidden="true" />
+              <span className="text-signal-done">Copied</span>
+            </>
+          ) : (
+            <>
+              <Copy className="size-3" aria-hidden="true" />
+              <span>Copy</span>
+            </>
+          )}
+        </Button>
+      </div>
+      <pre className="max-h-52 overflow-auto p-2.5 font-mono text-[10.5px] leading-[1.5] text-ink-secondary whitespace-pre-wrap break-words select-text">
+        {formatted}
+      </pre>
+    </div>
+  );
+}
+
 function WorkEntryIcon({ entry }: { entry: TimelineWorkEntry }) {
   if (entry.status === 'running' || entry.status === 'pending') {
-    return <Loader2 className="size-3.5 text-signal-active animate-spin shrink-0" aria-hidden="true" />;
+    return <Spinner size="xs" className="text-signal-active shrink-0" />;
   }
   if (isWorkEntryFailure(entry)) {
     return <AlertTriangle className="size-3.5 text-signal-error shrink-0" aria-hidden="true" />;
@@ -452,6 +537,17 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow({
   onOpenResource,
   onRespondToQuestion,
 }: TimelineWorkEntryRowProps) {
+  const isPendingQ = isWorkEntryPendingQuestion(entry);
+  const failed = isWorkEntryFailure(entry);
+  const [expanded, setExpanded] = useState(isPendingQ || failed);
+
+  // Sync expansion whenever an entry transitions into failed or awaiting-answer state.
+  useEffect(() => {
+    if (isPendingQ || failed) {
+      setExpanded(true);
+    }
+  }, [isPendingQ, failed]);
+
   if (entry.itemType === 'reasoning') {
     return (
       <div className="px-2 py-0.5">
@@ -460,8 +556,6 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow({
     );
   }
 
-  const isPendingQ = isWorkEntryPendingQuestion(entry);
-  const failed = isWorkEntryFailure(entry);
   const hasDiff = Boolean(entry.diff && entry.diff.trim().length > 0);
   const hasExpandable = Boolean(
     hasDiff ||
@@ -472,7 +566,6 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow({
       entry.toolInput !== undefined ||
       entry.toolOutput !== undefined,
   );
-  const [expanded, setExpanded] = useState(isPendingQ || failed);
 
   const timeLabel =
     typeof entry.durationMs === 'number'
@@ -494,14 +587,14 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow({
       data-work-entry-status={entry.status}
       className="px-2.5 py-1 text-[12px]"
     >
-      <div className="flex items-center gap-1.5 min-h-[22px]">
+      <div className="flex items-center gap-1.5 min-h-[24px]">
         <button
           type="button"
           disabled={!hasExpandable}
           onClick={() => hasExpandable && setExpanded((v) => !v)}
           aria-expanded={hasExpandable ? expanded : undefined}
           className={cn(
-            'flex-1 min-w-0 flex items-center gap-2 text-left rounded py-0.5 transition-colors',
+            'flex-1 min-w-0 flex items-center gap-2 text-left rounded py-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
             hasExpandable && 'hover:text-ink cursor-pointer',
             !hasExpandable && 'cursor-default',
           )}
@@ -520,12 +613,12 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow({
             {entry.title}
           </span>
           {entry.itemType === 'search' && typeof entry.resultCount === 'number' && (
-            <span className="font-mono text-[10px] text-ink-faint shrink-0">
+            <span className="font-mono text-[10px] text-ink-faint shrink-0 tabular-nums">
               {entry.resultCount} result{entry.resultCount === 1 ? '' : 's'}
             </span>
           )}
           {entry.resourcePage !== undefined && (
-            <span className="font-mono text-[10px] text-ink-faint shrink-0">
+            <span className="font-mono text-[10px] text-ink-faint shrink-0 tabular-nums">
               p. {entry.resourcePage}
             </span>
           )}
@@ -543,18 +636,20 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow({
 
         {entry.itemType === 'resource_read' && (entry.resourceDocId || entry.resourceUrl) && (
           onOpenResource && entry.resourceDocId ? (
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="micro"
               data-testid={`open-resource-${entry.id}`}
               onClick={(e) => {
                 e.stopPropagation();
                 onOpenResource(entry);
               }}
-              className="shrink-0 inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-accent hover:bg-accent-tint transition-colors"
+              className="shrink-0 font-mono text-[10.5px] text-accent hover:bg-accent-tint"
             >
               <span>{entry.resourcePage ? `Open p.${entry.resourcePage}` : 'Open PDF'}</span>
               <ExternalLink className="size-2.5" aria-hidden="true" />
-            </button>
+            </Button>
           ) : entry.resourceUrl ? (
             <a
               href={entry.resourceUrl}
@@ -570,18 +665,20 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow({
         )}
 
         {hasDiff && (
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="micro"
             data-testid={`open-diff-${entry.id}`}
             onClick={(e) => {
               e.stopPropagation();
               if (onOpenDiff) onOpenDiff(entry);
               else setExpanded(true);
             }}
-            className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-accent hover:bg-accent-tint transition-colors"
+            className="shrink-0 font-mono text-[10.5px] text-accent hover:bg-accent-tint"
           >
             Open diff
-          </button>
+          </Button>
         )}
 
         {timeLabel && (
@@ -596,14 +693,21 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow({
         )}
 
         {hasExpandable && (
-          <ChevronRight
+          <button
+            type="button"
             onClick={() => setExpanded((v) => !v)}
-            className={cn(
-              'size-3 text-ink-faint shrink-0 cursor-pointer transition-transform duration-150',
-              expanded && 'rotate-90',
-            )}
-            aria-hidden="true"
-          />
+            aria-expanded={expanded}
+            aria-label={expanded ? `Collapse ${entry.title}` : `Expand ${entry.title}`}
+            className="inline-flex items-center justify-center size-5 rounded text-ink-faint hover:text-ink hover:bg-recessed shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+          >
+            <ChevronRight
+              className={cn(
+                'size-3 transition-transform duration-150',
+                expanded && 'rotate-90',
+              )}
+              aria-hidden="true"
+            />
+          </button>
         )}
       </div>
 
@@ -634,7 +738,7 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow({
                   href={src.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 rounded border border-hairline bg-paper px-2 py-0.5 text-[11px] text-ink-secondary hover:text-accent hover:border-hairline-strong max-w-[260px]"
+                  className="inline-flex items-center gap-1 rounded border border-hairline bg-surface px-2 py-0.5 text-[11px] text-ink-secondary hover:text-accent hover:border-hairline-strong max-w-[260px]"
                 >
                   <Globe className="size-2.5 shrink-0" aria-hidden="true" />
                   <span className="truncate">{src.domain || src.title}</span>
@@ -656,14 +760,10 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow({
           )}
 
           {(entry.toolInput !== undefined || entry.toolOutput !== undefined) && (
-            <pre className="ml-5 max-h-48 overflow-auto rounded-lg border border-hairline bg-paper p-2 font-mono text-[10.5px] text-ink-secondary whitespace-pre-wrap break-words select-text">
-              {entry.toolInput !== undefined
-                ? `input: ${typeof entry.toolInput === 'string' ? entry.toolInput : JSON.stringify(entry.toolInput, null, 2)}\n`
-                : ''}
-              {entry.toolOutput !== undefined
-                ? `output: ${typeof entry.toolOutput === 'string' ? entry.toolOutput : JSON.stringify(entry.toolOutput, null, 2)}`
-                : ''}
-            </pre>
+            <ToolPayloadInspector
+              toolInput={entry.toolInput}
+              toolOutput={entry.toolOutput}
+            />
           )}
         </div>
       )}

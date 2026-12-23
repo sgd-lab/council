@@ -29,7 +29,7 @@ import { getEpistemicTierDisplay } from '../../council/citationStatus';
 import { extractSourceLabel } from '../../council/markdownBridge';
 import { COUNCIL_MOTION } from '../../design/motion';
 import { CitationBadge } from '../CitationBadge';
-import { CustomSelect } from '../CustomSelect';
+import { OptionSelect } from '../ui';
 import { SiteLogo } from '../SiteLogo';
 import {
   CONFIDENCE_LABEL,
@@ -139,7 +139,7 @@ export const VirtualizedMatrixGrid = memo(function VirtualizedMatrixGrid({
         <button
           type="button"
           onClick={onClearFilters}
-          className="btn-subtle px-3 py-1.5 text-[12px] font-medium rounded-lg"
+          className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-3 py-1.5 text-[12px] font-medium rounded-lg"
         >
           Clear filters
         </button>
@@ -457,7 +457,7 @@ export const VirtualizedMatrixGrid = memo(function VirtualizedMatrixGrid({
                               className="w-full px-2.5 py-1.5 text-[12px] text-ink bg-desk border border-accent rounded-lg focus:outline-none"
                             />
                             <div className="flex items-center justify-between gap-1.5">
-                              <CustomSelect<ExtractionMatrixCell['confidence']>
+                              <OptionSelect<ExtractionMatrixCell['confidence']>
                                 ariaLabel="Cell confidence"
                                 value={editingCell.confidence}
                                 onChange={(val) =>
@@ -486,7 +486,7 @@ export const VirtualizedMatrixGrid = memo(function VirtualizedMatrixGrid({
                                   type="button"
                                   disabled={savingCell}
                                   onClick={onSaveEditCell}
-                                  className="btn-ink px-2.5 py-1 text-[11px] font-medium rounded-md disabled:opacity-50"
+                                  className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-2.5 py-1 text-[11px] font-medium rounded-md disabled:opacity-50"
                                 >
                                   {savingCell ? 'Saving…' : 'Lock'}
                                 </button>
@@ -573,7 +573,7 @@ export const VirtualizedMatrixGrid = memo(function VirtualizedMatrixGrid({
                                     className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-error-border bg-error-tint text-signal-error text-[10px] font-medium hover:opacity-90 disabled:opacity-40"
                                   >
                                     <RotateCcw
-                                      className={`w-2.5 h-2.5 ${isReextracting ? 'animate-spin' : ''}`}
+                                      className={`w-2.5 h-2.5 ${isReextracting ? 'council-spinner-step' : ''}`}
                                       aria-hidden="true"
                                     />
                                     Retry
@@ -605,7 +605,7 @@ export const VirtualizedMatrixGrid = memo(function VirtualizedMatrixGrid({
                                     className="p-1 text-ink-faint hover:text-accent rounded opacity-60 group-hover/cell:opacity-100 transition-opacity disabled:opacity-40"
                                   >
                                     <RefreshCw
-                                      className={`w-3 h-3 ${isReextracting ? 'animate-spin text-accent' : ''}`}
+                                      className={`w-3 h-3 ${isReextracting ? 'council-spinner-step text-accent' : ''}`}
                                     />
                                   </button>
                                 )}

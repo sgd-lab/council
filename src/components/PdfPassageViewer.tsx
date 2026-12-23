@@ -65,6 +65,8 @@ import {
 } from './pdf/annotations';
 import { AnnotationsSidebar } from './pdf/AnnotationsSidebar';
 import { VoiceDictationControl } from './chat/VoiceInputPill';
+import { ChatMarkdown } from './chat/ChatMarkdown';
+import { Button, Input, Spinner } from './ui';
 
 export type { CitedPdfQuotePayload };
 
@@ -108,16 +110,6 @@ type TextViewMode = 'formatted' | 'raw' | 'chunks';
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function isSafeHref(href: string): boolean {
-  const trimmed = href.trim().toLowerCase();
-  return (
-    trimmed.startsWith('http://') ||
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('mailto:') ||
-    trimmed.startsWith('#')
-  );
 }
 
 function getFormatMeta(
@@ -202,8 +194,8 @@ function renderHighlightedPlainText(text: string, ctx: HighlightContext): ReactN
           data-find-match={idx}
           className={
             isActive
-              ? 'bg-amber-400/80 text-ink px-0.5 rounded-xs ring-2 ring-amber-500 font-medium'
-              : 'bg-yellow-300/60 text-ink px-0.5 rounded-xs'
+              ? 'bg-warn-tint text-foreground px-0.5 rounded-xs ring-2 ring-signal-warn font-medium'
+              : 'bg-warn-tint/60 text-foreground px-0.5 rounded-xs'
           }
         >
           {part}
@@ -215,7 +207,7 @@ function renderHighlightedPlainText(text: string, ctx: HighlightContext): ReactN
         <mark
           key={i}
           data-citation-highlight="true"
-          className="bg-amber-400/40 text-ink px-0.5 rounded-sm ring-1 ring-amber-500/60 pdf-pv-pulse"
+          className="bg-warn-tint text-foreground px-0.5 rounded-sm ring-1 ring-signal-warn"
         >
           {part}
         </mark>
@@ -225,265 +217,6 @@ function renderHighlightedPlainText(text: string, ctx: HighlightContext): ReactN
   });
 }
 
-function renderInlineMarkdown(text: string, ctx: HighlightContext): ReactNode {
-  const tokenRegex =
-    /(`[^`\n]+`)|(\[([^\]\n]+)\]\(([^)\s]+)\))|(\*\*([^*\n]+)\*\*|__([^_\n]+)__)|(\*([^*\n]+)\*|_([^_\n]+)_)|(~~([^~\n]+)~~)/g;
-
-  const out: ReactNode[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let key = 0;
-
-  while ((match = tokenRegex.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      out.push(
-        <Fragment key={key++}>
-          {renderHighlightedPlainText(text.slice(lastIndex, match.index), ctx)}
-        </Fragment>,
-      );
-    }
-
-    if (match[1]) {
-      const code = match[1].slice(1, -1);
-      out.push(
-        <code
-          key={key++}
-          className="px-1.5 py-0.5 rounded bg-recessed border border-hairline font-mono text-[0.86em] text-ink"
-        >
-          {renderHighlightedPlainText(code, ctx)}
-        </code>,
-      );
-    } else if (match[2]) {
-      const label = match[3];
-      const href = match[4];
-      if (isSafeHref(href)) {
-        out.push(
-          <a
-            key={key++}
-            href={href}
-            target={href.startsWith('#') ? undefined : '_blank'}
-            rel={href.startsWith('#') ? undefined : 'noopener noreferrer'}
-            className="text-accent underline decoration-accent/40 hover:decoration-accent underline-offset-2 transition-colors"
-          >
-            {renderHighlightedPlainText(label, ctx)}
-          </a>,
-        );
-      } else {
-        out.push(<Fragment key={key++}>{renderHighlightedPlainText(match[0], ctx)}</Fragment>);
-      }
-    } else if (match[5]) {
-      const boldText = match[6] ?? match[7] ?? '';
-      out.push(
-        <strong key={key++} className="font-semibold text-ink">
-          {renderHighlightedPlainText(boldText, ctx)}
-        </strong>,
-      );
-    } else if (match[8]) {
-      const italicText = match[9] ?? match[10] ?? '';
-      out.push(
-        <em key={key++} className="italic">
-          {renderHighlightedPlainText(italicText, ctx)}
-        </em>,
-      );
-    } else if (match[11]) {
-      out.push(
-        <del key={key++} className="line-through text-ink-muted">
-          {renderHighlightedPlainText(match[12] ?? '', ctx)}
-        </del>,
-      );
-    }
-
-    lastIndex = tokenRegex.lastIndex;
-  }
-
-  if (lastIndex < text.length) {
-    out.push(
-      <Fragment key={key++}>{renderHighlightedPlainText(text.slice(lastIndex), ctx)}</Fragment>,
-    );
-  }
-
-  return out;
-}
-
-function CodeBlockView({
-  language,
-  code,
-  ctx,
-}: {
-  language: string;
-  code: string;
-  ctx: HighlightContext;
-}) {
-  const [copied, setCopied] = useState(false);
-  const { setSafeTimeout } = useSafeTimeout();
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopied(true);
-      setSafeTimeout(() => setCopied(false), 1600);
-    } catch {
-      return;
-    }
-  };
-
-  return (
-    <div className="my-3 rounded-xl border border-hairline bg-paper overflow-hidden">
-      <div className="flex items-center justify-between px-3 py-1.5 border-b border-hairline bg-recessed/70">
-        <span className="font-mono text-[10.5px] uppercase tracking-wider text-ink-muted">
-          {language || 'code'}
-        </span>
-        <button
-          type="button"
-          onClick={() => void handleCopy()}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono text-ink-muted hover:text-ink hover:bg-desk transition-colors"
-        >
-          {copied ? <Check className="w-3 h-3 text-signal-done" /> : <Copy className="w-3 h-3" />}
-          <span>{copied ? 'Copied' : 'Copy'}</span>
-        </button>
-      </div>
-      <pre className="p-3.5 overflow-x-auto text-[12px] leading-relaxed font-mono text-ink">
-        <code>{renderHighlightedPlainText(code, ctx)}</code>
-      </pre>
-    </div>
-  );
-}
-
-type MdBlock =
-  | { type: 'heading'; level: number; text: string }
-  | { type: 'code'; language: string; code: string }
-  | { type: 'hr' }
-  | { type: 'blockquote'; lines: string[] }
-  | { type: 'ul'; items: string[] }
-  | { type: 'ol'; items: string[] }
-  | { type: 'table'; headers: string[]; rows: string[][] }
-  | { type: 'paragraph'; text: string };
-
-function splitTableRow(line: string): string[] {
-  return line
-    .trim()
-    .replace(/^\|/, '')
-    .replace(/\|$/, '')
-    .split('|')
-    .map((c) => c.trim());
-}
-
-function isTableSeparator(line: string): boolean {
-  const trimmed = line.trim();
-  if (!trimmed.includes('-')) return false;
-  return /^\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?$/.test(trimmed);
-}
-
-function parseMarkdownBlocks(source: string): MdBlock[] {
-  const lines = source.replace(/\r\n/g, '\n').split('\n');
-  const blocks: MdBlock[] = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i];
-    const trimmed = line.trim();
-
-    if (!trimmed) {
-      i++;
-      continue;
-    }
-
-    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})\s*([a-zA-Z0-9_+#.-]*)\s*$/);
-    if (fenceMatch) {
-      const fence = fenceMatch[1];
-      const language = fenceMatch[2] || '';
-      const codeLines: string[] = [];
-      i++;
-      while (i < lines.length && !lines[i].trim().startsWith(fence)) {
-        codeLines.push(lines[i]);
-        i++;
-      }
-      if (i < lines.length) i++;
-      blocks.push({ type: 'code', language, code: codeLines.join('\n') });
-      continue;
-    }
-
-    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+?)\s*#*$/);
-    if (headingMatch) {
-      blocks.push({ type: 'heading', level: headingMatch[1].length, text: headingMatch[2] });
-      i++;
-      continue;
-    }
-
-    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
-      blocks.push({ type: 'hr' });
-      i++;
-      continue;
-    }
-
-    if (line.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
-      const headers = splitTableRow(line);
-      i += 2;
-      const rows: string[][] = [];
-      while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
-        rows.push(splitTableRow(lines[i]));
-        i++;
-      }
-      blocks.push({ type: 'table', headers, rows });
-      continue;
-    }
-
-    if (/^>\s?/.test(trimmed)) {
-      const quoteLines: string[] = [];
-      while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
-        quoteLines.push(lines[i].trim().replace(/^>\s?/, ''));
-        i++;
-      }
-      blocks.push({ type: 'blockquote', lines: quoteLines });
-      continue;
-    }
-
-    if (/^[-*+]\s+/.test(trimmed)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^\s*[-*+]\s+/, '').trim());
-        i++;
-      }
-      blocks.push({ type: 'ul', items });
-      continue;
-    }
-
-    if (/^\d+\.\s+/.test(trimmed)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^\s*\d+\.\s+/, '').trim());
-        i++;
-      }
-      blocks.push({ type: 'ol', items });
-      continue;
-    }
-
-    const paraLines: string[] = [line];
-    i++;
-    while (i < lines.length) {
-      const next = lines[i];
-      const nextTrimmed = next.trim();
-      if (
-        !nextTrimmed ||
-        /^(`{3,}|~{3,})/.test(nextTrimmed) ||
-        /^#{1,4}\s+/.test(nextTrimmed) ||
-        /^(-{3,}|\*{3,}|_{3,})$/.test(nextTrimmed) ||
-        /^>\s?/.test(nextTrimmed) ||
-        /^[-*+]\s+/.test(nextTrimmed) ||
-        /^\d+\.\s+/.test(nextTrimmed) ||
-        (next.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
-      ) {
-        break;
-      }
-      paraLines.push(next);
-      i++;
-    }
-    blocks.push({ type: 'paragraph', text: paraLines.join('\n') });
-  }
-
-  return blocks;
-}
-
 function FormattedMarkdownSection({
   markdown,
   ctx,
@@ -491,101 +224,21 @@ function FormattedMarkdownSection({
   markdown: string;
   ctx: HighlightContext;
 }) {
-  const blocks = useMemo(() => parseMarkdownBlocks(markdown), [markdown]);
+  const hasActiveHighlight =
+    ctx.findQuery.trim().length > 0 || ctx.citationNeedle.trim().length >= 4;
+
+  if (!hasActiveHighlight) {
+    return (
+      <ChatMarkdown
+        text={markdown}
+        className="text-[13.5px] leading-[1.7] text-foreground"
+      />
+    );
+  }
 
   return (
-    <div className="space-y-3 text-[13.5px] leading-[1.7] text-ink">
-      {blocks.map((block, idx) => {
-        switch (block.type) {
-          case 'heading': {
-            const cls =
-              block.level === 1
-                ? 'font-editorial text-[21px] font-semibold tracking-[-0.015em] text-ink pt-3 pb-1 border-b border-hairline'
-                : block.level === 2
-                  ? 'font-editorial text-[17.5px] font-semibold tracking-[-0.01em] text-ink pt-2.5'
-                  : block.level === 3
-                    ? 'text-[15px] font-semibold text-ink pt-2'
-                    : 'text-[13.5px] font-semibold uppercase tracking-wide text-ink-secondary pt-1.5';
-            const Tag = `h${block.level}` as 'h1' | 'h2' | 'h3' | 'h4';
-            return (
-              <Tag key={idx} className={cls}>
-                {renderInlineMarkdown(block.text, ctx)}
-              </Tag>
-            );
-          }
-          case 'code':
-            return <CodeBlockView key={idx} language={block.language} code={block.code} ctx={ctx} />;
-          case 'hr':
-            return <hr key={idx} className="my-4 border-hairline" />;
-          case 'blockquote':
-            return (
-              <blockquote
-                key={idx}
-                className="pl-3.5 py-1 border-l-2 border-accent/60 bg-paper/60 rounded-r-lg text-ink-secondary italic space-y-1"
-              >
-                {block.lines.map((l, li) => (
-                  <p key={li}>{renderInlineMarkdown(l, ctx)}</p>
-                ))}
-              </blockquote>
-            );
-          case 'ul':
-            return (
-              <ul key={idx} className="list-disc pl-5 space-y-1 text-ink-secondary">
-                {block.items.map((item, ii) => (
-                  <li key={ii} className="text-ink">
-                    {renderInlineMarkdown(item, ctx)}
-                  </li>
-                ))}
-              </ul>
-            );
-          case 'ol':
-            return (
-              <ol key={idx} className="list-decimal pl-5 space-y-1 text-ink-secondary">
-                {block.items.map((item, ii) => (
-                  <li key={ii} className="text-ink">
-                    {renderInlineMarkdown(item, ctx)}
-                  </li>
-                ))}
-              </ol>
-            );
-          case 'table':
-            return (
-              <div
-                key={idx}
-                className="my-3 overflow-x-auto rounded-xl border border-hairline bg-paper"
-              >
-                <table className="w-full text-left border-collapse text-[12.5px]">
-                  <thead className="bg-recessed/70 border-b border-hairline">
-                    <tr>
-                      {block.headers.map((h, hi) => (
-                        <th key={hi} className="px-3 py-2 font-semibold text-ink whitespace-nowrap">
-                          {renderInlineMarkdown(h, ctx)}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-hairline">
-                    {block.rows.map((row, ri) => (
-                      <tr key={ri} className="hover:bg-desk/50">
-                        {block.headers.map((_, ci) => (
-                          <td key={ci} className="px-3 py-2 text-ink-secondary align-top">
-                            {renderInlineMarkdown(row[ci] ?? '', ctx)}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            );
-          case 'paragraph':
-            return (
-              <p key={idx} className="whitespace-pre-wrap text-ink leading-[1.72]">
-                {renderInlineMarkdown(block.text, ctx)}
-              </p>
-            );
-        }
-      })}
+    <div className="space-y-3 text-[13.5px] leading-[1.72] text-foreground whitespace-pre-wrap">
+      {renderHighlightedPlainText(markdown, ctx)}
     </div>
   );
 }
@@ -1395,51 +1048,51 @@ export function PdfPassageViewer({
             {matchCount > 0 ? `${activeFindIdx + 1} / ${matchCount}` : '0 / 0'}
           </span>
         )}
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="icon-micro"
           disabled={matchCount === 0}
           onClick={() => jumpFind(-1)}
           aria-label="Previous match"
-          className="p-0.5 text-ink-muted hover:text-ink disabled:opacity-35"
         >
           <ChevronUp className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-micro"
           disabled={matchCount === 0}
           onClick={() => jumpFind(1)}
           aria-label="Next match"
-          className="p-0.5 text-ink-muted hover:text-ink disabled:opacity-35"
         >
           <ChevronDown className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-micro"
           onClick={() => {
             setFindOpen(false);
             setFindQuery('');
           }}
           aria-label="Close find bar"
-          className="p-0.5 text-ink-muted hover:text-ink"
         >
           <X className="w-3 h-3" />
-        </button>
+        </Button>
       </div>
     ) : (
-      <button
-        type="button"
+      <Button
+        variant="ghost"
+        size="xs"
         onClick={() => {
           setFindOpen(true);
           setSafeTimeout(() => findInputRef.current?.focus(), 20);
         }}
-        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-ink-secondary hover:text-ink hover:bg-desk border border-transparent hover:border-hairline transition-colors"
+        className="text-muted-foreground hover:text-foreground"
       >
         <Search className="w-3 h-3" />
         <span>Find</span>
-      </button>
+      </Button>
     );
 
-  const btn = 'btn-subtle px-2 py-1 text-xs font-mono disabled:opacity-40';
   const activeBadgeMeta = getFormatMeta(docKind, filename, Boolean(pdf));
   const displayPageCount = pdf ? numPages : sortedPages.length;
   const hasChunks = Boolean(chunks && chunks.length > 0);
@@ -1461,14 +1114,12 @@ export function PdfPassageViewer({
           setSafeTimeout(() => findInputRef.current?.focus(), 20);
         }
       }}
-      className={`flex flex-col min-h-0 bg-desk text-ink border border-hairline focus:outline-none ${className ?? ''}`}
+      className={`flex flex-col min-h-0 bg-surface text-foreground focus:outline-none ${className ?? ''}`}
     >
-      <style>{`@keyframes pdfPvPulse{0%{box-shadow:0 0 0 0 rgba(245,158,11,.55)}100%{box-shadow:0 0 0 14px rgba(245,158,11,0)}}.pdf-pv-pulse{animation:pdfPvPulse 1.2s ease-out 1}`}</style>
-
-      <div className="shrink-0 bg-elevated border-b border-hairline">
-        <div className="flex items-center gap-2 px-3 py-2">
+      <div className="shrink-0 bg-surface border-b border-border">
+        <div className="min-h-10 flex flex-wrap items-center gap-2 px-3 py-1.5">
           <div className="min-w-0 flex-1 flex items-center gap-2">
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-desk border border-hairline font-mono text-[10px] uppercase tracking-wider text-ink-muted shrink-0">
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-recessed border border-border font-mono text-[10px] uppercase tracking-wider text-muted-foreground shrink-0">
               {activeBadgeMeta.icon === 'code' ? (
                 <FileCode2 className="w-3 h-3" />
               ) : activeBadgeMeta.icon === 'sheet' ? (
@@ -1481,12 +1132,12 @@ export function PdfPassageViewer({
               {activeBadgeMeta.label}
             </span>
             {title && (
-              <div className="text-[12.5px] font-medium text-ink truncate min-w-0" title={title}>
+              <div className="text-[12.5px] font-medium text-foreground truncate min-w-0" title={title}>
                 {title}
               </div>
             )}
             {isTextReaderActive && (displayPageCount > 0 || computedWordCount > 0) && (
-              <span className="hidden sm:inline-flex items-center gap-1 font-mono text-[10.5px] text-ink-muted shrink-0 tabular-nums">
+              <span className="hidden sm:inline-flex items-center gap-1 font-mono text-[10.5px] text-muted-foreground shrink-0 tabular-nums">
                 {displayPageCount > 0 && <span>{displayPageCount} pp</span>}
                 {displayPageCount > 0 && computedWordCount > 0 && <span>·</span>}
                 {computedWordCount > 0 && (
@@ -1496,253 +1147,242 @@ export function PdfPassageViewer({
             )}
           </div>
 
-          <button
-            type="button"
-            data-testid="pdf-annotations-toggle-btn"
-            onClick={() => setAnnotationsOpen((prev) => !prev)}
-            title={annotationsOpen ? 'Hide annotations sidebar' : 'Show annotations sidebar'}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors shrink-0 ${
-              annotationsOpen
-                ? 'bg-accent-tint border-accent/50 text-accent'
-                : 'bg-desk border-hairline text-ink-secondary hover:text-ink hover:border-hairline-strong'
-            }`}
-          >
-            <Highlighter className="w-3 h-3" />
-            <span className="hidden sm:inline">Notes</span>
-            {annotations.length > 0 && (
-              <span className="font-mono text-[10px] tabular-nums px-1 rounded bg-paper border border-hairline">
-                {annotations.length}
-              </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button
+              variant={annotationsOpen ? 'outline' : 'ghost'}
+              size="xs"
+              data-testid="pdf-annotations-toggle-btn"
+              onClick={() => setAnnotationsOpen((prev) => !prev)}
+              title={annotationsOpen ? 'Hide annotations sidebar' : 'Show annotations sidebar'}
+              className={annotationsOpen ? 'bg-accent-tint border-accent/50 text-accent' : 'text-muted-foreground hover:text-foreground'}
+            >
+              <Highlighter className="w-3 h-3" />
+              <span className="hidden sm:inline">Notes</span>
+              {annotations.length > 0 && (
+                <span className="font-mono text-[10px] tabular-nums px-1 rounded bg-surface border border-border">
+                  {annotations.length}
+                </span>
+              )}
+            </Button>
+
+            {onToggleScope && (
+              <Button
+                variant={isScoped ? 'outline' : 'ghost'}
+                size="xs"
+                onClick={onToggleScope}
+                title={isScoped ? 'Remove from chat scope' : 'Scope this document to chat'}
+                className={
+                  isScoped
+                    ? 'bg-warn-tint border-warn-border text-signal-warn'
+                    : 'text-muted-foreground hover:text-foreground'
+                }
+              >
+                <Pin className="w-3 h-3" />
+                <span>{isScoped ? 'Scoped' : 'Scope'}</span>
+              </Button>
             )}
-          </button>
 
-          {onToggleScope && (
-            <button
-              type="button"
-              onClick={onToggleScope}
-              title={isScoped ? 'Remove from chat scope' : 'Scope this document to chat'}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors shrink-0 ${
-                isScoped
-                  ? 'bg-amber-500/20 border-amber-500/60 text-ink'
-                  : 'bg-desk border-hairline text-ink-secondary hover:text-ink hover:border-hairline-strong'
-              }`}
-            >
-              <Pin className="w-3 h-3" />
-              <span>{isScoped ? 'Scoped' : 'Scope'}</span>
-            </button>
-          )}
+            {onChatWithDoc && (
+              <Button
+                size="xs"
+                onClick={onChatWithDoc}
+                title="Scope this document and start a grounded chat"
+              >
+                <MessageSquare className="w-3 h-3" />
+                <span className="hidden sm:inline">Chat with Doc</span>
+              </Button>
+            )}
 
-          {onChatWithDoc && (
-            <button
-              type="button"
-              onClick={onChatWithDoc}
-              title="Scope this document and start a grounded chat"
-              className="btn-ink inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium shrink-0"
-            >
-              <MessageSquare className="w-3 h-3" />
-              <span className="hidden sm:inline">Chat with Doc</span>
-            </button>
-          )}
-
-          {onClose && (
-            <button
-              type="button"
-              className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-desk transition-colors shrink-0"
-              onClick={onClose}
-              aria-label="Close reader"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
+            {onClose && (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                onClick={onClose}
+                aria-label="Close reader"
+              >
+                <X className="w-3.5 h-3.5" />
+              </Button>
+            )}
+          </div>
         </div>
 
-        {pdf && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-t border-hairline/70 bg-paper/60">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                className={btn}
-                onClick={() => go(current - 1)}
-                disabled={current <= 1}
-                aria-label="Previous page"
-              >
-                ‹
-              </button>
-              <form
-                className="flex items-center gap-1 font-mono text-xs text-ink-muted"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const n = parseInt(pageInput, 10);
-                  if (!Number.isNaN(n)) go(n);
-                }}
-              >
-                <input
-                  value={pageInput}
-                  onChange={(e) => setPageInput(e.target.value.replace(/\D/g, ''))}
-                  className="w-10 text-center bg-paper border border-hairline rounded text-ink py-0.5 font-mono text-xs"
-                  aria-label="Page number"
-                />
-                <span>/ {numPages}</span>
-              </form>
-              <button
-                type="button"
-                className={btn}
-                onClick={() => go(current + 1)}
-                disabled={current >= numPages}
-                aria-label="Next page"
-              >
-                ›
-              </button>
-              <span className="w-px h-4 bg-hairline mx-1" />
-              <button
-                type="button"
-                className={btn}
-                onClick={() => {
-                  setFitWidth(false);
-                  setZoom(Math.max(0.25, +(scale - 0.15).toFixed(2)));
-                }}
-                aria-label="Zoom out"
-              >
-                −
-              </button>
-              <span className="font-mono text-xs text-ink-muted w-10 text-center">
-                {Math.round(scale * 100)}%
-              </span>
-              <button
-                type="button"
-                className={btn}
-                onClick={() => {
-                  setFitWidth(false);
-                  setZoom(Math.min(4, +(scale + 0.15).toFixed(2)));
-                }}
-                aria-label="Zoom in"
-              >
-                +
-              </button>
-              <button
-                type="button"
-                className={btn}
-                onClick={() => setFitWidth(true)}
-                aria-label="Fit width"
-              >
-                Fit
-              </button>
-            </div>
-            <div className="flex items-center gap-1.5 flex-1 justify-end min-w-0">
-              {renderFindControls()}
-            </div>
-          </div>
-        )}
-
-        {isImageDoc && !loading && (
-          <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-t border-hairline/70 bg-paper/70">
-            <div
-              className="inline-flex p-0.5 rounded-lg bg-desk border border-hairline"
-              role="group"
-              aria-label="Image zoom mode"
-            >
-              <button
-                type="button"
-                data-testid="image-zoom-fit"
-                onClick={() => setImageZoomMode('fit')}
-                className={`px-2.5 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
-                  imageZoomMode === 'fit'
-                    ? 'bg-elevated text-ink shadow-xs'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                Fit
-              </button>
-              <button
-                type="button"
-                data-testid="image-zoom-actual"
-                onClick={() => setImageZoomMode('actual')}
-                className={`px-2.5 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
-                  imageZoomMode === 'actual'
-                    ? 'bg-elevated text-ink shadow-xs'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                100%
-              </button>
-            </div>
-
-            {fullText && (
-              <button
-                type="button"
-                onClick={() => void handleCopyFullText()}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-ink-secondary hover:text-ink hover:bg-desk border border-transparent hover:border-hairline transition-colors shrink-0"
-                title="Copy OCR extracted text"
-              >
-                {copiedAll ? (
-                  <Check className="w-3 h-3 text-signal-done" />
-                ) : (
-                  <Copy className="w-3 h-3" />
-                )}
-                <span>{copiedAll ? 'Copied' : 'Copy OCR'}</span>
-              </button>
-            )}
-          </div>
-        )}
-
-        {isTextReaderActive && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-t border-hairline/70 bg-paper/70">
-            <div className="inline-flex p-0.5 rounded-lg bg-desk border border-hairline">
-              <button
-                type="button"
-                onClick={() => setViewMode('formatted')}
-                className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
-                  viewMode === 'formatted'
-                    ? 'bg-elevated text-ink shadow-xs'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                Formatted
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('raw')}
-                className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
-                  viewMode === 'raw'
-                    ? 'bg-elevated text-ink shadow-xs'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                Raw
-              </button>
-              {hasChunks && (
-                <button
-                  type="button"
-                  onClick={() => setViewMode('chunks')}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
-                    viewMode === 'chunks'
-                      ? 'bg-elevated text-ink shadow-xs'
-                      : 'text-ink-muted hover:text-ink'
-                  }`}
+        {(pdf || (isImageDoc && !loading) || isTextReaderActive) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-t border-border/70 bg-surface-raised/50">
+            {pdf ? (
+              <>
+                <div className="flex items-center gap-1">
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => go(current - 1)}
+                    disabled={current <= 1}
+                    aria-label="Previous page"
+                    className="font-mono px-2"
+                  >
+                    ‹
+                  </Button>
+                  <form
+                    className="flex items-center gap-1 font-mono text-[11.5px] text-muted-foreground"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const n = parseInt(pageInput, 10);
+                      if (!Number.isNaN(n)) go(n);
+                    }}
+                  >
+                    <Input
+                      size="sm"
+                      value={pageInput}
+                      onChange={(e) => setPageInput(e.target.value.replace(/\D/g, ''))}
+                      className="w-11 h-6 text-center px-1 font-mono text-[11.5px] tabular-nums"
+                      aria-label="Page number"
+                    />
+                    <span className="tabular-nums">/ {numPages}</span>
+                  </form>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => go(current + 1)}
+                    disabled={current >= numPages}
+                    aria-label="Next page"
+                    className="font-mono px-2"
+                  >
+                    ›
+                  </Button>
+                  <span className="w-px h-4 bg-border mx-1" aria-hidden="true" />
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => {
+                      setFitWidth(false);
+                      setZoom(Math.max(0.25, +(scale - 0.15).toFixed(2)));
+                    }}
+                    aria-label="Zoom out"
+                    className="font-mono px-2"
+                  >
+                    −
+                  </Button>
+                  <span className="font-mono text-[11px] text-muted-foreground w-10 text-center tabular-nums">
+                    {Math.round(scale * 100)}%
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => {
+                      setFitWidth(false);
+                      setZoom(Math.min(4, +(scale + 0.15).toFixed(2)));
+                    }}
+                    aria-label="Zoom in"
+                    className="font-mono px-2"
+                  >
+                    +
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => setFitWidth(true)}
+                    aria-label="Fit width"
+                    className="font-mono"
+                  >
+                    Fit
+                  </Button>
+                </div>
+                <div className="flex items-center gap-1.5 flex-1 justify-end min-w-0">
+                  {renderFindControls()}
+                </div>
+              </>
+            ) : isImageDoc && !loading ? (
+              <>
+                <div
+                  className="inline-flex p-0.5 rounded-lg bg-recessed border border-border"
+                  role="group"
+                  aria-label="Image zoom mode"
                 >
-                  <Layers className="w-3 h-3" />
-                  <span>Chunks ({chunks?.length})</span>
-                </button>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5 flex-1 justify-end min-w-0">
-              {renderFindControls()}
-              <button
-                type="button"
-                onClick={() => void handleCopyFullText()}
-                disabled={!fullText}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-ink-secondary hover:text-ink hover:bg-desk border border-transparent hover:border-hairline transition-colors disabled:opacity-40 shrink-0"
-                title="Copy full document text"
-              >
-                {copiedAll ? (
-                  <Check className="w-3 h-3 text-signal-done" />
-                ) : (
-                  <Copy className="w-3 h-3" />
+                  <Button
+                    variant={imageZoomMode === 'fit' ? 'outline' : 'ghost'}
+                    size="micro"
+                    data-testid="image-zoom-fit"
+                    onClick={() => setImageZoomMode('fit')}
+                    className={imageZoomMode === 'fit' ? 'bg-surface shadow-xs' : 'text-muted-foreground'}
+                  >
+                    Fit
+                  </Button>
+                  <Button
+                    variant={imageZoomMode === 'actual' ? 'outline' : 'ghost'}
+                    size="micro"
+                    data-testid="image-zoom-actual"
+                    onClick={() => setImageZoomMode('actual')}
+                    className={imageZoomMode === 'actual' ? 'bg-surface shadow-xs' : 'text-muted-foreground'}
+                  >
+                    100%
+                  </Button>
+                </div>
+                {fullText && (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => void handleCopyFullText()}
+                    title="Copy OCR extracted text"
+                  >
+                    {copiedAll ? (
+                      <Check className="w-3 h-3 text-signal-done" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
+                    <span>{copiedAll ? 'Copied' : 'Copy OCR'}</span>
+                  </Button>
                 )}
-                <span>{copiedAll ? 'Copied' : 'Copy'}</span>
-              </button>
-            </div>
+              </>
+            ) : (
+              <>
+                <div className="inline-flex p-0.5 rounded-lg bg-recessed border border-border">
+                  <Button
+                    variant={viewMode === 'formatted' ? 'outline' : 'ghost'}
+                    size="micro"
+                    onClick={() => setViewMode('formatted')}
+                    className={viewMode === 'formatted' ? 'bg-surface shadow-xs' : 'text-muted-foreground'}
+                  >
+                    Formatted
+                  </Button>
+                  <Button
+                    variant={viewMode === 'raw' ? 'outline' : 'ghost'}
+                    size="micro"
+                    onClick={() => setViewMode('raw')}
+                    className={viewMode === 'raw' ? 'bg-surface shadow-xs' : 'text-muted-foreground'}
+                  >
+                    Raw
+                  </Button>
+                  {hasChunks && (
+                    <Button
+                      variant={viewMode === 'chunks' ? 'outline' : 'ghost'}
+                      size="micro"
+                      onClick={() => setViewMode('chunks')}
+                      className={viewMode === 'chunks' ? 'bg-surface shadow-xs' : 'text-muted-foreground'}
+                    >
+                      <Layers className="w-3 h-3" />
+                      <span>Chunks ({chunks?.length})</span>
+                    </Button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 flex-1 justify-end min-w-0">
+                  {renderFindControls()}
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => void handleCopyFullText()}
+                    disabled={!fullText}
+                    title="Copy full document text"
+                  >
+                    {copiedAll ? (
+                      <Check className="w-3 h-3 text-signal-done" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
+                    <span>{copiedAll ? 'Copied' : 'Copy'}</span>
+                  </Button>
+                </div>
+              </>
+            )}
           </div>
         )}
       </div>
@@ -1750,8 +1390,8 @@ export function PdfPassageViewer({
       <div className="flex flex-1 min-h-0 overflow-hidden">
         <div ref={scrollRef} onScroll={onScroll} className="flex-1 min-h-0 overflow-auto relative">
           {loading && (
-            <div className="p-6 font-mono text-xs text-ink-muted flex items-center gap-2">
-              <span className="inline-block w-3 h-3 rounded-full border border-hairline-strong border-t-accent animate-spin" aria-hidden="true" />
+            <div className="p-6 font-mono text-xs text-muted-foreground flex items-center gap-2" aria-busy="true">
+              <Spinner size="xs" />
               <span>Loading document…</span>
             </div>
           )}
@@ -1774,7 +1414,7 @@ export function PdfPassageViewer({
             >
               <div className="inline-flex items-center gap-1 whitespace-nowrap">
                 <div
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-desk border border-hairline"
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-surface border border-border"
                   role="group"
                   aria-label="Highlight color"
                 >
@@ -1787,71 +1427,68 @@ export function PdfPassageViewer({
                       onClick={() => void handleSaveHighlight(color.id)}
                       title={`Highlight (${color.label})`}
                       aria-label={`Highlight ${color.label}`}
-                      className={`w-4 h-4 rounded-full border transition-transform hover:scale-115 cursor-pointer disabled:opacity-50 ${color.swatchClass}`}
+                      className={`w-4 h-4 rounded-full border transition-transform hover:scale-115 cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${color.swatchClass}`}
                     />
                   ))}
                 </div>
 
-                <button
-                  type="button"
+                <Button
+                  variant={noteComposerOpen ? 'outline' : 'ghost'}
+                  size="micro"
                   data-testid="reader-add-note-btn"
                   onClick={() => setNoteComposerOpen((prev) => !prev)}
                   title="Add Margin Note"
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-                    noteComposerOpen
-                      ? 'bg-accent-tint text-accent'
-                      : 'text-ink-secondary hover:text-ink hover:bg-desk'
-                  }`}
+                  className={noteComposerOpen ? 'bg-accent-tint text-accent border-accent/40' : ''}
                 >
                   <StickyNote className="w-3 h-3" />
                   <span>Note</span>
-                </button>
+                </Button>
 
                 {onInsertCitedQuote && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="ghost"
+                    size="micro"
                     data-testid="reader-insert-quote-btn"
                     onClick={handleInsertSelectedQuote}
                     title="Insert Cited Quote into Manuscript"
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-medium text-accent hover:bg-accent-tint transition-colors cursor-pointer"
+                    className="text-accent hover:bg-accent-tint"
                   >
                     <Quote className="w-3 h-3" />
                     <span>Cite</span>
-                  </button>
+                  </Button>
                 )}
 
                 {onAskAboutSelection && (
-                  <button
-                    type="button"
+                  <Button
+                    size="micro"
                     data-testid="reader-ask-selection-btn"
                     onClick={handleAskSelectedQuote}
                     title="Ask Chat About Excerpt"
-                    className="btn-ink inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer"
                   >
                     <Sparkles className="w-3 h-3" />
                     <span>Ask Chat</span>
-                  </button>
+                  </Button>
                 )}
 
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="micro"
                   data-testid="reader-copy-quote-btn"
                   onClick={() => void handleCopySelectedQuote()}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium text-ink-secondary hover:text-ink hover:bg-desk transition-colors cursor-pointer"
                 >
                   {copiedQuote ? (
                     <Check className="w-3 h-3 text-signal-done" />
                   ) : (
                     <Copy className="w-3 h-3" />
                   )}
-                  <span>{copiedQuote ? 'Copied' : 'Copy quote'}</span>
-                </button>
+                  <span>{copiedQuote ? 'Copied' : 'Copy'}</span>
+                </Button>
               </div>
 
               {noteComposerOpen && (
-                <div className="w-[280px] p-2 rounded-xl bg-paper border border-hairline space-y-2">
+                <div className="w-[280px] p-2 rounded-xl bg-surface border border-border space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[10px] uppercase tracking-wider text-ink-muted">
+                    <span className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
                       Margin Note · p. {selectionBubble.page}
                     </span>
                     <div className="flex items-center gap-1">
@@ -1862,7 +1499,7 @@ export function PdfPassageViewer({
                           onClick={() => setNoteColor(color.id)}
                           aria-label={`Select ${color.label} note color`}
                           className={`w-3.5 h-3.5 rounded-full border ${color.swatchClass} ${
-                            noteColor === color.id ? 'ring-2 ring-ink ring-offset-1' : 'opacity-60'
+                            noteColor === color.id ? 'ring-2 ring-foreground ring-offset-1' : 'opacity-60'
                           }`}
                         />
                       ))}
@@ -1874,7 +1511,7 @@ export function PdfPassageViewer({
                     onChange={(e) => setNoteDraft(e.target.value)}
                     rows={2}
                     placeholder="Add a margin note for this passage…"
-                    className="w-full rounded-md bg-desk border border-hairline-strong px-2 py-1.5 text-[11.5px] text-ink placeholder:text-ink-muted focus:outline-none focus:border-accent resize-y"
+                    className="w-full rounded-md bg-surface-raised border border-input px-2 py-1.5 text-[11.5px] text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent resize-y"
                   />
                   <VoiceDictationControl
                     ownerKey={`pdf-note:${docId}:${selectionBubble.page}`}
@@ -1884,25 +1521,24 @@ export function PdfPassageViewer({
                     label="Dictate margin note"
                   />
                   <div className="flex items-center justify-end gap-1.5">
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
+                      size="micro"
                       onClick={() => {
                         setNoteComposerOpen(false);
                         setNoteDraft('');
                       }}
-                      className="px-2 py-0.5 rounded text-[11px] text-ink-muted hover:text-ink hover:bg-desk"
                     >
                       Cancel
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      size="micro"
                       data-testid="reader-save-note-btn"
                       disabled={savingAnnotation}
                       onClick={() => void handleSaveHighlight(noteColor, noteDraft)}
-                      className="btn-ink px-2.5 py-0.5 rounded text-[11px] font-medium disabled:opacity-50"
                     >
                       {savingAnnotation ? 'Saving…' : 'Save Note'}
-                    </button>
+                    </Button>
                   </div>
                 </div>
               )}

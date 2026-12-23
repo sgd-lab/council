@@ -4,10 +4,9 @@ import {
   CheckCircle2,
   ChevronRight,
   HelpCircle,
-  Loader2,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
-import { Badge, Toggle, ToggleGroup } from '../ui';
+import { Badge, Spinner, Toggle, ToggleGroup } from '../ui';
 import { TimelineWorkEntryRow } from './TimelineWorkEntryRow';
 import {
   describeWorkGroupLiveStatus,
@@ -165,7 +164,7 @@ export const WorkDisclosure = memo(function WorkDisclosure({
       >
         <span className="flex items-center gap-1.5 min-w-0">
           {summary.running > 0 ? (
-            <Loader2 className="size-3.5 text-signal-active animate-spin shrink-0" aria-hidden="true" />
+            <Spinner size="xs" className="text-signal-active shrink-0" />
           ) : summary.failed > 0 ? (
             <AlertTriangle className="size-3.5 text-signal-error shrink-0" aria-hidden="true" />
           ) : summary.pendingQuestions > 0 ? (

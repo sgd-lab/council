@@ -697,7 +697,7 @@ export const RichReportEditor = memo(function RichReportEditor({
                   onClick={() => run(editor)}
                   className={danger
                     ? 'ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-signal-error hover:bg-error-tint transition-colors'
-                    : 'btn-subtle inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px]'}
+                    : 't3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px]'}
                 >
                   {PrimaryIcon && <PrimaryIcon className="w-3 h-3" aria-hidden="true" />}
                   <SubIcon className={danger ? 'w-3 h-3' : 'w-2.5 h-2.5'} aria-hidden="true" />
@@ -716,7 +716,7 @@ export const RichReportEditor = memo(function RichReportEditor({
               exit={{ opacity: 0, y: -6 }}
               className="print-hide mb-4 rounded-xl border border-hairline bg-desk px-3.5 py-2.5 flex items-center gap-2 text-[12px] text-ink-secondary"
             >
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" aria-hidden="true" />
+              <Loader2 className="w-3.5 h-3.5 council-spinner-step text-accent shrink-0" aria-hidden="true" />
               <span>Running grounded Copilot ({COPILOT_ACTIONS.find((a) => a.id === copilotBusyAction)?.label})…</span>
             </motion.div>
           )}
@@ -987,7 +987,7 @@ export const RichReportEditor = memo(function RichReportEditor({
 
                     {searchingLibrary && (
                       <div className="px-2 py-1.5 text-[11px] text-ink-muted flex items-center gap-1.5">
-                        <Loader2 className="w-3 h-3 animate-spin" />
+                        <Loader2 className="w-3 h-3 council-spinner-step" />
                         Searching Global Library…
                       </div>
                     )}

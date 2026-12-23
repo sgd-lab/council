@@ -1,10 +1,18 @@
 /**
- * AppSidebarLayout: collapsible thread sidebar host + virtualized nested subagent tree
- * with live status indicators (running, streaming, queued, completed, failed, rate-limited,
- * cancelled, interrupted). Smoothly renders 100+ nested child subagents via row virtualization.
+ * AppSidebarLayout: unified resizable 256px sidebar shell (min 208px, max viewport - 640px,
+ * drag-to-collapse, double-click reset, fixed left-[8px] SidebarRestoreHandle) +
+ * virtualized nested subagent tree with zero width overhang.
  */
 
-import { memo, useCallback, useMemo, useState, type ReactNode } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   AlertTriangle,
   Bot,
@@ -12,9 +20,9 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
-  Loader2,
-  Minimize2,
   Maximize2,
+  Minimize2,
+  PanelLeftOpen,
   Radio,
   ShieldAlert,
   XCircle,
@@ -22,9 +30,22 @@ import {
 import { cn } from '../../lib/utils';
 import { workspaceAreaProps } from '../../lib/workspaceFocus';
 import { flattenSubagentTree } from '../../stores/threadStreamReducer';
+import {
+  DEFAULT_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+  useUiLayoutStore,
+} from '../../stores/uiLayoutStore';
 import type { SubagentDisplayStatus, SubagentTreeNode } from '../../stores/orchestrationTypes';
 import { useVirtualRows } from '../matrix/useVirtualRows';
-import { Badge, Button, Collapsible, CollapsiblePanel, CollapsibleTrigger } from '../ui';
+import {
+  Badge,
+  Button,
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+  Spinner,
+  Tooltip,
+} from '../ui';
 
 const STATUS_META: Readonly<
   Record<
@@ -82,9 +103,9 @@ const STATUS_META: Readonly<
 function SubagentStatusIcon({ status }: { status: SubagentDisplayStatus }) {
   switch (status) {
     case 'running':
-      return <Loader2 className="size-3 text-signal-active animate-spin shrink-0" aria-hidden="true" />;
+      return <Spinner size="xs" className="text-signal-active shrink-0" />;
     case 'streaming':
-      return <Radio className="size-3 text-accent animate-pulse shrink-0" aria-hidden="true" />;
+      return <Radio className="size-3 text-accent shrink-0" aria-hidden="true" />;
     case 'waiting':
       return <Clock className="size-3 text-signal-warn shrink-0" aria-hidden="true" />;
     case 'queued':
@@ -140,7 +161,7 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
     totalCount: flatRows.length,
     estimatedRowHeight: 30,
     overscan: 10,
-    defaultViewportHeight: 280,
+    defaultViewportHeight: 240,
   });
 
   const visibleRows =
@@ -189,7 +210,7 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
 
   if (nodes.length === 0) {
     return (
-      <div className="px-3 py-2 text-[11.5px] text-ink-faint italic">
+      <div className="px-3 py-2 text-[11px] text-muted-foreground">
         No delegated subagents active.
       </div>
     );
@@ -202,14 +223,14 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
       data-visible-rows={visibleRows.length}
       className={cn('flex flex-col min-h-0', className)}
     >
-      <div className="flex items-center justify-between gap-1 px-2.5 py-1 border-b border-hairline/70 text-[10.5px] text-ink-muted">
+      <div className="flex items-center justify-between gap-1 px-2.5 py-1 border-b border-sidebar-border/70 text-[11px] text-muted-foreground">
         <span className="font-mono tabular-nums">
-          {totalCount} agent{totalCount === 1 ? '' : 's'}
+          {totalCount} subagent{totalCount === 1 ? '' : 's'}
         </span>
         <div className="flex items-center gap-0.5">
           <Button
             variant="ghost"
-            size="icon-xs"
+            size="icon-tiny"
             onClick={expandAll}
             title="Expand all subagents"
             aria-label="Expand all subagents"
@@ -219,7 +240,7 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
           </Button>
           <Button
             variant="ghost"
-            size="icon-xs"
+            size="icon-tiny"
             onClick={collapseAll}
             title="Collapse all subagents"
             aria-label="Collapse all subagents"
@@ -236,7 +257,7 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
         role="tree"
         aria-label="Nested subagent tree"
         data-testid="subagent-tree-scroller"
-        className="virtualized-scroller overflow-y-auto max-h-64 min-h-0 px-1 py-1"
+        className="virtualized-scroller overflow-y-auto max-h-56 min-h-0 px-1 py-1"
       >
         {virtual.topSpacerHeight > 0 && (
           <div style={{ height: virtual.topSpacerHeight }} aria-hidden="true" />
@@ -254,27 +275,28 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
               data-subagent-id={node.id}
               data-subagent-status={node.status}
               data-subagent-depth={node.depth}
-              style={{ paddingLeft: `${Math.min(node.depth, 8) * 12 + 4}px` }}
+              style={{ paddingLeft: `${Math.min(node.depth, 3) * 12 + 4}px` }}
               className={cn(
-                'h-[30px] flex items-center gap-1 pr-1.5 rounded-md text-[11.5px] transition-colors',
+                'h-[30px] flex items-center gap-1 pr-1.5 rounded-md text-xs transition-colors',
                 isSelected
-                  ? 'bg-accent-tint text-ink font-medium'
-                  : 'text-ink-secondary hover:bg-recessed/80 hover:text-ink',
+                  ? 'bg-sidebar-row-active text-foreground font-medium light:ring-1 light:ring-inset light:ring-sidebar-border/70'
+                  : 'text-ink-secondary hover:bg-sidebar-row-active/60 hover:text-foreground',
               )}
             >
               {hasChildren ? (
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="icon-tiny"
                   onClick={() => toggleExpanded(node.id)}
                   aria-label={expanded ? `Collapse ${node.label}` : `Expand ${node.label}`}
-                  className="size-4 rounded inline-flex items-center justify-center text-ink-faint hover:text-ink shrink-0"
+                  className="size-4 p-0 text-muted-foreground hover:text-foreground shrink-0"
                 >
                   {expanded ? (
                     <ChevronDown className="size-3" aria-hidden="true" />
                   ) : (
                     <ChevronRight className="size-3" aria-hidden="true" />
                   )}
-                </button>
+                </Button>
               ) : (
                 <span className="w-4 shrink-0" aria-hidden="true" />
               )}
@@ -282,13 +304,13 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
               <button
                 type="button"
                 onClick={() => onSelectNode?.(node)}
-                className="flex-1 min-w-0 flex items-center gap-1.5 text-left"
+                className="flex-1 min-w-0 flex items-center gap-1.5 text-left rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
                 title={`${node.label} · ${meta.label}${node.model ? ` · ${node.model}` : ''}`}
               >
                 <SubagentStatusIcon status={node.status} />
                 <span className="truncate flex-1">{node.label}</span>
                 {node.activeDescendants > 0 && (
-                  <span className="font-mono tabular-nums text-[9.5px] px-1 rounded bg-accent-tint text-accent shrink-0">
+                  <span className="font-mono tabular-nums text-[10px] px-1 rounded bg-accent-tint text-accent shrink-0">
                     {node.activeDescendants}
                   </span>
                 )}
@@ -306,6 +328,7 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
 
 export interface AppSidebarLayoutProps {
   collapsed: boolean;
+  onExpandSidebar?: () => void;
   sidebarContent: ReactNode;
   subagentTree: ReadonlyArray<SubagentTreeNode>;
   subagentPanelOpen?: boolean;
@@ -317,11 +340,12 @@ export interface AppSidebarLayoutProps {
 }
 
 /**
- * Top-level shell combining the collapsible navigation sidebar, live nested subagent tree,
- * and workspace main region with `data-workspace-area` / `data-workspace-order` markers for F6 cycling.
+ * Top-level shell combining the single resizable 256px sidebar, aligned subagent drawer,
+ * fixed left-[8px] SidebarRestoreHandle when collapsed, and main workspace region.
  */
 export const AppSidebarLayout = memo(function AppSidebarLayout({
   collapsed,
+  onExpandSidebar,
   sidebarContent,
   subagentTree,
   subagentPanelOpen = true,
@@ -331,9 +355,49 @@ export const AppSidebarLayout = memo(function AppSidebarLayout({
   children,
   className,
 }: AppSidebarLayoutProps) {
+  const sidebarWidth = useUiLayoutStore((s) => s.sidebarWidth);
+  const setSidebarWidth = useUiLayoutStore((s) => s.setSidebarWidth);
+  const resetSidebarWidth = useUiLayoutStore((s) => s.resetSidebarWidth);
+  const setRailCollapsed = useUiLayoutStore((s) => s.setRailCollapsed);
+
+  const [isResizingSidebar, setIsResizingSidebar] = useState(false);
   const [localTreeOpen, setLocalTreeOpen] = useState(subagentPanelOpen);
   const treeOpen = onToggleSubagentPanel ? subagentPanelOpen : localTreeOpen;
   const setTreeOpen = onToggleSubagentPanel ?? setLocalTreeOpen;
+  const draggingRef = useRef(false);
+
+  const handleRestoreSidebar = useCallback(() => {
+    if (onExpandSidebar) {
+      onExpandSidebar();
+    } else {
+      setRailCollapsed(false);
+    }
+  }, [onExpandSidebar, setRailCollapsed]);
+
+  useEffect(() => {
+    if (!isResizingSidebar) return;
+    draggingRef.current = true;
+    const onPointerMove = (e: PointerEvent) => {
+      if (!draggingRef.current) return;
+      if (e.clientX < 148) {
+        setRailCollapsed(true);
+        draggingRef.current = false;
+        setIsResizingSidebar(false);
+        return;
+      }
+      setSidebarWidth(e.clientX);
+    };
+    const onPointerUp = () => {
+      draggingRef.current = false;
+      setIsResizingSidebar(false);
+    };
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+    };
+  }, [isResizingSidebar, setRailCollapsed, setSidebarWidth]);
 
   const activeSubagentCount = useMemo(() => {
     let count = 0;
@@ -358,41 +422,49 @@ export const AppSidebarLayout = memo(function AppSidebarLayout({
   return (
     <div
       data-slot="app-sidebar-layout"
-      className={cn('min-h-dvh h-dvh flex bg-desk text-ink overflow-hidden', className)}
+      className={cn(
+        'min-h-dvh h-dvh flex bg-background text-foreground overflow-hidden relative',
+        isResizingSidebar && 'select-none cursor-col-resize',
+        className,
+      )}
     >
+      {/* Desktop unified resizable sidebar (zero width overhang) */}
       <div
         data-slot="sidebar"
         data-state={collapsed ? 'collapsed' : 'expanded'}
         {...workspaceAreaProps('sidebar', 1, 'Sidebar navigation')}
-        className="flex shrink-0 min-h-0 h-full focus:outline-none"
+        style={collapsed ? undefined : { width: `${sidebarWidth}px` }}
+        className={cn(
+          'print:hidden hidden lg:flex shrink-0 min-h-0 h-full focus:outline-none bg-sidebar border-r border-sidebar-border relative',
+          collapsed ? 'w-0 overflow-hidden border-r-0' : '',
+        )}
+        inert={collapsed || undefined}
       >
-        <div data-slot="sidebar-inner" className="flex flex-col min-h-0 h-full">
-          <div className="flex-1 min-h-0 flex">{sidebarContent}</div>
+        <div data-slot="sidebar-inner" className="flex flex-col min-h-0 h-full w-full overflow-hidden">
+          <div className="flex-1 min-h-0 flex w-full overflow-hidden">{sidebarContent}</div>
 
           {!collapsed && subagentTree.length > 0 && (
             <div
               {...workspaceAreaProps('subagents', 2, 'Active subagent tree')}
-              className="hidden lg:block print:hidden border-t border-hairline bg-desk shrink-0 w-[264px] focus:outline-none"
+              className="w-full border-t border-sidebar-border bg-sidebar shrink-0 focus:outline-none"
               data-testid="sidebar-subagent-drawer"
             >
               <Collapsible open={treeOpen} onOpenChange={setTreeOpen}>
-                <CollapsibleTrigger className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-[11.5px] font-medium text-ink hover:bg-recessed/70 transition-colors">
-                  <span className="flex items-center gap-1.5">
+                <CollapsibleTrigger className="w-full h-8 px-3 flex items-center justify-between gap-2 text-xs font-medium text-foreground hover:bg-sidebar-row-active/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent">
+                  <span className="flex items-center gap-1.5 min-w-0">
                     {treeOpen ? (
-                      <ChevronDown className="size-3.5 text-ink-muted" aria-hidden="true" />
+                      <ChevronDown className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
                     ) : (
-                      <ChevronRight className="size-3.5 text-ink-muted" aria-hidden="true" />
+                      <ChevronRight className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
                     )}
-                    <Bot className="size-3.5 text-accent" aria-hidden="true" />
-                    <span>Subagents</span>
+                    <Bot className="size-3.5 text-accent shrink-0" aria-hidden="true" />
+                    <span className="truncate">Subagents</span>
                   </span>
-                  <div className="flex items-center gap-1">
-                    {activeSubagentCount > 0 && (
-                      <Badge variant="accent" className="font-mono tabular-nums px-1.5 py-0 text-[10px]">
-                        {activeSubagentCount} live
-                      </Badge>
-                    )}
-                  </div>
+                  {activeSubagentCount > 0 && (
+                    <Badge variant="accent" className="font-mono tabular-nums px-1.5 py-0 text-[10px] shrink-0">
+                      {activeSubagentCount} live
+                    </Badge>
+                  )}
                 </CollapsibleTrigger>
                 <CollapsiblePanel>
                   <NestedSubagentTree
@@ -405,9 +477,77 @@ export const AppSidebarLayout = memo(function AppSidebarLayout({
             </div>
           )}
         </div>
+
+        {/* T3 Code 1px drag rail on right edge of sidebar (double-click resets to 256px) */}
+        {!collapsed && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize navigation sidebar (double-click to reset)"
+            aria-valuenow={sidebarWidth}
+            aria-valuemin={MIN_SIDEBAR_WIDTH}
+            aria-valuemax={typeof window !== 'undefined' ? Math.max(MIN_SIDEBAR_WIDTH, window.innerWidth - 640) : 420}
+            tabIndex={0}
+            data-testid="sidebar-resize-handle"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              setIsResizingSidebar(true);
+            }}
+            onDoubleClick={(e) => {
+              e.preventDefault();
+              resetSidebarWidth();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                setSidebarWidth((w) => w - 16);
+              } else if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                setSidebarWidth((w) => w + 16);
+              } else if (e.key === 'Home') {
+                e.preventDefault();
+                resetSidebarWidth();
+              }
+            }}
+            title={`Drag to resize · Double-click to reset (${DEFAULT_SIDEBAR_WIDTH}px)`}
+            className="absolute right-0 top-0 bottom-0 w-1 pointer-coarse:w-2 translate-x-1/2 z-30 cursor-col-resize flex items-center justify-center group focus:outline-none"
+          >
+            <span
+              className={cn(
+                'w-px h-full transition-colors',
+                isResizingSidebar
+                  ? 'bg-accent'
+                  : 'bg-transparent group-hover:bg-accent/70 group-focus-visible:bg-accent',
+              )}
+            />
+          </div>
+        )}
       </div>
 
-      <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">{children}</div>
+      {/* Mobile sidebar host (drawer rendered inside LeftNavigationRail) */}
+      <div className="lg:hidden">{sidebarContent}</div>
+
+      {/* Fixed left-[8px] SidebarRestoreHandle when desktop sidebar is collapsed */}
+      {collapsed && (
+        <div className="print:hidden hidden lg:flex fixed left-[8px] top-[10px] z-40">
+          <Tooltip content="Expand sidebar">
+            <Button
+              variant="outline"
+              size="icon-sm"
+              onClick={handleRestoreSidebar}
+              aria-label="Expand navigation sidebar"
+              data-testid="sidebar-restore-handle"
+              className="shadow-sm bg-surface/95 backdrop-blur-xs"
+            >
+              <PanelLeftOpen className="size-3.5" aria-hidden="true" />
+            </Button>
+          </Tooltip>
+        </div>
+      )}
+
+      <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-surface">
+        {children}
+      </div>
     </div>
   );
 });

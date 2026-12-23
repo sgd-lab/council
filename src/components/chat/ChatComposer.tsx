@@ -7,20 +7,17 @@ import {
   type ClipboardEvent,
   type Dispatch,
   type FormEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
   type SetStateAction,
 } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowUp,
-  ArrowUpRight,
   BookOpen,
+  ChevronDown,
   Compass,
   FileText,
   Link2,
-  Loader2,
   Maximize2,
   MessageSquare,
   Mic,
@@ -48,11 +45,27 @@ import type { ResearchSkill } from '../../council/researchSkills';
 import { VAULT_ACCEPT_ATTRIBUTE } from '../../council/ragCore';
 import type { resolveComposerReasoningState } from '../../council/reasoningSupport';
 import type { LibraryCollection, LibraryDocument } from '../../council/client';
-import { COUNCIL_MOTION } from '../../design/motion';
-import { CustomSelect, type SelectOption } from '../CustomSelect';
+import { cn } from '../../lib/utils';
+import {
+  Button,
+  Menu,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuSeparator,
+  MenuTrigger,
+  OptionSelect,
+  Popover,
+  PopoverPopup,
+  PopoverTrigger,
+  Spinner,
+  type SelectOption,
+} from '../ui';
 import { ModelPicker } from '../ui/ModelPicker';
 import { ActionableErrorBanner } from '../ActionableErrorBanner';
-import { ResearchModeToggle } from '../ResearchModeToggle';
 import {
   detectSmartIdentifier,
   InlineLibraryScopePopover,
@@ -66,10 +79,13 @@ import {
 import { workspaceAreaProps } from '../../lib/workspaceFocus';
 import { useComposerStore } from '../../stores/composerStore';
 import { useThreadStore } from '../../stores/threadStore';
-import { PROVIDER_OPTIONS, ScopedDocBadgeIcon } from './chatHelpers';
-import { ComposerPromptEditorTiptap, type ComposerPromptEditorHandle } from './ComposerPromptEditorTiptap';
+import { normalizeResearchSkills, PROVIDER_OPTIONS, ScopedDocBadgeIcon } from './chatHelpers';
+import {
+  ComposerPromptEditorTiptap,
+  type ComposerPromptEditorHandle,
+} from './ComposerPromptEditorTiptap';
 import { ModelMentionChip } from './ModelMentionChip';
-import { useComposerMenuItems, type ComposerMenuItem } from './useComposerMenuItems';
+import type { ComposerMenuItem } from './useComposerMenuItems';
 import { VoiceInputPill } from './VoiceInputPill';
 import {
   useDictationShortcut,
@@ -83,7 +99,9 @@ import type {
   QuotedExcerpt,
   QuotedQuickActionMode,
 } from './types';
-import { normalizeResearchSkills } from './chatHelpers';
+
+/** Guard window (ms) after stopping a run so a late click on Stop never submits a stale prompt. */
+export const STOP_LANDED_CLICK_GUARD_MS = 500;
 
 interface ChatModeOption {
   id: ChatRoutingMode;
@@ -98,7 +116,7 @@ const CHAT_MODE_OPTIONS: ReadonlyArray<ChatModeOption> = [
     id: 'auto',
     label: 'Auto',
     hint: 'Smart routing: chat, edit report, or research automatically',
-    placeholder: 'Ask a question, update the report, add a diagram, or research a new topic…',
+    placeholder: 'Ask a question, update the report, add a diagram, or research a topic…',
     Icon: Sparkles,
   },
   {
@@ -110,7 +128,7 @@ const CHAT_MODE_OPTIONS: ReadonlyArray<ChatModeOption> = [
   },
   {
     id: 'edit_report',
-    label: 'Edit Report',
+    label: 'Edit',
     hint: 'Update report text, or add a diagram, chart, or image',
     placeholder: 'Update a section, tighten prose, or add a diagram, chart, or image…',
     Icon: PencilLine,
@@ -129,7 +147,7 @@ export interface ChatComposerProps {
   setDraft: Dispatch<SetStateAction<string>>;
   formError: string | null;
   setFormError: Dispatch<SetStateAction<string | null>>;
-  textareaRef: RefObject<HTMLTextAreaElement | null>;
+  textareaRef?: RefObject<HTMLTextAreaElement | null>;
   messages: ChatMessage[];
   submitting: boolean;
   isOrchestrating: boolean;
@@ -143,9 +161,9 @@ export interface ChatComposerProps {
   onChangeThinking: (level: ThinkingLevelOption) => void;
   selectedProvider: ProviderRoutingMode;
   onChangeProvider: (provider: ProviderRoutingMode) => void;
-  showSearchSettings: boolean;
-  onToggleSearchSettings: () => void;
-  shownCount: number;
+  showSearchSettings?: boolean;
+  onToggleSearchSettings?: () => void;
+  shownCount?: number;
   catalogTotal: number;
   onOpenModelSettings: () => void;
   researchMode: ResearchMode;
@@ -182,6 +200,7 @@ export interface ChatComposerProps {
   onSubmit: (e?: FormEvent) => Promise<void>;
   onStop: () => Promise<void>;
   contextMeter?: ReactNode;
+  bannerSlot?: ReactNode;
   routingPreset?: RoutingPresetId;
   onChangeRoutingPreset?: (preset: RoutingPresetId) => void;
   costEstimate?: CostEstimateResult | null;
@@ -193,7 +212,6 @@ export const ChatComposer = memo(function ChatComposer({
   setDraft,
   formError,
   setFormError,
-  textareaRef,
   messages,
   submitting,
   isOrchestrating,
@@ -207,9 +225,6 @@ export const ChatComposer = memo(function ChatComposer({
   onChangeThinking,
   selectedProvider,
   onChangeProvider,
-  showSearchSettings,
-  onToggleSearchSettings,
-  shownCount,
   catalogTotal,
   onOpenModelSettings,
   researchMode,
@@ -246,22 +261,29 @@ export const ChatComposer = memo(function ChatComposer({
   onSubmit,
   onStop,
   contextMeter,
+  bannerSlot,
   routingPreset = 'balanced',
   onChangeRoutingPreset,
-  costEstimate,
-  costEstimateLoading = false,
 }: ChatComposerProps) {
-  const [cursorPos, setCursorPos] = useState(0);
   const [dismissedIdentifier, setDismissedIdentifier] = useState<string | null>(null);
   const [importingIdentifier, setImportingIdentifier] = useState(false);
   const [composerExpanded, setComposerExpanded] = useState(false);
 
-  const plusMenuRef = useRef<HTMLDivElement>(null);
   const chatFileInputRef = useRef<HTMLInputElement>(null);
   const tiptapRef = useRef<ComposerPromptEditorHandle | null>(null);
   const composerFormRef = useRef<HTMLFormElement>(null);
   const draftRef = useRef(draft);
   draftRef.current = draft;
+
+  // STOP_LANDED_CLICK_GUARD_MS: prevent a click intended for Stop from firing Submit right as a run finishes.
+  const prevOrchestratingRef = useRef(isOrchestrating);
+  const lastStopLandedAtRef = useRef(0);
+  useEffect(() => {
+    if (prevOrchestratingRef.current && !isOrchestrating) {
+      lastStopLandedAtRef.current = Date.now();
+    }
+    prevOrchestratingRef.current = isOrchestrating;
+  }, [isOrchestrating]);
 
   const mentionChips = useComposerStore((s) => s.mentionChips);
   const addMentionChip = useComposerStore((s) => s.addMentionChip);
@@ -362,43 +384,6 @@ export const ChatComposer = memo(function ChatComposer({
     }
   };
 
-  // Suppress unused variable notice for legacy hook args
-  void useComposerMenuItems;
-  void textareaRef;
-  void cursorPos;
-  void setCursorPos;
-
-  useEffect(() => {
-    if (!plusMenuOpen) return;
-    const onDocClick = (e: MouseEvent) => {
-      if (plusMenuRef.current && !plusMenuRef.current.contains(e.target as Node)) {
-        setPlusMenuOpen(false);
-        setPlusMenuView('menu');
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setPlusMenuOpen(false);
-        setPlusMenuView('menu');
-      }
-    };
-    window.addEventListener('mousedown', onDocClick);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('mousedown', onDocClick);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [plusMenuOpen, setPlusMenuOpen, setPlusMenuView]);
-
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    const cap = composerExpanded ? 420 : 200;
-    const minH = composerExpanded ? 180 : 44;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(cap, Math.max(minH, el.scrollHeight))}px`;
-  }, [draft, composerExpanded, textareaRef]);
-
   const docsById = useMemo(() => new Map(documents.map((d) => [d.id, d])), [documents]);
 
   const detectedIdentifier = useMemo(() => {
@@ -407,13 +392,8 @@ export const ChatComposer = memo(function ChatComposer({
     return found;
   }, [draft, dismissedIdentifier]);
 
-  const draftWordCount = useMemo(() => {
-    const trimmed = draft.trim();
-    return trimmed ? trimmed.split(/\s+/).length : 0;
-  }, [draft]);
-  const draftTokenEst = Math.round(draftWordCount * 1.3);
   const showExpandToggle =
-    composerExpanded || draft.length >= 120 || draft.split('\n').length > 2;
+    composerExpanded || draft.length >= 160 || draft.split('\n').length > 3;
 
   const handleSelectMentionChip = (chip: ComposerMentionChipData) => {
     addMentionChip(chip);
@@ -432,34 +412,52 @@ export const ChatComposer = memo(function ChatComposer({
     }
   };
 
-  // Keep reference to handleKeyDown compatibility symbol unused safely
-  void (0 as unknown as ReactKeyboardEvent<HTMLTextAreaElement>);
+  const activeChatModeObj =
+    CHAT_MODE_OPTIONS.find((o) => o.id === chatMode) ?? CHAT_MODE_OPTIONS[0];
+  const ActiveModeIcon = activeChatModeObj.Icon;
+
+  const searchMeshEnabled = selectedProvider !== 'auto';
+  const handleToggleSearchMesh = () => {
+    onChangeProvider(searchMeshEnabled ? 'auto' : 'openalex');
+  };
+
+  const handleResearchModeChange = (nextMode: ResearchMode) => {
+    onChangeResearchMode(nextMode);
+    if (onChangeRoutingPreset) {
+      onChangeRoutingPreset(nextMode === 'fast' ? 'fast' : 'balanced');
+    }
+  };
+
+  const guardedSubmit = (e?: FormEvent) => {
+    if (e) e.preventDefault();
+    if (voiceBlocksSubmit) return;
+    if (Date.now() - lastStopLandedAtRef.current < STOP_LANDED_CLICK_GUARD_MS) {
+      return;
+    }
+    void onSubmit(e);
+  };
 
   return (
     <form
       ref={composerFormRef}
-      onSubmit={(e) => {
-        if (voiceBlocksSubmit) {
-          e.preventDefault();
-          return;
-        }
-        void onSubmit(e);
-      }}
+      onSubmit={guardedSubmit}
       data-chat-composer-form=""
       {...workspaceAreaProps('composer', 3.5, 'Research prompt composer')}
-      className="shrink-0 px-4 pb-4 pt-2 bg-paper focus:outline-none"
+      className="shrink-0 px-3 sm:px-4 pb-3 pt-1.5 bg-surface focus:outline-none"
     >
-      <div className="max-w-3xl mx-auto space-y-2 relative">
+      <div className="max-w-(--chat-content-max-width) mx-auto relative">
         {formError && (
-          <ActionableErrorBanner
-            error={formError}
-            handlers={{
-              open_providers: onOpenModelSettings,
-              retry: () => setFormError(null),
-            }}
-            onDismiss={() => setFormError(null)}
-            testId="chat-form-error"
-          />
+          <div className="mb-2">
+            <ActionableErrorBanner
+              error={formError}
+              handlers={{
+                open_providers: onOpenModelSettings,
+                retry: () => setFormError(null),
+              }}
+              onDismiss={() => setFormError(null)}
+              testId="chat-form-error"
+            />
+          </div>
         )}
 
         {onUploadVaultFiles && (
@@ -483,108 +481,65 @@ export const ChatComposer = memo(function ChatComposer({
           />
         )}
 
-        <AnimatePresence>
-          {detectedIdentifier && onQuickImportIdentifier && (
-            <motion.div
-              initial={{ opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 4 }}
-              transition={COUNCIL_MOTION.springSnappy}
-              data-testid="chat-smart-identifier-chip"
-              className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-desk border border-accent/40 text-[12px]"
+        {detectedIdentifier && onQuickImportIdentifier && (
+          <div
+            data-testid="chat-smart-identifier-chip"
+            className="mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-desk border border-accent/40 text-[12px]"
+          >
+            <button
+              type="button"
+              disabled={importingIdentifier}
+              onClick={() => {
+                setImportingIdentifier(true);
+                void onQuickImportIdentifier(detectedIdentifier.raw)
+                  .then(() => {
+                    setDismissedIdentifier(detectedIdentifier.raw);
+                  })
+                  .catch((err) => {
+                    setFormError(
+                      err instanceof Error ? err.message : 'Unable to import identifier.',
+                    );
+                  })
+                  .finally(() => setImportingIdentifier(false));
+              }}
+              className="inline-flex items-center gap-2 text-left text-ink hover:text-accent transition-colors min-w-0 flex-1 disabled:opacity-60"
             >
-              <button
-                type="button"
-                disabled={importingIdentifier}
-                onClick={() => {
-                  setImportingIdentifier(true);
-                  void onQuickImportIdentifier(detectedIdentifier.raw)
-                    .then(() => {
-                      setDismissedIdentifier(detectedIdentifier.raw);
-                    })
-                    .catch((err) => {
-                      setFormError(
-                        err instanceof Error ? err.message : 'Unable to import identifier.',
-                      );
-                    })
-                    .finally(() => setImportingIdentifier(false));
-                }}
-                className="inline-flex items-center gap-2 text-left text-ink hover:text-accent transition-colors min-w-0 flex-1 disabled:opacity-60"
-              >
-                {importingIdentifier ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" />
-                ) : (
-                  <Link2 className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
-                )}
-                <span className="truncate">
-                  Detected {detectedIdentifier.kind}{' '}
-                  <strong className="font-mono font-semibold">
-                    {detectedIdentifier.label}
-                  </strong>{' '}
-                  — Import to Library &amp; Scope
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setDismissedIdentifier(detectedIdentifier.raw)}
-                aria-label="Dismiss detected identifier"
-                className="p-0.5 rounded text-ink-muted hover:text-ink shrink-0"
-              >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        <div data-slot="composer-host" onPaste={onComposerPaste} className="pill-composer rounded-2xl">
-          <div className="px-3 pt-2 pb-1.5 flex flex-wrap items-center justify-between gap-1.5 border-b border-hairline/60">
-            <div
-              role="radiogroup"
-              aria-label="Chat routing mode"
-              data-testid="chat-mode-selector"
-              className="inline-flex flex-wrap items-center gap-0.5 rounded-xl bg-desk border border-hairline p-0.5 max-w-full"
+              {importingIdentifier ? (
+                <Spinner size="xs" className="text-accent shrink-0" />
+              ) : (
+                <Link2 className="size-3.5 text-accent shrink-0" aria-hidden="true" />
+              )}
+              <span className="truncate">
+                Detected {detectedIdentifier.kind}{' '}
+                <strong className="font-mono font-semibold">{detectedIdentifier.label}</strong> —
+                Import to Library &amp; Scope
+              </span>
+            </button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-tiny"
+              onClick={() => setDismissedIdentifier(detectedIdentifier.raw)}
+              aria-label="Dismiss detected identifier"
             >
-              {CHAT_MODE_OPTIONS.map(({ id, label, hint, Icon }) => {
-                const active = chatMode === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    data-testid={`chat-mode-pill-${id}`}
-                    title={hint}
-                    onClick={() => {
-                      if (chatMode !== id) onChangeChatMode(id);
-                    }}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors border ${
-                      active
-                        ? 'bg-paper text-ink border-hairline-strong shadow-2xs'
-                        : 'border-transparent text-ink-muted hover:text-ink'
-                    }`}
-                  >
-                    <Icon
-                      className={`w-3 h-3 shrink-0 ${active ? 'text-accent' : 'text-ink-faint'}`}
-                      aria-hidden="true"
-                    />
-                    <span>{label}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <span className="hidden xl:inline font-mono text-[10px] text-ink-faint whitespace-nowrap">
-              {chatMode === 'chat'
-                ? 'Report untouched'
-                : chatMode === 'edit_report'
-                  ? 'Surgical edit'
-                  : chatMode === 'research'
-                    ? 'Multi-agent'
-                    : 'Smart routing'}
-            </span>
+              <X className="size-3.5" aria-hidden="true" />
+            </Button>
           </div>
+        )}
 
-          {(mentionChips.length > 0 || pasteAttachments.length > 0 || pastingUploadLabel || (largePaste && onUploadVaultFiles)) && (
-            <div className="px-3.5 pt-2 pb-0.5 flex flex-wrap items-center gap-1.5">
+        {bannerSlot}
+
+        <div
+          data-slot="composer-host"
+          onPaste={onComposerPaste}
+          className="relative z-10 pill-composer rounded-2xl border border-hairline-strong bg-surface-raised shadow-xs"
+        >
+          {(mentionChips.length > 0 ||
+            pasteAttachments.length > 0 ||
+            pastingUploadLabel ||
+            (largePaste && onUploadVaultFiles) ||
+            scopedDocIds.length > 0) && (
+            <div className="px-3.5 pt-2.5 pb-0.5 flex flex-wrap items-center gap-1.5">
               {mentionChips.map((chip) => (
                 <ModelMentionChip
                   key={chip.id}
@@ -593,12 +548,13 @@ export const ChatComposer = memo(function ChatComposer({
                   onRemove={(id) => removeMentionChip(id)}
                 />
               ))}
+
               {pasteAttachments.map((att) => (
                 <span
                   key={att.id}
                   data-slot="paste-attachment-pill"
                   data-attachment-bytes={att.byteLength}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-accent/40 bg-accent-tint/70 px-2 py-0.5 text-[11px] font-medium text-accent max-w-[230px]"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-accent/35 bg-accent-tint/70 px-2 h-6 text-[11px] font-medium text-accent max-w-[230px]"
                   title={`${att.name} (${formatBytesCompact(att.byteLength)}) — ${att.preview}`}
                 >
                   <FileText className="size-3 shrink-0" aria-hidden="true" />
@@ -610,47 +566,46 @@ export const ChatComposer = memo(function ChatComposer({
                     type="button"
                     aria-label={`Remove ${att.name}`}
                     onClick={() => removePasteAttachment(att.id)}
-                    className="rounded hover:bg-black/10 p-0.5 shrink-0"
+                    className="rounded hover:bg-recessed p-0.5 shrink-0"
                   >
                     <X className="size-2.5" aria-hidden="true" />
                   </button>
                 </span>
               ))}
+
+              {largePaste && onUploadVaultFiles && pasteAttachments.length === 0 && (
+                <span className="inline-flex items-center gap-1 rounded-md border border-accent/35 bg-desk px-2 h-6 text-[11px]">
+                  <button
+                    type="button"
+                    disabled={savingLargePaste}
+                    onClick={() => void onSaveLargePasteAsMd()}
+                    className="inline-flex items-center gap-1.5 text-accent hover:underline"
+                  >
+                    {savingLargePaste ? (
+                      <Spinner size="xs" />
+                    ) : (
+                      <FileText className="size-3 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>Save {largePaste.charCount.toLocaleString()} chars as .md</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onDismissLargePaste}
+                    aria-label="Dismiss save as markdown"
+                    className="p-0.5 text-ink-muted hover:text-ink"
+                  >
+                    <X className="size-3" aria-hidden="true" />
+                  </button>
+                </span>
+              )}
+
               {pastingUploadLabel && (
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-desk px-2 py-0.5 text-[11px] text-ink-secondary">
-                  <Loader2 className="size-3 animate-spin text-accent shrink-0" aria-hidden="true" />
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-desk px-2 h-6 text-[11px] text-ink-secondary">
+                  <Spinner size="xs" className="text-accent shrink-0" />
                   <span className="truncate">{pastingUploadLabel}</span>
                 </span>
               )}
-              {largePaste && onUploadVaultFiles && (
-                <button
-                  type="button"
-                  disabled={savingLargePaste}
-                  onClick={() => void onSaveLargePasteAsMd()}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-accent/40 bg-desk px-2 py-0.5 text-[11px] text-accent hover:underline"
-                >
-                  <FileText className="size-3 shrink-0" aria-hidden="true" />
-                  <span>Save {largePaste.charCount.toLocaleString()} chars as .md</span>
-                </button>
-              )}
-              {largePaste && (
-                <button
-                  type="button"
-                  onClick={onDismissLargePaste}
-                  aria-label="Dismiss large paste suggestion"
-                  className="p-0.5 text-ink-muted hover:text-ink"
-                >
-                  <X className="size-3" aria-hidden="true" />
-                </button>
-              )}
-            </div>
-          )}
 
-          {scopedDocIds.length > 0 && (
-            <div
-              data-testid="chat-scoped-docs-pill"
-              className="px-3.5 pt-2.5 pb-0.5 flex flex-wrap items-center gap-1.5"
-            >
               {scopedDocIds.slice(0, 3).map((docId) => {
                 const doc = docsById.get(docId);
                 const label = doc ? doc.title || doc.filename : 'Library doc';
@@ -658,7 +613,7 @@ export const ChatComposer = memo(function ChatComposer({
                   <span
                     key={docId}
                     data-testid={`chat-scoped-chip-${docId}`}
-                    className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full bg-accent-tint border border-accent/30 text-[11.5px] font-medium text-accent max-w-[190px]"
+                    className="inline-flex items-center gap-1 pl-2 pr-1 h-6 rounded-md bg-accent-tint border border-accent/30 text-[11px] font-medium text-accent max-w-[190px]"
                   >
                     <button
                       type="button"
@@ -688,9 +643,9 @@ export const ChatComposer = memo(function ChatComposer({
                           }
                         }}
                         aria-label={`Remove ${label} from scope`}
-                        className="p-0.5 rounded-full hover:bg-paper/60 transition-colors shrink-0"
+                        className="p-0.5 rounded hover:bg-surface/60 transition-colors shrink-0"
                       >
-                        <X className="w-3 h-3" aria-hidden="true" />
+                        <X className="size-3" aria-hidden="true" />
                       </button>
                     )}
                   </span>
@@ -698,8 +653,10 @@ export const ChatComposer = memo(function ChatComposer({
               })}
 
               {scopedDocIds.length > 3 && (
-                <button
+                <Button
                   type="button"
+                  variant="outline"
+                  size="micro"
                   onClick={() => {
                     if (onScopedDocIdsChange) {
                       setPlusMenuView('scope');
@@ -708,253 +665,91 @@ export const ChatComposer = memo(function ChatComposer({
                       onOpenVault?.();
                     }
                   }}
-                  className="px-2 py-0.5 rounded-full bg-desk border border-hairline text-[11px] font-mono text-ink-secondary hover:text-ink hover:border-hairline-strong transition-colors"
+                  className="font-mono text-[10.5px]"
                 >
                   +{scopedDocIds.length - 3} more
-                </button>
+                </Button>
               )}
 
               {onClearScopedDocs && scopedDocIds.length > 1 && (
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="micro"
                   data-testid="chat-clear-scoped-docs-btn"
                   onClick={onClearScopedDocs}
                   aria-label="Clear library document scope"
-                  className="text-[11px] text-ink-muted hover:text-signal-error transition-colors px-1"
+                  className="text-ink-muted hover:text-signal-error"
                 >
                   Clear
-                </button>
+                </Button>
               )}
             </div>
           )}
 
-          <AnimatePresence>
-            {quotedExcerpt && (
-              <motion.div
-                key={quotedExcerpt.id}
-                initial={{ opacity: 0, y: -4, height: 0 }}
-                animate={{ opacity: 1, y: 0, height: 'auto' }}
-                exit={{ opacity: 0, y: -4, height: 0 }}
-                transition={COUNCIL_MOTION.springSnappy}
-                className="overflow-hidden"
+          {quotedExcerpt && (
+            <div className="px-3 pt-2.5 pb-0.5">
+              <div
+                data-testid="chat-quoted-excerpt-card"
+                className="relative overflow-hidden bg-desk border border-hairline rounded-xl pl-3.5 pr-2.5 py-2 space-y-1.5"
               >
-                <div className="px-3 pt-2.5 pb-0.5">
-                  <div
-                    data-testid="chat-quoted-excerpt-card"
-                    className="relative overflow-hidden bg-desk border border-hairline rounded-xl pl-3.5 pr-2.5 py-2 space-y-1.5"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className="absolute inset-y-0 left-0 w-[2.5px] bg-accent"
-                    />
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <Quote className="w-3 h-3 text-accent shrink-0" aria-hidden="true" />
-                        <span className="text-[11px] font-medium text-ink shrink-0">
-                          Selected from Report
-                        </span>
-                        {quotedExcerpt.sectionHeading && (
-                          <span className="px-1.5 py-0.5 rounded-md bg-paper border border-hairline font-mono text-[10px] text-ink-muted truncate max-w-[180px]">
-                            {quotedExcerpt.sectionHeading}
-                          </span>
-                        )}
-                      </div>
-                      {onClearQuotedExcerpt && (
-                        <button
-                          type="button"
-                          onClick={onClearQuotedExcerpt}
-                          aria-label="Clear selected report excerpt"
-                          data-testid="chat-quoted-excerpt-clear"
-                          className="p-0.5 rounded-md text-ink-muted hover:text-ink hover:bg-recessed transition-colors shrink-0"
-                        >
-                          <X className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                      )}
-                    </div>
-                    <p className="font-editorial text-[12.5px] text-ink-secondary leading-snug line-clamp-3">
-                      {quotedExcerpt.text}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                      {[
-                        { mode: 'explain' as const, label: 'Explain simply' },
-                        { mode: 'verify' as const, label: 'Verify claim' },
-                        { mode: 'simplify' as const, label: 'Simplify' },
-                        { mode: 'challenge' as const, label: 'Counter-evidence' },
-                      ].map((action) => (
-                        <button
-                          key={action.mode}
-                          type="button"
-                          disabled={submitting || isOrchestrating}
-                          data-testid={`chat-quoted-excerpt-action-${action.mode}`}
-                          onClick={() => void onQuotedQuickAction(action.mode)}
-                          className="px-2 py-0.5 rounded-full bg-paper border border-hairline text-[11px] font-medium text-ink-secondary hover:text-accent hover:border-accent/40 transition-colors disabled:opacity-45"
-                        >
-                          {action.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          <div className="flex items-start gap-2 px-3 pt-2.5 pb-1.5">
-            <div ref={plusMenuRef} className="relative pt-1 shrink-0">
-              <motion.button
-                type="button"
-                whileTap={COUNCIL_MOTION.tactileTap}
-                onClick={() => {
-                  setPlusMenuOpen((v) => {
-                    if (v) setPlusMenuView('menu');
-                    return !v;
-                  });
-                }}
-                aria-expanded={plusMenuOpen}
-                aria-haspopup="menu"
-                aria-label="Add files, sources, or research skills"
-                data-testid="chat-attach-vault-btn"
-                title="Upload files, import DOI/Zotero, scope docs, or run a skill"
-                className={`w-8 h-8 rounded-full border flex items-center justify-center transition-colors relative ${
-                  plusMenuOpen
-                    ? 'bg-ink text-paper border-ink'
-                    : 'bg-desk border-hairline text-ink-secondary hover:text-ink hover:border-hairline-strong'
-                }`}
-              >
-                {vaultUploading ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-accent" aria-hidden="true" />
-                ) : (
-                  <Plus className="w-4 h-4" aria-hidden="true" />
-                )}
-                {scopedDocIds.length > 0 && !vaultUploading && (
-                  <span
-                    title={`${scopedDocIds.length} scoped doc${scopedDocIds.length === 1 ? '' : 's'}`}
-                    className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-accent text-[9px] font-mono font-semibold text-white flex items-center justify-center"
-                  >
-                    {scopedDocIds.length}
-                  </span>
-                )}
-              </motion.button>
-
-              <AnimatePresence>
-                {plusMenuOpen && (
-                  <motion.div
-                    initial={COUNCIL_MOTION.popoverSpring.initial}
-                    animate={COUNCIL_MOTION.popoverSpring.animate}
-                    exit={COUNCIL_MOTION.popoverSpring.exit}
-                    transition={COUNCIL_MOTION.popoverSpring.transition}
-                    className="absolute left-0 bottom-10 z-40"
-                  >
-                    {plusMenuView === 'scope' && onScopedDocIdsChange ? (
-                      <InlineLibraryScopePopover
-                        documents={documents}
-                        collections={collections}
-                        scopedDocIds={scopedDocIds}
-                        onScopedDocIdsChange={onScopedDocIdsChange}
-                        onBack={() => setPlusMenuView('menu')}
-                        onClose={() => {
-                          setPlusMenuOpen(false);
-                          setPlusMenuView('menu');
-                        }}
-                        onOpenFullLibrary={onOpenVault}
-                        onOpenDocument={onOpenDocument}
-                      />
-                    ) : (
-                      <div
-                        role="menu"
-                        data-testid="chat-plus-popover"
-                        className="w-64 popover-surface rounded-xl p-1.5 space-y-0.5"
-                      >
-                        {onUploadVaultFiles && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setPlusMenuOpen(false);
-                              chatFileInputRef.current?.click();
-                            }}
-                            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
-                          >
-                            <Paperclip className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
-                            <div className="min-w-0">
-                              <div className="font-medium leading-tight">Upload files</div>
-                              <div className="text-[11px] text-ink-muted">PDF, DOCX, XLSX, CSV, MD</div>
-                            </div>
-                          </button>
-                        )}
-
-                        {(onOpenImportModal || onOpenVault) && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setPlusMenuOpen(false);
-                              if (onOpenImportModal) onOpenImportModal();
-                              else onOpenVault?.();
-                            }}
-                            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
-                          >
-                            <Upload className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
-                            <div className="min-w-0">
-                              <div className="font-medium leading-tight">Import DOI / Zotero / BibTeX</div>
-                              <div className="text-[11px] text-ink-muted">Pull papers directly to Library</div>
-                            </div>
-                          </button>
-                        )}
-
-                        {(onScopedDocIdsChange || onOpenVault) && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            data-testid="chat-scope-library-docs-btn"
-                            onClick={() => {
-                              if (onScopedDocIdsChange) {
-                                setPlusMenuView('scope');
-                              } else {
-                                setPlusMenuOpen(false);
-                                onOpenVault?.();
-                              }
-                            }}
-                            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
-                          >
-                            <BookOpen className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
-                            <div className="min-w-0">
-                              <div className="font-medium leading-tight">Scope library docs</div>
-                              <div className="text-[11px] text-ink-muted">
-                                {vaultDocumentCount > 0
-                                  ? `${vaultDocumentCount} indexed in library`
-                                  : 'Ground chat in your files'}
-                              </div>
-                            </div>
-                          </button>
-                        )}
-
-                        <div className="my-1 border-t border-hairline" />
-
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setPlusMenuOpen(false);
-                            setDraft('/');
-                            tiptapRef.current?.setText('/');
-                            window.requestAnimationFrame(() => tiptapRef.current?.focus());
-                          }}
-                          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
-                        >
-                          <Sparkles className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
-                          <div className="min-w-0">
-                            <div className="font-medium leading-tight">Use a Research Skill (/)</div>
-                            <div className="text-[11px] text-ink-muted">Audit, Matrix, Peer Review…</div>
-                          </div>
-                        </button>
-                      </div>
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-y-0 left-0 w-[2.5px] bg-accent"
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Quote className="size-3 text-accent shrink-0" aria-hidden="true" />
+                    <span className="text-[11px] font-medium text-ink shrink-0">
+                      Selected from Report
+                    </span>
+                    {quotedExcerpt.sectionHeading && (
+                      <span className="px-1.5 py-0.5 rounded bg-surface border border-hairline font-mono text-[10px] text-ink-muted truncate max-w-[180px]">
+                        {quotedExcerpt.sectionHeading}
+                      </span>
                     )}
-                  </motion.div>
-                )}
-              </AnimatePresence>
+                  </div>
+                  {onClearQuotedExcerpt && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-tiny"
+                      onClick={onClearQuotedExcerpt}
+                      aria-label="Clear selected report excerpt"
+                      data-testid="chat-quoted-excerpt-clear"
+                    >
+                      <X className="size-3.5" aria-hidden="true" />
+                    </Button>
+                  )}
+                </div>
+                <p className="font-editorial text-[12.5px] text-ink-secondary leading-snug line-clamp-3">
+                  {quotedExcerpt.text}
+                </p>
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                  {[
+                    { mode: 'explain' as const, label: 'Explain simply' },
+                    { mode: 'verify' as const, label: 'Verify claim' },
+                    { mode: 'simplify' as const, label: 'Simplify' },
+                    { mode: 'challenge' as const, label: 'Counter-evidence' },
+                  ].map((action) => (
+                    <Button
+                      key={action.mode}
+                      type="button"
+                      variant="outline"
+                      size="micro"
+                      disabled={submitting || isOrchestrating}
+                      data-testid={`chat-quoted-excerpt-action-${action.mode}`}
+                      onClick={() => void onQuotedQuickAction(action.mode)}
+                    >
+                      {action.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
             </div>
+          )}
 
+          <div className="px-3.5 pt-2.5 pb-1">
             <ComposerPromptEditorTiptap
               ref={tiptapRef}
               value={draft}
@@ -965,8 +760,7 @@ export const ChatComposer = memo(function ChatComposer({
               placeholder={
                 quotedExcerpt
                   ? 'Ask anything about this report excerpt…'
-                  : (CHAT_MODE_OPTIONS.find((o) => o.id === chatMode)?.placeholder ??
-                    'Ask a question, use @model/@agent/@source, or type / for commands…')
+                  : activeChatModeObj.placeholder
               }
               expanded={composerExpanded}
               models={editorModels}
@@ -976,14 +770,14 @@ export const ChatComposer = memo(function ChatComposer({
               skills={allSkills}
               onSubmit={() => {
                 if (!submitting && !isOrchestrating && !voiceBlocksSubmit) {
-                  void onSubmit();
+                  guardedSubmit();
                 }
               }}
               onSelectMentionChip={handleSelectMentionChip}
               onSlashAction={handleSlashAction}
               onLargePasteToAttachment={handleLargePaste}
               onArrowUpEmpty={handleArrowUpEmpty}
-              className="flex-1 min-w-0"
+              className="w-full min-w-0"
             />
           </div>
 
@@ -1002,8 +796,273 @@ export const ChatComposer = memo(function ChatComposer({
             </div>
           )}
 
-          <div className="px-3 pb-2.5 pt-1 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          {/* Single unified T3 Code-style composer footer */}
+          <div className="px-2.5 pb-2 pt-1 flex items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1 min-w-0">
+              <Popover
+                open={plusMenuOpen}
+                onOpenChange={(next) => {
+                  setPlusMenuOpen(next);
+                  if (!next) setPlusMenuView('menu');
+                }}
+              >
+                <PopoverTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant={plusMenuOpen ? 'primary' : 'ghost'}
+                      size="icon-sm"
+                      aria-label="Add files, sources, or research skills"
+                      data-testid="chat-attach-vault-btn"
+                      title="Upload files, import DOI/Zotero, scope docs, or run a skill"
+                      className="relative shrink-0"
+                    />
+                  }
+                >
+                  {vaultUploading ? (
+                    <Spinner size="xs" className="text-accent" />
+                  ) : (
+                    <Plus className="size-4" aria-hidden="true" />
+                  )}
+                  {scopedDocIds.length > 0 && !vaultUploading && (
+                    <span
+                      title={`${scopedDocIds.length} scoped doc${scopedDocIds.length === 1 ? '' : 's'}`}
+                      className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-1 rounded-full bg-accent text-[9px] font-mono font-semibold text-primary-foreground flex items-center justify-center"
+                    >
+                      {scopedDocIds.length}
+                    </span>
+                  )}
+                </PopoverTrigger>
+                <PopoverPopup
+                  side="top"
+                  align="start"
+                  sideOffset={8}
+                  className={cn('p-0 overflow-hidden', plusMenuView === 'scope' ? 'w-auto' : 'w-64 p-1.5')}
+                >
+                  {plusMenuView === 'scope' && onScopedDocIdsChange ? (
+                    <InlineLibraryScopePopover
+                      documents={documents}
+                      collections={collections}
+                      scopedDocIds={scopedDocIds}
+                      onScopedDocIdsChange={onScopedDocIdsChange}
+                      onBack={() => setPlusMenuView('menu')}
+                      onClose={() => {
+                        setPlusMenuOpen(false);
+                        setPlusMenuView('menu');
+                      }}
+                      onOpenFullLibrary={onOpenVault}
+                      onOpenDocument={onOpenDocument}
+                    />
+                  ) : (
+                    <div role="menu" data-testid="chat-plus-popover" className="space-y-0.5">
+                      {onUploadVaultFiles && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setPlusMenuOpen(false);
+                            chatFileInputRef.current?.click();
+                          }}
+                          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
+                        >
+                          <Paperclip className="size-4 text-ink-muted shrink-0" aria-hidden="true" />
+                          <div className="min-w-0">
+                            <div className="font-medium leading-tight">Upload files</div>
+                            <div className="text-[11px] text-ink-muted">PDF, DOCX, XLSX, CSV, MD</div>
+                          </div>
+                        </button>
+                      )}
+
+                      {(onOpenImportModal || onOpenVault) && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setPlusMenuOpen(false);
+                            if (onOpenImportModal) onOpenImportModal();
+                            else onOpenVault?.();
+                          }}
+                          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
+                        >
+                          <Upload className="size-4 text-ink-muted shrink-0" aria-hidden="true" />
+                          <div className="min-w-0">
+                            <div className="font-medium leading-tight">Import DOI / Zotero / BibTeX</div>
+                            <div className="text-[11px] text-ink-muted">Pull papers into Library</div>
+                          </div>
+                        </button>
+                      )}
+
+                      {(onScopedDocIdsChange || onOpenVault) && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="chat-scope-library-docs-btn"
+                          onClick={() => {
+                            if (onScopedDocIdsChange) {
+                              setPlusMenuView('scope');
+                            } else {
+                              setPlusMenuOpen(false);
+                              onOpenVault?.();
+                            }
+                          }}
+                          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
+                        >
+                          <BookOpen className="size-4 text-ink-muted shrink-0" aria-hidden="true" />
+                          <div className="min-w-0">
+                            <div className="font-medium leading-tight">Scope library docs</div>
+                            <div className="text-[11px] text-ink-muted">
+                              {vaultDocumentCount > 0
+                                ? `${vaultDocumentCount} indexed in library`
+                                : 'Ground chat in your files'}
+                            </div>
+                          </div>
+                        </button>
+                      )}
+
+                      <div className="my-1 border-t border-hairline" />
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          setDraft('/');
+                          tiptapRef.current?.setText('/');
+                          window.requestAnimationFrame(() => tiptapRef.current?.focus());
+                        }}
+                        className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
+                      >
+                        <Sparkles className="size-4 text-accent shrink-0" aria-hidden="true" />
+                        <div className="min-w-0">
+                          <div className="font-medium leading-tight">Research Skill (/)</div>
+                          <div className="text-[11px] text-ink-muted">Audit, Matrix, Peer Review…</div>
+                        </div>
+                      </button>
+                    </div>
+                  )}
+                </PopoverPopup>
+              </Popover>
+
+              {/* Desktop mode selector + integrated split ModelPicker */}
+              <div className="hidden sm:flex items-center gap-1 min-w-0">
+                <Menu>
+                  <MenuTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        data-testid="chat-mode-selector"
+                        title={activeChatModeObj.hint}
+                        aria-label={`Routing mode: ${activeChatModeObj.label}`}
+                        className="h-7 gap-1 px-2 text-[12px] text-ink-secondary hover:text-ink"
+                      />
+                    }
+                  >
+                    <ActiveModeIcon className="size-3.5 text-accent shrink-0" aria-hidden="true" />
+                    <span>{activeChatModeObj.label}</span>
+                    <ChevronDown className="size-3 text-ink-faint shrink-0" aria-hidden="true" />
+                  </MenuTrigger>
+                  <MenuPopup side="top" align="start" sideOffset={8} className="w-60">
+                    <MenuGroup>
+                      <MenuGroupLabel>Routing Mode</MenuGroupLabel>
+                      <MenuRadioGroup
+                        value={chatMode}
+                        onValueChange={(v) => onChangeChatMode(v as ChatRoutingMode)}
+                      >
+                        {CHAT_MODE_OPTIONS.map((opt) => (
+                          <MenuRadioItem
+                            key={opt.id}
+                            value={opt.id}
+                            data-testid={`chat-mode-pill-${opt.id}`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-[12px] font-medium text-ink">{opt.label}</div>
+                              <div className="text-[10.5px] text-ink-muted truncate">{opt.hint}</div>
+                            </div>
+                          </MenuRadioItem>
+                        ))}
+                      </MenuRadioGroup>
+                    </MenuGroup>
+                    {onChangeProvider && (
+                      <>
+                        <MenuSeparator />
+                        <div className="px-2 py-1.5 space-y-1">
+                          <div className="text-[10px] font-mono uppercase tracking-[0.06em] text-ink-muted">
+                            Search Mesh Engine
+                          </div>
+                          <OptionSelect
+                            id="chat-provider-select"
+                            ariaLabel="Search engine routing"
+                            value={selectedProvider}
+                            options={PROVIDER_OPTIONS}
+                            direction="up"
+                            fullWidth
+                            onChange={onChangeProvider}
+                          />
+                        </div>
+                      </>
+                    )}
+                  </MenuPopup>
+                </Menu>
+              </div>
+
+              {/* Compact narrow-viewport menu */}
+              <div className="flex sm:hidden items-center">
+                <Menu>
+                  <MenuTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label="Mode and routing options"
+                        title="Mode & routing options"
+                      />
+                    }
+                  >
+                    <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+                  </MenuTrigger>
+                  <MenuPopup side="top" align="start" sideOffset={8} className="w-56">
+                    <MenuGroup>
+                      <MenuGroupLabel>Mode</MenuGroupLabel>
+                      <MenuRadioGroup
+                        value={chatMode}
+                        onValueChange={(v) => onChangeChatMode(v as ChatRoutingMode)}
+                      >
+                        {CHAT_MODE_OPTIONS.map((opt) => (
+                          <MenuRadioItem key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </MenuRadioItem>
+                        ))}
+                      </MenuRadioGroup>
+                    </MenuGroup>
+                    {onChangeRoutingPreset && (
+                      <>
+                        <MenuSeparator />
+                        <MenuGroup>
+                          <MenuGroupLabel>Speed &amp; Rigor</MenuGroupLabel>
+                          <MenuRadioGroup
+                            value={routingPreset}
+                            onValueChange={(v) => {
+                              const next = v as RoutingPresetId;
+                              onChangeRoutingPreset(next);
+                              onChangeResearchMode(next === 'fast' ? 'fast' : 'deep');
+                            }}
+                          >
+                            <MenuRadioItem value="fast">Fast</MenuRadioItem>
+                            <MenuRadioItem value="balanced">Balanced</MenuRadioItem>
+                            <MenuRadioItem value="max_rigor">Max rigor</MenuRadioItem>
+                          </MenuRadioGroup>
+                        </MenuGroup>
+                      </>
+                    )}
+                    <MenuSeparator />
+                    <MenuItem onClick={onOpenModelSettings}>Manage models…</MenuItem>
+                  </MenuPopup>
+                </Menu>
+              </div>
+
               <ModelPicker
                 id="gemini-model-select"
                 ariaLabel="Research model"
@@ -1011,118 +1070,61 @@ export const ChatComposer = memo(function ChatComposer({
                 models={propModels && propModels.length > 0 ? propModels : catalogModels}
                 totalCatalogCount={catalogTotal}
                 direction="up"
+                variant="subtle"
+                size="sm"
                 onChange={handleModelSwitchWithDivider}
                 onManageModels={onOpenModelSettings}
+                thinkingLevel={
+                  reasoningState.visible
+                    ? (reasoningState.effectiveValue as ThinkingLevelOption)
+                    : undefined
+                }
+                thinkingLevels={
+                  reasoningState.visible && reasoningState.interactive
+                    ? thinkingOptions.map((o) => ({
+                        value: o.value,
+                        label: o.label,
+                        description: o.description,
+                      }))
+                    : undefined
+                }
+                onThinkingLevelChange={
+                  reasoningState.visible && reasoningState.interactive
+                    ? onChangeThinking
+                    : undefined
+                }
+                searchMeshEnabled={searchMeshEnabled}
+                onToggleSearchMesh={handleToggleSearchMesh}
+                researchMode={researchMode}
+                onResearchModeChange={handleResearchModeChange}
               />
-
-              {reasoningState.visible && reasoningState.interactive ? (
-                <CustomSelect
-                  id="gemini-thinking-select"
-                  ariaLabel="Thinking level"
-                  prefix="Think:"
-                  value={reasoningState.effectiveValue as ThinkingLevelOption}
-                  options={thinkingOptions}
-                  direction="up"
-                  minMenuWidth="w-56"
-                  onChange={onChangeThinking}
-                />
-              ) : reasoningState.mode === 'fixed' && reasoningState.badgeLabel ? (
-                <span
-                  data-testid="fixed-thinking-badge"
-                  title="This model uses fixed internal reasoning that cannot be overridden"
-                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full border border-hairline bg-desk text-[11px] font-mono text-ink-muted whitespace-nowrap select-none"
-                >
-                  <span className="w-1.5 h-1.5 rounded-full bg-accent" aria-hidden="true" />
-                  {reasoningState.badgeLabel}
-                </span>
-              ) : null}
-
-              {onChangeRoutingPreset ? (
-                <CustomSelect
-                  id="routing-preset-select"
-                  ariaLabel="Cost and quality routing preset"
-                  value={routingPreset}
-                  options={[
-                    { value: 'fast', label: 'Fast', description: 'Budget/mini models across stages' },
-                    { value: 'balanced', label: 'Balanced', description: 'Cheap scouts, strong synthesis & audit' },
-                    { value: 'max_rigor', label: 'Max rigor', description: 'Strongest reasoning across authoring & audit' },
-                  ]}
-                  direction="up"
-                  minMenuWidth="w-60"
-                  onChange={(next) => {
-                    onChangeRoutingPreset(next);
-                    onChangeResearchMode(next === 'fast' ? 'fast' : 'deep');
-                  }}
-                />
-              ) : (
-                <ResearchModeToggle
-                  value={researchMode}
-                  onChange={onChangeResearchMode}
-                  testId="research-mode-toggle"
-                  fastTestId="research-mode-fast"
-                  deepTestId="research-mode-deep"
-                />
-              )}
             </div>
 
-            <div className="flex items-center gap-1.5 ml-auto shrink-0">
-              {costEstimateLoading ? (
-                <span
-                  data-testid="composer-cost-estimate-loading"
-                  className="font-mono text-[10.5px] tabular-nums text-ink-faint select-none px-1.5 py-0.5 rounded-full border border-hairline bg-desk hidden sm:inline"
-                >
-                  Est. …
-                </span>
-              ) : costEstimate ? (
-                <span
-                  data-testid="composer-cost-estimate-pill"
-                  title={`Estimated ${costEstimate.estimatedInputTokens.toLocaleString()} in / ${costEstimate.estimatedOutputTokens.toLocaleString()} out tokens · ~${costEstimate.estimatedDurationSec.low}–${costEstimate.estimatedDurationSec.high}s · ${costEstimate.disclaimer}`}
-                  className={`font-mono text-[10.5px] tabular-nums select-none px-2 py-0.5 rounded-full border hidden sm:inline ${
-                    costEstimate.exceedsCap
-                      ? 'border-error-border bg-error-tint text-signal-error'
-                      : 'border-hairline bg-desk text-ink-muted'
-                  }`}
-                >
-                  ~${costEstimate.lowUsd < 0.01 ? costEstimate.lowUsd.toFixed(3) : costEstimate.lowUsd.toFixed(2)}–${costEstimate.highUsd < 0.01 ? costEstimate.highUsd.toFixed(3) : costEstimate.highUsd.toFixed(2)}
-                </span>
-              ) : null}
-
+            <div className="flex items-center gap-1 shrink-0">
               {contextMeter}
 
-              {draftWordCount >= 20 && (
-                <span
-                  data-testid="chat-word-token-estimator"
-                  title={`Estimated ${draftWordCount} words (~${draftTokenEst} tokens)`}
-                  className="font-mono text-[10.5px] tabular-nums text-ink-faint select-none px-1 hidden sm:inline"
-                >
-                  {draftWordCount}w · ~{draftTokenEst} tok
-                </span>
-              )}
-
               {showExpandToggle && (
-                <button
+                <Button
                   type="button"
+                  variant={composerExpanded ? 'secondary' : 'ghost'}
+                  size="icon-xs"
                   onClick={() => setComposerExpanded((v) => !v)}
                   aria-label={composerExpanded ? 'Collapse composer' : 'Expand composer'}
-                  title={composerExpanded ? 'Collapse composer height' : 'Expand composer for long briefs'}
+                  title={composerExpanded ? 'Collapse composer height' : 'Expand composer'}
                   data-testid="chat-composer-expand-btn"
-                  className={`w-7 h-7 rounded-full border flex items-center justify-center transition-colors ${
-                    composerExpanded
-                      ? 'border-ink text-ink bg-recessed'
-                      : 'border-transparent text-ink-muted hover:text-ink hover:bg-recessed'
-                  }`}
                 >
                   {composerExpanded ? (
-                    <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <Minimize2 className="size-3.5" aria-hidden="true" />
                   ) : (
-                    <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <Maximize2 className="size-3.5" aria-hidden="true" />
                   )}
-                </button>
+                </Button>
               )}
 
-              <motion.button
+              <Button
                 type="button"
-                whileTap={COUNCIL_MOTION.tactileTap}
+                variant={voice.state.phase === 'recording' ? 'destructive' : 'ghost'}
+                size="icon-sm"
                 onClick={() => {
                   if (voice.state.phase === 'recording') {
                     void voice.stop();
@@ -1140,112 +1142,56 @@ export const ChatComposer = memo(function ChatComposer({
                 }
                 title={
                   voice.state.phase === 'recording'
-                    ? 'Stop & insert into draft (never auto-sends)'
-                    : `Voice dictation (${dictationShortcutLabel}) — inserts into draft only`
+                    ? 'Stop & insert into draft'
+                    : `Voice dictation (${dictationShortcutLabel})`
                 }
                 data-testid="chat-voice-dictate-btn"
-                className={`w-8 h-8 rounded-full border flex items-center justify-center transition-colors ${
-                  voice.state.phase === 'recording'
-                    ? 'border-error-border bg-error-tint text-signal-error'
-                    : voiceBlocksSubmit
-                      ? 'border-accent/40 bg-accent-tint text-accent'
-                      : voice.state.phase === 'error'
-                        ? 'border-error-border text-signal-error hover:bg-error-tint'
-                        : 'border-transparent text-ink-muted hover:text-ink hover:bg-recessed'
-                }`}
+                className={cn(
+                  'rounded-full',
+                  voiceBlocksSubmit && voice.state.phase !== 'recording' && 'text-accent bg-accent-tint',
+                )}
               >
                 {voice.state.phase === 'preparing' ||
                 voice.state.phase === 'transcribing' ||
                 voice.state.phase === 'post-processing' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  <Spinner size="xs" />
                 ) : (
-                  <Mic className="w-3.5 h-3.5" aria-hidden="true" />
+                  <Mic className="size-3.5" aria-hidden="true" />
                 )}
-              </motion.button>
-
-              <motion.button
-                type="button"
-                whileTap={COUNCIL_MOTION.tactileTap}
-                onClick={onToggleSearchSettings}
-                aria-expanded={showSearchSettings}
-                aria-label="Search engine and model options"
-                title="Search engine & model customization"
-                className={`w-8 h-8 rounded-full border flex items-center justify-center transition-colors ${
-                  showSearchSettings || selectedProvider !== 'auto'
-                    ? 'border-ink text-ink bg-recessed'
-                    : 'border-transparent text-ink-muted hover:text-ink hover:bg-recessed'
-                }`}
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-              </motion.button>
+              </Button>
 
               {isOrchestrating ? (
-                <motion.button
+                <Button
                   type="button"
-                  whileTap={COUNCIL_MOTION.tactileTap}
+                  variant="destructive"
+                  size="icon"
                   disabled={stopping}
                   onClick={() => void onStop()}
                   aria-label="Stop generation"
                   title={stopping ? 'Stopping…' : 'Stop generation'}
-                  className="w-8 h-8 rounded-full bg-signal-error text-paper hover:opacity-90 transition-opacity disabled:opacity-50 flex items-center justify-center shrink-0"
+                  className="size-9 sm:size-8 rounded-full shrink-0"
                 >
-                  <Square className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
-                </motion.button>
+                  <Square className="size-3.5 fill-current" aria-hidden="true" />
+                </Button>
               ) : (
-                <motion.button
+                <Button
                   type="submit"
-                  whileTap={COUNCIL_MOTION.tactileTap}
+                  variant="primary"
+                  size="icon"
                   disabled={submitting || !draft.trim() || voiceBlocksSubmit}
                   aria-label={messages.length === 0 ? 'Start research' : 'Send message'}
                   title={messages.length === 0 ? 'Start research' : 'Send message'}
-                  className="btn-ink w-8 h-8 rounded-full disabled:opacity-35 flex items-center justify-center shrink-0"
+                  className="size-9 sm:size-8 rounded-full shrink-0"
                 >
                   {submitting ? (
-                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    <Spinner size="xs" />
                   ) : (
-                    <ArrowUp className="w-4 h-4" aria-hidden="true" />
+                    <ArrowUp className="size-4" aria-hidden="true" />
                   )}
-                </motion.button>
+                </Button>
               )}
             </div>
           </div>
-
-          <AnimatePresence initial={false}>
-            {showSearchSettings && (
-              <motion.div
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={COUNCIL_MOTION.springSnappy}
-                className="overflow-hidden"
-              >
-                <div className="px-3.5 py-2.5 border-t border-hairline bg-desk rounded-b-2xl flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-ink-secondary">
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium text-ink">Search Mesh:</span>
-                    <CustomSelect
-                      id="chat-provider-select"
-                      ariaLabel="Search engine routing"
-                      value={selectedProvider}
-                      options={PROVIDER_OPTIONS}
-                      direction="up"
-                      minMenuWidth="w-64"
-                      onChange={onChangeProvider}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onOpenModelSettings}
-                    className="inline-flex items-center gap-1 text-[11.5px] font-medium text-ink hover:text-accent transition-colors whitespace-nowrap"
-                  >
-                    <span>
-                      Customize models ({shownCount}/{catalogTotal})
-                    </span>
-                    <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
-                  </button>
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
         </div>
       </div>
     </form>

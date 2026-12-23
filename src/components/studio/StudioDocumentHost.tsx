@@ -153,19 +153,19 @@ export function StudioDocumentHost({
       ref={paperViewportRef}
       onScroll={onPaperScroll}
       data-csl-style={cslStyle}
-      className={`paper-scroll-viewport studio-article-host flex-1 min-w-0 h-full overflow-y-auto px-3 sm:px-6 lg:px-8 ${
-        readingMode ? 'pt-14 sm:pt-16 pb-14' : 'py-4 sm:py-6 lg:py-8'
+      className={`paper-scroll-viewport studio-article-host flex-1 min-w-0 h-full overflow-y-auto bg-surface ${
+        readingMode ? 'pt-12 sm:pt-14 pb-16' : 'py-6 sm:py-8'
       }`}
     >
       <article
-        className={`paper-sheet rounded-xl sm:rounded-2xl mx-auto px-4 py-5 sm:px-9 sm:py-9 lg:px-12 lg:py-11 transition-[max-width] duration-200 ${measureClass}`}
+        className={`mx-auto w-full px-5 sm:px-8 lg:px-12 transition-[max-width] duration-200 ${measureClass}`}
       >
         <header
           data-testid="publication-masthead"
-          className="pb-5 mb-6 border-b border-hairline space-y-3"
+          className="pb-4 mb-6 border-b border-border space-y-2.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 font-mono text-[10.5px] uppercase tracking-[0.1em] text-ink-muted">
+            <div className="flex items-center gap-2 font-mono text-2xs uppercase tracking-[0.08em] text-muted-foreground">
               <span className="text-accent font-semibold">
                 {session.researchMode === 'fast' ? 'Fast Research Brief' : 'Research Monograph'}
               </span>
@@ -178,24 +178,24 @@ export function StudioDocumentHost({
                   type="button"
                   onClick={onToggleOutline}
                   aria-pressed={showOutline}
-                  className={`print-hide inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-mono text-[10.5px] border transition-colors ${
+                  className={`print-hide inline-flex items-center gap-1.5 h-6 px-2 rounded-md font-mono text-2xs border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
                     showOutline
-                      ? 'bg-ink text-paper border-ink'
-                      : 'bg-desk text-ink-secondary border-hairline hover:border-hairline-strong hover:text-ink'
+                      ? 'bg-primary text-primary-foreground border-primary'
+                      : 'bg-surface text-muted-foreground border-border hover:border-border-strong hover:text-foreground'
                   }`}
                 >
-                  <ListTree className="w-3 h-3" aria-hidden="true" />
+                  <ListTree className="size-3" aria-hidden="true" />
                   <span>{showOutline ? 'Hide Outline' : 'Outline'}</span>
                 </button>
               )}
-              <span className="font-mono text-[10.5px] tabular-nums text-ink-faint">
+              <span className="font-mono text-2xs tabular-nums text-muted-foreground">
                 Rev {session.report.revision || 1}
                 {session.report.editedByUser ? ' · Edited' : ''}
               </span>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-ink-muted font-mono tabular-nums">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground font-mono tabular-nums">
             <span>{readMinutes} min read</span>
             <span aria-hidden="true">·</span>
             <span>{wordCount.toLocaleString()} words</span>
@@ -203,7 +203,7 @@ export function StudioDocumentHost({
             <button
               type="button"
               onClick={onJumpToReferences}
-              className="text-ink-muted hover:text-accent underline-offset-2 hover:underline transition-colors"
+              className="text-muted-foreground hover:text-accent underline-offset-2 hover:underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent rounded-sm"
             >
               {evidence.length} grounded source{evidence.length === 1 ? '' : 's'}
             </button>
@@ -216,7 +216,7 @@ export function StudioDocumentHost({
                       ? 'text-signal-done'
                       : verifiedCitations > 0
                         ? 'text-signal-warn'
-                        : 'text-ink-muted'
+                        : 'text-muted-foreground'
                   }`}
                 >
                   {verifiedPct}% citations verified ({verifiedCitations}/{session.citations.length})

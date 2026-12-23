@@ -7,7 +7,9 @@ import {
 } from './themeCss';
 import {
   BUILT_IN_THEMES,
+  buildThemeCssVariables,
   parseThemeFile,
+  solveChipColorOklch,
   themeContrastRatio,
 } from './themePalette';
 
@@ -19,7 +21,6 @@ test('themeCssValueFetches blocks remote url(), image-set(), src(), and escaped 
   assert.equal(themeCssValueFetches('src("https://evil.example/f.woff2")'), true);
   assert.equal(themeCssValueFetches('\\75rl(https://evil.example/escape)'), true);
 
-  // Local safe references stay permitted
   assert.equal(themeCssValueFetches('url("data:image/svg+xml;utf8,<svg/>")'), false);
   assert.equal(themeCssValueFetches('url(#local-gradient)'), false);
   assert.equal(themeCssValueFetches('#164E63'), false);
@@ -55,7 +56,7 @@ test('sanitizeThemeCssText strips @import, escaped @import, and external url() w
   assert.match(result.css, /opacity:\s*0\.9/i);
 });
 
-test('built-in editorial themes (light, sepia, dark) meet readable contrast and parseThemeFile validates custom themes', () => {
+test('built-in editorial themes meet readable contrast including dark-mode destructive foreground', () => {
   assert.deepEqual(
     BUILT_IN_THEMES.map((t) => t.id),
     ['light', 'sepia', 'dark'],
@@ -63,10 +64,20 @@ test('built-in editorial themes (light, sepia, dark) meet readable contrast and 
   for (const t of BUILT_IN_THEMES) {
     const ratio = themeContrastRatio(t.colors.ink, t.colors.paper);
     assert.ok(ratio >= 10, `${t.id} ink/paper contrast should be >= 10, got ${ratio.toFixed(2)}`);
+
+    const vars = buildThemeCssVariables(t);
+    const destructiveRatio = themeContrastRatio(
+      vars['--destructive-foreground']!,
+      vars['--destructive']!,
+    );
+    assert.ok(
+      destructiveRatio >= 4.5,
+      `${t.id} destructive foreground/bg contrast should be >= 4.5, got ${destructiveRatio.toFixed(2)}`,
+    );
   }
 
   const imported = parseThemeFile({
-    id: 'light', // reserved ID should be suffixed cleanly
+    id: 'light',
     label: 'Archival Slate',
     appearance: 'dark',
     colors: { accent: '#60A5FA', paper: '#111827' },
@@ -81,4 +92,16 @@ test('built-in editorial themes (light, sepia, dark) meet readable contrast and 
 
   const bad = parseThemeFile('{not valid json');
   assert.equal(bad.ok, false);
+});
+
+test('solveChipColorOklch guarantees >= 5:1 contrast across hues in light and dark modes', () => {
+  for (const appearance of ['light', 'dark'] as const) {
+    for (const hue of [15, 75, 145, 220, 290, 340]) {
+      const chip = solveChipColorOklch(hue, appearance, 5.0);
+      assert.ok(
+        chip.contrast >= 5.0,
+        `${appearance} hue ${hue} contrast should be >= 5.0, got ${chip.contrast.toFixed(2)}`,
+      );
+    }
+  }
 });

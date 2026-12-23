@@ -1,12 +1,14 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type ReactNode } from 'react';
 import {
-  Bell, BookOpen, Check, CheckSquare, Edit3, FileSpreadsheet, FileText, Folder, FolderPlus, Link2, Loader2,
-  MessageSquare, Network, Plus, RefreshCw, Search, Send, Sparkles, Square, Tag, Trash2, Upload, X,
+  Bell, BookOpen, Check, CheckSquare, Edit3, FileSpreadsheet, FileText, Folder, FolderPlus, Link2,
+  MessageSquare, MoreHorizontal, Network, Pin, Plus, RefreshCw, Search, Send, Sparkles, Square, Tag, Trash2, Upload, X,
 } from 'lucide-react';
 import { councilClient, type LibraryCollection, type LibraryDocument, type LibraryDocumentDetail, type LibraryImportResult } from '../council/client';
 import type { PdfBbox } from '../council/types';
 import type { VaultAskMessage, VaultCitation } from '../council/ragCore';
-import { CustomSelect } from './CustomSelect';
+import {
+  Button, Input, Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, OptionSelect, Spinner,
+} from './ui';
 import { ActionableErrorBanner } from './ActionableErrorBanner';
 import { useVirtualRows } from './matrix/useVirtualRows';
 
@@ -43,7 +45,6 @@ type CitationWithBbox = VaultCitation & { page?: number; bbox?: PdfBbox | [numbe
 type SelectOpt = { value: string; label: string; icon?: ReactNode };
 
 const COUNCIL_DOC_DRAG_MIME = 'application/x-council-doc-id';
-const UNFILED_DROP_KEY = '__unfiled__';
 const OFFICE_EXT_RE = /\.(docx|xlsx|pptx)$/i;
 const OFFICE_KINDS = new Set(['docx', 'xlsx', 'pptx']);
 const KIND_PILLS: ReadonlyArray<{ id: KindFilter; label: string }> = [
@@ -73,74 +74,8 @@ const normalizeKindBucket = (doc: LibraryDocument): 'pdf' | 'office' | 'text' =>
   if (k === 'pdf' || fn.endsWith('.pdf')) return 'pdf';
   return OFFICE_KINDS.has(k) || OFFICE_EXT_RE.test(fn) ? 'office' : 'text';
 };
-const railItemClass = (active: boolean, isDropHover: boolean) =>
-  isDropHover
-    ? 'ring-2 ring-accent bg-accent-tint/40 text-ink font-medium border border-transparent'
-    : active
-      ? 'bg-elevated text-ink font-medium border border-hairline-strong'
-      : 'text-ink-secondary hover:bg-desk hover:text-ink border border-transparent';
 
-interface CollectionActions {
-  onSelect: (id: string) => void;
-  onStartRename: (col: LibraryCollection) => void;
-  onRenameChange: (val: string) => void;
-  onCommitRename: (id: string) => void;
-  onRequestDelete: (id: string | null) => void;
-  onConfirmDelete: (id: string) => void;
-  onDragHover: (key: string | null) => void;
-  onDropDoc: (e: DragEvent, colId: string, label: string) => void;
-}
-
-const CollectionRow = memo(function CollectionRow({
-  col, count, active, isDropHover, isRenaming, renamingName, isConfirmDelete, actions,
-}: {
-  col: LibraryCollection; count: number; active: boolean; isDropHover: boolean;
-  isRenaming: boolean; renamingName: string; isConfirmDelete: boolean; actions: CollectionActions;
-}) {
-  return (
-    <div
-      onDragOver={(e) => {
-        if (!isInternalDocDrag(e)) return;
-        e.preventDefault(); e.stopPropagation();
-        e.dataTransfer.dropEffect = 'move';
-        actions.onDragHover(col.id);
-      }}
-      onDragLeave={() => actions.onDragHover(null)}
-      onDrop={(e) => actions.onDropDoc(e, col.id, col.name)}
-      className={`group flex items-center gap-1 px-2 py-1.5 rounded-lg text-[12px] transition-all ${railItemClass(active, isDropHover)}`}
-    >
-      {isRenaming ? (
-        <form onSubmit={(e) => { e.preventDefault(); actions.onCommitRename(col.id); }} className="flex-1 flex items-center gap-1 min-w-0">
-          <input type="text" autoFocus value={renamingName} onChange={(e) => actions.onRenameChange(e.target.value)} onBlur={() => actions.onCommitRename(col.id)} className="flex-1 min-w-0 px-1.5 py-0.5 text-[11.5px] rounded bg-paper border border-accent text-ink" />
-        </form>
-      ) : isConfirmDelete ? (
-        <div className="flex-1 flex items-center justify-between gap-1 text-[11px]">
-          <span className="text-signal-error truncate">Delete?</span>
-          <div className="flex items-center gap-1">
-            <button type="button" onClick={() => actions.onConfirmDelete(col.id)} className="px-1.5 py-0.5 rounded bg-signal-error text-white text-[10px]">Yes</button>
-            <button type="button" onClick={() => actions.onRequestDelete(null)} className="px-1 py-0.5 text-ink-muted hover:text-ink text-[10px]">No</button>
-          </div>
-        </div>
-      ) : (
-        <>
-          <button type="button" onClick={() => actions.onSelect(col.id)} className="flex-1 min-w-0 flex items-center gap-1.5 text-left">
-            <Folder className="w-3.5 h-3.5 text-ink-muted shrink-0" />
-            <span className="truncate">{col.name}</span>
-          </button>
-          <span className="font-mono tabular-nums text-[10.5px] text-ink-muted group-hover:hidden">{count}</span>
-          <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
-            <button type="button" onClick={() => actions.onStartRename(col)} aria-label={`Rename ${col.name}`} className="p-0.5 text-ink-muted hover:text-ink"><Edit3 className="w-3 h-3" /></button>
-            <button type="button" onClick={() => actions.onRequestDelete(col.id)} aria-label={`Delete ${col.name}`} className="p-0.5 text-ink-muted hover:text-signal-error"><Trash2 className="w-3 h-3" /></button>
-          </div>
-        </>
-      )}
-    </div>
-  );
-});
-
-interface DocCardActions {
-  onDragStart: (docId: string) => void;
-  onDragEnd: () => void;
+interface DocRowActions {
   onOpenReader: (doc: LibraryDocument) => void;
   onToggleSelect: (docId: string) => void;
   onToggleScope: (docId: string) => void;
@@ -154,97 +89,184 @@ interface DocCardActions {
   onConfirmDelete: (docId: string) => void;
 }
 
-const DocumentCard = memo(function DocumentCard({
-  doc, councilId, isSelected, isScoped, isLinked, isActiveReader, isDragging,
-  isAddingTag, newTagValue, isConfirmDelete, hasCollections, collectionSelectOptions, actions,
+const DocumentRow = memo(function DocumentRow({
+  doc, councilId, isSelected, isScoped, isLinked, isActiveReader,
+  isAddingTag, newTagValue, isConfirmDelete, collections, actions,
 }: {
   doc: LibraryDocument; councilId: string | null; isSelected: boolean; isScoped: boolean; isLinked: boolean;
-  isActiveReader: boolean; isDragging: boolean; isAddingTag: boolean; newTagValue: string;
-  isConfirmDelete: boolean; hasCollections: boolean; collectionSelectOptions: SelectOpt[]; actions: DocCardActions;
+  isActiveReader: boolean; isAddingTag: boolean; newTagValue: string;
+  isConfirmDelete: boolean; collections: LibraryCollection[]; actions: DocRowActions;
 }) {
   const bucket = normalizeKindBucket(doc);
   const authors = formatAuthors(doc.authors);
+  const currentCollectionId = doc.collectionIds?.[0] ?? '';
+
   return (
     <article
       aria-label={doc.title}
-      draggable
-      onDragStart={(e) => { e.dataTransfer.setData(COUNCIL_DOC_DRAG_MIME, doc.id); e.dataTransfer.effectAllowed = 'move'; actions.onDragStart(doc.id); }}
-      onDragEnd={actions.onDragEnd}
-      onClick={(e) => { if (!(e.target as HTMLElement).closest('button, input, select, a, form, [data-custom-select="true"]')) actions.onOpenReader(doc); }}
-      className={`rounded-2xl border p-4 bg-paper transition-all space-y-2 cursor-pointer ${isDragging ? 'opacity-50 ring-1 ring-accent/50' : ''} ${
-        isActiveReader ? 'border-accent bg-accent-tint/20 shadow-xs' : 'border-hairline hover:border-hairline-strong hover:bg-elevated/60'
+      onClick={(e) => {
+        if (!(e.target as HTMLElement).closest('button, input, select, a, form, [role="menu"], [data-slot="button"]')) {
+          actions.onOpenReader(doc);
+        }
+      }}
+      className={`group px-4 py-3 transition-colors cursor-pointer ${
+        isActiveReader
+          ? 'bg-accent-tint/40'
+          : 'hover:bg-surface-raised/70'
       }`}
     >
       <div className="flex items-start gap-2.5">
-        <button type="button" onClick={() => actions.onToggleSelect(doc.id)} aria-label={`Select ${doc.title}`} className="mt-0.5 text-ink-muted hover:text-ink shrink-0">
+        <button
+          type="button"
+          onClick={() => actions.onToggleSelect(doc.id)}
+          aria-label={`Select ${doc.title}`}
+          className="mt-0.5 text-muted-foreground hover:text-foreground shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded"
+        >
           {isSelected ? <CheckSquare className="w-4 h-4 text-accent" /> : <Square className="w-4 h-4" />}
         </button>
 
         <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <button type="button" onClick={() => actions.onOpenReader(doc)} className="text-left text-[13.5px] font-semibold text-ink hover:text-accent transition-colors truncate max-w-full">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => actions.onOpenReader(doc)}
+              className="text-left text-[13.5px] font-medium text-foreground hover:text-accent transition-colors truncate max-w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded"
+            >
               {doc.title}
             </button>
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-desk border border-hairline font-mono text-[10px] uppercase text-ink-muted">
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-recessed border border-border font-mono text-[10px] uppercase text-muted-foreground shrink-0">
               {bucket === 'office' ? <FileSpreadsheet className="w-2.5 h-2.5" /> : <FileText className="w-2.5 h-2.5" />}
               {doc.kind || bucket}
             </span>
+            {isScoped && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-warn-tint border border-warn-border text-[10px] font-mono text-signal-warn shrink-0">
+                <Pin className="w-2.5 h-2.5" aria-hidden="true" />
+                Scoped
+              </span>
+            )}
+            {councilId && isLinked && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-done-tint border border-done-border text-[10px] font-mono text-signal-done shrink-0">
+                <Link2 className="w-2.5 h-2.5" aria-hidden="true" />
+                Linked
+              </span>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-ink-muted">
-            {authors && <span>{authors}</span>}
-            {doc.year && <span className="font-mono">{doc.year}</span>}
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-muted-foreground">
+            {authors && <span className="truncate max-w-[260px]">{authors}</span>}
+            {doc.year && <span className="font-mono tabular-nums">{doc.year}</span>}
             {doc.doi && <span className="font-mono text-[10.5px]">DOI:{doc.doi}</span>}
             {doc.pageCount != null && doc.pageCount > 0 && <span className="font-mono tabular-nums">{doc.pageCount} pp</span>}
             {doc.chunkCount != null && doc.chunkCount > 0 && <span className="font-mono tabular-nums">{doc.chunkCount} chunks</span>}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 pt-1">
-            {(doc.tags ?? []).map((tag) => (
-              <span key={tag} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-desk border border-hairline text-[10.5px] text-ink-secondary">
-                {tag}
-                <button type="button" onClick={() => actions.onRemoveTag(doc, tag)} aria-label={`Remove tag ${tag}`} className="text-ink-muted hover:text-signal-error">
-                  <X className="w-2.5 h-2.5" />
-                </button>
-              </span>
-            ))}
+          {((doc.tags && doc.tags.length > 0) || isAddingTag) && (
+            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+              {(doc.tags ?? []).map((tag) => (
+                <span key={tag} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-surface-raised border border-border text-[10.5px] text-muted-foreground">
+                  {tag}
+                  <button
+                    type="button"
+                    onClick={() => actions.onRemoveTag(doc, tag)}
+                    aria-label={`Remove tag ${tag}`}
+                    className="text-muted-foreground hover:text-signal-error"
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                </span>
+              ))}
 
-            {isAddingTag ? (
-              <form onSubmit={(e) => { e.preventDefault(); actions.onCommitAddTag(doc, newTagValue); }} className="inline-flex items-center gap-1">
-                <input type="text" autoFocus value={newTagValue} onChange={(e) => actions.onNewTagChange(e.target.value)} onBlur={() => { if (!newTagValue.trim()) actions.onStartAddTag(null); }} placeholder="tag…" className="w-20 px-1.5 py-0.5 rounded bg-desk border border-accent text-[10.5px] text-ink focus:outline-none" />
-                <button type="submit" className="text-[10px] px-1.5 py-0.5 rounded bg-ink text-paper">Add</button>
-              </form>
-            ) : (
-              <button type="button" onClick={() => actions.onStartAddTag(doc.id)} className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full border border-dashed border-hairline text-[10.5px] text-ink-muted hover:text-ink hover:border-ink-muted">
-                <Plus className="w-2.5 h-2.5" />tag
-              </button>
-            )}
-
-            {hasCollections && (
-              <CustomSelect ariaLabel={`Collection for ${doc.title}`} value={doc.collectionIds?.[0] ?? ''} onChange={(val) => actions.onAssignCollection(doc, val)} options={collectionSelectOptions} leadingIcon={<Folder className="w-3 h-3" />} size="xs" align="right" minMenuWidth="w-44" className="ml-auto" />
-            )}
-          </div>
+              {isAddingTag && (
+                <form
+                  onSubmit={(e) => { e.preventDefault(); actions.onCommitAddTag(doc, newTagValue); }}
+                  className="inline-flex items-center gap-1"
+                >
+                  <Input
+                    size="sm"
+                    type="text"
+                    autoFocus
+                    value={newTagValue}
+                    onChange={(e) => actions.onNewTagChange(e.target.value)}
+                    onBlur={() => { if (!newTagValue.trim()) actions.onStartAddTag(null); }}
+                    placeholder="tag…"
+                    className="w-24 h-6 px-1.5 text-[11px]"
+                  />
+                  <Button type="submit" size="micro">Add</Button>
+                </form>
+              )}
+            </div>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 shrink-0">
-          <button type="button" onClick={() => actions.onOpenReader(doc)} className="btn-subtle px-2 py-1 rounded-md text-[11px] font-medium">Read</button>
-          <button type="button" onClick={() => actions.onToggleScope(doc.id)} title="Scope this document to Chat & Library Q&A" className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${isScoped ? 'bg-amber-500/20 border-amber-500 text-ink' : 'bg-desk border-hairline text-ink-muted hover:text-ink'}`}>
-            {isScoped ? 'Scoped' : 'Scope'}
-          </button>
-          {councilId && (
-            <button type="button" onClick={() => actions.onToggleLink(doc)} title="Link to current research project" className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${isLinked ? 'bg-done-tint border-done-border text-signal-done' : 'bg-desk border-hairline text-ink-muted hover:text-ink'}`}>
-              <Link2 className="w-3 h-3" /><span>{isLinked ? 'Linked' : 'Link'}</span>
-            </button>
-          )}
+        <div className="flex items-center gap-1 shrink-0">
           {isConfirmDelete ? (
             <div className="inline-flex items-center gap-1">
-              <button type="button" onClick={() => actions.onConfirmDelete(doc.id)} className="px-2 py-1 rounded-md bg-signal-error text-white text-[11px]">Delete</button>
-              <button type="button" onClick={() => actions.onRequestDelete(null)} className="px-1.5 py-1 text-[11px] text-ink-muted">Cancel</button>
+              <Button variant="destructive" size="xs" onClick={() => actions.onConfirmDelete(doc.id)}>
+                Delete
+              </Button>
+              <Button variant="ghost" size="xs" onClick={() => actions.onRequestDelete(null)}>
+                Cancel
+              </Button>
             </div>
           ) : (
-            <button type="button" onClick={() => actions.onRequestDelete(doc.id)} aria-label={`Delete ${doc.title}`} className="p-1 rounded-md text-ink-muted hover:text-signal-error transition-colors">
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
+            <>
+              <Button variant="outline" size="xs" onClick={() => actions.onOpenReader(doc)}>
+                Read
+              </Button>
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={`More actions for ${doc.title}`}
+                      className="text-muted-foreground hover:text-foreground opacity-70 group-hover:opacity-100 group-focus-within:opacity-100"
+                    />
+                  }
+                >
+                  <MoreHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                </MenuTrigger>
+                <MenuPopup align="end">
+                  <MenuItem onClick={() => actions.onToggleScope(doc.id)}>
+                    <Pin className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{isScoped ? 'Remove from Chat Scope' : 'Scope to Chat & Q&A'}</span>
+                  </MenuItem>
+                  {councilId && (
+                    <MenuItem onClick={() => actions.onToggleLink(doc)}>
+                      <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{isLinked ? 'Unlink from Project' : 'Link to Current Project'}</span>
+                    </MenuItem>
+                  )}
+                  <MenuItem onClick={() => actions.onStartAddTag(doc.id)}>
+                    <Tag className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Add tag…</span>
+                  </MenuItem>
+                  {collections.length > 0 && (
+                    <>
+                      <MenuSeparator />
+                      <MenuGroup>
+                        <MenuGroupLabel>Move to Collection</MenuGroupLabel>
+                        <MenuItem onClick={() => actions.onAssignCollection(doc, '')}>
+                          <Folder className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Unfiled {currentCollectionId === '' ? '✓' : ''}</span>
+                        </MenuItem>
+                        {collections.map((col) => (
+                          <MenuItem key={col.id} onClick={() => actions.onAssignCollection(doc, col.id)}>
+                            <Folder className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{col.name} {currentCollectionId === col.id ? '✓' : ''}</span>
+                          </MenuItem>
+                        ))}
+                      </MenuGroup>
+                    </>
+                  )}
+                  <MenuSeparator />
+                  <MenuItem variant="destructive" onClick={() => actions.onRequestDelete(doc.id)}>
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Delete document</span>
+                  </MenuItem>
+                </MenuPopup>
+              </Menu>
+            </>
           )}
         </div>
       </div>
@@ -256,30 +278,35 @@ const QaMessageCard = memo(function QaMessageCard({
   msg, onOpenCitation, onAskInCouncilChat,
 }: { msg: VaultAskMessage; onOpenCitation: (cite: CitationWithBbox) => void; onAskInCouncilChat: (prompt: string) => void }) {
   return (
-    <div className="paper-sheet rounded-2xl p-4 space-y-3">
-      <div className="text-[13px] font-semibold text-ink">{msg.question}</div>
-      <div className="text-[13px] text-ink-secondary whitespace-pre-wrap leading-relaxed">{msg.answer}</div>
+    <div className="rounded-xl border border-border bg-surface-raised/50 p-4 space-y-3">
+      <div className="text-[13px] font-semibold text-foreground">{msg.question}</div>
+      <div className="text-[13px] text-foreground/90 whitespace-pre-wrap leading-relaxed">{msg.answer}</div>
       {msg.citations && msg.citations.length > 0 && (
-        <div className="pt-2 border-t border-hairline flex flex-wrap gap-1.5">
+        <div className="pt-2 border-t border-border flex flex-wrap gap-1.5">
           {msg.citations.map((cite) => (
             <button
               key={`${msg.id}-${cite.citationKey}-${cite.chunkId}`}
               type="button"
               onClick={() => onOpenCitation(cite)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-[11.5px] font-mono text-ink transition-colors"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-warn-tint hover:bg-warn-tint/80 border border-warn-border text-[11.5px] font-mono text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               title={`${cite.docTitle} — ${cite.quote.slice(0, 120)}`}
             >
-              <span className="font-semibold">[{cite.citationKey}]</span>
+              <span className="font-semibold text-signal-warn">[{cite.citationKey}]</span>
               <span>· p.{cite.pageNumber}</span>
-              <span className="text-ink-muted truncate max-w-[140px]">{cite.docTitle}</span>
+              <span className="text-muted-foreground truncate max-w-[140px]">{cite.docTitle}</span>
             </button>
           ))}
         </div>
       )}
       <div className="flex justify-end">
-        <button type="button" onClick={() => onAskInCouncilChat(`Expand on this library finding with deep research: ${msg.question}`)} className="text-[11.5px] text-accent hover:underline">
+        <Button
+          variant="ghost"
+          size="xs"
+          onClick={() => onAskInCouncilChat(`Expand on this library finding with deep research: ${msg.question}`)}
+          className="text-accent hover:text-accent"
+        >
           Send to Council Research Chat →
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -297,7 +324,7 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [collectionFilter, setCollectionFilter] = useState<CollectionFilter>('all');
-  const [activeTag, setActiveTag] = useState<string | null>(null);
+  const [activeTag, setActiveTag] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [sortBy, setSortBy] = useState<SortKey>('recent');
@@ -307,7 +334,6 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
   const [newColName, setNewColName] = useState('');
   const [renamingColId, setRenamingColId] = useState<string | null>(null);
   const [renamingColName, setRenamingColName] = useState('');
-  const [confirmDeleteColId, setConfirmDeleteColId] = useState<string | null>(null);
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
@@ -319,8 +345,6 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
   const [importOpen, setImportOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [uploadingDrop, setUploadingDrop] = useState(false);
-  const [draggingDocId, setDraggingDocId] = useState<string | null>(null);
-  const [dropTargetColId, setDropTargetColId] = useState<string | null>(null);
 
   const [readerFocus, setReaderFocus] = useState<LibraryPassageFocus | null>(null);
   const [readerDetail, setReaderDetail] = useState<LibraryDocumentDetail | null>(null);
@@ -339,12 +363,9 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
         if (!cancelled) setUnreadAlertCount(res.unreadCount ?? 0);
       })
       .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, [councilId]);
 
-  // C-29 / A-06: hydrate persisted vault Q&A history (max 25) when switching council session
   useEffect(() => {
     if (!councilId) {
       setQaMessages([]);
@@ -358,12 +379,8 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
           setQaMessages(vault.recentQueries.slice(-25));
         }
       })
-      .catch(() => {
-        // Keep current messages quietly if vault endpoint is unavailable
-      });
-    return () => {
-      cancelled = true;
-    };
+      .catch(() => {});
+    return () => { cancelled = true; };
   }, [councilId]);
 
   const hasLoadedOnceRef = useRef(false);
@@ -459,7 +476,7 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
 
   const docsVirtual = useVirtualRows({
     totalCount: filteredDocs.length,
-    estimatedRowHeight: 112,
+    estimatedRowHeight: 78,
     overscan: 6,
     defaultViewportHeight: 640,
   });
@@ -473,56 +490,14 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
     refs.current.onScopedDocIdsChange(cur.includes(docId) ? cur.filter((id) => id !== docId) : [...cur, docId]);
   }, []);
 
-  const handleAssignCollection = useCallback(async (doc: LibraryDocument, nextColId: string, folderLabel?: string) => {
+  const handleAssignCollection = useCallback(async (doc: LibraryDocument, nextColId: string) => {
     try {
       const res = await councilClient.updateLibraryDocument(doc.id, { collectionIds: nextColId ? [nextColId] : [] });
       replaceDoc(res.document, true);
-      if (folderLabel) refs.current.onNotice?.(`Moved "${doc.title}" to "${folderLabel}"`);
     } catch (err) { notifyErr(err, 'Unable to move document.'); }
   }, [replaceDoc, notifyErr]);
 
-  const handleFolderDrop = useCallback((e: DragEvent, nextColId: string, folderLabel: string) => {
-    if (!isInternalDocDrag(e)) return;
-    e.preventDefault(); e.stopPropagation();
-    setDropTargetColId(null); setDraggingDocId(null);
-    const docId = e.dataTransfer.getData(COUNCIL_DOC_DRAG_MIME);
-    const doc = docId ? docById.get(docId) : undefined;
-    if (doc) void handleAssignCollection(doc, nextColId, folderLabel);
-  }, [docById, handleAssignCollection]);
-
-  const colActions = useMemo<CollectionActions>(() => ({
-    onSelect: setCollectionFilter,
-    onStartRename: (col) => { setRenamingColId(col.id); setRenamingColName(col.name); },
-    onRenameChange: setRenamingColName,
-    onCommitRename: (id) => {
-      const name = refs.current.renamingColName.trim();
-      if (!name) { setRenamingColId(null); return; }
-      void councilClient.renameLibraryCollection(id, name)
-        .then((res) => {
-          setCollections((prev) => prev.map((c) => (c.id === id ? res.collection : c)));
-          setRenamingColId(null);
-          refs.current.onLibraryChanged?.(refs.current.docCount);
-        })
-        .catch((err) => notifyErr(err, 'Unable to rename collection.'));
-    },
-    onRequestDelete: setConfirmDeleteColId,
-    onConfirmDelete: (id) => {
-      void councilClient.deleteLibraryCollection(id)
-        .then(async () => {
-          setCollections((prev) => prev.filter((c) => c.id !== id));
-          setCollectionFilter((prev) => (prev === id ? 'all' : prev));
-          setConfirmDeleteColId(null);
-          await fetchLibrary(true, true);
-        })
-        .catch((err) => notifyErr(err, 'Unable to delete collection.'));
-    },
-    onDragHover: setDropTargetColId,
-    onDropDoc: handleFolderDrop,
-  }), [fetchLibrary, handleFolderDrop, notifyErr]);
-
-  const docActions = useMemo<DocCardActions>(() => ({
-    onDragStart: setDraggingDocId,
-    onDragEnd: () => { setDraggingDocId(null); setDropTargetColId(null); },
+  const docActions = useMemo<DocRowActions>(() => ({
     onOpenReader: (doc) => setReaderFocus({ docId: doc.id, page: 1, title: doc.title }),
     onToggleSelect: (docId) => setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -576,9 +551,32 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
     try {
       const res = await councilClient.createLibraryCollection(name);
       setCollections((prev) => [...prev, res.collection]);
+      setCollectionFilter(res.collection.id);
       setNewColName(''); setNewColOpen(false);
       refs.current.onLibraryChanged?.(documents.length);
     } catch (err) { notifyErr(err, 'Unable to create collection.'); }
+  };
+
+  const handleRenameActiveCollection = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!renamingColId) return;
+    const name = renamingColName.trim();
+    if (!name) { setRenamingColId(null); return; }
+    try {
+      const res = await councilClient.renameLibraryCollection(renamingColId, name);
+      setCollections((prev) => prev.map((c) => (c.id === renamingColId ? res.collection : c)));
+      setRenamingColId(null);
+      refs.current.onLibraryChanged?.(documents.length);
+    } catch (err) { notifyErr(err, 'Unable to rename collection.'); }
+  };
+
+  const handleDeleteActiveCollection = async (id: string) => {
+    try {
+      await councilClient.deleteLibraryCollection(id);
+      setCollections((prev) => prev.filter((c) => c.id !== id));
+      setCollectionFilter((prev) => (prev === id ? 'all' : prev));
+      await fetchLibrary(true, true);
+    } catch (err) { notifyErr(err, 'Unable to delete collection.'); }
   };
 
   const handleBatchDelete = async () => {
@@ -649,20 +647,39 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
 
   const activeReaderDoc = readerFocus ? docById.get(readerFocus.docId) : null;
   const activeCollection = useMemo(() => collections.find((c) => c.id === collectionFilter) ?? null, [collections, collectionFilter]);
-  const collectionSelectOptions = useMemo<SelectOpt[]>(() => [
-    { value: '', label: 'Unfiled', icon: <Folder className="w-3 h-3" /> },
-    ...collections.map((c) => ({ value: c.id, label: c.name, icon: <Folder className="w-3 h-3" /> })),
-  ], [collections]);
-  const smartFilters = useMemo<Array<{ id: CollectionFilter; label: string; count: number }>>(() => [
-    { id: 'all', label: 'All Documents', count: documents.length },
-    ...(councilId ? [{ id: 'linked' as CollectionFilter, label: 'Linked to Project', count: linkedCount }] : []),
-    { id: 'unfiled', label: 'Unfiled', count: unfiledCount },
-  ], [documents.length, councilId, linkedCount, unfiledCount]);
+
+  const collectionFilterOptions = useMemo<SelectOpt[]>(() => [
+    { value: 'all', label: `All Documents (${documents.length})`, icon: <BookOpen className="w-3 h-3" /> },
+    ...(councilId ? [{ value: 'linked', label: `Linked to Project (${linkedCount})`, icon: <Link2 className="w-3 h-3" /> }] : []),
+    { value: 'unfiled', label: `Unfiled (${unfiledCount})`, icon: <Folder className="w-3 h-3" /> },
+    ...collections.map((c) => ({
+      value: c.id,
+      label: `${c.name} (${c.documentCount ?? collectionCounts.get(c.id) ?? 0})`,
+      icon: <Folder className="w-3 h-3" />,
+    })),
+  ], [documents.length, councilId, linkedCount, unfiledCount, collections, collectionCounts]);
+
+  const tagFilterOptions = useMemo<SelectOpt[]>(() => [
+    { value: '', label: 'All tags', icon: <Tag className="w-3 h-3" /> },
+    ...allTags.map((t) => ({ value: t, label: t, icon: <Tag className="w-3 h-3" /> })),
+  ], [allTags]);
+
   const readerHighlight = useMemo(() => {
     if (!readerFocus || !(readerFocus.page || readerFocus.bbox || readerFocus.bboxes || readerFocus.text)) return null;
     return { page: readerFocus.page ?? 1, bbox: readerFocus.bbox, bboxes: readerFocus.bboxes, text: readerFocus.text };
   }, [readerFocus]);
+
+  const hasActiveFilters = Boolean(
+    searchQuery.trim() || collectionFilter !== 'all' || activeTag !== '' || kindFilter !== 'all',
+  );
   const isEmptyFolder = Boolean(activeCollection && !searchQuery.trim() && !activeTag && kindFilter === 'all');
+
+  const handleClearFilters = () => {
+    setSearchQuery('');
+    setCollectionFilter('all');
+    setActiveTag('');
+    setKindFilter('all');
+  };
 
   return (
     <div
@@ -670,215 +687,332 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
       onDragOver={(e) => { if (!isInternalDocDrag(e)) { e.preventDefault(); setDragOver(true); } }}
       onDragLeave={() => setDragOver(false)}
       onDrop={(e) => void handleDropFiles(e)}
-      className={`flex-1 min-h-0 h-full flex bg-desk overflow-hidden relative ${dragOver ? 'ring-2 ring-inset ring-accent' : ''}`}
+      className={`flex-1 min-h-0 h-full flex bg-surface overflow-hidden relative ${dragOver ? 'ring-2 ring-inset ring-accent' : ''}`}
     >
-      <aside className="hidden md:flex w-52 shrink-0 flex-col border-r border-hairline bg-paper overflow-y-auto p-3 space-y-4">
-        <div className="space-y-1">
-          <div className="flex items-center justify-between px-2 pb-1">
-            <span className="font-mono text-[10.5px] uppercase tracking-[0.08em] text-ink-muted">Library</span>
-            <button type="button" onClick={() => setNewColOpen((v) => !v)} title="New Collection" className="p-1 rounded text-ink-muted hover:text-ink hover:bg-desk transition-colors">
-              <FolderPlus className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          {smartFilters.map((item) => {
-            const isUnfiled = item.id === 'unfiled';
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setCollectionFilter(item.id)}
-                onDragOver={isUnfiled ? (e) => { if (!isInternalDocDrag(e)) return; e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'move'; setDropTargetColId(UNFILED_DROP_KEY); } : undefined}
-                onDragLeave={isUnfiled ? () => setDropTargetColId((prev) => (prev === UNFILED_DROP_KEY ? null : prev)) : undefined}
-                onDrop={isUnfiled ? (e) => handleFolderDrop(e, '', 'Unfiled') : undefined}
-                className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12px] transition-all ${railItemClass(collectionFilter === item.id, isUnfiled && dropTargetColId === UNFILED_DROP_KEY)}`}
-              >
-                <span className="truncate">{item.label}</span>
-                <span className="font-mono tabular-nums text-[10.5px] text-ink-muted">{item.count}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="space-y-1">
-          <div className="px-2 pb-0.5 font-mono text-[10.5px] uppercase tracking-[0.08em] text-ink-muted">Collections</div>
-          {newColOpen && (
-            <form onSubmit={handleCreateCollection} className="px-1 pb-1.5 flex items-center gap-1">
-              <input type="text" autoFocus value={newColName} onChange={(e) => setNewColName(e.target.value)} placeholder="Collection name…" className="flex-1 min-w-0 px-2 py-1 text-[12px] rounded-md bg-desk border border-hairline-strong text-ink focus:outline-none focus:border-accent" />
-              <button type="submit" aria-label="Create collection" className="p-1 rounded bg-ink text-paper"><Check className="w-3 h-3" /></button>
-            </form>
-          )}
-          {collections.length === 0 ? (
-            <p className="px-2 text-[11.5px] text-ink-muted">No collections yet.</p>
-          ) : (
-            collections.map((col) => (
-              <CollectionRow
-                key={col.id} col={col} count={col.documentCount ?? collectionCounts.get(col.id) ?? 0}
-                active={collectionFilter === col.id} isDropHover={dropTargetColId === col.id}
-                isRenaming={renamingColId === col.id} renamingName={renamingColId === col.id ? renamingColName : ''}
-                isConfirmDelete={confirmDeleteColId === col.id} actions={colActions}
-              />
-            ))
-          )}
-        </div>
-
-        {allTags.length > 0 && (
-          <div className="space-y-1.5 pt-2 border-t border-hairline">
-            <div className="flex items-center justify-between px-2">
-              <span className="font-mono text-[10.5px] uppercase tracking-[0.08em] text-ink-muted">Tags</span>
-              {activeTag && <button type="button" onClick={() => setActiveTag(null)} className="text-[10.5px] text-accent hover:underline">Clear</button>}
-            </div>
-            <div className="flex flex-wrap gap-1 px-1">
-              {allTags.map((tag) => {
-                const active = activeTag === tag;
-                return (
-                  <button key={tag} type="button" onClick={() => setActiveTag(active ? null : tag)} className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] border transition-colors ${active ? 'bg-ink text-paper border-ink' : 'bg-desk text-ink-secondary border-hairline hover:border-ink-muted'}`}>
-                    <Tag className="w-2.5 h-2.5" /><span className="truncate max-w-[110px]">{tag}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-      </aside>
-
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-        <div className="shrink-0 border-b border-hairline bg-paper px-5 py-3.5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="shrink-0 border-b border-border bg-surface px-4 sm:px-5 py-2.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex items-center gap-2.5 min-w-0">
-              <h2 className="font-editorial text-[18px] font-semibold tracking-[-0.015em] text-ink truncate">Knowledge Library</h2>
-              <span className="font-mono text-[11px] text-ink-muted tabular-nums shrink-0">{documents.length} source{documents.length === 1 ? '' : 's'}</span>
+              <h1 className="font-editorial text-[18px] font-semibold tracking-[-0.015em] text-foreground truncate">
+                Knowledge Library
+              </h1>
+              <span className="font-mono text-[11px] text-muted-foreground tabular-nums shrink-0">
+                {documents.length} source{documents.length === 1 ? '' : 's'}
+              </span>
               {scopedDocIds.length > 0 && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent-tint border border-accent/30 text-[11px] font-mono text-accent shrink-0">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-accent-tint border border-accent/30 text-[11px] font-mono text-accent shrink-0">
                   {scopedDocIds.length} scoped
-                  <button type="button" onClick={() => onScopedDocIdsChange([])} aria-label="Clear scoped documents" className="hover:text-signal-error transition-colors"><X className="w-3 h-3" /></button>
+                  <button
+                    type="button"
+                    onClick={() => onScopedDocIdsChange([])}
+                    aria-label="Clear scoped documents"
+                    className="hover:text-signal-error transition-colors"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
                 </span>
               )}
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              <div className="inline-flex p-0.5 rounded-lg bg-desk border border-hairline">
-                {CENTER_TABS.map((tab) => (
-                  <button key={tab.id} type="button" onClick={() => setCenterMode(tab.id)} className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-colors ${centerMode === tab.id ? 'bg-elevated text-ink shadow-xs' : 'text-ink-muted hover:text-ink'}`}>
-                    {tab.spark && <Sparkles className="w-3 h-3" />}
-                    {tab.graph && <Network className="w-3 h-3" />}
-                    {tab.alerts && <Bell className="w-3 h-3" />}
-                    <span>{tab.label}</span>
-                    {tab.alerts && unreadAlertCount > 0 && (
-                      <span className="ml-0.5 px-1.5 py-0 rounded-full bg-accent-tint text-accent font-mono tabular-nums text-[10px]">
-                        {unreadAlertCount}
-                      </span>
-                    )}
-                  </button>
-                ))}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <div className="inline-flex p-0.5 rounded-lg bg-recessed border border-border">
+                {CENTER_TABS.map((tab) => {
+                  const active = centerMode === tab.id;
+                  return (
+                    <Button
+                      key={tab.id}
+                      variant={active ? 'outline' : 'ghost'}
+                      size="xs"
+                      onClick={() => setCenterMode(tab.id)}
+                      className={active ? 'bg-surface shadow-xs text-foreground' : 'text-muted-foreground hover:text-foreground'}
+                    >
+                      {tab.spark && <Sparkles className="w-3 h-3" aria-hidden="true" />}
+                      {tab.graph && <Network className="w-3 h-3" aria-hidden="true" />}
+                      {tab.alerts && <Bell className="w-3 h-3" aria-hidden="true" />}
+                      <span>{tab.label}</span>
+                      {tab.alerts && unreadAlertCount > 0 && (
+                        <span className="ml-0.5 px-1 rounded bg-accent-tint text-accent font-mono tabular-nums text-[10px]">
+                          {unreadAlertCount}
+                        </span>
+                      )}
+                    </Button>
+                  );
+                })}
               </div>
-              <button type="button" onClick={() => void fetchLibrary(true, false)} title="Refresh library" aria-label="Refresh library" className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-recessed transition-colors">
-                <RefreshCw className={`w-3.5 h-3.5 ${loading || refreshing ? 'animate-spin' : ''}`} />
-              </button>
-              <button type="button" onClick={() => setImportOpen(true)} data-testid="library-import-btn" className="btn-ink inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-[12px] font-medium">
-                <Plus className="w-3.5 h-3.5" /><span>Import</span>
-              </button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => void fetchLibrary(true, false)}
+                title="Refresh library"
+                aria-label="Refresh library"
+              >
+                {loading || refreshing ? <Spinner size="xs" /> : <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />}
+              </Button>
+              <Button size="sm" onClick={() => setImportOpen(true)} data-testid="library-import-btn">
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Import</span>
+              </Button>
             </div>
           </div>
 
           {centerMode === 'documents' && (
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div className="relative flex-1 min-w-[200px]">
-                <Search className="w-3.5 h-3.5 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input type="text" data-search-input="true" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Search title, author, DOI, or tag…" className="w-full pl-9 pr-8 py-1.5 rounded-xl bg-desk border border-hairline text-[12.5px] text-ink placeholder:text-ink-muted focus:outline-none focus:border-accent transition-colors" />
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[180px]">
+                <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none z-10" aria-hidden="true" />
+                <Input
+                  size="sm"
+                  type="text"
+                  data-search-input="true"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search title, author, DOI, or tag…"
+                  className="pl-8 pr-7"
+                />
                 {searchQuery && (
-                  <button type="button" onClick={() => setSearchQuery('')} aria-label="Clear search" className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink"><X className="w-3.5 h-3.5" /></button>
+                  <Button
+                    variant="ghost"
+                    size="icon-micro"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear search"
+                    className="absolute right-1 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="w-3 h-3" />
+                  </Button>
                 )}
               </div>
-              <div role="group" aria-label="Filter by document type" className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-desk border border-hairline">
-                {KIND_PILLS.map((pill) => (
-                  <button key={pill.id} type="button" onClick={() => setKindFilter(pill.id)} className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${kindFilter === pill.id ? 'bg-elevated text-ink shadow-xs' : 'text-ink-muted hover:text-ink'}`}>
-                    {pill.label}
-                  </button>
-                ))}
+
+              <OptionSelect<string>
+                ariaLabel="Filter by collection"
+                value={collectionFilter}
+                onChange={setCollectionFilter}
+                size="sm"
+                minMenuWidth="w-48"
+                options={collectionFilterOptions}
+              />
+
+              <Button
+                variant="outline"
+                size="icon-sm"
+                onClick={() => setNewColOpen((v) => !v)}
+                title="New Collection"
+                aria-label="New Collection"
+              >
+                <FolderPlus className="w-3.5 h-3.5" aria-hidden="true" />
+              </Button>
+
+              {activeCollection && (
+                <Menu>
+                  <MenuTrigger
+                    render={
+                      <Button variant="ghost" size="icon-sm" aria-label={`Manage ${activeCollection.name}`} />
+                    }
+                  >
+                    <MoreHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                  </MenuTrigger>
+                  <MenuPopup align="end">
+                    <MenuItem onClick={() => { setRenamingColId(activeCollection.id); setRenamingColName(activeCollection.name); }}>
+                      <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Rename “{activeCollection.name}”</span>
+                    </MenuItem>
+                    <MenuItem variant="destructive" onClick={() => void handleDeleteActiveCollection(activeCollection.id)}>
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Delete collection</span>
+                    </MenuItem>
+                  </MenuPopup>
+                </Menu>
+              )}
+
+              {allTags.length > 0 && (
+                <OptionSelect<string>
+                  ariaLabel="Filter by tag"
+                  value={activeTag}
+                  onChange={setActiveTag}
+                  size="sm"
+                  minMenuWidth="w-40"
+                  options={tagFilterOptions}
+                />
+              )}
+
+              <div role="group" aria-label="Filter by document type" className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-recessed border border-border">
+                {KIND_PILLS.map((pill) => {
+                  const active = kindFilter === pill.id;
+                  return (
+                    <Button
+                      key={pill.id}
+                      variant={active ? 'outline' : 'ghost'}
+                      size="micro"
+                      onClick={() => setKindFilter(pill.id)}
+                      className={active ? 'bg-surface shadow-xs text-foreground' : 'text-muted-foreground hover:text-foreground'}
+                    >
+                      {pill.label}
+                    </Button>
+                  );
+                })}
               </div>
-              <CustomSelect<SortKey> ariaLabel="Sort documents" value={sortBy} onChange={setSortBy} size="sm" align="right" minMenuWidth="w-36" options={SORT_OPTIONS} />
+
+              <OptionSelect<SortKey>
+                ariaLabel="Sort documents"
+                value={sortBy}
+                onChange={setSortBy}
+                size="sm"
+                align="right"
+                minMenuWidth="w-36"
+                options={SORT_OPTIONS}
+              />
             </div>
           )}
 
+          {newColOpen && centerMode === 'documents' && (
+            <form onSubmit={handleCreateCollection} className="flex items-center gap-2 pt-0.5">
+              <Input
+                size="sm"
+                type="text"
+                autoFocus
+                value={newColName}
+                onChange={(e) => setNewColName(e.target.value)}
+                placeholder="New collection name…"
+                className="max-w-xs"
+              />
+              <Button type="submit" size="xs">
+                <Check className="w-3 h-3" aria-hidden="true" />
+                <span>Create</span>
+              </Button>
+              <Button variant="ghost" size="xs" onClick={() => { setNewColOpen(false); setNewColName(''); }}>
+                Cancel
+              </Button>
+            </form>
+          )}
+
+          {renamingColId && centerMode === 'documents' && (
+            <form onSubmit={handleRenameActiveCollection} className="flex items-center gap-2 pt-0.5">
+              <Input
+                size="sm"
+                type="text"
+                autoFocus
+                value={renamingColName}
+                onChange={(e) => setRenamingColName(e.target.value)}
+                placeholder="Rename collection…"
+                className="max-w-xs"
+              />
+              <Button type="submit" size="xs">Save</Button>
+              <Button variant="ghost" size="xs" onClick={() => setRenamingColId(null)}>Cancel</Button>
+            </form>
+          )}
+
           {centerMode === 'documents' && selectedIds.size > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-elevated border border-hairline-strong text-[12px]">
-              <span className="font-mono text-ink">{selectedIds.size} selected</span>
-              <div className="flex items-center gap-2">
-                <button type="button" onClick={() => { onScopedDocIdsChange(Array.from(new Set([...scopedDocIds, ...Array.from(selectedIds)]))); setSelectedIds(new Set()); }} className="btn-subtle px-2.5 py-1 rounded-md text-[11.5px]">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-surface-raised border border-border-strong text-[12px]">
+              <span className="font-mono text-foreground tabular-nums">{selectedIds.size} selected</span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => {
+                    onScopedDocIdsChange(Array.from(new Set([...scopedDocIds, ...Array.from(selectedIds)])));
+                    setSelectedIds(new Set());
+                  }}
+                >
                   Scope to Chat &amp; Q&amp;A
-                </button>
+                </Button>
                 {confirmBatchDelete ? (
                   <div className="flex items-center gap-1.5">
                     <span className="text-signal-error text-[11.5px] font-medium">Delete {selectedIds.size} permanently?</span>
-                    <button type="button" disabled={batchDeleting} onClick={() => void handleBatchDelete()} className="px-2.5 py-1 rounded-md bg-signal-error text-white text-[11.5px] font-medium">{batchDeleting ? 'Deleting…' : 'Confirm'}</button>
-                    <button type="button" onClick={() => setConfirmBatchDelete(false)} className="btn-subtle px-2 py-1 rounded-md text-[11.5px]">Cancel</button>
+                    <Button variant="destructive" size="xs" disabled={batchDeleting} onClick={() => void handleBatchDelete()}>
+                      {batchDeleting ? 'Deleting…' : 'Confirm'}
+                    </Button>
+                    <Button variant="outline" size="xs" onClick={() => setConfirmBatchDelete(false)}>
+                      Cancel
+                    </Button>
                   </div>
                 ) : (
-                  <button type="button" onClick={() => setConfirmBatchDelete(true)} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-error-border bg-error-tint text-signal-error text-[11.5px] font-medium">
-                    <Trash2 className="w-3 h-3" />Delete Selected
-                  </button>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => setConfirmBatchDelete(true)}
+                    className="border-error-border bg-error-tint text-signal-error hover:bg-error-tint/80"
+                  >
+                    <Trash2 className="w-3 h-3" aria-hidden="true" />
+                    <span>Delete Selected</span>
+                  </Button>
                 )}
-                <button type="button" onClick={() => setSelectedIds(new Set())} className="text-ink-muted hover:text-ink text-[11.5px]">Clear</button>
+                <Button variant="ghost" size="xs" onClick={() => setSelectedIds(new Set())}>
+                  Clear
+                </Button>
               </div>
             </div>
           )}
         </div>
 
         {centerMode === 'graph' ? (
-          <Suspense fallback={<div className="flex-1 flex items-center justify-center gap-2 text-xs font-mono text-ink-muted bg-desk"><Loader2 className="w-4 h-4 animate-spin text-accent" />Loading citation graph…</div>}>
-            <CitationGraphView
-              councilId={councilId}
-              onNotice={onNotice}
-            />
+          <Suspense fallback={<div className="flex-1 flex items-center justify-center gap-2 text-xs font-mono text-muted-foreground bg-surface" aria-busy="true"><Spinner size="xs" />Loading citation graph…</div>}>
+            <CitationGraphView councilId={councilId} onNotice={onNotice} />
           </Suspense>
         ) : centerMode === 'alerts' ? (
-          <Suspense fallback={<div className="flex-1 flex items-center justify-center gap-2 text-xs font-mono text-ink-muted bg-desk"><Loader2 className="w-4 h-4 animate-spin text-accent" />Loading research alerts…</div>}>
-            <ResearchAlertsPanel
-              councilId={councilId}
-              onNotice={onNotice}
-              onUnreadCountChange={setUnreadAlertCount}
-            />
+          <Suspense fallback={<div className="flex-1 flex items-center justify-center gap-2 text-xs font-mono text-muted-foreground bg-surface" aria-busy="true"><Spinner size="xs" />Loading research alerts…</div>}>
+            <ResearchAlertsPanel councilId={councilId} onNotice={onNotice} onUnreadCountChange={setUnreadAlertCount} />
           </Suspense>
         ) : centerMode === 'documents' ? (
           <div
             ref={docsVirtual.containerRef}
             onScroll={docsVirtual.onScroll}
-            className="virtualized-scroller flex-1 min-h-0 overflow-y-auto p-5"
+            className="virtualized-scroller flex-1 min-h-0 overflow-y-auto"
           >
             {uploadingDrop && (
-              <div className="mb-3 p-3 rounded-xl bg-elevated border border-hairline flex items-center gap-2 text-[12px] text-ink">
-                <Loader2 className="w-4 h-4 animate-spin text-accent" />Indexing dropped files into Global Library…
+              <div className="mx-4 mt-3 p-3 rounded-lg bg-surface-raised border border-border flex items-center gap-2 text-[12px] text-foreground" aria-busy="true">
+                <Spinner size="xs" />
+                <span>Indexing dropped files into Global Library…</span>
               </div>
             )}
             {loadError && (
-              <ActionableErrorBanner
-                error={loadError}
-                fallbackMessage="Unable to load Global Library."
-                handlers={{ retry: () => void fetchLibrary(false, false) }}
-                onDismiss={() => setLoadError(null)}
-                className="mb-3"
-                testId="library-load-error"
-              />
+              <div className="px-4 pt-3">
+                <ActionableErrorBanner
+                  error={loadError}
+                  fallbackMessage="Unable to load Global Library."
+                  handlers={{ retry: () => void fetchLibrary(false, false) }}
+                  onDismiss={() => setLoadError(null)}
+                  testId="library-load-error"
+                />
+              </div>
             )}
 
             {!loading && filteredDocs.length === 0 ? (
-              <div className="paper-sheet rounded-2xl p-10 text-center space-y-3 max-w-lg mx-auto mt-6">
-                {isEmptyFolder ? <Folder className="w-7 h-7 mx-auto text-ink-muted" /> : <BookOpen className="w-7 h-7 mx-auto text-ink-muted" />}
-                <h3 className="font-editorial text-[18px] font-medium text-ink">
-                  {isEmptyFolder ? `“${activeCollection?.name}” is empty` : documents.length === 0 ? 'Your Global Library is empty' : 'No matching documents'}
-                </h3>
-                <p className="text-[13px] text-ink-secondary">
+              <div className="p-10 text-center space-y-3 max-w-md mx-auto mt-8">
+                {isEmptyFolder ? (
+                  <Folder className="w-7 h-7 mx-auto text-muted-foreground" aria-hidden="true" />
+                ) : (
+                  <BookOpen className="w-7 h-7 mx-auto text-muted-foreground" aria-hidden="true" />
+                )}
+                <h2 className="font-editorial text-[18px] font-medium text-foreground">
                   {isEmptyFolder
-                    ? 'Drag files here, click Import, or assign existing documents to this folder from All Documents.'
+                    ? `“${activeCollection?.name}” is empty`
+                    : documents.length === 0
+                      ? 'Your Global Library is empty'
+                      : 'No matching documents'}
+                </h2>
+                <p className="text-[13px] text-muted-foreground">
+                  {isEmptyFolder
+                    ? 'Drag files here, click Import, or assign existing documents to this collection.'
                     : documents.length === 0
                       ? 'Drop PDFs, DOCX, XLSX, or Markdown files here, or click Import to pull papers by DOI, arXiv, PMID, BibTeX, RIS, or Zotero.'
-                      : 'Try clearing your search query, collection filter, or active tag.'}
+                      : 'No sources match your current search or filters.'}
                 </p>
-                <div className="pt-2 flex items-center justify-center gap-2">
-                  <button type="button" onClick={() => setImportOpen(true)} className="btn-ink inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-medium">
-                    <Upload className="w-3.5 h-3.5" />{isEmptyFolder ? 'Import into Folder' : 'Import Sources'}
-                  </button>
-                  {isEmptyFolder && <button type="button" onClick={() => setCollectionFilter('all')} className="btn-subtle px-3.5 py-2 rounded-xl text-[12.5px] font-medium">Browse All</button>}
+                <div className="pt-1 flex items-center justify-center gap-2">
+                  {documents.length > 0 && hasActiveFilters && !isEmptyFolder ? (
+                    <Button size="sm" onClick={handleClearFilters} data-testid="library-clear-filters-btn">
+                      Clear filters
+                    </Button>
+                  ) : (
+                    <>
+                      <Button size="sm" onClick={() => setImportOpen(true)}>
+                        <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{isEmptyFolder ? 'Import into Collection' : 'Import Sources'}</span>
+                      </Button>
+                      {isEmptyFolder && (
+                        <Button variant="outline" size="sm" onClick={() => setCollectionFilter('all')}>
+                          Browse All
+                        </Button>
+                      )}
+                    </>
+                  )}
                 </div>
               </div>
             ) : (
@@ -886,16 +1020,21 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
                 {docsVirtual.topSpacerHeight > 0 && (
                   <div style={{ height: docsVirtual.topSpacerHeight }} aria-hidden="true" />
                 )}
-                <div className="space-y-3">
+                <div className="divide-y divide-border">
                   {visibleFilteredDocs.map((doc) => (
-                    <DocumentCard
-                      key={doc.id} doc={doc} councilId={councilId}
-                      isSelected={selectedIds.has(doc.id)} isScoped={scopedSet.has(doc.id)}
+                    <DocumentRow
+                      key={doc.id}
+                      doc={doc}
+                      councilId={councilId}
+                      isSelected={selectedIds.has(doc.id)}
+                      isScoped={scopedSet.has(doc.id)}
                       isLinked={Boolean(councilId && (doc.linkedCouncilIds ?? []).includes(councilId))}
-                      isActiveReader={readerFocus?.docId === doc.id} isDragging={draggingDocId === doc.id}
-                      isAddingTag={addingTagDocId === doc.id} newTagValue={addingTagDocId === doc.id ? newTagValue : ''}
-                      isConfirmDelete={confirmDeleteDocId === doc.id} hasCollections={collections.length > 0}
-                      collectionSelectOptions={collectionSelectOptions} actions={docActions}
+                      isActiveReader={readerFocus?.docId === doc.id}
+                      isAddingTag={addingTagDocId === doc.id}
+                      newTagValue={addingTagDocId === doc.id ? newTagValue : ''}
+                      isConfirmDelete={confirmDeleteDocId === doc.id}
+                      collections={collections}
+                      actions={docActions}
                     />
                   ))}
                 </div>
@@ -907,18 +1046,25 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
           </div>
         ) : (
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
               {qaMessages.length === 0 ? (
-                <div className="paper-sheet rounded-2xl p-8 text-center space-y-2 max-w-lg mx-auto mt-6">
-                  <MessageSquare className="w-6 h-6 mx-auto text-ink-muted" />
-                  <h3 className="font-editorial text-[17px] font-medium text-ink">Ask your Global Library</h3>
-                  <p className="text-[12.5px] text-ink-secondary">
+                <div className="p-8 text-center space-y-2 max-w-md mx-auto mt-8">
+                  <MessageSquare className="w-6 h-6 mx-auto text-muted-foreground" aria-hidden="true" />
+                  <h2 className="font-editorial text-[17px] font-medium text-foreground">Ask your Global Library</h2>
+                  <p className="text-[12.5px] text-muted-foreground">
                     Ask questions grounded in {scopedDocIds.length > 0 ? `${scopedDocIds.length} scoped documents` : `all ${documents.length} library documents`}. Click any{' '}
-                    <span className="font-mono text-ink">[C1] · p.4</span> citation chip to jump directly to the amber-highlighted passage in the PDF reader.
+                    <span className="font-mono text-foreground">[C1] · p.4</span> citation chip to jump directly to the highlighted passage in the PDF reader.
                   </p>
                 </div>
               ) : (
-                qaMessages.map((msg) => <QaMessageCard key={msg.id} msg={msg} onOpenCitation={openCitationInReader} onAskInCouncilChat={onAskInCouncilChat} />)
+                qaMessages.map((msg) => (
+                  <QaMessageCard
+                    key={msg.id}
+                    msg={msg}
+                    onOpenCitation={openCitationInReader}
+                    onAskInCouncilChat={onAskInCouncilChat}
+                  />
+                ))
               )}
               {qaError && (
                 <ActionableErrorBanner
@@ -930,19 +1076,26 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
               )}
             </div>
 
-            <form onSubmit={handleAskLibrary} className="shrink-0 p-3 border-t border-hairline bg-paper flex items-center gap-2">
-              <input type="text" value={qaInput} onChange={(e) => setQaInput(e.target.value)} placeholder={scopedDocIds.length > 0 ? `Ask across ${scopedDocIds.length} scoped docs…` : 'Ask a grounded question across your library…'} className="flex-1 px-3 py-2 rounded-xl bg-desk border border-hairline text-[13px] text-ink placeholder:text-ink-muted focus:outline-none focus:border-accent" />
-              <button type="submit" disabled={qaAsking || !qaInput.trim()} className="btn-ink inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[12.5px] font-medium disabled:opacity-50">
-                {qaAsking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}<span>Ask</span>
-              </button>
+            <form onSubmit={handleAskLibrary} className="shrink-0 p-3 border-t border-border bg-surface flex items-center gap-2">
+              <Input
+                type="text"
+                value={qaInput}
+                onChange={(e) => setQaInput(e.target.value)}
+                placeholder={scopedDocIds.length > 0 ? `Ask across ${scopedDocIds.length} scoped docs…` : 'Ask a grounded question across your library…'}
+                className="flex-1"
+              />
+              <Button type="submit" size="sm" disabled={qaAsking || !qaInput.trim()}>
+                {qaAsking ? <Spinner size="xs" /> : <Send className="w-3.5 h-3.5" aria-hidden="true" />}
+                <span>Ask</span>
+              </Button>
             </form>
           </div>
         )}
       </div>
 
       {readerFocus && (
-        <div data-testid="library-pdf-split-pane" className="w-full lg:w-[48%] xl:w-[50%] shrink-0 h-full min-h-0 flex flex-col border-l border-hairline bg-desk">
-          <Suspense fallback={<div className="flex-1 flex items-center justify-center gap-2 text-xs font-mono text-ink-muted"><Loader2 className="w-4 h-4 animate-spin text-accent" />Loading PDF viewer…</div>}>
+        <div data-testid="library-pdf-split-pane" className="w-full lg:w-[48%] xl:w-[50%] shrink-0 h-full min-h-0 flex flex-col border-l border-border bg-surface">
+          <Suspense fallback={<div className="flex-1 flex items-center justify-center gap-2 text-xs font-mono text-muted-foreground" aria-busy="true"><Spinner size="xs" />Loading PDF viewer…</div>}>
             <PdfPassageViewer
               docId={readerFocus.docId}
               page={readerFocus.page ?? 1}
@@ -967,7 +1120,14 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
       )}
 
       <Suspense fallback={null}>
-        <ImportSourcesModal open={importOpen} onClose={() => setImportOpen(false)} councilId={councilId} collections={collections} defaultCollectionId={activeCollectionId} onImported={handleImported} />
+        <ImportSourcesModal
+          open={importOpen}
+          onClose={() => setImportOpen(false)}
+          councilId={councilId}
+          collections={collections}
+          defaultCollectionId={activeCollectionId}
+          onImported={handleImported}
+        />
       </Suspense>
     </div>
   );

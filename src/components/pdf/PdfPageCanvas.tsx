@@ -157,7 +157,7 @@ export function PdfPageCanvas({
       ref={wrapRef}
       data-page={pageNumber}
       className={`relative mx-auto mb-4 bg-white shadow-sm border border-hairline ${
-        ring ? 'ring-2 ring-amber-500 pdf-pv-pulse' : ''
+        ring ? 'ring-2 ring-signal-warn pdf-pv-pulse' : ''
       }`}
       style={{ width, height }}
     >
@@ -189,8 +189,8 @@ export function PdfPageCanvas({
             data-pdf-find-match={item.isActive ? 'active' : 'match'}
             className={
               item.isActive
-                ? 'absolute bg-amber-400/55 border border-amber-600 rounded-[2px] ring-2 ring-amber-500/70'
-                : 'absolute bg-yellow-300/45 border border-yellow-500/50 rounded-[2px]'
+                ? 'absolute bg-[var(--highlight-citation)] border border-signal-warn rounded-[2px] ring-2 ring-signal-warn/60'
+                : 'absolute bg-warn-tint/80 border border-warn-border rounded-[2px]'
             }
             style={{
               left: `${item.box[0] * 100}%`,
@@ -203,7 +203,7 @@ export function PdfPageCanvas({
         {overlays.map((overlay, idx) => (
           <div
             key={idx}
-            className="absolute bg-amber-400/30 border-2 border-amber-500 rounded-[2px] pdf-pv-pulse"
+            className="absolute bg-[var(--highlight-citation)] border-2 border-signal-warn rounded-[2px] pdf-pv-pulse"
             style={{
               left: `${overlay[0] * 100}%`,
               top: `${overlay[1] * 100}%`,

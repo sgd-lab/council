@@ -1,11 +1,11 @@
-import { memo, useState } from 'react';
+import { memo, useState, type ReactNode } from 'react';
 import { motion } from 'motion/react';
 import {
   AlertTriangle,
+  ChevronDown,
   DollarSign,
   HardDrive,
   Layers,
-  Loader2,
   Play,
   RefreshCw,
   Square,
@@ -15,14 +15,124 @@ import {
 } from 'lucide-react';
 import type { RunCheckpointItem, StreamHealthInfo } from '../../council/longChatTypes';
 import { COUNCIL_MOTION } from '../../design/motion';
+import { cn, formatUsd } from '../../lib/utils';
+import { Button, Input, Popover, PopoverPopup, PopoverTrigger, Spinner } from '../ui';
+
+export interface ComposerBannerItem {
+  id: string;
+  priority: number;
+  tone: 'error' | 'warn' | 'accent';
+  label: string;
+  content: ReactNode;
+}
+
+export interface ComposerBannerProps {
+  items: ComposerBannerItem[];
+  className?: string;
+}
+
+/**
+ * Single priority-ranked banner slot attached seamlessly above the ChatComposer.
+ * Shows only the highest-priority banner inline and folds any additional active
+ * notices into a compact `+N more` Base UI Popover.
+ */
+export const ComposerBanner = memo(function ComposerBanner({
+  items,
+  className,
+}: ComposerBannerProps) {
+  if (items.length === 0) return null;
+
+  const sorted = [...items].sort((a, b) => a.priority - b.priority);
+  const primary = sorted[0];
+  const overflow = sorted.slice(1);
+
+  const toneSurface =
+    primary.tone === 'error'
+      ? 'border-error-border bg-error-tint'
+      : primary.tone === 'warn'
+        ? 'border-warn-border bg-warn-tint'
+        : 'border-accent/25 bg-accent-tint';
+
+  return (
+    <div
+      data-slot="composer-banner"
+      data-testid="composer-banner"
+      className={cn(
+        'mx-3 -mb-3 pb-4 rounded-t-xl border border-b-0 px-3 pt-2 text-[12px] text-ink transition-colors',
+        toneSurface,
+        className,
+      )}
+    >
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1">{primary.content}</div>
+        {overflow.length > 0 && (
+          <Popover>
+            <PopoverTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="micro"
+                  data-testid="composer-banner-overflow-btn"
+                  className="shrink-0 font-mono tabular-nums text-[10.5px] text-ink-secondary hover:text-ink"
+                />
+              }
+            >
+              <span>+{overflow.length} more</span>
+              <ChevronDown className="size-3" aria-hidden="true" />
+            </PopoverTrigger>
+            <PopoverPopup
+              side="top"
+              align="end"
+              sideOffset={8}
+              className="w-[380px] max-w-[92vw] p-2 space-y-2"
+            >
+              <div className="px-1.5 py-0.5 text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
+                Additional notices ({overflow.length})
+              </div>
+              <div className="space-y-1.5 max-h-[50vh] overflow-y-auto">
+                {overflow.map((item) => (
+                  <div
+                    key={item.id}
+                    className={cn(
+                      'rounded-lg border px-2.5 py-2 text-[12px]',
+                      item.tone === 'error'
+                        ? 'border-error-border bg-error-tint'
+                        : item.tone === 'warn'
+                          ? 'border-warn-border bg-warn-tint'
+                          : 'border-accent/25 bg-accent-tint',
+                    )}
+                  >
+                    {item.content}
+                  </div>
+                ))}
+              </div>
+            </PopoverPopup>
+          </Popover>
+        )}
+      </div>
+    </div>
+  );
+});
 
 export interface CompactingBannerProps {
   label?: string;
+  inline?: boolean;
 }
 
 export const CompactingBanner = memo(function CompactingBanner({
-  label = 'Compacting older turns while preserving pinned memory & citations…',
+  label = 'Compacting older turns while preserving pinned notes and citations…',
+  inline = false,
 }: CompactingBannerProps) {
+  if (inline) {
+    return (
+      <div role="status" data-testid="compacting-banner" className="flex items-center gap-2 text-[12px] text-ink">
+        <Spinner size="xs" className="text-accent shrink-0" />
+        <Layers className="size-3.5 text-accent shrink-0" aria-hidden="true" />
+        <span className="truncate">{label}</span>
+      </div>
+    );
+  }
   return (
     <motion.div
       role="status"
@@ -33,8 +143,8 @@ export const CompactingBanner = memo(function CompactingBanner({
       transition={COUNCIL_MOTION.springSnappy}
       className="mx-4 mt-2 rounded-xl border border-accent/25 bg-accent-tint px-3.5 py-2 flex items-center gap-2 text-[12px] text-ink"
     >
-      <Loader2 className="w-3.5 h-3.5 text-accent animate-spin shrink-0" aria-hidden="true" />
-      <Layers className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
+      <Spinner size="xs" className="text-accent shrink-0" />
+      <Layers className="size-3.5 text-accent shrink-0" aria-hidden="true" />
       <span className="truncate">{label}</span>
     </motion.div>
   );
@@ -45,6 +155,7 @@ export interface InterruptedRunBannerProps {
   resuming?: boolean;
   onResume: (runId: string) => void;
   onDismiss: (runId: string) => void;
+  inline?: boolean;
 }
 
 export const InterruptedRunBanner = memo(function InterruptedRunBanner({
@@ -52,20 +163,17 @@ export const InterruptedRunBanner = memo(function InterruptedRunBanner({
   resuming = false,
   onResume,
   onDismiss,
+  inline = false,
 }: InterruptedRunBannerProps) {
   const completedCount = checkpoint.completedStages?.length ?? 0;
-  return (
-    <motion.div
+  const inner = (
+    <div
       role="status"
       data-testid="interrupted-run-banner"
-      initial={{ opacity: 0, y: -4 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -4 }}
-      transition={COUNCIL_MOTION.springSnappy}
-      className="mx-4 mt-2 rounded-xl border border-warn-border bg-warn-tint px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-[12px]"
+      className="flex flex-wrap items-center justify-between gap-2 text-[12px]"
     >
       <div className="flex items-start gap-2 min-w-0 flex-1">
-        <AlertTriangle className="w-3.5 h-3.5 text-signal-warn shrink-0 mt-0.5" aria-hidden="true" />
+        <AlertTriangle className="size-3.5 text-signal-warn shrink-0 mt-0.5" aria-hidden="true" />
         <div className="min-w-0 text-ink leading-snug">
           <span>
             Previous run was interrupted at{' '}
@@ -82,29 +190,34 @@ export const InterruptedRunBanner = memo(function InterruptedRunBanner({
         </div>
       </div>
       <div className="flex items-center gap-1.5 shrink-0">
-        <button
-          type="button"
-          onClick={() => onDismiss(checkpoint.runId)}
-          className="px-2 py-1 text-[11px] font-medium text-ink-secondary hover:text-ink"
-        >
+        <Button type="button" variant="ghost" size="xs" onClick={() => onDismiss(checkpoint.runId)}>
           Dismiss
-        </button>
-        <motion.button
+        </Button>
+        <Button
           type="button"
-          whileTap={COUNCIL_MOTION.tactileTap}
+          variant="primary"
+          size="xs"
           disabled={resuming}
           onClick={() => onResume(checkpoint.runId)}
           data-testid="resume-run-btn"
-          className="btn-ink inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium disabled:opacity-50"
         >
-          {resuming ? (
-            <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-          ) : (
-            <Play className="w-3 h-3" aria-hidden="true" />
-          )}
+          {resuming ? <Spinner size="xs" /> : <Play className="size-3" aria-hidden="true" />}
           <span>{resuming ? 'Resuming…' : 'Resume Run'}</span>
-        </motion.button>
+        </Button>
       </div>
+    </div>
+  );
+
+  if (inline) return inner;
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: -4 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: -4 }}
+      transition={COUNCIL_MOTION.springSnappy}
+      className="mx-4 mt-2 rounded-xl border border-warn-border bg-warn-tint px-3.5 py-2.5"
+    >
+      {inner}
     </motion.div>
   );
 });
@@ -112,53 +225,60 @@ export const InterruptedRunBanner = memo(function InterruptedRunBanner({
 export interface StreamHealthBannerProps {
   health: StreamHealthInfo;
   onResyncNow: () => void;
+  inline?: boolean;
 }
 
 export const StreamHealthBanner = memo(function StreamHealthBanner({
   health,
   onResyncNow,
+  inline = false,
 }: StreamHealthBannerProps) {
   if (health.status !== 'reconnecting' && health.status !== 'degraded') return null;
   const isDegraded = health.status === 'degraded';
-  const lastTime = health.lastEventAt ? health.lastEventAt.slice(11, 19) : null;
 
-  return (
-    <motion.div
+  const inner = (
+    <div
       role="alert"
       data-testid="stream-health-banner"
+      className="flex flex-wrap items-center justify-between gap-2 text-[12px]"
+    >
+      <div className="flex items-center gap-2 min-w-0 flex-1">
+        <WifiOff
+          className={cn('size-3.5 shrink-0', isDegraded ? 'text-signal-error' : 'text-signal-warn')}
+          aria-hidden="true"
+        />
+        <span className="truncate text-ink">
+          {isDegraded ? 'Live connection degraded — updates may be delayed.' : 'Reconnecting live updates…'}
+        </span>
+      </div>
+      <Button
+        type="button"
+        variant="primary"
+        size="xs"
+        onClick={onResyncNow}
+        data-testid="stream-resync-btn"
+      >
+        <RefreshCw className="size-3" aria-hidden="true" />
+        <span>Resync</span>
+      </Button>
+    </div>
+  );
+
+  if (inline) return inner;
+  return (
+    <motion.div
       initial={{ opacity: 0, y: -4 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -4 }}
       transition={COUNCIL_MOTION.springSnappy}
-      className={`mx-4 mt-2 rounded-xl border px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[12px] ${
+      className={cn(
+        'mx-4 mt-2 rounded-xl border px-3.5 py-2',
         isDegraded
           ? 'border-error-border bg-error-tint text-signal-error'
-          : 'border-warn-border bg-warn-tint text-signal-warn'
-      }`}
+          : 'border-warn-border bg-warn-tint text-signal-warn',
+      )}
     >
-      <div className="flex items-center gap-2 min-w-0 flex-1">
-        <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-        <span className="truncate text-ink">
-          {isDegraded ? 'Stream degraded — updates may be stale.' : 'Reconnecting live stream…'}
-        </span>
-        {(health.lastSeq !== null || lastTime) && (
-          <span className="font-mono tabular-nums text-[10.5px] text-ink-secondary shrink-0">
-            {health.lastSeq !== null ? `seq #${health.lastSeq}` : ''}
-            {health.lastSeq !== null && lastTime ? ' · ' : ''}
-            {lastTime ? `${lastTime} UTC` : ''}
-          </span>
-        )}
-      </div>
-      <motion.button
-        type="button"
-        whileTap={COUNCIL_MOTION.tactileTap}
-        onClick={onResyncNow}
-        data-testid="stream-resync-btn"
-        className="btn-ink inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium shrink-0"
-      >
-        <RefreshCw className="w-3 h-3" aria-hidden="true" />
-        <span>Resync Now</span>
-      </motion.button>
+      {inner}
     </motion.div>
   );
 });
@@ -170,6 +290,7 @@ export interface NoticeBannerProps {
   onAction?: () => void;
   onDismiss: () => void;
   icon?: 'overflow' | 'storage';
+  inline?: boolean;
 }
 
 export const LongChatNoticeBanner = memo(function LongChatNoticeBanner({
@@ -179,6 +300,7 @@ export const LongChatNoticeBanner = memo(function LongChatNoticeBanner({
   onAction,
   onDismiss,
   icon = 'overflow',
+  inline = false,
 }: NoticeBannerProps) {
   const cls =
     tone === 'error'
@@ -189,42 +311,45 @@ export const LongChatNoticeBanner = memo(function LongChatNoticeBanner({
   const iconCls =
     tone === 'error' ? 'text-signal-error' : tone === 'warn' ? 'text-signal-warn' : 'text-accent';
 
+  const inner = (
+    <div role="status" className="flex items-center justify-between gap-2 text-[12px] text-ink">
+      <div className="flex items-center gap-2 min-w-0 flex-1">
+        {icon === 'storage' ? (
+          <HardDrive className={cn('size-3.5 shrink-0', iconCls)} aria-hidden="true" />
+        ) : (
+          <AlertTriangle className={cn('size-3.5 shrink-0', iconCls)} aria-hidden="true" />
+        )}
+        <span className="truncate">{message}</span>
+      </div>
+      <div className="flex items-center gap-1 shrink-0">
+        {actionLabel && onAction && (
+          <Button type="button" variant="primary" size="xs" onClick={onAction}>
+            {actionLabel}
+          </Button>
+        )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          onClick={onDismiss}
+          aria-label="Dismiss notice"
+        >
+          <X className="size-3.5" aria-hidden="true" />
+        </Button>
+      </div>
+    </div>
+  );
+
+  if (inline) return inner;
   return (
     <motion.div
-      role="status"
       initial={{ opacity: 0, y: -4 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -4 }}
       transition={COUNCIL_MOTION.springSnappy}
-      className={`mx-4 mt-2 rounded-xl border px-3.5 py-2 flex items-center justify-between gap-2 text-[12px] text-ink ${cls}`}
+      className={cn('mx-4 mt-2 rounded-xl border px-3.5 py-2', cls)}
     >
-      <div className="flex items-center gap-2 min-w-0 flex-1">
-        {icon === 'storage' ? (
-          <HardDrive className={`w-3.5 h-3.5 shrink-0 ${iconCls}`} aria-hidden="true" />
-        ) : (
-          <AlertTriangle className={`w-3.5 h-3.5 shrink-0 ${iconCls}`} aria-hidden="true" />
-        )}
-        <span className="truncate">{message}</span>
-      </div>
-      <div className="flex items-center gap-1.5 shrink-0">
-        {actionLabel && onAction && (
-          <button
-            type="button"
-            onClick={onAction}
-            className="btn-ink px-2.5 py-1 rounded-lg text-[11px] font-medium"
-          >
-            {actionLabel}
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={onDismiss}
-          aria-label="Dismiss notice"
-          className="p-0.5 text-ink-muted hover:text-ink"
-        >
-          <X className="w-3.5 h-3.5" aria-hidden="true" />
-        </button>
-      </div>
+      {inner}
     </motion.div>
   );
 });
@@ -242,6 +367,7 @@ export interface BudgetBurnDownBannerProps {
   onRaiseCap: (newCapUsd?: number) => void;
   onStopRun: () => void;
   onDismiss?: () => void;
+  inline?: boolean;
 }
 
 export const BudgetBurnDownBanner = memo(function BudgetBurnDownBanner({
@@ -257,36 +383,30 @@ export const BudgetBurnDownBanner = memo(function BudgetBurnDownBanner({
   onRaiseCap,
   onStopRun,
   onDismiss,
+  inline = false,
 }: BudgetBurnDownBannerProps) {
   const [editingCap, setEditingCap] = useState(false);
   const suggestedCap = Math.max(
-    Math.round((budgetCapUsd * 1.5) * 100) / 100,
+    Math.round(budgetCapUsd * 1.5 * 100) / 100,
     Math.round((budgetCapUsd + 0.5) * 100) / 100,
   );
   const [capDraft, setCapDraft] = useState(suggestedCap.toFixed(2));
   const clampedPct = Math.min(100, Math.max(0, Math.round(utilizationPct)));
 
-  return (
-    <motion.div
+  const inner = (
+    <div
       role="alert"
       aria-live="polite"
       data-testid="budget-burndown-banner"
-      initial={{ opacity: 0, y: -4 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -4 }}
-      transition={COUNCIL_MOTION.springSnappy}
-      className={`mx-4 mt-2 rounded-xl border px-3.5 py-2.5 space-y-2 text-[12px] ${
-        exceeded
-          ? 'border-error-border bg-error-tint'
-          : 'border-warn-border bg-warn-tint'
-      }`}
+      className="space-y-2 text-[12px]"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-start gap-2 min-w-0 flex-1">
           <DollarSign
-            className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
-              exceeded ? 'text-signal-error' : 'text-signal-warn'
-            }`}
+            className={cn(
+              'size-3.5 shrink-0 mt-0.5',
+              exceeded ? 'text-signal-error' : 'text-signal-warn',
+            )}
             aria-hidden="true"
           />
           <div className="min-w-0 text-ink leading-snug">
@@ -294,66 +414,70 @@ export const BudgetBurnDownBanner = memo(function BudgetBurnDownBanner({
               {exceeded ? 'Budget cap reached' : 'Approaching budget cap'}
             </span>
             <span className="font-mono tabular-nums text-[11px] text-ink-secondary ml-1.5">
-              ${totalCostUsd.toFixed(4)} / ${budgetCapUsd.toFixed(2)} ({clampedPct}%) · ${budgetRemainingUsd.toFixed(4)} left
+              {formatUsd(totalCostUsd)} / {formatUsd(budgetCapUsd)} ({clampedPct}%) ·{' '}
+              {formatUsd(budgetRemainingUsd)} left
             </span>
           </div>
         </div>
         {onDismiss && !exceeded && (
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-xs"
             onClick={onDismiss}
             aria-label="Dismiss budget warning"
-            className="p-0.5 text-ink-muted hover:text-ink"
           >
-            <X className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
+            <X className="size-3.5" aria-hidden="true" />
+          </Button>
         )}
       </div>
 
-      <div className="h-1.5 w-full rounded-full bg-paper/80 border border-hairline overflow-hidden">
+      <div className="h-1 w-full rounded-full bg-paper/80 border border-hairline overflow-hidden">
         <div
-          className={`h-full rounded-full transition-all duration-300 ${
-            exceeded ? 'bg-signal-error' : 'bg-signal-warn'
-          }`}
+          className={cn(
+            'h-full rounded-full transition-all duration-300',
+            exceeded ? 'bg-signal-error' : 'bg-signal-warn',
+          )}
           style={{ width: `${Math.max(4, clampedPct)}%` }}
         />
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
         {!alreadyFast && (
-          <motion.button
+          <Button
             type="button"
-            whileTap={COUNCIL_MOTION.tactileTap}
+            variant="primary"
+            size="xs"
             disabled={busyAction !== null}
             onClick={onDowngradeFast}
             data-testid="budget-action-downgrade-fast"
-            className="btn-ink inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium disabled:opacity-50"
           >
             {busyAction === 'downgrade_fast' ? (
-              <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+              <Spinner size="xs" />
             ) : (
-              <Zap className="w-3 h-3" aria-hidden="true" />
+              <Zap className="size-3" aria-hidden="true" />
             )}
-            <span>Downgrade to Fast</span>
-          </motion.button>
+            <span>Switch to Fast</span>
+          </Button>
         )}
 
         {isOrchestrating && (
-          <motion.button
+          <Button
             type="button"
-            whileTap={COUNCIL_MOTION.tactileTap}
+            variant="outline"
+            size="xs"
             disabled={busyAction !== null}
             onClick={onStopRun}
             data-testid="budget-action-stop"
-            className="btn-subtle inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium text-signal-error disabled:opacity-50"
+            className="text-signal-error"
           >
             {busyAction === 'stop' ? (
-              <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+              <Spinner size="xs" />
             ) : (
-              <Square className="w-3 h-3 fill-current" aria-hidden="true" />
+              <Square className="size-3 fill-current" aria-hidden="true" />
             )}
             <span>Stop Run</span>
-          </motion.button>
+          </Button>
         )}
 
         {editingCap ? (
@@ -368,46 +492,54 @@ export const BudgetBurnDownBanner = memo(function BudgetBurnDownBanner({
             }}
             className="inline-flex items-center gap-1"
           >
-            <input
+            <Input
               type="number"
               step="0.10"
               min="0.05"
+              size="sm"
               value={capDraft}
               onChange={(e) => setCapDraft(e.target.value)}
               aria-label="New budget cap in USD"
               data-testid="budget-raise-cap-input"
-              className="w-20 h-6.5 px-1.5 rounded border border-hairline bg-paper font-mono tabular-nums text-[11px] text-ink focus:outline-none focus:border-accent"
+              className="w-20 h-6 font-mono tabular-nums text-[11px]"
             />
-            <button
-              type="submit"
-              disabled={busyAction !== null}
-              className="btn-ink px-2 py-1 rounded-lg text-[11px] font-medium disabled:opacity-50"
-            >
+            <Button type="submit" variant="primary" size="xs" disabled={busyAction !== null}>
               Apply
-            </button>
-            <button
-              type="button"
-              onClick={() => setEditingCap(false)}
-              className="px-1.5 py-1 text-[11px] text-ink-muted hover:text-ink"
-            >
+            </Button>
+            <Button type="button" variant="ghost" size="xs" onClick={() => setEditingCap(false)}>
               Cancel
-            </button>
+            </Button>
           </form>
         ) : (
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="xs"
             disabled={busyAction !== null}
             onClick={() => setEditingCap(true)}
             data-testid="budget-action-raise-cap"
-            className="btn-subtle inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium disabled:opacity-50"
           >
-            {busyAction === 'raise_cap' && (
-              <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-            )}
+            {busyAction === 'raise_cap' && <Spinner size="xs" />}
             <span>Raise Cap</span>
-          </button>
+          </Button>
         )}
       </div>
+    </div>
+  );
+
+  if (inline) return inner;
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: -4 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: -4 }}
+      transition={COUNCIL_MOTION.springSnappy}
+      className={cn(
+        'mx-4 mt-2 rounded-xl border px-3.5 py-2.5',
+        exceeded ? 'border-error-border bg-error-tint' : 'border-warn-border bg-warn-tint',
+      )}
+    >
+      {inner}
     </motion.div>
   );
 });

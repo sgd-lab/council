@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { Loader2, ShieldCheck, Star, X } from 'lucide-react';
 import type { EvidenceRecord } from '../../council/types';
 import { extractSourceLabel } from '../../council/markdownBridge';
-import { CustomSelect } from '../CustomSelect';
+import { OptionSelect } from '../ui';
 import {
   getRiskOfBiasAssessments,
   getRiskOfBiasTemplates,
@@ -178,7 +178,7 @@ export const RiskOfBiasPanel = memo(function RiskOfBiasPanel({
         </div>
 
         <div className="flex items-center gap-2">
-          <CustomSelect<RiskOfBiasToolId>
+          <OptionSelect<RiskOfBiasToolId>
             ariaLabel="Risk of bias appraisal tool"
             value={selectedTool}
             onChange={(tool) => {
@@ -189,7 +189,7 @@ export const RiskOfBiasPanel = memo(function RiskOfBiasPanel({
             minMenuWidth="w-60"
             options={TOOL_OPTIONS}
           />
-          {loading && <Loader2 className="w-4 h-4 animate-spin text-accent" aria-hidden="true" />}
+          {loading && <Loader2 className="w-4 h-4 council-spinner-step text-accent" aria-hidden="true" />}
         </div>
       </div>
 
@@ -353,7 +353,7 @@ export const RiskOfBiasPanel = memo(function RiskOfBiasPanel({
                                 )}
                               </div>
                             ) : (
-                              <CustomSelect<RiskOfBiasJudgment>
+                              <OptionSelect<RiskOfBiasJudgment>
                                 ariaLabel={`Judgment for ${domain.label}`}
                                 value={editingTarget.judgment}
                                 onChange={(val) =>
@@ -392,7 +392,7 @@ export const RiskOfBiasPanel = memo(function RiskOfBiasPanel({
                                 type="button"
                                 disabled={isSaving}
                                 onClick={() => void handleSaveDomain()}
-                                className="btn-ink px-2 py-0.5 text-[10.5px] rounded disabled:opacity-50"
+                                className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-2 py-0.5 text-[10.5px] rounded disabled:opacity-50"
                               >
                                 {isSaving ? '…' : 'Save'}
                               </button>

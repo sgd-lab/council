@@ -227,10 +227,10 @@ export function StudioEvidenceDossierDrawer({
                         title: inspectedEvidence.title,
                       })
                     }
-                    className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/45 text-[12px] font-medium text-ink transition-colors"
+                    className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-warn-tint hover:opacity-90 border border-warn-border text-xs font-medium text-foreground transition-colors"
                   >
                     <BookOpen
-                      className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400"
+                      className="size-3.5 text-signal-warn"
                       aria-hidden="true"
                     />
                     <span>
@@ -415,7 +415,7 @@ export function StudioEvidenceDossierDrawer({
                 href={inspectedEvidence.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="btn-ink w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-[12.5px] font-medium rounded-xl"
+                className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-[12.5px] font-medium rounded-xl"
               >
                 Open Original Source
                 <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />

@@ -14,7 +14,7 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
-import { CustomSelect } from '../CustomSelect';
+import { OptionSelect } from '../ui';
 import type {
   BackupRestoreReceipt,
   BackupRunRecord,
@@ -365,7 +365,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
         <button
           type="button"
           onClick={() => void loadData()}
-          className="btn-subtle h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px] shrink-0"
+          className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px] shrink-0"
         >
           <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Retry</span>
@@ -420,7 +420,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
             type="button"
             onClick={() => void loadData()}
             aria-label="Refresh backup list"
-            className="btn-subtle h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[12px]"
+            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[12px]"
           >
             <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Refresh</span>
@@ -446,7 +446,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
                 type="submit"
                 disabled={creating}
                 data-testid="create-backup-btn"
-                className="btn-ink h-9 px-4 rounded-lg inline-flex items-center gap-2 text-[13px] font-medium disabled:opacity-60"
+                className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-9 px-4 rounded-lg inline-flex items-center gap-2 text-[13px] font-medium disabled:opacity-60"
               >
                 {passphrase.trim() ? (
                   <Lock className="w-3.5 h-3.5" aria-hidden="true" />
@@ -555,7 +555,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
                         <button
                           type="button"
                           onClick={() => openRunAction(run, 'verify')}
-                          className="btn-subtle h-7 px-2.5 rounded-md inline-flex items-center gap-1 text-[11.5px]"
+                          className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-7 px-2.5 rounded-md inline-flex items-center gap-1 text-[11.5px]"
                         >
                           <ShieldCheck className="w-3 h-3" aria-hidden="true" />
                           <span>Verify</span>
@@ -563,7 +563,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
                         <button
                           type="button"
                           onClick={() => openRunAction(run, 'restore')}
-                          className="btn-subtle h-7 px-2.5 rounded-md inline-flex items-center gap-1 text-[11.5px]"
+                          className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-7 px-2.5 rounded-md inline-flex items-center gap-1 text-[11.5px]"
                         >
                           <RotateCcw className="w-3 h-3" aria-hidden="true" />
                           <span>Restore</span>
@@ -639,7 +639,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
               <button
                 type="submit"
                 disabled={actionBusy}
-                className="btn-ink h-8 px-3.5 rounded-lg text-[12.5px] font-medium disabled:opacity-60"
+                className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3.5 rounded-lg text-[12.5px] font-medium disabled:opacity-60"
               >
                 {actionBusy
                   ? actionMode === 'verify'
@@ -701,7 +701,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <label className="space-y-1 block">
               <span className={LABEL_CLS}>Interval (Hours)</span>
-              <CustomSelect
+              <OptionSelect
                 ariaLabel="Backup schedule interval"
                 value={String(schedInterval)}
                 onChange={(val) => setSchedInterval(Number(val))}
@@ -743,7 +743,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
           <button
             type="submit"
             disabled={savingSched}
-            className="btn-subtle h-8 px-3.5 rounded-lg text-[12.5px] font-medium disabled:opacity-60"
+            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3.5 rounded-lg text-[12.5px] font-medium disabled:opacity-60"
           >
             {savingSched ? 'Saving…' : 'Save Schedule'}
           </button>
@@ -760,7 +760,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="rounded-xl bg-desk border border-hairline p-4 space-y-3">
             <div className={LABEL_CLS}>Export Active Project</div>
-            <CustomSelect
+            <OptionSelect
               ariaLabel="Project to export"
               value={exportCouncilId}
               onChange={setExportCouncilId}
@@ -780,7 +780,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
                 disabled={!exportCouncilId || exportingBundle}
                 onClick={() => void handleExportProjectBundle()}
                 data-testid="export-project-bundle-btn"
-                className="btn-ink h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px] font-medium disabled:opacity-50"
+                className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px] font-medium disabled:opacity-50"
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{exportingBundle ? 'Exporting…' : 'Project Bundle (.zip)'}</span>
@@ -790,7 +790,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
                 disabled={!exportCouncilId || exportingOverleaf}
                 onClick={() => void handleExportOverleafZip()}
                 data-testid="export-overleaf-zip-btn"
-                className="btn-subtle h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px] font-medium disabled:opacity-50"
+                className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px] font-medium disabled:opacity-50"
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{exportingOverleaf ? 'Exporting…' : 'Overleaf LaTeX (.zip)'}</span>
@@ -815,7 +815,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
                 placeholder="Optional new title"
                 className={INPUT_CLS}
               />
-              <CustomSelect<'new_id' | 'skip'>
+              <OptionSelect<'new_id' | 'skip'>
                 ariaLabel="Import conflict policy"
                 value={conflictPolicy}
                 onChange={setConflictPolicy}
@@ -831,7 +831,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
             <button
               type="submit"
               disabled={!importFile || importingBundle}
-              className="btn-subtle h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px] font-medium disabled:opacity-50"
+              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px] font-medium disabled:opacity-50"
             >
               <Upload className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{importingBundle ? 'Importing…' : 'Import Bundle'}</span>
@@ -866,7 +866,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
             />
           </label>
           <div className="flex items-center gap-2">
-            <CustomSelect<'export' | 'bidirectional' | 'import'>
+            <OptionSelect<'export' | 'bidirectional' | 'import'>
               ariaLabel="Obsidian sync direction"
               value={obsidianDirection}
               onChange={setObsidianDirection}
@@ -883,7 +883,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
             <button
               type="submit"
               disabled={syncingObsidian}
-              className="btn-ink h-9 px-3.5 rounded-lg text-[12.5px] font-medium whitespace-nowrap disabled:opacity-60"
+              className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-9 px-3.5 rounded-lg text-[12.5px] font-medium whitespace-nowrap disabled:opacity-60"
             >
               {syncingObsidian ? 'Syncing…' : 'Sync'}
             </button>

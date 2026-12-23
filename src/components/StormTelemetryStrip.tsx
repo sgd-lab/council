@@ -10,8 +10,6 @@ import {
   Database,
   FileText,
   History,
-  Layers,
-  Loader2,
   SkipForward,
   Square,
   XCircle,
@@ -30,6 +28,7 @@ import type {
 import type { buildCitationStatusMaps } from '../council/citationStatus';
 import { COUNCIL_MOTION } from '../design/motion';
 import { CitationBadge } from './CitationBadge';
+import { Button, InlineButton, Spinner } from './ui';
 
 type CitationMaps = { evidenceMap: Map<string, EvidenceRecord> } & ReturnType<typeof buildCitationStatusMaps>;
 
@@ -51,77 +50,36 @@ export function isStormMachineActive(state?: StormMachineState): boolean {
   return Boolean(state && ACTIVE_FSM_STATES.has(state));
 }
 
-const FSM_META: Record<
+const STAGE_PLAIN_LABEL: Record<
   StormMachineState,
-  { label: string; badgeCls: string; Icon: LucideIcon; spin?: boolean }
+  { label: string; toneCls: string; active?: boolean; Icon?: LucideIcon }
 > = {
-  IDLE: {
-    label: 'IDLE',
-    badgeCls: 'bg-desk border-hairline text-ink-muted',
-    Icon: Circle,
-  },
-  INIT: {
-    label: 'INIT',
-    badgeCls: 'bg-recessed border-hairline-strong text-ink',
-    Icon: Loader2,
-    spin: true,
-  },
-  DECOMPOSING: {
-    label: 'DECOMPOSING',
-    badgeCls: 'bg-recessed border-hairline-strong text-ink',
-    Icon: Loader2,
-    spin: true,
-  },
-  CRITIQUING: {
-    label: 'CRITIQUING',
-    badgeCls: 'bg-recessed border-hairline-strong text-ink',
-    Icon: Loader2,
-    spin: true,
-  },
-  SYNTHESIZING: {
-    label: 'SYNTHESIZING',
-    badgeCls: 'bg-recessed border-hairline-strong text-ink',
-    Icon: Loader2,
-    spin: true,
-  },
-  COMPLETED: {
-    label: 'COMPLETED',
-    badgeCls: 'bg-done-tint border-done-border text-signal-done',
-    Icon: CheckCircle2,
-  },
-  PARTIAL_FAILURE: {
-    label: 'PARTIAL_FAILURE',
-    badgeCls: 'bg-desk border-hairline-strong text-signal-warn',
-    Icon: AlertTriangle,
-  },
-  FAILED: {
-    label: 'FAILED',
-    badgeCls: 'bg-error-tint border-error-border text-signal-error',
-    Icon: XCircle,
-  },
-  ABORTED: {
-    label: 'ABORTED',
-    badgeCls: 'bg-recessed border-hairline-strong text-ink-secondary',
-    Icon: Square,
-  },
+  IDLE: { label: 'Ready to review', toneCls: 'text-muted-foreground', Icon: Circle },
+  INIT: { label: 'Preparing manuscript review…', toneCls: 'text-foreground', active: true },
+  DECOMPOSING: { label: 'Decomposing key claims…', toneCls: 'text-foreground', active: true },
+  CRITIQUING: { label: 'Running expert critiques…', toneCls: 'text-foreground', active: true },
+  SYNTHESIZING: { label: 'Synthesizing consensus & blind spots…', toneCls: 'text-foreground', active: true },
+  COMPLETED: { label: 'Peer review complete', toneCls: 'text-signal-done', Icon: CheckCircle2 },
+  PARTIAL_FAILURE: { label: 'Completed with partial gaps', toneCls: 'text-signal-warn', Icon: AlertTriangle },
+  FAILED: { label: 'Peer review failed', toneCls: 'text-signal-error', Icon: XCircle },
+  ABORTED: { label: 'Peer review stopped', toneCls: 'text-muted-foreground', Icon: Square },
 };
 
 const NODE_STATUS_META: Record<
   StormDagNodeStatus,
-  { label: string; toneCls: string; borderCls: string; Icon: LucideIcon; spin?: boolean }
+  { label: string; toneCls: string; borderCls: string; Icon?: LucideIcon; spinning?: boolean }
 > = {
   pending: {
     label: 'pending',
-    toneCls: 'text-ink-faint',
-    borderCls: 'border-hairline bg-desk',
+    toneCls: 'text-muted-foreground',
+    borderCls: 'border-border bg-recessed/50',
     Icon: Clock,
   },
   running: {
     label: 'running',
-    toneCls: 'text-ink',
-    borderCls: 'border-hairline-strong bg-paper',
-    Icon: Loader2,
-    spin: true,
+    toneCls: 'text-foreground',
+    borderCls: 'border-border-strong bg-surface',
+    spinning: true,
   },
   completed: {
     label: 'done',
@@ -137,30 +95,30 @@ const NODE_STATUS_META: Record<
   },
   skipped: {
     label: 'skipped',
-    toneCls: 'text-ink-muted',
-    borderCls: 'border-hairline bg-recessed/60',
+    toneCls: 'text-muted-foreground',
+    borderCls: 'border-border bg-recessed/60',
     Icon: SkipForward,
   },
   aborted: {
     label: 'aborted',
-    toneCls: 'text-ink-secondary',
-    borderCls: 'border-hairline-strong bg-recessed',
+    toneCls: 'text-muted-foreground',
+    borderCls: 'border-border-strong bg-recessed',
     Icon: Square,
   },
 };
 
 const TIER_META: Record<StormModelTier, { label: string; cls: string }> = {
-  small: { label: 'small', cls: 'bg-recessed text-ink-secondary border-hairline' },
-  standard: { label: 'standard', cls: 'bg-desk text-ink-secondary border-hairline' },
-  frontier: { label: 'frontier', cls: 'bg-paper text-ink border-hairline-strong font-medium' },
+  small: { label: 'small', cls: 'bg-recessed text-muted-foreground border-border' },
+  standard: { label: 'standard', cls: 'bg-surface text-muted-foreground border-border' },
+  frontier: { label: 'frontier', cls: 'bg-surface text-foreground border-border-strong font-medium' },
 };
 
 const PIECE_ORDER: StormDagPieceRole[] = ['knight', 'rook', 'bishop'];
 
 const PIECE_LABEL: Record<StormDagPieceRole, string> = {
-  knight: 'Knight',
-  rook: 'Rooks',
-  bishop: 'Bishop',
+  knight: 'Decompose',
+  rook: 'Reviewers',
+  bishop: 'Synthesis',
 };
 
 function formatDurationMs(ms?: number): string | null {
@@ -225,37 +183,39 @@ const DagNodeChip = memo(function DagNodeChip({ node }: { node: StormDagNodeTrac
   const statusMeta = NODE_STATUS_META[node.status] ?? NODE_STATUS_META.pending;
   const tierMeta = node.modelTier ? TIER_META[node.modelTier] : null;
   const duration = formatDurationMs(node.durationMs);
+  const Icon = statusMeta.Icon;
 
   return (
     <div
       data-testid={`storm-dag-node-${node.id}`}
       title={node.assignedModel ? `${node.label} · ${node.assignedModel}` : node.label}
-      className={`inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11.5px] leading-none transition-colors ${statusMeta.borderCls}`}
+      className={`inline-flex flex-wrap items-center gap-1.5 px-2 py-1 rounded-md border text-2xs leading-none transition-colors ${statusMeta.borderCls}`}
     >
-      <statusMeta.Icon
-        className={`w-3 h-3 shrink-0 ${statusMeta.toneCls} ${statusMeta.spin ? 'animate-spin' : ''}`}
-        aria-hidden="true"
-      />
-      <span className="font-medium text-ink truncate max-w-[160px]">{node.label}</span>
-      <span className={`font-mono text-[10px] ${statusMeta.toneCls}`}>{statusMeta.label}</span>
+      {statusMeta.spinning ? (
+        <Spinner size="xs" className={statusMeta.toneCls} />
+      ) : Icon ? (
+        <Icon className={`size-3 shrink-0 ${statusMeta.toneCls}`} aria-hidden="true" />
+      ) : null}
+      <span className="font-medium text-foreground truncate max-w-[160px]">{node.label}</span>
+      <span className={`font-mono text-3xs ${statusMeta.toneCls}`}>{statusMeta.label}</span>
       {tierMeta && (
         <span
-          className={`font-mono text-[10px] px-1.5 py-0.5 rounded border ${tierMeta.cls}`}
+          className={`font-mono text-3xs px-1 py-0.5 rounded border ${tierMeta.cls}`}
           title={node.assignedModel ? `Model: ${node.assignedModel}` : undefined}
         >
           {tierMeta.label}
         </span>
       )}
       {duration && (
-        <span className="font-mono text-[10.5px] text-ink-muted tabular-nums">{duration}</span>
+        <span className="font-mono text-3xs text-muted-foreground tabular-nums">{duration}</span>
       )}
       {node.prefixCacheHit && (
         <span
-          className="inline-flex items-center gap-0.5 font-mono text-[10px] text-signal-done"
+          className="inline-flex items-center gap-0.5 font-mono text-3xs text-signal-done"
           title="Reused shared PDF prefix cache"
         >
-          <Database className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-          <span>cache hit</span>
+          <Database className="size-2.5 shrink-0" aria-hidden="true" />
+          <span>cached</span>
         </span>
       )}
     </div>
@@ -268,6 +228,7 @@ export const StormTelemetryStrip = memo(function StormTelemetryStrip({
   onInspectEvidence,
   optimisticAborted = false,
 }: StormTelemetryStripProps) {
+  const [showTechnical, setShowTechnical] = useState(false);
   const [showTransitions, setShowTransitions] = useState(false);
   const [showClaims, setShowClaims] = useState(false);
 
@@ -291,7 +252,8 @@ export const StormTelemetryStrip = memo(function StormTelemetryStrip({
     ? 'ABORTED'
     : roundtable.stateMachineState ?? (roundtable.personas.length > 0 ? 'COMPLETED' : 'IDLE');
 
-  const fsmMeta = FSM_META[effectiveState] ?? FSM_META.IDLE;
+  const stageMeta = STAGE_PLAIN_LABEL[effectiveState] ?? STAGE_PLAIN_LABEL.IDLE;
+  const StageIcon = stageMeta.Icon;
 
   const nodeCounts = useMemo(() => {
     let active = 0;
@@ -305,6 +267,18 @@ export const StormTelemetryStrip = memo(function StormTelemetryStrip({
     return { active, completed, failed, total: dagNodes.length };
   }, [dagNodes]);
 
+  const progressPct = useMemo(() => {
+    if (effectiveState === 'COMPLETED') return 100;
+    if (nodeCounts.total > 0) {
+      return Math.min(100, Math.round((nodeCounts.completed / nodeCounts.total) * 100));
+    }
+    if (effectiveState === 'INIT') return 15;
+    if (effectiveState === 'DECOMPOSING') return 35;
+    if (effectiveState === 'CRITIQUING') return 65;
+    if (effectiveState === 'SYNTHESIZING') return 88;
+    return 0;
+  }, [effectiveState, nodeCounts.completed, nodeCounts.total]);
+
   const groupedStages = useMemo(() => {
     return PIECE_ORDER.map((piece) => ({
       piece,
@@ -315,236 +289,247 @@ export const StormTelemetryStrip = memo(function StormTelemetryStrip({
 
   if (!hasTelemetry) return null;
 
+  const hasTechnicalDetails =
+    groupedStages.length > 0 ||
+    transitions.length > 0 ||
+    atomicClaims.length > 0 ||
+    Boolean(prefixCache) ||
+    Boolean(modelCascade);
+
   return (
     <section
-      aria-label="STORM execution telemetry"
+      aria-label="Peer review progress"
       data-testid="storm-telemetry-strip"
-      className="rounded-xl border border-hairline bg-desk/75 px-3.5 py-3 space-y-2.5"
+      className="rounded-lg border border-border bg-recessed/50 px-3 py-2.5 space-y-2"
     >
-      {/* Compact default summary bar */}
+      {/* Calm default bar: plain stage label + thin progress bar + collapsed Technical Telemetry toggle */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[11.5px] text-ink-secondary tabular-nums">
-          <span
-            data-testid="storm-fsm-state"
-            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border font-mono text-[10.5px] font-medium tracking-[0.03em] ${fsmMeta.badgeCls}`}
+        <div className="flex items-center gap-2 min-w-0 text-xs">
+          {stageMeta.active ? (
+            <Spinner size="xs" className="text-accent shrink-0" />
+          ) : StageIcon ? (
+            <StageIcon className={`size-3.5 shrink-0 ${stageMeta.toneCls}`} aria-hidden="true" />
+          ) : null}
+          <span data-testid="storm-fsm-state" className={`font-medium ${stageMeta.toneCls}`}>
+            {stageMeta.label}
+          </span>
+          {nodeCounts.total > 0 && (
+            <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+              {nodeCounts.completed}/{nodeCounts.total} steps
+              {nodeCounts.failed > 0 ? ` · ${nodeCounts.failed} failed` : ''}
+            </span>
+          )}
+        </div>
+
+        {hasTechnicalDetails && (
+          <InlineButton
+            variant="muted"
+            aria-expanded={showTechnical}
+            data-testid="storm-technical-telemetry-toggle"
+            onClick={() => setShowTechnical((v) => !v)}
+            className="gap-1 text-2xs"
           >
-            <fsmMeta.Icon
-              className={`w-3 h-3 shrink-0 ${fsmMeta.spin ? 'animate-spin' : ''}`}
+            <span>Technical Telemetry</span>
+            <ChevronDown
+              className={`size-3 transition-transform ${showTechnical ? 'rotate-180' : ''}`}
               aria-hidden="true"
             />
-            <span>{fsmMeta.label}</span>
-          </span>
-
-          {nodeCounts.total > 0 && (
-            <span className="inline-flex items-center gap-1 text-ink-secondary">
-              <Layers className="w-3 h-3 text-ink-muted shrink-0" aria-hidden="true" />
-              <span>
-                {nodeCounts.active > 0
-                  ? `${nodeCounts.active} active · ${nodeCounts.completed}/${nodeCounts.total} nodes`
-                  : `${nodeCounts.completed}/${nodeCounts.total} nodes`}
-                {nodeCounts.failed > 0 ? ` · ${nodeCounts.failed} failed` : ''}
-              </span>
-            </span>
-          )}
-
-          {prefixCache && (
-            <>
-              <span aria-hidden="true" className="text-ink-faint">·</span>
-              <span
-                data-testid="storm-prefix-cache-summary"
-                className="inline-flex items-center gap-1 text-ink-secondary"
-                title={`Prefix key: ${prefixCache.prefixKey} (${prefixCache.tokenEstimate.toLocaleString()} est. tokens)`}
-              >
-                <Database className="w-3 h-3 text-ink-muted shrink-0" aria-hidden="true" />
-                <span>
-                  {prefixCache.hits} cache {prefixCache.hits === 1 ? 'hit' : 'hits'}
-                </span>
-                <span className="text-ink-muted">
-                  ({formatCompactTokens(prefixCache.estimatedCachedTokensSaved)} tok saved)
-                </span>
-              </span>
-            </>
-          )}
-
-          {atomicClaims.length > 0 && (
-            <>
-              <span aria-hidden="true" className="text-ink-faint">·</span>
-              <span data-testid="storm-claims-count" className="text-ink-secondary">
-                {atomicClaims.length} atomic {atomicClaims.length === 1 ? 'claim' : 'claims'}
-              </span>
-            </>
-          )}
-
-          {modelCascade && (
-            <span
-              className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-paper border border-hairline text-ink-muted whitespace-nowrap"
-              title={`Small (Knight): ${modelCascade.smallModel} · Frontier (Bishop): ${modelCascade.frontierModel}`}
-            >
-              {shortModelName(modelCascade.smallModel)} → {shortModelName(modelCascade.frontierModel)}
-            </span>
-          )}
-        </div>
-
-        {/* Progressive disclosure toggles */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          {transitions.length > 0 && (
-            <button
-              type="button"
-              aria-expanded={showTransitions}
-              data-testid="storm-transitions-toggle"
-              onClick={() => setShowTransitions((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 tabular-nums ${
-                showTransitions ? 'bg-ink text-paper border-ink' : 'btn-subtle'
-              }`}
-            >
-              <History className="w-3 h-3 shrink-0" aria-hidden="true" />
-              <span>Audit Log ({transitions.length})</span>
-              <ChevronDown
-                className={`w-3 h-3 shrink-0 transition-transform ${showTransitions ? 'rotate-180' : ''}`}
-                aria-hidden="true"
-              />
-            </button>
-          )}
-          {atomicClaims.length > 0 && (
-            <button
-              type="button"
-              aria-expanded={showClaims}
-              data-testid="storm-claims-toggle"
-              onClick={() => setShowClaims((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 tabular-nums ${
-                showClaims ? 'bg-ink text-paper border-ink' : 'btn-subtle'
-              }`}
-            >
-              <FileText className="w-3 h-3 shrink-0" aria-hidden="true" />
-              <span>Atomic Claims ({atomicClaims.length})</span>
-              <ChevronDown
-                className={`w-3 h-3 shrink-0 transition-transform ${showClaims ? 'rotate-180' : ''}`}
-                aria-hidden="true"
-              />
-            </button>
-          )}
-        </div>
+          </InlineButton>
+        )}
       </div>
 
-      {/* Compact Knight -> Rooks -> Bishop DAG execution strip */}
-      {groupedStages.length > 0 && (
+      {/* Calm thin progress bar */}
+      {(stageMeta.active || nodeCounts.total > 0) && (
         <div
-          data-testid="storm-dag-strip"
-          className="grid grid-cols-[64px_1fr] items-center gap-x-2 gap-y-1.5 pt-2 border-t border-hairline"
+          aria-hidden="true"
+          className="h-1 w-full rounded-full bg-border overflow-hidden"
         >
-          {groupedStages.map((stage, stageIdx) => (
-            <div key={stage.piece} className="contents">
-              <div className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.06em] text-ink-faint">
-                <span>{stage.label}</span>
-                {stageIdx < groupedStages.length - 1 && (
-                  <ChevronRight className="w-3 h-3 text-ink-faint/70 shrink-0" aria-hidden="true" />
-                )}
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                {stage.nodes.map((node) => (
-                  <DagNodeChip key={node.id} node={node} />
-                ))}
-              </div>
-            </div>
-          ))}
+          <div
+            className={`h-full transition-[width] duration-300 ${
+              effectiveState === 'FAILED'
+                ? 'bg-signal-error'
+                : effectiveState === 'PARTIAL_FAILURE'
+                  ? 'bg-signal-warn'
+                  : effectiveState === 'COMPLETED'
+                    ? 'bg-signal-done'
+                    : 'bg-accent'
+            }`}
+            style={{ width: `${progressPct}%` }}
+          />
         </div>
       )}
 
-      {/* Expandable Transitions Audit Log Drawer */}
+      {/* Collapsed Technical Telemetry disclosure */}
       <AnimatePresence initial={false}>
-        {showTransitions && transitions.length > 0 && (
+        {showTechnical && (
           <motion.div
             initial={{ opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: 'auto' }}
             exit={{ opacity: 0, height: 0 }}
             transition={{ duration: 0.16, ease: COUNCIL_MOTION.easeEditorial }}
-            data-testid="storm-transitions-drawer"
             className="overflow-hidden"
           >
-            <div className="pt-2.5 mt-1 border-t border-hairline space-y-1.5">
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="font-mono text-[10.5px] uppercase tracking-[0.06em] text-ink-muted">
-                  State Machine Transitions
-                </span>
-                {roundtable.runId && (
-                  <span className="font-mono text-[10.5px] text-ink-faint tabular-nums">
-                    run {roundtable.runId}
-                  </span>
-                )}
-              </div>
-              <ol className="divide-y divide-hairline bg-paper rounded-lg border border-hairline px-3">
-                {transitions.map((tr, idx) => (
-                  <li
-                    key={`${tr.timestamp}-${idx}`}
-                    className="py-1.5 flex items-baseline justify-between gap-3 text-[11.5px]"
-                  >
-                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0 flex-1">
-                      <span className="font-mono text-[10.5px] text-ink shrink-0">
-                        {tr.from} → {tr.to}
-                      </span>
-                      {tr.nodeId && (
-                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-desk border border-hairline text-ink-muted shrink-0">
-                          {tr.nodeId}
-                        </span>
-                      )}
-                      <span className="text-ink-secondary">{tr.reason}</span>
-                    </div>
-                    <span className="font-mono text-[10.5px] text-ink-faint tabular-nums shrink-0 text-right">
-                      {formatShortTime(tr.timestamp)}
+            <div className="pt-2.5 mt-1 border-t border-border space-y-2.5">
+              {/* Technical summary metadata */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-muted-foreground">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono tabular-nums">
+                  <span>State: {effectiveState}</span>
+                  {prefixCache && (
+                    <span
+                      data-testid="storm-prefix-cache-summary"
+                      title={`Prefix key: ${prefixCache.prefixKey} (${prefixCache.tokenEstimate.toLocaleString()} est. tokens)`}
+                    >
+                      Cache: {prefixCache.hits} {prefixCache.hits === 1 ? 'hit' : 'hits'} (
+                      {formatCompactTokens(prefixCache.estimatedCachedTokensSaved)} tok saved)
                     </span>
-                  </li>
-                ))}
-              </ol>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+                  )}
+                  {modelCascade && (
+                    <span
+                      title={`Small: ${modelCascade.smallModel} · Frontier: ${modelCascade.frontierModel}`}
+                    >
+                      Cascade: {shortModelName(modelCascade.smallModel)} →{' '}
+                      {shortModelName(modelCascade.frontierModel)}
+                    </span>
+                  )}
+                </div>
 
-      {/* Expandable Atomic Claims Drawer */}
-      <AnimatePresence initial={false}>
-        {showClaims && atomicClaims.length > 0 && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ duration: 0.16, ease: COUNCIL_MOTION.easeEditorial }}
-            data-testid="storm-claims-drawer"
-            className="overflow-hidden"
-          >
-            <div className="pt-2.5 mt-1 border-t border-hairline space-y-1.5">
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="font-mono text-[10.5px] uppercase tracking-[0.06em] text-ink-muted">
-                  Knight Atomic Claim Decomposition
-                </span>
-                <span className="font-mono text-[10.5px] text-ink-faint tabular-nums">
-                  {atomicClaims.length} claims extracted
-                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {transitions.length > 0 && (
+                    <Button
+                      variant={showTransitions ? 'secondary' : 'outline'}
+                      size="micro"
+                      aria-expanded={showTransitions}
+                      data-testid="storm-transitions-toggle"
+                      onClick={() => setShowTransitions((v) => !v)}
+                      className="gap-1 tabular-nums"
+                    >
+                      <History className="size-3 shrink-0" aria-hidden="true" />
+                      <span>Audit Log ({transitions.length})</span>
+                    </Button>
+                  )}
+                  {atomicClaims.length > 0 && (
+                    <Button
+                      variant={showClaims ? 'secondary' : 'outline'}
+                      size="micro"
+                      aria-expanded={showClaims}
+                      data-testid="storm-claims-toggle"
+                      onClick={() => setShowClaims((v) => !v)}
+                      className="gap-1 tabular-nums"
+                    >
+                      <FileText className="size-3 shrink-0" aria-hidden="true" />
+                      <span>Atomic Claims ({atomicClaims.length})</span>
+                    </Button>
+                  )}
+                </div>
               </div>
-              <ul className="divide-y divide-hairline bg-paper rounded-lg border border-hairline px-3 max-h-64 overflow-y-auto">
-                {atomicClaims.map((claim) => (
-                  <li key={claim.id} className="py-2 flex flex-wrap items-baseline justify-between gap-2 text-[12px]">
-                    <div className="min-w-0 flex-1 space-x-1.5 leading-snug">
-                      <span className="font-mono text-[10.5px] font-medium text-ink tabular-nums">
-                        {claim.id}
-                      </span>
-                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-desk border border-hairline text-ink-muted tabular-nums">
-                        {claim.paragraphRef}
-                      </span>
-                      <span className="text-ink-secondary">{claim.text}</span>
+
+              {groupedStages.length > 0 && (
+                <div
+                  data-testid="storm-dag-strip"
+                  className="grid grid-cols-[72px_1fr] items-center gap-x-2 gap-y-1.5 pt-2 border-t border-border"
+                >
+                  {groupedStages.map((stage, stageIdx) => (
+                    <div key={stage.piece} className="contents">
+                      <div className="inline-flex items-center gap-1 font-mono text-3xs uppercase tracking-[0.06em] text-muted-foreground">
+                        <span>{stage.label}</span>
+                        {stageIdx < groupedStages.length - 1 && (
+                          <ChevronRight className="size-3 text-muted-foreground/60 shrink-0" aria-hidden="true" />
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        {stage.nodes.map((node) => (
+                          <DagNodeChip key={node.id} node={node} />
+                        ))}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <ClaimEvidenceLinks
-                        ids={claim.linkedEvidenceIds}
-                        maps={citationMaps}
-                        onInspect={onInspectEvidence}
-                      />
-                      {claim.requiresEvidence && claim.linkedEvidenceIds.length === 0 && (
-                        <span className="font-mono text-[10px] text-signal-warn">unverified</span>
-                      )}
-                    </div>
-                  </li>
-                ))}
-              </ul>
+                  ))}
+                </div>
+              )}
+
+              {showTransitions && transitions.length > 0 && (
+                <div
+                  data-testid="storm-transitions-drawer"
+                  className="pt-2 border-t border-border space-y-1.5"
+                >
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="font-mono text-3xs uppercase tracking-[0.06em] text-muted-foreground">
+                      State Machine Transitions
+                    </span>
+                    {roundtable.runId && (
+                      <span className="font-mono text-3xs text-muted-foreground tabular-nums">
+                        run {roundtable.runId}
+                      </span>
+                    )}
+                  </div>
+                  <ol className="divide-y divide-border bg-surface rounded-lg border border-border px-3">
+                    {transitions.map((tr, idx) => (
+                      <li
+                        key={`${tr.timestamp}-${idx}`}
+                        className="py-1.5 flex items-baseline justify-between gap-3 text-2xs"
+                      >
+                        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0 flex-1">
+                          <span className="font-mono text-3xs text-foreground shrink-0">
+                            {tr.from} → {tr.to}
+                          </span>
+                          {tr.nodeId && (
+                            <span className="font-mono text-3xs px-1.5 py-0.5 rounded bg-recessed border border-border text-muted-foreground shrink-0">
+                              {tr.nodeId}
+                            </span>
+                          )}
+                          <span className="text-muted-foreground">{tr.reason}</span>
+                        </div>
+                        <span className="font-mono text-3xs text-muted-foreground tabular-nums shrink-0 text-right">
+                          {formatShortTime(tr.timestamp)}
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              )}
+
+              {showClaims && atomicClaims.length > 0 && (
+                <div
+                  data-testid="storm-claims-drawer"
+                  className="pt-2 border-t border-border space-y-1.5"
+                >
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="font-mono text-3xs uppercase tracking-[0.06em] text-muted-foreground">
+                      Atomic Claim Decomposition
+                    </span>
+                    <span className="font-mono text-3xs text-muted-foreground tabular-nums">
+                      {atomicClaims.length} claims extracted
+                    </span>
+                  </div>
+                  <ul className="divide-y divide-border bg-surface rounded-lg border border-border px-3 max-h-64 overflow-y-auto">
+                    {atomicClaims.map((claim) => (
+                      <li
+                        key={claim.id}
+                        className="py-2 flex flex-wrap items-baseline justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0 flex-1 space-x-1.5 leading-snug">
+                          <span className="font-mono text-3xs font-medium text-foreground tabular-nums">
+                            {claim.id}
+                          </span>
+                          <span className="font-mono text-3xs px-1.5 py-0.5 rounded bg-recessed border border-border text-muted-foreground tabular-nums">
+                            {claim.paragraphRef}
+                          </span>
+                          <span className="text-muted-foreground">{claim.text}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <ClaimEvidenceLinks
+                            ids={claim.linkedEvidenceIds}
+                            maps={citationMaps}
+                            onInspect={onInspectEvidence}
+                          />
+                          {claim.requiresEvidence && claim.linkedEvidenceIds.length === 0 && (
+                            <span className="font-mono text-3xs text-signal-warn">unverified</span>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           </motion.div>
         )}

@@ -10,7 +10,7 @@ import type {
 } from '../../council/types';
 import { councilClient } from '../../council/client';
 import { COUNCIL_MOTION } from '../../design/motion';
-import { CustomSelect, type SelectOption } from '../CustomSelect';
+import { OptionSelect, type SelectOption } from '../ui';
 import { SiteLogo } from '../SiteLogo';
 
 export interface SearchMeshPanelProps {
@@ -132,7 +132,7 @@ export const SearchMeshPanel = memo(function SearchMeshPanel({
       <section className="paper-sheet rounded-2xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-4">
-            <CustomSelect
+            <OptionSelect
               id="routing-mode-select"
               ariaLabel="Routing mode"
               prefix="Routing:"
@@ -266,7 +266,7 @@ export const SearchMeshPanel = memo(function SearchMeshPanel({
         </div>
 
         <form onSubmit={handleRunTest} className="flex flex-col sm:flex-row gap-2">
-          <CustomSelect
+          <OptionSelect
             id="sandbox-provider-select"
             ariaLabel="Provider to test"
             value={testProvider}
@@ -293,7 +293,7 @@ export const SearchMeshPanel = memo(function SearchMeshPanel({
             type="submit"
             whileTap={COUNCIL_MOTION.tactileTap}
             disabled={testLoading}
-            className="btn-ink inline-flex items-center justify-center gap-1.5 px-4 py-2 text-[12.5px] font-medium rounded-xl disabled:opacity-50 whitespace-nowrap shrink-0"
+            className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center justify-center gap-1.5 px-4 py-2 text-[12.5px] font-medium rounded-xl disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             <Search className="w-3.5 h-3.5" aria-hidden="true" />
             {testLoading ? 'Searching…' : 'Run Query'}

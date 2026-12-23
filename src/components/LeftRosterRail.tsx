@@ -11,9 +11,9 @@ import {
 } from 'lucide-react';
 import type { CouncilMember, CouncilSession, CouncilSummary } from '../council/types';
 import { COUNCIL_MOTION } from '../design/motion';
-import { ChessPieceIcon, getStateMeta } from './ChessPieceIcon';
+import { ChessPieceIcon, getStateMeta, MemberStateIcon } from './ChessPieceIcon';
 import { AnimatedCounter } from './AnimatedCounter';
-import { CustomSelect } from './CustomSelect';
+import { OptionSelect } from './ui';
 
 interface LeftRosterRailProps {
   session: CouncilSession;
@@ -113,9 +113,10 @@ export const LeftRosterRail = memo(function LeftRosterRail({
                 {member.name}
               </span>
               <span
-                className={`text-[10.5px] font-mono tabular-nums whitespace-nowrap shrink-0 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0 ${stateMeta.textClass}`}
+                className={`inline-flex items-center gap-1 text-[10.5px] font-mono tabular-nums whitespace-nowrap shrink-0 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0 ${stateMeta.textClass}`}
               >
-                {stateMeta.glyph} {stateMeta.label}
+                <MemberStateIcon state={member.state} className="w-2.5 h-2.5 shrink-0" />
+                {stateMeta.label}
               </span>
             </span>
             <span
@@ -282,7 +283,7 @@ export const LeftRosterRail = memo(function LeftRosterRail({
               >
                 Active Workspace
               </label>
-              <CustomSelect
+              <OptionSelect
                 id="council-session-select"
                 ariaLabel="Active workspace"
                 value={session.id}
@@ -340,7 +341,7 @@ export const LeftRosterRail = memo(function LeftRosterRail({
                       className="inline-flex items-center gap-1 text-[11px] text-ink-muted hover:text-ink disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors"
                     >
                       <RefreshCw
-                        className={`w-3 h-3 ${monitorBusy ? 'animate-spin' : ''}`}
+                        className={`w-3 h-3 ${monitorBusy ? 'council-spinner-step' : ''}`}
                         aria-hidden="true"
                       />
                       Check Stall

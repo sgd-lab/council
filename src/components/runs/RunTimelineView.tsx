@@ -6,9 +6,9 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
   Cpu,
   History,
-  Loader2,
   Play,
   RefreshCw,
   RotateCcw,
@@ -16,7 +16,7 @@ import {
   Square,
   Zap,
 } from 'lucide-react';
-import { CustomSelect } from '../CustomSelect';
+import { Button, InlineButton, OptionSelect, Spinner } from '../ui';
 import type {
   RerunnableStage,
   RunStepTraceRecord,
@@ -25,6 +25,7 @@ import type {
 } from '../../council/types';
 import { councilClient } from '../../council/client';
 import { COUNCIL_MOTION } from '../../design/motion';
+import { formatUsd } from '../../lib/utils';
 
 export interface RunTimelineViewProps {
   councilId: string;
@@ -47,12 +48,6 @@ const STAGE_LABEL_BY_ID: Record<string, string> = {
   audit: 'Audit',
   storm: 'STORM',
 };
-
-function formatUsd(n: number): string {
-  if (!Number.isFinite(n) || n <= 0) return '$0.00';
-  if (n < 0.01) return `$${n.toFixed(4)}`;
-  return `$${n.toFixed(2)}`;
-}
 
 function formatTokens(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return '0';
@@ -89,7 +84,7 @@ function runStatusBadge(status: string): string {
       return 'bg-done-tint text-signal-done border-done-border';
     case 'running':
     case 'queued':
-      return 'bg-accent-tint text-accent border-hairline-strong';
+      return 'bg-accent-tint text-accent border-border-strong';
     case 'paused':
     case 'interrupted':
     case 'cancelled':
@@ -97,7 +92,7 @@ function runStatusBadge(status: string): string {
     case 'failed':
       return 'bg-error-tint text-signal-error border-error-border';
     default:
-      return 'bg-recessed text-ink-muted border-hairline';
+      return 'bg-recessed text-muted-foreground border-border';
   }
 }
 
@@ -106,7 +101,7 @@ function stepStatusBadge(status: RunStepTraceRecord['status']): string {
     case 'ok':
       return 'bg-done-tint text-signal-done border-done-border';
     case 'cached':
-      return 'bg-accent-tint text-accent border-hairline-strong';
+      return 'bg-accent-tint text-accent border-border-strong';
     case 'aborted':
       return 'bg-warn-tint text-signal-warn border-warn-border';
     case 'error':
@@ -129,12 +124,25 @@ export const RunTimelineView = memo(function RunTimelineView({
   const [busyAction, setBusyAction] = useState<'resume' | 'cancel' | 'replay' | 'rerun' | null>(null);
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [expandedSteps, setExpandedSteps] = useState<Set<string>>(() => new Set());
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [rerunStage, setRerunStage] = useState<RerunnableStage>('scout');
   const [showReplayPreview, setShowReplayPreview] = useState(false);
   const runsReqIdRef = useRef(0);
   const timelineReqIdRef = useRef(0);
   const activeCouncilIdRef = useRef(councilId);
   activeCouncilIdRef.current = councilId;
+
+  const copyPayload = useCallback(async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((curr) => (curr === key ? null : curr));
+      }, 1500);
+    } catch {
+      setBanner({ kind: 'err', text: 'Clipboard copy failed.' });
+    }
+  }, []);
 
   const loadRuns = useCallback(
     async (preferRunId?: string) => {
@@ -220,9 +228,7 @@ export const RunTimelineView = memo(function RunTimelineView({
     });
   };
 
-  const handleAction = async (
-    action: 'resume' | 'cancel' | 'replay' | 'rerun',
-  ) => {
+  const handleAction = async (action: 'resume' | 'cancel' | 'replay' | 'rerun') => {
     if (!selectedRunId) return;
     const targetCouncilId = councilId;
     setBusyAction(action);
@@ -280,18 +286,14 @@ export const RunTimelineView = memo(function RunTimelineView({
   if (loadingRuns && runs.length === 0) {
     return (
       <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading research runs"
         data-testid="run-timeline-loading"
-        className="flex-1 min-h-0 overflow-y-auto bg-desk p-5 space-y-4"
+        className="flex-1 min-h-0 flex flex-col items-center justify-center gap-2.5 bg-surface text-muted-foreground p-6"
       >
-        <div className="h-10 rounded-xl border border-hairline bg-recessed/70" />
-        <div className="grid grid-cols-1 lg:grid-cols-[290px_1fr] gap-4">
-          <div className="h-64 rounded-2xl border border-hairline bg-recessed/60" />
-          <div className="space-y-3">
-            <div className="h-24 rounded-2xl border border-hairline bg-recessed/60" />
-            <div className="h-16 rounded-xl border border-hairline bg-recessed/50" />
-            <div className="h-16 rounded-xl border border-hairline bg-recessed/50" />
-          </div>
-        </div>
+        <Spinner size="md" />
+        <span className="text-xs">Loading run history…</span>
       </div>
     );
   }
@@ -300,24 +302,20 @@ export const RunTimelineView = memo(function RunTimelineView({
     return (
       <div
         data-testid="run-timeline-error"
-        className="flex-1 min-h-0 flex items-center justify-center bg-desk p-6"
+        className="flex-1 min-h-0 flex items-center justify-center bg-surface p-6"
       >
-        <div className="max-w-md w-full rounded-2xl border border-error-border bg-error-tint p-5 space-y-3">
+        <div className="max-w-md w-full rounded-xl border border-error-border bg-error-tint p-5 space-y-3">
           <div className="flex items-start gap-2.5 text-signal-error">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <AlertTriangle className="size-4 shrink-0 mt-0.5" aria-hidden="true" />
             <div className="space-y-1">
-              <div className="text-[13.5px] font-semibold">Unable to load run timeline</div>
-              <p className="text-[12.5px] text-ink-secondary">{error}</p>
+              <div className="text-sm font-semibold">Unable to load run timeline</div>
+              <p className="text-xs text-foreground">{error}</p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => void loadRuns()}
-            className="btn-subtle h-8 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5"
-          >
-            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+          <Button variant="outline" size="sm" onClick={() => void loadRuns()} className="gap-1.5">
+            <RefreshCw className="size-3.5" aria-hidden="true" />
             <span>Retry</span>
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -327,22 +325,18 @@ export const RunTimelineView = memo(function RunTimelineView({
     return (
       <div
         data-testid="run-timeline-empty"
-        className="flex-1 min-h-0 flex items-center justify-center bg-desk p-6"
+        className="flex-1 min-h-0 flex items-center justify-center bg-surface p-6"
       >
-        <div className="max-w-md w-full rounded-2xl border border-hairline bg-paper p-6 text-center space-y-3 shadow-[var(--shadow-paper)]">
-          <History className="w-7 h-7 text-ink-muted mx-auto" aria-hidden="true" />
-          <div className="text-[14px] font-semibold text-ink">No recorded research runs yet</div>
-          <p className="text-[12.5px] text-ink-muted leading-relaxed">
+        <div className="max-w-md w-full text-center space-y-3">
+          <History className="size-7 text-muted-foreground mx-auto" aria-hidden="true" />
+          <div className="text-sm font-semibold text-foreground">No recorded research runs yet</div>
+          <p className="text-xs text-muted-foreground leading-relaxed">
             Run a deep research pipeline or STORM peer-review roundtable to inspect stage checkpoints, redacted LLM step traces, token spend, retries, and replay controls.
           </p>
-          <button
-            type="button"
-            onClick={() => void loadRuns()}
-            className="btn-subtle h-8 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5"
-          >
-            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+          <Button variant="outline" size="sm" onClick={() => void loadRuns()} className="gap-1.5">
+            <RefreshCw className="size-3.5" aria-hidden="true" />
             <span>Refresh Runs</span>
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -377,9 +371,8 @@ export const RunTimelineView = memo(function RunTimelineView({
   return (
     <div
       data-testid="run-timeline-view"
-      className="flex-1 min-h-0 flex flex-col bg-desk overflow-hidden"
+      className="flex-1 min-h-0 flex flex-col bg-surface overflow-hidden"
     >
-      {/* Inline mutation notice */}
       <AnimatePresence initial={false}>
         {banner && (
           <motion.div
@@ -390,7 +383,7 @@ export const RunTimelineView = memo(function RunTimelineView({
             transition={COUNCIL_MOTION.springSnappy}
             role="status"
             aria-live="polite"
-            className={`shrink-0 px-4 py-2 border-b text-[12px] flex items-center justify-between gap-2 ${
+            className={`shrink-0 px-4 py-2 border-b text-xs flex items-center justify-between gap-2 ${
               banner.kind === 'ok'
                 ? 'bg-done-tint border-done-border text-signal-done'
                 : 'bg-error-tint border-error-border text-signal-error'
@@ -398,44 +391,41 @@ export const RunTimelineView = memo(function RunTimelineView({
           >
             <div className="flex items-center gap-2 min-w-0">
               {banner.kind === 'ok' ? (
-                <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
               ) : (
-                <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <ShieldAlert className="size-3.5 shrink-0" aria-hidden="true" />
               )}
               <span className="truncate font-medium">{banner.text}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => setBanner(null)}
-              className="text-[11px] font-mono underline shrink-0"
-            >
+            <InlineButton variant="muted" onClick={() => setBanner(null)}>
               Dismiss
-            </button>
+            </InlineButton>
           </motion.div>
         )}
       </AnimatePresence>
 
-      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[290px_1fr] overflow-hidden">
+      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[260px_1fr] overflow-hidden">
         {/* Run selector rail */}
-        <aside className="min-h-0 border-b lg:border-b-0 lg:border-r border-hairline bg-paper flex flex-col overflow-hidden">
-          <div className="shrink-0 px-3.5 py-2.5 border-b border-hairline flex items-center justify-between">
-            <div className="text-[11px] font-mono uppercase tracking-[0.06em] text-ink-muted">
+        <aside className="min-h-0 border-b lg:border-b-0 lg:border-r border-border bg-surface flex flex-col overflow-hidden">
+          <div className="shrink-0 h-10 px-3 border-b border-border flex items-center justify-between">
+            <div className="text-2xs font-mono uppercase tracking-[0.06em] text-muted-foreground">
               Runs ({runs.length})
             </div>
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="icon-xs"
               onClick={() => void loadRuns(selectedRunId ?? undefined)}
               disabled={loadingRuns}
               aria-label="Refresh runs list"
-              className="btn-subtle h-7 w-7 rounded-md inline-flex items-center justify-center disabled:opacity-50"
             >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${loadingRuns ? 'animate-spin' : ''}`}
-                aria-hidden="true"
-              />
-            </button>
+              {loadingRuns ? (
+                <Spinner size="xs" />
+              ) : (
+                <RefreshCw className="size-3.5" aria-hidden="true" />
+              )}
+            </Button>
           </div>
-          <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
+          <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-border">
             {runs.map((run) => {
               const active = run.runId === selectedRunId;
               return (
@@ -444,27 +434,27 @@ export const RunTimelineView = memo(function RunTimelineView({
                   type="button"
                   onClick={() => setSelectedRunId(run.runId)}
                   data-testid={`timeline-run-${run.runId}`}
-                  className={`w-full text-left p-2.5 rounded-xl border transition-colors space-y-1.5 ${
+                  className={`w-full text-left px-3 py-2.5 transition-colors space-y-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
                     active
-                      ? 'bg-accent-tint/50 border-hairline-strong text-ink'
-                      : 'bg-desk/50 border-hairline hover:border-hairline-strong text-ink-secondary'
+                      ? 'bg-accent-tint/50 text-foreground'
+                      : 'hover:bg-recessed/70 text-muted-foreground'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[11px] font-medium text-ink truncate">
+                    <span className="font-mono text-2xs font-medium text-foreground truncate">
                       {run.runId}
                     </span>
                     <span
-                      className={`px-1.5 py-0.5 rounded-full border text-[10px] font-mono uppercase shrink-0 ${runStatusBadge(run.status)}`}
+                      className={`px-1.5 py-0.5 rounded border text-3xs font-mono uppercase shrink-0 ${runStatusBadge(run.status)}`}
                     >
                       {run.status}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono text-ink-muted">
+                  <div className="flex items-center justify-between gap-2 text-2xs font-mono text-muted-foreground">
                     <span className="truncate">{run.kind.replace(/_/g, ' ')}</span>
                     <span className="tabular-nums shrink-0">{formatUsd(run.totalCostUsd)}</span>
                   </div>
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10.5px] font-mono text-ink-muted tabular-nums">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-3xs font-mono text-muted-foreground tabular-nums">
                     <span>{run.stepCount} steps</span>
                     <span>{formatTokens(run.totalPromptTokens + run.totalCompletionTokens)} tok</span>
                     <span>{formatMs(run.totalLatencyMs)}</span>
@@ -475,7 +465,7 @@ export const RunTimelineView = memo(function RunTimelineView({
                       <span className="text-signal-error">{run.errorCount} err</span>
                     )}
                   </div>
-                  <div className="text-[10px] font-mono text-ink-faint tabular-nums">
+                  <div className="text-3xs font-mono text-muted-foreground/80 tabular-nums">
                     {formatTime(run.heartbeatAt)}
                   </div>
                 </button>
@@ -484,29 +474,29 @@ export const RunTimelineView = memo(function RunTimelineView({
           </div>
         </aside>
 
-        {/* Selected run detail & step timeline */}
-        <section className="min-h-0 flex flex-col overflow-y-auto p-4 sm:p-5 space-y-4">
+        {/* Selected run detail & dense tabular step timeline */}
+        <section className="min-h-0 flex flex-col overflow-y-auto divide-y divide-border">
           {cp && (
-            <div className="rounded-2xl border border-hairline bg-paper p-4 space-y-3.5 shadow-[var(--shadow-paper)]">
+            <div className="p-4 space-y-3 bg-surface">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-[13px] font-semibold text-ink">
+                    <span className="font-mono text-xs font-semibold text-foreground">
                       {cp.runId}
                     </span>
                     <span
-                      className={`px-2 py-0.5 rounded-full border text-[10.5px] font-mono uppercase ${runStatusBadge(cp.status)}`}
+                      className={`px-1.5 py-0.5 rounded border text-3xs font-mono uppercase ${runStatusBadge(cp.status)}`}
                     >
                       {cp.status}
                     </span>
-                    <span className="px-2 py-0.5 rounded-full border border-hairline bg-desk text-[10.5px] font-mono text-ink-muted">
+                    <span className="px-1.5 py-0.5 rounded border border-border bg-recessed text-3xs font-mono text-muted-foreground">
                       {cp.kind}
                     </span>
-                    <span className="text-[11px] font-mono text-ink-muted tabular-nums">
+                    <span className="text-2xs font-mono text-muted-foreground tabular-nums">
                       attempt #{cp.attempts}
                     </span>
                   </div>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] font-mono text-ink-muted tabular-nums">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs font-mono text-muted-foreground tabular-nums">
                     <span>Stage: {cp.currentStage}</span>
                     <span>Model: {cp.model}</span>
                     <span>Started: {formatTime(cp.startedAt)}</span>
@@ -520,65 +510,66 @@ export const RunTimelineView = memo(function RunTimelineView({
                   </div>
                 </div>
 
-                {/* Action controls */}
                 <div className="flex flex-wrap items-center gap-1.5">
                   {canResume && (
-                    <button
-                      type="button"
+                    <Button
+                      variant="default"
+                      size="xs"
                       onClick={() => void handleAction('resume')}
                       disabled={busyAction !== null}
                       data-testid="timeline-btn-resume"
-                      className="btn-ink h-8 px-3 rounded-lg text-[11.5px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                      className="gap-1.5"
                     >
                       {busyAction === 'resume' ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        <Spinner size="xs" />
                       ) : (
-                        <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                        <Play className="size-3" aria-hidden="true" />
                       )}
                       <span>Resume</span>
-                    </button>
+                    </Button>
                   )}
                   {canCancel && (
-                    <button
-                      type="button"
+                    <Button
+                      variant="destructive-outline"
+                      size="xs"
                       onClick={() => void handleAction('cancel')}
                       disabled={busyAction !== null}
                       data-testid="timeline-btn-cancel"
-                      className="btn-subtle h-8 px-3 rounded-lg text-[11.5px] font-medium inline-flex items-center gap-1.5 text-signal-error disabled:opacity-50"
+                      className="gap-1.5"
                     >
                       {busyAction === 'cancel' ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        <Spinner size="xs" />
                       ) : (
-                        <Square className="w-3 h-3" aria-hidden="true" />
+                        <Square className="size-3" aria-hidden="true" />
                       )}
                       <span>Cancel</span>
-                    </button>
+                    </Button>
                   )}
-                  <button
-                    type="button"
+                  <Button
+                    variant="outline"
+                    size="xs"
                     onClick={() => void handleAction('replay')}
                     disabled={busyAction !== null}
                     data-testid="timeline-btn-replay"
-                    className="btn-subtle h-8 px-3 rounded-lg text-[11.5px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                    className="gap-1.5"
                   >
                     {busyAction === 'replay' ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                      <Spinner size="xs" />
                     ) : (
-                      <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                      <RotateCcw className="size-3" aria-hidden="true" />
                     )}
                     <span>Replay</span>
-                  </button>
+                  </Button>
                 </div>
               </div>
 
-              {/* Stage progress pills */}
               <div className="flex flex-wrap items-center gap-1.5">
                 {cp.kind === 'storm' ? (
                   <span
-                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-mono ${
+                    className={`px-2 py-0.5 rounded border text-2xs font-mono ${
                       completedSet.has('storm')
                         ? 'bg-done-tint border-done-border text-signal-done'
-                        : 'bg-desk border-hairline text-ink-muted'
+                        : 'bg-recessed border-border text-muted-foreground'
                     }`}
                   >
                     STORM ({cp.completedStages.filter((s) => s !== 'storm').length} nodes done)
@@ -590,15 +581,15 @@ export const RunTimelineView = memo(function RunTimelineView({
                     return (
                       <span
                         key={st.id}
-                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-mono inline-flex items-center gap-1 ${
+                        className={`px-2 py-0.5 rounded border text-2xs font-mono inline-flex items-center gap-1 ${
                           done
                             ? 'bg-done-tint border-done-border text-signal-done'
                             : current
-                              ? 'bg-accent-tint border-hairline-strong text-accent'
-                              : 'bg-desk border-hairline text-ink-muted'
+                              ? 'bg-accent-tint border-border-strong text-accent'
+                              : 'bg-recessed border-border text-muted-foreground'
                         }`}
                       >
-                        {done && <Check className="w-3 h-3" aria-hidden="true" />}
+                        {done && <Check className="size-3" aria-hidden="true" />}
                         <span>{st.label}</span>
                       </span>
                     );
@@ -606,11 +597,10 @@ export const RunTimelineView = memo(function RunTimelineView({
                 )}
               </div>
 
-              {/* Aggregate stats + Re-run from Stage X */}
-              <div className="pt-2.5 border-t border-hairline flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] font-mono text-ink-muted tabular-nums">
+              <div className="pt-2.5 border-t border-border flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-2xs font-mono text-muted-foreground tabular-nums">
                   <span className="inline-flex items-center gap-1">
-                    <Cpu className="w-3.5 h-3.5" aria-hidden="true" />
+                    <Cpu className="size-3" aria-hidden="true" />
                     {timeline?.summary.stepCount ?? selectedRun?.stepCount ?? 0} steps
                   </span>
                   <span>
@@ -620,11 +610,11 @@ export const RunTimelineView = memo(function RunTimelineView({
                     )}{' '}
                     tok
                   </span>
-                  <span className="text-ink font-medium">
+                  <span className="text-foreground font-medium">
                     {formatUsd(timeline?.summary.totalCostUsd ?? selectedRun?.totalCostUsd ?? 0)}
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                    <Clock className="size-3" aria-hidden="true" />
                     {formatMs(timeline?.summary.totalLatencyMs ?? selectedRun?.totalLatencyMs ?? 0)}
                   </span>
                   {(timeline?.summary.totalRetries ?? 0) > 0 && (
@@ -634,23 +624,23 @@ export const RunTimelineView = memo(function RunTimelineView({
                   )}
                   {(timeline?.summary.cacheHitCount ?? 0) > 0 && (
                     <span className="inline-flex items-center gap-1 text-accent">
-                      <Zap className="w-3 h-3" aria-hidden="true" />
+                      <Zap className="size-3" aria-hidden="true" />
                       {timeline?.summary.cacheHitCount} cached
                     </span>
                   )}
                 </div>
 
                 <div className="flex items-center gap-1.5">
-                  <label htmlFor="rerun-stage-select" className="text-[11px] font-mono text-ink-muted">
+                  <label htmlFor="rerun-stage-select" className="text-2xs font-mono text-muted-foreground">
                     Re-run from:
                   </label>
-                  <CustomSelect<RerunnableStage>
+                  <OptionSelect<RerunnableStage>
                     id="rerun-stage-select"
                     ariaLabel="Re-run from stage"
                     value={rerunStage}
                     onChange={setRerunStage}
                     size="sm"
-                    minMenuWidth="w-52"
+                    minMenuWidth="w-48"
                     options={(
                       timeline?.replayableStages ?? [
                         'planning',
@@ -665,192 +655,247 @@ export const RunTimelineView = memo(function RunTimelineView({
                       label: STAGE_LABEL_BY_ID[st] ?? st,
                     }))}
                   />
-                  <button
-                    type="button"
+                  <Button
+                    variant="outline"
+                    size="xs"
                     onClick={() => void handleAction('rerun')}
                     disabled={busyAction !== null}
                     data-testid="timeline-btn-rerun-from"
-                    className="btn-subtle h-8 px-3 rounded-lg text-[11.5px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                    className="gap-1"
                   >
                     {busyAction === 'rerun' ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                      <Spinner size="xs" />
                     ) : (
-                      <Play className="w-3 h-3" aria-hidden="true" />
+                      <Play className="size-3" aria-hidden="true" />
                     )}
                     <span>Go</span>
-                  </button>
+                  </Button>
                 </div>
               </div>
 
               {cp.errorMessage && (
-                <div className="rounded-xl border border-error-border bg-error-tint px-3 py-2 text-[12px] text-signal-error font-mono">
+                <div className="rounded-lg border border-error-border bg-error-tint px-3 py-2 text-xs text-signal-error font-mono">
                   {cp.errorMessage}
                 </div>
               )}
             </div>
           )}
 
-          {/* Step traces list */}
-          {loadingTimeline ? (
-            <div className="space-y-2">
-              <div className="h-12 rounded-xl border border-hairline bg-recessed/60" />
-              <div className="h-12 rounded-xl border border-hairline bg-recessed/50" />
-              <div className="h-12 rounded-xl border border-hairline bg-recessed/40" />
-            </div>
-          ) : timelineError ? (
-            <div className="rounded-2xl border border-error-border bg-error-tint p-4 space-y-2">
-              <div className="text-[12.5px] font-medium text-signal-error">{timelineError}</div>
-              {selectedRunId && (
-                <button
-                  type="button"
-                  onClick={() => void loadTimeline(selectedRunId)}
-                  className="btn-subtle h-7.5 px-3 rounded-lg text-[11.5px]"
-                >
-                  Retry
-                </button>
-              )}
-            </div>
-          ) : (timeline?.steps ?? []).length === 0 ? (
-            <div className="rounded-2xl border border-hairline bg-paper p-6 text-center space-y-1.5">
-              <div className="text-[13px] font-medium text-ink">No LLM step traces recorded for this run</div>
-              <p className="text-[12px] text-ink-muted">
-                Step traces are recorded automatically during live model calls, retries, cache hits, and STORM nodes.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <h3 className="text-[11px] font-mono uppercase tracking-[0.06em] text-ink-muted">
-                  Step Traces ({timeline?.steps.length ?? 0})
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setShowReplayPreview((v) => !v)}
-                  className="text-[11px] font-mono text-accent hover:underline"
-                >
-                  {showReplayPreview ? 'Hide offline replay JSON' : 'Show offline replay JSON'}
-                </button>
+          <div className="p-4 space-y-2.5 flex-1">
+            {loadingTimeline ? (
+              <div
+                role="status"
+                aria-busy="true"
+                className="py-10 flex items-center justify-center gap-2 text-xs text-muted-foreground"
+              >
+                <Spinner size="sm" />
+                <span>Loading step traces…</span>
               </div>
-
-              {showReplayPreview && timeline?.replayPreview && (
-                <pre className="rounded-xl border border-hairline bg-recessed/70 p-3 text-[11px] font-mono text-ink-secondary overflow-x-auto max-h-60">
-                  {JSON.stringify(timeline.replayPreview, null, 2)}
-                </pre>
-              )}
-
-              {(timeline?.steps ?? []).map((step) => {
-                const isOpen = expandedSteps.has(step.id);
-                const fallbackFrom =
-                  typeof step.metadata?.fallbackFromModel === 'string'
-                    ? step.metadata.fallbackFromModel
-                    : null;
-                const circuitState =
-                  typeof step.metadata?.circuitState === 'string'
-                    ? step.metadata.circuitState
-                    : null;
-                return (
-                  <div
-                    key={step.id}
-                    className="rounded-xl border border-hairline bg-paper overflow-hidden"
+            ) : timelineError ? (
+              <div className="rounded-lg border border-error-border bg-error-tint p-3.5 space-y-2">
+                <div className="text-xs font-medium text-signal-error">{timelineError}</div>
+                {selectedRunId && (
+                  <Button variant="outline" size="xs" onClick={() => void loadTimeline(selectedRunId)}>
+                    Retry
+                  </Button>
+                )}
+              </div>
+            ) : (timeline?.steps ?? []).length === 0 ? (
+              <div className="py-10 text-center space-y-1.5">
+                <div className="text-sm font-medium text-foreground">
+                  No LLM step traces recorded for this run
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Step traces are recorded automatically during live model calls, retries, cache hits, and STORM nodes.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-2xs font-mono uppercase tracking-[0.06em] text-muted-foreground">
+                    Step Traces ({timeline?.steps.length ?? 0})
+                  </h3>
+                  <InlineButton
+                    variant="picker"
+                    onClick={() => setShowReplayPreview((v) => !v)}
                   >
-                    <button
-                      type="button"
-                      onClick={() => toggleStep(step.id)}
-                      aria-expanded={isOpen}
-                      className="w-full px-3.5 py-2.5 text-left flex flex-wrap items-center justify-between gap-2 hover:bg-desk/60 transition-colors"
+                    {showReplayPreview ? 'Hide replay JSON' : 'Show replay JSON'}
+                  </InlineButton>
+                </div>
+
+                {showReplayPreview && timeline?.replayPreview && (
+                  <div className="relative rounded-lg border border-border bg-recessed/70 p-3">
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() =>
+                        void copyPayload(
+                          'replay-preview',
+                          JSON.stringify(timeline.replayPreview, null, 2),
+                        )
+                      }
+                      aria-label="Copy replay JSON"
+                      className="absolute right-2 top-2"
                     >
-                      <div className="flex flex-wrap items-center gap-2 min-w-0">
-                        {isOpen ? (
-                          <ChevronDown className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
-                        ) : (
-                          <ChevronRight className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
-                        )}
-                        <span className="px-1.5 py-0.5 rounded bg-desk border border-hairline text-[10.5px] font-mono text-ink-muted">
-                          {step.stage}
-                        </span>
-                        <span className="text-[12.5px] font-medium text-ink">
-                          {step.agentName}
-                        </span>
-                        <span className="font-mono text-[11.5px] text-ink-secondary truncate">
-                          {step.provider}/{step.model}
-                        </span>
-                        {fallbackFrom && (
-                          <span className="px-1.5 py-0.5 rounded-full border border-warn-border bg-warn-tint text-signal-warn text-[10px] font-mono">
-                            fallback from {fallbackFrom}
-                          </span>
-                        )}
-                        {step.retries > 0 && (
-                          <span className="px-1.5 py-0.5 rounded-full border border-warn-border bg-warn-tint text-signal-warn text-[10px] font-mono tabular-nums">
-                            {step.retries} {step.retries === 1 ? 'retry' : 'retries'}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2.5 text-[11px] font-mono text-ink-muted tabular-nums shrink-0">
-                        <span>{formatTokens(step.promptTokens + step.completionTokens)} tok</span>
-                        <span>{formatUsd(step.costUsd)}</span>
-                        <span>{formatMs(step.latencyMs)}</span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded-full border text-[10px] uppercase ${stepStatusBadge(step.status)}`}
-                        >
-                          {step.status}
-                        </span>
-                      </div>
-                    </button>
-
-                    {isOpen && (
-                      <div className="border-t border-hairline bg-desk/50 p-3.5 space-y-3">
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono text-ink-muted tabular-nums">
-                          <span>Prompt tok: {step.promptTokens}</span>
-                          <span>Completion tok: {step.completionTokens}</span>
-                          <span>Cached tok: {step.cachedTokens}</span>
-                          {circuitState && <span>Circuit: {circuitState}</span>}
-                          <span>Started: {formatTime(step.startedAt)}</span>
-                        </div>
-
-                        {step.errorMessage && (
-                          <div className="rounded-lg border border-error-border bg-error-tint px-3 py-2 text-[11.5px] font-mono text-signal-error">
-                            {step.errorCode ? `[${step.errorCode}] ` : ''}
-                            {step.errorMessage}
-                          </div>
-                        )}
-
-                        <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
-                          <div className="space-y-1">
-                            <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
-                              Redacted Prompt Preview
-                            </div>
-                            <pre className="rounded-lg border border-hairline bg-paper p-2.5 text-[11px] font-mono text-ink-secondary whitespace-pre-wrap break-words max-h-56 overflow-y-auto">
-                              {step.promptRedacted || '(empty)'}
-                            </pre>
-                          </div>
-                          <div className="space-y-1">
-                            <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
-                              Redacted Response Preview
-                            </div>
-                            <pre className="rounded-lg border border-hairline bg-paper p-2.5 text-[11px] font-mono text-ink-secondary whitespace-pre-wrap break-words max-h-56 overflow-y-auto">
-                              {step.responseRedacted || '(empty)'}
-                            </pre>
-                          </div>
-                        </div>
-
-                        {Object.keys(step.metadata ?? {}).length > 0 && (
-                          <div className="space-y-1">
-                            <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
-                              Metadata
-                            </div>
-                            <pre className="rounded-lg border border-hairline bg-paper p-2.5 text-[11px] font-mono text-ink-muted overflow-x-auto max-h-40">
-                              {JSON.stringify(step.metadata, null, 2)}
-                            </pre>
-                          </div>
-                        )}
-                      </div>
-                    )}
+                      {copiedKey === 'replay-preview' ? (
+                        <Check className="size-3.5 text-signal-done" />
+                      ) : (
+                        <Copy className="size-3.5" />
+                      )}
+                    </Button>
+                    <pre className="text-2xs font-mono text-foreground overflow-x-auto max-h-60 pr-8">
+                      {JSON.stringify(timeline.replayPreview, null, 2)}
+                    </pre>
                   </div>
-                );
-              })}
-            </div>
-          )}
+                )}
+
+                <div className="rounded-lg border border-border overflow-hidden divide-y divide-border bg-surface">
+                  {(timeline?.steps ?? []).map((step) => {
+                    const isOpen = expandedSteps.has(step.id);
+                    const fallbackFrom =
+                      typeof step.metadata?.fallbackFromModel === 'string'
+                        ? step.metadata.fallbackFromModel
+                        : null;
+                    const circuitState =
+                      typeof step.metadata?.circuitState === 'string'
+                        ? step.metadata.circuitState
+                        : null;
+                    const stepJson = JSON.stringify(
+                      {
+                        stage: step.stage,
+                        agentName: step.agentName,
+                        provider: step.provider,
+                        model: step.model,
+                        status: step.status,
+                        promptTokens: step.promptTokens,
+                        completionTokens: step.completionTokens,
+                        cachedTokens: step.cachedTokens,
+                        costUsd: step.costUsd,
+                        latencyMs: step.latencyMs,
+                        promptRedacted: step.promptRedacted,
+                        responseRedacted: step.responseRedacted,
+                        metadata: step.metadata,
+                      },
+                      null,
+                      2,
+                    );
+                    return (
+                      <div key={step.id}>
+                        <button
+                          type="button"
+                          onClick={() => toggleStep(step.id)}
+                          aria-expanded={isOpen}
+                          className="w-full px-3 py-2 text-left flex flex-wrap items-center justify-between gap-2 hover:bg-recessed/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                        >
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
+                            {isOpen ? (
+                              <ChevronDown className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+                            ) : (
+                              <ChevronRight className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+                            )}
+                            <span className="px-1.5 py-0.5 rounded bg-recessed border border-border text-3xs font-mono text-muted-foreground">
+                              {step.stage}
+                            </span>
+                            <span className="text-xs font-medium text-foreground">
+                              {step.agentName}
+                            </span>
+                            <span className="font-mono text-2xs text-muted-foreground truncate">
+                              {step.provider}/{step.model}
+                            </span>
+                            {fallbackFrom && (
+                              <span className="px-1.5 py-0.5 rounded border border-warn-border bg-warn-tint text-signal-warn text-3xs font-mono">
+                                fallback from {fallbackFrom}
+                              </span>
+                            )}
+                            {step.retries > 0 && (
+                              <span className="px-1.5 py-0.5 rounded border border-warn-border bg-warn-tint text-signal-warn text-3xs font-mono tabular-nums">
+                                {step.retries} {step.retries === 1 ? 'retry' : 'retries'}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2.5 text-2xs font-mono text-muted-foreground tabular-nums shrink-0">
+                            <span>{formatTokens(step.promptTokens + step.completionTokens)} tok</span>
+                            <span>{formatUsd(step.costUsd)}</span>
+                            <span>{formatMs(step.latencyMs)}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded border text-3xs uppercase ${stepStatusBadge(step.status)}`}
+                            >
+                              {step.status}
+                            </span>
+                          </div>
+                        </button>
+
+                        {isOpen && (
+                          <div className="border-t border-border bg-recessed/40 p-3 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-2xs font-mono text-muted-foreground tabular-nums">
+                                <span>Prompt: {step.promptTokens}</span>
+                                <span>Completion: {step.completionTokens}</span>
+                                <span>Cached: {step.cachedTokens}</span>
+                                {circuitState && <span>Circuit: {circuitState}</span>}
+                                <span>Started: {formatTime(step.startedAt)}</span>
+                              </div>
+                              <Button
+                                variant="ghost"
+                                size="micro"
+                                onClick={() => void copyPayload(`step-${step.id}`, stepJson)}
+                                className="gap-1"
+                              >
+                                {copiedKey === `step-${step.id}` ? (
+                                  <Check className="size-3 text-signal-done" aria-hidden="true" />
+                                ) : (
+                                  <Copy className="size-3" aria-hidden="true" />
+                                )}
+                                <span>{copiedKey === `step-${step.id}` ? 'Copied' : 'Copy JSON'}</span>
+                              </Button>
+                            </div>
+
+                            {step.errorMessage && (
+                              <div className="rounded-lg border border-error-border bg-error-tint px-3 py-2 text-2xs font-mono text-signal-error">
+                                {step.errorCode ? `[${step.errorCode}] ` : ''}
+                                {step.errorMessage}
+                              </div>
+                            )}
+
+                            <div className="grid grid-cols-1 xl:grid-cols-2 gap-2.5">
+                              <div className="space-y-1">
+                                <div className="text-3xs font-mono uppercase tracking-[0.06em] text-muted-foreground">
+                                  Redacted Prompt Preview
+                                </div>
+                                <pre className="rounded-lg border border-border bg-surface p-2.5 text-2xs font-mono text-foreground whitespace-pre-wrap break-words max-h-56 overflow-y-auto">
+                                  {step.promptRedacted || '(empty)'}
+                                </pre>
+                              </div>
+                              <div className="space-y-1">
+                                <div className="text-3xs font-mono uppercase tracking-[0.06em] text-muted-foreground">
+                                  Redacted Response Preview
+                                </div>
+                                <pre className="rounded-lg border border-border bg-surface p-2.5 text-2xs font-mono text-foreground whitespace-pre-wrap break-words max-h-56 overflow-y-auto">
+                                  {step.responseRedacted || '(empty)'}
+                                </pre>
+                              </div>
+                            </div>
+
+                            {Object.keys(step.metadata ?? {}).length > 0 && (
+                              <div className="space-y-1">
+                                <div className="text-3xs font-mono uppercase tracking-[0.06em] text-muted-foreground">
+                                  Metadata
+                                </div>
+                                <pre className="rounded-lg border border-border bg-surface p-2.5 text-2xs font-mono text-muted-foreground overflow-x-auto max-h-40">
+                                  {JSON.stringify(step.metadata, null, 2)}
+                                </pre>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
         </section>
       </div>
     </div>

@@ -72,7 +72,7 @@ export function ActionableErrorBanner({
             type="button"
             onClick={primaryHandler}
             data-testid={`${testId}-primary-action`}
-            className="btn-ink px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap"
+            className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap"
           >
             {descriptor.fixLabel}
           </button>
@@ -82,7 +82,7 @@ export function ActionableErrorBanner({
             type="button"
             onClick={secondaryHandler}
             data-testid={`${testId}-secondary-action`}
-            className="btn-subtle px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap"
+            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap"
           >
             {descriptor.secondaryFixLabel}
           </button>

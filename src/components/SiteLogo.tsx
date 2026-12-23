@@ -20,9 +20,9 @@ const MONOGRAM_PALETTE = [
 ];
 
 const SIZE_CLASSES: Record<'xs' | 'sm' | 'md', { box: string; img: string; text: string }> = {
-  xs: { box: 'h-[14px] w-[14px] rounded-[3px]', img: 'h-[12px] w-[12px]', text: 'text-[8.5px]' },
-  sm: { box: 'h-[18px] w-[18px] rounded-[4px]', img: 'h-[14px] w-[14px]', text: 'text-[9.5px]' },
-  md: { box: 'h-[22px] w-[22px] rounded-[5px]', img: 'h-[16px] w-[16px]', text: 'text-[10.5px]' },
+  xs: { box: 'h-4 w-4 rounded-[4px]', img: 'h-3 w-3', text: 'text-[10px]' },
+  sm: { box: 'h-5 w-5 rounded-[4px]', img: 'h-3.5 w-3.5', text: 'text-[10px]' },
+  md: { box: 'h-6 w-6 rounded-[6px]', img: 'h-4 w-4', text: 'text-[11px]' },
 };
 
 export function extractSiteHost(url?: string, domain?: string): string {

@@ -7,19 +7,32 @@ export const SelectValue = SelectPrimitive.Value;
 export const SelectGroup = SelectPrimitive.Group;
 export const SelectGroupLabel = SelectPrimitive.GroupLabel;
 
-export function SelectTrigger({ className, children, ...props }: SelectPrimitive.Trigger.Props) {
+export function SelectTrigger({
+  className,
+  children,
+  size = 'default',
+  ...props
+}: SelectPrimitive.Trigger.Props & { size?: 'xs' | 'sm' | 'default' }) {
+  const sizeClass =
+    size === 'xs'
+      ? 'h-7 sm:h-6 px-2 text-[11px] rounded-md'
+      : size === 'sm'
+        ? 'h-8 sm:h-7 px-2.5 text-xs rounded-md'
+        : 'h-9 sm:h-8 px-2.5 text-[13px] rounded-lg';
+
   return (
     <SelectPrimitive.Trigger
       data-slot="select-trigger"
       className={cn(
-        'inline-flex h-8 items-center justify-between gap-2 rounded-lg border border-hairline-strong bg-paper px-2.5 text-[12.5px] text-ink outline-none transition-colors hover:bg-desk focus-visible:ring-2 focus-visible:ring-accent/30 disabled:cursor-not-allowed disabled:opacity-55',
+        't3-bevel relative inline-flex items-center justify-between gap-2 border border-border-strong bg-surface text-foreground outline-none transition-[background-color,border-color,box-shadow] hover:bg-recessed focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-surface disabled:cursor-not-allowed disabled:opacity-55 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11',
+        sizeClass,
         className,
       )}
       {...props}
     >
       <span className="truncate">{children}</span>
       <SelectPrimitive.Icon>
-        <ChevronDown className="size-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+        <ChevronDown className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
       </SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
   );
@@ -41,7 +54,7 @@ export function SelectPopup({
         <SelectPrimitive.Popup
           data-slot="select-popup"
           className={cn(
-            'min-w-[160px] max-h-72 overflow-y-auto rounded-xl border border-hairline-strong bg-elevated text-ink shadow-[var(--shadow-popover)] p-1 outline-none',
+            'min-w-[160px] max-h-72 overflow-y-auto rounded-xl border border-border-strong bg-surface-raised text-foreground shadow-[var(--shadow-popover)] p-1 outline-none',
             className,
           )}
           {...props}
@@ -58,7 +71,7 @@ export function SelectItem({ className, children, ...props }: SelectPrimitive.It
     <SelectPrimitive.Item
       data-slot="select-item"
       className={cn(
-        'relative flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] text-ink-secondary outline-none data-[highlighted]:bg-recessed data-[highlighted]:text-ink data-[selected]:font-medium data-[selected]:text-ink data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
+        'relative flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-ink-secondary outline-none data-[highlighted]:bg-recessed data-[highlighted]:text-foreground data-[selected]:font-medium data-[selected]:text-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
         className,
       )}
       {...props}

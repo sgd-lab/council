@@ -6,19 +6,15 @@ import {
   EyeOff,
   FileText,
   History,
-  Loader2,
-  Maximize2,
   MessageSquare,
-  Minimize2,
   RotateCcw,
   Save,
-  Scale,
   ShieldCheck,
-  Table2,
 } from 'lucide-react';
 import type { CslStyleId } from '../../council/types';
 import { COUNCIL_MOTION } from '../../design/motion';
 import type { CouncilTheme } from '../../design/theme';
+import { Button, Spinner } from '../ui';
 import { StudioExportMenu } from './StudioExportMenu';
 import { StudioMoreMenu } from './StudioMoreMenu';
 import type {
@@ -99,10 +95,12 @@ interface StudioToolbarProps {
   onChangeLayoutSize: (size: RightPaneLayoutSize) => void;
 }
 
+/**
+ * Only document/markdown view toggle lives here; Matrix and Review are switched
+ * exclusively via the top RightPanelTabs strip so panel switchers are never duplicated.
+ */
 const SURFACE_TABS = [
   { id: 'document', label: 'Document', icon: FileText },
-  { id: 'matrix', label: 'Matrix', icon: Table2 },
-  { id: 'review', label: 'Review', icon: Scale },
   { id: 'source', label: 'Markdown', icon: Code2 },
 ] as const;
 
@@ -170,15 +168,16 @@ export function StudioToolbar({
   onChangeTextScale,
   widthMeasure,
   onChangeWidthMeasure,
-  layoutSize,
-  onChangeLayoutSize,
 }: StudioToolbarProps) {
+  const showDocControls = surfaceMode === 'document';
+  const showSurfaceToggle = surfaceMode === 'document' || surfaceMode === 'source';
+
   return (
     <div
       data-testid="report-studio-toolbar"
-      className="print-hide min-h-11 shrink-0 border-b border-hairline px-2.5 sm:px-3.5 py-1.5 sm:py-0 flex flex-wrap items-center justify-between gap-2 bg-paper relative z-40"
+      className="print-hide h-10 shrink-0 border-b border-border px-3 flex items-center justify-between gap-2 bg-surface relative z-40"
     >
-      {surfaceMode === 'document' && readProgress > 0.5 && (
+      {showDocControls && readProgress > 0.5 && (
         <div
           aria-hidden="true"
           data-testid="report-reading-progress"
@@ -191,39 +190,45 @@ export function StudioToolbar({
         </div>
       )}
 
-      <div
-        role="tablist"
-        aria-label="Report studio surface"
-        className="inline-flex items-center p-0.5 rounded-lg bg-desk border border-hairline shrink-0"
-      >
-        {SURFACE_TABS.map(({ id, label, icon: Icon }) => {
-          const active = surfaceMode === id;
-          return (
-            <button
-              key={id}
-              role="tab"
-              aria-selected={active}
-              type="button"
-              data-testid={`report-surface-${id}`}
-              onClick={() => onChangeSurfaceMode(id)}
-              className={`relative inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] font-medium rounded-[6px] transition-colors whitespace-nowrap shrink-0 ${
-                active ? 'text-ink' : 'text-ink-muted hover:text-ink'
-              }`}
-            >
-              {active && (
-                <motion.span
-                  layoutId="report-mode-pill"
-                  transition={COUNCIL_MOTION.springSnappy}
-                  className="absolute inset-0 bg-elevated border border-hairline-strong rounded-[6px] shadow-xs"
-                  aria-hidden="true"
-                />
-              )}
-              <Icon className="w-3.5 h-3.5 relative z-10" aria-hidden="true" />
-              <span className="relative z-10 hidden sm:inline">{label}</span>
-            </button>
-          );
-        })}
-      </div>
+      {showSurfaceToggle ? (
+        <div
+          role="tablist"
+          aria-label="Manuscript view mode"
+          className="inline-flex items-center p-0.5 rounded-lg bg-recessed border border-border shrink-0"
+        >
+          {SURFACE_TABS.map(({ id, label, icon: Icon }) => {
+            const active = surfaceMode === id;
+            return (
+              <button
+                key={id}
+                role="tab"
+                aria-selected={active}
+                type="button"
+                data-testid={`report-surface-${id}`}
+                onClick={() => onChangeSurfaceMode(id)}
+                className={`relative inline-flex items-center gap-1.5 h-6 px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+                  active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="report-mode-pill"
+                    transition={COUNCIL_MOTION.springSnappy}
+                    className="absolute inset-0 bg-surface-raised border border-border-strong rounded-md shadow-xs"
+                    aria-hidden="true"
+                  />
+                )}
+                <Icon className="size-3.5 relative z-10" aria-hidden="true" />
+                <span className="relative z-10 hidden sm:inline">{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="min-w-0 text-xs font-medium text-muted-foreground truncate">
+          {surfaceMode === 'matrix' ? 'Evidence Matrix' : 'Peer Review'}
+        </div>
+      )}
 
       <div className="flex items-center gap-1 shrink-0">
         <AnimatePresence>
@@ -238,154 +243,141 @@ export function StudioToolbar({
               {autosaveStatus !== 'idle' && (
                 <span
                   data-testid="manuscript-autosave-status"
-                  className="hidden sm:inline-flex items-center gap-1 text-[11px] font-mono text-ink-muted px-1.5 whitespace-nowrap"
+                  className="hidden sm:inline-flex items-center gap-1 text-2xs font-mono text-muted-foreground px-1.5 whitespace-nowrap"
                 >
                   {autosaveStatus === 'saving' ? (
                     <>
-                      <Loader2 className="w-3 h-3 animate-spin text-accent" aria-hidden="true" />
+                      <Spinner size="xs" className="text-accent" />
                       <span>Saving draft…</span>
                     </>
                   ) : autosaveStatus === 'restored' ? (
                     <>
-                      <Check className="w-3 h-3 text-accent" aria-hidden="true" />
+                      <Check className="size-3 text-accent" aria-hidden="true" />
                       <span>Draft restored</span>
                     </>
                   ) : (
                     <>
-                      <Check className="w-3 h-3 text-signal-done" aria-hidden="true" />
+                      <Check className="size-3 text-signal-done" aria-hidden="true" />
                       <span>Draft saved</span>
                     </>
                   )}
                 </span>
               )}
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="icon-xs"
                 onClick={onRevertDraft}
                 title="Revert unsaved edits"
                 aria-label="Revert unsaved edits"
-                className="p-1.5 text-ink-muted hover:text-ink rounded-lg hover:bg-recessed transition-colors"
               >
-                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-              <motion.button
-                type="button"
-                whileTap={COUNCIL_MOTION.tactileTap}
+                <RotateCcw className="size-3.5" aria-hidden="true" />
+              </Button>
+              <Button
+                variant="default"
+                size="xs"
                 onClick={onSave}
                 disabled={saving}
-                className="btn-ink inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] font-medium rounded-lg disabled:opacity-50 whitespace-nowrap"
+                className="gap-1.5 whitespace-nowrap"
               >
-                <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                <Save className="size-3.5" aria-hidden="true" />
                 <span>{saving ? 'Saving…' : 'Save'}</span>
-              </motion.button>
+              </Button>
             </motion.div>
           )}
         </AnimatePresence>
 
         {savedToast && !isDirty && (
-          <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-signal-done px-1.5 whitespace-nowrap">
-            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+          <span className="inline-flex items-center gap-1 text-xs font-medium text-signal-done px-1.5 whitespace-nowrap">
+            <Check className="size-3.5" aria-hidden="true" />
             Saved
           </span>
         )}
 
-        {surfaceMode === 'document' && (
+        {showDocControls && (
           <>
             {onToggleReviewerMode && (
-              <button
-                type="button"
+              <Button
+                variant={reviewerMode ? 'default' : 'outline'}
+                size="xs"
                 onClick={onToggleReviewerMode}
                 aria-pressed={reviewerMode}
                 aria-label={reviewerMode ? 'Exit Reviewer Mode' : 'Open Reviewer Mode'}
                 data-testid="studio-toggle-reviewer-btn"
                 title="Toggle inline sentence-level trust indicators & claim review"
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
-                  reviewerMode
-                    ? 'bg-accent text-paper border-accent'
-                    : 'bg-desk text-ink-secondary border-hairline hover:text-ink hover:bg-recessed'
-                }`}
+                className="gap-1 whitespace-nowrap"
               >
-                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                <ShieldCheck className="size-3.5" aria-hidden="true" />
                 <span className="hidden md:inline">Reviewer</span>
                 {disagreementCount > 0 && (
                   <span
-                    className={`font-mono text-[10px] tabular-nums px-1 rounded ${
+                    className={`font-mono text-3xs tabular-nums px-1 rounded ${
                       reviewerMode
-                        ? 'bg-paper/20 text-paper'
+                        ? 'bg-primary-foreground/20 text-primary-foreground'
                         : 'bg-error-tint text-signal-error'
                     }`}
                   >
                     {disagreementCount}
                   </span>
                 )}
-              </button>
+              </Button>
             )}
-            <button
-              type="button"
+            <Button
+              variant={showReferences ? 'outline' : 'secondary'}
+              size="xs"
               onClick={onToggleReferences}
               aria-pressed={!showReferences}
-              aria-label={showReferences ? `Hide references (${referencesCount})` : `Show references (${referencesCount})`}
+              aria-label={
+                showReferences
+                  ? `Hide references (${referencesCount})`
+                  : `Show references (${referencesCount})`
+              }
               data-testid="studio-toggle-references-btn"
               title={showReferences ? 'Hide references while reading' : 'Show references'}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
-                showReferences
-                  ? 'bg-desk text-ink-secondary border-hairline hover:text-ink hover:bg-recessed'
-                  : 'bg-ink text-paper border-ink'
-              }`}
+              className="gap-1 whitespace-nowrap"
             >
               {showReferences ? (
-                <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                <EyeOff className="size-3.5" aria-hidden="true" />
               ) : (
-                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                <Eye className="size-3.5" aria-hidden="true" />
               )}
               <span className="hidden md:inline">
-                {showReferences ? `Hide Refs (${referencesCount})` : `Show Refs (${referencesCount})`}
+                {showReferences
+                  ? `Hide Refs (${referencesCount})`
+                  : `Show Refs (${referencesCount})`}
               </span>
-              <span className="md:hidden font-mono text-[10px] tabular-nums">{referencesCount}</span>
-            </button>
+              <span className="md:hidden font-mono text-3xs tabular-nums">{referencesCount}</span>
+            </Button>
             {onToggleCommentsDrawer && (
-              <button
-                type="button"
+              <Button
+                variant={showCommentsDrawer ? 'secondary' : 'outline'}
+                size="xs"
                 onClick={onToggleCommentsDrawer}
                 aria-pressed={showCommentsDrawer}
                 aria-label="Review comments and suggestions"
                 data-testid="report-comments-btn"
                 title="Open review comments & suggestions"
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
-                  showCommentsDrawer
-                    ? 'bg-ink text-paper border-ink'
-                    : 'bg-desk text-ink-secondary border-hairline hover:text-ink hover:bg-recessed'
-                }`}
+                className="gap-1 whitespace-nowrap"
               >
-                <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                <MessageSquare className="size-3.5" aria-hidden="true" />
                 <span className="hidden sm:inline">Comments</span>
                 {openCommentsCount > 0 && (
-                  <span
-                    className={`font-mono text-[10px] tabular-nums px-1 rounded ${
-                      showCommentsDrawer
-                        ? 'bg-paper/20 text-paper'
-                        : 'bg-warn-tint text-signal-warn'
-                    }`}
-                  >
+                  <span className="font-mono text-3xs tabular-nums px-1 rounded bg-warn-tint text-signal-warn">
                     {openCommentsCount}
                   </span>
                 )}
-              </button>
+              </Button>
             )}
-            <button
-              type="button"
+            <Button
+              variant={showHistoryDrawer ? 'secondary' : 'ghost'}
+              size="icon-xs"
               onClick={onToggleHistoryDrawer}
               aria-pressed={showHistoryDrawer}
               aria-label="Version history"
               data-testid="report-history-btn"
               title="Version history, snapshots & diffs"
-              className={`p-1.5 rounded-lg transition-colors ${
-                showHistoryDrawer
-                  ? 'bg-ink text-paper'
-                  : 'text-ink-secondary hover:text-ink hover:bg-recessed'
-              }`}
             >
-              <History className="w-4 h-4" aria-hidden="true" />
-            </button>
+              <History className="size-3.5" aria-hidden="true" />
+            </Button>
           </>
         )}
 
@@ -441,20 +433,6 @@ export function StudioToolbar({
           widthMeasure={widthMeasure}
           onChangeWidthMeasure={onChangeWidthMeasure}
         />
-
-        <button
-          type="button"
-          onClick={() => onChangeLayoutSize(layoutSize === 'full' ? 'split' : 'full')}
-          aria-label={layoutSize === 'full' ? 'Restore split view' : 'Expand report full width'}
-          title={layoutSize === 'full' ? 'Restore split view' : 'Expand report full width'}
-          className="hidden lg:inline-flex p-1.5 text-ink-secondary hover:text-ink hover:bg-recessed rounded-lg transition-colors"
-        >
-          {layoutSize === 'full' ? (
-            <Minimize2 className="w-4 h-4" />
-          ) : (
-            <Maximize2 className="w-4 h-4" />
-          )}
-        </button>
       </div>
     </div>
   );

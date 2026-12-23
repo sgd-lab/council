@@ -380,7 +380,7 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
           <button
             type="button"
             onClick={() => void zoomOut({ duration: 160 })}
-            className="btn-subtle inline-flex items-center justify-center p-1 rounded-md text-[11px]"
+            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center justify-center p-1 rounded-md text-[11px]"
             aria-label="Zoom out diagram"
             title="Zoom out"
           >
@@ -389,7 +389,7 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
           <button
             type="button"
             onClick={() => void zoomIn({ duration: 160 })}
-            className="btn-subtle inline-flex items-center justify-center p-1 rounded-md text-[11px]"
+            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center justify-center p-1 rounded-md text-[11px]"
             aria-label="Zoom in diagram"
             title="Zoom in"
           >
@@ -398,7 +398,7 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
           <button
             type="button"
             onClick={() => void fitView({ padding: 0.16, duration: 220 })}
-            className="btn-subtle inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
+            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
             title="Zoom to fit graph"
           >
             <Maximize2 className="w-3 h-3" aria-hidden="true" />
@@ -407,7 +407,7 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
           <button
             type="button"
             onClick={handleExportSvg}
-            className="btn-subtle inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
+            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
             title="Export vector SVG"
           >
             <FileCode2 className="w-3 h-3" aria-hidden="true" />
@@ -416,7 +416,7 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
           <button
             type="button"
             onClick={handleExportPng}
-            className="btn-subtle inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
+            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
             title="Export high-resolution PNG"
           >
             <Download className="w-3 h-3" aria-hidden="true" />

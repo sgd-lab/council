@@ -1,46 +1,52 @@
 /**
  * MessagesTimeline: `@legendapp/list` (`LegendList`) virtualized conversation timeline.
  * Renders:
- *  - Optional `parent_delegation` seed banner at the top of subagent chats
- *  - User and Assistant messages via the LRU-cached HAST `ChatMarkdown` renderer (GFM + KaTeX + citation links)
+ *  - Optional `parent_delegation` seed banner at the top of subagent chats (collapsed by default)
+ *  - Calm user bubbles (`max-w-[80%]`, long-prompt folding at `max-h-44` + fade) and unboxed assistant prose
  *  - Mid-thread model-switch dividers whenever the active model changes mid-conversation
- *  - Calm collapsible `WorkDisclosure` groups (`Show all | Hide successful | Hide all | Zen`),
- *    always keeping errors and pending questions visible
- *  - Scroll-stability guarantees: `overflow-anchor: none`, `dataKey` per thread, and
- *    user-scroll-aware `maintainScrollAtEnd` that NEVER fights upward scrolling.
+ *  - Calm collapsible `WorkDisclosure` groups
+ *  - Hover/focus-within message actions (`Copy`, `Insert`, `Quote`, `Retry`, `More ⋯`)
  */
 
 import { LegendList, type LegendListRef } from '@legendapp/list/react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowDown,
   ArrowUp,
   ArrowUpRight,
   Check,
+  ChevronDown,
   Copy,
   FileText,
   GitCompare,
-  Loader2,
+  MoreHorizontal,
   Pencil,
   Pin,
   Quote,
   RotateCw,
   Sparkles,
   Square,
+  Users,
   X,
 } from 'lucide-react';
 import type { CompactionSummaryItem } from '../../council/longChatTypes';
 import type { ChatMessage, CouncilSession } from '../../council/types';
-import { RESEARCH_MODE_PROFILES } from '../../council/researchMode';
-import { formatEffortLabel } from '../../council/reasoningSupport';
 import { sanitizeChatOutput } from '../../council/outputSanitizer';
 import type { ManuscriptActionMode } from '../../council/manuscriptPatch';
-import { COUNCIL_MOTION } from '../../design/motion';
 import { useLegendListRef } from '../../hooks/useLegendListRef';
+import { cn } from '../../lib/utils';
 import { workspaceAreaProps } from '../../lib/workspaceFocus';
 import { useThreadStore, type ModelSwitchDivider } from '../../stores/threadStore';
 import { useUiLayoutStore } from '../../stores/uiLayoutStore';
+import {
+  Button,
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+  Spinner,
+} from '../ui';
 import { ChatMarkdown } from './ChatMarkdown';
 import { STARTER_PROMPTS } from './chatHelpers';
 import { CompactedMarker } from './CompactedMarker';
@@ -53,7 +59,7 @@ import {
   isMessageStreaming,
 } from './longChatHelpers';
 import { ParentDelegationBanner } from './TimelineWorkEntryRow';
-import { WorkDisclosure, WorkGroupFilterBar } from './TimelineWorkGroupRows';
+import { WorkDisclosure } from './TimelineWorkGroupRows';
 import {
   shouldRenderWorkGroupRow,
   type ParentDelegationPayload,
@@ -164,7 +170,10 @@ export function buildTimelineRenderItems(params: {
   workGroupMode: WorkGroupFilterMode;
   councilId?: string;
 }): TimelineRenderItem[] {
-  const base = buildChatStreamItems(params.messages as ChatMessage[], params.compactions as CompactionSummaryItem[]);
+  const base = buildChatStreamItems(
+    params.messages as ChatMessage[],
+    params.compactions as CompactionSummaryItem[],
+  );
   const items: TimelineRenderItem[] = [];
   const emittedDividerKeys = new Set<string>();
 
@@ -290,10 +299,10 @@ const ModelSwitchDividerRow = memo(function ModelSwitchDividerRow({
       data-to-model={toModel}
       role="separator"
       aria-label={`Switched model from ${fromModel} to ${toModel}`}
-      className="py-2 flex items-center gap-3 text-[11px] text-ink-muted max-w-3xl mx-auto"
+      className="py-2 flex items-center gap-3 text-[11px] text-ink-muted max-w-(--chat-content-max-width) mx-auto"
     >
       <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent-tint/70 px-2.5 py-0.5 font-mono text-[10.5px] text-accent">
+      <span className="inline-flex items-center gap-1.5 rounded-md border border-accent/30 bg-accent-tint/70 px-2 py-0.5 font-mono text-[10.5px] text-accent">
         <Sparkles className="size-3 shrink-0" aria-hidden="true" />
         <span className="text-ink-muted line-through decoration-ink-faint/60">{fromModel}</span>
         <span aria-hidden="true">→</span>
@@ -309,6 +318,10 @@ const ModelSwitchDividerRow = memo(function ModelSwitchDividerRow({
   );
 });
 
+function isLongUserPrompt(text: string): boolean {
+  return text.length > 420 || text.split('\n').length > 7;
+}
+
 export const MessagesTimeline = memo(function MessagesTimeline({
   session,
   timelineKey,
@@ -319,15 +332,12 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   workEntriesByMessageId,
   trailingWorkEntries,
   workGroupFilterMode: propWorkMode,
-  onChangeWorkGroupFilterMode,
   onOpenDiff,
   onOpenResource,
   onRespondToQuestion,
   hasMoreMessages = false,
   loadingMoreMessages = false,
   onLoadEarlierMessages,
-  selectedModel,
-  isOrchestrating,
   stopping,
   copiedMsgId,
   editingMsgId,
@@ -349,26 +359,23 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   canProposeManuscriptPatch,
   onOpenReport,
   onOpenOverview,
-  onOpenSubAgentChat,
   onOpenBoard,
   onCitationClick,
   compact = false,
 }: MessagesTimelineProps) {
   const storeDividers = useThreadStore((s) => s.modelSwitchDividers);
   const storeWorkMode = useUiLayoutStore((s) => s.workGroupFilterMode);
-  const setStoreWorkMode = useUiLayoutStore((s) => s.setWorkGroupFilterMode);
 
   const explicitDividers = propDividers ?? storeDividers;
   const workGroupMode = propWorkMode ?? storeWorkMode;
-  const handleWorkModeChange = onChangeWorkGroupFilterMode ?? setStoreWorkMode;
 
   const effectiveKey = timelineKey ?? session?.id ?? 'draft';
   const listRef = useRef<LegendListRef | null>(null);
   const isFollowingEndRef = useRef(true);
   const [isFollowingEnd, setIsFollowingEnd] = useState(true);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const [expandedUserMsgIds, setExpandedUserMsgIds] = useState<Record<string, boolean>>({});
 
-  // Reset follow state only when switching threads/subagents.
   useEffect(() => {
     isFollowingEndRef.current = true;
     setIsFollowingEnd(true);
@@ -430,16 +437,6 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     ],
   );
 
-  const hasAnyWorkEntries = useMemo(
-    () =>
-      Boolean(
-        (trailingWorkEntries && trailingWorkEntries.length > 0) ||
-          (workEntriesByMessageId &&
-            Object.values(workEntriesByMessageId).some((arr) => arr.length > 0)),
-      ),
-    [workEntriesByMessageId, trailingWorkEntries],
-  );
-
   const scrollToBottom = useCallback(() => {
     isFollowingEndRef.current = true;
     setIsFollowingEnd(true);
@@ -448,12 +445,16 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   }, []);
 
   const rowPad = compact ? 'px-3' : 'px-5';
+  const openSubagentsPanel = onOpenOverview ?? onOpenBoard;
 
   const renderItem = useCallback(
     ({ item }: { item: TimelineRenderItem }) => {
       if (item.kind === 'parent_delegation') {
         return (
-          <div data-timeline-row-kind="parent_delegation" className={`max-w-3xl mx-auto ${rowPad} pb-3.5`}>
+          <div
+            data-timeline-row-kind="parent_delegation"
+            className={`max-w-(--chat-content-max-width) mx-auto ${rowPad} pb-3`}
+          >
             <ParentDelegationBanner delegation={item.delegation} />
           </div>
         );
@@ -461,7 +462,10 @@ export const MessagesTimeline = memo(function MessagesTimeline({
 
       if (item.kind === 'compacted_marker') {
         return (
-          <div data-timeline-row-kind="compacted" className={`max-w-3xl mx-auto ${rowPad} pb-4`}>
+          <div
+            data-timeline-row-kind="compacted"
+            className={`max-w-(--chat-content-max-width) mx-auto ${rowPad} pb-3.5`}
+          >
             <CompactedMarker
               councilId={session?.id ?? ''}
               summary={item.summary}
@@ -485,7 +489,10 @@ export const MessagesTimeline = memo(function MessagesTimeline({
 
       if (item.kind === 'work_group') {
         return (
-          <div data-timeline-row-kind="work" className={`max-w-3xl mx-auto ${rowPad} pb-2.5`}>
+          <div
+            data-timeline-row-kind="work"
+            className={`max-w-(--chat-content-max-width) mx-auto ${rowPad} pb-2.5`}
+          >
             <WorkDisclosure
               groupId={item.id}
               entries={item.entries}
@@ -508,133 +515,164 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       const partialChars = isPartial ? getPartialCharCount(msg) : 0;
 
       if (msg.role === 'user') {
+        const foldable = !isEditingThis && isLongUserPrompt(msg.text);
+        const isFoldExpanded = Boolean(expandedUserMsgIds[msg.id]);
+
         return (
           <div
             data-timeline-row-kind="message"
             data-message-role="user"
             data-message-id={msg.id}
-            className={`max-w-3xl mx-auto ${rowPad} pb-4`}
+            className={`group max-w-(--chat-content-max-width) mx-auto ${rowPad} pb-4`}
           >
-            <div
-              data-user-message-bubble=""
-              className="ml-auto max-w-[88%] rounded-2xl bg-desk border border-hairline px-3.5 py-2.5 space-y-1.5 shadow-[0_1px_2px_var(--c-shadow-sm)]"
-            >
-              <div className="flex items-center justify-between gap-2 text-[11px] text-ink-muted">
-                <div className="flex items-center gap-2">
-                  <span className="font-semibold text-ink">You</span>
-                  {typeof msg.seq === 'number' && (
-                    <span className="font-mono tabular-nums text-[10px] text-ink-faint">
-                      #{msg.seq}
-                    </span>
-                  )}
-                </div>
-                <span className="font-mono tabular-nums truncate">
-                  {msg.researchMode ? `${RESEARCH_MODE_PROFILES[msg.researchMode]?.label ?? msg.researchMode} · ` : ''}
-                  {msg.model ?? selectedModel}
-                  {msg.thinkingLevel ? ` · ${formatEffortLabel(msg.thinkingLevel)}` : ''}
-                </span>
-              </div>
-
-              {isEditingThis ? (
-                <div className="space-y-2.5 pt-0.5">
-                  <label htmlFor={`edit-msg-${msg.id}`} className="sr-only">
-                    Edit message
-                  </label>
-                  <textarea
-                    id={`edit-msg-${msg.id}`}
-                    rows={3}
-                    value={editDraft}
-                    onChange={(e) => onChangeEditDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                        e.preventDefault();
-                        void onSaveEdit(msg.id);
-                      } else if (e.key === 'Escape') {
-                        onCancelEdit();
-                      }
-                    }}
-                    autoFocus
-                    className="w-full resize-y rounded-xl border border-hairline-strong bg-paper px-3 py-2 text-[13px] text-ink leading-relaxed focus:outline-none focus:border-ink"
-                  />
-                  <div className="flex items-center justify-end gap-1.5">
-                    <button
-                      type="button"
-                      onClick={onCancelEdit}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11.5px] font-medium text-ink-secondary hover:text-ink hover:bg-recessed rounded-lg transition-colors"
-                    >
-                      <X className="w-3 h-3" aria-hidden="true" />
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusyThis}
-                      onClick={() => void onSaveEdit(msg.id)}
-                      className="btn-ink inline-flex items-center gap-1 px-3 py-1.5 text-[11.5px] font-medium rounded-lg disabled:opacity-50"
-                    >
-                      <ArrowUp className="w-3 h-3" aria-hidden="true" />
-                      Save &amp; Resend
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <p className="text-[13px] text-ink leading-[1.6] whitespace-pre-wrap break-words">
-                    {msg.text}
-                  </p>
-                  {!compact && (
-                    <div className="pt-0.5 flex flex-wrap items-center gap-3 text-[11.5px] text-ink-muted">
-                      <button
+            <div className="flex flex-col items-end gap-1">
+              <div
+                data-user-message-bubble=""
+                className="max-w-[80%] rounded-2xl bg-message border border-hairline/70 px-3.5 py-2.5 space-y-1.5"
+              >
+                {isEditingThis ? (
+                  <div className="space-y-2 min-w-[260px]">
+                    <label htmlFor={`edit-msg-${msg.id}`} className="sr-only">
+                      Edit message
+                    </label>
+                    <textarea
+                      id={`edit-msg-${msg.id}`}
+                      rows={3}
+                      value={editDraft}
+                      onChange={(e) => onChangeEditDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                          e.preventDefault();
+                          void onSaveEdit(msg.id);
+                        } else if (e.key === 'Escape') {
+                          onCancelEdit();
+                        }
+                      }}
+                      autoFocus
+                      className="w-full resize-y rounded-lg border border-hairline-strong bg-surface px-3 py-2 text-[13px] text-ink leading-relaxed focus:outline-none focus:ring-2 focus:ring-inset focus:ring-accent"
+                    />
+                    <div className="flex items-center justify-end gap-1.5">
+                      <Button type="button" variant="ghost" size="xs" onClick={onCancelEdit}>
+                        <X className="size-3" aria-hidden="true" />
+                        <span>Cancel</span>
+                      </Button>
+                      <Button
                         type="button"
-                        onClick={() => void onCopyMessage(msg)}
-                        aria-label="Copy message"
-                        className="inline-flex items-center gap-1 hover:text-ink transition-colors"
-                      >
-                        {isCopiedThis ? (
-                          <>
-                            <Check className="w-3 h-3 text-signal-done" aria-hidden="true" />
-                            <span className="text-signal-done font-medium">Copied</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3 h-3" aria-hidden="true" />
-                            <span>Copy</span>
-                          </>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onBeginEdit(msg)}
-                        aria-label="Edit and resend message"
-                        className="inline-flex items-center gap-1 hover:text-ink transition-colors"
-                      >
-                        <Pencil className="w-3 h-3" aria-hidden="true" />
-                        <span>Edit</span>
-                      </button>
-                      <button
-                        type="button"
+                        variant="primary"
+                        size="xs"
                         disabled={isBusyThis}
-                        onClick={() => void onRetry(msg.id)}
-                        aria-label="Retry message"
-                        className="inline-flex items-center gap-1 hover:text-ink transition-colors disabled:opacity-50"
+                        onClick={() => void onSaveEdit(msg.id)}
                       >
-                        <RotateCw className={`w-3 h-3 ${isBusyThis ? 'animate-spin' : ''}`} aria-hidden="true" />
-                        <span>Retry</span>
-                      </button>
-                      {onPinMessage && (
-                        <button
-                          type="button"
-                          onClick={() => onPinMessage(msg)}
-                          aria-label="Pin message to memory"
-                          data-testid={`chat-pin-msg-${msg.id}`}
-                          className="inline-flex items-center gap-1 hover:text-accent transition-colors"
-                        >
-                          <Pin className="w-3 h-3" aria-hidden="true" />
-                          <span>Pin</span>
-                        </button>
+                        <ArrowUp className="size-3" aria-hidden="true" />
+                        <span>Save &amp; Resend</span>
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div
+                      className={cn(
+                        'relative',
+                        foldable && !isFoldExpanded && 'max-h-44 overflow-hidden',
+                      )}
+                    >
+                      <p className="text-[13.5px] text-ink leading-[1.6] whitespace-pre-wrap break-words">
+                        {msg.text}
+                      </p>
+                      {foldable && !isFoldExpanded && (
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-message to-transparent"
+                        />
                       )}
                     </div>
+                    {foldable && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="micro"
+                        onClick={() =>
+                          setExpandedUserMsgIds((prev) => ({
+                            ...prev,
+                            [msg.id]: !prev[msg.id],
+                          }))
+                        }
+                        className="text-ink-muted hover:text-ink -ml-1.5"
+                      >
+                        <ChevronDown
+                          className={cn(
+                            'size-3 transition-transform duration-150',
+                            isFoldExpanded && 'rotate-180',
+                          )}
+                          aria-hidden="true"
+                        />
+                        <span>{isFoldExpanded ? 'Show less' : 'Show full prompt'}</span>
+                      </Button>
+                    )}
+                  </>
+                )}
+              </div>
+
+              {!compact && !isEditingThis && (
+                <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="micro"
+                    onClick={() => void onCopyMessage(msg)}
+                    aria-label="Copy message"
+                  >
+                    {isCopiedThis ? (
+                      <>
+                        <Check className="size-3 text-signal-done" aria-hidden="true" />
+                        <span className="text-signal-done">Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="size-3" aria-hidden="true" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="micro"
+                    onClick={() => onBeginEdit(msg)}
+                    aria-label="Edit and resend message"
+                  >
+                    <Pencil className="size-3" aria-hidden="true" />
+                    <span>Edit</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="micro"
+                    disabled={isBusyThis}
+                    onClick={() => void onRetry(msg.id)}
+                    aria-label="Retry message"
+                  >
+                    {isBusyThis ? (
+                      <Spinner size="xs" />
+                    ) : (
+                      <RotateCw className="size-3" aria-hidden="true" />
+                    )}
+                    <span>Retry</span>
+                  </Button>
+                  {onPinMessage && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="micro"
+                      onClick={() => onPinMessage(msg)}
+                      aria-label="Pin message to notes"
+                      data-testid={`chat-pin-msg-${msg.id}`}
+                    >
+                      <Pin className="size-3" aria-hidden="true" />
+                      <span>Pin</span>
+                    </Button>
                   )}
-                </>
+                </div>
               )}
             </div>
           </div>
@@ -643,30 +681,28 @@ export const MessagesTimeline = memo(function MessagesTimeline({
 
       const cleanedAssistant = sanitizeChatOutput(displayText);
       const isLastMessage = item.msgIndex === messages.length - 1;
+      const hasSecondaryActions =
+        (canProposeManuscriptPatch && !isMsgRunning && displayText.trim().length > 0) ||
+        (!compact && Boolean(onPinMessage)) ||
+        (!compact && Boolean(session)) ||
+        (!compact && Boolean(session && session.members.length > 0));
 
       return (
         <div
           data-timeline-row-kind="message"
           data-message-role="assistant"
           data-message-id={msg.id}
-          className={`max-w-3xl mx-auto ${rowPad} pb-4 space-y-2`}
+          className={`group max-w-(--chat-content-max-width) mx-auto ${rowPad} pb-5 space-y-2`}
         >
-          <div className="flex items-center justify-between gap-2 text-[11px] text-ink-muted">
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-ink">
-                {compact ? 'Subagent' : 'Council Chair'}
+          {isMsgRunning && (
+            <div className="flex items-center gap-2 text-[11px] text-ink-muted">
+              <Spinner size="xs" className="text-accent" />
+              <span className="font-medium text-ink-secondary">
+                {compact ? 'Working…' : 'Researching…'}
               </span>
-              {typeof msg.seq === 'number' && (
-                <span className="font-mono tabular-nums text-[10px] text-ink-faint">#{msg.seq}</span>
-              )}
-              {isMsgRunning && <ElapsedTicker startTime={msg.timestamp} />}
+              <ElapsedTicker startTime={msg.timestamp} className="font-mono tabular-nums" />
             </div>
-            <span className="font-mono tabular-nums truncate">
-              {msg.researchMode ? `${RESEARCH_MODE_PROFILES[msg.researchMode]?.label ?? msg.researchMode} · ` : ''}
-              {msg.model ?? selectedModel}
-              {msg.thinkingLevel ? ` · ${formatEffortLabel(msg.thinkingLevel)}` : ''}
-            </span>
-          </div>
+          )}
 
           {(msg.topicPlan || msg.thinkingSummary) && <TopicPlanCard msg={msg} />}
 
@@ -679,133 +715,152 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                   ? 'text-signal-error'
                   : msg.stage === 'stopped'
                     ? 'text-ink-muted'
-                    : 'text-ink-secondary'
+                    : 'text-ink'
               }
             />
           ) : isMsgRunning ? (
             <div className="flex items-center gap-2 text-[12.5px] text-ink-muted">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" aria-hidden="true" />
-              <span>{compact ? 'Working…' : 'Investigating & synthesizing evidence…'}</span>
+              <span>{compact ? 'Generating response…' : 'Investigating & synthesizing evidence…'}</span>
             </div>
           ) : null}
 
           {isPartial && (
-            <div className="text-[11px] text-signal-warn font-mono">
+            <div className="text-[11px] text-signal-warn font-mono tabular-nums">
               Partial response ({partialChars.toLocaleString()} chars captured)
             </div>
           )}
 
-          <div className="pt-0.5 flex flex-wrap items-center gap-3 text-[11.5px] text-ink-muted">
-            <button
+          <div
+            className={cn(
+              'pt-0.5 flex flex-wrap items-center gap-0.5 -ml-1.5 transition-opacity duration-150',
+              isMsgRunning || isLastMessage
+                ? 'opacity-100'
+                : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
+            )}
+          >
+            <Button
               type="button"
+              variant="ghost"
+              size="micro"
               onClick={() => void onCopyMessage(msg)}
               aria-label="Copy response"
-              className="inline-flex items-center gap-1 hover:text-ink transition-colors"
             >
               {isCopiedThis ? (
                 <>
-                  <Check className="w-3 h-3 text-signal-done" aria-hidden="true" />
-                  <span className="text-signal-done font-medium">Copied</span>
+                  <Check className="size-3 text-signal-done" aria-hidden="true" />
+                  <span className="text-signal-done">Copied</span>
                 </>
               ) : (
                 <>
-                  <Copy className="w-3 h-3" aria-hidden="true" />
+                  <Copy className="size-3" aria-hidden="true" />
                   <span>Copy</span>
                 </>
               )}
-            </button>
+            </Button>
 
             {canInsertIntoManuscript && !isMsgRunning && displayText.trim().length > 0 && (
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="micro"
                 onClick={() => onManuscriptAction(msg, item.msgIndex, 'insert')}
-                className="inline-flex items-center gap-1 hover:text-accent transition-colors"
               >
-                <FileText className="w-3 h-3" aria-hidden="true" />
+                <FileText className="size-3" aria-hidden="true" />
                 <span>Insert</span>
-              </button>
-            )}
-
-            {canProposeManuscriptPatch && !isMsgRunning && displayText.trim().length > 0 && (
-              <button
-                type="button"
-                onClick={() => onManuscriptAction(msg, item.msgIndex, 'patch')}
-                className="inline-flex items-center gap-1 hover:text-accent transition-colors"
-              >
-                <GitCompare className="w-3 h-3" aria-hidden="true" />
-                <span>Propose patch</span>
-              </button>
+              </Button>
             )}
 
             {!isMsgRunning && displayText.trim().length > 0 && (
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="micro"
                 onClick={() => onQuoteMessage(msg)}
                 aria-label="Quote and follow up"
                 data-testid={`chat-quote-msg-${msg.id}`}
-                className="inline-flex items-center gap-1 hover:text-ink transition-colors"
               >
-                <Quote className="w-3 h-3" aria-hidden="true" />
+                <Quote className="size-3" aria-hidden="true" />
                 <span>Quote</span>
-              </button>
-            )}
-
-            {!compact && onPinMessage && (
-              <button
-                type="button"
-                onClick={() => onPinMessage(msg)}
-                aria-label="Pin response to memory"
-                className="inline-flex items-center gap-1 hover:text-accent transition-colors"
-              >
-                <Pin className="w-3 h-3" aria-hidden="true" />
-                <span>Pin</span>
-              </button>
-            )}
-
-            {!compact && isLastMessage && session && (
-              <button
-                type="button"
-                onClick={onOpenReport}
-                className="inline-flex items-center gap-1 hover:text-accent transition-colors"
-              >
-                <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
-                <span>Report</span>
-              </button>
-            )}
-
-            {!compact && onOpenSubAgentChat && session && session.members.length > 0 && isLastMessage && (
-              <button
-                type="button"
-                onClick={() => onOpenSubAgentChat('coordinator')}
-                className="inline-flex items-center gap-1 hover:text-accent transition-colors"
-              >
-                <span>Subagents</span>
-              </button>
+              </Button>
             )}
 
             {isMsgRunning ? (
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="micro"
                 disabled={stopping}
                 onClick={() => void onStop()}
                 aria-label="Stop generation"
-                className="inline-flex items-center gap-1 font-medium text-signal-error hover:opacity-80 disabled:opacity-50"
+                className="text-signal-error hover:text-signal-error"
               >
-                <Square className="w-3 h-3 fill-current" aria-hidden="true" />
+                <Square className="size-3 fill-current" aria-hidden="true" />
                 <span>{stopping ? 'Stopping…' : 'Stop'}</span>
-              </button>
+              </Button>
             ) : !compact ? (
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="micro"
                 disabled={isBusyThis}
                 onClick={() => void onRetry(msg.id)}
                 aria-label="Retry response"
-                className="inline-flex items-center gap-1 hover:text-ink transition-colors disabled:opacity-50"
               >
-                <RotateCw className={`w-3 h-3 ${isBusyThis ? 'animate-spin' : ''}`} aria-hidden="true" />
+                {isBusyThis ? (
+                  <Spinner size="xs" />
+                ) : (
+                  <RotateCw className="size-3" aria-hidden="true" />
+                )}
                 <span>Retry</span>
-              </button>
+              </Button>
             ) : null}
+
+            {hasSecondaryActions && (
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-micro"
+                      aria-label="More message actions"
+                      title="More actions"
+                    />
+                  }
+                >
+                  <MoreHorizontal className="size-3.5" aria-hidden="true" />
+                </MenuTrigger>
+                <MenuPopup align="start" sideOffset={4} className="w-48">
+                  {canProposeManuscriptPatch && !isMsgRunning && displayText.trim().length > 0 && (
+                    <MenuItem onClick={() => onManuscriptAction(msg, item.msgIndex, 'patch')}>
+                      <GitCompare className="size-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+                      <span>Propose patch</span>
+                    </MenuItem>
+                  )}
+                  {!compact && onPinMessage && (
+                    <MenuItem onClick={() => onPinMessage(msg)}>
+                      <Pin className="size-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+                      <span>Pin to notes</span>
+                    </MenuItem>
+                  )}
+                  {!compact && session && (
+                    <>
+                      <MenuSeparator />
+                      <MenuItem onClick={onOpenReport}>
+                        <ArrowUpRight className="size-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+                        <span>Open Report</span>
+                      </MenuItem>
+                    </>
+                  )}
+                  {!compact && session && session.members.length > 0 && (
+                    <MenuItem onClick={openSubagentsPanel}>
+                      <Users className="size-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+                      <span>View Subagents ({session.members.length})</span>
+                    </MenuItem>
+                  )}
+                </MenuPopup>
+              </Menu>
+            )}
           </div>
         </div>
       );
@@ -814,9 +869,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       rowPad,
       compact,
       session,
-      selectedModel,
       messages.length,
       workGroupMode,
+      expandedUserMsgIds,
       onOpenDiff,
       onOpenResource,
       onRespondToQuestion,
@@ -838,7 +893,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       onManuscriptAction,
       onQuoteMessage,
       onOpenReport,
-      onOpenSubAgentChat,
+      openSubagentsPanel,
       onStop,
       onCitationClick,
     ],
@@ -847,14 +902,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   return (
     <div
       {...(!compact ? workspaceAreaProps('conversation', 3, 'Conversation timeline') : {})}
-      className="flex-1 min-h-0 flex flex-col relative focus:outline-none"
+      className="flex-1 min-h-0 flex flex-col relative focus:outline-none bg-surface"
     >
-      {hasAnyWorkEntries && (
-        <div className="shrink-0 px-3 py-1.5 border-b border-hairline/70 bg-paper/90">
-          <WorkGroupFilterBar mode={workGroupMode} onChangeMode={handleWorkModeChange} />
-        </div>
-      )}
-
       {timelineItems.length === 0 ? (
         <div
           data-testid="chat-message-list"
@@ -866,22 +915,22 @@ export const MessagesTimeline = memo(function MessagesTimeline({
               No messages yet. Send an instruction below to steer this subagent.
             </div>
           ) : (
-            <div className="h-full flex flex-col justify-center max-w-xl mx-auto py-4 space-y-8">
-              <div className="space-y-2.5">
-                <h1 className="font-editorial text-[28px] sm:text-[32px] font-medium tracking-[-0.025em] text-ink leading-[1.15]">
-                  What should the Council investigate?
+            <div className="h-full flex flex-col justify-center max-w-xl mx-auto py-4 space-y-6">
+              <div className="space-y-2">
+                <h1 className="font-editorial text-[26px] sm:text-[30px] font-medium tracking-[-0.025em] text-ink leading-[1.15]">
+                  What should we investigate?
                 </h1>
-                <p className="text-[13.5px] text-ink-secondary leading-[1.65]">
-                  Select your model and reasoning depth below, then describe one topic or
-                  several connected threads. Use <code className="font-mono text-[12px] bg-recessed px-1 rounded">@model</code>,{' '}
-                  <code className="font-mono text-[12px] bg-recessed px-1 rounded">@agent</code>, or{' '}
-                  <code className="font-mono text-[12px] bg-recessed px-1 rounded">@source</code> to route tasks precisely.
+                <p className="text-[13px] text-ink-secondary leading-[1.6]">
+                  Describe a question, attach PDFs from your library, or use{' '}
+                  <code className="font-mono text-[11.5px] bg-recessed px-1 rounded">@model</code> /{' '}
+                  <code className="font-mono text-[11.5px] bg-recessed px-1 rounded">@source</code>{' '}
+                  to route tasks directly.
                 </p>
               </div>
 
               <div className="space-y-1">
-                <div className="text-[11.5px] font-medium text-ink-muted pb-1.5">
-                  Suggested multi-topic briefs
+                <div className="text-[11px] font-medium uppercase tracking-[0.05em] text-ink-muted pb-1">
+                  Suggested research briefs
                 </div>
                 <div className="divide-y divide-hairline border-y border-hairline">
                   {STARTER_PROMPTS.map((item) => (
@@ -889,20 +938,20 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                       key={item.label}
                       type="button"
                       onClick={() => onSelectStarterPrompt(item.prompt)}
-                      className="w-full text-left py-3.5 px-2 -mx-2 rounded-xl hover:bg-desk transition-colors group flex items-start gap-3.5"
+                      className="w-full text-left py-3 px-2 -mx-2 rounded-lg hover:bg-desk transition-colors group flex items-start gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
                     >
                       <span className="font-mono text-[11px] tabular-nums text-ink-faint pt-0.5 shrink-0">
                         {item.index}
                       </span>
-                      <div className="min-w-0 flex-1 space-y-1">
+                      <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[13px] font-semibold text-ink">{item.label}</span>
+                          <span className="text-[13px] font-medium text-ink">{item.label}</span>
                           <ArrowUpRight
-                            className="w-3.5 h-3.5 text-ink-faint group-hover:text-ink group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all shrink-0"
+                            className="size-3.5 text-ink-faint group-hover:text-ink transition-colors shrink-0"
                             aria-hidden="true"
                           />
                         </div>
-                        <p className="text-[12px] text-ink-secondary line-clamp-2 leading-relaxed">
+                        <p className="text-[12px] text-ink-secondary line-clamp-1 leading-relaxed">
                           {item.prompt}
                         </p>
                       </div>
@@ -927,7 +976,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
             isFollowingEnd ? { animated: false, on: { dataAppend: true, itemLayout: true } } : false
           }
           maintainVisibleContentPosition={
-            isFollowingEnd ? { data: false, size: false } : { data: true, size: true, anchor: 'start' }
+            isFollowingEnd
+              ? { data: false, size: false }
+              : { data: true, size: true, anchor: 'start' }
           }
           onUserScroll={handleUserScroll}
           drawDistance={320}
@@ -938,44 +989,40 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           ListHeaderComponent={
             hasMoreMessages && onLoadEarlierMessages ? (
               <div className="pb-4 flex justify-center">
-                <button
+                <Button
                   type="button"
+                  variant="outline"
+                  size="sm"
                   disabled={loadingMoreMessages}
                   onClick={onLoadEarlierMessages}
                   data-testid="load-earlier-messages-btn"
-                  className="btn-subtle inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11.5px] font-medium disabled:opacity-60"
+                  className="rounded-full"
                 >
-                  {loadingMoreMessages && (
-                    <Loader2 className="w-3 h-3 animate-spin text-accent" aria-hidden="true" />
-                  )}
+                  {loadingMoreMessages && <Spinner size="xs" className="text-accent" />}
                   <span>
                     {loadingMoreMessages ? 'Loading earlier messages…' : 'Load earlier messages'}
                   </span>
-                </button>
+                </Button>
               </div>
             ) : null
           }
         />
       )}
 
-      <AnimatePresence>
-        {showScrollToBottom && timelineItems.length > 0 && (
-          <motion.button
-            type="button"
-            initial={{ opacity: 0, y: 8, scale: 0.94 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 8, scale: 0.94 }}
-            transition={COUNCIL_MOTION.springSnappy}
-            onClick={scrollToBottom}
-            aria-label="Jump to latest message"
-            data-testid="chat-scroll-to-bottom-btn"
-            className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full popover-surface text-[11.5px] font-medium text-ink hover:text-accent transition-colors"
-          >
-            <span>Jump to latest</span>
-            <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
-          </motion.button>
-        )}
-      </AnimatePresence>
+      {showScrollToBottom && timelineItems.length > 0 && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={scrollToBottom}
+          aria-label="Jump to latest message"
+          data-testid="chat-scroll-to-bottom-btn"
+          className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 rounded-full shadow-md"
+        >
+          <span>Jump to latest</span>
+          <ArrowDown className="size-3.5" aria-hidden="true" />
+        </Button>
+      )}
     </div>
   );
 });

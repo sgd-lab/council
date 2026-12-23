@@ -305,7 +305,7 @@ export function AnnotationsSidebar({
                         type="button"
                         disabled={isSaving}
                         onClick={() => void commitEdit(ann.id)}
-                        className="btn-ink px-2 py-0.5 rounded text-[10.5px] font-medium disabled:opacity-50"
+                        className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-2 py-0.5 rounded text-[10.5px] font-medium disabled:opacity-50"
                       >
                         {isSaving ? 'Saving…' : 'Save'}
                       </button>

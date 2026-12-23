@@ -1,11 +1,10 @@
 /**
- * SubagentsPanel: calm, high-craft virtualized subagent list replacing the noisy Trace tab.
- *  - `@legendapp/list/react` `LegendList` (`estimatedItemSize={48}`)
- *  - Slim search & status filter bar (All | Active | Waiting | Failed) + Stop all / Stop wave
- *  - Nested subagents up to depth 3 with subtle `border-l` tree rails
- *  - Slim 28px collapsible phase headers (`Scout`, `Critique`, `Synthesis`) that auto-expand only while active
- *  - Strict 4-element row anatomy with provider badge + status ring, hover-only Stop / Open in main view
- *    with right-edge fade mask + rich tooltip, and keyboard navigation (`↑`/`↓`/`j`/`k`/`Enter`/`Cmd+Enter`)
+ * SubagentsPanel: calm, high-craft virtualized subagent list.
+ *  - `@legendapp/list/react` `LegendList` (`estimatedItemSize={52}`)
+ *  - Dedicated `h-8` search bar + stable status filter tabs (`All | Active | Waiting | Failed` — always mounted)
+ *  - Nested subagents capped at depth 3 @ 12px indent with subtle `border-l` tree rails
+ *  - `min-h-12` rows with smooth hover gradient fade that preserves status badges/timers
+ *  - Inline `Respond` action pill on `Waiting` rows + parent/root breadcrumb indicator
  *  - Single-line footer: `3 running · 12 done · 15 subagents · $0.04`
  */
 
@@ -21,6 +20,7 @@ import {
   type MouseEvent,
 } from 'react';
 import {
+  ArrowUpLeft,
   ArrowUpRight,
   Bot,
   Check,
@@ -29,13 +29,12 @@ import {
   CircleX,
   GitFork,
   HelpCircle,
-  Loader2,
   Search,
   Square,
   X,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
-import { Tooltip, TooltipPopup, TooltipTrigger } from '../ui';
+import { Button, Input, Spinner, Tooltip, TooltipPopup, TooltipTrigger } from '../ui';
 import {
   buildSubagentsVirtualRows,
   filterSubagentEntries,
@@ -58,6 +57,8 @@ export interface SubagentsPanelProps {
   onOpenInSidePane: (entry: SubagentEntry) => void;
   /** Cmd/Ctrl-click, middle-click, or clicking `↗` opens full-width in Main View. */
   onOpenInMainView: (entry: SubagentEntry) => void;
+  /** Optional jump back to parent/root thread. */
+  onOpenParent?: () => void;
   /** High-priority single-child abort. */
   onStopSubagent?: (entry: SubagentEntry) => Promise<void> | void;
   /** Cascading wave or all-subagents stop on the control lane. */
@@ -82,25 +83,28 @@ function SubagentProviderStatusIcon({
   const brand = getProviderBrandMeta(provider);
   const dot =
     status === 'running' ? (
-      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-paper">
-        <Loader2 className="size-2.5 text-signal-active animate-spin" aria-hidden="true" />
+      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
+        <Spinner size="xs" className="size-2.5 text-signal-active" />
       </span>
     ) : status === 'waiting' ? (
-      <span className="absolute -bottom-0.5 -right-0.5 size-2 rounded-full bg-signal-warn ring-2 ring-paper animate-pulse" aria-hidden="true" />
+      <span
+        className="absolute -bottom-0.5 -right-0.5 size-2 rounded-full bg-signal-warn ring-2 ring-surface"
+        aria-hidden="true"
+      />
     ) : status === 'failed' ? (
-      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-paper">
+      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
         <CircleX className="size-2.5 text-signal-error" aria-hidden="true" />
       </span>
     ) : status === 'completed' ? (
-      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-paper">
+      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
         <Check className="size-2.5 text-signal-done" aria-hidden="true" />
       </span>
     ) : status === 'cancelled' ? (
-      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-paper">
+      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
         <Square className="size-2 text-ink-faint" aria-hidden="true" />
       </span>
     ) : (
-      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-paper">
+      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
         <CircleDashed className="size-2.5 text-ink-faint" aria-hidden="true" />
       </span>
     );
@@ -124,6 +128,7 @@ export const SubagentsPanel = memo(function SubagentsPanel({
   selectedSubagentId = null,
   onOpenInSidePane,
   onOpenInMainView,
+  onOpenParent,
   onStopSubagent,
   onStopWave,
   className,
@@ -160,7 +165,7 @@ export const SubagentsPanel = memo(function SubagentsPanel({
       if (e.status === 'failed') failed += 1;
       if (typeof e.costUsd === 'number' && Number.isFinite(e.costUsd)) totalCost += e.costUsd;
     }
-    return { active, waiting, failed, totalCost };
+    return { total: entries.length, active, waiting, failed, totalCost };
   }, [entries]);
 
   const filteredEntries = useMemo(
@@ -168,7 +173,6 @@ export const SubagentsPanel = memo(function SubagentsPanel({
     [entries, filterTab, searchQuery],
   );
 
-  // When searching or filtering, auto-expand matching phases so matches are immediately visible.
   const effectivePhaseManualExpanded = useMemo(() => {
     if (filterTab === 'all' && !searchQuery.trim()) return phaseManualExpanded;
     const forced: Record<string, boolean> = { ...phaseManualExpanded };
@@ -282,7 +286,7 @@ export const SubagentsPanel = memo(function SubagentsPanel({
         setFocusedAgentId(next.entry.id);
       } else if (e.key === 'ArrowUp' || e.key === 'k') {
         e.preventDefault();
-        const next = agentRows[(curIdx <= 0 ? agentRows.length - 1 : curIdx - 1)]!;
+        const next = agentRows[curIdx <= 0 ? agentRows.length - 1 : curIdx - 1]!;
         setFocusedAgentId(next.entry.id);
       } else if (e.key === 'Enter' && curIdx >= 0) {
         e.preventDefault();
@@ -307,7 +311,7 @@ export const SubagentsPanel = memo(function SubagentsPanel({
               type="button"
               onClick={() => togglePhase(item.phase, item.expanded)}
               aria-expanded={item.expanded}
-              className="flex-1 min-w-0 h-full flex items-center gap-1.5 text-left"
+              className="flex-1 min-w-0 h-full flex items-center gap-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent rounded"
             >
               <ChevronRight
                 className={cn(
@@ -332,8 +336,10 @@ export const SubagentsPanel = memo(function SubagentsPanel({
               )}
               <span>{item.totalCount}</span>
               {item.activeCount > 0 && onStopWave && (
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="micro"
                   disabled={stoppingWaveKey !== null}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -342,15 +348,15 @@ export const SubagentsPanel = memo(function SubagentsPanel({
                   title={`Stop ${item.phase} wave`}
                   aria-label={`Stop ${item.phase} wave`}
                   data-testid={`subagent-stop-wave-${item.phase.toLowerCase()}`}
-                  className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 touch-reveal transition-opacity inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-signal-error hover:bg-error-tint disabled:opacity-40"
+                  className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100 text-signal-error hover:bg-error-tint"
                 >
                   {waveStopping ? (
-                    <Loader2 className="size-2.5 animate-spin" aria-hidden="true" />
+                    <Spinner size="xs" />
                   ) : (
                     <Square className="size-2.5 fill-current" aria-hidden="true" />
                   )}
                   <span>Stop</span>
-                </button>
+                </Button>
               )}
             </div>
           </div>
@@ -358,7 +364,7 @@ export const SubagentsPanel = memo(function SubagentsPanel({
       }
 
       const { entry, hasChildren, expanded } = item;
-      const depth = Math.min(entry.depth, MAX_SUBAGENT_TREE_DEPTH);
+      const depth = Math.min(entry.depth, Math.min(MAX_SUBAGENT_TREE_DEPTH, 3));
       const isSelected = Boolean(selectedSubagentId && selectedSubagentId === entry.id);
       const isFocused = Boolean(focusedAgentId && focusedAgentId === entry.id && !isSelected);
       const isActive = isSubagentActive(entry.status);
@@ -384,45 +390,45 @@ export const SubagentsPanel = memo(function SubagentsPanel({
           data-subagent-status={entry.status}
           data-subagent-depth={depth}
           className={cn(
-            'group relative h-12 px-2 flex items-stretch border-b border-hairline/40 transition-colors',
+            'group relative min-h-12 py-1.5 px-2.5 flex items-center border-b border-hairline/40 transition-colors',
             isSelected
               ? 'bg-accent-tint/70'
               : isFocused
                 ? 'bg-recessed/70'
-                : 'bg-paper hover:bg-desk/80',
-            isWaiting && 'shadow-[inset_2px_0_0_var(--c-signal-warn)]',
+                : 'bg-surface hover:bg-desk/80',
+            isWaiting && 'border-l-2 border-l-signal-warn',
           )}
         >
-          {/* Subtle border-l tree rails up to depth 3 */}
+          {/* Cap tree indent at max 3 levels @ 12px */}
           {depth > 0 && (
-            <div className="flex shrink-0" aria-hidden="true">
+            <div className="flex shrink-0 self-stretch" aria-hidden="true">
               {Array.from({ length: depth }).map((_, idx) => (
-                <span
-                  key={idx}
-                  className="w-3.5 h-full border-l border-hairline/80 ml-1.5"
-                />
+                <span key={idx} className="w-3 h-full border-l border-hairline/80" />
               ))}
             </div>
           )}
 
           {hasChildren && (
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon-tiny"
               onClick={(e) => {
                 e.stopPropagation();
                 toggleAgentChildren(entry.id);
               }}
-              aria-label={expanded ? `Collapse children of ${entry.title}` : `Expand children of ${entry.title}`}
-              className="self-center size-4 mr-0.5 flex items-center justify-center rounded text-ink-faint hover:text-ink shrink-0"
+              aria-label={
+                expanded
+                  ? `Collapse children of ${entry.title}`
+                  : `Expand children of ${entry.title}`
+              }
+              className="mr-1 shrink-0"
             >
               <ChevronRight
-                className={cn(
-                  'size-3 transition-transform duration-150',
-                  expanded && 'rotate-90',
-                )}
+                className={cn('size-3 transition-transform duration-150', expanded && 'rotate-90')}
                 aria-hidden="true"
               />
-            </button>
+            </Button>
           )}
 
           <Tooltip>
@@ -444,10 +450,8 @@ export const SubagentsPanel = memo(function SubagentsPanel({
                 />
               }
             >
-              {/* (1) Provider/model icon + status ring */}
               <SubagentProviderStatusIcon status={entry.status} provider={entry.provider} />
 
-              {/* (2) Task title + fork count, (3) right-aligned status/timer, (4) muted metadata line */}
               <div className="min-w-0 flex-1 flex flex-col justify-center gap-0.5">
                 <div className="flex items-center justify-between gap-2 min-w-0">
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -467,9 +471,10 @@ export const SubagentsPanel = memo(function SubagentsPanel({
                       <HelpCircle className="size-3 text-signal-warn shrink-0" aria-hidden="true" />
                     )}
                   </div>
+                  {/* Status/elapsed badge remains visible even during hover */}
                   <span
                     className={cn(
-                      'shrink-0 font-mono tabular-nums text-[10.5px] group-hover:opacity-0 group-focus-within:opacity-0 transition-opacity',
+                      'shrink-0 font-mono tabular-nums text-[10.5px]',
                       statusTone,
                     )}
                   >
@@ -503,49 +508,71 @@ export const SubagentsPanel = memo(function SubagentsPanel({
             </TooltipPopup>
           </Tooltip>
 
-          {/* Hover-only Stop + Open in main view actions with clean right-edge fade mask (touch-accessible on mobile/iPad) */}
-          <div
-            className={cn(
-              'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-100 transition-opacity absolute right-0 inset-y-0 flex items-center gap-1 pl-7 pr-2',
-              isSelected
-                ? 'bg-gradient-to-l from-accent-tint via-accent-tint to-transparent'
-                : 'bg-gradient-to-l from-desk via-desk to-transparent',
-            )}
-          >
-            {isActive && onStopSubagent && (
-              <button
-                type="button"
-                disabled={isStopping}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void handleStop(entry);
-                }}
-                aria-label={`Stop ${entry.title}`}
-                title="Stop subagent"
-                data-testid={`subagent-stop-${entry.id}`}
-                className="size-6 rounded-md inline-flex items-center justify-center text-ink-secondary hover:text-signal-error hover:bg-error-tint disabled:opacity-40 transition-colors"
-              >
-                {isStopping ? (
-                  <Loader2 className="size-3 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Square className="size-3 fill-current" aria-hidden="true" />
-                )}
-              </button>
-            )}
-            <button
+          {/* Inline Respond pill on Waiting rows */}
+          {isWaiting && (
+            <Button
               type="button"
+              variant="outline"
+              size="micro"
               onClick={(e) => {
                 e.stopPropagation();
-                onOpenInMainView(entry);
+                onOpenInSidePane(entry);
               }}
-              aria-label={`Open ${entry.title} in main view`}
-              title="Open in main view (Ctrl/Cmd+Click)"
-              data-testid={`subagent-open-main-${entry.id}`}
-              className="size-6 rounded-md inline-flex items-center justify-center text-ink-secondary hover:text-ink hover:bg-paper transition-colors"
+              data-testid={`subagent-respond-${entry.id}`}
+              className="ml-1.5 shrink-0 border-warn-border bg-warn-tint text-signal-warn hover:opacity-90"
             >
-              <ArrowUpRight className="size-3.5" aria-hidden="true" />
-            </button>
-          </div>
+              {entry.pendingApprovalLabel ? 'Approve' : 'Respond'}
+            </Button>
+          )}
+
+          {/* Hover/focus-within actions with smooth fade mask that never hides the inline Waiting pill */}
+          {!isWaiting && (
+            <div
+              className={cn(
+                'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-100 transition-opacity ml-1 flex items-center gap-0.5 shrink-0 pl-2',
+                isSelected
+                  ? 'bg-gradient-to-l from-accent-tint/90 via-accent-tint/70 to-transparent'
+                  : 'bg-gradient-to-l from-desk/95 via-desk/80 to-transparent',
+              )}
+            >
+              {isActive && onStopSubagent && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  disabled={isStopping}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleStop(entry);
+                  }}
+                  aria-label={`Stop ${entry.title}`}
+                  title="Stop subagent"
+                  data-testid={`subagent-stop-${entry.id}`}
+                  className="text-ink-secondary hover:text-signal-error hover:bg-error-tint"
+                >
+                  {isStopping ? (
+                    <Spinner size="xs" />
+                  ) : (
+                    <Square className="size-3 fill-current" aria-hidden="true" />
+                  )}
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenInMainView(entry);
+                }}
+                aria-label={`Open ${entry.title} in main view`}
+                title="Open in main view (Ctrl/Cmd+Click)"
+                data-testid={`subagent-open-main-${entry.id}`}
+              >
+                <ArrowUpRight className="size-3.5" aria-hidden="true" />
+              </Button>
+            </div>
+          )}
         </div>
       );
     },
@@ -558,6 +585,7 @@ export const SubagentsPanel = memo(function SubagentsPanel({
       togglePhase,
       toggleAgentChildren,
       handleRowClick,
+      onOpenInSidePane,
       onOpenInMainView,
       onStopSubagent,
       onStopWave,
@@ -572,28 +600,97 @@ export const SubagentsPanel = memo(function SubagentsPanel({
       data-testid="subagents-panel"
       tabIndex={0}
       onKeyDown={handlePanelKeyDown}
-      className={cn('flex-1 min-h-0 flex flex-col bg-paper overflow-hidden focus:outline-none', className)}
+      className={cn(
+        'flex-1 min-h-0 flex flex-col bg-surface overflow-hidden focus:outline-none',
+        className,
+      )}
     >
-      {/* Slim search & filter strip (shown only when subagents exist) */}
+      {/* Dedicated h-8 search bar + stable filter tablist */}
       {entries.length > 0 && (
         <div
           data-slot="subagents-toolbar"
-          className="shrink-0 px-2.5 py-1.5 border-b border-hairline bg-paper flex flex-wrap items-center justify-between gap-1.5"
+          className="shrink-0 px-2.5 py-2 border-b border-hairline bg-surface space-y-1.5"
         >
-          <div className="flex items-center gap-0.5" role="tablist" aria-label="Filter subagents by status">
+          <div className="flex items-center gap-1.5">
+            {onOpenParent && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={onOpenParent}
+                aria-label="Back to root conversation"
+                title="Back to root conversation"
+                className="shrink-0"
+              >
+                <ArrowUpLeft className="size-3.5" aria-hidden="true" />
+              </Button>
+            )}
+            <div className="relative flex-1 min-w-0">
+              <Search
+                className="size-3.5 text-ink-faint absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <Input
+                ref={searchInputRef}
+                type="text"
+                size="sm"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter subagents (/)"
+                aria-label="Filter subagents"
+                data-testid="subagents-search-input"
+                className="h-8 pl-8 pr-7 text-[12px]"
+              />
+              {searchQuery && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-tiny"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear filter"
+                  className="absolute right-1 top-1/2 -translate-y-1/2"
+                >
+                  <X className="size-3" aria-hidden="true" />
+                </Button>
+              )}
+            </div>
+
+            {counts.active > 0 && onStopWave && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={stoppingWaveKey !== null}
+                onClick={() => void handleStopWave(undefined)}
+                title="Stop all running subagents"
+                data-testid="subagents-stop-all"
+                className="shrink-0 h-8 border-error-border bg-error-tint/70 text-signal-error hover:bg-error-tint"
+              >
+                {stoppingWaveKey === '__all__' ? (
+                  <Spinner size="xs" />
+                ) : (
+                  <Square className="size-3 fill-current" aria-hidden="true" />
+                )}
+                <span>Stop all</span>
+              </Button>
+            )}
+          </div>
+
+          <div
+            className="flex items-center gap-0.5"
+            role="tablist"
+            aria-label="Filter subagents by status"
+          >
             {FILTER_TABS.map((tab) => {
               const active = filterTab === tab.id;
-              const badge =
-                tab.id === 'active'
-                  ? counts.active
-                  : tab.id === 'waiting'
-                    ? counts.waiting
-                    : tab.id === 'failed'
-                      ? counts.failed
-                      : null;
-              if ((tab.id === 'waiting' || tab.id === 'failed') && badge === 0 && !active) {
-                return null;
-              }
+              const countVal =
+                tab.id === 'all'
+                  ? counts.total
+                  : tab.id === 'active'
+                    ? counts.active
+                    : tab.id === 'waiting'
+                      ? counts.waiting
+                      : counts.failed;
               return (
                 <button
                   key={tab.id}
@@ -603,74 +700,30 @@ export const SubagentsPanel = memo(function SubagentsPanel({
                   onClick={() => setFilterTab(tab.id)}
                   data-testid={`subagents-filter-${tab.id}`}
                   className={cn(
-                    'inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors',
+                    'inline-flex items-center gap-1 rounded-md px-2 h-6 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
                     active
                       ? 'bg-accent-tint text-accent'
                       : 'text-ink-muted hover:text-ink hover:bg-desk',
                   )}
                 >
                   <span>{tab.label}</span>
-                  {badge !== null && badge > 0 && (
-                    <span
-                      className={cn(
-                        'font-mono tabular-nums text-[10px]',
-                        tab.id === 'waiting'
+                  <span
+                    className={cn(
+                      'font-mono tabular-nums text-[10px]',
+                      countVal === 0
+                        ? 'text-ink-faint/70'
+                        : tab.id === 'waiting'
                           ? 'text-signal-warn'
                           : tab.id === 'failed'
                             ? 'text-signal-error'
-                            : 'text-ink-faint',
-                      )}
-                    >
-                      {badge}
-                    </span>
-                  )}
+                            : 'text-ink-muted',
+                    )}
+                  >
+                    {countVal}
+                  </span>
                 </button>
               );
             })}
-          </div>
-
-          <div className="flex items-center gap-1.5 min-w-0 flex-1 justify-end">
-            <div className="relative w-32 sm:w-40 max-w-full">
-              <Search className="size-3 text-ink-faint absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter (/)"
-                aria-label="Filter subagents"
-                data-testid="subagents-search-input"
-                className="w-full h-6 pl-6 pr-5 rounded-md border border-hairline bg-desk text-[11px] text-ink placeholder:text-ink-faint focus:outline-none focus:border-accent"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  aria-label="Clear filter"
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 text-ink-faint hover:text-ink"
-                >
-                  <X className="size-3" aria-hidden="true" />
-                </button>
-              )}
-            </div>
-
-            {counts.active > 0 && onStopWave && (
-              <button
-                type="button"
-                disabled={stoppingWaveKey !== null}
-                onClick={() => void handleStopWave(undefined)}
-                title="Stop all running subagents"
-                data-testid="subagents-stop-all"
-                className="shrink-0 inline-flex items-center gap-1 h-6 px-2 rounded-md border border-error-border bg-error-tint/70 text-signal-error text-[10.5px] font-medium hover:bg-error-tint disabled:opacity-40 transition-colors"
-              >
-                {stoppingWaveKey === '__all__' ? (
-                  <Loader2 className="size-2.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Square className="size-2.5 fill-current" aria-hidden="true" />
-                )}
-                <span>Stop all</span>
-              </button>
-            )}
           </div>
         </div>
       )}
@@ -680,23 +733,25 @@ export const SubagentsPanel = memo(function SubagentsPanel({
           <Bot className="size-7 text-ink-faint" aria-hidden="true" />
           <div className="text-[13px] font-medium text-ink">No subagents yet</div>
           <p className="text-[12px] text-ink-muted max-w-xs leading-relaxed">
-            Delegated scouts, critics, and synthesis agents will appear here as soon as a research run spawns them.
+            Delegated scouts, critics, and synthesis agents will appear here when a research run
+            spawns them.
           </p>
         </div>
       ) : rows.length === 0 ? (
         <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2">
           <Search className="size-5 text-ink-faint" aria-hidden="true" />
           <div className="text-[12.5px] font-medium text-ink">No matching subagents</div>
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="xs"
             onClick={() => {
               setFilterTab('all');
               setSearchQuery('');
             }}
-            className="btn-subtle px-2.5 py-1 rounded-lg text-[11px] font-medium"
           >
             Reset filter
-          </button>
+          </Button>
         </div>
       ) : (
         <LegendList<SubagentsVirtualRow>
@@ -704,7 +759,7 @@ export const SubagentsPanel = memo(function SubagentsPanel({
           renderItem={renderItem}
           keyExtractor={(item) => item.key}
           getItemType={(item) => item.kind}
-          estimatedItemSize={48}
+          estimatedItemSize={52}
           drawDistance={280}
           recycleItems={false}
           data-testid="subagents-virtual-list"
@@ -713,7 +768,6 @@ export const SubagentsPanel = memo(function SubagentsPanel({
         />
       )}
 
-      {/* Single-line calm footer */}
       <footer
         data-slot="subagents-footer"
         data-testid="subagents-footer"
@@ -724,13 +778,15 @@ export const SubagentsPanel = memo(function SubagentsPanel({
           {totalCostLabel ? ` · ${totalCostLabel}` : ''}
         </span>
         {counts.waiting > 0 && (
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="micro"
             onClick={() => setFilterTab('waiting')}
             className="text-signal-warn hover:underline shrink-0"
           >
             Needs input ({counts.waiting})
-          </button>
+          </Button>
         )}
       </footer>
     </div>

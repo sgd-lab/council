@@ -15,7 +15,7 @@ import type { SpeechProviderId, SpeechProviderInfo } from '../../speech/speechWs
 import type { VoiceInputState } from '../../speech/voiceInputController';
 import { useVoiceInputSession, type VoiceLevelBus } from '../../speech/voiceInputSession';
 import { VoiceLevelLine } from './VoiceLevelLine';
-import { CustomSelect } from '../CustomSelect';
+import { OptionSelect } from '../ui';
 
 const WAVEFORM_BAR_COUNT = 24;
 
@@ -151,7 +151,7 @@ export function VoiceInputPill({
       <div className="flex flex-wrap items-center gap-2 min-w-0">
         <div className="inline-flex items-center gap-1.5 min-w-0 shrink-0">
           {isBusy ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" aria-hidden="true" />
+            <Loader2 className="w-3.5 h-3.5 council-spinner-step text-accent shrink-0" aria-hidden="true" />
           ) : isRecording ? (
             <span
               className="w-2 h-2 rounded-full bg-signal-error animate-pulse shrink-0"
@@ -176,7 +176,7 @@ export function VoiceInputPill({
           <label className="sr-only" htmlFor={compact ? undefined : 'council-speech-provider-select'}>
             Speech transcription provider
           </label>
-          <CustomSelect<SpeechProviderId>
+          <OptionSelect<SpeechProviderId>
             id={compact ? undefined : 'council-speech-provider-select'}
             testId="voice-provider-select"
             ariaLabel="Speech transcription provider"
@@ -339,7 +339,7 @@ export function VoiceDictationControl({
           {voice.state.phase === 'preparing' ||
           voice.state.phase === 'transcribing' ||
           voice.state.phase === 'post-processing' ? (
-            <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+            <Loader2 className="w-3 h-3 council-spinner-step" aria-hidden="true" />
           ) : (
             <Mic className="w-3 h-3" aria-hidden="true" />
           )}

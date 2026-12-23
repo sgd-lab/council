@@ -1,4 +1,11 @@
-export type CouncilTheme = 'light' | 'sepia' | 'dark';
+import {
+  BUILT_IN_THEMES,
+  applyPaletteTheme,
+  loadActiveThemeId,
+  type CouncilTheme,
+} from '../theme/themePalette';
+
+export type { CouncilTheme };
 
 export interface ThemeMeta {
   id: CouncilTheme;
@@ -9,56 +16,27 @@ export interface ThemeMeta {
   swatchAccent: string;
 }
 
-export const COUNCIL_THEMES: ThemeMeta[] = [
-  {
-    id: 'light',
-    label: 'Light',
-    folioName: 'Alabaster Paper',
-    swatchBg: '#FCFBF8',
-    swatchInk: '#12171D',
-    swatchAccent: '#164E63',
-  },
-  {
-    id: 'sepia',
-    label: 'Sepia',
-    folioName: 'Archival Folio',
-    swatchBg: '#F8F4EA',
-    swatchInk: '#1E1915',
-    swatchAccent: '#9A3412',
-  },
-  {
-    id: 'dark',
-    label: 'Dark',
-    folioName: 'Obsidian Telemetry',
-    swatchBg: '#131720',
-    swatchInk: '#EDEAE2',
-    swatchAccent: '#38BDF8',
-  },
-];
+export const COUNCIL_THEMES: ThemeMeta[] = BUILT_IN_THEMES.map((theme) => ({
+  id: theme.id as CouncilTheme,
+  label: theme.label,
+  folioName: theme.folioName ?? theme.label,
+  swatchBg: theme.colors.paper,
+  swatchInk: theme.colors.ink,
+  swatchAccent: theme.colors.accent,
+}));
 
-const STORAGE_KEY = 'council-theme';
 const THEME_ORDER: CouncilTheme[] = ['light', 'sepia', 'dark'];
 
 export function loadSavedTheme(): CouncilTheme {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved === 'light' || saved === 'sepia' || saved === 'dark') {
-      return saved;
-    }
-  } catch {
+  const activeId = loadActiveThemeId();
+  if (activeId === 'light' || activeId === 'sepia' || activeId === 'dark') {
+    return activeId;
   }
   return 'light';
 }
 
 export function applyCouncilTheme(theme: CouncilTheme): void {
-  if (typeof document !== 'undefined') {
-    document.documentElement.setAttribute('data-theme', theme);
-    document.documentElement.classList.toggle('dark', theme === 'dark');
-  }
-  try {
-    localStorage.setItem(STORAGE_KEY, theme);
-  } catch {
-  }
+  applyPaletteTheme(theme);
 }
 
 export function nextCouncilTheme(current: CouncilTheme): CouncilTheme {

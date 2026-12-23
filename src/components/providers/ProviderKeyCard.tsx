@@ -141,7 +141,7 @@ export const ProviderKeyCard = memo(function ProviderKeyCard({
             aria-expanded={isExpanded}
             data-testid={`configure-key-${entry.id}`}
             className={`px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors ${
-              isExpanded ? 'btn-ink' : 'btn-subtle'
+              isExpanded ? 'border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent' : 't3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent'
             }`}
           >
             {isExpanded ? 'Close' : entry.configured ? 'Manage Key' : 'Add Key'}
@@ -239,11 +239,11 @@ export const ProviderKeyCard = memo(function ProviderKeyCard({
                         !baseUrlDraft.trim())
                     }
                     onClick={() => onTestKey(entry.id, entry)}
-                    className="btn-subtle inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[12px] font-medium disabled:opacity-45"
+                    className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[12px] font-medium disabled:opacity-45"
                   >
                     {isTesting ? (
                       <Loader2
-                        className="w-3.5 h-3.5 animate-spin text-accent"
+                        className="w-3.5 h-3.5 council-spinner-step text-accent"
                         aria-hidden="true"
                       />
                     ) : (
@@ -260,10 +260,10 @@ export const ProviderKeyCard = memo(function ProviderKeyCard({
                       (!draft.trim() && !(entry.supportsCustomBaseUrl && baseUrlDraft.trim()))
                     }
                     onClick={() => onSaveKey(entry.id, entry)}
-                    className="btn-ink inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[12px] font-medium disabled:opacity-45"
+                    className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[12px] font-medium disabled:opacity-45"
                   >
                     {isBusy ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                      <Loader2 className="w-3.5 h-3.5 council-spinner-step" aria-hidden="true" />
                     ) : (
                       <Check className="w-3.5 h-3.5" aria-hidden="true" />
                     )}

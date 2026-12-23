@@ -167,7 +167,7 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
           <button
             type="button"
             onClick={() => handleExpandLevel(6)}
-            className="btn-subtle inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
+            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
           >
             <ChevronsUpDown className="w-3 h-3" aria-hidden="true" />
             Expand
@@ -175,7 +175,7 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
           <button
             type="button"
             onClick={() => handleExpandLevel(1)}
-            className="btn-subtle inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
+            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
           >
             <ChevronsDownUp className="w-3 h-3" aria-hidden="true" />
             Collapse
@@ -183,7 +183,7 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
           <button
             type="button"
             onClick={handleFit}
-            className="btn-subtle inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
+            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
           >
             <Maximize2 className="w-3 h-3" aria-hidden="true" />
             Fit
@@ -191,7 +191,7 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
           <button
             type="button"
             onClick={handleExportSvg}
-            className="btn-subtle inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
+            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
           >
             <FileCode2 className="w-3 h-3" aria-hidden="true" />
             SVG

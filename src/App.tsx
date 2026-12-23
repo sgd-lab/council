@@ -1084,6 +1084,10 @@ export default function App() {
   return (
     <AppSidebarLayout
       collapsed={readingMode || railCollapsed}
+      onExpandSidebar={() => {
+        setReadingMode(false);
+        setRailCollapsed(false);
+      }}
       subagentTree={combinedSubagentTree}
       subagentPanelOpen={subagentTreeOpen}
       onToggleSubagentPanel={setSubagentTreeOpen}
@@ -1155,6 +1159,7 @@ export default function App() {
             }}
             onCloseTab={handleCloseTab}
             onNewTab={handleOpenHomeTab}
+            onRenameSession={actions.handleRenameSession}
             onTogglePinTab={handleTogglePinTab}
             onCloseOtherTabs={handleCloseOtherTabs}
             onCloseTabsToRight={handleCloseTabsToRight}
@@ -1174,6 +1179,10 @@ export default function App() {
                 return next;
               });
             }}
+            isMaximized={layoutSize === 'full'}
+            onToggleMaximize={() =>
+              handleLayoutSizeChange(layoutSize === 'full' ? 'split' : 'full')
+            }
             studioPanelMode={studioPanelMode}
             onChangeStudioPanelMode={handleChangeStudioPanelMode}
             sseStatus={sseStatus}
@@ -1269,6 +1278,7 @@ export default function App() {
             <SettingsWorkspaceView
               section={activeTab.settingsSection ?? 'preferences'}
               onChangeSection={handleOpenSettingsSection}
+              onBackToApp={() => handleCloseTab(activeTab.id)}
               theme={theme}
               onChangeTheme={setTheme}
               readingMode={readingMode}

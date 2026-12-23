@@ -32,7 +32,7 @@ import {
   type ManuscriptActionMode,
 } from '../council/manuscriptPatch';
 import { useSafeTimeout } from '../hooks/useSafeTimeout';
-import type { SelectOption } from './CustomSelect';
+import type { SelectOption } from './ui';
 import {
   DRAFT_QUOTA_EVENT,
   loadComposerDraft,
@@ -49,9 +49,11 @@ import { ContextMeter, ModelSwitchWarningStrip } from './chat/ContextMeter';
 import {
   BudgetBurnDownBanner,
   CompactingBanner,
+  ComposerBanner,
   InterruptedRunBanner,
   LongChatNoticeBanner,
   StreamHealthBanner,
+  type ComposerBannerItem,
 } from './chat/LongChatStatusBanners';
 import { PinnedMemoryDrawer, QuickPinModal } from './chat/PinnedMemoryDrawer';
 import {
@@ -341,9 +343,16 @@ export const ChatPane = memo(function ChatPane({
     return () => clearSafeTimeout(draftSaveTimerRef.current);
   }, [draftStorageKey, draft, setSafeTimeout, clearSafeTimeout]);
 
-  // Load long-chat metadata (compactions, pinned memory, interrupted checkpoints, page availability)
+  // Load long-chat metadata (compactions, pinned memory, interrupted checkpoints) with in-flight deduplication
+  const metadataInFlightRef = useRef<string | null>(null);
+  const metadataTimerRef = useRef<number | null>(null);
+  const lastMetadataKeyRef = useRef<string>('');
+
   const refreshLongChatMetadata = useCallback(async (cid: string, modelId: string) => {
     if (!cid) return;
+    const reqKey = `${cid}:${modelId}`;
+    if (metadataInFlightRef.current === reqKey) return;
+    metadataInFlightRef.current = reqKey;
     setContextBudgetLoading(true);
     setPinnedLoading(true);
     try {
@@ -364,6 +373,9 @@ export const ChatPane = memo(function ChatPane({
         setInterruptedCheckpoints(ckptRes.value.checkpoints ?? []);
       }
     } finally {
+      if (metadataInFlightRef.current === reqKey) {
+        metadataInFlightRef.current = null;
+      }
       if (draftStorageKeyRef.current === cid) {
         setContextBudgetLoading(false);
         setPinnedLoading(false);
@@ -372,7 +384,12 @@ export const ChatPane = memo(function ChatPane({
   }, []);
 
   useEffect(() => {
+    if (metadataTimerRef.current !== null) {
+      window.clearTimeout(metadataTimerRef.current);
+      metadataTimerRef.current = null;
+    }
     if (!sessionId) {
+      lastMetadataKeyRef.current = '';
       setContextBudget(null);
       setCompactions([]);
       setPinnedItems([]);
@@ -382,7 +399,24 @@ export const ChatPane = memo(function ChatPane({
       setNextBeforeSeq(null);
       return;
     }
-    void refreshLongChatMetadata(sessionId, selectedModel);
+    const baseKey = `${sessionId}:${selectedModel}`;
+    const isInitialOrSwitched = lastMetadataKeyRef.current !== baseKey;
+    lastMetadataKeyRef.current = baseKey;
+    if (isInitialOrSwitched) {
+      void refreshLongChatMetadata(sessionId, selectedModel);
+      return;
+    }
+    // Coalesce frequent message updates during streaming to at most once every 1.5s.
+    metadataTimerRef.current = window.setTimeout(() => {
+      metadataTimerRef.current = null;
+      void refreshLongChatMetadata(sessionId, selectedModel);
+    }, 1500);
+    return () => {
+      if (metadataTimerRef.current !== null) {
+        window.clearTimeout(metadataTimerRef.current);
+        metadataTimerRef.current = null;
+      }
+    };
   }, [sessionId, selectedModel, messages.length, refreshLongChatMetadata]);
 
   // Check whether earlier paginated messages exist in SQLite (C-29)
@@ -421,7 +455,9 @@ export const ChatPane = memo(function ChatPane({
   useEffect(() => {
     if (!quotedExcerpt?.id) return;
     window.requestAnimationFrame(() => {
-      textareaRef.current?.focus();
+      document
+        .querySelector<HTMLElement>('[data-chat-composer-form] [contenteditable="true"]')
+        ?.focus();
     });
   }, [quotedExcerpt?.id]);
 
@@ -683,12 +719,9 @@ export const ChatPane = memo(function ChatPane({
       return base ? `${quotePrefix}${base}` : quotePrefix;
     });
     window.requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (el) {
-        el.focus();
-        const end = el.value.length;
-        el.setSelectionRange(end, end);
-      }
+      document
+        .querySelector<HTMLElement>('[data-chat-composer-form] [contenteditable="true"]')
+        ?.focus();
     });
   }, []);
 
@@ -1022,23 +1055,7 @@ export const ChatPane = memo(function ChatPane({
         onDeleteSession={onDeleteSession}
         onDeleteCurrentSession={onDeleteCurrentSession}
         onStartNewChat={onStartNewChat}
-        onOpenScopePicker={() => {
-          if (onScopedDocIdsChange) {
-            setPlusMenuView('scope');
-            setPlusMenuOpen(true);
-          } else {
-            onOpenVault?.();
-          }
-        }}
-        onOpenImportModal={onOpenImportModal}
-        onOpenVault={onOpenVault}
-        onToggleSearchSettings={() => setShowSearchSettings((v) => !v)}
         onOpenShortcuts={onOpenShortcuts}
-        onClearDraft={() => {
-          setDraft('');
-          clearSafeTimeout(draftSaveTimerRef.current);
-          saveComposerDraft(draftStorageKey, '');
-        }}
         onRunCitationAudit={onRunCitationAudit}
         onExportReport={onExportReport}
         onOpenReport={onOpenReport}
@@ -1046,94 +1063,6 @@ export const ChatPane = memo(function ChatPane({
         workGroupFilterMode={workGroupFilterMode}
         onChangeWorkGroupFilterMode={setWorkGroupFilterMode}
       />
-
-      <AnimatePresence initial={false}>
-        {streamHealth && (streamHealth.status === 'reconnecting' || streamHealth.status === 'degraded') && onResyncStream && (
-          <StreamHealthBanner health={streamHealth} onResyncNow={onResyncStream} />
-        )}
-        {quotaBannerMsg && (
-          <LongChatNoticeBanner
-            tone="warn"
-            icon="storage"
-            message={quotaBannerMsg}
-            onDismiss={() => setQuotaBannerMsg(null)}
-          />
-        )}
-        {compacting && <CompactingBanner />}
-        {(() => {
-          const usage = session?.usageSummary;
-          if (!usage || !usage.budgetCapUsd || !usage.budgetWarningTriggered) return null;
-          const capKey = `${sessionId}:${usage.budgetCapUsd}:${usage.budgetExceeded ? 'ex' : 'warn'}`;
-          if (!usage.budgetExceeded && dismissedBudgetCapKey === capKey) return null;
-          const pct = usage.budgetUtilizationPct ?? (usage.budgetUsedFraction !== null ? usage.budgetUsedFraction * 100 : 0);
-          const rem = usage.budgetRemainingUsd ?? Math.max(0, usage.budgetCapUsd - usage.totalCostUsd);
-          return (
-            <BudgetBurnDownBanner
-              totalCostUsd={usage.totalCostUsd}
-              budgetCapUsd={usage.budgetCapUsd}
-              budgetRemainingUsd={rem}
-              utilizationPct={pct}
-              exceeded={usage.budgetExceeded}
-              isOrchestrating={isOrchestrating}
-              alreadyFast={routingPreset === 'fast'}
-              busyAction={budgetBusyAction}
-              onDowngradeFast={() => void handleBudgetAction('downgrade_fast')}
-              onRaiseCap={(nextCap) => void handleBudgetAction('raise_cap', nextCap)}
-              onStopRun={() => void handleBudgetAction('stop')}
-              onDismiss={() => setDismissedBudgetCapKey(capKey)}
-            />
-          );
-        })()}
-        {visibleInterrupted && onResumeRun && (
-          <InterruptedRunBanner
-            checkpoint={visibleInterrupted}
-            resuming={resumingRunId === visibleInterrupted.runId}
-            onResume={(runId) => void handleResumeCheckpoint(runId)}
-            onDismiss={(runId) =>
-              setDismissedRunIds((prev) => {
-                const next = new Set(prev);
-                next.add(runId);
-                return next;
-              })
-            }
-          />
-        )}
-        {pendingModelSwitch && (
-          <ModelSwitchWarningStrip
-            warning={pendingModelSwitch.warning}
-            targetModelLabel={pendingModelSwitch.label}
-            compacting={compacting}
-            onCompactAndSwitch={() => void handleCompactAndSwitch()}
-            onSwitchAnyway={() => {
-              const target = pendingModelSwitch.modelId;
-              setPendingModelSwitch(null);
-              onChangeModel(target);
-            }}
-            onDismiss={() => setPendingModelSwitch(null)}
-          />
-        )}
-      </AnimatePresence>
-
-      {childApprovals.length > 0 && (
-        <ChildThreadApprovals
-          approvals={childApprovals}
-          onJumpToSubagent={(subagentId) => {
-            if (onOpenSubAgentInSidePane) {
-              onOpenSubAgentInSidePane(subagentId);
-            } else {
-              onOpenSubAgentChat?.(subagentId);
-            }
-          }}
-          onRespondToApproval={
-            onRespondToChildApproval
-              ? (item, decision, response) => {
-                  if (!item.requestId) return;
-                  return onRespondToChildApproval(item.threadId, item.requestId, decision, response);
-                }
-              : undefined
-          }
-        />
-      )}
 
       <ChatMessageList
         session={session}
@@ -1177,7 +1106,6 @@ export const ChatPane = memo(function ChatPane({
         setDraft={setDraft}
         formError={formError}
         setFormError={setFormError}
-        textareaRef={textareaRef}
         messages={messages}
         submitting={submitting}
         isOrchestrating={isOrchestrating}
@@ -1233,6 +1161,171 @@ export const ChatPane = memo(function ChatPane({
         onChangeRoutingPreset={handleChangeRoutingPreset}
         costEstimate={costEstimate}
         costEstimateLoading={costEstimateLoading}
+        bannerSlot={(() => {
+          const items: ComposerBannerItem[] = [];
+          const usage = session?.usageSummary;
+          if (usage && usage.budgetCapUsd && usage.budgetWarningTriggered) {
+            const capKey = `${sessionId}:${usage.budgetCapUsd}:${usage.budgetExceeded ? 'ex' : 'warn'}`;
+            if (usage.budgetExceeded || dismissedBudgetCapKey !== capKey) {
+              const pct =
+                usage.budgetUtilizationPct ??
+                (usage.budgetUsedFraction !== null ? usage.budgetUsedFraction * 100 : 0);
+              const rem =
+                usage.budgetRemainingUsd ?? Math.max(0, usage.budgetCapUsd - usage.totalCostUsd);
+              items.push({
+                id: 'budget',
+                priority: usage.budgetExceeded ? 1 : 4,
+                tone: usage.budgetExceeded ? 'error' : 'warn',
+                label: usage.budgetExceeded ? 'Budget cap reached' : 'Budget warning',
+                content: (
+                  <BudgetBurnDownBanner
+                    inline
+                    totalCostUsd={usage.totalCostUsd}
+                    budgetCapUsd={usage.budgetCapUsd}
+                    budgetRemainingUsd={rem}
+                    utilizationPct={pct}
+                    exceeded={usage.budgetExceeded}
+                    isOrchestrating={isOrchestrating}
+                    alreadyFast={routingPreset === 'fast'}
+                    busyAction={budgetBusyAction}
+                    onDowngradeFast={() => void handleBudgetAction('downgrade_fast')}
+                    onRaiseCap={(nextCap) => void handleBudgetAction('raise_cap', nextCap)}
+                    onStopRun={() => void handleBudgetAction('stop')}
+                    onDismiss={() => setDismissedBudgetCapKey(capKey)}
+                  />
+                ),
+              });
+            }
+          }
+
+          if (childApprovals.length > 0) {
+            items.push({
+              id: 'child-approvals',
+              priority: 2,
+              tone: 'warn',
+              label: `${childApprovals.length} subagent approval${childApprovals.length === 1 ? '' : 's'}`,
+              content: (
+                <ChildThreadApprovals
+                  approvals={childApprovals}
+                  onJumpToSubagent={(subagentId) => {
+                    if (onOpenSubAgentInSidePane) {
+                      onOpenSubAgentInSidePane(subagentId);
+                    } else {
+                      onOpenSubAgentChat?.(subagentId);
+                    }
+                  }}
+                  onRespondToApproval={
+                    onRespondToChildApproval
+                      ? (item, decision, response) => {
+                          if (!item.requestId) return;
+                          return onRespondToChildApproval(
+                            item.threadId,
+                            item.requestId,
+                            decision,
+                            response,
+                          );
+                        }
+                      : undefined
+                  }
+                />
+              ),
+            });
+          }
+
+          if (
+            streamHealth &&
+            (streamHealth.status === 'reconnecting' || streamHealth.status === 'degraded') &&
+            onResyncStream
+          ) {
+            items.push({
+              id: 'stream-health',
+              priority: 3,
+              tone: streamHealth.status === 'degraded' ? 'error' : 'warn',
+              label: 'Connection status',
+              content: (
+                <StreamHealthBanner inline health={streamHealth} onResyncNow={onResyncStream} />
+              ),
+            });
+          }
+
+          if (visibleInterrupted && onResumeRun) {
+            items.push({
+              id: 'interrupted-run',
+              priority: 5,
+              tone: 'warn',
+              label: 'Interrupted run',
+              content: (
+                <InterruptedRunBanner
+                  inline
+                  checkpoint={visibleInterrupted}
+                  resuming={resumingRunId === visibleInterrupted.runId}
+                  onResume={(runId) => void handleResumeCheckpoint(runId)}
+                  onDismiss={(runId) =>
+                    setDismissedRunIds((prev) => {
+                      const next = new Set(prev);
+                      next.add(runId);
+                      return next;
+                    })
+                  }
+                />
+              ),
+            });
+          }
+
+          if (pendingModelSwitch) {
+            items.push({
+              id: 'model-switch',
+              priority: 6,
+              tone: 'warn',
+              label: 'Model context warning',
+              content: (
+                <ModelSwitchWarningStrip
+                  inline
+                  warning={pendingModelSwitch.warning}
+                  targetModelLabel={pendingModelSwitch.label}
+                  compacting={compacting}
+                  onCompactAndSwitch={() => void handleCompactAndSwitch()}
+                  onSwitchAnyway={() => {
+                    const target = pendingModelSwitch.modelId;
+                    setPendingModelSwitch(null);
+                    onChangeModel(target);
+                  }}
+                  onDismiss={() => setPendingModelSwitch(null)}
+                />
+              ),
+            });
+          }
+
+          if (compacting) {
+            items.push({
+              id: 'compacting',
+              priority: 7,
+              tone: 'accent',
+              label: 'Compacting conversation',
+              content: <CompactingBanner inline />,
+            });
+          }
+
+          if (quotaBannerMsg) {
+            items.push({
+              id: 'quota',
+              priority: 8,
+              tone: 'warn',
+              label: 'Storage notice',
+              content: (
+                <LongChatNoticeBanner
+                  inline
+                  tone="warn"
+                  icon="storage"
+                  message={quotaBannerMsg}
+                  onDismiss={() => setQuotaBannerMsg(null)}
+                />
+              ),
+            });
+          }
+
+          return items.length > 0 ? <ComposerBanner items={items} /> : null;
+        })()}
         contextMeter={
           sessionId ? (
             <ContextMeter
@@ -1242,6 +1335,9 @@ export const ChatPane = memo(function ChatPane({
               loading={contextBudgetLoading}
               compacting={compacting}
               isRunActive={isOrchestrating}
+              estimatedCostUsd={costEstimate?.highUsd ?? null}
+              sessionCostUsd={session?.usageSummary?.totalCostUsd ?? null}
+              budgetCapUsd={session?.usageSummary?.budgetCapUsd ?? null}
               onCompactNow={onCompactNow ? () => handleCompactNow() : undefined}
               onChangeThreshold={handleChangeThreshold}
             />

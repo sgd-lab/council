@@ -275,7 +275,7 @@ export const CompactedMarker = memo(function CompactedMarker({
                   <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
                     {loadingOriginals ? (
                       <div className="flex items-center justify-center gap-2 py-12 font-mono text-[12px] text-ink-muted">
-                        <Loader2 className="w-4 h-4 animate-spin text-accent" aria-hidden="true" />
+                        <Loader2 className="w-4 h-4 council-spinner-step text-accent" aria-hidden="true" />
                         <span>Loading original turns…</span>
                       </div>
                     ) : loadError ? (

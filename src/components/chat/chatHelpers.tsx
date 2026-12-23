@@ -10,7 +10,7 @@ import {
   type ReasoningSupport,
 } from '../../council/reasoningSupport';
 import { councilClient, type LibraryDocument } from '../../council/client';
-import type { SelectOption } from '../CustomSelect';
+import type { SelectOption } from '../ui';
 import type { ChatPaneSkillInput } from './types';
 
 export const LARGE_PASTE_THRESHOLD = 2500;

@@ -1,6 +1,6 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
-  BookOpen, Check, Cpu, DollarSign, Keyboard, Link2, Loader2, Moon, Pencil,
+  ArrowLeft, BookOpen, Check, DollarSign, Keyboard, Link2, Moon, Pencil,
   Play, Plug, Plus, Search, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Trash2, X, type LucideIcon,
 } from 'lucide-react';
 import type {
@@ -11,14 +11,16 @@ import type { CouncilUsage, ProvidersSnapshotResponse } from '../council/client'
 import { filterResearchSkills, type ResearchSkill, type ResearchSkillCategory } from '../council/researchSkills';
 import { COUNCIL_THEMES, type CouncilTheme } from '../design/theme';
 import { SETTINGS_SHORTCUTS, formatShortcutKeys } from '../design/keyboard';
+import { formatUsd } from '../lib/utils';
 import type { SettingsSectionId } from './WorkspaceTabBar';
+import { Button, Input, Kbd, Spinner, Switch } from './ui';
 
 const ProvidersView = lazy(() => import('./ProvidersView').then((m) => ({ default: m.ProvidersView })));
-const ProviderHealthPanel = lazy(() =>
-  import('./providers/ProviderHealthPanel').then((m) => ({ default: m.ProviderHealthPanel })),
-);
 const CostRoutingPanel = lazy(() =>
   import('./providers/CostRoutingPanel').then((m) => ({ default: m.CostRoutingPanel })),
+);
+const SearchMeshPanel = lazy(() =>
+  import('./providers/SearchMeshPanel').then((m) => ({ default: m.SearchMeshPanel })),
 );
 const DiagnosticsPanel = lazy(() =>
   import('./settings/DiagnosticsPanel').then((m) => ({ default: m.DiagnosticsPanel })),
@@ -36,6 +38,7 @@ const PluginsAndMcpPanel = lazy(() =>
 export interface SettingsWorkspaceViewProps {
   section: SettingsSectionId;
   onChangeSection: (section: SettingsSectionId) => void;
+  onBackToApp?: () => void;
   theme: CouncilTheme;
   onChangeTheme: (theme: CouncilTheme) => void;
   readingMode: boolean;
@@ -77,23 +80,42 @@ interface EditingSkillState {
   id?: string; title: string; slug: string; description: string; promptTemplate: string; badge: string;
 }
 
-const CARD_CLS = 'rounded-2xl border border-hairline bg-paper shadow-[var(--shadow-paper)]';
-const INPUT_CLS = 'w-full h-9 px-3 rounded-lg bg-desk border border-hairline text-[13px] text-ink focus:outline-none focus:border-accent';
-const LABEL_CLS = 'text-[11px] font-mono uppercase tracking-[0.06em] text-ink-muted';
+const SECTION_BOX_CLS = 'rounded-xl border border-border bg-surface-raised/50';
+const LABEL_CLS = 'text-[11px] font-mono uppercase tracking-[0.06em] text-muted-foreground';
 
-const THEME_ICONS: Record<CouncilTheme, { Icon: LucideIcon; cls: string }> = {
-  light: { Icon: Sun, cls: 'text-[#12171D]' },
-  sepia: { Icon: BookOpen, cls: 'text-[#1E1915]' },
-  dark: { Icon: Moon, cls: 'text-[#EDEAE2]' },
+const THEME_ICONS: Record<CouncilTheme, LucideIcon> = {
+  light: Sun,
+  sepia: BookOpen,
+  dark: Moon,
 };
+
+const SETTINGS_SECTIONS: Array<{ id: SettingsSectionId; label: string }> = [
+  { id: 'preferences', label: 'Preferences' },
+  { id: 'providers', label: 'Providers & Models' },
+  { id: 'connectors', label: 'Connectors' },
+  { id: 'usage', label: 'Usage & Budget' },
+  { id: 'skills', label: 'Skills' },
+  { id: 'privacy', label: 'Privacy' },
+  { id: 'backups', label: 'Backups' },
+  { id: 'diagnostics', label: 'Diagnostics' },
+];
 
 const formatNumber = (n?: number | null): string =>
   !Number.isFinite(n ?? NaN) || !n ? '0' : Math.round(n).toLocaleString();
 
 const SectionHeading = ({ title, subtitle }: { title: string; subtitle: ReactNode }) => (
   <div>
-    <h1 className="font-editorial text-[24px] font-medium text-ink tracking-[-0.02em]">{title}</h1>
-    <p className="text-[13px] text-ink-muted mt-1">{subtitle}</p>
+    <h1 className="font-editorial text-[22px] font-medium text-foreground tracking-[-0.02em] leading-tight">
+      {title}
+    </h1>
+    <p className="text-[13px] text-muted-foreground mt-1">{subtitle}</p>
+  </div>
+);
+
+const PanelFallback = ({ label }: { label: string }) => (
+  <div className="py-10 flex items-center justify-center gap-2 text-[12.5px] text-muted-foreground" aria-busy="true">
+    <Spinner size="xs" />
+    <span>Loading {label}…</span>
   </div>
 );
 
@@ -106,34 +128,39 @@ const SkillCard = memo(function SkillCard({
   onDelete: (id: string) => void;
 }) {
   return (
-    <div className={`${CARD_CLS} p-5 flex flex-col justify-between gap-4`}>
-      <div className="space-y-2">
+    <div className={`${SECTION_BOX_CLS} p-4 flex flex-col justify-between gap-3.5`}>
+      <div className="space-y-1.5">
         <div className="flex items-start justify-between gap-2">
-          <div>
-            <div className="text-[14px] font-semibold text-ink">{skill.title}</div>
+          <div className="min-w-0">
+            <div className="text-[13.5px] font-semibold text-foreground truncate">{skill.title}</div>
             <div className="font-mono text-[11px] text-accent">/{skill.slug}</div>
           </div>
-          <span className="px-2 py-0.5 rounded-full bg-desk border border-hairline text-[10.5px] font-mono text-ink-muted">
+          <span className="px-2 py-0.5 rounded-md bg-surface border border-border text-[10.5px] font-mono text-muted-foreground shrink-0">
             {skill.badge || (skill.builtIn ? 'Built-in' : 'Custom')}
           </span>
         </div>
-        <p className="text-[12.5px] text-ink-secondary leading-relaxed">{skill.description}</p>
+        <p className="text-[12.5px] text-muted-foreground leading-relaxed">{skill.description}</p>
       </div>
-      <div className="flex items-center justify-between gap-2 pt-2 border-t border-hairline/70">
-        <button type="button" onClick={() => onUse(skill)}
-          className="btn-ink h-7.5 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px] font-medium">
-          <Play className="w-3 h-3" aria-hidden="true" /><span>Use in chat</span>
-        </button>
+      <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-border/70">
+        <Button size="xs" onClick={() => onUse(skill)}>
+          <Play className="w-3 h-3" aria-hidden="true" />
+          <span>Use in chat</span>
+        </Button>
         <div className="flex items-center gap-1">
-          <button type="button" onClick={() => onEdit(skill)}
-            className="btn-subtle h-7.5 px-2.5 rounded-lg inline-flex items-center gap-1 text-[11.5px]">
-            <Pencil className="w-3 h-3" aria-hidden="true" /><span>{skill.builtIn ? 'Customize' : 'Edit'}</span>
-          </button>
+          <Button variant="outline" size="xs" onClick={() => onEdit(skill)}>
+            <Pencil className="w-3 h-3" aria-hidden="true" />
+            <span>{skill.builtIn ? 'Customize' : 'Edit'}</span>
+          </Button>
           {!skill.builtIn && (
-            <button type="button" onClick={() => onDelete(skill.id)} aria-label={`Delete ${skill.title}`}
-              className="h-7.5 w-7.5 rounded-lg inline-flex items-center justify-center text-ink-muted hover:text-signal-error hover:bg-error-tint transition-colors">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => onDelete(skill.id)}
+              aria-label={`Delete ${skill.title}`}
+              className="text-muted-foreground hover:text-signal-error hover:bg-error-tint"
+            >
               <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
+            </Button>
           )}
         </div>
       </div>
@@ -142,7 +169,7 @@ const SkillCard = memo(function SkillCard({
 });
 
 export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
-  section, onChangeSection, theme, onChangeTheme, readingMode, onChangeReadingMode,
+  section, onChangeSection, onBackToApp, theme, onChangeTheme, readingMode, onChangeReadingMode,
   blockTier4Default, onToggleBlockTier4Default, skills, onUseSkill, onSaveCustomSkill,
   onDeleteCustomSkill, usage, budgetUsd, currentCostUsd, onSetBudget, session, providers,
   llmProviders, apiKeys, models, catalogMeta, catalogRefreshing, onRefreshCatalog,
@@ -153,11 +180,16 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
   const [savingBudget, setSavingBudget] = useState(false);
   const [skillQuery, setSkillQuery] = useState('');
   const [editingSkill, setEditingSkill] = useState<EditingSkillState | null>(null);
+  const budgetInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => setBudgetDraft(budgetUsd != null ? String(budgetUsd) : ''), [budgetUsd]);
 
   const filteredSkills = useMemo(() => filterResearchSkills(skillQuery, skills), [skillQuery, skills]);
   const activeProviderCount = useMemo(() => providers.filter((p) => p.configured || p.builtIn).length, [providers]);
+  const configuredSearchCount = useMemo(
+    () => providers.reduce((count, p) => count + (p.configured ? 1 : 0), 0),
+    [providers],
+  );
   const byAgentEntries = useMemo(() => {
     const raw = (usage as CouncilUsage | null)?.byAgent;
     return raw && typeof raw === 'object' ? Object.entries(raw) : [];
@@ -200,12 +232,12 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
     {
       id: 'pref-toggle-tier4', Icon: ShieldCheck, title: 'Block Tier-4 Non-Scholarly Sources by Default',
       desc: 'Restrict research agents from citing unverified blogs, forums, or Tier-4 web pages during evidence synthesis.',
-      checked: blockTier4Default, onToggle: () => void onToggleBlockTier4Default(!blockTier4Default),
+      checked: blockTier4Default, onToggle: (next: boolean) => void onToggleBlockTier4Default(next),
     },
     {
       id: 'pref-toggle-reading', Icon: BookOpen, title: 'Distraction-Free Reading Mode',
       desc: 'Focus the Studio manuscript on full-width archival paper without chrome.',
-      checked: readingMode, onToggle: () => onChangeReadingMode(!readingMode),
+      checked: readingMode, onToggle: (next: boolean) => onChangeReadingMode(next),
     },
   ];
 
@@ -215,380 +247,591 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
   ];
 
   return (
-    <div data-testid="settings-workspace-view" className="flex-1 min-h-0 overflow-y-auto bg-desk">
-      <div className="max-w-5xl mx-auto px-5 sm:px-10 py-8 space-y-6">
-        {section === 'providers' ? (
-          <div className="space-y-4">
-            <SectionHeading title="Providers & Models"
-              subtitle="Configure API keys, local Ollama / LM Studio endpoints, model visibility, and search routing." />
-            {session ? (
-              <div className={`${CARD_CLS} overflow-hidden`}>
-                <Suspense fallback={<div className="p-10 text-center text-[13px] text-ink-muted">Loading Providers &amp; Models…</div>}>
-                  <ProvidersView
-                    session={session} providers={providers} llmProviders={llmProviders} apiKeys={apiKeys}
-                    models={models} catalogMeta={catalogMeta} catalogRefreshing={catalogRefreshing}
-                    onRefreshCatalog={onRefreshCatalog} onSnapshotUpdated={onSnapshotUpdated}
-                    onModelsUpdated={onModelsUpdated} onUpdateVisibleModels={onUpdateVisibleModels}
-                    onUpdatePolicy={onUpdatePolicy}
-                  />
-                </Suspense>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                <div className="rounded-2xl border border-hairline bg-paper p-6 text-center space-y-2">
-                  <Cpu className="w-6 h-6 text-ink-muted mx-auto" aria-hidden="true" />
-                  <div className="text-[14px] font-medium text-ink">No active research session</div>
-                  <p className="text-[13px] text-ink-muted">
-                    Open or start a research session to configure per-session provider routing policies. Live provider health and global fallback chains remain editable below.
-                  </p>
-                </div>
-                <Suspense fallback={<div className="p-6 text-center text-[13px] text-ink-muted">Loading Provider Health…</div>}>
-                  <ProviderHealthPanel
-                    models={models}
-                    onRefreshCatalog={() => onRefreshCatalog(false)}
-                  />
-                </Suspense>
-                <Suspense fallback={<div className="p-6 text-center text-[13px] text-ink-muted">Loading Cost &amp; Routing…</div>}>
-                  <CostRoutingPanel models={models} />
-                </Suspense>
-              </div>
-            )}
+    <div data-testid="settings-workspace-view" className="flex-1 min-h-0 flex flex-col bg-surface overflow-hidden">
+      <div className="shrink-0 border-b border-border bg-surface">
+        {onBackToApp && (
+          <div className="h-10 px-5 sm:px-8 border-b border-border/60 flex items-center justify-between gap-3">
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={onBackToApp}
+              data-testid="settings-back-to-app-btn"
+              className="text-muted-foreground hover:text-foreground -ml-1.5"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Back to Workspace</span>
+            </Button>
+            <span className="font-mono text-[11px] uppercase tracking-[0.06em] text-muted-foreground">
+              Workspace Settings
+            </span>
           </div>
-        ) : section === 'preferences' ? (
-          <div className="space-y-6">
-            <SectionHeading title="Preferences" subtitle="Personalize your paper folio theme, scholarly guardrails, and keyboard workflow." />
+        )}
+        <nav
+          aria-label="Settings sections"
+          className="px-5 sm:px-8 py-1.5 flex items-center gap-1 overflow-x-auto no-scrollbar"
+        >
+          {SETTINGS_SECTIONS.map((item) => {
+            const active = section === item.id;
+            return (
+              <Button
+                key={item.id}
+                variant={active ? 'secondary' : 'ghost'}
+                size="xs"
+                aria-current={active ? 'page' : undefined}
+                data-testid={`settings-nav-${item.id}`}
+                onClick={() => onChangeSection(item.id)}
+                className={
+                  active
+                    ? 'shrink-0 bg-accent-tint/60 text-foreground border border-accent/25'
+                    : 'shrink-0 text-muted-foreground hover:text-foreground'
+                }
+              >
+                {item.label}
+              </Button>
+            );
+          })}
+        </nav>
+      </div>
 
-            <section className={`${CARD_CLS} p-6 space-y-4`}>
-              <div className="flex items-center gap-2">
-                <SlidersHorizontal className="w-4 h-4 text-accent" aria-hidden="true" />
-                <h2 className="text-[14px] font-semibold text-ink">Paper Theme</h2>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {COUNCIL_THEMES.map((t) => {
-                  const active = theme === t.id;
-                  const { Icon, cls } = THEME_ICONS[t.id];
-                  return (
-                    <button key={t.id} type="button" onClick={() => onChangeTheme(t.id)}
-                      className={`p-3.5 rounded-xl border text-left transition-colors flex items-center justify-between gap-3 ${
-                        active ? 'border-accent bg-accent-tint/40 text-ink' : 'border-hairline bg-desk/50 text-ink-secondary hover:border-hairline-strong'
-                      }`}>
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="w-6 h-6 rounded-full border border-hairline shrink-0 inline-flex items-center justify-center" style={{ backgroundColor: t.swatchBg }}>
-                          <Icon className={`w-3 h-3 ${cls}`} aria-hidden="true" />
-                        </span>
-                        <div className="min-w-0">
-                          <div className="text-[13px] font-medium truncate">{t.label}</div>
-                          <div className="text-[11px] text-ink-muted truncate">{t.folioName}</div>
-                        </div>
-                      </div>
-                      {active && <Check className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />}
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-
-            <section className={`${CARD_CLS} divide-y divide-hairline`}>
-              {prefToggles.map(({ id, Icon, title, desc, checked, onToggle }) => (
-                <div key={id} className="p-5 flex items-center justify-between gap-4">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2 text-[13.5px] font-medium text-ink">
-                      <Icon className="w-4 h-4 text-accent" aria-hidden="true" /><span>{title}</span>
-                    </div>
-                    <p className="text-[12.5px] text-ink-muted">{desc}</p>
-                  </div>
-                  <button type="button" role="switch" aria-checked={checked} onClick={onToggle} data-testid={id}
-                    className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${checked ? 'bg-accent' : 'bg-recessed border border-hairline'}`}>
-                    <span className={`block w-4.5 h-4.5 rounded-full bg-paper shadow transition-transform ${checked ? 'translate-x-5.5' : 'translate-x-0.5'}`} />
-                  </button>
-                </div>
-              ))}
-            </section>
-
-            <section className={`${CARD_CLS} p-6 space-y-4`}>
-              <div className="flex items-center gap-2">
-                <Keyboard className="w-4 h-4 text-accent" aria-hidden="true" />
-                <h2 className="text-[14px] font-semibold text-ink">Keyboard Shortcuts</h2>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {SETTINGS_SHORTCUTS.map((s) => (
-                  <div key={s.id} className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-desk/60 border border-hairline/70">
-                    <span className="text-[12.5px] text-ink-secondary">{s.label}</span>
-                    <kbd className="kbd-keycap shrink-0">{formatShortcutKeys(s.keys)}</kbd>
-                  </div>
-                ))}
-              </div>
-            </section>
-          </div>
-        ) : section === 'skills' ? (
-          <div className="space-y-6">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <SectionHeading title="Research Skills"
-                subtitle={<>Reusable structured workflows you can invoke with <code className="font-mono">/</code> in chat or launch directly from Home.</>} />
-              <button type="button" data-testid="skills-create-btn"
-                onClick={() => setEditingSkill({ title: '', slug: '', description: '', promptTemplate: '', badge: 'Custom' })}
-                className="btn-ink h-8.5 px-3.5 rounded-lg inline-flex items-center gap-1.5 text-[12.5px] font-medium">
-                <Plus className="w-3.5 h-3.5" aria-hidden="true" /><span>Create skill</span>
-              </button>
-            </div>
-
-            <div className="relative">
-              <Search className="w-4 h-4 text-ink-faint absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
-              <input type="text" value={skillQuery} onChange={(e) => setSkillQuery(e.target.value)}
-                placeholder="Search built-in and custom skills…"
-                className="w-full h-10 pl-10 pr-4 rounded-xl bg-paper border border-hairline text-[13px] text-ink placeholder:text-ink-faint focus:outline-none focus:border-accent" />
-            </div>
-
-            {editingSkill && (
-              <form onSubmit={handleSaveSkillForm} className="rounded-2xl border border-accent/50 bg-paper p-5 space-y-3.5 shadow-[var(--shadow-paper)]">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-[14px] font-semibold text-ink">{editingSkill.id ? 'Customize Skill' : 'New Custom Research Skill'}</h2>
-                  <button type="button" onClick={() => setEditingSkill(null)} className="text-ink-muted hover:text-ink">
-                    <X className="w-4 h-4" aria-hidden="true" />
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <label className="space-y-1">
-                    <span className={LABEL_CLS}>Skill Name</span>
-                    <input type="text" required value={editingSkill.title}
-                      onChange={(e) => setEditingSkill((p) => (p ? { ...p, title: e.target.value } : p))}
-                      placeholder="e.g. Grant Proposal Critique" className={INPUT_CLS} />
-                  </label>
-                  <label className="space-y-1">
-                    <span className={LABEL_CLS}>Slash Command</span>
-                    <input type="text" value={editingSkill.slug}
-                      onChange={(e) => setEditingSkill((p) => (p ? { ...p, slug: e.target.value } : p))}
-                      placeholder="grant-critique" className={`${INPUT_CLS} font-mono text-[12.5px]`} />
-                  </label>
-                </div>
-
-                <label className="block space-y-1">
-                  <span className={LABEL_CLS}>Short Description</span>
-                  <input type="text" value={editingSkill.description}
-                    onChange={(e) => setEditingSkill((p) => (p ? { ...p, description: e.target.value } : p))}
-                    placeholder="What this workflow produces…" className={INPUT_CLS} />
-                </label>
-
-                <label className="block space-y-1">
-                  <span className={LABEL_CLS}>Prompt Template</span>
-                  <textarea required rows={4} value={editingSkill.promptTemplate}
-                    onChange={(e) => setEditingSkill((p) => (p ? { ...p, promptTemplate: e.target.value } : p))}
-                    placeholder="Instructions sent to the research council when invoked…"
-                    className="w-full p-3 rounded-lg bg-desk border border-hairline text-[13px] text-ink focus:outline-none focus:border-accent" />
-                </label>
-
-                <div className="flex items-center justify-end gap-2">
-                  <button type="button" onClick={() => setEditingSkill(null)} className="btn-subtle h-8.5 px-3 rounded-lg text-[12.5px]">Cancel</button>
-                  <button type="submit" className="btn-ink h-8.5 px-4 rounded-lg text-[12.5px] font-medium">Save Skill</button>
-                </div>
-              </form>
-            )}
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              {filteredSkills.map((skill) => (
-                <SkillCard key={skill.id} skill={skill} onUse={onUseSkill} onEdit={handleEditSkill} onDelete={onDeleteCustomSkill} />
-              ))}
-            </div>
-
-            <Suspense fallback={<div className="p-6 text-center text-[13px] text-ink-muted">Loading Plugins &amp; MCP…</div>}>
-              <PluginsAndMcpPanel onUseSkill={onUseSkill} />
-            </Suspense>
-          </div>
-        ) : section === 'usage' ? (
-          <div className="space-y-6">
-            <SectionHeading title="Usage & Budget" subtitle="Live token telemetry, estimated spend, and hard session budget guardrails." />
-
-            <section className={`${CARD_CLS} p-6 space-y-5`}>
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <div>
-                  <div className="text-[11.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">Current Session Spend</div>
-                  <div className="text-[28px] font-mono font-semibold text-ink tabular-nums mt-0.5">
-                    ${currentCostUsd.toFixed(4)}
-                    {budgetUsd != null && <span className="text-[14px] font-normal text-ink-muted"> / ${budgetUsd.toFixed(2)} cap</span>}
-                  </div>
-                </div>
-                {budgetUsd != null && (
-                  <span className={`px-2.5 py-1 rounded-full text-[11.5px] font-mono border ${
-                    budgetPct >= 100 ? 'bg-error-tint text-signal-error border-error-border'
-                      : budgetPct >= 80 ? 'bg-warn-tint text-signal-warn border-warn-border'
-                        : 'bg-done-tint text-signal-done border-done-border'
-                  }`}>
-                    {budgetPct}% of cap
-                  </span>
-                )}
-              </div>
-
-              <div className="h-2.5 w-full rounded-full bg-desk border border-hairline overflow-hidden">
-                <div
-                  className={`h-full rounded-full transition-all duration-300 ${budgetPct >= 100 ? 'bg-signal-error' : budgetPct >= 80 ? 'bg-signal-warn' : 'bg-accent'}`}
-                  style={{ width: `${budgetUsd != null ? Math.max(2, budgetPct) : 12}%` }}
+      <div className="flex-1 min-h-0 overflow-y-auto">
+        <div className="max-w-4xl mx-auto px-5 sm:px-8 py-7 space-y-6">
+          {section === 'providers' ? (
+            <div className="space-y-5">
+              <SectionHeading
+                title="Providers & Models"
+                subtitle="Configure API keys, local Ollama / LM Studio endpoints, model visibility, rate limits, and health fallbacks."
+              />
+              <Suspense fallback={<PanelFallback label="Providers & Models" />}>
+                <ProvidersView
+                  session={session}
+                  providers={providers}
+                  llmProviders={llmProviders}
+                  apiKeys={apiKeys}
+                  models={models}
+                  catalogMeta={catalogMeta}
+                  catalogRefreshing={catalogRefreshing}
+                  onRefreshCatalog={onRefreshCatalog}
+                  onSnapshotUpdated={onSnapshotUpdated}
+                  onModelsUpdated={onModelsUpdated}
+                  onUpdateVisibleModels={onUpdateVisibleModels}
+                  onUpdatePolicy={onUpdatePolicy}
                 />
-              </div>
+              </Suspense>
+            </div>
+          ) : section === 'preferences' ? (
+            <div className="space-y-6">
+              <SectionHeading
+                title="Preferences"
+                subtitle="Personalize your paper folio theme, scholarly guardrails, and keyboard workflow."
+              />
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
-                {tokenStats.map(([label, value]) => (
-                  <div key={label} className="p-3 rounded-xl bg-desk/60 border border-hairline">
-                    <div className="text-[11px] font-mono text-ink-muted">{label}</div>
-                    <div className="text-[16px] font-mono font-medium text-ink tabular-nums mt-0.5">{formatNumber(value)}</div>
+              <section className={`${SECTION_BOX_CLS} p-5 space-y-3.5`}>
+                <div className="flex items-center gap-2">
+                  <SlidersHorizontal className="w-4 h-4 text-accent" aria-hidden="true" />
+                  <h2 className="text-[13.5px] font-semibold text-foreground">Paper Theme</h2>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5" role="radiogroup" aria-label="Paper Theme">
+                  {COUNCIL_THEMES.map((t) => {
+                    const active = theme === t.id;
+                    const Icon = THEME_ICONS[t.id];
+                    return (
+                      <Button
+                        key={t.id}
+                        variant="outline"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => onChangeTheme(t.id)}
+                        data-testid={`settings-theme-${t.id}`}
+                        className={`h-auto sm:h-auto min-h-14 px-3 py-2.5 justify-between text-left ${
+                          active
+                            ? 'border-accent bg-accent-tint/50 text-foreground'
+                            : 'border-border bg-surface text-muted-foreground hover:text-foreground hover:border-border-strong'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className="w-6 h-6 rounded-full border border-border-strong shrink-0 inline-flex items-center justify-center"
+                            style={{ backgroundColor: t.swatchBg, color: t.swatchInk }}
+                          >
+                            <Icon className="w-3 h-3" aria-hidden="true" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-[13px] font-medium text-foreground truncate">{t.label}</div>
+                            <div className="text-[11px] text-muted-foreground truncate">{t.folioName}</div>
+                          </div>
+                        </div>
+                        {active && <Check className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section className={`${SECTION_BOX_CLS} divide-y divide-border`}>
+                {prefToggles.map(({ id, Icon, title, desc, checked, onToggle }) => (
+                  <div key={id} className="p-4 sm:p-5 flex items-center justify-between gap-4">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex items-center gap-2 text-[13.5px] font-medium text-foreground">
+                        <Icon className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+                        <span>{title}</span>
+                      </div>
+                      <p className="text-[12.5px] text-muted-foreground">{desc}</p>
+                    </div>
+                    <Switch
+                      checked={checked}
+                      onCheckedChange={onToggle}
+                      aria-label={title}
+                      data-testid={id}
+                      className="shrink-0"
+                    />
                   </div>
                 ))}
-              </div>
-            </section>
+              </section>
 
-            <section className={`${CARD_CLS} p-6 space-y-3`}>
-              <div className="flex items-center gap-2">
-                <DollarSign className="w-4 h-4 text-accent" aria-hidden="true" />
-                <h2 className="text-[14px] font-semibold text-ink">Hard Budget Cap</h2>
-              </div>
-              <p className="text-[12.5px] text-ink-muted">
-                Automatically pause agent runs if estimated session spend reaches your cap. Leave empty for no limit.
-              </p>
-              <form onSubmit={handleSaveBudget} className="flex flex-wrap items-center gap-2.5 pt-1">
-                <div className="relative">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[13px] font-mono text-ink-muted">$</span>
-                  <input type="number" step="0.05" min="0" value={budgetDraft} onChange={(e) => setBudgetDraft(e.target.value)}
-                    placeholder="No cap" data-testid="settings-budget-input"
-                    className="w-40 h-9 pl-7 pr-3 rounded-lg bg-desk border border-hairline font-mono text-[13px] text-ink focus:outline-none focus:border-accent" />
+              <section className={`${SECTION_BOX_CLS} p-5 space-y-3.5`}>
+                <div className="flex items-center gap-2">
+                  <Keyboard className="w-4 h-4 text-accent" aria-hidden="true" />
+                  <h2 className="text-[13.5px] font-semibold text-foreground">Keyboard Shortcuts</h2>
                 </div>
-                <button type="submit" disabled={savingBudget || !session}
-                  className="btn-ink h-9 px-4 rounded-lg text-[12.5px] font-medium inline-flex items-center gap-1.5 disabled:opacity-40">
-                  {savingBudget && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
-                  <span>Save cap</span>
-                </button>
-                {budgetUsd != null && (
-                  <button type="button" disabled={savingBudget || !session}
-                    onClick={() => { setBudgetDraft(''); void onSetBudget(null); }}
-                    className="btn-subtle h-9 px-3 rounded-lg text-[12.5px]">
-                    Clear cap
-                  </button>
-                )}
-              </form>
-            </section>
-
-            {byAgentEntries.length > 0 && (
-              <section className={`${CARD_CLS} p-6 space-y-3`}>
-                <h2 className="text-[14px] font-semibold text-ink">Spend by Council Agent</h2>
-                <div className="divide-y divide-hairline">
-                  {byAgentEntries.map(([agent, stat]) => (
-                    <div key={agent} className="py-2.5 flex items-center justify-between text-[13px]">
-                      <span className="font-mono text-ink">{agent}</span>
-                      <span className="font-mono text-ink-muted tabular-nums">
-                        {formatNumber(stat.totalTokens ?? stat.tokens)} tok · ${(stat.costUsd ?? 0).toFixed(4)}
-                      </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {SETTINGS_SHORTCUTS.map((s) => (
+                    <div
+                      key={s.id}
+                      className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-surface border border-border"
+                    >
+                      <span className="text-[12.5px] text-foreground">{s.label}</span>
+                      <Kbd className="shrink-0">{formatShortcutKeys(s.keys)}</Kbd>
                     </div>
                   ))}
                 </div>
               </section>
-            )}
-
-            <Suspense fallback={<div className="p-6 text-center text-[13px] text-ink-muted">Loading Cost &amp; Routing…</div>}>
-              <CostRoutingPanel models={models} councilId={session?.id} />
-            </Suspense>
-          </div>
-        ) : section === 'privacy' ? (
-          <div className="space-y-6">
-            <SectionHeading
-              title="Privacy & Air-Gap"
-              subtitle="Persist offline Air-Gap enforcement, pin local LAN endpoints, configure pre-egress PII/secret scanning, inspect local data inventory, or wipe a project completely."
-            />
-            <Suspense fallback={<div className="p-6 text-center text-[13px] text-ink-muted">Loading Privacy &amp; Air-Gap…</div>}>
-              <PrivacyPanel
-                session={session}
-                summaries={summaries}
-                onAirGapChanged={onAirGapChanged}
-                onProjectWiped={onProjectWiped}
-              />
-            </Suspense>
-          </div>
-        ) : section === 'backups' ? (
-          <div className="space-y-6">
-            <SectionHeading
-              title="Backup & Portability"
-              subtitle="Create verified full backups with optional AES-256-GCM encryption, configure scheduled local snapshots, import/export portable project bundles, and sync Obsidian vaults or Overleaf LaTeX archives."
-            />
-            <Suspense fallback={<div className="p-6 text-center text-[13px] text-ink-muted">Loading Backup &amp; Portability…</div>}>
-              <BackupAndSyncPanel session={session} summaries={summaries} />
-            </Suspense>
-          </div>
-        ) : section === 'diagnostics' ? (
-          <div className="space-y-6">
-            <SectionHeading
-              title="System Diagnostics"
-              subtitle="Inspect /health liveness, SQLite database versions and WAL sizes, memory telemetry, provider health, cache hit rates, and redacted structured logs."
-            />
-            <Suspense fallback={<div className="p-6 text-center text-[13px] text-ink-muted">Loading Diagnostics…</div>}>
-              <DiagnosticsPanel />
-            </Suspense>
-          </div>
-        ) : (
-          <div className="space-y-6">
-            <SectionHeading title="Connectors & Search"
-              subtitle="Connect Zotero libraries, import academic identifiers, and inspect active search engines." />
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className={`${CARD_CLS} p-5 space-y-3`}>
-                <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-lg bg-desk border border-hairline flex items-center justify-center text-accent">
-                    <Link2 className="w-4 h-4" aria-hidden="true" />
-                  </div>
-                  <div>
-                    <div className="text-[14px] font-semibold text-ink">Zotero, DOI, BibTeX &amp; RIS</div>
-                    <div className="text-[12px] text-ink-muted">{libraryDocCount} documents currently indexed</div>
-                  </div>
-                </div>
-                <p className="text-[12.5px] text-ink-secondary leading-relaxed">
-                  Import papers directly from local Zotero SQLite, Zotero Web API, DOIs, arXiv IDs, PubMed IDs, or reference files.
-                </p>
-                <div className="flex items-center gap-2 pt-1">
-                  <button type="button" onClick={onOpenImportModal} className="btn-ink h-8.5 px-3.5 rounded-lg text-[12.5px] font-medium">Open Importer</button>
-                  <button type="button" onClick={onOpenLibrary} className="btn-subtle h-8.5 px-3.5 rounded-lg text-[12.5px]">Browse Library</button>
-                </div>
-              </div>
-
-              <div className={`${CARD_CLS} p-5 space-y-3`}>
-                <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-lg bg-desk border border-hairline flex items-center justify-center text-accent">
-                    <Plug className="w-4 h-4" aria-hidden="true" />
-                  </div>
-                  <div>
-                    <div className="text-[14px] font-semibold text-ink">Search Mesh Engines</div>
-                    <div className="text-[12px] text-ink-muted">{activeProviderCount} / {providers.length} active</div>
-                  </div>
-                </div>
-                <p className="text-[12.5px] text-ink-secondary leading-relaxed">
-                  Configure Tavily, Exa, Brave, Semantic Scholar, OpenAlex, and Crossref keys in Providers &amp; Models.
-                </p>
-                <button type="button" onClick={() => onChangeSection('providers')}
-                  className="btn-subtle h-8.5 px-3.5 rounded-lg text-[12.5px] inline-flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-accent" aria-hidden="true" /><span>Manage Provider Keys</span>
-                </button>
-              </div>
             </div>
-
-            <section className={`${CARD_CLS} p-6 space-y-3`}>
-              <h2 className="text-[14px] font-semibold text-ink">Live Search Mesh Status</h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                {providers.map((p) => {
-                  const ready = p.configured || p.builtIn;
-                  return (
-                    <div key={p.id} className="p-3 rounded-xl bg-desk/60 border border-hairline flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-[13px] font-medium text-ink truncate">{p.name}</div>
-                        <div className="text-[11px] font-mono text-ink-muted truncate">{p.specialty}</div>
-                      </div>
-                      <span className={`px-2 py-0.5 rounded-full text-[10.5px] font-mono shrink-0 border ${
-                        ready ? 'bg-done-tint text-signal-done border-done-border' : 'bg-recessed text-ink-muted border-hairline'
-                      }`}>
-                        {ready ? 'Ready' : 'Off'}
-                      </span>
-                    </div>
-                  );
-                })}
+          ) : section === 'skills' ? (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <SectionHeading
+                  title="Research Skills"
+                  subtitle={
+                    <>
+                      Reusable structured workflows you can invoke with{' '}
+                      <code className="font-mono text-foreground">/</code> in chat or launch directly from Home.
+                    </>
+                  }
+                />
+                <Button
+                  size="sm"
+                  data-testid="skills-create-btn"
+                  onClick={() =>
+                    setEditingSkill({ title: '', slug: '', description: '', promptTemplate: '', badge: 'Custom' })
+                  }
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Create skill</span>
+                </Button>
               </div>
-            </section>
-          </div>
-        )}
+
+              <div className="relative">
+                <Search
+                  className="w-3.5 h-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none z-10"
+                  aria-hidden="true"
+                />
+                <Input
+                  type="text"
+                  value={skillQuery}
+                  onChange={(e) => setSkillQuery(e.target.value)}
+                  placeholder="Search built-in and custom skills…"
+                  className="pl-9 pr-8"
+                  data-testid="skills-search-input"
+                />
+                {skillQuery && (
+                  <Button
+                    variant="ghost"
+                    size="icon-micro"
+                    onClick={() => setSkillQuery('')}
+                    aria-label="Clear skill search"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </Button>
+                )}
+              </div>
+
+              {editingSkill && (
+                <form
+                  onSubmit={handleSaveSkillForm}
+                  className="rounded-xl border border-accent/50 bg-surface-raised/70 p-5 space-y-3.5"
+                >
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-[14px] font-semibold text-foreground">
+                      {editingSkill.id ? 'Customize Skill' : 'New Custom Research Skill'}
+                    </h2>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() => setEditingSkill(null)}
+                      aria-label="Close skill form"
+                    >
+                      <X className="w-4 h-4" aria-hidden="true" />
+                    </Button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="space-y-1 block">
+                      <span className={LABEL_CLS}>Skill Name</span>
+                      <Input
+                        type="text"
+                        required
+                        value={editingSkill.title}
+                        onChange={(e) => setEditingSkill((p) => (p ? { ...p, title: e.target.value } : p))}
+                        placeholder="e.g. Grant Proposal Critique"
+                      />
+                    </label>
+                    <label className="space-y-1 block">
+                      <span className={LABEL_CLS}>Slash Command</span>
+                      <Input
+                        type="text"
+                        value={editingSkill.slug}
+                        onChange={(e) => setEditingSkill((p) => (p ? { ...p, slug: e.target.value } : p))}
+                        placeholder="grant-critique"
+                        className="font-mono text-[12.5px]"
+                      />
+                    </label>
+                  </div>
+
+                  <label className="block space-y-1">
+                    <span className={LABEL_CLS}>Short Description</span>
+                    <Input
+                      type="text"
+                      value={editingSkill.description}
+                      onChange={(e) => setEditingSkill((p) => (p ? { ...p, description: e.target.value } : p))}
+                      placeholder="What this workflow produces…"
+                    />
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className={LABEL_CLS}>Prompt Template</span>
+                    <textarea
+                      required
+                      rows={4}
+                      value={editingSkill.promptTemplate}
+                      onChange={(e) => setEditingSkill((p) => (p ? { ...p, promptTemplate: e.target.value } : p))}
+                      placeholder="Instructions sent to the research council when invoked…"
+                      className="w-full p-2.5 rounded-lg bg-surface border border-input text-[13px] text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                    />
+                  </label>
+
+                  <div className="flex items-center justify-end gap-2">
+                    <Button variant="outline" size="sm" onClick={() => setEditingSkill(null)}>
+                      Cancel
+                    </Button>
+                    <Button type="submit" size="sm">
+                      Save Skill
+                    </Button>
+                  </div>
+                </form>
+              )}
+
+              {filteredSkills.length === 0 ? (
+                <div
+                  data-testid="skills-empty-state"
+                  className={`${SECTION_BOX_CLS} p-8 text-center space-y-2.5`}
+                >
+                  <div className="text-[13.5px] font-medium text-foreground">No matching skills</div>
+                  <p className="text-[12.5px] text-muted-foreground">
+                    No built-in or custom skills match “{skillQuery}”.
+                  </p>
+                  <div className="pt-1">
+                    <Button variant="outline" size="sm" onClick={() => setSkillQuery('')}>
+                      Clear search
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {filteredSkills.map((skill) => (
+                    <SkillCard
+                      key={skill.id}
+                      skill={skill}
+                      onUse={onUseSkill}
+                      onEdit={handleEditSkill}
+                      onDelete={onDeleteCustomSkill}
+                    />
+                  ))}
+                </div>
+              )}
+
+              <Suspense fallback={<PanelFallback label="Plugins & MCP" />}>
+                <PluginsAndMcpPanel onUseSkill={onUseSkill} />
+              </Suspense>
+            </div>
+          ) : section === 'usage' ? (
+            <div className="space-y-5">
+              <SectionHeading
+                title="Usage & Budget"
+                subtitle="Live token telemetry, estimated spend, hard session budget guardrails, and cost routing."
+              />
+
+              <section className={`${SECTION_BOX_CLS} p-5 space-y-4`}>
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div>
+                    <div className={LABEL_CLS}>Current Session Spend</div>
+                    <div className="text-[26px] font-mono font-semibold text-foreground tabular-nums mt-0.5">
+                      {formatUsd(currentCostUsd)}
+                      {budgetUsd != null && (
+                        <span className="text-[13.5px] font-normal text-muted-foreground">
+                          {' '}/ {formatUsd(budgetUsd)} cap
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {budgetUsd != null ? (
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-mono border tabular-nums ${
+                        budgetPct >= 100
+                          ? 'bg-error-tint text-signal-error border-error-border'
+                          : budgetPct >= 80
+                            ? 'bg-warn-tint text-signal-warn border-warn-border'
+                            : 'bg-done-tint text-signal-done border-done-border'
+                      }`}
+                    >
+                      {budgetPct}% of cap
+                    </span>
+                  ) : (
+                    <div className="flex items-center gap-2 text-[12px] text-muted-foreground">
+                      <span>No budget cap set</span>
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        onClick={() => budgetInputRef.current?.focus()}
+                      >
+                        Set limit
+                      </Button>
+                    </div>
+                  )}
+                </div>
+
+                {budgetUsd != null && (
+                  <div className="h-2 w-full rounded-full bg-recessed border border-border overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-[width] duration-300 ${
+                        budgetPct >= 100
+                          ? 'bg-signal-error'
+                          : budgetPct >= 80
+                            ? 'bg-signal-warn'
+                            : 'bg-accent'
+                      }`}
+                      style={{ width: `${Math.max(2, budgetPct)}%` }}
+                    />
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
+                  {tokenStats.map(([label, value]) => (
+                    <div key={label} className="p-3 rounded-lg bg-surface border border-border">
+                      <div className="text-[11px] font-mono text-muted-foreground">{label}</div>
+                      <div className="text-[15px] font-mono font-medium text-foreground tabular-nums mt-0.5">
+                        {formatNumber(value)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              <section className={`${SECTION_BOX_CLS} p-5 space-y-3`}>
+                <div className="flex items-center gap-2">
+                  <DollarSign className="w-4 h-4 text-accent" aria-hidden="true" />
+                  <h2 className="text-[13.5px] font-semibold text-foreground">Hard Budget Cap</h2>
+                </div>
+                <p className="text-[12.5px] text-muted-foreground">
+                  Automatically pause agent runs if estimated session spend reaches your cap. Leave empty for no limit.
+                </p>
+                <form onSubmit={handleSaveBudget} className="flex flex-wrap items-center gap-2 pt-1">
+                  <div className="relative w-40">
+                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[12.5px] font-mono text-muted-foreground z-10 pointer-events-none">
+                      $
+                    </span>
+                    <Input
+                      ref={budgetInputRef}
+                      type="number"
+                      step="0.05"
+                      min="0"
+                      value={budgetDraft}
+                      onChange={(e) => setBudgetDraft(e.target.value)}
+                      placeholder="No cap"
+                      data-testid="settings-budget-input"
+                      className="pl-6 font-mono tabular-nums"
+                    />
+                  </div>
+                  <Button type="submit" size="sm" disabled={savingBudget || !session}>
+                    {savingBudget && <Spinner size="xs" />}
+                    <span>Save cap</span>
+                  </Button>
+                  {budgetUsd != null && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={savingBudget || !session}
+                      onClick={() => { setBudgetDraft(''); void onSetBudget(null); }}
+                    >
+                      Clear cap
+                    </Button>
+                  )}
+                </form>
+              </section>
+
+              {byAgentEntries.length > 0 && (
+                <section className={`${SECTION_BOX_CLS} p-5 space-y-3`}>
+                  <h2 className="text-[13.5px] font-semibold text-foreground">Spend by Council Agent</h2>
+                  <div className="divide-y divide-border">
+                    {byAgentEntries.map(([agent, stat]) => (
+                      <div key={agent} className="py-2 flex items-center justify-between text-[12.5px]">
+                        <span className="font-mono text-foreground">{agent}</span>
+                        <span className="font-mono text-muted-foreground tabular-nums">
+                          {formatNumber(stat.totalTokens ?? stat.tokens)} tok · {formatUsd(stat.costUsd ?? 0)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              <Suspense fallback={<PanelFallback label="Cost & Routing" />}>
+                <CostRoutingPanel models={models} councilId={session?.id} />
+              </Suspense>
+            </div>
+          ) : section === 'privacy' ? (
+            <div className="space-y-5">
+              <SectionHeading
+                title="Privacy & Air-Gap"
+                subtitle="Persist offline Air-Gap enforcement, pin local LAN endpoints, configure pre-egress PII/secret scanning, inspect local data inventory, or wipe a project completely."
+              />
+              <Suspense fallback={<PanelFallback label="Privacy & Air-Gap" />}>
+                <PrivacyPanel
+                  session={session}
+                  summaries={summaries}
+                  onAirGapChanged={onAirGapChanged}
+                  onProjectWiped={onProjectWiped}
+                />
+              </Suspense>
+            </div>
+          ) : section === 'backups' ? (
+            <div className="space-y-5">
+              <SectionHeading
+                title="Backup & Portability"
+                subtitle="Create verified full backups with optional AES-256-GCM encryption, configure scheduled local snapshots, import/export portable project bundles, and sync Obsidian vaults or Overleaf LaTeX archives."
+              />
+              <Suspense fallback={<PanelFallback label="Backup & Portability" />}>
+                <BackupAndSyncPanel session={session} summaries={summaries} />
+              </Suspense>
+            </div>
+          ) : section === 'diagnostics' ? (
+            <div className="space-y-5">
+              <SectionHeading
+                title="System Diagnostics"
+                subtitle="Inspect /health liveness, SQLite database versions and WAL sizes, memory telemetry, provider health, cache hit rates, and redacted structured logs."
+              />
+              <Suspense fallback={<PanelFallback label="Diagnostics" />}>
+                <DiagnosticsPanel />
+              </Suspense>
+            </div>
+          ) : (
+            <div className="space-y-5">
+              <SectionHeading
+                title="Connectors & Search"
+                subtitle="Connect Zotero libraries, import academic identifiers, and configure live search mesh routing."
+              />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className={`${SECTION_BOX_CLS} p-4 space-y-3`}>
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-lg bg-surface border border-border flex items-center justify-center text-accent shrink-0">
+                      <Link2 className="w-4 h-4" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[13.5px] font-semibold text-foreground">Zotero, DOI, BibTeX &amp; RIS</div>
+                      <div className="text-[12px] text-muted-foreground tabular-nums">
+                        {libraryDocCount} documents currently indexed
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-[12.5px] text-muted-foreground leading-relaxed">
+                    Import papers directly from local Zotero SQLite, Zotero Web API, DOIs, arXiv IDs, PubMed IDs, or reference files.
+                  </p>
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <Button size="sm" onClick={onOpenImportModal}>Open Importer</Button>
+                    <Button variant="outline" size="sm" onClick={onOpenLibrary}>Browse Library</Button>
+                  </div>
+                </div>
+
+                <div className={`${SECTION_BOX_CLS} p-4 space-y-3`}>
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-lg bg-surface border border-border flex items-center justify-center text-accent shrink-0">
+                      <Plug className="w-4 h-4" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[13.5px] font-semibold text-foreground">Search Mesh Engines</div>
+                      <div className="text-[12px] text-muted-foreground tabular-nums">
+                        {activeProviderCount} / {providers.length} active
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-[12.5px] text-muted-foreground leading-relaxed">
+                    Configure Tavily, Exa, Brave, Semantic Scholar, OpenAlex, and Crossref keys in Providers &amp; Models.
+                  </p>
+                  <Button variant="outline" size="sm" onClick={() => onChangeSection('providers')}>
+                    <Sparkles className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
+                    <span>Manage Provider Keys</span>
+                  </Button>
+                </div>
+              </div>
+
+              {session?.providerPolicy ? (
+                <Suspense fallback={<PanelFallback label="Search Mesh & Sandbox" />}>
+                  <SearchMeshPanel
+                    providers={providers}
+                    policy={session.providerPolicy}
+                    configuredSearchCount={configuredSearchCount}
+                    onUpdatePolicy={onUpdatePolicy}
+                  />
+                </Suspense>
+              ) : (
+                <section className={`${SECTION_BOX_CLS} p-5 space-y-3`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-[13.5px] font-semibold text-foreground">Live Search Mesh Status</h2>
+                    <span className="text-[11.5px] text-muted-foreground">
+                      Open a session to customize per-session routing policy
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {providers.map((p) => {
+                      const ready = p.configured || p.builtIn;
+                      return (
+                        <div
+                          key={p.id}
+                          className="p-2.5 rounded-lg bg-surface border border-border flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[12.5px] font-medium text-foreground truncate">{p.name}</div>
+                            <div className="text-[11px] font-mono text-muted-foreground truncate">{p.specialty}</div>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10.5px] font-mono shrink-0 border ${
+                              ready
+                                ? 'bg-done-tint text-signal-done border-done-border'
+                                : 'bg-recessed text-muted-foreground border-border'
+                            }`}
+                          >
+                            {ready ? 'Ready' : 'Off'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

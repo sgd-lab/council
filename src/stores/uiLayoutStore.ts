@@ -1,6 +1,6 @@
 /**
  * Zustand store owning workspace layout, modal/drawer visibility, split widths,
- * right-panel tabs (`report` | `matrix` | `pdf` | `storm` | `review` | `subagents` | `side-thread`),
+ * right-panel tabs (`report` | `matrix` | `pdf` | `storm` | `review` | `subagents` | `runs` | `side-thread`),
  * open subagent side-thread / main-view state, timeline activity filter mode,
  * notifications, and async action busy flags.
  */
@@ -20,6 +20,10 @@ type Updater<T> = T | ((prev: T) => T);
 const resolveUpdater = <T,>(prev: T, next: Updater<T>): T =>
   typeof next === 'function' ? (next as (p: T) => T)(prev) : next;
 
+export const DEFAULT_SIDEBAR_WIDTH = 256;
+export const MIN_SIDEBAR_WIDTH = 208;
+export const DEFAULT_CHAT_WIDTH_PCT = 42;
+
 export type RightPanelTabId =
   | 'report'
   | 'matrix'
@@ -27,12 +31,14 @@ export type RightPanelTabId =
   | 'storm'
   | 'review'
   | 'subagents'
+  | 'runs'
   | 'side-thread';
 
 let toastCounter = 0;
 
 export interface UiLayoutStoreState {
   railCollapsed: boolean;
+  sidebarWidth: number;
   mobileRailOpen: boolean;
   subagentTreeOpen: boolean;
 
@@ -71,6 +77,8 @@ export interface UiLayoutStoreState {
   toastHovered: boolean;
 
   setRailCollapsed: (next: Updater<boolean>) => void;
+  setSidebarWidth: (next: Updater<number>) => void;
+  resetSidebarWidth: () => void;
   setMobileRailOpen: (next: Updater<boolean>) => void;
   setSubagentTreeOpen: (next: Updater<boolean>) => void;
 
@@ -94,6 +102,7 @@ export interface UiLayoutStoreState {
 
   setMobileFocus: (next: Updater<'chat' | 'workspace'>) => void;
   setChatWidthPct: (next: Updater<number>) => void;
+  resetChatWidthPct: () => void;
   setLayoutSize: (next: Updater<RightPaneLayoutSize>) => void;
   setIsDraggingSplit: (next: Updater<boolean>) => void;
 
@@ -112,6 +121,7 @@ export interface UiLayoutStoreState {
 
 export const useUiLayoutStore = create<UiLayoutStoreState>((set) => ({
   railCollapsed: false,
+  sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
   mobileRailOpen: false,
   subagentTreeOpen: true,
 
@@ -134,7 +144,7 @@ export const useUiLayoutStore = create<UiLayoutStoreState>((set) => ({
   showSpawnModal: false,
 
   mobileFocus: 'chat',
-  chatWidthPct: 40,
+  chatWidthPct: DEFAULT_CHAT_WIDTH_PCT,
   layoutSize: 'split',
   isDraggingSplit: false,
 
@@ -150,6 +160,16 @@ export const useUiLayoutStore = create<UiLayoutStoreState>((set) => ({
   toastHovered: false,
 
   setRailCollapsed: (next) => set((s) => ({ railCollapsed: resolveUpdater(s.railCollapsed, next) })),
+  setSidebarWidth: (next) =>
+    set((s) => {
+      const maxWidth =
+        typeof window !== 'undefined' ? Math.max(MIN_SIDEBAR_WIDTH, window.innerWidth - 640) : 420;
+      const clamped = Math.round(
+        Math.min(maxWidth, Math.max(MIN_SIDEBAR_WIDTH, resolveUpdater(s.sidebarWidth, next))),
+      );
+      return { sidebarWidth: clamped };
+    }),
+  resetSidebarWidth: () => set({ sidebarWidth: DEFAULT_SIDEBAR_WIDTH }),
   setMobileRailOpen: (next) =>
     set((s) => ({ mobileRailOpen: resolveUpdater(s.mobileRailOpen, next) })),
   setSubagentTreeOpen: (next) =>
@@ -207,6 +227,9 @@ export const useUiLayoutStore = create<UiLayoutStoreState>((set) => ({
       }
       if (tab === 'subagents') {
         return { rightPanelTab: tab, studioOpen: true, studioPanelMode: 'subagents' };
+      }
+      if (tab === 'runs') {
+        return { rightPanelTab: tab, studioOpen: true };
       }
       if (tab === 'side-thread') {
         return {
@@ -296,6 +319,7 @@ export const useUiLayoutStore = create<UiLayoutStoreState>((set) => ({
   setMobileFocus: (next) => set((s) => ({ mobileFocus: resolveUpdater(s.mobileFocus, next) })),
   setChatWidthPct: (next) =>
     set((s) => ({ chatWidthPct: Math.min(62, Math.max(26, resolveUpdater(s.chatWidthPct, next))) })),
+  resetChatWidthPct: () => set({ chatWidthPct: DEFAULT_CHAT_WIDTH_PCT }),
   setLayoutSize: (next) => set((s) => ({ layoutSize: resolveUpdater(s.layoutSize, next) })),
   setIsDraggingSplit: (next) =>
     set((s) => ({ isDraggingSplit: resolveUpdater(s.isDraggingSplit, next) })),

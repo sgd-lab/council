@@ -28,7 +28,7 @@ import { COUNCIL_MOTION } from '../../design/motion';
 import { VisualRenderer } from '../../features/visuals/VisualRenderer';
 import type { VisualArtifactSpec } from '../../features/visuals/schemas';
 import { CitationBadge } from '../CitationBadge';
-import { CustomSelect } from '../CustomSelect';
+import { OptionSelect } from '../ui';
 import {
   PRISMA_EXCLUSION_REASON_OPTIONS,
   type ActiveLearningCandidate,
@@ -346,10 +346,10 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
               disabled={dedupBusy}
               onClick={onRunDeduplicate}
               data-testid="prisma-deduplicate-btn"
-              className="btn-subtle inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md disabled:opacity-50"
+              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md disabled:opacity-50"
             >
               {dedupBusy ? (
-                <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                <Loader2 className="w-3 h-3 council-spinner-step" aria-hidden="true" />
               ) : (
                 <CopyCheck className="w-3 h-3" aria-hidden="true" />
               )}
@@ -464,10 +464,10 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
               disabled={rankingBusy}
               onClick={onRunActiveLearningRank}
               data-testid="prisma-active-learning-btn"
-              className="btn-subtle inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md disabled:opacity-50"
+              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md disabled:opacity-50"
             >
               {rankingBusy ? (
-                <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                <Loader2 className="w-3 h-3 council-spinner-step" aria-hidden="true" />
               ) : (
                 <Sparkles className="w-3 h-3" aria-hidden="true" />
               )}
@@ -582,10 +582,10 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
               disabled={snowballBusy || evidence.length === 0}
               onClick={() => onRunSnowball('both')}
               data-testid="prisma-snowball-btn"
-              className="btn-subtle inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg disabled:opacity-50"
+              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg disabled:opacity-50"
             >
               {snowballBusy ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                <Loader2 className="w-3.5 h-3.5 council-spinner-step" aria-hidden="true" />
               ) : (
                 <GitBranch className="w-3.5 h-3.5" aria-hidden="true" />
               )}
@@ -595,7 +595,7 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
           <button
             type="button"
             onClick={() => setShowPrismaDiagram((v) => !v)}
-            className="btn-subtle px-2.5 py-1.5 text-[12px] font-medium rounded-lg"
+            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-2.5 py-1.5 text-[12px] font-medium rounded-lg"
           >
             {showPrismaDiagram ? 'Hide Flow Diagram' : 'Show PRISMA Diagram'}
           </button>
@@ -605,10 +605,10 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
             disabled={screeningBusy}
             data-testid="prisma-screen-ai-btn"
             onClick={onRunAiScreening}
-            className="btn-ink inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[12px] font-medium rounded-lg disabled:opacity-50"
+            className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[12px] font-medium rounded-lg disabled:opacity-50"
           >
             {screeningBusy ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              <Loader2 className="w-3.5 h-3.5 council-spinner-step" aria-hidden="true" />
             ) : (
               <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
             )}
@@ -777,7 +777,7 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
                     {isEditingReason ? (
                       <div className="space-y-1.5">
                         {activeStage === 'full_text' && (
-                          <CustomSelect<PrismaExclusionReasonCode>
+                          <OptionSelect<PrismaExclusionReasonCode>
                             ariaLabel="Full-text exclusion reason code"
                             value={reasonCodeDraft}
                             onChange={setReasonCodeDraft}
@@ -797,7 +797,7 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
                           <button
                             type="button"
                             onClick={() => handleSaveReason(ev.id, decision)}
-                            className="btn-ink px-2.5 py-1 text-[11px] rounded-md"
+                            className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-2.5 py-1 text-[11px] rounded-md"
                           >
                             Save
                           </button>

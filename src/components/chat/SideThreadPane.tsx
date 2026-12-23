@@ -1,15 +1,11 @@
 /**
- * SideThreadPane: renders a subagent as a full-powered, calm interactive chat tab
- * in the Right Panel or full-width in the Main View.
- *  - Optional multi-subagent tab switcher strip when 2+ subagents are open
- *  - Minimal 36px `SubagentPaneHeader`: Back (`←`), provider+status badge, title,
- *    live elapsed timer + token/cost pill, Retry, Stop, Open in main view (`↗`), Close (`×`)
- *  - Inline pending approval/question action card above the composer
- *  - Mounts `MessagesTimeline` (with PDF click-through, side-by-side `WorkDiffModal`,
- *    inline Q&A replies, and Manuscript Insert / Propose Patch) + real Tiptap
- *    `ComposerPromptEditorTiptap` (with `@model`/`@agent`/`@source` mentions,
- *    model switcher, and `VoiceDictationControl`) when `interactive !== false`
- *  - Swaps to slim read-only `SubagentStatusBar` with `Open parent` when `interactive === false`
+ * SideThreadPane: renders a subagent as a calm, interactive chat pane in the
+ * Right Panel or full-width in the Main View.
+ *  - Single compact `h-9` `SubagentPaneHeader` (with inline thread switcher Menu when 2+ subagents are open,
+ *    eliminating triple header stacking)
+ *  - Deduplicated inline pending approval/question card pinned above the composer
+ *  - Turn-scoped retry and visible error feedback on clipboard/send failures
+ *  - Compact Tiptap steering composer when `interactive`, or read-only `SubagentStatusBar` with `Open parent`
  */
 
 import {
@@ -27,10 +23,10 @@ import {
   ArrowUpLeft,
   ArrowUpRight,
   Check,
+  ChevronDown,
   CircleDashed,
   CircleX,
   HelpCircle,
-  Loader2,
   RotateCw,
   Send,
   Sparkles,
@@ -51,11 +47,20 @@ import type {
 import { cn } from '../../lib/utils';
 import type { RuntimeRequest, ThreadProjection } from '../../stores/orchestrationTypes';
 import {
+  Button,
+  Input,
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuTrigger,
+  Spinner,
+} from '../ui';
+import { ModelPicker } from '../ui/ModelPicker';
+import {
   ComposerPromptEditorTiptap,
   type ComposerPromptEditorHandle,
 } from './ComposerPromptEditorTiptap';
 import { MessagesTimeline } from './MessagesTimeline';
-import { ModelPicker } from '../ui/ModelPicker';
 import { projectSubagentStreamToTimeline } from './SideThreadPane.logic';
 import {
   formatCompactCost,
@@ -71,6 +76,9 @@ import { WorkDiffModal } from './WorkDiffModal';
 
 export interface SubagentPaneHeaderProps {
   entry: SubagentEntry;
+  openTabs?: ReadonlyArray<{ readonly id: string; readonly title: string }>;
+  onSelectTab?: (subagentId: string) => void;
+  onCloseTab?: (subagentId: string) => void;
   inMainView?: boolean;
   stopping?: boolean;
   retrying?: boolean;
@@ -91,9 +99,12 @@ function PaneStatusIcon({
   const brand = getProviderBrandMeta(provider);
   const badge =
     status === 'running' ? (
-      <Loader2 className="size-3.5 text-signal-active animate-spin shrink-0" aria-hidden="true" />
+      <Spinner size="xs" className="text-signal-active shrink-0" />
     ) : status === 'waiting' ? (
-      <span className="size-2.5 rounded-full border-[1.5px] border-signal-warn bg-warn-tint shrink-0 animate-pulse" aria-hidden="true" />
+      <span
+        className="size-2.5 rounded-full border-[1.5px] border-signal-warn bg-warn-tint shrink-0"
+        aria-hidden="true"
+      />
     ) : status === 'failed' ? (
       <CircleX className="size-3.5 text-signal-error shrink-0" aria-hidden="true" />
     ) : status === 'cancelled' ? (
@@ -120,9 +131,12 @@ function PaneStatusIcon({
   );
 }
 
-/** Minimal 36px subagent header bar. */
+/** Single compact h-9 subagent header bar with optional inline thread switcher Menu. */
 export const SubagentPaneHeader = memo(function SubagentPaneHeader({
   entry,
+  openTabs = [],
+  onSelectTab,
+  onCloseTab,
   inMainView = false,
   stopping = false,
   retrying = false,
@@ -153,26 +167,88 @@ export const SubagentPaneHeader = memo(function SubagentPaneHeader({
           ? 'text-signal-error'
           : 'text-ink-muted';
 
+  const hasMultipleTabs = openTabs.length > 1 && Boolean(onSelectTab);
+
   return (
     <header
       data-slot="subagent-pane-header"
       data-testid="subagent-pane-header"
-      className="h-10 sm:h-9 shrink-0 px-2 border-b border-hairline bg-paper flex items-center justify-between gap-1.5"
+      className="h-9 shrink-0 px-2 border-b border-hairline bg-surface flex items-center justify-between gap-1.5"
     >
       <div className="flex items-center gap-1.5 min-w-0 flex-1">
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-xs"
           onClick={onBackToSubagents}
           aria-label="Back to subagents"
           title="Back to subagents"
           data-testid="subagent-pane-back"
-          className="size-6 rounded-md inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-desk transition-colors shrink-0"
+          className="shrink-0"
         >
           <ArrowLeft className="size-3.5" aria-hidden="true" />
-        </button>
+        </Button>
         <PaneStatusIcon status={entry.status} provider={entry.provider} />
-        <h2 className="text-[12.5px] font-medium text-ink truncate">{entry.title}</h2>
-        <span className={cn('font-mono tabular-nums text-[10.5px] shrink-0 hidden sm:inline', statusTone)}>
+
+        {hasMultipleTabs ? (
+          <Menu>
+            <MenuTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  data-testid="side-thread-tab-strip"
+                  className="max-w-[200px] px-1.5 font-medium text-ink gap-1"
+                />
+              }
+            >
+              <span className="truncate">{entry.title}</span>
+              <span className="font-mono text-[10px] text-ink-faint tabular-nums shrink-0">
+                ({openTabs.length})
+              </span>
+              <ChevronDown className="size-3 text-ink-faint shrink-0" aria-hidden="true" />
+            </MenuTrigger>
+            <MenuPopup align="start" sideOffset={4} className="w-60">
+              {openTabs.map((tab) => {
+                const active = tab.id === entry.id;
+                return (
+                  <MenuItem
+                    key={tab.id}
+                    onClick={() => onSelectTab?.(tab.id)}
+                    className="justify-between gap-2"
+                  >
+                    <span className={cn('truncate text-[12px]', active && 'font-semibold text-accent')}>
+                      {tab.title}
+                    </span>
+                    {onCloseTab && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onCloseTab(tab.id);
+                        }}
+                        aria-label={`Close ${tab.title} tab`}
+                        className="p-0.5 rounded text-ink-muted hover:text-ink hover:bg-recessed shrink-0"
+                      >
+                        <X className="size-3" aria-hidden="true" />
+                      </button>
+                    )}
+                  </MenuItem>
+                );
+              })}
+            </MenuPopup>
+          </Menu>
+        ) : (
+          <h2 className="text-[12.5px] font-medium text-ink truncate">{entry.title}</h2>
+        )}
+
+        <span
+          className={cn(
+            'font-mono tabular-nums text-[10.5px] shrink-0 hidden sm:inline',
+            statusTone,
+          )}
+        >
           {elapsed}
         </span>
         {(tokLabel || costLabel) && (
@@ -184,57 +260,62 @@ export const SubagentPaneHeader = memo(function SubagentPaneHeader({
 
       <div className="flex items-center gap-0.5 shrink-0">
         {!isActive && onRetry && entry.interactive && (
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-xs"
             disabled={retrying}
             onClick={onRetry}
             aria-label={`Retry ${entry.title}`}
-            title="Retry / Re-run subagent"
+            title="Retry subagent"
             data-testid="subagent-pane-retry"
-            className="size-6 rounded-md inline-flex items-center justify-center text-ink-muted hover:text-accent hover:bg-accent-tint/70 disabled:opacity-40 transition-colors"
           >
-            <RotateCw className={cn('size-3', retrying && 'animate-spin')} aria-hidden="true" />
-          </button>
+            {retrying ? <Spinner size="xs" /> : <RotateCw className="size-3" aria-hidden="true" />}
+          </Button>
         )}
         {isActive && onStop && (
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-xs"
             disabled={stopping}
             onClick={onStop}
             aria-label={`Stop ${entry.title}`}
             title="Stop subagent"
             data-testid="subagent-pane-stop"
-            className="size-6 rounded-md inline-flex items-center justify-center text-ink-secondary hover:text-signal-error hover:bg-error-tint disabled:opacity-40 transition-colors"
+            className="text-ink-secondary hover:text-signal-error hover:bg-error-tint"
           >
             {stopping ? (
-              <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+              <Spinner size="xs" />
             ) : (
               <Square className="size-3 fill-current" aria-hidden="true" />
             )}
-          </button>
+          </Button>
         )}
         {!inMainView && onOpenInMainView && (
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-xs"
             onClick={onOpenInMainView}
             aria-label="Open in main view"
             title="Open in main view"
             data-testid="subagent-pane-open-main"
-            className="size-6 rounded-md inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-desk transition-colors"
           >
             <ArrowUpRight className="size-3.5" aria-hidden="true" />
-          </button>
+          </Button>
         )}
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-xs"
           onClick={onClose}
           aria-label="Close subagent pane"
           title="Close"
           data-testid="subagent-pane-close"
-          className="size-6 rounded-md inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-desk transition-colors"
         >
           <X className="size-3.5" aria-hidden="true" />
-        </button>
+        </Button>
       </div>
     </header>
   );
@@ -245,7 +326,7 @@ export interface SubagentStatusBarProps {
   onOpenParent?: () => void;
 }
 
-/** Slim read-only footer bar shown only when `interactive === false`. */
+/** Slim read-only footer bar shown when `interactive === false`. */
 export const SubagentStatusBar = memo(function SubagentStatusBar({
   entry,
   onOpenParent,
@@ -266,15 +347,17 @@ export const SubagentStatusBar = memo(function SubagentStatusBar({
         </span>
       </div>
       {onOpenParent && (
-        <button
+        <Button
           type="button"
+          variant="outline"
+          size="xs"
           onClick={onOpenParent}
           data-testid="subagent-open-parent"
-          className="btn-subtle shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium"
+          className="shrink-0"
         >
           <ArrowUpLeft className="size-3" aria-hidden="true" />
           <span>Open parent</span>
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -358,6 +441,7 @@ export const SideThreadPane = memo(function SideThreadPane({
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [selectedModelId, setSelectedModelId] = useState<string>(entry.modelId || '');
@@ -383,6 +467,7 @@ export const SideThreadPane = memo(function SideThreadPane({
     editorRef.current?.clear();
     setDiffEntry(null);
     setCopiedMsgId(null);
+    setActionBusyId(null);
   }, [entry.id, entry.modelId]);
 
   const projected = useMemo(
@@ -421,18 +506,23 @@ export const SideThreadPane = memo(function SideThreadPane({
     }
   }, [entry, onStopSubagent, stopping]);
 
-  const handleRetry = useCallback(async () => {
-    if (!onRetrySubagent || retrying) return;
-    setRetrying(true);
-    setSendError(null);
-    try {
-      await onRetrySubagent(entry, selectedModelId || undefined);
-    } catch (err) {
-      setSendError(err instanceof Error ? err.message : 'Unable to retry subagent.');
-    } finally {
-      setRetrying(false);
-    }
-  }, [entry, onRetrySubagent, retrying, selectedModelId]);
+  const handleRetry = useCallback(
+    async (messageId?: string) => {
+      if (!onRetrySubagent || retrying) return;
+      setRetrying(true);
+      if (messageId) setActionBusyId(messageId);
+      setSendError(null);
+      try {
+        await onRetrySubagent(entry, selectedModelId || undefined);
+      } catch (err) {
+        setSendError(err instanceof Error ? err.message : 'Unable to retry subagent.');
+      } finally {
+        setRetrying(false);
+        setActionBusyId(null);
+      }
+    },
+    [entry, onRetrySubagent, retrying, selectedModelId],
+  );
 
   const handleSend = useCallback(
     async (e?: FormEvent) => {
@@ -487,7 +577,7 @@ export const SideThreadPane = memo(function SideThreadPane({
         setCopiedMsgId((prev) => (prev === msg.id ? null : prev));
       }, 1600);
     } catch {
-      // ignore clipboard restrictions
+      setSendError('Clipboard copy was blocked by your browser.');
     }
   }, []);
 
@@ -534,56 +624,13 @@ export const SideThreadPane = memo(function SideThreadPane({
       data-testid="side-thread-pane"
       data-subagent-id={entry.id}
       aria-label={`Subagent thread: ${entry.title}`}
-      className={cn('flex-1 min-h-0 h-full flex flex-col bg-paper overflow-hidden', className)}
+      className={cn('flex-1 min-h-0 h-full flex flex-col bg-surface overflow-hidden', className)}
     >
-      {/* Multi-subagent tab switcher when 2+ subagents are open */}
-      {openTabs.length > 1 && onSelectTab && (
-        <div
-          data-slot="side-thread-tab-strip"
-          data-testid="side-thread-tab-strip"
-          className="shrink-0 h-7 px-1.5 border-b border-hairline bg-desk/75 flex items-center gap-1 overflow-x-auto"
-        >
-          {openTabs.map((tab) => {
-            const active = tab.id === entry.id;
-            return (
-              <div
-                key={tab.id}
-                className={cn(
-                  'group inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] max-w-[160px] shrink-0 transition-colors',
-                  active
-                    ? 'bg-paper text-ink font-medium border border-hairline shadow-2xs'
-                    : 'text-ink-muted hover:text-ink hover:bg-recessed/70',
-                )}
-              >
-                <button
-                  type="button"
-                  onClick={() => onSelectTab(tab.id)}
-                  className="truncate text-left"
-                  title={tab.title}
-                >
-                  {tab.title}
-                </button>
-                {onCloseTab && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onCloseTab(tab.id);
-                    }}
-                    aria-label={`Close ${tab.title} tab`}
-                    className="opacity-60 hover:opacity-100 rounded p-0.5 hover:bg-desk"
-                  >
-                    <X className="size-2.5" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-
       <SubagentPaneHeader
         entry={entry}
+        openTabs={openTabs}
+        onSelectTab={onSelectTab}
+        onCloseTab={onCloseTab}
         inMainView={inMainView}
         stopping={stopping}
         retrying={retrying}
@@ -605,14 +652,18 @@ export const SideThreadPane = memo(function SideThreadPane({
         onChangeWorkGroupFilterMode={onChangeWorkGroupFilterMode}
         onOpenDiff={(workItem) => setDiffEntry(workItem)}
         onOpenResource={onOpenResource}
-        onRespondToQuestion={onRespondToRequest ? handleRespondInline : undefined}
+        // Deduplicate approval controls: when SideThreadPane renders the pinned approval card below,
+        // avoid duplicating inline reply boxes inside timeline work rows.
+        onRespondToQuestion={
+          onRespondToRequest && !activePendingRequest ? handleRespondInline : undefined
+        }
         selectedModel={selectedModelId || entry.modelId || entry.modelLabel}
         isOrchestrating={isRunning}
         stopping={stopping}
         copiedMsgId={copiedMsgId}
         editingMsgId={null}
         editDraft=""
-        actionBusyId={null}
+        actionBusyId={actionBusyId}
         onChangeEditDraft={noop}
         onSelectStarterPrompt={(prompt) => {
           setDraft(prompt);
@@ -623,7 +674,7 @@ export const SideThreadPane = memo(function SideThreadPane({
         onBeginEdit={noop}
         onCancelEdit={noop}
         onSaveEdit={noopAsync}
-        onRetry={onRetrySubagent ? () => handleRetry() : noopAsync}
+        onRetry={onRetrySubagent ? (msgId) => handleRetry(msgId) : noopAsync}
         onStop={handleStop}
         onQuoteMessage={(msg) => {
           const snippet = (msg.text || '').replace(/\s+/g, ' ').trim().slice(0, 180);
@@ -643,17 +694,19 @@ export const SideThreadPane = memo(function SideThreadPane({
         compact
       />
 
-      {/* Inline pending approval / question card pinned right above composer */}
+      {/* Single authoritative pending approval / question card pinned above the composer */}
       {activePendingRequest && onRespondToRequest && (
         <div
           data-testid="side-thread-pending-request"
-          className="shrink-0 mx-3 mb-2 rounded-xl border border-warn-border bg-warn-tint/85 px-3 py-2.5 space-y-2 text-[12px]"
+          className="shrink-0 mx-3 mb-2 rounded-xl border border-warn-border bg-warn-tint px-3 py-2.5 space-y-2 text-[12px]"
         >
           <div className="flex items-start gap-2">
             <HelpCircle className="size-3.5 text-signal-warn shrink-0 mt-0.5" aria-hidden="true" />
             <div className="min-w-0 flex-1 space-y-0.5">
               <div className="font-mono text-[10px] uppercase tracking-[0.05em] text-signal-warn font-medium">
-                {activePendingRequest.kind === 'approval' ? 'Approval required' : 'Subagent question'}
+                {activePendingRequest.kind === 'approval'
+                  ? 'Approval required'
+                  : 'Subagent question'}
               </div>
               <p className="text-ink leading-snug break-words">
                 {activePendingRequest.prompt || activePendingRequest.detail}
@@ -664,65 +717,89 @@ export const SideThreadPane = memo(function SideThreadPane({
           {activePendingRequest.options && activePendingRequest.options.length > 0 && (
             <div className="flex flex-wrap gap-1.5 pl-5">
               {activePendingRequest.options.map((opt) => (
-                <button
+                <Button
                   key={opt}
                   type="button"
+                  variant="outline"
+                  size="xs"
                   disabled={approvalBusy}
                   onClick={() => void handleRespondInline(activePendingRequest.id, 'answered', opt)}
-                  className="rounded-md border border-hairline-strong bg-paper hover:bg-accent-tint hover:text-accent hover:border-accent/40 px-2 py-0.5 text-[11px] text-ink transition-colors disabled:opacity-50"
                 >
                   {opt}
-                </button>
+                </Button>
               ))}
             </div>
           )}
 
           <div className="flex flex-wrap items-center gap-1.5 pl-5">
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="xs"
               disabled={approvalBusy}
-              onClick={() => void handleRespondInline(activePendingRequest.id, 'approved', 'Approved')}
+              onClick={() =>
+                void handleRespondInline(activePendingRequest.id, 'approved', 'Approved')
+              }
               data-testid="side-thread-approve-btn"
-              className="inline-flex items-center gap-1 rounded-md bg-done-tint border border-done-border px-2.5 py-1 text-[11px] font-medium text-signal-done hover:opacity-90 disabled:opacity-50"
+              className="bg-done-tint border-done-border text-signal-done hover:opacity-90"
             >
               <Check className="size-3" aria-hidden="true" />
               <span>Approve</span>
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="outline"
+              size="xs"
               disabled={approvalBusy}
-              onClick={() => void handleRespondInline(activePendingRequest.id, 'rejected', 'Rejected')}
+              onClick={() =>
+                void handleRespondInline(activePendingRequest.id, 'rejected', 'Rejected')
+              }
               data-testid="side-thread-reject-btn"
-              className="inline-flex items-center gap-1 rounded-md bg-error-tint border border-error-border px-2.5 py-1 text-[11px] font-medium text-signal-error hover:opacity-90 disabled:opacity-50"
+              className="bg-error-tint border-error-border text-signal-error hover:opacity-90"
             >
               <X className="size-3" aria-hidden="true" />
               <span>Reject</span>
-            </button>
+            </Button>
             <div className="flex-1 min-w-[140px] flex items-center gap-1">
-              <input
+              <Input
                 type="text"
+                size="sm"
                 value={approvalReply}
                 onChange={(e) => setApprovalReply(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && approvalReply.trim()) {
                     e.preventDefault();
-                    void handleRespondInline(activePendingRequest.id, 'answered', approvalReply.trim());
+                    void handleRespondInline(
+                      activePendingRequest.id,
+                      'answered',
+                      approvalReply.trim(),
+                    );
                   }
                 }}
                 placeholder="Or reply with custom guidance…"
                 disabled={approvalBusy}
-                className="flex-1 min-w-0 h-7 px-2 rounded-md border border-hairline bg-paper text-[11.5px] text-ink placeholder:text-ink-faint focus:outline-none focus:border-accent"
+                className="flex-1 min-w-0 h-7 text-[11.5px]"
               />
-              <button
+              <Button
                 type="button"
+                variant="primary"
+                size="icon-xs"
                 disabled={approvalBusy || !approvalReply.trim()}
+                aria-label="Send guidance"
                 onClick={() =>
-                  void handleRespondInline(activePendingRequest.id, 'answered', approvalReply.trim())
+                  void handleRespondInline(
+                    activePendingRequest.id,
+                    'answered',
+                    approvalReply.trim(),
+                  )
                 }
-                className="btn-ink h-7 px-2 rounded-md inline-flex items-center gap-1 text-[11px] disabled:opacity-40"
               >
-                {approvalBusy ? <Loader2 className="size-3 animate-spin" /> : <Send className="size-3" />}
-              </button>
+                {approvalBusy ? (
+                  <Spinner size="xs" />
+                ) : (
+                  <Send className="size-3" aria-hidden="true" />
+                )}
+              </Button>
             </div>
           </div>
         </div>
@@ -732,36 +809,46 @@ export const SideThreadPane = memo(function SideThreadPane({
         <form
           onSubmit={(e) => void handleSend(e)}
           data-testid="subagent-steering-composer"
-          className="shrink-0 border-t border-hairline bg-paper px-3 pt-2.5 pb-2.5 safe-area-bottom space-y-1.5"
+          className="shrink-0 border-t border-hairline bg-surface px-3 pt-2 pb-2.5 safe-area-bottom space-y-1.5"
         >
           {sendError && (
-            <div role="alert" className="text-[11.5px] text-signal-error">
-              {sendError}
+            <div role="alert" className="flex items-center justify-between gap-2 text-[11.5px] text-signal-error">
+              <span className="truncate">{sendError}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-tiny"
+                onClick={() => setSendError(null)}
+                aria-label="Dismiss error"
+              >
+                <X className="size-3" />
+              </Button>
             </div>
           )}
 
-          {/* Quick-steer chips when draft is empty */}
           {!draft.trim() && (
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
               <Sparkles className="size-3 text-ink-faint shrink-0" aria-hidden="true" />
               {QUICK_STEER_PROMPTS.map((qp) => (
-                <button
+                <Button
                   key={qp.label}
                   type="button"
+                  variant="ghost"
+                  size="micro"
                   onClick={() => {
                     setDraft(qp.text);
                     editorRef.current?.setText(qp.text);
                     editorRef.current?.focus();
                   }}
-                  className="shrink-0 rounded-md border border-hairline bg-desk/80 hover:bg-recessed hover:text-ink px-2 py-0.5 text-[10.5px] text-ink-secondary transition-colors"
+                  className="shrink-0 border border-hairline bg-desk/70 text-ink-secondary hover:text-ink"
                 >
                   {qp.label}
-                </button>
+                </Button>
               ))}
             </div>
           )}
 
-          <div className="composer-shell rounded-xl px-2.5 pt-1.5 pb-1.5 space-y-1.5">
+          <div className="composer-shell rounded-xl border border-hairline-strong bg-surface-raised px-2.5 pt-1.5 pb-1.5 space-y-1.5">
             <ComposerPromptEditorTiptap
               ref={editorRef}
               value={draft}
@@ -811,18 +898,16 @@ export const SideThreadPane = memo(function SideThreadPane({
                 />
               </div>
 
-              <button
+              <Button
                 type="submit"
+                variant="primary"
+                size="icon-sm"
                 disabled={sending || !draft.trim()}
                 aria-label={`Send message to ${entry.title}`}
-                className="btn-ink size-7 rounded-lg inline-flex items-center justify-center disabled:opacity-40 shrink-0"
+                className="rounded-full shrink-0"
               >
-                {sending ? (
-                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <ArrowUp className="size-3.5" aria-hidden="true" />
-                )}
-              </button>
+                {sending ? <Spinner size="xs" /> : <ArrowUp className="size-3.5" aria-hidden="true" />}
+              </Button>
             </div>
           </div>
         </form>
@@ -833,7 +918,9 @@ export const SideThreadPane = memo(function SideThreadPane({
       <WorkDiffModal
         entry={diffEntry}
         onClose={() => setDiffEntry(null)}
-        onProposeToManuscript={onProposeManuscriptPatch ? handleProposeDiffToManuscript : undefined}
+        onProposeToManuscript={
+          onProposeManuscriptPatch ? handleProposeDiffToManuscript : undefined
+        }
       />
     </section>
   );

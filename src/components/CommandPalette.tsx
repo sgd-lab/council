@@ -1,13 +1,15 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   BookOpen,
+  ChevronRight,
   Compass,
   FileText,
   Folder,
   Hash,
   Keyboard,
   MessageSquare,
+  Palette,
   RotateCcw,
   Search,
   Sparkles,
@@ -15,8 +17,9 @@ import {
   X,
 } from 'lucide-react';
 import type { CouncilMember } from '../council/types';
-import { COUNCIL_MOTION } from '../design/motion';
+import { cn } from '../lib/utils';
 import { ChessPieceIcon, getStateMeta } from './ChessPieceIcon';
+import { Button, Dialog, DialogPopup, Kbd, KbdGroup } from './ui';
 
 export type CommandPaletteGroup =
   | 'Navigation'
@@ -64,19 +67,38 @@ interface CommandPaletteProps {
   actions: CommandPaletteAction[];
 }
 
+interface SubmenuFrame {
+  id: string;
+  title: string;
+  filterGroup: CommandPaletteGroup;
+}
+
+type PaletteRow =
+  | { kind: 'header'; key: string; title: string; count?: number }
+  | { kind: 'submenu'; key: string; id: string; title: string; subtitle: string; filterGroup: CommandPaletteGroup; count: number; icon: 'theme' | 'skills'; selectableIndex: number }
+  | { kind: 'action'; key: string; action: CommandPaletteAction; selectableIndex: number };
+
 const GROUP_ORDER: CommandPaletteGroup[] = [
   'Navigation',
   'Views',
+  'Actions',
+  'Research Chats',
   'Library Files',
   'Folders',
-  'Research Chats',
   'Research Skills',
-  'Actions',
   'Theme',
   'Chess Roster',
   'Channels',
   'Layout',
 ];
+
+const ACTION_ONLY_GROUPS = new Set<CommandPaletteGroup>([
+  'Actions',
+  'Navigation',
+  'Views',
+  'Theme',
+  'Layout',
+]);
 
 const DYNAMIC_GROUPS = new Set<CommandPaletteGroup>([
   'Library Files',
@@ -85,26 +107,68 @@ const DYNAMIC_GROUPS = new Set<CommandPaletteGroup>([
   'Research Skills',
 ]);
 
+/** Fast fuzzy scorer: exact > prefix > word-boundary > substring > subsequence. */
+function scoreFuzzyMatch(query: string, text: string): number {
+  if (!query) return 1;
+  const q = query.toLowerCase();
+  const t = text.toLowerCase();
+  if (t === q) return 100;
+  if (t.startsWith(q)) return 85;
+  const idx = t.indexOf(q);
+  if (idx > 0) {
+    const prevChar = t[idx - 1];
+    if (prevChar === ' ' || prevChar === '/' || prevChar === '-' || prevChar === '_' || prevChar === '·') {
+      return 72;
+    }
+    return 56;
+  }
+  // Subsequence fuzzy scoring
+  let qi = 0;
+  let consecutive = 0;
+  let bonus = 0;
+  for (let ti = 0; ti < t.length && qi < q.length; ti++) {
+    if (t[ti] === q[qi]) {
+      qi++;
+      consecutive++;
+      bonus += consecutive * 2;
+    } else {
+      consecutive = 0;
+    }
+  }
+  if (qi === q.length) {
+    return Math.min(48, 20 + bonus);
+  }
+  return 0;
+}
+
+function scoreAction(query: string, action: CommandPaletteAction): number {
+  const labelScore = scoreFuzzyMatch(query, action.label);
+  const groupScore = scoreFuzzyMatch(query, action.group) * 0.65;
+  const hintScore = action.hint ? scoreFuzzyMatch(query, action.hint) * 0.55 : 0;
+  const badgeScore = action.badge ? scoreFuzzyMatch(query, action.badge) * 0.5 : 0;
+  return Math.max(labelScore, groupScore, hintScore, badgeScore);
+}
+
 function CommandActionIcon({ icon }: { icon?: CommandPaletteIconKind }) {
   switch (icon) {
     case 'file':
-      return <FileText className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />;
+      return <FileText className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />;
     case 'scope':
-      return <BookOpen className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />;
+      return <BookOpen className="size-3.5 text-accent shrink-0" aria-hidden="true" />;
     case 'folder':
-      return <Folder className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />;
+      return <Folder className="size-3.5 text-accent shrink-0" aria-hidden="true" />;
     case 'chat':
-      return <MessageSquare className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />;
+      return <MessageSquare className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />;
     case 'skill':
-      return <Sparkles className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />;
+      return <Sparkles className="size-3.5 text-accent shrink-0" aria-hidden="true" />;
     case 'nav':
-      return <Compass className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />;
+      return <Compass className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />;
     case 'keyboard':
-      return <Keyboard className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />;
+      return <Keyboard className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />;
     case 'reopen':
-      return <RotateCcw className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />;
+      return <RotateCcw className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />;
     case 'action':
-      return <Wrench className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />;
+      return <Wrench className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />;
     default:
       return null;
   }
@@ -115,249 +179,489 @@ export const CommandPalette = memo(function CommandPalette({
   onClose,
   actions,
 }: CommandPaletteProps) {
+  const listboxId = useId();
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
+  const [viewStack, setViewStack] = useState<SubmenuFrame[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
-  const itemRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
+  const listRef = useRef<HTMLDivElement>(null);
 
-  const { flatFiltered, grouped } = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const matched = !q
-      ? actions
-      : actions.filter(
-          (a) =>
-            a.label.toLowerCase().includes(q) ||
-            a.group.toLowerCase().includes(q) ||
-            (a.hint && a.hint.toLowerCase().includes(q)) ||
-            (a.badge && a.badge.toLowerCase().includes(q)) ||
-            (a.shortcut && a.shortcut.toLowerCase().includes(q)),
-        );
+  const activeFrame = viewStack.at(-1) ?? null;
+  const isActionsOnlyMode = !activeFrame && query.trimStart().startsWith('>');
+  const effectiveQuery = isActionsOnlyMode
+    ? query.trimStart().slice(1).trim()
+    : query.trim();
 
-    const byGroup = new Map<
-      CommandPaletteGroup,
-      {
-        entries: Array<{ action: CommandPaletteAction; flatIndex: number }>;
-        totalInGroup: number;
+  const { rows, selectableItems } = useMemo(() => {
+    const outRows: PaletteRow[] = [];
+    const selectables: Array<
+      | { kind: 'action'; action: CommandPaletteAction; rowIndex: number }
+      | { kind: 'submenu'; frame: SubmenuFrame; rowIndex: number }
+    > = [];
+
+    // Inside a submenu frame (e.g. Theme or Research Skills)
+    if (activeFrame) {
+      const scoped = actions.filter((a) => a.group === activeFrame.filterGroup);
+      const scored = effectiveQuery
+        ? scoped
+            .map((a) => ({ a, score: scoreAction(effectiveQuery, a) }))
+            .filter((x) => x.score > 0)
+            .sort((x, y) => y.score - x.score)
+            .map((x) => x.a)
+        : scoped;
+
+      for (const action of scored) {
+        const selectableIndex = selectables.length;
+        const rowIndex = outRows.length;
+        selectables.push({ kind: 'action', action, rowIndex });
+        outRows.push({ kind: 'action', key: action.id, action, selectableIndex });
       }
-    >();
-    const orderedFlat: CommandPaletteAction[] = [];
-
-    for (const groupName of GROUP_ORDER) {
-      const groupItems = matched.filter((a) => a.group === groupName);
-      if (groupItems.length === 0) continue;
-      const cap = DYNAMIC_GROUPS.has(groupName) ? (q ? 10 : 5) : groupItems.length;
-      const sliced = groupItems.slice(0, cap);
-      const entries = sliced.map((action) => {
-        const flatIndex = orderedFlat.length;
-        orderedFlat.push(action);
-        return { action, flatIndex };
-      });
-      byGroup.set(groupName, { entries, totalInGroup: groupItems.length });
+      return { rows: outRows, selectableItems: selectables };
     }
 
-    return {
-      flatFiltered: orderedFlat,
-      grouped: Array.from(byGroup.entries()),
-    };
-  }, [actions, query]);
+    const pool = isActionsOnlyMode
+      ? actions.filter((a) => ACTION_ONLY_GROUPS.has(a.group))
+      : actions;
+
+    // When query is empty and not in `>` mode, offer quick submenu entries for Theme & Research Skills
+    if (!effectiveQuery && !isActionsOnlyMode) {
+      const themeCount = actions.filter((a) => a.group === 'Theme').length;
+      const skillCount = actions.filter((a) => a.group === 'Research Skills').length;
+      if (themeCount > 0 || skillCount > 0) {
+        outRows.push({ kind: 'header', key: 'hdr-quick', title: 'Quick Menus' });
+        if (themeCount > 0) {
+          const selectableIndex = selectables.length;
+          const rowIndex = outRows.length;
+          const frame: SubmenuFrame = { id: 'sub-theme', title: 'Switch Paper Theme', filterGroup: 'Theme' };
+          selectables.push({ kind: 'submenu', frame, rowIndex });
+          outRows.push({
+            kind: 'submenu',
+            key: 'submenu-theme',
+            id: 'submenu-theme',
+            title: 'Switch Paper Theme…',
+            subtitle: 'Light, Sepia, or Dark',
+            filterGroup: 'Theme',
+            count: themeCount,
+            icon: 'theme',
+            selectableIndex,
+          });
+        }
+        if (skillCount > 0) {
+          const selectableIndex = selectables.length;
+          const rowIndex = outRows.length;
+          const frame: SubmenuFrame = { id: 'sub-skills', title: 'Research Skills', filterGroup: 'Research Skills' };
+          selectables.push({ kind: 'submenu', frame, rowIndex });
+          outRows.push({
+            kind: 'submenu',
+            key: 'submenu-skills',
+            id: 'submenu-skills',
+            title: 'Browse Research Skills…',
+            subtitle: 'Structured prompt workflows',
+            filterGroup: 'Research Skills',
+            count: skillCount,
+            icon: 'skills',
+            selectableIndex,
+          });
+        }
+      }
+    }
+
+    if (effectiveQuery) {
+      // Ranked fuzzy results across all eligible groups
+      const scored = pool
+        .map((a) => ({ a, score: scoreAction(effectiveQuery, a) }))
+        .filter((x) => x.score > 0)
+        .sort((x, y) => y.score - x.score);
+
+      const byGroup = new Map<CommandPaletteGroup, CommandPaletteAction[]>();
+      for (const { a } of scored) {
+        const list = byGroup.get(a.group);
+        if (list) list.push(a);
+        else byGroup.set(a.group, [a]);
+      }
+
+      for (const groupName of GROUP_ORDER) {
+        const items = byGroup.get(groupName);
+        if (!items || items.length === 0) continue;
+        const cap = DYNAMIC_GROUPS.has(groupName) ? 12 : items.length;
+        const sliced = items.slice(0, cap);
+        outRows.push({ kind: 'header', key: `hdr-${groupName}`, title: groupName, count: items.length });
+        for (const action of sliced) {
+          const selectableIndex = selectables.length;
+          const rowIndex = outRows.length;
+          selectables.push({ kind: 'action', action, rowIndex });
+          outRows.push({ kind: 'action', key: action.id, action, selectableIndex });
+        }
+      }
+    } else {
+      // Default grouped view (excluding Theme & Research Skills when represented as quick submenus above)
+      for (const groupName of GROUP_ORDER) {
+        if (!isActionsOnlyMode && (groupName === 'Theme' || groupName === 'Research Skills')) {
+          continue;
+        }
+        const items = pool.filter((a) => a.group === groupName);
+        if (items.length === 0) continue;
+        const cap = DYNAMIC_GROUPS.has(groupName) ? 5 : items.length;
+        const sliced = items.slice(0, cap);
+        outRows.push({ kind: 'header', key: `hdr-${groupName}`, title: groupName, count: items.length });
+        for (const action of sliced) {
+          const selectableIndex = selectables.length;
+          const rowIndex = outRows.length;
+          selectables.push({ kind: 'action', action, rowIndex });
+          outRows.push({ kind: 'action', key: action.id, action, selectableIndex });
+        }
+      }
+    }
+
+    return { rows: outRows, selectableItems: selectables };
+  }, [actions, activeFrame, effectiveQuery, isActionsOnlyMode]);
 
   useEffect(() => {
     if (open) {
       setQuery('');
       setActiveIdx(0);
+      setViewStack([]);
       requestAnimationFrame(() => inputRef.current?.focus());
     }
   }, [open]);
 
   useEffect(() => {
-    const el = itemRefs.current.get(activeIdx);
-    el?.scrollIntoView({ block: 'nearest' });
-  }, [activeIdx]);
+    if (activeIdx >= selectableItems.length && selectableItems.length > 0) {
+      setActiveIdx(0);
+    }
+  }, [activeIdx, selectableItems.length]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
+  const scrollActiveIntoView = useCallback(
+    (nextSelectableIdx: number) => {
+      try {
+        document
+          .getElementById(`${listboxId}-opt-${nextSelectableIdx}`)
+          ?.scrollIntoView({ block: 'nearest' });
+      } catch {
+        // ignore if list is unmounted
+      }
+    },
+    [listboxId],
+  );
+
+  const executeSelectable = useCallback(
+    (idx: number) => {
+      const target = selectableItems[idx];
+      if (!target) return;
+      if (target.kind === 'submenu') {
+        setViewStack((prev) => [...prev, target.frame]);
+        setQuery('');
+        setActiveIdx(0);
+        requestAnimationFrame(() => inputRef.current?.focus());
+      } else {
+        target.action.onSelect();
+        onClose();
+      }
+    },
+    [selectableItems, onClose],
+  );
+
+  const handleInputKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLInputElement>) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        onClose();
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setActiveIdx((i) => (flatFiltered.length ? (i + 1) % flatFiltered.length : 0));
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setActiveIdx((i) =>
-          flatFiltered.length ? (i - 1 + flatFiltered.length) % flatFiltered.length : 0,
-        );
-      } else if (e.key === 'Enter' && flatFiltered[activeIdx]) {
-        e.preventDefault();
-        flatFiltered[activeIdx].onSelect();
-        onClose();
+        if (viewStack.length > 0) {
+          setViewStack((prev) => prev.slice(0, -1));
+          setQuery('');
+          setActiveIdx(0);
+        } else {
+          onClose();
+        }
+        return;
       }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [open, flatFiltered, activeIdx, onClose]);
+      if (e.key === 'Backspace' && !query && viewStack.length > 0) {
+        e.preventDefault();
+        setViewStack((prev) => prev.slice(0, -1));
+        setActiveIdx(0);
+        return;
+      }
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (selectableItems.length === 0) return;
+        const next = (activeIdx + 1) % selectableItems.length;
+        setActiveIdx(next);
+        scrollActiveIntoView(next);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (selectableItems.length === 0) return;
+        const next = (activeIdx - 1 + selectableItems.length) % selectableItems.length;
+        setActiveIdx(next);
+        scrollActiveIntoView(next);
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        executeSelectable(activeIdx);
+      }
+    },
+    [activeIdx, executeSelectable, onClose, query, scrollActiveIntoView, selectableItems.length, viewStack.length],
+  );
+
+  const activeOptionId =
+    selectableItems[activeIdx] != null ? `${listboxId}-opt-${activeIdx}` : undefined;
 
   return (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: COUNCIL_MOTION.durations.exit }}
-          className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] px-4 bg-[var(--c-backdrop)] backdrop-blur-[2px]"
-          onClick={onClose}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Council Command Palette"
-          data-testid="command-palette"
-        >
-          <motion.div
-            initial={{ opacity: 0, y: -10, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -6, scale: 0.98 }}
-            transition={COUNCIL_MOTION.springSnappy}
-            className="w-full max-w-[560px] popover-surface rounded-2xl overflow-hidden border border-hairline-strong"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center gap-2.5 px-4 py-3 border-b border-hairline bg-paper">
-              <Search className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
-              <input
-                ref={inputRef}
-                type="text"
-                value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setActiveIdx(0);
-                }}
-                placeholder="Search library files, folders, chats, skills, or commands…"
-                aria-label="Search council commands"
-                className="flex-1 bg-transparent text-[13.5px] text-ink placeholder:text-ink-faint focus:outline-none"
-              />
-              <kbd className="kbd-keycap hidden sm:inline-flex">Esc</kbd>
-              <button
-                type="button"
-                onClick={onClose}
-                className="text-ink-muted hover:text-ink p-1 rounded-md hover:bg-recessed transition-colors"
-                aria-label="Close command palette"
-              >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </div>
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) {
+          if (viewStack.length > 0) {
+            setViewStack((prev) => prev.slice(0, -1));
+            setQuery('');
+            setActiveIdx(0);
+          } else {
+            onClose();
+          }
+        }
+      }}
+    >
+      <DialogPopup
+        showCloseButton={false}
+        data-testid="command-palette"
+        aria-label="Council Command Palette"
+        className="max-w-xl p-0 overflow-hidden gap-0 -mt-[6vh]"
+      >
+        {/* Top search / combobox header */}
+        <div className="flex items-center gap-2 px-3.5 h-12 border-b border-border bg-surface">
+          {activeFrame ? (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => {
+                setViewStack((prev) => prev.slice(0, -1));
+                setQuery('');
+                setActiveIdx(0);
+                inputRef.current?.focus();
+              }}
+              aria-label="Back to command palette"
+              className="shrink-0"
+            >
+              <ArrowLeft className="size-3.5" aria-hidden="true" />
+            </Button>
+          ) : (
+            <Search className="size-4 text-muted-foreground shrink-0" aria-hidden="true" />
+          )}
 
-            <div className="max-h-[420px] overflow-y-auto py-1.5 bg-paper">
-              {grouped.length === 0 ? (
-                <div className="px-4 py-10 text-[13px] text-ink-muted text-center">
-                  No matching results for “{query}”.
-                </div>
-              ) : (
-                grouped.map(([groupName, { entries, totalInGroup }]) => (
-                  <div key={groupName} className="pb-1.5 last:pb-0">
-                    <div className="px-4 pt-2 pb-1 flex items-center justify-between text-[10.5px] font-mono uppercase tracking-[0.07em] text-ink-faint">
-                      <span>{groupName}</span>
-                      {totalInGroup > entries.length && (
-                        <span>
-                          Showing {entries.length} of {totalInGroup}
-                        </span>
+          {activeFrame && (
+            <span className="text-xs font-medium text-muted-foreground bg-recessed px-2 py-0.5 rounded-md shrink-0">
+              {activeFrame.title}
+            </span>
+          )}
+
+          {isActionsOnlyMode && (
+            <span className="text-xs font-mono font-medium text-accent bg-accent-tint px-1.5 py-0.5 rounded-md shrink-0">
+              Actions
+            </span>
+          )}
+
+          <input
+            ref={inputRef}
+            type="text"
+            role="combobox"
+            aria-expanded="true"
+            aria-autocomplete="list"
+            aria-controls={listboxId}
+            aria-activedescendant={activeOptionId}
+            aria-label="Search commands, sessions, documents, or type > for actions"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setActiveIdx(0);
+            }}
+            onKeyDown={handleInputKeyDown}
+            placeholder={
+              activeFrame
+                ? `Filter ${activeFrame.title.toLowerCase()}…`
+                : 'Search sessions, files, skills, or type > for actions…'
+            }
+            className="flex-1 min-w-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
+          />
+
+          <Kbd className="hidden sm:inline-flex">Esc</Kbd>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            onClick={onClose}
+            aria-label="Close command palette"
+            className="text-muted-foreground hover:text-foreground shrink-0"
+          >
+            <X className="size-3.5" aria-hidden="true" />
+          </Button>
+        </div>
+
+        {/* Virtualized listbox */}
+        <div
+          id={listboxId}
+          role="listbox"
+          aria-label="Command palette results"
+          className="h-[360px] bg-surface"
+        >
+          {rows.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center px-6 text-center gap-1">
+              <p className="text-sm text-foreground font-medium">No matching commands</p>
+              <p className="text-xs text-muted-foreground">
+                No results for “{effectiveQuery || query}”. Try another term or type <Kbd>&gt;</Kbd> for actions.
+              </p>
+            </div>
+          ) : (
+            <div ref={listRef} className="h-full overflow-y-auto py-1.5">
+              {rows.map((item) => {
+                if (item.kind === 'header') {
+                  return (
+                    <div
+                      key={item.key}
+                      className="px-4 pt-2.5 pb-1 flex items-center justify-between text-[10.5px] font-mono uppercase tracking-wider text-muted-foreground select-none"
+                    >
+                      <span>{item.title}</span>
+                      {item.count !== undefined && (
+                        <span className="tabular-nums opacity-75">{item.count}</span>
                       )}
                     </div>
-                    <div className="px-1.5 space-y-0.5">
-                      {entries.map(({ action, flatIndex }) => {
-                        const selected = flatIndex === activeIdx;
-                        const stateMeta = action.pieceState ? getStateMeta(action.pieceState) : null;
-                        return (
-                          <button
-                            key={action.id}
-                            ref={(el) => {
-                              if (el) itemRefs.current.set(flatIndex, el);
-                              else itemRefs.current.delete(flatIndex);
-                            }}
-                            type="button"
-                            onMouseEnter={() => setActiveIdx(flatIndex)}
-                            onClick={() => {
-                              action.onSelect();
-                              onClose();
-                            }}
-                            className={`w-full flex items-center justify-between gap-3 px-3 py-2 rounded-lg text-left text-[13px] transition-colors ${
-                              selected
-                                ? 'bg-recessed text-ink'
-                                : 'text-ink-secondary hover:bg-desk'
-                            }`}
-                          >
-                            <span className="flex items-center gap-2.5 min-w-0">
-                              {action.piece && (
-                                <span className={`shrink-0 ${stateMeta ? stateMeta.textClass : 'text-ink'}`}>
-                                  <ChessPieceIcon piece={action.piece} className="w-3.5 h-3.5" />
-                                </span>
-                              )}
-                              {!action.piece && action.icon && (
-                                <CommandActionIcon icon={action.icon} />
-                              )}
-                              {action.channel && (
-                                <Hash className="w-3.5 h-3.5 text-ink-faint shrink-0" aria-hidden="true" />
-                              )}
-                              {action.swatchColor && (
-                                <span
-                                  className="w-3.5 h-3.5 rounded-full border border-hairline-strong shrink-0"
-                                  style={{ backgroundColor: action.swatchColor }}
-                                  aria-hidden="true"
-                                />
-                              )}
-                              <span className="truncate font-medium">{action.label}</span>
-                              {action.active && (
-                                <span className="font-mono text-[10px] text-accent shrink-0">active</span>
-                              )}
-                            </span>
+                  );
+                }
 
-                            <span className="flex items-center gap-2 shrink-0">
-                              {action.badge && (
-                                <span className="px-1.5 py-0.5 rounded bg-desk border border-hairline font-mono text-[10px] text-ink-muted">
-                                  {action.badge}
-                                </span>
-                              )}
-                              {action.hint && (
-                                <span className="font-mono text-[11px] text-ink-muted max-w-[170px] truncate">
-                                  {action.hint}
-                                </span>
-                              )}
-                              {action.shortcut && (
-                                <kbd className="kbd-keycap">{action.shortcut}</kbd>
-                              )}
-                            </span>
-                          </button>
-                        );
-                      })}
+                if (item.kind === 'submenu') {
+                  const selected = item.selectableIndex === activeIdx;
+                  return (
+                    <div key={item.key} className="px-2 py-0.5">
+                      <button
+                        id={`${listboxId}-opt-${item.selectableIndex}`}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        onMouseEnter={() => setActiveIdx(item.selectableIndex)}
+                        onClick={() => executeSelectable(item.selectableIndex)}
+                        className={cn(
+                          'w-full h-9 flex items-center justify-between gap-3 px-2.5 rounded-lg text-left text-xs transition-colors',
+                          selected
+                            ? 'bg-sidebar-row-active text-foreground font-medium'
+                            : 'text-ink-secondary hover:bg-recessed/70 hover:text-foreground',
+                        )}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          {item.icon === 'theme' ? (
+                            <Palette className="size-3.5 text-accent shrink-0" aria-hidden="true" />
+                          ) : (
+                            <Sparkles className="size-3.5 text-accent shrink-0" aria-hidden="true" />
+                          )}
+                          <span className="truncate font-medium">{item.title}</span>
+                          <span className="text-[11px] text-muted-foreground truncate hidden sm:inline">
+                            {item.subtitle}
+                          </span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 text-muted-foreground shrink-0">
+                          <span className="font-mono text-[10px] tabular-nums">{item.count}</span>
+                          <ChevronRight className="size-3.5" aria-hidden="true" />
+                        </span>
+                      </button>
                     </div>
-                  </div>
-                ))
-              )}
-            </div>
+                  );
+                }
 
-            <div className="px-4 py-2 border-t border-hairline bg-desk flex items-center justify-between font-mono text-[11px] text-ink-muted">
-              <span className="inline-flex items-center gap-2">
-                <span className="inline-flex items-center gap-1">
-                  <kbd className="kbd-keycap">↑</kbd>
-                  <kbd className="kbd-keycap">↓</kbd>
-                  <span>move</span>
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-1">
-                  <kbd className="kbd-keycap">↵</kbd>
-                  <span>select</span>
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-1">
-                  <kbd className="kbd-keycap">1</kbd>–<kbd className="kbd-keycap">7</kbd>
-                  <span>views</span>
-                </span>
-              </span>
-              <span className="text-ink-faint">/council</span>
+                const { action, selectableIndex } = item;
+                const selected = selectableIndex === activeIdx;
+                const stateMeta = action.pieceState ? getStateMeta(action.pieceState) : null;
+
+                return (
+                  <div key={item.key} className="px-2 py-0.5">
+                    <button
+                      id={`${listboxId}-opt-${selectableIndex}`}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      onMouseEnter={() => setActiveIdx(selectableIndex)}
+                      onClick={() => executeSelectable(selectableIndex)}
+                      className={cn(
+                        'w-full h-9 flex items-center justify-between gap-3 px-2.5 rounded-lg text-left text-xs transition-colors',
+                        selected
+                          ? 'bg-sidebar-row-active text-foreground'
+                          : 'text-ink-secondary hover:bg-recessed/70 hover:text-foreground',
+                      )}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        {action.piece && (
+                          <span className={cn('shrink-0', stateMeta ? stateMeta.textClass : 'text-foreground')}>
+                            <ChessPieceIcon piece={action.piece} className="size-3.5" />
+                          </span>
+                        )}
+                        {!action.piece && action.icon && <CommandActionIcon icon={action.icon} />}
+                        {action.channel && (
+                          <Hash className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+                        )}
+                        {action.swatchColor && (
+                          <span
+                            className="size-3.5 rounded-full border border-border-strong shrink-0"
+                            style={{ backgroundColor: action.swatchColor }}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span className="truncate font-medium">{action.label}</span>
+                        {action.active && (
+                          <span className="font-mono text-[10px] text-accent shrink-0">active</span>
+                        )}
+                      </span>
+
+                      <span className="flex items-center gap-2 shrink-0">
+                        {action.badge && (
+                          <span className="px-1.5 py-0.5 rounded bg-recessed border border-border font-mono text-[10px] text-muted-foreground">
+                            {action.badge}
+                          </span>
+                        )}
+                        {action.hint && (
+                          <span className="font-mono text-[11px] text-muted-foreground max-w-[160px] truncate hidden sm:inline">
+                            {action.hint}
+                          </span>
+                        )}
+                        {action.shortcut && (
+                          <KbdGroup>
+                            <Kbd>{action.shortcut}</Kbd>
+                          </KbdGroup>
+                        )}
+                      </span>
+                    </button>
+                  </div>
+                );
+              })}
             </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+          )}
+        </div>
+
+        {/* Persistent keyboard legend footer */}
+        <div className="px-3.5 h-9 border-t border-border bg-background/80 flex items-center justify-between text-[11px] text-muted-foreground select-none">
+          <div className="inline-flex items-center gap-2.5 flex-wrap">
+            <span className="inline-flex items-center gap-1">
+              <KbdGroup>
+                <Kbd>↑</Kbd>
+                <Kbd>↓</Kbd>
+              </KbdGroup>
+              <span>Navigate</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Kbd>↵</Kbd>
+              <span>Select</span>
+            </span>
+            <span className="hidden sm:inline-flex items-center gap-1">
+              <Kbd>&gt;</Kbd>
+              <span>Actions</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Kbd>Esc</Kbd>
+              <span>{viewStack.length > 0 ? 'Back' : 'Close'}</span>
+            </span>
+          </div>
+          <span className="font-mono text-[10px] tabular-nums opacity-75">
+            {selectableItems.length} item{selectableItems.length === 1 ? '' : 's'}
+          </span>
+        </div>
+      </DialogPopup>
+    </Dialog>
   );
 });

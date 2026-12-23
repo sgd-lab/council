@@ -35,7 +35,7 @@ export function VoiceLevelLine({
         style.getPropertyValue('--c-accent').trim() ||
         style.getPropertyValue('--council-accent').trim() ||
         style.color ||
-        '#2563eb'
+        'currentColor'
       );
     };
 

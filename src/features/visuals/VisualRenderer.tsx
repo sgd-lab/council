@@ -85,7 +85,7 @@ const VisualLoadingSkeleton: React.FC<{ label: string; height?: number }> = ({
     className="flex flex-col items-center justify-center gap-2.5 bg-recessed/60 px-6 text-center"
     style={{ minHeight: height }}
   >
-    <div className="h-5 w-5 animate-spin rounded-full border-2 border-hairline-strong border-t-accent" />
+    <div className="h-5 w-5 council-spinner-step rounded-full border-2 border-hairline-strong border-t-accent" />
     <span className="font-mono text-[11px] uppercase tracking-[0.06em] text-ink-muted">
       Loading {label}…
     </span>
@@ -176,7 +176,7 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
               const repaired = repairVisualSpecLocally(serializedForFallback);
               if (repaired) onRepairSpec(repaired);
             }}
-            className="btn-ink rounded-lg px-3 py-1.5 text-xs font-medium shrink-0"
+            className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent rounded-lg px-3 py-1.5 text-xs font-medium shrink-0"
           >
             Repair Spec
           </motion.button>

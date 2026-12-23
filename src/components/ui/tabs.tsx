@@ -8,7 +8,7 @@ export function TabsList({ className, ...props }: TabsPrimitive.List.Props) {
     <TabsPrimitive.List
       data-slot="tabs-list"
       className={cn(
-        'inline-flex items-center gap-0.5 rounded-lg border border-hairline bg-desk p-0.5',
+        'inline-flex items-center gap-0.5 rounded-lg border border-border bg-background p-0.5',
         className,
       )}
       {...props}
@@ -21,7 +21,7 @@ export function TabsTab({ className, ...props }: TabsPrimitive.Tab.Props) {
     <TabsPrimitive.Tab
       data-slot="tabs-tab"
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12px] font-medium text-ink-muted whitespace-nowrap outline-none transition-colors hover:text-ink data-[active]:bg-paper data-[active]:text-ink data-[active]:shadow-xs focus-visible:ring-2 focus-visible:ring-accent/40',
+        'relative inline-flex h-7 sm:h-6 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground whitespace-nowrap outline-none transition-[background-color,color,box-shadow] hover:text-foreground data-[active]:bg-surface data-[active]:text-foreground data-[active]:shadow-xs focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-surface',
         className,
       )}
       {...props}

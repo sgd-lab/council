@@ -194,7 +194,7 @@ export const WorkDiffModal = memo(function WorkDiffModal({
             <button
               type="button"
               onClick={() => void handleCopy()}
-              className="btn-subtle inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium"
+              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium"
             >
               {copied ? <Check className="size-3 text-signal-done" /> : <Copy className="size-3" />}
               <span>{copied ? 'Copied' : 'Copy diff'}</span>
@@ -208,7 +208,7 @@ export const WorkDiffModal = memo(function WorkDiffModal({
                   onClose();
                 }}
                 data-testid="diff-modal-propose-patch"
-                className="btn-ink inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium"
+                className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium"
               >
                 <GitCompare className="size-3" aria-hidden="true" />
                 <span>Propose to Manuscript</span>

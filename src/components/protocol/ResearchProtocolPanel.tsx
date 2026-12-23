@@ -19,7 +19,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { CustomSelect } from '../CustomSelect';
+import { OptionSelect } from '../ui';
 import type {
   CouncilProtocolResponse,
   ProtocolRunDiff,
@@ -292,7 +292,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <label className="btn-subtle inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer">
+            <label className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer">
               <Upload className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Import YAML</span>
               <input
@@ -326,7 +326,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
               type="button"
               onClick={() => void loadProtocol()}
               disabled={busyAction !== null}
-              className="btn-subtle inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
+              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
             >
               <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Refresh</span>
@@ -336,7 +336,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
                 <a
                   href={`/api/councils/${encodeURIComponent(councilId)}/protocol?format=yaml`}
                   download
-                  className="btn-subtle inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium"
+                  className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium"
                 >
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>.council.yaml</span>
@@ -346,7 +346,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
                   onClick={() => startEdit(activeProtocol)}
                   disabled={busyAction !== null}
                   data-testid="protocol-edit-btn"
-                  className="btn-subtle inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
+                  className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
                 >
                   <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Edit Criteria</span>
@@ -356,10 +356,10 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
                   onClick={() => void handleRerun()}
                   disabled={busyAction !== null}
                   data-testid="protocol-rerun-btn"
-                  className="btn-subtle inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
+                  className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
                 >
                   {busyAction === 'rerun' ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    <Loader2 className="w-3.5 h-3.5 council-spinner-step" aria-hidden="true" />
                   ) : (
                     <Play className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
                   )}
@@ -372,10 +372,10 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
               onClick={() => void handleCapture()}
               disabled={busyAction !== null}
               data-testid="protocol-capture-btn"
-              className="btn-ink inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
+              className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
             >
               {busyAction === 'capture' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                <Loader2 className="w-3.5 h-3.5 council-spinner-step" aria-hidden="true" />
               ) : (
                 <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
               )}
@@ -401,7 +401,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
             <button
               type="button"
               onClick={() => void loadProtocol()}
-              className="btn-subtle px-2.5 py-1 rounded-lg text-[11.5px] font-medium shrink-0"
+              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-2.5 py-1 rounded-lg text-[11.5px] font-medium shrink-0"
             >
               Retry
             </button>
@@ -450,7 +450,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
                 type="button"
                 onClick={() => void handleCapture()}
                 disabled={busyAction !== null}
-                className="btn-ink inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-[12.5px] font-medium"
+                className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-[12.5px] font-medium"
               >
                 <ShieldCheck className="w-4 h-4" aria-hidden="true" />
                 <span>Capture First Protocol</span>
@@ -468,7 +468,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
                 >
                   Version
                 </label>
-                <CustomSelect
+                <OptionSelect
                   id="protocol-version-select"
                   ariaLabel="Protocol version"
                   value={activeProtocol.id}
@@ -588,16 +588,16 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
                   <button
                     type="button"
                     onClick={() => setEditing(false)}
-                    className="btn-subtle px-3 py-1.5 rounded-lg text-[12px] font-medium"
+                    className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-3 py-1.5 rounded-lg text-[12px] font-medium"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={busyAction === 'save'}
-                    className="btn-ink inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
+                    className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
                   >
-                    {busyAction === 'save' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    {busyAction === 'save' && <Loader2 className="w-3.5 h-3.5 council-spinner-step" />}
                     <span>Save Version</span>
                   </button>
                 </div>
@@ -779,7 +779,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
                 </div>
                 {runs.length >= 1 && (
                   <div className="flex flex-wrap items-center gap-2">
-                    <CustomSelect
+                    <OptionSelect
                       ariaLabel="Baseline protocol run"
                       value={selectedBaselineId ?? ''}
                       onChange={(val) => setSelectedBaselineId(val || null)}
@@ -795,7 +795,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
                       ]}
                     />
                     <ArrowRightLeft className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                    <CustomSelect
+                    <OptionSelect
                       ariaLabel="Target protocol run"
                       value={selectedRunId ?? ''}
                       onChange={(val) => setSelectedRunId(val || null)}
@@ -812,7 +812,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
                       onClick={() => void handleCompareDiff()}
                       disabled={!selectedRunId || busyAction === 'diff'}
                       data-testid="protocol-compare-diff-btn"
-                      className="btn-subtle px-2.5 py-1 rounded-lg text-[11.5px] font-medium disabled:opacity-50"
+                      className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-2.5 py-1 rounded-lg text-[11.5px] font-medium disabled:opacity-50"
                     >
                       {busyAction === 'diff' ? 'Comparing…' : 'Compare'}
                     </button>

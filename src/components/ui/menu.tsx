@@ -1,4 +1,5 @@
 import { Menu as MenuPrimitive } from '@base-ui/react/menu';
+import { Check } from 'lucide-react';
 import { cn } from '../../lib/utils';
 
 export const Menu = MenuPrimitive.Root;
@@ -7,6 +8,7 @@ export const MenuGroup = MenuPrimitive.Group;
 export const MenuGroupLabel = MenuPrimitive.GroupLabel;
 export const MenuSub = MenuPrimitive.SubmenuRoot;
 export const MenuSubTrigger = MenuPrimitive.SubmenuTrigger;
+export const MenuRadioGroup = MenuPrimitive.RadioGroup;
 
 export function MenuPopup({
   className,
@@ -38,16 +40,47 @@ export function MenuPopup({
   );
 }
 
-export function MenuItem({ className, ...props }: MenuPrimitive.Item.Props) {
+export function MenuItem({
+  className,
+  variant = 'default',
+  ...props
+}: MenuPrimitive.Item.Props & {
+  variant?: 'default' | 'destructive';
+}) {
   return (
     <MenuPrimitive.Item
       data-slot="menu-item"
       className={cn(
-        'flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] text-ink-secondary outline-none transition-colors data-[highlighted]:bg-recessed data-[highlighted]:text-ink data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
+        'flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] outline-none transition-colors data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
+        variant === 'destructive'
+          ? 'text-destructive data-[highlighted]:bg-error-tint data-[highlighted]:text-destructive'
+          : 'text-ink-secondary data-[highlighted]:bg-recessed data-[highlighted]:text-ink',
         className,
       )}
       {...props}
     />
+  );
+}
+
+export function MenuRadioItem({
+  className,
+  children,
+  ...props
+}: MenuPrimitive.RadioItem.Props) {
+  return (
+    <MenuPrimitive.RadioItem
+      data-slot="menu-radio-item"
+      className={cn(
+        'flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] text-ink-secondary outline-none transition-colors data-[highlighted]:bg-recessed data-[highlighted]:text-ink data-[checked]:text-foreground data-[checked]:font-medium data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
+        className,
+      )}
+      {...props}
+    >
+      <MenuPrimitive.RadioItemIndicator className="inline-flex size-3.5 items-center justify-center shrink-0 text-accent">
+        <Check className="size-3" aria-hidden="true" />
+      </MenuPrimitive.RadioItemIndicator>
+      <span className="flex-1 min-w-0 truncate">{children}</span>
+    </MenuPrimitive.RadioItem>
   );
 }
 

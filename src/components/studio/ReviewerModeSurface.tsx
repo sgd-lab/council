@@ -242,7 +242,7 @@ export function ReviewerModeSurface({
               className="p-1 rounded-md border border-hairline bg-paper text-ink-secondary hover:text-ink hover:border-hairline-strong transition-colors disabled:opacity-60"
             >
               <RefreshCw
-                className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
+                className={`w-3.5 h-3.5 ${loading ? 'council-spinner-step' : ''}`}
                 aria-hidden="true"
               />
             </button>
@@ -293,7 +293,7 @@ export function ReviewerModeSurface({
           data-testid="reviewer-loading-state"
           className="rounded-xl border border-hairline bg-desk px-4 py-8 text-center space-y-2"
         >
-          <Loader2 className="w-5 h-5 animate-spin text-accent mx-auto" aria-hidden="true" />
+          <Loader2 className="w-5 h-5 council-spinner-step text-accent mx-auto" aria-hidden="true" />
           <div className="text-[12.5px] font-medium text-ink">
             Linking sentences to sources, verdicts, and models…
           </div>

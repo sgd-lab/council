@@ -1,20 +1,22 @@
 export type ViewShortcutTarget =
   | { view: 'report'; reportMode: 'document'; label: string; key: '1' }
   | { view: 'report'; reportMode: 'matrix'; label: string; key: '2' }
-  | { view: 'report'; reportMode: 'review'; label: string; key: '3' }
-  | { view: 'vault'; reportMode?: undefined; label: string; key: '4' }
-  | { view: 'overview'; reportMode?: undefined; label: string; key: '5' }
-  | { view: 'board'; reportMode?: undefined; label: string; key: '6' }
+  | { view: 'pdf'; reportMode?: undefined; label: string; key: '3' }
+  | { view: 'storm'; reportMode?: undefined; label: string; key: '4' }
+  | { view: 'subagents'; reportMode?: undefined; label: string; key: '5' }
+  | { view: 'report'; reportMode: 'review'; label: string; key: 'r' }
+  | { view: 'vault'; reportMode?: undefined; label: string; key: '6' }
   | { view: 'sources'; reportMode?: undefined; label: string; key: '7' };
 
 export const VIEW_SHORTCUTS: readonly ViewShortcutTarget[] = [
   { key: '1', view: 'report', reportMode: 'document', label: 'Report Studio' },
   { key: '2', view: 'report', reportMode: 'matrix', label: 'Extraction Matrix' },
-  { key: '3', view: 'report', reportMode: 'review', label: 'Peer Review' },
-  { key: '4', view: 'vault', label: 'Knowledge Vault' },
-  { key: '5', view: 'overview', label: 'Overview & Sub-Agents' },
-  { key: '6', view: 'board', label: 'Council Board' },
-  { key: '7', view: 'sources', label: 'Sources & Models' },
+  { key: '3', view: 'pdf', label: 'PDF Viewer' },
+  { key: '4', view: 'storm', label: 'STORM Roundtable' },
+  { key: '5', view: 'subagents', label: 'Subagents' },
+  { key: 'r', view: 'report', reportMode: 'review', label: 'Claim Review' },
+  { key: '6', view: 'vault', label: 'Knowledge Vault' },
+  { key: '7', view: 'sources', label: 'Providers & Settings' },
 ] as const;
 
 export type ShortcutCategory = 'navigation' | 'composer' | 'library' | 'studio';
@@ -25,6 +27,7 @@ export type ShortcutActionId =
   | 'close_tab'
   | 'reopen_tab'
   | 'switch_tab'
+  | 'switch_pane'
   | 'focus_search'
   | 'open_shortcuts'
   | 'close_overlay';
@@ -62,7 +65,7 @@ export type ResolvedTabShortcut =
 const VIEW_SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = VIEW_SHORTCUTS.map((target) => ({
   id: `view-${target.key}`,
   category: 'studio',
-  keys: [target.key],
+  keys: [target.key.toUpperCase()],
   label: target.label,
   showInSettings: true,
 }));
@@ -74,6 +77,14 @@ export const KEYBOARD_SHORTCUTS: readonly ShortcutDefinition[] = [
     category: 'navigation',
     keys: ['⌘K', 'Ctrl+K'],
     label: 'Global Search & Command Palette',
+    showInSettings: true,
+  },
+  {
+    id: 'switch-pane',
+    action: 'switch_pane',
+    category: 'navigation',
+    keys: ['F6'],
+    label: 'Switch Workspace Pane',
     showInSettings: true,
   },
   {
@@ -253,7 +264,8 @@ export function resolveTabShortcut(event: KeyboardEventLike): ResolvedTabShortcu
 }
 
 export function resolveViewShortcut(key: string): ViewShortcutTarget | null {
-  return VIEW_SHORTCUTS.find((s) => s.key === key) ?? null;
+  const normalized = key.toLowerCase();
+  return VIEW_SHORTCUTS.find((s) => s.key === normalized) ?? null;
 }
 
 export function isEditableTarget(target: EventTarget | null): boolean {

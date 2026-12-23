@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { FileText, Folder, Link2, BookMarked, Library, Loader2, Upload, X, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { councilClient, type LibraryCollection, type LibraryImportResult } from '../council/client';
 import { COUNCIL_MOTION } from '../design/motion';
-import { CustomSelect } from './CustomSelect';
+import { OptionSelect } from './ui';
 
 interface ImportSourcesModalProps {
   open: boolean;
@@ -312,7 +312,7 @@ export function ImportSourcesModal({
                     />
                   </div>
                   {files.length > 0 && (
-                    <ul className="mt-3 divide-y divide-[var(--c-hairline,rgba(0,0,0,0.08))] border border-hairline rounded-lg bg-elevated">
+                    <ul className="mt-3 divide-y divide-border border border-border rounded-lg bg-surface-raised">
                       {files.map((f, i) => (
                         <li key={`${f.name}-${i}`} className="flex items-center gap-2 px-3 py-2">
                           <FileText className="w-3.5 h-3.5 text-ink-muted shrink-0" />
@@ -379,7 +379,7 @@ export function ImportSourcesModal({
                           {refFormat ? `Detected: ${refFormat === 'bibtex' ? 'BibTeX' : 'RIS'}` : 'Format not recognised'}
                         </span>
                       )}
-                      <label className="btn-subtle text-[11px] px-2 py-1 cursor-pointer">
+                      <label className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-[11px] px-2 py-1 cursor-pointer">
                         Upload .bib / .ris
                         <input
                           type="file"
@@ -464,7 +464,7 @@ export function ImportSourcesModal({
               <div className="pt-3 border-t border-hairline space-y-3">
                 <div>
                   <label className={labelCls} htmlFor="import-collection">Collection</label>
-                  <CustomSelect
+                  <OptionSelect
                     id="import-collection"
                     ariaLabel="Target collection"
                     value={collectionId}
@@ -520,16 +520,16 @@ export function ImportSourcesModal({
             </div>
 
             <div className="px-6 py-3 border-t border-hairline bg-paper flex justify-end gap-2">
-              <button type="button" onClick={onClose} className="btn-subtle px-3 py-1.5 text-[12px]">
+              <button type="button" onClick={onClose} className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-3 py-1.5 text-[12px]">
                 {success ? 'Done' : 'Cancel'}
               </button>
               <button
                 type="button"
                 onClick={() => void submit()}
                 disabled={!canSubmit}
-                className="btn-ink px-4 py-1.5 text-[12px] inline-flex items-center gap-2 disabled:opacity-50"
+                className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-4 py-1.5 text-[12px] inline-flex items-center gap-2 disabled:opacity-50"
               >
-                {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {submitting && <Loader2 className="w-3.5 h-3.5 council-spinner-step" />}
                 {submitting ? 'Importing…' : 'Import'}
               </button>
             </div>

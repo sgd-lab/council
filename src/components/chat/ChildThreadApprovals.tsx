@@ -149,7 +149,7 @@ export const ChildThreadApprovals = memo(function ChildThreadApprovals({
                       data-testid={`child-approval-approve-${item.subagentId}`}
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-done-tint border border-done-border text-signal-done hover:opacity-90 text-[11px] font-medium disabled:opacity-50"
                     >
-                      {isBusy ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
+                      {isBusy ? <Loader2 className="size-3 council-spinner-step" /> : <Check className="size-3" />}
                       <span>Approve</span>
                     </button>
                     <button
@@ -168,7 +168,7 @@ export const ChildThreadApprovals = memo(function ChildThreadApprovals({
                   type="button"
                   onClick={() => onJumpToSubagent(item.subagentId)}
                   data-testid={`child-approval-jump-${item.subagentId}`}
-                  className="btn-subtle shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap"
+                  className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap"
                 >
                   <span>Open</span>
                   <ArrowRight className="size-3" aria-hidden="true" />

@@ -92,7 +92,7 @@ export class VisualErrorBoundary extends Component<
             <button
               type="button"
               onClick={this.handleRepair}
-              className="btn-subtle inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium"
+              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium"
             >
               <Wrench className="w-3 h-3" aria-hidden="true" />
               Repair Spec
@@ -100,7 +100,7 @@ export class VisualErrorBoundary extends Component<
             <button
               type="button"
               onClick={this.handleRetry}
-              className="btn-subtle inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium"
+              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium"
             >
               <RotateCcw className="w-3 h-3" aria-hidden="true" />
               Retry
@@ -108,7 +108,7 @@ export class VisualErrorBoundary extends Component<
             <button
               type="button"
               onClick={() => this.setState((s) => ({ showRaw: !s.showRaw }))}
-              className="btn-subtle inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium"
+              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium"
             >
               <Code2 className="w-3 h-3" aria-hidden="true" />
               {this.state.showRaw ? 'Hide JSON' : 'Raw JSON'}

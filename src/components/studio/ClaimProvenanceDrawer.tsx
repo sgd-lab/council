@@ -530,7 +530,7 @@ export function ClaimProvenanceDrawer({
                 >
                   {contradictionLoading ? (
                     <div className="flex items-center gap-2 text-[12px] text-ink-muted py-2">
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" aria-hidden="true" />
+                      <Loader2 className="w-3.5 h-3.5 council-spinner-step text-accent" aria-hidden="true" />
                       <span>Checking corpus for contradicting passages…</span>
                     </div>
                   ) : contradictionError ? (
@@ -784,11 +784,11 @@ export function ClaimProvenanceDrawer({
                   data-testid="save-claim-review-btn"
                   disabled={saving}
                   onClick={() => void handleSave()}
-                  className="btn-ink flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-[12px] font-medium disabled:opacity-60"
+                  className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-[12px] font-medium disabled:opacity-60"
                 >
                   {saving ? (
                     <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                      <Loader2 className="w-3.5 h-3.5 council-spinner-step" aria-hidden="true" />
                       <span>Saving…</span>
                     </>
                   ) : (
@@ -805,7 +805,7 @@ export function ClaimProvenanceDrawer({
                     className="p-2 rounded-lg border border-hairline bg-paper text-ink-muted hover:text-signal-error hover:border-error-border transition-colors disabled:opacity-60"
                   >
                     {deleting ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                      <Loader2 className="w-3.5 h-3.5 council-spinner-step" aria-hidden="true" />
                     ) : (
                       <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                     )}

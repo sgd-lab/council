@@ -9,7 +9,7 @@ import type {
 } from '../../council/types';
 import { councilClient } from '../../council/client';
 import { COUNCIL_MOTION } from '../../design/motion';
-import { CustomSelect } from '../CustomSelect';
+import { OptionSelect } from '../ui';
 import {
   formatContextWindow,
   formatReasoningSummary,
@@ -354,7 +354,7 @@ export const ModelCatalogPanel = memo(function ModelCatalogPanel({
                     </td>
 
                     <td className="py-3 pl-3 pr-5 whitespace-nowrap">
-                      <CustomSelect
+                      <OptionSelect
                         ariaLabel={`Reasoning override for ${m.shortLabel}`}
                         value={currentOverride}
                         options={REASONING_OVERRIDE_OPTIONS}

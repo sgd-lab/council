@@ -801,7 +801,7 @@ export const ReportStudioView = memo(function ReportStudioView({
   }, []);
 
   return (
-    <div data-testid="report-studio-root" className="h-full flex flex-col bg-desk min-w-0 relative">
+    <div data-testid="report-studio-root" className="h-full flex flex-col bg-surface min-w-0 relative">
       <StudioReadingModeBar
         visible={readingMode && surfaceMode === 'document'}
         readProgress={readProgress}
