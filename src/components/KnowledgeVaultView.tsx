@@ -1,8 +1,26 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type ReactNode } from 'react';
 import {
-  Bell, BookOpen, Check, CheckSquare, Edit3, FileSpreadsheet, FileText, Folder, FolderPlus, Link2,
-  MessageSquare, MoreHorizontal, Network, Pin, Plus, RefreshCw, Search, Send, Sparkles, Square, Tag, Trash2, Upload, X,
+  Bell,
+  Check,
+  CheckSquare,
+  Edit3,
+  FileSpreadsheet,
+  FileText,
+  Folder,
+  FolderPlus,
+  MoreHorizontal,
+  Pin,
+  Plus,
+  RefreshCw,
+  Search,
+  Send,
+  Square,
+  Tag,
+  Trash2,
+  Upload,
+  X,
 } from 'lucide-react';
+import { BooksMethodIcon, BrainResearchIcon, BridgeIcon, MessageAiIcon, TopologyStarIcon } from './icons';
 import { councilClient, type LibraryCollection, type LibraryDocument, type LibraryDocumentDetail, type LibraryImportResult } from '../council/client';
 import type { PdfBbox } from '../council/types';
 import type { VaultAskMessage, VaultCitation } from '../council/ragCore';
@@ -146,7 +164,7 @@ const DocumentRow = memo(function DocumentRow({
             )}
             {councilId && isLinked && (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-done-tint border border-done-border text-[10px] font-mono text-signal-done shrink-0">
-                <Link2 className="w-2.5 h-2.5" aria-hidden="true" />
+                <BridgeIcon className="w-2.5 h-2.5" aria-hidden="true" />
                 Linked
               </span>
             )}
@@ -233,7 +251,7 @@ const DocumentRow = memo(function DocumentRow({
                   </MenuItem>
                   {councilId && (
                     <MenuItem onClick={() => actions.onToggleLink(doc)}>
-                      <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <BridgeIcon className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>{isLinked ? 'Unlink from Project' : 'Link to Current Project'}</span>
                     </MenuItem>
                   )}
@@ -649,8 +667,8 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
   const activeCollection = useMemo(() => collections.find((c) => c.id === collectionFilter) ?? null, [collections, collectionFilter]);
 
   const collectionFilterOptions = useMemo<SelectOpt[]>(() => [
-    { value: 'all', label: `All Documents (${documents.length})`, icon: <BookOpen className="w-3 h-3" /> },
-    ...(councilId ? [{ value: 'linked', label: `Linked to Project (${linkedCount})`, icon: <Link2 className="w-3 h-3" /> }] : []),
+    { value: 'all', label: `All Documents (${documents.length})`, icon: <BooksMethodIcon className="w-3 h-3" /> },
+    ...(councilId ? [{ value: 'linked', label: `Linked to Project (${linkedCount})`, icon: <BridgeIcon className="w-3 h-3" /> }] : []),
     { value: 'unfiled', label: `Unfiled (${unfiledCount})`, icon: <Folder className="w-3 h-3" /> },
     ...collections.map((c) => ({
       value: c.id,
@@ -726,8 +744,8 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
                       onClick={() => setCenterMode(tab.id)}
                       className={active ? 'bg-surface shadow-xs text-foreground' : 'text-muted-foreground hover:text-foreground'}
                     >
-                      {tab.spark && <Sparkles className="w-3 h-3" aria-hidden="true" />}
-                      {tab.graph && <Network className="w-3 h-3" aria-hidden="true" />}
+                      {tab.spark && <BrainResearchIcon className="w-3 h-3" aria-hidden="true" />}
+                      {tab.graph && <TopologyStarIcon className="w-3 h-3" aria-hidden="true" />}
                       {tab.alerts && <Bell className="w-3 h-3" aria-hidden="true" />}
                       <span>{tab.label}</span>
                       {tab.alerts && unreadAlertCount > 0 && (
@@ -979,7 +997,7 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
                 {isEmptyFolder ? (
                   <Folder className="w-7 h-7 mx-auto text-muted-foreground" aria-hidden="true" />
                 ) : (
-                  <BookOpen className="w-7 h-7 mx-auto text-muted-foreground" aria-hidden="true" />
+                  <BooksMethodIcon className="w-7 h-7 mx-auto text-muted-foreground" aria-hidden="true" />
                 )}
                 <h2 className="font-editorial text-[18px] font-medium text-foreground">
                   {isEmptyFolder
@@ -1049,7 +1067,7 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
             <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
               {qaMessages.length === 0 ? (
                 <div className="p-8 text-center space-y-2 max-w-md mx-auto mt-8">
-                  <MessageSquare className="w-6 h-6 mx-auto text-muted-foreground" aria-hidden="true" />
+                  <MessageAiIcon className="w-6 h-6 mx-auto text-muted-foreground" aria-hidden="true" />
                   <h2 className="font-editorial text-[17px] font-medium text-foreground">Ask your Global Library</h2>
                   <p className="text-[12.5px] text-muted-foreground">
                     Ask questions grounded in {scopedDocIds.length > 0 ? `${scopedDocIds.length} scoped documents` : `all ${documents.length} library documents`}. Click any{' '}
