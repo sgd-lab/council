@@ -50,6 +50,7 @@ import {
   MenuPopup,
   MenuSeparator,
   MenuTrigger,
+  Spinner,
   Tooltip,
 } from './ui';
 
@@ -248,6 +249,15 @@ const DocumentRow = memo(function DocumentRow({
   );
 });
 
+function isSessionActivelyRunning(item: CouncilSummary): boolean {
+  return (
+    item.orchestrationStage === 'planning' ||
+    item.orchestrationStage === 'researching' ||
+    item.orchestrationStage === 'synthesizing' ||
+    item.orchestrationStage === 'auditing'
+  );
+}
+
 const SessionRow = memo(function SessionRow({
   item,
   active,
@@ -265,18 +275,20 @@ const SessionRow = memo(function SessionRow({
   onStartRename: () => void;
   onDelete: () => void;
 }) {
+  const running = isSessionActivelyRunning(item);
   return (
     <div
       className={cn(
         'group relative flex items-center gap-1.5 h-7.5 px-2 rounded-md transition-colors',
         active
-          ? 'bg-sidebar-row-active text-foreground font-medium light:ring-1 light:ring-inset light:ring-sidebar-border/70'
-          : 'text-ink-secondary hover:text-foreground hover:bg-sidebar-row-active/65',
+          ? 'bg-sidebar-row-active text-foreground font-medium'
+          : 'text-ink-secondary hover:text-foreground hover:bg-hover',
       )}
     >
       <button
         type="button"
         onClick={onSelect}
+        aria-current={active ? 'page' : undefined}
         title={`${item.title} (double-click to rename)`}
         onDoubleClick={(e) => {
           e.stopPropagation();
@@ -284,13 +296,10 @@ const SessionRow = memo(function SessionRow({
         }}
         className="flex-1 min-w-0 flex items-center gap-2 text-left rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
       >
-        {item.status === 'active' ? (
-          <span
-            className="size-2 rounded-full bg-signal-active shrink-0"
-            title="Research in progress"
-          />
+        {running ? (
+          <Spinner size="xs" className="text-accent shrink-0" aria-label="Research in progress" />
         ) : pinned ? (
-          <Pin className="size-3 text-accent shrink-0" aria-hidden="true" />
+          <Pin className="size-3 text-muted-foreground shrink-0" aria-hidden="true" />
         ) : (
           <MessageAiIcon className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
         )}
@@ -519,7 +528,7 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
     for (const s of visible) {
       if (pinnedSet.has(s.id)) {
         pinned.push(s);
-      } else if (s.status === 'active') {
+      } else if (isSessionActivelyRunning(s)) {
         running.push(s);
       } else if ((s.status as string) === 'archived') {
         archived.push(s);
@@ -531,7 +540,7 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
     const list: Array<{ id: ShelfId; label: string; items: CouncilSummary[] }> = [];
     if (pinned.length > 0) list.push({ id: 'pinned', label: 'Pinned', items: pinned });
     if (running.length > 0) list.push({ id: 'running', label: 'Running', items: running });
-    list.push({ id: 'active', label: 'Active', items: active });
+    list.push({ id: 'active', label: 'Sessions', items: active });
     if (archived.length > 0) list.push({ id: 'archived', label: 'Archived', items: archived });
 
     return { shelves: list, totalVisibleSessions: visible.length };
@@ -701,7 +710,7 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
           <MenuTrigger
             render={
               <Button
-                variant="primary"
+                variant="outline"
                 size="icon-sm"
                 data-testid="rail-create-btn"
                 aria-label="Create new research, report, folder, or import"
@@ -769,12 +778,13 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
         <button
           type="button"
           onClick={runAndClose(onOpenHome)}
+          aria-current={activeTabKind === 'home' ? 'page' : undefined}
           data-testid="rail-nav-home"
           className={cn(
             'w-full h-7.5 flex items-center justify-between gap-2 px-2 rounded-md text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
             activeTabKind === 'home'
-              ? 'bg-sidebar-row-active text-foreground font-medium light:ring-1 light:ring-inset light:ring-sidebar-border/70'
-              : 'text-ink-secondary hover:text-foreground hover:bg-sidebar-row-active/65',
+              ? 'bg-sidebar-row-active text-foreground font-medium'
+              : 'text-ink-secondary hover:text-foreground hover:bg-hover',
           )}
         >
           <span className="inline-flex items-center gap-2 min-w-0">
@@ -786,12 +796,13 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
         <button
           type="button"
           onClick={runAndClose(onOpenLibrary)}
+          aria-current={activeTabKind === 'library' ? 'page' : undefined}
           data-testid="rail-nav-library"
           className={cn(
             'w-full h-7.5 flex items-center justify-between gap-2 px-2 rounded-md text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
             activeTabKind === 'library'
-              ? 'bg-sidebar-row-active text-foreground font-medium light:ring-1 light:ring-inset light:ring-sidebar-border/70'
-              : 'text-ink-secondary hover:text-foreground hover:bg-sidebar-row-active/65',
+              ? 'bg-sidebar-row-active text-foreground font-medium'
+              : 'text-ink-secondary hover:text-foreground hover:bg-hover',
           )}
         >
           <span className="inline-flex items-center gap-2 min-w-0">
@@ -832,11 +843,13 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
               )}
             >
               {tab === 'agents' && (
-                <TopologyStarIcon className="size-3 shrink-0 text-accent" aria-hidden="true" />
+                <TopologyStarIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
               )}
               <span>{tab === 'chats' ? 'Sessions' : tab === 'files' ? 'Files' : 'Agents'}</span>
               {tab === 'agents' && activeLeafAgentCount > 0 && (
-                <span className="size-1.5 rounded-full bg-signal-active animate-pulse shrink-0" aria-hidden="true" />
+                <span className="font-mono text-[10px] text-accent tabular-nums">
+                  {activeLeafAgentCount}
+                </span>
               )}
             </button>
           ))}

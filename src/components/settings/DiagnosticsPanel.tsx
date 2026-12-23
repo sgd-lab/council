@@ -13,7 +13,7 @@ import type {
   SystemDiagnosticsResponse,
 } from '../../council/types';
 import { councilClient } from '../../council/client';
-import { OptionSelect } from '../ui';
+import { Button, OptionSelect } from '../ui';
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -36,14 +36,14 @@ function formatUptime(sec: number): string {
 function logLevelBadge(level: StructuredLogLevel): string {
   switch (level) {
     case 'error':
-      return 'bg-error-tint text-signal-error border-error-border';
+      return 'bg-recessed text-signal-error border-border';
     case 'warn':
-      return 'bg-warn-tint text-signal-warn border-warn-border';
+      return 'bg-recessed text-signal-warn border-border';
     case 'debug':
-      return 'bg-recessed text-ink-muted border-hairline';
+      return 'bg-recessed text-muted-foreground border-border';
     case 'info':
     default:
-      return 'bg-accent-tint text-accent border-hairline-strong';
+      return 'bg-recessed text-accent border-border';
   }
 }
 
@@ -127,23 +127,19 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
     return (
       <div
         data-testid="diagnostics-error"
-        className="rounded-2xl border border-error-border bg-error-tint p-5 space-y-3"
+        className="rounded-xl border border-border bg-surface p-5 space-y-3"
       >
-        <div className="flex items-start gap-2.5 text-signal-error">
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+        <div className="flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-signal-error shrink-0 mt-0.5" aria-hidden="true" />
           <div className="space-y-1">
-            <div className="text-[13.5px] font-semibold">Diagnostics unavailable</div>
-            <p className="text-[12.5px] text-ink-secondary">{error}</p>
+            <div className="text-[13.5px] font-semibold text-foreground">Diagnostics unavailable</div>
+            <p className="text-[12.5px] text-muted-foreground">{error}</p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => void loadDiagnostics()}
-          className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5"
-        >
+        <Button variant="outline" size="sm" onClick={() => void loadDiagnostics()}>
           <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Retry</span>
-        </button>
+        </Button>
       </div>
     );
   }
@@ -152,17 +148,13 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
     return (
       <div
         data-testid="diagnostics-empty"
-        className="rounded-2xl border border-hairline bg-paper p-6 text-center space-y-2"
+        className="rounded-xl border border-border bg-surface p-6 text-center space-y-2"
       >
-        <HeartbeatIcon className="w-6 h-6 text-ink-muted mx-auto" aria-hidden="true" />
-        <div className="text-[13.5px] font-medium text-ink">No diagnostics snapshot loaded</div>
-        <button
-          type="button"
-          onClick={() => void loadDiagnostics()}
-          className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg text-[12px]"
-        >
+        <HeartbeatIcon className="w-6 h-6 text-muted-foreground mx-auto" aria-hidden="true" />
+        <div className="text-[13.5px] font-medium text-foreground">No diagnostics snapshot loaded</div>
+        <Button variant="outline" size="sm" onClick={() => void loadDiagnostics()}>
           Load Diagnostics
-        </button>
+        </Button>
       </div>
     );
   }
@@ -182,49 +174,38 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
     <div data-testid="diagnostics-panel" className="space-y-5">
       {/* Header toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-3">
           <span
-            className={`px-2.5 py-1 rounded-full border text-[11px] font-mono uppercase inline-flex items-center gap-1.5 ${
-              data.health.ok
-                ? 'bg-done-tint border-done-border text-signal-done'
-                : 'bg-error-tint border-error-border text-signal-error'
+            className={`text-xs font-medium inline-flex items-center gap-1.5 ${
+              data.health.ok ? 'text-signal-done' : 'text-signal-error'
             }`}
           >
-            <HeartbeatIcon className="w-3 h-3" aria-hidden="true" />
+            <HeartbeatIcon className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{data.health.ok ? 'Health OK' : 'Degraded'}</span>
           </span>
-          <span className="text-[11.5px] font-mono text-ink-muted tabular-nums">
+          <span className="text-xs font-mono text-muted-foreground tabular-nums">
             v{data.health.version} · {data.health.nodeVersion} · up {formatUptime(data.process.uptimeSec)}
           </span>
           {data.airGap.enabled && (
-            <span className="px-2 py-0.5 rounded-full border border-warn-border bg-warn-tint text-signal-warn text-[10.5px] font-mono inline-flex items-center gap-1">
-              <FingerprintLockIcon className="w-3 h-3" aria-hidden="true" />
-              Air-Gap Active
+            <span className="text-xs font-medium text-signal-warn inline-flex items-center gap-1">
+              <FingerprintLockIcon className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Air-Gap active</span>
             </span>
           )}
         </div>
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void handleCopyJson()}
-            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5"
-          >
+          <Button variant="outline" size="sm" onClick={() => void handleCopyJson()}>
             {copied ? (
               <Check className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
             ) : (
               <Copy className="w-3.5 h-3.5" aria-hidden="true" />
             )}
-            <span>{copied ? 'Copied JSON' : 'Copy Diagnostics JSON'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void loadDiagnostics()}
-            disabled={loading}
-            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
-          >
+            <span>{copied ? 'Copied JSON' : 'Copy JSON'}</span>
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => void loadDiagnostics()} disabled={loading}>
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'council-spinner-step' : ''}`} aria-hidden="true" />
             <span>Refresh</span>
-          </button>
+          </Button>
         </div>
       </div>
 

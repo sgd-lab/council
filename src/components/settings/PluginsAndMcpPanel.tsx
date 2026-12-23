@@ -303,7 +303,7 @@ export const PluginsAndMcpPanel = memo(function PluginsAndMcpPanel({
           <button
             type="button"
             onClick={() => void loadAll()}
-            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-7.5 px-3 rounded-lg text-[12px] shrink-0"
+            className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-7.5 px-3 rounded-lg text-[12px] shrink-0"
           >
             Retry
           </button>
@@ -349,7 +349,7 @@ export const PluginsAndMcpPanel = memo(function PluginsAndMcpPanel({
               disabled={busyId === '__global__' || !pluginsData}
               onClick={() => void handleToggleGlobal()}
               data-testid="plugins-global-toggle"
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8.5 px-3 rounded-lg inline-flex items-center gap-2 text-[12px] disabled:opacity-50"
+              className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8.5 px-3 rounded-lg inline-flex items-center gap-2 text-[12px] disabled:opacity-50"
             >
               <span
                 className={`w-2 h-2 rounded-full ${
@@ -363,7 +363,7 @@ export const PluginsAndMcpPanel = memo(function PluginsAndMcpPanel({
               onClick={() => void handleReload()}
               disabled={reloading}
               data-testid="plugins-reload-btn"
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8.5 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px] disabled:opacity-50"
+              className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8.5 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px] disabled:opacity-50"
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${reloading ? 'council-spinner-step' : ''}`}
@@ -494,7 +494,7 @@ export const PluginsAndMcpPanel = memo(function PluginsAndMcpPanel({
               <button
                 type="button"
                 onClick={() => setShowCreateForm(false)}
-                className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8.5 px-3 rounded-lg text-[12px]"
+                className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8.5 px-3 rounded-lg text-[12px]"
               >
                 Cancel
               </button>
@@ -548,7 +548,7 @@ export const PluginsAndMcpPanel = memo(function PluginsAndMcpPanel({
             <button
               type="button"
               onClick={() => setShowCreateForm(true)}
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3.5 rounded-lg text-[12px] inline-flex items-center gap-1.5 mt-1"
+              className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3.5 rounded-lg text-[12px] inline-flex items-center gap-1.5 mt-1"
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Create first plugin</span>
@@ -584,7 +584,7 @@ export const PluginsAndMcpPanel = memo(function PluginsAndMcpPanel({
                       <button
                         type="button"
                         onClick={() => onUseSkill(toSkillAdapter(plugin))}
-                        className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-7.5 px-2.5 rounded-lg inline-flex items-center gap-1 text-[11.5px]"
+                        className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-7.5 px-2.5 rounded-lg inline-flex items-center gap-1 text-[11.5px]"
                       >
                         <Play className="w-3 h-3" aria-hidden="true" />
                         <span>Use</span>
@@ -620,7 +620,7 @@ export const PluginsAndMcpPanel = memo(function PluginsAndMcpPanel({
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
-                          className="h-7.5 px-2 rounded-lg text-[11px] t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                          className="h-7.5 px-2 rounded-lg text-[11px] surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
                         >
                           Cancel
                         </button>
@@ -757,7 +757,7 @@ export const PluginsAndMcpPanel = memo(function PluginsAndMcpPanel({
                   type="button"
                   onClick={() => void handleCopy(configTab, activeSnippet)}
                   data-testid="mcp-copy-config-btn"
-                  className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px]"
+                  className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px]"
                 >
                   {copiedKey === configTab ? (
                     <>

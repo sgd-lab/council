@@ -346,7 +346,7 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
               disabled={dedupBusy}
               onClick={onRunDeduplicate}
               data-testid="prisma-deduplicate-btn"
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md disabled:opacity-50"
+              className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md disabled:opacity-50"
             >
               {dedupBusy ? (
                 <Loader2 className="w-3 h-3 council-spinner-step" aria-hidden="true" />
@@ -464,7 +464,7 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
               disabled={rankingBusy}
               onClick={onRunActiveLearningRank}
               data-testid="prisma-active-learning-btn"
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md disabled:opacity-50"
+              className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md disabled:opacity-50"
             >
               {rankingBusy ? (
                 <Loader2 className="w-3 h-3 council-spinner-step" aria-hidden="true" />
@@ -582,7 +582,7 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
               disabled={snowballBusy || evidence.length === 0}
               onClick={() => onRunSnowball('both')}
               data-testid="prisma-snowball-btn"
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg disabled:opacity-50"
+              className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-lg disabled:opacity-50"
             >
               {snowballBusy ? (
                 <Loader2 className="w-3.5 h-3.5 council-spinner-step" aria-hidden="true" />
@@ -595,7 +595,7 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
           <button
             type="button"
             onClick={() => setShowPrismaDiagram((v) => !v)}
-            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-2.5 py-1.5 text-[12px] font-medium rounded-lg"
+            className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-2.5 py-1.5 text-[12px] font-medium rounded-lg"
           >
             {showPrismaDiagram ? 'Hide Flow Diagram' : 'Show PRISMA Diagram'}
           </button>

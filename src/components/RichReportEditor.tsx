@@ -719,7 +719,7 @@ export const RichReportEditor = memo(function RichReportEditor({
                   onClick={() => run(editor)}
                   className={danger
                     ? 'ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-signal-error hover:bg-error-tint transition-colors'
-                    : 't3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px]'}
+                    : 'surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px]'}
                 >
                   {PrimaryIcon && <PrimaryIcon className="w-3 h-3" aria-hidden="true" />}
                   <SubIcon className={danger ? 'w-3 h-3' : 'w-2.5 h-2.5'} aria-hidden="true" />

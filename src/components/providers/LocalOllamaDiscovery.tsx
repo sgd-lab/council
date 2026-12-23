@@ -18,7 +18,7 @@ export const LocalOllamaDiscoveryButton = memo(function LocalOllamaDiscoveryButt
       type="button"
       disabled={loading}
       onClick={() => onDiscover(baseUrl || undefined)}
-      className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent sm:mt-5 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[12px] font-medium shrink-0 disabled:opacity-50"
+      className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent sm:mt-5 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[12px] font-medium shrink-0 disabled:opacity-50"
     >
       {loading ? (
         <Loader2 className="w-3.5 h-3.5 council-spinner-step text-accent" />

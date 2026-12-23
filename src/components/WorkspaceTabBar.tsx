@@ -266,7 +266,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                     : 'bg-transparent text-muted-foreground border-transparent hover:bg-surface/65 hover:text-foreground',
                 )}
               >
-                <span className={active ? 'text-accent' : 'text-muted-foreground group-hover:text-foreground'}>
+                <span className={active ? 'text-foreground' : 'text-muted-foreground group-hover:text-foreground'}>
                   <TabIcon kind={tab.kind} />
                 </span>
                 {isRenaming ? (
@@ -507,7 +507,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
           </div>
         )}
 
-        {/* Single canonical Offline / Air-Gap badge */}
+        {/* Single canonical Offline / Air-Gap control */}
         {airGapStatus?.enabled && (
           <Popover>
             <PopoverTrigger
@@ -516,41 +516,41 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                   variant="outline"
                   size="xs"
                   data-testid="air-gap-status-badge"
-                  className="border-warn-border bg-warn-tint text-signal-warn hover:opacity-90 font-mono text-[10.5px] gap-1"
+                  className="bg-surface text-foreground hover:bg-hover gap-1.5 font-medium"
                 >
-                  <ShieldOff className="size-3 shrink-0" aria-hidden="true" />
+                  <ShieldOff className="size-3.5 text-signal-warn shrink-0" aria-hidden="true" />
                   <span>Air-Gap</span>
                 </Button>
               }
             />
-            <PopoverPopup align="end" sideOffset={6} className="w-80 p-3.5 space-y-2.5" data-testid="air-gap-popover">
+            <PopoverPopup align="end" sideOffset={6} className="w-80 p-3.5 space-y-3" data-testid="air-gap-popover">
               <div>
-                <div className="text-xs font-semibold text-foreground">Offline / Air-Gap Active</div>
-                <div className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
+                <div className="text-xs font-semibold text-foreground">Air-Gap Mode active</div>
+                <div className="font-mono text-[11px] text-muted-foreground tabular-nums mt-0.5">
                   {airGapStatus.source} · {airGapStatus.blockedCount} blocked
                 </div>
               </div>
-              <div className="space-y-1">
-                <div className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">
-                  Disabled Features
+              <div className="space-y-1.5 pt-2 border-t border-border">
+                <div className="text-[11px] font-medium text-muted-foreground">
+                  Disabled features
                 </div>
                 <ul className="space-y-1">
                   {airGapStatus.disabledFeatures.map((feat) => (
-                    <li key={feat.id} className="text-xs text-ink-secondary flex items-start gap-1.5">
-                      <span className="size-1.5 rounded-full bg-signal-warn shrink-0 mt-1.5" aria-hidden="true" />
+                    <li key={feat.id} className="text-xs text-ink-secondary flex items-start gap-2">
+                      <span className="text-muted-foreground select-none" aria-hidden="true">·</span>
                       <span>{feat.label}</span>
                     </li>
                   ))}
                 </ul>
               </div>
               {airGapStatus.allowedLocalEndpoints.length > 0 && (
-                <div className="pt-1.5 border-t border-border space-y-1">
-                  <div className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">
-                    Allowed Local Endpoints
+                <div className="pt-2 border-t border-border space-y-1">
+                  <div className="text-[11px] font-medium text-muted-foreground">
+                    Allowed local endpoints
                   </div>
                   <div className="space-y-0.5">
                     {airGapStatus.allowedLocalEndpoints.slice(0, 4).map((ep) => (
-                      <div key={ep} className="font-mono text-[10.5px] text-ink-secondary truncate tabular-nums">
+                      <div key={ep} className="font-mono text-[11px] text-ink-secondary truncate tabular-nums">
                         {ep}
                       </div>
                     ))}
@@ -558,12 +558,12 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                 </div>
               )}
               <Button
-                variant="primary"
+                variant="outline"
                 size="sm"
                 className="w-full"
                 onClick={() => onOpenPrivacySettings?.()}
               >
-                Open Privacy &amp; Air-Gap Settings
+                Privacy &amp; Air-Gap settings
               </Button>
             </PopoverPopup>
           </Popover>
@@ -576,15 +576,21 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
             size="xs"
             onClick={() => onResyncStream?.()}
             data-testid="sse-reconnecting-pill"
-            className={cn(
-              'font-mono text-[10.5px] gap-1',
-              streamHealth?.status === 'degraded'
-                ? 'bg-error-tint border-error-border text-signal-error'
-                : 'bg-warn-tint border-warn-border text-signal-warn',
-            )}
+            className="bg-surface hover:bg-hover gap-1.5 text-xs font-medium"
           >
-            <WifiOff className="size-3" aria-hidden="true" />
-            <span className="hidden sm:inline">
+            <WifiOff
+              className={cn(
+                'size-3.5 shrink-0',
+                streamHealth?.status === 'degraded' ? 'text-signal-error' : 'text-signal-warn',
+              )}
+              aria-hidden="true"
+            />
+            <span
+              className={cn(
+                'hidden sm:inline',
+                streamHealth?.status === 'degraded' ? 'text-signal-error' : 'text-signal-warn',
+              )}
+            >
               {streamHealth?.status === 'degraded' ? 'Resync' : 'Reconnecting'}
             </span>
           </Button>

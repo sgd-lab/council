@@ -173,7 +173,7 @@ export function OptionSelect<T extends string = string>({
       ? 'rounded-full border-border bg-surface hover:bg-recessed'
       : variant === 'subtle'
         ? 'border-transparent bg-transparent hover:bg-recessed text-ink-secondary hover:text-foreground'
-        : 't3-bevel border-border-strong bg-surface hover:bg-recessed shadow-xs';
+        : 'surface-bevel border-border-strong bg-surface hover:bg-recessed shadow-xs';
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>

@@ -125,7 +125,7 @@ export const ExtractionQueueBar = memo(function ExtractionQueueBar({
               disabled={busyAction !== null}
               onClick={onPauseQueue}
               data-testid="queue-pause-btn"
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded-lg disabled:opacity-50"
+              className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded-lg disabled:opacity-50"
             >
               {busyAction === 'pause' ? (
                 <Loader2 className="w-3 h-3 council-spinner-step" aria-hidden="true" />
@@ -159,7 +159,7 @@ export const ExtractionQueueBar = memo(function ExtractionQueueBar({
               disabled={busyAction !== null}
               onClick={onCancelQueue}
               data-testid="queue-cancel-btn"
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 text-[11.5px] font-medium rounded-lg text-ink-muted hover:text-signal-error disabled:opacity-50"
+              className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 text-[11.5px] font-medium rounded-lg text-ink-muted hover:text-signal-error disabled:opacity-50"
             >
               <Square className="w-3 h-3" aria-hidden="true" />
               Cancel
@@ -189,7 +189,7 @@ export const ExtractionQueueBar = memo(function ExtractionQueueBar({
               disabled={busyAction !== null}
               onClick={onStartQueue}
               data-testid="queue-start-btn"
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded-lg disabled:opacity-50"
+              className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded-lg disabled:opacity-50"
             >
               {busyAction === 'start' ? (
                 <Loader2 className="w-3 h-3 council-spinner-step" aria-hidden="true" />

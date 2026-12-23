@@ -542,7 +542,7 @@ export const CitationGraphView = memo(function CitationGraphView({
               type="button"
               disabled={snowballBusy !== null || !payload?.stats.nodeCount}
               onClick={() => void handleSnowball('backward')}
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium disabled:opacity-50"
+              className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium disabled:opacity-50"
             >
               <ArrowDownLeft className="w-3 h-3" />
               <span>Snowball Back</span>
@@ -551,7 +551,7 @@ export const CitationGraphView = memo(function CitationGraphView({
               type="button"
               disabled={snowballBusy !== null || !payload?.stats.nodeCount}
               onClick={() => void handleSnowball('forward')}
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium disabled:opacity-50"
+              className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium disabled:opacity-50"
             >
               <ArrowUpRight className="w-3 h-3" />
               <span>Snowball Forward</span>
@@ -560,7 +560,7 @@ export const CitationGraphView = memo(function CitationGraphView({
               type="button"
               disabled={snowballBusy !== null || !payload?.stats.nodeCount}
               onClick={() => void handleSnowball('both')}
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium disabled:opacity-50"
+              className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium disabled:opacity-50"
             >
               <GitBranch className="w-3 h-3" />
               <span>Both → PRISMA</span>
@@ -800,7 +800,7 @@ export const CitationGraphView = memo(function CitationGraphView({
                         label: `node-back-${selectedNode.paperKey}`,
                       })
                     }
-                    className="flex-1 t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center justify-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-medium"
+                    className="flex-1 surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center justify-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-medium"
                   >
                     <ArrowDownLeft className="w-3 h-3" />
                     Back
@@ -814,7 +814,7 @@ export const CitationGraphView = memo(function CitationGraphView({
                         label: `node-fwd-${selectedNode.paperKey}`,
                       })
                     }
-                    className="flex-1 t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center justify-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-medium"
+                    className="flex-1 surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center justify-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-medium"
                   >
                     <ArrowUpRight className="w-3 h-3" />
                     Forward

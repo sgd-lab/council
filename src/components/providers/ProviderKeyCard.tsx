@@ -71,12 +71,12 @@ export const ProviderKeyCard = memo(function ProviderKeyCard({
   const isLlm = entry.category === 'llm';
 
   const sourceBadge = entry.isLocal
-    ? { label: 'Local', cls: 'bg-done-tint text-signal-done border-done-border' }
+    ? { label: 'Local', cls: 'text-signal-done' }
     : entry.source === 'vault'
-      ? { label: 'Vault', cls: 'bg-done-tint text-signal-done border-done-border' }
+      ? { label: 'Vault', cls: 'text-signal-done' }
       : entry.source === 'env'
-        ? { label: '.env', cls: 'bg-accent-tint text-accent border-hairline' }
-        : { label: 'Not set', cls: 'bg-recessed text-ink-muted border-hairline' };
+        ? { label: '.env', cls: 'text-accent' }
+        : { label: 'Not set', cls: 'text-muted-foreground' };
 
   return (
     <div
@@ -88,7 +88,7 @@ export const ProviderKeyCard = memo(function ProviderKeyCard({
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[13.5px] font-semibold text-ink">{entry.name}</span>
             <span
-              className={`inline-flex items-center px-1.5 py-0.5 rounded border font-mono text-[10.5px] font-medium ${sourceBadge.cls}`}
+              className={`inline-flex items-center font-mono text-[11px] font-medium ${sourceBadge.cls}`}
             >
               {sourceBadge.label}
             </span>
@@ -140,7 +140,7 @@ export const ProviderKeyCard = memo(function ProviderKeyCard({
             aria-expanded={isExpanded}
             data-testid={`configure-key-${entry.id}`}
             className={`px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors ${
-              isExpanded ? 'border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent' : 't3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent'
+              isExpanded ? 'border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent' : 'surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent'
             }`}
           >
             {isExpanded ? 'Close' : entry.configured ? 'Manage Key' : 'Add Key'}
@@ -163,9 +163,9 @@ export const ProviderKeyCard = memo(function ProviderKeyCard({
                   <div className="flex-1">
                     <label
                       htmlFor={`baseurl-input-${entry.id}`}
-                      className="block text-[10.5px] font-mono uppercase tracking-wider text-ink-muted mb-1"
+                      className="block text-xs font-medium text-muted-foreground mb-1"
                     >
-                      Endpoint Base URL {entry.isLocal ? '(Local Server)' : '(Optional Override)'}
+                      Endpoint base URL {entry.isLocal ? '(local server)' : '(optional override)'}
                     </label>
                     <input
                       id={`baseurl-input-${entry.id}`}
@@ -238,7 +238,7 @@ export const ProviderKeyCard = memo(function ProviderKeyCard({
                         !baseUrlDraft.trim())
                     }
                     onClick={() => onTestKey(entry.id, entry)}
-                    className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[12px] font-medium disabled:opacity-45"
+                    className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[12px] font-medium disabled:opacity-45"
                   >
                     {isTesting ? (
                       <Loader2

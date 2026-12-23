@@ -389,7 +389,7 @@ export function ImportSourcesModal({
                           {refFormat ? `Detected: ${refFormat === 'bibtex' ? 'BibTeX' : 'RIS'}` : 'Format not recognised'}
                         </span>
                       )}
-                      <label className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-[11px] px-2 py-1 cursor-pointer">
+                      <label className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-[11px] px-2 py-1 cursor-pointer">
                         Upload .bib / .ris
                         <input
                           type="file"
@@ -530,7 +530,7 @@ export function ImportSourcesModal({
             </div>
 
             <div className="px-6 py-3 border-t border-hairline bg-paper flex justify-end gap-2">
-              <button type="button" onClick={onClose} className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-3 py-1.5 text-[12px]">
+              <button type="button" onClick={onClose} className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-3 py-1.5 text-[12px]">
                 {success ? 'Done' : 'Cancel'}
               </button>
               <button

@@ -12,7 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { DatabaseExportIcon, FingerprintLockIcon } from '../icons';
-import { OptionSelect } from '../ui';
+import { Button, OptionSelect, Switch } from '../ui';
 import type {
   AirGapStatus,
   CouncilSession,
@@ -35,10 +35,10 @@ export interface PrivacyPanelProps {
   onProjectWiped?: (report: WipeProjectReport) => void;
 }
 
-const CARD_CLS = 'rounded-2xl border border-hairline bg-paper shadow-[var(--shadow-paper)]';
+const CARD_CLS = 'rounded-xl border border-border bg-surface';
 const INPUT_CLS =
-  'w-full h-9 px-3 rounded-lg bg-desk border border-hairline text-[13px] text-ink focus:outline-none focus:border-accent';
-const LABEL_CLS = 'text-[11px] font-mono uppercase tracking-[0.06em] text-ink-muted';
+  'w-full h-9 px-3 rounded-lg bg-surface border border-input text-[13px] text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent';
+const LABEL_CLS = 'text-xs font-medium text-muted-foreground';
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -56,12 +56,12 @@ function formatShortTime(iso: string): string {
 function piiActionBadgeCls(action: 'warn' | 'redact' | 'block'): string {
   switch (action) {
     case 'block':
-      return 'bg-error-tint text-signal-error border-error-border';
+      return 'bg-recessed text-signal-error border-border';
     case 'redact':
-      return 'bg-accent-tint text-accent border-hairline-strong';
+      return 'bg-recessed text-accent border-border';
     case 'warn':
     default:
-      return 'bg-warn-tint text-signal-warn border-warn-border';
+      return 'bg-recessed text-signal-warn border-border';
   }
 }
 
@@ -210,12 +210,6 @@ export const PrivacyPanel = memo(function PrivacyPanel({
       setAirGapStatus(next);
       setSettings((prev) => (prev ? { ...prev, airGapEnabled: next.enabled } : prev));
       onAirGapChanged?.(next);
-      setNotice({
-        kind: 'success',
-        text: next.enabled
-          ? 'Air-Gap Mode enabled and persisted. External egress is blocked.'
-          : 'Air-Gap Mode disabled and persisted.',
-      });
     } catch (err) {
       setNotice({
         kind: 'error',
@@ -287,7 +281,6 @@ export const PrivacyPanel = memo(function PrivacyPanel({
         piiMode: res.piiMode,
         customPiiPatterns: res.customPiiPatterns,
       });
-      setNotice({ kind: 'success', text: `Pre-egress PII scanner set to "${mode}".` });
     } catch (err) {
       setNotice({
         kind: 'error',
@@ -470,9 +463,9 @@ export const PrivacyPanel = memo(function PrivacyPanel({
   if (loading && !settings) {
     return (
       <div data-testid="privacy-loading" className="space-y-4">
-        <div className="h-28 rounded-2xl border border-hairline bg-recessed/70" />
-        <div className="h-44 rounded-2xl border border-hairline bg-recessed/60" />
-        <div className="h-52 rounded-2xl border border-hairline bg-recessed/50" />
+        <div className="h-28 rounded-xl border border-border bg-recessed/60" />
+        <div className="h-44 rounded-xl border border-border bg-recessed/50" />
+        <div className="h-52 rounded-xl border border-border bg-recessed/40" />
       </div>
     );
   }
@@ -481,23 +474,19 @@ export const PrivacyPanel = memo(function PrivacyPanel({
     return (
       <div
         data-testid="privacy-error"
-        className="rounded-2xl border border-error-border bg-error-tint p-5 space-y-3"
+        className="rounded-xl border border-border bg-surface p-5 space-y-3"
       >
-        <div className="flex items-start gap-2.5 text-signal-error">
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+        <div className="flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-signal-error shrink-0 mt-0.5" aria-hidden="true" />
           <div className="space-y-1">
-            <div className="text-[13.5px] font-semibold">Privacy settings unavailable</div>
-            <p className="text-[12.5px] text-ink-secondary">{loadError}</p>
+            <div className="text-[13.5px] font-semibold text-foreground">Privacy settings unavailable</div>
+            <p className="text-[12.5px] text-muted-foreground">{loadError}</p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => void loadAll()}
-          className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg text-[12px] inline-flex items-center gap-1.5"
-        >
+        <Button variant="outline" size="sm" onClick={() => void loadAll()}>
           <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Retry</span>
-        </button>
+        </Button>
       </div>
     );
   }
@@ -505,111 +494,94 @@ export const PrivacyPanel = memo(function PrivacyPanel({
   const isAirGapOn = Boolean(airGapStatus?.enabled);
 
   return (
-    <div data-testid="privacy-panel" className="space-y-6">
-      {/* Status feedback banner */}
+    <div data-testid="privacy-panel" className="space-y-5">
+      {/* Status feedback banner (errors & non-obvious actions only) */}
       {notice && (
         <div
-          role="status"
+          role={notice.kind === 'error' ? 'alert' : 'status'}
           aria-live="polite"
           data-testid="privacy-notice"
-          className={`rounded-xl border px-4 py-2.5 text-[12.5px] flex items-center justify-between gap-2 ${
-            notice.kind === 'error'
-              ? 'border-error-border bg-error-tint text-signal-error'
-              : 'border-done-border bg-done-tint text-signal-done'
-          }`}
+          className="rounded-lg border border-border bg-surface px-3.5 py-2.5 text-[12.5px] text-foreground flex items-center justify-between gap-3"
         >
-          <span>{notice.text}</span>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            className="text-[11px] font-mono underline shrink-0"
-          >
+          <span className="inline-flex items-center gap-2 min-w-0">
+            {notice.kind === 'error' ? (
+              <AlertTriangle className="w-3.5 h-3.5 text-signal-error shrink-0" aria-hidden="true" />
+            ) : (
+              <Check className="w-3.5 h-3.5 text-signal-done shrink-0" aria-hidden="true" />
+            )}
+            <span className="truncate">{notice.text}</span>
+          </span>
+          <Button variant="ghost" size="xs" onClick={() => setNotice(null)} className="shrink-0">
             Dismiss
-          </button>
+          </Button>
         </div>
       )}
 
       {/* 1. Air-Gap Mode & Explicit Local Endpoints */}
-      <section className={`${CARD_CLS} p-6 space-y-5`}>
-        <div className="flex flex-wrap items-start justify-between gap-4">
+      <section className={`${CARD_CLS} p-5 space-y-5`}>
+        <div className="flex items-start justify-between gap-4">
           <div className="space-y-1 max-w-2xl">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
               {isAirGapOn ? (
                 <ShieldOff className="w-4 h-4 text-signal-warn shrink-0" aria-hidden="true" />
               ) : (
-                <FingerprintLockIcon className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+                <FingerprintLockIcon className="w-4 h-4 text-muted-foreground shrink-0" aria-hidden="true" />
               )}
-              <h2 className="text-[15px] font-semibold text-ink">Air-Gap Mode (Persisted)</h2>
+              <h2 className="text-[14px] font-semibold text-foreground">Air-Gap Mode</h2>
               <span
-                className={`px-2 py-0.5 rounded-full font-mono text-[10.5px] border tabular-nums ${
-                  isAirGapOn
-                    ? 'bg-warn-tint text-signal-warn border-warn-border'
-                    : 'bg-recessed text-ink-muted border-hairline'
+                className={`text-xs font-medium tabular-nums ${
+                  isAirGapOn ? 'text-signal-warn' : 'text-muted-foreground'
                 }`}
               >
-                {isAirGapOn ? `ACTIVE · ${airGapStatus?.source}` : 'OFFLINE GUARD READY'}
+                {isAirGapOn ? `Active · ${airGapStatus?.source}` : 'Off'}
               </span>
             </div>
-            <p className="text-[12.5px] text-ink-secondary leading-relaxed">
+            <p className="text-[12.5px] text-muted-foreground leading-relaxed">
               Blocks all non-loopback outbound HTTP, HTTPS, fetch, TCP, and TLS egress across Council
-              and persists across restarts. CLI flag <span className="font-mono">--air-gap</span> or{' '}
-              <span className="font-mono">COUNCIL_AIR_GAP=1</span> always takes precedence on startup.
+              and persists across restarts. CLI flag <span className="font-mono text-foreground">--air-gap</span> or{' '}
+              <span className="font-mono text-foreground">COUNCIL_AIR_GAP=1</span> always takes precedence on startup.
             </p>
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={isAirGapOn}
+          <Switch
+            checked={isAirGapOn}
+            onCheckedChange={() => void handleToggleAirGap()}
             disabled={togglingAirGap}
+            aria-label="Toggle Air-Gap Mode"
             data-testid="air-gap-toggle"
-            onClick={() => void handleToggleAirGap()}
-            className={`relative h-8 w-14 rounded-full border transition-colors shrink-0 disabled:opacity-50 ${
-              isAirGapOn
-                ? 'bg-signal-warn border-warn-border'
-                : 'bg-desk border-hairline-strong'
-            }`}
-          >
-            <span
-              className={`block h-6 w-6 rounded-full bg-paper shadow-2xs transition-transform ${
-                isAirGapOn ? 'translate-x-7' : 'translate-x-1'
-              }`}
-            />
-          </button>
+            className="shrink-0 mt-0.5"
+          />
         </div>
 
-        {/* Disabled features list */}
-        <div className="space-y-2">
-          <div className={LABEL_CLS}>
-            Features Disabled While Air-Gap Is Active ({airGapStatus?.disabledFeatures.length ?? 0})
+        {/* Disabled features list — clean hairline-divided layout, zero nested cards */}
+        <div className="space-y-3 pt-4 border-t border-border">
+          <div className="flex items-center justify-between gap-2">
+            <div className={LABEL_CLS}>
+              Disabled while Air-Gap is active ({airGapStatus?.disabledFeatures.length ?? 0})
+            </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3">
             {(airGapStatus?.disabledFeatures ?? []).map((feat) => (
-              <div
-                key={feat.id}
-                className={`p-3 rounded-xl border space-y-0.5 ${
-                  isAirGapOn ? 'bg-warn-tint/40 border-warn-border' : 'bg-desk/60 border-hairline'
-                }`}
-              >
-                <div className="text-[12.5px] font-medium text-ink">{feat.label}</div>
-                <p className="text-[11.5px] text-ink-muted leading-snug">{feat.description}</p>
+              <div key={feat.id} className="space-y-0.5">
+                <div className="text-[12.5px] font-medium text-foreground">{feat.label}</div>
+                <p className="text-xs text-muted-foreground leading-snug">{feat.description}</p>
               </div>
             ))}
           </div>
           {airGapStatus?.bypassCaveat && (
-            <p className="text-[11.5px] text-ink-muted border-t border-hairline/70 pt-2">
-              <strong className="text-ink-secondary">Scope note:</strong> {airGapStatus.bypassCaveat}
+            <p className="text-xs text-muted-foreground pt-2 border-t border-border/70">
+              <strong className="font-medium text-foreground">Scope note:</strong> {airGapStatus.bypassCaveat}
             </p>
           )}
         </div>
 
         {/* Allowed Local Endpoints editor */}
-        <div className="space-y-3 pt-2 border-t border-hairline">
+        <div className="space-y-3 pt-4 border-t border-border">
           <div className="space-y-0.5">
-            <div className={LABEL_CLS}>Allowed Local / LAN Endpoints</div>
-            <p className="text-[12px] text-ink-muted">
-              Loopback (<span className="font-mono">localhost</span>, <span className="font-mono">127.x.x.x</span>,{' '}
-              <span className="font-mono">::1</span>) is always permitted. Pin additional LAN Ollama/LM Studio
-              origins strictly by IP literal + port (no wildcards or DNS hostnames).
+            <div className={LABEL_CLS}>Allowed local / LAN endpoints</div>
+            <p className="text-xs text-muted-foreground">
+              Loopback (<span className="font-mono text-foreground">localhost</span>, <span className="font-mono text-foreground">127.x.x.x</span>,{' '}
+              <span className="font-mono text-foreground">::1</span>) is always permitted. Pin additional LAN Ollama or LM Studio
+              origins strictly by IP literal and port.
             </p>
           </div>
           <form onSubmit={(e) => void handleAddEndpoint(e)} className="flex flex-wrap gap-2">
@@ -623,44 +595,47 @@ export const PrivacyPanel = memo(function PrivacyPanel({
               placeholder="http://192.168.1.50:11434"
               aria-label="Allowed local endpoint origin"
               data-testid="allowed-endpoint-input"
-              className={`${INPUT_CLS} flex-1 min-w-[220px] font-mono text-[12px]`}
+              className={`${INPUT_CLS} flex-1 min-w-[220px] font-mono text-xs`}
             />
-            <button
+            <Button
               type="submit"
+              variant="outline"
+              size="default"
               disabled={endpointSaving || !endpointDraft.trim()}
               data-testid="add-endpoint-btn"
-              className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-9 px-3.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+              className="h-9"
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Allow Origin</span>
-            </button>
+              <span>Allow origin</span>
+            </Button>
           </form>
           {endpointError && (
-            <div role="alert" className="text-[12px] text-signal-error">
+            <div role="alert" className="text-xs text-signal-error">
               {endpointError}
             </div>
           )}
           {(settings?.allowedLocalEndpoints.length ?? 0) === 0 ? (
-            <div className="rounded-xl border border-dashed border-hairline bg-desk/50 px-3.5 py-2.5 text-[12px] text-ink-muted">
+            <p className="text-xs text-muted-foreground">
               No extra LAN origins allowlisted — only loopback traffic is allowed in Air-Gap mode.
-            </div>
+            </p>
           ) : (
-            <ul className="space-y-1.5">
+            <ul className="divide-y divide-border rounded-lg border border-border">
               {settings?.allowedLocalEndpoints.map((ep) => (
                 <li
                   key={ep}
-                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-desk border border-hairline"
+                  className="flex items-center justify-between gap-2 px-3 py-2"
                 >
-                  <span className="font-mono text-[12px] text-ink tabular-nums">{ep}</span>
-                  <button
-                    type="button"
+                  <span className="font-mono text-xs text-foreground tabular-nums">{ep}</span>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
                     disabled={endpointSaving}
                     onClick={() => void handleRemoveEndpoint(ep)}
                     aria-label={`Remove ${ep}`}
-                    className="h-7 w-7 rounded-md inline-flex items-center justify-center text-ink-muted hover:text-signal-error hover:bg-error-tint"
+                    className="text-muted-foreground hover:text-signal-error hover:bg-error-tint"
                   >
                     <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
+                  </Button>
                 </li>
               ))}
             </ul>
@@ -668,44 +643,40 @@ export const PrivacyPanel = memo(function PrivacyPanel({
         </div>
 
         {/* Recent Blocked Egress Log */}
-        <div className="space-y-2 pt-2 border-t border-hairline">
+        <div className="space-y-2.5 pt-4 border-t border-border">
           <div className="flex items-center justify-between gap-2">
             <div className={LABEL_CLS}>
-              Recent Blocked Egress (<span className="tabular-nums">{airGapStatus?.blockedCount ?? 0}</span> total)
+              Recent blocked egress (<span className="tabular-nums">{airGapStatus?.blockedCount ?? 0}</span> total)
             </div>
-            <button
-              type="button"
-              onClick={() => void loadAll()}
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-7 px-2.5 rounded-lg text-[11px] inline-flex items-center gap-1"
-            >
+            <Button variant="outline" size="xs" onClick={() => void loadAll()}>
               <RefreshCw className="w-3 h-3" aria-hidden="true" />
               <span>Refresh</span>
-            </button>
+            </Button>
           </div>
           {(airGapStatus?.recentBlocked.length ?? 0) === 0 ? (
-            <div className="rounded-xl border border-dashed border-hairline bg-desk/50 px-3.5 py-3 text-[12px] text-ink-muted">
+            <p className="text-xs text-muted-foreground">
               No outbound egress attempts have been blocked in this server process.
-            </div>
+            </p>
           ) : (
-            <div className="overflow-x-auto rounded-xl border border-hairline">
-              <table className="w-full text-left text-[11.5px]">
-                <thead className="bg-desk border-b border-hairline text-ink-muted font-mono uppercase text-[10.5px]">
+            <div className="overflow-x-auto rounded-lg border border-border">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-background border-b border-border text-muted-foreground text-[11px] font-medium">
                   <tr>
-                    <th className="px-3 py-2">Time (UTC)</th>
-                    <th className="px-3 py-2">Layer</th>
-                    <th className="px-3 py-2">Host</th>
-                    <th className="px-3 py-2">Target</th>
+                    <th className="px-3 py-2 font-medium">Time (UTC)</th>
+                    <th className="px-3 py-2 font-medium">Layer</th>
+                    <th className="px-3 py-2 font-medium">Host</th>
+                    <th className="px-3 py-2 font-medium">Target</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-hairline">
+                <tbody className="divide-y divide-border">
                   {airGapStatus?.recentBlocked.slice().reverse().map((item, idx) => (
-                    <tr key={`${item.timestamp}-${idx}`} className="bg-paper">
-                      <td className="px-3 py-2 font-mono text-ink-muted whitespace-nowrap tabular-nums">
+                    <tr key={`${item.timestamp}-${idx}`} className="bg-surface">
+                      <td className="px-3 py-2 font-mono text-muted-foreground whitespace-nowrap tabular-nums">
                         {formatShortTime(item.timestamp)}
                       </td>
                       <td className="px-3 py-2 font-mono text-signal-warn whitespace-nowrap">{item.layer}</td>
-                      <td className="px-3 py-2 font-mono text-ink whitespace-nowrap">{item.host}</td>
-                      <td className="px-3 py-2 font-mono text-ink-secondary truncate max-w-[300px]" title={item.target}>
+                      <td className="px-3 py-2 font-mono text-foreground whitespace-nowrap">{item.host}</td>
+                      <td className="px-3 py-2 font-mono text-muted-foreground truncate max-w-[300px]" title={item.target}>
                         {item.target}
                       </td>
                     </tr>
@@ -718,21 +689,21 @@ export const PrivacyPanel = memo(function PrivacyPanel({
       </section>
 
       {/* 2. Pre-Egress PII & Secret Scanner */}
-      <section className={`${CARD_CLS} p-6 space-y-5`}>
+      <section className={`${CARD_CLS} p-5 space-y-5`}>
         <div className="space-y-1">
           <div className="flex items-center gap-2">
-            <Lock className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
-            <h2 className="text-[15px] font-semibold text-ink">Pre-Egress PII &amp; Secret Scanner</h2>
+            <Lock className="w-4 h-4 text-muted-foreground shrink-0" aria-hidden="true" />
+            <h2 className="text-[14px] font-semibold text-foreground">Pre-Egress PII &amp; Secret Scanner</h2>
           </div>
-          <p className="text-[12.5px] text-ink-secondary">
+          <p className="text-[12.5px] text-muted-foreground leading-relaxed">
             Scans prompts before sending to cloud LLM providers for API keys, PEM private keys, emails,
-            phones, SSNs, Luhn-checked credit cards, IBANs, and custom regexes. Local Ollama / LM Studio
-            endpoints skip scanning automatically. Citation IDs (<span className="font-mono">[ev-N]</span>,{' '}
-            <span className="font-mono">[cit-N]</span>), DOIs, and p-values are always protected.
+            phones, SSNs, Luhn-checked credit cards, IBANs, and custom regexes. Local Ollama and LM Studio
+            endpoints skip scanning automatically. Citation IDs (<span className="font-mono text-foreground">[ev-N]</span>,{' '}
+            <span className="font-mono text-foreground">[cit-N]</span>), DOIs, and p-values are always protected.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5" role="radiogroup" aria-label="PII Scanner Mode">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2" role="radiogroup" aria-label="PII Scanner Mode">
           {PII_MODES.map((m) => {
             const active = settings?.piiMode === m.id;
             return (
@@ -744,25 +715,25 @@ export const PrivacyPanel = memo(function PrivacyPanel({
                 disabled={piiSaving}
                 data-testid={`pii-mode-${m.id}`}
                 onClick={() => void handleChangePiiMode(m.id)}
-                className={`p-3 rounded-xl border text-left transition-colors space-y-1 ${
+                className={`p-3 rounded-lg border text-left transition-colors space-y-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
                   active
-                    ? 'bg-accent-tint border-accent text-ink'
-                    : 'bg-desk/60 border-hairline text-ink-secondary hover:border-hairline-strong'
+                    ? 'bg-surface border-accent text-foreground'
+                    : 'bg-background border-border text-muted-foreground hover:border-border-strong hover:text-foreground'
                 }`}
               >
                 <div className="flex items-center justify-between">
-                  <span className="text-[13px] font-semibold text-ink">{m.label}</span>
+                  <span className="text-[13px] font-medium text-foreground">{m.label}</span>
                   {active && <Check className="w-3.5 h-3.5 text-accent" aria-hidden="true" />}
                 </div>
-                <p className="text-[11.5px] text-ink-muted leading-snug">{m.desc}</p>
+                <p className="text-xs text-muted-foreground leading-snug">{m.desc}</p>
               </button>
             );
           })}
         </div>
 
         {/* Custom Regex Patterns */}
-        <div className="space-y-2.5 pt-2 border-t border-hairline">
-          <div className={LABEL_CLS}>Custom Regex Patterns (ReDoS-validated)</div>
+        <div className="space-y-2.5 pt-4 border-t border-border">
+          <div className={LABEL_CLS}>Custom regex patterns (ReDoS-validated)</div>
           <form onSubmit={(e) => void handleAddCustomPattern(e)} className="grid grid-cols-1 sm:grid-cols-[1fr_1.4fr_auto] gap-2">
             <input
               type="text"
@@ -781,40 +752,43 @@ export const PrivacyPanel = memo(function PrivacyPanel({
               }}
               placeholder="PAT-\d{6}"
               aria-label="Custom PII regex pattern"
-              className={`${INPUT_CLS} font-mono text-[12px]`}
+              className={`${INPUT_CLS} font-mono text-xs`}
             />
-            <button
+            <Button
               type="submit"
+              variant="outline"
+              size="default"
               disabled={piiSaving || !patternLabelDraft.trim() || !patternRegexDraft.trim()}
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-9 px-3 rounded-lg text-[12px] font-medium disabled:opacity-50"
+              className="h-9"
             >
-              Add Pattern
-            </button>
+              Add pattern
+            </Button>
           </form>
           {patternError && (
-            <div role="alert" className="text-[12px] text-signal-error">
+            <div role="alert" className="text-xs text-signal-error">
               {patternError}
             </div>
           )}
           {(settings?.customPiiPatterns.length ?? 0) > 0 && (
-            <ul className="space-y-1.5">
+            <ul className="divide-y divide-border rounded-lg border border-border">
               {settings?.customPiiPatterns.map((pat) => (
                 <li
                   key={pat.id}
-                  className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-desk border border-hairline text-[12px]"
+                  className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
                 >
                   <div className="min-w-0 flex items-center gap-2">
-                    <span className="font-medium text-ink">{pat.label}</span>
-                    <code className="font-mono text-[11px] text-accent truncate">{pat.pattern}</code>
+                    <span className="font-medium text-foreground">{pat.label}</span>
+                    <code className="font-mono text-[11px] text-muted-foreground truncate">{pat.pattern}</code>
                   </div>
-                  <button
-                    type="button"
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
                     onClick={() => void handleRemoveCustomPattern(pat.id)}
                     aria-label={`Delete pattern ${pat.label}`}
-                    className="h-6 w-6 rounded inline-flex items-center justify-center text-ink-muted hover:text-signal-error hover:bg-error-tint"
+                    className="text-muted-foreground hover:text-signal-error hover:bg-error-tint"
                   >
                     <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
+                  </Button>
                 </li>
               ))}
             </ul>
@@ -822,36 +796,37 @@ export const PrivacyPanel = memo(function PrivacyPanel({
         </div>
 
         {/* Dry-run tester */}
-        <div className="space-y-2.5 pt-2 border-t border-hairline">
-          <div className={LABEL_CLS}>Live Dry-Run Preview (Never Logged or Sent)</div>
+        <div className="space-y-2.5 pt-4 border-t border-border">
+          <div className={LABEL_CLS}>Live dry-run preview (never logged or sent)</div>
           <textarea
             value={dryRunText}
             onChange={(e) => setDryRunText(e.target.value)}
             rows={3}
             placeholder="Paste sample text with an email, API key, [ev-12], DOI, or p = 0.001 to preview redaction..."
             data-testid="pii-dryrun-input"
-            className="w-full rounded-xl bg-desk border border-hairline p-3 text-[12.5px] font-mono text-ink focus:outline-none focus:border-accent"
+            className="w-full rounded-lg bg-surface border border-input p-3 text-xs font-mono text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
           />
           <div className="flex items-center gap-2">
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
               disabled={dryRunBusy || !dryRunText.trim()}
               data-testid="pii-dryrun-btn"
               onClick={() => void handleDryRunScan()}
-              className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
             >
               <ScanSearch className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{dryRunBusy ? 'Scanning…' : 'Preview Scan'}</span>
-            </button>
-            {dryRunError && <span className="text-[12px] text-signal-error">{dryRunError}</span>}
+              <span>{dryRunBusy ? 'Scanning…' : 'Preview scan'}</span>
+            </Button>
+            {dryRunError && <span className="text-xs text-signal-error">{dryRunError}</span>}
           </div>
           {dryRunResult && (
             <div
               data-testid="pii-dryrun-result"
-              className="rounded-xl border border-hairline bg-desk/70 p-3.5 space-y-2"
+              className="rounded-lg border border-border bg-background p-3.5 space-y-2"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-                <span className="font-medium text-ink">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-foreground">
                   {dryRunResult.hasFindings
                     ? `Detected ${dryRunResult.findingCount} finding(s)`
                     : 'No sensitive data detected'}
@@ -860,14 +835,14 @@ export const PrivacyPanel = memo(function PrivacyPanel({
                   {Object.entries(dryRunResult.categories).map(([cat, count]) => (
                     <span
                       key={cat}
-                      className="px-2 py-0.5 rounded-full bg-warn-tint border border-warn-border text-signal-warn font-mono text-[10.5px] tabular-nums"
+                      className="px-2 py-0.5 rounded bg-recessed border border-border text-signal-warn font-mono text-[11px] tabular-nums"
                     >
                       {cat}: {count}
                     </span>
                   ))}
                 </div>
               </div>
-              <pre className="whitespace-pre-wrap break-words font-mono text-[11.5px] text-ink-secondary bg-paper border border-hairline rounded-lg p-2.5">
+              <pre className="whitespace-pre-wrap break-words font-mono text-xs text-ink-secondary bg-surface border border-border rounded-md p-2.5">
                 {dryRunResult.redactedText}
               </pre>
             </div>
@@ -875,59 +850,59 @@ export const PrivacyPanel = memo(function PrivacyPanel({
         </div>
 
         {/* Redacted Audit Log */}
-        <div className="space-y-2 pt-2 border-t border-hairline">
+        <div className="space-y-2.5 pt-4 border-t border-border">
           <div className="flex items-center justify-between gap-2">
             <div className={LABEL_CLS}>
-              Redacted Audit Events (<span className="tabular-nums">{auditEvents.length}</span>)
+              Redacted audit events (<span className="tabular-nums">{auditEvents.length}</span>)
             </div>
             {auditEvents.length > 0 && (
-              <button
-                type="button"
+              <Button
+                variant="outline"
+                size="xs"
                 disabled={clearingAudit}
                 onClick={() => void handleClearAudit()}
-                className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-7 px-2.5 rounded-lg text-[11px] inline-flex items-center gap-1 disabled:opacity-50"
               >
                 <Trash2 className="w-3 h-3" aria-hidden="true" />
-                <span>Clear Log</span>
-              </button>
+                <span>Clear log</span>
+              </Button>
             )}
           </div>
           {auditEvents.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-hairline bg-desk/50 px-3.5 py-3 text-[12px] text-ink-muted">
+            <p className="text-xs text-muted-foreground">
               No PII or secret scanner events recorded yet. Raw secrets are never stored in this table.
-            </div>
+            </p>
           ) : (
-            <div className="overflow-x-auto rounded-xl border border-hairline">
-              <table className="w-full text-left text-[11.5px]">
-                <thead className="bg-desk border-b border-hairline text-ink-muted font-mono uppercase text-[10.5px]">
+            <div className="overflow-x-auto rounded-lg border border-border">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-background border-b border-border text-muted-foreground text-[11px] font-medium">
                   <tr>
-                    <th className="px-3 py-2">Time</th>
-                    <th className="px-3 py-2">Action</th>
-                    <th className="px-3 py-2">Provider / Model</th>
-                    <th className="px-3 py-2">Count</th>
-                    <th className="px-3 py-2">Categories</th>
-                    <th className="px-3 py-2">Redacted Preview</th>
+                    <th className="px-3 py-2 font-medium">Time</th>
+                    <th className="px-3 py-2 font-medium">Action</th>
+                    <th className="px-3 py-2 font-medium">Provider / Model</th>
+                    <th className="px-3 py-2 font-medium">Count</th>
+                    <th className="px-3 py-2 font-medium">Categories</th>
+                    <th className="px-3 py-2 font-medium">Redacted preview</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-hairline">
+                <tbody className="divide-y divide-border">
                   {auditEvents.map((ev) => (
-                    <tr key={ev.id} className="bg-paper">
-                      <td className="px-3 py-2 font-mono text-ink-muted whitespace-nowrap tabular-nums">
+                    <tr key={ev.id} className="bg-surface">
+                      <td className="px-3 py-2 font-mono text-muted-foreground whitespace-nowrap tabular-nums">
                         {formatShortTime(ev.createdAt)}
                       </td>
                       <td className="px-3 py-2 whitespace-nowrap">
-                        <span className={`px-2 py-0.5 rounded-full border font-mono text-[10.5px] ${piiActionBadgeCls(ev.action)}`}>
+                        <span className={`px-2 py-0.5 rounded border font-mono text-[11px] ${piiActionBadgeCls(ev.action)}`}>
                           {ev.action}
                         </span>
                       </td>
-                      <td className="px-3 py-2 font-mono text-ink whitespace-nowrap">
+                      <td className="px-3 py-2 font-mono text-foreground whitespace-nowrap">
                         {ev.provider} / {ev.model}
                       </td>
-                      <td className="px-3 py-2 font-mono text-ink tabular-nums">{ev.findingCount}</td>
-                      <td className="px-3 py-2 font-mono text-ink-secondary">
+                      <td className="px-3 py-2 font-mono text-foreground tabular-nums">{ev.findingCount}</td>
+                      <td className="px-3 py-2 font-mono text-muted-foreground">
                         {Object.entries(ev.categories).map(([c, n]) => `${c}:${n}`).join(', ')}
                       </td>
-                      <td className="px-3 py-2 font-mono text-ink-muted truncate max-w-[260px]" title={ev.previewRedacted}>
+                      <td className="px-3 py-2 font-mono text-muted-foreground truncate max-w-[260px]" title={ev.previewRedacted}>
                         {ev.previewRedacted || '—'}
                       </td>
                     </tr>
@@ -940,143 +915,141 @@ export const PrivacyPanel = memo(function PrivacyPanel({
       </section>
 
       {/* 3. Exportable Data Inventory */}
-      <section className={`${CARD_CLS} p-6 space-y-4`}>
+      <section className={`${CARD_CLS} p-5 space-y-4`}>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <DatabaseExportIcon className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
-              <h2 className="text-[15px] font-semibold text-ink">Local Data Inventory</h2>
+              <DatabaseExportIcon className="w-4 h-4 text-muted-foreground shrink-0" aria-hidden="true" />
+              <h2 className="text-[14px] font-semibold text-foreground">Local Data Inventory</h2>
             </div>
-            <p className="text-[12.5px] text-ink-secondary">
-              Complete inventory of every local SQLite database, table row count, blob store, encryption
-              status, and configured cloud vs local provider.
+            <p className="text-[12.5px] text-muted-foreground">
+              Inventory of every local SQLite database, table row count, blob store, encryption
+              status, and configured provider.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              variant="outline"
+              size="sm"
               disabled={inventoryLoading}
               onClick={() => void refreshInventory()}
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-2.5 rounded-lg text-[12px] inline-flex items-center gap-1"
             >
               <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Refresh</span>
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
               disabled={!inventory}
               data-testid="export-inventory-json"
               onClick={handleExportJson}
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg text-[12px] inline-flex items-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Export JSON</span>
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
               disabled={!inventory}
               data-testid="export-inventory-csv"
               onClick={() => void handleExportCsv()}
-              className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Export CSV</span>
-            </button>
+            </Button>
           </div>
         </div>
 
         {inventory && (
           <>
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="p-3.5 rounded-xl bg-desk border border-hairline">
+            <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-border rounded-lg border border-border bg-background/60">
+              <div className="p-3.5">
                 <div className={LABEL_CLS}>SQLite DBs</div>
-                <div className="font-mono text-[18px] font-medium text-ink tabular-nums mt-1">
+                <div className="font-mono text-base font-medium text-foreground tabular-nums mt-1">
                   {formatBytes(inventory.totals.totalDbBytes)}
                 </div>
-                <div className="font-mono text-[11px] text-ink-muted tabular-nums">
+                <div className="font-mono text-[11px] text-muted-foreground tabular-nums">
                   {inventory.totals.totalDbRows.toLocaleString()} rows
                 </div>
               </div>
-              <div className="p-3.5 rounded-xl bg-desk border border-hairline">
-                <div className={LABEL_CLS}>Files &amp; Blobs</div>
-                <div className="font-mono text-[18px] font-medium text-ink tabular-nums mt-1">
+              <div className="p-3.5">
+                <div className={LABEL_CLS}>Files &amp; blobs</div>
+                <div className="font-mono text-base font-medium text-foreground tabular-nums mt-1">
                   {formatBytes(inventory.totals.totalFileBytes)}
                 </div>
-                <div className="font-mono text-[11px] text-ink-muted tabular-nums">
+                <div className="font-mono text-[11px] text-muted-foreground tabular-nums">
                   {inventory.artifactStore.fileCount} blobs · {inventory.libraryFiles.fileCount} PDFs
                 </div>
               </div>
-              <div className="p-3.5 rounded-xl bg-desk border border-hairline">
+              <div className="p-3.5">
                 <div className={LABEL_CLS}>Encryption</div>
-                <div className="font-mono text-[15px] font-medium text-ink mt-1">
+                <div className="font-mono text-sm font-medium text-foreground mt-1">
                   {inventory.encryption.libraryEncrypted ? inventory.encryption.libraryMode : 'plaintext'}
                 </div>
-                <div className="font-mono text-[11px] text-ink-muted">
+                <div className="font-mono text-[11px] text-muted-foreground">
                   key vault: {inventory.encryption.keyStoreConfigured ? 'present' : 'none'}
                 </div>
               </div>
-              <div className="p-3.5 rounded-xl bg-desk border border-hairline">
+              <div className="p-3.5">
                 <div className={LABEL_CLS}>Providers</div>
-                <div className="font-mono text-[18px] font-medium text-ink tabular-nums mt-1">
+                <div className="font-mono text-base font-medium text-foreground tabular-nums mt-1">
                   {inventory.totals.configuredCloudProviders} cloud / {inventory.totals.configuredLocalProviders} local
                 </div>
-                <div className="font-mono text-[11px] text-ink-muted">configured</div>
+                <div className="font-mono text-[11px] text-muted-foreground">configured</div>
               </div>
             </div>
 
-            <div className="space-y-2">
+            <div className="divide-y divide-border rounded-lg border border-border overflow-hidden">
               {inventory.databases.map((db) => {
                 const isExpanded = expandedDb === db.name;
                 return (
-                  <div key={db.name} className="rounded-xl border border-hairline overflow-hidden">
+                  <div key={db.name}>
                     <button
                       type="button"
                       onClick={() => setExpandedDb(isExpanded ? null : db.name)}
-                      className="w-full px-4 py-2.5 bg-desk/70 hover:bg-desk flex items-center justify-between gap-3 text-left transition-colors"
+                      className="w-full px-3.5 py-2.5 bg-surface hover:bg-hover flex items-center justify-between gap-3 text-left transition-colors"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="font-mono text-[12.5px] font-medium text-ink">{db.name}</span>
-                        <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-paper border border-hairline text-ink-muted tabular-nums">
+                        <span className="font-mono text-xs font-medium text-foreground">{db.name}</span>
+                        <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
                           v{db.userVersion}
                         </span>
                         <span
-                          className={`font-mono text-[10.5px] px-1.5 py-0.5 rounded border ${
-                            db.encryption.encrypted
-                              ? 'bg-done-tint border-done-border text-signal-done'
-                              : 'bg-recessed border-hairline text-ink-muted'
+                          className={`font-mono text-[11px] ${
+                            db.encryption.encrypted ? 'text-signal-done' : 'text-muted-foreground'
                           }`}
                         >
                           {db.encryption.mode}
                         </span>
                       </div>
-                      <div className="font-mono text-[11.5px] text-ink-secondary tabular-nums shrink-0">
+                      <div className="font-mono text-[11px] text-muted-foreground tabular-nums shrink-0">
                         {db.tables.length} tables · {db.totalRows.toLocaleString()} rows ·{' '}
                         {formatBytes(db.byteSize + db.walBytes + db.shmBytes)}
                       </div>
                     </button>
                     {isExpanded && (
-                      <div className="p-3 bg-paper border-t border-hairline overflow-x-auto">
+                      <div className="p-3 bg-background border-t border-border overflow-x-auto">
                         {db.tables.length === 0 ? (
-                          <div className="text-[12px] text-ink-muted px-1">
+                          <div className="text-xs text-muted-foreground px-1">
                             {db.exists ? 'No tables found.' : 'Database file not yet created.'}
                           </div>
                         ) : (
-                          <table className="w-full text-left text-[11.5px]">
-                            <thead className="text-ink-muted font-mono uppercase text-[10.5px] border-b border-hairline">
+                          <table className="w-full text-left text-xs">
+                            <thead className="text-muted-foreground text-[11px] font-medium border-b border-border">
                               <tr>
-                                <th className="py-1.5 px-2">Table</th>
-                                <th className="py-1.5 px-2 text-right">Rows</th>
-                                <th className="py-1.5 px-2">Note</th>
+                                <th className="py-1.5 px-2 font-medium">Table</th>
+                                <th className="py-1.5 px-2 font-medium text-right">Rows</th>
+                                <th className="py-1.5 px-2 font-medium">Note</th>
                               </tr>
                             </thead>
-                            <tbody className="divide-y divide-hairline/70">
+                            <tbody className="divide-y divide-border/70">
                               {db.tables.map((t) => (
                                 <tr key={t.name}>
-                                  <td className="py-1.5 px-2 font-mono text-ink">{t.name}</td>
-                                  <td className="py-1.5 px-2 font-mono text-ink text-right tabular-nums">
+                                  <td className="py-1.5 px-2 font-mono text-foreground">{t.name}</td>
+                                  <td className="py-1.5 px-2 font-mono text-foreground text-right tabular-nums">
                                     {t.rowCount.toLocaleString()}
                                   </td>
-                                  <td className="py-1.5 px-2 text-ink-muted">{t.note ?? ''}</td>
+                                  <td className="py-1.5 px-2 text-muted-foreground">{t.note ?? ''}</td>
                                 </tr>
                               ))}
                             </tbody>
@@ -1093,17 +1066,17 @@ export const PrivacyPanel = memo(function PrivacyPanel({
       </section>
 
       {/* 4. One-Click Wipe Project */}
-      <section className={`${CARD_CLS} p-6 space-y-4 border-error-border/70`}>
+      <section className={`${CARD_CLS} p-5 space-y-4`}>
         <div className="space-y-1">
-          <div className="flex items-center gap-2 text-signal-error">
-            <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <h2 className="text-[15px] font-semibold">Wipe Project (Irreversible)</h2>
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4 text-signal-error shrink-0" aria-hidden="true" />
+            <h2 className="text-[14px] font-semibold text-foreground">Wipe Project</h2>
           </div>
-          <p className="text-[12.5px] text-ink-secondary">
-            Atomically purges a project&apos;s rows from <span className="font-mono">chats.db</span>,{' '}
-            <span className="font-mono">revisions.db</span>, <span className="font-mono">extraction_queue.db</span>,{' '}
-            <span className="font-mono">discovery-audit.db</span>, scoped <span className="font-mono">research_alerts</span>,{' '}
-            <span className="font-mono">pii_audit_events</span>, unreferenced <span className="font-mono">.artifacts</span> blobs,
+          <p className="text-[12.5px] text-muted-foreground leading-relaxed">
+            Irreversibly purges a project&apos;s rows from <span className="font-mono text-foreground">chats.db</span>,{' '}
+            <span className="font-mono text-foreground">revisions.db</span>, <span className="font-mono text-foreground">extraction_queue.db</span>,{' '}
+            <span className="font-mono text-foreground">discovery-audit.db</span>, scoped <span className="font-mono text-foreground">research_alerts</span>,{' '}
+            <span className="font-mono text-foreground">pii_audit_events</span>, unreferenced <span className="font-mono text-foreground">.artifacts</span> blobs,
             caches, and workspace directory. Shared library documents remain intact unless opted in.
           </p>
         </div>
@@ -1111,17 +1084,24 @@ export const PrivacyPanel = memo(function PrivacyPanel({
         {wipeReceipt && (
           <div
             data-testid="wipe-receipt"
-            className={`rounded-xl border p-4 space-y-2 text-[12px] ${
-              wipeReceipt.verifiedClean
-                ? 'border-done-border bg-done-tint text-signal-done'
-                : 'border-warn-border bg-warn-tint text-signal-warn'
-            }`}
+            className="rounded-lg border border-border bg-background p-3.5 space-y-2 text-xs"
           >
-            <div className="font-semibold">
-              Wipe Receipt — {wipeReceipt.wipedCouncilId} (
-              {wipeReceipt.verifiedClean ? 'Verified Clean' : 'Partial Cleanup'})
+            <div
+              className={`font-semibold inline-flex items-center gap-1.5 ${
+                wipeReceipt.verifiedClean ? 'text-signal-done' : 'text-signal-warn'
+              }`}
+            >
+              {wipeReceipt.verifiedClean ? (
+                <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>
+                Wipe receipt — {wipeReceipt.wipedCouncilId} (
+                {wipeReceipt.verifiedClean ? 'Verified clean' : 'Partial cleanup'})
+              </span>
             </div>
-            <div className="font-mono text-[11px] tabular-nums grid grid-cols-2 sm:grid-cols-4 gap-2 text-ink-secondary">
+            <div className="font-mono text-[11px] tabular-nums grid grid-cols-2 sm:grid-cols-4 gap-2 text-muted-foreground">
               <span>DB rows: {wipeReceipt.removedDbRows.total}</span>
               <span>Blobs: {wipeReceipt.removedArtifactBlobs}</span>
               <span>Exclusive docs: {wipeReceipt.removedExclusiveLibraryDocs}</span>
@@ -1131,14 +1111,14 @@ export const PrivacyPanel = memo(function PrivacyPanel({
         )}
 
         {projectOptions.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-hairline bg-desk/50 px-3.5 py-3 text-[12px] text-ink-muted">
+          <p className="text-xs text-muted-foreground">
             No projects exist yet to wipe.
-          </div>
+          </p>
         ) : (
           <div className="space-y-4">
             <div className="flex flex-wrap items-end gap-3">
               <label className="flex-1 min-w-[220px] space-y-1.5">
-                <span className={LABEL_CLS}>Target Project</span>
+                <span className={LABEL_CLS}>Target project</span>
                 <OptionSelect
                   testId="wipe-target-select"
                   ariaLabel="Target Project"
@@ -1157,50 +1137,52 @@ export const PrivacyPanel = memo(function PrivacyPanel({
                   }))}
                 />
               </label>
-              <button
+              <Button
                 type="button"
+                variant="destructive-outline"
+                size="default"
                 disabled={!wipePreview || !wipePreview.exists || wipePreviewLoading}
                 data-testid="open-wipe-modal-btn"
                 onClick={() => {
                   setConfirmWipeId('');
                   setWipeModalOpen(true);
                 }}
-                className="h-9 px-4 rounded-lg border border-error-border bg-error-tint text-signal-error text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-50"
+                className="h-9"
               >
                 <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Wipe Project…</span>
-              </button>
+                <span>Wipe project…</span>
+              </Button>
             </div>
 
             {wipePreviewLoading && (
-              <div className="h-16 rounded-xl bg-recessed/60 border border-hairline" />
+              <div className="h-16 rounded-lg bg-recessed/60 border border-border" />
             )}
             {wipePreviewError && (
-              <div className="text-[12px] text-signal-error">{wipePreviewError}</div>
+              <div className="text-xs text-signal-error">{wipePreviewError}</div>
             )}
             {wipePreview && !wipePreviewLoading && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                <div className="p-3 rounded-xl bg-desk border border-hairline">
-                  <div className={LABEL_CLS}>DB Rows</div>
-                  <div className="font-mono text-[15px] font-medium text-ink tabular-nums">
+              <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-border rounded-lg border border-border bg-background/60">
+                <div className="p-3">
+                  <div className={LABEL_CLS}>DB rows</div>
+                  <div className="font-mono text-sm font-medium text-foreground tabular-nums mt-0.5">
                     {wipePreview.totalRowsToRemove}
                   </div>
                 </div>
-                <div className="p-3 rounded-xl bg-desk border border-hairline">
-                  <div className={LABEL_CLS}>Artifact Blobs</div>
-                  <div className="font-mono text-[15px] font-medium text-ink tabular-nums">
+                <div className="p-3">
+                  <div className={LABEL_CLS}>Artifact blobs</div>
+                  <div className="font-mono text-sm font-medium text-foreground tabular-nums mt-0.5">
                     {wipePreview.artifactBlobsUnreferenced}
                   </div>
                 </div>
-                <div className="p-3 rounded-xl bg-desk border border-hairline">
-                  <div className={LABEL_CLS}>Workspace Size</div>
-                  <div className="font-mono text-[15px] font-medium text-ink tabular-nums">
+                <div className="p-3">
+                  <div className={LABEL_CLS}>Workspace size</div>
+                  <div className="font-mono text-sm font-medium text-foreground tabular-nums mt-0.5">
                     {formatBytes(wipePreview.workspaceBytes)}
                   </div>
                 </div>
-                <div className="p-3 rounded-xl bg-desk border border-hairline">
-                  <div className={LABEL_CLS}>Library Docs</div>
-                  <div className="font-mono text-[12.5px] font-medium text-ink tabular-nums mt-0.5">
+                <div className="p-3">
+                  <div className={LABEL_CLS}>Library docs</div>
+                  <div className="font-mono text-xs font-medium text-foreground tabular-nums mt-1">
                     {wipePreview.exclusiveLibraryDocCount} excl · {wipePreview.sharedLibraryDocCount} shared
                   </div>
                 </div>
@@ -1217,23 +1199,23 @@ export const PrivacyPanel = memo(function PrivacyPanel({
           aria-modal="true"
           aria-label="Confirm project wipe"
           data-testid="wipe-confirm-modal"
-          className="fixed inset-0 z-50 bg-ink/40 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-backdrop flex items-center justify-center p-4"
         >
-          <div className="w-full max-w-md rounded-2xl border border-hairline-strong bg-elevated shadow-[var(--shadow-float)] p-6 space-y-4">
+          <div className="w-full max-w-md rounded-2xl border border-border-strong bg-surface-raised shadow-[var(--shadow-lg)] p-6 space-y-4">
             <div className="space-y-1">
-              <div className="text-[15px] font-semibold text-signal-error">
+              <div className="text-[15px] font-semibold text-foreground">
                 Confirm permanent wipe
               </div>
-              <p className="text-[12.5px] text-ink-secondary">
-                This permanently deletes <span className="font-mono font-medium text-ink">{wipePreview.totalRowsToRemove}</span>{' '}
-                database rows, <span className="font-mono font-medium text-ink">{wipePreview.artifactBlobsUnreferenced}</span>{' '}
-                unreferenced blobs, and <span className="font-mono font-medium text-ink">{formatBytes(wipePreview.workspaceBytes)}</span>{' '}
-                of workspace files for <span className="font-mono text-ink">{wipePreview.councilId}</span>.
+              <p className="text-[12.5px] text-muted-foreground leading-relaxed">
+                This permanently deletes <span className="font-mono font-medium text-foreground">{wipePreview.totalRowsToRemove}</span>{' '}
+                database rows, <span className="font-mono font-medium text-foreground">{wipePreview.artifactBlobsUnreferenced}</span>{' '}
+                unreferenced blobs, and <span className="font-mono font-medium text-foreground">{formatBytes(wipePreview.workspaceBytes)}</span>{' '}
+                of workspace files for <span className="font-mono text-foreground">{wipePreview.councilId}</span>.
               </p>
             </div>
 
             {wipePreview.exclusiveLibraryDocCount > 0 && (
-              <label className="flex items-start gap-2.5 p-3 rounded-xl border border-hairline bg-desk/70 text-[12px] text-ink-secondary cursor-pointer">
+              <label className="flex items-start gap-2.5 p-3 rounded-lg border border-border bg-background text-xs text-muted-foreground cursor-pointer">
                 <input
                   type="checkbox"
                   checked={includeExclusiveDocs}
@@ -1243,7 +1225,7 @@ export const PrivacyPanel = memo(function PrivacyPanel({
                 />
                 <span>
                   Also permanently delete{' '}
-                  <strong className="font-mono text-ink">{wipePreview.exclusiveLibraryDocCount}</strong>{' '}
+                  <strong className="font-mono text-foreground">{wipePreview.exclusiveLibraryDocCount}</strong>{' '}
                   library document(s) linked exclusively to this project ({wipePreview.sharedLibraryDocCount} shared doc(s) remain untouched).
                 </span>
               </label>
@@ -1251,7 +1233,7 @@ export const PrivacyPanel = memo(function PrivacyPanel({
 
             <label className="block space-y-1.5">
               <span className={LABEL_CLS}>
-                Type <span className="text-ink">{wipePreview.councilId}</span> to confirm
+                Type <span className="font-mono text-foreground">{wipePreview.councilId}</span> to confirm
               </span>
               <input
                 type="text"
@@ -1259,28 +1241,30 @@ export const PrivacyPanel = memo(function PrivacyPanel({
                 onChange={(e) => setConfirmWipeId(e.target.value)}
                 data-testid="wipe-confirm-input"
                 placeholder={wipePreview.councilId}
-                className={`${INPUT_CLS} font-mono text-[12px]`}
+                className={`${INPUT_CLS} font-mono text-xs`}
               />
             </label>
 
             <div className="flex items-center justify-end gap-2 pt-1">
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
                 disabled={wiping}
                 onClick={() => setWipeModalOpen(false)}
-                className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8.5 px-3.5 rounded-lg text-[12.5px]"
               >
                 Cancel
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
+                variant="destructive"
+                size="sm"
                 disabled={wiping || confirmWipeId.trim() !== wipePreview.councilId}
                 data-testid="wipe-confirm-submit"
                 onClick={() => void handleExecuteWipe()}
-                className="h-8.5 px-4 rounded-lg border border-error-border bg-signal-error text-on-primary text-[12.5px] font-medium disabled:opacity-45"
               >
-                {wiping ? 'Wiping…' : 'Wipe Permanently'}
-              </button>
+                {wiping ? 'Wiping…' : 'Wipe permanently'}
+              </Button>
             </div>
           </div>
         </div>

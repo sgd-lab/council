@@ -165,7 +165,7 @@ export const OnboardingChecklistCard = memo(function OnboardingChecklistCard({
     <section
       aria-label="Getting started checklist"
       data-testid="onboarding-checklist-card"
-      className="rounded-xl border border-border bg-surface-raised/60 p-4 space-y-3"
+      className="rounded-xl border border-border bg-surface p-4 space-y-3"
     >
       <div className="flex items-start justify-between gap-3">
         <div className="space-y-0.5 min-w-0">
@@ -173,11 +173,11 @@ export const OnboardingChecklistCard = memo(function OnboardingChecklistCard({
             <h2 className="text-[13px] font-semibold text-foreground">
               Getting Started
             </h2>
-            <span className="font-mono tabular-nums text-[11px] px-1.5 py-0.5 rounded bg-surface border border-border text-muted-foreground">
+            <span className="font-mono tabular-nums text-[11px] text-muted-foreground">
               {completedCount}/{steps.length} complete
             </span>
           </div>
-          <p className="text-[12px] text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             Four quick steps to run your first citation-audited research workflow.
           </p>
         </div>
@@ -201,17 +201,13 @@ export const OnboardingChecklistCard = memo(function OnboardingChecklistCard({
         />
       </div>
 
-      <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+      <ul className="divide-y divide-border border-t border-border">
         {steps.map((step) => (
           <li
             key={step.id}
-            className={`rounded-lg border p-3 flex flex-col justify-between gap-2 transition-colors ${
-              step.completed
-                ? 'bg-done-tint/50 border-done-border'
-                : 'bg-surface border-border hover:border-border-strong'
-            }`}
+            className="py-2.5 first:pt-2.5 last:pb-0 flex items-center justify-between gap-3"
           >
-            <div className="flex items-start gap-2">
+            <div className="flex items-start gap-2.5 min-w-0">
               {step.completed ? (
                 <CheckCircle2
                   className="w-4 h-4 text-signal-done shrink-0 mt-0.5"
@@ -228,22 +224,20 @@ export const OnboardingChecklistCard = memo(function OnboardingChecklistCard({
                 >
                   {step.title}
                 </div>
-                <p className="text-[11px] text-muted-foreground leading-snug">{step.description}</p>
+                <p className="text-[11.5px] text-muted-foreground leading-snug">{step.description}</p>
               </div>
             </div>
             {!step.completed && (
-              <div className="flex justify-end">
-                <Button
-                  variant="ghost"
-                  size="micro"
-                  onClick={() => triggerStep(step.id)}
-                  data-testid={`onboarding-step-${step.id}`}
-                  className="text-accent hover:text-accent"
-                >
-                  <span>{step.actionLabel}</span>
-                  <ArrowRight className="w-3 h-3" aria-hidden="true" />
-                </Button>
-              </div>
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() => triggerStep(step.id)}
+                data-testid={`onboarding-step-${step.id}`}
+                className="shrink-0"
+              >
+                <span>{step.actionLabel}</span>
+                <ArrowRight className="w-3 h-3" aria-hidden="true" />
+              </Button>
             )}
           </li>
         ))}

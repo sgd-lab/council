@@ -138,7 +138,7 @@ export const VirtualizedMatrixGrid = memo(function VirtualizedMatrixGrid({
         <button
           type="button"
           onClick={onClearFilters}
-          className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-3 py-1.5 text-[12px] font-medium rounded-lg"
+          className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-3 py-1.5 text-[12px] font-medium rounded-lg"
         >
           Clear filters
         </button>

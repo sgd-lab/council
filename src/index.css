@@ -12,13 +12,14 @@
   --text-2xs: 11px;
   --text-3xs: 10px;
 
-  /* Canonical T3 Code semantic tokens */
+  /* Canonical semantic tokens */
   --color-background: var(--background);
   --color-surface: var(--surface);
   --color-surface-raised: var(--surface-raised);
   --color-sidebar: var(--sidebar);
   --color-sidebar-row-active: var(--sidebar-row-active);
   --color-sidebar-border: var(--sidebar-border);
+  --color-hover: var(--hover);
   --color-message: var(--message);
   --color-border: var(--border);
   --color-border-strong: var(--border-strong);
@@ -29,6 +30,7 @@
   --color-primary-foreground: var(--primary-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
+  --color-danger-fill: var(--danger-fill);
   --color-success-tint: var(--success-tint);
 
   /* Council semantic bindings (all driven by themePalette.ts CSS vars) */
@@ -242,20 +244,20 @@ html.no-transitions *::after {
 }
 
 /* Tactile directional 1px top bevel for raised/outline interactive controls */
-.t3-bevel {
+.surface-bevel {
   position: relative;
 }
 
-.t3-bevel::before {
+.surface-bevel::before {
   content: "";
   position: absolute;
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
-  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--foreground) 7%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--foreground) 6%, transparent);
 }
 
-.dark .t3-bevel::before {
+.dark .surface-bevel::before {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 

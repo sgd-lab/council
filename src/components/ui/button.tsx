@@ -24,23 +24,25 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default:
-          'border-primary bg-primary text-primary-foreground hover:opacity-92 shadow-xs',
+          'border-primary bg-primary text-primary-foreground hover:opacity-92 shadow-[inset_0_1px_rgb(255_255_255/16%),0_1px_2px_rgba(0,0,0,0.08)]',
         primary:
-          'border-primary bg-primary text-primary-foreground hover:opacity-92 shadow-xs',
+          'border-primary bg-primary text-primary-foreground hover:opacity-92 shadow-[inset_0_1px_rgb(255_255_255/16%),0_1px_2px_rgba(0,0,0,0.08)]',
         accent:
-          'border-accent bg-accent text-surface hover:bg-accent-bright shadow-xs',
+          'border-primary bg-primary text-primary-foreground hover:opacity-92 shadow-[inset_0_1px_rgb(255_255_255/16%),0_1px_2px_rgba(0,0,0,0.08)]',
         outline:
-          't3-bevel border-border-strong bg-surface text-foreground hover:bg-recessed shadow-xs',
+          'surface-bevel border-border-strong bg-surface text-foreground hover:bg-hover shadow-xs',
         secondary:
-          't3-bevel border-border bg-recessed text-foreground hover:bg-border/60 shadow-xs',
+          'surface-bevel border-border bg-recessed text-foreground hover:bg-hover shadow-xs',
         subtle:
-          't3-bevel border-border bg-background text-foreground hover:bg-recessed',
+          'surface-bevel border-border bg-background text-foreground hover:bg-hover',
         ghost:
-          'border-transparent bg-transparent text-ink-secondary hover:bg-recessed hover:text-foreground',
+          'border-transparent bg-transparent text-ink-secondary hover:bg-hover hover:text-foreground',
+        'ghost-muted':
+          'border-transparent bg-transparent text-muted-foreground hover:bg-hover hover:text-foreground',
         destructive:
-          'border-destructive bg-destructive text-destructive-foreground hover:opacity-92 shadow-xs',
+          'border-danger-fill bg-danger-fill text-white hover:opacity-92 shadow-[inset_0_1px_rgb(255_255_255/16%),0_1px_2px_rgba(0,0,0,0.08)]',
         'destructive-outline':
-          'border-error-border bg-error-tint text-destructive hover:opacity-90',
+          'surface-bevel border-border-strong bg-surface text-destructive hover:bg-error-tint hover:border-error-border shadow-xs',
         link:
           'border-transparent bg-transparent text-accent underline-offset-4 hover:underline',
       },

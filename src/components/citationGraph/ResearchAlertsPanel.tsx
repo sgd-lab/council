@@ -183,7 +183,7 @@ export const ResearchAlertsPanel = memo(function ResearchAlertsPanel({
           <button
             type="button"
             onClick={() => void refresh()}
-            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium"
+            className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'council-spinner-step' : ''}`} />
             Refresh
@@ -349,7 +349,7 @@ export const ResearchAlertsPanel = memo(function ResearchAlertsPanel({
                       type="button"
                       disabled={airGap || checkingId === alert.id}
                       onClick={() => void handleCheckNow(alert.id)}
-                      className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium disabled:opacity-50"
+                      className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium disabled:opacity-50"
                     >
                       <RefreshCw className={`w-3 h-3 ${checkingId === alert.id ? 'council-spinner-step' : ''}`} />
                       Check Now
@@ -421,7 +421,7 @@ export const ResearchAlertsPanel = memo(function ResearchAlertsPanel({
                           type="button"
                           disabled={ackingId === hit.id}
                           onClick={() => void handleAckHit(hit, false)}
-                          className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
+                          className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium"
                         >
                           <Check className="w-3 h-3" />
                           Mark Seen

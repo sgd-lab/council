@@ -474,7 +474,7 @@ export const StatisticalForensicsPanel = memo(function StatisticalForensicsPanel
                           <button
                             type="button"
                             onClick={() => onInspectEvidence(finding.location.evidenceId!)}
-                            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-2 py-1 rounded-md text-[11px] font-medium"
+                            className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-2 py-1 rounded-md text-[11px] font-medium"
                           >
                             Inspect Source
                           </button>

@@ -202,7 +202,7 @@ export const WorkDiffModal = memo(function WorkDiffModal({
             <button
               type="button"
               onClick={() => void handleCopy()}
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium"
+              className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium"
             >
               {copied ? <Check className="size-3 text-signal-done" /> : <Copy className="size-3" />}
               <span>{copied ? 'Copied' : 'Copy diff'}</span>

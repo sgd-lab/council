@@ -1110,10 +1110,10 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
         {recentSummaries.length > 0 && (
           <section className="space-y-2">
             <div className="flex items-center justify-between px-0.5">
-              <h2 className="text-[11px] font-mono uppercase tracking-[0.07em] text-muted-foreground">
-                Recent Sessions
+              <h2 className="text-xs font-medium text-muted-foreground">
+                Recent sessions
               </h2>
-              <span className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
+              <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
                 {recentSummaries.length} of {summaries.length}
               </span>
             </div>

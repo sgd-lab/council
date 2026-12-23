@@ -264,7 +264,7 @@ export const ProviderHealthPanel = memo(function ProviderHealthPanel({
         <button
           type="button"
           onClick={() => void loadHealth()}
-          className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg text-[12px] inline-flex items-center gap-1.5"
+          className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg text-[12px] inline-flex items-center gap-1.5"
         >
           <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Retry</span>
@@ -327,7 +327,7 @@ export const ProviderHealthPanel = memo(function ProviderHealthPanel({
               type="button"
               onClick={() => void loadHealth()}
               disabled={loading}
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8.5 px-3 rounded-lg text-[12px] inline-flex items-center gap-1.5 disabled:opacity-50"
+              className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8.5 px-3 rounded-lg text-[12px] inline-flex items-center gap-1.5 disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'council-spinner-step' : ''}`} aria-hidden="true" />
               <span>Refresh</span>
@@ -673,7 +673,7 @@ export const ProviderHealthPanel = memo(function ProviderHealthPanel({
                 type="button"
                 onClick={() => addFallbackModel(selectedModelToAdd)}
                 disabled={!selectedModelToAdd}
-                className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-9 px-3 rounded-lg text-[12px] inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
+                className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-9 px-3 rounded-lg text-[12px] inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
               >
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Add</span>
@@ -695,7 +695,7 @@ export const ProviderHealthPanel = memo(function ProviderHealthPanel({
                 onClick={() => addFallbackModel(customModelId)}
                 disabled={!customModelId.trim()}
                 data-testid="add-custom-fallback-btn"
-                className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-9 px-3 rounded-lg text-[12px] inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
+                className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-9 px-3 rounded-lg text-[12px] inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
               >
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Add ID</span>

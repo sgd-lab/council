@@ -270,7 +270,7 @@ export const RateLimitsPanel = memo(function RateLimitsPanel({
                   whileTap={COUNCIL_MOTION.tactileTap}
                   disabled={limitSavingId === lp.id}
                   onClick={() => void handleSaveProviderLimits(lp.id, lp.name)}
-                  className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-3 py-1.5 rounded-lg text-[12px] font-medium h-[34px] disabled:opacity-45"
+                  className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-3 py-1.5 rounded-lg text-[12px] font-medium h-[34px] disabled:opacity-45"
                 >
                   {limitSavingId === lp.id ? 'Saving…' : 'Save Caps'}
                 </motion.button>

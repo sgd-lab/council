@@ -24,7 +24,7 @@ export function SelectTrigger({
     <SelectPrimitive.Trigger
       data-slot="select-trigger"
       className={cn(
-        't3-bevel relative inline-flex items-center justify-between gap-2 border border-border-strong bg-surface text-foreground outline-none transition-[background-color,border-color,box-shadow] hover:bg-recessed focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-surface disabled:cursor-not-allowed disabled:opacity-55 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11',
+        'surface-bevel relative inline-flex items-center justify-between gap-2 border border-border-strong bg-surface text-foreground outline-none transition-[background-color,border-color,box-shadow] hover:bg-recessed focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-surface disabled:cursor-not-allowed disabled:opacity-55 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11',
         sizeClass,
         className,
       )}

@@ -291,7 +291,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <label className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer">
+            <label className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer">
               <Upload className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Import YAML</span>
               <input
@@ -325,7 +325,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
               type="button"
               onClick={() => void loadProtocol()}
               disabled={busyAction !== null}
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
+              className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
             >
               <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Refresh</span>
@@ -335,7 +335,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
                 <a
                   href={`/api/councils/${encodeURIComponent(councilId)}/protocol?format=yaml`}
                   download
-                  className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium"
+                  className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium"
                 >
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>.council.yaml</span>
@@ -345,7 +345,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
                   onClick={() => startEdit(activeProtocol)}
                   disabled={busyAction !== null}
                   data-testid="protocol-edit-btn"
-                  className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
+                  className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
                 >
                   <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Edit Criteria</span>
@@ -355,7 +355,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
                   onClick={() => void handleRerun()}
                   disabled={busyAction !== null}
                   data-testid="protocol-rerun-btn"
-                  className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
+                  className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
                 >
                   {busyAction === 'rerun' ? (
                     <Loader2 className="w-3.5 h-3.5 council-spinner-step" aria-hidden="true" />
@@ -400,7 +400,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
             <button
               type="button"
               onClick={() => void loadProtocol()}
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-2.5 py-1 rounded-lg text-[11.5px] font-medium shrink-0"
+              className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-2.5 py-1 rounded-lg text-[11.5px] font-medium shrink-0"
             >
               Retry
             </button>
@@ -587,7 +587,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
                   <button
                     type="button"
                     onClick={() => setEditing(false)}
-                    className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-3 py-1.5 rounded-lg text-[12px] font-medium"
+                    className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-3 py-1.5 rounded-lg text-[12px] font-medium"
                   >
                     Cancel
                   </button>
@@ -811,7 +811,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
                       onClick={() => void handleCompareDiff()}
                       disabled={!selectedRunId || busyAction === 'diff'}
                       data-testid="protocol-compare-diff-btn"
-                      className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-2.5 py-1 rounded-lg text-[11.5px] font-medium disabled:opacity-50"
+                      className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-2.5 py-1 rounded-lg text-[11.5px] font-medium disabled:opacity-50"
                     >
                       {busyAction === 'diff' ? 'Comparing…' : 'Compare'}
                     </button>

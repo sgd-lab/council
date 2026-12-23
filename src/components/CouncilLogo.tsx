@@ -38,7 +38,7 @@ export const CouncilLogo: React.FC<CouncilLogoProps> = memo(({ compact = false, 
       />
       <path
         d="M16 11.4L20.6 16L16 20.6L11.4 16Z"
-        fill="var(--c-signal-active)"
+        fill="var(--c-accent)"
         className="origin-center transition-transform duration-300 ease-out group-hover:rotate-90"
         style={{ transformBox: 'view-box' }}
       />

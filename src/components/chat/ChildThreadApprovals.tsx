@@ -168,7 +168,7 @@ export const ChildThreadApprovals = memo(function ChildThreadApprovals({
                   type="button"
                   onClick={() => onJumpToSubagent(item.subagentId)}
                   data-testid={`child-approval-jump-${item.subagentId}`}
-                  className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap"
+                  className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap"
                 >
                   <span>Open</span>
                   <ArrowRight className="size-3" aria-hidden="true" />

@@ -3,20 +3,20 @@ import type { HTMLAttributes } from 'react';
 import { cn } from '../../lib/utils';
 
 const badgeVariants = cva(
-  'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none whitespace-nowrap transition-colors',
+  'inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium leading-none whitespace-nowrap transition-colors',
   {
     defaultVariants: {
       variant: 'default',
     },
     variants: {
       variant: {
-        default: 'border-hairline bg-recessed text-ink-secondary',
-        accent: 'border-accent/30 bg-accent-tint text-accent',
-        done: 'border-done-border bg-done-tint text-signal-done',
-        warn: 'border-warn-border bg-warn-tint text-signal-warn',
-        error: 'border-error-border bg-error-tint text-signal-error',
-        outline: 'border-hairline-strong bg-transparent text-ink-secondary',
-        ink: 'border-ink bg-ink text-paper',
+        default: 'border-border bg-recessed text-muted-foreground',
+        accent: 'border-border bg-recessed text-accent',
+        done: 'border-border bg-recessed text-signal-done',
+        warn: 'border-border bg-recessed text-signal-warn',
+        error: 'border-border bg-recessed text-signal-error',
+        outline: 'border-border-strong bg-transparent text-muted-foreground',
+        ink: 'border-foreground bg-foreground text-surface',
       },
     },
   },

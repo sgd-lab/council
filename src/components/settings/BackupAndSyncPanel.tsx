@@ -364,7 +364,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
         <button
           type="button"
           onClick={() => void loadData()}
-          className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px] shrink-0"
+          className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px] shrink-0"
         >
           <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Retry</span>
@@ -419,7 +419,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
             type="button"
             onClick={() => void loadData()}
             aria-label="Refresh backup list"
-            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[12px]"
+            className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[12px]"
           >
             <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Refresh</span>
@@ -554,7 +554,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
                         <button
                           type="button"
                           onClick={() => openRunAction(run, 'verify')}
-                          className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-7 px-2.5 rounded-md inline-flex items-center gap-1 text-[11.5px]"
+                          className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-7 px-2.5 rounded-md inline-flex items-center gap-1 text-[11.5px]"
                         >
                           <SealCheckIcon className="w-3 h-3" aria-hidden="true" />
                           <span>Verify</span>
@@ -562,7 +562,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
                         <button
                           type="button"
                           onClick={() => openRunAction(run, 'restore')}
-                          className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-7 px-2.5 rounded-md inline-flex items-center gap-1 text-[11.5px]"
+                          className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-7 px-2.5 rounded-md inline-flex items-center gap-1 text-[11.5px]"
                         >
                           <RotateCcw className="w-3 h-3" aria-hidden="true" />
                           <span>Restore</span>
@@ -742,7 +742,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
           <button
             type="submit"
             disabled={savingSched}
-            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3.5 rounded-lg text-[12.5px] font-medium disabled:opacity-60"
+            className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3.5 rounded-lg text-[12.5px] font-medium disabled:opacity-60"
           >
             {savingSched ? 'Saving…' : 'Save Schedule'}
           </button>
@@ -789,7 +789,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
                 disabled={!exportCouncilId || exportingOverleaf}
                 onClick={() => void handleExportOverleafZip()}
                 data-testid="export-overleaf-zip-btn"
-                className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px] font-medium disabled:opacity-50"
+                className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px] font-medium disabled:opacity-50"
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{exportingOverleaf ? 'Exporting…' : 'Overleaf LaTeX (.zip)'}</span>
@@ -830,7 +830,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
             <button
               type="submit"
               disabled={!importFile || importingBundle}
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px] font-medium disabled:opacity-50"
+              className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px] font-medium disabled:opacity-50"
             >
               <Upload className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{importingBundle ? 'Importing…' : 'Import Bundle'}</span>

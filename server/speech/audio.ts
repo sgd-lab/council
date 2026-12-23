@@ -94,7 +94,7 @@ export function toWavBytes(
   return encodeSpeechWav({ s16le: audio }, sampleRate);
 }
 
-/** Faithful Council port of T3's chunking/VAD frame buffer (`createSpeechAudio`). */
+/** Chunking and voice-activity-detection frame buffer (`createSpeechAudio`). */
 export function createSpeechAudio(config: {
   frameSamples: number;
   filterSilence: boolean;

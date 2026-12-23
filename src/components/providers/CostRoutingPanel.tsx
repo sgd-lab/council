@@ -604,7 +604,7 @@ export const CostRoutingPanel = memo(function CostRoutingPanel({
             type="button"
             disabled={refreshingStats}
             onClick={() => void handleRefreshCacheStats()}
-            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8.5 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+            className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8.5 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
           >
             <RefreshCw
               className={`w-3.5 h-3.5 ${refreshingStats ? 'council-spinner-step' : ''}`}
@@ -618,7 +618,7 @@ export const CostRoutingPanel = memo(function CostRoutingPanel({
             disabled={clearingCache}
             data-testid="clear-cache-btn"
             onClick={() => void handleClearCache()}
-            className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8.5 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 text-signal-error disabled:opacity-50"
+            className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8.5 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 text-signal-error disabled:opacity-50"
           >
             {clearingCache ? (
               <Loader2 className="w-3.5 h-3.5 council-spinner-step" aria-hidden="true" />

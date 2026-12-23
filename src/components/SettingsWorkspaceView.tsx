@@ -91,8 +91,8 @@ interface EditingSkillState {
   id?: string; title: string; slug: string; description: string; promptTemplate: string; badge: string;
 }
 
-const SECTION_BOX_CLS = 'rounded-xl border border-border bg-surface-raised/50';
-const LABEL_CLS = 'text-[11px] font-mono uppercase tracking-[0.06em] text-muted-foreground';
+const SECTION_BOX_CLS = 'rounded-xl border border-border bg-surface';
+const LABEL_CLS = 'text-xs font-medium text-muted-foreground';
 
 const THEME_ICONS: Record<CouncilTheme, LucideIcon> = {
   light: Sun,
@@ -259,9 +259,9 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
 
   return (
     <div data-testid="settings-workspace-view" className="flex-1 min-h-0 flex flex-col bg-surface overflow-hidden">
-      <div className="shrink-0 border-b border-border bg-surface">
+      <div className="shrink-0 border-b border-border bg-background">
         {onBackToApp && (
-          <div className="h-10 px-5 sm:px-8 border-b border-border/60 flex items-center justify-between gap-3">
+          <div className="h-10 px-5 sm:px-8 border-b border-border flex items-center justify-between gap-3">
             <Button
               variant="ghost"
               size="xs"
@@ -272,9 +272,7 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
               <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Back to Workspace</span>
             </Button>
-            <span className="font-mono text-[11px] uppercase tracking-[0.06em] text-muted-foreground">
-              Workspace Settings
-            </span>
+            <span className="text-xs text-muted-foreground">Settings</span>
           </div>
         )}
         <nav
@@ -286,14 +284,14 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
             return (
               <Button
                 key={item.id}
-                variant={active ? 'secondary' : 'ghost'}
+                variant="ghost"
                 size="xs"
                 aria-current={active ? 'page' : undefined}
                 data-testid={`settings-nav-${item.id}`}
                 onClick={() => onChangeSection(item.id)}
                 className={
                   active
-                    ? 'shrink-0 bg-accent-tint/60 text-foreground border border-accent/25'
+                    ? 'shrink-0 bg-recessed text-foreground font-medium'
                     : 'shrink-0 text-muted-foreground hover:text-foreground'
                 }
               >
@@ -355,8 +353,8 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                         data-testid={`settings-theme-${t.id}`}
                         className={`h-auto sm:h-auto min-h-14 px-3 py-2.5 justify-between text-left ${
                           active
-                            ? 'border-accent bg-accent-tint/50 text-foreground'
-                            : 'border-border bg-surface text-muted-foreground hover:text-foreground hover:border-border-strong'
+                            ? 'border-accent bg-surface text-foreground'
+                            : 'border-border bg-background text-muted-foreground hover:text-foreground hover:border-border-strong'
                         }`}
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -597,12 +595,12 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                   </div>
                   {budgetUsd != null ? (
                     <span
-                      className={`px-2 py-0.5 rounded-md text-[11px] font-mono border tabular-nums ${
+                      className={`text-xs font-mono font-medium tabular-nums ${
                         budgetPct >= 100
-                          ? 'bg-error-tint text-signal-error border-error-border'
+                          ? 'text-signal-error'
                           : budgetPct >= 80
-                            ? 'bg-warn-tint text-signal-warn border-warn-border'
-                            : 'bg-done-tint text-signal-done border-done-border'
+                            ? 'text-signal-warn'
+                            : 'text-signal-done'
                       }`}
                     >
                       {budgetPct}% of cap
@@ -826,10 +824,8 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                             <div className="text-[11px] font-mono text-muted-foreground truncate">{p.specialty}</div>
                           </div>
                           <span
-                            className={`px-2 py-0.5 rounded-md text-[10.5px] font-mono shrink-0 border ${
-                              ready
-                                ? 'bg-done-tint text-signal-done border-done-border'
-                                : 'bg-recessed text-muted-foreground border-border'
+                            className={`text-xs font-medium shrink-0 ${
+                              ready ? 'text-signal-done' : 'text-muted-foreground'
                             }`}
                           >
                             {ready ? 'Ready' : 'Off'}

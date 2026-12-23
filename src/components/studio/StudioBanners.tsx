@@ -77,7 +77,7 @@ export function StudioBanners({
                 type="button"
                 data-testid="keep-my-draft-btn"
                 onClick={onKeepMyDraft}
-                className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-2.5 py-1 text-[11.5px] font-medium rounded-md"
+                className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent px-2.5 py-1 text-[11.5px] font-medium rounded-md"
               >
                 Keep My Draft
               </button>

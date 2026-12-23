@@ -93,26 +93,26 @@ interface UnifiedThemeStoreV1 {
 export const COUNCIL_LIGHT_THEME: ThemeDefinition = {
   id: 'light',
   label: 'Light',
-  folioName: 'Alabaster Paper',
+  folioName: 'Neutral Light',
   appearance: 'light',
   builtIn: true,
   colors: {
-    desk: '#F4F2EC',
-    paper: '#FCFBF8',
-    recessed: '#EAE6DC',
+    desk: '#FAFAFA',
+    paper: '#FFFFFF',
+    recessed: '#F4F4F5',
     elevated: '#FFFFFF',
-    ink: '#12171D',
-    inkSecondary: '#3A434F',
-    inkMuted: '#545D6B',
-    inkFaint: '#636C7A',
-    hairline: '#DDD8CC',
-    hairlineStrong: '#C5BEB0',
-    accent: '#164E63',
-    accentBright: '#0E7490',
-    accentTint: '#E0F2F5',
-    signalActive: '#B93D0B',
-    signalDone: '#147437',
-    signalWarn: '#9A4607',
+    ink: '#18181B',
+    inkSecondary: '#3F3F46',
+    inkMuted: '#63636B',
+    inkFaint: '#71717A',
+    hairline: '#E4E4E7',
+    hairlineStrong: '#D4D4D8',
+    accent: '#2452D6',
+    accentBright: '#1D4ED8',
+    accentTint: '#F2F5FC',
+    signalActive: '#2452D6',
+    signalDone: '#047857',
+    signalWarn: '#B45309',
     signalError: '#B91C1C',
   },
 };
@@ -120,52 +120,52 @@ export const COUNCIL_LIGHT_THEME: ThemeDefinition = {
 export const COUNCIL_SEPIA_THEME: ThemeDefinition = {
   id: 'sepia',
   label: 'Sepia',
-  folioName: 'Archival Folio',
+  folioName: 'Warm Paper',
   appearance: 'light',
   builtIn: true,
   colors: {
-    desk: '#EFE9DC',
-    paper: '#F8F4EA',
-    recessed: '#E3DAC8',
-    elevated: '#FCF9F2',
-    ink: '#1E1915',
-    inkSecondary: '#433A32',
-    inkMuted: '#5B5147',
-    inkFaint: '#6E6357',
-    hairline: '#D7CCB8',
-    hairlineStrong: '#BEB098',
-    accent: '#9A3412',
-    accentBright: '#C2410C',
-    accentTint: '#F9E7DD',
-    signalActive: '#9A3412',
-    signalDone: '#166534',
-    signalWarn: '#895205',
-    signalError: '#991B1B',
+    desk: '#F3EFE6',
+    paper: '#FAF7F0',
+    recessed: '#EAE4D7',
+    elevated: '#FDFBF7',
+    ink: '#1F1B16',
+    inkSecondary: '#443C34',
+    inkMuted: '#5D544A',
+    inkFaint: '#6F6559',
+    hairline: '#DFD7C8',
+    hairlineStrong: '#CBC0AC',
+    accent: '#2452D6',
+    accentBright: '#1D4ED8',
+    accentTint: '#ECEEF3',
+    signalActive: '#2452D6',
+    signalDone: '#047857',
+    signalWarn: '#9A4A08',
+    signalError: '#B91C1C',
   },
 };
 
 export const COUNCIL_DARK_THEME: ThemeDefinition = {
   id: 'dark',
   label: 'Dark',
-  folioName: 'Obsidian Telemetry',
+  folioName: 'Pure Dark',
   appearance: 'dark',
   builtIn: true,
   colors: {
-    desk: '#0C0E12',
-    paper: '#131720',
-    recessed: '#1B212E',
-    elevated: '#202736',
-    ink: '#EDEAE2',
-    inkSecondary: '#BDC4D0',
-    inkMuted: '#8B96A6',
-    inkFaint: '#7E899B',
-    hairline: '#232A38',
-    hairlineStrong: '#353F52',
-    accent: '#38BDF8',
-    accentBright: '#7DD3FC',
-    accentTint: '#13293A',
-    signalActive: '#FB923C',
-    signalDone: '#4ADE80',
+    desk: '#000000',
+    paper: '#111111',
+    recessed: '#18181B',
+    elevated: '#1C1C1F',
+    ink: '#F5F5F5',
+    inkSecondary: '#D4D4D8',
+    inkMuted: '#A3A3A3',
+    inkFaint: '#8E8E93',
+    hairline: '#222225',
+    hairlineStrong: '#2E2E32',
+    accent: '#608DFF',
+    accentBright: '#7DA3FF',
+    accentTint: '#141B29',
+    signalActive: '#608DFF',
+    signalDone: '#34D399',
     signalWarn: '#FBBF24',
     signalError: '#F87171',
   },
@@ -335,7 +335,7 @@ export function solveChipColorOklch(
 }
 
 export function deriveThemeTokens(theme: ThemeDefinition): ThemeDerivedTokens {
-  const { colors, appearance, id } = theme;
+  const { colors, appearance, id, builtIn } = theme;
   const isDark = appearance === 'dark';
   const isSepia = id === 'sepia';
 
@@ -350,114 +350,141 @@ export function deriveThemeTokens(theme: ThemeDefinition): ThemeDerivedTokens {
         ? '#0C0E12'
         : colors.ink;
 
-  // Ensure accessible primary foreground
-  const primaryFg =
-    themeContrastRatio(colors.paper, colors.ink) >= 4.5
-      ? colors.paper
-      : isDark
-        ? '#0C0E12'
-        : '#FFFFFF';
+  // Compute primary action fill and accessible foreground (>= 4.5:1)
+  let primary = colors.accent;
+  let primaryFg = '#FFFFFF';
+  if (builtIn && isDark) {
+    // Deep cobalt fill keeps crisp >= 5:1 contrast with white text on dark surfaces
+    primary = '#3B63E6';
+    primaryFg = '#FFFFFF';
+  } else if (themeContrastRatio('#FFFFFF', colors.accent) >= 4.5) {
+    primary = colors.accent;
+    primaryFg = '#FFFFFF';
+  } else if (themeContrastRatio('#0C0E12', colors.accent) >= 4.5) {
+    primary = colors.accent;
+    primaryFg = '#0C0E12';
+  } else {
+    primary = colors.ink;
+    primaryFg =
+      themeContrastRatio(colors.paper, colors.ink) >= 4.5
+        ? colors.paper
+        : isDark
+          ? '#0C0E12'
+          : '#FFFFFF';
+  }
 
   if (isDark) {
     return {
-      sidebar: colors.desk,
-      sidebarRowActive: colors.elevated,
-      sidebarBorder: colors.hairline,
+      sidebar: builtIn ? '#000000' : colors.desk,
+      sidebarRowActive: builtIn ? '#18181B' : colors.elevated,
+      sidebarBorder: builtIn ? 'rgb(255 255 255 / 8%)' : colors.hairline,
       message: colors.recessed,
-      primary: colors.ink,
+      primary,
       primaryForeground: primaryFg,
       destructiveForeground,
-      doneTint: '#112A1F',
-      doneBorder: '#1E4D36',
-      warnTint: '#2B2111',
-      warnBorder: '#5C4319',
-      errorTint: '#2E1518',
-      errorBorder: '#63272E',
-      highlightCitation: 'color-mix(in oklab, var(--c-signal-warn) 26%, transparent)',
-      highlightCitationBorder: 'color-mix(in oklab, var(--c-signal-warn) 65%, transparent)',
-      highlightNote: 'color-mix(in oklab, var(--c-accent) 24%, transparent)',
-      highlightNoteBorder: 'color-mix(in oklab, var(--c-accent) 60%, transparent)',
-      inkSweep: 'color-mix(in oklab, var(--c-signal-active) 18%, transparent)',
-      backdrop: 'rgba(6, 8, 12, 0.72)',
+      doneTint: '#101714',
+      doneBorder: '#1D2B24',
+      warnTint: '#17140F',
+      warnBorder: '#2B2418',
+      errorTint: '#181112',
+      errorBorder: '#301E20',
+      highlightCitation: 'color-mix(in oklab, var(--c-signal-warn) 22%, transparent)',
+      highlightCitationBorder: 'color-mix(in oklab, var(--c-signal-warn) 55%, transparent)',
+      highlightNote: 'color-mix(in oklab, var(--c-accent) 22%, transparent)',
+      highlightNoteBorder: 'color-mix(in oklab, var(--c-accent) 55%, transparent)',
+      inkSweep: 'color-mix(in oklab, var(--c-accent) 16%, transparent)',
+      backdrop: 'rgba(0, 0, 0, 0.72)',
       shadowSm: 'rgba(0, 0, 0, 0.25)',
-      shadowMd: 'rgba(0, 0, 0, 0.40)',
-      shadowLg: 'rgba(0, 0, 0, 0.60)',
+      shadowMd: 'rgba(0, 0, 0, 0.42)',
+      shadowLg: 'rgba(0, 0, 0, 0.65)',
     };
   }
 
   if (isSepia) {
     return {
       sidebar: colors.desk,
-      sidebarRowActive: colors.elevated,
+      sidebarRowActive: colors.recessed,
       sidebarBorder: colors.hairline,
       message: colors.recessed,
-      primary: colors.ink,
+      primary,
       primaryForeground: primaryFg,
       destructiveForeground,
-      doneTint: '#EAF4EC',
-      doneBorder: '#B5D7BD',
-      warnTint: '#F9EED1',
-      warnBorder: '#E2C67E',
-      errorTint: '#F9E6E4',
-      errorBorder: '#E5B4AF',
-      highlightCitation: 'color-mix(in oklab, var(--c-signal-warn) 22%, transparent)',
-      highlightCitationBorder: 'color-mix(in oklab, var(--c-signal-warn) 55%, transparent)',
-      highlightNote: 'color-mix(in oklab, var(--c-accent) 18%, transparent)',
-      highlightNoteBorder: 'color-mix(in oklab, var(--c-accent) 50%, transparent)',
-      inkSweep: 'color-mix(in oklab, var(--c-signal-active) 16%, transparent)',
-      backdrop: 'rgba(30, 25, 21, 0.48)',
-      shadowSm: 'rgba(30, 25, 21, 0.05)',
-      shadowMd: 'rgba(30, 25, 21, 0.09)',
-      shadowLg: 'rgba(30, 25, 21, 0.18)',
+      doneTint: '#F2F5EF',
+      doneBorder: '#D5DEC9',
+      warnTint: '#F6F1E4',
+      warnBorder: '#DFD4BC',
+      errorTint: '#F6EEEC',
+      errorBorder: '#DFC8C4',
+      highlightCitation: 'color-mix(in oklab, var(--c-signal-warn) 18%, transparent)',
+      highlightCitationBorder: 'color-mix(in oklab, var(--c-signal-warn) 48%, transparent)',
+      highlightNote: 'color-mix(in oklab, var(--c-accent) 16%, transparent)',
+      highlightNoteBorder: 'color-mix(in oklab, var(--c-accent) 45%, transparent)',
+      inkSweep: 'color-mix(in oklab, var(--c-accent) 14%, transparent)',
+      backdrop: 'rgba(30, 25, 21, 0.45)',
+      shadowSm: 'rgba(30, 25, 21, 0.04)',
+      shadowMd: 'rgba(30, 25, 21, 0.08)',
+      shadowLg: 'rgba(30, 25, 21, 0.16)',
     };
   }
 
   return {
-    sidebar: colors.desk,
-    sidebarRowActive: colors.elevated,
+    sidebar: builtIn ? '#FAFAFA' : colors.desk,
+    sidebarRowActive: builtIn ? '#EFEFF1' : colors.recessed,
     sidebarBorder: colors.hairline,
     message: colors.recessed,
-    primary: colors.ink,
+    primary,
     primaryForeground: primaryFg,
     destructiveForeground,
-    doneTint: '#ECFDF5',
-    doneBorder: '#A7F3D0',
-    warnTint: '#FEF3C7',
-    warnBorder: '#FCD34D',
-    errorTint: '#FEF2F2',
-    errorBorder: '#FECACA',
-    highlightCitation: 'color-mix(in oklab, var(--c-signal-warn) 22%, transparent)',
-    highlightCitationBorder: 'color-mix(in oklab, var(--c-signal-warn) 55%, transparent)',
-    highlightNote: 'color-mix(in oklab, var(--c-accent) 18%, transparent)',
-    highlightNoteBorder: 'color-mix(in oklab, var(--c-accent) 50%, transparent)',
-    inkSweep: 'color-mix(in oklab, var(--c-signal-active) 14%, transparent)',
-    backdrop: 'rgba(18, 23, 29, 0.44)',
-    shadowSm: 'rgba(18, 23, 29, 0.04)',
-    shadowMd: 'rgba(18, 23, 29, 0.08)',
-    shadowLg: 'rgba(18, 23, 29, 0.16)',
+    doneTint: '#F5F9F7',
+    doneBorder: '#D8E6DF',
+    warnTint: '#FAF8F4',
+    warnBorder: '#E6DFD3',
+    errorTint: '#FBF6F6',
+    errorBorder: '#EAD8D8',
+    highlightCitation: 'color-mix(in oklab, var(--c-signal-warn) 18%, transparent)',
+    highlightCitationBorder: 'color-mix(in oklab, var(--c-signal-warn) 48%, transparent)',
+    highlightNote: 'color-mix(in oklab, var(--c-accent) 14%, transparent)',
+    highlightNoteBorder: 'color-mix(in oklab, var(--c-accent) 44%, transparent)',
+    inkSweep: 'color-mix(in oklab, var(--c-accent) 12%, transparent)',
+    backdrop: 'rgba(24, 24, 27, 0.42)',
+    shadowSm: 'rgba(24, 24, 27, 0.04)',
+    shadowMd: 'rgba(24, 24, 27, 0.07)',
+    shadowLg: 'rgba(24, 24, 27, 0.14)',
   };
 }
 
 export function buildThemeCssVariables(theme: ThemeDefinition): Record<string, string> {
-  const { colors } = theme;
+  const { colors, appearance, id, builtIn } = theme;
+  const isDark = appearance === 'dark';
   const derived = deriveThemeTokens(theme);
 
+  const background = builtIn && id === 'light' ? '#FCFCFC' : colors.desk;
+  const hover = isDark ? 'rgb(255 255 255 / 6%)' : colors.recessed;
+  const border = builtIn && isDark ? 'rgb(255 255 255 / 8%)' : colors.hairline;
+  const borderStrong = builtIn && isDark ? 'rgb(255 255 255 / 12%)' : colors.hairlineStrong;
+
   return {
-    // Canonical semantic tokens (T3 Code contract)
-    '--background': colors.desk,
+    // Canonical semantic tokens
+    '--background': background,
     '--surface': colors.paper,
     '--surface-raised': colors.elevated,
     '--sidebar': derived.sidebar,
     '--sidebar-row-active': derived.sidebarRowActive,
     '--sidebar-border': derived.sidebarBorder,
+    '--hover': hover,
     '--message': derived.message,
-    '--border': colors.hairline,
-    '--border-strong': colors.hairlineStrong,
-    '--input': colors.hairlineStrong,
+    '--border': border,
+    '--border-strong': borderStrong,
+    '--input': borderStrong,
     '--foreground': colors.ink,
     '--muted-foreground': colors.inkMuted,
     '--primary': derived.primary,
     '--primary-foreground': derived.primaryForeground,
+    '--ring': colors.accent,
+    '--success': colors.signalDone,
+    '--warning': colors.signalWarn,
+    '--danger': colors.signalError,
+    '--danger-fill': '#DC2626',
     '--destructive': colors.signalError,
     '--destructive-foreground': derived.destructiveForeground,
     '--warn-tint': derived.warnTint,

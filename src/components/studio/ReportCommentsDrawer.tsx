@@ -368,7 +368,7 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
               disabled={isBusy}
               data-testid={`comment-resolve-${item.id}`}
               onClick={() => void handleAction(item, 'resolve')}
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium disabled:opacity-50"
+              className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium disabled:opacity-50"
             >
               <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
               <span>Resolve</span>
@@ -379,7 +379,7 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
               disabled={isBusy}
               data-testid={`comment-reopen-${item.id}`}
               onClick={() => void handleAction(item, 'reopen')}
-              className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium disabled:opacity-50"
+              className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium disabled:opacity-50"
             >
               <RotateCcw className="w-3 h-3" aria-hidden="true" />
               <span>Reopen</span>
