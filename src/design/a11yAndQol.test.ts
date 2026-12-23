@@ -1,7 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
+import {
+  COUNCIL_DARK_THEME,
+  COUNCIL_LIGHT_THEME,
+  COUNCIL_SEPIA_THEME,
+  buildThemeCssVariables,
+} from '../theme/themePalette';
 import { mapActionableError, type ActionableErrorCode } from '../council/actionableErrors';
 import {
   computeOnboardingSteps,
@@ -41,17 +45,6 @@ function contrastRatio(fg: string, bg: string): number {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
-function extractThemeTokens(css: string, selectorRegex: RegExp): Record<string, string> {
-  const match = css.match(selectorRegex);
-  assert.ok(match, `Could not locate theme block matching ${selectorRegex}`);
-  const block = match[1];
-  const tokens: Record<string, string> = {};
-  for (const lineMatch of block.matchAll(/(--c-[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;/g)) {
-    tokens[lineMatch[1]] = lineMatch[2];
-  }
-  return tokens;
-}
-
 function makeMemoryStorage(): Pick<Storage, 'getItem' | 'setItem'> {
   const map = new Map<string, string>();
   return {
@@ -63,12 +56,10 @@ function makeMemoryStorage(): Pick<Storage, 'getItem' | 'setItem'> {
 }
 
 describe('WS12 WCAG 2.1 AA contrast across Light, Sepia, and Dark themes', () => {
-  const cssPath = path.resolve(process.cwd(), 'src/index.css');
-  const css = fs.readFileSync(cssPath, 'utf8');
   const themes = {
-    light: extractThemeTokens(css, /:root,\s*\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/),
-    sepia: extractThemeTokens(css, /\[data-theme="sepia"\]\s*\{([\s\S]*?)\n\}/),
-    dark: extractThemeTokens(css, /\[data-theme="dark"\]\s*\{([\s\S]*?)\n\}/),
+    light: buildThemeCssVariables(COUNCIL_LIGHT_THEME),
+    sepia: buildThemeCssVariables(COUNCIL_SEPIA_THEME),
+    dark: buildThemeCssVariables(COUNCIL_DARK_THEME),
   };
 
   for (const [themeName, tokens] of Object.entries(themes)) {

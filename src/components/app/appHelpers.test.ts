@@ -229,7 +229,7 @@ describe('multi-part and large-swarm progress summarization', () => {
     assert.equal(summary100.visibleRoster.length, MAX_VISIBLE_ROSTER_CHIPS);
     assert.equal(summary100.hiddenRosterCount, 100 - MAX_VISIBLE_ROSTER_CHIPS);
     assert.equal(summary100.visibleRoster[0].state, 'working');
-    assert.equal(summary100.compactLabel, 'Part 2/5 · 100 agents · Wave 4/17');
+    assert.equal(summary100.compactLabel, 'Part 2/5 · 100 subagents · Wave 4/17');
 
     const summary1000 = summarizeSwarmProgress({
       members: makeMembers(1000),
