@@ -571,11 +571,14 @@ export class CouncilMcpServer {
     let lastFraming: StdioFramingMode = options.framing ?? this.defaultFraming ?? 'content-length';
 
     const writeErrorResponse = (err: McpRpcError, framing: StdioFramingMode) => {
-      chain = chain.then(() => {
-        output.write(
-          formatStdioMessage(createErrorResponse(null, err.code, err.message, err.data), framing),
-        );
-      });
+      chain = chain
+        .then(() => {
+          if (output.destroyed) return;
+          output.write(
+            formatStdioMessage(createErrorResponse(null, err.code, err.message, err.data), framing),
+          );
+        })
+        .catch(() => undefined);
     };
 
     const enqueueFrame = (frame: DecodedStdioFrame) => {
