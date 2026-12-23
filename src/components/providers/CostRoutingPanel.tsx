@@ -4,12 +4,12 @@ import {
   AlertTriangle,
   Check,
   Coins,
-  Database,
   Loader2,
   RefreshCw,
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
+import { DatabaseExportIcon } from '../icons';
 import type {
   ModelCatalogEntry,
   RoutingPresetId,
@@ -507,7 +507,7 @@ export const CostRoutingPanel = memo(function CostRoutingPanel({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <Database className="w-4 h-4 text-accent" aria-hidden="true" />
+              <DatabaseExportIcon className="w-4 h-4 text-accent" aria-hidden="true" />
               <h3 className="text-[14px] font-semibold text-ink">Content-Hashed Response &amp; Embedding Cache</h3>
             </div>
             <p className="text-[12px] text-ink-muted">

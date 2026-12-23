@@ -10,14 +10,11 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Bot,
-  Brain,
   Check,
   ChevronRight,
   Copy,
   CornerUpRight,
   ExternalLink,
-  FileDiff,
   FileSearch,
   FileText,
   GitBranch,
@@ -30,6 +27,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { FileDiffIcon, ReasoningHeadCircuitIcon, TopologyStarIcon } from '../icons';
 import { cn } from '../../lib/utils';
 import { Button, Input, Spinner } from '../ui';
 import {
@@ -175,7 +173,7 @@ export const ReasoningTraceEntry = memo(function ReasoningTraceEntry({
           {isLive ? (
             <Spinner size="xs" className="text-accent" />
           ) : (
-            <Brain
+            <ReasoningHeadCircuitIcon
               className="size-3.5 text-ink-faint group-hover:text-accent transition-colors"
               aria-hidden="true"
             />
@@ -490,7 +488,7 @@ function WorkEntryIcon({ entry }: { entry: TimelineWorkEntry }) {
   }
   switch (entry.itemType) {
     case 'reasoning':
-      return <Brain className="size-3.5 text-ink-muted shrink-0" aria-hidden="true" />;
+      return <ReasoningHeadCircuitIcon className="size-3.5 text-ink-muted shrink-0" aria-hidden="true" />;
     case 'search':
     case 'web_search':
       return <Globe className="size-3.5 text-ink-muted shrink-0" aria-hidden="true" />;
@@ -500,13 +498,13 @@ function WorkEntryIcon({ entry }: { entry: TimelineWorkEntry }) {
     case 'file_edit':
     case 'draft_write':
     case 'file_change':
-      return <FileDiff className="size-3.5 text-ink-muted shrink-0" aria-hidden="true" />;
+      return <FileDiffIcon className="size-3.5 text-ink-muted shrink-0" aria-hidden="true" />;
     case 'question_answer':
       return <HelpCircle className="size-3.5 text-accent shrink-0" aria-hidden="true" />;
     case 'command_execution':
       return <Terminal className="size-3.5 text-ink-muted shrink-0" aria-hidden="true" />;
     case 'delegation':
-      return <Bot className="size-3.5 text-accent shrink-0" aria-hidden="true" />;
+      return <TopologyStarIcon className="size-3.5 text-accent shrink-0" aria-hidden="true" />;
     case 'checkpoint':
     case 'handoff':
       return <GitBranch className="size-3.5 text-ink-muted shrink-0" aria-hidden="true" />;
