@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef } from 'react';
-import { MessageSquare } from 'lucide-react';
+
+import { MessageAiIcon } from './components/icons';
 import type {
   BoardMessage,
   ChatMessage,
@@ -1134,6 +1135,13 @@ export default function App() {
             airGapEnabled={Boolean(airGapStatus?.enabled)}
             onOpenWhatsNew={handleOpenWhatsNew}
             hasUnreadWhatsNew={unreadWhatsNew}
+            subagentTree={combinedSubagentTree}
+            activeSubagentThreadId={activeWsThreadId}
+            onSelectSubagent={(node) => {
+              if (node.label) {
+                handleOpenSubAgentChat(node.label);
+              }
+            }}
           />
         ) : null
       }
@@ -1209,7 +1217,7 @@ export default function App() {
                   : 'text-ink-muted hover:text-ink hover:bg-desk'
               }`}
             >
-              <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+              <MessageAiIcon className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Chat</span>
             </button>
             {(['document', 'matrix', 'review', 'subagents'] as const).map((m) => {
