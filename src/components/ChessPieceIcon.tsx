@@ -119,6 +119,8 @@ export const AgentStateIcon = memo(function AgentStateIcon({
   }
 });
 
+export const MemberStateIcon = AgentStateIcon;
+
 export function getStateMeta(state: MemberState): {
   label: string;
   glyph: string;

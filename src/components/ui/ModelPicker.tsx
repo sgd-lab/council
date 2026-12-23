@@ -1,7 +1,7 @@
 import { memo, useMemo, useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 import { AnimatedReasoningIcon, ModelStackIcon, ProviderBrandIcon } from '../icons';
-import type { ModelCatalogEntry } from '../../council/types';
+import type { ModelCatalogEntry, ResearchMode, ThinkingLevelOption } from '../../council/types';
 import { CustomSelect, type SelectOption, type SelectOptionBadge } from '../CustomSelect';
 import { formatReasoningTag, PROVIDER_SHORT_LABEL } from '../chat/chatHelpers';
 import { getProviderBrandMeta } from '../chat/SubagentsPanel.logic';
@@ -31,6 +31,17 @@ export interface ModelPickerProps {
   fullWidth?: boolean;
   disabled?: boolean;
   className?: string;
+  thinkingLevel?: ThinkingLevelOption;
+  thinkingLevels?: ReadonlyArray<{
+    value: ThinkingLevelOption;
+    label: string;
+    description?: string;
+  }>;
+  onThinkingLevelChange?: (level: ThinkingLevelOption) => void;
+  searchMeshEnabled?: boolean;
+  onToggleSearchMesh?: () => void;
+  researchMode?: ResearchMode;
+  onResearchModeChange?: (mode: ResearchMode) => void;
 }
 
 const PROVIDER_ORDER = [

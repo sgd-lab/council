@@ -24,7 +24,7 @@ import { formatEffortLabel } from '../../council/reasoningSupport';
 import type { SelectOption } from '../CustomSelect';
 
 export interface ProvidersViewProps {
-  session: CouncilSession;
+  session?: CouncilSession | null;
   providers: ResearchProviderStatus[];
   llmProviders?: LlmProviderStatus[];
   apiKeys?: ProviderKeySummary[];

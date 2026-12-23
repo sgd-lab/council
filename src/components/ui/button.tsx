@@ -27,8 +27,6 @@ const buttonVariants = cva(
           'border-primary bg-primary text-primary-foreground hover:opacity-92 shadow-xs',
         primary:
           'border-primary bg-primary text-primary-foreground hover:opacity-92 shadow-xs',
-        primary:
-          'border-primary bg-primary text-primary-foreground hover:opacity-92 shadow-xs',
         accent:
           'border-accent bg-accent text-surface hover:bg-accent-bright shadow-xs',
         outline:
