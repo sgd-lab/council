@@ -7,13 +7,12 @@ import {
   Download,
   FileArchive,
   FolderSync,
-  KeyRound,
   Lock,
   RefreshCw,
   RotateCcw,
-  ShieldCheck,
   Upload,
 } from 'lucide-react';
+import { SealCheckIcon, SecretMaskBarIcon } from '../icons';
 import { OptionSelect } from '../ui';
 import type {
   BackupRestoreReceipt,
@@ -468,7 +467,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
             />
             <div className="space-y-0.5">
               <div className="text-[12.5px] font-medium text-ink flex items-center gap-1.5">
-                <KeyRound className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                <SecretMaskBarIcon className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
                 <span>Include API keys (<span className="font-mono">provider_keys.json</span>)</span>
               </div>
               <p className="text-[11.5px] text-ink-muted">
@@ -557,7 +556,7 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
                           onClick={() => openRunAction(run, 'verify')}
                           className="t3-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-7 px-2.5 rounded-md inline-flex items-center gap-1 text-[11.5px]"
                         >
-                          <ShieldCheck className="w-3 h-3" aria-hidden="true" />
+                          <SealCheckIcon className="w-3 h-3" aria-hidden="true" />
                           <span>Verify</span>
                         </button>
                         <button
