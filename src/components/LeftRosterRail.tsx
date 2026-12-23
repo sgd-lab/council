@@ -1,7 +1,6 @@
 import { memo, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  Eye,
   Hash,
   PanelLeftClose,
   PanelLeftOpen,
@@ -9,6 +8,7 @@ import {
   Plus,
   RefreshCw,
 } from 'lucide-react';
+import { SentinelEyeIcon } from './icons';
 import type { CouncilMember, CouncilSession, CouncilSummary } from '../council/types';
 import { COUNCIL_MOTION } from '../design/motion';
 import { ChessPieceIcon, getStateMeta, MemberStateIcon } from './ChessPieceIcon';
@@ -140,7 +140,7 @@ export const LeftRosterRail = memo(function LeftRosterRail({
             title="Inspect piece"
             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium text-ink-secondary hover:text-ink hover:bg-recessed transition-colors"
           >
-            <Eye className="w-3 h-3" aria-hidden="true" />
+            <SentinelEyeIcon className="w-3 h-3" aria-hidden="true" />
             <span>Inspect</span>
           </button>
           {canWake && (

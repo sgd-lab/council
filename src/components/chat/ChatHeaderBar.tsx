@@ -5,15 +5,14 @@ import {
   Copy,
   Download,
   Edit3,
-  Keyboard,
   MoreHorizontal,
   Pin,
   Plus,
   Search,
-  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
+import { KeyboardGridIcon, SealCheckIcon } from '../icons';
 import type { CouncilSession, CouncilSummary } from '../../council/types';
 import { cn, formatUsd } from '../../lib/utils';
 import {
@@ -386,7 +385,7 @@ export const ChatHeaderBar = memo(function ChatHeaderBar({
               <>
                 {onRunCitationAudit && (
                   <MenuItem onClick={() => void onRunCitationAudit()}>
-                    <ShieldCheck className="size-3.5 text-signal-done shrink-0" aria-hidden="true" />
+                    <SealCheckIcon className="size-3.5 text-signal-done shrink-0" aria-hidden="true" />
                     <span>Run Citation Audit</span>
                   </MenuItem>
                 )}
@@ -441,7 +440,7 @@ export const ChatHeaderBar = memo(function ChatHeaderBar({
                   className="justify-between"
                 >
                   <span className="inline-flex items-center gap-2">
-                    <Keyboard className="size-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+                    <KeyboardGridIcon className="size-3.5 text-ink-muted shrink-0" aria-hidden="true" />
                     <span>Keyboard Shortcuts</span>
                   </span>
                   <Kbd>?</Kbd>

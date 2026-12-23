@@ -1,7 +1,14 @@
 import { createContext, memo, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
-import { AlertCircle, AlertTriangle, ArrowUpRight, BookOpen, CheckCircle2, Info } from 'lucide-react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowUpRight,
+  CheckCircle2,
+  Info,
+} from 'lucide-react';
+import { BooksMethodIcon } from './icons';
 import type { CitationCheck, CitationVerdict, EvidenceRecord } from '../council/types';
 import {
   getCitationStatusDisplay,
@@ -378,7 +385,7 @@ export const CitationBadge = memo(function CitationBadge({
                         }}
                         className="inline-flex items-center gap-1 font-medium text-ink hover:text-accent transition-colors"
                       >
-                        <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                        <BooksMethodIcon className="w-3.5 h-3.5" aria-hidden="true" />
                         Inspect Dossier
                       </button>
                       {record.url && isSafeExternalUrl(record.url) && (
