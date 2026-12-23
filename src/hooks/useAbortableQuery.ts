@@ -208,6 +208,9 @@ export function useAbortableQuery<T>(
       controllerRef.current.abort();
       controllerRef.current = null;
     }
+    if (mountedRef.current) {
+      setIsValidating(false);
+    }
   }, []);
 
   const executeFetch = useCallback(
@@ -254,6 +257,9 @@ export function useAbortableQuery<T>(
       } finally {
         if (controllerRef.current === controller) {
           controllerRef.current = null;
+        }
+        if (mountedRef.current && requestSeqRef.current === seq) {
+          setIsValidating(false);
         }
       }
     },

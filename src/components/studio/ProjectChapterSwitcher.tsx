@@ -100,6 +100,10 @@ export const ProjectChapterSwitcher = memo(function ProjectChapterSwitcher({
     };
   }, [refetch]);
 
+  useEffect(() => {
+    setSelectedProjectId(null);
+  }, [activeSessionId]);
+
   // Prefer the project containing the active session
   const activeProject = useMemo(() => {
     if (projects.length === 0) return null;
@@ -157,8 +161,8 @@ export const ProjectChapterSwitcher = memo(function ProjectChapterSwitcher({
       setSelectedProjectId(res.project.id);
       setExpanded(true);
       invalidateAbortableQueryCache('projects:');
-      notifyProjectsChanged(res.project.id);
       await refetch();
+      notifyProjectsChanged(res.project.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to create project.');
     } finally {
@@ -181,8 +185,8 @@ export const ProjectChapterSwitcher = memo(function ProjectChapterSwitcher({
       setNewChapterTitle('');
       setShowAddChapterForm(false);
       invalidateAbortableQueryCache('projects:');
-      notifyProjectsChanged(activeProject.id);
       await refetch();
+      notifyProjectsChanged(activeProject.id);
       if (res.chapter.sessionId) {
         onSelectSession?.(res.chapter.sessionId);
       }
