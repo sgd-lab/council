@@ -4,10 +4,21 @@ import {
 } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  ArrowUp, ArrowUpRight, BookOpen, Clock, FileText, Folder,
-  Image as ImageIcon, Link2, Maximize2, Minimize2, Paperclip, Plus,
-  SlidersHorizontal, Sparkles, Upload, X,
+  ArrowUp,
+  ArrowUpRight,
+  Clock,
+  FileText,
+  Folder,
+  Image as ImageIcon,
+  Maximize2,
+  Minimize2,
+  Paperclip,
+  Plus,
+  SlidersHorizontal,
+  Upload,
+  X,
 } from 'lucide-react';
+import { BooksMethodIcon, BrainResearchIcon, BridgeIcon } from './icons';
 import type {
   CostEstimateResult,
   CouncilSummary,
@@ -596,9 +607,9 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
   const plusMenuItems = [
     { key: 'upload', icon: Paperclip, title: 'Upload files', subtitle: 'PDF, DOCX, XLSX, CSV, MD', onClick: () => { setPlusMenuOpen(false); fileInputRef.current?.click(); } },
     { key: 'import', icon: Upload, title: 'Import DOI / Zotero / BibTeX', subtitle: 'Pull papers directly to Library', onClick: () => { setPlusMenuOpen(false); onOpenImportModal(); } },
-    { key: 'scope', testId: 'home-scope-library-docs-btn', icon: BookOpen, title: 'Scope library docs', subtitle: documents.length > 0 ? `${documents.length} indexed in library` : 'Ground chat in your files', onClick: () => setPlusMenuView('scope') },
+    { key: 'scope', testId: 'home-scope-library-docs-btn', icon: BooksMethodIcon, title: 'Scope library docs', subtitle: documents.length > 0 ? `${documents.length} indexed in library` : 'Ground chat in your files', onClick: () => setPlusMenuView('scope') },
     {
-      key: 'skill', dividerBefore: true, accent: true, icon: Sparkles, title: 'Use a Research Skill (/)', subtitle: 'Audit, Matrix, Peer Review…',
+      key: 'skill', dividerBefore: true, accent: true, icon: BrainResearchIcon, title: 'Use a Research Skill (/)', subtitle: 'Audit, Matrix, Peer Review…',
       onClick: () => { setPlusMenuOpen(false); setPrompt('/'); window.requestAnimationFrame(() => textareaRef.current?.focus()); },
     },
   ];
@@ -682,7 +693,7 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
                 <ActionBannerChip
                   testId="home-smart-identifier-chip"
                   busy={importingIdentifier}
-                  icon={<Link2 className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />}
+                  icon={<BridgeIcon className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />}
                   label={
                     <>
                       Detected {detectedIdentifier.kind}{' '}
