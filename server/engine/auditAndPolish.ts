@@ -114,6 +114,7 @@ export function applyCitedOnlyReferenceLedger(
 export function polishAndVerifyReportMarkdown(
   markdown: string,
   evidenceCount: number,
+  validEvidenceIds?: ReadonlySet<string>,
 ): string {
   let out = sanitizeReportMarkdown(markdown)
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
@@ -137,7 +138,10 @@ export function polishAndVerifyReportMarkdown(
   out = out.replace(/([^\n])\s*\$\$([^\n$]+?)\$\$/g, (_m, before: string, expr: string) => `${before}\n\n$$${expr}$$\n\n`);
   out = out.replace(/\$\$([^\n$]+?)\$\$\s*([^\n])/g, (_m, expr: string, after: string) => `$$${expr}$$\n\n${after}`);
 
-  if (evidenceCount > 0) {
+  if (evidenceCount > 0 || (validEvidenceIds && validEvidenceIds.size > 0)) {
+    const normalizedValidIds = validEvidenceIds
+      ? new Set(Array.from(validEvidenceIds, (id) => id.trim().toLowerCase()))
+      : null;
     out = out.replace(/\[(\s*ev-\d+(?:\s*[,;]\s*ev-\d+)*\s*)\]/gi, (_full, inner: string) => {
       const validIds = inner
         .split(/[,;]/)
@@ -145,6 +149,7 @@ export function polishAndVerifyReportMarkdown(
         .filter((tok) => {
           const m = /^ev-(\d+)$/.exec(tok);
           if (!m) return false;
+          if (normalizedValidIds) return normalizedValidIds.has(tok);
           const n = Number.parseInt(m[1], 10);
           return n >= 1 && n <= evidenceCount;
         });
@@ -153,6 +158,7 @@ export function polishAndVerifyReportMarkdown(
     });
     out = out.replace(/(?<!\])\[(\d{1,3})\](?!\()/g, (full, numStr: string) => {
       const n = Number.parseInt(numStr, 10);
+      if (normalizedValidIds) return normalizedValidIds.has(`ev-${n}`) ? full : '';
       return n >= 1 && n <= evidenceCount ? full : '';
     });
     out = out.replace(/[ \t]{2,}([.,;:])/g, '$1');
@@ -185,6 +191,7 @@ export function splitMarkdownIntoSections(
 ): ManuscriptSection[] {
   const parts = markdown.split(/\n(?=##\s+)/);
   const sections: ManuscriptSection[] = [];
+  const seenSlugs = new Set<string>();
   let order = 1;
   for (const part of parts) {
     const trimmed = part.trim();
@@ -192,7 +199,14 @@ export function splitMarkdownIntoSections(
     const firstLine = trimmed.split('\n')[0].trim();
     if (TRAILING_REFERENCE_HEADING_RE.test(firstLine)) continue;
     const headingLine = firstLine.replace(/^##\s+/, '').trim();
-    const slug = validateSafeSlug(headingLine) ?? `section-${order}`;
+    const baseSlug = validateSafeSlug(headingLine) ?? `section-${order}`;
+    let slug = baseSlug;
+    if (seenSlugs.has(slug)) {
+      let suffix = 2;
+      while (seenSlugs.has(`${baseSlug}-${suffix}`)) suffix += 1;
+      slug = `${baseSlug}-${suffix}`;
+    }
+    seenSlugs.add(slug);
     const evidenceIds = extractCitedEvidenceIds(trimmed);
     sections.push({
       slug,

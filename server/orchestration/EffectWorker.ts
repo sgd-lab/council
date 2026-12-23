@@ -124,6 +124,7 @@ export class EffectWorker {
   private readonly onError?: EffectWorkerOptions['onError'];
 
   private daemonAbort: AbortController | null = null;
+  private readonly activeExecAborts = new Set<AbortController>();
   private daemonPromise: Promise<void> | null = null;
   private readonly laneInFlight: Record<EffectLane, number> = {
     control: 0,
@@ -190,6 +191,7 @@ export class EffectWorker {
     if (!effect) return false;
 
     const execAbort = new AbortController();
+    this.activeExecAborts.add(execAbort);
     let cancelled = false;
     const unsubCancel = this.outbox.onCancellation(effect.id, () => {
       cancelled = true;
@@ -246,6 +248,7 @@ export class EffectWorker {
       return true;
     } finally {
       unsubCancel();
+      this.activeExecAborts.delete(execAbort);
       this.outbox.clearCancellation(effect.id);
     }
   }
@@ -372,6 +375,9 @@ export class EffectWorker {
     this.daemonAbort = null;
     this.daemonPromise = null;
     ctrl.abort();
+    for (const ac of this.activeExecAborts) {
+      ac.abort(new Error('EffectWorker stopped'));
+    }
     this.outbox.wakeAllStop();
     if (done) {
       await Promise.race([

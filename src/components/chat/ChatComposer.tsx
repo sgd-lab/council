@@ -983,7 +983,6 @@ export const ChatComposer = memo(function ChatComposer({
               onSlashAction={handleSlashAction}
               onLargePasteToAttachment={handleLargePaste}
               onArrowUpEmpty={handleArrowUpEmpty}
-              onPasteFallback={onComposerPaste}
               className="flex-1 min-w-0"
             />
           </div>

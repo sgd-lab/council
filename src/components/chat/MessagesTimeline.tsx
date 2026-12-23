@@ -529,7 +529,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                   )}
                 </div>
                 <span className="font-mono tabular-nums truncate">
-                  {msg.researchMode ? `${RESEARCH_MODE_PROFILES[msg.researchMode].label} · ` : ''}
+                  {msg.researchMode ? `${RESEARCH_MODE_PROFILES[msg.researchMode]?.label ?? msg.researchMode} · ` : ''}
                   {msg.model ?? selectedModel}
                   {msg.thinkingLevel ? ` · ${formatEffortLabel(msg.thinkingLevel)}` : ''}
                 </span>
@@ -662,7 +662,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
               {isMsgRunning && <ElapsedTicker startTime={msg.timestamp} />}
             </div>
             <span className="font-mono tabular-nums truncate">
-              {msg.researchMode ? `${RESEARCH_MODE_PROFILES[msg.researchMode].label} · ` : ''}
+              {msg.researchMode ? `${RESEARCH_MODE_PROFILES[msg.researchMode]?.label ?? msg.researchMode} · ` : ''}
               {msg.model ?? selectedModel}
               {msg.thinkingLevel ? ` · ${formatEffortLabel(msg.thinkingLevel)}` : ''}
             </span>

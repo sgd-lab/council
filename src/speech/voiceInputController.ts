@@ -60,6 +60,7 @@ export interface VoiceInputControllerDependencies {
   readonly openStream: (params: {
     readonly sessionId: string;
     readonly provider?: SpeechProviderId;
+    readonly signal?: AbortSignal;
     readonly onPartial: (text: string) => void;
     readonly onError: (err: { code: string; message: string }) => void;
   }) => Promise<SpeechStreamHandle>;
@@ -228,6 +229,7 @@ export class VoiceInputController {
       streamHandle = await this.deps.openStream({
         sessionId,
         provider,
+        signal: ac.signal,
         onPartial: (partialText) => {
           if (gen !== this.generation || this.state.phase !== 'recording') return;
           this.setState({ ...this.state, partialText });
@@ -268,6 +270,10 @@ export class VoiceInputController {
   }
 
   async stop(): Promise<void> {
+    if (this.state.phase === 'preparing') {
+      this.cancel();
+      return;
+    }
     if (this.state.phase !== 'recording') return;
     const gen = this.generation;
     const stream = this.stream;
@@ -303,6 +309,8 @@ export class VoiceInputController {
     } catch (err) {
       if (gen !== this.generation || ac?.signal.aborted) return;
       this.stream = null;
+      this.capturedDraft = null;
+      this.abortController = null;
       this.setState({
         phase: 'error',
         error: err instanceof Error ? err.message : 'Transcription failed.',
@@ -318,6 +326,8 @@ export class VoiceInputController {
 
     let finalText = finalResult.text.trim();
     if (!finalText) {
+      this.capturedDraft = null;
+      this.abortController = null;
       this.setState({
         phase: 'error',
         error: 'No speech detected in recording.',

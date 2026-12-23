@@ -68,6 +68,8 @@ export const SearchMeshPanel = memo(function SearchMeshPanel({
     setPolicySaving(true);
     try {
       await onUpdatePolicy({ ...policy, mode });
+    } catch (err) {
+      setTestError(err instanceof Error ? err.message : 'Unable to update routing mode.');
     } finally {
       setPolicySaving(false);
     }
@@ -82,6 +84,8 @@ export const SearchMeshPanel = memo(function SearchMeshPanel({
     setPolicySaving(true);
     try {
       await onUpdatePolicy({ ...policy, enabledProviders: next });
+    } catch (err) {
+      setTestError(err instanceof Error ? err.message : 'Unable to update provider selection.');
     } finally {
       setPolicySaving(false);
     }
@@ -94,6 +98,8 @@ export const SearchMeshPanel = memo(function SearchMeshPanel({
         ...policy,
         fallbackToGoogleSearch: !policy.fallbackToGoogleSearch,
       });
+    } catch (err) {
+      setTestError(err instanceof Error ? err.message : 'Unable to update fallback setting.');
     } finally {
       setPolicySaving(false);
     }

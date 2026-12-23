@@ -170,6 +170,8 @@ export interface ProviderCommitBatchOptions {
   readonly onCommitMetrics?: (metrics: BatchCommitMetrics) => void;
   /** Commits a coalesced array of snapshot jobs inside a single atomic SQLite transaction. */
   readonly commitBatch: (work: () => Promise<void>) => Promise<void>;
+  /** Optional unit wrapper that rolls back partial batch mutations if a unit throws in a multi-unit batch. */
+  readonly runUnit?: (work: () => Promise<void>) => Promise<void>;
 }
 
 export class ProviderCommitBatch {
@@ -184,6 +186,7 @@ export class ProviderCommitBatch {
   private readonly nowFn: () => number;
   private readonly onCommitMetrics?: (metrics: BatchCommitMetrics) => void;
   private readonly commitBatch: (work: () => Promise<void>) => Promise<void>;
+  private readonly runUnit?: (work: () => Promise<void>) => Promise<void>;
 
   private readonly streams = new Set<StreamState>();
   private readonly pending = new Set<BatchJob>();
@@ -213,6 +216,7 @@ export class ProviderCommitBatch {
     this.nowFn = options.nowFn ?? (() => Date.now());
     this.onCommitMetrics = options.onCommitMetrics;
     this.commitBatch = options.commitBatch;
+    this.runUnit = options.runUnit;
   }
 
   getStats() {
@@ -368,7 +372,11 @@ export class ProviderCommitBatch {
                 continue;
               }
               try {
-                await job.run();
+                if (this.runUnit) {
+                  await this.runUnit(job.run);
+                } else {
+                  await job.run();
+                }
               } catch (err) {
                 job.stream.owner.active = false;
                 failures.set(job, err);

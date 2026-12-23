@@ -222,6 +222,7 @@ export function parseObsidianFrontmatter(markdown: string): {
     if (!kvMatch) continue;
 
     const key = kvMatch[1];
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
     const rawValue = kvMatch[2].trim();
 
     if (rawValue === '') {

@@ -16,6 +16,7 @@ export interface TwoTierCacheOptions {
   persistToDisk?: boolean;
   diskDir?: string;
   maxDiskEntries?: number;
+  maxDiskBytes?: number;
   flushDebounceMs?: number;
   registerGlobally?: boolean;
   nowFn?: () => number;
@@ -194,6 +195,7 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
   private readonly persistToDisk: boolean;
   private readonly explicitDiskDir: string | null;
   private readonly maxDiskEntries: number;
+  private readonly maxDiskBytes: number;
   private readonly flushDebounceMs: number;
   private readonly nowFn: () => number;
 
@@ -226,6 +228,7 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
     this.persistToDisk = options.persistToDisk ?? true;
     this.explicitDiskDir = options.diskDir ? path.resolve(options.diskDir) : null;
     this.maxDiskEntries = Math.max(this.maxEntries, Math.floor(options.maxDiskEntries ?? this.maxEntries * 4));
+    this.maxDiskBytes = Math.max(this.maxBytes, Math.floor(options.maxDiskBytes ?? Math.max(this.maxBytes * 4, 64 * 1024 * 1024)));
     this.flushDebounceMs = Math.max(0, Math.floor(options.flushDebounceMs ?? 0));
     this.nowFn = options.nowFn ?? (() => Date.now());
 
@@ -309,9 +312,15 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
   }
 
   private trimL2ToLimit(): void {
-    while (this.l2.size > this.maxDiskEntries) {
+    let totalBytes = 0;
+    for (const entry of this.l2.values()) {
+      totalBytes += entry.bytes;
+    }
+    while (this.l2.size > this.maxDiskEntries || (totalBytes > this.maxDiskBytes && this.l2.size > 1)) {
       const oldestKey = this.l2.keys().next().value;
       if (oldestKey === undefined) break;
+      const oldest = this.l2.get(oldestKey);
+      if (oldest) totalBytes -= oldest.bytes;
       this.l2.delete(oldestKey);
     }
   }

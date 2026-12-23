@@ -470,7 +470,10 @@ export async function executeBoundedWaves<TItem, TResult>(
       outcomes[outcome.index] = outcome;
       if (outcome.status === 'completed') completedCount += 1;
       else if (outcome.status === 'failed') failedCount += 1;
-      else if (outcome.status === 'aborted') abortedCount += 1;
+      else if (outcome.status === 'aborted') {
+        abortedCount += 1;
+        abortedEarly = true;
+      }
       if (params.onTaskComplete) {
         await params.onTaskComplete(outcome);
       }

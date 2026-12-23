@@ -361,7 +361,11 @@ export class DelegateLaunches {
         if (until > now) deadline = Math.min(deadline, until);
         if (launch.acceptedAt === undefined) {
           if (until > now) occupied += 1;
-          else if (launch.phase === 'granted') continue;
+          else if (launch.phase === 'granted') {
+            account.launches.delete(attemptId);
+            this.attemptToAccount.delete(attemptId);
+            continue;
+          }
           if (launch.phase === 'stale') continue;
           starting.set(account, (starting.get(account) ?? 0) + 1);
         } else if (until <= now) {
@@ -564,7 +568,10 @@ export class DelegateLaunches {
         }
         const onAbort = () => {
           job.cancelled = true;
-          account.pending.delete(job);
+          const wasPending = account.pending.delete(job);
+          if (!wasPending && account.launches.has(input.attemptId)) {
+            this.finish(input.attemptId, false);
+          }
           job.resolveReady();
         };
         signal?.addEventListener('abort', onAbort, { once: true });
@@ -734,5 +741,6 @@ export class DelegateLaunches {
     }
     this.accounts.clear();
     this.attemptToAccount.clear();
+    this.timedRetries.clear();
   }
 }

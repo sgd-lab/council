@@ -506,10 +506,14 @@ export async function callWithBoundedContinuation(
   let continuationsUsed = 0;
 
   // Keep a compact continuation anchor instead of duplicating full params.contents (B-06).
+  const rawAnchorSource =
+    params.contents.trim().length > 0
+      ? params.contents
+      : (params.messages?.filter((m) => m.role === 'user').slice(-1)[0]?.content ?? '');
   const compactTaskAnchor =
-    params.contents.length > 6_000
-      ? `${params.contents.slice(0, 800).trimEnd()}\n[...original prompt truncated for continuation budget...]`
-      : params.contents.slice(0, 2_400);
+    rawAnchorSource.length > 6_000
+      ? `${rawAnchorSource.slice(0, 800).trimEnd()}\n[...original prompt truncated for continuation budget...]`
+      : rawAnchorSource.slice(0, 2_400);
   const mergeUsage = (
     base: ModelGenerationResult['usage'],
     next: ModelGenerationResult['usage'],
@@ -1015,6 +1019,8 @@ async function executeUpstreamModelCall(
     const candidates: string[] = [];
     const pushCand = (id: string) => {
       if (!id || candidates.includes(id) || isKnownNonChatModelId(id)) return;
+      const candProv = isNonGeminiModelId(id) ? getProviderFromModelId(id) : 'gemini';
+      if (blockedProviders.has(candProv)) return;
       if (allowedSet && !allowedSet.has(id)) return;
       candidates.push(id);
     };
@@ -1431,16 +1437,16 @@ async function executeUpstreamModelCall(
     }
     const candidate = candidates[i];
     const supportsThoughtStream = !isAutoThinking && /^gemini-(3|4)/i.test(candidate);
-    const probeLease = cb.acquire('gemini');
-    let probeConsumed = false;
-    let lastRecorded429Err: unknown = null;
-    const circuitState: { openedErr: CircuitBreakerOpenError | null } = { openedErr: null };
-    let slotAcquired = false;
     const reservation = reserveActiveBudgetForLlmCall({
       model: candidate,
       promptChars,
       maxOutputTokens: params.maxOutputTokens,
     });
+    const probeLease = cb.acquire('gemini');
+    let probeConsumed = false;
+    let lastRecorded429Err: unknown = null;
+    const circuitState: { openedErr: CircuitBreakerOpenError | null } = { openedErr: null };
+    let slotAcquired = false;
     try {
       await llmRateScheduler.acquireSlot('gemini', { signal: params.signal, maxWaitMs: 30_000 });
       slotAcquired = true;
@@ -1651,11 +1657,17 @@ async function executeUpstreamModelCall(
     }
   }
 
+  const crossBlockedSet = new Set(activePolicy?.blockedProviders ?? []);
+  const crossAllowedSet =
+    activePolicy?.allowedModelIds && activePolicy.allowedModelIds.length > 0
+      ? new Set(activePolicy.allowedModelIds)
+      : null;
   const crossCandidates: string[] = [];
   const pushCross = (id: string) => {
     if (!id || isKnownNonChatModelId(id) || crossCandidates.includes(id)) return;
     const prov = isNonGeminiModelId(id) ? getProviderFromModelId(id) : 'gemini';
-    if (prov === 'gemini' || !isLlmProviderConfigured(prov)) return;
+    if (prov === 'gemini' || crossBlockedSet.has(prov) || !isLlmProviderConfigured(prov)) return;
+    if (crossAllowedSet && !crossAllowedSet.has(id)) return;
     crossCandidates.push(id);
   };
   for (const fb of configuredFallbacks) {

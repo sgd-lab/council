@@ -22,6 +22,7 @@ import {
 } from '../llmProviderClient';
 import { saveReportRevisionSnapshot } from '../revisionsDb';
 import {
+  allocateSessionEvidenceId,
   hasCouncilSessionInDb,
   upsertResearchLedgerEntry,
 } from '../chatsDb';
@@ -1252,18 +1253,6 @@ function deriveTargetedQueries(prompt: string, targetSectionHint?: string): stri
   return Array.from(new Set(queries.map((q) => q.trim()).filter(Boolean)));
 }
 
-function nextEvidenceIdNumber(evidence: EvidenceRecord[]): number {
-  let maxId = 0;
-  for (const item of evidence) {
-    const match = item.id.match(/^ev-(\d+)$/i);
-    if (match?.[1]) {
-      const num = Number.parseInt(match[1], 10);
-      if (num > maxId) maxId = num;
-    }
-  }
-  return maxId + 1;
-}
-
 export async function handleTargetedResearchAppend(
   params: HandleTargetedResearchParams,
 ): Promise<ChatMessageRoutingMeta> {
@@ -1350,6 +1339,7 @@ export async function handleTargetedResearchAppend(
       query: searchParams.query,
       provider: session.providerPolicy?.mode ?? 'auto',
       maxResults: 5,
+      signal: searchParams.signal,
     });
     return res.results.map((h) => ({
       title: h.title,
@@ -1393,7 +1383,6 @@ export async function handleTargetedResearchAppend(
     }
 
     const existingUrls = new Set(session.evidence.map((e) => e.url.trim().toLowerCase()));
-    let nextNum = nextEvidenceIdNumber(session.evidence);
     const newlyAddedEvidence: EvidenceRecord[] = [];
     const inDb = hasCouncilSessionInDb(session.id);
 
@@ -1404,7 +1393,7 @@ export async function handleTargetedResearchAppend(
         if (!normalizedUrl || existingUrls.has(normalizedUrl)) continue;
         existingUrls.add(normalizedUrl);
         const rec: EvidenceRecord = {
-          id: `ev-${nextNum++}`,
+          id: allocateSessionEvidenceId(session),
           provider: (hit.provider as EvidenceRecord['provider']) ?? 'google_search',
           query: outcome.value.query,
           url: hit.url.trim(),

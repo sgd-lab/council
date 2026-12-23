@@ -176,7 +176,7 @@ export function StudioToolbar({
   return (
     <div
       data-testid="report-studio-toolbar"
-      className="print-hide min-h-11 shrink-0 border-b border-hairline px-2.5 sm:px-3.5 py-1.5 sm:py-0 flex items-center justify-between gap-2 bg-paper relative z-40 overflow-x-auto no-scrollbar"
+      className="print-hide min-h-11 shrink-0 border-b border-hairline px-2.5 sm:px-3.5 py-1.5 sm:py-0 flex flex-wrap items-center justify-between gap-2 bg-paper relative z-40"
     >
       {surfaceMode === 'document' && readProgress > 0.5 && (
         <div

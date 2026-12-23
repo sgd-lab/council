@@ -898,10 +898,9 @@ export function checkSessionBudgetOrThrow(
   overrideCap?: number | null,
 ): void {
   const ledger = loadSessionUsageLedger(councilId, { fallbackBudgetCapUsd: overrideCap });
-  const normalizedOverride = normalizeBudgetCapUsd(overrideCap);
   const effectiveCap =
-    normalizedOverride !== null
-      ? normalizedOverride
+    overrideCap !== undefined
+      ? normalizeBudgetCapUsd(overrideCap)
       : ledger.budgetCapUsd;
   if (effectiveCap === null) return;
   const reserved = getReservedBudgetUsd(councilId);
@@ -962,9 +961,9 @@ export function recordSessionLlmUsage(params: {
     return { record: existingRecord, summary, deduplicated: true };
   }
 
-  let promptTokens = params.usage?.promptTokens ?? 0;
-  let completionTokens = params.usage?.completionTokens ?? 0;
-  const cachedTokens = params.usage?.cachedTokens ?? 0;
+  let promptTokens = Math.max(0, params.usage?.promptTokens ?? 0);
+  let completionTokens = Math.max(0, params.usage?.completionTokens ?? 0);
+  const rawCachedTokens = Math.max(0, params.usage?.cachedTokens ?? 0);
   const reasoningTokens = params.usage?.reasoningTokens;
   let estimatedTokens = Boolean(params.usage?.estimated);
 
@@ -974,6 +973,7 @@ export function recordSessionLlmUsage(params: {
     estimatedTokens = true;
   }
 
+  const cachedTokens = Math.min(promptTokens, rawCachedTokens);
   const totalTokens =
     params.usage?.totalTokens && params.usage.totalTokens >= promptTokens + completionTokens
       ? params.usage.totalTokens

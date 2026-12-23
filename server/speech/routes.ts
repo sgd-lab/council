@@ -127,33 +127,47 @@ export function createSpeechRouter(options?: SpeechRouterOptions): Router {
         if (typeof body.budgetCapUsd === 'number') budgetCapUsd = body.budgetCapUsd;
       }
 
-      const result = await cloudSpeech.transcribe({
-        audio,
-        sampleRate,
-        encoding,
-        provider,
-        model,
-        language,
-        removeFillers,
-        customWords,
-        contextPrompt,
-        correctionCue,
-        councilId,
-        budgetCapUsd,
-      });
-
-      let finalText = result.text;
-      if (postProcess && finalText.trim().length > 0) {
-        const cleaned = await postProcessing.process({
-          transcript: finalText,
-          provider: result.provider,
+      const abortController = new AbortController();
+      const onClose = () => {
+        if (!res.writableEnded) abortController.abort();
+      };
+      req.on('close', onClose);
+      let result;
+      let finalText: string;
+      try {
+        result = await cloudSpeech.transcribe({
+          audio,
+          sampleRate,
+          encoding,
+          provider,
+          model,
+          language,
+          removeFillers,
           customWords,
+          contextPrompt,
           correctionCue,
           councilId,
           budgetCapUsd,
+          signal: abortController.signal,
         });
-        finalText = cleaned.text;
+
+        finalText = result.text;
+        if (postProcess && finalText.trim().length > 0 && !abortController.signal.aborted) {
+          const cleaned = await postProcessing.process({
+            transcript: finalText,
+            provider: result.provider,
+            customWords,
+            correctionCue,
+            councilId,
+            budgetCapUsd,
+            signal: abortController.signal,
+          });
+          finalText = cleaned.text;
+        }
+      } finally {
+        req.off('close', onClose);
       }
+      if (abortController.signal.aborted || res.writableEnded) return;
 
       res.json({
         text: finalText,

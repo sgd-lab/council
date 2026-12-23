@@ -487,9 +487,12 @@ export const ChatPane = memo(function ChatPane({
       setHasMoreMessages(page.hasMore);
       setNextBeforeSeq(page.nextBeforeSeq);
     } catch (err) {
+      if (draftStorageKeyRef.current !== sessionId) return;
       setFormError(err instanceof Error ? err.message : 'Unable to load earlier messages.');
     } finally {
-      setLoadingMoreMessages(false);
+      if (draftStorageKeyRef.current === sessionId) {
+        setLoadingMoreMessages(false);
+      }
     }
   }, [sessionId, session?.activeBranchId, onPrependOlderMessages, loadingMoreMessages, nextBeforeSeq]);
 
@@ -551,15 +554,20 @@ export const ChatPane = memo(function ChatPane({
   const handleResumeCheckpoint = useCallback(
     async (runId: string) => {
       if (!onResumeRun || resumingRunId) return;
+      const originKey = draftStorageKeyRef.current;
       setResumingRunId(runId);
       setFormError(null);
       try {
         await onResumeRun(runId);
+        if (draftStorageKeyRef.current !== originKey) return;
         setInterruptedCheckpoints((prev) => prev.filter((c) => c.runId !== runId));
       } catch (err) {
+        if (draftStorageKeyRef.current !== originKey) return;
         setFormError(err instanceof Error ? err.message : 'Unable to resume interrupted run.');
       } finally {
-        setResumingRunId(null);
+        if (draftStorageKeyRef.current === originKey) {
+          setResumingRunId(null);
+        }
       }
     },
     [onResumeRun, resumingRunId],
@@ -576,7 +584,9 @@ export const ChatPane = memo(function ChatPane({
       sourceMessageId?: string | null;
     }) => {
       if (!sessionId) return;
-      const res = await councilClient.createPinnedMemory(sessionId, payload);
+      const originSessionId = sessionId;
+      const res = await councilClient.createPinnedMemory(originSessionId, payload);
+      if (draftStorageKeyRef.current !== originSessionId) return;
       setPinnedItems((prev) => [res.item, ...prev]);
       setPinnedTokens((prev) => prev + (res.item.active ? res.item.tokenEstimate : 0));
     },
@@ -589,7 +599,9 @@ export const ChatPane = memo(function ChatPane({
       patch: { kind?: PinnedMemoryKind; title?: string; content?: string; active?: boolean },
     ) => {
       if (!sessionId) return;
-      const res = await councilClient.updatePinnedMemory(sessionId, itemId, patch);
+      const originSessionId = sessionId;
+      const res = await councilClient.updatePinnedMemory(originSessionId, itemId, patch);
+      if (draftStorageKeyRef.current !== originSessionId) return;
       setPinnedItems((prev) => {
         const next = prev.map((it) => (it.id === itemId ? res.item : it));
         setPinnedTokens(next.filter((i) => i.active).reduce((sum, i) => sum + i.tokenEstimate, 0));
@@ -602,7 +614,9 @@ export const ChatPane = memo(function ChatPane({
   const handleDeletePinned = useCallback(
     async (itemId: string) => {
       if (!sessionId) return;
-      await councilClient.deletePinnedMemory(sessionId, itemId);
+      const originSessionId = sessionId;
+      await councilClient.deletePinnedMemory(originSessionId, itemId);
+      if (draftStorageKeyRef.current !== originSessionId) return;
       setPinnedItems((prev) => {
         const next = prev.filter((it) => it.id !== itemId);
         setPinnedTokens(next.filter((i) => i.active).reduce((sum, i) => sum + i.tokenEstimate, 0));

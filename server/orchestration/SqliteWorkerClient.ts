@@ -373,10 +373,20 @@ class WorkerHandle {
           return;
         }
         if (msg.more && entry.onChunk) {
-          entry.onChunk(msg.rows ?? []);
-          if (entry.received) {
-            Atomics.store(entry.received, 0, 1);
-            Atomics.notify(entry.received, 0, 1);
+          let chunkErr: unknown;
+          try {
+            entry.onChunk(msg.rows ?? []);
+          } catch (err) {
+            chunkErr = err;
+          } finally {
+            if (entry.received) {
+              Atomics.store(entry.received, 0, 1);
+              Atomics.notify(entry.received, 0, 1);
+            }
+          }
+          if (chunkErr !== undefined) {
+            this.pending.delete(msg.id);
+            entry.reject(chunkErr instanceof Error ? chunkErr : new Error(String(chunkErr)));
           }
           return;
         }
@@ -423,11 +433,16 @@ class WorkerHandle {
         onChunk,
         received,
       });
-      this.worker.postMessage({
-        ...payload,
-        id,
-        ...(received ? { received } : {}),
-      });
+      try {
+        this.worker.postMessage({
+          ...payload,
+          id,
+          ...(received ? { received } : {}),
+        });
+      } catch (err) {
+        this.pending.delete(id);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
@@ -492,7 +507,15 @@ export class SqliteWorkerClient {
   async open(): Promise<void> {
     if (this.opened) return;
     if (this.openPromise) return this.openPromise;
-    this.openPromise = this.doOpen();
+    this.openPromise = this.doOpen().catch(async (err) => {
+      this.openPromise = null;
+      const w = this.writer;
+      const r = this.reader;
+      this.writer = null;
+      this.reader = null;
+      await Promise.allSettled([w?.close(), r?.close()]);
+      throw err;
+    });
     return this.openPromise;
   }
 

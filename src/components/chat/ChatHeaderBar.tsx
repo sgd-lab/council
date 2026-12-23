@@ -178,6 +178,8 @@ export const ChatHeaderBar = memo(function ChatHeaderBar({
     setSessionActionBusy(true);
     try {
       await onRenameSession(session.id, clean);
+    } catch {
+      // Parent handler reports rename errors; prevent unhandled rejection.
     } finally {
       setSessionActionBusy(false);
       setInlineRenaming(false);
@@ -423,10 +425,12 @@ export const ChatHeaderBar = memo(function ChatHeaderBar({
                                   return;
                                 }
                                 setSessionActionBusy(true);
-                                void onRenameSession(s.id, clean).finally(() => {
-                                  setSessionActionBusy(false);
-                                  setRenamingSessionId(null);
-                                });
+                                void onRenameSession(s.id, clean)
+                                  .catch(() => {})
+                                  .finally(() => {
+                                    setSessionActionBusy(false);
+                                    setRenamingSessionId(null);
+                                  });
                               }}
                               className="flex items-center gap-1"
                             >
@@ -464,10 +468,12 @@ export const ChatHeaderBar = memo(function ChatHeaderBar({
                                   onClick={() => {
                                     if (!onDeleteSession) return;
                                     setSessionActionBusy(true);
-                                    void onDeleteSession(s.id).finally(() => {
-                                      setSessionActionBusy(false);
-                                      setConfirmDeleteId(null);
-                                    });
+                                    void onDeleteSession(s.id)
+                                      .catch(() => {})
+                                      .finally(() => {
+                                        setSessionActionBusy(false);
+                                        setConfirmDeleteId(null);
+                                      });
                                   }}
                                   className="px-2 py-0.5 rounded bg-signal-error text-white text-[11px] font-medium"
                                 >

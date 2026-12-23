@@ -62,7 +62,7 @@ export function handoffBudget(input: {
   );
   const native = usage?.usedTokens ?? input.nativeContextEstimate;
   const current =
-    Buffer.byteLength(JSON.stringify(input.userText), 'utf8') +
+    Math.ceil(Buffer.byteLength(JSON.stringify(input.userText), 'utf8') / 4) +
     attachmentTokenAllowance(input.attachments);
   const workReserve = Math.min(
     Math.max(16_000, usage == null ? Math.ceil(window / 4) : 0),

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -131,13 +131,20 @@ export const RunTimelineView = memo(function RunTimelineView({
   const [expandedSteps, setExpandedSteps] = useState<Set<string>>(() => new Set());
   const [rerunStage, setRerunStage] = useState<RerunnableStage>('scout');
   const [showReplayPreview, setShowReplayPreview] = useState(false);
+  const runsReqIdRef = useRef(0);
+  const timelineReqIdRef = useRef(0);
+  const activeCouncilIdRef = useRef(councilId);
+  activeCouncilIdRef.current = councilId;
 
   const loadRuns = useCallback(
     async (preferRunId?: string) => {
+      const reqId = ++runsReqIdRef.current;
+      const targetCouncilId = councilId;
       setLoadingRuns(true);
       setError(null);
       try {
-        const res = await councilClient.listCouncilRuns(councilId, { limit: 60 });
+        const res = await councilClient.listCouncilRuns(targetCouncilId, { limit: 60 });
+        if (runsReqIdRef.current !== reqId || activeCouncilIdRef.current !== targetCouncilId) return;
         setRuns(res.runs);
         setSelectedRunId((prev) => {
           if (preferRunId && res.runs.some((r) => r.runId === preferRunId)) return preferRunId;
@@ -145,9 +152,12 @@ export const RunTimelineView = memo(function RunTimelineView({
           return res.runs[0]?.runId ?? null;
         });
       } catch (err) {
+        if (runsReqIdRef.current !== reqId || activeCouncilIdRef.current !== targetCouncilId) return;
         setError(err instanceof Error ? err.message : 'Unable to load research runs.');
       } finally {
-        setLoadingRuns(false);
+        if (runsReqIdRef.current === reqId) {
+          setLoadingRuns(false);
+        }
       }
     },
     [councilId],
@@ -155,10 +165,13 @@ export const RunTimelineView = memo(function RunTimelineView({
 
   const loadTimeline = useCallback(
     async (runId: string) => {
+      const reqId = ++timelineReqIdRef.current;
+      const targetCouncilId = councilId;
       setLoadingTimeline(true);
       setTimelineError(null);
       try {
-        const res = await councilClient.getCouncilRunTimeline(councilId, runId);
+        const res = await councilClient.getCouncilRunTimeline(targetCouncilId, runId);
+        if (timelineReqIdRef.current !== reqId || activeCouncilIdRef.current !== targetCouncilId) return;
         setTimeline(res);
         setRerunStage((prev) => {
           const valid = res.replayableStages ?? [];
@@ -166,10 +179,13 @@ export const RunTimelineView = memo(function RunTimelineView({
           return (valid[0] as RerunnableStage) || 'planning';
         });
       } catch (err) {
+        if (timelineReqIdRef.current !== reqId || activeCouncilIdRef.current !== targetCouncilId) return;
         setTimelineError(err instanceof Error ? err.message : 'Unable to load run timeline.');
         setTimeline(null);
       } finally {
-        setLoadingTimeline(false);
+        if (timelineReqIdRef.current === reqId) {
+          setLoadingTimeline(false);
+        }
       }
     },
     [councilId],
@@ -208,42 +224,50 @@ export const RunTimelineView = memo(function RunTimelineView({
     action: 'resume' | 'cancel' | 'replay' | 'rerun',
   ) => {
     if (!selectedRunId) return;
+    const targetCouncilId = councilId;
     setBusyAction(action);
     setBanner(null);
     try {
       if (action === 'resume') {
-        const res = await councilClient.resumeRun(councilId, selectedRunId);
+        const res = await councilClient.resumeRun(targetCouncilId, selectedRunId);
+        if (activeCouncilIdRef.current !== targetCouncilId) return;
         setBanner({ kind: 'ok', text: `Resumed run ${res.runId}.` });
         await loadRuns(res.runId);
         await loadTimeline(res.runId);
       } else if (action === 'cancel') {
-        const res = await councilClient.cancelCouncilRun(councilId, selectedRunId);
+        const res = await councilClient.cancelCouncilRun(targetCouncilId, selectedRunId);
+        if (activeCouncilIdRef.current !== targetCouncilId) return;
         setBanner({ kind: 'ok', text: `Run ${res.runId} marked ${res.status}.` });
         await loadRuns(res.runId);
         await loadTimeline(res.runId);
       } else if (action === 'replay') {
-        const res = await councilClient.replayCouncilRun(councilId, selectedRunId);
+        const res = await councilClient.replayCouncilRun(targetCouncilId, selectedRunId);
+        if (activeCouncilIdRef.current !== targetCouncilId) return;
         setBanner({
           kind: 'ok',
           text: `Started replay run ${res.runId} (from ${res.replayedFromRunId}).`,
         });
         await loadRuns(res.runId);
-        setSelectedRunId(res.runId);
+        if (activeCouncilIdRef.current === targetCouncilId) setSelectedRunId(res.runId);
       } else {
         const res = await councilClient.rerunCouncilRunFromStage(
-          councilId,
+          targetCouncilId,
           selectedRunId,
           rerunStage,
         );
+        if (activeCouncilIdRef.current !== targetCouncilId) return;
         setBanner({
           kind: 'ok',
           text: `Forked run ${res.runId} from stage "${STAGE_LABEL_BY_ID[res.stage] ?? res.stage}".`,
         });
         await loadRuns(res.runId);
-        setSelectedRunId(res.runId);
+        if (activeCouncilIdRef.current === targetCouncilId) setSelectedRunId(res.runId);
       }
-      await onSessionUpdated?.();
+      if (activeCouncilIdRef.current === targetCouncilId) {
+        await onSessionUpdated?.();
+      }
     } catch (err) {
+      if (activeCouncilIdRef.current !== targetCouncilId) return;
       setBanner({
         kind: 'err',
         text: err instanceof Error ? err.message : `Action "${action}" failed.`,

@@ -19,6 +19,7 @@ import {
 import {
   applyPaletteTheme,
   BUILT_IN_THEMES,
+  ACTIVE_THEME_ID_STORAGE_KEY,
   CUSTOM_THEME_CSS_STORAGE_KEY,
   loadCustomThemes,
   parseThemeFile,
@@ -40,11 +41,57 @@ function readInitialFonts(): AppearanceFontPreferences {
   try {
     const raw = window.localStorage.getItem(TYPOGRAPHY_STORAGE_KEY);
     if (!raw) return DEFAULT_APPEARANCE_FONT_PREFERENCES;
-    const parsed = JSON.parse(raw) as Partial<AppearanceFontPreferences>;
-    return { ...DEFAULT_APPEARANCE_FONT_PREFERENCES, ...parsed };
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return DEFAULT_APPEARANCE_FONT_PREFERENCES;
+    }
+    return {
+      ...DEFAULT_APPEARANCE_FONT_PREFERENCES,
+      ...(typeof parsed.sans === 'string' ? { sans: parsed.sans } : {}),
+      ...(typeof parsed.serif === 'string' ? { serif: parsed.serif } : {}),
+      ...(typeof parsed.mono === 'string' ? { mono: parsed.mono } : {}),
+      ...(typeof parsed.uiFontSize === 'number' && Number.isFinite(parsed.uiFontSize) ? { uiFontSize: parsed.uiFontSize } : {}),
+      ...(typeof parsed.codeFontSize === 'number' && Number.isFinite(parsed.codeFontSize) ? { codeFontSize: parsed.codeFontSize } : {}),
+      ...(typeof parsed.proseFontSize === 'number' && Number.isFinite(parsed.proseFontSize) ? { proseFontSize: parsed.proseFontSize } : {}),
+    };
   } catch {
     return DEFAULT_APPEARANCE_FONT_PREFERENCES;
   }
+}
+
+function writeActiveThemeId(id: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(ACTIVE_THEME_ID_STORAGE_KEY, id);
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function readInitialThemeSelection(customThemes: ThemeDefinition[]): { theme: CouncilTheme; activeThemeId: string } {
+  const savedBuiltIn = loadSavedTheme();
+  if (typeof window === 'undefined') {
+    return { theme: savedBuiltIn, activeThemeId: savedBuiltIn };
+  }
+  try {
+    const savedId = window.localStorage.getItem(ACTIVE_THEME_ID_STORAGE_KEY);
+    if (savedId) {
+      const custom = customThemes.find((t) => t.id === savedId);
+      if (custom) {
+        return {
+          theme: custom.appearance === 'dark' ? 'dark' : 'light',
+          activeThemeId: custom.id,
+        };
+      }
+      const builtIn = BUILT_IN_THEMES.find((t) => t.id === savedId);
+      if (builtIn) {
+        return { theme: builtIn.id as CouncilTheme, activeThemeId: builtIn.id };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { theme: savedBuiltIn, activeThemeId: savedBuiltIn };
 }
 
 function readInitialAnimationMs(): PanelAnimationDurationMs {
@@ -82,10 +129,13 @@ export interface ThemeStoreState {
   applyCurrentTheme: () => void;
 }
 
+const _initialCustomThemes = loadCustomThemes();
+const _initialThemeSelection = readInitialThemeSelection(_initialCustomThemes);
+
 export const useThemeStore = create<ThemeStoreState>((set, get) => ({
-  theme: loadSavedTheme(),
-  activeThemeId: loadSavedTheme(),
-  customThemes: loadCustomThemes(),
+  theme: _initialThemeSelection.theme,
+  activeThemeId: _initialThemeSelection.activeThemeId,
+  customThemes: _initialCustomThemes,
   customCss: readInitialCustomCss(),
   fonts: readInitialFonts(),
   panelAnimationMs: readInitialAnimationMs(),
@@ -93,6 +143,7 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
 
   setTheme: (next) => {
     const resolved = resolveUpdater(get().theme, next);
+    writeActiveThemeId(resolved);
     set({ theme: resolved, activeThemeId: resolved, lastThemeError: null });
     applyPaletteTheme(resolved, get().customCss);
   },
@@ -111,6 +162,7 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
     const custom = get().customThemes.find((t) => t.id === id);
     if (!custom) return;
     const baseTheme: CouncilTheme = custom.appearance === 'dark' ? 'dark' : 'light';
+    writeActiveThemeId(custom.id);
     set({ theme: baseTheme, activeThemeId: custom.id, lastThemeError: null });
     applyPaletteTheme(custom, get().customCss);
   },
@@ -125,6 +177,7 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
     const nextThemes = [...existing, parsed.theme];
     saveCustomThemes(nextThemes);
     const baseTheme: CouncilTheme = parsed.theme.appearance === 'dark' ? 'dark' : 'light';
+    writeActiveThemeId(parsed.theme.id);
     set({
       customThemes: nextThemes,
       activeThemeId: parsed.theme.id,
@@ -144,6 +197,9 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
     const nextThemes = get().customThemes.filter((t) => t.id !== id);
     saveCustomThemes(nextThemes);
     const wasActive = get().activeThemeId === id;
+    if (wasActive) {
+      writeActiveThemeId('light');
+    }
     set({
       customThemes: nextThemes,
       ...(wasActive ? { activeThemeId: 'light', theme: 'light' as CouncilTheme } : {}),

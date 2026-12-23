@@ -518,12 +518,13 @@ export class EffectOutbox {
   }
 
   async awaitSettled(effectId: string, timeoutMs = 30_000): Promise<void> {
-    const current = await this.get(effectId);
-    if (!current || (current.status !== 'pending' && current.status !== 'running')) {
-      return;
-    }
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
+    let settled = false;
+    let triggerDone: () => void = () => {};
+    const waitPromise = new Promise<void>((resolve) => {
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         const list = this.settledWaiters.get(effectId);
         if (list) {
           const idx = list.indexOf(done);
@@ -531,16 +532,20 @@ export class EffectOutbox {
           if (list.length === 0) this.settledWaiters.delete(effectId);
         }
         resolve();
-      }, timeoutMs);
-      timer.unref?.();
-      const done = () => {
-        clearTimeout(timer);
-        resolve();
       };
+      triggerDone = done;
+      const timer = setTimeout(done, timeoutMs);
+      timer.unref?.();
       const existing = this.settledWaiters.get(effectId);
       if (existing) existing.push(done);
       else this.settledWaiters.set(effectId, [done]);
     });
+    const current = await this.get(effectId);
+    if (!current || (current.status !== 'pending' && current.status !== 'running')) {
+      triggerDone();
+      return;
+    }
+    await waitPromise;
   }
 
   async succeed(input: { readonly effectId: string; readonly workerId: string }): Promise<boolean> {
@@ -571,7 +576,7 @@ export class EffectOutbox {
       [
         {
           sql: `UPDATE orch_effect_outbox
-                SET status = 'pending', lease_owner = NULL, available_at = ?, updated_at = ?, last_error = ?
+                SET status = 'pending', lease_owner = NULL, resend_waiting = 0, available_at = ?, updated_at = ?, last_error = ?
                 WHERE effect_id = ? AND status = 'running' AND lease_owner = ?
                 RETURNING lane`,
           params: [availableAt, nowIso, input.error.slice(0, 2000), input.effectId, input.workerId],
@@ -611,6 +616,7 @@ export class EffectOutbox {
     readonly threadId: ThreadId;
     readonly threadIds?: ReadonlyArray<ThreadId>;
     readonly effectTypes: ReadonlyArray<OrchestrationEffectRequest['type']>;
+    readonly excludeEffectIds?: ReadonlyArray<string>;
     readonly reason: string;
   }): Promise<Array<string>> {
     const targetThreads = input.threadIds && input.threadIds.length > 0 ? input.threadIds : [input.threadId];
@@ -618,6 +624,12 @@ export class EffectOutbox {
     const nowIso = new Date().toISOString();
     const threadPh = targetThreads.map(() => '?').join(',');
     const typePh = input.effectTypes.map(() => '?').join(',');
+    const excluded = input.excludeEffectIds?.filter(Boolean) ?? [];
+    const excludeClause =
+      excluded.length > 0
+        ? `
+                  AND effect_id NOT IN (${excluded.map(() => '?').join(',')})`
+        : '';
     const res = await this.db.batch(
       [
         {
@@ -625,7 +637,7 @@ export class EffectOutbox {
                 SET status = 'cancelled', lease_owner = NULL, completed_at = ?, updated_at = ?, last_error = ?
                 WHERE thread_id IN (${threadPh})
                   AND effect_type IN (${typePh})
-                  AND status IN ('pending', 'running')
+                  AND status IN ('pending', 'running')${excludeClause}
                 RETURNING effect_id`,
           params: [
             nowIso,
@@ -633,6 +645,7 @@ export class EffectOutbox {
             input.reason.slice(0, 2000),
             ...targetThreads,
             ...input.effectTypes,
+            ...excluded,
           ],
           returnsRows: true,
         },
@@ -650,6 +663,10 @@ export class EffectOutbox {
   signalCancellations(effectIds: ReadonlyArray<string>): void {
     for (const id of effectIds) {
       this.cancelledIds.add(id);
+      if (this.cancelledIds.size > 5_000) {
+        const oldest = this.cancelledIds.values().next().value;
+        if (oldest !== undefined) this.cancelledIds.delete(oldest);
+      }
       const waiters = this.cancellationWaiters.get(id);
       if (waiters) {
         this.cancellationWaiters.delete(id);
@@ -688,7 +705,7 @@ export class EffectOutbox {
       [
         {
           sql: `UPDATE orch_effect_outbox
-                SET status = 'pending', lease_owner = NULL, available_at = ?, updated_at = ?,
+                SET status = 'pending', lease_owner = NULL, resend_waiting = 0, available_at = ?, updated_at = ?,
                     last_error = 'Requeued after process restart'
                 WHERE status = 'running' AND effect_type IN (${replayPh})`,
           params: [nowIso, nowIso, ...REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS],

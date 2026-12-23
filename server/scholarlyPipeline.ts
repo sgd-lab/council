@@ -444,9 +444,12 @@ Return JSON with extracted \`cells\`.`,
         responseSchema: SINGLE_PAPER_SCHEMA,
       });
 
-      const parsed = JSON.parse(res.text) as {
+      const parsed = parseJsonObjectSafely<{
         cells?: Array<{ columnId: string; value: string; quote?: string; confidence?: string }>;
-      };
+      }>(res.text);
+      if (!parsed) {
+        throw new Error('Invalid JSON response from extraction model');
+      }
       const out: Record<string, AuditedExtractionMatrixCell> = {};
       for (const c of parsed.cells ?? []) {
         const colId = String(c.columnId || '').trim();
@@ -1190,7 +1193,10 @@ Return JSON with \`proposedText\`, \`rationale\`, and \`citationsUsed\`.`,
       responseSchema: PATCH_SCHEMA,
     });
 
-    const parsed = JSON.parse(res.text) as { proposedText?: string; rationale?: string; citationsUsed?: string[] };
+    const parsed = parseJsonObjectSafely<{ proposedText?: string; rationale?: string; citationsUsed?: string[] }>(res.text);
+    if (!parsed) {
+      throw new Error('Invalid JSON response from critique patch model');
+    }
     const validIds = new Set(activeEvidence.map((e) => e.id));
     return {
       personaName: params.personaName,

@@ -392,8 +392,8 @@ export const useOrchestrationStreamStore = create<OrchestrationStreamState>((set
           }
         }
 
-        // If a gap was detected during live text-delta application, schedule snapshot resync.
-        if (next.needsSnapshot && socket && socket.readyState === 1) {
+        // If a gap was detected during live text-delta application, schedule snapshot resync once per transition.
+        if (!prev.needsSnapshot && next.needsSnapshot && socket && socket.readyState === 1) {
           const subId = desiredSubscriptions.get(threadId) ?? `sub:${threadId}`;
           queueMicrotask(() => {
             void get()

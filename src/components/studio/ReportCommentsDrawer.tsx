@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { memo, type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   Check,
@@ -99,25 +99,33 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
   const [replyParentId, setReplyParentId] = useState<string | null>(null);
   const [replyBody, setReplyBody] = useState('');
 
+  const loadReqIdRef = useRef(0);
+
   const loadComments = useCallback(async () => {
+    const reqId = ++loadReqIdRef.current;
     setLoading(true);
     setErrorMessage(null);
     try {
       const res = await councilClient.listReportComments(councilId, { status: 'all' });
+      if (loadReqIdRef.current !== reqId) return;
       setComments(res.comments);
       setCounts(res.counts);
       onCountsChange?.(res.counts);
-      if (res.localAuthorName && authorName === 'Local Reviewer') {
-        setAuthorName(res.localAuthorName);
+      if (res.localAuthorName) {
+        const nextAuthor = res.localAuthorName;
+        setAuthorName((prev) => (prev === 'Local Reviewer' ? nextAuthor : prev));
       }
     } catch (err) {
+      if (loadReqIdRef.current !== reqId) return;
       setErrorMessage(
         err instanceof Error ? err.message : 'Unable to load review comments.',
       );
     } finally {
-      setLoading(false);
+      if (loadReqIdRef.current === reqId) {
+        setLoading(false);
+      }
     }
-  }, [councilId, onCountsChange, authorName]);
+  }, [councilId, onCountsChange]);
 
   useEffect(() => {
     void loadComments();

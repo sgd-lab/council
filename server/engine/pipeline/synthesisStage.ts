@@ -139,7 +139,7 @@ export function finalizeStitchedManuscript(params: {
     validEvidenceIds,
     allowedImageUrls,
   );
-  const polished = polishAndVerifyReportMarkdown(sanitized.markdown, params.evidence.length);
+  const polished = polishAndVerifyReportMarkdown(sanitized.markdown, params.evidence.length, validEvidenceIds);
   const cleanedReport = sanitizeReportMarkdown(
     applyCitedOnlyReferenceLedger(polished, params.evidence),
   );

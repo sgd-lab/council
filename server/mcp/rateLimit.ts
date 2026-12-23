@@ -167,11 +167,13 @@ export class McpRateLimiter {
 
     this.evictIfNeeded(this.clientHits, safeClient);
     clientTimestamps.push(nowMs);
+    this.clientHits.delete(safeClient);
     this.clientHits.set(safeClient, clientTimestamps);
 
     if (toolKey && toolTimestamps) {
       this.evictIfNeeded(this.toolHits, toolKey);
       toolTimestamps.push(nowMs);
+      this.toolHits.delete(toolKey);
       this.toolHits.set(toolKey, toolTimestamps);
     }
 

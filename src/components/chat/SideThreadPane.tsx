@@ -368,10 +368,21 @@ export const SideThreadPane = memo(function SideThreadPane({
   const draftRef = useRef(draft);
   draftRef.current = draft;
 
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   useEffect(() => {
     setSendError(null);
     setSelectedModelId(entry.modelId || '');
     setApprovalReply('');
+    setDraft('');
+    editorRef.current?.clear();
+    setDiffEntry(null);
+    setCopiedMsgId(null);
   }, [entry.id, entry.modelId]);
 
   const projected = useMemo(
@@ -470,7 +481,11 @@ export const SideThreadPane = memo(function SideThreadPane({
     try {
       await navigator.clipboard.writeText(msg.text || msg.partialText || '');
       setCopiedMsgId(msg.id);
-      window.setTimeout(() => setCopiedMsgId((prev) => (prev === msg.id ? null : prev)), 1600);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedMsgId((prev) => (prev === msg.id ? null : prev));
+      }, 1600);
     } catch {
       // ignore clipboard restrictions
     }

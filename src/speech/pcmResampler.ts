@@ -11,7 +11,7 @@ export const HISTORY_SIZE = 64;
 const HISTORY_MASK = HISTORY_SIZE - 1;
 export const PHASES = 64;
 
-const clamp = (sample: number): number => (sample < -1 ? -1 : sample > 1 ? 1 : sample);
+const clamp = (sample: number): number => (!Number.isFinite(sample) ? 0 : sample < -1 ? -1 : sample > 1 ? 1 : sample);
 
 export class PcmResampler {
   private readonly phases: Float32Array;

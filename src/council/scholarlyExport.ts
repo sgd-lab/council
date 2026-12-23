@@ -97,16 +97,39 @@ export function generateBibTeXKey(ev: EvidenceRecord, usedKeys: Set<string>): st
   return candidate;
 }
 
+const TEX_ESCAPE_MAP: Record<string, string> = {
+  '\\': '\\textbackslash{}',
+  '&': '\\&',
+  '%': '\\%',
+  '$': '\\$',
+  '#': '\\#',
+  '_': '\\_',
+  '{': '\\{',
+  '}': '\\}',
+  '~': '\\textasciitilde{}',
+  '^': '\\textasciicircum{}',
+};
+
 export function escapeTeXText(text: string): string {
-  return text
-    .replace(/\\/g, '\\textbackslash{}')
-    .replace(/([&%$#_{}])/g, '\\$1')
-    .replace(/~/g, '\\textasciitilde{}')
-    .replace(/\^/g, '\\textasciicircum{}');
+  return text.replace(/[\\&%$#_{}~^]/g, (ch) => TEX_ESCAPE_MAP[ch] ?? ch);
 }
 
+const BIBTEX_ESCAPE_MAP: Record<string, string> = {
+  '\\': '\\textbackslash{}',
+  '{': '\\{',
+  '}': '\\}',
+  '%': '\\%',
+  '&': '\\&',
+  '$': '\\$',
+  '#': '\\#',
+  '_': '\\_',
+};
+
 function escapeBibTeXField(value: string): string {
-  return value.replace(/\s+/g, ' ').trim().replace(/([{}])/g, '\\$1').replace(/%/g, '\\%').replace(/&/g, '\\&');
+  return value
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[\\{}%&$#_]/g, (ch) => BIBTEX_ESCAPE_MAP[ch] ?? ch);
 }
 
 export function exportEvidenceToBibTeX(
@@ -630,22 +653,23 @@ function convertInlineMarkdownToTypst(line: string): string {
   const italicTokens: string[] = [];
 
   const tokenized = afterMath
-    .replace(/`([^`]+)`/g, (_m, code: string) => { codeTokens.push(`\`${code.replace(/`/g, '')}\``); return `@@TYPCODE${codeTokens.length - 1}@@`; })
+    .replace(/@@TYPMATH(\d+)@@/g, (_m, idx) => `COUNCILTYPMATH${idx}END`)
+    .replace(/`([^`]+)`/g, (_m, code: string) => { codeTokens.push(`\`${code.replace(/`/g, '')}\``); return `COUNCILTYPCODE${codeTokens.length - 1}END`; })
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, label: string, url: string) => {
       linkTokens.push(`#link("${url.replace(/"/g, '%22')}")[${escapeTypstText(label)}]`);
-      return `@@TYPLINK${linkTokens.length - 1}@@`;
+      return `COUNCILTYPLINK${linkTokens.length - 1}END`;
     })
-    .replace(/\^(\d+(?:,\d+)*)/g, (_m, nums: string) => { supTokens.push(`#super[${nums}]`); return `@@TYPSUP${supTokens.length - 1}@@`; })
-    .replace(/\*\*([^*]+)\*\*/g, (_m, inner: string) => { boldTokens.push(`*${escapeTypstText(inner)}*`); return `@@TYPBOLD${boldTokens.length - 1}@@`; })
-    .replace(/\*([^*]+)\*/g, (_m, inner: string) => { italicTokens.push(`_${escapeTypstText(inner)}_`); return `@@TYPITALIC${italicTokens.length - 1}@@`; });
+    .replace(/\^(\d+(?:,\d+)*)/g, (_m, nums: string) => { supTokens.push(`#super[${nums}]`); return `COUNCILTYPSUP${supTokens.length - 1}END`; })
+    .replace(/\*\*([^*]+)\*\*/g, (_m, inner: string) => { boldTokens.push(`*${escapeTypstText(inner)}*`); return `COUNCILTYPBOLD${boldTokens.length - 1}END`; })
+    .replace(/\*([^*]+)\*/g, (_m, inner: string) => { italicTokens.push(`_${escapeTypstText(inner)}_`); return `COUNCILTYPITALIC${italicTokens.length - 1}END`; });
 
   return escapeTypstText(tokenized)
-    .replace(/@@TYPITALIC(\d+)@@/g, (_m, idx) => italicTokens[Number(idx)] ?? '')
-    .replace(/@@TYPBOLD(\d+)@@/g, (_m, idx) => boldTokens[Number(idx)] ?? '')
-    .replace(/@@TYPSUP(\d+)@@/g, (_m, idx) => supTokens[Number(idx)] ?? '')
-    .replace(/@@TYPLINK(\d+)@@/g, (_m, idx) => linkTokens[Number(idx)] ?? '')
-    .replace(/@@TYPCODE(\d+)@@/g, (_m, idx) => codeTokens[Number(idx)] ?? '')
-    .replace(/@@TYPMATH(\d+)@@/g, (_m, idx) => mathTokens[Number(idx)] ?? '');
+    .replace(/COUNCILTYPITALIC(\d+)END/g, (_m, idx) => italicTokens[Number(idx)] ?? '')
+    .replace(/COUNCILTYPBOLD(\d+)END/g, (_m, idx) => boldTokens[Number(idx)] ?? '')
+    .replace(/COUNCILTYPSUP(\d+)END/g, (_m, idx) => supTokens[Number(idx)] ?? '')
+    .replace(/COUNCILTYPLINK(\d+)END/g, (_m, idx) => linkTokens[Number(idx)] ?? '')
+    .replace(/COUNCILTYPCODE(\d+)END/g, (_m, idx) => codeTokens[Number(idx)] ?? '')
+    .replace(/COUNCILTYPMATH(\d+)END/g, (_m, idx) => mathTokens[Number(idx)] ?? '');
 }
 
 function buildInlineSvgForVisual(fig: ParsedVisualSummary): string {

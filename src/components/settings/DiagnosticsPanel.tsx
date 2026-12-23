@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -58,7 +58,17 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
   const [logSearch, setLogSearch] = useState('');
   const [copied, setCopied] = useState(false);
 
+  const loadReqIdRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   const loadDiagnostics = useCallback(async () => {
+    const reqId = ++loadReqIdRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -67,11 +77,15 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
         logLimit: 150,
         logSearch: logSearch.trim() || undefined,
       });
+      if (loadReqIdRef.current !== reqId) return;
       setData(next);
     } catch (err) {
+      if (loadReqIdRef.current !== reqId) return;
       setError(err instanceof Error ? err.message : 'Unable to fetch system diagnostics.');
     } finally {
-      setLoading(false);
+      if (loadReqIdRef.current === reqId) {
+        setLoading(false);
+      }
     }
   }, [logLevel, logSearch]);
 
@@ -87,7 +101,11 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
     try {
       await navigator.clipboard.writeText(JSON.stringify(data, null, 2));
       setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
     } catch {
       setCopied(false);
     }

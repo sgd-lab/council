@@ -346,7 +346,7 @@ export async function runScoutStage(
     },
   });
 
-  if (signal.aborted) {
+  if (signal.aborted || !ctx.isRunOwner()) {
     handleStopped();
     return null;
   }
@@ -376,14 +376,14 @@ export async function runScoutStage(
     },
   });
 
-  if (signal.aborted) {
+  if (signal.aborted || !ctx.isRunOwner()) {
     handleStopped();
     return null;
   }
 
   const scoutThinking = calibrateThinkingForMode(researchMode, thinkingLevel, 'scout');
   for (let round = 2; round <= modeProfile.scoutRounds; round += 1) {
-    if (signal.aborted) {
+    if (signal.aborted || !ctx.isRunOwner()) {
       handleStopped();
       return null;
     }
@@ -498,7 +498,7 @@ export async function runScoutStage(
     }
     if (critiqueBudgetErr) throw critiqueBudgetErr;
 
-    if (signal.aborted) {
+    if (signal.aborted || !ctx.isRunOwner()) {
       handleStopped();
       return null;
     }
@@ -533,7 +533,7 @@ export async function runScoutStage(
         },
       });
 
-      if (signal.aborted) {
+      if (signal.aborted || !ctx.isRunOwner()) {
         handleStopped();
         return null;
       }
@@ -652,6 +652,7 @@ export async function runScoutStage(
           };
 
           session.evidence.push(record);
+          upsertResearchLedgerEntry(session.id, record);
           if (targetBranchId) {
             branchCollectedIds.get(targetBranchId)?.push(evId);
           }
@@ -705,7 +706,7 @@ export async function runScoutStage(
     });
   }
 
-  if (signal.aborted) {
+  if (signal.aborted || !ctx.isRunOwner()) {
     handleStopped();
     return null;
   }

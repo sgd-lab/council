@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useState, type FormEvent } from 'react';
+import { memo, type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -83,9 +83,21 @@ export const PluginsAndMcpPanel = memo(function PluginsAndMcpPanel({
   const [formError, setFormError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
+  const noticeTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   const showNotice = useCallback((msg: string) => {
     setFeedback(msg);
-    window.setTimeout(() => {
+    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => {
+      noticeTimerRef.current = null;
       setFeedback((curr) => (curr === msg ? null : curr));
     }, 3500);
   }, []);
@@ -188,7 +200,9 @@ export const PluginsAndMcpPanel = memo(function PluginsAndMcpPanel({
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
-      window.setTimeout(() => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
         setCopiedKey((curr) => (curr === key ? null : curr));
       }, 2000);
     } catch {

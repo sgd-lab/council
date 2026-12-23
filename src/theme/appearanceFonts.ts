@@ -58,6 +58,7 @@ function quoteFontFamilyName(name: string): string {
 }
 
 function cssFontFamilies(input: string): string | null {
+  if (typeof input !== 'string') return null;
   const families = input
     .split(',')
     .map(quoteFontFamilyName)

@@ -85,6 +85,9 @@ export class EventSink {
       commitBatch: async (work) => {
         await this.executeProviderBatchTx(work);
       },
+      runUnit: async (work) => {
+        await this.executeProviderBatchUnit(work);
+      },
     });
   }
 
@@ -146,6 +149,26 @@ export class EventSink {
       queries.push(...buildProjectionQueriesForEvent(event));
     }
     return queries;
+  }
+
+  private async executeProviderBatchUnit(work: () => Promise<void>): Promise<void> {
+    const activeBatch = this.batchContext.getStore();
+    if (!activeBatch) {
+      await work();
+      return;
+    }
+    const qLen = activeBatch.queries.length;
+    const eLen = activeBatch.pendingEvents.length;
+    const savedLanes = new Map(activeBatch.notifyLanes);
+    try {
+      await work();
+    } catch (err) {
+      activeBatch.queries.length = qLen;
+      activeBatch.pendingEvents.length = eLen;
+      activeBatch.notifyLanes.clear();
+      for (const [k, v] of savedLanes) activeBatch.notifyLanes.set(k, v);
+      throw err;
+    }
   }
 
   private async executeProviderBatchTx(work: () => Promise<void>): Promise<void> {
@@ -419,7 +442,11 @@ export class EventSink {
 
         let cancelledEffectIds: string[] = [];
         if (input.cancelUnsettledEffects) {
-          cancelledEffectIds = await this.outbox.cancelUnsettled(input.cancelUnsettledEffects);
+          const excludeIds = input.effects.map((e) => e.id);
+          cancelledEffectIds = await this.outbox.cancelUnsettled({
+            ...input.cancelUnsettledEffects,
+            ...(excludeIds.length > 0 ? { excludeEffectIds: excludeIds } : {}),
+          });
         }
 
         if (input.effects.length > 0) {

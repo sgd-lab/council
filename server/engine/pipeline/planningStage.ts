@@ -317,10 +317,15 @@ export async function runPlanningStage(
     session.report.title = polishedTitle;
   }
 
-  const runSuffix = Date.now().toString(36).slice(-2);
+  const runSuffix = `${Date.now().toString(36).slice(-3)}${Math.floor(Math.random() * 36).toString(36)}`;
+  const usedScoutSlugs = new Set<string>();
   const topicBranches: ResearchTopicBranch[] = validBranches.map((b, i) => {
     const safeSlug = validateSafeSlug(b.slug)?.slice(0, 14) ?? `track-${i + 1}`;
-    const scoutSlug = `scout-${safeSlug}-${runSuffix}`;
+    let scoutSlug = `scout-${safeSlug}-${runSuffix}`;
+    if (usedScoutSlugs.has(scoutSlug)) {
+      scoutSlug = `scout-${safeSlug.slice(0, 11)}-${i + 1}-${runSuffix}`;
+    }
+    usedScoutSlugs.add(scoutSlug);
     const questions =
       Array.isArray(b.researchQuestions) && b.researchQuestions.length > 0
         ? b.researchQuestions.map((q) => q.trim()).filter(Boolean).slice(0, modeProfile.questionsPerTrack)

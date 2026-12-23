@@ -239,7 +239,7 @@ export const RateLimitsPanel = memo(function RateLimitsPanel({
                     onChange={(e) =>
                       setLimitDrafts((prev) => ({
                         ...prev,
-                        [lp.id]: { ...draft, rpmLimit: e.target.value },
+                        [lp.id]: { ...(prev[lp.id] ?? draft), rpmLimit: e.target.value },
                       }))
                     }
                     className="w-full bg-desk focus:bg-paper border border-hairline focus:border-accent rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-[12.5px] text-ink focus:outline-none"
@@ -258,7 +258,7 @@ export const RateLimitsPanel = memo(function RateLimitsPanel({
                     onChange={(e) =>
                       setLimitDrafts((prev) => ({
                         ...prev,
-                        [lp.id]: { ...draft, concurrencyLimit: e.target.value },
+                        [lp.id]: { ...(prev[lp.id] ?? draft), concurrencyLimit: e.target.value },
                       }))
                     }
                     className="w-full bg-desk focus:bg-paper border border-hairline focus:border-accent rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-[12.5px] text-ink focus:outline-none"

@@ -372,7 +372,7 @@ export const AppSidebarLayout = memo(function AppSidebarLayout({
           {!collapsed && subagentTree.length > 0 && (
             <div
               {...workspaceAreaProps('subagents', 2, 'Active subagent tree')}
-              className="print:hidden border-t border-hairline bg-desk shrink-0 w-[264px] focus:outline-none"
+              className="hidden lg:block print:hidden border-t border-hairline bg-desk shrink-0 w-[264px] focus:outline-none"
               data-testid="sidebar-subagent-drawer"
             >
               <Collapsible open={treeOpen} onOpenChange={setTreeOpen}>

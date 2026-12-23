@@ -273,7 +273,17 @@ export function attachSpeechWebSocket(
 
       let msg: SpeechWsClientMessage;
       try {
-        msg = JSON.parse(String(data)) as SpeechWsClientMessage;
+        const parsed: unknown = JSON.parse(String(data));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          sendJson(ws, {
+            type: 'error',
+            code: 'invalid_request',
+            message: 'JSON frame must be an object.',
+            retryable: false,
+          });
+          return;
+        }
+        msg = parsed as SpeechWsClientMessage;
       } catch {
         sendJson(ws, {
           type: 'error',
@@ -339,7 +349,7 @@ export function attachSpeechWebSocket(
           return;
         }
 
-        const model = msg.model?.trim() || DEFAULT_SPEECH_MODELS[provider];
+        const model = (typeof msg.model === 'string' ? msg.model.trim() : '') || DEFAULT_SPEECH_MODELS[provider];
         const abortController = new AbortController();
         const maxTimer = setTimeout(() => {
           void finalizeSession();

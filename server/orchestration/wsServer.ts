@@ -99,12 +99,17 @@ export function attachOrchestrationWebSocket(
 
   wss.on('connection', (ws) => {
     const subscriptions = new Map<string, ThreadStreamSubscription>();
+    const subscriptionGen = new Map<string, number>();
+    let closed = false;
 
     const cleanup = () => {
+      if (closed) return;
+      closed = true;
       for (const sub of subscriptions.values()) {
         sub.unsubscribe();
       }
       subscriptions.clear();
+      subscriptionGen.clear();
     };
 
     ws.on('close', cleanup);
@@ -328,6 +333,9 @@ export function attachOrchestrationWebSocket(
                   ? params.subscriptionId.trim()
                   : `sub:${threadId}`;
               subscriptions.get(subId)?.unsubscribe();
+              subscriptions.delete(subId);
+              const nextGen = (subscriptionGen.get(subId) ?? 0) + 1;
+              subscriptionGen.set(subId, nextGen);
               const sub = await orchestrator.subscribeThread(
                 {
                   threadId,
@@ -353,6 +361,10 @@ export function attachOrchestrationWebSocket(
                   });
                 },
               );
+              if (closed || ws.readyState !== 1 || subscriptionGen.get(subId) !== nextGen) {
+                sub.unsubscribe();
+                return;
+              }
               subscriptions.set(subId, sub);
               sendJson(ws, { id, ok: true, result: { subscriptionId: subId, threadId } });
               return;

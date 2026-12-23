@@ -437,6 +437,10 @@ export async function runAuditAndFinalizeStage(
             producingModel: remediationRes.usedModel || leadAuthor.model,
             signal,
           });
+          if (signal.aborted || !ctx.isRunOwner()) {
+            if (signal.aborted) handleStopped();
+            return;
+          }
           reportTruncated = remediatedTruncated;
           session.report = {
             ...session.report,
@@ -458,7 +462,10 @@ export async function runAuditAndFinalizeStage(
               summary: `Remediated ${flaggedChecks.length} flagged claim(s)`,
             });
           } catch {}
-          const reSections = splitMarkdownIntoSections(polishedRemediated, leadAuthor.name);
+          const reSections = splitMarkdownIntoSections(polishedRemediated, leadAuthor.name, {
+            producingModel: remediationRes.usedModel || leadAuthor.model || planRes.usedModel,
+            auditorModel: reAuditOutcome.usedModel || auditorPiece.model,
+          });
           if (reSections.length > 0) {
             session.sections = reSections;
           }

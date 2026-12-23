@@ -15,6 +15,7 @@ import {
   persistAndBroadcastSession,
   runSessionFullNliAudit,
   updateReportMarkdown,
+  withSessionLock,
 } from '../councilEngine';
 import {
   classifyEpistemicTier,
@@ -112,17 +113,21 @@ export function createPhase2Router(): express.Router {
           return out as Record<string, PaperColumnExtractionOutput>;
         },
       })
-      .then(() => {
-        const built = store.buildMatrixFromJob(
-          jobId,
-          session.evidence.map((e) => e.id),
-        );
-        if (built) {
-          session.extractionMatrix = built;
-          persistAndBroadcastSession(session, true);
-        }
-      })
-      .catch(() => undefined);
+      .then(() =>
+        withSessionLock(session.id, () => {
+          const built = store.buildMatrixFromJob(
+            jobId,
+            session.evidence.map((e) => e.id),
+          );
+          if (built) {
+            session.extractionMatrix = built;
+            persistAndBroadcastSession(session, true);
+          }
+        }),
+      )
+      .catch((err) => {
+        console.warn('[phase2Routes] background extraction job failed:', err instanceof Error ? err.message : String(err));
+      });
   }
 
   // -------------------------------------------------------------------------
@@ -262,7 +267,7 @@ export function createPhase2Router(): express.Router {
       const columnId = req.body?.columnId ? String(req.body.columnId).trim() : undefined;
       const model = req.body?.model ? String(req.body.model).trim() : session.defaultModel;
 
-      session.extractionMatrix = await reextractMatrixSliceWithLLM({
+      const updatedMatrix = await reextractMatrixSliceWithLLM({
         existingMatrix: session.extractionMatrix,
         topic: session.title,
         evidence: session.evidence,
@@ -271,8 +276,13 @@ export function createPhase2Router(): express.Router {
         model,
         callModel: (p) => callCouncilStructuredModel(session, p, 'extractor', 'matrix_reextract'),
       });
-      persistAndBroadcastSession(session, true);
-      res.json({ session, matrix: session.extractionMatrix });
+      await withSessionLock(session.id, async () => {
+        const latest = getCouncilSession(session.id);
+        if (!latest) return;
+        latest.extractionMatrix = updatedMatrix;
+        persistAndBroadcastSession(latest, true);
+      });
+      res.json({ session: getCouncilSession(session.id) ?? session, matrix: updatedMatrix });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Matrix re-extraction failed.',
@@ -329,7 +339,7 @@ export function createPhase2Router(): express.Router {
       const exclusionCriteria = String(req.body?.exclusionCriteria ?? '').trim();
       const model = req.body?.model ? String(req.body.model).trim() : session.defaultModel;
 
-      session.prismaScreening = await runPrismaScreeningWithLLM({
+      const updatedScreening = await runPrismaScreeningWithLLM({
         topic: session.title,
         evidence: session.evidence,
         inclusionCriteria,
@@ -338,8 +348,13 @@ export function createPhase2Router(): express.Router {
         model,
         callModel: (p) => callCouncilStructuredModel(session, p, 'prisma-screener', 'prisma_screen'),
       });
-      persistAndBroadcastSession(session, true);
-      res.json({ session, prismaScreening: session.prismaScreening });
+      await withSessionLock(session.id, async () => {
+        const latest = getCouncilSession(session.id);
+        if (!latest) return;
+        latest.prismaScreening = updatedScreening;
+        persistAndBroadcastSession(latest, true);
+      });
+      res.json({ session: getCouncilSession(session.id) ?? session, prismaScreening: updatedScreening });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'PRISMA screening failed.',
@@ -423,62 +438,69 @@ export function createPhase2Router(): express.Router {
         maxResults: 6,
       });
 
-      const existingUrls = new Set(session.evidence.map((e) => e.url.trim().toLowerCase()));
       const newEvidence: EvidenceRecord[] = [];
       const newEvidenceIds: string[] = [];
+      let updatedBlindSpot = blindSpot ?? null;
       const now = new Date().toISOString();
 
-      for (const item of searchRes.results) {
-        const cleanUrl = (item.url || '').trim();
-        if (!cleanUrl || existingUrls.has(cleanUrl.toLowerCase())) continue;
+      await withSessionLock(session.id, async () => {
+        const latest = getCouncilSession(session.id);
+        if (!latest) return;
+        const existingUrls = new Set(latest.evidence.map((e) => e.url.trim().toLowerCase()));
+        for (const item of searchRes.results) {
+          const cleanUrl = (item.url || '').trim();
+          if (!cleanUrl || existingUrls.has(cleanUrl.toLowerCase())) continue;
 
-        const evId = allocateSessionEvidenceId(session);
-        const candidate: EvidenceRecord = {
-          id: evId,
-          provider: searchRes.usedProvider,
-          requestedProvider: searchRes.requestedProvider,
-          fallbackUsed: searchRes.fallbackUsed,
-          query,
-          url: cleanUrl,
-          title: item.title || cleanUrl,
-          rawSnippet: item.snippet || '',
-          extractedFacts: item.facts ?? [],
-          retrievedBy: 'storm-scout',
-          retrievedAt: now,
-          publishedDate: item.publishedDate,
-          doi: item.doi,
-          authors: item.authors,
-          venue: item.venue,
-          publicationYear: item.publicationYear,
-          citationCount: item.citationCount,
-          openAlexId: item.openAlexId,
-          arxivId: item.arxivId,
-          pmid: item.pmid,
-          isOpenAccess: item.isOpenAccess,
-          isRetracted: item.isRetracted,
-        };
+          const evId = allocateSessionEvidenceId(latest);
+          const candidate: EvidenceRecord = {
+            id: evId,
+            provider: searchRes.usedProvider,
+            requestedProvider: searchRes.requestedProvider,
+            fallbackUsed: searchRes.fallbackUsed,
+            query,
+            url: cleanUrl,
+            title: item.title || cleanUrl,
+            rawSnippet: item.snippet || '',
+            extractedFacts: item.facts ?? [],
+            retrievedBy: 'storm-scout',
+            retrievedAt: now,
+            publishedDate: item.publishedDate,
+            doi: item.doi,
+            authors: item.authors,
+            venue: item.venue,
+            publicationYear: item.publicationYear,
+            citationCount: item.citationCount,
+            openAlexId: item.openAlexId,
+            arxivId: item.arxivId,
+            pmid: item.pmid,
+            isOpenAccess: item.isOpenAccess,
+            isRetracted: item.isRetracted,
+          };
 
-        const tierCls = classifyEpistemicTier(candidate);
-        candidate.epistemicTier = tierCls.tier;
-        candidate.epistemicTierLabel = tierCls.label;
-        candidate.epistemicTierReason = tierCls.reason;
-        candidate.tierBlocked = Boolean(session.blockTier4Sources && tierCls.tier === 4);
+          const tierCls = classifyEpistemicTier(candidate);
+          candidate.epistemicTier = tierCls.tier;
+          candidate.epistemicTierLabel = tierCls.label;
+          candidate.epistemicTierReason = tierCls.reason;
+          candidate.tierBlocked = Boolean(latest.blockTier4Sources && tierCls.tier === 4);
 
-        existingUrls.add(cleanUrl.toLowerCase());
-        session.evidence.push(candidate);
-        newEvidence.push(candidate);
-        newEvidenceIds.push(evId);
-      }
+          existingUrls.add(cleanUrl.toLowerCase());
+          latest.evidence.push(candidate);
+          newEvidence.push(candidate);
+          newEvidenceIds.push(evId);
+        }
 
-      if (blindSpot) {
-        const existingDispatched = new Set(blindSpot.dispatchedEvidenceIds ?? []);
-        for (const id of newEvidenceIds) existingDispatched.add(id);
-        blindSpot.dispatchedEvidenceIds = Array.from(existingDispatched);
-        blindSpot.addressedInGapFill = true;
-      }
+        const latestBlindSpot = latest.stormRoundtable?.blindSpots.find((b) => b.id === blindSpotId);
+        if (latestBlindSpot) {
+          const existingDispatched = new Set(latestBlindSpot.dispatchedEvidenceIds ?? []);
+          for (const id of newEvidenceIds) existingDispatched.add(id);
+          latestBlindSpot.dispatchedEvidenceIds = Array.from(existingDispatched);
+          latestBlindSpot.addressedInGapFill = true;
+          updatedBlindSpot = latestBlindSpot;
+        }
 
-      persistAndBroadcastSession(session, true);
-      res.json({ session, blindSpot: blindSpot ?? null, newEvidenceIds, newEvidence });
+        persistAndBroadcastSession(latest, true);
+      });
+      res.json({ session: getCouncilSession(session.id) ?? session, blindSpot: updatedBlindSpot, newEvidenceIds, newEvidence });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Blind-spot scout dispatch failed.',

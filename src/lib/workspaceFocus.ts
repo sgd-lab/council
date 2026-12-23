@@ -187,7 +187,10 @@ export function createWorkspaceFocusController(doc: Document): WorkspaceFocusCon
     }
   };
 
+  let disposed = false;
+
   const onFocusOut = (event: FocusEvent) => {
+    if (disposed) return;
     const lost = event.target;
     if (!(lost instanceof HTMLElement) || event.relatedTarget) return;
     const dialog = lost.closest<HTMLElement>(DIALOG_SELECTOR);
@@ -197,6 +200,7 @@ export function createWorkspaceFocusController(doc: Document): WorkspaceFocusCon
     const win = doc.defaultView;
     const schedule = win?.requestAnimationFrame ?? ((cb: () => void) => setTimeout(cb, 0));
     schedule(() => {
+      if (disposed) return;
       if (doc.activeElement !== doc.body || !doc.hasFocus()) return;
       if (isWorkspaceElementVisible(lost) && !lost.matches(':disabled')) return;
       if (recoveryArea && focus(recoveryArea, true, undefined, true)) return;
@@ -368,6 +372,7 @@ export function createWorkspaceFocusController(doc: Document): WorkspaceFocusCon
     move,
     getLastArea: () => lastArea,
     dispose: () => {
+      disposed = true;
       unmarkKeyboardArea();
       doc.removeEventListener('focusin', onFocusIn);
       doc.removeEventListener('focusout', onFocusOut);

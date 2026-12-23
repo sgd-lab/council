@@ -225,7 +225,7 @@ export function createMarkdownRenderer({
           jsx,
           jsxs,
           passKeys: true,
-          passNode: true,
+          passNode: false,
         });
       target.element = rendered;
       return rendered;

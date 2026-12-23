@@ -319,8 +319,7 @@ export const ModelPicker = memo(function ModelPicker({
       {onManageModels && (
         <button
           type="button"
-          onClick={(e) => {
-            e.stopPropagation();
+          onClick={() => {
             onManageModels();
           }}
           className="inline-flex items-center gap-1 font-medium text-ink hover:text-accent transition-colors"

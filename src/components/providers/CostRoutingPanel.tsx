@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -106,7 +106,10 @@ export const CostRoutingPanel = memo(function CostRoutingPanel({
   const [refreshingStats, setRefreshingStats] = useState(false);
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
+  const loadAllReqIdRef = useRef(0);
+
   const loadAll = useCallback(async () => {
+    const reqId = ++loadAllReqIdRef.current;
     setLoading(true);
     setLoadError(null);
     try {
@@ -114,6 +117,7 @@ export const CostRoutingPanel = memo(function CostRoutingPanel({
         councilClient.getRoutingSettings(),
         councilClient.getCacheStats(councilId),
       ]);
+      if (loadAllReqIdRef.current !== reqId) return;
       setSettings(routingRes.settings);
       setCacheStats({
         llmHits: statsRes.llmHits ?? 0,
@@ -129,11 +133,14 @@ export const CostRoutingPanel = memo(function CostRoutingPanel({
         cachePolicy: statsRes.cachePolicy ?? routingRes.settings.cachePolicy,
       });
     } catch (err) {
+      if (loadAllReqIdRef.current !== reqId) return;
       setLoadError(
         err instanceof Error ? err.message : 'Unable to load routing settings and cache stats.',
       );
     } finally {
-      setLoading(false);
+      if (loadAllReqIdRef.current === reqId) {
+        setLoading(false);
+      }
     }
   }, [councilId]);
 

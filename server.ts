@@ -292,6 +292,8 @@ async function startServer() {
   app.use(createAsyncCompressionMiddleware());
   // Mount Web Clipper router BEFORE global 2mb JSON limit & Bearer auth (clipperRoutes.ts mounts its own 40mb JSON limit, CORS preflight & X-Council-Token; A-09)
   app.use(createClipperRouter({ apiToken: activeApiToken || undefined }));
+  app.use('/api/speech/transcribe', express.json({ limit: '35mb' }));
+  app.use('/api/councils/:id/vault/paste', express.json({ limit: '6mb' }));
   app.use(express.json({ limit: '2mb' }));
 
   if (isExposedHost && !configuredToken) {
@@ -317,18 +319,26 @@ async function startServer() {
 
   if (enforceApiAuth) {
     app.use('/api', (req, res, next) => {
-      if (req.path === '/health' || req.path === '/mcp') {
+      if (
+        req.path === '/health' ||
+        req.path === '/mcp' ||
+        (req.method === 'OPTIONS' && req.path.startsWith('/word-addin/'))
+      ) {
         next();
         return;
       }
       const authHeader = req.headers.authorization ?? '';
       const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
       const headerToken = bearerMatch?.[1]?.trim() ?? '';
+      const councilTokenHeader =
+        typeof req.headers['x-council-token'] === 'string'
+          ? req.headers['x-council-token'].trim()
+          : '';
       const queryToken =
         req.method === 'GET' && typeof req.query.token === 'string' && req.path.endsWith('/stream')
           ? req.query.token.trim()
           : '';
-      const supplied = headerToken || queryToken;
+      const supplied = headerToken || councilTokenHeader || queryToken;
       if (!supplied || !timingSafeTokenMatch(supplied, activeApiToken)) {
         res.setHeader('WWW-Authenticate', 'Bearer realm="council-api"');
         res.status(401).json({ error: 'Unauthorized: valid Bearer token required.' });
@@ -1813,6 +1823,9 @@ app.use(createBackupRouter());
         },
       }),
     );
+    app.all('/api/*', (_req, res) => {
+      res.status(404).json({ error: 'API endpoint not found.' });
+    });
     app.get('*', (_req, res) => {
       res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
@@ -1849,19 +1862,8 @@ app.use(createBackupRouter());
   const gracefulShutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    const forceExitTimer = setTimeout(() => process.exit(0), 3000);
+    const forceExitTimer = setTimeout(() => process.exit(0), 8000);
     forceExitTimer.unref();
-    await Promise.race([
-      new Promise<void>((resolve) => {
-        httpServer.close(() => resolve());
-        httpServer.closeIdleConnections?.();
-        httpServer.closeAllConnections?.();
-      }),
-      new Promise<void>((resolve) => {
-        const t = setTimeout(resolve, 1000);
-        t.unref();
-      }),
-    ]);
     try {
       stopBackupScheduler();
       stopResearchAlertsScheduler();
@@ -1869,6 +1871,17 @@ app.use(createBackupRouter());
       await speechWs.close();
       await orchestrationWs.close();
       await orchestrator.close();
+      await Promise.race([
+        new Promise<void>((resolve) => {
+          httpServer.close(() => resolve());
+          httpServer.closeIdleConnections?.();
+          httpServer.closeAllConnections?.();
+        }),
+        new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, 1500);
+          t.unref();
+        }),
+      ]);
       const flushedAsync = await flushPendingWorkspaceSaves();
       const flushedSync = flushAllPendingSaves();
       const flushed = flushedAsync + flushedSync;

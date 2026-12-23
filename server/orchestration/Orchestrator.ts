@@ -3517,7 +3517,10 @@ export class Orchestrator {
       },
     });
 
+    let unsubscribed = false;
     const unsubscribe = () => {
+      if (unsubscribed) return;
+      unsubscribed = true;
       unsubEvents();
       coalescer.close();
       this.markThreadViewed(input.threadId, false);

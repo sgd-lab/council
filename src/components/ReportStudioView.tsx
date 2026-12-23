@@ -200,6 +200,10 @@ export const ReportStudioView = memo(function ReportStudioView({
     setSelectedClaimId(null);
     setProvenanceData(null);
     setProvenanceError(null);
+    setProvenanceLoading(false);
+    setReviewerMode(false);
+    setScholarlyToggleBusy(false);
+    setNliAuditBusy(false);
     setShowHistoryDrawer(false);
     setShowCommentsDrawer(false);
     setReadProgress(0);
@@ -293,19 +297,24 @@ export const ReportStudioView = memo(function ReportStudioView({
   );
 
   const fetchProvenance = useCallback(async () => {
+    const targetSessionId = session.id;
     setProvenanceLoading(true);
     setProvenanceError(null);
     try {
-      const res = await councilClient.getReportProvenance(session.id);
+      const res = await councilClient.getReportProvenance(targetSessionId);
+      if (activeSessionIdRef.current !== targetSessionId) return null;
       setProvenanceData(res);
       return res;
     } catch (err) {
+      if (activeSessionIdRef.current !== targetSessionId) return null;
       setProvenanceError(
         err instanceof Error ? err.message : 'Unable to load sentence-level provenance.',
       );
       return null;
     } finally {
-      setProvenanceLoading(false);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setProvenanceLoading(false);
+      }
     }
   }, [session.id]);
 
@@ -570,7 +579,9 @@ export const ReportStudioView = memo(function ReportStudioView({
         4500,
       );
     } finally {
-      setScholarlyToggleBusy(false);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setScholarlyToggleBusy(false);
+      }
     }
   };
 
@@ -596,7 +607,9 @@ export const ReportStudioView = memo(function ReportStudioView({
         showToast(err instanceof Error ? err.message : 'Full NLI audit failed.', 4500);
       }
     } finally {
-      setNliAuditBusy(false);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setNliAuditBusy(false);
+      }
     }
   };
 

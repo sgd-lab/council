@@ -355,6 +355,7 @@ export function applyPaletteTheme(
     applyCouncilTheme(theme);
     if (typeof document !== 'undefined') {
       const root = document.documentElement;
+      root.removeAttribute('data-council-theme-id');
       for (const cssVar of Object.values(ROLE_TO_CSS_VAR)) {
         root.style.removeProperty(cssVar);
       }

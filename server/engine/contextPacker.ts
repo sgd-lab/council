@@ -775,6 +775,9 @@ function buildCompactTableBlock(
           includedRows: 1,
         };
       }
+      if (maxChars <= titleHeader.length + 1) {
+        return null;
+      }
       return {
         text: `${titleHeader} ${row.line}`.slice(0, maxChars).trimEnd(),
         includedRows: 1,

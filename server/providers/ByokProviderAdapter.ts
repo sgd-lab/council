@@ -1168,6 +1168,19 @@ export class ByokProviderAdapter implements ProviderAdapter {
                 : await this.streamModelFn(genParams);
             latestResult = stepResult;
 
+            recordSessionLlmUsage({
+              councilId: turnInput.councilId,
+              provider: effectiveProvider,
+              model: stepResult.usedModel || effectiveModel,
+              agentName: turnInput.delegated ? turnInput.threadId : 'orchestrator',
+              stage: 'orchestration_turn',
+              usage: stepResult.usage,
+              promptChars: stepOrdinal === 0 ? promptChars : Math.max(0, totalPromptChars - promptChars),
+              completionChars: (stepResult.text || '').length,
+              truncated: stepResult.truncated,
+              budgetCapUsd: turnInput.budgetCapUsd,
+            });
+
             if (turnInput.temperature !== undefined && turnInput.temperature <= 0.2 && stepResult.text) {
               accumulatedText += stepResult.text;
             }
@@ -1189,19 +1202,6 @@ export class ByokProviderAdapter implements ProviderAdapter {
           };
           const finalText = accumulatedText || result.text;
           const completedAt = new Date().toISOString();
-
-          recordSessionLlmUsage({
-            councilId: turnInput.councilId,
-            provider: effectiveProvider,
-            model: result.usedModel || effectiveModel,
-            agentName: turnInput.delegated ? turnInput.threadId : 'orchestrator',
-            stage: 'orchestration_turn',
-            usage: result.usage,
-            promptChars: totalPromptChars,
-            completionChars: finalText.length,
-            truncated: result.truncated,
-            budgetCapUsd: turnInput.budgetCapUsd,
-          });
 
           if (accumulatedThought || result.thinkingText) {
             await emit({
@@ -1250,7 +1250,7 @@ export class ByokProviderAdapter implements ProviderAdapter {
             runOrdinal: turnInput.runOrdinal,
           });
 
-          const totalUsedTokens = result.usage?.totalTokens ?? Math.ceil((promptChars + finalText.length) / 4);
+          const totalUsedTokens = result.usage?.totalTokens ?? Math.ceil((totalPromptChars + finalText.length) / 4);
           const completedTurn: ProviderTurn = {
             ...turn,
             status: 'completed',
@@ -1325,7 +1325,17 @@ export class ByokProviderAdapter implements ProviderAdapter {
           });
         } catch (err) {
           const endedAt = new Date().toISOString();
+          const failedTurnIdx = state.turns.findIndex((t) => t.id === turnId);
           if (turnCtrl.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+            if (failedTurnIdx >= 0) {
+              state.turns[failedTurnIdx] = {
+                ...state.turns[failedTurnIdx],
+                status: 'interrupted',
+                completedAt: endedAt,
+                updatedAt: endedAt,
+              };
+            }
+            state.providerThread = { ...state.providerThread, updatedAt: endedAt };
             await emit({
               type: 'turn.terminal',
               driver: this.driver,
@@ -1341,6 +1351,15 @@ export class ByokProviderAdapter implements ProviderAdapter {
           }
 
           const classified = classifyByokProviderFailure(err);
+          if (failedTurnIdx >= 0) {
+            state.turns[failedTurnIdx] = {
+              ...state.turns[failedTurnIdx],
+              status: 'failed',
+              completedAt: endedAt,
+              updatedAt: endedAt,
+            };
+          }
+          state.providerThread = { ...state.providerThread, updatedAt: endedAt };
           await emit({
             type: 'turn_item.updated',
             driver: this.driver,
@@ -1395,6 +1414,7 @@ export class ByokProviderAdapter implements ProviderAdapter {
           this.activeTurnControllers.delete(turnId);
         }
         sessionTurnControllers.clear();
+        this.threads.clear();
         session = { ...session, status: 'stopped', updatedAt: new Date().toISOString() };
       },
     };

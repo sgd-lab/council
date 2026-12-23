@@ -151,7 +151,7 @@ export async function executeChatResearchPipeline(
       return deps.isActiveRun(session.id, runId);
     }
     const current = deps.activeRunControllers.get(session.id);
-    return current === undefined || current === controller;
+    return current === controller;
   };
 
   const modeProfile = getResearchModeProfile(researchMode);

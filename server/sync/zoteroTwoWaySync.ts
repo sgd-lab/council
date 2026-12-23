@@ -1123,7 +1123,25 @@ function mergeRemoteAnnotationsIntoCouncil(
   return { pulledCount, updatedList: nextList };
 }
 
+let zoteroSyncTail: Promise<void> = Promise.resolve();
+
 export async function runZoteroTwoWaySync(
+  options: ZoteroTwoWaySyncOptions,
+): Promise<ZoteroTwoWaySyncResult> {
+  const prev = zoteroSyncTail;
+  let release!: () => void;
+  zoteroSyncTail = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
+  try {
+    return await runZoteroTwoWaySyncImpl(options);
+  } finally {
+    release();
+  }
+}
+
+async function runZoteroTwoWaySyncImpl(
   options: ZoteroTwoWaySyncOptions,
 ): Promise<ZoteroTwoWaySyncResult> {
   ensureZoteroSyncStateTable();
@@ -1568,6 +1586,7 @@ export async function runZoteroTwoWaySync(
   }
 
   const confirmedAnnsByCanonical = new Map<string, ZoteroSyncAnnotation[]>();
+  const failedAnnCanonicals = new Set<string>();
   const allPendingAnnRefs: Array<{ canonicalKey: string; zoteroKey: string; writeAnn: ZoteroWriteAnnotation }> = [];
   for (const group of pendingAnnotationPushes) {
     for (const wa of group.writeAnnotations) {
@@ -1576,15 +1595,34 @@ export async function runZoteroTwoWaySync(
   }
   for (let i = 0; i < allPendingAnnRefs.length; i += batchSize) {
     const refBatch = allPendingAnnRefs.slice(i, i + batchSize);
-    const annRes = await options.client.upsertAnnotations(
+    let annRes = await options.client.upsertAnnotations(
       refBatch.map((r) => r.writeAnn),
       currentRemoteLibraryVersion,
     );
+    if (annRes.conflict && annRes.status === 412) {
+      const latestVersion = Math.max(annRes.libraryVersion, await options.client.getLibraryVersion());
+      currentRemoteLibraryVersion = latestVersion;
+      if (conflictPolicy === 'local_wins') {
+        annRes = await options.client.upsertAnnotations(
+          refBatch.map((r) => r.writeAnn),
+          latestVersion,
+        );
+      }
+    }
     currentRemoteLibraryVersion = Math.max(currentRemoteLibraryVersion, annRes.libraryVersion);
+    if (annRes.conflict) {
+      for (const ref of refBatch) {
+        failedAnnCanonicals.add(ref.canonicalKey);
+      }
+      continue;
+    }
     annotationsPushed += Object.keys(annRes.successful).length;
     for (let bIdx = 0; bIdx < refBatch.length; bIdx += 1) {
       const okAnn = annRes.successful[String(bIdx)];
-      if (!okAnn) continue;
+      if (!okAnn) {
+        failedAnnCanonicals.add(refBatch[bIdx].canonicalKey);
+        continue;
+      }
       const ref = refBatch[bIdx];
       const list = confirmedAnnsByCanonical.get(ref.canonicalKey) ?? [];
       list.push({
@@ -1598,6 +1636,7 @@ export async function runZoteroTwoWaySync(
   }
   for (const group of pendingAnnotationPushes) {
     if (!group.syncRecord) continue;
+    if (failedAnnCanonicals.has(group.canonicalKey)) continue;
     const confirmed = confirmedAnnsByCanonical.get(group.canonicalKey) ?? [];
     const combinedRemoteAnns: ZoteroSyncAnnotation[] = [
       ...group.syncRecord.baseRemoteAnns,

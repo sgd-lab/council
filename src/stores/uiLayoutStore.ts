@@ -167,7 +167,15 @@ export const useUiLayoutStore = create<UiLayoutStoreState>((set) => ({
             : studioPanelMode === 'subagents'
               ? 'subagents'
               : 'report';
-      return { studioPanelMode, rightPanelTab };
+      const reportSurfaceMode: ReportSurfaceMode =
+        studioPanelMode === 'matrix'
+          ? 'matrix'
+          : studioPanelMode === 'review'
+            ? 'review'
+            : studioPanelMode === 'document'
+              ? 'document'
+              : s.reportSurfaceMode;
+      return { studioPanelMode, reportSurfaceMode, rightPanelTab };
     }),
   setReportSurfaceMode: (next) =>
     set((s) => {
@@ -178,7 +186,13 @@ export const useUiLayoutStore = create<UiLayoutStoreState>((set) => ({
           : reportSurfaceMode === 'review'
             ? 'review'
             : 'report';
-      return { reportSurfaceMode, rightPanelTab };
+      const studioPanelMode =
+        reportSurfaceMode === 'matrix'
+          ? 'matrix'
+          : reportSurfaceMode === 'review'
+            ? 'review'
+            : 'document';
+      return { reportSurfaceMode, studioPanelMode, rightPanelTab };
     }),
   setRightPanelTab: (tab) =>
     set((s) => {

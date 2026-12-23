@@ -92,6 +92,8 @@ function isAllowedClipperOrigin(origin: string | undefined): boolean {
   }
 }
 
+const inFlightClipperSha256 = new Map<string, number>();
+
 function sanitizeFilename(rawName: string, fallbackExt: string): string {
   const cleaned = rawName
     .replace(/[^a-zA-Z0-9._-]+/g, '-')
@@ -286,6 +288,7 @@ export function createClipperRouter(deps: ClipperRouterDeps = {}): express.Route
 
         const docId = `doc-${crypto.randomBytes(5).toString('hex')}`;
         const stored = storeRawFile(buffer, filename);
+        inFlightClipperSha256.set(stored.sha256, (inFlightClipperSha256.get(stored.sha256) ?? 0) + 1);
         let saved: ReturnType<typeof upsertDocument>;
         try {
           const parsedDoc = await parseDocument(buffer, {
@@ -330,7 +333,10 @@ export function createClipperRouter(deps: ClipperRouterDeps = {}): express.Route
             councilId: payload.councilId ?? null,
           });
         } catch (ingestErr) {
-          if (stored.filePath && !findBySha256(stored.sha256)) {
+          const remaining = (inFlightClipperSha256.get(stored.sha256) ?? 1) - 1;
+          if (remaining <= 0) inFlightClipperSha256.delete(stored.sha256);
+          else inFlightClipperSha256.set(stored.sha256, remaining);
+          if (remaining <= 0 && stored.filePath && !findBySha256(stored.sha256)) {
             try {
               fs.unlinkSync(stored.filePath);
             } catch {
@@ -338,6 +344,11 @@ export function createClipperRouter(deps: ClipperRouterDeps = {}): express.Route
             }
           }
           throw ingestErr;
+        }
+        {
+          const remaining = (inFlightClipperSha256.get(stored.sha256) ?? 1) - 1;
+          if (remaining <= 0) inFlightClipperSha256.delete(stored.sha256);
+          else inFlightClipperSha256.set(stored.sha256, remaining);
         }
 
         let annotationId: string | null = null;

@@ -25,7 +25,10 @@ export function createOrchestrationRouter(orchestrator: Orchestrator): Router {
         councilId: typeof req.query.councilId === 'string' ? req.query.councilId : undefined,
         parentThreadId:
           typeof req.query.parentThreadId === 'string' ? req.query.parentThreadId : undefined,
-        limit: typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined,
+        limit:
+          typeof req.query.limit === 'string' && Number.isFinite(Number(req.query.limit))
+            ? Math.max(1, Math.min(500, Math.floor(Number(req.query.limit))))
+            : undefined,
       });
       res.json({ threads });
     } catch (err) {
@@ -61,7 +64,11 @@ export function createOrchestrationRouter(orchestrator: Orchestrator): Router {
         role: req.body?.role ?? null,
         brief: req.body?.brief ?? null,
         budgetCapUsd:
-          typeof req.body?.budgetCapUsd === 'number' ? req.body.budgetCapUsd : null,
+          typeof req.body?.budgetCapUsd === 'number' &&
+          Number.isFinite(req.body.budgetCapUsd) &&
+          req.body.budgetCapUsd > 0
+            ? req.body.budgetCapUsd
+            : null,
       });
       res.status(201).json(result);
     } catch (err) {
@@ -247,7 +254,12 @@ export function createOrchestrationRouter(orchestrator: Orchestrator): Router {
       });
       res.status(202).json(result);
     } catch (err) {
-      const status = err instanceof BudgetExceededError ? 402 : 400;
+      const status =
+        err instanceof BudgetExceededError
+          ? 402
+          : err instanceof DispatchModeLimitError
+            ? 403
+            : 400;
       res.status(status).json({ error: err instanceof Error ? err.message : 'Dispatch failed.' });
     }
   });
@@ -337,7 +349,11 @@ export function createOrchestrationRouter(orchestrator: Orchestrator): Router {
         parentThreadId: parent.id,
         councilId: String(req.body?.councilId ?? parent.councilId),
         budgetCapUsd:
-          typeof req.body?.budgetCapUsd === 'number' ? req.body.budgetCapUsd : parent.budgetCapUsd,
+          typeof req.body?.budgetCapUsd === 'number' &&
+          Number.isFinite(req.body.budgetCapUsd) &&
+          req.body.budgetCapUsd > 0
+            ? req.body.budgetCapUsd
+            : parent.budgetCapUsd,
         defaultModelSelection: req.body?.defaultModelSelection ?? parent.modelSelection,
         tasks: Array.isArray(req.body?.tasks) ? req.body.tasks : [],
         model: typeof req.body?.model === 'string' ? req.body.model : undefined,
@@ -345,7 +361,12 @@ export function createOrchestrationRouter(orchestrator: Orchestrator): Router {
       });
       res.status(201).json(result);
     } catch (err) {
-      const status = err instanceof BudgetExceededError ? 402 : 400;
+      const status =
+        err instanceof BudgetExceededError
+          ? 402
+          : err instanceof DispatchModeLimitError
+            ? 403
+            : 400;
       res.status(status).json({ error: err instanceof Error ? err.message : 'Delegation failed.' });
     }
   });

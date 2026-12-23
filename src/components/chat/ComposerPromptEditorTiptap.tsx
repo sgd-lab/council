@@ -207,6 +207,12 @@ export const ComposerPromptEditorTiptap = forwardRef<
   }, [trigger?.kind, trigger?.query]);
 
   const selectMenuItemRef = useRef<(item: ComposerMenuItem) => void>(() => {});
+  const onSubmitRef = useRef(onSubmit);
+  onSubmitRef.current = onSubmit;
+  const onArrowUpEmptyRef = useRef(onArrowUpEmpty);
+  onArrowUpEmptyRef.current = onArrowUpEmpty;
+  const onLargePasteRef = useRef(onLargePasteToAttachment);
+  onLargePasteRef.current = onLargePasteToAttachment;
 
   const editor = useEditor({
     extensions: [
@@ -222,7 +228,12 @@ export const ComposerPromptEditorTiptap = forwardRef<
       Placeholder.configure({ placeholder }),
       MentionChipExtension,
     ],
-    content: value ? `<p>${value.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>` : '',
+    content: value
+      ? value
+          .split('\n')
+          .map((line) => `<p>${line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>`)
+          .join('')
+      : '',
     editable: !disabled,
     editorProps: {
       attributes: {
@@ -238,15 +249,15 @@ export const ComposerPromptEditorTiptap = forwardRef<
       handlePaste: (_view, event) => {
         const plainText = event.clipboardData?.getData('text/plain') ?? '';
         if (plainText && shouldConvertPasteToAttachment(plainText, LARGE_PASTE_ATTACHMENT_BYTES)) {
-          if (onLargePasteToAttachment) {
+          if (onLargePasteRef.current) {
             event.preventDefault();
-            onLargePasteToAttachment(plainText);
+            onLargePasteRef.current(plainText);
             return true;
           }
         }
         return false;
       },
-      handleKeyDown: (_view, event) => {
+      handleKeyDown: (view, event) => {
         if (menuOpenRef.current) {
           const list = menuItemsRef.current;
           if (event.key === 'ArrowDown') {
@@ -272,18 +283,18 @@ export const ComposerPromptEditorTiptap = forwardRef<
           }
         }
 
-        if (event.key === 'ArrowUp' && !event.shiftKey && onArrowUpEmpty) {
-          const txt = editor?.getText({ blockSeparator: '\n' }) ?? '';
+        if (event.key === 'ArrowUp' && !event.shiftKey && onArrowUpEmptyRef.current) {
+          const txt = view.state.doc.textBetween(0, view.state.doc.content.size, '\n', ' ');
           if (txt.trim() === '') {
             event.preventDefault();
-            onArrowUpEmpty();
+            onArrowUpEmptyRef.current();
             return true;
           }
         }
 
         if (event.key === 'Enter' && !event.shiftKey) {
           event.preventDefault();
-          onSubmit();
+          onSubmitRef.current();
           return true;
         }
         return false;

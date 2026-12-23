@@ -193,7 +193,7 @@ export function markdownToLatexBody(markdown: string): string {
     if (imgMatch) {
       closeListIfOpen();
       const caption = escapeLatexText(imgMatch[1].trim() || 'Figure');
-      const imgPath = imgMatch[2].trim();
+      const imgPath = imgMatch[2].trim().replace(/[\\{}%#$\r\n]/g, '');
       output.push('\\begin{figure}[htbp]');
       output.push('  \\centering');
       output.push(`  \\includegraphics[width=0.85\\linewidth]{${imgPath}}`);
@@ -553,7 +553,7 @@ function renderLatexDocument(params: {
     managedBlock,
     '',
     '\\bibliographystyle{plain}',
-    `\\bibliography{${params.bibStem}}`,
+    `\\bibliography{${params.bibStem.replace(/[\\{}%#$\r\n]/g, '')}}`,
     '',
     '\\end{document}',
     '',

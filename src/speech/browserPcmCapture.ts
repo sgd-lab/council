@@ -89,6 +89,7 @@ export function createBrowserPcmCapture(
           callbacks.onError('microphone-disconnected', 'The microphone disconnected.');
         };
         const onTrackMuted = () => {
+          if (signal.aborted) return;
           muteTimeout ??= setTimeout(onTrackSilenced, MUTE_GRACE_MS);
         };
         for (const track of captured.getTracks()) {
@@ -152,6 +153,9 @@ export function createBrowserPcmCapture(
       }
       if (activeSignal?.aborted) {
         cleanup();
+        return;
+      }
+      if (stoppedWaiter) {
         return;
       }
       const waitStopped = new Promise<void>((resolve, reject) => {

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { memo, type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -169,22 +169,30 @@ export const PrivacyPanel = memo(function PrivacyPanel({
     }
   }, []);
 
+  const wipePreviewReqIdRef = useRef(0);
+
   const refreshWipePreview = useCallback(async (councilId: string) => {
+    const reqId = ++wipePreviewReqIdRef.current;
     if (!councilId) {
       setWipePreview(null);
       setWipePreviewError(null);
+      setWipePreviewLoading(false);
       return;
     }
     setWipePreviewLoading(true);
     setWipePreviewError(null);
     try {
       const preview = await councilClient.getProjectWipePreview(councilId);
+      if (wipePreviewReqIdRef.current !== reqId) return;
       setWipePreview(preview);
     } catch (err) {
+      if (wipePreviewReqIdRef.current !== reqId) return;
       setWipePreview(null);
       setWipePreviewError(err instanceof Error ? err.message : 'Unable to preview project data.');
     } finally {
-      setWipePreviewLoading(false);
+      if (wipePreviewReqIdRef.current === reqId) {
+        setWipePreviewLoading(false);
+      }
     }
   }, []);
 
@@ -433,14 +441,14 @@ export const PrivacyPanel = memo(function PrivacyPanel({
       setWipePreview(null);
       setWipeTargetId('');
       onProjectWiped?.(report);
-      await Promise.all([
-        refreshInventory(),
-        councilClient.getPiiAuditEvents({ limit: 50 }).then((r) => setAuditEvents(r.events)),
-      ]);
       setNotice({
         kind: 'success',
         text: `Wiped project "${report.wipedCouncilId}" (${report.verifiedClean ? 'verified clean' : 'check remaining rows'}).`,
       });
+      await Promise.allSettled([
+        refreshInventory(),
+        councilClient.getPiiAuditEvents({ limit: 50 }).then((r) => setAuditEvents(r.events)),
+      ]);
     } catch (err) {
       setNotice({
         kind: 'error',

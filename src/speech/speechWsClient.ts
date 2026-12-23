@@ -133,6 +133,7 @@ export interface SpeechStreamHandle {
 export interface OpenSpeechStreamParams extends SpeechStartOptions {
   readonly url?: string;
   readonly wsFactory?: SpeechWsFactory;
+  readonly signal?: AbortSignal;
   readonly onReady?: (info: { provider: string; model: string }) => void;
   readonly onPartial?: (text: string) => void;
   readonly onError?: (err: { code: string; message: string; retryable?: boolean }) => void;
@@ -152,13 +153,48 @@ export function openSpeechWsStream(params: OpenSpeechStreamParams): Promise<Spee
     let settledFinal = false;
     let finalResolve: ((val: { text: string; rawText: string; provider: string; model: string; durationMs: number }) => void) | null = null;
     let finalReject: ((err: Error) => void) | null = null;
+    let stopTimer: ReturnType<typeof setTimeout> | null = null;
     let ws: SpeechSocketLike;
+
+    const openTimer = setTimeout(() => {
+      if (settledOpen) return;
+      settledOpen = true;
+      try { ws?.close(); } catch { /* ignore */ }
+      rejectOpen(new Error('Speech service connection timed out.'));
+    }, 15_000);
+
+    const onAbortOpen = () => {
+      if (settledOpen) return;
+      try { ws?.close(); } catch { /* ignore */ }
+      rejectOpenOnce(new Error('Speech stream cancelled.'));
+    };
+
+    const resolveOpenOnce = (h: SpeechStreamHandle) => {
+      if (settledOpen) return;
+      settledOpen = true;
+      clearTimeout(openTimer);
+      params.signal?.removeEventListener('abort', onAbortOpen);
+      resolveOpen(h);
+    };
+    const rejectOpenOnce = (err: Error) => {
+      if (settledOpen) return;
+      settledOpen = true;
+      clearTimeout(openTimer);
+      params.signal?.removeEventListener('abort', onAbortOpen);
+      rejectOpen(err);
+    };
+
+    if (params.signal?.aborted) {
+      rejectOpenOnce(new Error('Speech stream cancelled.'));
+      return;
+    }
+    params.signal?.addEventListener('abort', onAbortOpen, { once: true });
 
     try {
       ws = factory(url);
       ws.binaryType = 'arraybuffer';
     } catch (err) {
-      rejectOpen(err instanceof Error ? err : new Error(String(err)));
+      rejectOpenOnce(err instanceof Error ? err : new Error(String(err)));
       return;
     }
 
@@ -181,11 +217,41 @@ export function openSpeechWsStream(params: OpenSpeechStreamParams): Promise<Spee
         if (settledFinal) {
           return Promise.reject(new Error('Speech stream already finished.'));
         }
+        if (finalResolve || finalReject) {
+          return Promise.reject(new Error('Speech stream stop already in progress.'));
+        }
         return new Promise((res, rej) => {
-          finalResolve = res;
-          finalReject = rej;
+          stopTimer = setTimeout(() => {
+            stopTimer = null;
+            if (settledFinal) return;
+            settledFinal = true;
+            finalResolve = null;
+            finalReject = null;
+            try { ws.close(); } catch { /* ignore */ }
+            rej(new Error('Speech transcription timed out.'));
+          }, 30_000);
+          finalResolve = (value) => {
+            if (stopTimer !== null) {
+              clearTimeout(stopTimer);
+              stopTimer = null;
+            }
+            res(value);
+          };
+          finalReject = (err) => {
+            if (stopTimer !== null) {
+              clearTimeout(stopTimer);
+              stopTimer = null;
+            }
+            rej(err);
+          };
           if (ws.readyState !== 1) {
             settledFinal = true;
+            if (stopTimer !== null) {
+              clearTimeout(stopTimer);
+              stopTimer = null;
+            }
+            finalResolve = null;
+            finalReject = null;
             rej(new Error('Speech socket closed before stop.'));
             return;
           }
@@ -193,14 +259,27 @@ export function openSpeechWsStream(params: OpenSpeechStreamParams): Promise<Spee
             ws.send(JSON.stringify({ type: 'stop' }));
           } catch (err) {
             settledFinal = true;
+            if (stopTimer !== null) {
+              clearTimeout(stopTimer);
+              stopTimer = null;
+            }
+            finalResolve = null;
+            finalReject = null;
             rej(err instanceof Error ? err : new Error(String(err)));
           }
         });
       },
       cancel: () => {
         settledFinal = true;
+        if (stopTimer !== null) {
+          clearTimeout(stopTimer);
+          stopTimer = null;
+        }
+        const pendingReject = finalReject;
         finalResolve = null;
         finalReject = null;
+        pendingReject?.(new Error('Speech stream cancelled.'));
+        rejectOpenOnce(new Error('Speech stream cancelled.'));
         try {
           if (ws.readyState === 1) {
             ws.send(JSON.stringify({ type: 'cancel' }));
@@ -229,10 +308,7 @@ export function openSpeechWsStream(params: OpenSpeechStreamParams): Promise<Spee
       try {
         ws.send(JSON.stringify(startFrame));
       } catch (err) {
-        if (!settledOpen) {
-          settledOpen = true;
-          rejectOpen(err instanceof Error ? err : new Error(String(err)));
-        }
+        rejectOpenOnce(err instanceof Error ? err : new Error(String(err)));
       }
     };
 
@@ -246,10 +322,7 @@ export function openSpeechWsStream(params: OpenSpeechStreamParams): Promise<Spee
 
       if (msg.type === 'ready') {
         params.onReady?.({ provider: msg.provider, model: msg.model });
-        if (!settledOpen) {
-          settledOpen = true;
-          resolveOpen(handle);
-        }
+        resolveOpenOnce(handle);
         return;
       }
 
@@ -279,20 +352,19 @@ export function openSpeechWsStream(params: OpenSpeechStreamParams): Promise<Spee
         params.onError?.({ code: msg.code, message: msg.message, retryable: msg.retryable });
         const err = new Error(msg.message || msg.code);
         if (!settledOpen) {
-          settledOpen = true;
-          rejectOpen(err);
+          rejectOpenOnce(err);
         } else if (!settledFinal) {
           settledFinal = true;
           finalReject?.(err);
         }
+        try { ws.close(); } catch { /* ignore */ }
       }
     };
 
     ws.onerror = () => {
       const err = new Error('Speech WebSocket connection failed.');
       if (!settledOpen) {
-        settledOpen = true;
-        rejectOpen(err);
+        rejectOpenOnce(err);
       } else if (!settledFinal) {
         settledFinal = true;
         finalReject?.(err);
@@ -301,8 +373,7 @@ export function openSpeechWsStream(params: OpenSpeechStreamParams): Promise<Spee
 
     ws.onclose = () => {
       if (!settledOpen) {
-        settledOpen = true;
-        rejectOpen(new Error('Speech WebSocket closed before ready.'));
+        rejectOpenOnce(new Error('Speech WebSocket closed before ready.'));
       } else if (!settledFinal && finalReject) {
         settledFinal = true;
         finalReject(new Error('Speech WebSocket closed before final transcript.'));

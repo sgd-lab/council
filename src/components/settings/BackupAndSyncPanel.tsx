@@ -330,6 +330,8 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
     } catch (err) {
       setNotice({ kind: 'error', text: err instanceof Error ? err.message : 'Obsidian sync failed.' });
       void loadData();
+    } finally {
+      setSyncingObsidian(false);
     }
   };
 

@@ -242,24 +242,31 @@ export function ClaimProvenanceDrawer({
     return () => window.removeEventListener('keydown', onKey);
   }, [claim?.claimId, onClose]);
 
+  const contradictionReqIdRef = useRef(0);
+
   const loadContradictions = async () => {
     if (!claim) return;
+    const reqId = ++contradictionReqIdRef.current;
     setContradictionLoading(true);
     setContradictionError(null);
     try {
       const res = await councilClient.getClaimContradictions(councilId, claim.claimId);
+      if (contradictionReqIdRef.current !== reqId) return;
       setContradictionData(res);
     } catch (err) {
+      if (contradictionReqIdRef.current !== reqId) return;
       setContradictionError(
         err instanceof Error ? err.message : 'Unable to load contradicting evidence.',
       );
     } finally {
-      setContradictionLoading(false);
+      if (contradictionReqIdRef.current === reqId) {
+        setContradictionLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    if (claim && showContradictions && !contradictionData && !contradictionLoading) {
+    if (claim && showContradictions && !contradictionData) {
       void loadContradictions();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
