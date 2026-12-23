@@ -475,7 +475,17 @@ export function stitchContinuationText(accumulated: string, continuation: string
       return accumulated + cleanCont.slice(len);
     }
   }
+  const tailWord = accumulated.match(/[A-Za-z0-9]+$/)?.[0];
+  const nextWord = cleanCont.match(/^([A-Za-z0-9]+)/)?.[1];
+  const midWordJoin =
+    Boolean(tailWord && nextWord) &&
+    /[a-z]/.test(tailWord?.at(-1) ?? '') &&
+    (
+      /^[A-Z]/.test(nextWord ?? '') ||
+      /^(?:um|tion|sion|ment|ness|ing|ed|er|ly|al|ity|ical|ian|ium|ate|ise|ize|ous|ful|less|able|ible|ive|ic|ide|ose)\b/i.test(nextWord ?? '')
+    );
   const needsSpace =
+    !midWordJoin &&
     !/[\s\n]$/.test(accumulated) &&
     !/^[\s\n.,;:!?)\]]/.test(cleanCont) &&
     !accumulated.endsWith('-') &&
