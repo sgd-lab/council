@@ -13,25 +13,19 @@ import {
 } from 'react';
 import {
   ArrowUp,
-  BookOpen,
   ChevronDown,
-  Compass,
   FileText,
-  Link2,
   Maximize2,
-  MessageSquare,
-  Mic,
   Minimize2,
   Paperclip,
-  PencilLine,
   Plus,
   Quote,
   SlidersHorizontal,
-  Sparkles,
   Square,
   Upload,
   X,
 } from 'lucide-react';
+import { BooksMethodIcon, BrainResearchIcon, BridgeIcon, MessageAiIcon, PenNibIcon, StudioMicIcon, TelescopeIcon } from '../icons';
 import type {
   ChatMessage,
   CostEstimateResult,
@@ -108,7 +102,7 @@ interface ChatModeOption {
   label: string;
   hint: string;
   placeholder: string;
-  Icon: typeof Sparkles;
+  Icon: typeof BrainResearchIcon;
 }
 
 const CHAT_MODE_OPTIONS: ReadonlyArray<ChatModeOption> = [
@@ -117,28 +111,28 @@ const CHAT_MODE_OPTIONS: ReadonlyArray<ChatModeOption> = [
     label: 'Auto',
     hint: 'Smart routing: chat, edit report, or research automatically',
     placeholder: 'Ask a question, update the report, add a diagram, or research a topic…',
-    Icon: Sparkles,
+    Icon: BrainResearchIcon,
   },
   {
     id: 'chat',
     label: 'Chat',
     hint: 'Fast conversational reply — never modifies the report',
     placeholder: 'Ask a question about the report or topic (chat reply only)…',
-    Icon: MessageSquare,
+    Icon: MessageAiIcon,
   },
   {
     id: 'edit_report',
     label: 'Edit',
     hint: 'Update report text, or add a diagram, chart, or image',
     placeholder: 'Update a section, tighten prose, or add a diagram, chart, or image…',
-    Icon: PencilLine,
+    Icon: PenNibIcon,
   },
   {
     id: 'research',
     label: 'Research',
     hint: 'Deep or targeted multi-agent research',
     placeholder: 'Research a new topic or run deep multi-agent verification…',
-    Icon: Compass,
+    Icon: TelescopeIcon,
   },
 ];
 
@@ -507,7 +501,7 @@ export const ChatComposer = memo(function ChatComposer({
               {importingIdentifier ? (
                 <Spinner size="xs" className="text-accent shrink-0" />
               ) : (
-                <Link2 className="size-3.5 text-accent shrink-0" aria-hidden="true" />
+                <BridgeIcon className="size-3.5 text-accent shrink-0" aria-hidden="true" />
               )}
               <span className="truncate">
                 Detected {detectedIdentifier.kind}{' '}
@@ -907,7 +901,7 @@ export const ChatComposer = memo(function ChatComposer({
                           }}
                           className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
                         >
-                          <BookOpen className="size-4 text-ink-muted shrink-0" aria-hidden="true" />
+                          <BooksMethodIcon className="size-4 text-ink-muted shrink-0" aria-hidden="true" />
                           <div className="min-w-0">
                             <div className="font-medium leading-tight">Scope library docs</div>
                             <div className="text-[11px] text-ink-muted">
@@ -932,7 +926,7 @@ export const ChatComposer = memo(function ChatComposer({
                         }}
                         className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
                       >
-                        <Sparkles className="size-4 text-accent shrink-0" aria-hidden="true" />
+                        <BrainResearchIcon className="size-4 text-accent shrink-0" aria-hidden="true" />
                         <div className="min-w-0">
                           <div className="font-medium leading-tight">Research Skill (/)</div>
                           <div className="text-[11px] text-ink-muted">Audit, Matrix, Peer Review…</div>
@@ -1156,7 +1150,7 @@ export const ChatComposer = memo(function ChatComposer({
                 voice.state.phase === 'post-processing' ? (
                   <Spinner size="xs" />
                 ) : (
-                  <Mic className="size-3.5" aria-hidden="true" />
+                  <StudioMicIcon className="size-3.5" aria-hidden="true" />
                 )}
               </Button>
 
