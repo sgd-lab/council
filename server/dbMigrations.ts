@@ -230,3 +230,101 @@ export function rollbackMigrations(
     rolledBack,
   };
 }
+
+export const PROJECTS_DB_MIGRATIONS: readonly SchemaMigration[] = [
+  {
+    version: 1,
+    name: 'projects_chapters_and_scholarly_feature_cache_v1',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS projects (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK(kind IN ('thesis','book','paper','investigation','systematic_review')),
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          metadata_json TEXT NOT NULL DEFAULT '{}'
+        );
+
+        CREATE TABLE IF NOT EXISTS project_chapters (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          session_id TEXT NOT NULL,
+          order_index INTEGER NOT NULL,
+          title TEXT NOT NULL,
+          word_count INTEGER NOT NULL DEFAULT 0,
+          content_hash TEXT NOT NULL DEFAULT '',
+          updated_at INTEGER NOT NULL,
+          FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS scholarly_feature_cache (
+          cache_key TEXT PRIMARY KEY,
+          feature TEXT NOT NULL,
+          content_hash TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          byte_size INTEGER NOT NULL,
+          created_at INTEGER NOT NULL,
+          last_accessed_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_projects_updated_at
+          ON projects (updated_at DESC);
+
+        CREATE INDEX IF NOT EXISTS idx_project_chapters_project_order
+          ON project_chapters (project_id, order_index);
+
+        CREATE INDEX IF NOT EXISTS idx_project_chapters_session_id
+          ON project_chapters (session_id);
+
+        CREATE INDEX IF NOT EXISTS idx_scholarly_feature_cache_feature_accessed
+          ON scholarly_feature_cache (feature, last_accessed_at);
+
+        CREATE INDEX IF NOT EXISTS idx_scholarly_feature_cache_last_accessed
+          ON scholarly_feature_cache (last_accessed_at ASC);
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_scholarly_feature_cache_last_accessed;
+        DROP INDEX IF EXISTS idx_scholarly_feature_cache_feature_accessed;
+        DROP INDEX IF EXISTS idx_project_chapters_session_id;
+        DROP INDEX IF EXISTS idx_project_chapters_project_order;
+        DROP INDEX IF EXISTS idx_projects_updated_at;
+        DROP TABLE IF EXISTS scholarly_feature_cache;
+        DROP TABLE IF EXISTS project_chapters;
+        DROP TABLE IF EXISTS projects;
+      `);
+    },
+  },
+  {
+    version: 2,
+    name: 'novelty_analyses_v2',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS novelty_analyses (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          idea_hash TEXT NOT NULL,
+          report_json TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_novelty_analyses_session_created
+          ON novelty_analyses (session_id, created_at DESC);
+
+        CREATE INDEX IF NOT EXISTS idx_novelty_analyses_idea_hash
+          ON novelty_analyses (idea_hash, created_at DESC);
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_novelty_analyses_idea_hash;
+        DROP INDEX IF EXISTS idx_novelty_analyses_session_created;
+        DROP TABLE IF EXISTS novelty_analyses;
+      `);
+    },
+  },
+];
+
+

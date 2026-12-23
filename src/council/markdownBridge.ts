@@ -278,6 +278,52 @@ function renderInlineMarkdownToHtml(text: string): string {
       }
     }
 
+    if (
+      (text[i] === 'h' || text[i] === 'H') &&
+      (i === 0 || !/[A-Za-z0-9/_-]/.test(text[i - 1]))
+    ) {
+      const urlMatch = text.slice(i).match(/^https?:\/\/[^\s<>"'`]+/i);
+      if (urlMatch) {
+        let rawUrl = urlMatch[0];
+        let trailing = '';
+        while (rawUrl.length > 0 && /[.,;:!?)]$/.test(rawUrl)) {
+          if (rawUrl.endsWith(')')) {
+            const opens = (rawUrl.match(/\(/g) ?? []).length;
+            const closes = (rawUrl.match(/\)/g) ?? []).length;
+            if (closes <= opens) break;
+          }
+          trailing = rawUrl[rawUrl.length - 1] + trailing;
+          rawUrl = rawUrl.slice(0, -1);
+        }
+        if (isSafeExternalUrl(rawUrl)) {
+          out += `<a href="${escapeHtml(rawUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(rawUrl)}</a>${escapeHtml(trailing)}`;
+          i += urlMatch[0].length;
+          continue;
+        }
+      }
+    }
+
+    if (
+      (text[i] === 'd' || text[i] === 'D') &&
+      (i === 0 || !/[A-Za-z0-9/_-]/.test(text[i - 1]))
+    ) {
+      const doiMatch = text.slice(i).match(/^doi:\s*(10\.\d{4,9}\/[^\s<>"'`]+)/i);
+      if (doiMatch) {
+        let doi = doiMatch[1];
+        let trailing = '';
+        while (doi.length > 0 && /[.,;:!?)\]]$/.test(doi)) {
+          trailing = doi[doi.length - 1] + trailing;
+          doi = doi.slice(0, -1);
+        }
+        const doiUrl = `https://doi.org/${doi}`;
+        if (isSafeExternalUrl(doiUrl)) {
+          out += `<a href="${escapeHtml(doiUrl)}" target="_blank" rel="noopener noreferrer">doi:${escapeHtml(doi)}</a>${escapeHtml(trailing)}`;
+          i += doiMatch[0].length;
+          continue;
+        }
+      }
+    }
+
     out += escapeHtml(text[i]);
     i += 1;
   }

@@ -9,6 +9,7 @@ export interface EvidenceRegistryContextValue {
   verdictMap: Map<string, CitationVerdict>;
   citationMap: Map<string, CitationCheck>;
   activeEvidenceId: string | null;
+  hideCitations?: boolean;
   onInspectEvidence: (evId: string) => void;
 }
 
@@ -17,13 +18,26 @@ export const EvidenceRegistryContext = createContext<EvidenceRegistryContextValu
   verdictMap: new Map(),
   citationMap: new Map(),
   activeEvidenceId: null,
+  hideCitations: false,
   onInspectEvidence: () => {},
 });
 
 function EvidenceCitationNodeView({ node }: NodeViewProps) {
   const evId = String(node.attrs.evId ?? '');
-  const { evidenceMap, verdictMap, citationMap, activeEvidenceId, onInspectEvidence } =
+  const { evidenceMap, verdictMap, citationMap, activeEvidenceId, hideCitations, onInspectEvidence } =
     useContext(EvidenceRegistryContext);
+
+  if (hideCitations) {
+    return (
+      <NodeViewWrapper
+        as="span"
+        className="hidden"
+        aria-hidden="true"
+        data-hidden-citation="true"
+        contentEditable={false}
+      />
+    );
+  }
 
   return (
     <NodeViewWrapper as="span" className="inline align-baseline" contentEditable={false}>

@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  BookOpen,
   Check,
   Code2,
   EyeOff,
@@ -15,6 +16,8 @@ import type { CouncilTheme } from '../../design/theme';
 import { Button, Spinner } from '../ui';
 import { StudioExportMenu } from './StudioExportMenu';
 import { StudioMoreMenu } from './StudioMoreMenu';
+import { ProjectChapterSwitcher } from './ProjectChapterSwitcher';
+import { useStudioFeatures } from './featurePanelRegistry';
 import type {
   AutosaveStatus,
   ExportFormatKind,
@@ -91,6 +94,10 @@ interface StudioToolbarProps {
   onChangeWidthMeasure: (width: ReportWidthMeasure) => void;
   layoutSize: RightPaneLayoutSize;
   onChangeLayoutSize: (size: RightPaneLayoutSize) => void;
+  sessionTitle?: string;
+  onSelectSession?: (councilId: string) => void;
+  activeFeatureDrawerId?: string | null;
+  onToggleFeatureDrawer?: (featureId: string) => void;
 }
 
 /**
@@ -166,14 +173,19 @@ export function StudioToolbar({
   onChangeTextScale,
   widthMeasure,
   onChangeWidthMeasure,
+  sessionTitle,
+  onSelectSession,
+  activeFeatureDrawerId = null,
+  onToggleFeatureDrawer,
 }: StudioToolbarProps) {
   const showDocControls = surfaceMode === 'document';
   const showSurfaceToggle = surfaceMode === 'document' || surfaceMode === 'source';
+  const drawerFeatures = useStudioFeatures('drawer');
 
   return (
     <div
       data-testid="report-studio-toolbar"
-      className="print-hide h-10 shrink-0 border-b border-border px-3 flex items-center justify-between gap-2 bg-surface relative z-40"
+      className="@container print-hide h-10 shrink-0 border-b border-border px-2.5 flex items-center justify-between gap-2 bg-surface relative z-40"
     >
       {showDocControls && readProgress > 0.5 && (
         <div
@@ -188,45 +200,57 @@ export function StudioToolbar({
         </div>
       )}
 
-      {showSurfaceToggle ? (
-        <div
-          role="tablist"
-          aria-label="Manuscript view mode"
-          className="inline-flex items-center p-0.5 rounded-lg bg-recessed border border-border shrink-0"
-        >
-          {SURFACE_TABS.map(({ id, label, icon: Icon }) => {
-            const active = surfaceMode === id;
-            return (
-              <button
-                key={id}
-                role="tab"
-                aria-selected={active}
-                type="button"
-                data-testid={`report-surface-${id}`}
-                onClick={() => onChangeSurfaceMode(id)}
-                className={`relative inline-flex items-center gap-1.5 h-6 px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
-                  active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                {active && (
-                  <motion.span
-                    layoutId="report-mode-pill"
-                    transition={COUNCIL_MOTION.springSnappy}
-                    className="absolute inset-0 bg-surface-raised border border-border-strong rounded-md shadow-xs"
-                    aria-hidden="true"
-                  />
-                )}
-                <Icon className="size-3.5 relative z-10" aria-hidden="true" />
-                <span className="relative z-10 hidden sm:inline">{label}</span>
-              </button>
-            );
-          })}
-        </div>
-      ) : (
-        <div className="min-w-0 text-xs font-medium text-muted-foreground truncate">
-          {surfaceMode === 'matrix' ? 'Evidence Matrix' : 'Peer Review'}
-        </div>
-      )}
+      <div className="flex items-center gap-1.5 min-w-0">
+        {showSurfaceToggle ? (
+          <div
+            role="tablist"
+            aria-label="Manuscript view mode"
+            className="inline-flex items-center p-0.5 rounded-lg bg-recessed border border-border shrink-0"
+          >
+            {SURFACE_TABS.map(({ id, label, icon: Icon }) => {
+              const active = surfaceMode === id;
+              return (
+                <button
+                  key={id}
+                  role="tab"
+                  aria-selected={active}
+                  type="button"
+                  data-testid={`report-surface-${id}`}
+                  onClick={() => onChangeSurfaceMode(id)}
+                  className={`relative inline-flex items-center gap-1.5 h-6 px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+                    active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="report-mode-pill"
+                      transition={COUNCIL_MOTION.springSnappy}
+                      className="absolute inset-0 bg-surface-raised border border-border-strong rounded-md shadow-xs"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <Icon className="size-3.5 relative z-10" aria-hidden="true" />
+                  <span className="relative z-10 hidden @[560px]:inline">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="min-w-0 text-xs font-medium text-muted-foreground truncate">
+            {surfaceMode === 'matrix' ? 'Evidence Matrix' : 'Peer Review'}
+          </div>
+        )}
+
+        <ProjectChapterSwitcher
+          variant="toolbar"
+          activeSessionId={sessionId}
+          activeSessionTitle={sessionTitle}
+          onSelectSession={onSelectSession}
+          onOpenChaptersDrawer={
+            onToggleFeatureDrawer ? () => onToggleFeatureDrawer('project-chapters') : undefined
+          }
+        />
+      </div>
 
       <div className="flex items-center gap-1 shrink-0">
         <AnimatePresence>
@@ -305,7 +329,7 @@ export function StudioToolbar({
                 className="gap-1 whitespace-nowrap"
               >
                 <SealCheckIcon className="size-3.5" aria-hidden="true" />
-                <span className="hidden md:inline">Reviewer</span>
+                <span className="hidden @[720px]:inline">Reviewer</span>
                 {disagreementCount > 0 && (
                   <span
                     className={`font-mono text-3xs tabular-nums px-1 rounded ${
@@ -326,24 +350,42 @@ export function StudioToolbar({
               aria-pressed={!showReferences}
               aria-label={
                 showReferences
-                  ? `Hide references (${referencesCount})`
-                  : `Show references (${referencesCount})`
+                  ? `Hide sources (${referencesCount})`
+                  : `Show sources (${referencesCount})`
               }
               data-testid="studio-toggle-references-btn"
-              title={showReferences ? 'Hide references while reading' : 'Show references'}
-              className="gap-1 whitespace-nowrap"
+              title={
+                showReferences
+                  ? 'Hide inline citations and end-of-report sources'
+                  : 'Show inline citations and end-of-report sources'
+              }
+              className="gap-1 whitespace-nowrap shrink-0"
             >
               {showReferences ? (
                 <EyeOff className="size-3.5" aria-hidden="true" />
               ) : (
                 <SentinelEyeIcon className="size-3.5" aria-hidden="true" />
               )}
-              <span className="hidden md:inline">
-                {showReferences
-                  ? `Hide Refs (${referencesCount})`
-                  : `Show Refs (${referencesCount})`}
+              <span className="hidden @[760px]:inline">
+                {showReferences ? 'Hide sources' : 'Show sources'}
               </span>
-              <span className="md:hidden font-mono text-3xs tabular-nums">{referencesCount}</span>
+              <span className="hidden @[860px]:inline font-mono text-3xs tabular-nums">
+                ({referencesCount})
+              </span>
+              <span className="@[760px]:hidden font-mono text-3xs tabular-nums">{referencesCount}</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={onEnterReadingMode}
+              aria-label="Enter distraction-free full-screen reading mode"
+              data-testid="studio-reading-mode-toggle"
+              title="Distraction-free full-screen reading mode (Alt+R)"
+              className="gap-1 whitespace-nowrap shrink-0"
+            >
+              <BookOpen className="size-3.5" aria-hidden="true" />
+              <span className="hidden @[680px]:inline @[860px]:hidden">Read</span>
+              <span className="hidden @[860px]:inline">Reading mode</span>
             </Button>
             {onToggleCommentsDrawer && (
               <Button
@@ -354,10 +396,10 @@ export function StudioToolbar({
                 aria-label="Review comments and suggestions"
                 data-testid="report-comments-btn"
                 title="Open review comments & suggestions"
-                className="gap-1 whitespace-nowrap"
+                className="gap-1 whitespace-nowrap shrink-0"
               >
                 <MessageAiIcon className="size-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline">Comments</span>
+                <span className="hidden 2xl:inline">Comments</span>
                 {openCommentsCount > 0 && (
                   <span className="font-mono text-3xs tabular-nums px-1 rounded bg-warn-tint text-signal-warn">
                     {openCommentsCount}
@@ -373,9 +415,32 @@ export function StudioToolbar({
               aria-label="Version history"
               data-testid="report-history-btn"
               title="Version history, snapshots & diffs"
+              className="shrink-0"
             >
               <History className="size-3.5" aria-hidden="true" />
             </Button>
+            {onToggleFeatureDrawer &&
+              drawerFeatures
+                .filter((feat) => feat.id !== 'project-chapters')
+                .map((feat) => {
+                  const Icon = feat.icon;
+                  const active = activeFeatureDrawerId === feat.id;
+                  return (
+                    <Button
+                      key={feat.id}
+                      variant={active ? 'secondary' : 'ghost'}
+                      size="icon-xs"
+                      onClick={() => onToggleFeatureDrawer(feat.id)}
+                      aria-pressed={active}
+                      aria-label={feat.label}
+                      data-testid={`studio-feature-btn-${feat.id}`}
+                      title={feat.description}
+                      className="shrink-0"
+                    >
+                      <Icon className="size-3.5" aria-hidden="true" />
+                    </Button>
+                  );
+                })}
           </>
         )}
 

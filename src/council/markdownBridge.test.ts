@@ -401,5 +401,26 @@ describe('markdownBridge leaked visual blocks and protocol leak regressions', ()
     assert.ok(html.includes('<code class="language-python"'));
     assert.ok(html.includes('data-ev-id="ev-1"'));
   });
+
+  it('auto-links bare URLs and doi identifiers in references with target=_blank', () => {
+    const md = [
+      '## References',
+      '',
+      '1. Author A (2026). Grid study. https://example.org/reports/grid-2026.',
+      '2. Author B (2025). Battery paper. doi:10.1038/s41560-025-001.',
+    ].join('\n');
+
+    const html = markdownToTiptapHtml(md);
+    assert.ok(
+      html.includes(
+        '<a href="https://example.org/reports/grid-2026" target="_blank" rel="noopener noreferrer">https://example.org/reports/grid-2026</a>.',
+      ),
+    );
+    assert.ok(
+      html.includes(
+        '<a href="https://doi.org/10.1038/s41560-025-001" target="_blank" rel="noopener noreferrer">doi:10.1038/s41560-025-001</a>.',
+      ),
+    );
+  });
 });
 

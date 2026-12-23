@@ -39,6 +39,7 @@ import { COUNCIL_MOTION } from '../design/motion';
 import { LATEST_RELEASE_VERSION } from '../council/whatsNew';
 import { cn, formatUsd } from '../lib/utils';
 import { CouncilLogo } from './CouncilLogo';
+import { ProjectChapterSwitcher } from './studio/ProjectChapterSwitcher';
 import { useVirtualRows } from './matrix/useVirtualRows';
 import type { SettingsSectionId, WorkspaceTabKind } from './WorkspaceTabBar';
 import {
@@ -816,6 +817,17 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
           )}
         </button>
       </nav>
+
+      {/* Multi-chapter Project / Chapters Switcher */}
+      <ProjectChapterSwitcher
+        variant="rail"
+        activeSessionId={activeCouncilId}
+        activeSessionTitle={summaries.find((s) => s.id === activeCouncilId)?.title}
+        onSelectSession={(councilId) => {
+          onSelectSession(councilId);
+          onCloseMobile();
+        }}
+      />
 
       {/* Sessions / Files Segmented Switcher & Scrollable Explorer */}
       <div className="flex-1 min-h-0 flex flex-col px-2.5 pt-2 border-t border-sidebar-border overflow-hidden">

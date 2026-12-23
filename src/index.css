@@ -521,6 +521,14 @@ html.no-transitions *::after {
   color: var(--c-accent);
   text-decoration: underline;
   text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.council-prose.council-hide-citations [data-type="evidence-citation"],
+.council-prose.council-hide-citations [data-citation-id],
+.council-prose.council-hide-citations [data-hidden-citation="true"],
+.council-prose.council-hide-citations [data-node-view-wrapper]:has([data-hidden-citation="true"]) {
+  display: none !important;
 }
 
 .council-prose .ProseMirror blockquote {

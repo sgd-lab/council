@@ -30,7 +30,9 @@ import {
 } from 'lucide-react';
 import { BrainResearchIcon, ProviderBrandIcon, SwissMetroSplitIcon } from '../icons';
 import type { CompactionSummaryItem } from '../../council/longChatTypes';
-import type { ChatMessage, CouncilSession } from '../../council/types';
+import type { ChatMessage, CouncilSession, CouncilSummary } from '../../council/types';
+import type { LibraryDocument } from '../../council/client';
+import { generatePersonalizedBriefs } from '../../council/personalizedSuggestions';
 import { sanitizeChatOutput } from '../../council/outputSanitizer';
 import type { ManuscriptActionMode } from '../../council/manuscriptPatch';
 import { useLegendListRef } from '../../hooks/useLegendListRef';
@@ -48,8 +50,12 @@ import {
   Spinner,
 } from '../ui';
 import { ChatMarkdown } from './ChatMarkdown';
-import { STARTER_PROMPTS } from './chatHelpers';
 import { CompactedMarker } from './CompactedMarker';
+import {
+  getNextSessionSuggestionSeed,
+  ResearchTopicPrefsPopover,
+  useUserResearchPreferences,
+} from './ResearchTopicPrefsPopover';
 import { ElapsedTicker } from './ElapsedTicker';
 import {
   buildChatStreamItems,
@@ -107,6 +113,8 @@ export function resolveFollowEndAfterScrollEvent(params: {
 
 export interface MessagesTimelineProps {
   session: CouncilSession | null;
+  summaries?: ReadonlyArray<CouncilSummary>;
+  documents?: ReadonlyArray<LibraryDocument>;
   timelineKey?: string;
   messages: ChatMessage[];
   compactions?: CompactionSummaryItem[];
@@ -390,6 +398,8 @@ function isLongUserPrompt(text: string): boolean {
 
 export const MessagesTimeline = memo(function MessagesTimeline({
   session,
+  summaries = [],
+  documents = [],
   timelineKey,
   messages,
   compactions = [],
@@ -439,6 +449,23 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   const listRef = useRef<LegendListRef | null>(null);
   const isFollowingEndRef = useRef(true);
   const [isFollowingEnd, setIsFollowingEnd] = useState(true);
+  const { preferences: topicPrefs, updatePreferences: updateTopicPrefs } =
+    useUserResearchPreferences();
+  const [suggestionSeed, setSuggestionSeed] = useState<number>(() =>
+    getNextSessionSuggestionSeed(),
+  );
+  const personalizedBriefs = useMemo(
+    () =>
+      generatePersonalizedBriefs({
+        preferences: topicPrefs,
+        summaries,
+        documents,
+        seed: suggestionSeed,
+        count: 3,
+      }),
+    [topicPrefs, summaries, documents, suggestionSeed],
+  );
+
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [expandedUserMsgIds, setExpandedUserMsgIds] = useState<Record<string, boolean>>({});
 
@@ -994,15 +1021,42 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                 </p>
               </div>
 
-              <div className="space-y-1">
-                <div className="text-[11px] font-medium uppercase tracking-[0.05em] text-ink-muted pb-1">
-                  Suggested research briefs
+              <div className="space-y-1.5" data-testid="personalized-briefs-section">
+                <div className="flex items-center justify-between gap-2 pb-1">
+                  <div className="text-xs font-medium text-muted-foreground">
+                    {topicPrefs.topics.length > 0
+                      ? 'Tailored for your topics'
+                      : summaries.length > 0 || documents.length > 0
+                        ? 'Suggested from your workspace'
+                        : 'Suggested research briefs'}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <ResearchTopicPrefsPopover
+                      preferences={topicPrefs}
+                      onUpdatePreferences={updateTopicPrefs}
+                      testIdPrefix="chat-topic-prefs"
+                      align="right"
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="micro"
+                      onClick={() => setSuggestionSeed((s) => s + 1)}
+                      aria-label="Refresh suggested research briefs"
+                      data-testid="refresh-briefs-btn"
+                      className="text-muted-foreground hover:text-foreground gap-1"
+                    >
+                      <RotateCw className="size-3" aria-hidden="true" />
+                      <span>Refresh</span>
+                    </Button>
+                  </div>
                 </div>
                 <div className="divide-y divide-hairline border-y border-hairline">
-                  {STARTER_PROMPTS.map((item) => (
+                  {personalizedBriefs.map((item) => (
                     <button
-                      key={item.label}
+                      key={item.id}
                       type="button"
+                      data-testid="personalized-brief-item"
                       onClick={() => onSelectStarterPrompt(item.prompt)}
                       className="w-full text-left py-3 px-2 -mx-2 rounded-lg hover:bg-desk transition-colors group flex items-start gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
                     >
@@ -1011,7 +1065,14 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                       </span>
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[13px] font-medium text-ink">{item.label}</span>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-[13px] font-medium text-ink truncate">
+                              {item.label}
+                            </span>
+                            <span className="text-[11px] text-ink-faint shrink-0 hidden sm:inline">
+                              · {item.reason}
+                            </span>
+                          </div>
                           <ArrowUpRight
                             className="size-3.5 text-ink-faint group-hover:text-ink transition-colors shrink-0"
                             aria-hidden="true"

@@ -862,6 +862,7 @@ export function SessionSplitWorkspace({
               onChangeLayoutSize(layoutSize === 'full' ? 'split' : 'full')
             }
             onClosePanel={() => setStudioOpen(false)}
+            hideHeader={readingMode}
           >
             <AnimatePresence mode="wait">
               <motion.div
@@ -956,6 +957,8 @@ export function SessionSplitWorkspace({
                       onAskChatWithExcerpt={onAskChatWithExcerpt}
                       pendingChatAction={pendingManuscriptAction}
                       onConsumePendingChatAction={onConsumePendingChatAction}
+                      summaries={summaries}
+                      onSelectSession={onSelectSession}
                     />
                   </Suspense>
                 )}

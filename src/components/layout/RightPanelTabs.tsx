@@ -13,6 +13,10 @@ import {
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import type { RightPanelTabId } from '../../stores/uiLayoutStore';
+import {
+  requestOpenStudioFeature,
+  useStudioFeatures,
+} from '../studio/featurePanelRegistry';
 import { Button, Kbd, Tabs, TabsList, TabsTab } from '../ui';
 
 export interface RightPanelTabMeta {
@@ -77,6 +81,8 @@ export interface RightPanelTabsProps {
   isMaximized?: boolean;
   onToggleMaximize?: () => void;
   onClosePanel?: () => void;
+  activeFeatureTabId?: string | null;
+  onSelectFeatureTab?: (featureId: string) => void;
   className?: string;
 }
 
@@ -90,8 +96,11 @@ export const RightPanelTabs = memo(function RightPanelTabs({
   isMaximized = false,
   onToggleMaximize,
   onClosePanel,
+  activeFeatureTabId = null,
+  onSelectFeatureTab,
   className,
 }: RightPanelTabsProps) {
+  const registeredTabFeatures = useStudioFeatures('tab');
   return (
     <div
       data-slot="right-panel-tabs"
@@ -155,6 +164,32 @@ export const RightPanelTabs = memo(function RightPanelTabs({
               )}
             </div>
           )}
+          {registeredTabFeatures.map((feat) => {
+            const Icon = feat.icon;
+            const isActive = activeFeatureTabId === feat.id;
+            return (
+              <button
+                key={feat.id}
+                type="button"
+                onClick={() => {
+                  if (onSelectFeatureTab) onSelectFeatureTab(feat.id);
+                  else requestOpenStudioFeature(feat.id);
+                }}
+                title={feat.description}
+                data-testid={`right-panel-feature-tab-${feat.id}`}
+                aria-pressed={isActive}
+                className={cn(
+                  'inline-flex items-center gap-1.5 px-2 py-1 text-[11.5px] rounded-md transition-colors whitespace-nowrap shrink-0',
+                  isActive
+                    ? 'bg-desk border border-hairline text-ink font-medium'
+                    : 'text-ink-muted hover:text-ink hover:bg-recessed/70',
+                )}
+              >
+                <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>{feat.label}</span>
+              </button>
+            );
+          })}
         </TabsList>
       </Tabs>
 

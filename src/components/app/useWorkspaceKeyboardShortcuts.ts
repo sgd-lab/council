@@ -147,6 +147,12 @@ export function useWorkspaceKeyboardShortcuts({
         return;
       }
 
+      if (e.altKey && !e.metaKey && !e.ctrlKey && e.key.toLowerCase() === 'r' && !isEditableTarget(e.target)) {
+        e.preventDefault();
+        setReadingMode(!readingMode);
+        return;
+      }
+
       if (commandOpen || importModalOpen || showSpawnModal || e.metaKey || e.ctrlKey || e.altKey) {
         return;
       }

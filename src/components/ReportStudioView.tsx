@@ -41,6 +41,11 @@ import { StudioDocumentHost } from './studio/StudioDocumentHost';
 import { StudioMarkdownSourceEditor } from './studio/StudioMarkdownSourceEditor';
 import { StudioEvidenceDossierDrawer } from './studio/StudioEvidenceDossierDrawer';
 import { ClaimProvenanceDrawer } from './studio/ClaimProvenanceDrawer';
+import { StudioFeatureHost } from './studio/StudioFeatureHost';
+import {
+  useStudioFeatureOpenRequests,
+  type OpenStudioFeatureDetail,
+} from './studio/featurePanelRegistry';
 import {
   filterProvenanceClaims,
   type ReviewerFilterKind,
@@ -79,6 +84,8 @@ export const ReportStudioView = memo(function ReportStudioView({
   pendingChatAction,
   onConsumePendingChatAction,
   openExportMenuSignal,
+  summaries,
+  onSelectSession,
 }: ReportStudioViewProps) {
   const [localSurfaceMode, setLocalSurfaceMode] = useState<ReportSurfaceMode>('document');
   const [localReadingMode, setLocalReadingMode] = useState(false);
@@ -115,6 +122,7 @@ export const ReportStudioView = memo(function ReportStudioView({
     }
     return window.innerWidth >= 1024;
   });
+  const [readingOutlineOpen, setReadingOutlineOpen] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [showStyleSection, setShowStyleSection] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
@@ -122,6 +130,7 @@ export const ReportStudioView = memo(function ReportStudioView({
   const [exportIncludeComments, setExportIncludeComments] = useState(false);
   const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
   const [showCommentsDrawer, setShowCommentsDrawer] = useState(false);
+  const [activeFeatureDrawerId, setActiveFeatureDrawerId] = useState<string | null>(null);
   const [openCommentsCount, setOpenCommentsCount] = useState(0);
   const [cslStyle, setCslStyle] = useState<CslStyleId>('apa');
   const [nliAuditBusy, setNliAuditBusy] = useState(false);
@@ -179,6 +188,41 @@ export const ReportStudioView = memo(function ReportStudioView({
     }, durationMs);
   }, []);
 
+  const handleToggleFeatureDrawer = useCallback((featureId: string) => {
+    setShowHistoryDrawer(false);
+    setShowCommentsDrawer(false);
+    setInspectedEvidenceId(null);
+    setSelectedClaimId(null);
+    setActiveFeatureDrawerId((prev) => (prev === featureId ? null : featureId));
+  }, []);
+
+  const handleOpenFeatureRequest = useCallback((detail: OpenStudioFeatureDetail) => {
+    setShowHistoryDrawer(false);
+    setShowCommentsDrawer(false);
+    setInspectedEvidenceId(null);
+    setSelectedClaimId(null);
+    setActiveFeatureDrawerId(detail.featureId);
+  }, []);
+
+  useStudioFeatureOpenRequests(handleOpenFeatureRequest);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'n') {
+        const target = event.target as HTMLElement | null;
+        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+          return;
+        }
+        event.preventDefault();
+        handleToggleFeatureDrawer('novelty-grid');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [handleToggleFeatureDrawer]);
+
   useEffect(() => {
     return () => {
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
@@ -187,6 +231,13 @@ export const ReportStudioView = memo(function ReportStudioView({
       if (scrollRafRef.current !== null) window.cancelAnimationFrame(scrollRafRef.current);
     };
   }, []);
+
+  // Always enter distraction-free reading mode with the outline drawer collapsed
+  useEffect(() => {
+    if (readingMode) {
+      setReadingOutlineOpen(false);
+    }
+  }, [readingMode]);
 
   // Open export menu when triggered from Chat Header "Export Report"
   useEffect(() => {
@@ -801,7 +852,15 @@ export const ReportStudioView = memo(function ReportStudioView({
   }, []);
 
   return (
-    <div data-testid="report-studio-root" className="h-full flex flex-col bg-surface min-w-0 relative">
+    <div
+      data-testid="report-studio-root"
+      data-reading-mode={readingMode ? 'true' : 'false'}
+      className={
+        readingMode
+          ? 'fixed inset-0 z-50 h-screen w-screen flex flex-col bg-surface min-w-0'
+          : 'h-full flex flex-col bg-surface min-w-0 relative'
+      }
+    >
       <StudioReadingModeBar
         visible={readingMode && surfaceMode === 'document'}
         readProgress={readProgress}
@@ -811,9 +870,11 @@ export const ReportStudioView = memo(function ReportStudioView({
         onChangeWidthMeasure={setWidthMeasure}
         theme={theme}
         onChangeTheme={onChangeTheme}
-        showOutline={showOutline}
+        showOutline={readingOutlineOpen}
         headingsCount={headings.length}
-        onToggleOutline={handleToggleOutline}
+        onToggleOutline={() => setReadingOutlineOpen((v) => !v)}
+        showReferences={showReferences}
+        onToggleReferences={toggleReferences}
         onExitReadingMode={() => setReadingMode(false)}
       />
 
@@ -834,6 +895,7 @@ export const ReportStudioView = memo(function ReportStudioView({
             setInspectedEvidenceId(null);
             setSelectedClaimId(null);
             setShowCommentsDrawer(false);
+            setActiveFeatureDrawerId(null);
             setShowHistoryDrawer((v) => !v);
           }}
           showCommentsDrawer={showCommentsDrawer}
@@ -841,6 +903,7 @@ export const ReportStudioView = memo(function ReportStudioView({
             setInspectedEvidenceId(null);
             setSelectedClaimId(null);
             setShowHistoryDrawer(false);
+            setActiveFeatureDrawerId(null);
             setShowCommentsDrawer((v) => !v);
           }}
           openCommentsCount={openCommentsCount}
@@ -909,6 +972,10 @@ export const ReportStudioView = memo(function ReportStudioView({
           onChangeWidthMeasure={setWidthMeasure}
           layoutSize={layoutSize}
           onChangeLayoutSize={onChangeLayoutSize}
+          sessionTitle={session.title}
+          onSelectSession={onSelectSession}
+          activeFeatureDrawerId={activeFeatureDrawerId}
+          onToggleFeatureDrawer={handleToggleFeatureDrawer}
         />
       )}
 
@@ -930,7 +997,10 @@ export const ReportStudioView = memo(function ReportStudioView({
           className="flex-1 min-h-0 flex overflow-hidden relative"
         >
           <StudioOutlineSidebar
-            visible={showOutline && (surfaceMode === 'document' || surfaceMode === 'source')}
+            visible={
+              (readingMode ? readingOutlineOpen : showOutline) &&
+              (surfaceMode === 'document' || surfaceMode === 'source')
+            }
             isOverlayMode={readingMode}
             tree={toc.tree}
             flatNodes={toc.flat}
@@ -939,7 +1009,7 @@ export const ReportStudioView = memo(function ReportStudioView({
             wordCount={wordCount}
             readMinutes={readMinutes}
             onJumpToNode={jumpToTocNode}
-            onClose={handleCloseOutline}
+            onClose={readingMode ? () => setReadingOutlineOpen(false) : handleCloseOutline}
           />
 
           {surfaceMode === 'document' ? (
@@ -1072,6 +1142,26 @@ export const ReportStudioView = memo(function ReportStudioView({
                     3200,
                   );
                 }}
+              />
+            )}
+            {activeFeatureDrawerId && (
+              <StudioFeatureHost
+                key={activeFeatureDrawerId}
+                featureId={activeFeatureDrawerId}
+                session={session}
+                draftMarkdown={draftMarkdown}
+                summaries={summaries}
+                onClose={() => setActiveFeatureDrawerId(null)}
+                onSelectSession={onSelectSession}
+                onSessionUpdated={(nextSession) => {
+                  if (nextSession.id === session.id && nextSession.report?.markdown !== undefined) {
+                    handleRestoreSnapshot(nextSession, nextSession.report.markdown);
+                  }
+                  onSessionUpdated?.(nextSession);
+                }}
+                onInsertMarkdown={(md) => setDraftMarkdown((prev) => `${prev}\n${md}`)}
+                onOpenLibraryPassage={onOpenLibraryPassage}
+                onShowToast={showToast}
               />
             )}
           </AnimatePresence>

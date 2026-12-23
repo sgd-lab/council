@@ -37,6 +37,7 @@ import type { CitationCheck, CitationVerdict, CopilotActionKind, EvidenceRecord 
 import { extractCitationOrdinal, extractSourceLabel, markdownToTiptapHtml, tiptapJsonToMarkdown, type TiptapNodeJSON } from '../council/markdownBridge';
 import { councilClient, type LibraryHit } from '../council/client';
 import { isSafeExternalUrl } from '../council/protocol';
+import { openExternalUrlInNewTab } from '../council/referenceVisibility';
 import { COUNCIL_MOTION } from '../design/motion';
 import { EvidenceCitationExtension, EvidenceRegistryContext } from './EvidenceCitationExtension';
 import { CouncilFigureExtension, CouncilVisualExtension } from './ReportVisualExtensions';
@@ -63,6 +64,7 @@ interface RichReportEditorProps {
   fontStyle: 'serif' | 'sans';
   textScale: 'compact' | 'standard' | 'large';
   hideToolbar?: boolean;
+  hideInlineCitations?: boolean;
   scopedDocIds?: string[];
   onChangeMarkdown: (nextMarkdown: string) => void;
   onInspectEvidence: (evId: string) => void;
@@ -260,7 +262,7 @@ const SlashLibraryHitRow = memo(function SlashLibraryHitRow({ hit, onSelect }: {
 
 export const RichReportEditor = memo(function RichReportEditor({
   sessionId, revision, markdown, evidence, verdictMap, citationMap, activeEvidenceId,
-  fontStyle, textScale, hideToolbar = false, scopedDocIds, onChangeMarkdown,
+  fontStyle, textScale, hideToolbar = false, hideInlineCitations = false, scopedDocIds, onChangeMarkdown,
   onInspectEvidence, onSaveShortcut, onRequestInsertMatrix, onAskChatWithExcerpt, editorContainerRef,
 }: RichReportEditorProps) {
   const [showCitePicker, setShowCitePicker] = useState(false);
@@ -350,6 +352,16 @@ export const RichReportEditor = memo(function RichReportEditor({
     content: markdownToTiptapHtml(markdown),
     editorProps: {
       attributes: { role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Formatted research report editor', spellcheck: 'true' },
+      handleClick: (_view, _pos, event) => {
+        const target = event.target as HTMLElement | null;
+        const anchor = target?.closest('a[href]') as HTMLAnchorElement | null;
+        if (!anchor) return false;
+        const href = anchor.getAttribute('href') ?? '';
+        if (!href || !isSafeExternalUrl(href)) return false;
+        event.preventDefault();
+        event.stopPropagation();
+        return openExternalUrlInNewTab(href);
+      },
       handleKeyDown: (_view, event) => {
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
           event.preventDefault();
@@ -649,8 +661,15 @@ export const RichReportEditor = memo(function RichReportEditor({
     [fontStyle],
   );
   const registryValue = useMemo(
-    () => ({ evidenceMap, verdictMap, citationMap, activeEvidenceId, onInspectEvidence }),
-    [evidenceMap, verdictMap, citationMap, activeEvidenceId, onInspectEvidence],
+    () => ({
+      evidenceMap,
+      verdictMap,
+      citationMap,
+      activeEvidenceId,
+      hideCitations: hideInlineCitations,
+      onInspectEvidence,
+    }),
+    [evidenceMap, verdictMap, citationMap, activeEvidenceId, hideInlineCitations, onInspectEvidence],
   );
 
   if (!editor) return null;
@@ -765,7 +784,12 @@ export const RichReportEditor = memo(function RichReportEditor({
           )}
         </AnimatePresence>
 
-        <div ref={editorContainerRef} className={`council-prose ${fontStyle === 'sans' ? 'prose-sans' : 'prose-serif'} ${PROSE_SCALE_CLASSES[textScale]}`} style={proseFontStyle}>
+        <div
+          ref={editorContainerRef}
+          data-hide-citations={hideInlineCitations ? 'true' : 'false'}
+          className={`council-prose ${hideInlineCitations ? 'council-hide-citations' : ''} ${fontStyle === 'sans' ? 'prose-sans' : 'prose-serif'} ${PROSE_SCALE_CLASSES[textScale]}`}
+          style={proseFontStyle}
+        >
           <EditorContent editor={editor} />
         </div>
 

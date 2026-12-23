@@ -56,6 +56,7 @@ import {
   type StudioMode,
 } from './components/app/workspaceNavigation';
 import { WorkspaceViewFallback } from './components/app/WorkspaceViewFallback';
+import { requestOpenStudioFeature } from './components/studio/featurePanelRegistry';
 import { markWhatsNewSeen } from './council/whatsNew';
 import {
   mapRawStatusToSubagentDisplay,
@@ -637,6 +638,33 @@ export default function App() {
     },
     [actions],
   );
+
+  const handleOpenNoveltyCheck = useCallback(() => {
+    requestOpenStudioFeature('novelty-grid');
+    if (session) {
+      setReadingMode(false);
+      setIsDraftNewChat(false);
+      setStudioOpen(true);
+      setStudioPanelMode('document');
+      setReportSurfaceMode('document');
+      openOrFocusTab(makeSessionTab(session.id, session.title));
+      return;
+    }
+    if (summaries.length > 0) {
+      const target = summaries[0];
+      setReadingMode(false);
+      setIsDraftNewChat(false);
+      setActiveId(target.id);
+      setStudioOpen(true);
+      setStudioPanelMode('document');
+      setReportSurfaceMode('document');
+      openOrFocusTab(makeSessionTab(target.id, target.title));
+      return;
+    }
+    void actions.handleCreateBlankReport().then(() => {
+      requestOpenStudioFeature('novelty-grid');
+    });
+  }, [session, summaries, openOrFocusTab, actions]);
 
   const handleChatWithDocument = useCallback(
     (doc: LibraryDocument) => {
@@ -1279,6 +1307,7 @@ export default function App() {
               onQuickImportIdentifier={actions.handleQuickImportIdentifier}
               hasProviderConfigured={hasProviderConfigured}
               onOpenAudit={actions.handleRunCitationAudit}
+              onOpenNoveltyCheck={handleOpenNoveltyCheck}
             />
           </Suspense>
         ) : activeTab.kind === 'settings' ? (

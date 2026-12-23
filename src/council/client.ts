@@ -91,9 +91,22 @@ import type {
   StructuredLogLevel,
   SystemDiagnosticsResponse,
   ThinkingLevelOption,
+  FeatureCacheStatsSnapshot,
+  ProjectChapterRecord,
+  ProjectKind,
+  ProjectMetadata,
+  ProjectWithChaptersRecord,
   UnifiedCacheTelemetry,
   WipeProjectReport,
 } from './types';
+import type {
+  NoveltyAnalysisRecord,
+  NoveltyAnalyzeRequest,
+  NoveltyErrorEvent,
+  NoveltyInsertWordingRequest,
+  NoveltyProgressEvent,
+  NoveltyReport,
+} from './noveltyTypes';
 
 export type { LibraryCollection, LibraryDocumentMetadata, LibraryPassage, PdfBbox, SessionUsageSummary };
 
@@ -2586,6 +2599,316 @@ export class CouncilClient {
         body: JSON.stringify(body),
       },
     );
+  }
+
+  // ── Multi-Chapter Projects & Scholarly Feature Cache ────────────────────────
+  listProjects(
+    query?: {
+      kind?: ProjectKind;
+      search?: string;
+      sessionId?: string;
+      limit?: number;
+      offset?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; projects: ProjectWithChaptersRecord[]; total: number }> {
+    const params = new URLSearchParams();
+    if (query?.kind) params.set('kind', query.kind);
+    if (query?.search) params.set('search', query.search);
+    if (query?.sessionId) params.set('sessionId', query.sessionId);
+    if (query?.limit !== undefined) params.set('limit', String(query.limit));
+    if (query?.offset !== undefined) params.set('offset', String(query.offset));
+    const qs = params.toString();
+    return this.request(`/api/projects${qs ? `?${qs}` : ''}`, { signal });
+  }
+
+  createProject(body: {
+    title: string;
+    kind?: ProjectKind;
+    metadata?: ProjectMetadata;
+    chapters?: Array<{
+      title: string;
+      sessionId?: string;
+      createSession?: boolean;
+      content?: string;
+      wordCount?: number;
+    }>;
+  }): Promise<{ ok: true; project: ProjectWithChaptersRecord; createdSessionIds: string[] }> {
+    return this.request('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  getProject(
+    projectId: string,
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; project: ProjectWithChaptersRecord }> {
+    return this.request(`/api/projects/${encodeURIComponent(projectId)}`, { signal });
+  }
+
+  updateProject(
+    projectId: string,
+    body: {
+      title?: string;
+      kind?: ProjectKind;
+      metadata?: ProjectMetadata;
+      mergeMetadata?: boolean;
+    },
+  ): Promise<{ ok: true; project: ProjectWithChaptersRecord }> {
+    return this.request(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  }
+
+  deleteProject(projectId: string): Promise<{ ok: true; deleted: true; projectId: string }> {
+    return this.request(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  addProjectChapter(
+    projectId: string,
+    body: {
+      title: string;
+      sessionId?: string;
+      createSession?: boolean;
+      orderIndex?: number;
+      content?: string;
+      wordCount?: number;
+      contentHash?: string;
+    },
+  ): Promise<{
+    ok: true;
+    chapter: ProjectChapterRecord;
+    createdSessionId: string | null;
+    project: ProjectWithChaptersRecord;
+  }> {
+    return this.request(`/api/projects/${encodeURIComponent(projectId)}/chapters`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  updateProjectChapter(
+    projectId: string,
+    chapterId: string,
+    body: {
+      title?: string;
+      sessionId?: string;
+      wordCount?: number;
+      content?: string;
+      contentHash?: string;
+      expectedPrevHash?: string;
+    },
+  ): Promise<{
+    ok: true;
+    changed: boolean;
+    chapter: ProjectChapterRecord;
+    project: ProjectWithChaptersRecord;
+  }> {
+    return this.request(
+      `/api/projects/${encodeURIComponent(projectId)}/chapters/${encodeURIComponent(chapterId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  reorderProjectChapters(
+    projectId: string,
+    chapterIds: string[],
+  ): Promise<{
+    ok: true;
+    chapters: ProjectChapterRecord[];
+    project: ProjectWithChaptersRecord;
+  }> {
+    return this.request(`/api/projects/${encodeURIComponent(projectId)}/chapters/reorder`, {
+      method: 'PUT',
+      body: JSON.stringify({ chapterIds }),
+    });
+  }
+
+  deleteProjectChapter(
+    projectId: string,
+    chapterId: string,
+  ): Promise<{
+    ok: true;
+    deleted: true;
+    chapterId: string;
+    project: ProjectWithChaptersRecord;
+  }> {
+    return this.request(
+      `/api/projects/${encodeURIComponent(projectId)}/chapters/${encodeURIComponent(chapterId)}`,
+      {
+        method: 'DELETE',
+      },
+    );
+  }
+
+  getFeatureCacheStats(
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; stats: FeatureCacheStatsSnapshot }> {
+    return this.request('/api/projects/cache/stats', { signal });
+  }
+
+  pruneFeatureCache(maxBytes?: number): Promise<{
+    ok: true;
+    pruneResult: {
+      evictedCount: number;
+      evictedBytes: number;
+      remainingEntries: number;
+      remainingBytes: number;
+      maxBytes: number;
+    };
+    stats: FeatureCacheStatsSnapshot;
+  }> {
+    return this.request('/api/projects/cache/prune', {
+      method: 'POST',
+      body: JSON.stringify(maxBytes !== undefined ? { maxBytes } : {}),
+    });
+  }
+
+  // ── Feature 1: Novelty & Overlap Grid ("Has My Idea Already Been Done?") ──
+
+  async streamNoveltyAnalysis(
+    body: NoveltyAnalyzeRequest,
+    options?: {
+      signal?: AbortSignal;
+      onEvent?: (event: NoveltyProgressEvent) => void;
+    },
+  ): Promise<NoveltyReport> {
+    const res = await this.fetchImpl(`${this.base}/api/novelty/analyze`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify(body),
+      signal: options?.signal,
+    });
+
+    if (!res.ok) {
+      let msg = `Novelty analysis failed (${res.status})`;
+      try {
+        const errBody = (await res.json()) as { error?: string };
+        if (errBody?.error) msg = errBody.error;
+      } catch {
+        // Ignore non-JSON error body
+      }
+      throw new Error(msg);
+    }
+
+    if (!res.body) {
+      throw new Error('Novelty stream response did not contain a readable body.');
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalReport: NoveltyReport | null = null;
+    let streamError: string | null = null;
+
+    const processFrame = (rawFrame: string) => {
+      const lines = rawFrame.split(/\r?\n/);
+      let eventType = 'message';
+      const dataLines: string[] = [];
+      for (const line of lines) {
+        if (!line || line.startsWith(':')) continue;
+        if (line.startsWith('event:')) {
+          eventType = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+      if (dataLines.length === 0) return;
+      const rawData = dataLines.join('\n');
+      try {
+        const parsed = JSON.parse(rawData) as NoveltyProgressEvent | NoveltyErrorEvent;
+        if (eventType === 'error') {
+          const errPayload = parsed as NoveltyErrorEvent;
+          streamError = errPayload.error || 'Novelty analysis failed.';
+          return;
+        }
+        const progress = parsed as NoveltyProgressEvent;
+        options?.onEvent?.(progress);
+        if (progress.report) {
+          finalReport = progress.report;
+        }
+      } catch {
+        // Ignore malformed partial SSE frame
+      }
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let boundaryIdx = buffer.indexOf('\n\n');
+        while (boundaryIdx !== -1) {
+          const frame = buffer.slice(0, boundaryIdx);
+          buffer = buffer.slice(boundaryIdx + 2);
+          processFrame(frame);
+          boundaryIdx = buffer.indexOf('\n\n');
+        }
+      }
+      const trailing = buffer + decoder.decode();
+      if (trailing.trim()) {
+        processFrame(trailing);
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Already released
+      }
+    }
+
+    if (streamError) {
+      throw new Error(streamError);
+    }
+    if (!finalReport) {
+      throw new Error('Novelty analysis stream closed before producing a report.');
+    }
+    return finalReport;
+  }
+
+  listNoveltyAnalyses(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    ok: true;
+    sessionId: string;
+    analyses: NoveltyAnalysisRecord[];
+  }> {
+    return this.request(`/api/novelty/${encodeURIComponent(sessionId)}`, { signal });
+  }
+
+  insertNoveltyWording(
+    analysisId: string,
+    body: NoveltyInsertWordingRequest = {},
+  ): Promise<{
+    ok: true;
+    analysisId: string;
+    sessionId: string;
+    insertedMarkdown: string;
+    session: CouncilSession;
+  }> {
+    return this.request(`/api/novelty/${encodeURIComponent(analysisId)}/insert-wording`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  deleteNoveltyAnalysis(
+    analysisId: string,
+  ): Promise<{ ok: true; deleted: true; id: string }> {
+    return this.request(`/api/novelty/${encodeURIComponent(analysisId)}`, {
+      method: 'DELETE',
+    });
   }
 }
 

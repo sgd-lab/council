@@ -14,11 +14,12 @@ import {
   Minimize2,
   Paperclip,
   Plus,
+  RotateCw,
   SlidersHorizontal,
   Upload,
   X,
 } from 'lucide-react';
-import { BooksMethodIcon, BrainResearchIcon, BridgeIcon } from './icons';
+import { BooksMethodIcon, BrainResearchIcon, BridgeIcon, TelescopeIcon } from './icons';
 import type {
   CostEstimateResult,
   CouncilSummary,
@@ -42,6 +43,12 @@ import {
 } from './InlineLibraryScopePopover';
 import { validatePromptSize, validateUploadBatch } from './chat/longChatHelpers';
 import { OnboardingChecklistCard } from './OnboardingChecklistCard';
+import { generatePersonalizedComposerPrompts } from '../council/personalizedSuggestions';
+import {
+  getNextSessionSuggestionSeed,
+  ResearchTopicPrefsPopover,
+  useUserResearchPreferences,
+} from './chat/ResearchTopicPrefsPopover';
 
 export interface HomeLaunchpadViewProps {
   summaries: CouncilSummary[];
@@ -75,6 +82,7 @@ export interface HomeLaunchpadViewProps {
   onQuickImportIdentifier?: (identifier: string) => Promise<void>;
   hasProviderConfigured?: boolean;
   onOpenAudit?: () => void;
+  onOpenNoveltyCheck?: () => void;
 }
 
 export type SearchScopeMode = 'local_library' | 'scholarly' | 'scholarly_web';
@@ -283,7 +291,7 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
     selectedProvider, researchMode, onChangeModel, onChangeThinking, onChangeProvider, onChangeResearchMode,
     onOpenModelSettings, scopedDocIds, onScopedDocIdsChange, vaultUploading = false, submitting,
     onLaunchPrompt, onSelectSession, onUploadFiles, onOpenLibrary, onOpenImportModal, onStartNewResearch,
-    onOpenDocument, onQuickImportIdentifier, hasProviderConfigured, onOpenAudit,
+    onOpenDocument, onQuickImportIdentifier, hasProviderConfigured, onOpenAudit, onOpenNoveltyCheck,
   } = props;
 
   const [prompt, setPrompt] = useState<string>(() => loadComposerDraft('home'));
@@ -307,6 +315,22 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
   );
   const [costEstimate, setCostEstimate] = useState<CostEstimateResult | null>(null);
   const [costEstimateLoading, setCostEstimateLoading] = useState(false);
+  const { preferences: topicPrefs, updatePreferences: updateTopicPrefs } =
+    useUserResearchPreferences();
+  const [promptSuggestionSeed, setPromptSuggestionSeed] = useState<number>(() =>
+    getNextSessionSuggestionSeed(),
+  );
+  const personalizedComposer = useMemo(
+    () =>
+      generatePersonalizedComposerPrompts({
+        preferences: topicPrefs,
+        summaries,
+        documents,
+        seed: promptSuggestionSeed,
+        count: 3,
+      }),
+    [topicPrefs, summaries, documents, promptSuggestionSeed],
+  );
 
   const handleRoutingPresetChange = (next: RoutingPresetId) => {
     setRoutingPreset(next);
@@ -612,6 +636,12 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
       key: 'skill', dividerBefore: true, accent: true, icon: BrainResearchIcon, title: 'Use a Research Skill (/)', subtitle: 'Audit, Matrix, Peer Review…',
       onClick: () => { setPlusMenuOpen(false); setPrompt('/'); window.requestAnimationFrame(() => textareaRef.current?.focus()); },
     },
+    ...(onOpenNoveltyCheck
+      ? [{
+          key: 'novelty', accent: true, icon: TelescopeIcon, title: 'Has my idea already been done?', subtitle: '5-facet novelty & verbatim overlap grid',
+          onClick: () => { setPlusMenuOpen(false); onOpenNoveltyCheck(); },
+        }]
+      : []),
   ];
 
   return (
@@ -923,7 +953,7 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
                   onKeyUp={(e) => setCursorPos(e.currentTarget.selectionStart ?? prompt.length)}
                   onKeyDown={handleTextareaKeyDown}
                   rows={3}
-                  placeholder="Ask a research question, type / for skills, or @ to scope a file…"
+                  placeholder={personalizedComposer.placeholder}
                   data-testid="home-prompt-input"
                   className={`prompt-input flex-1 min-w-0 resize-none bg-transparent py-1 leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none transition-[max-height] duration-150 ${
                     composerExpanded ? 'max-h-[420px]' : 'max-h-[200px]'
@@ -1079,22 +1109,78 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
             </form>
           </div>
 
-          <div className="flex flex-wrap items-center justify-center gap-1.5">
-            {skills.slice(0, 4).map((skill) => (
+          <div className="space-y-2" data-testid="home-personalized-prompts">
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              {personalizedComposer.suggestions.map((item) => (
+                <Button
+                  key={item.id}
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  data-testid="home-prompt-suggestion-chip"
+                  onClick={() => {
+                    setPrompt(item.prompt);
+                    window.requestAnimationFrame(() => textareaRef.current?.focus());
+                  }}
+                  title={item.prompt}
+                  className="font-normal text-muted-foreground hover:text-foreground max-w-[260px]"
+                >
+                  <span className="truncate">{item.label}</span>
+                </Button>
+              ))}
+              <ResearchTopicPrefsPopover
+                preferences={topicPrefs}
+                onUpdatePreferences={updateTopicPrefs}
+                testIdPrefix="home-topic-prefs"
+                align="right"
+              />
               <Button
-                key={skill.id}
-                variant="outline"
-                size="xs"
-                onClick={() => handleApplySkill(skill)}
-                title={skill.description}
-                className="font-normal text-muted-foreground hover:text-foreground"
+                type="button"
+                variant="ghost"
+                size="icon-micro"
+                onClick={() => setPromptSuggestionSeed((s) => s + 1)}
+                aria-label="Refresh prompt suggestions"
+                title="Refresh prompt suggestions"
+                data-testid="home-refresh-prompts-btn"
+                className="text-muted-foreground hover:text-foreground"
               >
-                <span className="font-mono text-[10.5px] text-accent">/{skill.slug}</span>
-                <span>{skill.title}</span>
+                <RotateCw className="size-3" aria-hidden="true" />
               </Button>
-            ))}
+            </div>
           </div>
         </section>
+
+        {onOpenNoveltyCheck && (
+          <section
+            data-testid="home-novelty-quick-action"
+            className="rounded-xl border border-border bg-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3 hover:border-accent/40 transition-colors"
+          >
+            <div className="flex items-start gap-3 min-w-0 flex-1">
+              <div className="size-8 rounded-lg bg-accent-tint text-accent flex items-center justify-center shrink-0 mt-0.5">
+                <TelescopeIcon className="size-4" aria-hidden="true" />
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-[13px] font-medium text-foreground leading-snug">
+                  Has my idea already been done?
+                </div>
+                <p className="text-[12px] text-muted-foreground leading-snug">
+                  Check 5-facet overlap against your local Library and scholarly citation graphs with verbatim quotes.
+                </p>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={onOpenNoveltyCheck}
+              data-testid="home-open-novelty-btn"
+              className="whitespace-nowrap shrink-0"
+            >
+              <span>Open Novelty Grid</span>
+              <ArrowUpRight className="size-3.5" aria-hidden="true" />
+            </Button>
+          </section>
+        )}
 
         <OnboardingChecklistCard
           hasProvider={Boolean(hasProviderConfigured)}

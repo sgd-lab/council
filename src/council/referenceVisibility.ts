@@ -1,3 +1,5 @@
+import { isSafeExternalUrl } from './protocol';
+
 export interface ManuscriptReferencesSplit {
   bodyMarkdown: string;
   referencesMarkdown: string;
@@ -163,3 +165,62 @@ export function mergeManuscriptWithReferences(
   const cleanBody = bodyMarkdown.replace(/(?:\r?\n)+$/, '');
   return `${cleanBody}\n\n${cleanRefs}`;
 }
+
+/**
+ * Normalizes a source URL or DOI into a safe external http(s) URL suitable for
+ * opening in a new browser tab. Returns null for unsafe or empty targets.
+ */
+export function resolveExternalSourceUrl(
+  rawUrl?: string | null,
+  rawDoi?: string | null,
+): string | null {
+  const candidates: string[] = [];
+  const trimmedUrl = (rawUrl ?? '').trim();
+  if (trimmedUrl) {
+    if (/^https?:\/\//i.test(trimmedUrl)) {
+      candidates.push(trimmedUrl);
+    } else if (/^www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+/i.test(trimmedUrl)) {
+      candidates.push(`https://${trimmedUrl}`);
+    } else if (/^(?:doi:\s*)?10\.\d{4,9}\/\S+/i.test(trimmedUrl)) {
+      const cleanDoi = trimmedUrl.replace(/^doi:\s*/i, '').replace(/[.,;)\]]+$/, '');
+      candidates.push(`https://doi.org/${cleanDoi}`);
+    }
+  }
+
+  const trimmedDoi = (rawDoi ?? '').trim();
+  if (trimmedDoi) {
+    const cleanDoi = trimmedDoi
+      .replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '')
+      .replace(/^doi:\s*/i, '')
+      .replace(/[.,;)\]]+$/, '');
+    if (/^10\.\d{4,9}\/\S+/.test(cleanDoi)) {
+      candidates.push(`https://doi.org/${cleanDoi}`);
+    }
+  }
+
+  for (const candidate of candidates) {
+    if (isSafeExternalUrl(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/**
+ * Opens a validated external URL in a new browser tab using a real anchor
+ * element click (works inside editable ProseMirror surfaces without window.open).
+ */
+export function openExternalUrlInNewTab(rawUrl: string): boolean {
+  const safeUrl = resolveExternalSourceUrl(rawUrl);
+  if (!safeUrl || typeof document === 'undefined') return false;
+  const anchor = document.createElement('a');
+  anchor.href = safeUrl;
+  anchor.target = '_blank';
+  anchor.rel = 'noopener noreferrer';
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  return true;
+}
+

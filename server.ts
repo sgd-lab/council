@@ -128,6 +128,9 @@ import { createPrivacyRouter } from './server/routes/privacyRoutes';
 import { createMcpRouter } from './server/routes/mcpRoutes';
 import { createPluginRouter } from './server/routes/pluginRoutes';
 import { createProvenanceRouter } from './server/routes/provenanceRoutes';
+import { createProjectsRouter } from './server/routes/projectsRoutes';
+import { createNoveltyRouter } from './server/routes/noveltyRoutes';
+import { closeProjectsDb } from './server/projectsDb';
 import { createProtocolRouter } from './server/routes/protocolRoutes';
 import { createCollabRouter } from './server/routes/collabRoutes';
 import { createBackupRouter } from './server/routes/backupRoutes';
@@ -1493,6 +1496,8 @@ async function startServer() {
 app.use(createBackupRouter());
   app.use(createOrchestrationRouter(orchestrator));
   app.use(createSpeechRouter());
+  app.use('/api/projects', createProjectsRouter());
+  app.use('/api/novelty', createNoveltyRouter());
 
   const vaultUpload = createDiskUploadMiddleware({
     maxFileBytes: MAX_VAULT_FILE_BYTES,
@@ -1895,6 +1900,7 @@ app.use(createBackupRouter());
       closeExtractionQueueStore();
       closeDiscoveryAuditDb();
       closeChatsDb();
+      closeProjectsDb();
     } catch (err) {
       console.error('Error during graceful shutdown:', err);
     }

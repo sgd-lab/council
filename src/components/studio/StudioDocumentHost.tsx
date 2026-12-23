@@ -279,6 +279,7 @@ export function StudioDocumentHost({
               fontStyle={fontStyle}
               textScale={textScale}
               hideToolbar={readingMode}
+              hideInlineCitations={!showReferences}
               scopedDocIds={scopedDocIds}
               onChangeMarkdown={onChangeMarkdown}
               onInspectEvidence={onInspectEvidence}

@@ -2772,3 +2772,72 @@ export interface ProjectBundleImportResponse {
   title: string;
   importedCounts: ProjectBundleImportCounts;
 }
+
+// ---------------------------------------------------------------------------
+// Multi-Chapter Projects & Scholarly Feature Cache (Part 0 Foundation)
+// ---------------------------------------------------------------------------
+
+export type ProjectKind =
+  | 'thesis'
+  | 'book'
+  | 'paper'
+  | 'investigation'
+  | 'systematic_review';
+
+export type ProjectMetadata = Record<string, unknown>;
+
+export interface ProjectChapterRecord {
+  id: string;
+  projectId: string;
+  sessionId: string;
+  orderIndex: number;
+  title: string;
+  wordCount: number;
+  contentHash: string;
+  updatedAt: number;
+}
+
+export interface ProjectRecord {
+  id: string;
+  title: string;
+  kind: ProjectKind;
+  createdAt: number;
+  updatedAt: number;
+  metadata: ProjectMetadata;
+}
+
+export interface ProjectWithChaptersRecord extends ProjectRecord {
+  chapters: ProjectChapterRecord[];
+  chapterCount?: number;
+  totalWordCount: number;
+}
+
+export interface FeatureCacheStatsSnapshot {
+  namespace: string;
+  l1Hits: number;
+  l2Hits: number;
+  misses: number;
+  coalesced: number;
+  evictions: number;
+  l1Entries: number;
+  l1BytesUsed: number;
+  l1MaxBytes: number;
+  inFlight: number;
+  l2: {
+    totalEntries: number;
+    totalBytes: number;
+    byFeature: Record<
+      string,
+      {
+        entries: number;
+        bytes: number;
+        oldestAccess: number | null;
+        newestAccess: number | null;
+      }
+    >;
+  };
+  l2MaxBytes: number;
+  lastHeapUsedBytes: number;
+  peakHeapDeltaBytes: number;
+}
+

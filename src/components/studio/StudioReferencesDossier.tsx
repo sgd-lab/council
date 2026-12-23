@@ -14,7 +14,7 @@ import {
   getCitationStatusDisplay,
   getEpistemicTierDisplay,
 } from '../../council/citationStatus';
-import { isSafeExternalUrl } from '../../council/protocol';
+import { resolveExternalSourceUrl } from '../../council/referenceVisibility';
 import { extractCitationOrdinal, extractSourceLabel } from '../../council/markdownBridge';
 import { SiteLogo } from '../SiteLogo';
 
@@ -68,7 +68,7 @@ export function StudioReferencesDossier({
             <span className="inline-flex items-center gap-2 text-[12.5px] font-medium text-ink-secondary">
               <EyeOff className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
               <span>
-                References hidden ({displayCount}) — <span className="text-accent font-semibold">Show</span>
+                Sources &amp; inline citations hidden ({displayCount}) — <span className="text-accent font-semibold">Show</span>
               </span>
             </span>
             <ChevronDown className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
@@ -155,7 +155,8 @@ export function StudioReferencesDossier({
             const verdict = verdictMap.get(ev.id);
             const statusDisplay = getCitationStatusDisplay(verdict, true);
             const snippetOpen = Boolean(expandedRefSnippets[ev.id]);
-            const hasSafeUrl = Boolean(ev.url && isSafeExternalUrl(ev.url));
+            const resolvedUrl = resolveExternalSourceUrl(ev.url, ev.doi);
+            const hasSafeUrl = Boolean(resolvedUrl);
             const tier = getEpistemicTierDisplay(ev.epistemicTier);
             return (
               <li
@@ -170,19 +171,20 @@ export function StudioReferencesDossier({
                       [{num}]
                     </span>
                     <SiteLogo
-                      url={ev.url}
+                      url={resolvedUrl ?? ev.url}
                       label={domain}
                       size="sm"
                       className="mt-0.5 shrink-0"
                     />
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="text-[13.5px] font-medium text-ink leading-snug">
-                        {hasSafeUrl ? (
+                        {hasSafeUrl && resolvedUrl ? (
                           <a
-                            href={ev.url}
+                            href={resolvedUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="hover:text-accent hover:underline underline-offset-2 inline-flex items-baseline gap-1"
+                            data-testid={`reference-title-link-${ev.id}`}
+                            className="hover:text-accent hover:underline underline-offset-2 inline-flex items-baseline gap-1 cursor-pointer"
                           >
                             <span>{ev.title}</span>
                             <ArrowUpRight className="w-3 h-3 shrink-0 text-ink-faint inline" aria-hidden="true" />
@@ -192,7 +194,18 @@ export function StudioReferencesDossier({
                         )}
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-ink-muted">
-                        <span className="font-medium text-ink-secondary">{domain}</span>
+                        {hasSafeUrl && resolvedUrl ? (
+                          <a
+                            href={resolvedUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-medium text-accent hover:underline underline-offset-2 truncate max-w-[260px]"
+                          >
+                            {domain}
+                          </a>
+                        ) : (
+                          <span className="font-medium text-ink-secondary">{domain}</span>
+                        )}
                         {ev.publishedDate && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -245,6 +258,20 @@ export function StudioReferencesDossier({
                   </div>
 
                   <div className="print-hide flex items-center gap-1 shrink-0">
+                    {hasSafeUrl && resolvedUrl && (
+                      <a
+                        href={resolvedUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid={`reference-open-link-${ev.id}`}
+                        title={`Open ${ev.title} in a new tab`}
+                        aria-label={`Open ${ev.title} in a new tab`}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md font-mono text-[10.5px] text-accent hover:bg-accent-tint border border-hairline transition-colors"
+                      >
+                        <span className="hidden sm:inline">Open</span>
+                        <ArrowUpRight className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      </a>
+                    )}
                     {ev.rawSnippet && (
                       <button
                         type="button"

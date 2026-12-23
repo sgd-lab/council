@@ -216,6 +216,8 @@ export const ComposerPromptEditorTiptap = forwardRef<
   onArrowUpEmptyRef.current = onArrowUpEmpty;
   const onLargePasteRef = useRef(onLargePasteToAttachment);
   onLargePasteRef.current = onLargePasteToAttachment;
+  const placeholderRef = useRef(placeholder);
+  placeholderRef.current = placeholder;
 
   const editor = useEditor({
     extensions: [
@@ -228,7 +230,7 @@ export const ComposerPromptEditorTiptap = forwardRef<
         orderedList: false,
         listItem: false,
       }),
-      Placeholder.configure({ placeholder }),
+      Placeholder.configure({ placeholder: () => placeholderRef.current }),
       MentionChipExtension,
     ],
     content: value
@@ -241,8 +243,8 @@ export const ComposerPromptEditorTiptap = forwardRef<
     editorProps: {
       attributes: {
         class: cn(
-          'composer-tiptap outline-none text-[13.5px] leading-[1.6] text-ink px-1 py-1.5 overflow-y-auto break-words',
-          expanded ? 'min-h-[168px] max-h-[420px]' : 'min-h-[44px] max-h-[200px]',
+          'composer-tiptap outline-none text-[13.5px] leading-[1.55] text-ink px-1 py-1.5 overflow-y-auto break-words',
+          expanded ? 'min-h-[168px] max-h-[420px]' : 'min-h-[52px] max-h-[200px]',
         ),
         'data-testid': 'chat-composer-tiptap',
         role: 'textbox',
@@ -376,6 +378,12 @@ export const ComposerPromptEditorTiptap = forwardRef<
     [editor, onSelectMentionChip, onSlashAction],
   );
   selectMenuItemRef.current = handleSelectMenuItem;
+
+  // Keep dynamic placeholder decoration in sync when preferences/session change
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    editor.view.dispatch(editor.state.tr.setMeta('placeholderUpdate', placeholder));
+  }, [editor, placeholder]);
 
   // Keep editor editable flag in sync
   useEffect(() => {

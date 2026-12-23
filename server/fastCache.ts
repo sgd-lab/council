@@ -2,7 +2,9 @@ import { TwoTierCache } from './engine/unifiedCache';
 
 export interface FastCacheOptions {
   maxEntries?: number;
+  maxBytes?: number;
   ttlMs?: number;
+  nowFn?: () => number;
 }
 
 export interface FastCacheStats {
@@ -11,6 +13,8 @@ export interface FastCacheStats {
   coalesced: number;
   evictions: number;
   size: number;
+  bytesUsed: number;
+  maxBytes: number | null;
   inFlight: number;
   hitRate: number;
 }
@@ -24,13 +28,36 @@ export interface FastCacheFetchOptions<T> {
 interface CacheEntry<T> {
   value: T;
   expiresAt: number;
+  bytes: number;
+}
+
+function estimateFastCacheBytes(key: string, value: unknown): number {
+  const keyBytes = Buffer.byteLength(key, 'utf8');
+  if (typeof value === 'string') {
+    return keyBytes + Buffer.byteLength(value, 'utf8') + 64;
+  }
+  if (Buffer.isBuffer(value)) {
+    return keyBytes + value.byteLength + 64;
+  }
+  if (value instanceof Uint8Array) {
+    return keyBytes + value.byteLength + 64;
+  }
+  try {
+    const serialized = JSON.stringify(value);
+    return keyBytes + (serialized ? Buffer.byteLength(serialized, 'utf8') : 4) + 64;
+  } catch {
+    return keyBytes + 256;
+  }
 }
 
 export class FastCoalescingCache<T> {
   private readonly store = new Map<string, CacheEntry<T>>();
   private readonly inFlight = new Map<string, Promise<T>>();
   private readonly maxEntries: number;
+  private readonly maxBytes: number | null;
   private readonly defaultTtlMs: number;
+  private readonly nowFn: () => number;
+  private bytesUsed = 0;
   private hits = 0;
   private misses = 0;
   private coalesced = 0;
@@ -39,14 +66,26 @@ export class FastCoalescingCache<T> {
 
   constructor(options: FastCacheOptions = {}) {
     this.maxEntries = Math.max(1, Math.floor(options.maxEntries ?? 256));
+    this.maxBytes =
+      options.maxBytes !== undefined && Number.isFinite(options.maxBytes)
+        ? Math.max(128, Math.floor(options.maxBytes))
+        : null;
     this.defaultTtlMs = Math.max(1, Math.floor(options.ttlMs ?? 300_000));
+    this.nowFn = options.nowFn ?? (() => Date.now());
+  }
+
+  private removeEntry(key: string): boolean {
+    const existing = this.store.get(key);
+    if (!existing) return false;
+    this.bytesUsed = Math.max(0, this.bytesUsed - existing.bytes);
+    return this.store.delete(key);
   }
 
   get(key: string): T | undefined {
     const entry = this.store.get(key);
     if (!entry) return undefined;
-    if (Date.now() >= entry.expiresAt) {
-      this.store.delete(key);
+    if (this.nowFn() >= entry.expiresAt) {
+      this.removeEntry(key);
       return undefined;
     }
     this.store.delete(key);
@@ -57,32 +96,61 @@ export class FastCoalescingCache<T> {
   has(key: string): boolean {
     const entry = this.store.get(key);
     if (!entry) return false;
-    if (Date.now() >= entry.expiresAt) {
-      this.store.delete(key);
+    if (this.nowFn() >= entry.expiresAt) {
+      this.removeEntry(key);
       return false;
     }
     return true;
   }
 
-  set(key: string, value: T, ttlMs?: number): void {
+  set(key: string, value: T, ttlMs?: number, explicitBytes?: number): boolean {
     const effectiveTtl = Math.max(1, Math.floor(ttlMs ?? this.defaultTtlMs));
+    const entryBytes =
+      explicitBytes !== undefined && Number.isFinite(explicitBytes) && explicitBytes >= 0
+        ? Math.floor(explicitBytes)
+        : estimateFastCacheBytes(key, value);
+
     if (this.store.has(key)) {
-      this.store.delete(key);
-    } else if (this.store.size >= this.maxEntries) {
-      const oldestKey = this.store.keys().next().value;
-      if (oldestKey !== undefined) {
-        this.store.delete(oldestKey);
-        this.evictions += 1;
-      }
+      this.removeEntry(key);
     }
+
+    if (this.maxBytes !== null && entryBytes > this.maxBytes) {
+      // Single item exceeds entire L1 byte budget; skip caching in L1 without wiping hot entries.
+      return false;
+    }
+
+    while (
+      this.store.size > 0 &&
+      (this.store.size >= this.maxEntries ||
+        (this.maxBytes !== null && this.bytesUsed + entryBytes > this.maxBytes))
+    ) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.removeEntry(oldestKey);
+      this.evictions += 1;
+    }
+
     this.store.set(key, {
       value,
-      expiresAt: Date.now() + effectiveTtl,
+      expiresAt: this.nowFn() + effectiveTtl,
+      bytes: entryBytes,
     });
+    this.bytesUsed += entryBytes;
+    return true;
   }
 
   delete(key: string): boolean {
-    return this.store.delete(key);
+    return this.removeEntry(key);
+  }
+
+  deleteByPrefix(prefix: string): number {
+    let removed = 0;
+    for (const key of Array.from(this.store.keys())) {
+      if (key.startsWith(prefix)) {
+        if (this.removeEntry(key)) removed += 1;
+      }
+    }
+    return removed;
   }
 
   async getOrFetch(
@@ -129,6 +197,7 @@ export class FastCoalescingCache<T> {
   clear(): void {
     this.generation += 1;
     this.store.clear();
+    this.bytesUsed = 0;
     this.inFlight.clear();
   }
 
@@ -147,11 +216,16 @@ export class FastCoalescingCache<T> {
       coalesced: this.coalesced,
       evictions: this.evictions,
       size: this.store.size,
+      bytesUsed: this.bytesUsed,
+      maxBytes: this.maxBytes,
       inFlight: this.inFlight.size,
       hitRate: total > 0 ? (this.hits + this.coalesced) / total : 0,
     };
   }
 }
+
+export type FastCache<T> = FastCoalescingCache<T>;
+export const FastCache = FastCoalescingCache;
 
 export const academicSearchCache = new FastCoalescingCache<unknown>({
   maxEntries: 400,

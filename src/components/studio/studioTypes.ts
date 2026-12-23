@@ -1,5 +1,6 @@
 import type {
   CouncilSession,
+  CouncilSummary,
   CslStyleId,
   EvidenceRecord,
   ModelCatalogEntry,
@@ -66,6 +67,8 @@ export interface ReportStudioViewProps {
   pendingChatAction?: ChatManuscriptActionPayload | null;
   onConsumePendingChatAction?: () => void;
   openExportMenuSignal?: number;
+  summaries?: ReadonlyArray<CouncilSummary>;
+  onSelectSession?: (councilId: string) => void;
 }
 
 export const CSL_STYLE_OPTIONS: Array<{ id: CslStyleId; label: string }> = [

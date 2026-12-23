@@ -20,6 +20,7 @@ import {
   Paperclip,
   Plus,
   Quote,
+  RotateCw,
   SlidersHorizontal,
   Square,
   Upload,
@@ -29,6 +30,7 @@ import { BooksMethodIcon, BrainResearchIcon, BridgeIcon, MessageAiIcon, PenNibIc
 import type {
   ChatMessage,
   CostEstimateResult,
+  CouncilSummary,
   ModelCatalogEntry,
   ProviderRoutingMode,
   ResearchMode,
@@ -39,6 +41,11 @@ import type { ResearchSkill } from '../../council/researchSkills';
 import { VAULT_ACCEPT_ATTRIBUTE } from '../../council/ragCore';
 import type { resolveComposerReasoningState } from '../../council/reasoningSupport';
 import type { LibraryCollection, LibraryDocument } from '../../council/client';
+import { generatePersonalizedComposerPrompts } from '../../council/personalizedSuggestions';
+import {
+  getNextSessionSuggestionSeed,
+  useUserResearchPreferences,
+} from './ResearchTopicPrefsPopover';
 import { cn } from '../../lib/utils';
 import {
   Button,
@@ -137,6 +144,8 @@ const CHAT_MODE_OPTIONS: ReadonlyArray<ChatModeOption> = [
 ];
 
 export interface ChatComposerProps {
+  summaries?: ReadonlyArray<CouncilSummary>;
+  sessionTitle?: string;
   draft: string;
   setDraft: Dispatch<SetStateAction<string>>;
   formError: string | null;
@@ -202,6 +211,8 @@ export interface ChatComposerProps {
 }
 
 export const ChatComposer = memo(function ChatComposer({
+  summaries = [],
+  sessionTitle,
   draft,
   setDraft,
   formError,
@@ -262,6 +273,22 @@ export const ChatComposer = memo(function ChatComposer({
   const [dismissedIdentifier, setDismissedIdentifier] = useState<string | null>(null);
   const [importingIdentifier, setImportingIdentifier] = useState(false);
   const [composerExpanded, setComposerExpanded] = useState(false);
+  const { preferences: topicPrefs } = useUserResearchPreferences();
+  const [promptSeed, setPromptSeed] = useState<number>(() => getNextSessionSuggestionSeed());
+  const personalizedComposer = useMemo(
+    () =>
+      generatePersonalizedComposerPrompts({
+        preferences: topicPrefs,
+        summaries,
+        documents,
+        sessionTitle,
+        hasMessages: messages.length > 0,
+        chatMode,
+        seed: promptSeed,
+        count: 3,
+      }),
+    [topicPrefs, summaries, documents, sessionTitle, messages.length, chatMode, promptSeed],
+  );
 
   const chatFileInputRef = useRef<HTMLInputElement>(null);
   const tiptapRef = useRef<ComposerPromptEditorHandle | null>(null);
@@ -523,6 +550,40 @@ export const ChatComposer = memo(function ChatComposer({
 
         {bannerSlot}
 
+        {draft.trim().length === 0 && !isOrchestrating && !quotedExcerpt && personalizedComposer.suggestions.length > 0 && (
+          <div
+            data-testid="chat-composer-suggestions"
+            className="flex flex-wrap items-center gap-1.5 px-0.5 pb-0.5"
+          >
+            {personalizedComposer.suggestions.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                data-testid="chat-composer-suggestion-chip"
+                onClick={() => {
+                  setDraft(item.prompt);
+                  tiptapRef.current?.setText(item.prompt);
+                  window.requestAnimationFrame(() => tiptapRef.current?.focus());
+                }}
+                title={item.prompt}
+                className="inline-flex items-center gap-1.5 h-6 px-2 rounded-md border border-hairline bg-surface text-[11.5px] text-ink-secondary hover:text-ink hover:border-hairline-strong hover:bg-desk transition-colors max-w-[240px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+              >
+                <span className="truncate">{item.label}</span>
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setPromptSeed((s) => s + 1)}
+              aria-label="Refresh prompt suggestions"
+              title="Refresh prompt suggestions"
+              data-testid="chat-composer-refresh-suggestions-btn"
+              className="inline-flex items-center justify-center size-6 rounded-md text-ink-muted hover:text-ink hover:bg-recessed transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+            >
+              <RotateCw className="size-3" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
         <div
           data-slot="composer-host"
           onPaste={onComposerPaste}
@@ -754,7 +815,7 @@ export const ChatComposer = memo(function ChatComposer({
               placeholder={
                 quotedExcerpt
                   ? 'Ask anything about this report excerpt…'
-                  : activeChatModeObj.placeholder
+                  : personalizedComposer.placeholder
               }
               expanded={composerExpanded}
               models={editorModels}
@@ -790,7 +851,7 @@ export const ChatComposer = memo(function ChatComposer({
             </div>
           )}
 
-          {/* Single unified T3 Code-style composer footer */}
+          {/* Unified composer footer */}
           <div className="px-2.5 pb-2 pt-1 flex items-center justify-between gap-1.5">
             <div className="flex items-center gap-1 min-w-0">
               <Popover

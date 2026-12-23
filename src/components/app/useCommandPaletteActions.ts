@@ -13,6 +13,10 @@ import type {
   WorkspaceTab,
 } from '../WorkspaceTabBar';
 import type { StudioMode } from './workspaceNavigation';
+import {
+  requestOpenStudioFeature,
+  useStudioFeatures,
+} from '../studio/featurePanelRegistry';
 
 interface UseCommandPaletteActionsOptions {
   activeTab: WorkspaceTab;
@@ -94,6 +98,7 @@ export function useCommandPaletteActions({
   handleAllocateModels,
   showToast,
 }: UseCommandPaletteActionsOptions): CommandPaletteAction[] {
+  const studioFeatures = useStudioFeatures();
   return useMemo<CommandPaletteAction[]>(() => {
     const list: CommandPaletteAction[] = [
       {
@@ -224,6 +229,18 @@ export function useCommandPaletteActions({
           setReadingMode((r) => !r);
         },
       },
+      ...studioFeatures.map((feat) => ({
+        id: `studio-feature-${feat.id}`,
+        group: 'Views' as const,
+        icon: 'action' as const,
+        label: `Studio · ${feat.label}`,
+        hint: feat.description,
+        shortcut: feat.shortcut,
+        onSelect: () => {
+          navigateToMode('studio', { reportMode: 'document' });
+          window.setTimeout(() => requestOpenStudioFeature(feat.id), 40);
+        },
+      })),
     ];
 
     for (const doc of libraryDocuments) {
@@ -397,5 +414,6 @@ export function useCommandPaletteActions({
     handleRunCitationAudit,
     handleAllocateModels,
     showToast,
+    studioFeatures,
   ]);
 }

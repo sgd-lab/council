@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   mergeManuscriptWithReferences,
+  resolveExternalSourceUrl,
   splitManuscriptReferences,
   stripManuscriptReferences,
 } from './referenceVisibility';
@@ -141,5 +142,26 @@ describe('referenceVisibility', () => {
     assert.equal(split.referencesHeading, '## Works Cited');
     assert.equal(split.referenceCount, 2);
     assert.equal(split.bodyMarkdown, '# Essay\n\nMain text body.');
+  });
+
+  it('normalizes external URLs, www domains, and DOIs while blocking unsafe targets', () => {
+    assert.equal(
+      resolveExternalSourceUrl('https://nature.com/articles/s41560-025-001'),
+      'https://nature.com/articles/s41560-025-001',
+    );
+    assert.equal(
+      resolveExternalSourceUrl('www.energy.gov/report'),
+      'https://www.energy.gov/report',
+    );
+    assert.equal(
+      resolveExternalSourceUrl('', '10.1038/s41560-025-001'),
+      'https://doi.org/10.1038/s41560-025-001',
+    );
+    assert.equal(
+      resolveExternalSourceUrl('doi:10.1126/science.abc1234.'),
+      'https://doi.org/10.1126/science.abc1234',
+    );
+    assert.equal(resolveExternalSourceUrl('javascript:alert(1)'), null);
+    assert.equal(resolveExternalSourceUrl('http://127.0.0.1:3000/secret'), null);
   });
 });

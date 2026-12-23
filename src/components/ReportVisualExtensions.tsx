@@ -36,7 +36,7 @@ function CouncilFigureNodeView({ node }: NodeViewProps) {
   const rawSpec = String(node.attrs?.spec ?? '');
   const parsed = useMemo(() => parseCouncilFigureSpec(rawSpec), [rawSpec]);
   const [failed, setFailed] = useState(false);
-  const { evidenceMap, onInspectEvidence } = useContext(EvidenceRegistryContext);
+  const { evidenceMap, hideCitations, onInspectEvidence } = useContext(EvidenceRegistryContext);
 
   if (!parsed.spec || failed) {
     return null;
@@ -67,32 +67,34 @@ function CouncilFigureNodeView({ node }: NodeViewProps) {
       </div>
       <figcaption className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline bg-paper px-5 py-3.5 text-[12px]">
         <span className="max-w-2xl leading-snug text-ink-secondary">{spec.caption}</span>
-        <div className="ml-auto flex shrink-0 items-center gap-2">
-          {spec.sourceId ? (
-            <button
-              type="button"
-              onClick={() => onInspectEvidence(spec.sourceId!)}
-              className="inline-flex items-center gap-1 rounded-md border border-hairline bg-recessed px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:border-hairline-strong hover:text-ink transition-colors"
-            >
-              <SiteLogo url={ev?.url ?? spec.imageUrl} label={domain} size="xs" />
-              <span>{domain}</span>
-              <span className="font-mono text-[10px] text-ink-muted">
-                [{extractCitationOrdinal(spec.sourceId)}]
-              </span>
-            </button>
-          ) : null}
-          {isSafeExternalUrl(ev?.url ?? spec.imageUrl) ? (
-            <a
-              href={ev?.url ?? spec.imageUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:underline"
-            >
-              Origin
-              <ExternalLink className="h-3 w-3" />
-            </a>
-          ) : null}
-        </div>
+        {!hideCitations && (
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+            {spec.sourceId ? (
+              <button
+                type="button"
+                onClick={() => onInspectEvidence(spec.sourceId!)}
+                className="inline-flex items-center gap-1 rounded-md border border-hairline bg-recessed px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:border-hairline-strong hover:text-ink transition-colors"
+              >
+                <SiteLogo url={ev?.url ?? spec.imageUrl} label={domain} size="xs" />
+                <span>{domain}</span>
+                <span className="font-mono text-[10px] text-ink-muted">
+                  [{extractCitationOrdinal(spec.sourceId)}]
+                </span>
+              </button>
+            ) : null}
+            {isSafeExternalUrl(ev?.url ?? spec.imageUrl) ? (
+              <a
+                href={ev?.url ?? spec.imageUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:underline"
+              >
+                Origin
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            ) : null}
+          </div>
+        )}
       </figcaption>
     </NodeViewWrapper>
   );

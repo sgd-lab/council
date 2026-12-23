@@ -1,0 +1,254 @@
+import {
+  lazy,
+  useEffect,
+  useSyncExternalStore,
+  type ComponentType,
+  type LazyExoticComponent,
+} from 'react';
+import type { CouncilSession, CouncilSummary } from '../../council/types';
+import type { LibraryPassageFocus } from '../KnowledgeVaultView';
+import { BooksMethodIcon, TelescopeIcon } from '../icons';
+
+export type StudioFeaturePlacement = 'drawer' | 'tab' | 'modal';
+
+export interface StudioFeatureIconProps {
+  className?: string;
+  'aria-hidden'?: boolean | 'true' | 'false';
+}
+
+export interface StudioFeatureComponentProps {
+  session: CouncilSession;
+  draftMarkdown: string;
+  summaries?: ReadonlyArray<CouncilSummary>;
+  onClose: () => void;
+  onSelectSession?: (councilId: string) => void;
+  onSessionUpdated?: (session: CouncilSession) => void;
+  onInsertMarkdown?: (markdown: string) => void;
+  onOpenLibraryPassage?: (focus: LibraryPassageFocus) => void;
+  onShowToast?: (message: string, durationMs?: number) => void;
+}
+
+export interface StudioFeatureRegistration {
+  /** Stable feature identifier (e.g. 'project-chapters', 'novelty-grid'). */
+  readonly id: string;
+  /** Short button/tab label. */
+  readonly label: string;
+  /** Concise tooltip & command palette description. */
+  readonly description: string;
+  /** Where the feature renders inside Council Studio. */
+  readonly placement: StudioFeaturePlacement;
+  /** Semantic Council icon component. */
+  readonly icon: ComponentType<StudioFeatureIconProps>;
+  /** Sort order within its placement group (lower renders first). */
+  readonly order?: number;
+  /** Optional single-key or chord shortcut hint (e.g. 'Alt+N'). */
+  readonly shortcut?: string;
+  /** Optional part tag for grouping (e.g. 'Project', 'Discovery'). */
+  readonly category?: string;
+  /** Whether the feature requires an active session to be enabled. */
+  readonly requiresSession?: boolean;
+  /** Dynamic import loader returning a default-exported React component. */
+  readonly loader: () => Promise<{ default: ComponentType<StudioFeatureComponentProps> }>;
+}
+
+export type StudioFeatureLazyComponent = LazyExoticComponent<
+  ComponentType<StudioFeatureComponentProps>
+>;
+
+export const STUDIO_FEATURE_OPEN_EVENT = 'council:open-studio-feature';
+export const PROJECTS_CHANGED_EVENT = 'council:projects-changed';
+
+export interface OpenStudioFeatureDetail {
+  featureId: string;
+  projectId?: string;
+}
+
+let pendingStudioFeatureOpen: OpenStudioFeatureDetail | null = null;
+let pendingStudioFeatureTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function requestOpenStudioFeature(featureId: string, projectId?: string): void {
+  if (typeof window === 'undefined') return;
+  const detail: OpenStudioFeatureDetail = { featureId, projectId };
+  pendingStudioFeatureOpen = detail;
+  if (pendingStudioFeatureTimer !== null) {
+    clearTimeout(pendingStudioFeatureTimer);
+  }
+  pendingStudioFeatureTimer = setTimeout(() => {
+    pendingStudioFeatureOpen = null;
+    pendingStudioFeatureTimer = null;
+  }, 5_000);
+
+  window.dispatchEvent(
+    new CustomEvent<OpenStudioFeatureDetail>(STUDIO_FEATURE_OPEN_EVENT, {
+      detail,
+    }),
+  );
+}
+
+export function consumePendingStudioFeatureOpen(): OpenStudioFeatureDetail | null {
+  const next = pendingStudioFeatureOpen;
+  pendingStudioFeatureOpen = null;
+  if (pendingStudioFeatureTimer !== null) {
+    clearTimeout(pendingStudioFeatureTimer);
+    pendingStudioFeatureTimer = null;
+  }
+  return next;
+}
+
+export function notifyProjectsChanged(projectId?: string): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent<{ projectId?: string }>(PROJECTS_CHANGED_EVENT, {
+      detail: { projectId },
+    }),
+  );
+}
+
+export function useStudioFeatureOpenRequests(
+  handler: (detail: OpenStudioFeatureDetail) => void,
+): void {
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const pending = consumePendingStudioFeatureOpen();
+    if (pending) {
+      handler(pending);
+    }
+    const listener = (event: Event) => {
+      const custom = event as CustomEvent<OpenStudioFeatureDetail>;
+      if (custom.detail && typeof custom.detail.featureId === 'string') {
+        pendingStudioFeatureOpen = null;
+        handler(custom.detail);
+      }
+    };
+    window.addEventListener(STUDIO_FEATURE_OPEN_EVENT, listener);
+    return () => {
+      window.removeEventListener(STUDIO_FEATURE_OPEN_EVENT, listener);
+    };
+  }, [handler]);
+}
+
+export class StudioFeatureRegistry {
+  private readonly entries = new Map<string, StudioFeatureRegistration>();
+  private readonly lazyCache = new Map<string, StudioFeatureLazyComponent>();
+  private readonly listeners = new Set<() => void>();
+  private snapshot: ReadonlyArray<StudioFeatureRegistration> = [];
+
+  private rebuildSnapshot(): void {
+    this.snapshot = Array.from(this.entries.values()).sort((a, b) => {
+      const orderDiff = (a.order ?? 100) - (b.order ?? 100);
+      if (orderDiff !== 0) return orderDiff;
+      return a.label.localeCompare(b.label);
+    });
+  }
+
+  private emit(): void {
+    this.rebuildSnapshot();
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+
+  register(registration: StudioFeatureRegistration): () => void {
+    if (!registration.id.trim()) {
+      throw new Error('Studio feature registration requires a non-empty id.');
+    }
+    this.entries.set(registration.id, registration);
+    this.lazyCache.delete(registration.id);
+    this.emit();
+    return () => {
+      this.unregister(registration.id);
+    };
+  }
+
+  unregister(id: string): boolean {
+    const removed = this.entries.delete(id);
+    this.lazyCache.delete(id);
+    if (removed) this.emit();
+    return removed;
+  }
+
+  get(id: string): StudioFeatureRegistration | undefined {
+    return this.entries.get(id);
+  }
+
+  has(id: string): boolean {
+    return this.entries.has(id);
+  }
+
+  getSnapshot(): ReadonlyArray<StudioFeatureRegistration> {
+    return this.snapshot;
+  }
+
+  list(placement?: StudioFeaturePlacement): ReadonlyArray<StudioFeatureRegistration> {
+    if (!placement) return this.snapshot;
+    return this.snapshot.filter((item) => item.placement === placement);
+  }
+
+  getLazyComponent(id: string): StudioFeatureLazyComponent | null {
+    const reg = this.entries.get(id);
+    if (!reg) return null;
+    const cached = this.lazyCache.get(id);
+    if (cached) return cached;
+    const lazyComp = lazy(reg.loader);
+    this.lazyCache.set(id, lazyComp);
+    return lazyComp;
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+}
+
+export const studioFeatureRegistry = new StudioFeatureRegistry();
+
+// Built-in Part 0 lazy drawer: Multi-Chapter Project & Chapters manager
+studioFeatureRegistry.register({
+  id: 'project-chapters',
+  label: 'Chapters',
+  description: 'Organize multi-chapter projects, reorder chapters, and switch manuscripts',
+  placement: 'drawer',
+  icon: BooksMethodIcon,
+  order: 10,
+  category: 'Project',
+  requiresSession: false,
+  loader: () => import('./ProjectChaptersDrawer'),
+});
+
+// Built-in Part 1 lazy drawer: "Has My Idea Already Been Done?" Novelty & Overlap Grid
+studioFeatureRegistry.register({
+  id: 'novelty-grid',
+  label: 'Novelty',
+  description: 'Has my idea already been done? Passage-grounded 5-facet novelty & overlap matrix',
+  placement: 'drawer',
+  icon: TelescopeIcon,
+  order: 20,
+  shortcut: 'Alt+N',
+  category: 'Discovery',
+  requiresSession: true,
+  loader: () => import('../novelty/NoveltyGridPanel'),
+});
+
+export function useStudioFeatures(
+  placement?: StudioFeaturePlacement,
+): ReadonlyArray<StudioFeatureRegistration> {
+  const all = useSyncExternalStore(
+    studioFeatureRegistry.subscribe,
+    () => studioFeatureRegistry.getSnapshot(),
+    () => studioFeatureRegistry.getSnapshot(),
+  );
+  if (!placement) return all;
+  return all.filter((item) => item.placement === placement);
+}
+
+export function useStudioFeature(id: string | null): StudioFeatureRegistration | null {
+  const all = useSyncExternalStore(
+    studioFeatureRegistry.subscribe,
+    () => studioFeatureRegistry.getSnapshot(),
+    () => studioFeatureRegistry.getSnapshot(),
+  );
+  if (!id) return null;
+  return all.find((item) => item.id === id) ?? null;
+}

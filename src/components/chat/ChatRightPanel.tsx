@@ -58,6 +58,7 @@ export interface ChatRightPanelProps {
   onClosePanel?: () => void;
   sideThreadTab?: { readonly id: string; readonly title: string } | null;
   onCloseSideThreadTab?: () => void;
+  hideHeader?: boolean;
   /** Primary report studio / subagents view slot rendered for `report`, `review`, `subagents`, `side-thread`. */
   children: ReactNode;
 }
@@ -86,6 +87,7 @@ export const ChatRightPanel = memo(function ChatRightPanel({
   onClosePanel,
   sideThreadTab = null,
   onCloseSideThreadTab,
+  hideHeader = false,
   children,
 }: ChatRightPanelProps) {
   return (
@@ -94,16 +96,18 @@ export const ChatRightPanel = memo(function ChatRightPanel({
       {...workspaceAreaProps('panel', 4, 'Research studio panel')}
       className="flex-1 min-h-0 flex flex-col overflow-hidden bg-surface focus:outline-none"
     >
-      <RightPanelTabs
-        activeTab={activeTab}
-        onSelectTab={onSelectTab}
-        hasPdfDoc={Boolean(activePdfDoc)}
-        sideThreadTab={sideThreadTab}
-        onCloseSideThreadTab={onCloseSideThreadTab}
-        isMaximized={isMaximized}
-        onToggleMaximize={onToggleMaximize}
-        onClosePanel={onClosePanel}
-      />
+      {!hideHeader && (
+        <RightPanelTabs
+          activeTab={activeTab}
+          onSelectTab={onSelectTab}
+          hasPdfDoc={Boolean(activePdfDoc)}
+          sideThreadTab={sideThreadTab}
+          onCloseSideThreadTab={onCloseSideThreadTab}
+          isMaximized={isMaximized}
+          onToggleMaximize={onToggleMaximize}
+          onClosePanel={onClosePanel}
+        />
+      )}
 
       <div
         data-right-panel-surface-content=""

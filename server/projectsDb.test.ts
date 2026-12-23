@@ -1,0 +1,368 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { PROJECTS_DB_MIGRATIONS, rollbackMigrations, runMigrations } from './dbMigrations';
+import {
+  addProjectChapter,
+  ChapterHashConflictError,
+  clearFeatureCache,
+  closeProjectsDb,
+  computeContentSha256,
+  countTextWords,
+  createProject,
+  deleteProject,
+  deleteProjectChapter,
+  findProjectsBySessionId,
+  getFeatureCacheEntry,
+  getFeatureCacheStats,
+  getProjectById,
+  getProjectChapterById,
+  getProjectsDb,
+  getProjectWithChapters,
+  listProjectChapters,
+  listProjects,
+  pruneFeatureCache,
+  putFeatureCacheEntry,
+  reorderProjectChapters,
+  setProjectsDbPathForTests,
+  updateChapterContentHashAtomic,
+  updateProject,
+  updateProjectChapter,
+} from './projectsDb';
+
+function withIsolatedProjectsDb(fn: () => void): void {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'council-projects-db-'));
+  const dbPath = path.join(tmpDir, 'projects.db');
+  setProjectsDbPathForTests(dbPath);
+  try {
+    fn();
+  } finally {
+    closeProjectsDb();
+    setProjectsDbPathForTests(null);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+test('PROJECTS_DB_MIGRATIONS creates tables, composite indexes, CHECK constraint, and rolls back cleanly', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('PRAGMA foreign_keys = ON;');
+    const result = runMigrations(db, PROJECTS_DB_MIGRATIONS);
+    assert.deepEqual(result.applied, [1, 2]);
+    assert.equal(result.toVersion, 2);
+
+    const tables = (
+      db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        .all() as Array<{ name: string }>
+    ).map((r) => r.name);
+    assert.ok(tables.includes('projects'));
+    assert.ok(tables.includes('project_chapters'));
+    assert.ok(tables.includes('scholarly_feature_cache'));
+    assert.ok(tables.includes('novelty_analyses'));
+
+    const indexes = (
+      db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{
+        name: string;
+      }>
+    ).map((r) => r.name);
+    assert.ok(indexes.includes('idx_project_chapters_project_order'));
+    assert.ok(indexes.includes('idx_scholarly_feature_cache_feature_accessed'));
+    assert.ok(indexes.includes('idx_novelty_analyses_session_created'));
+
+    // Enforce kind CHECK constraint
+    assert.throws(() => {
+      db.prepare(
+        `INSERT INTO projects (id, title, kind, created_at, updated_at, metadata_json)
+         VALUES ('p1', 'Bad Kind', 'invalid_kind', 1, 1, '{}')`,
+      ).run();
+    });
+
+    // Rollback cleanly to version 0
+    const rolledBack = rollbackMigrations(db, PROJECTS_DB_MIGRATIONS, 0);
+    assert.deepEqual(rolledBack.rolledBack, [2, 1]);
+    assert.equal(rolledBack.toVersion, 0);
+    const tablesAfter = (
+      db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        .all() as Array<{ name: string }>
+    ).map((r) => r.name);
+    assert.ok(!tablesAfter.includes('projects'));
+    assert.ok(!tablesAfter.includes('project_chapters'));
+    assert.ok(!tablesAfter.includes('scholarly_feature_cache'));
+    assert.ok(!tablesAfter.includes('novelty_analyses'));
+  } finally {
+    db.close();
+  }
+});
+
+test('project CRUD, metadata merge/replace, search & kind filtering', () => {
+  withIsolatedProjectsDb(() => {
+    const p1 = createProject({
+      title: 'Neural Scaling Dissertation',
+      kind: 'thesis',
+      metadata: { advisor: 'Dr. Rivera', institution: 'MIT' },
+    });
+    const p2 = createProject({
+      title: 'Meta-Analysis of Sleep Interventions',
+      kind: 'systematic_review',
+      metadata: { protocol: 'PRISMA-2020' },
+    });
+
+    assert.equal(p1.kind, 'thesis');
+    assert.deepEqual(p1.metadata, { advisor: 'Dr. Rivera', institution: 'MIT' });
+    assert.equal(getProjectById(p1.id)?.title, 'Neural Scaling Dissertation');
+
+    // Filter by kind and search
+    assert.equal(listProjects({ kind: 'thesis' }).length, 1);
+    assert.equal(listProjects({ search: 'sleep' }).length, 1);
+    assert.equal(listProjects().length, 2);
+
+    // Default merge metadata
+    const merged = updateProject(p1.id, {
+      title: 'Neural Scaling PhD Thesis',
+      metadata: { year: 2026 },
+    });
+    assert.ok(merged);
+    assert.equal(merged.title, 'Neural Scaling PhD Thesis');
+    assert.deepEqual(merged.metadata, {
+      advisor: 'Dr. Rivera',
+      institution: 'MIT',
+      year: 2026,
+    });
+
+    // Replace metadata explicitly
+    const replaced = updateProject(p2.id, {
+      metadata: { version: 2 },
+      replaceMetadata: true,
+    });
+    assert.deepEqual(replaced?.metadata, { version: 2 });
+  });
+});
+
+test('chapter CRUD, insertion ordering, reordering validation, and cascade delete', () => {
+  withIsolatedProjectsDb(() => {
+    const project = createProject({ title: 'Quantum Error Correction Book', kind: 'book' });
+    const c1 = addProjectChapter(project.id, {
+      sessionId: 'sess-ch1',
+      title: 'Chapter 1: Foundations',
+      content: 'Stabilizer codes form the foundation of fault tolerance.',
+    });
+    const c2 = addProjectChapter(project.id, {
+      sessionId: 'sess-ch2',
+      title: 'Chapter 2: Surface Codes',
+      content: 'Surface codes achieve high thresholds with local planar checks.',
+    });
+    const c3 = addProjectChapter(project.id, {
+      sessionId: 'sess-ch3',
+      title: 'Chapter 3: Decoding Algorithms',
+      content: 'Minimum weight perfect matching decodes syndromes efficiently.',
+    });
+
+    assert.equal(c1.orderIndex, 0);
+    assert.equal(c2.orderIndex, 1);
+    assert.equal(c3.orderIndex, 2);
+    assert.equal(c1.wordCount, countTextWords('Stabilizer codes form the foundation of fault tolerance.'));
+    assert.equal(c1.contentHash, computeContentSha256('Stabilizer codes form the foundation of fault tolerance.'));
+
+    // Insert at explicit index 1 shifts existing chapters cleanly
+    const inserted = addProjectChapter(project.id, {
+      sessionId: 'sess-intro',
+      title: 'Interlude: Notation',
+      orderIndex: 1,
+      wordCount: 420,
+    });
+    const afterInsert = listProjectChapters(project.id);
+    assert.deepEqual(
+      afterInsert.map((c) => [c.id, c.orderIndex]),
+      [
+        [c1.id, 0],
+        [inserted.id, 1],
+        [c2.id, 2],
+        [c3.id, 3],
+      ],
+    );
+
+    // Reorder valid permutation
+    const reordered = reorderProjectChapters(project.id, [c3.id, c1.id, inserted.id, c2.id]);
+    assert.deepEqual(
+      reordered.map((c) => [c.id, c.orderIndex]),
+      [
+        [c3.id, 0],
+        [c1.id, 1],
+        [inserted.id, 2],
+        [c2.id, 3],
+      ],
+    );
+
+    // Invalid permutations rejected without mutating DB
+    assert.throws(() => reorderProjectChapters(project.id, [c3.id, c1.id]), /requires all/i);
+    assert.throws(
+      () => reorderProjectChapters(project.id, [c3.id, c3.id, inserted.id, c2.id]),
+      /duplicate/i,
+    );
+    assert.deepEqual(
+      listProjectChapters(project.id).map((c) => c.id),
+      [c3.id, c1.id, inserted.id, c2.id],
+    );
+
+    // Session lookup + total word count
+    const matches = findProjectsBySessionId('sess-ch2');
+    assert.equal(matches.length, 1);
+    assert.equal(matches[0].id, project.id);
+    assert.ok(matches[0].chapters.some((c) => c.id === c2.id));
+
+    const hydrated = getProjectWithChapters(project.id);
+    assert.ok(hydrated);
+    assert.equal(
+      hydrated.totalWordCount,
+      c1.wordCount + c2.wordCount + c3.wordCount + 420,
+    );
+
+    // Delete single chapter compacts order_index
+    assert.equal(deleteProjectChapter(project.id, inserted.id), true);
+    assert.deepEqual(
+      listProjectChapters(project.id).map((c) => [c.id, c.orderIndex]),
+      [
+        [c3.id, 0],
+        [c1.id, 1],
+        [c2.id, 2],
+      ],
+    );
+
+    // ON DELETE CASCADE deletes all project_chapters when project is deleted
+    assert.equal(deleteProject(project.id), true);
+    assert.equal(getProjectById(project.id), null);
+    assert.equal(getProjectChapterById(c1.id), null);
+    assert.equal(getProjectChapterById(c2.id), null);
+    assert.equal(getProjectChapterById(c3.id), null);
+
+    const rawRemaining = getProjectsDb()
+      .prepare('SELECT COUNT(*) AS cnt FROM project_chapters WHERE project_id = ?')
+      .get(project.id) as { cnt: number };
+    assert.equal(rawRemaining.cnt, 0);
+  });
+});
+
+test('atomic chapter content-hash updates deduplicate identical content and enforce optimistic locking', () => {
+  withIsolatedProjectsDb(() => {
+    const project = createProject({ title: 'Atomic Hash Study', kind: 'paper' });
+    const ch = addProjectChapter(project.id, {
+      sessionId: 'sess-atomic',
+      title: 'Methods',
+      content: 'Initial draft text.',
+    });
+
+    const initialHash = ch.contentHash;
+    assert.equal(initialHash.length, 64);
+
+    // Same content -> no-op
+    const noop = updateChapterContentHashAtomic(ch.id, {
+      content: 'Initial draft text.',
+      expectedPrevHash: initialHash,
+    });
+    assert.ok(noop);
+    assert.equal(noop.changed, false);
+    assert.equal(noop.chapter.contentHash, initialHash);
+
+    // Updated content with matching expectedPrevHash -> succeeds
+    const updated = updateChapterContentHashAtomic(ch.id, {
+      content: 'Initial draft text expanded with statistical power calculation.',
+      expectedPrevHash: initialHash,
+    });
+    assert.ok(updated);
+    assert.equal(updated.changed, true);
+    assert.notEqual(updated.chapter.contentHash, initialHash);
+    assert.equal(updated.chapter.wordCount, 8);
+
+    // Stale expectedPrevHash -> throws ChapterHashConflictError
+    assert.throws(
+      () =>
+        updateChapterContentHashAtomic(ch.id, {
+          content: 'Conflicting concurrent edit.',
+          expectedPrevHash: initialHash,
+        }),
+      (err: unknown) =>
+        err instanceof ChapterHashConflictError &&
+        err.expectedHash === initialHash &&
+        err.actualHash === updated.chapter.contentHash,
+    );
+
+    // Simple metadata update preserves content hash
+    const renamed = updateProjectChapter(project.id, ch.id, { title: 'Materials & Methods' });
+    assert.equal(renamed?.title, 'Materials & Methods');
+    assert.equal(renamed?.contentHash, updated.chapter.contentHash);
+  });
+});
+
+test('scholarly_feature_cache LRU pruner evicts oldest last_accessed_at rows under maxBytes budget', () => {
+  withIsolatedProjectsDb(() => {
+    const payloadA = JSON.stringify({ data: 'a'.repeat(400) });
+    const payloadB = JSON.stringify({ data: 'b'.repeat(400) });
+    const payloadC = JSON.stringify({ data: 'c'.repeat(400) });
+    const payloadD = JSON.stringify({ data: 'd'.repeat(400) });
+
+    putFeatureCacheEntry({
+      cacheKey: 'k-a',
+      feature: 'citation_check',
+      contentHash: 'ha',
+      payloadJson: payloadA,
+      nowMs: 1_000,
+      skipAutoPrune: true,
+    });
+    putFeatureCacheEntry({
+      cacheKey: 'k-b',
+      feature: 'citation_check',
+      contentHash: 'hb',
+      payloadJson: payloadB,
+      nowMs: 2_000,
+      skipAutoPrune: true,
+    });
+    putFeatureCacheEntry({
+      cacheKey: 'k-c',
+      feature: 'ngram_index',
+      contentHash: 'hc',
+      payloadJson: payloadC,
+      nowMs: 3_000,
+      skipAutoPrune: true,
+    });
+    putFeatureCacheEntry({
+      cacheKey: 'k-d',
+      feature: 'ngram_index',
+      contentHash: 'hd',
+      payloadJson: payloadD,
+      nowMs: 4_000,
+      skipAutoPrune: true,
+    });
+
+    // Touch k-a at t=5000 so k-b becomes the oldest accessed entry
+    const hitA = getFeatureCacheEntry('k-a', 5_000);
+    assert.ok(hitA);
+    assert.equal(hitA.lastAccessedAt, 5_000);
+
+    const beforeStats = getFeatureCacheStats();
+    assert.equal(beforeStats.totalEntries, 4);
+    assert.equal(beforeStats.byFeature.citation_check.entries, 2);
+    assert.equal(beforeStats.byFeature.ngram_index.entries, 2);
+
+    // Each payload is ~415 bytes. Cap at 900 bytes -> keep 2 newest (k-d @ 4000, k-a @ 5000), evict k-b & k-c
+    const pruneRes = pruneFeatureCache(900);
+    assert.equal(pruneRes.evictedCount, 2);
+    assert.equal(pruneRes.remainingEntries, 2);
+    assert.ok(pruneRes.remainingBytes <= 900);
+
+    assert.equal(getFeatureCacheEntry('k-b', 6_000), null);
+    assert.equal(getFeatureCacheEntry('k-c', 6_000), null);
+    assert.ok(getFeatureCacheEntry('k-a', 6_000));
+    assert.ok(getFeatureCacheEntry('k-d', 6_000));
+
+    // Feature-scoped clear
+    const cleared = clearFeatureCache('citation_check');
+    assert.equal(cleared, 1);
+    assert.equal(getFeatureCacheEntry('k-a', 7_000), null);
+    assert.ok(getFeatureCacheEntry('k-d', 7_000));
+  });
+});

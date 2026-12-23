@@ -1066,6 +1066,8 @@ export const ChatPane = memo(function ChatPane({
 
       <ChatMessageList
         session={session}
+        summaries={summaries}
+        documents={documents}
         messages={messages}
         compactions={compactions}
         hasMoreMessages={hasMoreMessages}
@@ -1102,6 +1104,8 @@ export const ChatPane = memo(function ChatPane({
       />
 
       <ChatComposer
+        summaries={summaries}
+        sessionTitle={session?.title}
         draft={draft}
         setDraft={setDraft}
         formError={formError}
