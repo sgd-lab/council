@@ -1,5 +1,10 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { Loader2, ShieldCheck, Star, X } from 'lucide-react';
+import {
+  Loader2,
+  Star,
+  X,
+} from 'lucide-react';
+import { SealCheckIcon } from '../icons';
 import type { EvidenceRecord } from '../../council/types';
 import { extractSourceLabel } from '../../council/markdownBridge';
 import { OptionSelect } from '../ui';
@@ -169,7 +174,7 @@ export const RiskOfBiasPanel = memo(function RiskOfBiasPanel({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-0.5">
           <div className="flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-accent" aria-hidden="true" />
+            <SealCheckIcon className="w-4 h-4 text-accent" aria-hidden="true" />
             <h3 className="text-[14px] font-semibold text-ink">{activeTemplate.name}</h3>
           </div>
           {activeTemplate.description && (

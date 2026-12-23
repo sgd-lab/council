@@ -3,13 +3,13 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowUpRight,
-  BookOpen,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Info,
   X,
 } from 'lucide-react';
+import { BooksMethodIcon } from '../icons';
 import type {
   CitationCheck,
   CitationVerdict,
@@ -229,7 +229,7 @@ export function StudioEvidenceDossierDrawer({
                     }
                     className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-warn-tint hover:opacity-90 border border-warn-border text-xs font-medium text-foreground transition-colors"
                   >
-                    <BookOpen
+                    <BooksMethodIcon
                       className="size-3.5 text-signal-warn"
                       aria-hidden="true"
                     />
