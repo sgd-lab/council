@@ -17,19 +17,17 @@ import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
-  BookOpen,
   ExternalLink,
   GitBranch,
   Maximize2,
-  Network,
   Plus,
   RefreshCw,
   ShieldAlert,
-  Sparkles,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { BooksMethodIcon, BrainResearchIcon, TopologyStarIcon } from '../icons';
 import { councilClient } from '../../council/client';
 import type {
   CitationGraphCluster,
@@ -500,7 +498,7 @@ export const CitationGraphView = memo(function CitationGraphView({
     return (
       <div className="flex-1 flex items-center justify-center p-8 bg-desk">
         <div className="paper-sheet rounded-2xl p-8 max-w-md text-center space-y-2 border border-hairline">
-          <Network className="w-7 h-7 mx-auto text-ink-muted" />
+          <TopologyStarIcon className="w-7 h-7 mx-auto text-ink-muted" />
           <h3 className="font-editorial text-[18px] font-medium text-ink">Select a research project</h3>
           <p className="text-[12.5px] text-ink-secondary">
             Open a Council research session to map citations, discover co-citation clusters, and snowball candidates directly into PRISMA 2020 screening.
@@ -515,7 +513,7 @@ export const CitationGraphView = memo(function CitationGraphView({
       <div className="shrink-0 border-b border-hairline bg-paper px-4 py-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <Network className="w-4 h-4 text-accent shrink-0" />
+            <TopologyStarIcon className="w-4 h-4 text-accent shrink-0" />
             <h3 className="font-editorial text-[16px] font-semibold text-ink">Citation Network</h3>
             {payload && (
               <span className="font-mono tabular-nums text-[11px] text-ink-muted">
@@ -606,7 +604,7 @@ export const CitationGraphView = memo(function CitationGraphView({
                   : 'bg-desk border-hairline text-ink-muted hover:text-ink'
               }`}
             >
-              <Sparkles className="w-3 h-3" />
+              <BrainResearchIcon className="w-3 h-3" />
               <span>Missing Only</span>
             </button>
           </div>
@@ -616,7 +614,7 @@ export const CitationGraphView = memo(function CitationGraphView({
             onClick={() => setShowMissingDrawer((v) => !v)}
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-hairline bg-desk text-[11px] font-medium text-ink-secondary hover:text-ink"
           >
-            <BookOpen className="w-3 h-3 text-signal-warn" />
+            <BooksMethodIcon className="w-3 h-3 text-signal-warn" />
             <span>Missing Key Papers</span>
             <span className="font-mono tabular-nums text-[10.5px] text-signal-warn">
               {missingPapers.length}
@@ -698,7 +696,7 @@ export const CitationGraphView = memo(function CitationGraphView({
         ) : flowNodes.length === 0 ? (
           <div className="flex-1 flex items-center justify-center p-8 bg-desk">
             <div className="paper-sheet rounded-2xl p-8 max-w-md text-center space-y-3 border border-hairline">
-              <Network className="w-7 h-7 mx-auto text-ink-muted" />
+              <TopologyStarIcon className="w-7 h-7 mx-auto text-ink-muted" />
               <h3 className="font-editorial text-[18px] font-medium text-ink">
                 No citation graph yet
               </h3>
