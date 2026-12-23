@@ -8,11 +8,11 @@ import {
   Play,
   Plus,
   RefreshCw,
-  ShieldCheck,
   Terminal,
   Trash2,
   X,
 } from 'lucide-react';
+import { SealCheckIcon } from '../icons';
 import { councilClient } from '../../council/client';
 import type { ResearchSkill } from '../../council/researchSkills';
 import type {
@@ -685,7 +685,7 @@ export const PluginsAndMcpPanel = memo(function PluginsAndMcpPanel({
                 : 'bg-done-tint text-signal-done border-done-border'
             }`}
           >
-            <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+            <SealCheckIcon className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{mcpStatus?.airGapActive ? 'Air-Gap Offline' : 'Local-First Ready'}</span>
           </span>
         </div>
