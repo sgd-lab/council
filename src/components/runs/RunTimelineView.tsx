@@ -7,7 +7,6 @@ import {
   ChevronRight,
   Clock,
   Copy,
-  Cpu,
   History,
   Play,
   RefreshCw,
@@ -16,6 +15,7 @@ import {
   Square,
   Zap,
 } from 'lucide-react';
+import { ModelStackIcon } from '../icons';
 import { Button, InlineButton, OptionSelect, Spinner } from '../ui';
 import type {
   RerunnableStage,
@@ -600,7 +600,7 @@ export const RunTimelineView = memo(function RunTimelineView({
               <div className="pt-2.5 border-t border-border flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-2xs font-mono text-muted-foreground tabular-nums">
                   <span className="inline-flex items-center gap-1">
-                    <Cpu className="size-3" aria-hidden="true" />
+                    <ModelStackIcon className="size-3" aria-hidden="true" />
                     {timeline?.summary.stepCount ?? selectedRun?.stepCount ?? 0} steps
                   </span>
                   <span>
