@@ -5,7 +5,6 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
-  BookOpen,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -14,9 +13,9 @@ import {
   Quote,
   RefreshCw,
   RotateCcw,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
+import { BooksMethodIcon, BrainResearchIcon } from '../icons';
 import type {
   CitationCheck,
   CitationVerdict,
@@ -368,7 +367,7 @@ export const VirtualizedMatrixGrid = memo(function VirtualizedMatrixGrid({
                               data-testid={`matrix-al-score-${evidence.id}`}
                               className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-accent/30 bg-accent-tint text-accent font-mono text-[9.5px] tabular-nums"
                             >
-                              <Sparkles className="w-2.5 h-2.5" aria-hidden="true" />
+                              <BrainResearchIcon className="w-2.5 h-2.5" aria-hidden="true" />
                               {Math.round(priority.relevanceProbability * 100)}%
                             </span>
                           )}
@@ -647,7 +646,7 @@ export const VirtualizedMatrixGrid = memo(function VirtualizedMatrixGrid({
                                       }}
                                       className="inline-flex items-center gap-1 font-sans text-[11px] font-medium text-accent hover:underline"
                                     >
-                                      <BookOpen className="w-3 h-3" aria-hidden="true" />
+                                      <BooksMethodIcon className="w-3 h-3" aria-hidden="true" />
                                       {evidence.vaultDocId
                                         ? 'Jump to PDF passage'
                                         : 'Open Source Dossier'}
