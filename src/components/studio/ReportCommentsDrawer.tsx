@@ -6,7 +6,6 @@ import {
   CornerDownRight,
   GitPullRequest,
   Loader2,
-  MessageSquare,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -14,6 +13,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { MessageAiIcon } from '../icons';
 import type {
   CouncilSession,
   ReportCommentKind,
@@ -467,7 +467,7 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
       {/* Header */}
       <div className="px-4 py-3 border-b border-hairline bg-paper flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <MessageSquare className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+          <MessageAiIcon className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
           <span className="text-[13px] font-semibold text-ink truncate">
             Review Comments &amp; Suggestions
           </span>
@@ -694,7 +694,7 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
           </div>
         ) : threadedRoots.length === 0 ? (
           <div className="rounded-xl border border-dashed border-hairline-strong bg-paper p-6 text-center space-y-2.5">
-            <MessageSquare className="w-5 h-5 text-ink-faint mx-auto" aria-hidden="true" />
+            <MessageAiIcon className="w-5 h-5 text-ink-faint mx-auto" aria-hidden="true" />
             <div className="text-[13px] font-medium text-ink">
               {filter === 'open'
                 ? 'No open review notes'

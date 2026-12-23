@@ -29,10 +29,10 @@ import {
   HelpCircle,
   RotateCw,
   Send,
-  Sparkles,
   Square,
   X,
 } from 'lucide-react';
+import { BrainResearchIcon } from '../icons';
 import type { LibraryCollection, LibraryDocument } from '../../council/client';
 import type {
   ChatManuscriptActionPayload,
@@ -828,7 +828,7 @@ export const SideThreadPane = memo(function SideThreadPane({
 
           {!draft.trim() && (
             <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
-              <Sparkles className="size-3 text-ink-faint shrink-0" aria-hidden="true" />
+              <BrainResearchIcon className="size-3 text-ink-faint shrink-0" aria-hidden="true" />
               {QUICK_STEER_PROMPTS.map((qp) => (
                 <Button
                   key={qp.label}
