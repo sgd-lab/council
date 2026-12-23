@@ -1,5 +1,8 @@
 import { memo, useEffect, useRef } from 'react';
-import { Sparkles, X } from 'lucide-react';
+import {
+  X,
+} from 'lucide-react';
+import { BrainResearchIcon } from './icons';
 import {
   LATEST_RELEASE_VERSION,
   WHATS_NEW_RELEASES,
@@ -77,7 +80,7 @@ export const WhatsNewModal = memo(function WhatsNewModal({ open, onClose }: What
         <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-hairline bg-elevated">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-accent-tint border border-accent/30 text-accent shrink-0">
-              <Sparkles className="w-4 h-4" aria-hidden="true" />
+              <BrainResearchIcon className="w-4 h-4" aria-hidden="true" />
             </span>
             <div className="min-w-0">
               <div className="flex items-center gap-2">

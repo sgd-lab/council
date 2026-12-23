@@ -1,5 +1,9 @@
 import { memo } from 'react';
-import { Bot, Cpu, FileText, X } from 'lucide-react';
+import {
+  FileText,
+  X,
+} from 'lucide-react';
+import { ModelStackIcon, TopologyStarIcon } from '../icons';
 import { cn } from '../../lib/utils';
 import type { ComposerMentionChipData } from '../../lib/composerMentions';
 import { Popover, PopoverPopup, PopoverTrigger } from '../ui';
@@ -13,9 +17,9 @@ const CHIP_STYLE_BY_KIND = {
 function MentionIcon({ kind }: { kind: ComposerMentionChipData['kind'] }) {
   switch (kind) {
     case 'model':
-      return <Cpu className="size-3 shrink-0" aria-hidden="true" />;
+      return <ModelStackIcon className="size-3 shrink-0" aria-hidden="true" />;
     case 'agent':
-      return <Bot className="size-3 shrink-0" aria-hidden="true" />;
+      return <TopologyStarIcon className="size-3 shrink-0" aria-hidden="true" />;
     case 'source':
       return <FileText className="size-3 shrink-0" aria-hidden="true" />;
   }

@@ -1,5 +1,8 @@
 import React, { memo, useEffect, useRef } from 'react';
-import { Keyboard, X } from 'lucide-react';
+import {
+  X,
+} from 'lucide-react';
+import { KeyboardGridIcon } from './icons';
 import { SHORTCUT_GROUPS } from '../design/keyboard';
 
 export interface KeyboardShortcutsModalProps {
@@ -69,7 +72,7 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = mem
           <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-hairline bg-elevated">
             <div className="flex items-center gap-2.5 min-w-0">
               <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-desk border border-hairline text-ink-secondary shrink-0">
-                <Keyboard className="w-4 h-4" />
+                <KeyboardGridIcon className="w-4 h-4" />
               </span>
               <div className="min-w-0">
                 <h2

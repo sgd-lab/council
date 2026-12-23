@@ -1,5 +1,8 @@
 import { memo, useEffect, useMemo, useState } from 'react';
-import { RefreshCw, ShieldCheck } from 'lucide-react';
+import {
+  RefreshCw,
+} from 'lucide-react';
+import { SealCheckIcon } from './icons';
 import type { LlmProviderId, LlmProviderStatus } from '../council/types';
 import { AnimatedCounter } from './AnimatedCounter';
 import { KeyVaultPanel } from './providers/KeyVaultPanel';
@@ -83,7 +86,7 @@ export const ProvidersView = memo(function ProvidersView({
       <section className="space-y-4 pb-4 border-b border-border">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="inline-flex items-center gap-2 text-[11px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
-            <ShieldCheck className="w-3.5 h-3.5 text-signal-done shrink-0" aria-hidden="true" />
+            <SealCheckIcon className="w-3.5 h-3.5 text-signal-done shrink-0" aria-hidden="true" />
             <span>
               Local Server Vault · {totalLlmProviderCount} LLM providers &amp; live reasoning registry
             </span>
