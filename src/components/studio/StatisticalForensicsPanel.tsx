@@ -3,14 +3,13 @@ import {
   AlertOctagon,
   AlertTriangle,
   ArrowUpRight,
-  Calculator,
   CheckCircle2,
   Info,
   Loader2,
   Percent,
   RefreshCw,
-  Sigma,
 } from 'lucide-react';
+import { MathCalculatorIcon, MathFunctionIcon } from '../icons';
 import { OptionSelect } from '../ui';
 
 export type ForensicsFindingKind =
@@ -238,7 +237,7 @@ export const StatisticalForensicsPanel = memo(function StatisticalForensicsPanel
       <div className="px-4 py-3.5 border-b border-hairline bg-paper flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-0.5 min-w-0">
           <div className="flex items-center gap-2">
-            <Sigma className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+            <MathFunctionIcon className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
             <h3 className="font-editorial text-[16px] font-semibold text-ink">
               Statistical Forensics Audit
             </h3>
@@ -277,7 +276,7 @@ export const StatisticalForensicsPanel = memo(function StatisticalForensicsPanel
 
       {!activeReport ? (
         <div className="px-6 py-10 text-center space-y-2.5 bg-desk/40">
-          <Calculator className="w-6 h-6 text-ink-muted mx-auto" aria-hidden="true" />
+          <MathCalculatorIcon className="w-6 h-6 text-ink-muted mx-auto" aria-hidden="true" />
           <p className="text-[13px] font-medium text-ink">
             No statistical forensics audit run yet
           </p>
@@ -446,7 +445,7 @@ export const StatisticalForensicsPanel = memo(function StatisticalForensicsPanel
                           {kindMeta.category === 'percentage' ? (
                             <Percent className="w-2.5 h-2.5 text-accent" aria-hidden="true" />
                           ) : (
-                            <Sigma className="w-2.5 h-2.5 text-accent" aria-hidden="true" />
+                            <MathFunctionIcon className="w-2.5 h-2.5 text-accent" aria-hidden="true" />
                           )}
                           {kindMeta.label}
                         </span>

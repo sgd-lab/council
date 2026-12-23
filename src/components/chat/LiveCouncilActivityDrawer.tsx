@@ -1,12 +1,12 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
-  Brain,
   ChevronRight,
   GitBranch,
   Globe,
   Search,
 } from 'lucide-react';
+import { ReasoningHeadCircuitIcon } from '../icons';
 import type { CouncilMember } from '../../council/types';
 import { cn } from '../../lib/utils';
 import { ChessPieceIcon } from '../ChessPieceIcon';
@@ -232,7 +232,7 @@ export const LiveCouncilActivityDrawer = memo(function LiveCouncilActivityDrawer
           {isRunning || runningCount > 0 ? (
             <Spinner size="xs" className="text-accent shrink-0" />
           ) : (
-            <Brain
+            <ReasoningHeadCircuitIcon
               className="size-3.5 text-ink-muted group-hover:text-accent shrink-0 transition-colors"
               aria-hidden="true"
             />
@@ -402,7 +402,7 @@ export const LiveCouncilActivityDrawer = memo(function LiveCouncilActivityDrawer
                         ) : ev.kind === 'search' ? (
                           <Search className="size-3 text-accent shrink-0" aria-hidden="true" />
                         ) : ev.kind === 'thinking' ? (
-                          <Brain className="size-3 text-ink-muted shrink-0" aria-hidden="true" />
+                          <ReasoningHeadCircuitIcon className="size-3 text-ink-muted shrink-0" aria-hidden="true" />
                         ) : (
                           <GitBranch className="size-3 text-ink-muted shrink-0" aria-hidden="true" />
                         )}
