@@ -19,14 +19,13 @@ import {
   Highlighter,
   Image as ImageIcon,
   Layers,
-  MessageSquare,
   Pin,
   Quote,
   Search,
-  Sparkles,
   StickyNote,
   X,
 } from 'lucide-react';
+import { BrainResearchIcon, MessageAiIcon } from './icons';
 import { councilClient, type LibraryDocumentDetail } from '../council/client';
 import { useSafeTimeout } from '../hooks/useSafeTimeout';
 import type { PdfBbox } from '../council/types';
@@ -1188,7 +1187,7 @@ export function PdfPassageViewer({
                 onClick={onChatWithDoc}
                 title="Scope this document and start a grounded chat"
               >
-                <MessageSquare className="w-3 h-3" />
+                <MessageAiIcon className="w-3 h-3" />
                 <span className="hidden sm:inline">Chat with Doc</span>
               </Button>
             )}
@@ -1465,7 +1464,7 @@ export function PdfPassageViewer({
                     onClick={handleAskSelectedQuote}
                     title="Ask Chat About Excerpt"
                   >
-                    <Sparkles className="w-3 h-3" />
+                    <BrainResearchIcon className="w-3 h-3" />
                     <span>Ask Chat</span>
                   </Button>
                 )}
