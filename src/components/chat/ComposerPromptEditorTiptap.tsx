@@ -10,7 +10,10 @@ import { Node as TiptapNode, mergeAttributes } from '@tiptap/core';
 import Placeholder from '@tiptap/extension-placeholder';
 import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor, type NodeViewProps } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import { Bot, Cpu, FileText, Sparkles } from 'lucide-react';
+import {
+  FileText,
+} from 'lucide-react';
+import { BrainResearchIcon, ModelStackIcon, TopologyStarIcon } from '../icons';
 import {
   forwardRef,
   useCallback,
@@ -54,9 +57,9 @@ function MentionChipNodeView({ node }: NodeViewProps) {
       )}
     >
       {kind === 'model' ? (
-        <Cpu className="size-3 shrink-0" aria-hidden="true" />
+        <ModelStackIcon className="size-3 shrink-0" aria-hidden="true" />
       ) : kind === 'agent' ? (
-        <Bot className="size-3 shrink-0" aria-hidden="true" />
+        <TopologyStarIcon className="size-3 shrink-0" aria-hidden="true" />
       ) : (
         <FileText className="size-3 shrink-0" aria-hidden="true" />
       )}
@@ -495,11 +498,11 @@ export const ComposerPromptEditorTiptap = forwardRef<
               >
                 <span className="flex items-center gap-2 min-w-0">
                   {item.kind === 'slash' ? (
-                    <Sparkles className="size-3.5 text-accent shrink-0" aria-hidden="true" />
+                    <BrainResearchIcon className="size-3.5 text-accent shrink-0" aria-hidden="true" />
                   ) : item.category === 'model' ? (
-                    <Cpu className="size-3.5 text-accent shrink-0" aria-hidden="true" />
+                    <ModelStackIcon className="size-3.5 text-accent shrink-0" aria-hidden="true" />
                   ) : item.category === 'agent' ? (
-                    <Bot className="size-3.5 text-signal-warn shrink-0" aria-hidden="true" />
+                    <TopologyStarIcon className="size-3.5 text-signal-warn shrink-0" aria-hidden="true" />
                   ) : (
                     <FileText className="size-3.5 text-ink-muted shrink-0" aria-hidden="true" />
                   )}

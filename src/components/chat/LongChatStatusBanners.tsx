@@ -3,8 +3,6 @@ import { motion } from 'motion/react';
 import {
   AlertTriangle,
   ChevronDown,
-  DollarSign,
-  HardDrive,
   Layers,
   Play,
   RefreshCw,
@@ -13,6 +11,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { HardDrivesIcon, ReceiptLedgerIcon } from '../icons';
 import type { RunCheckpointItem, StreamHealthInfo } from '../../council/longChatTypes';
 import { COUNCIL_MOTION } from '../../design/motion';
 import { cn, formatUsd } from '../../lib/utils';
@@ -315,7 +314,7 @@ export const LongChatNoticeBanner = memo(function LongChatNoticeBanner({
     <div role="status" className="flex items-center justify-between gap-2 text-[12px] text-ink">
       <div className="flex items-center gap-2 min-w-0 flex-1">
         {icon === 'storage' ? (
-          <HardDrive className={cn('size-3.5 shrink-0', iconCls)} aria-hidden="true" />
+          <HardDrivesIcon className={cn('size-3.5 shrink-0', iconCls)} aria-hidden="true" />
         ) : (
           <AlertTriangle className={cn('size-3.5 shrink-0', iconCls)} aria-hidden="true" />
         )}
@@ -402,7 +401,7 @@ export const BudgetBurnDownBanner = memo(function BudgetBurnDownBanner({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-start gap-2 min-w-0 flex-1">
-          <DollarSign
+          <ReceiptLedgerIcon
             className={cn(
               'size-3.5 shrink-0 mt-0.5',
               exceeded ? 'text-signal-error' : 'text-signal-warn',

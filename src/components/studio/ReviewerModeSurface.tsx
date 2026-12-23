@@ -8,10 +8,10 @@ import {
   Loader2,
   RefreshCw,
   ShieldAlert,
-  ShieldCheck,
   X,
   XCircle,
 } from 'lucide-react';
+import { SealCheckIcon } from '../icons';
 import type {
   ReportProvenanceResponse,
   SentenceProvenanceRecord,
@@ -197,7 +197,7 @@ export function ReviewerModeSurface({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px]">
             <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
-              <ShieldCheck className="w-4 h-4 text-accent" aria-hidden="true" />
+              <SealCheckIcon className="w-4 h-4 text-accent" aria-hidden="true" />
               Reviewer Mode
             </span>
             {summary && (
