@@ -556,7 +556,6 @@ export function deleteCouncilWorkspace(councilId: string): boolean {
   bumpSaveGeneration(councilId);
   cancelPendingWorkspaceSave(councilId);
   lastDbSessionHash.delete(councilId);
-  saveGenerationByCouncil.delete(councilId);
   const dbDeleted = deleteCouncilSessionFromDb(councilId);
   let dirDeleted = false;
   try {
