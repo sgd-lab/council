@@ -387,7 +387,7 @@ export const ReportStudioView = memo(function ReportStudioView({
   useEffect(() => {
     if (!reviewerMode && !selectedClaimId) return;
     void fetchProvenance();
-  }, [reviewerMode, session.report.revision, fetchProvenance]);
+  }, [reviewerMode, selectedClaimId, session.report.revision, fetchProvenance]);
 
   const filteredReviewerClaims = useMemo(
     () => filterProvenanceClaims(provenanceData?.sentences ?? [], reviewerFilter),
