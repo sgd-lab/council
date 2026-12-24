@@ -483,7 +483,13 @@ export const RichReportEditor = memo(function RichReportEditor({
       const t = e.target as Node;
       if (!citePopoverRef.current?.contains(t) && !citeBtnRef.current?.contains(t)) setShowCitePicker(false);
     };
-    const handleKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setShowCitePicker(false); };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowCitePicker(false);
+      }
+    };
     window.addEventListener('resize', updateCitePopoverPosition);
     window.addEventListener('scroll', updateCitePopoverPosition, true);
     document.addEventListener('mousedown', handleOutside);
@@ -896,7 +902,7 @@ export const RichReportEditor = memo(function RichReportEditor({
                       onChange={(e) => setLinkDraft(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') { e.preventDefault(); applyLink(); }
-                        else if (e.key === 'Escape') setShowLinkInput(false);
+                        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setShowLinkInput(false); }
                       }}
                       placeholder="https://..."
                       autoFocus
@@ -1033,7 +1039,7 @@ export const RichReportEditor = memo(function RichReportEditor({
                         onChange={(e) => setCiteSearch(e.target.value)}
                         placeholder="Search evidence, DOI, or library…"
                         autoFocus
-                        onKeyDown={(e) => { if (e.key === 'Escape') setSlashMenu((p) => ({ ...p, open: false, mode: 'commands' })); }}
+                        onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setSlashMenu((p) => ({ ...p, open: false, mode: 'commands' })); } }}
                         className="w-full pl-7 pr-2 py-1 text-[12px] bg-desk border border-hairline rounded-lg text-ink focus:outline-none focus:border-accent"
                       />
                     </div>
