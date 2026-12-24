@@ -82,6 +82,7 @@ export async function runScoutStage(
     branchIdByScoutName.set(member.name, bId);
   }
   const scoutCtrlByBranch = new Map<string, { controller: AbortController; dispose: () => void }>();
+  const finalizedScoutBranches = new Set<string>();
   const globalOrch = getGlobalSubagentOrchestrator();
   for (const [bId, childTid] of (scoutThreadIds ?? new Map<string, string>()).entries()) {
     const linked = createLinkedAbortController(signal);
@@ -89,6 +90,7 @@ export async function runScoutStage(
     globalOrch?.registerExternalAbortController(childTid, linked.controller);
   }
 
+  try {
   const seenUrls = new Set(session.evidence.map((e) => e.url.toLowerCase()).filter(Boolean));
   const seenDois = new Set(session.evidence.map((e) => e.doi?.toLowerCase()).filter((d): d is string => Boolean(d)));
   const newlyAddedEvidence: EvidenceRecord[] = [];
@@ -767,6 +769,7 @@ export async function runScoutStage(
       const scoutTid = scoutThreadIds?.get(tb.id);
       if (!scoutMember || waveSignal.aborted || signal.aborted) {
         if (waveSignal.aborted || signal.aborted) {
+          finalizedScoutBranches.add(tb.id);
           completeSubagentSafe(scoutTid, { status: 'cancelled', result: 'Stopped by user' });
         }
         scoutCtrlByBranch.get(tb.id)?.dispose();
@@ -935,6 +938,7 @@ export async function runScoutStage(
           afterSnippet: (scoutBriefByBranchId.get(tb.id) ?? '').slice(0, 600),
           changeKind: 'create',
         });
+        finalizedScoutBranches.add(tb.id);
         completeSubagentSafe(scoutTid, {
           status: 'completed',
           result: `Indexed ${ids.length} sources (${paperCount} academic papers, ${deepCount} full pages).`,
@@ -946,11 +950,6 @@ export async function runScoutStage(
   });
   } finally {
     signal.removeEventListener('abort', onBriefOuterAbort);
-    for (const [bId, linked] of scoutCtrlByBranch.entries()) {
-      linked.dispose();
-      const tid = scoutThreadIds?.get(bId);
-      if (tid) globalOrch?.unregisterExternalAbortController(tid);
-    }
   }
   if (briefBudgetErr) throw briefBudgetErr;
 
@@ -969,4 +968,20 @@ export async function runScoutStage(
     scoutBriefByBranchId,
     safeIngestOutcomes,
   };
+  } finally {
+    for (const [bId, linked] of scoutCtrlByBranch.entries()) {
+      linked.dispose();
+      const tid = scoutThreadIds?.get(bId);
+      if (tid) {
+        globalOrch?.unregisterExternalAbortController(tid);
+        if (!finalizedScoutBranches.has(bId)) {
+          finalizedScoutBranches.add(bId);
+          completeSubagentSafe(tid, {
+            status: signal.aborted ? 'cancelled' : 'failed',
+            result: signal.aborted ? 'Stopped by user' : 'Scout stage terminated early',
+          });
+        }
+      }
+    }
+  }
 }
