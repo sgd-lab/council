@@ -1322,16 +1322,11 @@ export function createCouncilMcpTools(context: CouncilMcpToolContext = {}): McpT
       const primaryCheck =
         result.checks.length === 0
           ? null
-          : result.checks.reduce((best, current) => {
-              if (current.granularVerdict === 'supported' && best.granularVerdict !== 'supported') {
-                return supportingPassages.length > 0 && contradictingPassages.length === 0
-                  ? current
-                  : best;
-              }
-              return severityOrder[current.granularVerdict] > severityOrder[best.granularVerdict]
+          : result.checks.reduce((best, current) =>
+              severityOrder[current.granularVerdict] > severityOrder[best.granularVerdict]
                 ? current
-                : best;
-            });
+                : best,
+            );
 
       return toJsonToolResult({
         claim,
