@@ -98,6 +98,15 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
 
   const [replyParentId, setReplyParentId] = useState<string | null>(null);
   const [replyBody, setReplyBody] = useState('');
+  const mountedRef = useRef(true);
+  const activeCouncilIdRef = useRef(councilId);
+  activeCouncilIdRef.current = councilId;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const loadReqIdRef = useRef(0);
 
@@ -174,12 +183,13 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
     if (submitting || !draftBody.trim()) return;
+    const targetCouncilId = councilId;
     setSubmitting(true);
     setErrorMessage(null);
     setNoticeMessage(null);
     try {
       const cleanAuthor = authorName.trim() || 'Local Reviewer';
-      const res = await councilClient.createReportComment(councilId, {
+      const res = await councilClient.createReportComment(targetCouncilId, {
         kind: draftKind,
         sectionId: draftSectionId.trim() || null,
         anchorText: draftAnchorText,
@@ -188,6 +198,7 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
         authorName: cleanAuthor,
         persistAuthorName: true,
       });
+      if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId) return;
       setComments((prev) => [res.comment, ...prev]);
       setCounts(res.counts);
       onCountsChange?.(res.counts);
@@ -201,24 +212,29 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
         draftKind === 'suggestion' ? 'Suggestion added to review queue.' : 'Comment posted.',
       );
     } catch (err) {
+      if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId) return;
       setErrorMessage(err instanceof Error ? err.message : 'Unable to post comment.');
     } finally {
-      setSubmitting(false);
+      if (mountedRef.current && activeCouncilIdRef.current === targetCouncilId) {
+        setSubmitting(false);
+      }
     }
   };
 
   const handleReplySubmit = async (parentId: string) => {
     if (busyId || !replyBody.trim()) return;
+    const targetCouncilId = councilId;
     setBusyId(`reply-${parentId}`);
     setErrorMessage(null);
     setNoticeMessage(null);
     try {
-      const res = await councilClient.createReportComment(councilId, {
+      const res = await councilClient.createReportComment(targetCouncilId, {
         parentId,
         kind: 'comment',
         body: replyBody.trim(),
         authorName: authorName.trim() || 'Local Reviewer',
       });
+      if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId) return;
       setComments((prev) => [res.comment, ...prev]);
       setCounts(res.counts);
       onCountsChange?.(res.counts);
@@ -226,9 +242,12 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
       setReplyBody('');
       setNoticeMessage('Reply posted.');
     } catch (err) {
+      if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId) return;
       setErrorMessage(err instanceof Error ? err.message : 'Unable to post reply.');
     } finally {
-      setBusyId(null);
+      if (mountedRef.current && activeCouncilIdRef.current === targetCouncilId) {
+        setBusyId(null);
+      }
     }
   };
 
@@ -237,14 +256,16 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
     action: 'accept' | 'resolve' | 'reopen' | 'dismiss',
   ) => {
     if (busyId) return;
+    const targetCouncilId = councilId;
     setBusyId(comment.id);
     setErrorMessage(null);
     setNoticeMessage(null);
     try {
-      const res = await councilClient.updateReportComment(councilId, comment.id, {
+      const res = await councilClient.updateReportComment(targetCouncilId, comment.id, {
         action,
         authorName: authorName.trim() || 'Local Reviewer',
       });
+      if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId) return;
       if (res.comment) {
         setComments((prev) => prev.map((c) => (c.id === comment.id ? res.comment : c)));
       }
@@ -263,27 +284,35 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
         setNoticeMessage('Comment dismissed.');
       }
     } catch (err) {
+      if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId) return;
       setErrorMessage(err instanceof Error ? err.message : `Action "${action}" failed.`);
     } finally {
-      setBusyId(null);
+      if (mountedRef.current && activeCouncilIdRef.current === targetCouncilId) {
+        setBusyId(null);
+      }
     }
   };
 
   const handleDelete = async (commentId: string) => {
     if (busyId) return;
+    const targetCouncilId = councilId;
     setBusyId(`del-${commentId}`);
     setErrorMessage(null);
     setNoticeMessage(null);
     try {
-      const res = await councilClient.deleteReportComment(councilId, commentId);
+      const res = await councilClient.deleteReportComment(targetCouncilId, commentId);
+      if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId) return;
       setComments((prev) => prev.filter((c) => c.id !== commentId && c.parentId !== commentId));
       setCounts(res.counts);
       onCountsChange?.(res.counts);
       setNoticeMessage('Comment deleted.');
     } catch (err) {
+      if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId) return;
       setErrorMessage(err instanceof Error ? err.message : 'Unable to delete comment.');
     } finally {
-      setBusyId(null);
+      if (mountedRef.current && activeCouncilIdRef.current === targetCouncilId) {
+        setBusyId(null);
+      }
     }
   };
 
