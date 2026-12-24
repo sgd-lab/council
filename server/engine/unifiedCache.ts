@@ -538,7 +538,24 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
   }
 
   delete(key: string): boolean {
+    this.generation += 1;
     let removed = false;
+    const slot = this.inFlight.get(key);
+    if (slot) {
+      this.inFlight.delete(key);
+      const deleteErr = createCacheAbortError('Cache entry deleted.');
+      slot.upstreamController.abort(deleteErr);
+      for (const waiter of Array.from(slot.waiters)) {
+        if (waiter.settled) continue;
+        waiter.settled = true;
+        if (waiter.signal && waiter.onAbort) {
+          waiter.signal.removeEventListener('abort', waiter.onAbort);
+        }
+        slot.waiters.delete(waiter);
+        waiter.reject(deleteErr);
+      }
+      removed = true;
+    }
     if (this.l1.has(key)) {
       this.removeL1(key);
       removed = true;
