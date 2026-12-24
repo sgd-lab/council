@@ -341,6 +341,8 @@ export function PdfPassageViewer({
   const [noteColor, setNoteColor] = useState<HighlightColor>('amber');
   const [savingAnnotation, setSavingAnnotation] = useState(false);
 
+  const activeDocIdRef = useRef(docId);
+  activeDocIdRef.current = docId;
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textBodyRef = useRef<HTMLDivElement | null>(null);
   const bubbleRef = useRef<HTMLDivElement | null>(null);
@@ -383,6 +385,7 @@ export function PdfPassageViewer({
     setActiveAnnotationId(null);
     setImageZoomMode('fit');
     setImageLoadError(false);
+    setSavingAnnotation(false);
   }, [docId, tabId]);
 
   useEffect(() => {
@@ -728,15 +731,17 @@ export function PdfPassageViewer({
 
   const handleSaveHighlight = async (color: HighlightColor, noteText = '') => {
     if (!selectionBubble || savingAnnotation) return;
+    const originDocId = docId;
     setSavingAnnotation(true);
     try {
-      const created = await createDocumentAnnotation(docId, {
+      const created = await createDocumentAnnotation(originDocId, {
         page: selectionBubble.page,
         rects: selectionBubble.rects,
         quote: selectionBubble.text,
         note: noteText.trim(),
         color,
       });
+      if (activeDocIdRef.current !== originDocId) return;
       setAnnotations((prev) => [...prev, created]);
       setActiveAnnotationId(created.id);
       if (noteText.trim()) {
@@ -749,7 +754,9 @@ export function PdfPassageViewer({
     } catch {
       return;
     } finally {
-      setSavingAnnotation(false);
+      if (activeDocIdRef.current === originDocId) {
+        setSavingAnnotation(false);
+      }
     }
   };
 
@@ -757,8 +764,10 @@ export function PdfPassageViewer({
     annotationId: string,
     patch: { note?: string; color?: HighlightColor },
   ) => {
+    const originDocId = docId;
     try {
-      const updated = await updateDocumentAnnotation(docId, annotationId, patch);
+      const updated = await updateDocumentAnnotation(originDocId, annotationId, patch);
+      if (activeDocIdRef.current !== originDocId) return;
       setAnnotations((prev) => prev.map((item) => (item.id === annotationId ? updated : item)));
     } catch {
       return;
@@ -766,8 +775,10 @@ export function PdfPassageViewer({
   };
 
   const handleDeleteAnnotation = async (annotationId: string) => {
+    const originDocId = docId;
     try {
-      await deleteDocumentAnnotation(docId, annotationId);
+      await deleteDocumentAnnotation(originDocId, annotationId);
+      if (activeDocIdRef.current !== originDocId) return;
       setAnnotations((prev) => prev.filter((item) => item.id !== annotationId));
       setActiveAnnotationId((prev) => (prev === annotationId ? null : prev));
     } catch {
