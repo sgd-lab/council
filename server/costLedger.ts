@@ -152,6 +152,46 @@ export function getLedgerCacheSize(): number {
 }
 const dirtyLedgers = new Set<string>();
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const persistWriteChains = new Map<string, Promise<void>>();
+const persistVersions = new Map<string, number>();
+
+function nextPersistVersion(councilId: string): number {
+  const next = (persistVersions.get(councilId) ?? 0) + 1;
+  persistVersions.set(councilId, next);
+  return next;
+}
+
+function enqueueAsyncLedgerWrite(councilId: string): Promise<void> {
+  const version = nextPersistVersion(councilId);
+  const prev = persistWriteChains.get(councilId) ?? Promise.resolve();
+  const next = prev
+    .catch(() => undefined)
+    .then(async () => {
+      if (persistVersions.get(councilId) !== version) return;
+      const current = ledgerCache.get(councilId);
+      if (!current) return;
+      dirtyLedgers.delete(councilId);
+      let filePath = '';
+      try {
+        filePath = getUsageFilePath(councilId);
+        const payload = serializeLedger(current);
+        if (persistVersions.get(councilId) !== version) return;
+        await atomicWriteFileAsyncWithRetry(filePath, payload);
+      } catch (err) {
+        if (persistVersions.get(councilId) === version) {
+          dirtyLedgers.add(councilId);
+        }
+        console.error(`[costLedger] Async persist failed for "${councilId}" (${filePath}):`, err);
+      }
+    });
+  const tracked = next.finally(() => {
+    if (persistWriteChains.get(councilId) === tracked) {
+      persistWriteChains.delete(councilId);
+    }
+  });
+  persistWriteChains.set(councilId, tracked);
+  return tracked;
+}
 const reservedUsdByCouncil = new Map<string, Map<string, number>>();
 export const DEFAULT_DOWNGRADE_THRESHOLD_PCT = 0.8;
 let budgetCapFallbackProvider: ((councilId: string) => number | null) | null = null;
@@ -192,6 +232,8 @@ export function setCostLedgerRootDirForTests(dir: string | null): void {
   for (const timer of persistTimers.values()) clearTimeout(timer);
   persistTimers.clear();
   dirtyLedgers.clear();
+  persistWriteChains.clear();
+  persistVersions.clear();
   reservedUsdByCouncil.clear();
   rootDirOverrideForTests = dir;
   ledgerCache.clear();
@@ -731,6 +773,7 @@ function persistLedgerSync(ledger: StoredUsageLedger): void {
     clearTimeout(existingTimer);
     persistTimers.delete(ledger.councilId);
   }
+  nextPersistVersion(ledger.councilId);
   dirtyLedgers.delete(ledger.councilId);
   try {
     const filePath = getUsageFilePath(ledger.councilId);
@@ -752,19 +795,7 @@ function schedulePersistLedgerAsync(ledger: StoredUsageLedger): void {
     persistTimers.delete(councilId);
     const current = ledgerCache.get(councilId);
     if (!current || !dirtyLedgers.has(councilId)) return;
-    dirtyLedgers.delete(councilId);
-    let filePath = '';
-    try {
-      filePath = getUsageFilePath(councilId);
-      const payload = serializeLedger(current);
-      void atomicWriteFileAsyncWithRetry(filePath, payload).catch((err) => {
-        dirtyLedgers.add(councilId);
-        console.error(`[costLedger] Async persist failed for "${councilId}" (${filePath}):`, err);
-      });
-    } catch (err) {
-      dirtyLedgers.add(councilId);
-      console.error(`[costLedger] Failed preparing async persist for "${councilId}":`, err);
-    }
+    void enqueueAsyncLedgerWrite(councilId);
   }, PERSIST_DEBOUNCE_MS);
   if (typeof timer.unref === 'function') timer.unref();
   persistTimers.set(councilId, timer);
@@ -787,8 +818,8 @@ export function flushCostLedger(councilId?: string): void {
 
 export async function flushCostLedgerAsync(councilId?: string): Promise<void> {
   const targetIds = councilId
-    ? (dirtyLedgers.has(councilId) || persistTimers.has(councilId) ? [councilId] : [])
-    : Array.from(new Set([...dirtyLedgers, ...persistTimers.keys()]));
+    ? (dirtyLedgers.has(councilId) || persistTimers.has(councilId) || persistWriteChains.has(councilId) ? [councilId] : [])
+    : Array.from(new Set([...dirtyLedgers, ...persistTimers.keys(), ...persistWriteChains.keys()]));
   await Promise.all(
     targetIds.map(async (id) => {
       const t = persistTimers.get(id);
@@ -796,14 +827,16 @@ export async function flushCostLedgerAsync(councilId?: string): Promise<void> {
         clearTimeout(t);
         persistTimers.delete(id);
       }
-      const ledger = ledgerCache.get(id);
-      if (!ledger) return;
-      dirtyLedgers.delete(id);
-      try {
-        await atomicWriteFileAsyncWithRetry(getUsageFilePath(id), serializeLedger(ledger));
-      } catch (err) {
-        dirtyLedgers.add(id);
-        console.error(`[costLedger] Async flush failed for "${id}":`, err);
+      if (dirtyLedgers.has(id) || t) {
+        const ledger = ledgerCache.get(id);
+        if (ledger) {
+          await enqueueAsyncLedgerWrite(id);
+          return;
+        }
+      }
+      const inflight = persistWriteChains.get(id);
+      if (inflight) {
+        await inflight;
       }
     }),
   );
