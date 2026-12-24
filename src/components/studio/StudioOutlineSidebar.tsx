@@ -268,6 +268,19 @@ export function StudioOutlineSidebar({
     );
   };
 
+  useEffect(() => {
+    if (!visible || !(isOverlayMode || !isDesktopViewport)) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [visible, isOverlayMode, isDesktopViewport, onClose]);
+
   const panelBody = (
     <div className="h-full flex flex-col bg-paper select-none">
       {/* Header + Progress Gauge */}
