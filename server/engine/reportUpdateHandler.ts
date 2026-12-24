@@ -922,6 +922,7 @@ export async function handleReportEdit(
         assistantMsg.text = summaryText;
         assistantMsg.model = effectiveModel;
         assistantMsg.stage = 'done';
+        assistantMsg.status = 'complete';
         attachRoutingMeta(assistantMsg, meta);
       }
       updateLiveActivity(session, act.id, {
@@ -934,6 +935,7 @@ export async function handleReportEdit(
       session.orchestrationStage = 'done';
       rebuildNarratorView(session);
       deps.broadcastSession(session, { immediate: true });
+      flusher.dispose();
       return meta;
     }
   }
