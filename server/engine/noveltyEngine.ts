@@ -1246,7 +1246,7 @@ export async function analyzeIdeaNovelty(
     async (ctx) => {
       const innerSignal = ctx.signal;
       const checkInnerAbort = () => {
-        if (innerSignal.aborted || signal?.aborted) {
+        if (innerSignal.aborted) {
           throw new FeatureAbortError('Novelty analysis aborted.');
         }
       };
@@ -1589,8 +1589,9 @@ export async function analyzeIdeaNovelty(
   const cacheTier: 'l1' | 'l2' | 'miss' =
     computed.source === 'L1' ? 'l1' : computed.source === 'L2' ? 'l2' : 'miss';
 
-  // Ensure each session gets a persisted record with its sessionId even when hitting shared L1/L2 cache
-  const finalReport: NoveltyReport = fromCache
+  // Ensure each session gets a persisted record with its own id/sessionId on cache hit or coalesced execution
+  const needsRekey = fromCache || computed.value.sessionId !== sessionId;
+  const finalReport: NoveltyReport = needsRekey
     ? {
         ...computed.value,
         id:
@@ -1601,13 +1602,13 @@ export async function analyzeIdeaNovelty(
         meta: computed.value.meta
           ? {
               ...computed.value.meta,
-              fromCache: true,
+              fromCache,
               cacheTier,
               durationMs: Math.round(performance.now() - startedAt),
             }
           : {
               modelId,
-              fromCache: true,
+              fromCache,
               cacheTier,
               retrievedTotal: computed.value.candidates.length,
               deduplicatedTotal: computed.value.candidates.length,
