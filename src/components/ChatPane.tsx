@@ -308,6 +308,7 @@ export const ChatPane = memo(function ChatPane({
   const handleBudgetAction = useCallback(
     async (action: 'downgrade_fast' | 'raise_cap' | 'stop', newCapUsd?: number) => {
       if (!sessionId) return;
+      const originKey = draftStorageKeyRef.current;
       setBudgetBusyAction(action);
       try {
         if (action === 'stop') {
@@ -318,6 +319,7 @@ export const ChatPane = memo(function ChatPane({
           action,
           ...(typeof newCapUsd === 'number' ? { newCapUsd } : {}),
         });
+        if (draftStorageKeyRef.current !== originKey) return;
         if (action === 'downgrade_fast' && res.routingPreset) {
           setRoutingPreset(res.routingPreset);
         }
@@ -325,9 +327,13 @@ export const ChatPane = memo(function ChatPane({
           setDismissedBudgetCapKey(null);
         }
       } catch (err) {
-        setFormError(err instanceof Error ? err.message : 'Unable to apply budget action.');
+        if (draftStorageKeyRef.current === originKey) {
+          setFormError(err instanceof Error ? err.message : 'Unable to apply budget action.');
+        }
       } finally {
-        setBudgetBusyAction(null);
+        if (draftStorageKeyRef.current === originKey) {
+          setBudgetBusyAction(null);
+        }
       }
     },
     [sessionId, onStopRun],
@@ -554,26 +560,36 @@ export const ChatPane = memo(function ChatPane({
 
   const handleCompactNow = useCallback(async (opts?: { targetRatio?: number }) => {
     if (!sessionId || !onCompactNow || compacting) return;
+    const originKey = draftStorageKeyRef.current;
     setCompacting(true);
     setFormError(null);
     try {
       await onCompactNow(opts);
+      if (draftStorageKeyRef.current !== originKey) return;
       await refreshLongChatMetadata(sessionId, selectedModel);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Compaction failed.');
+      if (draftStorageKeyRef.current === originKey) {
+        setFormError(err instanceof Error ? err.message : 'Compaction failed.');
+      }
     } finally {
-      setCompacting(false);
+      if (draftStorageKeyRef.current === originKey) {
+        setCompacting(false);
+      }
     }
   }, [sessionId, onCompactNow, compacting, refreshLongChatMetadata, selectedModel]);
 
   const handleChangeThreshold = useCallback(
     async (ratio: number) => {
       if (!sessionId) return;
+      const originKey = draftStorageKeyRef.current;
       try {
         await councilClient.updateContextBudgetRatio(sessionId, ratio);
+        if (draftStorageKeyRef.current !== originKey) return;
         await refreshLongChatMetadata(sessionId, selectedModel);
       } catch (err) {
-        setFormError(err instanceof Error ? err.message : 'Unable to update compaction threshold.');
+        if (draftStorageKeyRef.current === originKey) {
+          setFormError(err instanceof Error ? err.message : 'Unable to update compaction threshold.');
+        }
       }
     },
     [sessionId, selectedModel, refreshLongChatMetadata],
@@ -581,8 +597,10 @@ export const ChatPane = memo(function ChatPane({
 
   const handleCompactAndSwitch = useCallback(async () => {
     if (!pendingModelSwitch || !sessionId) return;
+    const originKey = draftStorageKeyRef.current;
     const nextModel = pendingModelSwitch.modelId;
     await handleCompactNow({ targetRatio: 0.55 });
+    if (draftStorageKeyRef.current !== originKey) return;
     setPendingModelSwitch(null);
     onChangeModel(nextModel);
   }, [pendingModelSwitch, sessionId, handleCompactNow, onChangeModel]);
@@ -748,6 +766,7 @@ export const ChatPane = memo(function ChatPane({
         setFormError(sizeCheck.error ?? 'Edited prompt exceeds size limit.');
         return;
       }
+      const originKey = draftStorageKeyRef.current;
       setActionBusyId(messageId);
       setFormError(null);
       try {
@@ -755,11 +774,15 @@ export const ChatPane = memo(function ChatPane({
         setEditDraft('');
         await onEditMessage(messageId, cleaned, { chatMode: activeChatMode });
       } catch (err) {
-        setFormError(err instanceof Error ? err.message : 'Unable to resend edited message.');
-        setEditingMsgId(messageId);
-        setEditDraft(cleaned);
+        if (draftStorageKeyRef.current === originKey) {
+          setFormError(err instanceof Error ? err.message : 'Unable to resend edited message.');
+          setEditingMsgId(messageId);
+          setEditDraft(cleaned);
+        }
       } finally {
-        setActionBusyId(null);
+        if (draftStorageKeyRef.current === originKey) {
+          setActionBusyId(null);
+        }
       }
     },
     [editDraft, onEditMessage, activeChatMode],
@@ -767,14 +790,19 @@ export const ChatPane = memo(function ChatPane({
 
   const handleRetry = useCallback(
     async (messageId: string) => {
+      const originKey = draftStorageKeyRef.current;
       setActionBusyId(messageId);
       setFormError(null);
       try {
         await onRetryMessage(messageId, { chatMode: activeChatMode });
       } catch (err) {
-        setFormError(err instanceof Error ? err.message : 'Unable to retry this turn.');
+        if (draftStorageKeyRef.current === originKey) {
+          setFormError(err instanceof Error ? err.message : 'Unable to retry this turn.');
+        }
       } finally {
-        setActionBusyId(null);
+        if (draftStorageKeyRef.current === originKey) {
+          setActionBusyId(null);
+        }
       }
     },
     [onRetryMessage, activeChatMode],
@@ -811,12 +839,15 @@ export const ChatPane = memo(function ChatPane({
       setFormError(sizeCheck.error ?? 'Prompt exceeds maximum allowed size.');
       return;
     }
+    const originKey = draftStorageKeyRef.current;
     setFormError(null);
     onClearQuotedExcerpt?.();
     try {
       await onSendPrompt(fullPrompt, { chatMode: activeChatMode });
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Unable to send prompt.');
+      if (draftStorageKeyRef.current === originKey) {
+        setFormError(err instanceof Error ? err.message : 'Unable to send prompt.');
+      }
     }
   };
 
@@ -909,6 +940,7 @@ export const ChatPane = memo(function ChatPane({
 
   const handleSaveLargePasteAsMd = async () => {
     if (!largePaste || !onUploadVaultFiles || savingLargePaste) return;
+    const originKey = draftStorageKeyRef.current;
     setSavingLargePaste(true);
     setFormError(null);
     const filename = `pasted-notes-${formatCompactTimestamp()}.md`;
@@ -916,16 +948,21 @@ export const ChatPane = memo(function ChatPane({
     const textToRemove = largePaste.text;
     try {
       await handleValidatedUpload([file]);
+      if (draftStorageKeyRef.current !== originKey) return;
       setDraft((prev) =>
         prev.replace(textToRemove, '').replace(/\n{3,}/g, '\n\n').trim(),
       );
       setLargePaste(null);
     } catch (err) {
-      setFormError(
-        err instanceof Error ? err.message : 'Unable to save pasted notes to library.',
-      );
+      if (draftStorageKeyRef.current === originKey) {
+        setFormError(
+          err instanceof Error ? err.message : 'Unable to save pasted notes to library.',
+        );
+      }
     } finally {
-      setSavingLargePaste(false);
+      if (draftStorageKeyRef.current === originKey) {
+        setSavingLargePaste(false);
+      }
     }
   };
 
