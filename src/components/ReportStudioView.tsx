@@ -300,7 +300,11 @@ export const ReportStudioView = memo(function ReportStudioView({
   useEffect(() => {
     if (!inspectedEvidenceId) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setInspectedEvidenceId(null);
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setInspectedEvidenceId(null);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -436,13 +440,15 @@ export const ReportStudioView = memo(function ReportStudioView({
       decision: ClaimReviewDecision;
       note: string;
     }) => {
-      const res = await councilClient.upsertClaimReview(session.id, params.claim.claimId, {
+      const targetSessionId = session.id;
+      const res = await councilClient.upsertClaimReview(targetSessionId, params.claim.claimId, {
         sentenceHash: params.claim.sentenceHash,
         sentenceText: params.claim.sentenceText,
         decision: params.decision,
         note: params.note.trim() ? params.note.trim() : null,
         evidenceIds: params.claim.evidenceIds,
       });
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setProvenanceData((prev) => {
         if (!prev) return prev;
         return {
@@ -469,7 +475,9 @@ export const ReportStudioView = memo(function ReportStudioView({
 
   const handleDeleteClaimReview = useCallback(
     async (claimId: string) => {
-      const res = await councilClient.deleteClaimReview(session.id, claimId);
+      const targetSessionId = session.id;
+      const res = await councilClient.deleteClaimReview(targetSessionId, claimId);
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setProvenanceData((prev) => {
         if (!prev) return prev;
         return {
