@@ -231,8 +231,9 @@ export function ClaimProvenanceDrawer({
     if (!claim) return;
     closeBtnRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
         onClose();
       }
     };
