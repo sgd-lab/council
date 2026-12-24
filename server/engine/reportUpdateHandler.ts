@@ -1324,7 +1324,7 @@ export async function handleTargetedResearchAppend(
     model: effectiveModel,
     kind: 'delegation',
     status: 'running',
-    title: `Dispatching ${activeSquad.length} targeted scout(s)${verifiers.length > 0 ? ` + ${verifiers.length} verifier` : ''}`,
+    title: `Dispatching ${activeSquad.length} targeted scout(s)`,
     detail: prompt.slice(0, 140),
   });
   session.orchestrationStage = 'researching';
@@ -1575,7 +1575,7 @@ export async function handleTargetedResearchAppend(
       });
     } catch {}
 
-    const subAgentsUsed = activeSquad.length + (verifiers.length > 0 ? 1 : 0);
+    const subAgentsUsed = activeSquad.length;
     const meta: ChatMessageRoutingMeta = {
       intent: 'targeted_research_append',
       updatedReport: true,
