@@ -423,6 +423,7 @@ export function PdfPassageViewer({
       (async () => {
         try {
           const lib = await loadPdfjs();
+          if (cancelled) return;
           loadingTask = lib.getDocument({ url });
           doc = await loadingTask.promise;
           if (cancelled) {
