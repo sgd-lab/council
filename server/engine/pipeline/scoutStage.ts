@@ -764,7 +764,14 @@ export async function runScoutStage(
       const tb = topicBranches[idx];
       const scoutMember = scoutByBranchId.get(tb.id);
       const ids = branchCollectedIds.get(tb.id) ?? [];
-      if (!scoutMember || waveSignal.aborted || signal.aborted) return;
+      const scoutTid = scoutThreadIds?.get(tb.id);
+      if (!scoutMember || waveSignal.aborted || signal.aborted) {
+        if (waveSignal.aborted || signal.aborted) {
+          completeSubagentSafe(scoutTid, { status: 'cancelled', result: 'Stopped by user' });
+        }
+        scoutCtrlByBranch.get(tb.id)?.dispose();
+        return;
+      }
 
       const branchEv = ids
         .map((id) => evidenceById.get(id))
@@ -779,31 +786,48 @@ export async function runScoutStage(
         )
         .join('\n');
 
+      const scoutCtrlEntry = scoutCtrlByBranch.get(tb.id);
+      const scoutCtrl = scoutCtrlEntry?.controller;
+      const linkedBriefCtrl = scoutCtrl ? new AbortController() : null;
+      const onBriefWaveAbort = () => linkedBriefCtrl?.abort(waveSignal.reason);
+      const onBriefScoutAbort = () => linkedBriefCtrl?.abort(scoutCtrl?.signal.reason);
+      if (linkedBriefCtrl && scoutCtrl) {
+        if (waveSignal.aborted) linkedBriefCtrl.abort(waveSignal.reason);
+        else waveSignal.addEventListener('abort', onBriefWaveAbort, { once: true });
+        if (scoutCtrl.signal.aborted) linkedBriefCtrl.abort(scoutCtrl.signal.reason);
+        else scoutCtrl.signal.addEventListener('abort', onBriefScoutAbort, { once: true });
+      }
+      const briefSignal = linkedBriefCtrl?.signal ?? waveSignal;
+
       let synthesized: Awaited<ReturnType<typeof synthesizeScoutTrackBrief>> = null;
-      if (modeProfile.runScoutSynthesis && !signal.aborted && !waveSignal.aborted) {
-        try {
-          synthesized = await synthesizeScoutTrackBrief({
-            scoutMember,
-            branchTitle: branch.topic,
-            subtopics: branch.subtopics,
-            researchQuestions: tb.researchQuestions,
-            mainThesis: plan.mainThesis,
-            evidence: branchEv,
-            thinkingLevel: scoutThinking,
-            signal: waveSignal,
-          });
-        } catch (err) {
-          if (err instanceof BudgetExceededError) {
-            briefBudgetErr = err;
-            briefWaveController.abort(err);
-            return;
+      try {
+        if (modeProfile.runScoutSynthesis && !signal.aborted && !briefSignal.aborted) {
+          try {
+            synthesized = await synthesizeScoutTrackBrief({
+              scoutMember,
+              branchTitle: branch.topic,
+              subtopics: branch.subtopics,
+              researchQuestions: tb.researchQuestions,
+              mainThesis: plan.mainThesis,
+              evidence: branchEv,
+              thinkingLevel: scoutThinking,
+              signal: briefSignal,
+            });
+          } catch (err) {
+            if (err instanceof BudgetExceededError) {
+              briefBudgetErr = err;
+              briefWaveController.abort(err);
+              return;
+            }
+            synthesized = null;
           }
-          synthesized = null;
+        }
+      } finally {
+        if (linkedBriefCtrl) {
+          waveSignal.removeEventListener('abort', onBriefWaveAbort);
+          scoutCtrl?.signal.removeEventListener('abort', onBriefScoutAbort);
         }
       }
-
-      const scoutTid = scoutThreadIds?.get(tb.id);
-      const scoutCtrl = scoutCtrlByBranch.get(tb.id)?.controller;
       if (scoutCtrl?.signal.aborted) {
         completeSubagentSafe(scoutTid, { status: 'cancelled', result: 'Stopped by user' });
         scoutCtrlByBranch.get(tb.id)?.dispose();
