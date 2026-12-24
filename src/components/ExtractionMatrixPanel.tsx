@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Check,
@@ -191,6 +191,8 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
   const [conflictReport, setConflictReport] = useState<PrismaConflictReport | null>(null);
   const [activeLearning, setActiveLearning] = useState<ActiveLearningRankingResult | null>(null);
   const [sortByActiveLearning, setSortByActiveLearning] = useState(false);
+  const activeSessionIdRef = useRef(session.id);
+  activeSessionIdRef.current = session.id;
 
   useEffect(() => {
     setLocalMatrix(session.extractionMatrix ?? null);
@@ -226,6 +228,15 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
     setDeduplication(null);
     setConflictReport(null);
     setActiveLearning(null);
+    setExtractingAll(false);
+    setAddingColumn(false);
+    setSavingCell(false);
+    setReextractingKey(null);
+    setQueueBusy(null);
+    setSnowballBusy(false);
+    setScreeningBusy(false);
+    setDedupBusy(false);
+    setRankingBusy(false);
   }, [session.id]);
 
   useEffect(() => {
@@ -446,15 +457,16 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
       stage: PrismaStage = prismaStage,
       exclusionReasonCode?: PrismaExclusionReasonCode,
     ) => {
+      const targetSessionId = session.id;
       setErrorMessage(null);
       try {
         const [legacyRes, stageRes] = await Promise.allSettled([
-          councilClient.updatePrismaDecision(session.id, {
+          councilClient.updatePrismaDecision(targetSessionId, {
             evidenceId,
             decision,
             reason,
           }),
-          updatePrismaStageDecision(session.id, {
+          updatePrismaStageDecision(targetSessionId, {
             evidenceId,
             stage,
             decision,
@@ -462,6 +474,7 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
             reason,
           }),
         ]);
+        if (activeSessionIdRef.current !== targetSessionId) return;
         if (legacyRes.status === 'fulfilled') {
           setLocalPrisma(legacyRes.value.prismaScreening);
           onSessionUpdated?.(legacyRes.value.session);
@@ -474,9 +487,11 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
           throw legacyRes.reason;
         }
       } catch (err) {
-        setErrorMessage(
-          err instanceof Error ? err.message : 'Unable to update screening decision.',
-        );
+        if (activeSessionIdRef.current === targetSessionId) {
+          setErrorMessage(
+            err instanceof Error ? err.message : 'Unable to update screening decision.',
+          );
+        }
       }
     },
     [onSessionUpdated, prismaStage, session.id],
@@ -484,30 +499,37 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
 
   const handleRunSnowball = useCallback(
     async (direction: 'backward' | 'forward' | 'both') => {
+      const targetSessionId = session.id;
       setSnowballBusy(true);
       setErrorMessage(null);
       try {
-        const res = await councilClient.snowballCitationGraph(session.id, {
+        const res = await councilClient.snowballCitationGraph(targetSessionId, {
           direction,
           limit: 25,
         });
+        if (activeSessionIdRef.current !== targetSessionId) return;
         if (res.session) {
           onSessionUpdated?.(res.session);
           if (res.session.prismaScreening) {
             setLocalPrisma(res.session.prismaScreening);
           }
         }
-        const refreshed = await getPrisma2020Counts(session.id).catch(() => null);
+        const refreshed = await getPrisma2020Counts(targetSessionId).catch(() => null);
+        if (activeSessionIdRef.current !== targetSessionId) return;
         if (refreshed) {
           setPrisma2020Counts(refreshed.counts);
           setDeduplication(refreshed.deduplication);
         }
       } catch (err) {
-        setErrorMessage(
-          err instanceof Error ? err.message : 'Unable to snowball citations into PRISMA queue.',
-        );
+        if (activeSessionIdRef.current === targetSessionId) {
+          setErrorMessage(
+            err instanceof Error ? err.message : 'Unable to snowball citations into PRISMA queue.',
+          );
+        }
       } finally {
-        setSnowballBusy(false);
+        if (activeSessionIdRef.current === targetSessionId) {
+          setSnowballBusy(false);
+        }
       }
     },
     [onSessionUpdated, session.id],
@@ -582,100 +604,138 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
 
   const handleStartQueue = useCallback(async () => {
     if (queueBusy || session.evidence.length === 0) return;
+    const targetSessionId = session.id;
     setQueueBusy('start');
     setErrorMessage(null);
     try {
-      const res = await createExtractionJob(session.id, {
+      const res = await createExtractionJob(targetSessionId, {
         columns: activeMatrix.columns,
         autoStart: true,
       });
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setActiveJob(res.job);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to start extraction queue.');
+      if (activeSessionIdRef.current === targetSessionId) {
+        setErrorMessage(err instanceof Error ? err.message : 'Unable to start extraction queue.');
+      }
     } finally {
-      setQueueBusy(null);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setQueueBusy(null);
+      }
     }
   }, [activeMatrix.columns, queueBusy, session.evidence.length, session.id]);
 
   const handlePauseQueue = useCallback(async () => {
     if (!activeJob || queueBusy) return;
+    const targetSessionId = session.id;
     setQueueBusy('pause');
     try {
-      const res = await pauseExtractionJob(session.id, activeJob.id);
+      const res = await pauseExtractionJob(targetSessionId, activeJob.id);
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setActiveJob(res.job);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to pause queue.');
+      if (activeSessionIdRef.current === targetSessionId) {
+        setErrorMessage(err instanceof Error ? err.message : 'Unable to pause queue.');
+      }
     } finally {
-      setQueueBusy(null);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setQueueBusy(null);
+      }
     }
   }, [activeJob, queueBusy, session.id]);
 
   const handleResumeQueue = useCallback(async () => {
     if (!activeJob || queueBusy) return;
+    const targetSessionId = session.id;
     setQueueBusy('resume');
     try {
-      const res = await resumeExtractionJob(session.id, activeJob.id);
+      const res = await resumeExtractionJob(targetSessionId, activeJob.id);
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setActiveJob(res.job);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to resume queue.');
+      if (activeSessionIdRef.current === targetSessionId) {
+        setErrorMessage(err instanceof Error ? err.message : 'Unable to resume queue.');
+      }
     } finally {
-      setQueueBusy(null);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setQueueBusy(null);
+      }
     }
   }, [activeJob, queueBusy, session.id]);
 
   const handleCancelQueue = useCallback(async () => {
     if (!activeJob || queueBusy) return;
+    const targetSessionId = session.id;
     setQueueBusy('cancel');
     try {
-      const res = await cancelExtractionJob(session.id, activeJob.id);
+      const res = await cancelExtractionJob(targetSessionId, activeJob.id);
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setActiveJob(res.job);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to cancel queue.');
+      if (activeSessionIdRef.current === targetSessionId) {
+        setErrorMessage(err instanceof Error ? err.message : 'Unable to cancel queue.');
+      }
     } finally {
-      setQueueBusy(null);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setQueueBusy(null);
+      }
     }
   }, [activeJob, queueBusy, session.id]);
 
   const handleRetryAllFailed = useCallback(async () => {
     if (queueBusy) return;
+    const targetSessionId = session.id;
     setQueueBusy('retry');
     setErrorMessage(null);
     try {
       if (activeJob) {
-        const res = await retryFailedExtractionCells(session.id, activeJob.id);
+        const res = await retryFailedExtractionCells(targetSessionId, activeJob.id);
+        if (activeSessionIdRef.current !== targetSessionId) return;
         setActiveJob(res.job);
       } else {
-        const res = await councilClient.extractMatrix(session.id);
+        const res = await councilClient.extractMatrix(targetSessionId);
+        if (activeSessionIdRef.current !== targetSessionId) return;
         setLocalMatrix(res.matrix);
         onSessionUpdated?.(res.session);
       }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to retry failed cells.');
+      if (activeSessionIdRef.current === targetSessionId) {
+        setErrorMessage(err instanceof Error ? err.message : 'Unable to retry failed cells.');
+      }
     } finally {
-      setQueueBusy(null);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setQueueBusy(null);
+      }
     }
   }, [activeJob, onSessionUpdated, queueBusy, session.id]);
 
   const handleExtractAll = useCallback(async () => {
     if (extractingAll || session.evidence.length === 0) return;
+    const targetSessionId = session.id;
     setExtractingAll(true);
     setErrorMessage(null);
     try {
       if (session.evidence.length >= 25) {
-        const jobRes = await createExtractionJob(session.id, {
+        const jobRes = await createExtractionJob(targetSessionId, {
           columns: activeMatrix.columns,
           autoStart: true,
         });
+        if (activeSessionIdRef.current !== targetSessionId) return;
         setActiveJob(jobRes.job);
       } else {
-        const res = await councilClient.extractMatrix(session.id);
+        const res = await councilClient.extractMatrix(targetSessionId);
+        if (activeSessionIdRef.current !== targetSessionId) return;
         setLocalMatrix(res.matrix);
         onSessionUpdated?.(res.session);
       }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to extract evidence matrix.');
+      if (activeSessionIdRef.current === targetSessionId) {
+        setErrorMessage(err instanceof Error ? err.message : 'Unable to extract evidence matrix.');
+      }
     } finally {
-      setExtractingAll(false);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setExtractingAll(false);
+      }
     }
   }, [activeMatrix.columns, extractingAll, onSessionUpdated, session.evidence.length, session.id]);
 
@@ -689,34 +749,44 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
       return;
     }
     if (addingColumn) return;
+    const targetSessionId = session.id;
     setAddingColumn(true);
     setErrorMessage(null);
     try {
-      const res = await councilClient.addMatrixColumn(session.id, {
+      const res = await councilClient.addMatrixColumn(targetSessionId, {
         label: trimmedLabel,
         description: columnDescription.trim() || undefined,
       });
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setLocalMatrix(res.matrix);
       onSessionUpdated?.(res.session);
       setColumnLabel('');
       setColumnDescription('');
       setShowAddColumn(false);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to extract custom column.');
+      if (activeSessionIdRef.current === targetSessionId) {
+        setErrorMessage(err instanceof Error ? err.message : 'Unable to extract custom column.');
+      }
     } finally {
-      setAddingColumn(false);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setAddingColumn(false);
+      }
     }
   };
 
   const handleDeleteColumn = useCallback(
     async (columnId: string) => {
+      const targetSessionId = session.id;
       setErrorMessage(null);
       try {
-        const res = await councilClient.deleteMatrixColumn(session.id, columnId);
+        const res = await councilClient.deleteMatrixColumn(targetSessionId, columnId);
+        if (activeSessionIdRef.current !== targetSessionId) return;
         setLocalMatrix(res.matrix);
         onSessionUpdated?.(res.session);
       } catch (err) {
-        setErrorMessage(err instanceof Error ? err.message : 'Unable to delete column.');
+        if (activeSessionIdRef.current === targetSessionId) {
+          setErrorMessage(err instanceof Error ? err.message : 'Unable to delete column.');
+        }
       }
     },
     [onSessionUpdated, session.id],
@@ -731,13 +801,17 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
       const reordered = [...ids];
       const [moved] = reordered.splice(idx, 1);
       reordered.splice(nextIdx, 0, moved);
+      const targetSessionId = session.id;
       setErrorMessage(null);
       try {
-        const res = await councilClient.reorderMatrixColumns(session.id, reordered);
+        const res = await councilClient.reorderMatrixColumns(targetSessionId, reordered);
+        if (activeSessionIdRef.current !== targetSessionId) return;
         setLocalMatrix(res.matrix);
         onSessionUpdated?.(res.session);
       } catch (err) {
-        setErrorMessage(err instanceof Error ? err.message : 'Unable to reorder columns.');
+        if (activeSessionIdRef.current === targetSessionId) {
+          setErrorMessage(err instanceof Error ? err.message : 'Unable to reorder columns.');
+        }
       }
     },
     [activeMatrix.columns, onSessionUpdated, session.id],
@@ -745,23 +819,29 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
 
   const handleSaveCellEdit = useCallback(async () => {
     if (!editingCell || savingCell) return;
+    const targetSessionId = session.id;
     setSavingCell(true);
     setErrorMessage(null);
     try {
-      const res = await councilClient.updateMatrixCell(session.id, {
+      const res = await councilClient.updateMatrixCell(targetSessionId, {
         evidenceId: editingCell.evidenceId,
         columnId: editingCell.columnId,
         value: editingCell.value.trim() || 'Not reported',
         confidence: editingCell.confidence,
         humanVerified: true,
       });
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setLocalMatrix(res.matrix);
       onSessionUpdated?.(res.session);
       setEditingCell(null);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to update matrix cell.');
+      if (activeSessionIdRef.current === targetSessionId) {
+        setErrorMessage(err instanceof Error ? err.message : 'Unable to update matrix cell.');
+      }
     } finally {
-      setSavingCell(false);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setSavingCell(false);
+      }
     }
   }, [editingCell, onSessionUpdated, savingCell, session.id]);
 
@@ -769,28 +849,36 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
     async (evidenceId: string, columnId: string) => {
       const key = `${evidenceId}:${columnId}`;
       if (reextractingKey) return;
+      const targetSessionId = session.id;
       setReextractingKey(key);
       setErrorMessage(null);
       try {
         if (activeJob && activeJob.failedCells > 0) {
-          const retryRes = await retryFailedExtractionCells(session.id, activeJob.id, {
+          const retryRes = await retryFailedExtractionCells(targetSessionId, activeJob.id, {
             evidenceId,
             columnId,
           });
+          if (activeSessionIdRef.current !== targetSessionId) return;
           setActiveJob(retryRes.job);
-          const refreshed = await getExtractionJob(session.id, activeJob.id);
+          const refreshed = await getExtractionJob(targetSessionId, activeJob.id);
+          if (activeSessionIdRef.current !== targetSessionId) return;
           if (refreshed.matrix) {
             setLocalMatrix(refreshed.matrix);
           }
         } else {
-          const res = await councilClient.reextractMatrix(session.id, { evidenceId, columnId });
+          const res = await councilClient.reextractMatrix(targetSessionId, { evidenceId, columnId });
+          if (activeSessionIdRef.current !== targetSessionId) return;
           setLocalMatrix(res.matrix);
           onSessionUpdated?.(res.session);
         }
       } catch (err) {
-        setErrorMessage(err instanceof Error ? err.message : 'Unable to re-extract cell.');
+        if (activeSessionIdRef.current === targetSessionId) {
+          setErrorMessage(err instanceof Error ? err.message : 'Unable to re-extract cell.');
+        }
       } finally {
-        setReextractingKey(null);
+        if (activeSessionIdRef.current === targetSessionId) {
+          setReextractingKey(null);
+        }
       }
     },
     [activeJob, onSessionUpdated, reextractingKey, session.id],
