@@ -258,11 +258,13 @@ export function useStudioDraftState({
     const targetSessionId = session.id;
     const markdownToSave = draftMarkdown;
     await onSaveReport(markdownToSave);
-    clearManuscriptDraft(targetSessionId);
     if (draftOwnerSessionIdRef.current !== targetSessionId) return;
     setBaseMarkdown(markdownToSave);
-    setPendingRemoteUpdate(null);
-    clearLocalAutosave(targetSessionId);
+    if (draftMarkdownRef.current === markdownToSave) {
+      clearManuscriptDraft(targetSessionId);
+      setPendingRemoteUpdate(null);
+      clearLocalAutosave(targetSessionId);
+    }
   };
 
   const handleSave = async () => {
@@ -272,11 +274,13 @@ export function useStudioDraftState({
     setSaving(true);
     try {
       await onSaveReport(markdownToSave);
-      clearManuscriptDraft(targetSessionId);
       if (draftOwnerSessionIdRef.current !== targetSessionId) return;
       setBaseMarkdown(markdownToSave);
-      setPendingRemoteUpdate(null);
-      clearLocalAutosave(targetSessionId);
+      if (draftMarkdownRef.current === markdownToSave) {
+        clearManuscriptDraft(targetSessionId);
+        setPendingRemoteUpdate(null);
+        clearLocalAutosave(targetSessionId);
+      }
       setSavedToast(true);
       if (savedToastTimerRef.current !== null) window.clearTimeout(savedToastTimerRef.current);
       savedToastTimerRef.current = window.setTimeout(() => {
@@ -288,7 +292,9 @@ export function useStudioDraftState({
       const msg = err instanceof Error ? err.message : 'Unable to save report changes.';
       showToast(`Save failed: ${msg}`, 4000);
     } finally {
-      setSaving(false);
+      if (draftOwnerSessionIdRef.current === targetSessionId) {
+        setSaving(false);
+      }
     }
   };
 
