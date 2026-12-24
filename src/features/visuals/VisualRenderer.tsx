@@ -116,7 +116,11 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
   useEffect(() => {
     if (!expandedModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setExpandedModal(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setExpandedModal(false);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
