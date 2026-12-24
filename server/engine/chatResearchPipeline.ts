@@ -27,6 +27,7 @@ import {
   hydrateSessionUsage,
   runWithTelemetryContext,
 } from './engineUtils';
+import { extractCitedEvidenceIds } from './auditAndPolish';
 import { structuredLogger } from '../structuredLogger';
 import {
   appendConversation,
@@ -454,12 +455,8 @@ export async function executeChatResearchPipeline(
         session.members[0];
       const cleanedReport = session.report.markdown;
       const validEvidenceIds = new Set(session.evidence.map((e) => e.id));
-      const citedIds = Array.from(
-        new Set(
-          Array.from(cleanedReport.matchAll(/\[(ev-\d+)\]/gi))
-            .map((m) => m[1])
-            .filter((id) => validEvidenceIds.has(id)),
-        ),
+      const citedIds = extractCitedEvidenceIds(cleanedReport).filter((id) =>
+        validEvidenceIds.has(id),
       );
       const allowedImageUrls = new Set(
         session.evidence.map((e) => e.imageUrl).filter((u): u is string => Boolean(u)),
