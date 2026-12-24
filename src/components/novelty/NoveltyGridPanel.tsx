@@ -99,6 +99,9 @@ export default function NoveltyGridPanel({
 
   const streamAbortRef = useRef<AbortController | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const activeSessionIdRef = useRef(session.id);
+  activeSessionIdRef.current = session.id;
 
   // Load saved novelty analyses for this session with automatic abort on unmount/switch
   const historyQuery = useAbortableQuery<NoveltyAnalysisRecord[]>({
@@ -145,8 +148,11 @@ export default function NoveltyGridPanel({
 
   // Clean up in-flight SSE stream and timers on unmount
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       streamAbortRef.current?.abort();
+      streamAbortRef.current = null;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
@@ -161,6 +167,7 @@ export default function NoveltyGridPanel({
         return;
       }
 
+      const runSessionId = session.id;
       streamAbortRef.current?.abort();
       const controller = new AbortController();
       streamAbortRef.current = controller;
@@ -187,6 +194,9 @@ export default function NoveltyGridPanel({
           {
             signal: controller.signal,
             onEvent: (evt) => {
+              if (!mountedRef.current || streamAbortRef.current !== controller || activeSessionIdRef.current !== runSessionId) {
+                return;
+              }
               setProgress(evt);
               if (evt.decomposedFacets) {
                 setFacetDraft((prev) => prev ?? evt.decomposedFacets ?? null);
@@ -195,11 +205,17 @@ export default function NoveltyGridPanel({
           },
         );
 
+        if (!mountedRef.current || streamAbortRef.current !== controller || activeSessionIdRef.current !== runSessionId) {
+          return;
+        }
         setActiveReport(report);
         setFacetDraft(report.decomposedFacets);
         setEditingFacets(false);
         historyQuery.refetch();
       } catch (err) {
+        if (!mountedRef.current || streamAbortRef.current !== controller || activeSessionIdRef.current !== runSessionId) {
+          return;
+        }
         if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
           setProgress(null);
           onShowToast?.('Novelty analysis cancelled.', 2200);
@@ -211,8 +227,10 @@ export default function NoveltyGridPanel({
       } finally {
         if (streamAbortRef.current === controller) {
           streamAbortRef.current = null;
+          if (mountedRef.current) {
+            setRunning(false);
+          }
         }
-        setRunning(false);
       }
     },
     [rawIdea, session.id, offlineOnly, historyQuery, onShowToast],
@@ -313,11 +331,14 @@ export default function NoveltyGridPanel({
 
   const handleInsertWording = async () => {
     if (!activeReport || insertingWording) return;
+    const targetSessionId = session.id;
+    const targetReport = activeReport;
     setInsertingWording(true);
     try {
-      const res = await councilClient.insertNoveltyWording(activeReport.id, {
-        sessionId: session.id,
+      const res = await councilClient.insertNoveltyWording(targetReport.id, {
+        sessionId: targetSessionId,
       });
+      if (!mountedRef.current || activeSessionIdRef.current !== targetSessionId) return;
       setInsertedWording(true);
       if (onSessionUpdated) {
         onSessionUpdated(res.session);
@@ -326,10 +347,11 @@ export default function NoveltyGridPanel({
       }
       onShowToast?.('Inserted contribution wording into your active report.', 3200);
     } catch (err) {
+      if (!mountedRef.current || activeSessionIdRef.current !== targetSessionId) return;
       // Fallback to direct markdown insertion if session isn't persisted on server yet
       if (onInsertMarkdown) {
         onInsertMarkdown(
-          `\n\n## Contribution & Novelty Positioning\n\n${activeReport.suggestedContributionWording}\n`,
+          `\n\n## Contribution & Novelty Positioning\n\n${targetReport.suggestedContributionWording}\n`,
         );
         setInsertedWording(true);
         onShowToast?.('Inserted contribution wording into draft.', 2800);
@@ -340,7 +362,9 @@ export default function NoveltyGridPanel({
         );
       }
     } finally {
-      setInsertingWording(false);
+      if (mountedRef.current) {
+        setInsertingWording(false);
+      }
     }
   };
 
