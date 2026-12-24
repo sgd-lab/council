@@ -363,6 +363,19 @@ export const RichReportEditor = memo(function RichReportEditor({
         return openExternalUrlInNewTab(href);
       },
       handleKeyDown: (_view, event) => {
+        if (event.key === 'Escape') {
+          let closed = false;
+          setSlashMenu((prev) => {
+            if (!prev.open) return prev;
+            closed = true;
+            return { ...prev, open: false, mode: 'commands' };
+          });
+          if (closed) {
+            event.preventDefault();
+            event.stopPropagation();
+            return true;
+          }
+        }
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
           event.preventDefault();
           onSaveRef.current();
@@ -431,6 +444,7 @@ export const RichReportEditor = memo(function RichReportEditor({
     onBlur: ({ event }) => {
       if ((event.relatedTarget as HTMLElement | null)?.closest('[data-bubble-toolbar="true"], [data-slash-menu="true"]')) return;
       setBubbleState((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+      setSlashMenu((prev) => (prev.open ? { ...prev, open: false, mode: 'commands' } : prev));
     },
   });
 
