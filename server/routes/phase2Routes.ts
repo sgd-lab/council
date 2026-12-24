@@ -789,6 +789,14 @@ export function createPhase2Router(): express.Router {
       res.status(404).json({ error: 'Extraction job not found.' });
       return;
     }
+    if (existing.status === 'cancelled' || existing.status === 'completed') {
+      res.status(409).json({ error: `Cannot resume extraction job in status "${existing.status}".` });
+      return;
+    }
+    if (existing.status === 'running') {
+      res.json({ job: existing });
+      return;
+    }
     const concurrency =
       typeof req.body?.concurrency === 'number' ? req.body.concurrency : undefined;
     store.recoverStaleRunningCells(existing.id);
