@@ -418,8 +418,22 @@ export async function runScoutStage(
         const scoutMember = scoutByBranchId.get(tb.id);
         const scoutTid = scoutThreadIds?.get(tb.id);
         const scoutCtrl = scoutCtrlByBranch.get(tb.id)?.controller;
-        const effectiveSignal = scoutCtrl?.signal ?? waveSignal;
-        if (!scoutMember || effectiveSignal.aborted || waveSignal.aborted || signal.aborted) return;
+        const critiqueCtrl = new AbortController();
+        const abortCritique = () => {
+          if (!critiqueCtrl.signal.aborted) critiqueCtrl.abort();
+        };
+        if (waveSignal.aborted || scoutCtrl?.signal.aborted || signal.aborted) {
+          critiqueCtrl.abort();
+        } else {
+          waveSignal.addEventListener('abort', abortCritique, { once: true });
+          scoutCtrl?.signal.addEventListener('abort', abortCritique, { once: true });
+        }
+        const effectiveSignal = critiqueCtrl.signal;
+        if (!scoutMember || effectiveSignal.aborted) {
+          waveSignal.removeEventListener('abort', abortCritique);
+          scoutCtrl?.signal.removeEventListener('abort', abortCritique);
+          return;
+        }
 
         const steers = drainSubagentSteersSafe(scoutTid);
         const branchEv = (branchCollectedIds.get(tb.id) ?? [])
@@ -490,6 +504,9 @@ export async function runScoutStage(
             critiqueBudgetErr = err;
             critiqueWaveController.abort(err);
           }
+        } finally {
+          waveSignal.removeEventListener('abort', abortCritique);
+          scoutCtrl?.signal.removeEventListener('abort', abortCritique);
         }
       },
       });
@@ -652,7 +669,11 @@ export async function runScoutStage(
           };
 
           session.evidence.push(record);
-          upsertResearchLedgerEntry(session.id, record);
+          try {
+            upsertResearchLedgerEntry(session.id, record);
+          } catch {
+            // non-fatal ledger upsert error
+          }
           if (targetBranchId) {
             branchCollectedIds.get(targetBranchId)?.push(evId);
           }
