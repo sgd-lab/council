@@ -1106,6 +1106,13 @@ Return JSON with \`atomicClaims\`.`,
           completedPersonasById.set(bp.id, resumedPersona);
           completedNodeIdsSet.add(rookId);
           completedIdempotencyKeysSet.add(rookIdempotencyKey);
+          if (rookTid) {
+            completeSubagentSafe(rookTid, {
+              status: 'completed',
+              result: `Restored ${bp.personaName} critique from checkpoint.`,
+            });
+          }
+          linkedRook.dispose();
           emitCheckpoint();
           return resumedPersona;
         }
@@ -1326,8 +1333,9 @@ Return structured JSON.`,
         .map((c) => `- [${c.id} | ${c.paragraphRef}] ${c.text}`)
         .join('\n');
 
+      let bishopTid: string | null = null;
       try {
-        const bishopTid = params.councilId
+        bishopTid = params.councilId
           ? await registerPipelineSubagent({
               councilId: params.councilId,
               parentThreadId: params.parentThreadId ?? rootThreadIdForCouncil(params.councilId),
@@ -1400,8 +1408,15 @@ Return structured JSON.`,
         emitCheckpoint();
         return synthesisState.parsed;
       } catch (err) {
+        const isAbort = signal.aborted || (err instanceof Error && err.name === 'AbortError');
+        if (bishopTid) {
+          completeSubagentSafe(bishopTid, {
+            status: isAbort ? 'cancelled' : 'failed',
+            result: errMsg(err),
+          });
+        }
         if (isBudgetErr(err)) throw err;
-        if (signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        if (isAbort) {
           throw createAbortError('STORM aborted during Bishop synthesis.');
         }
         synthesisState.error = errMsg(err);
