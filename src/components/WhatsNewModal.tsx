@@ -31,8 +31,9 @@ export const WhatsNewModal = memo(function WhatsNewModal({ open, onClose }: What
     dialogRef.current?.focus();
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
+        e.stopImmediatePropagation();
         onClose();
         return;
       }

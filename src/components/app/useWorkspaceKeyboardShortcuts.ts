@@ -120,6 +120,7 @@ export function useWorkspaceKeyboardShortcuts({
       }
 
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
         if (shortcutsOpen) {
           setShortcutsOpen(false);
           return;
