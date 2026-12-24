@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   BookmarkPlus,
@@ -91,12 +91,26 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
   const [diffMode, setDiffMode] = useState<'unified' | 'side-by-side' | 'snapshot'>('unified');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const activeCouncilIdRef = useRef(councilId);
+  activeCouncilIdRef.current = councilId;
+  const loadReqIdRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const loadRevisions = async () => {
+    const targetCouncilId = councilId;
+    const reqId = ++loadReqIdRef.current;
     setLoading(true);
     setErrorMessage(null);
     try {
-      const res = await councilClient.listRevisions(councilId);
+      const res = await councilClient.listRevisions(targetCouncilId);
+      if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId || loadReqIdRef.current !== reqId) return;
       const list = Array.isArray(res.revisions) ? res.revisions : [];
       setRevisions(list);
       if (list.length > 0) {
@@ -104,9 +118,12 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
         setCompareFromId((prev) => prev ?? (list.length > 1 ? list[1].id : list[0].id));
       }
     } catch (err) {
+      if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId || loadReqIdRef.current !== reqId) return;
       setErrorMessage(err instanceof Error ? err.message : 'Unable to load revision history.');
     } finally {
-      setLoading(false);
+      if (mountedRef.current && activeCouncilIdRef.current === targetCouncilId && loadReqIdRef.current === reqId) {
+        setLoading(false);
+      }
     }
   };
 
@@ -117,7 +134,11 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -152,16 +173,18 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
   const handleSaveCheckpoint = async (e: React.FormEvent) => {
     e.preventDefault();
     if (savingCheckpoint) return;
+    const targetCouncilId = councilId;
     setSavingCheckpoint(true);
     setErrorMessage(null);
     setNoticeMessage(null);
     const label = checkpointLabel.trim() || 'Named snapshot';
     try {
-      const res = await councilClient.createNamedRevisionSnapshot(councilId, {
+      const res = await councilClient.createNamedRevisionSnapshot(targetCouncilId, {
         label,
         note: checkpointNote.trim() || undefined,
         markdown: currentMarkdown,
       });
+      if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId) return;
       setCheckpointLabel('');
       setCheckpointNote('');
       setRevisions((prev) => [res.snapshot, ...prev.filter((r) => r.id !== res.snapshot.id)]);
@@ -169,44 +192,57 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
       setCompareFromId(res.snapshot.id);
       setNoticeMessage(`Saved snapshot "${res.snapshot.label}".`);
     } catch (err) {
+      if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId) return;
       setErrorMessage(err instanceof Error ? err.message : 'Unable to save named snapshot.');
     } finally {
-      setSavingCheckpoint(false);
+      if (mountedRef.current && activeCouncilIdRef.current === targetCouncilId) {
+        setSavingCheckpoint(false);
+      }
     }
   };
 
   const handleRenameSnapshot = async (snap: ReportRevisionSnapshot) => {
     const clean = editingLabelText.trim();
     if (!clean || renamingId) return;
+    const targetCouncilId = councilId;
     setRenamingId(snap.id);
     setErrorMessage(null);
     setNoticeMessage(null);
     try {
-      const res = await councilClient.labelRevisionSnapshot(councilId, snap.id, clean);
+      const res = await councilClient.labelRevisionSnapshot(targetCouncilId, snap.id, clean);
+      if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId) return;
       setRevisions((prev) => prev.map((r) => (r.id === snap.id ? res.snapshot : r)));
       setEditingLabelId(null);
       setEditingLabelText('');
       setNoticeMessage(`Renamed snapshot to "${res.snapshot.label}".`);
     } catch (err) {
+      if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId) return;
       setErrorMessage(err instanceof Error ? err.message : 'Unable to rename snapshot.');
     } finally {
-      setRenamingId(null);
+      if (mountedRef.current && activeCouncilIdRef.current === targetCouncilId) {
+        setRenamingId(null);
+      }
     }
   };
 
   const handleRestore = async (snap: ReportRevisionSnapshot) => {
     if (restoringId) return;
+    const targetCouncilId = councilId;
     setRestoringId(snap.id);
     setErrorMessage(null);
     setNoticeMessage(null);
     try {
-      const res = await councilClient.restoreRevision(councilId, snap.id);
+      const res = await councilClient.restoreRevision(targetCouncilId, snap.id);
+      if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId) return;
       onRestored(res.session, res.snapshot);
       await loadRevisions();
     } catch (err) {
+      if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId) return;
       setErrorMessage(err instanceof Error ? err.message : 'Unable to restore revision.');
     } finally {
-      setRestoringId(null);
+      if (mountedRef.current && activeCouncilIdRef.current === targetCouncilId) {
+        setRestoringId(null);
+      }
     }
   };
 
@@ -408,6 +444,8 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
                             e.preventDefault();
                             void handleRenameSnapshot(snap);
                           } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            e.stopPropagation();
                             setEditingLabelId(null);
                           }
                         }}
