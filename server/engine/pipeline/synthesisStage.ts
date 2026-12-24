@@ -36,6 +36,7 @@ import { loadReviewerFeedbackPromptBlock } from '../claimProvenance';
 import { callWithBoundedContinuation } from '../modelGateway';
 import {
   applyCitedOnlyReferenceLedger,
+  extractCitedEvidenceIds,
   polishAndVerifyReportMarkdown,
   splitMarkdownIntoSections,
 } from '../auditAndPolish';
@@ -375,6 +376,13 @@ export async function runSynthesisStage(
 
     const chapterEvidenceById = new Map(session.evidence.map((e) => [e.id, e]));
     let chapterBudgetErr: BudgetExceededError | null = null;
+    const chapterWaveController = new AbortController();
+    const onChapterOuterAbort = () => chapterWaveController.abort(signal.reason);
+    if (signal.aborted) {
+      chapterWaveController.abort(signal.reason);
+    } else {
+      signal.addEventListener('abort', onChapterOuterAbort, { once: true });
+    }
 
     // Reuse waveExecutor completedIds/previousResults for crash-resumable chapter waves (C-07, C-08).
     const savedChapterEntries = Array.isArray(ctx.checkpointData.completedChapters)
@@ -390,7 +398,12 @@ export async function runSynthesisStage(
       savedChapterEntries.filter(([, value]) => Boolean(value && value.markdown)),
     );
 
-    const chapterWaveSummary = await executeBoundedWaves<
+    let chapterWaveSummary: Awaited<ReturnType<typeof executeBoundedWaves<
+      { branch: PlanningStageResult['validBranches'][number]; idx: number },
+      SerializedChapterOutcome | null
+    >>>;
+    try {
+    chapterWaveSummary = await executeBoundedWaves<
       { branch: PlanningStageResult['validBranches'][number]; idx: number },
       SerializedChapterOutcome | null
     >({
@@ -403,7 +416,7 @@ export async function runSynthesisStage(
       concurrency: 4,
       timeoutMs: depthProfile.chapterWaveTimeoutMs,
       maxRetries: 1,
-      signal,
+      signal: chapterWaveController.signal,
       completedIds: completedChapterIds,
       previousResults: previousChapterResults,
       onWaveComplete: (waveCp) => {
@@ -522,6 +535,7 @@ export async function runSynthesisStage(
           linkedChapter.dispose();
           if (err instanceof BudgetExceededError) {
             chapterBudgetErr = err;
+            chapterWaveController.abort(err);
             return null;
           }
           return null;
@@ -640,6 +654,10 @@ export async function runSynthesisStage(
         };
       },
     });
+    } finally {
+      signal.removeEventListener('abort', onChapterOuterAbort);
+    }
+
     if (chapterBudgetErr) throw chapterBudgetErr;
 
     const chapterResults = chapterWaveSummary.outcomes
@@ -660,9 +678,7 @@ export async function runSynthesisStage(
         .slice(0, 6)
         .map((h) => h.text)
         .join(' · ');
-      const citedInCh = Array.from(
-        new Set((ch.markdown.match(/\[(ev-\d+)\]/g) ?? []).map((m) => m.slice(1, -1))),
-      );
+      const citedInCh = extractCitedEvidenceIds(ch.markdown);
       chapterSummariesForEditor.push(
         `Chapter ${String(ch.chapterNumber + 1).padStart(2, '0')} — ${ch.topic} (${ch.wordCount.toLocaleString()} words | Subsections: ${headingsInCh || 'Deep analysis'} | Cited: ${citedInCh.slice(0, 14).map((id) => `[${id}]`).join(', ')})\nExcerpt: ${ch.markdown.slice(0, 520).replace(/\n+/g, ' ')}`,
       );
@@ -964,9 +980,7 @@ ${visualSchemaGuide}`,
     leadAuthor.ownedSections = parsedSections.map((s) => s.slug);
   }
 
-  const citedIds = Array.from(
-    new Set((cleanedReport.match(/\[(ev-\d+)\]/g) ?? []).map((m) => m.slice(1, -1))),
-  );
+  const citedIds = extractCitedEvidenceIds(cleanedReport);
 
   if (reportRes.thinkingText) {
     appendConversation(leadAuthor, {
