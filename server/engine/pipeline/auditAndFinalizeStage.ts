@@ -146,6 +146,8 @@ export async function runAuditAndFinalizeStage(
     `${auditorPiece.name} (${modelNameById.get(auditorPiece.model) || auditorPiece.model}) adversarially auditing ${citedIds.length} inline citations against primary sources...`,
   );
 
+  let auditorFinalized = false;
+  try {
   let auditOutcome: Awaited<ReturnType<typeof runAdversarialCitationAudit>>;
   try {
     auditOutcome = await runAdversarialCitationAudit({
@@ -367,6 +369,7 @@ export async function runAuditAndFinalizeStage(
         const polishedBody = polishAndVerifyReportMarkdown(
           reSanitized.markdown,
           session.evidence.length,
+          validEvidenceIds,
         );
         const polishedRemediated = sanitizeReportMarkdown(
           applyCitedOnlyReferenceLedger(polishedBody, session.evidence),
@@ -648,10 +651,20 @@ export async function runAuditAndFinalizeStage(
   } catch {
     // Non-fatal: protocol auto-capture must never fail a completed research run.
   }
+  auditorFinalized = true;
   completeSubagentSafe(auditorTid, {
     status: 'completed',
     result: `Verified ${finalVerifiedCount}/${auditedCitations.length} cited claims${metrics.remediationApplied ? ' (remediated & re-audited)' : ''}.`,
     currentActionPreview: `Completed · ${finalVerifiedCount}/${auditedCitations.length} verified`,
   });
   setStage('done', completionText, true);
+  } finally {
+    if (!auditorFinalized) {
+      auditorPiece.state = 'waiting';
+      completeSubagentSafe(auditorTid, {
+        status: signal.aborted ? 'cancelled' : 'failed',
+        result: signal.aborted ? 'Stopped by user' : 'Audit terminated early',
+      });
+    }
+  }
 }
