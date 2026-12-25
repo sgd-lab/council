@@ -372,7 +372,11 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
           try {
             const prevPkt = JSON.parse(last.payloadJson) as ChatTokenDeltaPacket;
             const curPkt = JSON.parse(payloadJson) as ChatTokenDeltaPacket;
-            if (prevPkt.messageId === curPkt.messageId && prevPkt.runId === curPkt.runId) {
+            const contiguousOffset =
+              prevPkt.offset === undefined ||
+              curPkt.offset === undefined ||
+              curPkt.offset === prevPkt.offset + prevPkt.delta.length;
+            if (prevPkt.messageId === curPkt.messageId && prevPkt.runId === curPkt.runId && contiguousOffset) {
               const merged: ChatTokenDeltaPacket = {
                 ...prevPkt,
                 seq: curPkt.seq,
@@ -788,6 +792,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     }
     clients.clear();
     clientsByCouncil.delete(councilId);
+    cancelIdleCleanup(councilId);
   };
 
   return {

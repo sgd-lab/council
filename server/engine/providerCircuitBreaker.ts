@@ -303,7 +303,7 @@ export class ProviderCircuitBreaker {
    * Acquires permission to execute an upstream provider call.
    * Throws `CircuitBreakerOpenError` immediately when the circuit is OPEN or HALF_OPEN probe capacity is saturated.
    */
-  public acquire(provider: LlmProviderId, nowMs = this.nowFn()): { isHalfOpenProbe: boolean } {
+  public acquire(provider: LlmProviderId, nowMs = this.nowFn()): { isHalfOpenProbe: boolean; probeStartedAtMs?: number } {
     const entry = this.getOrCreate(provider);
     this.refreshState(entry, nowMs);
 
@@ -322,7 +322,7 @@ export class ProviderCircuitBreaker {
       }
       entry.halfOpenProbeStartedAtMs.push(nowMs);
       entry.halfOpenInFlight = entry.halfOpenProbeStartedAtMs.length;
-      return { isHalfOpenProbe: true };
+      return { isHalfOpenProbe: true, probeStartedAtMs: nowMs };
     }
 
     return { isHalfOpenProbe: false };
@@ -344,11 +344,24 @@ export class ProviderCircuitBreaker {
   /**
    * Releases a HALF_OPEN probe slot without mutating failure counters (e.g., on user abort).
    */
-  public releaseAbortedProbe(provider: LlmProviderId, isHalfOpenProbe: boolean): void {
+  public releaseAbortedProbe(
+    provider: LlmProviderId,
+    isHalfOpenProbe: boolean,
+    probeStartedAtMs?: number,
+  ): void {
     if (!isHalfOpenProbe) return;
     const entry = this.entries.get(provider);
     if (!entry) return;
-    entry.halfOpenProbeStartedAtMs.shift();
+    if (typeof probeStartedAtMs === 'number') {
+      const idx = entry.halfOpenProbeStartedAtMs.indexOf(probeStartedAtMs);
+      if (idx >= 0) {
+        entry.halfOpenProbeStartedAtMs.splice(idx, 1);
+      } else {
+        entry.halfOpenProbeStartedAtMs.shift();
+      }
+    } else {
+      entry.halfOpenProbeStartedAtMs.shift();
+    }
     entry.halfOpenInFlight = entry.halfOpenProbeStartedAtMs.length;
   }
 
