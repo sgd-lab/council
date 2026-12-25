@@ -474,8 +474,7 @@ export function extractSourceDefinitionDeterministic(
 function isQuoteGroundedInPassages(quote: string, passages: ReadonlyArray<RetrievedTermPassage>): boolean {
   const normQuote = quote.toLowerCase().replace(/\s+/g, ' ').trim();
   if (normQuote.length < 12) return false;
-  const probe = normQuote.slice(0, Math.min(48, normQuote.length));
-  return passages.some((p) => p.text.toLowerCase().replace(/\s+/g, ' ').includes(probe));
+  return passages.some((p) => p.text.toLowerCase().replace(/\s+/g, ' ').includes(normQuote));
 }
 
 // ── Deterministic + Cached Compatibility Classifier ─────────────────────────
