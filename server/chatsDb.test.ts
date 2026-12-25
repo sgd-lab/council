@@ -16,6 +16,7 @@ import {
   allocateNextEvidenceId,
   allocateSessionEvidenceId,
   closeChatsDb,
+  createBranch,
   createPinnedMemory,
   deleteCouncilSessionFromDb,
   deletePinnedMemory,
@@ -39,8 +40,10 @@ import {
   runInTransaction,
   saveCouncilSessionToDb,
   searchChatFts,
+  setActiveBranch,
   setChatsDbPathForTests,
   storeArtifact,
+  updateChatMessagePartialText,
   updatePinnedMemory,
   upsertBoardMessage,
   upsertChatEmbedding,
@@ -1204,7 +1207,7 @@ describe('chatsDb — durable WAL store, migrations, artifacts, branching, recov
   );
 
   it(
-    'performs incremental delta saveCouncilSessionToDb skipping unchanged rows while handling updates, deletions, additions, and tail-cap preservation',
+    'performs non-destructive incremental delta saveCouncilSessionToDb skipping unchanged rows while handling updates, additions, bounded-tail preservation, and branch switches',
     withTempEnv(({ tmpDir }) => {
       const dbPath = path.join(tmpDir, 'delta-save.db');
       setChatsDbPathForTests(dbPath);
@@ -1213,7 +1216,7 @@ describe('chatsDb — durable WAL store, migrations, artifacts, branching, recov
       s.chat = [
         { id: 'c-1', role: 'user', text: 'First unchanged prompt about photonic crystals.', timestamp: '2026-12-20T12:01:00.000Z', seq: 1, status: 'complete' },
         { id: 'c-2', role: 'assistant', text: 'Second message will be modified later.', timestamp: '2026-12-20T12:02:00.000Z', seq: 2, status: 'complete' },
-        { id: 'c-3', role: 'user', text: 'Third message will be deleted soon.', timestamp: '2026-12-20T12:03:00.000Z', seq: 3, status: 'complete' },
+        { id: 'c-3', role: 'user', text: 'Third historical message preserved across bounded tail trims.', timestamp: '2026-12-20T12:03:00.000Z', seq: 3, status: 'complete' },
       ];
       s.board = [
         { seq: 1, channel: 'main', author: 'coordinator', text: 'Board one unchanged', timestamp: '2026-12-20T12:01:00.000Z', mentions: [], channelMentions: [], isAll: false, isDone: false, isStall: false, isQuota: false, isFeedback: false, isDefaultFeedback: false, refs: [] },
@@ -1222,7 +1225,7 @@ describe('chatsDb — durable WAL store, migrations, artifacts, branching, recov
       s.boardSeq = 2;
       s.evidence = [
         { id: 'ev-1', provider: 'openalex', query: 'q', url: 'https://example.org/1', title: 'Ev 1 Unchanged', rawSnippet: 'Keep me unchanged', extractedFacts: [], retrievedBy: 'scout', retrievedAt: '2026-12-20T12:01:00.000Z' },
-        { id: 'ev-2', provider: 'openalex', query: 'q', url: 'https://example.org/2', title: 'Ev 2 To Delete', rawSnippet: 'Remove me', extractedFacts: [], retrievedBy: 'scout', retrievedAt: '2026-12-20T12:02:00.000Z' },
+        { id: 'ev-2', provider: 'openalex', query: 'q', url: 'https://example.org/2', title: 'Ev 2 Historical', rawSnippet: 'Preserved ledger item', extractedFacts: [], retrievedBy: 'scout', retrievedAt: '2026-12-20T12:02:00.000Z' },
       ];
 
       saveCouncilSessionToDb(s);
@@ -1247,7 +1250,7 @@ describe('chatsDb — durable WAL store, migrations, artifacts, branching, recov
       assert.equal(getFtsRowId('board', `${s.id}:board:1`), b1RowIdBefore);
       assert.equal(getFtsRowId('ledger', `${s.id}:ev-1`), ev1RowIdBefore);
 
-      // Now mutate: modify c-2, delete c-3, add c-4; modify board #2; delete ev-2, add ev-3.
+      // Mutate: modify c-2, omit c-3 from bounded in-memory chat, add c-4; modify board #2; omit ev-2, add ev-3.
       s.chat = [
         s.chat[0],
         { ...s.chat[1], text: 'Second message MODIFIED with metamaterial optics.' },
@@ -1269,35 +1272,80 @@ describe('chatsDb — durable WAL store, migrations, artifacts, branching, recov
       assert.equal(getFtsRowId('board', `${s.id}:board:1`), b1RowIdBefore);
       assert.equal(getFtsRowId('ledger', `${s.id}:ev-1`), ev1RowIdBefore);
 
-      // Close & reopen DB to test full durability from disk.
+      // Close & reopen DB to test full durability & non-destructive preservation from disk.
       closeChatsDb();
       const reloaded = loadCouncilSessionFromDb(s.id);
       assert.ok(reloaded);
-      assert.deepEqual(reloaded.chat.map((m) => m.id), ['c-1', 'c-2', 'c-4']);
+      assert.deepEqual(reloaded.chat.map((m) => m.id), ['c-1', 'c-2', 'c-3', 'c-4']);
       assert.equal(reloaded.chat[1].text, 'Second message MODIFIED with metamaterial optics.');
       assert.equal(reloaded.board[1].text, 'Board two UPDATED plasmonics note');
-      assert.deepEqual(reloaded.evidence.map((e) => e.id), ['ev-1', 'ev-3']);
+      assert.deepEqual(reloaded.evidence.map((e) => e.id), ['ev-1', 'ev-2', 'ev-3']);
 
-      // FTS reflects update, delete, and add cleanly.
+      // FTS reflects updates, additions, and preserved historical rows accurately.
       assert.equal(searchChatFts({ councilId: s.id, query: 'metamaterial' }).length, 1);
       assert.equal(searchChatFts({ councilId: s.id, query: 'metasurfaces' }).length, 1);
-      assert.equal(searchChatFts({ councilId: s.id, query: 'deleted soon' }).length, 0);
+      assert.equal(searchChatFts({ councilId: s.id, query: 'bounded tail trims' }).length, 1);
       assert.equal(searchChatFts({ councilId: s.id, query: 'plasmonics', itemTypes: ['board'] }).length, 1);
-      assert.equal(searchChatFts({ councilId: s.id, query: 'Remove', itemTypes: ['ledger'] }).length, 0);
+      assert.equal(searchChatFts({ councilId: s.id, query: 'Preserved ledger', itemTypes: ['ledger'] }).length, 1);
       assert.equal(searchChatFts({ councilId: s.id, query: 'resonator', itemTypes: ['ledger'] }).length, 1);
 
-      // Cold-cache delta save (DB reopened without loadCouncilSessionFromDb) also handles delete + update.
+      // updateChatMessagePartialText dirties the cached fingerprint so subsequent saveCouncilSessionToDb writes the update.
+      assert.equal(
+        updateChatMessagePartialText({
+          councilId: s.id,
+          messageId: 'c-1',
+          partialText: 'Streaming partial draft',
+          status: 'streaming',
+        }),
+        true,
+      );
+      reloaded.chat[0] = { ...reloaded.chat[0], text: 'First message finalized to spintronics.', status: 'complete' };
+      saveCouncilSessionToDb(reloaded);
+      assert.equal(searchChatFts({ councilId: s.id, query: 'spintronics' }).length, 1);
+
+      // Cold-cache delta save (DB reopened without loadCouncilSessionFromDb) updates cleanly & preserves bounded tail.
       closeChatsDb();
-      reloaded.chat = reloaded.chat.filter((m) => m.id !== 'c-4');
-      reloaded.chat[0] = { ...reloaded.chat[0], text: 'First message cold-updated to spintronics.' };
+      const boundedTail = reloaded.chat.slice(-2); // only c-3, c-4 in memory
+      boundedTail[1] = { ...boundedTail[1], text: 'Fourth message cold-updated to magnonics.' };
+      reloaded.chat = boundedTail;
       saveCouncilSessionToDb(reloaded);
       const reloaded2 = loadCouncilSessionFromDb(s.id);
       assert.ok(reloaded2);
-      assert.deepEqual(reloaded2.chat.map((m) => m.id), ['c-1', 'c-2']);
-      assert.equal(searchChatFts({ councilId: s.id, query: 'spintronics' }).length, 1);
+      assert.deepEqual(reloaded2.chat.map((m) => m.id), ['c-1', 'c-2', 'c-3', 'c-4']);
+      assert.equal(searchChatFts({ councilId: s.id, query: 'magnonics' }).length, 1);
       assert.equal(searchChatFts({ councilId: s.id, query: 'metasurfaces' }).length, 0);
 
-      // Tail-cap board preservation: sliding 200-item hydrated window forward must NOT delete older SQLite history.
+      // Branch switching via setActiveBranch invalidates cached fingerprints cleanly.
+      const br = createBranch({
+        councilId: s.id,
+        parentBranchId: 'main',
+        forkAfterSeq: 2,
+        label: 'Alt Branch',
+      });
+      setActiveBranch(s.id, br.branchId);
+      const brMsg = upsertChatMessage(
+        s.id,
+        { id: 'c-br-3', role: 'user', text: 'Branch-only polariton query.', timestamp: '2026-12-20T12:06:00.000Z', status: 'complete' },
+        { branchId: br.branchId, seq: 3 },
+      );
+      assert.equal(brMsg.branchId, br.branchId);
+      const brLoaded = loadCouncilSessionFromDb(s.id)!;
+      assert.equal(brLoaded.activeBranchId, br.branchId);
+      assert.deepEqual(brLoaded.chat.map((m) => m.id), ['c-1', 'c-2', 'c-br-3']);
+      setActiveBranch(s.id, 'main');
+      const mainLoaded = loadCouncilSessionFromDb(s.id)!;
+      assert.deepEqual(mainLoaded.chat.map((m) => m.id), ['c-1', 'c-2', 'c-3', 'c-4']);
+
+      // Explicit single-row DELETE triggers cleanly remove FTS + chat_fts_map entries.
+      const dbAfter = getChatsDb();
+      dbAfter.prepare('DELETE FROM chat_messages WHERE id = ?').run('c-br-3');
+      assert.equal(searchChatFts({ councilId: s.id, query: 'polariton' }).length, 0);
+      assert.equal(
+        dbAfter.prepare("SELECT 1 FROM chat_fts_map WHERE item_type = 'message' AND item_id = 'c-br-3'").get(),
+        undefined,
+      );
+
+      // Tail-cap board preservation: saving a <200 or 200-item bounded tail MUST NOT delete older SQLite history.
       const sTail = makeBaseSession('delta-tail-cap');
       saveCouncilSessionToDb(sTail);
       for (let seq = 1; seq <= BOARD_SESSION_HYDRATION_TAIL_LIMIT + 30; seq += 1) {
@@ -1320,8 +1368,9 @@ describe('chatsDb — durable WAL store, migrations, artifacts, branching, recov
       }
       const hydratedTail = loadCouncilSessionFromDb(sTail.id)!;
       assert.equal(hydratedTail.board.length, BOARD_SESSION_HYDRATION_TAIL_LIMIT);
+      // Even trimming in-memory board below 200 must preserve all older SQLite posts!
+      hydratedTail.board = hydratedTail.board.slice(-150);
       const nextSeq = BOARD_SESSION_HYDRATION_TAIL_LIMIT + 31;
-      hydratedTail.board.shift();
       hydratedTail.board.push({
         seq: nextSeq,
         channel: 'main',

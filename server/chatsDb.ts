@@ -1954,6 +1954,7 @@ export function setActiveBranch(councilId: string, branchId: string): void {
     new Date().toISOString(),
     councilId,
   );
+  invalidateCouncilFingerprints(db, councilId);
 }
 
 interface BranchLineageSegment {
@@ -4052,31 +4053,7 @@ export function saveCouncilSessionToDb(
 
     ensureMainBranch(session.id, session.createdAt, db);
 
-    // 1. Board delta sync (never delete historical rows below the hydrated tail window!)
-    const currentBoardSeqs = new Set<number>();
-    for (const msg of board) {
-      currentBoardSeqs.add(msg.seq);
-    }
-    if (cached.board.size > 0) {
-      const delBoardStmt = prepareCached(
-        db,
-        'DELETE FROM chat_board_messages WHERE council_id = ? AND seq = ?',
-      );
-      for (const prevSeq of Array.from(cached.board.keys())) {
-        if (currentBoardSeqs.has(prevSeq)) continue;
-        // Preserve older history when board is at the 200-post tail hydration cap
-        if (
-          board.length >= BOARD_SESSION_HYDRATION_TAIL_LIMIT &&
-          minBoardSeq !== null &&
-          prevSeq < minBoardSeq
-        ) {
-          cached.board.delete(prevSeq);
-          continue;
-        }
-        delBoardStmt.run(session.id, prevSeq);
-        cached.board.delete(prevSeq);
-      }
-    }
+    // 1. Board delta upsert (strictly non-destructive: preserves older SQLite history beyond bounded in-memory tails)
     for (const msg of board) {
       const metaJson = serializeBoardMeta(msg);
       const fp = computeBoardFingerprint(msg.channel, msg.author, msg.timestamp, metaJson, msg.text);
@@ -4095,23 +4072,7 @@ export function saveCouncilSessionToDb(
       cached.board.set(msg.seq, fp);
     }
 
-    // 2. Chat delta sync (process deletes on activeBranchId first to avoid seq collisions)
-    const currentChatIds = new Set<string>();
-    for (const m of chat) {
-      currentChatIds.add(m.id);
-    }
-    if (cached.chat.size > 0) {
-      const delChatStmt = prepareCached(
-        db,
-        'DELETE FROM chat_messages WHERE council_id = ? AND id = ?',
-      );
-      for (const [prevId, prevMeta] of Array.from(cached.chat.entries())) {
-        if (prevMeta.branchId !== activeBranchId) continue;
-        if (currentChatIds.has(prevId)) continue;
-        delChatStmt.run(session.id, prevId);
-        cached.chat.delete(prevId);
-      }
-    }
+    // 2. Chat delta upsert (strictly non-destructive: skips unchanged rows while preserving bounded-tail & multi-branch history)
     for (let i = 0; i < chat.length; i += 1) {
       const m = chat[i];
       const prev = cached.chat.get(m.id);
@@ -4170,22 +4131,7 @@ export function saveCouncilSessionToDb(
       });
     }
 
-    // 3. Evidence (research_ledger) delta sync
-    const currentEvIds = new Set<string>();
-    for (const ev of evidence) {
-      currentEvIds.add(ev.id);
-    }
-    if (cached.evidence.size > 0) {
-      const delEvStmt = prepareCached(
-        db,
-        'DELETE FROM research_ledger WHERE council_id = ? AND ev_id = ?',
-      );
-      for (const prevEvId of Array.from(cached.evidence.keys())) {
-        if (currentEvIds.has(prevEvId)) continue;
-        delEvStmt.run(session.id, prevEvId);
-        cached.evidence.delete(prevEvId);
-      }
-    }
+    // 3. Evidence (research_ledger) delta upsert (strictly non-destructive)
     for (const ev of evidence) {
       const c = extractEvidenceColumns(ev);
       const fp = computeEvidenceFingerprint(c);
@@ -4609,7 +4555,11 @@ export function updateChatMessagePartialText(params: {
     .run(...values);
   const changed = Number(res.changes ?? 0) > 0;
   if (changed) {
-    persistedFingerprintsByDb.get(db)?.get(params.councilId)?.chat.delete(params.messageId);
+    const entry = persistedFingerprintsByDb.get(db)?.get(params.councilId)?.chat.get(params.messageId);
+    if (entry) {
+      entry.contentFingerprint = '';
+      entry.updatedAt = null;
+    }
   }
   return changed;
 }
