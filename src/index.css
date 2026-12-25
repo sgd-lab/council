@@ -458,6 +458,61 @@ html.no-transitions *::after {
   height: 0;
 }
 
+/* Feature 3: Same Word, Different Meaning — amber dotted construct drift underline */
+.council-prose .ProseMirror .term-drift-underline {
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--c-signal-warn);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+  border-radius: 2px;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.council-prose .ProseMirror .term-drift-underline:hover {
+  background-color: color-mix(in oklab, var(--c-signal-warn) 14%, transparent);
+}
+
+.council-prose .ProseMirror .term-drift-underline[data-term-drift-compat="incompatible"] {
+  text-decoration-color: var(--c-signal-warn);
+  background-color: color-mix(in oklab, var(--c-signal-warn) 8%, transparent);
+}
+
+.council-prose .ProseMirror .term-drift-underline[data-term-drift-compat="incompatible"]:hover {
+  background-color: color-mix(in oklab, var(--c-signal-warn) 18%, transparent);
+}
+
+/* Feature 5: Quote & Borrowed-Wording Guard — red underline for altered direct quotes */
+.council-prose .ProseMirror .council-quote-altered {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: var(--c-signal-error);
+  text-decoration-thickness: 1.75px;
+  text-underline-offset: 3px;
+  background-color: color-mix(in oklab, var(--c-signal-error) 7%, transparent);
+  border-radius: 2px;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.council-prose .ProseMirror .council-quote-altered:hover {
+  background-color: color-mix(in oklab, var(--c-signal-error) 15%, transparent);
+}
+
+/* Feature 5: Quote & Borrowed-Wording Guard — amber soft highlight for unquoted borrowed wording */
+.council-prose .ProseMirror .council-borrowed-wording {
+  background-color: color-mix(in oklab, var(--c-signal-warn) 17%, transparent);
+  border-bottom: 1.5px solid color-mix(in oklab, var(--c-signal-warn) 72%, transparent);
+  border-radius: 2px;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.council-prose .ProseMirror .council-borrowed-wording:hover {
+  background-color: color-mix(in oklab, var(--c-signal-warn) 28%, transparent);
+}
+
 .council-prose .ProseMirror h1 {
   font-family: var(--font-display);
   font-optical-sizing: auto;

@@ -14,6 +14,7 @@ import {
 import { moveWorkspaceFocus } from '../../lib/workspaceFocus';
 import { useUiLayoutStore } from '../../stores/uiLayoutStore';
 import type { ReportSurfaceMode } from '../ReportStudioView';
+import { requestOpenStudioFeature } from '../studio/featurePanelRegistry';
 import type { SettingsSectionId, WorkspaceTab } from '../WorkspaceTabBar';
 import type { StudioMode } from './workspaceNavigation';
 
@@ -148,10 +149,38 @@ export function useWorkspaceKeyboardShortcuts({
         return;
       }
 
-      if (e.altKey && !e.metaKey && !e.ctrlKey && e.key.toLowerCase() === 'r' && !isEditableTarget(e.target)) {
-        e.preventDefault();
-        setReadingMode(!readingMode);
-        return;
+      if (e.altKey && !e.metaKey && !e.ctrlKey && !isEditableTarget(e.target)) {
+        const lowerKey = e.key.toLowerCase();
+        if (lowerKey === 'r') {
+          e.preventDefault();
+          setReadingMode(!readingMode);
+          return;
+        }
+        if (lowerKey === 'n') {
+          e.preventDefault();
+          requestOpenStudioFeature('novelty-grid', undefined, undefined, { toggle: true });
+          return;
+        }
+        if (lowerKey === 'd') {
+          e.preventDefault();
+          requestOpenStudioFeature('disagreement-analyzer', undefined, undefined, { toggle: true });
+          return;
+        }
+        if (lowerKey === 't') {
+          e.preventDefault();
+          requestOpenStudioFeature('term-drift', undefined, undefined, { toggle: true });
+          return;
+        }
+        if (lowerKey === 'a') {
+          e.preventDefault();
+          requestOpenStudioFeature('draft-audit', undefined, undefined, { toggle: true });
+          return;
+        }
+        if (lowerKey === 'q') {
+          e.preventDefault();
+          requestOpenStudioFeature('quote-guard', undefined, undefined, { toggle: true });
+          return;
+        }
       }
 
       if (commandOpen || importModalOpen || showSpawnModal || e.metaKey || e.ctrlKey || e.altKey) {

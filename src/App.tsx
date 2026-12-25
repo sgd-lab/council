@@ -56,7 +56,10 @@ import {
   type StudioMode,
 } from './components/app/workspaceNavigation';
 import { WorkspaceViewFallback } from './components/app/WorkspaceViewFallback';
-import { requestOpenStudioFeature } from './components/studio/featurePanelRegistry';
+import {
+  requestOpenStudioFeature,
+  STUDIO_FEATURE_OPEN_EVENT,
+} from './components/studio/featurePanelRegistry';
 import { markWhatsNewSeen } from './council/whatsNew';
 import {
   mapRawStatusToSubagentDisplay,
@@ -665,6 +668,21 @@ export default function App() {
       requestOpenStudioFeature('novelty-grid');
     });
   }, [session, summaries, openOrFocusTab, actions]);
+
+  useEffect(() => {
+    const onOpenStudioFeature = () => {
+      if (!session) return;
+      setReadingMode(false);
+      setIsDraftNewChat(false);
+      setStudioOpen(true);
+      setStudioPanelMode('document');
+      setReportSurfaceMode('document');
+    };
+    window.addEventListener(STUDIO_FEATURE_OPEN_EVENT, onOpenStudioFeature);
+    return () => {
+      window.removeEventListener(STUDIO_FEATURE_OPEN_EVENT, onOpenStudioFeature);
+    };
+  }, [session]);
 
   const handleChatWithDocument = useCallback(
     (doc: LibraryDocument) => {

@@ -739,7 +739,7 @@ export async function ingestLibraryDocument(
     }
   });
 
-  return upsertLibraryDocument({
+  const savedDetail = upsertLibraryDocument({
     id: docId,
     sha256: storedFile.sha256,
     filename: safeFilename,
@@ -769,6 +769,16 @@ export async function ingestLibraryDocument(
     collectionIds: options.collectionIds,
     councilId: options.councilId ?? null,
   });
+
+  // Incremental zero-LLM winnowed 5-gram shingle indexing for Quote & Borrowed-Wording Guard
+  try {
+    const { indexLibraryDocumentShingles } = await import('./engine/quoteGuardIndex');
+    indexLibraryDocumentShingles(savedDetail.id, savedDetail);
+  } catch {
+    // Non-fatal: quote guard can lazily index on first scan if projectsDb is unavailable
+  }
+
+  return savedDetail;
 }
 
 async function ensureLibraryEmbeddingsUpToDate(opts: {

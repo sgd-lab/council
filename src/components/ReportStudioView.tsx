@@ -131,6 +131,7 @@ export const ReportStudioView = memo(function ReportStudioView({
   const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
   const [showCommentsDrawer, setShowCommentsDrawer] = useState(false);
   const [activeFeatureDrawerId, setActiveFeatureDrawerId] = useState<string | null>(null);
+  const [activeFeatureClaimText, setActiveFeatureClaimText] = useState<string | undefined>(undefined);
   const [openCommentsCount, setOpenCommentsCount] = useState(0);
   const [cslStyle, setCslStyle] = useState<CslStyleId>('apa');
   const [nliAuditBusy, setNliAuditBusy] = useState(false);
@@ -201,27 +202,13 @@ export const ReportStudioView = memo(function ReportStudioView({
     setShowCommentsDrawer(false);
     setInspectedEvidenceId(null);
     setSelectedClaimId(null);
-    setActiveFeatureDrawerId(detail.featureId);
+    setActiveFeatureClaimText(detail.claimText);
+    setActiveFeatureDrawerId((prev) =>
+      detail.toggle && prev === detail.featureId ? null : detail.featureId,
+    );
   }, []);
 
   useStudioFeatureOpenRequests(handleOpenFeatureRequest);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'n') {
-        const target = event.target as HTMLElement | null;
-        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
-          return;
-        }
-        event.preventDefault();
-        handleToggleFeatureDrawer('novelty-grid');
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [handleToggleFeatureDrawer]);
 
   useEffect(() => {
     return () => {
@@ -1089,6 +1076,7 @@ export const ReportStudioView = memo(function ReportStudioView({
               onSaveShortcut={handleSave}
               onRequestInsertMatrix={handleBuildMatrixMarkdownForSlash}
               onAskChatWithExcerpt={onAskChatWithExcerpt}
+              onOpenLibraryPassage={onOpenLibraryPassage}
               onJumpToReferences={jumpToReferences}
               expandedRefSnippets={expandedRefSnippets}
               onToggleRefSnippet={toggleRefSnippet}
@@ -1168,7 +1156,11 @@ export const ReportStudioView = memo(function ReportStudioView({
                 session={session}
                 draftMarkdown={draftMarkdown}
                 summaries={summaries}
-                onClose={() => setActiveFeatureDrawerId(null)}
+                initialClaimText={activeFeatureClaimText}
+                onClose={() => {
+                  setActiveFeatureDrawerId(null);
+                  setActiveFeatureClaimText(undefined);
+                }}
                 onSelectSession={onSelectSession}
                 onSessionUpdated={(nextSession) => {
                   if (nextSession.id === session.id && nextSession.report?.markdown !== undefined) {

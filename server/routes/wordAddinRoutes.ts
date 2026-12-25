@@ -27,6 +27,15 @@ import { extractClaimsFromMarkdown } from '../verification/claimExtractor';
 import { runHybridClaimVerification } from '../verification/hybridVerifier';
 import { createLibraryChunkLoader } from '../verification/passageRetriever';
 import type { ExtractedClaim, GranularCitationCheck } from '../verification/types';
+import {
+  WordAddinAuditDocumentRequestSchema,
+  type DraftAuditDetail,
+} from '../../src/council/draftAuditTypes';
+import {
+  prepareDraftAudit,
+  runOrResumeDraftAudit,
+  type DraftAuditEngineDeps,
+} from '../engine/draftAuditEngine';
 
 export interface WordAddinLibraryItem {
   id: string;
@@ -88,12 +97,17 @@ export interface WordAddinVerifySelectionResponse {
   forensics: StatisticalForensicsReport;
 }
 
+export interface WordAddinAuditDocumentResponse extends DraftAuditDetail {
+  ok: true;
+}
+
 export interface WordAddinRouterDeps {
   listDocuments?: (filter?: ListLibraryDocumentsFilter) => LibraryDocumentFull[];
   getDocumentDetail?: (docId: string) => LibraryDocumentDetailFull | null;
   getSession?: (councilId: string) => CouncilSession | null | undefined;
   verifyClaims?: typeof runHybridClaimVerification;
   runForensics?: typeof runStatisticalForensics;
+  draftAuditDeps?: DraftAuditEngineDeps;
   staticDir?: string;
 }
 
@@ -565,6 +579,65 @@ export function createWordAddinRouter(deps: WordAddinRouterDeps = {}): Router {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Word Add-in selection verification failed.',
       });
+    }
+  });
+
+  // POST /api/word-addin/audit-document — full-manuscript citation audit for Microsoft Word Add-in
+  router.post('/api/word-addin/audit-document', async (req: Request, res: Response) => {
+    const parsed = WordAddinAuditDocumentRequestSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Invalid whole-document audit payload.',
+        details: parsed.error.flatten(),
+      });
+      return;
+    }
+
+    const abortController = new AbortController();
+    const handleDisconnect = () => {
+      if (!res.writableEnded && !abortController.signal.aborted) {
+        abortController.abort(new Error('Word Add-in client disconnected during audit.'));
+      }
+    };
+    req.on('aborted', handleDisconnect);
+    res.on('close', handleDisconnect);
+
+    try {
+      const sessionId = parsed.data.councilId || 'word-addin-session';
+      const filename = parsed.data.filename || 'word-document.docx';
+      const prepared = await prepareDraftAudit({
+        sessionId,
+        filename,
+        text: parsed.data.text,
+      });
+
+      const mergedDeps: DraftAuditEngineDeps = {
+        getSession: resolvedDeps.getSession,
+        listLibraryDocs: (cid) => resolvedDeps.listDocuments(cid ? { councilId: cid } : {}),
+        getLibraryDocDetail: resolvedDeps.getDocumentDetail,
+        ...deps.draftAuditDeps,
+      };
+
+      const detail = await runOrResumeDraftAudit(prepared.audit.id, {
+        signal: abortController.signal,
+        offlineOnly: parsed.data.offlineOnly ?? false,
+        deps: mergedDeps,
+      });
+
+      if (res.writableEnded || res.destroyed) return;
+      const response: WordAddinAuditDocumentResponse = {
+        ok: true,
+        ...detail,
+      };
+      res.json(response);
+    } catch (err) {
+      if (res.writableEnded || res.destroyed) return;
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Word Add-in whole-document audit failed.',
+      });
+    } finally {
+      req.off('aborted', handleDisconnect);
+      res.off('close', handleDisconnect);
     }
   });
 

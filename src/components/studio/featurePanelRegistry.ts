@@ -7,7 +7,14 @@ import {
 } from 'react';
 import type { CouncilSession, CouncilSummary } from '../../council/types';
 import type { LibraryPassageFocus } from '../KnowledgeVaultView';
-import { BooksMethodIcon, TelescopeIcon } from '../icons';
+import {
+  BooksMethodIcon,
+  ChecklistIcon,
+  FeatherQuillIcon,
+  FileDiffIcon,
+  SealCheckIcon,
+  TelescopeIcon,
+} from '../icons';
 
 export type StudioFeaturePlacement = 'drawer' | 'tab' | 'modal';
 
@@ -26,6 +33,7 @@ export interface StudioFeatureComponentProps {
   onInsertMarkdown?: (markdown: string) => void;
   onOpenLibraryPassage?: (focus: LibraryPassageFocus) => void;
   onShowToast?: (message: string, durationMs?: number) => void;
+  initialClaimText?: string;
 }
 
 export interface StudioFeatureRegistration {
@@ -61,14 +69,26 @@ export const PROJECTS_CHANGED_EVENT = 'council:projects-changed';
 export interface OpenStudioFeatureDetail {
   featureId: string;
   projectId?: string;
+  claimText?: string;
+  toggle?: boolean;
 }
 
 let pendingStudioFeatureOpen: OpenStudioFeatureDetail | null = null;
 let pendingStudioFeatureTimer: ReturnType<typeof setTimeout> | null = null;
 
-export function requestOpenStudioFeature(featureId: string, projectId?: string): void {
+export function requestOpenStudioFeature(
+  featureId: string,
+  projectId?: string,
+  claimText?: string,
+  options?: { toggle?: boolean },
+): void {
   if (typeof window === 'undefined') return;
-  const detail: OpenStudioFeatureDetail = { featureId, projectId };
+  const detail: OpenStudioFeatureDetail = {
+    featureId,
+    projectId,
+    claimText,
+    toggle: options?.toggle,
+  };
   pendingStudioFeatureOpen = detail;
   if (pendingStudioFeatureTimer !== null) {
     clearTimeout(pendingStudioFeatureTimer);
@@ -229,6 +249,62 @@ studioFeatureRegistry.register({
   category: 'Discovery',
   requiresSession: true,
   loader: () => import('../novelty/NoveltyGridPanel'),
+});
+
+// Built-in Part 2 lazy drawer: "Why Do These Studies Disagree?" Conflict Moderator Analyzer
+studioFeatureRegistry.register({
+  id: 'disagreement-analyzer',
+  label: 'Disagreements',
+  description: 'Why do these studies disagree? Deterministic moderator splitter & testable hypotheses',
+  placement: 'drawer',
+  icon: FileDiffIcon,
+  order: 30,
+  shortcut: 'Alt+D',
+  category: 'Evidence',
+  requiresSession: true,
+  loader: () => import('../matrix/DisagreementPanel'),
+});
+
+// Built-in Part 3 lazy drawer: "Same Word, Different Meaning" Construct & Definition Consistency Guard
+studioFeatureRegistry.register({
+  id: 'term-drift',
+  label: 'Terms',
+  description: 'Same word, different meaning — construct & definition consistency guard',
+  placement: 'drawer',
+  icon: FeatherQuillIcon,
+  order: 40,
+  shortcut: 'Alt+T',
+  category: 'Evidence',
+  requiresSession: true,
+  loader: () => import('./TermDriftPanel'),
+});
+
+// Built-in Part 4 lazy drawer: "Audit My Own Draft" Full-Manuscript Citation Fact-Checker
+studioFeatureRegistry.register({
+  id: 'draft-audit',
+  label: 'Audit Draft',
+  description: 'Audit my own draft — full-manuscript citation fact-checker with side-by-side passage comparison',
+  placement: 'drawer',
+  icon: ChecklistIcon,
+  order: 50,
+  shortcut: 'Alt+A',
+  category: 'Evidence',
+  requiresSession: true,
+  loader: () => import('../audit/DraftAuditPanel'),
+});
+
+// Built-in Part 5 lazy drawer: "Quote & Borrowed-Wording Guard" Zero-LLM Text Matcher
+studioFeatureRegistry.register({
+  id: 'quote-guard',
+  label: 'Quote Guard',
+  description: 'Zero-LLM direct quote accuracy diff, borrowed-wording detector & provenance notes',
+  placement: 'drawer',
+  icon: SealCheckIcon,
+  order: 60,
+  shortcut: 'Alt+Q',
+  category: 'Evidence',
+  requiresSession: true,
+  loader: () => import('./QuoteGuardPanel'),
 });
 
 export function useStudioFeatures(

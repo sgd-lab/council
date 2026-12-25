@@ -14,7 +14,8 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { BrainResearchIcon } from '../icons';
+import { BrainResearchIcon, FileDiffIcon } from '../icons';
+import { requestOpenStudioFeature } from '../studio/featurePanelRegistry';
 import type {
   CitationCheck,
   CitationVerdict,
@@ -429,15 +430,26 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
           </div>
           <div className="flex items-center justify-between gap-2 text-[11px] text-ink-muted">
             <span>{conflictReport?.kappaInterpretation || 'Human vs AI reviewer comparison'}</span>
-            {conflictReport && conflictReport.conflicts.length > 0 && (
+            <div className="flex items-center gap-2 shrink-0">
+              {conflictReport && conflictReport.conflicts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowConflicts((v) => !v)}
+                  className="text-accent hover:underline shrink-0"
+                >
+                  {showConflicts ? 'Hide' : 'Inspect'}
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setShowConflicts((v) => !v)}
-                className="text-accent hover:underline shrink-0"
+                data-testid="prisma-explain-disagreement-btn"
+                onClick={() => requestOpenStudioFeature('disagreement-analyzer')}
+                className="inline-flex items-center gap-1 text-ink hover:text-accent font-medium shrink-0"
               >
-                {showConflicts ? 'Hide' : 'Inspect'}
+                <FileDiffIcon className="w-3 h-3" aria-hidden="true" />
+                <span>Explain Disagreement</span>
               </button>
-            )}
+            </div>
           </div>
           {showConflicts && conflictReport && conflictReport.conflicts.length > 0 && (
             <div className="mt-1 max-h-28 overflow-y-auto space-y-1 text-[11px]">

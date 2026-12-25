@@ -762,7 +762,7 @@ export function PdfPassageViewer({
 
   const handleUpdateAnnotation = async (
     annotationId: string,
-    patch: { note?: string; color?: HighlightColor },
+    patch: { note?: string; color?: HighlightColor; tags?: string[] },
   ) => {
     const originDocId = docId;
     try {

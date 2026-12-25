@@ -107,6 +107,46 @@ import type {
   NoveltyProgressEvent,
   NoveltyReport,
 } from './noveltyTypes';
+import type {
+  DraftAuditDetail,
+  DraftAuditExportFormat,
+  DraftAuditItem,
+  DraftAuditRecord,
+  DraftAuditStreamEvent,
+  DraftAuditSummaryCounts,
+  StartDraftAuditJsonRequest,
+  UpdateDraftAuditItemRequest,
+} from './draftAuditTypes';
+import type {
+  DetectedConflictClaim,
+  DisagreementAnalysis,
+  DisagreementAnalysisRecord,
+  DisagreementAnalyzeRequest,
+  DisagreementErrorEvent,
+  DisagreementInsertDiscussionRequest,
+  DisagreementProgressEvent,
+  DisagreementStudyPatchRequest,
+} from './disagreementTypes';
+import type {
+  ExtractTermRequest,
+  ExtractTermResponse,
+  ListTermsResponse,
+  ScanDraftRequest,
+  ScanDraftResponse,
+  UpdateCanonicalTermRequest,
+  UpdateCanonicalTermResponse,
+} from './termDriftTypes';
+import type {
+  CreateLibraryNoteRequest,
+  LibraryNoteRecord,
+  LibraryNoteTag,
+  QuoteGuardIndexStats,
+  QuoteGuardReindexRequest,
+  QuoteGuardReindexResult,
+  QuoteGuardScanRequest,
+  QuoteGuardScanResult,
+  UpdateLibraryNoteRequest,
+} from './quoteGuardTypes';
 
 export type { LibraryCollection, LibraryDocumentMetadata, LibraryPassage, PdfBbox, SessionUsageSummary };
 
@@ -2909,6 +2949,425 @@ export class CouncilClient {
     return this.request(`/api/novelty/${encodeURIComponent(analysisId)}`, {
       method: 'DELETE',
     });
+  }
+
+  async streamDisagreementAnalysis(
+    body: DisagreementAnalyzeRequest,
+    options?: {
+      signal?: AbortSignal;
+      onEvent?: (event: DisagreementProgressEvent) => void;
+    },
+  ): Promise<DisagreementAnalysis> {
+    const res = await this.fetchImpl(`${this.base}/api/disagreement/analyze`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify(body),
+      signal: options?.signal,
+    });
+
+    if (!res.ok) {
+      let msg = `Disagreement analysis failed (${res.status})`;
+      try {
+        const errBody = (await res.json()) as { error?: string };
+        if (errBody.error) msg = errBody.error;
+      } catch {
+        // Ignore parse failure
+      }
+      throw new Error(msg);
+    }
+
+    if (!res.body) {
+      throw new Error('Streaming response body is unavailable.');
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalAnalysis: DisagreementAnalysis | null = null;
+    let streamError: string | null = null;
+
+    const processFrame = (rawFrame: string) => {
+      const lines = rawFrame.split(/\r?\n/);
+      let eventType = 'message';
+      const dataLines: string[] = [];
+      for (const line of lines) {
+        if (!line || line.startsWith(':')) continue;
+        if (line.startsWith('event:')) {
+          eventType = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+      if (dataLines.length === 0) return;
+      const rawData = dataLines.join('\n');
+      try {
+        const parsed = JSON.parse(rawData) as
+          | DisagreementProgressEvent
+          | DisagreementErrorEvent;
+        if (eventType === 'error') {
+          const errPayload = parsed as DisagreementErrorEvent;
+          streamError = errPayload.error || 'Disagreement analysis failed.';
+          return;
+        }
+        const progress = parsed as DisagreementProgressEvent;
+        options?.onEvent?.(progress);
+        if (progress.analysis) {
+          finalAnalysis = progress.analysis;
+        }
+      } catch {
+        // Ignore partial SSE frame
+      }
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let boundaryIdx = buffer.indexOf('\n\n');
+        while (boundaryIdx !== -1) {
+          const frame = buffer.slice(0, boundaryIdx);
+          buffer = buffer.slice(boundaryIdx + 2);
+          processFrame(frame);
+          boundaryIdx = buffer.indexOf('\n\n');
+        }
+      }
+      const trailing = buffer + decoder.decode();
+      if (trailing.trim()) {
+        processFrame(trailing);
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Already released
+      }
+    }
+
+    if (streamError) {
+      throw new Error(streamError);
+    }
+    if (!finalAnalysis) {
+      throw new Error('Disagreement analysis stream closed before producing an analysis.');
+    }
+    return finalAnalysis;
+  }
+
+  listDisagreementAnalyses(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    ok: true;
+    sessionId: string;
+    analyses: DisagreementAnalysisRecord[];
+    suggestedClaims: DetectedConflictClaim[];
+  }> {
+    return this.request(`/api/disagreement/${encodeURIComponent(sessionId)}`, { signal });
+  }
+
+  patchDisagreementStudy(
+    analysisId: string,
+    body: DisagreementStudyPatchRequest,
+  ): Promise<{
+    ok: true;
+    analysis: DisagreementAnalysis;
+    recomputeMs: number;
+  }> {
+    return this.request(`/api/disagreement/${encodeURIComponent(analysisId)}/study`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  }
+
+  insertDisagreementDiscussion(
+    analysisId: string,
+    body: DisagreementInsertDiscussionRequest = {},
+  ): Promise<{
+    ok: true;
+    analysisId: string;
+    sessionId: string;
+    insertedMarkdown: string;
+    session: CouncilSession;
+  }> {
+    return this.request(
+      `/api/disagreement/${encodeURIComponent(analysisId)}/insert-discussion`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  deleteDisagreementAnalysis(
+    analysisId: string,
+  ): Promise<{ ok: true; deleted: true; id: string }> {
+    return this.request(`/api/disagreement/${encodeURIComponent(analysisId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  // ── Feature 3: Construct & Definition Consistency Guard (/api/terms) ──────
+
+  extractTrackedTerm(
+    body: ExtractTermRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<ExtractTermResponse> {
+    return this.request('/api/terms/extract', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal: options?.signal,
+    });
+  }
+
+  listTrackedTerms(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<ListTermsResponse> {
+    return this.request(`/api/terms/${encodeURIComponent(sessionId)}`, { signal });
+  }
+
+  updateCanonicalTerm(
+    termId: string,
+    body: UpdateCanonicalTermRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<UpdateCanonicalTermResponse> {
+    return this.request(`/api/terms/${encodeURIComponent(termId)}/canonical`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+      signal: options?.signal,
+    });
+  }
+
+  scanDraftForTermDrift(
+    sessionId: string,
+    body: ScanDraftRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<ScanDraftResponse> {
+    return this.request(`/api/terms/${encodeURIComponent(sessionId)}/scan-draft`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal: options?.signal,
+    });
+  }
+
+  deleteTrackedTerm(
+    termId: string,
+  ): Promise<{ ok: true; deleted: true; id: string }> {
+    return this.request(`/api/terms/${encodeURIComponent(termId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  // ── Feature 4: Full-Manuscript Citation Fact-Checker (/api/draft-audit) ───
+
+  startDraftAuditFromSession(
+    body: StartDraftAuditJsonRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ ok: true } & DraftAuditDetail> {
+    return this.request('/api/draft-audit/start', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal: options?.signal,
+    });
+  }
+
+  async startDraftAuditFromFile(
+    sessionId: string,
+    file: File,
+    options?: { offlineOnly?: boolean; runImmediately?: boolean; signal?: AbortSignal },
+  ): Promise<{ ok: true } & DraftAuditDetail> {
+    const formData = new FormData();
+    formData.append('sessionId', sessionId);
+    formData.append('file', file);
+    if (options?.offlineOnly) formData.append('offlineOnly', 'true');
+    if (options?.runImmediately) formData.append('runImmediately', 'true');
+
+    const res = await fetch(`${this.base}/api/draft-audit/start`, {
+      method: 'POST',
+      body: formData,
+      signal: options?.signal,
+    });
+    const text = await res.text();
+    let parsed: ({ ok: true } & DraftAuditDetail) & { error?: string };
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error(`Draft audit upload failed (HTTP ${res.status}).`);
+    }
+    if (!res.ok) {
+      throw new Error(parsed.error || `Draft audit upload failed (HTTP ${res.status}).`);
+    }
+    return parsed;
+  }
+
+  listSessionDraftAudits(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; sessionId: string; audits: DraftAuditRecord[] }> {
+    return this.request(`/api/draft-audit/session/${encodeURIComponent(sessionId)}`, { signal });
+  }
+
+  getDraftAudit(
+    auditId: string,
+    signal?: AbortSignal,
+  ): Promise<{ ok: true } & DraftAuditDetail> {
+    return this.request(`/api/draft-audit/${encodeURIComponent(auditId)}`, { signal });
+  }
+
+  pauseDraftAudit(auditId: string): Promise<{ ok: true } & DraftAuditDetail> {
+    return this.request(`/api/draft-audit/${encodeURIComponent(auditId)}/pause`, {
+      method: 'POST',
+    });
+  }
+
+  resumeDraftAudit(
+    auditId: string,
+    body?: { offlineOnly?: boolean; modelId?: string },
+    options?: { signal?: AbortSignal },
+  ): Promise<{ ok: true } & DraftAuditDetail> {
+    return this.request(`/api/draft-audit/${encodeURIComponent(auditId)}/resume`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+      signal: options?.signal,
+    });
+  }
+
+  updateDraftAuditItem(
+    itemId: string,
+    body: UpdateDraftAuditItemRequest,
+  ): Promise<{ ok: true; item: DraftAuditItem; summary?: DraftAuditSummaryCounts }> {
+    return this.request(`/api/draft-audit/item/${encodeURIComponent(itemId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  }
+
+  deleteDraftAudit(auditId: string): Promise<{ ok: true; deleted: true; id: string }> {
+    return this.request(`/api/draft-audit/${encodeURIComponent(auditId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  getDraftAuditExportUrl(auditId: string, format: DraftAuditExportFormat = 'xlsx'): string {
+    return `${this.base}/api/draft-audit/${encodeURIComponent(auditId)}/export?format=${encodeURIComponent(format)}`;
+  }
+
+  streamDraftAudit(
+    auditId: string,
+    handlers: {
+      onEvent: (event: DraftAuditStreamEvent) => void;
+      onError?: (err: Error) => void;
+      onClose?: () => void;
+    },
+    options?: { offlineOnly?: boolean; modelId?: string },
+  ): () => void {
+    const params = new URLSearchParams();
+    if (options?.offlineOnly) params.set('offlineOnly', '1');
+    if (options?.modelId) params.set('modelId', options.modelId);
+    const qs = params.toString();
+    const url = `${this.base}/api/draft-audit/${encodeURIComponent(auditId)}/stream${qs ? `?${qs}` : ''}`;
+
+    const es = new EventSource(url);
+    let closed = false;
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      es.close();
+      handlers.onClose?.();
+    };
+
+    es.onmessage = (msg) => {
+      try {
+        const parsed = JSON.parse(msg.data) as DraftAuditStreamEvent;
+        handlers.onEvent(parsed);
+        if (parsed.type === 'complete' || parsed.type === 'paused' || parsed.type === 'error') {
+          cleanup();
+        }
+      } catch (err) {
+        handlers.onError?.(
+          err instanceof Error ? err : new Error('Failed to parse draft audit stream event.'),
+        );
+      }
+    };
+
+    es.onerror = () => {
+      if (closed) return;
+      cleanup();
+    };
+
+    return cleanup;
+  }
+
+  // ── Feature 5: Quote & Borrowed-Wording Guard (/api/notes, /api/quote-guard) ─
+
+  listLibraryNotes(
+    filter: { sessionId?: string; docId?: string; tag?: LibraryNoteTag; limit?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; notes: LibraryNoteRecord[] }> {
+    const params = new URLSearchParams();
+    if (filter.sessionId) params.set('sessionId', filter.sessionId);
+    if (filter.docId) params.set('docId', filter.docId);
+    if (filter.tag) params.set('tag', filter.tag);
+    if (typeof filter.limit === 'number') params.set('limit', String(filter.limit));
+    const qs = params.toString();
+    return this.request(`/api/notes${qs ? `?${qs}` : ''}`, { signal });
+  }
+
+  createLibraryNote(
+    body: CreateLibraryNoteRequest,
+  ): Promise<{ ok: true; note: LibraryNoteRecord }> {
+    return this.request('/api/notes', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  updateLibraryNote(
+    id: string,
+    body: UpdateLibraryNoteRequest,
+  ): Promise<{ ok: true; note: LibraryNoteRecord }> {
+    return this.request(`/api/notes/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  }
+
+  deleteLibraryNote(id: string): Promise<{ ok: true; deleted: true; id: string }> {
+    return this.request(`/api/notes/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  scanQuoteGuard(
+    body: Partial<QuoteGuardScanRequest> & { draftText: string },
+    signal?: AbortSignal,
+  ): Promise<{ ok: true } & QuoteGuardScanResult> {
+    return this.request('/api/quote-guard/scan', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    });
+  }
+
+  reindexQuoteGuard(
+    body: Partial<QuoteGuardReindexRequest> = {},
+    signal?: AbortSignal,
+  ): Promise<{ ok: true } & QuoteGuardReindexResult> {
+    return this.request('/api/quote-guard/reindex', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    });
+  }
+
+  getQuoteGuardStats(
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; stats: QuoteGuardIndexStats }> {
+    return this.request('/api/quote-guard/stats', { signal });
   }
 }
 

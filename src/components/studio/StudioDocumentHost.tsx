@@ -16,6 +16,7 @@ import {
 } from '../../council/liveCitationMap';
 import { LiveCitationContext } from '../CitationBadge';
 import { InlineDiffBanner, type InlineDiffProposal } from '../InlineDiffBanner';
+import type { LibraryPassageFocus } from '../KnowledgeVaultView';
 import { RichReportEditor, type ReportExcerptPayload } from '../RichReportEditor';
 import { ReviewerModeSurface, type ReviewerFilterKind } from './ReviewerModeSurface';
 import { StudioReferencesDossier } from './StudioReferencesDossier';
@@ -43,6 +44,7 @@ interface StudioDocumentHostProps {
   citationMap: Map<string, CitationCheck>;
   inspectedEvidenceId: string | null;
   onInspectEvidence: (id: string) => void;
+  onOpenLibraryPassage?: (focus: LibraryPassageFocus) => void;
   readingMode: boolean;
   fontStyle: ReportFontStyle;
   textScale: ReportTextScale;
@@ -99,6 +101,7 @@ export function StudioDocumentHost({
   citationMap,
   inspectedEvidenceId,
   onInspectEvidence,
+  onOpenLibraryPassage,
   readingMode,
   fontStyle,
   textScale,
@@ -283,6 +286,7 @@ export function StudioDocumentHost({
               scopedDocIds={scopedDocIds}
               onChangeMarkdown={onChangeMarkdown}
               onInspectEvidence={onInspectEvidence}
+              onOpenLibraryPassage={onOpenLibraryPassage}
               onSaveShortcut={onSaveShortcut}
               onRequestInsertMatrix={onRequestInsertMatrix}
               onAskChatWithExcerpt={onAskChatWithExcerpt}

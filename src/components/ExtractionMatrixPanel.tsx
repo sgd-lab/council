@@ -12,7 +12,8 @@ import {
   Table2,
   X,
 } from 'lucide-react';
-import { SealCheckIcon } from './icons';
+import { FileDiffIcon, SealCheckIcon } from './icons';
+import { requestOpenStudioFeature } from './studio/featurePanelRegistry';
 import type {
   CouncilSession,
   EpistemicTier,
@@ -1231,8 +1232,72 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
               >
                 Flagged / Conflicts
               </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                data-testid="matrix-explain-disagreement-btn"
+                onClick={() => {
+                  const firstConflictClaim =
+                    session.citations?.find(
+                      (c) =>
+                        c.verdict === 'contradicted' ||
+                        c.granularVerdict === 'contradicted' ||
+                        (c.contradictingEvidenceIds?.length ?? 0) > 0,
+                    )?.claimText ??
+                    session.researchBrief ??
+                    session.title;
+                  requestOpenStudioFeature('disagreement-analyzer', undefined, firstConflictClaim);
+                }}
+                className="gap-1.5 whitespace-nowrap"
+              >
+                <FileDiffIcon className="size-3.5" aria-hidden="true" />
+                <span>Explain Disagreement</span>
+              </Button>
             </div>
           </div>
+
+          {((conflictReport?.disagreements ?? 0) > 0 ||
+            (session.citations?.some(
+              (c) =>
+                c.verdict === 'contradicted' ||
+                c.granularVerdict === 'contradicted' ||
+                (c.contradictingEvidenceIds?.length ?? 0) > 0,
+            ) ??
+              false)) && (
+            <div
+              data-testid="matrix-conflict-banner"
+              className="rounded-lg border border-warn-border bg-warn-tint px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+            >
+              <span className="text-ink">
+                Conflicting findings detected across studies in this matrix. Run the Conflict
+                Moderator Analyzer to inspect candidate methodological moderators.
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                data-testid="matrix-conflict-banner-explain-btn"
+                onClick={() => {
+                  const firstConflictClaim =
+                    session.citations?.find(
+                      (c) =>
+                        c.verdict === 'contradicted' ||
+                        c.granularVerdict === 'contradicted' ||
+                        (c.contradictingEvidenceIds?.length ?? 0) > 0,
+                    )?.claimText ??
+                    session.researchBrief ??
+                    session.title;
+                  requestOpenStudioFeature('disagreement-analyzer', undefined, firstConflictClaim);
+                }}
+                className="gap-1.5 whitespace-nowrap bg-surface"
+              >
+                <FileDiffIcon className="size-3.5" aria-hidden="true" />
+                <span>Explain Disagreement</span>
+              </Button>
+            </div>
+          )}
 
           <AnimatePresence initial={false}>
             {showAddColumn && (

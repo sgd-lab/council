@@ -51,8 +51,8 @@ test('PROJECTS_DB_MIGRATIONS creates tables, composite indexes, CHECK constraint
   try {
     db.exec('PRAGMA foreign_keys = ON;');
     const result = runMigrations(db, PROJECTS_DB_MIGRATIONS);
-    assert.deepEqual(result.applied, [1, 2]);
-    assert.equal(result.toVersion, 2);
+    assert.deepEqual(result.applied, [1, 2, 3, 4, 5, 6]);
+    assert.equal(result.toVersion, 6);
 
     const tables = (
       db
@@ -63,6 +63,14 @@ test('PROJECTS_DB_MIGRATIONS creates tables, composite indexes, CHECK constraint
     assert.ok(tables.includes('project_chapters'));
     assert.ok(tables.includes('scholarly_feature_cache'));
     assert.ok(tables.includes('novelty_analyses'));
+    assert.ok(tables.includes('disagreement_analyses'));
+    assert.ok(tables.includes('tracked_terms'));
+    assert.ok(tables.includes('term_source_definitions'));
+    assert.ok(tables.includes('draft_audits'));
+    assert.ok(tables.includes('draft_audit_items'));
+    assert.ok(tables.includes('library_notes'));
+    assert.ok(tables.includes('library_shingle_index'));
+    assert.ok(tables.includes('library_shingle_meta'));
 
     const indexes = (
       db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{
@@ -72,6 +80,17 @@ test('PROJECTS_DB_MIGRATIONS creates tables, composite indexes, CHECK constraint
     assert.ok(indexes.includes('idx_project_chapters_project_order'));
     assert.ok(indexes.includes('idx_scholarly_feature_cache_feature_accessed'));
     assert.ok(indexes.includes('idx_novelty_analyses_session_created'));
+    assert.ok(indexes.includes('idx_disagreement_analyses_session_created'));
+    assert.ok(indexes.includes('idx_disagreement_analyses_claim_hash'));
+    assert.ok(indexes.includes('idx_tracked_terms_session_term'));
+    assert.ok(indexes.includes('idx_term_source_definitions_term_doc'));
+    assert.ok(indexes.includes('idx_draft_audits_session_updated'));
+    assert.ok(indexes.includes('idx_draft_audit_items_audit_verdict'));
+    assert.ok(indexes.includes('idx_draft_audit_items_audit_order'));
+    assert.ok(indexes.includes('idx_library_shingle_fingerprint'));
+    assert.ok(indexes.includes('idx_library_shingle_doc'));
+    assert.ok(indexes.includes('idx_library_notes_session_created'));
+    assert.ok(indexes.includes('idx_library_notes_doc_page'));
 
     // Enforce kind CHECK constraint
     assert.throws(() => {
@@ -81,9 +100,41 @@ test('PROJECTS_DB_MIGRATIONS creates tables, composite indexes, CHECK constraint
       ).run();
     });
 
+    // Enforce term compatibility CHECK constraint
+    db.prepare(
+      `INSERT INTO tracked_terms (id, session_id, term, canonical_definition, canonical_measure, locked_source_doc_id, updated_at)
+       VALUES ('t1', 's1', 'resilience', 'def', 'CD-RISC', NULL, 1)`,
+    ).run();
+    assert.throws(() => {
+      db.prepare(
+        `INSERT INTO term_source_definitions (id, term_id, doc_id, citation_label, definition_text, measurement_instrument, compatibility, quote, page)
+         VALUES ('d1', 't1', 'doc-1', 'Smith (2021)', 'def', 'BRS', 'invalid_compat', 'q', 1)`,
+      ).run();
+    });
+
+    // Enforce draft_audit_items verdict CHECK constraint
+    db.prepare(
+      `INSERT INTO draft_audits (id, session_id, filename, content_hash, total_citations, completed_citations, status, created_at, updated_at)
+       VALUES ('a1', 's1', 'draft.md', 'hash', 1, 0, 'pending', 1, 1)`,
+    ).run();
+    assert.throws(() => {
+      db.prepare(
+        `INSERT INTO draft_audit_items (id, audit_id, order_index, location_label, draft_sentence, raw_citation_text, verdict)
+         VALUES ('ai1', 'a1', 0, 'Sec 1', 'Claim.', '(Smith, 2021)', 'invalid_verdict')`,
+      ).run();
+    });
+
+    // Enforce library_notes tag CHECK constraint
+    assert.throws(() => {
+      db.prepare(
+        `INSERT INTO library_notes (id, session_id, doc_id, page, tag, text, source_verbatim, created_at)
+         VALUES ('n1', 's1', 'doc-1', 2, 'invalid_tag', 'Text', 'Verbatim', 1)`,
+      ).run();
+    });
+
     // Rollback cleanly to version 0
     const rolledBack = rollbackMigrations(db, PROJECTS_DB_MIGRATIONS, 0);
-    assert.deepEqual(rolledBack.rolledBack, [2, 1]);
+    assert.deepEqual(rolledBack.rolledBack, [6, 5, 4, 3, 2, 1]);
     assert.equal(rolledBack.toVersion, 0);
     const tablesAfter = (
       db
@@ -94,6 +145,14 @@ test('PROJECTS_DB_MIGRATIONS creates tables, composite indexes, CHECK constraint
     assert.ok(!tablesAfter.includes('project_chapters'));
     assert.ok(!tablesAfter.includes('scholarly_feature_cache'));
     assert.ok(!tablesAfter.includes('novelty_analyses'));
+    assert.ok(!tablesAfter.includes('disagreement_analyses'));
+    assert.ok(!tablesAfter.includes('tracked_terms'));
+    assert.ok(!tablesAfter.includes('term_source_definitions'));
+    assert.ok(!tablesAfter.includes('draft_audits'));
+    assert.ok(!tablesAfter.includes('draft_audit_items'));
+    assert.ok(!tablesAfter.includes('library_notes'));
+    assert.ok(!tablesAfter.includes('library_shingle_index'));
+    assert.ok(!tablesAfter.includes('library_shingle_meta'));
   } finally {
     db.close();
   }

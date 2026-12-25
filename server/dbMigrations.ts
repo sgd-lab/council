@@ -325,6 +325,198 @@ export const PROJECTS_DB_MIGRATIONS: readonly SchemaMigration[] = [
       `);
     },
   },
+  {
+    version: 3,
+    name: 'disagreement_analyses_v3',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS disagreement_analyses (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          claim_hash TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_disagreement_analyses_session_created
+          ON disagreement_analyses (session_id, created_at DESC);
+
+        CREATE INDEX IF NOT EXISTS idx_disagreement_analyses_claim_hash
+          ON disagreement_analyses (claim_hash, created_at DESC);
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_disagreement_analyses_claim_hash;
+        DROP INDEX IF EXISTS idx_disagreement_analyses_session_created;
+        DROP TABLE IF EXISTS disagreement_analyses;
+      `);
+    },
+  },
+  {
+    version: 4,
+    name: 'term_drift_guard_v4',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS tracked_terms (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          term TEXT NOT NULL,
+          canonical_definition TEXT NOT NULL DEFAULT '',
+          canonical_measure TEXT NOT NULL DEFAULT '',
+          locked_source_doc_id TEXT,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS term_source_definitions (
+          id TEXT PRIMARY KEY,
+          term_id TEXT NOT NULL,
+          doc_id TEXT NOT NULL,
+          citation_label TEXT NOT NULL,
+          definition_text TEXT NOT NULL DEFAULT '',
+          measurement_instrument TEXT NOT NULL DEFAULT '',
+          compatibility TEXT NOT NULL DEFAULT 'unclear' CHECK(compatibility IN ('aligned','narrower','broader','incompatible','unclear')),
+          quote TEXT NOT NULL DEFAULT '',
+          page INTEGER,
+          FOREIGN KEY(term_id) REFERENCES tracked_terms(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_tracked_terms_session_term
+          ON tracked_terms (session_id, term);
+
+        CREATE INDEX IF NOT EXISTS idx_term_source_definitions_term_doc
+          ON term_source_definitions (term_id, doc_id);
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_term_source_definitions_term_doc;
+        DROP INDEX IF EXISTS idx_tracked_terms_session_term;
+        DROP TABLE IF EXISTS term_source_definitions;
+        DROP TABLE IF EXISTS tracked_terms;
+      `);
+    },
+  },
+  {
+    version: 5,
+    name: 'draft_audit_v5',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS draft_audits (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          filename TEXT NOT NULL,
+          content_hash TEXT NOT NULL,
+          total_citations INTEGER NOT NULL DEFAULT 0,
+          completed_citations INTEGER NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','running','paused','completed','failed')),
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS draft_audit_items (
+          id TEXT PRIMARY KEY,
+          audit_id TEXT NOT NULL,
+          order_index INTEGER NOT NULL,
+          location_label TEXT NOT NULL,
+          draft_sentence TEXT NOT NULL,
+          raw_citation_text TEXT NOT NULL,
+          resolved_doc_id TEXT,
+          resolved_title TEXT,
+          resolved_url TEXT,
+          resolved_doi TEXT,
+          resolution_source TEXT NOT NULL DEFAULT 'unresolved',
+          resolution_confidence REAL NOT NULL DEFAULT 0,
+          metadata_diffs_json TEXT NOT NULL DEFAULT '[]',
+          verdict TEXT NOT NULL DEFAULT 'source_unavailable' CHECK(verdict IN ('supported','stretched','not_supported','cites_review_not_original','source_unavailable')),
+          source_passage TEXT NOT NULL DEFAULT '',
+          source_page INTEGER,
+          mismatch_explanation TEXT NOT NULL DEFAULT '',
+          original_source_hint TEXT,
+          user_decision TEXT NOT NULL DEFAULT 'pending' CHECK(user_decision IN ('pending','confirmed_issue','dismissed','fixed')),
+          user_note TEXT NOT NULL DEFAULT '',
+          processed INTEGER NOT NULL DEFAULT 0,
+          FOREIGN KEY(audit_id) REFERENCES draft_audits(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_draft_audits_session_updated
+          ON draft_audits (session_id, updated_at DESC);
+
+        CREATE INDEX IF NOT EXISTS idx_draft_audit_items_audit_verdict
+          ON draft_audit_items (audit_id, verdict);
+
+        CREATE INDEX IF NOT EXISTS idx_draft_audit_items_audit_order
+          ON draft_audit_items (audit_id, order_index);
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_draft_audit_items_audit_order;
+        DROP INDEX IF EXISTS idx_draft_audit_items_audit_verdict;
+        DROP INDEX IF EXISTS idx_draft_audits_session_updated;
+        DROP TABLE IF EXISTS draft_audit_items;
+        DROP TABLE IF EXISTS draft_audits;
+      `);
+    },
+  },
+  {
+    version: 6,
+    name: 'quote_guard_v6',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS library_notes (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          doc_id TEXT,
+          page INTEGER,
+          tag TEXT NOT NULL CHECK(tag IN ('quote','paraphrase','my_thought')),
+          text TEXT NOT NULL,
+          source_verbatim TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS library_shingle_index (
+          doc_id TEXT NOT NULL,
+          chunk_id TEXT NOT NULL,
+          fingerprint INTEGER NOT NULL,
+          token_offset INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS library_shingle_meta (
+          doc_id TEXT PRIMARY KEY,
+          content_hash TEXT NOT NULL,
+          chunk_count INTEGER NOT NULL DEFAULT 0,
+          shingle_count INTEGER NOT NULL DEFAULT 0,
+          indexed_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_library_shingle_fingerprint
+          ON library_shingle_index (fingerprint);
+
+        CREATE INDEX IF NOT EXISTS idx_library_shingle_doc
+          ON library_shingle_index (doc_id, chunk_id);
+
+        CREATE INDEX IF NOT EXISTS idx_library_notes_session_created
+          ON library_notes (session_id, created_at DESC);
+
+        CREATE INDEX IF NOT EXISTS idx_library_notes_doc_page
+          ON library_notes (doc_id, page);
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_library_notes_doc_page;
+        DROP INDEX IF EXISTS idx_library_notes_session_created;
+        DROP INDEX IF EXISTS idx_library_shingle_doc;
+        DROP INDEX IF EXISTS idx_library_shingle_fingerprint;
+        DROP TABLE IF EXISTS library_shingle_meta;
+        DROP TABLE IF EXISTS library_shingle_index;
+        DROP TABLE IF EXISTS library_notes;
+      `);
+    },
+  },
 ];
+
+
 
 

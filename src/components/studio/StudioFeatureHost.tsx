@@ -111,6 +111,7 @@ export function StudioFeatureHost({
   onInsertMarkdown,
   onOpenLibraryPassage,
   onShowToast,
+  initialClaimText,
 }: StudioFeatureHostProps) {
   const feature = useStudioFeature(featureId);
 
@@ -174,6 +175,7 @@ export function StudioFeatureHost({
           onInsertMarkdown={onInsertMarkdown}
           onOpenLibraryPassage={onOpenLibraryPassage}
           onShowToast={onShowToast}
+          initialClaimText={initialClaimText}
         />
       </Suspense>
     </StudioFeatureErrorBoundary>

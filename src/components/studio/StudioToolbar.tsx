@@ -230,7 +230,11 @@ export function StudioToolbar({
                     />
                   )}
                   <Icon className="size-3.5 relative z-10" aria-hidden="true" />
-                  <span className="relative z-10 hidden @[560px]:inline">{label}</span>
+                  <span
+                    className={`relative z-10 hidden ${isDirty ? '@[760px]:inline' : '@[600px]:inline'}`}
+                  >
+                    {label}
+                  </span>
                 </button>
               );
             })}
@@ -265,7 +269,7 @@ export function StudioToolbar({
               {autosaveStatus !== 'idle' && (
                 <span
                   data-testid="manuscript-autosave-status"
-                  className="hidden sm:inline-flex items-center gap-1 text-2xs font-mono text-muted-foreground px-1.5 whitespace-nowrap"
+                  className="hidden @[860px]:inline-flex items-center gap-1 text-2xs font-mono text-muted-foreground px-1.5 whitespace-nowrap"
                 >
                   {autosaveStatus === 'saving' ? (
                     <>

@@ -1,6 +1,7 @@
 import type { CslStyleId } from '../../src/council/types';
 import type { CslStyleMeta, FormattedBibliographyItem } from '../../src/council/cslFormatter';
 import type {
+  WordAddinAuditDocumentResponse,
   WordAddinCiteResponse,
   WordAddinLibraryItem,
   WordAddinVerifySelectionResponse,
@@ -25,6 +26,7 @@ export interface WordBibliographyBlock {
 
 export interface WordHostAdapter {
   getSelectedText(): Promise<string>;
+  getFullDocumentText?(): Promise<string>;
   insertCitationControl(tag: string, title: string, text: string): Promise<void>;
   listCitationControls(): Promise<WordCitationControlRecord[]>;
   updateCitationControl(tag: string, text: string): Promise<boolean>;
@@ -62,6 +64,8 @@ export interface OfficeWordParagraph {
 export interface OfficeWordDocument {
   contentControls: OfficeWordContentControlCollection;
   body: {
+    text?: string;
+    load?(props: string | string[]): void;
     insertParagraph(text: string, location: string): OfficeWordParagraph;
   };
   getSelection(): OfficeWordSelection;
@@ -170,6 +174,24 @@ export function createOfficeWordHostAdapter(wordApi?: OfficeWordGlobal): WordHos
     async getSelectedText(): Promise<string> {
       const Word = resolveWord();
       return Word.run(async (context) => {
+        const selection = context.document.getSelection();
+        selection.load('text');
+        await context.sync();
+        return (selection.text ?? '').trim();
+      });
+    },
+
+    async getFullDocumentText(): Promise<string> {
+      const Word = resolveWord();
+      return Word.run(async (context) => {
+        const body = context.document.body;
+        if (typeof body.load === 'function') {
+          body.load('text');
+          await context.sync();
+          if (typeof body.text === 'string' && body.text.trim()) {
+            return body.text.trim();
+          }
+        }
         const selection = context.document.getSelection();
         selection.load('text');
         await context.sync();
@@ -470,6 +492,30 @@ export class CouncilWordBridge {
         citedIds,
         councilId: this.councilId,
         alpha,
+      }),
+    });
+  }
+
+  async auditWholeDocument(options?: {
+    filename?: string;
+    offlineOnly?: boolean;
+  }): Promise<WordAddinAuditDocumentResponse> {
+    const text =
+      typeof this.host.getFullDocumentText === 'function'
+        ? await this.host.getFullDocumentText()
+        : await this.host.getSelectedText();
+    if (!text.trim()) {
+      throw new Error('The Word document appears empty; add text before running a full-manuscript audit.');
+    }
+
+    return this.requestJson<WordAddinAuditDocumentResponse>('/api/word-addin/audit-document', {
+      method: 'POST',
+      headers: this.buildHeaders(true),
+      body: JSON.stringify({
+        text,
+        filename: options?.filename || 'word-manuscript.docx',
+        councilId: this.councilId,
+        offlineOnly: options?.offlineOnly,
       }),
     });
   }

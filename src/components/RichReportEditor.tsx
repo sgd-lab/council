@@ -44,6 +44,43 @@ import { CouncilFigureExtension, CouncilVisualExtension } from './ReportVisualEx
 import { ReportBlockMath, ReportCalloutBlockquote, ReportInlineMath } from './ReportMathExtension';
 import { ReportHeadingExtension } from './ReportHeadingExtension';
 import { InlineDiffBanner, type InlineDiffProposal } from './InlineDiffBanner';
+import type { LibraryPassageFocus } from './KnowledgeVaultView';
+import type { TermDriftWarning, TrackedTermWithSources } from '../council/termDriftTypes';
+import { scanDraftForTermDrift } from '../council/termDriftScanner';
+import {
+  addIgnoredTermDriftKey,
+  dispatchTermDriftWarnings,
+  loadIgnoredTermDriftKeys,
+  resolveWarningRangesInDoc,
+  TERM_DRIFT_CHANGED_EVENT,
+  TERM_DRIFT_JUMP_EVENT,
+  TermDriftExtension,
+  type TermDriftChangedDetail,
+  type TermDriftJumpDetail,
+} from './editor/TermDriftExtension';
+import { TermDriftPopover } from './editor/TermDriftPopover';
+import type { AlteredQuoteHit, BorrowedWordingHit, QuoteGuardSettings } from '../council/quoteGuardTypes';
+import {
+  addDismissedQuoteGuardKey,
+  buildIncrementalScanPlan,
+  computeQuoteGuardDismissKey,
+  dispatchQuoteGuardHits,
+  IncrementalQuoteGuardCache,
+  loadDismissedQuoteGuardKeys,
+  loadQuoteGuardSettings,
+  mergeIncrementalScanResults,
+  publishQuoteGuardResult,
+  QUOTE_GUARD_FORCE_SCAN_EVENT,
+  QUOTE_GUARD_JUMP_EVENT,
+  QUOTE_GUARD_SETTINGS_EVENT,
+  QuoteGuardExtension,
+  resolveAlteredQuoteRangesInDoc,
+  resolveBorrowedWordingRangesInDoc,
+  type QuoteGuardForceScanDetail,
+  type QuoteGuardJumpEventDetail,
+  type QuoteGuardSettingsEventDetail,
+} from './editor/QuoteGuardExtension';
+import { QuoteGuardPopover, type QuoteGuardPopoverTarget } from './editor/QuoteGuardPopover';
 
 export type ReportExcerptActionMode = 'ask' | 'explain' | 'verify' | 'simplify' | 'challenge';
 
@@ -68,6 +105,7 @@ interface RichReportEditorProps {
   scopedDocIds?: string[];
   onChangeMarkdown: (nextMarkdown: string) => void;
   onInspectEvidence: (evId: string) => void;
+  onOpenLibraryPassage?: (focus: LibraryPassageFocus) => void;
   onSaveShortcut: () => void;
   onRequestInsertMatrix?: () => string | null;
   onAskChatWithExcerpt?: (payload: ReportExcerptPayload) => void;
@@ -263,7 +301,7 @@ const SlashLibraryHitRow = memo(function SlashLibraryHitRow({ hit, onSelect }: {
 export const RichReportEditor = memo(function RichReportEditor({
   sessionId, revision, markdown, evidence, verdictMap, citationMap, activeEvidenceId,
   fontStyle, textScale, hideToolbar = false, hideInlineCitations = false, scopedDocIds, onChangeMarkdown,
-  onInspectEvidence, onSaveShortcut, onRequestInsertMatrix, onAskChatWithExcerpt, editorContainerRef,
+  onInspectEvidence, onOpenLibraryPassage, onSaveShortcut, onRequestInsertMatrix, onAskChatWithExcerpt, editorContainerRef,
 }: RichReportEditorProps) {
   const [showCitePicker, setShowCitePicker] = useState(false);
   const [citePickerQuery, setCitePickerQuery] = useState('');
@@ -284,6 +322,39 @@ export const RichReportEditor = memo(function RichReportEditor({
   const [citeSearch, setCiteSearch] = useState('');
   const [libraryHits, setLibraryHits] = useState<LibraryHit[]>([]);
   const [searchingLibrary, setSearchingLibrary] = useState(false);
+
+  // Feature 3: Same Word, Different Meaning — tracked terms + live drift popover state
+  const [trackedTerms, setTrackedTerms] = useState<TrackedTermWithSources[]>([]);
+  const [ignoredDriftKeys, setIgnoredDriftKeys] = useState<string[]>(() =>
+    loadIgnoredTermDriftKeys(sessionId),
+  );
+  const [activeDriftPopover, setActiveDriftPopover] = useState<{
+    warning: TermDriftWarning;
+    anchorRect: DOMRect;
+    pinned: boolean;
+  } | null>(null);
+  const driftHoverCloseTimerRef = useRef<number | null>(null);
+  const driftScanTimerRef = useRef<number | null>(null);
+  const driftWarningsRef = useRef<TermDriftWarning[]>([]);
+
+  // Feature 5: Quote & Borrowed-Wording Guard — zero-LLM live scanner + inline diff popover
+  const [quoteGuardSettings, setQuoteGuardSettings] = useState<QuoteGuardSettings>(() =>
+    loadQuoteGuardSettings(),
+  );
+  const [dismissedQuoteGuardKeys, setDismissedQuoteGuardKeys] = useState<string[]>(() =>
+    loadDismissedQuoteGuardKeys(sessionId),
+  );
+  const [activeQuoteGuardPopover, setActiveQuoteGuardPopover] =
+    useState<QuoteGuardPopoverTarget | null>(null);
+  const [quoteGuardForceTick, setQuoteGuardForceTick] = useState(0);
+  const quoteGuardScanTimerRef = useRef<number | null>(null);
+  const quoteGuardAbortRef = useRef<AbortController | null>(null);
+  const quoteGuardCacheRef = useRef<IncrementalQuoteGuardCache>(new IncrementalQuoteGuardCache());
+  const quoteGuardHitsRef = useRef<{
+    alteredQuotes: AlteredQuoteHit[];
+    borrowedSpans: BorrowedWordingHit[];
+  }>({ alteredQuotes: [], borrowedSpans: [] });
+  const quoteGuardFirstScanForSessionRef = useRef<string | null>(null);
 
   const lastEmittedMarkdownRef = useRef<string>(markdown);
   const baselineSerializedRef = useRef<string | null>(null);
@@ -348,6 +419,35 @@ export const RichReportEditor = memo(function RichReportEditor({
       EvidenceCitationExtension,
       CouncilVisualExtension,
       CouncilFigureExtension,
+      TermDriftExtension.configure({
+        onSelectWarning: (warning, anchorRect) => {
+          if (driftHoverCloseTimerRef.current !== null) {
+            window.clearTimeout(driftHoverCloseTimerRef.current);
+            driftHoverCloseTimerRef.current = null;
+          }
+          setActiveDriftPopover({ warning, anchorRect, pinned: true });
+        },
+        onHoverWarning: (warning, anchorRect) => {
+          if (driftHoverCloseTimerRef.current !== null) {
+            window.clearTimeout(driftHoverCloseTimerRef.current);
+            driftHoverCloseTimerRef.current = null;
+          }
+          setActiveDriftPopover((prev) => {
+            if (prev?.pinned && prev.warning.id !== warning.id) return prev;
+            return { warning, anchorRect, pinned: prev?.pinned ?? false };
+          });
+        },
+      }),
+      QuoteGuardExtension.configure({
+        onSelectAlteredQuote: (hit, anchorRect) => {
+          setActiveDriftPopover(null);
+          setActiveQuoteGuardPopover({ kind: 'altered', hit, anchorRect });
+        },
+        onSelectBorrowedWording: (hit, anchorRect) => {
+          setActiveDriftPopover(null);
+          setActiveQuoteGuardPopover({ kind: 'borrowed', hit, anchorRect });
+        },
+      }),
     ],
     content: markdownToTiptapHtml(markdown),
     editorProps: {
@@ -458,6 +558,467 @@ export const RichReportEditor = memo(function RichReportEditor({
       baselineSerializedRef.current = tiptapJsonToMarkdown(editor.getJSON() as TiptapNodeJSON);
     }
   }, [editor, sessionId, revision, markdown]);
+
+  // Fetch tracked terms for this session and refresh whenever TermDriftPanel mutates them
+  useEffect(() => {
+    setIgnoredDriftKeys(loadIgnoredTermDriftKeys(sessionId));
+    setActiveDriftPopover(null);
+    let cancelled = false;
+    let activeController: AbortController | null = null;
+
+    const loadTerms = () => {
+      activeController?.abort();
+      const ctrl = new AbortController();
+      activeController = ctrl;
+      void councilClient
+        .listTrackedTerms(sessionId, ctrl.signal)
+        .then((res) => {
+          if (!cancelled) {
+            setTrackedTerms(res.terms ?? []);
+          }
+        })
+        .catch(() => {
+          // Ignore abort or offline failures cleanly
+        });
+    };
+
+    loadTerms();
+
+    const onTermsChanged = (evt: Event) => {
+      const custom = evt as CustomEvent<TermDriftChangedDetail>;
+      if (custom.detail?.sessionId && custom.detail.sessionId !== sessionId) return;
+      setIgnoredDriftKeys(loadIgnoredTermDriftKeys(sessionId));
+      loadTerms();
+    };
+
+    window.addEventListener(TERM_DRIFT_CHANGED_EVENT, onTermsChanged);
+    return () => {
+      cancelled = true;
+      activeController?.abort();
+      window.removeEventListener(TERM_DRIFT_CHANGED_EVENT, onTermsChanged);
+    };
+  }, [sessionId]);
+
+  // Debounced zero-LLM deterministic draft drift scan -> ProseMirror DecorationSet metadata
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    if (driftScanTimerRef.current !== null) {
+      window.clearTimeout(driftScanTimerRef.current);
+    }
+
+    if (trackedTerms.length === 0) {
+      driftWarningsRef.current = [];
+      dispatchTermDriftWarnings(editor, []);
+      return;
+    }
+
+    driftScanTimerRef.current = window.setTimeout(() => {
+      driftScanTimerRef.current = null;
+      if (editor.isDestroyed) return;
+      const flatTerms = trackedTerms.map(({ sourceDefinitions: _omit, ...t }) => t);
+      const flatSources = trackedTerms.flatMap((t) => t.sourceDefinitions);
+      const nextWarnings = scanDraftForTermDrift(markdown, flatTerms, flatSources, {
+        evidence,
+        ignoredSentenceKeys: ignoredDriftKeys,
+      });
+      driftWarningsRef.current = nextWarnings;
+      dispatchTermDriftWarnings(editor, nextWarnings);
+      setActiveDriftPopover((prev) => {
+        if (!prev) return null;
+        const stillPresent = nextWarnings.find((w) => w.id === prev.warning.id);
+        return stillPresent ? { ...prev, warning: stillPresent } : null;
+      });
+    }, 180);
+
+    return () => {
+      if (driftScanTimerRef.current !== null) {
+        window.clearTimeout(driftScanTimerRef.current);
+        driftScanTimerRef.current = null;
+      }
+    };
+  }, [editor, markdown, trackedTerms, evidence, ignoredDriftKeys]);
+
+  // Listen for "Jump to warning" clicks coming from TermDriftPanel
+  useEffect(() => {
+    if (!editor) return;
+    const onJump = (evt: Event) => {
+      const custom = evt as CustomEvent<TermDriftJumpDetail>;
+      if (!custom.detail || custom.detail.sessionId !== sessionId) return;
+      const warning = driftWarningsRef.current.find((w) => w.id === custom.detail.warningId);
+      if (!warning || editor.isDestroyed) return;
+
+      const el = editor.view.dom.querySelector<HTMLElement>(
+        `[data-term-drift-id="${CSS.escape(warning.id)}"]`,
+      );
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        window.setTimeout(() => {
+          setActiveDriftPopover({
+            warning,
+            anchorRect: el.getBoundingClientRect(),
+            pinned: true,
+          });
+        }, 220);
+      }
+    };
+
+    window.addEventListener(TERM_DRIFT_JUMP_EVENT, onJump);
+    return () => {
+      window.removeEventListener(TERM_DRIFT_JUMP_EVENT, onJump);
+    };
+  }, [editor, sessionId]);
+
+  useEffect(() => {
+    return () => {
+      if (driftHoverCloseTimerRef.current !== null) {
+        window.clearTimeout(driftHoverCloseTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleInsertDriftQualifier = useCallback(
+    (warning: TermDriftWarning) => {
+      if (!editor || editor.isDestroyed) return;
+      const resolved = resolveWarningRangesInDoc(editor.state.doc, [warning]);
+      const match = resolved[0];
+      if (!match) {
+        setActiveDriftPopover(null);
+        return;
+      }
+      const insertPos = Math.max(0, Math.min(match.insertAfterPos, editor.state.doc.content.size));
+      editor
+        .chain()
+        .focus()
+        .insertContentAt(insertPos, warning.suggestedClarifyingPhrase)
+        .run();
+      setActiveDriftPopover(null);
+    },
+    [editor],
+  );
+
+  const handleIgnoreDriftSentence = useCallback(
+    (warning: TermDriftWarning) => {
+      const next = addIgnoredTermDriftKey(sessionId, warning.sentenceKey);
+      setIgnoredDriftKeys(next);
+      setActiveDriftPopover(null);
+    },
+    [sessionId],
+  );
+
+  const handleOpenDriftSourcePdf = useCallback(
+    (warning: TermDriftWarning) => {
+      setActiveDriftPopover(null);
+      const linkedEvidence = evidence.find(
+        (ev) => ev.id === warning.docId || ev.vaultDocId === warning.docId,
+      );
+      const vaultDocId = linkedEvidence?.vaultDocId ?? (warning.docId.startsWith('ev-') ? undefined : warning.docId);
+      if (vaultDocId && onOpenLibraryPassage) {
+        onOpenLibraryPassage({
+          docId: vaultDocId,
+          page: warning.sourcePage ?? linkedEvidence?.vaultPageNumber,
+          text: warning.sourceQuote || warning.sourceDefinition,
+          title: warning.citationLabel,
+        });
+        return;
+      }
+      if (linkedEvidence) {
+        onInspectEvidence(linkedEvidence.id);
+      }
+    },
+    [evidence, onOpenLibraryPassage, onInspectEvidence],
+  );
+
+  // Feature 5: Quote & Borrowed-Wording Guard — sync settings & force-scan events from QuoteGuardPanel
+  useEffect(() => {
+    setDismissedQuoteGuardKeys(loadDismissedQuoteGuardKeys(sessionId));
+    setActiveQuoteGuardPopover(null);
+    quoteGuardFirstScanForSessionRef.current = null;
+
+    const onSettingsChanged = (evt: Event) => {
+      const custom = evt as CustomEvent<QuoteGuardSettingsEventDetail>;
+      if (custom.detail?.settings) {
+        setQuoteGuardSettings(custom.detail.settings);
+      }
+    };
+
+    const onForceScan = (evt: Event) => {
+      const custom = evt as CustomEvent<QuoteGuardForceScanDetail>;
+      if (custom.detail?.sessionId && custom.detail.sessionId !== sessionId) return;
+      if (custom.detail?.clearCache) {
+        quoteGuardCacheRef.current.clearForSession(sessionId);
+      }
+      setDismissedQuoteGuardKeys(loadDismissedQuoteGuardKeys(sessionId));
+      setQuoteGuardForceTick((n) => n + 1);
+    };
+
+    window.addEventListener(QUOTE_GUARD_SETTINGS_EVENT, onSettingsChanged);
+    window.addEventListener(QUOTE_GUARD_FORCE_SCAN_EVENT, onForceScan);
+    return () => {
+      window.removeEventListener(QUOTE_GUARD_SETTINGS_EVENT, onSettingsChanged);
+      window.removeEventListener(QUOTE_GUARD_FORCE_SCAN_EVENT, onForceScan);
+    };
+  }, [sessionId]);
+
+  // Feature 5: 1,200ms debounced incremental paragraph-hash Quote Guard scanner (0 LLM tokens)
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    if (quoteGuardScanTimerRef.current !== null) {
+      window.clearTimeout(quoteGuardScanTimerRef.current);
+      quoteGuardScanTimerRef.current = null;
+    }
+
+    if (!quoteGuardSettings.enabled || !markdown.trim()) {
+      quoteGuardAbortRef.current?.abort();
+      quoteGuardHitsRef.current = { alteredQuotes: [], borrowedSpans: [] };
+      dispatchQuoteGuardHits(editor, [], []);
+      publishQuoteGuardResult({
+        sessionId,
+        result: {
+          alteredQuotes: [],
+          borrowedSpans: [],
+          durationMs: 0,
+          indexedDocCount: 0,
+          scannedWordCount: 0,
+          quotedSpanCount: 0,
+        },
+        scanning: false,
+        error: null,
+      });
+      return;
+    }
+
+    const isInitialSessionScan = quoteGuardFirstScanForSessionRef.current !== sessionId;
+    const debounceMs = isInitialSessionScan ? 250 : 1_200;
+
+    quoteGuardScanTimerRef.current = window.setTimeout(() => {
+      quoteGuardScanTimerRef.current = null;
+      if (editor.isDestroyed) return;
+      quoteGuardFirstScanForSessionRef.current = sessionId;
+
+      const cache = quoteGuardCacheRef.current;
+      const plan = buildIncrementalScanPlan(markdown, sessionId, quoteGuardSettings, cache);
+      const dismissedSet = new Set(dismissedQuoteGuardKeys);
+
+      // Fast path: all paragraphs unchanged -> reuse cached results immediately without hitting network
+      if (plan.dirtyParagraphs.length === 0) {
+        const merged = mergeIncrementalScanResults(
+          plan,
+          null,
+          sessionId,
+          quoteGuardSettings,
+          cache,
+          dismissedSet,
+        );
+        quoteGuardHitsRef.current = merged;
+        dispatchQuoteGuardHits(editor, merged.alteredQuotes, merged.borrowedSpans);
+        publishQuoteGuardResult({
+          sessionId,
+          result: {
+            alteredQuotes: merged.alteredQuotes,
+            borrowedSpans: merged.borrowedSpans,
+            durationMs: 0,
+            indexedDocCount: 0,
+            scannedWordCount: markdown.trim().split(/\s+/).length,
+            quotedSpanCount: merged.alteredQuotes.length,
+          },
+          scanning: false,
+          error: null,
+        });
+        return;
+      }
+
+      quoteGuardAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      quoteGuardAbortRef.current = ctrl;
+
+      void councilClient
+        .scanQuoteGuard(
+          {
+            sessionId,
+            draftText: plan.dirtyBatchText,
+            minBorrowedWords: quoteGuardSettings.minBorrowedWords,
+            jaccardThreshold: quoteGuardSettings.jaccardThreshold,
+          },
+          ctrl.signal,
+        )
+        .then((res) => {
+          if (ctrl.signal.aborted || editor.isDestroyed) return;
+          const merged = mergeIncrementalScanResults(
+            plan,
+            res,
+            sessionId,
+            quoteGuardSettings,
+            cache,
+            dismissedSet,
+          );
+          quoteGuardHitsRef.current = merged;
+          dispatchQuoteGuardHits(editor, merged.alteredQuotes, merged.borrowedSpans);
+          publishQuoteGuardResult({
+            sessionId,
+            result: {
+              ...res,
+              alteredQuotes: merged.alteredQuotes,
+              borrowedSpans: merged.borrowedSpans,
+              scannedWordCount: markdown.trim().split(/\s+/).length,
+            },
+            scanning: false,
+            error: null,
+          });
+          setActiveQuoteGuardPopover((prev) => {
+            if (!prev) return null;
+            if (prev.kind === 'altered') {
+              const still = merged.alteredQuotes.find((h) => h.id === prev.hit.id);
+              return still ? { ...prev, hit: still } : null;
+            }
+            const still = merged.borrowedSpans.find((h) => h.id === prev.hit.id);
+            return still ? { ...prev, hit: still } : null;
+          });
+        })
+        .catch((err: unknown) => {
+          if ((err as Error)?.name === 'AbortError') return;
+          // Non-fatal: keep editor smooth at 60fps
+        });
+    }, debounceMs);
+
+    return () => {
+      if (quoteGuardScanTimerRef.current !== null) {
+        window.clearTimeout(quoteGuardScanTimerRef.current);
+        quoteGuardScanTimerRef.current = null;
+      }
+    };
+  }, [
+    editor,
+    markdown,
+    sessionId,
+    quoteGuardSettings,
+    dismissedQuoteGuardKeys,
+    quoteGuardForceTick,
+  ]);
+
+  // Feature 5: Listen for "Jump to Draft" clicks from QuoteGuardPanel
+  useEffect(() => {
+    if (!editor) return;
+    const onJump = (evt: Event) => {
+      const custom = evt as CustomEvent<QuoteGuardJumpEventDetail>;
+      if (!custom.detail || custom.detail.sessionId !== sessionId || editor.isDestroyed) return;
+      const { kind, hitId } = custom.detail;
+      const el = editor.view.dom.querySelector<HTMLElement>(
+        `[data-quote-guard-kind="${kind}"][data-quote-guard-id="${CSS.escape(hitId)}"]`,
+      );
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      window.setTimeout(() => {
+        const rect = el.getBoundingClientRect();
+        if (kind === 'altered') {
+          const hit = quoteGuardHitsRef.current.alteredQuotes.find((h) => h.id === hitId);
+          if (hit) setActiveQuoteGuardPopover({ kind: 'altered', hit, anchorRect: rect });
+        } else {
+          const hit = quoteGuardHitsRef.current.borrowedSpans.find((h) => h.id === hitId);
+          if (hit) setActiveQuoteGuardPopover({ kind: 'borrowed', hit, anchorRect: rect });
+        }
+      }, 220);
+    };
+
+    window.addEventListener(QUOTE_GUARD_JUMP_EVENT, onJump);
+    return () => {
+      window.removeEventListener(QUOTE_GUARD_JUMP_EVENT, onJump);
+    };
+  }, [editor, sessionId]);
+
+  useEffect(() => {
+    return () => {
+      quoteGuardAbortRef.current?.abort();
+    };
+  }, []);
+
+  const handleRestoreExactQuote = useCallback(
+    (hit: AlteredQuoteHit) => {
+      if (!editor || editor.isDestroyed) return;
+      const resolved = resolveAlteredQuoteRangesInDoc(editor.state.doc, [hit]);
+      const match = resolved[0];
+      if (!match) {
+        setActiveQuoteGuardPopover(null);
+        return;
+      }
+      editor
+        .chain()
+        .focus()
+        .insertContentAt({ from: match.from, to: match.to }, hit.sourceVerbatim)
+        .run();
+      quoteGuardCacheRef.current.clearForSession(sessionId);
+      setActiveQuoteGuardPopover(null);
+      setQuoteGuardForceTick((n) => n + 1);
+    },
+    [editor, sessionId],
+  );
+
+  const handleConvertToParaphrase = useCallback(
+    (hit: AlteredQuoteHit) => {
+      if (!editor || editor.isDestroyed) return;
+      const resolved = resolveAlteredQuoteRangesInDoc(editor.state.doc, [hit]);
+      const match = resolved[0];
+      if (match && (match.outerFrom < match.from || match.outerTo > match.to)) {
+        editor
+          .chain()
+          .focus()
+          .insertContentAt({ from: match.outerFrom, to: match.outerTo }, hit.draftQuote)
+          .run();
+      }
+      const key = computeQuoteGuardDismissKey('altered', hit.docId, hit.draftQuote);
+      setDismissedQuoteGuardKeys(addDismissedQuoteGuardKey(sessionId, key));
+      quoteGuardCacheRef.current.clearForSession(sessionId);
+      setActiveQuoteGuardPopover(null);
+      setQuoteGuardForceTick((n) => n + 1);
+    },
+    [editor, sessionId],
+  );
+
+  const handleWrapInQuotesAndCite = useCallback(
+    (hit: BorrowedWordingHit) => {
+      if (!editor || editor.isDestroyed) return;
+      const resolved = resolveBorrowedWordingRangesInDoc(editor.state.doc, [hit]);
+      const match = resolved[0];
+      if (!match) {
+        setActiveQuoteGuardPopover(null);
+        return;
+      }
+      const pageSuffix = hit.page ? `, p. ${hit.page}` : '';
+      const wrapped = `"${hit.draftExcerpt}" (${hit.citationLabel}${pageSuffix})`;
+      editor
+        .chain()
+        .focus()
+        .insertContentAt({ from: match.from, to: match.to }, wrapped)
+        .run();
+      quoteGuardCacheRef.current.clearForSession(sessionId);
+      setActiveQuoteGuardPopover(null);
+      setQuoteGuardForceTick((n) => n + 1);
+    },
+    [editor, sessionId],
+  );
+
+  const handleDismissQuoteGuardHit = useCallback(
+    (kind: 'altered' | 'borrowed', docId: string, excerpt: string) => {
+      const key = computeQuoteGuardDismissKey(kind, docId, excerpt);
+      setDismissedQuoteGuardKeys(addDismissedQuoteGuardKey(sessionId, key));
+      setActiveQuoteGuardPopover(null);
+    },
+    [sessionId],
+  );
+
+  const handleOpenQuoteGuardSourcePdf = useCallback(
+    (docId: string, page: number | null, quoteText: string, title: string) => {
+      setActiveQuoteGuardPopover(null);
+      if (onOpenLibraryPassage) {
+        onOpenLibraryPassage({
+          docId,
+          page: page ?? undefined,
+          text: quoteText,
+          title,
+        });
+      }
+    },
+    [onOpenLibraryPassage],
+  );
 
   const updateCitePopoverPosition = useCallback(() => {
     const btn = citeBtnRef.current;
@@ -1070,6 +1631,42 @@ export const RichReportEditor = memo(function RichReportEditor({
             </motion.div>
           )}
         </AnimatePresence>
+
+        {activeDriftPopover && (
+          <TermDriftPopover
+            warning={activeDriftPopover.warning}
+            anchorRect={activeDriftPopover.anchorRect}
+            onInsertQualifier={handleInsertDriftQualifier}
+            onIgnoreSentence={handleIgnoreDriftSentence}
+            onOpenSourcePdf={handleOpenDriftSourcePdf}
+            onClose={() => setActiveDriftPopover(null)}
+            onPointerEnterPopover={() => {
+              if (driftHoverCloseTimerRef.current !== null) {
+                window.clearTimeout(driftHoverCloseTimerRef.current);
+                driftHoverCloseTimerRef.current = null;
+              }
+            }}
+            onPointerLeavePopover={() => {
+              if (activeDriftPopover.pinned) return;
+              driftHoverCloseTimerRef.current = window.setTimeout(() => {
+                setActiveDriftPopover(null);
+                driftHoverCloseTimerRef.current = null;
+              }, 220);
+            }}
+          />
+        )}
+
+        {activeQuoteGuardPopover && (
+          <QuoteGuardPopover
+            target={activeQuoteGuardPopover}
+            onRestoreExactQuote={handleRestoreExactQuote}
+            onConvertToParaphrase={handleConvertToParaphrase}
+            onWrapInQuotesAndCite={handleWrapInQuotesAndCite}
+            onDismiss={handleDismissQuoteGuardHit}
+            onOpenSourcePdf={handleOpenQuoteGuardSourcePdf}
+            onClose={() => setActiveQuoteGuardPopover(null)}
+          />
+        )}
       </div>
     </EvidenceRegistryContext.Provider>
   );

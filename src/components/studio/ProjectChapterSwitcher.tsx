@@ -218,11 +218,11 @@ export const ProjectChapterSwitcher = memo(function ProjectChapterSwitcher({
                   ? `${activeProject.title} (${activeProject.chapters.length} chapters)`
                   : 'Switch project or manage chapters'
               }
-              className="gap-1 max-w-[116px] shrink-0 px-2"
+              className="gap-1 max-w-[116px] shrink-0 px-1.5 @[760px]:px-2"
             >
               <BooksMethodIcon className="size-3.5 text-accent shrink-0" aria-hidden="true" />
-              <span className="truncate font-mono text-[11px]">{label}</span>
-              <ChevronDown className="size-3 text-ink-muted shrink-0" aria-hidden="true" />
+              <span className="hidden @[760px]:inline truncate font-mono text-[11px]">{label}</span>
+              <ChevronDown className="hidden @[760px]:inline size-3 text-ink-muted shrink-0" aria-hidden="true" />
             </Button>
           }
         />
