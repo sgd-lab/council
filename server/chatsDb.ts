@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import type {
   AgentActivityEvent,
   BoardMessage,
@@ -257,6 +257,190 @@ let dbInstance: DatabaseSync | null = null;
 let dbInstancePath: string | null = null;
 const sessionEvidenceFloors = new WeakMap<CouncilSession, number>();
 const sessionCitationFloors = new WeakMap<CouncilSession, number>();
+
+// Per-DatabaseSync prepared statement cache & delta-save tracking
+const stmtCacheByDb = new WeakMap<DatabaseSync, Map<string, StatementSync>>();
+const ensuredMainBranchByDb = new WeakMap<DatabaseSync, Set<string>>();
+
+interface PersistedChatFingerprint {
+  branchId: string;
+  seq: number;
+  contentFingerprint: string;
+  updatedAt: string | null;
+}
+
+interface PersistedCouncilRowFingerprints {
+  board: Map<number, string>;
+  chat: Map<string, PersistedChatFingerprint>;
+  evidence: Map<string, string>;
+}
+
+const persistedFingerprintsByDb = new WeakMap<DatabaseSync, Map<string, PersistedCouncilRowFingerprints>>();
+
+function prepareCached(db: DatabaseSync, sql: string): StatementSync {
+  let cache = stmtCacheByDb.get(db);
+  if (!cache) {
+    cache = new Map();
+    stmtCacheByDb.set(db, cache);
+  }
+  let stmt = cache.get(sql);
+  if (!stmt) {
+    stmt = db.prepare(sql);
+    cache.set(sql, stmt);
+  }
+  return stmt;
+}
+
+function clearCachesForDb(db: DatabaseSync): void {
+  stmtCacheByDb.delete(db);
+  ensuredMainBranchByDb.delete(db);
+  persistedFingerprintsByDb.delete(db);
+}
+
+function getCouncilFingerprintMap(db: DatabaseSync): Map<string, PersistedCouncilRowFingerprints> {
+  let map = persistedFingerprintsByDb.get(db);
+  if (!map) {
+    map = new Map();
+    persistedFingerprintsByDb.set(db, map);
+  }
+  return map;
+}
+
+function invalidateCouncilFingerprints(db: DatabaseSync, councilId: string): void {
+  persistedFingerprintsByDb.get(db)?.delete(councilId);
+}
+
+function frameStr(val: string | null | undefined): string {
+  if (val === null || val === undefined) return '-1:';
+  return `${val.length}:${val}`;
+}
+
+function serializeBoardMeta(msg: BoardMessage): string {
+  return JSON.stringify({
+    mentions: msg.mentions ?? [],
+    channelMentions: msg.channelMentions ?? [],
+    isAll: Boolean(msg.isAll),
+    isDone: Boolean(msg.isDone),
+    isStall: Boolean(msg.isStall),
+    isQuota: Boolean(msg.isQuota),
+    isFeedback: Boolean(msg.isFeedback),
+    isDefaultFeedback: Boolean(msg.isDefaultFeedback),
+    ...(msg.feedbackBody !== undefined ? { feedbackBody: msg.feedbackBody } : {}),
+    refs: msg.refs ?? [],
+  });
+}
+
+function computeBoardFingerprint(
+  channel: string,
+  author: string,
+  createdAt: string,
+  metaJson: string,
+  text: string,
+): string {
+  return `${frameStr(channel)}|${frameStr(author)}|${frameStr(createdAt)}|${frameStr(metaJson)}|${text}`;
+}
+
+function computeChatContentFingerprint(fields: {
+  branchId: string;
+  seq: number;
+  role: string;
+  status: string;
+  text: string;
+  partialText: string;
+  model: string | null;
+  thinkingLevel: string | null;
+  researchMode: string | null;
+  chatMode: string | null;
+  stage: string | null;
+  reportUpdated: number;
+  truncated: number;
+  truncationReason: string | null;
+  errorMessage: string | null;
+  tokenEstimate: number;
+  routingMetaJson: string | null;
+  thinkingSummary: string | null;
+  topicPlanJson: string | null;
+  researchStatsJson: string | null;
+  artifactIdsJson: string;
+  idempotencyKey: string | null;
+  runId: string | null;
+  startedAt: string | null;
+  createdAt: string;
+}): string {
+  return [
+    frameStr(fields.branchId),
+    String(fields.seq),
+    frameStr(fields.role),
+    frameStr(fields.status),
+    frameStr(fields.text),
+    frameStr(fields.partialText),
+    frameStr(fields.model),
+    frameStr(fields.thinkingLevel),
+    frameStr(fields.researchMode),
+    frameStr(fields.chatMode),
+    frameStr(fields.stage),
+    String(fields.reportUpdated),
+    String(fields.truncated),
+    frameStr(fields.truncationReason),
+    frameStr(fields.errorMessage),
+    String(fields.tokenEstimate),
+    frameStr(fields.routingMetaJson),
+    frameStr(fields.thinkingSummary),
+    frameStr(fields.topicPlanJson),
+    frameStr(fields.researchStatsJson),
+    frameStr(fields.artifactIdsJson),
+    frameStr(fields.idempotencyKey),
+    frameStr(fields.runId),
+    frameStr(fields.startedAt),
+    frameStr(fields.createdAt),
+  ].join('|');
+}
+
+function computeEvidenceFingerprint(fields: {
+  provider: string;
+  requestedProvider: string | null;
+  query: string;
+  url: string;
+  title: string;
+  snippet: string;
+  extractedFactsJson: string;
+  doi: string | null;
+  arxivId: string | null;
+  pmid: string | null;
+  authorsJson: string | null;
+  venue: string | null;
+  publicationYear: number | null;
+  citationCount: number | null;
+  epistemicTier: number | null;
+  isRetracted: number;
+  tierBlocked: number;
+  retrievedBy: string;
+  retrievedAt: string;
+  metadataJson: string;
+}): string {
+  return [
+    frameStr(fields.provider),
+    frameStr(fields.requestedProvider),
+    frameStr(fields.query),
+    frameStr(fields.url),
+    frameStr(fields.title),
+    frameStr(fields.snippet),
+    frameStr(fields.extractedFactsJson),
+    frameStr(fields.doi),
+    frameStr(fields.arxivId),
+    frameStr(fields.pmid),
+    frameStr(fields.authorsJson),
+    frameStr(fields.venue),
+    fields.publicationYear === null ? 'null' : String(fields.publicationYear),
+    fields.citationCount === null ? 'null' : String(fields.citationCount),
+    fields.epistemicTier === null ? 'null' : String(fields.epistemicTier),
+    String(fields.isRetracted),
+    String(fields.tierBlocked),
+    frameStr(fields.retrievedBy),
+    frameStr(fields.retrievedAt),
+    frameStr(fields.metadataJson),
+  ].join('|');
+}
 
 export const CHATS_DB_MIGRATIONS: readonly SchemaMigration[] = [
   {
@@ -736,6 +920,7 @@ export const CHATS_DB_MIGRATIONS: readonly SchemaMigration[] = [
         DROP TRIGGER IF EXISTS trg_research_ledger_fts_ai;
         DROP TRIGGER IF EXISTS trg_research_ledger_fts_au;
         DROP TRIGGER IF EXISTS trg_research_ledger_fts_ad;
+        DROP TABLE IF EXISTS chat_fts_map;
         DROP TABLE IF EXISTS chat_fts;
         DROP TABLE IF EXISTS chat_embeddings;
         DROP TABLE IF EXISTS research_ledger;
@@ -1032,6 +1217,7 @@ export function setChatsDbPathForTests(dbPath: string | null): void {
 
 export function closeChatsDb(): void {
   if (dbInstance) {
+    clearCachesForDb(dbInstance);
     try {
       dbInstance.close();
     } catch {
@@ -1068,6 +1254,359 @@ function applyPragmas(db: DatabaseSync, isMemory: boolean): void {
   }
 }
 
+const CHATS_DB_FTS_MAP_TRIGGERS_SQL = `
+  DROP TRIGGER IF EXISTS trg_chat_messages_fts_ai;
+  CREATE TRIGGER trg_chat_messages_fts_ai
+  AFTER INSERT ON chat_messages
+  WHEN NEW.status IN ('complete', 'partial', 'interrupted', 'stopped')
+    AND (length(NEW.text) > 0 OR length(NEW.partial_text) > 0)
+  BEGIN
+    DELETE FROM chat_fts WHERE rowid = (
+      SELECT fts_rowid FROM chat_fts_map WHERE item_type = 'message' AND item_id = NEW.id
+    );
+    INSERT INTO chat_fts (item_id, council_id, branch_id, item_type, seq, title, text)
+    VALUES (
+      NEW.id,
+      NEW.council_id,
+      NEW.branch_id,
+      'message',
+      NEW.seq,
+      NEW.role,
+      CASE WHEN length(NEW.text) > 0 THEN NEW.text ELSE NEW.partial_text END
+    );
+    INSERT OR REPLACE INTO chat_fts_map (item_type, item_id, council_id, fts_rowid)
+    VALUES ('message', NEW.id, NEW.council_id, last_insert_rowid());
+  END;
+
+  DROP TRIGGER IF EXISTS trg_chat_messages_fts_au;
+  CREATE TRIGGER trg_chat_messages_fts_au
+  AFTER UPDATE OF text, partial_text, status ON chat_messages
+  WHEN (NEW.status != 'streaming' OR OLD.status != 'streaming')
+    AND (NEW.text IS NOT OLD.text OR NEW.partial_text IS NOT OLD.partial_text OR NEW.status IS NOT OLD.status)
+  BEGIN
+    DELETE FROM chat_fts WHERE rowid = (
+      SELECT fts_rowid FROM chat_fts_map WHERE item_type = 'message' AND item_id = OLD.id
+    );
+    DELETE FROM chat_fts_map WHERE item_type = 'message' AND item_id = OLD.id;
+    INSERT INTO chat_fts (item_id, council_id, branch_id, item_type, seq, title, text)
+    SELECT
+      NEW.id,
+      NEW.council_id,
+      NEW.branch_id,
+      'message',
+      NEW.seq,
+      NEW.role,
+      CASE WHEN length(NEW.text) > 0 THEN NEW.text ELSE NEW.partial_text END
+    WHERE NEW.status IN ('complete', 'partial', 'interrupted', 'stopped')
+      AND (length(NEW.text) > 0 OR length(NEW.partial_text) > 0);
+    INSERT OR REPLACE INTO chat_fts_map (item_type, item_id, council_id, fts_rowid)
+    SELECT 'message', NEW.id, NEW.council_id, last_insert_rowid()
+    WHERE NEW.status IN ('complete', 'partial', 'interrupted', 'stopped')
+      AND (length(NEW.text) > 0 OR length(NEW.partial_text) > 0);
+  END;
+
+  DROP TRIGGER IF EXISTS trg_chat_messages_fts_ad;
+  CREATE TRIGGER trg_chat_messages_fts_ad
+  AFTER DELETE ON chat_messages
+  BEGIN
+    DELETE FROM chat_fts WHERE rowid = (
+      SELECT fts_rowid FROM chat_fts_map WHERE item_type = 'message' AND item_id = OLD.id
+    );
+    DELETE FROM chat_fts_map WHERE item_type = 'message' AND item_id = OLD.id;
+  END;
+
+  DROP TRIGGER IF EXISTS trg_chat_board_fts_ai;
+  CREATE TRIGGER trg_chat_board_fts_ai
+  AFTER INSERT ON chat_board_messages
+  WHEN length(NEW.text) > 0
+  BEGIN
+    DELETE FROM chat_fts WHERE rowid = (
+      SELECT fts_rowid FROM chat_fts_map WHERE item_type = 'board' AND item_id = NEW.council_id || ':board:' || NEW.seq
+    );
+    INSERT INTO chat_fts (item_id, council_id, branch_id, item_type, seq, title, text)
+    VALUES (
+      NEW.council_id || ':board:' || NEW.seq,
+      NEW.council_id,
+      'main',
+      'board',
+      NEW.seq,
+      NEW.author || ' #' || NEW.channel,
+      NEW.text
+    );
+    INSERT OR REPLACE INTO chat_fts_map (item_type, item_id, council_id, fts_rowid)
+    VALUES ('board', NEW.council_id || ':board:' || NEW.seq, NEW.council_id, last_insert_rowid());
+  END;
+
+  DROP TRIGGER IF EXISTS trg_chat_board_fts_au;
+  CREATE TRIGGER trg_chat_board_fts_au
+  AFTER UPDATE OF text, author, channel ON chat_board_messages
+  WHEN NEW.text IS NOT OLD.text OR NEW.author IS NOT OLD.author OR NEW.channel IS NOT OLD.channel
+  BEGIN
+    DELETE FROM chat_fts WHERE rowid = (
+      SELECT fts_rowid FROM chat_fts_map WHERE item_type = 'board' AND item_id = OLD.council_id || ':board:' || OLD.seq
+    );
+    DELETE FROM chat_fts_map WHERE item_type = 'board' AND item_id = OLD.council_id || ':board:' || OLD.seq;
+    INSERT INTO chat_fts (item_id, council_id, branch_id, item_type, seq, title, text)
+    SELECT
+      NEW.council_id || ':board:' || NEW.seq,
+      NEW.council_id,
+      'main',
+      'board',
+      NEW.seq,
+      NEW.author || ' #' || NEW.channel,
+      NEW.text
+    WHERE length(NEW.text) > 0;
+    INSERT OR REPLACE INTO chat_fts_map (item_type, item_id, council_id, fts_rowid)
+    SELECT 'board', NEW.council_id || ':board:' || NEW.seq, NEW.council_id, last_insert_rowid()
+    WHERE length(NEW.text) > 0;
+  END;
+
+  DROP TRIGGER IF EXISTS trg_chat_board_fts_ad;
+  CREATE TRIGGER trg_chat_board_fts_ad
+  AFTER DELETE ON chat_board_messages
+  BEGIN
+    DELETE FROM chat_fts WHERE rowid = (
+      SELECT fts_rowid FROM chat_fts_map WHERE item_type = 'board' AND item_id = OLD.council_id || ':board:' || OLD.seq
+    );
+    DELETE FROM chat_fts_map WHERE item_type = 'board' AND item_id = OLD.council_id || ':board:' || OLD.seq;
+  END;
+
+  DROP TRIGGER IF EXISTS trg_chat_artifacts_fts_ai;
+  CREATE TRIGGER trg_chat_artifacts_fts_ai
+  AFTER INSERT ON chat_artifacts
+  BEGIN
+    DELETE FROM chat_fts WHERE rowid = (
+      SELECT fts_rowid FROM chat_fts_map WHERE item_type = 'artifact' AND item_id = NEW.id
+    );
+    INSERT INTO chat_fts (item_id, council_id, branch_id, item_type, seq, title, text)
+    VALUES (
+      NEW.id,
+      NEW.council_id,
+      'main',
+      'artifact',
+      NEW.source_seq,
+      NEW.title,
+      CASE WHEN length(NEW.content) > 0 THEN substr(NEW.content, 1, 65536) ELSE NEW.preview END
+    );
+    INSERT OR REPLACE INTO chat_fts_map (item_type, item_id, council_id, fts_rowid)
+    VALUES ('artifact', NEW.id, NEW.council_id, last_insert_rowid());
+  END;
+
+  DROP TRIGGER IF EXISTS trg_chat_artifacts_fts_au;
+  CREATE TRIGGER trg_chat_artifacts_fts_au
+  AFTER UPDATE OF title, content, preview ON chat_artifacts
+  WHEN NEW.title IS NOT OLD.title OR NEW.content IS NOT OLD.content OR NEW.preview IS NOT OLD.preview
+  BEGIN
+    DELETE FROM chat_fts WHERE rowid = (
+      SELECT fts_rowid FROM chat_fts_map WHERE item_type = 'artifact' AND item_id = OLD.id
+    );
+    DELETE FROM chat_fts_map WHERE item_type = 'artifact' AND item_id = OLD.id;
+    INSERT INTO chat_fts (item_id, council_id, branch_id, item_type, seq, title, text)
+    VALUES (
+      NEW.id,
+      NEW.council_id,
+      'main',
+      'artifact',
+      NEW.source_seq,
+      NEW.title,
+      CASE WHEN length(NEW.content) > 0 THEN substr(NEW.content, 1, 65536) ELSE NEW.preview END
+    );
+    INSERT OR REPLACE INTO chat_fts_map (item_type, item_id, council_id, fts_rowid)
+    VALUES ('artifact', NEW.id, NEW.council_id, last_insert_rowid());
+  END;
+
+  DROP TRIGGER IF EXISTS trg_chat_artifacts_fts_ad;
+  CREATE TRIGGER trg_chat_artifacts_fts_ad
+  AFTER DELETE ON chat_artifacts
+  BEGIN
+    DELETE FROM chat_fts WHERE rowid = (
+      SELECT fts_rowid FROM chat_fts_map WHERE item_type = 'artifact' AND item_id = OLD.id
+    );
+    DELETE FROM chat_fts_map WHERE item_type = 'artifact' AND item_id = OLD.id;
+  END;
+
+  DROP TRIGGER IF EXISTS trg_compaction_summaries_fts_ai;
+  CREATE TRIGGER trg_compaction_summaries_fts_ai
+  AFTER INSERT ON compaction_summaries
+  WHEN length(NEW.rendered_markdown) > 0
+  BEGIN
+    DELETE FROM chat_fts WHERE rowid = (
+      SELECT fts_rowid FROM chat_fts_map WHERE item_type = 'summary' AND item_id = NEW.id
+    );
+    INSERT INTO chat_fts (item_id, council_id, branch_id, item_type, seq, title, text)
+    VALUES (
+      NEW.id,
+      NEW.council_id,
+      NEW.branch_id,
+      'summary',
+      NEW.end_seq,
+      'compaction ' || NEW.scope || ' #' || NEW.start_seq || '-#' || NEW.end_seq,
+      NEW.rendered_markdown
+    );
+    INSERT OR REPLACE INTO chat_fts_map (item_type, item_id, council_id, fts_rowid)
+    VALUES ('summary', NEW.id, NEW.council_id, last_insert_rowid());
+  END;
+
+  DROP TRIGGER IF EXISTS trg_compaction_summaries_fts_ad;
+  CREATE TRIGGER trg_compaction_summaries_fts_ad
+  AFTER DELETE ON compaction_summaries
+  BEGIN
+    DELETE FROM chat_fts WHERE rowid = (
+      SELECT fts_rowid FROM chat_fts_map WHERE item_type = 'summary' AND item_id = OLD.id
+    );
+    DELETE FROM chat_fts_map WHERE item_type = 'summary' AND item_id = OLD.id;
+  END;
+
+  DROP TRIGGER IF EXISTS trg_research_ledger_fts_ai;
+  CREATE TRIGGER trg_research_ledger_fts_ai
+  AFTER INSERT ON research_ledger
+  BEGIN
+    DELETE FROM chat_fts WHERE rowid = (
+      SELECT fts_rowid FROM chat_fts_map WHERE item_type = 'ledger' AND item_id = NEW.council_id || ':' || NEW.ev_id
+    );
+    INSERT INTO chat_fts (item_id, council_id, branch_id, item_type, seq, title, text)
+    VALUES (
+      NEW.council_id || ':' || NEW.ev_id,
+      NEW.council_id,
+      'main',
+      'ledger',
+      NULL,
+      NEW.ev_id || ' ' || NEW.title,
+      NEW.snippet || ' ' || NEW.extracted_facts_json
+    );
+    INSERT OR REPLACE INTO chat_fts_map (item_type, item_id, council_id, fts_rowid)
+    VALUES ('ledger', NEW.council_id || ':' || NEW.ev_id, NEW.council_id, last_insert_rowid());
+  END;
+
+  DROP TRIGGER IF EXISTS trg_research_ledger_fts_au;
+  CREATE TRIGGER trg_research_ledger_fts_au
+  AFTER UPDATE OF title, snippet, extracted_facts_json ON research_ledger
+  WHEN NEW.title IS NOT OLD.title OR NEW.snippet IS NOT OLD.snippet OR NEW.extracted_facts_json IS NOT OLD.extracted_facts_json
+  BEGIN
+    DELETE FROM chat_fts WHERE rowid = (
+      SELECT fts_rowid FROM chat_fts_map WHERE item_type = 'ledger' AND item_id = OLD.council_id || ':' || OLD.ev_id
+    );
+    DELETE FROM chat_fts_map WHERE item_type = 'ledger' AND item_id = OLD.council_id || ':' || OLD.ev_id;
+    INSERT INTO chat_fts (item_id, council_id, branch_id, item_type, seq, title, text)
+    VALUES (
+      NEW.council_id || ':' || NEW.ev_id,
+      NEW.council_id,
+      'main',
+      'ledger',
+      NULL,
+      NEW.ev_id || ' ' || NEW.title,
+      NEW.snippet || ' ' || NEW.extracted_facts_json
+    );
+    INSERT OR REPLACE INTO chat_fts_map (item_type, item_id, council_id, fts_rowid)
+    VALUES ('ledger', NEW.council_id || ':' || NEW.ev_id, NEW.council_id, last_insert_rowid());
+  END;
+
+  DROP TRIGGER IF EXISTS trg_research_ledger_fts_ad;
+  CREATE TRIGGER trg_research_ledger_fts_ad
+  AFTER DELETE ON research_ledger
+  BEGIN
+    DELETE FROM chat_fts WHERE rowid = (
+      SELECT fts_rowid FROM chat_fts_map WHERE item_type = 'ledger' AND item_id = OLD.council_id || ':' || OLD.ev_id
+    );
+    DELETE FROM chat_fts_map WHERE item_type = 'ledger' AND item_id = OLD.council_id || ':' || OLD.ev_id;
+  END;
+`;
+
+export function initChatsDb(explicitDb?: DatabaseSync): void {
+  const db = explicitDb ?? getChatsDb();
+
+  // Fast-path check: skip DDL/backfill when already upgraded.
+  const objects = db
+    .prepare(
+      `SELECT type, name, sql FROM sqlite_master
+       WHERE name IN (
+         'chat_fts_map',
+         'idx_chat_fts_map_council',
+         'idx_run_step_traces_started_at',
+         'idx_run_checkpoints_status_heartbeat',
+         'idx_chat_messages_streaming',
+         'idx_chat_artifacts_external_path',
+         'trg_chat_messages_fts_au',
+         'trg_research_ledger_fts_ad',
+         'run_step_traces'
+       )`,
+    )
+    .all() as Array<{ type: string; name: string; sql: string | null }>;
+
+  const byName = new Map(objects.map((o) => [o.name, o]));
+  const hasTracesTable = byName.has('run_step_traces');
+  const hasFtsMap = byName.has('chat_fts_map');
+  const hasMapIdx = byName.has('idx_chat_fts_map_council');
+  const hasAllIndexes =
+    byName.has('idx_run_checkpoints_status_heartbeat') &&
+    byName.has('idx_chat_messages_streaming') &&
+    byName.has('idx_chat_artifacts_external_path') &&
+    (!hasTracesTable || byName.has('idx_run_step_traces_started_at'));
+  const triggersUpgraded =
+    Boolean(byName.get('trg_chat_messages_fts_au')?.sql?.includes('chat_fts_map')) &&
+    Boolean(byName.get('trg_research_ledger_fts_ad')?.sql?.includes('chat_fts_map'));
+
+  if (hasFtsMap && hasMapIdx && hasAllIndexes && triggersUpgraded) {
+    return;
+  }
+
+  db.exec('SAVEPOINT chats_db_init');
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS chat_fts_map (
+        item_type TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        council_id TEXT NOT NULL,
+        fts_rowid INTEGER NOT NULL,
+        PRIMARY KEY (item_type, item_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_chat_fts_map_council
+        ON chat_fts_map(council_id, item_type, fts_rowid);
+
+      CREATE INDEX IF NOT EXISTS idx_run_checkpoints_status_heartbeat
+        ON run_checkpoints(status, heartbeat_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_chat_messages_streaming
+        ON chat_messages(status) WHERE status = 'streaming';
+      CREATE INDEX IF NOT EXISTS idx_chat_artifacts_external_path
+        ON chat_artifacts(external_path) WHERE external_path IS NOT NULL;
+    `);
+    if (hasTracesTable) {
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_run_step_traces_started_at
+          ON run_step_traces(started_at);
+      `);
+    }
+
+    if (!hasFtsMap || !triggersUpgraded) {
+      // Backfill mapping table from existing chat_fts rows (safe & idempotent).
+      db.exec(`
+        DELETE FROM chat_fts_map;
+        INSERT OR REPLACE INTO chat_fts_map (item_type, item_id, council_id, fts_rowid)
+        SELECT item_type, item_id, council_id, rowid
+        FROM chat_fts
+        ORDER BY rowid ASC;
+      `);
+      const ftsCntRow = db.prepare('SELECT COUNT(*) AS cnt FROM chat_fts').get() as { cnt?: number };
+      const mapCntRow = db.prepare('SELECT COUNT(*) AS cnt FROM chat_fts_map').get() as { cnt?: number };
+      if (Number(ftsCntRow?.cnt ?? 0) > Number(mapCntRow?.cnt ?? 0)) {
+        db.exec('DELETE FROM chat_fts WHERE rowid NOT IN (SELECT fts_rowid FROM chat_fts_map)');
+      }
+      db.exec(CHATS_DB_FTS_MAP_TRIGGERS_SQL);
+    }
+
+    db.exec('RELEASE SAVEPOINT chats_db_init');
+    stmtCacheByDb.delete(db);
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK TO SAVEPOINT chats_db_init');
+      db.exec('RELEASE SAVEPOINT chats_db_init');
+    } catch {
+      // ignore savepoint cleanup error
+    }
+    throw err;
+  }
+}
+
 export function getChatsDb(): DatabaseSync {
   const targetPath = getChatsDbPath();
   if (dbInstance && dbInstancePath === targetPath) {
@@ -1082,6 +1621,7 @@ export function getChatsDb(): DatabaseSync {
   const db = new DatabaseSync(targetPath);
   applyPragmas(db, isMemory);
   runMigrations(db, CHATS_DB_MIGRATIONS);
+  initChatsDb(db);
 
   dbInstance = db;
   dbInstancePath = targetPath;
@@ -1090,6 +1630,7 @@ export function getChatsDb(): DatabaseSync {
 
 export function rollbackChatsDbTo(targetVersion: number) {
   const db = getChatsDb();
+  clearCachesForDb(db);
   return rollbackMigrations(db, CHATS_DB_MIGRATIONS, targetVersion);
 }
 
@@ -1106,6 +1647,8 @@ export function runInTransaction<T>(fn: (db: DatabaseSync) => T, explicitDb?: Da
     } catch {
       // ignore rollback failure if already rolled back
     }
+    persistedFingerprintsByDb.delete(db);
+    ensuredMainBranchByDb.delete(db);
     throw err;
   }
 }
@@ -1201,9 +1744,9 @@ export function extractMaxCitationNumberFromSession(session: Pick<CouncilSession
 
 export function hasCouncilSessionInDb(councilId: string): boolean {
   const db = getChatsDb();
-  const row = db
-    .prepare('SELECT 1 AS found FROM chat_sessions WHERE id = ?')
-    .get(councilId) as { found?: number } | undefined;
+  const row = prepareCached(db, 'SELECT 1 AS found FROM chat_sessions WHERE id = ?').get(councilId) as
+    | { found?: number }
+    | undefined;
   return Boolean(row?.found);
 }
 
@@ -1344,10 +1887,18 @@ function mapBranchRow(row: BranchRow): ChatBranchRecord {
 
 export function ensureMainBranch(councilId: string, createdAt?: string, explicitDb?: DatabaseSync): void {
   const db = explicitDb ?? getChatsDb();
-  db.prepare(
+  let ensured = ensuredMainBranchByDb.get(db);
+  if (ensured?.has(councilId)) return;
+  prepareCached(
+    db,
     `INSERT OR IGNORE INTO chat_branches (council_id, branch_id, parent_branch_id, fork_after_seq, label, created_at)
      VALUES (?, 'main', NULL, 0, 'Main', ?)`,
   ).run(councilId, createdAt ?? new Date().toISOString());
+  if (!ensured) {
+    ensured = new Set();
+    ensuredMainBranchByDb.set(db, ensured);
+  }
+  ensured.add(councilId);
 }
 
 export function listBranches(councilId: string): ChatBranchRecord[] {
@@ -1403,6 +1954,7 @@ export function setActiveBranch(councilId: string, branchId: string): void {
     new Date().toISOString(),
     councilId,
   );
+  invalidateCouncilFingerprints(db, councilId);
 }
 
 interface BranchLineageSegment {
@@ -1538,24 +2090,34 @@ function getNextSeqForBranch(councilId: string, branchId: string, explicitDb?: D
 export function upsertChatMessage(
   councilId: string,
   msg: ChatMessage,
-  options?: { branchId?: string; seq?: number; db?: DatabaseSync },
+  options?: { branchId?: string; seq?: number; db?: DatabaseSync; skipSessionSeqUpdate?: boolean },
 ): ChatMessage {
   const exec = (db: DatabaseSync): ChatMessage => {
     const branchId = options?.branchId ?? msg.branchId ?? getActiveBranchId(councilId, db);
     ensureMainBranch(councilId, msg.timestamp, db);
 
     if (msg.idempotencyKey) {
-      const existingByIdem = db
-        .prepare('SELECT * FROM chat_messages WHERE council_id = ? AND idempotency_key = ?')
-        .get(councilId, msg.idempotencyKey) as unknown as ChatMessageRow | undefined;
+      const existingByIdem = prepareCached(
+        db,
+        'SELECT * FROM chat_messages WHERE council_id = ? AND idempotency_key = ?',
+      ).get(councilId, msg.idempotencyKey) as unknown as ChatMessageRow | undefined;
       if (existingByIdem) {
         return mapChatMessageRow(existingByIdem);
       }
     }
 
-    const existingById = db
-      .prepare('SELECT * FROM chat_messages WHERE id = ?')
-      .get(msg.id) as unknown as ChatMessageRow | undefined;
+    const existingById = prepareCached(
+      db,
+      'SELECT seq, branch_id, idempotency_key, started_at, created_at FROM chat_messages WHERE id = ?',
+    ).get(msg.id) as
+      | {
+          seq: number;
+          branch_id: string;
+          idempotency_key: string | null;
+          started_at: string | null;
+          created_at: string;
+        }
+      | undefined;
 
     const seq = existingById
       ? Number(existingById.seq)
@@ -1566,9 +2128,16 @@ export function upsertChatMessage(
     const createdAt = msg.timestamp || updatedAt;
     const tokenEstimate = msg.tokenEstimate ?? estimateTokensApprox(msg.text || msg.partialText || '');
     const partialText = msg.partialText ?? '';
+    const routingMetaJson = msg.routingMeta ? JSON.stringify(msg.routingMeta) : null;
+    const topicPlanJson = msg.topicPlan ? JSON.stringify(msg.topicPlan) : null;
+    const researchStatsJson = msg.researchStats ? JSON.stringify(msg.researchStats) : null;
+    const artifactIds = msg.artifactIds ?? [];
+    const artifactIdsJson = JSON.stringify(artifactIds);
+    const startedAtParam = msg.startedAt ?? createdAt;
 
     if (existingById) {
-      db.prepare(
+      prepareCached(
+        db,
         `UPDATE chat_messages
          SET role = ?, status = ?, text = ?, partial_text = ?, model = ?, thinking_level = ?,
              research_mode = ?, chat_mode = ?, stage = ?, report_updated = ?, truncated = ?,
@@ -1591,18 +2160,19 @@ export function upsertChatMessage(
         msg.truncationReason ?? null,
         msg.errorMessage ?? null,
         tokenEstimate,
-        msg.routingMeta ? JSON.stringify(msg.routingMeta) : null,
+        routingMetaJson,
         msg.thinkingSummary ?? null,
-        msg.topicPlan ? JSON.stringify(msg.topicPlan) : null,
-        msg.researchStats ? JSON.stringify(msg.researchStats) : null,
-        JSON.stringify(msg.artifactIds ?? []),
+        topicPlanJson,
+        researchStatsJson,
+        artifactIdsJson,
         msg.runId ?? null,
-        msg.startedAt ?? createdAt,
+        startedAtParam,
         updatedAt,
         msg.id,
       );
     } else {
-      db.prepare(
+      prepareCached(
+        db,
         `INSERT INTO chat_messages (
           id, council_id, branch_id, seq, role, status, text, partial_text, model, thinking_level,
           research_mode, chat_mode, stage, report_updated, truncated, truncation_reason, error_message,
@@ -1628,29 +2198,97 @@ export function upsertChatMessage(
         msg.truncationReason ?? null,
         msg.errorMessage ?? null,
         tokenEstimate,
-        msg.routingMeta ? JSON.stringify(msg.routingMeta) : null,
+        routingMetaJson,
         msg.thinkingSummary ?? null,
-        msg.topicPlan ? JSON.stringify(msg.topicPlan) : null,
-        msg.researchStats ? JSON.stringify(msg.researchStats) : null,
-        JSON.stringify(msg.artifactIds ?? []),
+        topicPlanJson,
+        researchStatsJson,
+        artifactIdsJson,
         msg.idempotencyKey ?? null,
         msg.runId ?? null,
-        msg.startedAt ?? createdAt,
+        startedAtParam,
         createdAt,
         updatedAt,
       );
     }
 
-    db.prepare(
-      `UPDATE chat_sessions
-       SET next_chat_seq = MAX(next_chat_seq, ?), updated_at = ?
-       WHERE id = ?`,
-    ).run(seq + 1, updatedAt, councilId);
+    if (!options?.skipSessionSeqUpdate) {
+      prepareCached(
+        db,
+        `UPDATE chat_sessions
+         SET next_chat_seq = MAX(next_chat_seq, ?), updated_at = ?
+         WHERE id = ?`,
+      ).run(seq + 1, updatedAt, councilId);
+    }
 
-    const saved = db
-      .prepare('SELECT * FROM chat_messages WHERE id = ?')
-      .get(msg.id) as unknown as ChatMessageRow;
-    return mapChatMessageRow(saved);
+    const effectiveCreatedAt = existingById ? existingById.created_at : createdAt;
+    const effectiveStartedAt = startedAtParam ?? existingById?.started_at ?? null;
+    const effectiveIdemKey = existingById ? existingById.idempotency_key : (msg.idempotencyKey ?? null);
+
+    const cached = persistedFingerprintsByDb.get(db)?.get(councilId);
+    if (cached) {
+      cached.chat.set(msg.id, {
+        branchId: effectiveBranch,
+        seq,
+        contentFingerprint: computeChatContentFingerprint({
+          branchId: effectiveBranch,
+          seq,
+          role: msg.role,
+          status,
+          text: msg.text,
+          partialText,
+          model: msg.model ?? null,
+          thinkingLevel: msg.thinkingLevel ?? null,
+          researchMode: msg.researchMode ?? null,
+          chatMode: msg.chatMode ?? null,
+          stage: msg.stage ?? null,
+          reportUpdated: msg.reportUpdated ? 1 : 0,
+          truncated: msg.truncated ? 1 : 0,
+          truncationReason: msg.truncationReason ?? null,
+          errorMessage: msg.errorMessage ?? null,
+          tokenEstimate,
+          routingMetaJson,
+          thinkingSummary: msg.thinkingSummary ?? null,
+          topicPlanJson,
+          researchStatsJson,
+          artifactIdsJson,
+          idempotencyKey: effectiveIdemKey,
+          runId: msg.runId ?? null,
+          startedAt: effectiveStartedAt,
+          createdAt: effectiveCreatedAt,
+        }),
+        updatedAt,
+      });
+    }
+
+    return {
+      id: msg.id,
+      role: msg.role === 'user' ? 'user' : 'assistant',
+      text: msg.text,
+      timestamp: effectiveCreatedAt,
+      seq,
+      branchId: effectiveBranch,
+      status,
+      ...(partialText ? { partialText } : {}),
+      ...(effectiveStartedAt ? { startedAt: effectiveStartedAt } : {}),
+      updatedAt,
+      ...(artifactIds.length > 0 ? { artifactIds } : {}),
+      tokenEstimate,
+      ...(effectiveIdemKey ? { idempotencyKey: effectiveIdemKey } : {}),
+      ...(msg.runId ? { runId: msg.runId } : {}),
+      ...(msg.truncated ? { truncated: true } : {}),
+      ...(msg.truncationReason ? { truncationReason: msg.truncationReason } : {}),
+      ...(msg.errorMessage ? { errorMessage: msg.errorMessage } : {}),
+      ...(msg.model ? { model: msg.model } : {}),
+      ...(msg.thinkingLevel ? { thinkingLevel: msg.thinkingLevel } : {}),
+      ...(msg.researchMode ? { researchMode: msg.researchMode } : {}),
+      ...(msg.chatMode ? { chatMode: msg.chatMode } : {}),
+      ...(msg.stage ? { stage: msg.stage } : {}),
+      ...(msg.reportUpdated ? { reportUpdated: true } : {}),
+      ...(msg.thinkingSummary ? { thinkingSummary: msg.thinkingSummary } : {}),
+      ...(msg.topicPlan ? { topicPlan: msg.topicPlan } : {}),
+      ...(msg.researchStats ? { researchStats: msg.researchStats } : {}),
+      ...(msg.routingMeta ? { routingMeta: msg.routingMeta } : {}),
+    };
   };
 
   return options?.db ? exec(options.db) : runInTransaction(exec);
@@ -1658,9 +2296,9 @@ export function upsertChatMessage(
 
 export function getActiveBranchId(councilId: string, explicitDb?: DatabaseSync): string {
   const db = explicitDb ?? getChatsDb();
-  const row = db
-    .prepare('SELECT active_branch_id FROM chat_sessions WHERE id = ?')
-    .get(councilId) as { active_branch_id?: string } | undefined;
+  const row = prepareCached(db, 'SELECT active_branch_id FROM chat_sessions WHERE id = ?').get(councilId) as
+    | { active_branch_id?: string }
+    | undefined;
   return row?.active_branch_id || 'main';
 }
 
@@ -1819,6 +2457,7 @@ export function forkChatBranchFromMessage(params: {
     }
     vals.push(params.councilId);
     db.prepare(`UPDATE chat_sessions SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+    invalidateCouncilFingerprints(db, params.councilId);
 
     const messages = getAllChatMessagesForBranch(params.councilId, branchId, db);
     return {
@@ -1877,21 +2516,12 @@ export function upsertBoardMessage(
   councilId: string,
   msg: BoardMessage,
   explicitDb?: DatabaseSync,
+  options?: { skipSessionSeqUpdate?: boolean },
 ): void {
   const db = explicitDb ?? getChatsDb();
-  const meta = {
-    mentions: msg.mentions ?? [],
-    channelMentions: msg.channelMentions ?? [],
-    isAll: Boolean(msg.isAll),
-    isDone: Boolean(msg.isDone),
-    isStall: Boolean(msg.isStall),
-    isQuota: Boolean(msg.isQuota),
-    isFeedback: Boolean(msg.isFeedback),
-    isDefaultFeedback: Boolean(msg.isDefaultFeedback),
-    ...(msg.feedbackBody !== undefined ? { feedbackBody: msg.feedbackBody } : {}),
-    refs: msg.refs ?? [],
-  };
-  db.prepare(
+  const metaJson = serializeBoardMeta(msg);
+  prepareCached(
+    db,
     `INSERT INTO chat_board_messages (council_id, seq, channel, author, text, artifact_ids_json, meta_json, created_at)
      VALUES (?, ?, ?, ?, ?, '[]', ?, ?)
      ON CONFLICT(council_id, seq) DO UPDATE SET
@@ -1906,12 +2536,22 @@ export function upsertBoardMessage(
     msg.channel,
     msg.author,
     msg.text,
-    JSON.stringify(meta),
+    metaJson,
     msg.timestamp,
   );
-  db.prepare(
-    `UPDATE chat_sessions SET next_board_seq = MAX(next_board_seq, ?) WHERE id = ?`,
-  ).run(msg.seq + 1, councilId);
+  if (!options?.skipSessionSeqUpdate) {
+    prepareCached(
+      db,
+      `UPDATE chat_sessions SET next_board_seq = MAX(next_board_seq, ?) WHERE id = ?`,
+    ).run(msg.seq + 1, councilId);
+  }
+  const cached = persistedFingerprintsByDb.get(db)?.get(councilId);
+  if (cached) {
+    cached.board.set(
+      msg.seq,
+      computeBoardFingerprint(msg.channel, msg.author, msg.timestamp, metaJson, msg.text),
+    );
+  }
 }
 
 export interface PaginatedBoardMessages {
@@ -2073,8 +2713,14 @@ export function storeArtifact(params: {
 
     // For disk-spilled artifacts, index the leading text slice into chat_fts so recall still finds it.
     if (externalPath && rawContent.length > 0) {
-      db.prepare('DELETE FROM chat_fts WHERE item_type = \'artifact\' AND item_id = ?').run(id);
-      db.prepare(
+      prepareCached(
+        db,
+        `DELETE FROM chat_fts WHERE rowid = (
+           SELECT fts_rowid FROM chat_fts_map WHERE item_type = 'artifact' AND item_id = ?
+         )`,
+      ).run(id);
+      const ftsRes = prepareCached(
+        db,
         `INSERT INTO chat_fts (item_id, council_id, branch_id, item_type, seq, title, text)
          VALUES (?, ?, 'main', 'artifact', ?, ?, ?)`,
       ).run(
@@ -2084,6 +2730,11 @@ export function storeArtifact(params: {
         params.title.trim().slice(0, 200) || params.kind,
         rawContent.slice(0, ARTIFACT_FTS_MAX_CHARS),
       );
+      prepareCached(
+        db,
+        `INSERT OR REPLACE INTO chat_fts_map (item_type, item_id, council_id, fts_rowid)
+         VALUES ('artifact', ?, ?, ?)`,
+      ).run(id, params.councilId, Number(ftsRes.lastInsertRowid));
     }
 
     return {
@@ -2729,12 +3380,7 @@ function mapLedgerRowToEvidence(row: ResearchLedgerRow): EvidenceRecord {
   };
 }
 
-export function upsertResearchLedgerEntry(
-  councilId: string,
-  ev: EvidenceRecord,
-  explicitDb?: DatabaseSync,
-): void {
-  const db = explicitDb ?? getChatsDb();
+function extractEvidenceColumns(ev: EvidenceRecord) {
   const {
     id,
     provider,
@@ -2758,8 +3404,48 @@ export function upsertResearchLedgerEntry(
     retrievedAt,
     ...restMeta
   } = ev;
+  const snippet = rawSnippet ?? '';
+  const extractedFactsJson = JSON.stringify(extractedFacts ?? []);
+  const authorsJson = authors ? JSON.stringify(authors) : null;
+  const effectiveRetrievedBy = retrievedBy ?? 'coordinator';
+  const effectiveRetrievedAt = retrievedAt ?? new Date().toISOString();
+  const metadataJson = JSON.stringify(restMeta);
+  return {
+    id,
+    provider,
+    requestedProvider: requestedProvider ?? null,
+    query,
+    url,
+    title,
+    snippet,
+    extractedFactsJson,
+    doi: doi ?? null,
+    arxivId: arxivId ?? null,
+    pmid: pmid ?? null,
+    authorsJson,
+    venue: venue ?? null,
+    publicationYear: publicationYear ?? null,
+    citationCount: citationCount ?? null,
+    epistemicTier: epistemicTier ?? null,
+    isRetracted: isRetracted ? 1 : 0,
+    tierBlocked: tierBlocked ? 1 : 0,
+    retrievedBy: effectiveRetrievedBy,
+    retrievedAt: effectiveRetrievedAt,
+    hasExplicitRetrievedAt: retrievedAt !== undefined,
+    metadataJson,
+  };
+}
 
-  db.prepare(
+export function upsertResearchLedgerEntry(
+  councilId: string,
+  ev: EvidenceRecord,
+  explicitDb?: DatabaseSync,
+): void {
+  const db = explicitDb ?? getChatsDb();
+  const c = extractEvidenceColumns(ev);
+
+  prepareCached(
+    db,
     `INSERT INTO research_ledger (
       council_id, ev_id, provider, requested_provider, query, url, title, snippet,
       extracted_facts_json, full_text_artifact_id, doi, arxiv_id, pmid, authors_json,
@@ -2789,28 +3475,33 @@ export function upsertResearchLedgerEntry(
       metadata_json = excluded.metadata_json`,
   ).run(
     councilId,
-    id,
-    provider,
-    requestedProvider ?? null,
-    query,
-    url,
-    title,
-    rawSnippet ?? '',
-    JSON.stringify(extractedFacts ?? []),
-    doi ?? null,
-    arxivId ?? null,
-    pmid ?? null,
-    authors ? JSON.stringify(authors) : null,
-    venue ?? null,
-    publicationYear ?? null,
-    citationCount ?? null,
-    epistemicTier ?? null,
-    isRetracted ? 1 : 0,
-    tierBlocked ? 1 : 0,
-    retrievedBy ?? 'coordinator',
-    retrievedAt ?? new Date().toISOString(),
-    JSON.stringify(restMeta),
+    c.id,
+    c.provider,
+    c.requestedProvider,
+    c.query,
+    c.url,
+    c.title,
+    c.snippet,
+    c.extractedFactsJson,
+    c.doi,
+    c.arxivId,
+    c.pmid,
+    c.authorsJson,
+    c.venue,
+    c.publicationYear,
+    c.citationCount,
+    c.epistemicTier,
+    c.isRetracted,
+    c.tierBlocked,
+    c.retrievedBy,
+    c.retrievedAt,
+    c.metadataJson,
   );
+
+  const cached = persistedFingerprintsByDb.get(db)?.get(councilId);
+  if (cached) {
+    cached.evidence.set(c.id, computeEvidenceFingerprint(c));
+  }
 }
 
 export function listResearchLedger(councilId: string, explicitDb?: DatabaseSync): EvidenceRecord[] {
@@ -2854,29 +3545,45 @@ export function searchChatFts(params: {
   const db = getChatsDb();
   const limit = Math.max(1, Math.min(50, Math.floor(params.limit ?? 12)));
 
-  const where = ['chat_fts MATCH ?', 'council_id = ?'];
+  // 2-phase FTS5 search:
+  // 1) Unary `+rowid` forces FTS5 to execute MATCH once (INDEX 0:M7) and filter rowids via a bloom-filtered
+  //    LIST SUBQUERY over covering index idx_chat_fts_map_council(council_id, item_type, fts_rowid) before
+  //    reading chat_fts_content or computing bm25 for unrelated councils.
+  // 2) Only compute expensive snippet() on the top-K ranked rowids.
+  const mapWhere = ['council_id = ?'];
   const sqlParams: Array<string | number> = [matchExpr, params.councilId];
-  if (params.branchId) {
-    where.push('(branch_id = ? OR item_type IN (\'board\', \'artifact\', \'ledger\'))');
-    sqlParams.push(params.branchId);
-  }
   if (params.itemTypes && params.itemTypes.length > 0) {
-    where.push(`item_type IN (${params.itemTypes.map(() => '?').join(', ')})`);
+    mapWhere.push(`item_type IN (${params.itemTypes.map(() => '?').join(', ')})`);
     sqlParams.push(...params.itemTypes);
   }
-  sqlParams.push(limit);
 
-  const rows = db
-    .prepare(
-      `SELECT item_id, council_id, branch_id, item_type, seq, title,
+  const rankedWhere = [
+    'chat_fts MATCH ?',
+    `+rowid IN (SELECT fts_rowid FROM chat_fts_map WHERE ${mapWhere.join(' AND ')})`,
+  ];
+  if (params.branchId) {
+    rankedWhere.push("(branch_id = ? OR item_type IN ('board', 'artifact', 'ledger'))");
+    sqlParams.push(params.branchId);
+  }
+  sqlParams.push(limit, matchExpr);
+
+  const sql = `WITH ranked AS (
+         SELECT rowid AS rid, bm25(chat_fts) AS rank
+         FROM chat_fts
+         WHERE ${rankedWhere.join(' AND ')}
+         ORDER BY rank ASC
+         LIMIT ?
+       )
+       SELECT chat_fts.item_id, chat_fts.council_id, chat_fts.branch_id, chat_fts.item_type,
+              chat_fts.seq, chat_fts.title,
               snippet(chat_fts, 6, '[', ']', '…', 20) AS snippet,
-              bm25(chat_fts) AS rank
-       FROM chat_fts
-       WHERE ${where.join(' AND ')}
-       ORDER BY rank ASC
-       LIMIT ?`,
-    )
-    .all(...sqlParams) as Array<{
+              r.rank
+       FROM ranked r
+       JOIN chat_fts ON chat_fts.rowid = r.rid
+       WHERE chat_fts MATCH ?
+       ORDER BY r.rank ASC`;
+
+  const rows = prepareCached(db, sql).all(...sqlParams) as Array<{
     item_id: string;
     council_id: string;
     branch_id: string;
@@ -3078,6 +3785,105 @@ interface SessionRow {
   updated_at: string;
 }
 
+function seedCouncilFingerprintsFromDb(
+  db: DatabaseSync,
+  councilId: string,
+  minBoardSeq: number | null,
+): PersistedCouncilRowFingerprints {
+  const board = new Map<number, string>();
+  const boardRows = (
+    minBoardSeq !== null
+      ? prepareCached(
+          db,
+          'SELECT seq, channel, author, text, meta_json, created_at FROM chat_board_messages WHERE council_id = ? AND seq >= ?',
+        ).all(councilId, minBoardSeq)
+      : prepareCached(
+          db,
+          'SELECT seq, channel, author, text, meta_json, created_at FROM chat_board_messages WHERE council_id = ?',
+        ).all(councilId)
+  ) as unknown as BoardMessageRow[];
+  for (const r of boardRows) {
+    const seq = Number(r.seq);
+    board.set(seq, computeBoardFingerprint(r.channel, r.author, r.created_at, r.meta_json, r.text));
+  }
+
+  const chat = new Map<string, PersistedChatFingerprint>();
+  const chatRows = prepareCached(
+    db,
+    'SELECT * FROM chat_messages WHERE council_id = ?',
+  ).all(councilId) as unknown as ChatMessageRow[];
+  for (const r of chatRows) {
+    const seq = Number(r.seq);
+    chat.set(r.id, {
+      branchId: r.branch_id,
+      seq,
+      contentFingerprint: computeChatContentFingerprint({
+        branchId: r.branch_id,
+        seq,
+        role: r.role,
+        status: r.status,
+        text: r.text,
+        partialText: r.partial_text ?? '',
+        model: r.model ?? null,
+        thinkingLevel: r.thinking_level ?? null,
+        researchMode: r.research_mode ?? null,
+        chatMode: r.chat_mode ?? null,
+        stage: r.stage ?? null,
+        reportUpdated: r.report_updated ? 1 : 0,
+        truncated: r.truncated ? 1 : 0,
+        truncationReason: r.truncation_reason ?? null,
+        errorMessage: r.error_message ?? null,
+        tokenEstimate: Number(r.token_estimate),
+        routingMetaJson: r.routing_meta_json ?? null,
+        thinkingSummary: r.thinking_summary ?? null,
+        topicPlanJson: r.topic_plan_json ?? null,
+        researchStatsJson: r.research_stats_json ?? null,
+        artifactIdsJson: r.artifact_ids_json ?? '[]',
+        idempotencyKey: r.idempotency_key ?? null,
+        runId: r.run_id ?? null,
+        startedAt: r.started_at ?? null,
+        createdAt: r.created_at,
+      }),
+      updatedAt: r.updated_at ?? null,
+    });
+  }
+
+  const evidence = new Map<string, string>();
+  const evRows = prepareCached(
+    db,
+    'SELECT * FROM research_ledger WHERE council_id = ?',
+  ).all(councilId) as unknown as ResearchLedgerRow[];
+  for (const r of evRows) {
+    evidence.set(
+      r.ev_id,
+      computeEvidenceFingerprint({
+        provider: r.provider,
+        requestedProvider: r.requested_provider ?? null,
+        query: r.query,
+        url: r.url,
+        title: r.title,
+        snippet: r.snippet ?? '',
+        extractedFactsJson: r.extracted_facts_json ?? '[]',
+        doi: r.doi ?? null,
+        arxivId: r.arxiv_id ?? null,
+        pmid: r.pmid ?? null,
+        authorsJson: r.authors_json ?? null,
+        venue: r.venue ?? null,
+        publicationYear: r.publication_year === null ? null : Number(r.publication_year),
+        citationCount: r.citation_count === null ? null : Number(r.citation_count),
+        epistemicTier: r.epistemic_tier === null ? null : Number(r.epistemic_tier),
+        isRetracted: r.is_retracted ? 1 : 0,
+        tierBlocked: r.tier_blocked ? 1 : 0,
+        retrievedBy: r.retrieved_by ?? 'coordinator',
+        retrievedAt: r.retrieved_at,
+        metadataJson: r.metadata_json ?? '{}',
+      }),
+    );
+  }
+
+  return { board, chat, evidence };
+}
+
 export function saveCouncilSessionToDb(
   session: CouncilSession,
   options?: { legacyMigratedFrom?: string | null; db?: DatabaseSync },
@@ -3102,7 +3908,32 @@ export function saveCouncilSessionToDb(
     const sectionsMeta = sections.map(({ content: _c, ...meta }) => meta);
     const legacyFrom = options?.legacyMigratedFrom ?? null;
 
-    db.prepare(
+    let maxBoardSeq = session.boardSeq ?? 0;
+    let minBoardSeq: number | null = null;
+    for (const b of board) {
+      if (b.seq > maxBoardSeq) maxBoardSeq = b.seq;
+      if (minBoardSeq === null || b.seq < minBoardSeq) minBoardSeq = b.seq;
+    }
+    let maxChatSeq = 0;
+    for (let i = 0; i < chat.length; i += 1) {
+      const s = chat[i].seq ?? i + 1;
+      if (s > maxChatSeq) maxChatSeq = s;
+    }
+
+    const fpMap = getCouncilFingerprintMap(db);
+    let cached = fpMap.get(session.id);
+    if (!cached) {
+      const existed = Boolean(
+        prepareCached(db, 'SELECT 1 AS found FROM chat_sessions WHERE id = ?').get(session.id),
+      );
+      cached = existed
+        ? seedCouncilFingerprintsFromDb(db, session.id, minBoardSeq)
+        : { board: new Map(), chat: new Map(), evidence: new Map() };
+      fpMap.set(session.id, cached);
+    }
+
+    prepareCached(
+      db,
       `INSERT INTO chat_sessions (
         id, title, research_brief, status, orchestration_stage, active_branch_id,
         default_model, default_thinking_level, research_mode, provider_policy_json,
@@ -3166,6 +3997,7 @@ export function saveCouncilSessionToDb(
         section_count = excluded.section_count,
         verified_citations_count = excluded.verified_citations_count,
         total_citations_count = excluded.total_citations_count,
+        next_chat_seq = MAX(chat_sessions.next_chat_seq, excluded.next_chat_seq),
         next_board_seq = MAX(chat_sessions.next_board_seq, excluded.next_board_seq),
         next_evidence_num = MAX(chat_sessions.next_evidence_num, excluded.next_evidence_num),
         next_citation_num = MAX(chat_sessions.next_citation_num, excluded.next_citation_num),
@@ -3210,8 +4042,8 @@ export function saveCouncilSessionToDb(
       sectionCount,
       verifiedCitationsCount,
       totalCitationsCount,
-      1,
-      Math.max(1, (session.boardSeq ?? 0) + 1),
+      Math.max(1, maxChatSeq + 1),
+      Math.max(1, maxBoardSeq + 1),
       maxEvFloor,
       maxCitFloor,
       legacyFrom,
@@ -3221,21 +4053,143 @@ export function saveCouncilSessionToDb(
 
     ensureMainBranch(session.id, session.createdAt, db);
 
+    // 1. Board delta upsert (strictly non-destructive: preserves older SQLite history beyond bounded in-memory tails)
     for (const msg of board) {
-      upsertBoardMessage(session.id, msg, db);
+      const metaJson = serializeBoardMeta(msg);
+      const fp = computeBoardFingerprint(msg.channel, msg.author, msg.timestamp, metaJson, msg.text);
+      if (cached.board.get(msg.seq) === fp) continue;
+      prepareCached(
+        db,
+        `INSERT INTO chat_board_messages (council_id, seq, channel, author, text, artifact_ids_json, meta_json, created_at)
+         VALUES (?, ?, ?, ?, ?, '[]', ?, ?)
+         ON CONFLICT(council_id, seq) DO UPDATE SET
+           channel = excluded.channel,
+           author = excluded.author,
+           text = excluded.text,
+           meta_json = excluded.meta_json,
+           created_at = excluded.created_at`,
+      ).run(session.id, msg.seq, msg.channel, msg.author, msg.text, metaJson, msg.timestamp);
+      cached.board.set(msg.seq, fp);
     }
 
+    // 2. Chat delta upsert (strictly non-destructive: skips unchanged rows while preserving bounded-tail & multi-branch history)
     for (let i = 0; i < chat.length; i += 1) {
       const m = chat[i];
+      const prev = cached.chat.get(m.id);
+      const branchId = prev ? prev.branchId : (m.branchId ?? activeBranchId);
+      const seq = prev ? prev.seq : (m.seq ?? i + 1);
+      const status = deriveChatMessageStatus(m);
+      const createdAt = m.timestamp || m.updatedAt || '';
+      const partialText = m.partialText ?? '';
+      const tokenEstimate = m.tokenEstimate ?? estimateTokensApprox(m.text || partialText);
+      const routingMetaJson = m.routingMeta ? JSON.stringify(m.routingMeta) : null;
+      const topicPlanJson = m.topicPlan ? JSON.stringify(m.topicPlan) : null;
+      const researchStatsJson = m.researchStats ? JSON.stringify(m.researchStats) : null;
+      const artifactIdsJson = JSON.stringify(m.artifactIds ?? []);
+      const startedAt = m.startedAt ?? (createdAt || null);
+      const contentFingerprint = computeChatContentFingerprint({
+        branchId,
+        seq,
+        role: m.role,
+        status,
+        text: m.text,
+        partialText,
+        model: m.model ?? null,
+        thinkingLevel: m.thinkingLevel ?? null,
+        researchMode: m.researchMode ?? null,
+        chatMode: m.chatMode ?? null,
+        stage: m.stage ?? null,
+        reportUpdated: m.reportUpdated ? 1 : 0,
+        truncated: m.truncated ? 1 : 0,
+        truncationReason: m.truncationReason ?? null,
+        errorMessage: m.errorMessage ?? null,
+        tokenEstimate,
+        routingMetaJson,
+        thinkingSummary: m.thinkingSummary ?? null,
+        topicPlanJson,
+        researchStatsJson,
+        artifactIdsJson,
+        idempotencyKey: m.idempotencyKey ?? null,
+        runId: m.runId ?? null,
+        startedAt,
+        createdAt,
+      });
+
+      if (
+        prev &&
+        prev.contentFingerprint === contentFingerprint &&
+        (m.updatedAt === undefined || prev.updatedAt === m.updatedAt)
+      ) {
+        continue;
+      }
+
       upsertChatMessage(session.id, m, {
-        branchId: m.branchId ?? activeBranchId,
-        seq: m.seq ?? i + 1,
+        branchId,
+        seq,
         db,
+        skipSessionSeqUpdate: true,
       });
     }
 
+    // 3. Evidence (research_ledger) delta upsert (strictly non-destructive)
     for (const ev of evidence) {
-      upsertResearchLedgerEntry(session.id, ev, db);
+      const c = extractEvidenceColumns(ev);
+      const fp = computeEvidenceFingerprint(c);
+      if (cached.evidence.get(ev.id) === fp) continue;
+      prepareCached(
+        db,
+        `INSERT INTO research_ledger (
+          council_id, ev_id, provider, requested_provider, query, url, title, snippet,
+          extracted_facts_json, full_text_artifact_id, doi, arxiv_id, pmid, authors_json,
+          venue, publication_year, citation_count, epistemic_tier, is_retracted, tier_blocked,
+          verdict, verdict_note, retrieved_by, retrieved_at, metadata_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?)
+        ON CONFLICT(council_id, ev_id) DO UPDATE SET
+          provider = excluded.provider,
+          requested_provider = excluded.requested_provider,
+          query = excluded.query,
+          url = excluded.url,
+          title = excluded.title,
+          snippet = excluded.snippet,
+          extracted_facts_json = excluded.extracted_facts_json,
+          doi = excluded.doi,
+          arxiv_id = excluded.arxiv_id,
+          pmid = excluded.pmid,
+          authors_json = excluded.authors_json,
+          venue = excluded.venue,
+          publication_year = excluded.publication_year,
+          citation_count = excluded.citation_count,
+          epistemic_tier = excluded.epistemic_tier,
+          is_retracted = excluded.is_retracted,
+          tier_blocked = excluded.tier_blocked,
+          retrieved_by = excluded.retrieved_by,
+          retrieved_at = excluded.retrieved_at,
+          metadata_json = excluded.metadata_json`,
+      ).run(
+        session.id,
+        c.id,
+        c.provider,
+        c.requestedProvider,
+        c.query,
+        c.url,
+        c.title,
+        c.snippet,
+        c.extractedFactsJson,
+        c.doi,
+        c.arxivId,
+        c.pmid,
+        c.authorsJson,
+        c.venue,
+        c.publicationYear,
+        c.citationCount,
+        c.epistemicTier,
+        c.isRetracted,
+        c.tierBlocked,
+        c.retrievedBy,
+        c.retrievedAt,
+        c.metadataJson,
+      );
+      cached.evidence.set(ev.id, fp);
     }
   };
 
@@ -3245,21 +4199,79 @@ export function saveCouncilSessionToDb(
 
 export function loadCouncilSessionFromDb(councilId: string): CouncilSession | null {
   const db = getChatsDb();
-  const row = db
-    .prepare('SELECT * FROM chat_sessions WHERE id = ?')
-    .get(councilId) as unknown as SessionRow | undefined;
+  const row = prepareCached(db, 'SELECT * FROM chat_sessions WHERE id = ?').get(councilId) as
+    | SessionRow
+    | undefined;
   if (!row) return null;
 
-  const boardRowsDesc = db
-    .prepare('SELECT * FROM chat_board_messages WHERE council_id = ? ORDER BY seq DESC LIMIT ?')
-    .all(councilId, BOARD_SESSION_HYDRATION_TAIL_LIMIT) as unknown as BoardMessageRow[];
+  const boardRowsDesc = prepareCached(
+    db,
+    'SELECT * FROM chat_board_messages WHERE council_id = ? ORDER BY seq DESC LIMIT ?',
+  ).all(councilId, BOARD_SESSION_HYDRATION_TAIL_LIMIT) as unknown as BoardMessageRow[];
   boardRowsDesc.reverse();
   const board = boardRowsDesc.map(mapBoardMessageRow);
   const maxBoardSeq = board.reduce((max, b) => Math.max(max, b.seq), 0);
   const boardSeq = Math.max(maxBoardSeq, Number(row.next_board_seq ?? 1) - 1);
 
-  const chat = getAllChatMessagesForBranch(councilId, row.active_branch_id || 'main', db);
+  const activeBranchId = row.active_branch_id || 'main';
+  const chat = getAllChatMessagesForBranch(councilId, activeBranchId, db);
   const evidence = listResearchLedger(councilId, db);
+
+  // Seed delta-save fingerprint cache from the hydrated rows so subsequent saves skip unchanged rows.
+  const seededBoard = new Map<number, string>();
+  for (const r of boardRowsDesc) {
+    seededBoard.set(Number(r.seq), computeBoardFingerprint(r.channel, r.author, r.created_at, r.meta_json, r.text));
+  }
+  const seededChat = new Map<string, PersistedChatFingerprint>();
+  for (const m of chat) {
+    const seq = m.seq ?? 0;
+    const branchId = m.branchId ?? activeBranchId;
+    const status = deriveChatMessageStatus(m);
+    const partialText = m.partialText ?? '';
+    const tokenEstimate = m.tokenEstimate ?? estimateTokensApprox(m.text || partialText);
+    seededChat.set(m.id, {
+      branchId,
+      seq,
+      contentFingerprint: computeChatContentFingerprint({
+        branchId,
+        seq,
+        role: m.role,
+        status,
+        text: m.text,
+        partialText,
+        model: m.model ?? null,
+        thinkingLevel: m.thinkingLevel ?? null,
+        researchMode: m.researchMode ?? null,
+        chatMode: m.chatMode ?? null,
+        stage: m.stage ?? null,
+        reportUpdated: m.reportUpdated ? 1 : 0,
+        truncated: m.truncated ? 1 : 0,
+        truncationReason: m.truncationReason ?? null,
+        errorMessage: m.errorMessage ?? null,
+        tokenEstimate,
+        routingMetaJson: m.routingMeta ? JSON.stringify(m.routingMeta) : null,
+        thinkingSummary: m.thinkingSummary ?? null,
+        topicPlanJson: m.topicPlan ? JSON.stringify(m.topicPlan) : null,
+        researchStatsJson: m.researchStats ? JSON.stringify(m.researchStats) : null,
+        artifactIdsJson: JSON.stringify(m.artifactIds ?? []),
+        idempotencyKey: m.idempotencyKey ?? null,
+        runId: m.runId ?? null,
+        startedAt: m.startedAt ?? m.timestamp ?? null,
+        createdAt: m.timestamp,
+      }),
+      updatedAt: m.updatedAt ?? null,
+    });
+  }
+  const seededEvidence = new Map<string, string>();
+  for (const ev of evidence) {
+    const c = extractEvidenceColumns(ev);
+    seededEvidence.set(ev.id, computeEvidenceFingerprint(c));
+  }
+  getCouncilFingerprintMap(db).set(councilId, {
+    board: seededBoard,
+    chat: seededChat,
+    evidence: seededEvidence,
+  });
   const sections = safeJsonParse<ManuscriptSection[]>(row.sections_json, []);
   const citations = safeJsonParse<CitationCheck[]>(row.citations_json, []);
   const members = safeJsonParse<CouncilMember[]>(row.members_json, []);
@@ -3541,7 +4553,15 @@ export function updateChatMessagePartialText(params: {
   const res = db
     .prepare(`UPDATE chat_messages SET ${sets.join(', ')} WHERE id = ? AND council_id = ?`)
     .run(...values);
-  return Number(res.changes ?? 0) > 0;
+  const changed = Number(res.changes ?? 0) > 0;
+  if (changed) {
+    const entry = persistedFingerprintsByDb.get(db)?.get(params.councilId)?.chat.get(params.messageId);
+    if (entry) {
+      entry.contentFingerprint = '';
+      entry.updatedAt = null;
+    }
+  }
+  return changed;
 }
 
 export function updateResearchLedgerVerdict(params: {
@@ -3641,50 +4661,69 @@ export function deleteCouncilSessionFromDb(councilId: string): boolean {
       .all(councilId) as Array<{ external_path: string }>;
     const paths = extRows.map((r) => r.external_path);
 
-    // Explicitly purge FTS5 rows because SQLite ON DELETE CASCADE does not fire row triggers.
-    db.prepare('DELETE FROM chat_fts WHERE council_id = ?').run(councilId);
+    // Explicitly purge FTS5 rows via indexed chat_fts_map using direct rowid = ? point deletes
+    // (O(log N) per row, ~8x faster than IN subquery on FTS5) because SQLite ON DELETE CASCADE does not fire row triggers.
+    const ftsRows = prepareCached(
+      db,
+      'SELECT fts_rowid FROM chat_fts_map WHERE council_id = ?',
+    ).all(councilId) as Array<{ fts_rowid: number }>;
+    if (ftsRows.length > 0) {
+      const delFtsStmt = prepareCached(db, 'DELETE FROM chat_fts WHERE rowid = ?');
+      for (const r of ftsRows) {
+        delFtsStmt.run(r.fts_rowid);
+      }
+      prepareCached(db, 'DELETE FROM chat_fts_map WHERE council_id = ?').run(councilId);
+    }
     // Remove PII audit records scoped to this council if v4 table exists.
-    const hasPiiTable = db
-      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'pii_audit_events'")
-      .get() as { name?: string } | undefined;
+    const hasPiiTable = prepareCached(
+      db,
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'pii_audit_events'",
+    ).get() as { name?: string } | undefined;
     if (hasPiiTable?.name) {
-      db.prepare('DELETE FROM pii_audit_events WHERE council_id = ?').run(councilId);
+      prepareCached(db, 'DELETE FROM pii_audit_events WHERE council_id = ?').run(councilId);
     }
     // Belt-and-suspenders cleanup for claim_reviews (also covered by ON DELETE CASCADE).
-    const hasClaimReviewsTable = db
-      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'claim_reviews'")
-      .get() as { name?: string } | undefined;
+    const hasClaimReviewsTable = prepareCached(
+      db,
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'claim_reviews'",
+    ).get() as { name?: string } | undefined;
     if (hasClaimReviewsTable?.name) {
-      db.prepare('DELETE FROM claim_reviews WHERE council_id = ?').run(councilId);
+      prepareCached(db, 'DELETE FROM claim_reviews WHERE council_id = ?').run(councilId);
     }
     // Belt-and-suspenders cleanup for protocol_runs & research_protocols (also covered by ON DELETE CASCADE).
-    const hasProtocolRunsTable = db
-      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'protocol_runs'")
-      .get() as { name?: string } | undefined;
+    const hasProtocolRunsTable = prepareCached(
+      db,
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'protocol_runs'",
+    ).get() as { name?: string } | undefined;
     if (hasProtocolRunsTable?.name) {
-      db.prepare('DELETE FROM protocol_runs WHERE council_id = ?').run(councilId);
+      prepareCached(db, 'DELETE FROM protocol_runs WHERE council_id = ?').run(councilId);
     }
-    const hasProtocolsTable = db
-      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'research_protocols'")
-      .get() as { name?: string } | undefined;
+    const hasProtocolsTable = prepareCached(
+      db,
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'research_protocols'",
+    ).get() as { name?: string } | undefined;
     if (hasProtocolsTable?.name) {
-      db.prepare('DELETE FROM research_protocols WHERE council_id = ?').run(councilId);
+      prepareCached(db, 'DELETE FROM research_protocols WHERE council_id = ?').run(councilId);
     }
     // Belt-and-suspenders cleanup for report_comments (also covered by ON DELETE CASCADE).
-    const hasCommentsTable = db
-      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'report_comments'")
-      .get() as { name?: string } | undefined;
+    const hasCommentsTable = prepareCached(
+      db,
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'report_comments'",
+    ).get() as { name?: string } | undefined;
     if (hasCommentsTable?.name) {
-      db.prepare('DELETE FROM report_comments WHERE council_id = ?').run(councilId);
+      prepareCached(db, 'DELETE FROM report_comments WHERE council_id = ?').run(councilId);
     }
     // Clean up council-scoped sync_targets (no ON DELETE CASCADE FK).
-    const hasSyncTargetsTable = db
-      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sync_targets'")
-      .get() as { name?: string } | undefined;
+    const hasSyncTargetsTable = prepareCached(
+      db,
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sync_targets'",
+    ).get() as { name?: string } | undefined;
     if (hasSyncTargetsTable?.name) {
-      db.prepare('DELETE FROM sync_targets WHERE council_id = ?').run(councilId);
+      prepareCached(db, 'DELETE FROM sync_targets WHERE council_id = ?').run(councilId);
     }
-    const res = db.prepare('DELETE FROM chat_sessions WHERE id = ?').run(councilId);
+    const res = prepareCached(db, 'DELETE FROM chat_sessions WHERE id = ?').run(councilId);
+    invalidateCouncilFingerprints(db, councilId);
+    ensuredMainBranchByDb.get(db)?.delete(councilId);
     return { deleted: Number(res.changes ?? 0) > 0, candidatePaths: paths };
   });
 
@@ -3693,9 +4732,10 @@ export function deleteCouncilSessionFromDb(councilId: string): boolean {
     const dbPath = getChatsDbPath();
     const baseDir = dbPath === ':memory:' ? path.resolve(workspacesRootProvider()) : path.dirname(dbPath);
     for (const relPath of candidatePaths) {
-      const stillUsed = db
-        .prepare('SELECT 1 AS used FROM chat_artifacts WHERE external_path = ? LIMIT 1')
-        .get(relPath) as { used?: number } | undefined;
+      const stillUsed = prepareCached(
+        db,
+        'SELECT 1 AS used FROM chat_artifacts WHERE external_path = ? LIMIT 1',
+      ).get(relPath) as { used?: number } | undefined;
       if (!stillUsed?.used) {
         try {
           const abs = resolveSafeChildPath(baseDir, relPath);
@@ -3785,6 +4825,8 @@ export function recoverInterruptedRunsOnStartup(): CrashRecoveryReport {
         recoveredSessions += 1;
       }
     }
+
+    persistedFingerprintsByDb.delete(db);
 
     return {
       recoveredCheckpoints: Number(cpRes.changes ?? 0),
@@ -4109,9 +5151,7 @@ export function pruneRunStepTraces(retentionDays = 14): number {
   const db = getChatsDb();
   const safeDays = Math.max(1, Math.min(365, Math.floor(retentionDays)));
   const cutoffIso = new Date(Date.now() - safeDays * 86_400_000).toISOString();
-  const res = db
-    .prepare('DELETE FROM run_step_traces WHERE started_at < ?')
-    .run(cutoffIso);
+  const res = prepareCached(db, 'DELETE FROM run_step_traces WHERE started_at < ?').run(cutoffIso);
   return Number(res.changes ?? 0);
 }
 

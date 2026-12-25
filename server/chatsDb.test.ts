@@ -1,19 +1,24 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import express from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { CouncilSession } from '../src/council/types';
+import { runMigrations } from './dbMigrations';
 import {
   ARTIFACT_INLINE_MAX_BYTES,
   BOARD_SESSION_HYDRATION_TAIL_LIMIT,
+  CHATS_DB_MIGRATIONS,
   allocateNextCitationId,
   allocateNextEvidenceId,
   allocateSessionEvidenceId,
   closeChatsDb,
+  createBranch,
   createPinnedMemory,
+  deleteCouncilSessionFromDb,
   deletePinnedMemory,
   generateUniqueCouncilId,
   getArtifact,
@@ -24,6 +29,7 @@ import {
   getChatsDb,
   getCompactionSummaryMessages,
   getRunCheckpoint,
+  initChatsDb,
   insertCompactionSummary,
   listArtifacts,
   listBranches,
@@ -34,12 +40,15 @@ import {
   runInTransaction,
   saveCouncilSessionToDb,
   searchChatFts,
+  setActiveBranch,
   setChatsDbPathForTests,
   storeArtifact,
+  updateChatMessagePartialText,
   updatePinnedMemory,
   upsertBoardMessage,
   upsertChatEmbedding,
   upsertChatMessage,
+  upsertResearchLedgerEntry,
   upsertRunCheckpoint,
 } from './chatsDb';
 import {
@@ -940,6 +949,447 @@ describe('chatsDb — durable WAL store, migrations, artifacts, branching, recov
       const migrated = migrateLegacyWorkspacesOnStartup(workspacesDir);
       assert.equal(migrated.length, 1);
       assert.equal(migrated[0].migrated, true);
+    }),
+  );
+
+  it(
+    'maintains 1:1 chat_fts_map accuracy across FTS insert/update/delete/search and council deletion',
+    withTempEnv(() => {
+      const s1 = makeBaseSession('fts-acc-1');
+      const s2 = makeBaseSession('fts-acc-2');
+      saveCouncilSessionToDb(s1);
+      saveCouncilSessionToDb(s2);
+
+      // Seed diverse item types in both sessions.
+      upsertChatMessage(s1.id, {
+        id: 'm1',
+        role: 'assistant',
+        text: 'Alpha zirconium superconducting alloy observation.',
+        timestamp: '2026-12-20T12:01:00.000Z',
+        seq: 1,
+        status: 'complete',
+      });
+      upsertChatMessage(s2.id, {
+        id: 'm2',
+        role: 'assistant',
+        text: 'Beta zirconium superconducting alloy in council two.',
+        timestamp: '2026-12-20T12:01:00.000Z',
+        seq: 1,
+        status: 'complete',
+      });
+      upsertBoardMessage(s1.id, {
+        seq: 1,
+        channel: 'main',
+        author: 'scout-1',
+        text: 'Board note on graphene phononic transport.',
+        timestamp: '2026-12-20T12:02:00.000Z',
+        mentions: [],
+        channelMentions: [],
+        isAll: false,
+        isDone: false,
+        isStall: false,
+        isQuota: false,
+        isFeedback: false,
+        isDefaultFeedback: false,
+        refs: [],
+      });
+      upsertResearchLedgerEntry(s1.id, {
+        id: 'ev-1',
+        provider: 'openalex',
+        query: 'electrolyte',
+        url: 'https://example.org/e1',
+        title: 'Garnet Ceramic Electrolyte',
+        rawSnippet: 'LLZO ionic conductivity reached 1.2 mS/cm.',
+        extractedFacts: ['1.2 mS/cm'],
+        retrievedBy: 'scout-1',
+        retrievedAt: '2026-12-20T12:03:00.000Z',
+      });
+      const art = storeArtifact({
+        councilId: s1.id,
+        kind: 'search_dump',
+        title: 'Spilled Dump',
+        content: `CRYOGENIC_TOKEN niobium cavity.\n${'Z'.repeat(ARTIFACT_INLINE_MAX_BYTES + 2048)}`,
+      });
+      assert.ok(art.externalPath);
+
+      const db = getChatsDb();
+      const assertFtsMapSynced = () => {
+        const ftsCnt = Number((db.prepare('SELECT COUNT(*) AS c FROM chat_fts').get() as { c: number }).c);
+        const mapCnt = Number((db.prepare('SELECT COUNT(*) AS c FROM chat_fts_map').get() as { c: number }).c);
+        assert.equal(mapCnt, ftsCnt, 'chat_fts_map count must match chat_fts count');
+      };
+      assertFtsMapSynced();
+
+      // Search filters accurately by councilId and itemTypes with no cross-council leakage.
+      const hitsS1 = searchChatFts({ councilId: s1.id, query: 'zirconium' });
+      assert.equal(hitsS1.length, 1);
+      assert.equal(hitsS1[0].itemId, 'm1');
+      assert.equal(hitsS1[0].councilId, s1.id);
+
+      const hitsS2 = searchChatFts({ councilId: s2.id, query: 'zirconium' });
+      assert.equal(hitsS2.length, 1);
+      assert.equal(hitsS2[0].itemId, 'm2');
+
+      const artHits = searchChatFts({ councilId: s1.id, query: 'CRYOGENIC_TOKEN', itemTypes: ['artifact'] });
+      assert.equal(artHits.length, 1);
+      assert.equal(artHits[0].itemId, art.id);
+
+      // Updating message replaces old FTS entry without duplicates.
+      upsertChatMessage(s1.id, {
+        id: 'm1',
+        role: 'assistant',
+        text: 'Updated hafnium oxide dielectric breakthrough.',
+        timestamp: '2026-12-20T12:01:00.000Z',
+        seq: 1,
+        status: 'complete',
+      });
+      assertFtsMapSynced();
+      assert.equal(searchChatFts({ councilId: s1.id, query: 'zirconium' }).length, 0);
+      assert.equal(searchChatFts({ councilId: s1.id, query: 'hafnium' }).length, 1);
+
+      // Updating message to error removes it from FTS; restoring to complete re-indexes it.
+      upsertChatMessage(s1.id, {
+        id: 'm1',
+        role: 'assistant',
+        text: 'Updated hafnium oxide dielectric breakthrough.',
+        timestamp: '2026-12-20T12:01:00.000Z',
+        seq: 1,
+        status: 'error',
+      });
+      assertFtsMapSynced();
+      assert.equal(searchChatFts({ councilId: s1.id, query: 'hafnium' }).length, 0);
+
+      upsertChatMessage(s1.id, {
+        id: 'm1',
+        role: 'assistant',
+        text: 'Restored tantalum nitride superconductor.',
+        timestamp: '2026-12-20T12:01:00.000Z',
+        seq: 1,
+        status: 'complete',
+      });
+      assertFtsMapSynced();
+      assert.equal(searchChatFts({ councilId: s1.id, query: 'tantalum' }).length, 1);
+
+      // Updating board and evidence refreshes FTS accurately.
+      upsertBoardMessage(s1.id, {
+        seq: 1,
+        channel: 'main',
+        author: 'scout-1',
+        text: 'Board note updated to topological bismuth insulator.',
+        timestamp: '2026-12-20T12:02:00.000Z',
+        mentions: [],
+        channelMentions: [],
+        isAll: false,
+        isDone: false,
+        isStall: false,
+        isQuota: false,
+        isFeedback: false,
+        isDefaultFeedback: false,
+        refs: [],
+      });
+      assert.equal(searchChatFts({ councilId: s1.id, query: 'graphene', itemTypes: ['board'] }).length, 0);
+      assert.equal(searchChatFts({ councilId: s1.id, query: 'bismuth', itemTypes: ['board'] }).length, 1);
+
+      upsertResearchLedgerEntry(s1.id, {
+        id: 'ev-1',
+        provider: 'openalex',
+        query: 'electrolyte',
+        url: 'https://example.org/e1',
+        title: 'Sulfide Argyrodite Electrolyte',
+        rawSnippet: 'LPSCl ionic conductivity reached 4.5 mS/cm.',
+        extractedFacts: ['4.5 mS/cm'],
+        retrievedBy: 'scout-1',
+        retrievedAt: '2026-12-20T12:03:00.000Z',
+      });
+      assert.equal(searchChatFts({ councilId: s1.id, query: 'LLZO', itemTypes: ['ledger'] }).length, 0);
+      assert.equal(searchChatFts({ councilId: s1.id, query: 'LPSCl', itemTypes: ['ledger'] }).length, 1);
+      assertFtsMapSynced();
+
+      // Deleting council s1 purges all s1 rows from chat_fts & chat_fts_map while preserving s2.
+      assert.equal(deleteCouncilSessionFromDb(s1.id), true);
+      assertFtsMapSynced();
+      assert.equal(searchChatFts({ councilId: s1.id, query: 'tantalum' }).length, 0);
+      assert.equal(searchChatFts({ councilId: s1.id, query: 'bismuth' }).length, 0);
+      assert.equal(searchChatFts({ councilId: s1.id, query: 'LPSCl' }).length, 0);
+      assert.equal(searchChatFts({ councilId: s2.id, query: 'zirconium' }).length, 1);
+    }),
+  );
+
+  it(
+    'upgrades an existing v8 DB cleanly in initChatsDb(), backfills chat_fts_map, and adds all 4 indexes idempotently',
+    withTempEnv(({ tmpDir }) => {
+      const legacyDbPath = path.join(tmpDir, 'legacy-v8.db');
+      const rawDb = new DatabaseSync(legacyDbPath);
+      rawDb.exec('PRAGMA foreign_keys = ON;');
+      // Apply only base v1..v8 migrations (pre-optimization schema without chat_fts_map or new indexes).
+      runMigrations(rawDb, CHATS_DB_MIGRATIONS);
+
+      const hasMapBefore = rawDb
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'chat_fts_map'")
+        .get();
+      assert.equal(hasMapBefore, undefined);
+
+      const now = '2026-12-20T12:00:00.000Z';
+      rawDb
+        .prepare(
+          `INSERT INTO chat_sessions (
+            id, title, research_brief, default_model, provider_policy_json, monitor_json, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run('leg-c1', 'Legacy V8', 'Brief', 'gemini-4-hydrogen', '{}', '{}', now, now);
+      rawDb
+        .prepare(
+          `INSERT INTO chat_messages (
+            id, council_id, branch_id, seq, role, status, text, partial_text, created_at, updated_at
+          ) VALUES (?, ?, 'main', 1, 'assistant', 'complete', ?, '', ?, ?)`,
+        )
+        .run('leg-m1', 'leg-c1', 'Legacy vanadium flow battery discovery.', now, now);
+      rawDb
+        .prepare(
+          `INSERT INTO chat_board_messages (
+            council_id, seq, channel, author, text, artifact_ids_json, meta_json, created_at
+          ) VALUES (?, 1, 'main', 'scout-1', ?, '[]', '{}', ?)`,
+        )
+        .run('leg-c1', 'Legacy board post on redox membranes.', now);
+      rawDb
+        .prepare(
+          `INSERT INTO research_ledger (
+            council_id, ev_id, provider, query, url, title, snippet, retrieved_at
+          ) VALUES (?, 'ev-1', 'openalex', 'redox', 'https://example.org/r1', 'Redox Paper', 'Membrane selectivity 99%.', ?)`,
+        )
+        .run('leg-c1', now);
+      rawDb.close();
+
+      // Open through getChatsDb() which triggers idempotent initChatsDb().
+      setChatsDbPathForTests(legacyDbPath);
+      const db = getChatsDb();
+
+      // Calling initChatsDb() a second time must be a safe no-op.
+      initChatsDb(db);
+
+      // Verify chat_fts_map backfill & all 4 new indexes exist.
+      const ftsCount = Number((db.prepare('SELECT COUNT(*) AS c FROM chat_fts').get() as { c: number }).c);
+      const mapCount = Number((db.prepare('SELECT COUNT(*) AS c FROM chat_fts_map').get() as { c: number }).c);
+      assert.equal(ftsCount, 3);
+      assert.equal(mapCount, 3);
+
+      const expectedIndexes = [
+        'idx_chat_fts_map_council',
+        'idx_run_step_traces_started_at',
+        'idx_run_checkpoints_status_heartbeat',
+        'idx_chat_messages_streaming',
+        'idx_chat_artifacts_external_path',
+      ];
+      for (const idxName of expectedIndexes) {
+        const found = db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?")
+          .get(idxName) as { name?: string } | undefined;
+        assert.equal(found?.name, idxName, `Expected index ${idxName} after upgrade`);
+      }
+
+      // Pre-existing legacy rows are searchable, updatable, and deletable cleanly via upgraded triggers.
+      assert.equal(searchChatFts({ councilId: 'leg-c1', query: 'vanadium' }).length, 1);
+      upsertChatMessage('leg-c1', {
+        id: 'leg-m1',
+        role: 'assistant',
+        text: 'Upgraded iron-chromium flow battery result.',
+        timestamp: now,
+        seq: 1,
+        status: 'complete',
+      });
+      assert.equal(searchChatFts({ councilId: 'leg-c1', query: 'vanadium' }).length, 0);
+      assert.equal(searchChatFts({ councilId: 'leg-c1', query: 'chromium' }).length, 1);
+
+      assert.equal(deleteCouncilSessionFromDb('leg-c1'), true);
+      assert.equal(Number((db.prepare('SELECT COUNT(*) AS c FROM chat_fts').get() as { c: number }).c), 0);
+      assert.equal(Number((db.prepare('SELECT COUNT(*) AS c FROM chat_fts_map').get() as { c: number }).c), 0);
+    }),
+  );
+
+  it(
+    'performs non-destructive incremental delta saveCouncilSessionToDb skipping unchanged rows while handling updates, additions, bounded-tail preservation, and branch switches',
+    withTempEnv(({ tmpDir }) => {
+      const dbPath = path.join(tmpDir, 'delta-save.db');
+      setChatsDbPathForTests(dbPath);
+
+      const s = makeBaseSession('delta-1');
+      s.chat = [
+        { id: 'c-1', role: 'user', text: 'First unchanged prompt about photonic crystals.', timestamp: '2026-12-20T12:01:00.000Z', seq: 1, status: 'complete' },
+        { id: 'c-2', role: 'assistant', text: 'Second message will be modified later.', timestamp: '2026-12-20T12:02:00.000Z', seq: 2, status: 'complete' },
+        { id: 'c-3', role: 'user', text: 'Third historical message preserved across bounded tail trims.', timestamp: '2026-12-20T12:03:00.000Z', seq: 3, status: 'complete' },
+      ];
+      s.board = [
+        { seq: 1, channel: 'main', author: 'coordinator', text: 'Board one unchanged', timestamp: '2026-12-20T12:01:00.000Z', mentions: [], channelMentions: [], isAll: false, isDone: false, isStall: false, isQuota: false, isFeedback: false, isDefaultFeedback: false, refs: [] },
+        { seq: 2, channel: 'main', author: 'scout-1', text: 'Board two old text', timestamp: '2026-12-20T12:02:00.000Z', mentions: [], channelMentions: [], isAll: false, isDone: false, isStall: false, isQuota: false, isFeedback: false, isDefaultFeedback: false, refs: [] },
+      ];
+      s.boardSeq = 2;
+      s.evidence = [
+        { id: 'ev-1', provider: 'openalex', query: 'q', url: 'https://example.org/1', title: 'Ev 1 Unchanged', rawSnippet: 'Keep me unchanged', extractedFacts: [], retrievedBy: 'scout', retrievedAt: '2026-12-20T12:01:00.000Z' },
+        { id: 'ev-2', provider: 'openalex', query: 'q', url: 'https://example.org/2', title: 'Ev 2 Historical', rawSnippet: 'Preserved ledger item', extractedFacts: [], retrievedBy: 'scout', retrievedAt: '2026-12-20T12:02:00.000Z' },
+      ];
+
+      saveCouncilSessionToDb(s);
+      const db = getChatsDb();
+      const getFtsRowId = (itemType: string, itemId: string): number | undefined => {
+        const row = db
+          .prepare('SELECT fts_rowid FROM chat_fts_map WHERE item_type = ? AND item_id = ?')
+          .get(itemType, itemId) as { fts_rowid?: number } | undefined;
+        return row?.fts_rowid;
+      };
+
+      const c1RowIdBefore = getFtsRowId('message', 'c-1');
+      const b1RowIdBefore = getFtsRowId('board', `${s.id}:board:1`);
+      const ev1RowIdBefore = getFtsRowId('ledger', `${s.id}:ev-1`);
+      assert.ok(c1RowIdBefore !== undefined);
+      assert.ok(b1RowIdBefore !== undefined);
+      assert.ok(ev1RowIdBefore !== undefined);
+
+      // Re-saving unchanged session must skip rewriting unchanged rows (FTS rowids stay identical).
+      saveCouncilSessionToDb(s);
+      assert.equal(getFtsRowId('message', 'c-1'), c1RowIdBefore);
+      assert.equal(getFtsRowId('board', `${s.id}:board:1`), b1RowIdBefore);
+      assert.equal(getFtsRowId('ledger', `${s.id}:ev-1`), ev1RowIdBefore);
+
+      // Mutate: modify c-2, omit c-3 from bounded in-memory chat, add c-4; modify board #2; omit ev-2, add ev-3.
+      s.chat = [
+        s.chat[0],
+        { ...s.chat[1], text: 'Second message MODIFIED with metamaterial optics.' },
+        { id: 'c-4', role: 'assistant', text: 'Fourth brand-new message on metasurfaces.', timestamp: '2026-12-20T12:04:00.000Z', seq: 4, status: 'complete' },
+      ];
+      s.board = [
+        s.board[0],
+        { ...s.board[1], text: 'Board two UPDATED plasmonics note' },
+      ];
+      s.evidence = [
+        s.evidence[0],
+        { id: 'ev-3', provider: 'openalex', query: 'q', url: 'https://example.org/3', title: 'Ev 3 Added', rawSnippet: 'Fresh dielectric resonator finding.', extractedFacts: ['Q > 1000'], retrievedBy: 'scout', retrievedAt: '2026-12-20T12:04:00.000Z' },
+      ];
+      s.updatedAt = '2026-12-20T12:05:00.000Z';
+      saveCouncilSessionToDb(s);
+
+      // Unchanged rows MUST keep exact same FTS rowids (never re-written!).
+      assert.equal(getFtsRowId('message', 'c-1'), c1RowIdBefore);
+      assert.equal(getFtsRowId('board', `${s.id}:board:1`), b1RowIdBefore);
+      assert.equal(getFtsRowId('ledger', `${s.id}:ev-1`), ev1RowIdBefore);
+
+      // Close & reopen DB to test full durability & non-destructive preservation from disk.
+      closeChatsDb();
+      const reloaded = loadCouncilSessionFromDb(s.id);
+      assert.ok(reloaded);
+      assert.deepEqual(reloaded.chat.map((m) => m.id), ['c-1', 'c-2', 'c-3', 'c-4']);
+      assert.equal(reloaded.chat[1].text, 'Second message MODIFIED with metamaterial optics.');
+      assert.equal(reloaded.board[1].text, 'Board two UPDATED plasmonics note');
+      assert.deepEqual(reloaded.evidence.map((e) => e.id), ['ev-1', 'ev-2', 'ev-3']);
+
+      // FTS reflects updates, additions, and preserved historical rows accurately.
+      assert.equal(searchChatFts({ councilId: s.id, query: 'metamaterial' }).length, 1);
+      assert.equal(searchChatFts({ councilId: s.id, query: 'metasurfaces' }).length, 1);
+      assert.equal(searchChatFts({ councilId: s.id, query: 'bounded tail trims' }).length, 1);
+      assert.equal(searchChatFts({ councilId: s.id, query: 'plasmonics', itemTypes: ['board'] }).length, 1);
+      assert.equal(searchChatFts({ councilId: s.id, query: 'Preserved ledger', itemTypes: ['ledger'] }).length, 1);
+      assert.equal(searchChatFts({ councilId: s.id, query: 'resonator', itemTypes: ['ledger'] }).length, 1);
+
+      // updateChatMessagePartialText dirties the cached fingerprint so subsequent saveCouncilSessionToDb writes the update.
+      assert.equal(
+        updateChatMessagePartialText({
+          councilId: s.id,
+          messageId: 'c-1',
+          partialText: 'Streaming partial draft',
+          status: 'streaming',
+        }),
+        true,
+      );
+      reloaded.chat[0] = { ...reloaded.chat[0], text: 'First message finalized to spintronics.', status: 'complete' };
+      saveCouncilSessionToDb(reloaded);
+      assert.equal(searchChatFts({ councilId: s.id, query: 'spintronics' }).length, 1);
+
+      // Cold-cache delta save (DB reopened without loadCouncilSessionFromDb) updates cleanly & preserves bounded tail.
+      closeChatsDb();
+      const boundedTail = reloaded.chat.slice(-2); // only c-3, c-4 in memory
+      boundedTail[1] = { ...boundedTail[1], text: 'Fourth message cold-updated to magnonics.' };
+      reloaded.chat = boundedTail;
+      saveCouncilSessionToDb(reloaded);
+      const reloaded2 = loadCouncilSessionFromDb(s.id);
+      assert.ok(reloaded2);
+      assert.deepEqual(reloaded2.chat.map((m) => m.id), ['c-1', 'c-2', 'c-3', 'c-4']);
+      assert.equal(searchChatFts({ councilId: s.id, query: 'magnonics' }).length, 1);
+      assert.equal(searchChatFts({ councilId: s.id, query: 'metasurfaces' }).length, 0);
+
+      // Branch switching via setActiveBranch invalidates cached fingerprints cleanly.
+      const br = createBranch({
+        councilId: s.id,
+        parentBranchId: 'main',
+        forkAfterSeq: 2,
+        label: 'Alt Branch',
+      });
+      setActiveBranch(s.id, br.branchId);
+      const brMsg = upsertChatMessage(
+        s.id,
+        { id: 'c-br-3', role: 'user', text: 'Branch-only polariton query.', timestamp: '2026-12-20T12:06:00.000Z', status: 'complete' },
+        { branchId: br.branchId, seq: 3 },
+      );
+      assert.equal(brMsg.branchId, br.branchId);
+      const brLoaded = loadCouncilSessionFromDb(s.id)!;
+      assert.equal(brLoaded.activeBranchId, br.branchId);
+      assert.deepEqual(brLoaded.chat.map((m) => m.id), ['c-1', 'c-2', 'c-br-3']);
+      setActiveBranch(s.id, 'main');
+      const mainLoaded = loadCouncilSessionFromDb(s.id)!;
+      assert.deepEqual(mainLoaded.chat.map((m) => m.id), ['c-1', 'c-2', 'c-3', 'c-4']);
+
+      // Explicit single-row DELETE triggers cleanly remove FTS + chat_fts_map entries.
+      const dbAfter = getChatsDb();
+      dbAfter.prepare('DELETE FROM chat_messages WHERE id = ?').run('c-br-3');
+      assert.equal(searchChatFts({ councilId: s.id, query: 'polariton' }).length, 0);
+      assert.equal(
+        dbAfter.prepare("SELECT 1 FROM chat_fts_map WHERE item_type = 'message' AND item_id = 'c-br-3'").get(),
+        undefined,
+      );
+
+      // Tail-cap board preservation: saving a <200 or 200-item bounded tail MUST NOT delete older SQLite history.
+      const sTail = makeBaseSession('delta-tail-cap');
+      saveCouncilSessionToDb(sTail);
+      for (let seq = 1; seq <= BOARD_SESSION_HYDRATION_TAIL_LIMIT + 30; seq += 1) {
+        upsertBoardMessage(sTail.id, {
+          seq,
+          channel: 'main',
+          author: 'scout-1',
+          text: `History entry #${seq}`,
+          timestamp: '2026-12-20T12:00:00.000Z',
+          mentions: [],
+          channelMentions: [],
+          isAll: false,
+          isDone: false,
+          isStall: false,
+          isQuota: false,
+          isFeedback: false,
+          isDefaultFeedback: false,
+          refs: [],
+        });
+      }
+      const hydratedTail = loadCouncilSessionFromDb(sTail.id)!;
+      assert.equal(hydratedTail.board.length, BOARD_SESSION_HYDRATION_TAIL_LIMIT);
+      // Even trimming in-memory board below 200 must preserve all older SQLite posts!
+      hydratedTail.board = hydratedTail.board.slice(-150);
+      const nextSeq = BOARD_SESSION_HYDRATION_TAIL_LIMIT + 31;
+      hydratedTail.board.push({
+        seq: nextSeq,
+        channel: 'main',
+        author: 'scout-1',
+        text: `History entry #${nextSeq}`,
+        timestamp: '2026-12-20T12:05:00.000Z',
+        mentions: [],
+        channelMentions: [],
+        isAll: false,
+        isDone: false,
+        isStall: false,
+        isQuota: false,
+        isFeedback: false,
+        isDefaultFeedback: false,
+        refs: [],
+      });
+      hydratedTail.boardSeq = nextSeq;
+      saveCouncilSessionToDb(hydratedTail);
+      assert.equal(getBoardMessagesPage(sTail.id, { limit: 300 }).totalCount, nextSeq);
     }),
   );
 });
