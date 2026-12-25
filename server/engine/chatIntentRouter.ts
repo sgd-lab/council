@@ -336,6 +336,28 @@ export function classifyChatIntent(params: ClassifyChatIntentParams): Classified
       };
     }
 
+    const explicitExternalRecheck =
+      /\b(?:recheck|re-check|reverify|re-verify|fact[\s-]?check|double[\s-]?check|cross[\s-]?check|new\s+sources?|fresh\s+sources?|primary\s+sources?)\b/i.test(
+        prompt,
+      );
+
+    if (
+      isPureVisualOrEditRequest(prompt) &&
+      !BY_THE_WAY_CONVERSATIONAL_RE.test(prompt) &&
+      (!targetedKind || (targetedKind === 'recheck_verify' && !explicitExternalRecheck))
+    ) {
+      return {
+        intent: 'report_edit',
+        confidence: 'high',
+        reason: `Surgical report update (${editSubKind ?? 'section_edit'}).`,
+        explicitOverride: false,
+        editSubKind: editSubKind ?? 'section_edit',
+        targetSectionHint,
+        requestedPinnedModel,
+        isMultiTopicPrompt,
+      };
+    }
+
     if (targetedKind) {
       return {
         intent: 'targeted_research_append',
@@ -348,19 +370,6 @@ export function classifyChatIntent(params: ClassifyChatIntentParams): Classified
         targetedKind,
         targetSectionHint,
         requestedSubAgentCount,
-        requestedPinnedModel,
-        isMultiTopicPrompt,
-      };
-    }
-
-    if (isPureVisualOrEditRequest(prompt) && !BY_THE_WAY_CONVERSATIONAL_RE.test(prompt)) {
-      return {
-        intent: 'report_edit',
-        confidence: 'high',
-        reason: `Surgical report update (${editSubKind ?? 'section_edit'}).`,
-        explicitOverride: false,
-        editSubKind: editSubKind ?? 'section_edit',
-        targetSectionHint,
         requestedPinnedModel,
         isMultiTopicPrompt,
       };

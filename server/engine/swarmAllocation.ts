@@ -190,7 +190,10 @@ function extractPreferredProviders(prompt: string): string[] {
   const lower = prompt.toLowerCase();
   const found: string[] = [];
   for (const provider of KNOWN_PROVIDERS) {
-    const pattern = new RegExp(`\\b${provider}\\b`, 'i');
+    const pattern =
+      provider === 'meta'
+        ? /(?<![a-z-])meta(?![a-z-])/i
+        : new RegExp(`\\b${provider}\\b`, 'i');
     if (pattern.test(lower)) {
       const normalized = provider === 'google' ? 'gemini' : provider === 'claude' ? 'anthropic' : provider;
       if (!found.includes(normalized)) {

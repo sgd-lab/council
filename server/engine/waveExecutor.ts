@@ -417,18 +417,20 @@ export async function executeBoundedWaves<TItem, TResult>(
               }
 
               if (params.onRetryWithFallback) {
-                const overrideModel = await params.onRetryWithFallback({
-                  item,
-                  id,
-                  attempt: attempts,
-                  failedModel,
-                  nextModel,
-                  error,
-                  isRateLimit: hitRateLimit,
-                });
-                if (typeof overrideModel === 'string' && overrideModel.trim().length > 0) {
-                  nextModel = overrideModel.trim();
-                }
+                try {
+                  const overrideModel = await params.onRetryWithFallback({
+                    item,
+                    id,
+                    attempt: attempts,
+                    failedModel,
+                    nextModel,
+                    error,
+                    isRateLimit: hitRateLimit,
+                  });
+                  if (typeof overrideModel === 'string' && overrideModel.trim().length > 0) {
+                    nextModel = overrideModel.trim();
+                  }
+                } catch {}
               }
 
               currentModel = nextModel;
