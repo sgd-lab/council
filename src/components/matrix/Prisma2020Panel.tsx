@@ -277,12 +277,14 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
 
   const handleSaveReason = useCallback(
     (evId: string, currentDecision: PrismaDecision) => {
+      const nextDecision: PrismaDecision =
+        currentDecision === 'unscreened' ? 'exclude' : currentDecision;
       onStageDecision({
         evidenceId: evId,
         stage: activeStage,
-        decision: currentDecision === 'unscreened' ? 'exclude' : currentDecision,
+        decision: nextDecision,
         exclusionReasonCode:
-          activeStage === 'full_text' && currentDecision === 'exclude' ? reasonCodeDraft : undefined,
+          activeStage === 'full_text' && nextDecision === 'exclude' ? reasonCodeDraft : undefined,
         reason: reasonDraft.trim(),
       });
       setEditingReasonId(null);

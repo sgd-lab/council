@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Loader2,
   Star,
@@ -77,10 +77,15 @@ export const RiskOfBiasPanel = memo(function RiskOfBiasPanel({
     };
   }, [councilId]);
 
+  const activeKeyRef = useRef(`${councilId}:${selectedTool}`);
+  activeKeyRef.current = `${councilId}:${selectedTool}`;
+
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setErrorMessage(null);
+    setEditingTarget(null);
+    setSavingKey(null);
     getRiskOfBiasAssessments(councilId, selectedTool)
       .then((res) => {
         if (cancelled) return;
@@ -126,6 +131,7 @@ export const RiskOfBiasPanel = memo(function RiskOfBiasPanel({
 
   const handleSaveDomain = useCallback(async () => {
     if (!editingTarget) return;
+    const targetKey = `${councilId}:${selectedTool}`;
     const key = `${editingTarget.evidenceId}:${editingTarget.domainId}`;
     setSavingKey(key);
     setErrorMessage(null);
@@ -148,6 +154,7 @@ export const RiskOfBiasPanel = memo(function RiskOfBiasPanel({
         tool: selectedTool,
         domains: nextDomains,
       });
+      if (activeKeyRef.current !== targetKey) return;
       setAssessments((prev) => {
         const idx = prev.findIndex((a) => a.evidenceId === res.assessment.evidenceId);
         if (idx === -1) return [...prev, res.assessment];
@@ -158,9 +165,13 @@ export const RiskOfBiasPanel = memo(function RiskOfBiasPanel({
       setSummary(res.summary);
       setEditingTarget(null);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to save Risk-of-Bias rating.');
+      if (activeKeyRef.current === targetKey) {
+        setErrorMessage(err instanceof Error ? err.message : 'Unable to save Risk-of-Bias rating.');
+      }
     } finally {
-      setSavingKey(null);
+      if (activeKeyRef.current === targetKey) {
+        setSavingKey(null);
+      }
     }
   }, [activeTemplate.starBased, assessmentMap, councilId, editingTarget, selectedTool]);
 
