@@ -100,7 +100,7 @@ export function TermDriftPopover({
         width,
         transform: flipAbove ? 'translateY(-100%)' : undefined,
       }}
-      className="z-50 popover-surface rounded-xl border border-hairline-strong p-3.5 space-y-3 text-xs text-ink"
+      className="z-[60] popover-surface rounded-xl border border-hairline-strong p-3.5 space-y-3 text-xs text-ink"
     >
       {/* Header */}
       <div className="flex items-start justify-between gap-2 pb-2 border-b border-hairline">

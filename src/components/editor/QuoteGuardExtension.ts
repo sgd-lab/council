@@ -540,6 +540,7 @@ function findTextRangeInBlocks(
   blocks: ReadonlyArray<IndexedTextblock>,
   needleRaw: string,
   preferBlockquote = false,
+  occupied?: ReadonlyArray<{ from: number; to: number }>,
 ): { from: number; to: number; outerFrom: number; outerTo: number } | null {
   const needle = normalizeNeedle(needleRaw);
   if (needle.length < 6) return null;
@@ -549,34 +550,42 @@ function findTextRangeInBlocks(
     : blocks;
 
   for (const block of orderedBlocks) {
-    const normIdx = block.normalizedText.indexOf(needle);
-    if (normIdx < 0) continue;
+    let searchFrom = 0;
+    while (searchFrom < block.normalizedText.length) {
+      const normIdx = block.normalizedText.indexOf(needle, searchFrom);
+      if (normIdx < 0) break;
+      searchFrom = normIdx + 1;
 
-    const normEndIdx = normIdx + needle.length - 1;
-    const origStart = block.normToOrigIdx[normIdx];
-    const origEnd = block.normToOrigIdx[normEndIdx];
-    if (origStart === undefined || origEnd === undefined) continue;
+      const normEndIdx = normIdx + needle.length - 1;
+      const origStart = block.normToOrigIdx[normIdx];
+      const origEnd = block.normToOrigIdx[normEndIdx];
+      if (origStart === undefined || origEnd === undefined) continue;
 
-    const startEntry = block.charMap[origStart];
-    const endEntry = block.charMap[origEnd];
-    if (!startEntry || !endEntry || startEntry.pmFrom >= endEntry.pmTo) continue;
+      const startEntry = block.charMap[origStart];
+      const endEntry = block.charMap[origEnd];
+      if (!startEntry || !endEntry || startEntry.pmFrom >= endEntry.pmTo) continue;
 
-    // Detect immediate surrounding straight/smart quotes for "Convert to Paraphrase"
-    let outerFrom = startEntry.pmFrom;
-    let outerTo = endEntry.pmTo;
-    const prevChar = origStart > 0 ? block.blockText[origStart - 1] : '';
-    const nextChar = origEnd + 1 < block.blockText.length ? block.blockText[origEnd + 1] : '';
-    if ((prevChar === '"' || prevChar === '“') && (nextChar === '"' || nextChar === '”')) {
-      outerFrom = block.charMap[origStart - 1]?.pmFrom ?? outerFrom;
-      outerTo = block.charMap[origEnd + 1]?.pmTo ?? outerTo;
+      if (occupied && occupied.some((r) => startEntry.pmFrom < r.to && endEntry.pmTo > r.from)) {
+        continue;
+      }
+
+      // Detect immediate surrounding straight/smart quotes for "Convert to Paraphrase"
+      let outerFrom = startEntry.pmFrom;
+      let outerTo = endEntry.pmTo;
+      const prevChar = origStart > 0 ? block.blockText[origStart - 1] : '';
+      const nextChar = origEnd + 1 < block.blockText.length ? block.blockText[origEnd + 1] : '';
+      if ((prevChar === '"' || prevChar === '“') && (nextChar === '"' || nextChar === '”')) {
+        outerFrom = block.charMap[origStart - 1]?.pmFrom ?? outerFrom;
+        outerTo = block.charMap[origEnd + 1]?.pmTo ?? outerTo;
+      }
+
+      return {
+        from: startEntry.pmFrom,
+        to: endEntry.pmTo,
+        outerFrom,
+        outerTo,
+      };
     }
-
-    return {
-      from: startEntry.pmFrom,
-      to: endEntry.pmTo,
-      outerFrom,
-      outerTo,
-    };
   }
 
   return null;
@@ -603,9 +612,11 @@ export function resolveAlteredQuoteRangesInDoc(
   if (hits.length === 0) return [];
   const blocks = indexDocTextblocks(doc);
   const resolved: ResolvedAlteredQuoteRange[] = [];
+  const occupied: Array<{ from: number; to: number }> = [];
   for (const hit of hits) {
-    const match = findTextRangeInBlocks(blocks, hit.draftQuote, hit.quoteKind === 'blockquote');
+    const match = findTextRangeInBlocks(blocks, hit.draftQuote, hit.quoteKind === 'blockquote', occupied);
     if (match) {
+      occupied.push({ from: match.from, to: match.to });
       resolved.push({ hit, ...match });
     }
   }
@@ -619,9 +630,11 @@ export function resolveBorrowedWordingRangesInDoc(
   if (hits.length === 0) return [];
   const blocks = indexDocTextblocks(doc);
   const resolved: ResolvedBorrowedRange[] = [];
+  const occupied: Array<{ from: number; to: number }> = [];
   for (const hit of hits) {
-    const match = findTextRangeInBlocks(blocks, hit.draftExcerpt, false);
+    const match = findTextRangeInBlocks(blocks, hit.draftExcerpt, false, occupied);
     if (match) {
+      occupied.push({ from: match.from, to: match.to });
       resolved.push({ hit, from: match.from, to: match.to });
     }
   }
@@ -639,10 +652,12 @@ function buildQuoteGuardDecorationSet(
 
   const blocks = indexDocTextblocks(doc);
   const decorations: Decoration[] = [];
+  const occupied: Array<{ from: number; to: number }> = [];
 
   for (const hit of alteredQuotes) {
-    const match = findTextRangeInBlocks(blocks, hit.draftQuote, hit.quoteKind === 'blockquote');
+    const match = findTextRangeInBlocks(blocks, hit.draftQuote, hit.quoteKind === 'blockquote', occupied);
     if (!match) continue;
+    occupied.push({ from: match.from, to: match.to });
     decorations.push(
       Decoration.inline(match.from, match.to, {
         class: 'council-quote-altered',
@@ -654,8 +669,9 @@ function buildQuoteGuardDecorationSet(
   }
 
   for (const hit of borrowedSpans) {
-    const match = findTextRangeInBlocks(blocks, hit.draftExcerpt, false);
+    const match = findTextRangeInBlocks(blocks, hit.draftExcerpt, false, occupied);
     if (!match) continue;
+    occupied.push({ from: match.from, to: match.to });
     decorations.push(
       Decoration.inline(match.from, match.to, {
         class: 'council-borrowed-wording',
