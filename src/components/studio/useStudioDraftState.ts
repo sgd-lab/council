@@ -155,6 +155,7 @@ export function useStudioDraftState({
       setBaseMarkdown(session.report.markdown);
       setSyncedRevision(session.report.revision);
       setAutosaveStatus(recovered.restored ? 'restored' : 'idle');
+      setSaving(false);
       setPendingChatPatch(null);
       setPendingRemoteUpdate(null);
       onResetSessionSelection();

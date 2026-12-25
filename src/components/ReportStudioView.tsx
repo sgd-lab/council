@@ -257,6 +257,7 @@ export const ReportStudioView = memo(function ReportStudioView({
     setNliAuditBusy(false);
     setShowHistoryDrawer(false);
     setShowCommentsDrawer(false);
+    setExportingFormat(null);
     setReadProgress(0);
     setActiveHeadingId(null);
   }, []);
@@ -540,23 +541,25 @@ export const ReportStudioView = memo(function ReportStudioView({
   const handleExportFormat = async (kind: ExportFormatKind, filename: string) => {
     setShowExportMenu(false);
     if (exportingFormat) return;
+    const targetSessionId = session.id;
     setExportingFormat(kind);
     try {
       await ensureSavedBeforeAction();
+      if (activeSessionIdRef.current !== targetSessionId) return;
       const baseUrl =
         kind === 'csv'
-          ? councilClient.getExportUrl(session.id, 'csv')
+          ? councilClient.getExportUrl(targetSessionId, 'csv')
           : kind === 'share-html'
-            ? councilClient.getShareHtmlUrl(session.id, cslStyle, {
+            ? councilClient.getShareHtmlUrl(targetSessionId, cslStyle, {
                 includeReferences: exportIncludeReferences,
                 includeComments: exportIncludeComments,
                 includeProvenance: true,
               })
             : kind === 'overleaf-zip'
-              ? councilClient.getOverleafZipUrl(session.id, cslStyle, exportIncludeReferences)
+              ? councilClient.getOverleafZipUrl(targetSessionId, cslStyle, exportIncludeReferences)
               : kind === 'project-bundle'
-                ? councilClient.getProjectBundleExportUrl(session.id)
-                : councilClient.getPublicationExportUrl(session.id, kind, cslStyle);
+                ? councilClient.getProjectBundleExportUrl(targetSessionId)
+                : councilClient.getPublicationExportUrl(targetSessionId, kind, cslStyle);
       const supportsRefToggle =
         kind === 'docx' ||
         kind === 'typst' ||
@@ -567,14 +570,20 @@ export const ReportStudioView = memo(function ReportStudioView({
         ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}includeReferences=${exportIncludeReferences ? 'true' : 'false'}`
         : baseUrl;
       const result = await triggerDownloadUrl(url, filename);
-      showToast(`Downloaded ${result.filename}`, 2600);
+      if (activeSessionIdRef.current === targetSessionId) {
+        showToast(`Downloaded ${result.filename}`, 2600);
+      }
     } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : `Unable to export ${filename}.`,
-        4500,
-      );
+      if (activeSessionIdRef.current === targetSessionId) {
+        showToast(
+          err instanceof Error ? err.message : `Unable to export ${filename}.`,
+          4500,
+        );
+      }
     } finally {
-      setExportingFormat(null);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setExportingFormat(null);
+      }
     }
   };
 
