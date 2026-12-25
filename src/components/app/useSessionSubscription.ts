@@ -4,6 +4,7 @@ import { councilClient, type CouncilUsage } from '../../council/client';
 import type { StreamHealthInfo } from '../../council/longChatTypes';
 import {
   applyChatTokenDelta,
+  applyChatTokenDeltaBatch,
   applySessionDelta,
   type ChatTokenDeltaPacket,
   type SessionDeltaPacket,
@@ -36,6 +37,34 @@ export interface StreamReductionResult {
 
 const DEGRADED_FAILURE_THRESHOLD = 2;
 const RESYNC_DEBOUNCE_MS = 250;
+const INITIAL_SSE_FALLBACK_MS = 4_000;
+export const TOKEN_RENDER_COALESCE_MS = 33;
+
+/**
+ * Returns whether `es.onopen` after a reconnect must fall back to a full REST
+ * `GET /api/councils/:id` resync. When the client already holds a session and
+ * cursor (`lastSeq`), EventSource sends `Last-Event-ID` automatically and the
+ * server replays missed deltas (or emits a fresh `session_snapshot` on eviction),
+ * so an unconditional REST fetch would cause a redundant full-session storm.
+ */
+export function shouldResyncOnSseOpen(
+  state: SessionStreamState,
+  wasReconnecting: boolean,
+): boolean {
+  if (!wasReconnecting) return false;
+  return state.session === null || state.lastSeq === null;
+}
+
+/**
+ * Builds the SSE stream URL, passing `lastEventId` when the client already has
+ * an authoritative cursor for the target council so reconnects/re-mounts replay
+ * compact deltas instead of re-shipping a full snapshot.
+ */
+export function buildStreamUrl(councilId: string, lastSeq?: number | null): string {
+  const base = `/api/councils/${encodeURIComponent(councilId)}/stream`;
+  const normalized = normalizeSeq(lastSeq);
+  return normalized !== null ? `${base}?lastEventId=${normalized}` : base;
+}
 
 export function resolveInitialActiveId(routeCouncilId: string | null | undefined): string {
   const trimmed = typeof routeCouncilId === 'string' ? routeCouncilId.trim() : '';
@@ -212,6 +241,47 @@ export function applyTokenDeltaPacket(
       nextState: state,
       needsResync: true,
       error: err instanceof Error ? err.message : 'Failed to apply chat token delta.',
+    };
+  }
+}
+
+export function applyTokenDeltaBatch(
+  state: SessionStreamState,
+  packets: readonly ChatTokenDeltaPacket[],
+): StreamReductionResult {
+  if (packets.length === 0) {
+    return { nextState: state, needsResync: false };
+  }
+  if (packets.length === 1) {
+    return applyTokenDeltaPacket(state, packets[0]);
+  }
+  if (!state.session) {
+    return { nextState: state, needsResync: true };
+  }
+  try {
+    const result = applyChatTokenDeltaBatch(state.session, packets);
+    if (result.needsResync) {
+      return { nextState: state, needsResync: true };
+    }
+    let nextSeq = state.lastSeq;
+    for (const packet of packets) {
+      const pktSeq = normalizeSeq(packet.seq);
+      if (pktSeq !== null) {
+        nextSeq = nextSeq !== null ? Math.max(nextSeq, pktSeq) : pktSeq;
+      }
+    }
+    return {
+      nextState: {
+        session: result.applied ? result.session : state.session,
+        lastSeq: nextSeq,
+      },
+      needsResync: false,
+    };
+  } catch (err) {
+    return {
+      nextState: state,
+      needsResync: true,
+      error: err instanceof Error ? err.message : 'Failed to apply chat token delta batch.',
     };
   }
 }
@@ -428,8 +498,76 @@ export function useSessionSubscription({
     }
     let resyncInFlight = false;
     let resyncTimer: number | null = null;
+    let initialFallbackTimer: number | null = null;
+    let tokenFlushRafId: number | null = null;
+    let tokenFlushTimerId: number | null = null;
+    const pendingTokenPackets: ChatTokenDeltaPacket[] = [];
     let consecutiveFailures = 0;
     let wasReconnecting = false;
+    let syncedInitialMeta = false;
+    let usageRequested = false;
+
+    const clearInitialFallbackTimer = () => {
+      if (initialFallbackTimer !== null) {
+        window.clearTimeout(initialFallbackTimer);
+        initialFallbackTimer = null;
+      }
+    };
+
+    const clearTokenFlushSchedule = () => {
+      if (tokenFlushRafId !== null && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(tokenFlushRafId);
+        tokenFlushRafId = null;
+      }
+      if (tokenFlushTimerId !== null) {
+        window.clearTimeout(tokenFlushTimerId);
+        tokenFlushTimerId = null;
+      }
+    };
+
+    const syncInitialSessionMeta = (data: CouncilSession) => {
+      clearInitialFallbackTimer();
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.kind === 'session' && t.councilId === data.id && t.title !== data.title
+            ? { ...t, title: data.title }
+            : t,
+        ),
+      );
+      setLoadError(null);
+      if (!syncedInitialMeta) {
+        syncedInitialMeta = true;
+        setSessionUsage(data.usageSummary ?? null);
+        setSelectedModel(data.defaultModel || 'gemini-4-hydrogen');
+        setSelectedThinking(data.defaultThinkingLevel || 'AUTO');
+        setSelectedProvider(data.providerPolicy?.mode ?? 'auto');
+        if (data.researchMode) {
+          setSelectedResearchMode(data.researchMode);
+        }
+      }
+      // Only fetch /usage over REST when the snapshot does not already embed usageSummary
+      if (!usageRequested && !data.usageSummary) {
+        usageRequested = true;
+        const usageFetchStartSeq = streamStateRef.current.lastSeq;
+        councilClient
+          .getUsage(trimmedId)
+          .then((u) => {
+            if (cancelled || activeCouncilIdRef.current !== trimmedId) return;
+            const currentSeq = streamStateRef.current.lastSeq;
+            const sseAdvancedPastFetch =
+              usageFetchStartSeq !== null && currentSeq !== null && currentSeq > usageFetchStartSeq;
+            if (sseAdvancedPastFetch && streamStateRef.current.session?.usageSummary) {
+              return;
+            }
+            setSessionUsage(u);
+          })
+          .catch((err) => {
+            if (!cancelled && activeCouncilIdRef.current === trimmedId) {
+              console.warn(`[Council Usage:${trimmedId}] Failed to fetch usage:`, err);
+            }
+          });
+      }
+    };
 
     const recordStreamHealthy = (seq: number | null) => {
       if (cancelled) return;
@@ -476,12 +614,16 @@ export function useSessionSubscription({
           if (!result.ignoredStale && result.nextState.session) {
             streamStateRef.current = result.nextState;
             commitSession(result.nextState.session, result.nextState.lastSeq);
+            syncInitialSessionMeta(result.nextState.session);
           }
           recordStreamHealthy(result.nextState.lastSeq);
           setLoadError(null);
         })
         .catch((err) => {
           const msg = err instanceof Error ? err.message : 'Unable to resync session from server.';
+          if (!streamStateRef.current.session) {
+            setLoadError(msg);
+          }
           recordStreamFailure(`Resync failed: ${msg}`, false);
         })
         .finally(() => {
@@ -497,78 +639,89 @@ export function useSessionSubscription({
       }, RESYNC_DEBOUNCE_MS);
     };
 
+    const flushPendingTokenDeltas = () => {
+      clearTokenFlushSchedule();
+      if (pendingTokenPackets.length === 0) return;
+      const batch = pendingTokenPackets.splice(0, pendingTokenPackets.length);
+      if (cancelled || activeCouncilIdRef.current !== trimmedId) return;
+      const result = applyTokenDeltaBatch(streamStateRef.current, batch);
+      if (result.needsResync) {
+        if (result.error) {
+          recordStreamFailure(`Token delta error: ${result.error}`, true);
+        } else {
+          scheduleResync();
+        }
+        return;
+      }
+      const sessionChanged =
+        result.nextState.session !== null &&
+        result.nextState.session !== streamStateRef.current.session;
+      const seqChanged = result.nextState.lastSeq !== streamStateRef.current.lastSeq;
+      if (sessionChanged || seqChanged) {
+        streamStateRef.current = result.nextState;
+        if (sessionChanged && result.nextState.session) {
+          setSession(result.nextState.session);
+        }
+        setStreamHealth((prev) => ({
+          ...prev,
+          status: 'connected',
+          lastSeq: result.nextState.lastSeq ?? prev.lastSeq,
+          lastEventAt: new Date().toISOString(),
+          consecutiveFailures: 0,
+          lastError: null,
+        }));
+      }
+    };
+
+    const scheduleTokenDeltaFlush = () => {
+      if (tokenFlushRafId !== null || tokenFlushTimerId !== null) return;
+      const canUseRaf =
+        typeof window !== 'undefined' &&
+        typeof window.requestAnimationFrame === 'function' &&
+        (typeof document === 'undefined' || document.visibilityState !== 'hidden');
+      if (canUseRaf) {
+        tokenFlushRafId = window.requestAnimationFrame(() => {
+          tokenFlushRafId = null;
+          flushPendingTokenDeltas();
+        });
+      }
+      // Guarantee bounded ~33ms flush even if RAF is throttled in a background tab
+      tokenFlushTimerId = window.setTimeout(() => {
+        tokenFlushTimerId = null;
+        flushPendingTokenDeltas();
+      }, TOKEN_RENDER_COALESCE_MS);
+    };
+
     resyncTriggerRef.current = resyncFromServer;
 
-    // Initial session fetch guarded by activeCouncilIdRef + seq (C-26)
-    councilClient
-      .getCouncil(trimmedId)
-      .then((data) => {
-        if (cancelled || activeCouncilIdRef.current !== trimmedId) return;
-        const restSeq = normalizeSeq(data.streamSeq);
-        const currentSeq = streamStateRef.current.lastSeq;
-        const isRestFresh =
-          currentSeq === null || (restSeq !== null && restSeq >= currentSeq);
-
-        if (isRestFresh) {
-          const res = reconcileServerSession(streamStateRef.current, data, restSeq);
-          if (!res.ignoredStale && res.nextState.session) {
-            streamStateRef.current = res.nextState;
-            commitSession(res.nextState.session, res.nextState.lastSeq);
-          }
-          setSessionUsage(data.usageSummary ?? null);
-          setSelectedModel(data.defaultModel || 'gemini-4-hydrogen');
-          setSelectedThinking(data.defaultThinkingLevel || 'AUTO');
-          setSelectedProvider(data.providerPolicy?.mode ?? 'auto');
-          if (data.researchMode) {
-            setSelectedResearchMode(data.researchMode);
-          }
-        }
-        setTabs((prev) =>
-          prev.map((t) =>
-            t.kind === 'session' && t.councilId === data.id && t.title !== data.title
-              ? { ...t, title: data.title }
-              : t,
-          ),
-        );
-        setLoadError(null);
-      })
-      .catch((err) => {
-        if (!cancelled && activeCouncilIdRef.current === trimmedId) {
-          setLoadError(err instanceof Error ? err.message : 'Unable to load workspace.');
-        }
-      });
-
-    // Guard getUsage() against stale overwrite when SSE already pushed newer usage (C-26)
-    const usageFetchStartSeq = streamStateRef.current.lastSeq;
-    councilClient
-      .getUsage(trimmedId)
-      .then((u) => {
-        if (cancelled || activeCouncilIdRef.current !== trimmedId) return;
-        const currentSeq = streamStateRef.current.lastSeq;
-        const sseAdvancedPastFetch =
-          usageFetchStartSeq !== null && currentSeq !== null && currentSeq > usageFetchStartSeq;
-        if (sseAdvancedPastFetch && streamStateRef.current.session?.usageSummary) {
-          return;
-        }
-        setSessionUsage(u);
-      })
-      .catch((err) => {
-        if (!cancelled && activeCouncilIdRef.current === trimmedId) {
-          console.warn(`[Council Usage:${trimmedId}] Failed to fetch usage:`, err);
-        }
-      });
-
-    const streamUrl = `/api/councils/${encodeURIComponent(trimmedId)}/stream`;
+    // Open SSE directly without a duplicate parallel GET /api/councils/:id.
+    // If we already have a cached session + cursor for this council, pass lastEventId
+    // so the server replays only compact deltas instead of re-shipping a full snapshot.
+    const existingCursor =
+      streamStateRef.current.session?.id === trimmedId ? streamStateRef.current.lastSeq : null;
+    const streamUrl = buildStreamUrl(trimmedId, existingCursor);
     const es = new EventSource(streamUrl);
+
+    // Fallback to REST only if SSE fails to deliver initial state within INITIAL_SSE_FALLBACK_MS
+    if (!streamStateRef.current.session) {
+      initialFallbackTimer = window.setTimeout(() => {
+        initialFallbackTimer = null;
+        if (!cancelled && !streamStateRef.current.session) {
+          resyncFromServer();
+        }
+      }, INITIAL_SSE_FALLBACK_MS);
+    }
 
     const handleSnapshot = (evt: Event) => {
       if (cancelled || activeCouncilIdRef.current !== trimmedId) return;
+      flushPendingTokenDeltas();
       try {
         const packet = JSON.parse((evt as MessageEvent).data) as SessionSnapshotPacket;
         const result = applySnapshotPacket(packet, streamStateRef.current);
         if (!result.ignoredStale && result.nextState.session) {
           streamStateRef.current = result.nextState;
           commitSession(result.nextState.session, result.nextState.lastSeq);
+          syncInitialSessionMeta(result.nextState.session);
         }
         recordStreamHealthy(result.nextState.lastSeq);
       } catch (err) {
@@ -581,6 +734,8 @@ export function useSessionSubscription({
 
     const handleDelta = (evt: Event) => {
       if (cancelled || activeCouncilIdRef.current !== trimmedId) return;
+      // Flush buffered token deltas synchronously before applying state delta so prevSeq stays contiguous
+      flushPendingTokenDeltas();
       try {
         const packet = JSON.parse((evt as MessageEvent).data) as SessionDeltaPacket;
         const result = applyDeltaPacket(streamStateRef.current, packet);
@@ -595,6 +750,9 @@ export function useSessionSubscription({
         if (!result.ignoredStale && result.nextState.session) {
           streamStateRef.current = result.nextState;
           commitSession(result.nextState.session, result.nextState.lastSeq);
+          if (!syncedInitialMeta) {
+            syncInitialSessionMeta(result.nextState.session);
+          }
         }
         recordStreamHealthy(result.nextState.lastSeq);
       } catch (err) {
@@ -609,27 +767,8 @@ export function useSessionSubscription({
       if (cancelled || activeCouncilIdRef.current !== trimmedId) return;
       try {
         const packet = JSON.parse((evt as MessageEvent).data) as ChatTokenDeltaPacket;
-        const result = applyTokenDeltaPacket(streamStateRef.current, packet);
-        if (result.needsResync) {
-          if (result.error) {
-            recordStreamFailure(`Token delta error: ${result.error}`, true);
-          } else {
-            scheduleResync();
-          }
-          return;
-        }
-        if (result.nextState.session && result.nextState.session !== streamStateRef.current.session) {
-          streamStateRef.current = result.nextState;
-          setSession(result.nextState.session);
-          setStreamHealth((prev) => ({
-            ...prev,
-            status: 'connected',
-            lastSeq: result.nextState.lastSeq ?? prev.lastSeq,
-            lastEventAt: new Date().toISOString(),
-            consecutiveFailures: 0,
-            lastError: null,
-          }));
-        }
+        pendingTokenPackets.push(packet);
+        scheduleTokenDeltaFlush();
       } catch (err) {
         recordStreamFailure(
           `Corrupt chat_token_delta frame: ${err instanceof Error ? err.message : 'parse error'}`,
@@ -640,12 +779,14 @@ export function useSessionSubscription({
 
     const handleLegacyState = (evt: Event) => {
       if (cancelled || activeCouncilIdRef.current !== trimmedId) return;
+      flushPendingTokenDeltas();
       try {
         const parsed = JSON.parse((evt as MessageEvent).data) as CouncilSession;
         const result = reconcileServerSession(streamStateRef.current, parsed, parsed.streamSeq);
         if (!result.ignoredStale && result.nextState.session) {
           streamStateRef.current = result.nextState;
           commitSession(result.nextState.session, result.nextState.lastSeq);
+          syncInitialSessionMeta(result.nextState.session);
         }
         recordStreamHealthy(result.nextState.lastSeq);
       } catch (err) {
@@ -658,22 +799,28 @@ export function useSessionSubscription({
 
     es.onopen = () => {
       if (cancelled || activeCouncilIdRef.current !== trimmedId) return;
-      const shouldCatchUp = wasReconnecting;
+      const shouldCatchUp = shouldResyncOnSseOpen(streamStateRef.current, wasReconnecting);
+      wasReconnecting = false;
+      consecutiveFailures = 0;
       setSseStatus('connected');
       setStreamHealth((prev) => ({
         ...prev,
         status: 'connected',
+        consecutiveFailures: 0,
+        lastError: null,
         lastEventAt: new Date().toISOString(),
       }));
-      // C-32: always resync missed state after a reconnect
+      // Skip redundant full REST resync when SSE reconnects with a valid cursor:
+      // EventSource sends Last-Event-ID and server replays missed deltas / snapshot cleanly.
       if (shouldCatchUp) {
-        wasReconnecting = false;
         resyncFromServer();
       }
     };
 
     es.onerror = () => {
-      recordStreamFailure('Live SSE connection interrupted', false);
+      flushPendingTokenDeltas();
+      const missingInitial = !streamStateRef.current.session;
+      recordStreamFailure('Live SSE connection interrupted', missingInitial);
     };
 
     es.addEventListener('session_snapshot', handleSnapshot);
@@ -684,6 +831,9 @@ export function useSessionSubscription({
     return () => {
       cancelled = true;
       resyncTriggerRef.current = null;
+      clearInitialFallbackTimer();
+      clearTokenFlushSchedule();
+      pendingTokenPackets.length = 0;
       if (resyncTimer !== null) {
         window.clearTimeout(resyncTimer);
         resyncTimer = null;

@@ -3,11 +3,17 @@ import assert from 'node:assert/strict';
 import type { CouncilSession, EvidenceRecord } from './types';
 import {
   applyChatTokenDelta,
+  applyChatTokenDeltaBatch,
   applyDeltaOp,
   applySessionDelta,
   computeSessionDelta,
   DeltaApplyError,
 } from './sseDelta';
+import {
+  applyTokenDeltaBatch,
+  buildStreamUrl,
+  shouldResyncOnSseOpen,
+} from '../components/app/useSessionSubscription';
 
 function makeLargeSession(evidenceCount = 120, manuscriptChars = 60_000): CouncilSession {
   const evidence: EvidenceRecord[] = [];
@@ -434,4 +440,59 @@ test('applyChatTokenDelta patches partialText shallowly without cloning session 
     seq: 13,
   });
   assert.equal(missing.needsResync, true);
+});
+
+test('applyChatTokenDeltaBatch coalesces multiple token frames in one shallow clone and preserves gap detection', () => {
+  const base = makeLargeSession(4, 500);
+  base.chat.push({
+    id: 'msg-batch-1',
+    role: 'assistant',
+    text: '',
+    partialText: '',
+    status: 'streaming',
+    timestamp: '2026-12-25T00:00:00.000Z',
+  });
+
+  const batchRes = applyChatTokenDeltaBatch(base, [
+    { kind: 'chat_token_delta', councilId: base.id, messageId: 'msg-batch-1', runId: 'run-b', offset: 0, delta: 'Alpha ', seq: 20 },
+    { kind: 'chat_token_delta', councilId: base.id, messageId: 'msg-batch-1', runId: 'run-b', offset: 6, delta: 'Beta ', seq: 21 },
+    { kind: 'chat_token_delta', councilId: base.id, messageId: 'msg-batch-1', runId: 'run-b', offset: 6, delta: 'Beta ', seq: 21 }, // duplicate ignored
+    { kind: 'chat_token_delta', councilId: base.id, messageId: 'msg-batch-1', runId: 'run-b', offset: 11, delta: 'Gamma', seq: 22 },
+  ]);
+  assert.equal(batchRes.applied, true);
+  assert.equal(batchRes.needsResync, false);
+  assert.equal(batchRes.session.evidence, base.evidence);
+  assert.equal(batchRes.session.report, base.report);
+  assert.equal(batchRes.session.chat[1].partialText, 'Alpha Beta Gamma');
+
+  // State-level batch reducer advances lastSeq monotonically
+  const reduced = applyTokenDeltaBatch({ session: base, lastSeq: 19 }, [
+    { kind: 'chat_token_delta', councilId: base.id, messageId: 'msg-batch-1', runId: 'run-b', offset: 0, delta: 'One ', seq: 20 },
+    { kind: 'chat_token_delta', councilId: base.id, messageId: 'msg-batch-1', runId: 'run-b', offset: 4, delta: 'Two', seq: 21 },
+  ]);
+  assert.equal(reduced.needsResync, false);
+  assert.equal(reduced.nextState.lastSeq, 21);
+  assert.equal(reduced.nextState.session?.chat[1].partialText, 'One Two');
+
+  // Gap inside batch flags needsResync
+  const gapped = applyChatTokenDeltaBatch(batchRes.session, [
+    { kind: 'chat_token_delta', councilId: base.id, messageId: 'msg-batch-1', runId: 'run-b', offset: 99, delta: 'jump', seq: 25 },
+  ]);
+  assert.equal(gapped.needsResync, true);
+});
+
+test('reconnect helpers skip redundant REST resync when cursor exists and pass lastEventId in stream URL', () => {
+  const sess = makeLargeSession(2, 200);
+  // Clean reconnect with existing session & cursor -> rely on Last-Event-ID replay, do NOT trigger REST resync storm
+  assert.equal(shouldResyncOnSseOpen({ session: sess, lastSeq: 42 }, true), false);
+  // Initial open (not reconnecting) -> do NOT trigger REST resync
+  assert.equal(shouldResyncOnSseOpen({ session: null, lastSeq: null }, false), false);
+  // Reconnect with missing session or missing cursor -> MUST fall back to REST resync
+  assert.equal(shouldResyncOnSseOpen({ session: null, lastSeq: null }, true), true);
+  assert.equal(shouldResyncOnSseOpen({ session: sess, lastSeq: null }, true), true);
+
+  assert.equal(buildStreamUrl('c-1', null), '/api/councils/c-1/stream');
+  assert.equal(buildStreamUrl('c-1', undefined), '/api/councils/c-1/stream');
+  assert.equal(buildStreamUrl('c-1', 0), '/api/councils/c-1/stream?lastEventId=0');
+  assert.equal(buildStreamUrl('c-1', 128), '/api/councils/c-1/stream?lastEventId=128');
 });

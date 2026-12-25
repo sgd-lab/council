@@ -195,6 +195,22 @@ function diffArrays(prev: unknown[], next: unknown[]): DeltaOp | null {
   if (prev.length === 0 && next.length === 0) return null;
   if (prev.length === 0) return { k: 'r', v: next };
 
+  // Fast-path structurally shared prefix: avoids detectKeyField Set/Map allocations
+  // when unchanged leading elements keep identical object references.
+  if (next.length >= prev.length) {
+    let refPrefixIdentical = true;
+    for (let i = 0; i < prev.length; i++) {
+      if (!Object.is(prev[i], next[i])) {
+        refPrefixIdentical = false;
+        break;
+      }
+    }
+    if (refPrefixIdentical) {
+      if (next.length === prev.length) return null;
+      return { k: 'aa', i: next.slice(prev.length) };
+    }
+  }
+
   const keyField = detectKeyField(prev, next);
   if (keyField) {
     return diffKeyedArrays(prev, next, keyField);
@@ -551,6 +567,108 @@ export function applyChatTokenDelta(
     runId: packet.runId || target.runId,
     updatedAt: new Date().toISOString(),
   };
+
+  return {
+    session: {
+      ...prev,
+      chat: nextChat,
+    },
+    applied: true,
+    needsResync: false,
+  };
+}
+
+/**
+ * Applies a batch of `chat_token_delta` packets in a single shallow session clone,
+ * avoiding per-token React state churn while preserving exact gap/duplicate semantics.
+ */
+export function applyChatTokenDeltaBatch(
+  prev: CouncilSession,
+  packets: readonly ChatTokenDeltaPacket[],
+): TokenDeltaApplyResult {
+  if (packets.length === 0) {
+    return { session: prev, applied: false, needsResync: false };
+  }
+  if (packets.length === 1) {
+    return applyChatTokenDelta(prev, packets[0]);
+  }
+
+  let nextChat: CouncilSession['chat'] | null = null;
+  const indexById = new Map<string, number>();
+  let appliedAny = false;
+  const nowIso = new Date().toISOString();
+
+  for (const packet of packets) {
+    if (
+      !packet ||
+      packet.kind !== 'chat_token_delta' ||
+      typeof packet.messageId !== 'string' ||
+      typeof packet.delta !== 'string' ||
+      !Number.isInteger(packet.offset) ||
+      packet.offset < 0
+    ) {
+      throw new DeltaApplyError('chat_token_delta', 'malformed chat_token_delta packet');
+    }
+
+    const chatRef = nextChat ?? prev.chat;
+    let idx = indexById.get(packet.messageId);
+    if (idx === undefined) {
+      idx = chatRef.findIndex((m) => m.id === packet.messageId);
+      if (idx < 0) {
+        return {
+          session: nextChat ? { ...prev, chat: nextChat } : prev,
+          applied: appliedAny,
+          needsResync: true,
+        };
+      }
+      indexById.set(packet.messageId, idx);
+    }
+
+    const target = chatRef[idx];
+    const existing = target.partialText ?? '';
+    if (
+      packet.offset + packet.delta.length <= existing.length &&
+      existing.slice(packet.offset, packet.offset + packet.delta.length) === packet.delta
+    ) {
+      continue;
+    }
+    if (packet.offset > existing.length) {
+      return {
+        session: nextChat ? { ...prev, chat: nextChat } : prev,
+        applied: appliedAny,
+        needsResync: true,
+      };
+    }
+
+    const nextPartial =
+      packet.offset === existing.length
+        ? `${existing}${packet.delta}`
+        : `${existing.slice(0, packet.offset)}${packet.delta}`;
+
+    const nextStatus =
+      target.status === 'complete' ||
+      target.status === 'stopped' ||
+      target.status === 'error' ||
+      target.status === 'aborted'
+        ? target.status
+        : 'streaming';
+
+    if (!nextChat) {
+      nextChat = prev.chat.slice();
+    }
+    nextChat[idx] = {
+      ...target,
+      partialText: nextPartial,
+      status: nextStatus,
+      runId: packet.runId || target.runId,
+      updatedAt: nowIso,
+    };
+    appliedAny = true;
+  }
+
+  if (!appliedAny || !nextChat) {
+    return { session: prev, applied: false, needsResync: false };
+  }
 
   return {
     session: {
