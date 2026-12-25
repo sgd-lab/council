@@ -264,6 +264,12 @@ export async function runSynthesisStage(
   }
 
   const maxSynthesisSources = researchMode === 'deep' ? 40 : 28;
+  if (session.blockTier4Sources) {
+    try {
+      const preFiltered = filterEvidenceByEpistemicPolicy(session.evidence, true);
+      session.evidence = preFiltered.all;
+    } catch {}
+  }
   const activeEvidence = session.evidence.filter((e) => !e.isRetracted);
   const vaultEvidence = activeEvidence.filter((e) => e.provider === 'vault_rag');
   const academicEvidence = activeEvidence
