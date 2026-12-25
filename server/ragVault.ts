@@ -1297,7 +1297,16 @@ export function getVaultDocumentDetail(councilId: string, docId: string): VaultD
 
 export async function deleteVaultDocument(councilId: string, docId: string): Promise<boolean> {
   migrateLegacyCouncilVaultIfNeeded(councilId);
-  return unlinkOrDeleteCouncilDocument(councilId, docId);
+  const removed = unlinkOrDeleteCouncilDocument(councilId, docId);
+  if (removed && !getLibraryDocumentDetail(docId)) {
+    try {
+      const { removeLibraryDocumentShingles } = await import('./engine/quoteGuardIndex.js');
+      removeLibraryDocumentShingles(docId);
+    } catch {
+      // Non-fatal: shingle index cleanup must not block document deletion
+    }
+  }
+  return removed;
 }
 
 export async function ingestUploadedDocument(
