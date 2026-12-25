@@ -309,16 +309,8 @@ export function reindexLibraryShingles(options: {
 
     // Fast skip without loading chunks if not forcing and doc already has meta
     if (!options.force && existing) {
-      const detail = getLibraryDocumentDetail(docId);
-      if (!detail) continue;
-      const res = indexLibraryDocumentShingles(docId, detail, { force: false });
-      totalShingles += res.shingleCount;
-      totalRawBytes += res.rawTextBytes;
-      if (res.indexed) {
-        indexedDocs += 1;
-      } else {
-        skippedDocs += 1;
-      }
+      totalShingles += existing.shingleCount;
+      skippedDocs += 1;
       continue;
     }
 
@@ -633,16 +625,21 @@ function expandBorrowedSpansInChunk(
       }
     }
 
-    // Also measure longest strictly contiguous exact token run
+    // Also measure longest strictly contiguous exact token run (indel-tolerant DP)
     let longestRun = 0;
-    let curRun = 0;
-    const spanLen = Math.min(dRight - dLeft + 1, sRight - sLeft + 1);
-    for (let k = 0; k < spanLen; k += 1) {
-      if (draftTokens[dLeft + k].token === srcTokens[sLeft + k].token) {
-        curRun += 1;
-        if (curRun > longestRun) longestRun = curRun;
-      } else {
-        curRun = 0;
+    const dLen = dRight - dLeft + 1;
+    const sLen = sRight - sLeft + 1;
+    const prevDp = new Uint16Array(sLen + 1);
+    for (let i = 0; i < dLen; i += 1) {
+      const dTok = draftTokens[dLeft + i].token;
+      for (let j = sLen - 1; j >= 0; j -= 1) {
+        if (dTok === srcTokens[sLeft + j].token) {
+          const val = prevDp[j] + 1;
+          prevDp[j + 1] = val;
+          if (val > longestRun) longestRun = val;
+        } else {
+          prevDp[j + 1] = 0;
+        }
       }
     }
 
@@ -942,8 +939,8 @@ export function checkDraftAgainstLibrary(
     const allProseHashes = computeKgramHashes(proseTokens, SHINGLE_K);
     const draftFpToOffsets = new Map<number, number[]>();
 
-    // Use all 5-grams when draft <= 5,000 words (fast, < 15ms); stride-2 above 5,000 words (still hits every 7+ word run!)
-    const queryStride = proseTokens.length > 5_000 ? 2 : 1;
+    // Always query every 5-gram (stride-1) to preserve the winnowing guarantee against winnowed source fingerprints
+    const queryStride = 1;
     for (let i = 0; i < allProseHashes.length; i += queryStride) {
       const fp = allProseHashes[i];
       let list = draftFpToOffsets.get(fp);
