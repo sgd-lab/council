@@ -1,4 +1,4 @@
-import { useMemo, type RefObject } from 'react';
+import { memo, useMemo, type RefObject } from 'react';
 import { AnimatePresence } from 'motion/react';
 import { ListTree } from 'lucide-react';
 import type {
@@ -85,7 +85,7 @@ interface StudioDocumentHostProps {
   onNavigateClaim?: (direction: 'prev' | 'next') => void;
 }
 
-export function StudioDocumentHost({
+export const StudioDocumentHost = memo(function StudioDocumentHost({
   session,
   cslStyle,
   draftMarkdown,
@@ -312,4 +312,4 @@ export function StudioDocumentHost({
       </article>
     </div>
   );
-}
+});

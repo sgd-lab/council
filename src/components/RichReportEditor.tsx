@@ -368,6 +368,8 @@ export const RichReportEditor = memo(function RichReportEditor({
   const lastEmittedMarkdownRef = useRef<string>(markdown);
   const baselineSerializedRef = useRef<string | null>(null);
   const lastSyncKeyRef = useRef<string>(`${sessionId}:${revision}`);
+  const pendingEmitTimerRef = useRef<number | null>(null);
+  const pendingEditorRef = useRef<Editor | null>(null);
   const onChangeRef = useRef(onChangeMarkdown);
   const onSaveRef = useRef(onSaveShortcut);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -389,6 +391,30 @@ export const RichReportEditor = memo(function RichReportEditor({
   onChangeRef.current = onChangeMarkdown;
   onSaveRef.current = onSaveShortcut;
 
+  const flushPendingMarkdownEmit = useCallback((ed?: Editor | null) => {
+    if (pendingEmitTimerRef.current !== null) {
+      window.clearTimeout(pendingEmitTimerRef.current);
+      pendingEmitTimerRef.current = null;
+    }
+    const target = ed ?? pendingEditorRef.current;
+    pendingEditorRef.current = null;
+    if (!target || target.isDestroyed) return;
+    const serialized = tiptapJsonToMarkdown(target.getJSON() as TiptapNodeJSON);
+    if (serialized !== baselineSerializedRef.current) {
+      baselineSerializedRef.current = null;
+      if (serialized !== lastEmittedMarkdownRef.current) {
+        lastEmittedMarkdownRef.current = serialized;
+        onChangeRef.current(serialized);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      flushPendingMarkdownEmit();
+    };
+  }, [flushPendingMarkdownEmit]);
+
   const evidenceMap = useMemo(() => new Map(evidence.map((e) => [e.id, e])), [evidence]);
 
   const evidenceIndex = useMemo<EvidenceEntry[]>(
@@ -409,8 +435,11 @@ export const RichReportEditor = memo(function RichReportEditor({
     [evidence],
   );
 
-  const editor = useEditor({
-    extensions: [
+  // Lazy-init TipTap HTML once on mount: TipTap ignores `content` on subsequent renders.
+  const [initialContent] = useState(() => markdownToTiptapHtml(markdown));
+
+  const extensions = useMemo(
+    () => [
       StarterKit.configure({
         heading: false,
         blockquote: false,
@@ -461,7 +490,12 @@ export const RichReportEditor = memo(function RichReportEditor({
         sessionId,
       }),
     ],
-    content: markdownToTiptapHtml(markdown),
+    [],
+  );
+
+  const editor = useEditor({
+    extensions,
+    content: initialContent,
     editorProps: {
       attributes: { role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Formatted research report editor', spellcheck: 'true' },
       handleClick: (_view, _pos, event) => {
@@ -490,6 +524,7 @@ export const RichReportEditor = memo(function RichReportEditor({
         }
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
           event.preventDefault();
+          flushPendingMarkdownEmit();
           onSaveRef.current();
           return true;
         }
@@ -500,12 +535,14 @@ export const RichReportEditor = memo(function RichReportEditor({
       baselineSerializedRef.current = tiptapJsonToMarkdown(ed.getJSON() as TiptapNodeJSON);
     },
     onUpdate: ({ editor: ed }) => {
-      const serialized = tiptapJsonToMarkdown(ed.getJSON() as TiptapNodeJSON);
-      if (serialized !== baselineSerializedRef.current) {
-        baselineSerializedRef.current = null;
-        lastEmittedMarkdownRef.current = serialized;
-        onChangeRef.current(serialized);
+      pendingEditorRef.current = ed;
+      if (pendingEmitTimerRef.current !== null) {
+        window.clearTimeout(pendingEmitTimerRef.current);
       }
+      pendingEmitTimerRef.current = window.setTimeout(() => {
+        flushPendingMarkdownEmit(ed);
+      }, 150);
+
       const { from, empty } = ed.state.selection;
       if (empty && !ed.isActive('codeBlock')) {
         const $pos = ed.state.doc.resolve(from);
@@ -553,7 +590,8 @@ export const RichReportEditor = memo(function RichReportEditor({
         sectionHeading: findNearestPrecedingHeading(ed.state.doc, from),
       });
     },
-    onBlur: ({ event }) => {
+    onBlur: ({ editor: ed, event }) => {
+      flushPendingMarkdownEmit(ed);
       if ((event.relatedTarget as HTMLElement | null)?.closest('[data-bubble-toolbar="true"], [data-slash-menu="true"]')) return;
       setBubbleState((prev) => (prev.visible ? { ...prev, visible: false } : prev));
       setSlashMenu((prev) => (prev.open ? { ...prev, open: false, mode: 'commands' } : prev));
@@ -568,6 +606,11 @@ export const RichReportEditor = memo(function RichReportEditor({
     }
     const nextSyncKey = `${sessionId}:${revision}`;
     if (nextSyncKey !== lastSyncKeyRef.current || markdown !== lastEmittedMarkdownRef.current) {
+      if (pendingEmitTimerRef.current !== null) {
+        window.clearTimeout(pendingEmitTimerRef.current);
+        pendingEmitTimerRef.current = null;
+      }
+      pendingEditorRef.current = null;
       lastSyncKeyRef.current = nextSyncKey;
       lastEmittedMarkdownRef.current = markdown;
       editor.commands.setContent(markdownToTiptapHtml(markdown), { emitUpdate: false });

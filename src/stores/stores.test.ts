@@ -12,6 +12,7 @@ import type {
   ThreadStreamItem,
 } from './orchestrationTypes';
 import {
+  MAX_RETAINED_UNSUBSCRIBED_THREADS,
   useOrchestrationStreamStore,
   type WebSocketLike,
 } from './orchestrationStreamStore';
@@ -295,4 +296,145 @@ test('modular Zustand stores isolate updates and record mid-thread model switch 
 
   useResearchPanelsStore.getState().setInspectedEvidenceId('E7');
   assert.equal(useResearchPanelsStore.getState().inspectedEvidenceId, 'E7');
+});
+
+test('applyThreadStreamBatch coalesces 2,000 text-deltas & message upserts immutably', () => {
+  const now = '2026-12-22T10:00:00.000Z';
+  const baseSnap = makeSnapshot(10, 'Start');
+  const s0 = applyThreadStreamBatch(emptyReducedThreadStreamState(), [baseSnap]);
+  const origMsgText = s0.projection?.messages[0]?.text;
+
+  // Apply 500 message.updated events + 500 sequential text-deltas in one batch
+  const items: ThreadStreamItem[] = [];
+  let seq = 11;
+  for (let i = 2; i <= 500; i += 1) {
+    items.push({
+      kind: 'event',
+      sequence: seq++,
+      event: {
+        type: 'message.updated',
+        threadId: 't1',
+        occurredAt: now,
+        payload: {
+          id: `m${i}`,
+          threadId: 't1',
+          runId: 'r1',
+          role: 'assistant',
+          text: `Msg ${i}`,
+          streaming: i === 500,
+          attachments: [],
+          createdBy: 'agent',
+          creationSource: 'api',
+          createdAt: now,
+          updatedAt: now,
+        },
+      },
+    });
+  }
+  let offset = 'Msg 500'.length;
+  for (let i = 0; i < 500; i += 1) {
+    const chunk = `-${i}`;
+    items.push({
+      kind: 'text-delta',
+      sequence: seq++,
+      target: 'message',
+      id: 'm500',
+      offset,
+      chunk,
+      occurredAt: now,
+      ...(i === 499 ? { done: true as const } : {}),
+    });
+    offset += chunk.length;
+  }
+
+  const s1 = applyThreadStreamBatch(s0, items);
+  // Original state was never mutated
+  assert.equal(s0.projection?.messages.length, 1);
+  assert.equal(s0.projection?.messages[0]?.text, origMsgText);
+  // Final coalesced state is exact
+  assert.equal(s1.projection?.messages.length, 500);
+  assert.equal(s1.textDeltasApplied, 500);
+  assert.equal(s1.lastSequence, seq - 1);
+  const lastMsg = s1.projection?.messages[499];
+  assert.equal(lastMsg?.id, 'm500');
+  assert.equal(lastMsg?.streaming, false);
+  assert.ok(lastMsg?.text.startsWith('Msg 500-0-1-2'));
+  assert.ok(lastMsg?.text.endsWith('-498-499'));
+});
+
+test('orchestrationStreamStore LRU-evicts unsubscribed threads beyond 8 and scopes subagentTree', async () => {
+  useOrchestrationStreamStore.getState().reset();
+  const store = useOrchestrationStreamStore.getState();
+
+  for (let i = 0; i < 20; i += 1) {
+    const tid = `t-${i}`;
+    await store.subscribeThread(tid);
+    const baseSnap = makeSnapshot(1, `Body ${i}`);
+    const snap: ThreadStreamItem =
+      baseSnap.kind === 'snapshot'
+        ? {
+            ...baseSnap,
+            projection: {
+              ...baseSnap.projection,
+              thread: makeThread(tid, null, 'running'),
+              subagents: [
+                {
+                  id: `sub-${i}`,
+                  threadId: tid,
+                  parentRunId: `run-${tid}`,
+                  childThreadId: `${tid}-child`,
+                  nativeTaskId: `nt-${i}`,
+                  label: `Scout ${i}`,
+                  status: 'running',
+                  result: null,
+                  startedAt: '2026-12-22T10:00:00.000Z',
+                  completedAt: null,
+                  updatedAt: '2026-12-22T10:00:00.000Z',
+                },
+              ],
+            },
+          }
+        : baseSnap;
+    store.ingestStreamItems(tid, [snap]);
+    await store.unsubscribeThread(tid);
+  }
+
+  const state = useOrchestrationStreamStore.getState();
+  assert.equal(
+    Object.keys(state.streamsByThread).length,
+    MAX_RETAINED_UNSUBSCRIBED_THREADS,
+  );
+  assert.equal(
+    Object.keys(state.threadsById).length,
+    MAX_RETAINED_UNSUBSCRIBED_THREADS,
+  );
+  assert.equal(
+    Object.keys(state.subagentsByThread).length,
+    MAX_RETAINED_UNSUBSCRIBED_THREADS,
+  );
+  // Oldest threads evicted, most recent 8 retained
+  assert.equal(state.streamsByThread['t-0'], undefined);
+  assert.equal(state.streamsByThread['t-11'], undefined);
+  assert.ok(state.streamsByThread['t-12']);
+  assert.ok(state.streamsByThread['t-19']);
+
+  // Subscribing to a new active thread scopes subagentTree to that active root
+  await store.subscribeThread('t-active');
+  const baseActiveSnap = makeSnapshot(1, 'Active');
+  const activeSnap: ThreadStreamItem =
+    baseActiveSnap.kind === 'snapshot'
+      ? {
+          ...baseActiveSnap,
+          projection: {
+            ...baseActiveSnap.projection,
+            thread: makeThread('t-active', null, 'running'),
+          },
+        }
+      : baseActiveSnap;
+  store.ingestStreamItems('t-active', [activeSnap]);
+  const scopedTree = useOrchestrationStreamStore.getState().subagentTree;
+  assert.equal(scopedTree.length, 1);
+  assert.equal(scopedTree[0]?.id, 't-active');
+
+  useOrchestrationStreamStore.getState().reset();
 });

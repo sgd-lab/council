@@ -30,30 +30,32 @@ export function isNumericCslStyle(style: CslStyleId): boolean {
   return style === 'ieee' || style === 'nature' || style === 'vancouver';
 }
 
+const CITATION_BRACKET_RE = /\[((?:ev-\d+)(?:\s*,\s*ev-\d+)*)\]/g;
+
 export function scanManuscriptCitationOrder(markdown: string): string[] {
   const stripped = markdown.replace(/\n##\s+Grounded Reference Ledger[\s\S]*$/i, '').trimEnd();
-  const lines = stripped.replace(/\r\n/g, '\n').split('\n');
+  const normalized = stripped.includes('\r') ? stripped.replace(/\r\n/g, '\n') : stripped;
+  const lines = normalized.split('\n');
   const seen = new Set<string>();
   const order: string[] = [];
   let inFence = false;
 
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
     const trimmed = line.trim();
     if (trimmed.startsWith('```')) {
       inFence = !inFence;
       continue;
     }
-    if (inFence) continue;
+    if (inFence || !line.includes('ev-')) continue;
 
-    const regex = /\[((?:ev-\d+)(?:\s*,\s*ev-\d+)*)\]/g;
+    CITATION_BRACKET_RE.lastIndex = 0;
     let match: RegExpExecArray | null;
-    while ((match = regex.exec(line)) !== null) {
-      const ids = match[1]
-        .split(/\s*,\s*/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      for (const id of ids) {
-        if (!seen.has(id)) {
+    while ((match = CITATION_BRACKET_RE.exec(line)) !== null) {
+      const ids = match[1].split(',');
+      for (let j = 0; j < ids.length; j += 1) {
+        const id = ids[j]!.trim();
+        if (id && !seen.has(id)) {
           seen.add(id);
           order.push(id);
         }
@@ -86,17 +88,32 @@ export function buildLiveCitationIndex(
     referenceNumbers[id] = citedOrder.length;
   }
 
+  let nextRefNum = citedOrder.length + 1;
   for (const ev of activeEvidence) {
     if (referenceNumbers[ev.id] === undefined) {
-      referenceNumbers[ev.id] = Object.keys(referenceNumbers).length + 1;
+      referenceNumbers[ev.id] = nextRefNum++;
     }
   }
 
   const entries: Record<string, LiveCitationEntry> = {};
-  for (const ev of activeEvidence) {
-    const num = referenceNumbers[ev.id];
-    const inlineLabel = formatCitationGroup([{ ev, refNum: num }], style);
-    const compactLabel = formatSingleInlineCitation(ev, style, num);
+  for (let i = 0; i < activeEvidence.length; i += 1) {
+    const ev = activeEvidence[i]!;
+    const num = referenceNumbers[ev.id]!;
+    let compactLabel: string;
+    let inlineLabel: string;
+    if (style === 'ieee') {
+      compactLabel = String(num);
+      inlineLabel = `[${num}]`;
+    } else if (style === 'vancouver') {
+      compactLabel = String(num);
+      inlineLabel = `(${num})`;
+    } else if (style === 'nature') {
+      compactLabel = String(num);
+      inlineLabel = `^${num}`;
+    } else {
+      compactLabel = formatSingleInlineCitation(ev, style, num);
+      inlineLabel = `(${compactLabel})`;
+    }
     entries[ev.id] = {
       evId: ev.id,
       number: num,

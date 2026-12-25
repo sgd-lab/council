@@ -91,9 +91,23 @@ export function useStudioDraftState({
   const draftMarkdownRef = useRef<string>(draftMarkdown);
   const baseMarkdownRef = useRef<string>(baseMarkdown);
   const showReferencesRef = useRef<boolean>(showReferences);
+  const savingRef = useRef<boolean>(saving);
+  const sessionIdRef = useRef<string>(session.id);
+  const pendingChatPatchRef = useRef<PendingChatPatch | null>(pendingChatPatch);
+  const pendingRemoteUpdateRef = useRef<PendingRemoteUpdate | null>(pendingRemoteUpdate);
+  const onSaveReportRef = useRef(onSaveReport);
+  const setSurfaceModeRef = useRef(setSurfaceMode);
+  const showToastRef = useRef(showToast);
   draftMarkdownRef.current = draftMarkdown;
   baseMarkdownRef.current = baseMarkdown;
   showReferencesRef.current = showReferences;
+  savingRef.current = saving;
+  sessionIdRef.current = session.id;
+  pendingChatPatchRef.current = pendingChatPatch;
+  pendingRemoteUpdateRef.current = pendingRemoteUpdate;
+  onSaveReportRef.current = onSaveReport;
+  setSurfaceModeRef.current = setSurfaceMode;
+  showToastRef.current = showToast;
 
   const setShowReferences = useCallback((next: boolean) => {
     setShowReferencesState(next);
@@ -117,13 +131,14 @@ export function useStudioDraftState({
 
   const handleChangeVisibleMarkdown = useCallback((nextVisibleMarkdown: string) => {
     if (showReferencesRef.current) {
+      draftMarkdownRef.current = nextVisibleMarkdown;
       setDraftMarkdown(nextVisibleMarkdown);
       return;
     }
     const currentSplit = splitManuscriptReferences(draftMarkdownRef.current);
-    setDraftMarkdown(
-      mergeManuscriptWithReferences(nextVisibleMarkdown, currentSplit.referencesMarkdown),
-    );
+    const merged = mergeManuscriptWithReferences(nextVisibleMarkdown, currentSplit.referencesMarkdown);
+    draftMarkdownRef.current = merged;
+    setDraftMarkdown(merged);
   }, []);
 
   useEffect(() => {
@@ -159,6 +174,7 @@ export function useStudioDraftState({
       setBaseMarkdown(session.report.markdown);
       setSyncedRevision(session.report.revision);
       setAutosaveStatus(recovered.restored ? 'restored' : 'idle');
+      savingRef.current = false;
       setSaving(false);
       setPendingChatPatch(null);
       setPendingRemoteUpdate(null);
@@ -190,9 +206,11 @@ export function useStudioDraftState({
     }
   }, [session.id, session.report.markdown, session.report.revision]);
 
-  const isDirty =
-    normalizeManuscriptForCompare(draftMarkdown) !==
-    normalizeManuscriptForCompare(baseMarkdown);
+  const normalizedBase = useMemo(() => normalizeManuscriptForCompare(baseMarkdown), [baseMarkdown]);
+  const isDirty = useMemo(
+    () => normalizeManuscriptForCompare(draftMarkdown) !== normalizedBase,
+    [draftMarkdown, normalizedBase],
+  );
 
   useEffect(() => {
     const controller = autosaveControllerRef.current;
@@ -261,36 +279,46 @@ export function useStudioDraftState({
     onConsumePendingChatAction?.();
   }, [pendingChatAction, onConsumePendingChatAction]);
 
-  const clearLocalAutosave = (targetSessionId = session.id) => {
+  const clearLocalAutosave = useCallback((targetSessionId?: string) => {
+    const sid = targetSessionId ?? sessionIdRef.current;
     autosaveControllerRef.current?.cancel();
-    clearManuscriptDraft(targetSessionId);
-    if (draftOwnerSessionIdRef.current === targetSessionId) {
+    clearManuscriptDraft(sid);
+    if (draftOwnerSessionIdRef.current === sid) {
       setAutosaveStatus('idle');
     }
-  };
+  }, []);
 
-  const ensureSavedBeforeAction = async () => {
-    if (!isDirty) return;
-    const targetSessionId = session.id;
-    const markdownToSave = draftMarkdown;
-    await onSaveReport(markdownToSave);
+  const ensureSavedBeforeAction = useCallback(async () => {
+    const markdownToSave = draftMarkdownRef.current;
+    const dirtyNow =
+      normalizeManuscriptForCompare(markdownToSave) !==
+      normalizeManuscriptForCompare(baseMarkdownRef.current);
+    if (!dirtyNow) return;
+    const targetSessionId = sessionIdRef.current;
+    await onSaveReportRef.current(markdownToSave);
     if (draftOwnerSessionIdRef.current !== targetSessionId) return;
+    baseMarkdownRef.current = markdownToSave;
     setBaseMarkdown(markdownToSave);
     if (draftMarkdownRef.current === markdownToSave) {
       clearManuscriptDraft(targetSessionId);
       setPendingRemoteUpdate(null);
       clearLocalAutosave(targetSessionId);
     }
-  };
+  }, [clearLocalAutosave]);
 
-  const handleSave = async () => {
-    if (saving || !isDirty) return;
-    const targetSessionId = session.id;
-    const markdownToSave = draftMarkdown;
+  const handleSave = useCallback(async () => {
+    const markdownToSave = draftMarkdownRef.current;
+    const dirtyNow =
+      normalizeManuscriptForCompare(markdownToSave) !==
+      normalizeManuscriptForCompare(baseMarkdownRef.current);
+    if (savingRef.current || !dirtyNow) return;
+    const targetSessionId = sessionIdRef.current;
+    savingRef.current = true;
     setSaving(true);
     try {
-      await onSaveReport(markdownToSave);
+      await onSaveReportRef.current(markdownToSave);
       if (draftOwnerSessionIdRef.current !== targetSessionId) return;
+      baseMarkdownRef.current = markdownToSave;
       setBaseMarkdown(markdownToSave);
       if (draftMarkdownRef.current === markdownToSave) {
         clearManuscriptDraft(targetSessionId);
@@ -306,35 +334,40 @@ export function useStudioDraftState({
     } catch (err) {
       if (draftOwnerSessionIdRef.current !== targetSessionId) return;
       const msg = err instanceof Error ? err.message : 'Unable to save report changes.';
-      showToast(`Save failed: ${msg}`, 4000);
+      showToastRef.current(`Save failed: ${msg}`, 4000);
     } finally {
       if (draftOwnerSessionIdRef.current === targetSessionId) {
+        savingRef.current = false;
         setSaving(false);
       }
     }
-  };
+  }, [clearLocalAutosave]);
 
-  const handleRevertDraft = () => {
-    setDraftMarkdown(baseMarkdown);
+  const handleRevertDraft = useCallback(() => {
+    draftMarkdownRef.current = baseMarkdownRef.current;
+    setDraftMarkdown(baseMarkdownRef.current);
     setPendingRemoteUpdate(null);
     clearLocalAutosave();
-  };
+  }, [clearLocalAutosave]);
 
-  const handleApplyRemoteUpdate = () => {
-    if (!pendingRemoteUpdate) return;
-    setDraftMarkdown(pendingRemoteUpdate.markdown);
-    setBaseMarkdown(pendingRemoteUpdate.markdown);
-    setSyncedRevision(pendingRemoteUpdate.revision);
+  const handleApplyRemoteUpdate = useCallback(() => {
+    const remote = pendingRemoteUpdateRef.current;
+    if (!remote) return;
+    draftMarkdownRef.current = remote.markdown;
+    baseMarkdownRef.current = remote.markdown;
+    setDraftMarkdown(remote.markdown);
+    setBaseMarkdown(remote.markdown);
+    setSyncedRevision(remote.revision);
     setPendingRemoteUpdate(null);
     clearLocalAutosave();
-  };
+  }, [clearLocalAutosave]);
 
-  const handleKeepMyDraft = () => {
+  const handleKeepMyDraft = useCallback(() => {
     setPendingRemoteUpdate(null);
-  };
+  }, []);
 
-  const handleAcceptChatPatch = (proposal: InlineDiffProposal) => {
-    const sectionHeading = pendingChatPatch?.sectionHeading;
+  const handleAcceptChatPatch = useCallback((proposal: InlineDiffProposal) => {
+    const sectionHeading = pendingChatPatchRef.current?.sectionHeading;
     setDraftMarkdown((prev) =>
       applyManuscriptPatch(prev, proposal.originalText, proposal.proposedText, sectionHeading),
     );
@@ -342,7 +375,7 @@ export function useStudioDraftState({
     const deletedWords = countWordsFast(proposal.originalText);
     if (addedWords > 0 || deletedWords > 0) {
       recordExternalWritingOriginEvent({
-        sessionId: session.id,
+        sessionId: sessionIdRef.current,
         origin: 'ai_edited',
         wordsAdded: addedWords,
         wordsDeleted: deletedWords,
@@ -352,10 +385,10 @@ export function useStudioDraftState({
       });
     }
     setPendingChatPatch(null);
-    showToast('Applied chat patch to active manuscript draft.', 3000);
-  };
+    showToastRef.current('Applied chat patch to active manuscript draft.', 3000);
+  }, []);
 
-  const handleApplyStormPatch = (originalText: string, proposedText: string) => {
+  const handleApplyStormPatch = useCallback((originalText: string, proposedText: string) => {
     setDraftMarkdown((prev) => {
       const trimmedOrig = originalText.trim();
       if (trimmedOrig && prev.includes(trimmedOrig)) {
@@ -367,7 +400,7 @@ export function useStudioDraftState({
     const deletedWords = countWordsFast(originalText);
     if (addedWords > 0 || deletedWords > 0) {
       recordExternalWritingOriginEvent({
-        sessionId: session.id,
+        sessionId: sessionIdRef.current,
         origin: 'ai_edited',
         wordsAdded: addedWords,
         wordsDeleted: deletedWords,
@@ -375,21 +408,23 @@ export function useStudioDraftState({
         promptSummary: 'Peer-review manuscript patch',
       });
     }
-    setSurfaceMode('document');
-  };
+    setSurfaceModeRef.current('document');
+  }, []);
 
-  const handleInsertTableIntoManuscript = (markdownTable: string) => {
+  const handleInsertTableIntoManuscript = useCallback((markdownTable: string) => {
     setDraftMarkdown((prev) => `${prev.trimEnd()}\n${markdownTable}`);
-    setSurfaceMode('document');
-    showToast('Inserted Extraction Matrix table into active manuscript draft.', 3000);
-  };
+    setSurfaceModeRef.current('document');
+    showToastRef.current('Inserted Extraction Matrix table into active manuscript draft.', 3000);
+  }, []);
 
-  const handleRestoreSnapshot = (nextSession: CouncilSession, markdown: string) => {
+  const handleRestoreSnapshot = useCallback((nextSession: CouncilSession, markdown: string) => {
+    draftMarkdownRef.current = markdown;
+    baseMarkdownRef.current = markdown;
     setDraftMarkdown(markdown);
     setBaseMarkdown(markdown);
     setSyncedRevision(nextSession.report.revision);
     setPendingRemoteUpdate(null);
-  };
+  }, []);
 
   return {
     draftMarkdown,

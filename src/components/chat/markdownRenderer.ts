@@ -24,6 +24,8 @@ import { unified } from 'unified';
 export const MAX_CACHED_CHARS = 500_000;
 export const ENTRY_OVERHEAD_CHARS = 200;
 export const MAX_CACHEABLE_ENTRY_CHARS = MAX_CACHED_CHARS / 4; // 125_000
+const MAX_STREAM_BLOCK_CHARS = 200_000;
+const MAX_CACHEABLE_STREAM_BLOCK_CHARS = MAX_STREAM_BLOCK_CHARS / 4; // 50_000
 
 export type MarkdownUrlTransform = (url: string, key: string, node: Element) => string;
 
@@ -40,10 +42,25 @@ export interface RenderedMarkdownEntry {
   element?: ReactElement;
 }
 
+export interface SplitMarkdownBlocks {
+  readonly stableBlocks: string[];
+  readonly activeTail: string;
+}
+
+export interface StreamedMarkdownResult {
+  readonly stableEntries: RenderedMarkdownEntry[];
+  readonly tailEntry: RenderedMarkdownEntry;
+}
+
 export interface MarkdownRendererOptions {
   readonly markdown?: MarkdownParseOptions;
   readonly components?: Partial<Components>;
   readonly urlTransform?: MarkdownUrlTransform;
+}
+
+interface FrozenHastProcessor {
+  parse(source: string): unknown;
+  runSync(tree: unknown): unknown;
 }
 
 const cache = new Map<string, RenderedMarkdownEntry>();
@@ -51,6 +68,196 @@ let cachedChars = 0;
 let cacheHits = 0;
 let cacheMisses = 0;
 let nextRendererId = 0;
+
+// Dedicated LRU cache for immutable completed blocks during active streaming.
+// Kept separate from the main 500k message cache so streaming prefixes never evict chat history.
+const streamBlockCache = new Map<string, RenderedMarkdownEntry>();
+let streamBlockCachedChars = 0;
+
+const frozenProcessors = new Map<string, FrozenHastProcessor>();
+
+function getFrozenProcessor(gfm: boolean, math: boolean): FrozenHastProcessor {
+  const key = `${gfm ? 1 : 0}:${math ? 1 : 0}`;
+  const existing = frozenProcessors.get(key);
+  if (existing) return existing;
+
+  let proc: FrozenHastProcessor;
+  if (gfm && math) {
+    proc = unified()
+      .use(remarkParse)
+      .use(remarkGfm)
+      .use(remarkMath)
+      .use(remarkRehype, { allowDangerousHtml: false })
+      .use(rehypeKatex, { strict: false, throwOnError: false })
+      .freeze() as unknown as FrozenHastProcessor;
+  } else if (gfm) {
+    proc = unified()
+      .use(remarkParse)
+      .use(remarkGfm)
+      .use(remarkRehype, { allowDangerousHtml: false })
+      .freeze() as unknown as FrozenHastProcessor;
+  } else if (math) {
+    proc = unified()
+      .use(remarkParse)
+      .use(remarkMath)
+      .use(remarkRehype, { allowDangerousHtml: false })
+      .use(rehypeKatex, { strict: false, throwOnError: false })
+      .freeze() as unknown as FrozenHastProcessor;
+  } else {
+    proc = unified()
+      .use(remarkParse)
+      .use(remarkRehype, { allowDangerousHtml: false })
+      .freeze() as unknown as FrozenHastProcessor;
+  }
+
+  frozenProcessors.set(key, proc);
+  return proc;
+}
+
+export function hasMathDelimiters(source: string): boolean {
+  return source.includes('$') || source.includes('\\(') || source.includes('\\[');
+}
+
+function hasGfmSyntax(source: string): boolean {
+  return (
+    source.includes('|') ||
+    source.includes('~') ||
+    source.includes('http') ||
+    source.includes('www.') ||
+    source.includes('@') ||
+    source.includes('[ ]') ||
+    source.includes('[x]') ||
+    source.includes('[X]') ||
+    source.includes('[^')
+  );
+}
+
+const REF_DEF_RE = /^[ \t]{0,3}\[[^\]]+\]:/m;
+const FENCE_OPEN_RE = /^[ ]{0,3}(`{3,}|~{3,})/;
+const INDENTED_START_RE = /^(?: {2,}|\t)/;
+const ORDERED_LIST_START_RE = /^\d+[.)]\s/;
+
+/**
+ * Splits a streaming markdown document into immutable completed top-level blocks
+ * and the still-growing active tail block. Respects fenced code blocks, display
+ * math (`$$`), ordered list continuations, blockquotes, and reference definitions.
+ */
+export function splitStableMarkdownBlocks(source: string): SplitMarkdownBlocks {
+  if (!source) return { stableBlocks: [], activeTail: '' };
+  const normalized = source.includes('\r') ? source.replace(/\r\n?/g, '\n') : source;
+  if (!normalized.includes('\n\n')) {
+    return { stableBlocks: [], activeTail: source };
+  }
+  if (REF_DEF_RE.test(normalized)) {
+    return { stableBlocks: [], activeTail: source };
+  }
+
+  const lines = normalized.split('\n');
+  const rawBlocks: string[] = [];
+  let currentLines: string[] = [];
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+  let inDisplayMath = false;
+
+  const flushCurrent = () => {
+    if (currentLines.length > 0) {
+      rawBlocks.push(currentLines.join('\n'));
+      currentLines = [];
+    }
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    const trimmed = line.trim();
+
+    if (fenceChar !== null) {
+      currentLines.push(line);
+      if (trimmed.length >= fenceLen && trimmed.startsWith(fenceChar.repeat(fenceLen))) {
+        let onlyFence = true;
+        for (let k = 0; k < trimmed.length; k += 1) {
+          if (trimmed[k] !== fenceChar) {
+            onlyFence = false;
+            break;
+          }
+        }
+        if (onlyFence) {
+          fenceChar = null;
+          fenceLen = 0;
+        }
+      }
+      continue;
+    }
+
+    if (inDisplayMath) {
+      currentLines.push(line);
+      if (trimmed === '$$' || trimmed.endsWith('$$')) {
+        inDisplayMath = false;
+      }
+      continue;
+    }
+
+    if (trimmed.length === 0) {
+      flushCurrent();
+      continue;
+    }
+
+    const fenceMatch = FENCE_OPEN_RE.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      const ch = marker[0] as '`' | '~';
+      // Backtick info strings cannot contain backticks (CommonMark spec)
+      if (ch === '~' || !line.slice(fenceMatch[0].length).includes('`')) {
+        fenceChar = ch;
+        fenceLen = marker.length;
+      }
+      currentLines.push(line);
+      continue;
+    }
+
+    if (trimmed.startsWith('$$')) {
+      const rest = trimmed.slice(2);
+      if (!rest.includes('$$')) {
+        inDisplayMath = true;
+      }
+      currentLines.push(line);
+      continue;
+    }
+
+    currentLines.push(line);
+  }
+  flushCurrent();
+
+  if (rawBlocks.length <= 1) {
+    return { stableBlocks: [], activeTail: source };
+  }
+
+  // Merge blocks that may continue the preceding block (indented paragraphs, ordered lists, blockquotes).
+  const mergedBlocks: string[] = [rawBlocks[0]!];
+  for (let i = 1; i < rawBlocks.length; i += 1) {
+    const block = rawBlocks[i]!;
+    const prev = mergedBlocks[mergedBlocks.length - 1]!;
+    const prevTrimmedEnd = prev.trimEnd();
+    const shouldMerge =
+      INDENTED_START_RE.test(block) ||
+      ORDERED_LIST_START_RE.test(block) ||
+      (block.startsWith('>') && prevTrimmedEnd.slice(prevTrimmedEnd.lastIndexOf('\n') + 1).trimStart().startsWith('>'));
+
+    if (shouldMerge) {
+      mergedBlocks[mergedBlocks.length - 1] = `${prev}\n\n${block}`;
+    } else {
+      mergedBlocks.push(block);
+    }
+  }
+
+  if (mergedBlocks.length <= 1) {
+    return { stableBlocks: [], activeTail: source };
+  }
+
+  return {
+    stableBlocks: mergedBlocks.slice(0, -1),
+    activeTail: mergedBlocks[mergedBlocks.length - 1]!,
+  };
+}
 
 function entrySize(key: string): number {
   return key.length + ENTRY_OVERHEAD_CHARS;
@@ -77,6 +284,24 @@ function remember(key: string, entry: RenderedMarkdownEntry): boolean {
   return true;
 }
 
+function rememberStreamBlock(key: string, entry: RenderedMarkdownEntry): void {
+  const size = entrySize(key);
+  if (size > MAX_CACHEABLE_STREAM_BLOCK_CHARS) return;
+  if (streamBlockCache.has(key)) {
+    const existing = streamBlockCache.get(key)!;
+    streamBlockCache.delete(key);
+    streamBlockCache.set(key, existing);
+    return;
+  }
+  streamBlockCache.set(key, entry);
+  streamBlockCachedChars += size;
+  for (const oldest of streamBlockCache.keys()) {
+    if (streamBlockCachedChars <= MAX_STREAM_BLOCK_CHARS) break;
+    streamBlockCache.delete(oldest);
+    streamBlockCachedChars -= entrySize(oldest);
+  }
+}
+
 export function getMarkdownCacheStats(): {
   readonly entries: number;
   readonly cachedChars: number;
@@ -100,6 +325,8 @@ export function clearMarkdownCache(): void {
   cachedChars = 0;
   cacheHits = 0;
   cacheMisses = 0;
+  streamBlockCache.clear();
+  streamBlockCachedChars = 0;
 }
 
 /**
@@ -141,31 +368,10 @@ export function preserveCouncilCitationLinks(markdown: string): string {
 function buildHastTree(source: string, options: MarkdownParseOptions): Root {
   const preprocessed =
     options.preserveCitations !== false ? preserveCouncilCitationLinks(source) : source;
-  // Build unified pipeline matching requested plugins (GFM + KaTeX math).
-  const gfm = options.gfm !== false;
-  const math = options.math !== false;
-
-  const baseProcessor = unified().use(remarkParse);
-  if (gfm && math) {
-    const proc = baseProcessor
-      .use(remarkGfm)
-      .use(remarkMath)
-      .use(remarkRehype, { allowDangerousHtml: false })
-      .use(rehypeKatex, { strict: false, throwOnError: false });
-    return proc.runSync(proc.parse(preprocessed)) as Root;
-  }
-  if (gfm) {
-    const proc = baseProcessor.use(remarkGfm).use(remarkRehype, { allowDangerousHtml: false });
-    return proc.runSync(proc.parse(preprocessed)) as Root;
-  }
-  if (math) {
-    const proc = baseProcessor
-      .use(remarkMath)
-      .use(remarkRehype, { allowDangerousHtml: false })
-      .use(rehypeKatex, { strict: false, throwOnError: false });
-    return proc.runSync(proc.parse(preprocessed)) as Root;
-  }
-  const proc = baseProcessor.use(remarkRehype, { allowDangerousHtml: false });
+  const gfm = options.gfm !== false && hasGfmSyntax(preprocessed);
+  // Skip remarkMath + rehypeKatex when no math delimiters exist in the text.
+  const math = options.math !== false && hasMathDelimiters(preprocessed);
+  const proc = getFrozenProcessor(gfm, math);
   return proc.runSync(proc.parse(preprocessed)) as Root;
 }
 
@@ -197,6 +403,17 @@ export function createMarkdownRenderer({
     }
   };
 
+  const renderTreeToJsx = (tree: Root): ReactElement =>
+    toJsxRuntime(tree, {
+      Fragment,
+      components,
+      ignoreInvalidStyle: true,
+      jsx,
+      jsxs,
+      passKeys: true,
+      passNode: false,
+    });
+
   const parse = (text: string, offset = 0): RenderedMarkdownEntry => {
     const key = `${keyPrefix}${offset}\u0000${text}`;
     const existing = cache.get(key);
@@ -212,24 +429,73 @@ export function createMarkdownRenderer({
     return { key, tree, fromCache: false };
   };
 
+  const parseStreaming = (text: string): StreamedMarkdownResult => {
+    const { stableBlocks, activeTail } = splitStableMarkdownBlocks(text);
+    const stableEntries: RenderedMarkdownEntry[] = new Array(stableBlocks.length);
+
+    for (let i = 0; i < stableBlocks.length; i += 1) {
+      const block = stableBlocks[i]!;
+      const blockKey = `${keyPrefix}sb\u0000${block}`;
+      const existing = streamBlockCache.get(blockKey);
+      if (existing !== undefined) {
+        streamBlockCache.delete(blockKey);
+        streamBlockCache.set(blockKey, existing);
+        stableEntries[i] = existing;
+      } else {
+        const tree = buildHastTree(block, markdown);
+        applyUrlTransform(tree);
+        const created: RenderedMarkdownEntry = { key: blockKey, tree, fromCache: false };
+        rememberStreamBlock(blockKey, created);
+        stableEntries[i] = created;
+      }
+    }
+
+    const tailTree = buildHastTree(activeTail, markdown);
+    applyUrlTransform(tailTree);
+    const tailEntry: RenderedMarkdownEntry = {
+      key: `${keyPrefix}tail\u0000${activeTail.length}`,
+      tree: tailTree,
+      fromCache: false,
+    };
+
+    return { stableEntries, tailEntry };
+  };
+
+  const element = (entry: RenderedMarkdownEntry): ReactElement => {
+    const target = cache.get(entry.key) ?? entry;
+    const rendered = target.element ?? renderTreeToJsx(target.tree);
+    target.element = rendered;
+    return rendered;
+  };
+
+  const elementStreaming = (streamed: StreamedMarkdownResult): ReactElement => {
+    const { stableEntries, tailEntry } = streamed;
+    const tailEl = tailEntry.element ?? renderTreeToJsx(tailEntry.tree);
+    tailEntry.element = tailEl;
+
+    if (stableEntries.length === 0) {
+      return tailEl;
+    }
+
+    const children: ReactElement[] = new Array(stableEntries.length + 1);
+    for (let i = 0; i < stableEntries.length; i += 1) {
+      const entry = stableEntries[i]!;
+      let el = entry.element;
+      if (!el) {
+        el = renderTreeToJsx(entry.tree);
+        entry.element = el;
+      }
+      children[i] = jsx(Fragment, { children: el }, `sb-${i}`);
+    }
+    children[stableEntries.length] = jsx(Fragment, { children: tailEl }, 'tail');
+    return jsxs(Fragment, { children });
+  };
+
   return {
     parse,
-    element: (entry: RenderedMarkdownEntry): ReactElement => {
-      const target = cache.get(entry.key) ?? entry;
-      const rendered =
-        target.element ??
-        toJsxRuntime(target.tree, {
-          Fragment,
-          components,
-          ignoreInvalidStyle: true,
-          jsx,
-          jsxs,
-          passKeys: true,
-          passNode: false,
-        });
-      target.element = rendered;
-      return rendered;
-    },
+    parseStreaming,
+    element,
+    elementStreaming,
     remember: (entry: RenderedMarkdownEntry): boolean => {
       return remember(entry.key, { ...entry, fromCache: true });
     },
