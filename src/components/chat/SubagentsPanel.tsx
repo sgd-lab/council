@@ -279,8 +279,9 @@ export const SubagentsPanel = memo(function SubagentsPanel({
         searchInputRef.current?.focus();
         return;
       }
-      if (e.key === 'Escape' && searchQuery) {
+      if (e.key === 'Escape' && !e.defaultPrevented && searchQuery) {
         e.preventDefault();
+        e.stopPropagation();
         setSearchQuery('');
         return;
       }

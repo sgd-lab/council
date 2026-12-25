@@ -118,6 +118,8 @@ export function StudioFeatureHost({
     if (!feature) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
         onClose();
       }
     };
