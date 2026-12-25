@@ -222,7 +222,7 @@ export function createLlmResponseCache(
     persistToDisk: options?.persistToDisk ?? true,
     diskDir: options?.diskDir,
     maxDiskEntries: options?.maxDiskEntries ?? 2400,
-    flushDebounceMs: options?.flushDebounceMs ?? 0,
+    flushDebounceMs: options?.flushDebounceMs ?? 2_500,
     registerGlobally: options?.registerGlobally ?? true,
     nowFn: options?.nowFn,
   });

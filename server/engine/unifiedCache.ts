@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { renameWithRetrySync } from '../fsAtomic';
 import {
-  atomicWriteFile,
   getWorkspacesRoot,
   resolveSafeChildPath,
 } from '../workspaceStore';
@@ -122,13 +122,126 @@ export function sanitizeCacheNamespace(raw: string): string {
   return clean;
 }
 
-function estimateSerializedBytes(key: string, value: unknown): number {
+interface DiskIndexEntry {
+  /** Byte offset of the JSON record line in the NDJSON file, or -1 if only buffered in pendingDiskOps. */
+  offset: number;
+  /** Exact UTF-8 byte length of the JSON line (excluding trailing '\n'), or 0 when offset === -1. */
+  length: number;
+  /** Exact on-disk byte length of this record line including line ending. */
+  recordBytes: number;
+  createdAt: number;
+  expiresAt: number;
+  staleUntil: number;
+  isNegative: boolean;
+  bytes: number;
+  /** True if this key currently has at least one committed record in the on-disk NDJSON file. */
+  onDisk: boolean;
+}
+
+type PendingDiskOp =
+  | {
+      kind: 'set';
+      line: string;
+      recordBytes: number;
+    }
+  | {
+      kind: 'del';
+      recordBytes: number;
+    };
+
+const DEFAULT_FLUSH_DEBOUNCE_MS = 2_000;
+const DISK_SCAN_CHUNK_BYTES = 256 * 1024;
+const COMPACT_DEAD_BYTES_MIN = 256 * 1024;
+const COMPACT_DEAD_BYTES_HARD = 4 * 1024 * 1024;
+const COMPACT_DEAD_RATIO = 0.4;
+
+let compactTmpSeq = 0;
+
+interface ExitFlushableCache {
+  flushForProcessExitSync: () => void;
+}
+
+const activePersistentCaches = new Set<WeakRef<ExitFlushableCache>>();
+let exitHooksRegistered = false;
+
+function flushAllPersistentCachesOnExit(): void {
+  for (const ref of Array.from(activePersistentCaches)) {
+    const cache = ref.deref();
+    if (!cache) {
+      activePersistentCaches.delete(ref);
+      continue;
+    }
+    try {
+      cache.flushForProcessExitSync();
+    } catch {
+      // Best-effort flush on process termination.
+    }
+  }
+}
+
+function registerPersistentCacheExitHooks(cache: ExitFlushableCache): void {
+  // Prune dead WeakRefs opportunistically so long-lived processes / test suites never accumulate stale refs.
+  if (activePersistentCaches.size > 32) {
+    for (const ref of Array.from(activePersistentCaches)) {
+      if (!ref.deref()) activePersistentCaches.delete(ref);
+    }
+  }
+  activePersistentCaches.add(new WeakRef(cache));
+
+  if (exitHooksRegistered) return;
+  exitHooksRegistered = true;
+
+  process.on('beforeExit', flushAllPersistentCachesOnExit);
+  process.on('exit', flushAllPersistentCachesOnExit);
+
+  const makeSignalHandler = (signal: 'SIGINT' | 'SIGTERM', exitCode: number) => {
+    const handler = () => {
+      flushAllPersistentCachesOnExit();
+      // Only terminate if no application-level shutdown handler is registered for this signal.
+      if (process.listenerCount(signal) <= 1) {
+        process.removeListener(signal, handler);
+        process.exit(exitCode);
+      }
+    };
+    return handler;
+  };
+
+  process.on('SIGINT', makeSignalHandler('SIGINT', 130));
+  process.on('SIGTERM', makeSignalHandler('SIGTERM', 143));
+}
+
+function writeAllSync(fd: number, buf: Buffer): void {
+  let offset = 0;
+  while (offset < buf.byteLength) {
+    const written = fs.writeSync(fd, buf, offset, buf.byteLength - offset);
+    if (written <= 0) {
+      throw new Error('Short write to cache NDJSON file');
+    }
+    offset += written;
+  }
+}
+
+function serializeValueForCache(
+  key: string,
+  value: unknown,
+): { bytes: number; serializedValue: string | null } {
+  const keyBytes = Buffer.byteLength(key, 'utf8');
   try {
     const serialized = JSON.stringify(value);
-    return Buffer.byteLength(key, 'utf8') + (serialized ? Buffer.byteLength(serialized, 'utf8') : 4) + 64;
+    if (serialized === undefined) {
+      return { bytes: keyBytes + 4 + 64, serializedValue: null };
+    }
+    return {
+      bytes: keyBytes + Buffer.byteLength(serialized, 'utf8') + 64,
+      serializedValue: serialized,
+    };
   } catch {
-    return Buffer.byteLength(key, 'utf8') + 256;
+    return { bytes: keyBytes + 256, serializedValue: null };
   }
+}
+
+function estimateSerializedBytes(key: string, value: unknown): number {
+  return serializeValueForCache(key, value).bytes;
 }
 
 export class UnifiedCacheRegistry {
@@ -179,8 +292,9 @@ export class UnifiedCacheRegistry {
 export const unifiedCacheRegistry = new UnifiedCacheRegistry();
 
 /**
- * Unified Two-Tier (L1 in-memory LRU + L2 atomic NDJSON disk) cache with:
- * - Bounded entry count and byte-size budget
+ * Unified Two-Tier (L1 in-memory LRU + L2 disk-indexed append-only NDJSON) cache with:
+ * - Bounded entry count and byte-size budget (evicted L1 values are NOT pinned in RAM)
+ * - Compact in-memory L2 byte-offset index with O(1) incremental appends & debounced compaction
  * - Per-entry TTL, Stale-While-Revalidate (SWR), and negative-entry caching
  * - Abort-aware singleflight request coalescing (cancelling 1 waiter never cancels others;
  *   cancelling ALL waiters immediately aborts the shared upstream AbortController)
@@ -197,17 +311,25 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
   private readonly maxDiskEntries: number;
   private readonly maxDiskBytes: number;
   private readonly flushDebounceMs: number;
+  private readonly pendingFlushThresholdBytes: number;
   private readonly nowFn: () => number;
 
   private readonly l1 = new Map<string, CacheEntryRecord<T>>();
-  private readonly l2 = new Map<string, CacheEntryRecord<T>>();
+  private readonly l2Index = new Map<string, DiskIndexEntry>();
+  private readonly pendingDiskOps = new Map<string, PendingDiskOp>();
   private readonly inFlight = new Map<string, InFlightSlot<T>>();
 
   private l1BytesUsed = 0;
-  private l2DiskBytes = 0;
+  private l2LiveBytes = 0;
+  private l2FileSize = 0;
+  private l2DeadBytes = 0;
+  private pendingDiskBytes = 0;
+  private fileEndsWithNewline = true;
+  private dirEnsured = false;
   private diskHydrated = false;
   private generation = 0;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private compactTimer: ReturnType<typeof setTimeout> | null = null;
 
   private hits = 0;
   private l1Hits = 0;
@@ -229,11 +351,21 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
     this.explicitDiskDir = options.diskDir ? path.resolve(options.diskDir) : null;
     this.maxDiskEntries = Math.max(this.maxEntries, Math.floor(options.maxDiskEntries ?? this.maxEntries * 4));
     this.maxDiskBytes = Math.max(this.maxBytes, Math.floor(options.maxDiskBytes ?? Math.max(this.maxBytes * 4, 64 * 1024 * 1024)));
-    this.flushDebounceMs = Math.max(0, Math.floor(options.flushDebounceMs ?? 0));
+    this.flushDebounceMs = Math.max(
+      0,
+      Math.floor(options.flushDebounceMs ?? DEFAULT_FLUSH_DEBOUNCE_MS),
+    );
+    this.pendingFlushThresholdBytes = Math.min(
+      Math.max(256 * 1024, Math.floor(this.maxBytes * 0.5)),
+      2 * 1024 * 1024,
+    );
     this.nowFn = options.nowFn ?? (() => Date.now());
 
     if (options.registerGlobally !== false) {
       unifiedCacheRegistry.register(this);
+    }
+    if (this.persistToDisk) {
+      registerPersistentCacheExitHooks(this);
     }
   }
 
@@ -242,91 +374,545 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
     return resolveSafeChildPath(baseDir, `${this.namespace}.ndjson`);
   }
 
+  private removePendingOp(key: string): void {
+    const existing = this.pendingDiskOps.get(key);
+    if (!existing) return;
+    this.pendingDiskBytes = Math.max(0, this.pendingDiskBytes - existing.recordBytes);
+    this.pendingDiskOps.delete(key);
+  }
+
+  private queuePendingOp(key: string, op: PendingDiskOp): void {
+    this.removePendingOp(key);
+    this.pendingDiskOps.set(key, op);
+    this.pendingDiskBytes += op.recordBytes;
+  }
+
+  private queueTombstone(key: string): void {
+    const recordBytes = Buffer.byteLength(`{"op":"del","key":${JSON.stringify(key)}}\n`, 'utf8');
+    this.queuePendingOp(key, { kind: 'del', recordBytes });
+  }
+
   private ensureDiskLoaded(): void {
     if (!this.persistToDisk || this.diskHydrated) return;
     this.diskHydrated = true;
     const filePath = this.getDiskFilePath();
     if (!fs.existsSync(filePath)) {
-      this.l2DiskBytes = 0;
+      this.l2FileSize = 0;
+      this.l2LiveBytes = 0;
+      this.l2DeadBytes = 0;
+      this.fileEndsWithNewline = true;
       return;
     }
 
     const now = this.nowFn();
     let corruptedLines = 0;
-    try {
-      const raw = fs.readFileSync(filePath, 'utf8');
-      this.l2DiskBytes = Buffer.byteLength(raw, 'utf8');
-      const lines = raw.split(/\r?\n/);
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        try {
-          const parsed = JSON.parse(trimmed) as Partial<CacheEntryRecord<T>>;
-          if (
-            !parsed ||
-            typeof parsed !== 'object' ||
-            typeof parsed.key !== 'string' ||
-            !parsed.key ||
-            typeof parsed.expiresAt !== 'number' ||
-            !Number.isFinite(parsed.expiresAt) ||
-            !('value' in parsed)
-          ) {
-            corruptedLines += 1;
-            continue;
-          }
-          const staleUntil =
-            typeof parsed.staleUntil === 'number' && Number.isFinite(parsed.staleUntil)
-              ? Math.max(parsed.expiresAt, parsed.staleUntil)
-              : parsed.expiresAt;
-          if (now >= staleUntil) {
-            continue;
-          }
-          const bytes =
-            typeof parsed.bytes === 'number' && Number.isFinite(parsed.bytes) && parsed.bytes > 0
-              ? parsed.bytes
-              : estimateSerializedBytes(parsed.key, parsed.value);
-          this.l2.set(parsed.key, {
-            key: parsed.key,
-            value: parsed.value as T,
-            createdAt:
-              typeof parsed.createdAt === 'number' && Number.isFinite(parsed.createdAt)
-                ? parsed.createdAt
-                : now,
-            expiresAt: parsed.expiresAt,
-            staleUntil,
-            isNegative: Boolean(parsed.isNegative),
-            bytes,
-          });
-        } catch {
-          corruptedLines += 1;
-        }
+    let fd: number | null = null;
+
+    const processLine = (lineBuf: Buffer, lineOffset: number, contentLen: number, recordBytes: number) => {
+      const trimmed = lineBuf.toString('utf8').trim();
+      if (!trimmed) {
+        this.l2DeadBytes += recordBytes;
+        return;
       }
-      const trimmed = this.trimL2ToLimit();
-      if (corruptedLines > 0 || trimmed) {
-        this.flushToDiskSync();
+      try {
+        const parsed = JSON.parse(trimmed) as Partial<CacheEntryRecord<T>> & { op?: string };
+        if (
+          parsed &&
+          typeof parsed === 'object' &&
+          parsed.op === 'del' &&
+          typeof parsed.key === 'string' &&
+          parsed.key
+        ) {
+          const prev = this.l2Index.get(parsed.key);
+          if (prev) {
+            this.l2LiveBytes = Math.max(0, this.l2LiveBytes - prev.bytes);
+            this.l2DeadBytes += prev.recordBytes;
+            this.l2Index.delete(parsed.key);
+          }
+          this.l2DeadBytes += recordBytes;
+          return;
+        }
+
+        if (
+          !parsed ||
+          typeof parsed !== 'object' ||
+          typeof parsed.key !== 'string' ||
+          !parsed.key ||
+          typeof parsed.expiresAt !== 'number' ||
+          !Number.isFinite(parsed.expiresAt) ||
+          !('value' in parsed)
+        ) {
+          corruptedLines += 1;
+          this.l2DeadBytes += recordBytes;
+          return;
+        }
+
+        const staleUntil =
+          typeof parsed.staleUntil === 'number' && Number.isFinite(parsed.staleUntil)
+            ? Math.max(parsed.expiresAt, parsed.staleUntil)
+            : parsed.expiresAt;
+
+        const prev = this.l2Index.get(parsed.key);
+        if (prev) {
+          this.l2LiveBytes = Math.max(0, this.l2LiveBytes - prev.bytes);
+          this.l2DeadBytes += prev.recordBytes;
+          this.l2Index.delete(parsed.key);
+        }
+
+        if (now >= staleUntil) {
+          this.l2DeadBytes += recordBytes;
+          return;
+        }
+
+        const bytes =
+          typeof parsed.bytes === 'number' && Number.isFinite(parsed.bytes) && parsed.bytes > 0
+            ? parsed.bytes
+            : estimateSerializedBytes(parsed.key, parsed.value);
+
+        this.l2Index.set(parsed.key, {
+          offset: lineOffset,
+          length: contentLen,
+          recordBytes,
+          createdAt:
+            typeof parsed.createdAt === 'number' && Number.isFinite(parsed.createdAt)
+              ? parsed.createdAt
+              : now,
+          expiresAt: parsed.expiresAt,
+          staleUntil,
+          isNegative: Boolean(parsed.isNegative),
+          bytes,
+          onDisk: true,
+        });
+        this.l2LiveBytes += bytes;
+      } catch {
+        corruptedLines += 1;
+        this.l2DeadBytes += recordBytes;
+      }
+    };
+
+    try {
+      fd = fs.openSync(filePath, 'r');
+      const fileSize = fs.fstatSync(fd).size;
+      this.l2FileSize = fileSize;
+      this.l2LiveBytes = 0;
+      this.l2DeadBytes = 0;
+
+      if (fileSize === 0) {
+        this.fileEndsWithNewline = true;
+        return;
+      }
+
+      const chunkBuf = Buffer.allocUnsafe(Math.min(DISK_SCAN_CHUNK_BYTES, fileSize));
+      const carryParts: Buffer[] = [];
+      let readPos = 0;
+      let lineStartOffset = 0;
+      let lastByte = 0x0a;
+
+      while (readPos < fileSize) {
+        const toRead = Math.min(chunkBuf.byteLength, fileSize - readPos);
+        const bytesRead = fs.readSync(fd, chunkBuf, 0, toRead, readPos);
+        if (bytesRead <= 0) break;
+        lastByte = chunkBuf[bytesRead - 1];
+
+        let pos = 0;
+        while (pos < bytesRead) {
+          const nlIdx = chunkBuf.indexOf(0x0a, pos);
+          if (nlIdx === -1 || nlIdx >= bytesRead) {
+            carryParts.push(Buffer.from(chunkBuf.subarray(pos, bytesRead)));
+            break;
+          }
+          const nextLineStart = readPos + nlIdx + 1;
+          let slice: Buffer;
+          if (carryParts.length === 0) {
+            slice = chunkBuf.subarray(pos, nlIdx);
+          } else {
+            carryParts.push(chunkBuf.subarray(pos, nlIdx));
+            slice = Buffer.concat(carryParts);
+            carryParts.length = 0;
+          }
+          let contentLen = slice.byteLength;
+          if (contentLen > 0 && slice[contentLen - 1] === 0x0d) {
+            contentLen -= 1;
+          }
+          const recordBytes = nextLineStart - lineStartOffset;
+          processLine(slice.subarray(0, contentLen), lineStartOffset, contentLen, recordBytes);
+          lineStartOffset = nextLineStart;
+          pos = nlIdx + 1;
+        }
+        readPos += bytesRead;
+      }
+
+      if (carryParts.length > 0) {
+        const tail = carryParts.length === 1 ? carryParts[0] : Buffer.concat(carryParts);
+        let contentLen = tail.byteLength;
+        if (contentLen > 0 && tail[contentLen - 1] === 0x0d) {
+          contentLen -= 1;
+        }
+        const recordBytes = fileSize - lineStartOffset;
+        processLine(tail.subarray(0, contentLen), lineStartOffset, contentLen, recordBytes);
+      }
+
+      this.fileEndsWithNewline = lastByte === 0x0a;
+
+      fs.closeSync(fd);
+      fd = null;
+
+      const trimmed = this.trimL2ToLimit(false);
+      if (corruptedLines > 0 || trimmed || !this.fileEndsWithNewline || this.shouldCompactDisk()) {
+        this.compactDiskSync();
       }
     } catch {
-      this.l2.clear();
-      this.l2DiskBytes = 0;
+      this.l2Index.clear();
+      this.l2LiveBytes = 0;
+      this.l2FileSize = 0;
+      this.l2DeadBytes = 0;
+      this.fileEndsWithNewline = true;
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // ignore close error
+        }
+      }
     }
   }
 
-  private trimL2ToLimit(): boolean {
-    let totalBytes = 0;
-    for (const entry of this.l2.values()) {
-      totalBytes += entry.bytes;
-    }
+  private trimL2ToLimit(emitTombstones = true): boolean {
     let trimmed = false;
-    while (this.l2.size > this.maxDiskEntries || (totalBytes > this.maxDiskBytes && this.l2.size > 1)) {
-      const oldestKey = this.l2.keys().next().value;
+    while (
+      this.l2Index.size > this.maxDiskEntries ||
+      (this.l2LiveBytes > this.maxDiskBytes && this.l2Index.size > 1)
+    ) {
+      const oldestKey = this.l2Index.keys().next().value;
       if (oldestKey === undefined) break;
-      const oldest = this.l2.get(oldestKey);
-      if (oldest) totalBytes -= oldest.bytes;
-      this.l2.delete(oldestKey);
+      const oldest = this.l2Index.get(oldestKey);
+      this.l2Index.delete(oldestKey);
+      if (oldest) {
+        this.l2LiveBytes = Math.max(0, this.l2LiveBytes - oldest.bytes);
+        if (oldest.offset >= 0) {
+          this.l2DeadBytes += oldest.recordBytes;
+        }
+        this.removePendingOp(oldestKey);
+        if (emitTombstones && oldest.onDisk) {
+          this.queueTombstone(oldestKey);
+        }
+      }
       trimmed = true;
     }
-    this.l2DiskBytes = Math.max(0, totalBytes);
     return trimmed;
+  }
+
+  private shouldCompactDisk(): boolean {
+    if (!this.persistToDisk || !this.diskHydrated) return false;
+    if (this.l2FileSize === 0) return false;
+    if (this.l2Index.size === 0 && this.l2FileSize > 0) return true;
+    if (this.l2DeadBytes >= COMPACT_DEAD_BYTES_HARD) return true;
+    if (
+      this.l2DeadBytes >= COMPACT_DEAD_BYTES_MIN &&
+      this.l2DeadBytes >= this.l2FileSize * COMPACT_DEAD_RATIO
+    ) {
+      return true;
+    }
+    if (this.l2FileSize > Math.floor(this.maxDiskBytes * 1.5)) return true;
+    return false;
+  }
+
+  private readEntryFromDisk(key: string, meta: DiskIndexEntry): CacheEntryRecord<T> | null {
+    if (meta.offset < 0) {
+      const pending = this.pendingDiskOps.get(key);
+      if (!pending || pending.kind !== 'set') return null;
+      try {
+        const parsed = JSON.parse(pending.line) as CacheEntryRecord<T>;
+        if (!parsed || typeof parsed !== 'object' || parsed.key !== key || !('value' in parsed)) {
+          return null;
+        }
+        return parsed;
+      } catch {
+        return null;
+      }
+    }
+
+    if (meta.length <= 0) return null;
+    const filePath = this.getDiskFilePath();
+    let fd: number | null = null;
+    try {
+      fd = fs.openSync(filePath, 'r');
+      const buf = Buffer.allocUnsafe(meta.length);
+      let totalRead = 0;
+      while (totalRead < meta.length) {
+        const n = fs.readSync(fd, buf, totalRead, meta.length - totalRead, meta.offset + totalRead);
+        if (n <= 0) break;
+        totalRead += n;
+      }
+      if (totalRead !== meta.length) return null;
+      const parsed = JSON.parse(buf.toString('utf8')) as CacheEntryRecord<T>;
+      if (!parsed || typeof parsed !== 'object' || parsed.key !== key || !('value' in parsed)) {
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // ignore close error
+        }
+      }
+    }
+  }
+
+  private flushPendingAppendSync(): void {
+    if (!this.persistToDisk) return;
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (this.pendingDiskOps.size === 0) return;
+
+    const filePath = this.getDiskFilePath();
+    const ops = Array.from(this.pendingDiskOps.entries());
+    const parts: Buffer[] = [];
+    const setRelOffsets: Array<{ key: string; relOffset: number; length: number; recordBytes: number }> = [];
+    let chunkBytes = 0;
+    let tombstoneBytes = 0;
+
+    if (!this.fileEndsWithNewline && this.l2FileSize > 0) {
+      parts.push(Buffer.from('\n', 'utf8'));
+      chunkBytes += 1;
+      tombstoneBytes += 1;
+    }
+
+    for (const [key, op] of ops) {
+      if (op.kind === 'set') {
+        const lineBuf = Buffer.from(`${op.line}\n`, 'utf8');
+        const lineLen = lineBuf.byteLength - 1;
+        setRelOffsets.push({
+          key,
+          relOffset: chunkBytes,
+          length: lineLen,
+          recordBytes: lineBuf.byteLength,
+        });
+        parts.push(lineBuf);
+        chunkBytes += lineBuf.byteLength;
+      } else {
+        const delBuf = Buffer.from(`{"op":"del","key":${JSON.stringify(key)}}\n`, 'utf8');
+        parts.push(delBuf);
+        chunkBytes += delBuf.byteLength;
+        tombstoneBytes += delBuf.byteLength;
+      }
+    }
+
+    if (parts.length === 0) {
+      this.pendingDiskOps.clear();
+      this.pendingDiskBytes = 0;
+      return;
+    }
+
+    let fd: number | null = null;
+    try {
+      if (!this.dirEnsured) {
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        this.dirEnsured = true;
+      }
+      const payload = parts.length === 1 ? parts[0] : Buffer.concat(parts, chunkBytes);
+      fd = fs.openSync(filePath, 'a');
+      const baseOffset = fs.fstatSync(fd).size;
+      writeAllSync(fd, payload);
+      fs.closeSync(fd);
+      fd = null;
+
+      for (const item of setRelOffsets) {
+        const meta = this.l2Index.get(item.key);
+        if (meta && meta.offset < 0) {
+          meta.offset = baseOffset + item.relOffset;
+          meta.length = item.length;
+          meta.recordBytes = item.recordBytes;
+          meta.onDisk = true;
+        }
+      }
+
+      this.pendingDiskOps.clear();
+      this.pendingDiskBytes = 0;
+      this.l2FileSize = baseOffset + payload.byteLength;
+      this.l2DeadBytes += tombstoneBytes;
+      this.fileEndsWithNewline = true;
+    } catch {
+      // Disk persistence is best-effort; L1 remains fully operational.
+      this.dirEnsured = false;
+      if (this.pendingDiskBytes > this.pendingFlushThresholdBytes * 2) {
+        this.pendingDiskOps.clear();
+        this.pendingDiskBytes = 0;
+      }
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // ignore close error
+        }
+      }
+    }
+
+    if (this.shouldCompactDisk()) {
+      this.scheduleCompaction();
+    }
+  }
+
+  /**
+   * Rewrites the L2 NDJSON file atomically with only live entries by copying raw byte slices
+   * directly from the existing file (O(1) peak heap, zero JSON parse/stringify overhead).
+   */
+  compactDiskSync(): boolean {
+    if (!this.persistToDisk || !this.diskHydrated) return false;
+    if (this.compactTimer) {
+      clearTimeout(this.compactTimer);
+      this.compactTimer = null;
+    }
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+
+    const filePath = this.getDiskFilePath();
+    const now = this.nowFn();
+    const surviving: Array<{ key: string; meta: DiskIndexEntry; pendingLine?: string }> = [];
+
+    for (const [key, meta] of Array.from(this.l2Index.entries())) {
+      if (now >= meta.staleUntil) {
+        this.l2Index.delete(key);
+        this.l2LiveBytes = Math.max(0, this.l2LiveBytes - meta.bytes);
+        this.removePendingOp(key);
+        continue;
+      }
+      if (meta.offset < 0) {
+        const pending = this.pendingDiskOps.get(key);
+        if (pending && pending.kind === 'set') {
+          surviving.push({ key, meta, pendingLine: pending.line });
+        } else {
+          this.l2Index.delete(key);
+          this.l2LiveBytes = Math.max(0, this.l2LiveBytes - meta.bytes);
+        }
+      } else {
+        surviving.push({ key, meta });
+      }
+    }
+
+    let oldFd: number | null = null;
+    let tmpFd: number | null = null;
+    let tmpPath: string | null = null;
+    const updatedOffsets = new Map<string, { offset: number; length: number; recordBytes: number }>();
+
+    try {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      const needsOldFile = surviving.some((item) => item.pendingLine === undefined);
+      if (needsOldFile && fs.existsSync(filePath)) {
+        oldFd = fs.openSync(filePath, 'r');
+      }
+
+      compactTmpSeq = (compactTmpSeq + 1) % 1_000_000;
+      tmpPath = `${filePath}.${process.pid}.${Date.now()}.${compactTmpSeq}.compact.tmp`;
+      tmpFd = fs.openSync(tmpPath, 'w');
+
+      let writeOffset = 0;
+      let readScratch = Buffer.allocUnsafe(64 * 1024);
+      const nlBuf = Buffer.from('\n', 'utf8');
+
+      for (const item of surviving) {
+        if (item.pendingLine !== undefined) {
+          const lineBuf = Buffer.from(item.pendingLine, 'utf8');
+          writeAllSync(tmpFd, lineBuf);
+          writeAllSync(tmpFd, nlBuf);
+          updatedOffsets.set(item.key, {
+            offset: writeOffset,
+            length: lineBuf.byteLength,
+            recordBytes: lineBuf.byteLength + 1,
+          });
+          writeOffset += lineBuf.byteLength + 1;
+        } else if (oldFd !== null && item.meta.length > 0) {
+          if (readScratch.byteLength < item.meta.length) {
+            readScratch = Buffer.allocUnsafe(item.meta.length);
+          }
+          let totalRead = 0;
+          while (totalRead < item.meta.length) {
+            const n = fs.readSync(
+              oldFd,
+              readScratch,
+              totalRead,
+              item.meta.length - totalRead,
+              item.meta.offset + totalRead,
+            );
+            if (n <= 0) break;
+            totalRead += n;
+          }
+          if (totalRead !== item.meta.length) {
+            this.l2Index.delete(item.key);
+            this.l2LiveBytes = Math.max(0, this.l2LiveBytes - item.meta.bytes);
+            continue;
+          }
+          writeAllSync(tmpFd, readScratch.subarray(0, item.meta.length));
+          writeAllSync(tmpFd, nlBuf);
+          updatedOffsets.set(item.key, {
+            offset: writeOffset,
+            length: item.meta.length,
+            recordBytes: item.meta.length + 1,
+          });
+          writeOffset += item.meta.length + 1;
+        }
+      }
+
+      fs.closeSync(tmpFd);
+      tmpFd = null;
+      if (oldFd !== null) {
+        fs.closeSync(oldFd);
+        oldFd = null;
+      }
+
+      renameWithRetrySync(tmpPath, filePath);
+      tmpPath = null;
+
+      for (const [key, loc] of updatedOffsets.entries()) {
+        const meta = this.l2Index.get(key);
+        if (meta) {
+          meta.offset = loc.offset;
+          meta.length = loc.length;
+          meta.recordBytes = loc.recordBytes;
+          meta.onDisk = true;
+        }
+      }
+      this.pendingDiskOps.clear();
+      this.pendingDiskBytes = 0;
+      this.l2FileSize = writeOffset;
+      this.l2DeadBytes = 0;
+      this.fileEndsWithNewline = true;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (tmpFd !== null) {
+        try {
+          fs.closeSync(tmpFd);
+        } catch {
+          // ignore
+        }
+      }
+      if (oldFd !== null) {
+        try {
+          fs.closeSync(oldFd);
+        } catch {
+          // ignore
+        }
+      }
+      if (tmpPath !== null) {
+        try {
+          if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+        } catch {
+          // ignore
+        }
+      }
+    }
   }
 
   flushToDiskSync(): void {
@@ -335,39 +921,56 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
-    const now = this.nowFn();
-    const lines: string[] = [];
-    for (const [key, entry] of this.l2.entries()) {
-      if (now >= entry.staleUntil) {
-        this.l2.delete(key);
-        continue;
-      }
-      try {
-        lines.push(JSON.stringify(entry));
-      } catch {
-        this.l2.delete(key);
-      }
+    if (this.compactTimer) {
+      clearTimeout(this.compactTimer);
+      this.compactTimer = null;
     }
-    const payload = lines.length > 0 ? `${lines.join('\n')}\n` : '';
-    try {
-      const filePath = this.getDiskFilePath();
-      atomicWriteFile(filePath, payload);
-      this.l2DiskBytes = Buffer.byteLength(payload, 'utf8');
-    } catch {
-      // Disk persistence is best-effort; L1 remains fully operational.
+    if (!this.diskHydrated && this.pendingDiskOps.size === 0) {
+      return;
     }
+    this.flushPendingAppendSync();
+    if (this.shouldCompactDisk()) {
+      this.compactDiskSync();
+    }
+  }
+
+  /** Internal exit hook: flushes buffered disk ops without recreating already-removed temp dirs. */
+  flushForProcessExitSync(): void {
+    if (!this.persistToDisk || this.pendingDiskOps.size === 0) return;
+    if (
+      this.explicitDiskDir &&
+      !fs.existsSync(this.explicitDiskDir) &&
+      !fs.existsSync(path.dirname(this.explicitDiskDir))
+    ) {
+      this.pendingDiskOps.clear();
+      this.pendingDiskBytes = 0;
+      return;
+    }
+    this.flushPendingAppendSync();
+  }
+
+  private scheduleCompaction(): void {
+    if (!this.persistToDisk || this.compactTimer) return;
+    const delayMs = Math.max(this.flushDebounceMs, 500);
+    this.compactTimer = setTimeout(() => {
+      this.compactTimer = null;
+      if (this.shouldCompactDisk()) {
+        this.compactDiskSync();
+      }
+    }, delayMs);
+    this.compactTimer.unref?.();
   }
 
   private scheduleDiskFlush(): void {
     if (!this.persistToDisk) return;
-    if (this.flushDebounceMs <= 0) {
-      this.flushToDiskSync();
+    if (this.flushDebounceMs <= 0 || this.pendingDiskBytes >= this.pendingFlushThresholdBytes) {
+      this.flushPendingAppendSync();
       return;
     }
     if (this.flushTimer) return;
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;
-      this.flushToDiskSync();
+      this.flushPendingAppendSync();
     }, this.flushDebounceMs);
     this.flushTimer.unref?.();
   }
@@ -442,36 +1045,45 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
 
     if (this.persistToDisk) {
       this.ensureDiskLoaded();
-      const fromL2 = this.l2.get(key);
-      if (fromL2) {
-        if (now < fromL2.expiresAt) {
-          this.l2.delete(key);
-          this.l2.set(key, fromL2);
-          this.insertL1(fromL2);
-          return {
-            hit: true,
-            value: fromL2.value,
-            tier: 'L2',
-            stale: false,
-            isNegative: fromL2.isNegative,
-            entry: fromL2,
-          };
+      const meta = this.l2Index.get(key);
+      if (meta) {
+        if (now >= meta.staleUntil) {
+          this.l2Index.delete(key);
+          this.l2LiveBytes = Math.max(0, this.l2LiveBytes - meta.bytes);
+          if (meta.offset >= 0) {
+            this.l2DeadBytes += meta.recordBytes;
+          }
+          this.removePendingOp(key);
+          if (meta.onDisk) {
+            this.queueTombstone(key);
+            this.scheduleDiskFlush();
+          }
+          return { hit: false, stale: false, isNegative: false };
         }
-        if (now < fromL2.staleUntil) {
-          this.l2.delete(key);
-          this.l2.set(key, fromL2);
-          this.insertL1(fromL2);
-          return {
-            hit: true,
-            value: fromL2.value,
-            tier: 'L2',
-            stale: true,
-            isNegative: fromL2.isNegative,
-            entry: fromL2,
-          };
+
+        const fromL2 = this.readEntryFromDisk(key, meta);
+        if (!fromL2) {
+          this.l2Index.delete(key);
+          this.l2LiveBytes = Math.max(0, this.l2LiveBytes - meta.bytes);
+          if (meta.offset >= 0) {
+            this.l2DeadBytes += meta.recordBytes;
+          }
+          this.removePendingOp(key);
+          return { hit: false, stale: false, isNegative: false };
         }
-        this.l2.delete(key);
-        this.scheduleDiskFlush();
+
+        const isStale = now >= meta.expiresAt;
+        this.l2Index.delete(key);
+        this.l2Index.set(key, meta);
+        this.insertL1(fromL2);
+        return {
+          hit: true,
+          value: fromL2.value,
+          tier: 'L2',
+          stale: isStale,
+          isNegative: fromL2.isNegative,
+          entry: fromL2,
+        };
       }
     }
 
@@ -509,28 +1121,67 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
       ? 0
       : Math.max(0, Math.floor(options.swrMs ?? this.defaultSwrMs));
 
+    const { bytes, serializedValue } = serializeValueForCache(key, value);
+    const expiresAt = now + ttlMs;
+    const staleUntil = now + ttlMs + swrMs;
+
     const entry: CacheEntryRecord<T> = {
       key,
       value,
       createdAt: now,
-      expiresAt: now + ttlMs,
-      staleUntil: now + ttlMs + swrMs,
+      expiresAt,
+      staleUntil,
       isNegative,
-      bytes: estimateSerializedBytes(key, value),
+      bytes,
     };
 
     this.insertL1(entry);
 
-    if (this.persistToDisk && entry.bytes <= this.maxBytes) {
+    if (this.persistToDisk && entry.bytes <= this.maxBytes && serializedValue !== null) {
       this.ensureDiskLoaded();
-      if (this.l2.has(key)) this.l2.delete(key);
-      this.l2.set(key, entry);
-      this.trimL2ToLimit();
+      const prev = this.l2Index.get(key);
+      let wasOnDisk = false;
+      if (prev) {
+        wasOnDisk = prev.onDisk;
+        this.l2LiveBytes = Math.max(0, this.l2LiveBytes - prev.bytes);
+        if (prev.offset >= 0) {
+          this.l2DeadBytes += prev.recordBytes;
+        }
+        this.l2Index.delete(key);
+      }
+
+      const line = `{"key":${JSON.stringify(key)},"value":${serializedValue},"createdAt":${now},"expiresAt":${expiresAt},"staleUntil":${staleUntil},"isNegative":${isNegative},"bytes":${bytes}}`;
+      const recordBytes = Buffer.byteLength(line, 'utf8') + 1;
+
+      this.l2Index.set(key, {
+        offset: -1,
+        length: 0,
+        recordBytes,
+        createdAt: now,
+        expiresAt,
+        staleUntil,
+        isNegative,
+        bytes,
+        onDisk: wasOnDisk,
+      });
+      this.l2LiveBytes += bytes;
+      this.queuePendingOp(key, { kind: 'set', line, recordBytes });
+      this.trimL2ToLimit(true);
       this.scheduleDiskFlush();
     } else if (this.persistToDisk) {
       this.ensureDiskLoaded();
-      if (this.l2.delete(key)) {
-        this.scheduleDiskFlush();
+      const prev = this.l2Index.get(key);
+      if (prev) {
+        this.l2Index.delete(key);
+        this.l2LiveBytes = Math.max(0, this.l2LiveBytes - prev.bytes);
+        if (prev.offset >= 0) {
+          this.l2DeadBytes += prev.recordBytes;
+        }
+        this.removePendingOp(key);
+        if (prev.onDisk) {
+          this.queueTombstone(key);
+          this.scheduleDiskFlush();
+        }
       }
     }
 
@@ -562,19 +1213,45 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
     }
     if (this.persistToDisk) {
       this.ensureDiskLoaded();
-      if (this.l2.delete(key)) {
+      const prev = this.l2Index.get(key);
+      if (prev) {
+        this.l2Index.delete(key);
+        this.l2LiveBytes = Math.max(0, this.l2LiveBytes - prev.bytes);
+        if (prev.offset >= 0) {
+          this.l2DeadBytes += prev.recordBytes;
+        }
+        this.removePendingOp(key);
+        if (prev.onDisk) {
+          this.queueTombstone(key);
+          this.scheduleDiskFlush();
+        }
         removed = true;
-        this.scheduleDiskFlush();
       }
     }
     return removed;
   }
 
-  /** Clears only L1 memory without touching L2 disk (useful for verifying L2 reload persistence). */
+  /** Clears only L1 memory & L2 index without touching L2 disk (useful for verifying L2 reload persistence). */
   clearMemoryOnly(): void {
+    if (this.persistToDisk && this.pendingDiskOps.size > 0) {
+      this.flushPendingAppendSync();
+    }
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (this.compactTimer) {
+      clearTimeout(this.compactTimer);
+      this.compactTimer = null;
+    }
     this.l1.clear();
     this.l1BytesUsed = 0;
-    this.l2.clear();
+    this.l2Index.clear();
+    this.l2LiveBytes = 0;
+    this.l2DeadBytes = 0;
+    this.l2FileSize = 0;
+    this.pendingDiskOps.clear();
+    this.pendingDiskBytes = 0;
     this.diskHydrated = false;
   }
 
@@ -584,10 +1261,20 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
+    if (this.compactTimer) {
+      clearTimeout(this.compactTimer);
+      this.compactTimer = null;
+    }
     this.l1.clear();
     this.l1BytesUsed = 0;
-    this.l2.clear();
-    this.l2DiskBytes = 0;
+    this.l2Index.clear();
+    this.l2LiveBytes = 0;
+    this.l2FileSize = 0;
+    this.l2DeadBytes = 0;
+    this.pendingDiskOps.clear();
+    this.pendingDiskBytes = 0;
+    this.fileEndsWithNewline = true;
+    this.dirEnsured = false;
     this.diskHydrated = true;
 
     const clearErr = createCacheAbortError('Cache cleared.');
@@ -805,10 +1492,10 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
       evictions: this.evictions,
       negativeHits: this.negativeHits,
       entries: this.l1.size,
-      diskEntries: this.persistToDisk ? this.l2.size : 0,
+      diskEntries: this.persistToDisk ? this.l2Index.size : 0,
       inFlight: this.inFlight.size,
       bytesUsed: this.l1BytesUsed,
-      diskBytes: this.persistToDisk ? this.l2DiskBytes : 0,
+      diskBytes: this.persistToDisk ? this.l2FileSize + this.pendingDiskBytes : 0,
       hitRate: totalRequests > 0 ? (this.hits + this.coalesced) / totalRequests : 0,
     };
   }

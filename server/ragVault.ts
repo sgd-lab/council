@@ -157,6 +157,7 @@ export const embeddingTwoTierCache = new TwoTierCache<CachedEmbeddingEntry>({
   maxBytes: 48 * 1024 * 1024,
   defaultTtlMs: EMBEDDING_CACHE_TTL_MS,
   persistToDisk: true,
+  flushDebounceMs: 3_000,
   registerGlobally: true,
 });
 
