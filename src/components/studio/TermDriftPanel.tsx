@@ -166,12 +166,24 @@ export default function TermDriftPanel({
   const [termsOverride, setTermsOverride] = useState<TrackedTermWithSources[] | null>(null);
 
   const actionAbortRef = useRef<AbortController | null>(null);
+  const activeSessionIdRef = useRef(session.id);
 
   useEffect(() => {
+    activeSessionIdRef.current = session.id;
+    actionAbortRef.current?.abort();
+    actionAbortRef.current = null;
     setIgnoredKeys(loadIgnoredTermDriftKeys(session.id));
     setTermsOverride(null);
     setSelectedTermId(null);
     setErrorMessage(null);
+    setExtracting(false);
+    setUpdatingCanonicalDocId(null);
+    setDeletingTermId(null);
+    setServerScanning(false);
+    setLastScanMs(null);
+    setCompatFilter('all');
+    setTableSearch('');
+    setExpandedQuoteIds({});
   }, [session.id]);
 
   useEffect(() => {
@@ -332,6 +344,7 @@ export default function TermDriftPanel({
         return;
       }
 
+      const targetSessionId = session.id;
       actionAbortRef.current?.abort();
       const ctrl = new AbortController();
       actionAbortRef.current = ctrl;
@@ -341,17 +354,18 @@ export default function TermDriftPanel({
       try {
         const res = await councilClient.extractTrackedTerm(
           {
-            sessionId: session.id,
+            sessionId: targetSessionId,
             term: targetTerm,
           },
           { signal: ctrl.signal },
         );
+        if (ctrl.signal.aborted || activeSessionIdRef.current !== targetSessionId) return;
         upsertTermInLocalState(res.term);
         setSelectedTermId(res.term.id);
         setTermInput('');
         setCompatFilter('all');
         setTableSearch('');
-        notifyTermDriftChanged(session.id);
+        notifyTermDriftChanged(targetSessionId);
         termsQuery.refetch();
         onShowToast?.(
           `Extracted ${res.term.sourceDefinitions.length} source ${res.term.sourceDefinitions.length === 1 ? 'definition' : 'definitions'} for "${res.term.term}".`,
@@ -359,11 +373,15 @@ export default function TermDriftPanel({
         );
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (activeSessionIdRef.current !== targetSessionId) return;
         setErrorMessage(
           err instanceof Error ? err.message : 'Failed to extract term definitions.',
         );
       } finally {
-        setExtracting(false);
+        if (actionAbortRef.current === ctrl) {
+          setExtracting(false);
+          actionAbortRef.current = null;
+        }
       }
     },
     [termInput, session.id, upsertTermInLocalState, termsQuery, onShowToast],
@@ -377,6 +395,7 @@ export default function TermDriftPanel({
         source.quote.trim() ||
         `${activeTerm.term} as operationalized by ${source.citationLabel}`;
 
+      const targetSessionId = session.id;
       actionAbortRef.current?.abort();
       const ctrl = new AbortController();
       actionAbortRef.current = ctrl;
@@ -393,8 +412,9 @@ export default function TermDriftPanel({
           },
           { signal: ctrl.signal },
         );
+        if (ctrl.signal.aborted || activeSessionIdRef.current !== targetSessionId) return;
         upsertTermInLocalState(res.term);
-        notifyTermDriftChanged(session.id);
+        notifyTermDriftChanged(targetSessionId);
         termsQuery.refetch();
         onShowToast?.(
           `Locked "${activeTerm.term}" to ${source.citationLabel} — reclassified ${res.reclassifiedCount} ${res.reclassifiedCount === 1 ? 'source' : 'sources'}.`,
@@ -402,11 +422,15 @@ export default function TermDriftPanel({
         );
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (activeSessionIdRef.current !== targetSessionId) return;
         setErrorMessage(
           err instanceof Error ? err.message : 'Failed to update canonical definition.',
         );
       } finally {
-        setUpdatingCanonicalDocId(null);
+        if (actionAbortRef.current === ctrl) {
+          setUpdatingCanonicalDocId(null);
+          actionAbortRef.current = null;
+        }
       }
     },
     [activeTerm, session.id, upsertTermInLocalState, termsQuery, onShowToast],
@@ -422,6 +446,7 @@ export default function TermDriftPanel({
         return;
       }
 
+      const targetSessionId = session.id;
       actionAbortRef.current?.abort();
       const ctrl = new AbortController();
       actionAbortRef.current = ctrl;
@@ -438,9 +463,10 @@ export default function TermDriftPanel({
           },
           { signal: ctrl.signal },
         );
+        if (ctrl.signal.aborted || activeSessionIdRef.current !== targetSessionId) return;
         upsertTermInLocalState(res.term);
         setEditingCanonical(false);
-        notifyTermDriftChanged(session.id);
+        notifyTermDriftChanged(targetSessionId);
         termsQuery.refetch();
         onShowToast?.(
           `Updated canonical definition for "${activeTerm.term}" (${res.reclassifiedCount} sources checked).`,
@@ -448,11 +474,15 @@ export default function TermDriftPanel({
         );
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (activeSessionIdRef.current !== targetSessionId) return;
         setErrorMessage(
           err instanceof Error ? err.message : 'Failed to save canonical definition.',
         );
       } finally {
-        setUpdatingCanonicalDocId(null);
+        if (actionAbortRef.current === ctrl) {
+          setUpdatingCanonicalDocId(null);
+          actionAbortRef.current = null;
+        }
       }
     },
     [
@@ -468,10 +498,12 @@ export default function TermDriftPanel({
 
   const handleDeleteTerm = useCallback(
     async (term: TrackedTermWithSources) => {
+      const targetSessionId = session.id;
       setDeletingTermId(term.id);
       setErrorMessage(null);
       try {
         await councilClient.deleteTrackedTerm(term.id);
+        if (activeSessionIdRef.current !== targetSessionId) return;
         setTermsOverride((prev) => {
           const base = prev ?? termsQuery.data?.terms ?? [];
           return base.filter((t) => t.id !== term.id);
@@ -479,15 +511,18 @@ export default function TermDriftPanel({
         if (selectedTermId === term.id) {
           setSelectedTermId(null);
         }
-        notifyTermDriftChanged(session.id);
+        notifyTermDriftChanged(targetSessionId);
         termsQuery.refetch();
         onShowToast?.(`Removed tracked construct "${term.term}".`, 2400);
       } catch (err) {
+        if (activeSessionIdRef.current !== targetSessionId) return;
         setErrorMessage(
           err instanceof Error ? err.message : 'Failed to delete tracked construct.',
         );
       } finally {
-        setDeletingTermId(null);
+        if (activeSessionIdRef.current === targetSessionId) {
+          setDeletingTermId(null);
+        }
       }
     },
     [selectedTermId, session.id, termsQuery, onShowToast],
@@ -495,6 +530,7 @@ export default function TermDriftPanel({
 
   const handleRescanServer = useCallback(async () => {
     if (!session.id || terms.length === 0) return;
+    const targetSessionId = session.id;
     actionAbortRef.current?.abort();
     const ctrl = new AbortController();
     actionAbortRef.current = ctrl;
@@ -503,22 +539,27 @@ export default function TermDriftPanel({
     setErrorMessage(null);
     try {
       const res = await councilClient.scanDraftForTermDrift(
-        session.id,
+        targetSessionId,
         {
           draftMarkdown,
           ignoredSentenceKeys: ignoredKeys,
         },
         { signal: ctrl.signal },
       );
+      if (ctrl.signal.aborted || activeSessionIdRef.current !== targetSessionId) return;
       setLastScanMs(res.scanDurationMs);
-      notifyTermDriftChanged(session.id);
+      notifyTermDriftChanged(targetSessionId);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setErrorMessage(
         err instanceof Error ? err.message : 'Failed to scan draft for construct drift.',
       );
     } finally {
-      setServerScanning(false);
+      if (actionAbortRef.current === ctrl) {
+        setServerScanning(false);
+        actionAbortRef.current = null;
+      }
     }
   }, [session.id, terms.length, draftMarkdown, ignoredKeys]);
 
