@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Check,
@@ -95,8 +95,26 @@ export function AnnotationsSidebar({
   const [editingNote, setEditingNote] = useState('');
   const [savingId, setSavingId] = useState<string | null>(null);
   const [savedNoteIds, setSavedNoteIds] = useState<Record<string, boolean>>({});
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [exporting, setExporting] = useState<'markdown' | 'zotero' | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setEditingId(null);
+    setEditingNote('');
+    setSavedNoteIds({});
+    setSaveError(null);
+    setCopiedId(null);
+  }, [docId]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const sorted = useMemo(() => sortAnnotationsSequentially(annotations), [annotations]);
 
@@ -175,6 +193,7 @@ export function AnnotationsSidebar({
         ? ann.quote || ann.note || 'Excerpt from source'
         : ann.note?.trim() || ann.quote || 'Research note';
     setSavingId(ann.id);
+    setSaveError(null);
     try {
       await councilClient.createLibraryNote({
         sessionId: sessionId || 'global-library',
@@ -185,8 +204,8 @@ export function AnnotationsSidebar({
         sourceVerbatim: ann.quote || '',
       });
       setSavedNoteIds((prev) => ({ ...prev, [ann.id]: true }));
-    } catch {
-      // Non-fatal UI feedback if offline
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Failed to save provenance note.');
     } finally {
       setSavingId(null);
     }
@@ -205,7 +224,13 @@ export function AnnotationsSidebar({
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
       setCopiedId(ann.id);
-      window.setTimeout(() => setCopiedId((prev) => (prev === ann.id ? null : prev)), 1800);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedId((prev) => (prev === ann.id ? null : prev));
+      }, 1800);
     } catch {
       // Ignore clipboard failures in restricted frames
     }
@@ -246,6 +271,19 @@ export function AnnotationsSidebar({
           <X className="size-3.5" />
         </Button>
       </div>
+
+      {saveError && (
+        <div className="px-3 py-1.5 bg-error-tint border-b border-error-border text-[11px] text-signal-error flex items-center justify-between gap-2">
+          <span className="truncate">{saveError}</span>
+          <button
+            type="button"
+            onClick={() => setSaveError(null)}
+            className="text-[10px] underline shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Filters & Search */}
       <div className="px-3 py-2 border-b border-hairline space-y-2 bg-desk/50">
