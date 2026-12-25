@@ -183,16 +183,35 @@ export default function DisagreementPanel({
     fetcher: (signal) => councilClient.listDisagreementAnalyses(session.id, signal),
   });
 
+  const activeSessionIdRef = useRef(session.id);
+  const deletedIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    activeSessionIdRef.current = session.id;
+    analyzeAbortRef.current?.abort();
+    analyzeAbortRef.current = null;
+    deletedIdsRef.current.clear();
+    setActiveAnalysis(null);
+    setSelectedHistoryId(null);
+    setEditingRow(null);
+    setRunning(false);
+    setProgress(null);
+    setErrorMessage(null);
+    setLastRecomputeMs(null);
+    setInsertedKeys({});
+  }, [session.id]);
+
   const savedAnalyses = historyQuery.data?.analyses ?? [];
   const suggestedClaims = historyQuery.data?.suggestedClaims ?? [];
 
   // Auto-select latest saved analysis or first detected conflict claim
   useEffect(() => {
-    if (savedAnalyses.length > 0 && !activeAnalysis) {
-      setActiveAnalysis(savedAnalyses[0].analysis);
-      setSelectedHistoryId(savedAnalyses[0].id);
+    const firstAvailable = savedAnalyses.find((r) => !deletedIdsRef.current.has(r.id));
+    if (firstAvailable && !activeAnalysis) {
+      setActiveAnalysis(firstAvailable.analysis);
+      setSelectedHistoryId(firstAvailable.id);
       if (!initialClaimText) {
-        setClaimInput(savedAnalyses[0].analysis.claimText);
+        setClaimInput(firstAvailable.analysis.claimText);
       }
     } else if (!initialClaimText && !claimInput.trim() && suggestedClaims.length > 0) {
       setClaimInput(suggestedClaims[0].claimText);
@@ -208,6 +227,7 @@ export default function DisagreementPanel({
         return;
       }
 
+      const sessionAtStart = session.id;
       analyzeAbortRef.current?.abort();
       const ctrl = new AbortController();
       analyzeAbortRef.current = ctrl;
@@ -224,17 +244,19 @@ export default function DisagreementPanel({
       try {
         const result = await councilClient.streamDisagreementAnalysis(
           {
-            sessionId: session.id,
+            sessionId: sessionAtStart,
             claimText: targetClaim,
             evidenceIds: overrideEvidenceIds,
           },
           {
             signal: ctrl.signal,
             onEvent: (evt) => {
+              if (activeSessionIdRef.current !== sessionAtStart) return;
               setProgress(evt);
             },
           },
         );
+        if (ctrl.signal.aborted || activeSessionIdRef.current !== sessionAtStart) return;
         setActiveAnalysis(result);
         setSelectedHistoryId(result.id);
         setEditingRow(null);
@@ -245,16 +267,21 @@ export default function DisagreementPanel({
           3000,
         );
       } catch (err) {
+        if (activeSessionIdRef.current !== sessionAtStart) return;
         if (err instanceof DOMException && err.name === 'AbortError') {
-          setErrorMessage('Disagreement analysis was cancelled.');
+          if (analyzeAbortRef.current === ctrl) {
+            setErrorMessage('Disagreement analysis was cancelled.');
+          }
         } else {
           setErrorMessage(
             err instanceof Error ? err.message : 'Failed to analyze study disagreement.',
           );
         }
       } finally {
-        setRunning(false);
-        analyzeAbortRef.current = null;
+        if (analyzeAbortRef.current === ctrl) {
+          setRunning(false);
+          analyzeAbortRef.current = null;
+        }
       }
     },
     [claimInput, session.id, historyQuery, onShowToast],
@@ -277,8 +304,11 @@ export default function DisagreementPanel({
 
   const handleDeleteAnalysis = useCallback(
     async (analysisId: string) => {
+      const sessionAtDelete = session.id;
       try {
         await councilClient.deleteDisagreementAnalysis(analysisId);
+        if (activeSessionIdRef.current !== sessionAtDelete) return;
+        deletedIdsRef.current.add(analysisId);
         if (activeAnalysis?.id === analysisId) {
           setActiveAnalysis(null);
           setSelectedHistoryId(null);
@@ -286,10 +316,11 @@ export default function DisagreementPanel({
         historyQuery.refetch();
         onShowToast?.('Deleted saved disagreement analysis.', 2200);
       } catch (err) {
+        if (activeSessionIdRef.current !== sessionAtDelete) return;
         setErrorMessage(err instanceof Error ? err.message : 'Failed to delete analysis.');
       }
     },
-    [activeAnalysis?.id, historyQuery, onShowToast],
+    [activeAnalysis?.id, historyQuery, onShowToast, session.id],
   );
 
   const startEditingRow = useCallback((row: StudyAttributeRow) => {
