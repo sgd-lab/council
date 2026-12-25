@@ -373,93 +373,71 @@ export function createLibraryChunkLoader(): EvidenceChunkLoader {
   };
 }
 
-function scorePassageAgainstClaim(
-  claimTokens: string[],
-  claimNumbers: string[],
-  passageText: string,
-  idfMap: Map<string, number>,
-  avgDocLen: number,
-): number {
-  if (!passageText.trim()) return 0;
-  const docTokens = tokenizeForRetrieval(passageText);
-  if (docTokens.length === 0) return 0;
+export interface PreparedDocTokens {
+  length: number;
+  tf: Map<string, number>;
+  tokenSet: Set<string>;
+  rawText: string;
+  numericStrings: Set<string> | null;
+}
 
+export interface PreparedEvidenceIndex {
+  evidenceId: string;
+  loaded: LoadedDocumentSource | null;
+  candidateChunks: LoadedDocumentSource['chunks'];
+  allTables: VaultExtractedTable[];
+  linearizedTables: string[];
+  chunkTokens: PreparedDocTokens[];
+  tableTokens: PreparedDocTokens[];
+  chunkTokenMap: Map<string, Set<string>>;
+  idfMap: Map<string, number>;
+  avgDocLen: number;
+  chunkSentencesCache: Map<
+    string,
+    Array<{ text: string; tokenSet: Set<string>; isComposite: boolean }>
+  >;
+  tableRowsCache: Map<string, Array<{ text: string; tokenSet: Set<string> }>>;
+  sectionTokenCache: Map<string, Set<string>>;
+  sectionNumbersCache: Map<string, unknown[]>;
+  factsTokenCache: Map<string, Set<string>>;
+}
+
+function buildPreparedDocTokens(text: string): PreparedDocTokens {
+  if (!text.trim()) {
+    return {
+      length: 0,
+      tf: new Map(),
+      tokenSet: new Set(),
+      rawText: text,
+      numericStrings: null,
+    };
+  }
+  const docTokens = tokenizeForRetrieval(text);
   const tf = new Map<string, number>();
-  for (const tok of docTokens) {
+  for (let i = 0; i < docTokens.length; i += 1) {
+    const tok = docTokens[i];
     tf.set(tok, (tf.get(tok) ?? 0) + 1);
   }
-
-  const k1 = 1.2;
-  const b = 0.75;
-  const dl = docTokens.length;
-  const norm = 1 - b + b * (dl / Math.max(1, avgDocLen));
-
-  let bm25 = 0;
-  let matchedUnique = 0;
-  const uniqueClaimTokens = Array.from(new Set(claimTokens));
-
-  for (const tok of uniqueClaimTokens) {
-    const freq = tf.get(tok) ?? 0;
-    if (freq > 0) {
-      matchedUnique += 1;
-      const idf = idfMap.get(tok) ?? 1.0;
-      bm25 += idf * ((freq * (k1 + 1)) / (freq + k1 * norm));
-    }
-  }
-
-  const coverageRatio = uniqueClaimTokens.length > 0 ? matchedUnique / uniqueClaimTokens.length : 0;
-
-  let numberBoost = 0;
-  if (claimNumbers.length > 0) {
-    const docNumbers = new Set(extractNumericStrings(passageText));
-    for (const num of claimNumbers) {
-      const bare = num.replace(/%$/, '');
-      if (docNumbers.has(num) || docNumbers.has(bare) || docNumbers.has(`${bare}%`)) {
-        numberBoost += 2.5;
-      }
-    }
-  }
-
-  return bm25 + coverageRatio * 3.0 + numberBoost;
+  return {
+    length: docTokens.length,
+    tf,
+    tokenSet: new Set(tf.keys()),
+    rawText: text,
+    numericStrings: null,
+  };
 }
 
-export interface RetrieveEvidenceOptions {
-  chunkLoader?: EvidenceChunkLoader;
-  topKChunks?: number;
-  maxTables?: number;
-  maxContextChars?: number;
-  /** Optional strict token budget for context packing (takes precedence over maxContextChars when set). */
-  maxTokenBudget?: number;
-  /** Optional dense query embedding for Hybrid RRF fusion (gracefully degrades to lexical when omitted). */
-  queryEmbedding?: number[];
-  /** RRF constant k (default 60). */
-  rrfK?: number;
-  /** MMR trade-off lambda in [0, 1] (default 0.72). */
-  mmrLambda?: number;
-  /** Drop near-duplicate chunks above redundancyThreshold (defaults to true when maxTokenBudget is set). */
-  dropRedundant?: boolean;
-  /** Similarity threshold above which near-duplicate chunks are dropped (default 0.82). */
-  redundancyThreshold?: number;
+function getPreparedNumericStrings(doc: PreparedDocTokens): Set<string> {
+  if (doc.numericStrings === null) {
+    doc.numericStrings = new Set(extractNumericStrings(doc.rawText));
+  }
+  return doc.numericStrings;
 }
 
-export async function retrieveEvidenceContextForClaim(
-  claimText: string,
+export async function prepareEvidenceIndex(
   evidence: EvidenceRecord,
-  options?: RetrieveEvidenceOptions,
-): Promise<RetrievedEvidenceContext> {
-  const topKChunks = Math.max(1, options?.topKChunks ?? 5);
-  const maxTables = Math.max(1, options?.maxTables ?? 4);
-  const hasExplicitTokenBudget =
-    typeof options?.maxTokenBudget === 'number' &&
-    Number.isFinite(options.maxTokenBudget) &&
-    options.maxTokenBudget > 0;
-  const maxContextChars = Math.max(6000, options?.maxContextChars ?? 8000);
-  const maxTokenBudget = hasExplicitTokenBudget
-    ? Math.max(1, Math.floor(options!.maxTokenBudget!))
-    : estimateTokensFromChars(maxContextChars);
-  const dropRedundant = options?.dropRedundant ?? hasExplicitTokenBudget;
-  const loader = options?.chunkLoader ?? createLibraryChunkLoader();
-
+  loader: EvidenceChunkLoader,
+): Promise<PreparedEvidenceIndex> {
   const loaded = await loader(evidence);
   const rawFullText = [
     loaded?.fullText || '',
@@ -480,7 +458,9 @@ export async function retrieveEvidenceContextForClaim(
     const excerptLen = evidence.fullTextExcerpt.length;
     const loadedChars = loaded.chunks.reduce((sum, c) => sum + c.text.length, 0);
     if (excerptLen > loadedChars + 500) {
-      candidateChunks.push(...chunkFullTextForRetrieval(evidence.fullTextExcerpt, `${evidence.id}-ext`, 1350, 180));
+      candidateChunks.push(
+        ...chunkFullTextForRetrieval(evidence.fullTextExcerpt, `${evidence.id}-ext`, 1350, 180),
+      );
     }
   }
 
@@ -495,51 +475,189 @@ export async function retrieveEvidenceContextForClaim(
     parsedTablesMap.set(tbl.id, tbl);
   }
   const allTables = Array.from(parsedTablesMap.values());
+  const linearizedTables = allTables.map((t) => linearizeTable(t));
 
-  const claimTokens = tokenizeForRetrieval(claimText);
-  const claimNumbers = extractNumericStrings(claimText);
-
-  const allDocsForIdf = [
-    ...candidateChunks.map((c) => c.text),
-    ...allTables.map((t) => linearizeTable(t)),
-  ];
-  const docCount = Math.max(1, allDocsForIdf.length);
+  // Single-pass tokenization for both IDF and BM25 scoring + MMR token reuse
   const dfMap = new Map<string, number>();
   let totalDocLen = 0;
+  const chunkTokens: PreparedDocTokens[] = new Array(candidateChunks.length);
+  const chunkTokenMap = new Map<string, Set<string>>();
 
-  for (const text of allDocsForIdf) {
-    const toks = tokenizeForRetrieval(text);
-    totalDocLen += toks.length;
-    const unique = new Set(toks);
-    for (const tok of unique) {
+  for (let i = 0; i < candidateChunks.length; i += 1) {
+    const chunk = candidateChunks[i];
+    const prepared = buildPreparedDocTokens(chunk.text);
+    chunkTokens[i] = prepared;
+    chunkTokenMap.set(chunk.id, prepared.tokenSet);
+    totalDocLen += prepared.length;
+    for (const tok of prepared.tokenSet) {
       dfMap.set(tok, (dfMap.get(tok) ?? 0) + 1);
     }
   }
 
+  const tableTokens: PreparedDocTokens[] = new Array(linearizedTables.length);
+  for (let i = 0; i < linearizedTables.length; i += 1) {
+    const prepared = buildPreparedDocTokens(linearizedTables[i]);
+    tableTokens[i] = prepared;
+    totalDocLen += prepared.length;
+    for (const tok of prepared.tokenSet) {
+      dfMap.set(tok, (dfMap.get(tok) ?? 0) + 1);
+    }
+  }
+
+  const docCount = Math.max(1, candidateChunks.length + allTables.length);
   const avgDocLen = totalDocLen / docCount;
   const idfMap = new Map<string, number>();
   for (const [tok, df] of dfMap.entries()) {
     idfMap.set(tok, Math.log((docCount - df + 0.5) / (df + 0.5) + 1));
   }
 
+  return {
+    evidenceId: evidence.id,
+    loaded,
+    candidateChunks,
+    allTables,
+    linearizedTables,
+    chunkTokens,
+    tableTokens,
+    chunkTokenMap,
+    idfMap,
+    avgDocLen,
+    chunkSentencesCache: new Map(),
+    tableRowsCache: new Map(),
+    sectionTokenCache: new Map(),
+    sectionNumbersCache: new Map(),
+    factsTokenCache: new Map(),
+  };
+}
+
+function scorePreparedDocAgainstClaim(
+  uniqueClaimTokens: string[],
+  claimNumberForms: Array<{ raw: string; bare: string; pct: string }>,
+  doc: PreparedDocTokens,
+  idfMap: Map<string, number>,
+  avgDocLen: number,
+): number {
+  if (doc.length === 0) return 0;
+
+  const k1 = 1.2;
+  const b = 0.75;
+  const norm = 1 - b + b * (doc.length / Math.max(1, avgDocLen));
+
+  let bm25 = 0;
+  let matchedUnique = 0;
+
+  for (let i = 0; i < uniqueClaimTokens.length; i += 1) {
+    const tok = uniqueClaimTokens[i];
+    const freq = doc.tf.get(tok) ?? 0;
+    if (freq > 0) {
+      matchedUnique += 1;
+      const idf = idfMap.get(tok) ?? 1.0;
+      bm25 += idf * ((freq * (k1 + 1)) / (freq + k1 * norm));
+    }
+  }
+
+  const coverageRatio = uniqueClaimTokens.length > 0 ? matchedUnique / uniqueClaimTokens.length : 0;
+
+  let numberBoost = 0;
+  if (claimNumberForms.length > 0) {
+    const docNumbers = getPreparedNumericStrings(doc);
+    for (let i = 0; i < claimNumberForms.length; i += 1) {
+      const form = claimNumberForms[i];
+      if (docNumbers.has(form.raw) || docNumbers.has(form.bare) || docNumbers.has(form.pct)) {
+        numberBoost += 2.5;
+      }
+    }
+  }
+
+  return bm25 + coverageRatio * 3.0 + numberBoost;
+}
+
+export interface RetrieveEvidenceOptions {
+  chunkLoader?: EvidenceChunkLoader;
+  /** Optional per-batch cache of prepared evidence indices keyed by lowercased evidence.id. */
+  evidenceCache?: Map<string, PreparedEvidenceIndex>;
+  topKChunks?: number;
+  maxTables?: number;
+  maxContextChars?: number;
+  /** Optional strict token budget for context packing (takes precedence over maxContextChars when set). */
+  maxTokenBudget?: number;
+  /** Optional dense query embedding for Hybrid RRF fusion (gracefully degrades to lexical when omitted). */
+  queryEmbedding?: number[];
+  /** RRF constant k (default 60). */
+  rrfK?: number;
+  /** MMR trade-off lambda in [0, 1] (default 0.72). */
+  mmrLambda?: number;
+  /** Drop near-duplicate chunks above redundancyThreshold (defaults to true when maxTokenBudget is set). */
+  dropRedundant?: boolean;
+  /** Similarity threshold above which near-duplicate chunks are dropped (default 0.82). */
+  redundancyThreshold?: number;
+}
+
+const RETRIEVED_CONTEXT_SECTIONS = new WeakMap<RetrievedEvidenceContext, string[]>();
+
+export function getRetrievedContextSections(
+  context: RetrievedEvidenceContext,
+): string[] | undefined {
+  return RETRIEVED_CONTEXT_SECTIONS.get(context);
+}
+
+export async function retrieveEvidenceContextForClaim(
+  claimText: string,
+  evidence: EvidenceRecord,
+  options?: RetrieveEvidenceOptions,
+): Promise<RetrievedEvidenceContext> {
+  const topKChunks = Math.max(1, options?.topKChunks ?? 5);
+  const maxTables = Math.max(1, options?.maxTables ?? 4);
+  const hasExplicitTokenBudget =
+    typeof options?.maxTokenBudget === 'number' &&
+    Number.isFinite(options.maxTokenBudget) &&
+    options.maxTokenBudget > 0;
+  const maxContextChars = Math.max(6000, options?.maxContextChars ?? 8000);
+  const maxTokenBudget = hasExplicitTokenBudget
+    ? Math.max(1, Math.floor(options!.maxTokenBudget!))
+    : estimateTokensFromChars(maxContextChars);
+  const dropRedundant = options?.dropRedundant ?? hasExplicitTokenBudget;
+  const loader = options?.chunkLoader ?? createLibraryChunkLoader();
+
+  const cacheKey = evidence.id.toLowerCase();
+  let prepared = options?.evidenceCache?.get(cacheKey);
+  if (!prepared) {
+    prepared = await prepareEvidenceIndex(evidence, loader);
+    options?.evidenceCache?.set(cacheKey, prepared);
+  }
+
+  const claimTokens = tokenizeForRetrieval(claimText);
+  const uniqueClaimTokens = Array.from(new Set(claimTokens));
+  const claimNumbers = extractNumericStrings(claimText);
+  const claimNumberForms = claimNumbers.map((num) => {
+    const bare = num.replace(/%$/, '');
+    return { raw: num, bare, pct: `${bare}%` };
+  });
+
   type EnrichedChunkCandidate = ContextCandidateChunk & LoadedDocumentSource['chunks'][number];
 
-  const chunkCandidates: EnrichedChunkCandidate[] = candidateChunks.map((chunk) => ({
+  const chunkCandidates: EnrichedChunkCandidate[] = prepared.candidateChunks.map((chunk, idx) => ({
     ...chunk,
     evidenceId: evidence.id,
-    lexicalScore: scorePassageAgainstClaim(claimTokens, claimNumbers, chunk.text, idfMap, avgDocLen),
+    lexicalScore: scorePreparedDocAgainstClaim(
+      uniqueClaimTokens,
+      claimNumberForms,
+      prepared.chunkTokens[idx],
+      prepared.idfMap,
+      prepared.avgDocLen,
+    ),
   }));
 
   type EnrichedTableCandidate = ContextCandidateTable & RetrievedTable;
 
-  const tableCandidates: EnrichedTableCandidate[] = allTables.map((table) => {
-    const linearizedText = linearizeTable(table);
-    const score = scorePassageAgainstClaim(
-      claimTokens,
-      claimNumbers,
-      linearizedText,
-      idfMap,
-      avgDocLen,
+  const tableCandidates: EnrichedTableCandidate[] = prepared.allTables.map((table, idx) => {
+    const linearizedText = prepared.linearizedTables[idx];
+    const score = scorePreparedDocAgainstClaim(
+      uniqueClaimTokens,
+      claimNumberForms,
+      prepared.tableTokens[idx],
+      prepared.idfMap,
+      prepared.avgDocLen,
     );
     return {
       ...table,
@@ -566,6 +684,7 @@ export async function retrieveEvidenceContextForClaim(
     redundancyThreshold: options?.redundancyThreshold,
     documentHeader: header,
     extractedFacts: facts,
+    precomputedChunkTokens: prepared.chunkTokenMap,
   });
 
   const scoredChunks: RetrievedChunk[] = packed.selectedChunks.map((sel) => ({
@@ -593,7 +712,7 @@ export async function retrieveEvidenceContextForClaim(
     score: entry.table.score,
   }));
 
-  return {
+  const result: RetrievedEvidenceContext = {
     evidenceId: evidence.id,
     title: evidence.title,
     chunks: scoredChunks,
@@ -603,4 +722,8 @@ export async function retrieveEvidenceContextForClaim(
     totalChars: packed.formattedContext.length,
     packingTelemetry: packed.telemetry,
   };
+  if (packed.formattedSections) {
+    RETRIEVED_CONTEXT_SECTIONS.set(result, packed.formattedSections);
+  }
+  return result;
 }

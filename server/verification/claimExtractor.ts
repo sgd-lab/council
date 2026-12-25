@@ -90,26 +90,37 @@ export function slugifyHeading(heading: string): string {
   );
 }
 
+const ABBREVIATIONS_RE = new RegExp(
+  `\\b(?:${[...ABBREVIATIONS]
+    .sort((a, b) => b.length - a.length)
+    .map((abbr) => abbr.replace(/\./g, '\\.'))
+    .join('|')})`,
+  'gi',
+);
+const DECIMAL_DOT_RE = /(\d)\.(\d)/g;
+const INITIALS_DOT_RE = /\b([A-Z])\.(?=\s*[A-Z]\.)/g;
+const DOT_GLOBAL_RE = /\./g;
+const NULL_CHAR_RE = /\u0000/g;
+const SENTENCE_SPLIT_RE = /(?<=[.!?])\s+(?=[A-Z0-9"'(\[])/;
+
 function protectAbbreviations(text: string): string {
-  let out = text.replace(/(\d)\.(\d)/g, '$1\u0000$2');
-  for (const abbr of ABBREVIATIONS) {
-    const escaped = abbr.replace(/\./g, '\\.');
-    const re = new RegExp(`\\b${escaped}`, 'gi');
-    out = out.replace(re, (m) => m.replace(/\./g, '\u0000'));
-  }
-  out = out.replace(/\b([A-Z])\.(?=\s*[A-Z]\.)/g, '$1\u0000');
+  if (!text.includes('.')) return text;
+  let out = text.replace(DECIMAL_DOT_RE, '$1\u0000$2');
+  out = out.replace(ABBREVIATIONS_RE, (m) => m.replace(DOT_GLOBAL_RE, '\u0000'));
+  out = out.replace(INITIALS_DOT_RE, '$1\u0000');
   return out;
 }
 
 function restoreAbbreviations(text: string): string {
-  return text.replace(/\u0000/g, '.');
+  if (!text.includes('\u0000')) return text;
+  return text.replace(NULL_CHAR_RE, '.');
 }
 
 export function splitIntoSentences(paragraph: string): string[] {
   const trimmed = paragraph.trim();
   if (!trimmed) return [];
   const protectedText = protectAbbreviations(trimmed);
-  const rawParts = protectedText.split(/(?<=[.!?])\s+(?=[A-Z0-9"'(\[])/);
+  const rawParts = protectedText.split(SENTENCE_SPLIT_RE);
   return rawParts
     .map((part) => restoreAbbreviations(part).replace(/\s+/g, ' ').trim())
     .filter((s) => s.length > 0);

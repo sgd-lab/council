@@ -693,4 +693,110 @@ describe('WS9 claim-level provenance, disagreement detection, reviews & HTTP API
       await close();
     }
   });
+
+  it('matches buildSentenceProvenance and getClaimContradictions identically across large inputs and high-bit metric nouns', () => {
+    const evidence: EvidenceRecord[] = [];
+    for (let i = 0; i < 60; i += 1) {
+      const id = `ev-${i + 1}`;
+      const isRevenue = i % 2 === 0;
+      const metric = isRevenue ? 'revenue' : 'supply';
+      const val = 20 + (i % 6) * 15;
+      const dir = i % 3 === 0 ? 'increased' : 'reduced';
+      evidence.push(
+        makeEvidence({
+          id,
+          title: `Market Study ${i + 1} on regional ${metric} dynamics`,
+          rawSnippet: `Regional battery ${metric} ${dir} by ${val}% across pilot facilities in cohort ${i % 5}.`,
+          epistemicTier: 1,
+        }),
+      );
+    }
+
+    const mdLines = ['# Scaling Equivalence Test', '## 01. Market Dynamics'];
+    for (let s = 0; s < 40; s += 1) {
+      const metric = s % 2 === 0 ? 'revenue' : 'supply';
+      const ev1 = `ev-${(s % 60) + 1}`;
+      const ev2 = `ev-${((s + 1) % 60) + 1}`;
+      mdLines.push(
+        `Regional battery ${metric} increased by ${25 + (s % 4) * 10}% across pilot facilities in cohort ${s % 5} [${ev1}, ${ev2}].`,
+      );
+    }
+    mdLines.push('The following section summarizes non-factual narrative framing.');
+
+    const base = makeFixtureSession();
+    const largeSession: CouncilSession = {
+      ...base,
+      id: 'council-large-equiv',
+      evidence,
+      citations: [
+        {
+          id: 'chk-fuzzy-1',
+          sectionSlug: '01-market-dynamics',
+          claimText:
+            'Regional battery revenue increased by 25% across pilot facilities in cohort 0 [ev-1, ev-2].',
+          evidenceId: 'ev-1',
+          verdict: 'verified',
+          granularVerdict: 'supported',
+          auditor: 'auditor-1',
+          auditorNote: 'Confirmed via fuzzy match.',
+          checkedAt: '2026-12-20T01:00:00.000Z',
+        },
+      ],
+      report: {
+        ...base.report,
+        markdown: mdLines.join('\n\n'),
+      },
+    };
+
+    const fullProv = buildSentenceProvenance(largeSession, { reviews: [] });
+    assert.equal(fullProv.sentences.length, 40);
+    assert.ok(
+      fullProv.sentences.some(
+        (s) =>
+          s.hasDisagreement &&
+          s.contradictingEvidence.some(
+            (c) => c.reason.includes('revenue') || c.reason.includes('supply'),
+          ),
+      ),
+      'High-bit metric nouns (supply/revenue) must trigger conflict detection',
+    );
+
+    // Every sampled claim must match buildSentenceProvenance 100% identically via getClaimContradictions
+    for (const idx of [0, 7, 19, 39]) {
+      const expected = fullProv.sentences[idx];
+      const single = getClaimContradictions(largeSession, expected.claimId, { reviews: [] });
+      assert.ok(single);
+      assert.equal(single.claimId, expected.claimId);
+      assert.equal(single.sentenceText, expected.sentenceText);
+      assert.equal(single.hasDisagreement, expected.hasDisagreement);
+      assert.equal(single.disagreementSummary, expected.disagreementSummary);
+      assert.deepEqual(single.contradictingEvidence, expected.contradictingEvidence);
+      assert.deepEqual(single.sources, expected.sources);
+    }
+
+    // Non-factual sentence without review returns null; with review returns record
+    const allExtracted = extractReportSentences(largeSession.report.markdown);
+    const nonFactual = allExtracted.find((s) => !s.isFactual);
+    assert.ok(nonFactual);
+    assert.equal(getClaimContradictions(largeSession, nonFactual.claimId, { reviews: [] }), null);
+    const reviewedNonFactual = getClaimContradictions(largeSession, nonFactual.claimId, {
+      reviews: [
+        {
+          id: 'rev-nonfactual-1',
+          councilId: largeSession.id,
+          claimId: nonFactual.claimId,
+          sentenceHash: nonFactual.sentenceHash,
+          sentenceText: nonFactual.sentenceText,
+          decision: 'approved',
+          note: 'keep',
+          reviewer: 'local-user',
+          evidenceIds: [],
+          createdAt: '2026-12-20T01:00:00.000Z',
+          updatedAt: '2026-12-20T01:00:00.000Z',
+        },
+      ],
+    });
+    assert.ok(reviewedNonFactual);
+    assert.equal(reviewedNonFactual.claimId, nonFactual.claimId);
+  });
 });
