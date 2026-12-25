@@ -106,6 +106,7 @@ export function createDisagreementRouter(
     }, 15_000);
 
     try {
+      let doneEmitted = false;
       const session = getCouncilSession(parsed.data.sessionId) ?? null;
       const analysis = await runAnalyze(
         {
@@ -122,12 +123,13 @@ export function createDisagreementRouter(
         (progressEvent) => {
           if (clientClosed || abortController.signal.aborted) return;
           const eventName = progressEvent.stage === 'done' ? 'done' : 'progress';
+          if (eventName === 'done') doneEmitted = true;
           writeSseEvent(res, eventName, progressEvent);
         },
         options.engineDeps,
       );
 
-      if (!clientClosed && !abortController.signal.aborted && !res.writableEnded) {
+      if (!doneEmitted && !clientClosed && !abortController.signal.aborted && !res.writableEnded) {
         writeSseEvent(res, 'done', {
           stage: 'done',
           percent: 100,

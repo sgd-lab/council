@@ -240,7 +240,12 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
 
     const writeEvent = (event: DraftAuditStreamEvent) => {
       if (res.writableEnded || res.destroyed) return;
-      res.write(`data: ${JSON.stringify(event)}\n\n`);
+      try {
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
+        (res as Response & { flush?: () => void }).flush?.();
+      } catch {
+        // Client disconnected mid-write
+      }
     };
 
     const handleDisconnect = () => {
@@ -249,7 +254,7 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
         controller.abort(new Error('Client disconnected from audit stream.'));
       }
     };
-    req.on('close', handleDisconnect);
+    req.on('aborted', handleDisconnect);
     res.on('close', handleDisconnect);
 
     const offlineOnly =
@@ -276,7 +281,7 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
         });
       }
     } finally {
-      req.off('close', handleDisconnect);
+      req.off('aborted', handleDisconnect);
       res.off('close', handleDisconnect);
       if (activeControllers.get(auditId) === controller) {
         activeControllers.delete(auditId);
@@ -322,7 +327,12 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
         ? rawBody.modelId.trim()
         : undefined;
 
+    const prior = activeControllers.get(auditId);
+    if (prior) {
+      prior.abort(new Error('Replaced by a newer draft audit resume request.'));
+    }
     const controller = new AbortController();
+    activeControllers.set(auditId, controller);
     const handleDisconnect = () => {
       if (!res.writableEnded && !controller.signal.aborted) {
         controller.abort(new Error('Client disconnected during audit resume.'));
@@ -348,6 +358,9 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
     } finally {
       req.off('aborted', handleDisconnect);
       res.off('close', handleDisconnect);
+      if (activeControllers.get(auditId) === controller) {
+        activeControllers.delete(auditId);
+      }
     }
   });
 
