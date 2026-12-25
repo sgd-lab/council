@@ -856,9 +856,7 @@ export function reserveSessionBudget(params: {
   overrideCap?: number | null;
   reservationId?: string;
 }): { reservationId: string; reservedUsd: number; effectiveSpentUsd: number } {
-  const ledger = loadSessionUsageLedger(params.councilId, {
-    fallbackBudgetCapUsd: params.overrideCap,
-  });
+  const ledger = loadSessionUsageLedger(params.councilId);
   const effectiveCap =
     params.overrideCap !== undefined
       ? normalizeBudgetCapUsd(params.overrideCap)
@@ -930,7 +928,7 @@ export function checkSessionBudgetOrThrow(
   councilId: string,
   overrideCap?: number | null,
 ): void {
-  const ledger = loadSessionUsageLedger(councilId, { fallbackBudgetCapUsd: overrideCap });
+  const ledger = loadSessionUsageLedger(councilId);
   const effectiveCap =
     overrideCap !== undefined
       ? normalizeBudgetCapUsd(overrideCap)
