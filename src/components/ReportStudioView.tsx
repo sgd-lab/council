@@ -244,6 +244,8 @@ export const ReportStudioView = memo(function ReportStudioView({
     setNliAuditBusy(false);
     setShowHistoryDrawer(false);
     setShowCommentsDrawer(false);
+    setActiveFeatureDrawerId(null);
+    setActiveFeatureClaimText(undefined);
     setExportingFormat(null);
     setReadProgress(0);
     setActiveHeadingId(null);
@@ -1151,7 +1153,7 @@ export const ReportStudioView = memo(function ReportStudioView({
             )}
             {activeFeatureDrawerId && (
               <StudioFeatureHost
-                key={activeFeatureDrawerId}
+                key={`${session.id}:${activeFeatureDrawerId}`}
                 featureId={activeFeatureDrawerId}
                 session={session}
                 draftMarkdown={draftMarkdown}
