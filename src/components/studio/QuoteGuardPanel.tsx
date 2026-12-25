@@ -92,15 +92,26 @@ export function QuoteGuardPanel({
   const [copiedNoteId, setCopiedNoteId] = useState<string | null>(null);
 
   const scanAbortRef = useRef<AbortController | null>(null);
+  const activeSessionIdRef = useRef(sessionId);
+  const copyTimerRef = useRef<number | null>(null);
 
   // Sync dismissed keys when session switches
   useEffect(() => {
+    activeSessionIdRef.current = sessionId;
     setDismissedKeys(loadDismissedQuoteGuardKeys(sessionId));
     const snap = getLatestQuoteGuardResult(sessionId);
     setScanResult(snap?.result ?? null);
     setScanning(snap?.scanning ?? false);
     setScanError(snap?.error ?? null);
   }, [sessionId]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   // Subscribe to live editor scan results & settings updates
   useEffect(() => {
@@ -184,6 +195,7 @@ export function QuoteGuardPanel({
           (h) =>
             !dismissedSet.has(computeQuoteGuardDismissKey('borrowed', h.docId, h.draftExcerpt)),
         );
+        if (ctrl.signal.aborted || activeSessionIdRef.current !== sessionId) return;
         setScanResult({
           alteredQuotes: filteredAltered,
           borrowedSpans: filteredBorrowed,
@@ -195,16 +207,21 @@ export function QuoteGuardPanel({
         void refreshStats();
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') return;
+        if (activeSessionIdRef.current !== sessionId) return;
         setScanError(err instanceof Error ? err.message : 'Quote guard scan failed.');
       } finally {
-        setScanning(false);
+        if (scanAbortRef.current === ctrl) {
+          setScanning(false);
+          scanAbortRef.current = null;
+        }
       }
     },
     [draftMarkdown, refreshStats, sessionId, settings],
   );
 
   useEffect(() => {
-    if (!scanResult && draftMarkdown.trim().length > 0) {
+    const snap = getLatestQuoteGuardResult(sessionId);
+    if (!snap?.result && draftMarkdown.trim().length > 0) {
       void runDirectScan();
     }
     return () => {
@@ -221,7 +238,6 @@ export function QuoteGuardPanel({
     setSettings(next);
     if (next.enabled) {
       requestForceQuoteGuardScan(sessionId, false);
-      void runDirectScan(next);
     }
   };
 
@@ -233,7 +249,6 @@ export function QuoteGuardPanel({
     setSettings(next);
     if (next.enabled) {
       requestForceQuoteGuardScan(sessionId, true);
-      void runDirectScan(next);
     }
   };
 
@@ -243,21 +258,26 @@ export function QuoteGuardPanel({
   };
 
   const handleReindex = async () => {
+    const targetSessionId = sessionId;
     setReindexing(true);
     setScanError(null);
     try {
-      const res = await councilClient.reindexQuoteGuard({ sessionId, force: true });
+      const res = await councilClient.reindexQuoteGuard({ sessionId: targetSessionId, force: true });
+      if (activeSessionIdRef.current !== targetSessionId) return;
       await refreshStats();
       onShowToast?.(
         `Reindexed ${res.indexedDocs} source${res.indexedDocs === 1 ? '' : 's'} (${res.totalShingles.toLocaleString()} shingles in ${res.durationMs}ms).`,
         3200,
       );
-      requestForceQuoteGuardScan(sessionId, true);
+      requestForceQuoteGuardScan(targetSessionId, true);
       await runDirectScan();
     } catch (err) {
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setScanError(err instanceof Error ? err.message : 'Failed to reindex library.');
     } finally {
-      setReindexing(false);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setReindexing(false);
+      }
     }
   };
 
@@ -296,17 +316,19 @@ export function QuoteGuardPanel({
   const handleCreateNote = async () => {
     const trimmedText = newNoteText.trim();
     if (!trimmedText) return;
+    const targetSessionId = sessionId;
     setSavingNote(true);
     try {
       const parsedPage = Number.parseInt(newNotePage.trim(), 10);
       const res = await councilClient.createLibraryNote({
-        sessionId,
+        sessionId: targetSessionId,
         docId: null,
         page: Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : null,
         tag: newNoteTag,
         text: trimmedText,
         sourceVerbatim: newNoteVerbatim.trim(),
       });
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setNotes((prev) => [res.note, ...prev]);
       setNewNoteText('');
       setNewNoteVerbatim('');
@@ -314,28 +336,37 @@ export function QuoteGuardPanel({
       setComposerOpen(false);
       onShowToast?.(`Saved ${LIBRARY_NOTE_TAG_META[newNoteTag].label} note.`, 2200);
     } catch (err) {
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setScanError(err instanceof Error ? err.message : 'Failed to save provenance note.');
     } finally {
-      setSavingNote(false);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setSavingNote(false);
+      }
     }
   };
 
   const handleChangeNoteTag = async (note: LibraryNoteRecord, nextTag: LibraryNoteTag) => {
     if (note.tag === nextTag) return;
+    const targetSessionId = sessionId;
     try {
       const res = await councilClient.updateLibraryNote(note.id, { tag: nextTag });
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setNotes((prev) => prev.map((n) => (n.id === note.id ? res.note : n)));
-    } catch {
-      // ignore transient error
+    } catch (err) {
+      if (activeSessionIdRef.current !== targetSessionId) return;
+      setScanError(err instanceof Error ? err.message : 'Failed to update note tag.');
     }
   };
 
   const handleDeleteNote = async (noteId: string) => {
+    const targetSessionId = sessionId;
     try {
       await councilClient.deleteLibraryNote(noteId);
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setNotes((prev) => prev.filter((n) => n.id !== noteId));
-    } catch {
-      // ignore transient error
+    } catch (err) {
+      if (activeSessionIdRef.current !== targetSessionId) return;
+      setScanError(err instanceof Error ? err.message : 'Failed to delete provenance note.');
     }
   };
 
@@ -347,7 +378,13 @@ export function QuoteGuardPanel({
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
       setCopiedNoteId(note.id);
-      window.setTimeout(() => setCopiedNoteId((prev) => (prev === note.id ? null : prev)), 1800);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedNoteId((prev) => (prev === note.id ? null : prev));
+      }, 1800);
     } catch {
       // ignore clipboard errors
     }

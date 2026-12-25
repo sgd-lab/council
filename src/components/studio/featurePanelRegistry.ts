@@ -136,7 +136,7 @@ export function useStudioFeatureOpenRequests(
     const listener = (event: Event) => {
       const custom = event as CustomEvent<OpenStudioFeatureDetail>;
       if (custom.detail && typeof custom.detail.featureId === 'string') {
-        pendingStudioFeatureOpen = null;
+        consumePendingStudioFeatureOpen();
         handler(custom.detail);
       }
     };
