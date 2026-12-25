@@ -5,6 +5,8 @@ const COMPRESSIBLE_MIME_RE =
   /^(?:text\/|application\/(?:json|javascript|xml|xhtml\+xml|x-javascript|wasm)|image\/svg\+xml)/i;
 
 export const MIN_ASYNC_COMPRESS_BYTES = 1024;
+export const DYNAMIC_BROTLI_QUALITY = 1;
+export const DYNAMIC_GZIP_LEVEL = 1;
 
 /**
  * Streaming async HTTP compression middleware (C-11).
@@ -65,9 +67,12 @@ export function createAsyncCompressionMiddleware(): express.RequestHandler {
       const stream =
         encoding === 'br'
           ? zlib.createBrotliCompress({
-              params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+              params: {
+                [zlib.constants.BROTLI_PARAM_QUALITY]: DYNAMIC_BROTLI_QUALITY,
+                [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+              },
             })
-          : zlib.createGzip({ level: 6 });
+          : zlib.createGzip({ level: DYNAMIC_GZIP_LEVEL });
 
       stream.on('data', (chunk: Buffer) => {
         if (!res.writableEnded && !res.destroyed) {

@@ -10,6 +10,10 @@ import {
 export const DEFAULT_SSE_HISTORY_LIMIT = 200;
 export const DEFAULT_SSE_HISTORY_MAX_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_SSE_HEARTBEAT_MS = 20_000;
+export const DEFAULT_SSE_IDLE_RETENTION_MS = 60_000;
+export const DEFAULT_SSE_MAX_DISCONNECTED_COUNCILS = 16;
+export const DEFAULT_SSE_TOKEN_COALESCE_MS = 40;
+export const DEFAULT_SSE_SEQ_PERSIST_DEBOUNCE_MS = 250;
 export const SSE_WINDOW_MAX_CHAT_TURNS = 60;
 export const SSE_WINDOW_MAX_BOARD_POSTS = 100;
 export const SSE_MAX_BACKPRESSURE_FRAMES = 200;
@@ -20,6 +24,10 @@ export interface SseHubOptions {
   historyLimit?: number;
   maxHistoryBytes?: number;
   heartbeatIntervalMs?: number;
+  idleRetentionMs?: number;
+  maxDisconnectedCouncils?: number;
+  tokenCoalesceMs?: number;
+  seqPersistDebounceMs?: number;
   windowChatLimit?: number;
   windowBoardLimit?: number;
   onSeqAdvance?: (councilId: string, seq: number) => void;
@@ -86,12 +94,14 @@ export interface SseSessionHub {
     options?: { immediate?: boolean; debounceMs?: number },
   ) => void;
   emitTokenDelta: (input: SseTokenDeltaInput) => number;
+  flushTokenDeltas: (councilId: string) => void;
   closeCouncilClients: (councilId: string) => void;
   getSeq: (councilId: string) => number;
   setInitialSeq: (councilId: string, seq: number) => void;
   getHistorySize: (councilId: string) => number;
   getHistoryBytes: (councilId: string) => number;
   getActiveHeartbeatCount: () => number;
+  getRetainedCouncilCount: () => number;
 }
 
 export function parseLastEventId(raw: number | string | null | undefined): number | null {
@@ -118,7 +128,192 @@ function slimToolPayload(val: unknown): unknown {
   return val;
 }
 
-export function buildWindowedWireSession(
+/**
+ * Fast snapshot clone that preserves V8 string/primitive pointer identity
+ * while detaching every mutable array/object from live session mutations.
+ */
+function cloneSnapshotValue<T>(value: T, depth = 0): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (depth > 64) {
+    try {
+      return structuredClone(value);
+    } catch {
+      return JSON.parse(JSON.stringify(value)) as T;
+    }
+  }
+  if (Array.isArray(value)) {
+    const len = value.length;
+    const out = new Array(len);
+    for (let i = 0; i < len; i++) {
+      out[i] = cloneSnapshotValue(value[i], depth + 1);
+    }
+    return out as unknown as T;
+  }
+  if (value instanceof Date) {
+    return new Date(value.getTime()) as unknown as T;
+  }
+  const src = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key in src) {
+    if (!Object.prototype.hasOwnProperty.call(src, key)) continue;
+    const v = src[key];
+    if (v !== undefined) {
+      out[key] = cloneSnapshotValue(v, depth + 1);
+    }
+  }
+  return out as T;
+}
+
+function reconcileArrayWithSharing(prev: unknown[], live: unknown[]): unknown[] {
+  const len = live.length;
+  const prevLen = prev.length;
+  let out: unknown[] | null = null;
+
+  if (len !== prevLen) {
+    out = new Array(len);
+    for (let i = 0; i < len; i++) {
+      const liveItem = live[i];
+      if (i < prevLen) {
+        const prevItem = prev[i];
+        out[i] = reconcileValue(prevItem, liveItem);
+      } else {
+        out[i] = cloneSnapshotValue(liveItem);
+      }
+    }
+    return out;
+  }
+
+  for (let i = 0; i < len; i++) {
+    const prevItem = prev[i];
+    const liveItem = live[i];
+    const reconciled = reconcileValue(prevItem, liveItem);
+    if (out !== null) {
+      out[i] = reconciled;
+    } else if (!Object.is(reconciled, prevItem)) {
+      out = new Array(len);
+      for (let j = 0; j < i; j++) out[j] = prev[j];
+      out[i] = reconciled;
+    }
+  }
+  return out ?? prev;
+}
+
+function reconcileObjectWithSharing(
+  prev: Record<string, unknown>,
+  live: Record<string, unknown>,
+): Record<string, unknown> {
+  let out: Record<string, unknown> | null = null;
+  let prevDefinedCount = 0;
+  let liveDefinedCount = 0;
+
+  for (const key in prev) {
+    if (prev[key] !== undefined) {
+      prevDefinedCount++;
+      if (live[key] === undefined) {
+        if (out === null) out = {};
+      }
+    }
+  }
+
+  if (out !== null) {
+    for (const key in live) {
+      const liveVal = live[key];
+      if (liveVal === undefined) continue;
+      const prevVal = prev[key];
+      out[key] = prevVal !== undefined ? reconcileValue(prevVal, liveVal) : cloneSnapshotValue(liveVal);
+    }
+    return out;
+  }
+
+  for (const key in live) {
+    const liveVal = live[key];
+    if (liveVal === undefined) continue;
+    liveDefinedCount++;
+    const prevVal = prev[key];
+    if (prevVal === undefined) {
+      if (out === null) {
+        out = {};
+        for (const pk in prev) {
+          if (prev[pk] !== undefined) out[pk] = prev[pk];
+        }
+      }
+      out[key] = cloneSnapshotValue(liveVal);
+      continue;
+    }
+    const reconciled = reconcileValue(prevVal, liveVal);
+    if (out !== null) {
+      out[key] = reconciled;
+    } else if (!Object.is(reconciled, prevVal)) {
+      out = {};
+      for (const pk in prev) {
+        if (prev[pk] !== undefined) out[pk] = prev[pk];
+      }
+      out[key] = reconciled;
+    }
+  }
+
+  if (out !== null) return out;
+  if (liveDefinedCount !== prevDefinedCount) {
+    const rebuilt: Record<string, unknown> = {};
+    for (const key in live) {
+      const liveVal = live[key];
+      if (liveVal !== undefined) rebuilt[key] = cloneSnapshotValue(liveVal);
+    }
+    return rebuilt;
+  }
+  return prev;
+}
+
+function reconcileValue(prev: unknown, live: unknown): unknown {
+  if (Object.is(prev, live)) return prev;
+  if (prev === null || live === null || typeof prev !== typeof live) {
+    return cloneSnapshotValue(live);
+  }
+  if (typeof prev !== 'object') {
+    return live;
+  }
+  if (Array.isArray(prev)) {
+    return Array.isArray(live)
+      ? reconcileArrayWithSharing(prev, live)
+      : cloneSnapshotValue(live);
+  }
+  if (Array.isArray(live)) {
+    return cloneSnapshotValue(live);
+  }
+  if (prev instanceof Date || live instanceof Date) {
+    if (prev instanceof Date && live instanceof Date && Object.is(prev.getTime(), live.getTime())) {
+      return prev;
+    }
+    return cloneSnapshotValue(live);
+  }
+  return reconcileObjectWithSharing(
+    prev as Record<string, unknown>,
+    live as Record<string, unknown>,
+  );
+}
+
+/**
+ * Single-pass immutable snapshot reconciliation: reuses every unchanged top-level slice
+ * (and unchanged array elements / nested objects inside mutated slices) from `prevSnapshot`
+ * with zero allocations on unchanged subtrees. Unchanged slices keep identical references
+ * so `computeSessionDelta` skips them in O(1).
+ */
+function buildSharedNextSnapshot(
+  prevSnapshot: CouncilSession,
+  liveWindow: CouncilSession,
+): { nextSnapshot: CouncilSession; changed: boolean } {
+  const reconciled = reconcileObjectWithSharing(
+    prevSnapshot as unknown as Record<string, unknown>,
+    liveWindow as unknown as Record<string, unknown>,
+  );
+  const changed = reconciled !== (prevSnapshot as unknown as Record<string, unknown>);
+  return {
+    nextSnapshot: changed ? (reconciled as unknown as CouncilSession) : prevSnapshot,
+    changed,
+  };
+}
+
+function buildWindowedShallowView(
   session: CouncilSession,
   options?: { chatLimit?: number; boardLimit?: number },
 ): CouncilSession {
@@ -155,18 +350,20 @@ export function buildWindowedWireSession(
       })
     : session.members;
 
-  const shallowWindow: CouncilSession = {
+  return {
     ...session,
     chat: chatWindow,
     board: boardWindow,
     members: slimMembers,
   };
+}
 
-  try {
-    return structuredClone(shallowWindow);
-  } catch {
-    return JSON.parse(JSON.stringify(shallowWindow)) as CouncilSession;
-  }
+export function buildWindowedWireSession(
+  session: CouncilSession,
+  options?: { chatLimit?: number; boardLimit?: number },
+): CouncilSession {
+  const shallowWindow = buildWindowedShallowView(session, options);
+  return cloneSnapshotValue(shallowWindow);
 }
 
 function formatSseFrame(seq: number, eventName: string, payloadJson: string): string {
@@ -203,8 +400,33 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     hubOptions?.heartbeatIntervalMs !== undefined
       ? Math.max(0, Math.floor(hubOptions.heartbeatIntervalMs))
       : DEFAULT_SSE_HEARTBEAT_MS;
+  const idleRetentionMs =
+    hubOptions?.idleRetentionMs !== undefined
+      ? Math.max(0, Math.floor(hubOptions.idleRetentionMs))
+      : DEFAULT_SSE_IDLE_RETENTION_MS;
+  const maxDisconnectedCouncils = Math.max(
+    0,
+    Math.floor(hubOptions?.maxDisconnectedCouncils ?? DEFAULT_SSE_MAX_DISCONNECTED_COUNCILS),
+  );
+  const tokenCoalesceMs =
+    hubOptions?.tokenCoalesceMs !== undefined
+      ? Math.max(0, Math.floor(hubOptions.tokenCoalesceMs))
+      : DEFAULT_SSE_TOKEN_COALESCE_MS;
+  const seqPersistDebounceMs =
+    hubOptions?.seqPersistDebounceMs !== undefined
+      ? Math.max(0, Math.floor(hubOptions.seqPersistDebounceMs))
+      : DEFAULT_SSE_SEQ_PERSIST_DEBOUNCE_MS;
   const windowChatLimit = Math.max(1, Math.floor(hubOptions?.windowChatLimit ?? SSE_WINDOW_MAX_CHAT_TURNS));
   const windowBoardLimit = Math.max(1, Math.floor(hubOptions?.windowBoardLimit ?? SSE_WINDOW_MAX_BOARD_POSTS));
+
+  interface PendingTokenDeltaBuffer {
+    messageId: string;
+    runId: string;
+    offset: number;
+    chunks: string[];
+    totalLength: number;
+    timer: ReturnType<typeof setTimeout> | null;
+  }
 
   const clientsByCouncil = new Map<string, Set<SseClientEntry>>();
   const seqByCouncil = new Map<string, number>();
@@ -215,11 +437,54 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
   const pendingSessions = new Map<string, CouncilSession>();
   const activeHeartbeats = new Set<ReturnType<typeof setInterval>>();
   const idleCleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const IDLE_RETENTION_MS = 5 * 60 * 1000;
+  const disconnectedLru = new Set<string>();
+  const pendingTokenDeltas = new Map<string, PendingTokenDeltaBuffer>();
+  const lastTokenFlushMeta = new Map<string, { messageId: string; runId: string; at: number }>();
+  const pendingSeqPersist = new Map<string, number>();
+  const seqPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-  const advanceSeq = (councilId: string, nextSeq: number): void => {
+  const flushSeqPersist = (councilId: string): void => {
+    const timer = seqPersistTimers.get(councilId);
+    if (timer) {
+      clearTimeout(timer);
+      seqPersistTimers.delete(councilId);
+    }
+    const pendingSeq = pendingSeqPersist.get(councilId);
+    if (pendingSeq === undefined) return;
+    pendingSeqPersist.delete(councilId);
+    hubOptions?.onSeqAdvance?.(councilId, pendingSeq);
+  };
+
+  const advanceSeq = (councilId: string, nextSeq: number, persistImmediately = false): void => {
     seqByCouncil.set(councilId, nextSeq);
-    hubOptions?.onSeqAdvance?.(councilId, nextSeq);
+    if (!hubOptions?.onSeqAdvance) return;
+    if (persistImmediately || seqPersistDebounceMs <= 0) {
+      const timer = seqPersistTimers.get(councilId);
+      if (timer) {
+        clearTimeout(timer);
+        seqPersistTimers.delete(councilId);
+      }
+      pendingSeqPersist.delete(councilId);
+      hubOptions.onSeqAdvance(councilId, nextSeq);
+      return;
+    }
+    pendingSeqPersist.set(councilId, nextSeq);
+    if (!seqPersistTimers.has(councilId)) {
+      const timer = setTimeout(() => {
+        seqPersistTimers.delete(councilId);
+        flushSeqPersist(councilId);
+      }, seqPersistDebounceMs);
+      timer.unref?.();
+      seqPersistTimers.set(councilId, timer);
+    }
+  };
+
+  const clearPendingTokenDelta = (councilId: string): void => {
+    const buf = pendingTokenDeltas.get(councilId);
+    if (buf) {
+      if (buf.timer) clearTimeout(buf.timer);
+      pendingTokenDeltas.delete(councilId);
+    }
   };
 
   const cancelIdleCleanup = (councilId: string): void => {
@@ -230,19 +495,37 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     }
   };
 
+  const evictDisconnectedCouncil = (councilId: string): void => {
+    cancelIdleCleanup(councilId);
+    disconnectedLru.delete(councilId);
+    const active = clientsByCouncil.get(councilId);
+    if (active && active.size > 0) return;
+    clearPendingTokenDelta(councilId);
+    flushSeqPersist(councilId);
+    lastSnapshotByCouncil.delete(councilId);
+    historyByCouncil.delete(councilId);
+    historyBytesByCouncil.delete(councilId);
+    seqByCouncil.delete(councilId);
+    pendingSessions.delete(councilId);
+    lastTokenFlushMeta.delete(councilId);
+  };
+
   const scheduleIdleCleanup = (councilId: string): void => {
     cancelIdleCleanup(councilId);
+    if (maxDisconnectedCouncils <= 0) {
+      evictDisconnectedCouncil(councilId);
+      return;
+    }
+    disconnectedLru.delete(councilId);
+    disconnectedLru.add(councilId);
+    while (disconnectedLru.size > maxDisconnectedCouncils) {
+      const oldest = disconnectedLru.values().next().value;
+      if (!oldest) break;
+      evictDisconnectedCouncil(oldest);
+    }
     const timer = setTimeout(() => {
-      idleCleanupTimers.delete(councilId);
-      const active = clientsByCouncil.get(councilId);
-      if (active && active.size > 0) return;
-      lastSnapshotByCouncil.delete(councilId);
-      cancelIdleCleanup(councilId);
-      historyByCouncil.delete(councilId);
-      historyBytesByCouncil.delete(councilId);
-      seqByCouncil.delete(councilId);
-      pendingSessions.delete(councilId);
-    }, IDLE_RETENTION_MS);
+      evictDisconnectedCouncil(councilId);
+    }, idleRetentionMs);
     timer.unref?.();
     idleCleanupTimers.set(councilId, timer);
   };
@@ -444,21 +727,82 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     };
   };
 
+  const emitTokenDeltaNow = (
+    councilId: string,
+    messageId: string,
+    runId: string,
+    offset: number,
+    delta: string,
+  ): number => {
+    const clients = clientsByCouncil.get(councilId);
+    const hasClientsNow = Boolean(clients && clients.size > 0);
+    if ((!hasClientsNow && !lastSnapshotByCouncil.has(councilId)) || !delta) {
+      return seqByCouncil.get(councilId) ?? 0;
+    }
+    const nextSeq = (seqByCouncil.get(councilId) ?? 0) + 1;
+    // Defer SQLite stream_seq persistence during rapid token streaming
+    advanceSeq(councilId, nextSeq, false);
+    const packet: ChatTokenDeltaPacket = {
+      kind: 'chat_token_delta',
+      councilId,
+      messageId,
+      runId,
+      offset,
+      delta,
+      seq: nextSeq,
+    };
+    const payloadJson = JSON.stringify(packet);
+    appendHistory(councilId, {
+      seq: nextSeq,
+      eventName: 'chat_token_delta',
+      payloadJson,
+    });
+    if (clients && clients.size > 0) {
+      for (const entry of Array.from(clients)) {
+        if (entry.legacy) continue;
+        if (!enqueueClientFrame(councilId, entry, nextSeq, 'chat_token_delta', payloadJson)) {
+          entry.cleanup();
+        }
+      }
+    }
+    lastTokenFlushMeta.set(councilId, { messageId, runId, at: Date.now() });
+    return nextSeq;
+  };
+
+  const flushTokenDeltas = (councilId: string): void => {
+    const buf = pendingTokenDeltas.get(councilId);
+    if (!buf) return;
+    if (buf.timer) clearTimeout(buf.timer);
+    pendingTokenDeltas.delete(councilId);
+    const mergedDelta = buf.chunks.length === 1 ? buf.chunks[0] : buf.chunks.join('');
+    if (!mergedDelta) return;
+    emitTokenDeltaNow(councilId, buf.messageId, buf.runId, buf.offset, mergedDelta);
+  };
+
   const flushBroadcast = (session: CouncilSession): SseFlushStats | null => {
+    // Always flush coalesced token deltas before state diffs so frame ordering & prevSeq stay contiguous
+    flushTokenDeltas(session.id);
+
     const clients = clientsByCouncil.get(session.id);
     const hasClientsNow = Boolean(clients && clients.size > 0);
     const prevSnapshot = lastSnapshotByCouncil.get(session.id);
     if (!hasClientsNow && !prevSnapshot) return null;
 
-    const currentSnapshot = buildWindowedWireSession(session, {
+    const isTerminal =
+      session.orchestrationStage === 'done' ||
+      session.orchestrationStage === 'stopped' ||
+      session.orchestrationStage === 'error';
+
+    const liveWindow = buildWindowedShallowView(session, {
       chatLimit: windowChatLimit,
       boardLimit: windowBoardLimit,
     });
     const prevSeq = seqByCouncil.get(session.id) ?? 0;
 
     if (!prevSnapshot) {
+      const currentSnapshot = cloneSnapshotValue(liveWindow);
       const nextSeq = prevSeq + 1;
-      advanceSeq(session.id, nextSeq);
+      advanceSeq(session.id, nextSeq, true);
       lastSnapshotByCouncil.set(session.id, currentSnapshot);
       const snapshotPacket: SessionSnapshotPacket = {
         kind: 'session_snapshot',
@@ -492,13 +836,9 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
       };
     }
 
-    const nextSeq = prevSeq + 1;
-    const delta: SessionDeltaPacket = computeSessionDelta(prevSnapshot, currentSnapshot, {
-      seq: nextSeq,
-      prevSeq,
-    });
-
-    if (!delta.hasChanges) {
+    const { nextSnapshot, changed } = buildSharedNextSnapshot(prevSnapshot, liveWindow);
+    if (!changed) {
+      if (isTerminal) flushSeqPersist(session.id);
       return {
         seq: prevSeq,
         prevSeq,
@@ -509,8 +849,26 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
       };
     }
 
-    advanceSeq(session.id, nextSeq);
-    lastSnapshotByCouncil.set(session.id, currentSnapshot);
+    const nextSeq = prevSeq + 1;
+    const delta: SessionDeltaPacket = computeSessionDelta(prevSnapshot, nextSnapshot, {
+      seq: nextSeq,
+      prevSeq,
+    });
+
+    if (!delta.hasChanges) {
+      if (isTerminal) flushSeqPersist(session.id);
+      return {
+        seq: prevSeq,
+        prevSeq,
+        clientCount: clients?.size ?? 0,
+        deltaBytes: 0,
+        snapshotBytes: 0,
+        skipped: true,
+      };
+    }
+
+    advanceSeq(session.id, nextSeq, isTerminal);
+    lastSnapshotByCouncil.set(session.id, nextSnapshot);
 
     const deltaJson = JSON.stringify(delta);
     const deltaBytes = Buffer.byteLength(deltaJson, 'utf8');
@@ -526,7 +884,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
       nextSeq,
       'session_delta',
       deltaJson,
-      currentSnapshot,
+      nextSnapshot,
     );
 
     return {
@@ -541,33 +899,71 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
 
   const emitTokenDelta = (input: SseTokenDeltaInput): number => {
     const clients = clientsByCouncil.get(input.councilId);
-    if (!clients || clients.size === 0 || !input.delta) {
+    const hasClientsNow = Boolean(clients && clients.size > 0);
+    if ((!hasClientsNow && !lastSnapshotByCouncil.has(input.councilId)) || !input.delta) {
       return seqByCouncil.get(input.councilId) ?? 0;
     }
-    const nextSeq = (seqByCouncil.get(input.councilId) ?? 0) + 1;
-    advanceSeq(input.councilId, nextSeq);
-    const packet: ChatTokenDeltaPacket = {
-      kind: 'chat_token_delta',
-      councilId: input.councilId,
+
+    if (tokenCoalesceMs <= 0) {
+      return emitTokenDeltaNow(
+        input.councilId,
+        input.messageId,
+        input.runId,
+        input.offset,
+        input.delta,
+      );
+    }
+
+    const existing = pendingTokenDeltas.get(input.councilId);
+    if (existing) {
+      if (
+        existing.messageId === input.messageId &&
+        existing.runId === input.runId &&
+        input.offset === existing.offset + existing.totalLength
+      ) {
+        existing.chunks.push(input.delta);
+        existing.totalLength += input.delta.length;
+        return seqByCouncil.get(input.councilId) ?? 0;
+      }
+      // Boundary change (new message/run or non-contiguous offset): flush prior buffer first
+      flushTokenDeltas(input.councilId);
+    }
+
+    const now = Date.now();
+    const lastMeta = lastTokenFlushMeta.get(input.councilId);
+    const isLeadingEdge =
+      !lastMeta ||
+      lastMeta.messageId !== input.messageId ||
+      lastMeta.runId !== input.runId ||
+      now - lastMeta.at >= tokenCoalesceMs;
+
+    if (isLeadingEdge) {
+      return emitTokenDeltaNow(
+        input.councilId,
+        input.messageId,
+        input.runId,
+        input.offset,
+        input.delta,
+      );
+    }
+
+    const delay = Math.max(1, tokenCoalesceMs - (now - lastMeta.at));
+    const buf: PendingTokenDeltaBuffer = {
       messageId: input.messageId,
       runId: input.runId,
       offset: input.offset,
-      delta: input.delta,
-      seq: nextSeq,
+      chunks: [input.delta],
+      totalLength: input.delta.length,
+      timer: null,
     };
-    const payloadJson = JSON.stringify(packet);
-    appendHistory(input.councilId, {
-      seq: nextSeq,
-      eventName: 'chat_token_delta',
-      payloadJson,
-    });
-    for (const entry of Array.from(clients)) {
-      if (entry.legacy) continue;
-      if (!enqueueClientFrame(input.councilId, entry, nextSeq, 'chat_token_delta', payloadJson)) {
-        entry.cleanup();
-      }
-    }
-    return nextSeq;
+    const timer = setTimeout(() => {
+      buf.timer = null;
+      flushTokenDeltas(input.councilId);
+    }, delay);
+    timer.unref?.();
+    buf.timer = timer;
+    pendingTokenDeltas.set(input.councilId, buf);
+    return seqByCouncil.get(input.councilId) ?? 0;
   };
 
   const registerClient = (
@@ -576,6 +972,8 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     options?: SseRegisterOptions,
   ): (() => void) => {
     cancelIdleCleanup(session.id);
+    disconnectedLru.delete(session.id);
+    flushTokenDeltas(session.id);
     if (options?.initialSeq !== undefined && options.initialSeq > (seqByCouncil.get(session.id) ?? 0)) {
       seqByCouncil.set(session.id, options.initialSeq);
     }
@@ -601,7 +999,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
         chatLimit: windowChatLimit,
         boardLimit: windowBoardLimit,
       });
-      advanceSeq(session.id, seq);
+      advanceSeq(session.id, seq, true);
       lastSnapshotByCouncil.set(session.id, baseline);
       const snapshotPacket: SessionSnapshotPacket = {
         kind: 'session_snapshot',
@@ -775,9 +1173,13 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
       clearTimeout(pendingTimer);
       pendingTimers.delete(councilId);
     }
+    clearPendingTokenDelta(councilId);
+    flushSeqPersist(councilId);
+    disconnectedLru.delete(councilId);
     pendingSessions.delete(councilId);
     lastSnapshotByCouncil.delete(councilId);
     seqByCouncil.delete(councilId);
+    lastTokenFlushMeta.delete(councilId);
     cancelIdleCleanup(councilId);
     historyByCouncil.delete(councilId);
     historyBytesByCouncil.delete(councilId);
@@ -793,6 +1195,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     clients.clear();
     clientsByCouncil.delete(councilId);
     cancelIdleCleanup(councilId);
+    disconnectedLru.delete(councilId);
   };
 
   return {
@@ -804,6 +1207,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     flushBroadcast,
     scheduleBroadcast,
     emitTokenDelta,
+    flushTokenDeltas,
     closeCouncilClients,
     getSeq: (councilId: string) => seqByCouncil.get(councilId) ?? 0,
     setInitialSeq: (councilId: string, seq: number) => {
@@ -814,5 +1218,6 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     getHistorySize: (councilId: string) => historyByCouncil.get(councilId)?.length ?? 0,
     getHistoryBytes: (councilId: string) => historyBytesByCouncil.get(councilId) ?? 0,
     getActiveHeartbeatCount: () => activeHeartbeats.size,
+    getRetainedCouncilCount: () => lastSnapshotByCouncil.size,
   };
 }

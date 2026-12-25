@@ -70,17 +70,12 @@ const RerunProtocolSchema = z.object({
 function resolveSession(id: string): CouncilSession | null {
   const cleanId = id.trim();
   if (!cleanId) return null;
+  const mem = getCouncilSession(cleanId);
+  if (mem) return mem;
   if (hasCouncilSessionInDb(cleanId)) {
-    const dbSession = loadCouncilSessionFromDb(cleanId);
-    if (dbSession) {
-      const mem = getCouncilSession(cleanId);
-      if (mem && (mem.report?.revision ?? 0) >= (dbSession.report?.revision ?? 0)) {
-        return mem;
-      }
-      return dbSession;
-    }
+    return loadCouncilSessionFromDb(cleanId);
   }
-  return getCouncilSession(cleanId) ?? null;
+  return null;
 }
 
 export function createProtocolRouter(options?: {

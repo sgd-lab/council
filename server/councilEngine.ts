@@ -167,9 +167,7 @@ const sessionsMap = new Map<string, CouncilSession>();
 const sseHub = createSseSessionHub({
   onSeqAdvance: (councilId, seq) => {
     try {
-      if (hasCouncilSessionInDb(councilId)) {
-        setSessionStreamSeqInDb(councilId, seq);
-      }
+      setSessionStreamSeqInDb(councilId, seq);
     } catch {}
   },
 });
