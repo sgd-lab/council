@@ -596,6 +596,10 @@ export class ExtractionQueueStore {
     jobId: string,
     target?: { evidenceId?: string; columnId?: string },
   ): number {
+    const existing = this.getJobStatus(jobId);
+    if (!existing || existing.status === 'running' || existing.status === 'cancelled') {
+      return 0;
+    }
     const db = this.getDb();
     const now = new Date().toISOString();
     let changes = 0;

@@ -103,16 +103,41 @@ export function atomicWriteFile(filePath: string, content: string): void {
   ensureDirSyncCached(path.dirname(filePath));
   atomicWriteSeq = (atomicWriteSeq + 1) % 1_000_000;
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${atomicWriteSeq}.tmp`;
-  fs.writeFileSync(tmpPath, content, 'utf8');
-  renameWithRetrySync(tmpPath, filePath);
+  try {
+    fs.writeFileSync(tmpPath, content, 'utf8');
+    renameWithRetrySync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+    throw err;
+  }
 }
 
-export async function atomicWriteFileAsync(filePath: string, content: string): Promise<void> {
+export async function atomicWriteFileAsync(
+  filePath: string,
+  content: string,
+  shouldCommit?: () => boolean,
+): Promise<boolean> {
   await ensureDirAsyncCached(path.dirname(filePath));
   atomicWriteSeq = (atomicWriteSeq + 1) % 1_000_000;
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${atomicWriteSeq}.tmp`;
-  await fsPromises.writeFile(tmpPath, content, 'utf8');
-  await renameWithRetryAsync(tmpPath, filePath);
+  try {
+    await fsPromises.writeFile(tmpPath, content, 'utf8');
+    if (shouldCommit && !shouldCommit()) {
+      try {
+        await fsPromises.unlink(tmpPath);
+      } catch {}
+      return false;
+    }
+    await renameWithRetryAsync(tmpPath, filePath);
+    return true;
+  } catch (err) {
+    try {
+      await fsPromises.unlink(tmpPath);
+    } catch {}
+    throw err;
+  }
 }
 
 export function getCouncilDir(councilId: string): string {
@@ -287,9 +312,10 @@ async function saveCouncilSessionAsync(session: CouncilSession, expectedGen: num
   if (dirty.length > 0) {
     await Promise.all(
       dirty.map(async ({ filePath, content, hash }) => {
-        if ((saveGenerationByCouncil.get(session.id) ?? 0) !== expectedGen) return;
-        await atomicWriteFileAsync(filePath, content);
-        if ((saveGenerationByCouncil.get(session.id) ?? 0) === expectedGen) {
+        const isCurrent = () => (saveGenerationByCouncil.get(session.id) ?? 0) === expectedGen;
+        if (!isCurrent()) return;
+        const committed = await atomicWriteFileAsync(filePath, content, isCurrent);
+        if (committed && isCurrent()) {
           lastWrittenHash.set(filePath, hash);
         }
       }),
