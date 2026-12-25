@@ -894,39 +894,52 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
 
   const handleRunPrismaScreening = useCallback(async () => {
     if (screeningBusy || session.evidence.length === 0) return;
+    const targetSessionId = session.id;
     setScreeningBusy(true);
     setErrorMessage(null);
     try {
-      const res = await councilClient.runPrismaScreening(session.id, {
+      const res = await councilClient.runPrismaScreening(targetSessionId, {
         inclusionCriteria: inclusionCriteria.trim(),
         exclusionCriteria: exclusionCriteria.trim(),
       });
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setLocalPrisma(res.prismaScreening);
       onSessionUpdated?.(res.session);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to run PRISMA screening.');
+      if (activeSessionIdRef.current === targetSessionId) {
+        setErrorMessage(err instanceof Error ? err.message : 'Unable to run PRISMA screening.');
+      }
     } finally {
-      setScreeningBusy(false);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setScreeningBusy(false);
+      }
     }
   }, [exclusionCriteria, inclusionCriteria, onSessionUpdated, screeningBusy, session.evidence.length, session.id]);
 
   const handleRunDeduplicate = useCallback(async () => {
     if (dedupBusy) return;
+    const targetSessionId = session.id;
     setDedupBusy(true);
     setErrorMessage(null);
     try {
-      const res = await runPrismaDeduplicate(session.id);
+      const res = await runPrismaDeduplicate(targetSessionId);
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setDeduplication(res.deduplication);
       setPrisma2020Counts(res.counts);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to run deduplication.');
+      if (activeSessionIdRef.current === targetSessionId) {
+        setErrorMessage(err instanceof Error ? err.message : 'Unable to run deduplication.');
+      }
     } finally {
-      setDedupBusy(false);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setDedupBusy(false);
+      }
     }
   }, [dedupBusy, session.id]);
 
   const handleRunActiveLearningRank = useCallback(async () => {
     if (rankingBusy) return;
+    const targetSessionId = session.id;
     setRankingBusy(true);
     setErrorMessage(null);
     try {
@@ -935,15 +948,20 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
           r.decision === 'include' || r.decision === 'exclude',
         )
         .map((r) => ({ evidenceId: r.evidenceId, label: r.decision }));
-      const res = await rankActiveLearningCandidates(session.id, { labels });
+      const res = await rankActiveLearningCandidates(targetSessionId, { labels });
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setActiveLearning(res.ranking);
       setSortByActiveLearning(true);
     } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Unable to rank candidates with active learning.',
-      );
+      if (activeSessionIdRef.current === targetSessionId) {
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Unable to rank candidates with active learning.',
+        );
+      }
     } finally {
-      setRankingBusy(false);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setRankingBusy(false);
+      }
     }
   }, [localPrisma, rankingBusy, session.id]);
 
