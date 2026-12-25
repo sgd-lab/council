@@ -384,7 +384,12 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
     return () => { cancelled = true; };
   }, [councilId]);
 
+  const activeCouncilIdRef = useRef(councilId ?? null);
+  activeCouncilIdRef.current = councilId ?? null;
+
   useEffect(() => {
+    setQaAsking(false);
+    setQaError(null);
     if (!councilId) {
       setQaMessages([]);
       return;
@@ -637,15 +642,24 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
     e.preventDefault();
     const q = qaInput.trim();
     if (!q || qaAsking) return;
+    const targetCouncilId = councilId ?? null;
     setQaAsking(true); setQaError(null);
     try {
       const res = await councilClient.askLibrary({
-        question: q, scopedDocIds: scopedDocIds.length > 0 ? scopedDocIds : undefined, councilId: councilId ?? undefined, topK: 8,
+        question: q, scopedDocIds: scopedDocIds.length > 0 ? scopedDocIds : undefined, councilId: targetCouncilId ?? undefined, topK: 8,
       });
+      if (activeCouncilIdRef.current !== targetCouncilId) return;
       setQaMessages((prev) => [...prev, res.message].slice(-25));
       setQaInput('');
-    } catch (err) { setQaError(err instanceof Error ? err.message : 'Library Q&A failed.'); }
-    finally { setQaAsking(false); }
+    } catch (err) {
+      if (activeCouncilIdRef.current === targetCouncilId) {
+        setQaError(err instanceof Error ? err.message : 'Library Q&A failed.');
+      }
+    } finally {
+      if (activeCouncilIdRef.current === targetCouncilId) {
+        setQaAsking(false);
+      }
+    }
   };
 
   const openCitationInReader = useCallback((cite: CitationWithBbox) => {
