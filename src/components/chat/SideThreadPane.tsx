@@ -459,6 +459,9 @@ export const SideThreadPane = memo(function SideThreadPane({
     };
   }, []);
 
+  const activeEntryIdRef = useRef(entry.id);
+  activeEntryIdRef.current = entry.id;
+
   useEffect(() => {
     setSendError(null);
     setSelectedModelId(entry.modelId || '');
@@ -468,6 +471,10 @@ export const SideThreadPane = memo(function SideThreadPane({
     setDiffEntry(null);
     setCopiedMsgId(null);
     setActionBusyId(null);
+    setSending(false);
+    setStopping(false);
+    setRetrying(false);
+    setApprovalBusy(false);
   }, [entry.id, entry.modelId]);
 
   const projected = useMemo(
@@ -498,27 +505,35 @@ export const SideThreadPane = memo(function SideThreadPane({
 
   const handleStop = useCallback(async () => {
     if (!onStopSubagent || stopping) return;
+    const targetEntryId = entry.id;
     setStopping(true);
     try {
       await onStopSubagent(entry);
     } finally {
-      setStopping(false);
+      if (activeEntryIdRef.current === targetEntryId) {
+        setStopping(false);
+      }
     }
   }, [entry, onStopSubagent, stopping]);
 
   const handleRetry = useCallback(
     async (messageId?: string) => {
       if (!onRetrySubagent || retrying) return;
+      const targetEntryId = entry.id;
       setRetrying(true);
       if (messageId) setActionBusyId(messageId);
       setSendError(null);
       try {
         await onRetrySubagent(entry, selectedModelId || undefined);
       } catch (err) {
-        setSendError(err instanceof Error ? err.message : 'Unable to retry subagent.');
+        if (activeEntryIdRef.current === targetEntryId) {
+          setSendError(err instanceof Error ? err.message : 'Unable to retry subagent.');
+        }
       } finally {
-        setRetrying(false);
-        setActionBusyId(null);
+        if (activeEntryIdRef.current === targetEntryId) {
+          setRetrying(false);
+          setActionBusyId(null);
+        }
       }
     },
     [entry, onRetrySubagent, retrying, selectedModelId],
@@ -529,18 +544,24 @@ export const SideThreadPane = memo(function SideThreadPane({
       e?.preventDefault();
       const cleaned = draftRef.current.trim();
       if (!cleaned || !onSendMessage || sending || !entry.interactive) return;
+      const targetEntryId = entry.id;
       setSending(true);
       setSendError(null);
       try {
         const overrideModel =
           selectedModelId && selectedModelId !== entry.modelId ? selectedModelId : undefined;
         await onSendMessage(entry, cleaned, overrideModel);
+        if (activeEntryIdRef.current !== targetEntryId) return;
         setDraft('');
         editorRef.current?.clear();
       } catch (err) {
-        setSendError(err instanceof Error ? err.message : 'Unable to send message to subagent.');
+        if (activeEntryIdRef.current === targetEntryId) {
+          setSendError(err instanceof Error ? err.message : 'Unable to send message to subagent.');
+        }
       } finally {
-        setSending(false);
+        if (activeEntryIdRef.current === targetEntryId) {
+          setSending(false);
+        }
       }
     },
     [entry, onSendMessage, sending, selectedModelId],
@@ -553,18 +574,24 @@ export const SideThreadPane = memo(function SideThreadPane({
       response?: string,
     ) => {
       if (!onRespondToRequest) return;
+      const targetEntryId = entry.id;
       setApprovalBusy(true);
       setSendError(null);
       try {
         await onRespondToRequest(entry.threadId, requestId, decision, response);
+        if (activeEntryIdRef.current !== targetEntryId) return;
         setApprovalReply('');
       } catch (err) {
-        setSendError(err instanceof Error ? err.message : 'Unable to submit response.');
+        if (activeEntryIdRef.current === targetEntryId) {
+          setSendError(err instanceof Error ? err.message : 'Unable to submit response.');
+        }
       } finally {
-        setApprovalBusy(false);
+        if (activeEntryIdRef.current === targetEntryId) {
+          setApprovalBusy(false);
+        }
       }
     },
-    [entry.threadId, onRespondToRequest],
+    [entry.id, entry.threadId, onRespondToRequest],
   );
 
   const handleCopyMessage = useCallback(async (msg: ChatMessage) => {
