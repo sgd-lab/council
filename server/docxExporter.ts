@@ -294,11 +294,13 @@ export async function exportReportToDocxBuffer(
   let figureNumber = 0;
 
   let i = 0;
+  let leadingTitleLineIdx = -1;
   // Detect leading H1 title first
   for (let k = 0; k < Math.min(lines.length, 6); k += 1) {
     const m = lines[k].trim().match(/^#\s+(.+)$/);
     if (m) {
       docTitle = m[1].trim();
+      leadingTitleLineIdx = k;
       break;
     }
   }
@@ -340,6 +342,26 @@ export async function exportReportToDocxBuffer(
     }
 
     if (/^#\s+/.test(trimmed)) {
+      if (i === leadingTitleLineIdx) {
+        i += 1;
+        continue;
+      }
+      const h1Text = trimmed.replace(/^#\s+/, '').trim();
+      children.push(
+        new Paragraph({
+          heading: HeadingLevel.HEADING_1,
+          spacing: { before: 320, after: 140 },
+          children: [
+            new TextRun({
+              text: h1Text,
+              bold: true,
+              font: 'Georgia',
+              size: 32,
+              color: '12171D',
+            }),
+          ],
+        }),
+      );
       i += 1;
       continue;
     }
