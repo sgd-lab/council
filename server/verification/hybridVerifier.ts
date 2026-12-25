@@ -13,7 +13,12 @@ import {
   computeStableClaimId,
   splitIntoSentences,
 } from './claimExtractor';
-import { retrieveEvidenceContextForClaim, tokenizeForRetrieval } from './passageRetriever';
+import {
+  getRetrievedContextSections,
+  retrieveEvidenceContextForClaim,
+  tokenizeForRetrieval,
+  type PreparedEvidenceIndex,
+} from './passageRetriever';
 import {
   mapGranularToLegacyVerdict,
   normalizeGranularVerdict,
@@ -25,7 +30,7 @@ import {
   type RetrievedEvidenceContext,
 } from './types';
 
-interface NumericMention {
+export interface NumericMention {
   kind: 'percent' | 'pvalue' | 'sample_size' | 'unit_value' | 'currency' | 'ratio_metric' | 'year' | 'plain';
   value: number;
   unit?: string;
@@ -105,13 +110,32 @@ function parseNumericValue(rawNum: string, multiplier?: string): number {
   return base;
 }
 
+const EV_BRACKET_STRIP_RE = /\[ev-\d+(?:\s*[,;]\s*ev-\d+)*\]/gi;
+const PVALUE_MENTION_RE = /\bp\s*([<=>≤≥])\s*(0?\.\d+)\b/gi;
+const PERCENT_MENTION_RE = /\b(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:%|percent\b)/gi;
+const SAMPLE_SIZE_MENTION_RE =
+  /\b[nN]\s*=\s*(\d+(?:,\d{3})*)\b|\b(\d+(?:,\d{3})*)\s+(?:patients|participants|subjects|samples|trials|studies|hospitals|cells|mice|animals|respondents|cases|cohorts|records)\b/gi;
+const CURRENCY_MENTION_RE =
+  /\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(thousand|million|billion|trillion|k|m|b|t)?\b/gi;
+const RATIO_METRIC_MENTION_RE =
+  /\b(or|hr|rr|irr|auc|auroc|f1|rmse|mae|r2|r\^2)\s*[:=]?\s*(\d+(?:\.\d+)?)\b/gi;
+const UNIT_VALUE_MENTION_RE =
+  /\b(\d+(?:,\d{3})*(?:\.\d+)?)\s*(wh\/kg|kwh|mwh|gwh|gw|mw|kw|ms\/cm|mg\/dl|mg\/kg|mmhg|mmol\/l|mg|kg|km|ms|hz|ghz|mhz|nm|°c|celsius|ppm|ppb|mt|gt|-?fold|x)\b/gi;
+const YEAR_MENTION_RE = /\b((?:19|20)\d{2})\b/g;
+const PLAIN_NUMBER_MENTION_RE = /\b(\d+(?:,\d{3})*(?:\.\d+)?)\b/g;
+
 export function extractNumericMentions(text: string): NumericMention[] {
-  const cleaned = text.replace(/\[ev-\d+(?:\s*[,;]\s*ev-\d+)*\]/gi, ' ');
+  const cleaned = text.replace(EV_BRACKET_STRIP_RE, ' ');
   const mentions: NumericMention[] = [];
   const coveredSpans: Array<[number, number]> = [];
 
-  const isCovered = (start: number, end: number) =>
-    coveredSpans.some(([s, e]) => start < e && end > s);
+  const isCovered = (start: number, end: number) => {
+    for (let i = 0; i < coveredSpans.length; i += 1) {
+      const span = coveredSpans[i];
+      if (start < span[1] && end > span[0]) return true;
+    }
+    return false;
+  };
 
   const addMatch = (
     start: number,
@@ -124,7 +148,7 @@ export function extractNumericMentions(text: string): NumericMention[] {
     mentions.push(mention);
   };
 
-  for (const m of cleaned.matchAll(/\bp\s*([<=>≤≥])\s*(0?\.\d+)\b/gi)) {
+  for (const m of cleaned.matchAll(PVALUE_MENTION_RE)) {
     const start = m.index ?? 0;
     addMatch(start, start + m[0].length, {
       kind: 'pvalue',
@@ -134,7 +158,7 @@ export function extractNumericMentions(text: string): NumericMention[] {
     });
   }
 
-  for (const m of cleaned.matchAll(/\b(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:%|percent\b)/gi)) {
+  for (const m of cleaned.matchAll(PERCENT_MENTION_RE)) {
     const start = m.index ?? 0;
     addMatch(start, start + m[0].length, {
       kind: 'percent',
@@ -144,9 +168,7 @@ export function extractNumericMentions(text: string): NumericMention[] {
     });
   }
 
-  for (const m of cleaned.matchAll(
-    /\b[nN]\s*=\s*(\d+(?:,\d{3})*)\b|\b(\d+(?:,\d{3})*)\s+(?:patients|participants|subjects|samples|trials|studies|hospitals|cells|mice|animals|respondents|cases|cohorts|records)\b/gi,
-  )) {
+  for (const m of cleaned.matchAll(SAMPLE_SIZE_MENTION_RE)) {
     const start = m.index ?? 0;
     const numStr = m[1] || m[2];
     addMatch(start, start + m[0].length, {
@@ -157,9 +179,7 @@ export function extractNumericMentions(text: string): NumericMention[] {
     });
   }
 
-  for (const m of cleaned.matchAll(
-    /\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(thousand|million|billion|trillion|k|m|b|t)?\b/gi,
-  )) {
+  for (const m of cleaned.matchAll(CURRENCY_MENTION_RE)) {
     const start = m.index ?? 0;
     addMatch(start, start + m[0].length, {
       kind: 'currency',
@@ -169,9 +189,7 @@ export function extractNumericMentions(text: string): NumericMention[] {
     });
   }
 
-  for (const m of cleaned.matchAll(
-    /\b(or|hr|rr|irr|auc|auroc|f1|rmse|mae|r2|r\^2)\s*[:=]?\s*(\d+(?:\.\d+)?)\b/gi,
-  )) {
+  for (const m of cleaned.matchAll(RATIO_METRIC_MENTION_RE)) {
     const start = m.index ?? 0;
     addMatch(start, start + m[0].length, {
       kind: 'ratio_metric',
@@ -181,9 +199,7 @@ export function extractNumericMentions(text: string): NumericMention[] {
     });
   }
 
-  for (const m of cleaned.matchAll(
-    /\b(\d+(?:,\d{3})*(?:\.\d+)?)\s*(wh\/kg|kwh|mwh|gwh|gw|mw|kw|ms\/cm|mg\/dl|mg\/kg|mmhg|mmol\/l|mg|kg|km|ms|hz|ghz|mhz|nm|°c|celsius|ppm|ppb|mt|gt|-?fold|x)\b/gi,
-  )) {
+  for (const m of cleaned.matchAll(UNIT_VALUE_MENTION_RE)) {
     const start = m.index ?? 0;
     addMatch(start, start + m[0].length, {
       kind: 'unit_value',
@@ -193,7 +209,7 @@ export function extractNumericMentions(text: string): NumericMention[] {
     });
   }
 
-  for (const m of cleaned.matchAll(/\b((?:19|20)\d{2})\b/g)) {
+  for (const m of cleaned.matchAll(YEAR_MENTION_RE)) {
     const start = m.index ?? 0;
     addMatch(start, start + m[0].length, {
       kind: 'year',
@@ -203,7 +219,7 @@ export function extractNumericMentions(text: string): NumericMention[] {
     });
   }
 
-  for (const m of cleaned.matchAll(/\b(\d+(?:,\d{3})*(?:\.\d+)?)\b/g)) {
+  for (const m of cleaned.matchAll(PLAIN_NUMBER_MENTION_RE)) {
     const start = m.index ?? 0;
     addMatch(start, start + m[0].length, {
       kind: 'plain',
@@ -292,22 +308,22 @@ interface CandidateUnit {
 function buildCandidateUnits(
   claimTokens: string[],
   context: RetrievedEvidenceContext,
+  preparedIndex?: PreparedEvidenceIndex,
 ): CandidateUnit[] {
   const uniqueClaimTokens = Array.from(new Set(claimTokens));
   const denom = Math.max(1, uniqueClaimTokens.length);
   const units: CandidateUnit[] = [];
 
-  const scoreText = (
-    text: string,
+  const scorePreparedUnit = (
+    trimmed: string,
+    unitTokenSet: Set<string>,
     sourceId: string,
     isTable: boolean,
-    isChunkComposite = false,
+    isChunkComposite: boolean,
   ) => {
-    const trimmed = text.trim();
-    if (trimmed.length < 12) return;
-    const unitTokenSet = new Set(tokenizeForRetrieval(trimmed));
     const matched: string[] = [];
-    for (const tok of uniqueClaimTokens) {
+    for (let i = 0; i < uniqueClaimTokens.length; i += 1) {
+      const tok = uniqueClaimTokens[i];
       if (unitTokenSet.has(tok)) matched.push(tok);
     }
     const recall = matched.length / denom;
@@ -322,28 +338,76 @@ function buildCandidateUnits(
   };
 
   for (const chunk of context.chunks) {
-    const sentences = splitIntoSentences(chunk.text);
-    for (const s of sentences) {
-      scoreText(s, chunk.id, Boolean(chunk.isTableChunk), false);
+    let cachedEntries = preparedIndex?.chunkSentencesCache.get(chunk.id);
+    if (!cachedEntries) {
+      cachedEntries = [];
+      const sentences = splitIntoSentences(chunk.text);
+      for (const s of sentences) {
+        const trimmed = s.trim();
+        if (trimmed.length < 12) continue;
+        cachedEntries.push({
+          text: trimmed,
+          tokenSet: new Set(tokenizeForRetrieval(trimmed)),
+          isComposite: false,
+        });
+      }
+      if (sentences.length > 1) {
+        const trimmedChunk = chunk.text.trim();
+        if (trimmedChunk.length >= 12) {
+          cachedEntries.push({
+            text: trimmedChunk,
+            tokenSet:
+              preparedIndex?.chunkTokenMap.get(chunk.id) ??
+              new Set(tokenizeForRetrieval(trimmedChunk)),
+            isComposite: true,
+          });
+        }
+      }
+      preparedIndex?.chunkSentencesCache.set(chunk.id, cachedEntries);
     }
-    if (sentences.length > 1) {
-      scoreText(chunk.text, chunk.id, Boolean(chunk.isTableChunk), true);
+
+    const isTableChunk = Boolean(chunk.isTableChunk);
+    for (let i = 0; i < cachedEntries.length; i += 1) {
+      const entry = cachedEntries[i];
+      scorePreparedUnit(entry.text, entry.tokenSet, chunk.id, isTableChunk, entry.isComposite);
     }
   }
 
   for (const table of context.tables) {
-    for (const row of table.rows) {
-      const linearizedRow =
-        table.headers.length > 0
-          ? `${table.title}: ` +
-            row.map((cell, idx) => `${table.headers[idx] || `Col${idx + 1}`}: ${cell}`).join('; ')
-          : `${table.title}: ${row.join(' | ')}`;
-      scoreText(linearizedRow, table.id, true, false);
+    let cachedRows = preparedIndex?.tableRowsCache.get(table.id);
+    if (!cachedRows) {
+      cachedRows = [];
+      for (const row of table.rows) {
+        const linearizedRow =
+          table.headers.length > 0
+            ? `${table.title}: ` +
+              row.map((cell, idx) => `${table.headers[idx] || `Col${idx + 1}`}: ${cell}`).join('; ')
+            : `${table.title}: ${row.join(' | ')}`;
+        const trimmed = linearizedRow.trim();
+        if (trimmed.length < 12) continue;
+        cachedRows.push({
+          text: trimmed,
+          tokenSet: new Set(tokenizeForRetrieval(trimmed)),
+        });
+      }
+      preparedIndex?.tableRowsCache.set(table.id, cachedRows);
+    }
+
+    for (let i = 0; i < cachedRows.length; i += 1) {
+      const rowEntry = cachedRows[i];
+      scorePreparedUnit(rowEntry.text, rowEntry.tokenSet, table.id, true, false);
     }
   }
 
   for (let i = 0; i < context.extractedFacts.length; i++) {
-    scoreText(context.extractedFacts[i], `fact-${i + 1}`, false, false);
+    const trimmed = context.extractedFacts[i].trim();
+    if (trimmed.length < 12) continue;
+    let factTokenSet = preparedIndex?.factsTokenCache.get(trimmed);
+    if (!factTokenSet) {
+      factTokenSet = new Set(tokenizeForRetrieval(trimmed));
+      preparedIndex?.factsTokenCache.set(trimmed, factTokenSet);
+    }
+    scorePreparedUnit(trimmed, factTokenSet, `fact-${i + 1}`, false, false);
   }
 
   units.sort(
@@ -373,6 +437,7 @@ function hasDirectionalContradiction(claimText: string, evidenceText: string): b
 export function evaluateClaimLocally(
   claimText: string,
   context: RetrievedEvidenceContext,
+  preparedIndex?: PreparedEvidenceIndex,
 ): LocalVerificationAssessment {
   const matchedChunkIds = context.chunks.map((c) => c.id);
   const matchedTableIds = context.tables.map((t) => t.id);
@@ -390,11 +455,38 @@ export function evaluateClaimLocally(
 
   const claimTokens = tokenizeForRetrieval(claimText);
   const uniqueClaimTokens = Array.from(new Set(claimTokens));
-  const corpusTokenSet = new Set(tokenizeForRetrieval(context.formattedContext));
-  const corpusMatched = uniqueClaimTokens.filter((t) => corpusTokenSet.has(t));
-  const corpusRecall = uniqueClaimTokens.length > 0 ? corpusMatched.length / uniqueClaimTokens.length : 0;
+  const formattedSections = getRetrievedContextSections(context);
 
-  const units = buildCandidateUnits(claimTokens, context);
+  let corpusMatchedCount = 0;
+  if (preparedIndex && formattedSections && formattedSections.length > 0) {
+    const sectionTokenSets: Set<string>[] = new Array(formattedSections.length);
+    for (let i = 0; i < formattedSections.length; i += 1) {
+      const sec = formattedSections[i];
+      let cached = preparedIndex.sectionTokenCache.get(sec);
+      if (!cached) {
+        cached = new Set(tokenizeForRetrieval(sec));
+        preparedIndex.sectionTokenCache.set(sec, cached);
+      }
+      sectionTokenSets[i] = cached;
+    }
+    for (let i = 0; i < uniqueClaimTokens.length; i += 1) {
+      const tok = uniqueClaimTokens[i];
+      for (let s = 0; s < sectionTokenSets.length; s += 1) {
+        if (sectionTokenSets[s].has(tok)) {
+          corpusMatchedCount += 1;
+          break;
+        }
+      }
+    }
+  } else {
+    const corpusTokenSet = new Set(tokenizeForRetrieval(context.formattedContext));
+    for (let i = 0; i < uniqueClaimTokens.length; i += 1) {
+      if (corpusTokenSet.has(uniqueClaimTokens[i])) corpusMatchedCount += 1;
+    }
+  }
+  const corpusRecall = uniqueClaimTokens.length > 0 ? corpusMatchedCount / uniqueClaimTokens.length : 0;
+
+  const units = buildCandidateUnits(claimTokens, context, preparedIndex);
   const bestUnit = units[0];
   const topUnits = units.slice(0, 3);
   const top2CombinedTokens = new Set<string>();
@@ -466,13 +558,44 @@ export function evaluateClaimLocally(
 
   const claimNumbers = extractNumericMentions(claimText);
   const nonYearClaimNumbers = claimNumbers.filter((n) => n.kind !== 'year');
-  const allCorpusNumbers = extractNumericMentions(context.formattedContext);
-  const topUnitNumbers = topUnits.flatMap((u) => extractNumericMentions(u.text));
+  let allCorpusNumbers: NumericMention[] | null = null;
+  let sectionNumbersList: NumericMention[][] | null = null;
+  const hasCorpusNumberMatch = (cn: NumericMention): boolean => {
+    if (preparedIndex && formattedSections && formattedSections.length > 0) {
+      if (sectionNumbersList === null) {
+        sectionNumbersList = new Array(formattedSections.length);
+        for (let i = 0; i < formattedSections.length; i += 1) {
+          const sec = formattedSections[i];
+          let cached = preparedIndex.sectionNumbersCache.get(sec) as NumericMention[] | undefined;
+          if (!cached) {
+            cached = extractNumericMentions(sec);
+            preparedIndex.sectionNumbersCache.set(sec, cached);
+          }
+          sectionNumbersList[i] = cached;
+        }
+      }
+      for (let i = 0; i < sectionNumbersList.length; i += 1) {
+        const nums = sectionNumbersList[i];
+        for (let j = 0; j < nums.length; j += 1) {
+          if (numericMentionsMatch(cn, nums[j])) return true;
+        }
+      }
+      return false;
+    }
+    if (allCorpusNumbers === null) {
+      allCorpusNumbers = extractNumericMentions(context.formattedContext);
+    }
+    return allCorpusNumbers.some((en) => numericMentionsMatch(cn, en));
+  };
+  let topUnitNumbers: NumericMention[] | null = null;
 
   if (nonYearClaimNumbers.length > 0) {
     for (const cn of nonYearClaimNumbers) {
-      const matchedInCorpus = allCorpusNumbers.some((en) => numericMentionsMatch(cn, en));
+      const matchedInCorpus = hasCorpusNumberMatch(cn);
       if (!matchedInCorpus) {
+        if (topUnitNumbers === null) {
+          topUnitNumbers = topUnits.flatMap((u) => extractNumericMentions(u.text));
+        }
         const conflicting = topUnitNumbers.find((en) => numericMentionsConflict(cn, en));
         if (conflicting && bestRecall >= 0.22) {
           return {
@@ -523,8 +646,7 @@ export function evaluateClaimLocally(
   }
 
   const allClaimNumbersMatched =
-    claimNumbers.length === 0 ||
-    claimNumbers.every((cn) => allCorpusNumbers.some((en) => numericMentionsMatch(cn, en)));
+    claimNumbers.length === 0 || claimNumbers.every((cn) => hasCorpusNumberMatch(cn));
 
   if (allClaimNumbersMatched) {
     if (nonYearClaimNumbers.length > 0 && (bestRecall >= 0.42 || top2Recall >= 0.5)) {
@@ -600,6 +722,7 @@ export async function runHybridClaimVerification(
   const maxContextChars = Math.max(6000, params.maxContextChars ?? 8000);
   const deterministicChecks: GranularCitationCheck[] = [];
   const escalated: EscalatedClaimItem[] = [];
+  const evidenceIndexCache = new Map<string, PreparedEvidenceIndex>();
   let fastPathResolved = 0;
 
   for (let i = 0; i < params.claims.length; i++) {
@@ -678,13 +801,19 @@ export async function runHybridClaimVerification(
 
     const retrievedContext = await retrieveEvidenceContextForClaim(claim.claimText, ev, {
       chunkLoader: params.chunkLoader,
+      evidenceCache: evidenceIndexCache,
       topKChunks: 5,
       maxTables: 4,
       maxContextChars,
     });
 
     if (enableLocalFastPath) {
-      const localAssessment = evaluateClaimLocally(claim.claimText, retrievedContext);
+      const preparedIndex = evidenceIndexCache.get(ev.id.toLowerCase());
+      const localAssessment = evaluateClaimLocally(
+        claim.claimText,
+        retrievedContext,
+        preparedIndex,
+      );
       if (localAssessment.resolved && localAssessment.granularVerdict) {
         fastPathResolved += 1;
         deterministicChecks.push({

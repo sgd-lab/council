@@ -163,3 +163,35 @@ test('runStatisticalForensics inspects EvidenceExtractionMatrix cells alongside 
   assert.equal(report.findings[0].location.evidenceId, 'ev-1');
   assert.equal(report.findings[0].location.columnId, 'primary_metric');
 });
+
+test('runStatisticalForensics reports exact line numbers across large CRLF/LF inputs and repeated calls', () => {
+  const fillerLines = Array.from({ length: 400 }, (_, i) => `Narrative filler line ${i + 1} without statistics.`);
+  const lines = [
+    '', // leading newline (line 1 empty)
+    ...fillerLines.slice(0, 150),
+    'Line 152 GRIM: M = 3.45, N = 12.',
+    ...fillerLines.slice(150, 260),
+    'Line 263 statcheck: t(28) = 1.45, p = .03 and F(2, 45) = 1.20, p < .05.',
+    ...fillerLines.slice(260, 350),
+    'Line 354 ratio: 14/50 (35.0%) observed in treatment cohort.',
+    ...fillerLines.slice(350),
+  ];
+
+  const lfMarkdown = lines.join('\n');
+  const crlfMarkdown = lines.join('\r\n');
+
+  const first = runStatisticalForensics({ markdown: lfMarkdown });
+  const second = runStatisticalForensics({ markdown: crlfMarkdown });
+
+  const extractLineSummary = (rep: ReturnType<typeof runStatisticalForensics>) =>
+    rep.findings.map((f) => ({ kind: f.kind, line: f.location.line, reported: f.reported }));
+
+  assert.deepEqual(extractLineSummary(first), [
+    { kind: 'grim_inconsistency', line: 152, reported: 'M = 3.45, N = 12' },
+    { kind: 'statcheck_decision_error', line: 263, reported: 'p = 0.03' },
+    { kind: 'statcheck_decision_error', line: 263, reported: 'p < 0.05' },
+    { kind: 'percentage_mismatch', line: 354, reported: '35.0% (14/50)' },
+  ]);
+  // Repeated call with CRLF must reset all hoisted global regexes and yield exact same lines
+  assert.deepEqual(extractLineSummary(second), extractLineSummary(first));
+});

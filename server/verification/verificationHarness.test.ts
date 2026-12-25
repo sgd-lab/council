@@ -19,6 +19,8 @@ import {
   type GranularVerdict,
   type LoadedDocumentSource,
 } from '../epistemicEngine';
+import { splitIntoSentences } from './claimExtractor';
+import { evaluateClaimLocally, runHybridClaimVerification } from './hybridVerifier';
 
 function makeFillerBlock(seed: number, minChars: number): string {
   const base =
@@ -596,5 +598,101 @@ describe('verification — 200-Claim Evaluation Harness (Precision >= 90%, Recal
       recall >= 0.85,
       `Expected recall >= 0.85, got ${(recall * 100).toFixed(2)}%`,
     );
+  });
+
+  it('caches per-evidence chunks/tables/IDF across hybrid verification batch and preserves abbreviation sentence splitting', async () => {
+    // Abbreviation preservation regression check
+    const split = splitIntoSentences(
+      'Dr. Smith et al. reported 94.2% yield (e.g. Fig. 2, pp. 12-14, Sept. 2025) in U.S. trials. Prof. Lee confirmed approx. 3.14 mS/cm in Table 1.',
+    );
+    assert.equal(split.length, 2);
+    assert.ok(split[0].includes('Dr. Smith et al.'));
+    assert.ok(split[0].includes('e.g. Fig. 2, pp. 12-14, Sept. 2025'));
+    assert.ok(split[1].includes('Prof. Lee confirmed approx. 3.14 mS/cm'));
+
+    // Per-evidence cache check: 30 claims over 3 unique PDFs must invoke chunkLoader exactly 3 times
+    const evidenceById = new Map<string, EvidenceRecord>();
+    const docs = new Map<string, LoadedDocumentSource>();
+    const claimLines: string[] = ['# Batch Cache Test', '## Results'];
+
+    for (let p = 0; p < 3; p += 1) {
+      const evId = `ev-${p + 1}`;
+      const deepSentences: string[] = [];
+      for (let k = 0; k < 10; k += 1) {
+        const val = (50 + p * 5 + k * 1.5).toFixed(1);
+        const n = 200 + p * 30 + k * 10;
+        deepSentences.push(
+          `In 2025, Trial-${p + 1}-${k + 1} for Material-${p + 1} across n = ${n} samples achieved ${val}% retention (p < 0.01).`,
+        );
+        claimLines.push(
+          `Trial-${p + 1}-${k + 1} for Material-${p + 1} across n = ${n} samples achieved ${val}% retention in 2025 [${evId}].`,
+        );
+      }
+      const filler = makeFillerBlock(p + 1, 4000);
+      const fullText = `[Page 1]\n${filler}\n\n[Page 6]\n${deepSentences.join(' ')}`;
+      docs.set(evId, {
+        docId: `doc-${evId}`,
+        title: `Material-${p + 1} Study`,
+        chunks: [
+          { id: `${evId}-c1`, pageNumber: 1, sectionHeading: 'Intro', text: filler, charStart: 0, charEnd: filler.length },
+          { id: `${evId}-c2`, pageNumber: 6, sectionHeading: 'Results', text: deepSentences.join(' '), charStart: filler.length + 10, charEnd: fullText.length },
+        ],
+        tables: [],
+        fullText,
+      });
+      evidenceById.set(
+        evId,
+        makeEvidence({
+          id: evId,
+          title: `Material-${p + 1} Study`,
+          fullTextExcerpt: fullText,
+        }),
+      );
+    }
+
+    const claims = extractClaimsFromMarkdown(claimLines.join('\n\n'), { includeUncited: false });
+    assert.equal(claims.length, 30);
+
+    let loaderCallCount = 0;
+    const chunkLoader: EvidenceChunkLoader = (ev) => {
+      loaderCallCount += 1;
+      return docs.get(ev.id) ?? null;
+    };
+
+    const batchRes = await runHybridClaimVerification({
+      claims,
+      evidenceById,
+      model: 'test-model',
+      callModel: async () => {
+        throw new Error('Should resolve locally without LLM');
+      },
+      auditorName: 'cache-auditor',
+      checkedAt: '2026-12-20T00:00:00.000Z',
+      classifyTier: () => 1,
+      chunkLoader,
+      enableLocalFastPath: true,
+      maxContextChars: 8000,
+    });
+
+    assert.equal(loaderCallCount, 3, 'chunkLoader must be called exactly once per unique evidence PDF');
+    assert.equal(batchRes.fastPathResolved, 30);
+    assert.equal(batchRes.llmEscalated, 0);
+
+    // Compare sampled claims against uncached single-claim retrieval + local evaluation
+    for (const idx of [0, 14, 29]) {
+      const claim = claims[idx];
+      const ev = evidenceById.get(claim.evidenceId.toLowerCase())!;
+      const uncachedCtx = await retrieveEvidenceContextForClaim(claim.claimText, ev, {
+        chunkLoader: (e) => docs.get(e.id) ?? null,
+        topKChunks: 5,
+        maxTables: 4,
+        maxContextChars: 8000,
+      });
+      const uncachedLocal = evaluateClaimLocally(claim.claimText, uncachedCtx);
+      const batchCheck = batchRes.checks[idx];
+      assert.equal(batchCheck.granularVerdict, uncachedLocal.granularVerdict);
+      assert.deepEqual(batchCheck.matchedChunkIds, uncachedLocal.matchedChunkIds);
+      assert.equal(batchCheck.auditorNote, uncachedLocal.rationale);
+    }
   });
 });

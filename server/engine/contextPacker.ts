@@ -178,6 +178,8 @@ export interface PackContextParams<
   extractedFacts?: string[];
   /** Override numeric-claim detection for table-row reservation. */
   forceNumericTableGuarantee?: boolean;
+  /** Optional precomputed token sets keyed by chunk.id to avoid redundant tokenization across batch calls. */
+  precomputedChunkTokens?: Map<string, Set<string>>;
 }
 
 export interface PackContextResult<
@@ -188,6 +190,8 @@ export interface PackContextResult<
   selectedTables: PackedTableEntry<TTable>[];
   includedFacts: string[];
   formattedContext: string;
+  /** Exact unclipped sections joined by `\\n\\n` to form `formattedContext` (omitted if hard-clipped). */
+  formattedSections?: string[];
   telemetry: ContextPackingTelemetry;
 }
 
@@ -518,39 +522,116 @@ export function enrichChunkWithProvenanceHeader(
   };
 }
 
-function computeCandidatePairSimilarity(
-  a: ContextCandidateChunk,
-  b: ContextCandidateChunk,
-  tokenCache: Map<string, Set<string>>,
-  metric: 'auto' | 'jaccard' | 'cosine',
-): number {
-  const getTokens = (c: ContextCandidateChunk): Set<string> => {
-    let cached = tokenCache.get(c.id);
-    if (!cached) {
-      cached = new Set(tokenizeForContext(c.text));
-      tokenCache.set(c.id, cached);
-    }
-    return cached;
-  };
+interface MmrWorkingEntry<T extends ContextCandidateChunk> {
+  item: RrfFusedCandidate<T>;
+  normRel: number;
+  maxSim: number;
+  tokenSet: Set<string> | null;
+  tokenList: string[] | null;
+  embeddingNorm: number | null; // -1 = invalid/missing, 0 = zero vector, >0 = L2 norm
+}
 
+function ensureEntryTokens<T extends ContextCandidateChunk>(
+  entry: MmrWorkingEntry<T>,
+  precomputed?: Map<string, Set<string>>,
+): { set: Set<string>; list: string[] } {
+  if (entry.tokenSet && entry.tokenList) {
+    return { set: entry.tokenSet, list: entry.tokenList };
+  }
+  const existing = precomputed?.get(entry.item.candidate.id);
+  const set = existing ?? new Set(tokenizeForContext(entry.item.candidate.text));
+  const list = Array.from(set);
+  entry.tokenSet = set;
+  entry.tokenList = list;
+  return { set, list };
+}
+
+function ensureEmbeddingNorm<T extends ContextCandidateChunk>(entry: MmrWorkingEntry<T>): number {
+  if (entry.embeddingNorm !== null) return entry.embeddingNorm;
+  const emb = entry.item.candidate.embedding;
+  if (!Array.isArray(emb) || emb.length === 0) {
+    entry.embeddingNorm = -1;
+    return -1;
+  }
+  let sumSq = 0;
+  for (let i = 0; i < emb.length; i += 1) {
+    const v = emb[i];
+    if (!Number.isFinite(v)) {
+      entry.embeddingNorm = -1;
+      return -1;
+    }
+    sumSq += v * v;
+  }
+  const norm = sumSq > 0 ? Math.sqrt(sumSq) : 0;
+  entry.embeddingNorm = norm;
+  return norm;
+}
+
+function fastCosineEntries<T extends ContextCandidateChunk>(
+  a: MmrWorkingEntry<T>,
+  b: MmrWorkingEntry<T>,
+): number | undefined {
+  const embA = a.item.candidate.embedding;
+  const embB = b.item.candidate.embedding;
+  if (!Array.isArray(embA) || !Array.isArray(embB) || embA.length === 0 || embA.length !== embB.length) {
+    return undefined;
+  }
+  const normA = ensureEmbeddingNorm(a);
+  const normB = ensureEmbeddingNorm(b);
+  if (normA < 0 || normB < 0) return undefined;
+  if (normA === 0 || normB === 0) return 0;
+  let dot = 0;
+  for (let i = 0; i < embA.length; i += 1) {
+    dot += embA[i] * embB[i];
+  }
+  const sim = dot / (normA * normB);
+  return Number.isFinite(sim) ? Math.max(-1, Math.min(1, sim)) : 0;
+}
+
+function fastJaccardEntries<T extends ContextCandidateChunk>(
+  a: MmrWorkingEntry<T>,
+  b: MmrWorkingEntry<T>,
+  precomputed?: Map<string, Set<string>>,
+): number {
+  const ta = ensureEntryTokens(a, precomputed);
+  const tb = ensureEntryTokens(b, precomputed);
+  const sizeA = ta.list.length;
+  const sizeB = tb.list.length;
+  if (sizeA === 0 && sizeB === 0) return 1;
+  if (sizeA === 0 || sizeB === 0) return 0;
+  const smallerList = sizeA <= sizeB ? ta.list : tb.list;
+  const largerSet = sizeA <= sizeB ? tb.set : ta.set;
+  let intersection = 0;
+  for (let i = 0; i < smallerList.length; i += 1) {
+    if (largerSet.has(smallerList[i])) intersection += 1;
+  }
+  const union = sizeA + sizeB - intersection;
+  return union > 0 ? intersection / union : 0;
+}
+
+function computeWorkingPairSimilarity<T extends ContextCandidateChunk>(
+  a: MmrWorkingEntry<T>,
+  b: MmrWorkingEntry<T>,
+  metric: 'auto' | 'jaccard' | 'cosine',
+  precomputed?: Map<string, Set<string>>,
+): number {
   if (metric === 'cosine' || metric === 'auto') {
-    const cos = cosineSimilarity(a.embedding, b.embedding);
+    const cos = fastCosineEntries(a, b);
     if (cos !== undefined) {
-      // Clamp negative cosine to [0, 1] for MMR redundancy penalty
       const normalizedCos = Math.max(0, Math.min(1, cos));
       if (metric === 'cosine') return normalizedCos;
-      // In 'auto' mode, blend cosine and token-Jaccard so lexical near-duplicates are always caught
-      const jac = tokenJaccardSimilarity(getTokens(a), getTokens(b));
+      const jac = fastJaccardEntries(a, b, precomputed);
       return Math.max(normalizedCos, jac);
     }
   }
-  return tokenJaccardSimilarity(getTokens(a), getTokens(b));
+  return fastJaccardEntries(a, b, precomputed);
 }
 
 /**
  * Maximal Marginal Relevance (MMR) reranking:
  *   MMR(c) = lambda * normRelevance(c) - (1 - lambda) * max_{s in Selected} sim(c, s)
  *
+ * Uses incremental `maxSimToSelected` tracking in O(K*N) instead of O(K^2*N).
  * When `dropRedundant` is true, candidates whose similarity to any already-selected chunk is
  * >= `redundancyThreshold` are dropped and reported in `droppedForRedundancy`.
  */
@@ -561,8 +642,10 @@ export function rerankWithMmr<T extends ContextCandidateChunk>(params: {
   similarityMetric?: 'auto' | 'jaccard' | 'cosine';
   dropRedundant?: boolean;
   redundancyThreshold?: number;
+  precomputedChunkTokens?: Map<string, Set<string>>;
 }): MmrRerankResult<T> {
   const lambda = Math.max(0, Math.min(1, params.lambda ?? DEFAULT_MMR_LAMBDA));
+  const oneMinusLambda = 1 - lambda;
   const redundancyThreshold = Math.max(
     0.1,
     Math.min(1, params.redundancyThreshold ?? DEFAULT_REDUNDANCY_THRESHOLD),
@@ -570,6 +653,7 @@ export function rerankWithMmr<T extends ContextCandidateChunk>(params: {
   const dropRedundant = params.dropRedundant ?? true;
   const metric = params.similarityMetric ?? 'auto';
   const limit = Math.max(1, params.topK ?? params.candidates.length);
+  const precomputed = params.precomputedChunkTokens;
 
   if (params.candidates.length === 0) {
     return {
@@ -591,82 +675,98 @@ export function rerankWithMmr<T extends ContextCandidateChunk>(params: {
     return Math.min(1, score / maxRel);
   };
 
-  const tokenCache = new Map<string, Set<string>>();
-  const remaining = params.candidates.map((item, idx) => ({ item, idx }));
+  const remaining: MmrWorkingEntry<T>[] = params.candidates.map((item) => ({
+    item,
+    normRel: normalizeRel(item.rrfScore),
+    maxSim: 0,
+    tokenSet: null,
+    tokenList: null,
+    embeddingNorm: null,
+  }));
+  let remainingCount = remaining.length;
+
   const selected: MmrSelectedCandidate<T>[] = [];
   const droppedForRedundancy: MmrSelectedCandidate<T>[] = [];
 
-  while (remaining.length > 0 && selected.length < limit) {
-    if (selected.length === 0) {
-      const first = remaining.shift()!;
-      const enriched = enrichChunkWithProvenanceHeader(first.item.candidate);
-      selected.push({
-        ...first.item,
-        mmrScore: lambda * normalizeRel(first.item.rrfScore),
-        maxSimilarityToSelected: 0,
-        enrichedText: enriched.enrichedText,
-        provenanceHeader: enriched.header,
-      });
-      continue;
-    }
+  // Select the first (highest RRF) item immediately
+  const firstEntry = remaining[0];
+  for (let k = 0; k < remainingCount - 1; k += 1) {
+    remaining[k] = remaining[k + 1];
+  }
+  remainingCount -= 1;
 
-    // First, if dropRedundant is enabled, prune any remaining candidate exceeding redundancyThreshold
-    if (dropRedundant) {
-      const lastSelected = selected[selected.length - 1].candidate;
-      for (let i = remaining.length - 1; i >= 0; i -= 1) {
-        const cand = remaining[i].item;
-        const simToLast = computeCandidatePairSimilarity(
-          cand.candidate,
-          lastSelected,
-          tokenCache,
-          metric,
-        );
-        if (simToLast >= redundancyThreshold) {
-          const enriched = enrichChunkWithProvenanceHeader(cand.candidate);
-          droppedForRedundancy.push({
-            ...cand,
-            mmrScore: lambda * normalizeRel(cand.rrfScore) - (1 - lambda) * simToLast,
-            maxSimilarityToSelected: simToLast,
-            enrichedText: enriched.enrichedText,
-            provenanceHeader: enriched.header,
-          });
-          remaining.splice(i, 1);
-        }
-      }
-      if (remaining.length === 0) break;
-    }
+  const firstEnriched = enrichChunkWithProvenanceHeader(firstEntry.item.candidate);
+  selected.push({
+    ...firstEntry.item,
+    mmrScore: lambda * firstEntry.normRel,
+    maxSimilarityToSelected: 0,
+    enrichedText: firstEnriched.enrichedText,
+    provenanceHeader: firstEnriched.header,
+  });
 
-    let bestPos = 0;
+  let lastSelectedEntry = firstEntry;
+
+  while (remainingCount > 0 && selected.length < limit) {
+    let write = 0;
+    const stepDropped: MmrSelectedCandidate<T>[] = [];
+    let bestPos = -1;
     let bestMmr = -Infinity;
     let bestMaxSim = 0;
+    let bestRrf = -Infinity;
 
-    for (let i = 0; i < remaining.length; i += 1) {
-      const cand = remaining[i].item;
-      let maxSim = 0;
-      for (const sel of selected) {
-        const sim = computeCandidatePairSimilarity(
-          cand.candidate,
-          sel.candidate,
-          tokenCache,
-          metric,
-        );
-        if (sim > maxSim) maxSim = sim;
+    for (let i = 0; i < remainingCount; i += 1) {
+      const entry = remaining[i];
+      const simToLast = computeWorkingPairSimilarity(
+        entry,
+        lastSelectedEntry,
+        metric,
+        precomputed,
+      );
+
+      if (dropRedundant && simToLast >= redundancyThreshold) {
+        const enriched = enrichChunkWithProvenanceHeader(entry.item.candidate);
+        stepDropped.push({
+          ...entry.item,
+          mmrScore: lambda * entry.normRel - oneMinusLambda * simToLast,
+          maxSimilarityToSelected: simToLast,
+          enrichedText: enriched.enrichedText,
+          provenanceHeader: enriched.header,
+        });
+        continue;
       }
-      const normRel = normalizeRel(cand.rrfScore);
-      const mmrScore = lambda * normRel - (1 - lambda) * maxSim;
 
+      const maxSim = simToLast > entry.maxSim ? simToLast : entry.maxSim;
+      entry.maxSim = maxSim;
+      remaining[write] = entry;
+
+      const mmrScore = lambda * entry.normRel - oneMinusLambda * maxSim;
       if (
+        bestPos === -1 ||
         mmrScore > bestMmr + 1e-12 ||
-        (Math.abs(mmrScore - bestMmr) <= 1e-12 &&
-          cand.rrfScore > remaining[bestPos].item.rrfScore)
+        (Math.abs(mmrScore - bestMmr) <= 1e-12 && entry.item.rrfScore > bestRrf)
       ) {
         bestMmr = mmrScore;
-        bestPos = i;
+        bestPos = write;
         bestMaxSim = maxSim;
+        bestRrf = entry.item.rrfScore;
       }
+      write += 1;
     }
 
-    const chosen = remaining.splice(bestPos, 1)[0];
+    // Preserve exact backwards-scan drop ordering for deterministic parity
+    for (let d = stepDropped.length - 1; d >= 0; d -= 1) {
+      droppedForRedundancy.push(stepDropped[d]);
+    }
+
+    remainingCount = write;
+    if (remainingCount === 0 || bestPos < 0) break;
+
+    const chosen = remaining[bestPos];
+    for (let k = bestPos; k < remainingCount - 1; k += 1) {
+      remaining[k] = remaining[k + 1];
+    }
+    remainingCount -= 1;
+
     const enriched = enrichChunkWithProvenanceHeader(chosen.item.candidate);
     selected.push({
       ...chosen.item,
@@ -675,6 +775,7 @@ export function rerankWithMmr<T extends ContextCandidateChunk>(params: {
       enrichedText: enriched.enrichedText,
       provenanceHeader: enriched.header,
     });
+    lastSelectedEntry = chosen;
   }
 
   return {
@@ -715,13 +816,17 @@ function scoreTableRowAgainstQuery(
   return overlap + numBoost;
 }
 
-function buildCompactTableBlock(
+interface RankedTableRows {
+  titleHeader: string;
+  colsHeader: string;
+  sortedRows: Array<{ line: string; score: number; idx: number }>;
+}
+
+function rankTableRowsForQuery(
   table: ContextCandidateTable,
-  query: string,
-  maxChars: number,
-  guaranteeAtLeastOneRow: boolean,
-): { text: string; includedRows: number } | null {
-  if (maxChars < 24) return null;
+  queryTokens: Set<string>,
+  queryNumbers: string[],
+): RankedTableRows {
   const pageSuffix =
     typeof table.pageNumber === 'number' && table.pageNumber > 0
       ? ` (Page ${Math.floor(table.pageNumber)})`
@@ -729,27 +834,43 @@ function buildCompactTableBlock(
   const titleHeader = `[Table: ${table.title || table.id}${pageSuffix}]`;
   const colsHeader = table.headers.length > 0 ? `| ${table.headers.join(' | ')} |` : '';
 
-  const queryTokens = new Set(tokenizeForContext(query));
-  const queryNumbers = (query.match(/\b\d+(?:,\d{3})*(?:\.\d+)?%?/g) ?? []).map((m) =>
-    m.replace(/,/g, '').toLowerCase(),
-  );
-
-  // Rank rows by relevance so the single most relevant numeric row always comes first
   const rankedRows = (table.rows ?? []).map((row, idx) => {
     const line = formatTableRowLine(table.headers ?? [], row);
     const score = scoreTableRowAgainstQuery(queryTokens, queryNumbers, line);
     return { line, score, idx };
   });
+  const sortedRows = [...rankedRows].sort((a, b) => b.score - a.score || a.idx - b.idx);
+  return { titleHeader, colsHeader, sortedRows };
+}
 
-  if (rankedRows.length === 0) {
+function buildCompactTableBlock(
+  table: ContextCandidateTable,
+  query: string,
+  maxChars: number,
+  guaranteeAtLeastOneRow: boolean,
+  preRanked?: RankedTableRows,
+  preQueryTokens?: Set<string>,
+  preQueryNumbers?: string[],
+): { text: string; includedRows: number } | null {
+  if (maxChars < 24) return null;
+  const ranked =
+    preRanked ??
+    rankTableRowsForQuery(
+      table,
+      preQueryTokens ?? new Set(tokenizeForContext(query)),
+      preQueryNumbers ??
+        (query.match(/\b\d+(?:,\d{3})*(?:\.\d+)?%?/g) ?? []).map((m) =>
+          m.replace(/,/g, '').toLowerCase(),
+        ),
+    );
+  const { titleHeader, colsHeader, sortedRows } = ranked;
+
+  if (sortedRows.length === 0) {
     const fallback = (table.linearizedText || titleHeader).trim();
     if (!fallback) return null;
     if (fallback.length <= maxChars) return { text: fallback, includedRows: 0 };
     return { text: fallback.slice(0, maxChars).trimEnd(), includedRows: 0 };
   }
-
-  // Sort top row first while preserving original order for ties
-  const sortedRows = [...rankedRows].sort((a, b) => b.score - a.score || a.idx - b.idx);
 
   const lines: string[] = [titleHeader];
   let usedChars = titleHeader.length;
@@ -845,14 +966,33 @@ export function packContextWithBudget<
   });
 
   // Step 2: MMR Diversification + Provenance Enrichment
-  const mmr = rerankWithMmr({
-    candidates: rrf.items,
+  // Pre-cap RRF candidate pool cleanly for massive pools without altering top-K accuracy
+  // (falls back to full pool if aggressive redundancy pruning ever underfills maxChunks).
+  const mmrPoolCap = Math.max(maxChunks * 6, 256);
+  const mmrPool =
+    rrf.items.length > mmrPoolCap && maxChunks < rrf.items.length
+      ? rrf.items.slice(0, mmrPoolCap)
+      : rrf.items;
+  let mmr = rerankWithMmr({
+    candidates: mmrPool,
     topK: maxChunks,
     lambda: mmrLambda,
     similarityMetric: params.similarityMetric ?? 'auto',
     dropRedundant,
     redundancyThreshold,
+    precomputedChunkTokens: params.precomputedChunkTokens,
   });
+  if (mmrPool.length < rrf.items.length && mmr.selected.length < maxChunks) {
+    mmr = rerankWithMmr({
+      candidates: rrf.items,
+      topK: maxChunks,
+      lambda: mmrLambda,
+      similarityMetric: params.similarityMetric ?? 'auto',
+      dropRedundant,
+      redundancyThreshold,
+      precomputedChunkTokens: params.precomputedChunkTokens,
+    });
+  }
 
   // Step 3: Rank candidate tables
   const queryTokens = new Set(tokenizeForContext(params.query));
@@ -905,6 +1045,7 @@ export function packContextWithBudget<
 
   // Reserve space for at least 1 top-ranked table row when numeric claims are present
   let reservedTableBlock: { table: TTable; text: string; includedRows: number } | null = null;
+  let reservedTableRanked: RankedTableRows | undefined;
   let reservedTableChars = 0;
   if (needsGuaranteedTable) {
     const topTable = rankedTables[0];
@@ -914,7 +1055,16 @@ export function packContextWithBudget<
       remainingAfterHeader,
       Math.max(Math.min(remainingAfterHeader, 420), Math.floor(remainingAfterHeader * 0.35)),
     );
-    const built = buildCompactTableBlock(topTable, params.query, guaranteedBudget, true);
+    reservedTableRanked = rankTableRowsForQuery(topTable, queryTokens, queryNumbers);
+    const built = buildCompactTableBlock(
+      topTable,
+      params.query,
+      guaranteedBudget,
+      true,
+      reservedTableRanked,
+      queryTokens,
+      queryNumbers,
+    );
     if (built && built.includedRows >= 1) {
       reservedTableBlock = { table: topTable, text: built.text, includedRows: built.includedRows };
       // Reserve separator whenever either a header is present OR chunks will precede the table
@@ -976,14 +1126,30 @@ export function packContextWithBudget<
     // Try expanding the top table if extra room remains after packing chunks
     const expanded =
       avail > reservedTableBlock.text.length
-        ? buildCompactTableBlock(reservedTableBlock.table, params.query, avail, true)
+        ? buildCompactTableBlock(
+            reservedTableBlock.table,
+            params.query,
+            avail,
+            true,
+            reservedTableRanked,
+            queryTokens,
+            queryNumbers,
+          )
         : null;
     const finalTopTable =
       expanded && expanded.includedRows >= 1 && expanded.text.length <= avail
         ? expanded
         : reservedTableBlock.text.length <= avail
           ? { text: reservedTableBlock.text, includedRows: reservedTableBlock.includedRows }
-          : buildCompactTableBlock(reservedTableBlock.table, params.query, avail, true);
+          : buildCompactTableBlock(
+              reservedTableBlock.table,
+              params.query,
+              avail,
+              true,
+              reservedTableRanked,
+              queryTokens,
+              queryNumbers,
+            );
 
     if (finalTopTable && finalTopTable.text.length <= avail) {
       sections.push(finalTopTable.text);
@@ -1008,7 +1174,15 @@ export function packContextWithBudget<
       droppedForBudget += 1;
       continue;
     }
-    const built = buildCompactTableBlock(tbl, params.query, avail, false);
+    const built = buildCompactTableBlock(
+      tbl,
+      params.query,
+      avail,
+      false,
+      undefined,
+      queryTokens,
+      queryNumbers,
+    );
     if (built && built.text.length <= avail) {
       sections.push(built.text);
       usedChars += sepCost + built.text.length;
@@ -1050,9 +1224,11 @@ export function packContextWithBudget<
   }
 
   let formattedContext = sections.join(separator);
+  let hardClipped = false;
   // Final hard invariant guard: NEVER exceed maxTokenBudget
   if (estimateTokens(formattedContext) > maxTokenBudget) {
     formattedContext = formattedContext.slice(0, maxTotalChars).trimEnd();
+    hardClipped = true;
   }
 
   const estimatedTokensUsed = estimateTokens(formattedContext);
@@ -1067,6 +1243,7 @@ export function packContextWithBudget<
     selectedTables,
     includedFacts,
     formattedContext,
+    ...(hardClipped ? {} : { formattedSections: sections }),
     telemetry: {
       candidateCount,
       selectedCount,

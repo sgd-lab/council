@@ -15,6 +15,7 @@ import { setProviderKey, setProviderKeyStorePathForTests } from '../providerKeyS
 import { retrieveEvidenceContextForClaim } from '../verification/passageRetriever';
 import { packLibrarySearchHits } from '../ragVault';
 import {
+  cosineSimilarity,
   DEFAULT_MMR_LAMBDA,
   DEFAULT_RRF_K,
   enrichChunkWithProvenanceHeader,
@@ -22,8 +23,11 @@ import {
   fuseReciprocalRank,
   packContextWithBudget,
   rerankWithMmr,
+  tokenJaccardSimilarity,
+  tokenizeForContext,
   type ContextCandidateChunk,
   type ContextCandidateTable,
+  type RrfFusedCandidate,
 } from './contextPacker';
 import { executeCascadingModelRoute } from './cascadingRouter';
 import {
@@ -847,4 +851,174 @@ test('Graceful degradation falls back cleanly to pure lexical ranking when dense
     Math.abs(resMismatch.items[0].rrfScore - 1 / (DEFAULT_RRF_K + 1)) < 1e-12,
     'Degraded lexical-only RRF score must equal exact 1/(60+1)',
   );
+});
+
+test('Incremental O(K*N) rerankWithMmr matches naive O(K^2*N) MMR bit-for-bit across large pools, embeddings, and redundancy pruning', () => {
+  const candidates: ContextCandidateChunk[] = [];
+  const topics = [
+    'solid-state lithium sulfide electrolyte ionic conductivity cycling',
+    'perovskite tandem photovoltaic stability moisture barrier',
+    'multicenter sepsis biomarker sensitivity clinical cohort',
+    'carbon capture amine sorbent desorption enthalpy',
+  ];
+  for (let i = 0; i < 120; i += 1) {
+    const base = topics[i % topics.length];
+    const angle = (i * 0.17) % (Math.PI * 2);
+    candidates.push({
+      id: `mmr-c-${i + 1}`,
+      evidenceId: `ev-${(i % 10) + 1}`,
+      pageNumber: (i % 8) + 1,
+      sectionHeading: `Sec ${(i % 5) + 1}`,
+      text:
+        i % 7 === 0
+          ? `${base} identical duplicate paragraph for redundancy testing`
+          : `${base} variant-${Math.floor(i / 4)} trial-${i} observed ${40 + (i % 50)}% efficiency`,
+      lexicalScore: 15 - i * 0.08,
+      embedding: [Math.cos(angle), Math.sin(angle), ((i % 5) - 2) * 0.25],
+    });
+  }
+
+  const rrf = fuseReciprocalRank({
+    query: 'solid-state lithium sulfide electrolyte conductivity',
+    queryEmbedding: [1, 0, 0],
+    candidates,
+  });
+
+  // Naive reference O(K^2*N) implementation
+  const naiveMmr = (
+    items: RrfFusedCandidate<ContextCandidateChunk>[],
+    topK: number,
+    dropRedundant: boolean,
+    metric: 'auto' | 'jaccard' | 'cosine',
+  ) => {
+    const lambda = DEFAULT_MMR_LAMBDA;
+    const threshold = 0.82;
+    let maxRel = 0;
+    for (const it of items) if (it.rrfScore > maxRel) maxRel = it.rrfScore;
+    const normRel = (s: number) => (maxRel <= 0 || s <= 0 ? 0 : Math.min(1, s / maxRel));
+    const tokSets = new Map<string, Set<string>>();
+    const getTok = (c: ContextCandidateChunk) => {
+      let s = tokSets.get(c.id);
+      if (!s) {
+        s = new Set(tokenizeForContext(c.text));
+        tokSets.set(c.id, s);
+      }
+      return s;
+    };
+    const pairSim = (a: ContextCandidateChunk, b: ContextCandidateChunk) => {
+      if (metric === 'cosine' || metric === 'auto') {
+        const cos = cosineSimilarity(a.embedding, b.embedding);
+        if (cos !== undefined) {
+          const nc = Math.max(0, Math.min(1, cos));
+          if (metric === 'cosine') return nc;
+          return Math.max(nc, tokenJaccardSimilarity(getTok(a), getTok(b)));
+        }
+      }
+      return tokenJaccardSimilarity(getTok(a), getTok(b));
+    };
+
+    const rem = [...items];
+    const sel: Array<{ id: string; mmrScore: number; maxSim: number }> = [];
+    const dropped: string[] = [];
+
+    while (rem.length > 0 && sel.length < topK) {
+      if (sel.length === 0) {
+        const first = rem.shift()!;
+        sel.push({ id: first.candidate.id, mmrScore: lambda * normRel(first.rrfScore), maxSim: 0 });
+        continue;
+      }
+      if (dropRedundant) {
+        const lastCand = items.find((x) => x.candidate.id === sel[sel.length - 1].id)!.candidate;
+        for (let i = rem.length - 1; i >= 0; i -= 1) {
+          if (pairSim(rem[i].candidate, lastCand) >= threshold) {
+            dropped.push(rem[i].candidate.id);
+            rem.splice(i, 1);
+          }
+        }
+        if (rem.length === 0) break;
+      }
+      let bestPos = 0;
+      let bestMmr = -Infinity;
+      let bestMaxSim = 0;
+      for (let i = 0; i < rem.length; i += 1) {
+        let maxSim = 0;
+        for (const s of sel) {
+          const sCand = items.find((x) => x.candidate.id === s.id)!.candidate;
+          const sim = pairSim(rem[i].candidate, sCand);
+          if (sim > maxSim) maxSim = sim;
+        }
+        const score = lambda * normRel(rem[i].rrfScore) - (1 - lambda) * maxSim;
+        if (
+          score > bestMmr + 1e-12 ||
+          (Math.abs(score - bestMmr) <= 1e-12 && rem[i].rrfScore > rem[bestPos].rrfScore)
+        ) {
+          bestMmr = score;
+          bestPos = i;
+          bestMaxSim = maxSim;
+        }
+      }
+      const chosen = rem.splice(bestPos, 1)[0];
+      sel.push({ id: chosen.candidate.id, mmrScore: bestMmr, maxSim: bestMaxSim });
+    }
+    return { sel, dropped };
+  };
+
+  for (const metric of ['auto', 'jaccard', 'cosine'] as const) {
+    for (const dropRedundant of [true, false]) {
+      const fast = rerankWithMmr({
+        candidates: rrf.items,
+        topK: 35,
+        dropRedundant,
+        similarityMetric: metric,
+      });
+      const ref = naiveMmr(rrf.items, 35, dropRedundant, metric);
+
+      assert.deepEqual(
+        fast.selected.map((s) => s.candidate.id),
+        ref.sel.map((s) => s.id),
+        `Selected IDs must match naive MMR for metric=${metric}, dropRedundant=${dropRedundant}`,
+      );
+      assert.deepEqual(
+        fast.droppedForRedundancy.map((d) => d.candidate.id),
+        ref.dropped,
+        `Dropped redundancy IDs & order must match naive MMR for metric=${metric}, dropRedundant=${dropRedundant}`,
+      );
+      for (let i = 0; i < ref.sel.length; i += 1) {
+        assert.ok(
+          Math.abs(fast.selected[i].mmrScore - ref.sel[i].mmrScore) < 1e-12,
+          `mmrScore mismatch at index ${i} for metric=${metric}`,
+        );
+        assert.ok(
+          Math.abs(fast.selected[i].maxSimilarityToSelected - ref.sel[i].maxSim) < 1e-12,
+          `maxSim mismatch at index ${i} for metric=${metric}`,
+        );
+      }
+    }
+  }
+
+  // Verify RRF pre-cap fallback fills maxChunks even when the first 280 candidates are all near-duplicates
+  const dupFlood: ContextCandidateChunk[] = [];
+  for (let i = 0; i < 280; i += 1) {
+    dupFlood.push({
+      id: `dup-flood-${i}`,
+      text: 'Identical repeated boilerplate paragraph about solid-state electrolyte performance.',
+      lexicalScore: 100 - i * 0.01,
+    });
+  }
+  for (let i = 0; i < 6; i += 1) {
+    dupFlood.push({
+      id: `unique-tail-${i}`,
+      text: `Distinct tail finding number ${i} covering domain alpha${i} beta${i} gamma${i} delta${i}.`,
+      lexicalScore: 10 - i * 0.1,
+    });
+  }
+  const packedFlood = packContextWithBudget({
+    query: 'solid-state electrolyte performance',
+    chunks: dupFlood,
+    maxTokenBudget: 4000,
+    maxChunks: 5,
+    dropRedundant: true,
+  });
+  assert.equal(packedFlood.selectedChunks.length, 5, 'RRF pre-cap fallback must still fill maxChunks=5 past duplicate flood');
+  assert.ok(packedFlood.selectedChunks.some((c) => c.candidate.id.startsWith('unique-tail-')));
 });

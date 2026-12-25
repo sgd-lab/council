@@ -413,15 +413,73 @@ function normalizeOperator(raw: string): PValueOperator {
   return '=';
 }
 
-function lineNumberAt(text: string, index: number): number {
-  let line = 1;
-  for (let i = 0; i < index && i < text.length; i += 1) {
-    if (text.charCodeAt(i) === 10) {
-      line += 1;
+function buildLineStarts(text: string): number[] {
+  const starts: number[] = [0];
+  let idx = text.indexOf('\n');
+  while (idx !== -1) {
+    starts.push(idx + 1);
+    idx = text.indexOf('\n', idx + 1);
+  }
+  return starts;
+}
+
+function lineNumberFromStarts(lineStarts: number[], index: number): number {
+  let lo = 0;
+  let hi = lineStarts.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (lineStarts[mid] <= index) {
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
     }
   }
-  return line;
+  return lo;
 }
+
+const P_TAIL = String.raw`[,;]\s*p\s*([=<>≤≥]|<=|>=)\s*((?:\d*\.?\d+)(?:e[-+]?\d+)?)`;
+const MEAN_THEN_N_RE =
+  /\b(?:M|mean)\s*[:=]\s*([-−]?\d+\.\d+)(?:[^;\n]{0,40}?)\b[Nn]\s*[:=]\s*(\d+)\b/gi;
+const N_THEN_MEAN_RE =
+  /\b[Nn]\s*[:=]\s*(\d+)(?:[^;\n]{0,40}?)\b(?:M|mean)\s*[:=]\s*([-−]?\d+\.\d+)\b/gi;
+const T_STAT_RE = new RegExp(
+  String.raw`\bt\s*\(\s*(\d+(?:\.\d+)?)\s*\)\s*=\s*([-−]?\d*\.?\d+)\s*` + P_TAIL,
+  'gi',
+);
+const F_STAT_RE = new RegExp(
+  String.raw`\bF\s*\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)\s*=\s*(\d*\.?\d+)\s*` + P_TAIL,
+  'g',
+);
+const CHI2_STAT_RE = new RegExp(
+  String.raw`(?:\bchi2|\bchi-square|\bX2|χ²|χ2)\s*\(\s*(\d+(?:\.\d+)?)(?:\s*,\s*[Nn]\s*=\s*\d+)?\s*\)\s*=\s*(\d*\.?\d+)\s*` +
+    P_TAIL,
+  'gi',
+);
+const R_STAT_RE = new RegExp(
+  String.raw`\br\s*\(\s*(\d+(?:\.\d+)?)\s*\)\s*=\s*([-−]?\d*\.?\d+)\s*` + P_TAIL,
+  'gi',
+);
+const Z_STAT_RE = new RegExp(
+  String.raw`\b[zZ]\s*=\s*([-−]?\d*\.?\d+)\s*` + P_TAIL,
+  'g',
+);
+const FRAC_THEN_PCT_RE =
+  /\b(\d+)\s*(?:\/|\bof\b|\bout of\b)\s*(\d+)\s*\(\s*(\d+(?:\.\d+)?)\s*%\s*\)/gi;
+const PCT_THEN_FRAC_RE =
+  /\b(\d+(?:\.\d+)?)\s*%\s*\(\s*(?:[nN]\s*=\s*)?(\d+)\s*(?:\/|\bof\b|\bout of\b)\s*(\d+)\s*\)/gi;
+const MEAN_HEADER_RE = /^(?:m|mean|avg|average)(?:\s*\([^)]*\))?$/i;
+const N_HEADER_RE = /^(?:n|sample\s*size|count)(?:\s*\([^)]*\))?$/i;
+const TOTAL_PREFIX_RE = /^(?:total|sum|all|overall)\b/;
+const TOTAL_ROW_RE = /^(?:\*{0,2})(?:total|sum|all)(?:\*{0,2})$/i;
+const MEAN_CELL_RE = /([-−]?\d+\.\d+)/;
+const INT_CELL_RE = /^\s*(\d+)\s*$/;
+const DIST_PCT_HEADER_RE = /^(?:%|percent(?:age)?|share|proportion|distribution)(?:\s*\(%\))?$/i;
+const PCT_OF_TOTAL_HEADER_RE = /^%\s*of\s*total$/i;
+const PCT_CELL_RE = /^(\d+(?:\.\d+)?)\s*%?$/;
+const PCT_INLINE_RE = /\d+(?:\.\d+)?\s*%/;
+const NUM_INLINE_RE = /(\d+(?:\.\d+)?)/;
+const INT_INLINE_RE = /(\d+)/;
+const MARKDOWN_BOLD_RE = /[*_]/g;
 
 function snippetAround(text: string, index: number, length: number): string {
   const start = Math.max(0, index - 24);
@@ -627,14 +685,14 @@ export function runStatisticalForensics(
 
   for (const segment of segments) {
     const text = segment.text;
+    const lineStarts = buildLineStarts(text);
 
-    const meanThenNRegex =
-      /\b(?:M|mean)\s*[:=]\s*([-−]?\d+\.\d+)(?:[^;\n]{0,40}?)\b[Nn]\s*[:=]\s*(\d+)\b/gi;
+    MEAN_THEN_N_RE.lastIndex = 0;
     let match: RegExpExecArray | null;
-    while ((match = meanThenNRegex.exec(text)) !== null) {
+    while ((match = MEAN_THEN_N_RE.exec(text)) !== null) {
       const meanToken = match[1];
       const nVal = Number(match[2]);
-      const line = lineNumberAt(text, match.index);
+      const line = lineNumberFromStarts(lineStarts, match.index);
       const dedupKey = `${segment.source}:${segment.evidenceId ?? ''}:${line}:${meanToken}:${nVal}`;
       if (seenGrimKeys.has(dedupKey)) {
         continue;
@@ -677,12 +735,11 @@ export function runStatisticalForensics(
       }
     }
 
-    const nThenMeanRegex =
-      /\b[Nn]\s*[:=]\s*(\d+)(?:[^;\n]{0,40}?)\b(?:M|mean)\s*[:=]\s*([-−]?\d+\.\d+)\b/gi;
-    while ((match = nThenMeanRegex.exec(text)) !== null) {
+    N_THEN_MEAN_RE.lastIndex = 0;
+    while ((match = N_THEN_MEAN_RE.exec(text)) !== null) {
       const nVal = Number(match[1]);
       const meanToken = match[2];
-      const line = lineNumberAt(text, match.index);
+      const line = lineNumberFromStarts(lineStarts, match.index);
       const dedupKey = `${segment.source}:${segment.evidenceId ?? ''}:${line}:${meanToken}:${nVal}`;
       if (seenGrimKeys.has(dedupKey)) {
         continue;
@@ -772,18 +829,13 @@ export function runStatisticalForensics(
       }
     };
 
-    const pTail = String.raw`[,;]\s*p\s*([=<>≤≥]|<=|>=)\s*((?:\d*\.?\d+)(?:e[-+]?\d+)?)`;
-
-    const tRegex = new RegExp(
-      String.raw`\bt\s*\(\s*(\d+(?:\.\d+)?)\s*\)\s*=\s*([-−]?\d*\.?\d+)\s*` + pTail,
-      'gi',
-    );
-    while ((match = tRegex.exec(text)) !== null) {
+    T_STAT_RE.lastIndex = 0;
+    while ((match = T_STAT_RE.exec(text)) !== null) {
       const df = parseNumberToken(match[1]);
       const stat = parseNumberToken(match[2]);
       const op = normalizeOperator(match[3]);
       const pToken = match[4];
-      const line = lineNumberAt(text, match.index);
+      const line = lineNumberFromStarts(lineStarts, match.index);
       const location: ForensicsLocation = {
         source: segment.source,
         line,
@@ -797,17 +849,14 @@ export function runStatisticalForensics(
       );
     }
 
-    const fRegex = new RegExp(
-      String.raw`\bF\s*\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)\s*=\s*(\d*\.?\d+)\s*` + pTail,
-      'g',
-    );
-    while ((match = fRegex.exec(text)) !== null) {
+    F_STAT_RE.lastIndex = 0;
+    while ((match = F_STAT_RE.exec(text)) !== null) {
       const df1 = parseNumberToken(match[1]);
       const df2 = parseNumberToken(match[2]);
       const stat = parseNumberToken(match[3]);
       const op = normalizeOperator(match[4]);
       const pToken = match[5];
-      const line = lineNumberAt(text, match.index);
+      const line = lineNumberFromStarts(lineStarts, match.index);
       const location: ForensicsLocation = {
         source: segment.source,
         line,
@@ -821,17 +870,13 @@ export function runStatisticalForensics(
       );
     }
 
-    const chi2Regex = new RegExp(
-      String.raw`(?:\bchi2|\bchi-square|\bX2|χ²|χ2)\s*\(\s*(\d+(?:\.\d+)?)(?:\s*,\s*[Nn]\s*=\s*\d+)?\s*\)\s*=\s*(\d*\.?\d+)\s*` +
-        pTail,
-      'gi',
-    );
-    while ((match = chi2Regex.exec(text)) !== null) {
+    CHI2_STAT_RE.lastIndex = 0;
+    while ((match = CHI2_STAT_RE.exec(text)) !== null) {
       const df = parseNumberToken(match[1]);
       const stat = parseNumberToken(match[2]);
       const op = normalizeOperator(match[3]);
       const pToken = match[4];
-      const line = lineNumberAt(text, match.index);
+      const line = lineNumberFromStarts(lineStarts, match.index);
       const location: ForensicsLocation = {
         source: segment.source,
         line,
@@ -845,16 +890,13 @@ export function runStatisticalForensics(
       );
     }
 
-    const rRegex = new RegExp(
-      String.raw`\br\s*\(\s*(\d+(?:\.\d+)?)\s*\)\s*=\s*([-−]?\d*\.?\d+)\s*` + pTail,
-      'gi',
-    );
-    while ((match = rRegex.exec(text)) !== null) {
+    R_STAT_RE.lastIndex = 0;
+    while ((match = R_STAT_RE.exec(text)) !== null) {
       const df = parseNumberToken(match[1]);
       const stat = parseNumberToken(match[2]);
       const op = normalizeOperator(match[3]);
       const pToken = match[4];
-      const line = lineNumberAt(text, match.index);
+      const line = lineNumberFromStarts(lineStarts, match.index);
       const location: ForensicsLocation = {
         source: segment.source,
         line,
@@ -868,15 +910,12 @@ export function runStatisticalForensics(
       );
     }
 
-    const zRegex = new RegExp(
-      String.raw`\b[zZ]\s*=\s*([-−]?\d*\.?\d+)\s*` + pTail,
-      'g',
-    );
-    while ((match = zRegex.exec(text)) !== null) {
+    Z_STAT_RE.lastIndex = 0;
+    while ((match = Z_STAT_RE.exec(text)) !== null) {
       const stat = parseNumberToken(match[1]);
       const op = normalizeOperator(match[2]);
       const pToken = match[3];
-      const line = lineNumberAt(text, match.index);
+      const line = lineNumberFromStarts(lineStarts, match.index);
       const location: ForensicsLocation = {
         source: segment.source,
         line,
@@ -897,7 +936,7 @@ export function runStatisticalForensics(
       matchIndex: number,
       matchLen: number,
     ) => {
-      const line = lineNumberAt(text, matchIndex);
+      const line = lineNumberFromStarts(lineStarts, matchIndex);
       const key = `${segment.source}:${segment.evidenceId ?? ''}:${matchIndex}:${numerator}/${denominator}:${pctToken}`;
       if (seenPctKeys.has(key)) {
         return;
@@ -968,30 +1007,30 @@ export function runStatisticalForensics(
       }
     };
 
-    const fracThenPctRegex = /\b(\d+)\s*(?:\/|\bof\b|\bout of\b)\s*(\d+)\s*\(\s*(\d+(?:\.\d+)?)\s*%\s*\)/gi;
-    while ((match = fracThenPctRegex.exec(text)) !== null) {
+    FRAC_THEN_PCT_RE.lastIndex = 0;
+    while ((match = FRAC_THEN_PCT_RE.exec(text)) !== null) {
       checkRatioPercent(Number(match[1]), Number(match[2]), match[3], match.index, match[0].length);
     }
 
-    const pctThenFracRegex = /\b(\d+(?:\.\d+)?)\s*%\s*\(\s*(?:[nN]\s*=\s*)?(\d+)\s*(?:\/|\bof\b|\bout of\b)\s*(\d+)\s*\)/gi;
-    while ((match = pctThenFracRegex.exec(text)) !== null) {
+    PCT_THEN_FRAC_RE.lastIndex = 0;
+    while ((match = PCT_THEN_FRAC_RE.exec(text)) !== null) {
       checkRatioPercent(Number(match[2]), Number(match[3]), match[1], match.index, match[0].length);
     }
 
     const tables = extractMarkdownTables(text);
     for (const table of tables) {
-      const meanColIdx = table.headers.findIndex((h) => /^(?:m|mean|avg|average)(?:\s*\([^)]*\))?$/i.test(h.trim()));
-      const nColIdx = table.headers.findIndex((h) => /^(?:n|sample\s*size|count)(?:\s*\([^)]*\))?$/i.test(h.trim()));
+      const meanColIdx = table.headers.findIndex((h) => MEAN_HEADER_RE.test(h.trim()));
+      const nColIdx = table.headers.findIndex((h) => N_HEADER_RE.test(h.trim()));
       if (meanColIdx >= 0 && nColIdx >= 0) {
         for (const row of table.rows) {
           const firstCell = (row.cells[0] ?? '').toLowerCase();
-          if (/^(?:total|sum|all|overall)\b/.test(firstCell)) {
+          if (TOTAL_PREFIX_RE.test(firstCell)) {
             continue;
           }
           const meanCell = row.cells[meanColIdx] ?? '';
           const nCell = row.cells[nColIdx] ?? '';
-          const meanMatch = meanCell.match(/([-−]?\d+\.\d+)/);
-          const nMatch = nCell.match(/^\s*(\d+)\s*$/);
+          const meanMatch = meanCell.match(MEAN_CELL_RE);
+          const nMatch = nCell.match(INT_CELL_RE);
           if (meanMatch && nMatch) {
             const meanToken = meanMatch[1];
             const nVal = Number(nMatch[1]);
@@ -1039,17 +1078,17 @@ export function runStatisticalForensics(
       }
 
       const totalRow = table.rows.find((row) =>
-        /^(?:\*{0,2})(?:total|sum|all)(?:\*{0,2})$/i.test((row.cells[0] ?? '').trim()),
+        TOTAL_ROW_RE.test((row.cells[0] ?? '').trim()),
       );
       const dataRows = table.rows.filter((row) => row !== totalRow);
 
       if (totalRow && nColIdx >= 0 && dataRows.length >= 2) {
-        const totalNMatch = (totalRow.cells[nColIdx] ?? '').replace(/[*_]/g, '').match(/(\d+)/);
+        const totalNMatch = (totalRow.cells[nColIdx] ?? '').replace(MARKDOWN_BOLD_RE, '').match(INT_INLINE_RE);
         if (totalNMatch) {
           const reportedTotalN = Number(totalNMatch[1]);
           const rowCounts: number[] = [];
           for (const row of dataRows) {
-            const cMatch = (row.cells[nColIdx] ?? '').replace(/[*_]/g, '').match(/^\s*(\d+)\s*$/);
+            const cMatch = (row.cells[nColIdx] ?? '').replace(MARKDOWN_BOLD_RE, '').match(INT_CELL_RE);
             if (cMatch) {
               rowCounts.push(Number(cMatch[1]));
             }
@@ -1092,18 +1131,18 @@ export function runStatisticalForensics(
       for (let colIdx = 0; colIdx < table.headers.length; colIdx += 1) {
         const header = table.headers[colIdx].trim();
         const isDistributionPctHeader =
-          /^(?:%|percent(?:age)?|share|proportion|distribution)(?:\s*\(%\))?$/i.test(header) ||
-          /^%\s*of\s*total$/i.test(header);
+          DIST_PCT_HEADER_RE.test(header) ||
+          PCT_OF_TOTAL_HEADER_RE.test(header);
         const hasTotalPct =
           totalRow !== undefined &&
-          /\d+(?:\.\d+)?\s*%/.test((totalRow.cells[colIdx] ?? '').replace(/[*_]/g, ''));
+          PCT_INLINE_RE.test((totalRow.cells[colIdx] ?? '').replace(MARKDOWN_BOLD_RE, ''));
         if (!isDistributionPctHeader && !hasTotalPct) {
           continue;
         }
         const pctValues: Array<{ value: number; decimals: number }> = [];
         for (const row of dataRows) {
-          const cell = (row.cells[colIdx] ?? '').replace(/[*_]/g, '').trim();
-          const m = cell.match(/^(\d+(?:\.\d+)?)\s*%?$/);
+          const cell = (row.cells[colIdx] ?? '').replace(MARKDOWN_BOLD_RE, '').trim();
+          const m = cell.match(PCT_CELL_RE);
           if (m && (cell.includes('%') || isDistributionPctHeader)) {
             pctValues.push({ value: Number(m[1]), decimals: countDecimals(m[1]) });
           }
@@ -1113,7 +1152,7 @@ export function runStatisticalForensics(
         }
         let expectedTotal = 100;
         if (totalRow) {
-          const totalPctMatch = (totalRow.cells[colIdx] ?? '').replace(/[*_]/g, '').match(/(\d+(?:\.\d+)?)/);
+          const totalPctMatch = (totalRow.cells[colIdx] ?? '').replace(MARKDOWN_BOLD_RE, '').match(NUM_INLINE_RE);
           if (totalPctMatch) {
             expectedTotal = Number(totalPctMatch[1]);
           }
