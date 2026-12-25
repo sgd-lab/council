@@ -650,7 +650,14 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
     Promise.resolve()
       .then(() => {
         if (upstreamController.signal.aborted) {
-          throw createCacheAbortError(upstreamController.signal.reason);
+          const reason = upstreamController.signal.reason;
+          const msg =
+            reason instanceof Error
+              ? reason.message
+              : typeof reason === 'string' && reason.trim()
+                ? reason
+                : undefined;
+          throw createCacheAbortError(msg);
         }
         return fetcher(upstreamController.signal);
       })
