@@ -1424,7 +1424,32 @@ export async function handleTargetedResearchAppend(
     const newEvidenceText = newlyAddedEvidence
       .map((e) => `[${e.id}] ${e.title} (${e.url}) — ${e.rawSnippet.slice(0, 320)}`)
       .join('\n');
-    const priorEvidenceText = buildEvidenceDigest(session.evidence.slice(0, 10), 10);
+    const targetSectionCitedIds = new Set(
+      targetSection
+        ? Array.from(targetSection.body.matchAll(/\[(ev-\d+)\]/gi), (m) => m[1].toLowerCase())
+        : [],
+    );
+    const promptTerms = prompt
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 4);
+    const prioritizedPriorEvidence = [...session.evidence]
+      .map((ev, idx) => {
+        let score = 0;
+        if (targetSectionCitedIds.has(ev.id.toLowerCase())) score += 100;
+        const hay = `${ev.title} ${ev.rawSnippet}`.toLowerCase();
+        for (const term of promptTerms) {
+          if (hay.includes(term)) score += 10;
+        }
+        return { ev, score, idx };
+      })
+      .sort((a, b) => b.score - a.score || b.idx - a.idx)
+      .slice(0, 10)
+      .map((item) => item.ev);
+    const priorEvidenceText = buildEvidenceDigest(
+      prioritizedPriorEvidence.length > 0 ? prioritizedPriorEvidence : session.evidence.slice(-10),
+      10,
+    );
 
     session.orchestrationStage = 'synthesizing';
     deps.broadcastSession(session);
