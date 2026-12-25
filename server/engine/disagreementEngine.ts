@@ -241,7 +241,7 @@ export function inferStudyDirectionFromText(text: string): StudyDirection {
       lower,
     );
   const hasPositive =
-    /\b(significant(?:ly)?\s+(?:improv|increas|reduc(?:ed\s+(?:risk|mortality|error|cost|symptoms))|benefit|higher|better|positive)|positive effect|outperformed|effective|supported|beneficial|robust\s+gain|p\s*<\s*0\.0[0-5])\b/i.test(
+    /\b(significant(?:ly)?\s+(?:improv[a-z]*|increas[a-z]*|reduc(?:ed\s+(?:risk|mortality|error|cost|symptoms))|benefit|higher|better|positive)|positive effect|outperformed|effective|supported|beneficial|robust\s+gain|p\s*<\s*0\.0[0-5]\d*)\b/i.test(
       lower,
     );
   const hasMixed =
@@ -435,7 +435,7 @@ function evaluateBinaryPartition(
     if (totalTarget.length === 0 || totalContrast.length === 0) continue;
 
     // Avoid trivial single-study contrast unless total dataset is small (3-4 studies)
-    if (all.length >= 6 && totalTarget.length < 2 && totalContrast.length < 2) continue;
+    if (all.length >= 6 && (totalTarget.length < 2 || totalContrast.length < 2)) continue;
 
     const inTarget = inGroup.filter((s) => spec.isTarget(s.direction));
     const inContrast = inGroup.filter((s) => spec.isContrast(s.direction));
@@ -1379,14 +1379,21 @@ export async function analyzeStudyDisagreement(
     const colMap = matrix ? mapMatrixColumnsToModeratorFields(matrix.columns) : {};
     const auditVerdictMap = new Map<string, string>();
     for (const item of params.session?.citations ?? []) {
-      if (item.evidenceId) {
+      if (!item.evidenceId) continue;
+      if (auditVerdictMap.get(item.evidenceId) !== 'contradicted') {
         auditVerdictMap.set(item.evidenceId, item.granularVerdict ?? item.verdict);
       }
     }
 
-    const preliminary = selectedEvidence.map((ev) =>
-      extractSingleStudyFromMatrixAndEvidence({ ev, matrix, colMap, auditVerdictMap }),
-    );
+    const seenDocIds = new Set<string>();
+    const preliminary = selectedEvidence.map((ev) => {
+      const res = extractSingleStudyFromMatrixAndEvidence({ ev, matrix, colMap, auditVerdictMap });
+      if (seenDocIds.has(res.row.docId)) {
+        res.row = { ...res.row, docId: `${res.row.docId}#${ev.id}` };
+      }
+      seenDocIds.add(res.row.docId);
+      return res;
+    });
     reusedMatrixCellsCount = preliminary.reduce((sum, item) => sum + item.reusedCells, 0);
 
     // Only call LLM for studies with >= 3 missing core attributes
@@ -1471,9 +1478,12 @@ export async function analyzeStudyDisagreement(
   if (!params.bypassCache) {
     const cached = runtime.getCached<DisagreementAnalysis>(cacheKey);
     if (cached.hit && cached.value) {
+      const crossSession = cached.value.sessionId !== sessionId;
       const hydrated = DisagreementAnalysisSchema.parse({
         ...cached.value,
+        id: crossSession ? `disagree-${crypto.randomUUID().slice(0, 12)}` : cached.value.id,
         sessionId,
+        createdAt: crossSession ? Date.now() : cached.value.createdAt,
         meta: {
           ...(cached.value.meta ?? { claimHash, studyMatrixHash }),
           fromCache: true,
@@ -1481,6 +1491,15 @@ export async function analyzeStudyDisagreement(
           totalMs: round4(performance.now() - startedAt),
         },
       });
+      if (crossSession) {
+        saveFn({
+          id: hydrated.id,
+          sessionId: hydrated.sessionId,
+          claimHash,
+          analysis: hydrated,
+          createdAt: hydrated.createdAt,
+        });
+      }
       emit({
         stage: 'done',
         percent: 100,
