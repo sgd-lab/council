@@ -287,12 +287,18 @@ export function createLibraryRouter(): express.Router {
     }
   });
 
-  router.delete('/api/library/documents/:docId', (req, res) => {
+  router.delete('/api/library/documents/:docId', async (req, res) => {
     try {
       const deleted = deleteLibraryDocument(req.params.docId);
       if (!deleted) {
         res.status(404).json({ error: 'Library document not found.' });
         return;
+      }
+      try {
+        const { removeLibraryDocumentShingles } = await import('../engine/quoteGuardIndex.js');
+        removeLibraryDocumentShingles(req.params.docId);
+      } catch {
+        // Non-fatal: shingle cleanup must not fail document deletion
       }
       res.json({ ok: true });
     } catch (err) {
@@ -302,7 +308,7 @@ export function createLibraryRouter(): express.Router {
     }
   });
 
-  router.post('/api/library/documents/batch-delete', (req, res) => {
+  router.post('/api/library/documents/batch-delete', async (req, res) => {
     try {
       const ids = Array.isArray(req.body?.ids) ? (req.body.ids as unknown[]).map(String) : [];
       if (ids.length === 0) {
@@ -310,6 +316,14 @@ export function createLibraryRouter(): express.Router {
         return;
       }
       const deleted = batchDeleteLibraryDocuments(ids);
+      try {
+        const { removeLibraryDocumentShingles } = await import('../engine/quoteGuardIndex.js');
+        for (const id of ids) {
+          removeLibraryDocumentShingles(id);
+        }
+      } catch {
+        // Non-fatal: shingle cleanup must not fail batch deletion
+      }
       res.json({ ok: true, deleted });
     } catch (err) {
       res.status(500).json({

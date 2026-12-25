@@ -224,15 +224,21 @@ export function listTrackedTermsBySession(sessionId: string): TrackedTermWithSou
   }
   if (terms.length === 0) return [];
 
-  const placeholders = terms.map(() => '?').join(', ');
-  const defRows = db
-    .prepare(
-      `SELECT id, term_id, doc_id, citation_label, definition_text, measurement_instrument, compatibility, quote, page
-       FROM term_source_definitions
-       WHERE term_id IN (${placeholders})
-       ORDER BY citation_label ASC, doc_id ASC`,
-    )
-    .all(...terms.map((t) => t.id)) as unknown as TermSourceDefRow[];
+  const defRows: TermSourceDefRow[] = [];
+  const CHUNK_SIZE = 450;
+  for (let i = 0; i < terms.length; i += CHUNK_SIZE) {
+    const chunk = terms.slice(i, i + CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = db
+      .prepare(
+        `SELECT id, term_id, doc_id, citation_label, definition_text, measurement_instrument, compatibility, quote, page
+         FROM term_source_definitions
+         WHERE term_id IN (${placeholders})
+         ORDER BY citation_label ASC, doc_id ASC`,
+      )
+      .all(...chunk.map((t) => t.id)) as unknown as TermSourceDefRow[];
+    defRows.push(...rows);
+  }
 
   const byTerm = new Map<string, TermSourceDefinition[]>();
   for (const row of defRows) {
@@ -257,8 +263,9 @@ export function replaceTermSourceDefinitions(
   if (!cleanTermId) throw new Error('termId is required.');
   const db = getProjectsDb();
 
-  const normalized = definitions.map((def) =>
-    TermSourceDefinitionSchema.parse({
+  const dedupedById = new Map<string, TermSourceDefinition>();
+  for (const def of definitions) {
+    const parsed = TermSourceDefinitionSchema.parse({
       id: (def.id ?? createTermSourceDefId(cleanTermId, def.docId)).trim(),
       termId: cleanTermId,
       docId: def.docId.trim(),
@@ -268,8 +275,10 @@ export function replaceTermSourceDefinitions(
       compatibility: def.compatibility ?? 'unclear',
       quote: (def.quote ?? '').trim(),
       page: def.page ?? null,
-    }),
-  );
+    });
+    dedupedById.set(parsed.id, parsed);
+  }
+  const normalized = Array.from(dedupedById.values());
 
   db.exec('BEGIN IMMEDIATE');
   try {
