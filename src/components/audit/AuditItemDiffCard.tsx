@@ -1,4 +1,4 @@
-import { memo, useState, type ReactNode } from 'react';
+import { memo, useEffect, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -114,6 +114,13 @@ export const AuditItemDiffCard = memo(function AuditItemDiffCard({
 }: AuditItemDiffCardProps) {
   const [noteOpen, setNoteOpen] = useState(Boolean(item.userNote));
   const [noteDraft, setNoteDraft] = useState(item.userNote);
+
+  useEffect(() => {
+    setNoteDraft(item.userNote);
+    if (item.userNote) {
+      setNoteOpen(true);
+    }
+  }, [item.id, item.userNote]);
 
   const verdictStyle = VERDICT_META[item.verdict];
   const hasMetadataDiffs = item.metadataDiffs.length > 0;

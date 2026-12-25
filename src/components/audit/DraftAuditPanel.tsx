@@ -116,16 +116,26 @@ export default function DraftAuditPanel({
     [session.id],
   );
 
+  const activeSessionIdRef = useRef(session.id);
+
   useEffect(() => {
+    activeSessionIdRef.current = session.id;
     const controller = new AbortController();
     stopActiveStream();
+    setAudits([]);
+    setActiveDetail(null);
+    setFilterTab('all');
+    setSearchQuery('');
+    setErrorMessage(null);
+    setBusyItemIds(new Set());
     void loadSessionAudits(undefined, controller.signal);
     return () => controller.abort();
-  }, [loadSessionAudits, stopActiveStream]);
+  }, [session.id, loadSessionAudits, stopActiveStream]);
 
   // Connect to SSE stream for a prepared/paused audit
   const startStreamForAudit = useCallback(
     (auditId: string, useOfflineOnly: boolean) => {
+      const sessionAtStart = session.id;
       stopActiveStream();
       setStreaming(true);
       setErrorMessage(null);
@@ -134,6 +144,7 @@ export default function DraftAuditPanel({
         auditId,
         {
           onEvent: (event: DraftAuditStreamEvent) => {
+            if (activeSessionIdRef.current !== sessionAtStart) return;
             if (event.type === 'init') {
               setActiveDetail({
                 audit: event.audit,
@@ -176,6 +187,7 @@ export default function DraftAuditPanel({
                 };
               });
             } else if (event.type === 'complete') {
+              stopStreamRef.current = null;
               setActiveDetail((prev) =>
                 prev && prev.audit.id === event.audit.id
                   ? { ...prev, audit: event.audit, summary: event.summary }
@@ -191,6 +203,7 @@ export default function DraftAuditPanel({
                 3200,
               );
             } else if (event.type === 'paused') {
+              stopStreamRef.current = null;
               setActiveDetail((prev) =>
                 prev && prev.audit.id === event.audit.id
                   ? { ...prev, audit: event.audit, summary: event.summary }
@@ -203,15 +216,19 @@ export default function DraftAuditPanel({
               setStreaming(false);
               onShowToast?.('Audit paused and checkpointed. Click Resume anytime.', 3000);
             } else if (event.type === 'error') {
+              stopStreamRef.current = null;
               setErrorMessage(event.message);
               setStreaming(false);
             }
           },
           onError: (err) => {
+            if (activeSessionIdRef.current !== sessionAtStart) return;
+            stopStreamRef.current = null;
             setErrorMessage(err.message);
             setStreaming(false);
           },
           onClose: () => {
+            if (activeSessionIdRef.current !== sessionAtStart) return;
             stopStreamRef.current = null;
             setStreaming(false);
           },
@@ -221,7 +238,7 @@ export default function DraftAuditPanel({
 
       stopStreamRef.current = unsubscribe;
     },
-    [onShowToast, stopActiveStream],
+    [onShowToast, session.id, stopActiveStream],
   );
 
   const handleAuditCurrentDraft = useCallback(async () => {
@@ -353,21 +370,28 @@ export default function DraftAuditPanel({
   const handleDeleteAudit = useCallback(async () => {
     if (!activeDetail) return;
     const deletedId = activeDetail.audit.id;
+    const sessionAtDelete = session.id;
     stopActiveStream();
     try {
       await councilClient.deleteDraftAudit(deletedId);
-      const remaining = audits.filter((a) => a.id !== deletedId);
-      setAudits(remaining);
-      if (remaining[0]) {
-        await handleSelectAudit(remaining[0].id);
+      if (activeSessionIdRef.current !== sessionAtDelete) return;
+      let nextAuditId: string | null = null;
+      setAudits((prev) => {
+        const remaining = prev.filter((a) => a.id !== deletedId);
+        nextAuditId = remaining[0]?.id ?? null;
+        return remaining;
+      });
+      if (nextAuditId) {
+        await handleSelectAudit(nextAuditId);
       } else {
         setActiveDetail(null);
       }
       onShowToast?.('Deleted draft audit.', 2200);
     } catch (err) {
+      if (activeSessionIdRef.current !== sessionAtDelete) return;
       setErrorMessage(err instanceof Error ? err.message : 'Unable to delete draft audit.');
     }
-  }, [activeDetail, audits, handleSelectAudit, onShowToast, stopActiveStream]);
+  }, [activeDetail, handleSelectAudit, onShowToast, session.id, stopActiveStream]);
 
   const handleDecisionChange = useCallback(
     async (itemId: string, userDecision: DraftAuditUserDecision, userNote?: string) => {
@@ -382,7 +406,7 @@ export default function DraftAuditPanel({
           ...(userNote !== undefined ? { userNote } : {}),
         });
         setActiveDetail((prev) => {
-          if (!prev) return prev;
+          if (!prev || !prev.items.some((it) => it.id === itemId)) return prev;
           const nextItems = prev.items.map((it) => (it.id === itemId ? res.item : it));
           return {
             ...prev,
