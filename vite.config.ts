@@ -38,6 +38,7 @@ export default defineConfig(() => ({
       output: {
         codeSplitting: {
           groups: [
+            { name: 'vendor-state', test: /node_modules[\\/](zustand|use-sync-external-store)[\\/]/, priority: 40 },
             { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 35 },
             { name: 'vendor-pdf', test: /node_modules[\\/]pdfjs-dist[\\/]/, priority: 32 },
             { name: 'vendor-echarts', test: /node_modules[\\/](echarts|zrender)[\\/]/, priority: 30 },

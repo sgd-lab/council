@@ -111,6 +111,17 @@ let liveCacheMtimeMs: number | null = null;
 let snapshotIndex: SnapshotIndex | null = null;
 let snapshotLoaded = false;
 
+interface OverridesCacheEntry {
+  checkedAtMs: number;
+  mtimeMs: number | null;
+  size: number | null;
+  overrides: Record<string, ReasoningOverrideEntry>;
+  lowerMap: Map<string, ReasoningOverrideEntry>;
+}
+
+const OVERRIDES_STAT_TTL_MS = 1_000;
+const overridesCache = new Map<string, OverridesCacheEntry>();
+
 let inFlightSync: Promise<ModelsDevMeta> | null = null;
 let lastSyncError: string | undefined;
 
@@ -131,6 +142,7 @@ export function resetReasoningRegistryMemoryForTests(): void {
   liveCacheMtimeMs = null;
   snapshotIndex = null;
   snapshotLoaded = false;
+  overridesCache.clear();
   inFlightSync = null;
   lastSyncError = undefined;
 }
@@ -537,16 +549,22 @@ export function resolveReasoningSupport(input: ResolveReasoningSupportInput): Re
     }
   }
 
-  const sources: Array<[SnapshotIndex | null, ReasoningSource]> = [
-    [ensureLiveCacheLoaded(), 'models_dev'],
-    [ensureSnapshotLoaded(), 'snapshot'],
-  ];
-  for (const [index, source] of sources) {
-    if (!index) continue;
-    const hit = lookupInIndex(index, providerId, candidates);
-    if (!hit) continue;
-    const parsed = parseReasoningOptionsField(hit.reasoning_options, hit.reasoning, source, providerId);
-    if (parsed) return parsed;
+  const liveIndex = ensureLiveCacheLoaded();
+  if (liveIndex) {
+    const hit = lookupInIndex(liveIndex, providerId, candidates);
+    if (hit) {
+      const parsed = parseReasoningOptionsField(hit.reasoning_options, hit.reasoning, 'models_dev', providerId);
+      if (parsed) return parsed;
+    }
+  }
+
+  const snapIndex = ensureSnapshotLoaded();
+  if (snapIndex) {
+    const hit = lookupInIndex(snapIndex, providerId, candidates);
+    if (hit) {
+      const parsed = parseReasoningOptionsField(hit.reasoning_options, hit.reasoning, 'snapshot', providerId);
+      if (parsed) return parsed;
+    }
   }
 
   return supportOf('none', 'unknown');
@@ -571,16 +589,35 @@ export function lookupModelsDevEntry(
 ): { entry: ModelsDevSnapshotModel; source: 'live_cache' | 'snapshot' } | null {
   const candidates = normalizeModelIdCandidates(modelId);
   if (candidates.length === 0) return null;
-  const sources: Array<[SnapshotIndex | null, 'live_cache' | 'snapshot']> = [
-    [ensureLiveCacheLoaded(), 'live_cache'],
-    [ensureSnapshotLoaded(), 'snapshot'],
-  ];
-  for (const [index, source] of sources) {
-    if (!index) continue;
-    const hit = lookupInIndex(index, providerId, candidates);
-    if (hit) return { entry: hit, source };
+  const liveIndex = ensureLiveCacheLoaded();
+  if (liveIndex) {
+    const hit = lookupInIndex(liveIndex, providerId, candidates);
+    if (hit) return { entry: hit, source: 'live_cache' };
+  }
+  const snapIndex = ensureSnapshotLoaded();
+  if (snapIndex) {
+    const hit = lookupInIndex(snapIndex, providerId, candidates);
+    if (hit) return { entry: hit, source: 'snapshot' };
   }
   return null;
+}
+
+function extractModelsDevLimitsFromHit(hit: ModelsDevSnapshotModel | null): ModelsDevLimitsResult | null {
+  if (!hit?.limit || typeof hit.limit !== 'object') return null;
+  const inputTokenLimit =
+    typeof hit.limit.context === 'number' && Number.isFinite(hit.limit.context) && hit.limit.context > 0
+      ? Math.floor(hit.limit.context)
+      : undefined;
+  const outputTokenLimit =
+    typeof hit.limit.output === 'number' && Number.isFinite(hit.limit.output) && hit.limit.output > 0
+      ? Math.floor(hit.limit.output)
+      : undefined;
+  if (inputTokenLimit === undefined && outputTokenLimit === undefined) return null;
+  return {
+    ...(inputTokenLimit !== undefined ? { inputTokenLimit } : {}),
+    ...(outputTokenLimit !== undefined ? { outputTokenLimit } : {}),
+    source: 'models_dev',
+  };
 }
 
 export function getModelsDevLimits(
@@ -589,28 +626,39 @@ export function getModelsDevLimits(
 ): ModelsDevLimitsResult | null {
   const candidates = normalizeModelIdCandidates(modelId);
   if (candidates.length === 0) return null;
-  const sources: Array<SnapshotIndex | null> = [ensureLiveCacheLoaded(), ensureSnapshotLoaded()];
-  for (const index of sources) {
-    if (!index) continue;
-    const hit = lookupInIndex(index, providerId, candidates);
-    if (!hit?.limit || typeof hit.limit !== 'object') continue;
-    const inputTokenLimit =
-      typeof hit.limit.context === 'number' && Number.isFinite(hit.limit.context) && hit.limit.context > 0
-        ? Math.floor(hit.limit.context)
-        : undefined;
-    const outputTokenLimit =
-      typeof hit.limit.output === 'number' && Number.isFinite(hit.limit.output) && hit.limit.output > 0
-        ? Math.floor(hit.limit.output)
-        : undefined;
-    if (inputTokenLimit !== undefined || outputTokenLimit !== undefined) {
-      return {
-        ...(inputTokenLimit !== undefined ? { inputTokenLimit } : {}),
-        ...(outputTokenLimit !== undefined ? { outputTokenLimit } : {}),
-        source: 'models_dev',
-      };
-    }
+  const liveIndex = ensureLiveCacheLoaded();
+  if (liveIndex) {
+    const res = extractModelsDevLimitsFromHit(lookupInIndex(liveIndex, providerId, candidates));
+    if (res) return res;
+  }
+  const snapIndex = ensureSnapshotLoaded();
+  if (snapIndex) {
+    const res = extractModelsDevLimitsFromHit(lookupInIndex(snapIndex, providerId, candidates));
+    if (res) return res;
   }
   return null;
+}
+
+function extractModelsDevPricingFromHit(hit: ModelsDevSnapshotModel | null): ModelsDevPricingResult | null {
+  if (!hit?.cost || typeof hit.cost !== 'object') return null;
+  const rawIn = hit.cost.input;
+  const rawOut = hit.cost.output;
+  const hasIn = typeof rawIn === 'number' && Number.isFinite(rawIn) && rawIn >= 0;
+  const hasOut = typeof rawOut === 'number' && Number.isFinite(rawOut) && rawOut >= 0;
+  if (!hasIn && !hasOut) return null;
+  const inputPer1M = hasIn ? rawIn : 0;
+  const outputPer1M = hasOut ? rawOut : 0;
+  const rawCached = hit.cost.cache_read;
+  const cachedInputPer1M =
+    typeof rawCached === 'number' && Number.isFinite(rawCached) && rawCached >= 0
+      ? rawCached
+      : inputPer1M * 0.25;
+  return {
+    inputPer1M,
+    outputPer1M,
+    cachedInputPer1M,
+    source: 'models_dev',
+  };
 }
 
 export function getModelsDevPricing(
@@ -619,29 +667,15 @@ export function getModelsDevPricing(
 ): ModelsDevPricingResult | null {
   const candidates = normalizeModelIdCandidates(modelId);
   if (candidates.length === 0) return null;
-  const sources: Array<SnapshotIndex | null> = [ensureLiveCacheLoaded(), ensureSnapshotLoaded()];
-  for (const index of sources) {
-    if (!index) continue;
-    const hit = lookupInIndex(index, providerId, candidates);
-    if (!hit?.cost || typeof hit.cost !== 'object') continue;
-    const rawIn = hit.cost.input;
-    const rawOut = hit.cost.output;
-    const hasIn = typeof rawIn === 'number' && Number.isFinite(rawIn) && rawIn >= 0;
-    const hasOut = typeof rawOut === 'number' && Number.isFinite(rawOut) && rawOut >= 0;
-    if (!hasIn && !hasOut) continue;
-    const inputPer1M = hasIn ? rawIn : 0;
-    const outputPer1M = hasOut ? rawOut : 0;
-    const rawCached = hit.cost.cache_read;
-    const cachedInputPer1M =
-      typeof rawCached === 'number' && Number.isFinite(rawCached) && rawCached >= 0
-        ? rawCached
-        : inputPer1M * 0.25;
-    return {
-      inputPer1M,
-      outputPer1M,
-      cachedInputPer1M,
-      source: 'models_dev',
-    };
+  const liveIndex = ensureLiveCacheLoaded();
+  if (liveIndex) {
+    const res = extractModelsDevPricingFromHit(lookupInIndex(liveIndex, providerId, candidates));
+    if (res) return res;
+  }
+  const snapIndex = ensureSnapshotLoaded();
+  if (snapIndex) {
+    const res = extractModelsDevPricingFromHit(lookupInIndex(snapIndex, providerId, candidates));
+    if (res) return res;
   }
   return null;
 }
@@ -651,24 +685,78 @@ interface OverridesFileSchema {
   overrides: Record<string, ReasoningOverrideEntry>;
 }
 
-export function loadReasoningOverrides(filePath = getOverridesPath()): Record<string, ReasoningOverrideEntry> {
+function buildOverridesCacheEntry(
+  overrides: Record<string, ReasoningOverrideEntry>,
+  mtimeMs: number | null,
+  size: number | null,
+  checkedAtMs = Date.now(),
+): OverridesCacheEntry {
+  const lowerMap = new Map<string, ReasoningOverrideEntry>();
+  for (const [k, v] of Object.entries(overrides)) {
+    lowerMap.set(k.toLowerCase(), v);
+  }
+  return { checkedAtMs, mtimeMs, size, overrides, lowerMap };
+}
+
+function loadOverridesEntry(filePath: string, forceStatCheck = false): OverridesCacheEntry {
+  const resolvedPath = path.resolve(filePath);
+  const now = Date.now();
+  const cached = overridesCache.get(resolvedPath);
+  if (!forceStatCheck && cached && now - cached.checkedAtMs < OVERRIDES_STAT_TTL_MS) {
+    return cached;
+  }
+
+  let mtimeMs: number | null = null;
+  let size: number | null = null;
   try {
-    if (!fs.existsSync(filePath)) return {};
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<OverridesFileSchema>;
+    const stat = fs.statSync(resolvedPath, { throwIfNoEntry: false });
+    if (stat) {
+      mtimeMs = stat.mtimeMs;
+      size = stat.size;
+    }
+  } catch {
+    mtimeMs = null;
+    size = null;
+  }
+
+  if (cached && cached.mtimeMs === mtimeMs && cached.size === size) {
+    cached.checkedAtMs = now;
+    return cached;
+  }
+
+  if (mtimeMs === null) {
+    const empty = buildOverridesCacheEntry({}, null, null, now);
+    overridesCache.set(resolvedPath, empty);
+    return empty;
+  }
+
+  try {
+    const parsed = JSON.parse(fs.readFileSync(resolvedPath, 'utf8')) as Partial<OverridesFileSchema>;
     if (parsed && typeof parsed === 'object' && parsed.overrides && typeof parsed.overrides === 'object') {
-      return { ...parsed.overrides };
+      const entry = buildOverridesCacheEntry({ ...parsed.overrides }, mtimeMs, size, now);
+      overridesCache.set(resolvedPath, entry);
+      return entry;
     }
   } catch {
   }
-  return {};
+  const empty = buildOverridesCacheEntry({}, mtimeMs, size, now);
+  overridesCache.set(resolvedPath, empty);
+  return empty;
+}
+
+export function loadReasoningOverrides(
+  filePath = getOverridesPath(),
+  options?: { revalidate?: boolean },
+): Record<string, ReasoningOverrideEntry> {
+  return { ...loadOverridesEntry(filePath, options?.revalidate === true).overrides };
 }
 
 export function getReasoningOverride(
   modelId: string,
   filePath = getOverridesPath(),
 ): ReasoningOverrideEntry | undefined {
-  const overrides = loadReasoningOverrides(filePath);
-  return overrides[modelId] ?? overrides[modelId.toLowerCase()];
+  const entry = loadOverridesEntry(filePath);
+  return entry.overrides[modelId] ?? entry.lowerMap.get(modelId.toLowerCase());
 }
 
 export function saveReasoningOverride(
@@ -691,5 +779,18 @@ export function saveReasoningOverride(
   }
   if (!overridesPathOverride && filePath === DEFAULT_OVERRIDES_PATH) ensureRootDir();
   atomicWriteFile(filePath, JSON.stringify({ version: 1, overrides } satisfies OverridesFileSchema, null, 2));
+
+  const resolvedPath = path.resolve(filePath);
+  let mtimeMs: number | null = null;
+  let size: number | null = null;
+  try {
+    const stat = fs.statSync(resolvedPath, { throwIfNoEntry: false });
+    if (stat) {
+      mtimeMs = stat.mtimeMs;
+      size = stat.size;
+    }
+  } catch {
+  }
+  overridesCache.set(resolvedPath, buildOverridesCacheEntry({ ...overrides }, mtimeMs, size));
   return overrides;
 }

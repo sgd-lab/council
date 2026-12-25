@@ -563,18 +563,35 @@ async function startServer() {
     refreshError: snapshot.refreshError,
   });
 
+  let bgProvidersRefreshInFlight: Promise<unknown> | null = null;
+  const triggerBackgroundProvidersRefresh = () => {
+    if (bgProvidersRefreshInFlight || isAirGapEnabled()) return;
+    bgProvidersRefreshInFlight = refreshLiveModelCatalog(false)
+      .catch(() => {})
+      .finally(() => {
+        bgProvidersRefreshInFlight = null;
+      });
+  };
+
+  const formatProvidersPayload = (snapshot: ReturnType<typeof getCachedModelCatalog>) => ({
+    providers: getResearchProviderStatuses(),
+    llmProviders: getLlmProviderStatuses(snapshot.models),
+    apiKeys: listProviderKeySummaries(),
+    models: snapshot.models,
+    catalogMeta: formatCatalogMeta(snapshot),
+  });
+
   const buildProvidersSnapshot = async (forceRefresh: boolean) => {
-    if (forceRefresh && !isAirGapEnabled()) {
+    if (!forceRefresh) {
+      const cached = getCachedModelCatalog();
+      triggerBackgroundProvidersRefresh();
+      return formatProvidersPayload(cached);
+    }
+    if (!isAirGapEnabled()) {
       await syncModelsDevCache(false).catch(() => {});
     }
-    const snapshot = await refreshLiveModelCatalog(forceRefresh);
-    return {
-      providers: getResearchProviderStatuses(),
-      llmProviders: getLlmProviderStatuses(snapshot.models),
-      apiKeys: listProviderKeySummaries(),
-      models: snapshot.models,
-      catalogMeta: formatCatalogMeta(snapshot),
-    };
+    const snapshot = await refreshLiveModelCatalog(true);
+    return formatProvidersPayload(snapshot);
   };
 
   app.get('/api/providers', async (req, res) => {
