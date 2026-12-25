@@ -439,3 +439,174 @@ test('resolveReasoningSupport strips universal provider prefixes (anthropic:, op
   assert.equal(ollamaR1.supported, true);
   assert.equal(ollamaR1.mode, 'fixed');
 });
+
+test('getReasoningOverride memoizes file reads and invalidates on save or external mtime/size change', () => {
+  const dir = makeTempDir();
+  const cachePath = path.join(dir, 'models_dev.json');
+  const overridesPath = path.join(dir, 'overrides.json');
+  const snapshotPath = path.join(dir, 'snapshot.json');
+
+  fs.writeFileSync(
+    overridesPath,
+    JSON.stringify({
+      version: 1,
+      overrides: {
+        'openai:gpt-5': { mode: 'effort', levels: ['low', 'high'], updatedAt: '2026-01-01T00:00:00Z' },
+      },
+    }),
+    'utf8',
+  );
+
+  configureReasoningRegistryPathsForTests({ cachePath, overridesPath, snapshotPath });
+  const origReadFileSync = fs.readFileSync;
+  let overrideReads = 0;
+  (fs as unknown as { readFileSync: typeof fs.readFileSync }).readFileSync = function patched(
+    this: unknown,
+    p: fs.PathOrFileDescriptor,
+    ...args: unknown[]
+  ) {
+    if (typeof p === 'string' && path.resolve(p) === path.resolve(overridesPath)) {
+      overrideReads += 1;
+    }
+    return (origReadFileSync as (...a: unknown[]) => unknown).apply(this, [p, ...args]);
+  } as typeof fs.readFileSync;
+
+  try {
+    // Repeated lookups read overrides.json only once
+    for (let i = 0; i < 50; i += 1) {
+      const ov = getReasoningOverride('openai:gpt-5');
+      assert.equal(ov?.mode, 'effort');
+      assert.equal(getReasoningOverride(`missing-model-${i}`), undefined);
+    }
+    assert.equal(overrideReads, 1, `expected 1 disk read for overrides, got ${overrideReads}`);
+
+    // saveReasoningOverride updates cache immediately without extra read
+    saveReasoningOverride('anthropic:claude-sonnet-4-5', { mode: 'toggle' });
+    assert.equal(getReasoningOverride('anthropic:claude-sonnet-4-5')?.mode, 'toggle');
+    assert.equal(overrideReads, 1);
+
+    // External modification with different size/mtime invalidates cache cleanly
+    const updatedPayload = JSON.stringify({
+      version: 1,
+      overrides: {
+        'openai:gpt-5': { mode: 'fixed', updatedAt: '2026-02-01T00:00:00Z' },
+        'custom:external-model': { mode: 'none', updatedAt: '2026-02-01T00:00:00Z' },
+      },
+    });
+    fs.writeFileSync(overridesPath, updatedPayload, 'utf8');
+    const futureTime = new Date(Date.now() + 5_000);
+    fs.utimesSync(overridesPath, futureTime, futureTime);
+
+    const reloaded = loadReasoningOverrides(overridesPath, { revalidate: true });
+    assert.equal(reloaded['openai:gpt-5']?.mode, 'fixed');
+    assert.equal(getReasoningOverride('openai:gpt-5')?.mode, 'fixed');
+    assert.equal(getReasoningOverride('custom:external-model')?.mode, 'none');
+    assert.equal(overrideReads, 2);
+  } finally {
+    fs.readFileSync = origReadFileSync;
+    configureReasoningRegistryPathsForTests({
+      cachePath: null,
+      overridesPath: null,
+      snapshotPath: null,
+    });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('lazy-loads models_dev_snapshot.json only when live cache does not resolve the model', async () => {
+  const { getModelsDevLimits, getModelsDevPricing, lookupModelsDevEntry } = await import(
+    './reasoningRegistry'
+  );
+  const dir = makeTempDir();
+  const cachePath = path.join(dir, 'models_dev.json');
+  const overridesPath = path.join(dir, 'overrides.json');
+  const snapshotPath = path.join(dir, 'snapshot.json');
+
+  fs.writeFileSync(
+    cachePath,
+    JSON.stringify({
+      version: 1,
+      generatedAt: new Date().toISOString(),
+      sourceUrl: 'https://models.dev/api.json',
+      providers: {
+        openai: {
+          id: 'openai',
+          models: {
+            'live-only-model': {
+              id: 'live-only-model',
+              reasoning: true,
+              reasoning_options: { type: 'effort', values: ['low', 'medium', 'high'] },
+              limit: { context: 128_000, output: 16_384 },
+              cost: { input: 2, output: 8, cache_read: 0.5 },
+            },
+          },
+        },
+      },
+    }),
+    'utf8',
+  );
+
+  fs.writeFileSync(
+    snapshotPath,
+    JSON.stringify({
+      version: 1,
+      generatedAt: '2026-01-01T00:00:00Z',
+      sourceUrl: 'https://models.dev/api.json',
+      providers: {
+        openai: {
+          id: 'openai',
+          models: {
+            'snapshot-only-model': {
+              id: 'snapshot-only-model',
+              reasoning: true,
+              reasoning_options: { type: 'toggle' },
+              limit: { context: 64_000, output: 4_096 },
+              cost: { input: 1, output: 4 },
+            },
+          },
+        },
+      },
+    }),
+    'utf8',
+  );
+
+  configureReasoningRegistryPathsForTests({ cachePath, overridesPath, snapshotPath });
+  const origReadFileSync = fs.readFileSync;
+  let snapshotReads = 0;
+  (fs as unknown as { readFileSync: typeof fs.readFileSync }).readFileSync = function patched(
+    this: unknown,
+    p: fs.PathOrFileDescriptor,
+    ...args: unknown[]
+  ) {
+    if (typeof p === 'string' && path.resolve(p) === path.resolve(snapshotPath)) {
+      snapshotReads += 1;
+    }
+    return (origReadFileSync as (...a: unknown[]) => unknown).apply(this, [p, ...args]);
+  } as typeof fs.readFileSync;
+
+  try {
+    const liveRes = resolveReasoningSupport({ providerId: 'openai', modelId: 'live-only-model' });
+    assert.equal(liveRes.source, 'models_dev');
+    assert.equal(liveRes.mode, 'effort');
+    assert.equal(lookupModelsDevEntry('openai', 'live-only-model')?.source, 'live_cache');
+    assert.equal(getModelsDevLimits('openai', 'live-only-model')?.inputTokenLimit, 128_000);
+    assert.equal(getModelsDevPricing('openai', 'live-only-model')?.inputPer1M, 2);
+    assert.equal(snapshotReads, 0, 'snapshot should not be loaded when live cache resolves the model');
+
+    // Fallback to snapshot when live cache misses
+    const snapRes = resolveReasoningSupport({ providerId: 'openai', modelId: 'snapshot-only-model' });
+    assert.equal(snapRes.source, 'snapshot');
+    assert.equal(snapRes.mode, 'toggle');
+    assert.equal(getModelsDevLimits('openai', 'snapshot-only-model')?.inputTokenLimit, 64_000);
+    assert.equal(getModelsDevPricing('openai', 'snapshot-only-model')?.outputPer1M, 4);
+    assert.equal(snapshotReads, 1, 'snapshot should be loaded once on live cache miss');
+  } finally {
+    fs.readFileSync = origReadFileSync;
+    configureReasoningRegistryPathsForTests({
+      cachePath: null,
+      overridesPath: null,
+      snapshotPath: null,
+    });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

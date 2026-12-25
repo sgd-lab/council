@@ -278,6 +278,19 @@ export default function App() {
   }, [theme, applyCurrentTheme]);
 
   useEffect(() => {
+    const conn = (
+      navigator as Navigator & {
+        connection?: { saveData?: boolean; effectiveType?: string };
+      }
+    ).connection;
+    if (
+      conn?.saveData ||
+      conn?.effectiveType === 'slow-2g' ||
+      conn?.effectiveType === '2g' ||
+      conn?.effectiveType === '3g'
+    ) {
+      return;
+    }
     const prefetch = () => {
       void loadHomeLaunchpadView();
       void loadSessionSplitWorkspace();
@@ -365,18 +378,14 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const [councilsRes, providersRes, airGapRes] = await Promise.all([
-          councilClient.listCouncils(),
-          councilClient.getProviders(false),
-          councilClient.getAirGapStatus().catch(() => null),
-        ]);
+
+    // Decouple boot calls so workspace sessions, library, providers, and air-gap status
+    // hydrate independently in parallel without blocking on slow provider discovery.
+    void councilClient
+      .listCouncils()
+      .then((councilsRes) => {
         if (cancelled) return;
         setSummaries(councilsRes.councils);
-        applyProvidersSnapshot(providersRes);
-        if (airGapRes) setAirGapStatus(airGapRes);
-
         const preferred = selectPreferredSessionId(councilsRes.councils, initialRoute.councilId);
         if (preferred) {
           setActiveId(preferred);
@@ -395,16 +404,33 @@ export default function App() {
           setSession(null);
           setSessionUsage(null);
         }
-
-        await refreshLibrary();
-      } catch (err) {
+      })
+      .catch((err) => {
         if (!cancelled) {
           setLoadError(
             err instanceof Error ? err.message : 'Failed to connect to /council server.',
           );
         }
-      }
-    })();
+      });
+
+    void councilClient
+      .getProviders(false)
+      .then((providersRes) => {
+        if (!cancelled) applyProvidersSnapshot(providersRes);
+      })
+      .catch(() => {
+        // Non-fatal at boot; user can still view sessions and retry in Settings.
+      });
+
+    void councilClient
+      .getAirGapStatus()
+      .then((airGapRes) => {
+        if (!cancelled && airGapRes) setAirGapStatus(airGapRes);
+      })
+      .catch(() => {});
+
+    void refreshLibrary();
+
     return () => {
       cancelled = true;
     };

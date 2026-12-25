@@ -168,26 +168,67 @@ export function inspectSqliteDatabase(name: string, dbPath: string): DatabaseDia
   }
 }
 
-export function collectDatabaseDiagnostics(): DatabaseDiagnosticEntry[] {
+export const DATABASE_DIAGNOSTICS_TTL_MS = 5_000;
+
+interface CachedDatabaseDiagnostics {
+  collectedAtMs: number;
+  cacheKey: string;
+  entries: DatabaseDiagnosticEntry[];
+}
+
+let cachedDatabaseDiagnostics: CachedDatabaseDiagnostics | null = null;
+
+export function resetDatabaseDiagnosticsCacheForTests(): void {
+  cachedDatabaseDiagnostics = null;
+}
+
+export function collectDatabaseDiagnostics(options?: {
+  bypassCache?: boolean;
+  ttlMs?: number;
+}): DatabaseDiagnosticEntry[] {
   let extractionDbPath = path.resolve(process.cwd(), '.council-workspaces', 'extraction_queue.db');
   try {
     extractionDbPath = getExtractionQueueStore().getDbPath();
   } catch {
     // fallback to default path when store is not initialized
   }
-  return [
-    inspectSqliteDatabase('chats.db', getChatsDbPath()),
-    inspectSqliteDatabase('library.db', getLibraryDbPath()),
-    inspectSqliteDatabase('revisions.db', getRevisionsDbPath()),
+  const chatsDbPath = getChatsDbPath();
+  const libraryDbPath = getLibraryDbPath();
+  const revisionsDbPath = getRevisionsDbPath();
+  const discoveryAuditDbPath = getDiscoveryAuditDbPath();
+  const cacheKey = `${chatsDbPath}|${libraryDbPath}|${revisionsDbPath}|${extractionDbPath}|${discoveryAuditDbPath}`;
+  const ttlMs = options?.ttlMs ?? DATABASE_DIAGNOSTICS_TTL_MS;
+  const now = Date.now();
+
+  if (
+    !options?.bypassCache &&
+    cachedDatabaseDiagnostics &&
+    cachedDatabaseDiagnostics.cacheKey === cacheKey &&
+    now - cachedDatabaseDiagnostics.collectedAtMs < ttlMs
+  ) {
+    return cachedDatabaseDiagnostics.entries.map((entry) => ({ ...entry }));
+  }
+
+  const entries = [
+    inspectSqliteDatabase('chats.db', chatsDbPath),
+    inspectSqliteDatabase('library.db', libraryDbPath),
+    inspectSqliteDatabase('revisions.db', revisionsDbPath),
     inspectSqliteDatabase('extraction_queue.db', extractionDbPath),
-    inspectSqliteDatabase('discovery-audit.db', getDiscoveryAuditDbPath()),
+    inspectSqliteDatabase('discovery-audit.db', discoveryAuditDbPath),
   ];
+  cachedDatabaseDiagnostics = {
+    collectedAtMs: now,
+    cacheKey,
+    entries,
+  };
+  return entries.map((entry) => ({ ...entry }));
 }
 
-export function buildLivenessHealth(): HealthResponse {
-  const databases = collectDatabaseDiagnostics();
+function buildLivenessHealthFromDatabases(
+  databases: DatabaseDiagnosticEntry[],
+  airGap = getAirGapStatus(),
+): HealthResponse {
   const hasError = databases.some((d) => d.status === 'error');
-  const airGap = getAirGapStatus();
   return {
     ok: !hasError,
     status: hasError ? 'degraded' : 'ok',
@@ -205,14 +246,20 @@ export function buildLivenessHealth(): HealthResponse {
   };
 }
 
+export function buildLivenessHealth(options?: { bypassCache?: boolean }): HealthResponse {
+  const databases = collectDatabaseDiagnostics({ bypassCache: options?.bypassCache });
+  return buildLivenessHealthFromDatabases(databases);
+}
+
 export function buildSystemDiagnostics(options?: {
   activeRuns?: Array<{ councilId: string; runId: string }>;
   logLevel?: StructuredLogLevel | 'all';
   logLimit?: number;
   logSearch?: string;
+  bypassDbCache?: boolean;
 }) {
   void llmResponseCache;
-  const databases = collectDatabaseDiagnostics();
+  const databases = collectDatabaseDiagnostics({ bypassCache: options?.bypassDbCache });
   const mem = process.memoryUsage();
   const airGap = getAirGapStatus();
   const providerHealth = buildProviderHealthReport(getCachedModelCatalog().models, {
@@ -272,7 +319,7 @@ export function buildSystemDiagnostics(options?: {
     // chats.db may be uninitialized in minimal test harnesses
   }
 
-  const health = buildLivenessHealth();
+  const health = buildLivenessHealthFromDatabases(databases, airGap);
   return {
     health,
     process: {

@@ -423,7 +423,7 @@ export function migrateLegacyWorkspacesOnStartup(
     return [];
   }
   // Ensure chats.db is opened and migrated before scanning.
-  getChatsDb();
+  const db = getChatsDb();
 
   let entries: fs.Dirent[];
   try {
@@ -432,14 +432,27 @@ export function migrateLegacyWorkspacesOnStartup(
     return [];
   }
 
+  // Batch-load all existing session IDs once to avoid N x fs.existsSync + N x SQLite queries.
+  const existingSessionIds = new Set<string>();
+  const existingRows = db.prepare('SELECT id FROM chat_sessions').all() as Array<{ id: string }>;
+  for (const row of existingRows) {
+    if (typeof row.id === 'string' && row.id) {
+      existingSessionIds.add(row.id);
+    }
+  }
+
   const results: LegacyMigrationResult[] = [];
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     if (entry.name.startsWith('.')) continue;
+    if (existingSessionIds.has(entry.name)) continue;
     const statePath = path.join(workspacesRoot, entry.name, 'state.json');
     if (!fs.existsSync(statePath)) continue;
-    if (hasCouncilSessionInDb(entry.name)) continue;
-    results.push(migrateSingleLegacyWorkspace(workspacesRoot, entry.name));
+    const migration = migrateSingleLegacyWorkspace(workspacesRoot, entry.name);
+    if (migration.migrated) {
+      existingSessionIds.add(migration.councilId);
+    }
+    results.push(migration);
   }
   migratedWorkspaceRoots.add(rootKey);
   return results;
