@@ -203,7 +203,8 @@ export function PdfPageCanvas({
         {overlays.map((overlay, idx) => (
           <div
             key={idx}
-            className="absolute bg-[var(--highlight-citation)] border-2 border-signal-warn rounded-[2px] pdf-pv-pulse"
+            data-pdf-cell-highlight="true"
+            className="absolute bg-[var(--highlight-citation)] border-2 border-signal-warn ring-2 ring-signal-warn/40 rounded-[2px] pdf-pv-pulse"
             style={{
               left: `${overlay[0] * 100}%`,
               top: `${overlay[1] * 100}%`,

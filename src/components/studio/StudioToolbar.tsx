@@ -200,7 +200,7 @@ export function StudioToolbar({
         </div>
       )}
 
-      <div className="flex items-center gap-1.5 min-w-0">
+      <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
         {showSurfaceToggle ? (
           <div
             role="tablist"
@@ -215,9 +215,11 @@ export function StudioToolbar({
                   role="tab"
                   aria-selected={active}
                   type="button"
+                  title={label}
+                  aria-label={label}
                   data-testid={`report-surface-${id}`}
                   onClick={() => onChangeSurfaceMode(id)}
-                  className={`relative inline-flex items-center gap-1.5 h-6 px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+                  className={`relative inline-flex items-center gap-1.5 h-6 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
                     active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
@@ -231,7 +233,7 @@ export function StudioToolbar({
                   )}
                   <Icon className="size-3.5 relative z-10" aria-hidden="true" />
                   <span
-                    className={`relative z-10 hidden ${isDirty ? '@[760px]:inline' : '@[600px]:inline'}`}
+                    className={`relative z-10 hidden ${isDirty ? '@[940px]:inline' : '@[820px]:inline'}`}
                   >
                     {label}
                   </span>
@@ -256,7 +258,7 @@ export function StudioToolbar({
         />
       </div>
 
-      <div className="flex items-center gap-1 shrink-0">
+      <div className="flex items-center gap-0.5 shrink-0">
         <AnimatePresence>
           {isDirty && (
             <motion.div
@@ -333,7 +335,7 @@ export function StudioToolbar({
                 className="gap-1 whitespace-nowrap"
               >
                 <SealCheckIcon className="size-3.5" aria-hidden="true" />
-                <span className="hidden @[720px]:inline">Reviewer</span>
+                <span className="hidden @[780px]:inline">Reviewer</span>
                 {disagreementCount > 0 && (
                   <span
                     className={`font-mono text-3xs tabular-nums px-1 rounded ${
@@ -370,13 +372,13 @@ export function StudioToolbar({
               ) : (
                 <SentinelEyeIcon className="size-3.5" aria-hidden="true" />
               )}
-              <span className="hidden @[760px]:inline">
+              <span className="hidden @[840px]:inline">
                 {showReferences ? 'Hide sources' : 'Show sources'}
               </span>
-              <span className="hidden @[860px]:inline font-mono text-3xs tabular-nums">
+              <span className="hidden @[920px]:inline font-mono text-3xs tabular-nums">
                 ({referencesCount})
               </span>
-              <span className="@[760px]:hidden font-mono text-3xs tabular-nums">{referencesCount}</span>
+              <span className="@[840px]:hidden font-mono text-3xs tabular-nums">{referencesCount}</span>
             </Button>
             <Button
               variant="outline"
@@ -388,8 +390,8 @@ export function StudioToolbar({
               className="gap-1 whitespace-nowrap shrink-0"
             >
               <BookOpen className="size-3.5" aria-hidden="true" />
-              <span className="hidden @[680px]:inline @[860px]:hidden">Read</span>
-              <span className="hidden @[860px]:inline">Reading mode</span>
+              <span className="hidden @[840px]:inline @[960px]:hidden">Read</span>
+              <span className="hidden @[960px]:inline">Reading mode</span>
             </Button>
             {onToggleCommentsDrawer && (
               <Button

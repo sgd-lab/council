@@ -201,7 +201,7 @@ export function StudioExportMenu({
         }`}
       >
         <Download className="w-3.5 h-3.5" aria-hidden="true" />
-        <span>Export</span>
+        <span className={isDirty ? 'hidden @[780px]:inline' : 'hidden @[640px]:inline'}>Export</span>
         <ChevronDown className="w-3 h-3 opacity-70" aria-hidden="true" />
       </motion.button>
 

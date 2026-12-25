@@ -43,7 +43,9 @@ import { StudioEvidenceDossierDrawer } from './studio/StudioEvidenceDossierDrawe
 import { ClaimProvenanceDrawer } from './studio/ClaimProvenanceDrawer';
 import { StudioFeatureHost } from './studio/StudioFeatureHost';
 import {
+  OPEN_REVISION_HISTORY_EVENT,
   useStudioFeatureOpenRequests,
+  type OpenRevisionHistoryDetail,
   type OpenStudioFeatureDetail,
 } from './studio/featurePanelRegistry';
 import {
@@ -129,6 +131,7 @@ export const ReportStudioView = memo(function ReportStudioView({
   const [exportIncludeReferences, setExportIncludeReferences] = useState(false);
   const [exportIncludeComments, setExportIncludeComments] = useState(false);
   const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
+  const [historyTargetRevisionId, setHistoryTargetRevisionId] = useState<string | null>(null);
   const [showCommentsDrawer, setShowCommentsDrawer] = useState(false);
   const [activeFeatureDrawerId, setActiveFeatureDrawerId] = useState<string | null>(null);
   const [activeFeatureClaimText, setActiveFeatureClaimText] = useState<string | undefined>(undefined);
@@ -232,6 +235,23 @@ export const ReportStudioView = memo(function ReportStudioView({
     setShowMoreMenu(false);
     setShowExportMenu(true);
   }, [openExportMenuSignal]);
+
+  // Open RevisionHistoryDrawer focused on a specific revision snapshot (e.g., from Writing Record timeline)
+  useEffect(() => {
+    const onOpenRevision = (event: Event) => {
+      const custom = event as CustomEvent<OpenRevisionHistoryDetail>;
+      const detail = custom.detail;
+      if (!detail || (detail.sessionId && detail.sessionId !== session.id)) return;
+      setActiveFeatureDrawerId(null);
+      setShowCommentsDrawer(false);
+      setInspectedEvidenceId(null);
+      setSelectedClaimId(null);
+      setHistoryTargetRevisionId(detail.revisionId ?? null);
+      setShowHistoryDrawer(true);
+    };
+    window.addEventListener(OPEN_REVISION_HISTORY_EVENT, onOpenRevision);
+    return () => window.removeEventListener(OPEN_REVISION_HISTORY_EVENT, onOpenRevision);
+  }, [session.id]);
 
   const resetSessionSelection = useCallback(() => {
     setInspectedEvidenceId(null);
@@ -1126,7 +1146,11 @@ export const ReportStudioView = memo(function ReportStudioView({
               <RevisionHistoryDrawer
                 councilId={session.id}
                 currentMarkdown={draftMarkdown}
-                onClose={() => setShowHistoryDrawer(false)}
+                initialRevisionId={historyTargetRevisionId}
+                onClose={() => {
+                  setShowHistoryDrawer(false);
+                  setHistoryTargetRevisionId(null);
+                }}
                 onRestored={(nextSession, snap) => {
                   handleRestoreSnapshot(nextSession, snap.markdown);
                   onSessionUpdated?.(nextSession);

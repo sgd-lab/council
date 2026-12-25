@@ -515,7 +515,165 @@ export const PROJECTS_DB_MIGRATIONS: readonly SchemaMigration[] = [
       `);
     },
   },
+  {
+    version: 7,
+    name: 'project_coherence_v7',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS project_coherence_runs (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          chapters_hash TEXT NOT NULL,
+          graph_json TEXT NOT NULL,
+          issues_json TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_project_coherence_runs_project_created
+          ON project_coherence_runs (project_id, created_at DESC);
+
+        CREATE INDEX IF NOT EXISTS idx_project_coherence_runs_project_hash
+          ON project_coherence_runs (project_id, chapters_hash);
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_project_coherence_runs_project_hash;
+        DROP INDEX IF EXISTS idx_project_coherence_runs_project_created;
+        DROP TABLE IF EXISTS project_coherence_runs;
+      `);
+    },
+  },
+  {
+    version: 8,
+    name: 'supervisor_roundtrip_v8',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS roundtrip_imports (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          filename TEXT NOT NULL,
+          reviewer_name TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL,
+          summary_json TEXT NOT NULL DEFAULT '{}'
+        );
+
+        CREATE TABLE IF NOT EXISTS roundtrip_items (
+          id TEXT PRIMARY KEY,
+          import_id TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK(kind IN ('comment','insertion','deletion')),
+          author TEXT NOT NULL DEFAULT '',
+          item_date TEXT NOT NULL DEFAULT '',
+          page_ref TEXT NOT NULL DEFAULT '',
+          paragraph_index INTEGER NOT NULL DEFAULT 0,
+          section_heading TEXT NOT NULL DEFAULT '',
+          anchor_text TEXT NOT NULL DEFAULT '',
+          comment_text TEXT NOT NULL DEFAULT '',
+          proposed_text TEXT NOT NULL DEFAULT '',
+          preserved_citations_json TEXT NOT NULL DEFAULT '[]',
+          action_type TEXT NOT NULL CHECK(action_type IN ('accept','reject','answer','find_evidence')),
+          triage_reason TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','accepted','rejected','answered','resolved','applied')),
+          response_text TEXT NOT NULL DEFAULT '',
+          linked_evidence_json TEXT NOT NULL DEFAULT '[]',
+          created_at INTEGER NOT NULL DEFAULT 0,
+          FOREIGN KEY(import_id) REFERENCES roundtrip_imports(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_roundtrip_imports_session_created
+          ON roundtrip_imports (session_id, created_at DESC);
+
+        CREATE INDEX IF NOT EXISTS idx_roundtrip_items_import_status
+          ON roundtrip_items (import_id, status);
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_roundtrip_items_import_status;
+        DROP INDEX IF EXISTS idx_roundtrip_imports_session_created;
+        DROP TABLE IF EXISTS roundtrip_items;
+        DROP TABLE IF EXISTS roundtrip_imports;
+      `);
+    },
+  },
+  {
+    version: 9,
+    name: 'writing_record_v9',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS writing_record_events (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          duration_ms INTEGER NOT NULL DEFAULT 0,
+          origin TEXT NOT NULL CHECK(origin IN ('typed','pasted','ai_drafted','ai_edited','imported')),
+          words_added INTEGER NOT NULL DEFAULT 0,
+          words_deleted INTEGER NOT NULL DEFAULT 0,
+          chars_added INTEGER NOT NULL DEFAULT 0,
+          section_heading TEXT NOT NULL DEFAULT '',
+          model_id TEXT NOT NULL DEFAULT '',
+          prompt_summary TEXT NOT NULL DEFAULT '',
+          content_sha256 TEXT NOT NULL DEFAULT '',
+          prev_hash TEXT NOT NULL DEFAULT '',
+          chain_hash TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_writing_record_events_session_created
+          ON writing_record_events (session_id, created_at ASC);
+
+        CREATE INDEX IF NOT EXISTS idx_writing_record_events_session_origin
+          ON writing_record_events (session_id, origin, created_at ASC);
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_writing_record_events_session_origin;
+        DROP INDEX IF EXISTS idx_writing_record_events_session_created;
+        DROP TABLE IF EXISTS writing_record_events;
+      `);
+    },
+  },
+  {
+    version: 10,
+    name: 'meta_analysis_v10',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS meta_analysis_studies (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          analysis_name TEXT NOT NULL DEFAULT 'Primary Outcome',
+          effect_metric TEXT NOT NULL DEFAULT 'SMD' CHECK(effect_metric IN ('MD','SMD','logOR','logRR','precomputed')),
+          doc_id TEXT,
+          study_label TEXT NOT NULL,
+          year INTEGER,
+          raw_inputs_json TEXT NOT NULL DEFAULT '{}',
+          pdf_page INTEGER,
+          pdf_bbox_json TEXT,
+          source_table_cell_text TEXT NOT NULL DEFAULT '',
+          confirmed INTEGER NOT NULL DEFAULT 0,
+          confirmed_at INTEGER,
+          excluded_reason TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_meta_analysis_studies_session_analysis
+          ON meta_analysis_studies (session_id, analysis_name, year ASC);
+
+        CREATE INDEX IF NOT EXISTS idx_meta_analysis_studies_session_confirmed
+          ON meta_analysis_studies (session_id, confirmed);
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_meta_analysis_studies_session_confirmed;
+        DROP INDEX IF EXISTS idx_meta_analysis_studies_session_analysis;
+        DROP TABLE IF EXISTS meta_analysis_studies;
+      `);
+    },
+  },
 ];
+
+
 
 
 

@@ -81,6 +81,15 @@ import {
   type QuoteGuardSettingsEventDetail,
 } from './editor/QuoteGuardExtension';
 import { QuoteGuardPopover, type QuoteGuardPopoverTarget } from './editor/QuoteGuardPopover';
+import {
+  COHERENCE_JUMP_EVENT,
+  consumePendingCoherenceJump,
+  type CoherenceJumpTarget,
+} from './coherence/coherenceJumpBus';
+import {
+  WRITING_RECORD_ORIGIN_META,
+  WritingRecordExtension,
+} from './editor/WritingRecordExtension';
 
 export type ReportExcerptActionMode = 'ask' | 'explain' | 'verify' | 'simplify' | 'challenge';
 
@@ -448,6 +457,9 @@ export const RichReportEditor = memo(function RichReportEditor({
           setActiveQuoteGuardPopover({ kind: 'borrowed', hit, anchorRect });
         },
       }),
+      WritingRecordExtension.configure({
+        sessionId,
+      }),
     ],
     content: markdownToTiptapHtml(markdown),
     editorProps: {
@@ -550,6 +562,10 @@ export const RichReportEditor = memo(function RichReportEditor({
 
   useEffect(() => {
     if (!editor) return;
+    const wrExt = editor.extensionManager.extensions.find((ext) => ext.name === 'writingRecord');
+    if (wrExt && wrExt.options) {
+      (wrExt.options as { sessionId: string }).sessionId = sessionId;
+    }
     const nextSyncKey = `${sessionId}:${revision}`;
     if (nextSyncKey !== lastSyncKeyRef.current || markdown !== lastEmittedMarkdownRef.current) {
       lastSyncKeyRef.current = nextSyncKey;
@@ -925,6 +941,96 @@ export const RichReportEditor = memo(function RichReportEditor({
     };
   }, [editor, sessionId]);
 
+  // Feature 6: Listen for cross-chapter paragraph jumps from ArgumentCoherencePanel
+  useEffect(() => {
+    if (!editor || !sessionId) return;
+    let highlightTimer: number | null = null;
+    let highlightedEl: HTMLElement | null = null;
+    let prevOutline = '';
+    let prevRadius = '';
+
+    const clearHighlight = () => {
+      if (highlightedEl) {
+        highlightedEl.style.outline = prevOutline;
+        highlightedEl.style.borderRadius = prevRadius;
+        highlightedEl = null;
+      }
+      if (highlightTimer !== null) {
+        window.clearTimeout(highlightTimer);
+        highlightTimer = null;
+      }
+    };
+
+    const normalizeForMatch = (raw: string): string =>
+      raw
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const scrollToTarget = (target: CoherenceJumpTarget) => {
+      if (editor.isDestroyed) return;
+      const root = editor.view.dom;
+      const blocks = Array.from(
+        root.querySelectorAll<HTMLElement>('p, li, blockquote, h1, h2, h3, h4, h5, h6'),
+      );
+      if (blocks.length === 0) return;
+
+      let matched: HTMLElement | null = null;
+      const excerptNorm = target.excerpt ? normalizeForMatch(target.excerpt) : '';
+      if (excerptNorm.length >= 12) {
+        const probeLong = excerptNorm.slice(0, Math.min(56, excerptNorm.length));
+        const probeShort = excerptNorm.slice(0, Math.min(24, excerptNorm.length));
+        matched =
+          blocks.find((el) => normalizeForMatch(el.textContent ?? '').includes(probeLong)) ??
+          blocks.find((el) => normalizeForMatch(el.textContent ?? '').includes(probeShort)) ??
+          null;
+      }
+
+      if (!matched && target.sectionHeading) {
+        const headingNorm = normalizeForMatch(target.sectionHeading);
+        if (headingNorm.length >= 2) {
+          const headings = Array.from(root.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6'));
+          matched =
+            headings.find((el) => normalizeForMatch(el.textContent ?? '').includes(headingNorm)) ??
+            null;
+        }
+      }
+
+      if (!matched) return;
+      clearHighlight();
+      matched.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      highlightedEl = matched;
+      prevOutline = matched.style.outline;
+      prevRadius = matched.style.borderRadius;
+      matched.style.outline = '2px solid rgba(180, 83, 9, 0.55)';
+      matched.style.borderRadius = '4px';
+      highlightTimer = window.setTimeout(() => {
+        clearHighlight();
+      }, 2400);
+    };
+
+    const pending = consumePendingCoherenceJump(sessionId);
+    let pendingTimer: number | null = null;
+    if (pending) {
+      pendingTimer = window.setTimeout(() => scrollToTarget(pending), 140);
+    }
+
+    const onCoherenceJump = (evt: Event) => {
+      const custom = evt as CustomEvent<CoherenceJumpTarget>;
+      if (!custom.detail || custom.detail.sessionId !== sessionId) return;
+      consumePendingCoherenceJump(sessionId);
+      scrollToTarget(custom.detail);
+    };
+
+    window.addEventListener(COHERENCE_JUMP_EVENT, onCoherenceJump);
+    return () => {
+      window.removeEventListener(COHERENCE_JUMP_EVENT, onCoherenceJump);
+      if (pendingTimer !== null) window.clearTimeout(pendingTimer);
+      clearHighlight();
+    };
+  }, [editor, sessionId, markdown]);
+
   useEffect(() => {
     return () => {
       quoteGuardAbortRef.current?.abort();
@@ -1226,7 +1332,21 @@ export const RichReportEditor = memo(function RichReportEditor({
       return;
     }
     const html = markdownToTiptapHtml(proposal.proposedText).replace(/^<p>((?:(?!<\/p>)[\s\S])*)<\/p>$/i, '$1');
-    editor.chain().focus().setTextSelection({ from, to }).insertContent(html).run();
+    const sectionHeading = findNearestPrecedingHeading(editor.state.doc, from);
+    editor
+      .chain()
+      .focus()
+      .command(({ tr }) => {
+        tr.setMeta(WRITING_RECORD_ORIGIN_META, {
+          origin: 'ai_edited',
+          promptSummary: proposal.title || 'Writing Copilot revision',
+          sectionHeading,
+        });
+        return true;
+      })
+      .setTextSelection({ from, to })
+      .insertContent(html)
+      .run();
     setCopilotDiff(null);
   };
 

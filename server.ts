@@ -134,6 +134,10 @@ import { createDisagreementRouter } from './server/routes/disagreementRoutes';
 import { createTermDriftRouter } from './server/routes/termDriftRoutes';
 import { createDraftAuditRouter } from './server/routes/draftAuditRoutes';
 import { createNotesRouter, createQuoteGuardRouter } from './server/routes/quoteGuardRoutes';
+import { createCoherenceRouter } from './server/routes/coherenceRoutes';
+import { createRoundTripRouter } from './server/routes/roundTripRoutes';
+import { createWritingRecordRouter } from './server/routes/writingRecordRoutes';
+import { createMetaAnalysisRouter } from './server/routes/metaAnalysisRoutes';
 import { closeProjectsDb } from './server/projectsDb';
 import { createProtocolRouter } from './server/routes/protocolRoutes';
 import { createCollabRouter } from './server/routes/collabRoutes';
@@ -1524,6 +1528,10 @@ app.use(createBackupRouter());
   app.use('/api/draft-audit', createDraftAuditRouter());
   app.use('/api/notes', createNotesRouter());
   app.use('/api/quote-guard', createQuoteGuardRouter());
+  app.use('/api/coherence', createCoherenceRouter());
+  app.use('/api/roundtrip', createRoundTripRouter());
+  app.use('/api/writing-record', createWritingRecordRouter());
+  app.use('/api/meta-analysis', createMetaAnalysisRouter());
 
   const vaultUpload = createDiskUploadMiddleware({
     maxFileBytes: MAX_VAULT_FILE_BYTES,

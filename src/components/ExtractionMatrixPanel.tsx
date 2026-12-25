@@ -12,7 +12,7 @@ import {
   Table2,
   X,
 } from 'lucide-react';
-import { FileDiffIcon, SealCheckIcon } from './icons';
+import { FileDiffIcon, MathFunctionIcon, SealCheckIcon } from './icons';
 import { requestOpenStudioFeature } from './studio/featurePanelRegistry';
 import type {
   CouncilSession,
@@ -1254,6 +1254,18 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
               >
                 <FileDiffIcon className="size-3.5" aria-hidden="true" />
                 <span>Explain Disagreement</span>
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                data-testid="matrix-open-meta-analysis-btn"
+                onClick={() => requestOpenStudioFeature('meta-analysis')}
+                className="gap-1.5 whitespace-nowrap"
+              >
+                <MathFunctionIcon className="size-3.5" aria-hidden="true" />
+                <span>Meta-Analysis</span>
               </Button>
             </div>
           </div>

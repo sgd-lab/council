@@ -13,7 +13,8 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { MessageAiIcon } from '../icons';
+import { GitMergeAiIcon, MessageAiIcon } from '../icons';
+import { requestOpenStudioFeature } from './featurePanelRegistry';
 import type {
   CouncilSession,
   ReportCommentKind,
@@ -509,6 +510,19 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
           </span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            data-testid="comments-open-roundtrip-btn"
+            onClick={() => {
+              onClose();
+              requestOpenStudioFeature('supervisor-roundtrip');
+            }}
+            title="Import Word (.docx) tracked changes & comments (Alt+W)"
+            className="inline-flex items-center gap-1 rounded-md border border-hairline bg-desk px-2 py-1 text-[11px] font-medium text-ink hover:border-accent/60 hover:text-accent transition-colors"
+          >
+            <GitMergeAiIcon className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Word Round Trip</span>
+          </button>
           <button
             type="button"
             onClick={() => void loadComments()}

@@ -12,8 +12,12 @@ import {
   ChecklistIcon,
   FeatherQuillIcon,
   FileDiffIcon,
+  FingerprintLockIcon,
+  GitMergeAiIcon,
+  MathFunctionIcon,
   SealCheckIcon,
   TelescopeIcon,
+  TopologyStarIcon,
 } from '../icons';
 
 export type StudioFeaturePlacement = 'drawer' | 'tab' | 'modal';
@@ -120,6 +124,22 @@ export function notifyProjectsChanged(projectId?: string): void {
   window.dispatchEvent(
     new CustomEvent<{ projectId?: string }>(PROJECTS_CHANGED_EVENT, {
       detail: { projectId },
+    }),
+  );
+}
+
+export const OPEN_REVISION_HISTORY_EVENT = 'council:open-revision-history';
+
+export interface OpenRevisionHistoryDetail {
+  sessionId: string;
+  revisionId?: string;
+}
+
+export function requestOpenRevisionHistory(sessionId: string, revisionId?: string): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent<OpenRevisionHistoryDetail>(OPEN_REVISION_HISTORY_EVENT, {
+      detail: { sessionId, revisionId },
     }),
   );
 }
@@ -305,6 +325,62 @@ studioFeatureRegistry.register({
   category: 'Evidence',
   requiresSession: true,
   loader: () => import('./QuoteGuardPanel'),
+});
+
+// Built-in Part 6 lazy drawer: "Does My Argument Hold Together?" Multi-Chapter Argument Coherence Engine
+studioFeatureRegistry.register({
+  id: 'argument-coherence',
+  label: 'Coherence',
+  description: 'Does my argument hold together? Multi-chapter traceability matrix, flow graph & drift checks',
+  placement: 'drawer',
+  icon: TopologyStarIcon,
+  order: 70,
+  shortcut: 'Alt+C',
+  category: 'Project',
+  requiresSession: true,
+  loader: () => import('../coherence/ArgumentCoherencePanel'),
+});
+
+// Built-in Part 7 lazy drawer: "Supervisor Round Trip" (Word Tracked Changes, Comments & Response Letter)
+studioFeatureRegistry.register({
+  id: 'supervisor-roundtrip',
+  label: 'Round Trip',
+  description: 'Word tracked changes, comments, preserved citation links & point-by-point response letter',
+  placement: 'drawer',
+  icon: GitMergeAiIcon,
+  order: 80,
+  shortcut: 'Alt+W',
+  category: 'Review',
+  requiresSession: true,
+  loader: () => import('./SupervisorRoundTripPanel'),
+});
+
+// Built-in Part 8 lazy drawer: "My Writing Record" (Local Authorship Telemetry & AI-Use Disclosure)
+studioFeatureRegistry.register({
+  id: 'writing-record',
+  label: 'Writing Record',
+  description: 'Local authorship telemetry, daily activity timeline & AI-use disclosure statements',
+  placement: 'drawer',
+  icon: FingerprintLockIcon,
+  order: 90,
+  shortcut: 'Alt+H',
+  category: 'Review',
+  requiresSession: true,
+  loader: () => import('./WritingRecordPanel'),
+});
+
+// Built-in Part 12 lazy drawer: "Meta-Analysis You Can Click Through" (Interactive Forest Plot -> PDF Cells)
+studioFeatureRegistry.register({
+  id: 'meta-analysis',
+  label: 'Meta-Analysis',
+  description: 'Interactive Fixed-Effect & DerSimonian-Laird Forest Plot with human-confirmed values & PDF cell click-through',
+  placement: 'drawer',
+  icon: MathFunctionIcon,
+  order: 95,
+  shortcut: 'Alt+M',
+  category: 'Evidence',
+  requiresSession: true,
+  loader: () => import('../meta/MetaAnalysisPanel'),
 });
 
 export function useStudioFeatures(

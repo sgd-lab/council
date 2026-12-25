@@ -25,6 +25,10 @@ import type {
   PendingRemoteUpdate,
   ReportSurfaceMode,
 } from './studioTypes';
+import {
+  countWordsFast,
+  recordExternalWritingOriginEvent,
+} from '../editor/WritingRecordExtension';
 
 const SHOW_REFERENCES_STORAGE_KEY = 'council.studio.showReferences';
 
@@ -216,6 +220,7 @@ export function useStudioDraftState({
     lastConsumedActionIdRef.current = pendingChatAction.id;
 
     if (pendingChatAction.mode === 'insert') {
+      const insertedWords = countWordsFast(pendingChatAction.content);
       setDraftMarkdown((prev) =>
         insertContentIntoManuscript(
           prev,
@@ -223,6 +228,16 @@ export function useStudioDraftState({
           pendingChatAction.sectionHeading,
         ),
       );
+      if (insertedWords > 0) {
+        recordExternalWritingOriginEvent({
+          sessionId: session.id,
+          origin: 'ai_drafted',
+          wordsAdded: insertedWords,
+          charsAdded: pendingChatAction.content.length,
+          sectionHeading: pendingChatAction.sectionHeading ?? '',
+          promptSummary: 'Chat insert into manuscript',
+        });
+      }
       setSurfaceMode('document');
       showToast('Inserted response into active manuscript draft.', 3000);
     } else {
@@ -323,6 +338,19 @@ export function useStudioDraftState({
     setDraftMarkdown((prev) =>
       applyManuscriptPatch(prev, proposal.originalText, proposal.proposedText, sectionHeading),
     );
+    const addedWords = countWordsFast(proposal.proposedText);
+    const deletedWords = countWordsFast(proposal.originalText);
+    if (addedWords > 0 || deletedWords > 0) {
+      recordExternalWritingOriginEvent({
+        sessionId: session.id,
+        origin: 'ai_edited',
+        wordsAdded: addedWords,
+        wordsDeleted: deletedWords,
+        charsAdded: proposal.proposedText.length,
+        sectionHeading: sectionHeading ?? '',
+        promptSummary: proposal.title || 'Chat manuscript patch',
+      });
+    }
     setPendingChatPatch(null);
     showToast('Applied chat patch to active manuscript draft.', 3000);
   };
@@ -335,6 +363,18 @@ export function useStudioDraftState({
       }
       return `${prev.trimEnd()}\n\n${proposedText.trim()}\n`;
     });
+    const addedWords = countWordsFast(proposedText);
+    const deletedWords = countWordsFast(originalText);
+    if (addedWords > 0 || deletedWords > 0) {
+      recordExternalWritingOriginEvent({
+        sessionId: session.id,
+        origin: 'ai_edited',
+        wordsAdded: addedWords,
+        wordsDeleted: deletedWords,
+        charsAdded: proposedText.length,
+        promptSummary: 'Peer-review manuscript patch',
+      });
+    }
     setSurfaceMode('document');
   };
 

@@ -181,6 +181,26 @@ export function useWorkspaceKeyboardShortcuts({
           requestOpenStudioFeature('quote-guard', undefined, undefined, { toggle: true });
           return;
         }
+        if (lowerKey === 'c') {
+          e.preventDefault();
+          requestOpenStudioFeature('argument-coherence', undefined, undefined, { toggle: true });
+          return;
+        }
+        if (lowerKey === 'w') {
+          e.preventDefault();
+          requestOpenStudioFeature('supervisor-roundtrip', undefined, undefined, { toggle: true });
+          return;
+        }
+        if (lowerKey === 'h') {
+          e.preventDefault();
+          requestOpenStudioFeature('writing-record', undefined, undefined, { toggle: true });
+          return;
+        }
+        if (lowerKey === 'm') {
+          e.preventDefault();
+          requestOpenStudioFeature('meta-analysis', undefined, undefined, { toggle: true });
+          return;
+        }
       }
 
       if (commandOpen || importModalOpen || showSpawnModal || e.metaKey || e.ctrlKey || e.altKey) {

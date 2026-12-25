@@ -147,6 +147,41 @@ import type {
   QuoteGuardScanResult,
   UpdateLibraryNoteRequest,
 } from './quoteGuardTypes';
+import type {
+  CoherenceAnalyzeRequest,
+  CoherenceErrorEvent,
+  CoherenceIssue,
+  CoherenceIssueUpdateRequest,
+  CoherenceLatestResponse,
+  CoherenceProgressEvent,
+  CoherenceRunRecord,
+} from './coherenceTypes';
+import type {
+  ApplyAcceptedEditsResponse,
+  ResponseLetterMarkdownResponse,
+  ResponseLetterRequest,
+  RoundTripImportResponse,
+  RoundTripListResponse,
+  UpdateRoundTripItemRequest,
+  UpdateRoundTripItemResponse,
+} from './roundTripTypes';
+import type {
+  DisclosureTemplateId,
+  WritingOrigin,
+  WritingRecordBatchResponse,
+  WritingRecordEventInput,
+  WritingRecordExportFormat,
+  WritingRecordSummaryResponse,
+  WritingRecordTimelineResponse,
+} from './writingRecordTypes';
+import type {
+  MetaAnalysisGetResponse,
+  MetaAnalysisSeedResponse,
+  MetaEffectMetric,
+  MetaModelMode,
+  MetaRawInputs,
+  MetaStudyMutationResponse,
+} from './metaAnalysisTypes';
 
 export type { LibraryCollection, LibraryDocumentMetadata, LibraryPassage, PdfBbox, SessionUsageSummary };
 
@@ -3368,6 +3403,517 @@ export class CouncilClient {
     signal?: AbortSignal,
   ): Promise<{ ok: true; stats: QuoteGuardIndexStats }> {
     return this.request('/api/quote-guard/stats', { signal });
+  }
+
+  // ── Feature 6: Multi-Chapter Argument Coherence Engine (/api/coherence) ────
+
+  getLatestCoherenceRun(
+    projectId: string,
+    signal?: AbortSignal,
+  ): Promise<CoherenceLatestResponse> {
+    return this.request(`/api/coherence/${encodeURIComponent(projectId)}/latest`, {
+      signal,
+    });
+  }
+
+  updateCoherenceIssue(
+    runId: string,
+    issueId: string,
+    body: CoherenceIssueUpdateRequest,
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; run: CoherenceRunRecord; issue: CoherenceIssue }> {
+    return this.request(
+      `/api/coherence/${encodeURIComponent(runId)}/issue/${encodeURIComponent(issueId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+        signal,
+      },
+    );
+  }
+
+  async streamCoherenceAnalysis(
+    projectId: string,
+    body: CoherenceAnalyzeRequest = {},
+    handlers: {
+      onProgress?: (event: CoherenceProgressEvent) => void;
+      onDone?: (run: CoherenceRunRecord, event: CoherenceProgressEvent) => void;
+      onError?: (err: Error, aborted?: boolean) => void;
+    } = {},
+    signal?: AbortSignal,
+  ): Promise<CoherenceRunRecord> {
+    const res = await fetch(
+      `${this.base}/api/coherence/${encodeURIComponent(projectId)}/analyze`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+        },
+        body: JSON.stringify(body),
+        signal,
+      },
+    );
+
+    if (!res.ok) {
+      let msg = `Coherence analysis failed (${res.status})`;
+      try {
+        const errJson = (await res.json()) as { error?: string };
+        if (errJson?.error) msg = errJson.error;
+      } catch {
+        // Ignore parse failure
+      }
+      const err = new Error(msg);
+      handlers.onError?.(err, false);
+      throw err;
+    }
+
+    const contentType = res.headers.get('content-type') ?? '';
+    if (!contentType.includes('text/event-stream')) {
+      const json = (await res.json()) as { run?: CoherenceRunRecord; error?: string };
+      if (!json.run) {
+        throw new Error(json.error || 'Coherence analysis returned no run data.');
+      }
+      const doneEvent: CoherenceProgressEvent = {
+        stage: 'done',
+        percent: 100,
+        message: 'Coherence analysis complete.',
+        run: json.run,
+      };
+      handlers.onProgress?.(doneEvent);
+      handlers.onDone?.(json.run, doneEvent);
+      return json.run;
+    }
+
+    const reader = res.body?.getReader();
+    if (!reader) {
+      throw new Error('Browser did not expose a readable SSE stream.');
+    }
+
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalRun: CoherenceRunRecord | null = null;
+    let streamError: Error | null = null;
+
+    const dispatchBlock = (block: string) => {
+      const lines = block.split(/\r?\n/);
+      let eventName = 'message';
+      const dataLines: string[] = [];
+      for (const line of lines) {
+        if (!line || line.startsWith(':')) continue;
+        if (line.startsWith('event:')) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+      if (dataLines.length === 0) return;
+      const rawData = dataLines.join('\n');
+      try {
+        const parsed = JSON.parse(rawData) as CoherenceProgressEvent | CoherenceErrorEvent;
+        if (eventName === 'error' || 'error' in parsed) {
+          const errPayload = parsed as CoherenceErrorEvent;
+          const err = new Error(errPayload.error || 'Coherence analysis failed.');
+          streamError = err;
+          handlers.onError?.(err, Boolean(errPayload.aborted));
+          return;
+        }
+        const progress = parsed as CoherenceProgressEvent;
+        handlers.onProgress?.(progress);
+        if (eventName === 'done' || progress.stage === 'done') {
+          if (progress.run) {
+            finalRun = progress.run;
+            handlers.onDone?.(progress.run, progress);
+          }
+        }
+      } catch {
+        // Ignore malformed SSE comment/fragment
+      }
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let sepIdx = buffer.indexOf('\n\n');
+        while (sepIdx !== -1) {
+          const block = buffer.slice(0, sepIdx);
+          buffer = buffer.slice(sepIdx + 2);
+          dispatchBlock(block);
+          sepIdx = buffer.indexOf('\n\n');
+        }
+      }
+      if (buffer.trim()) {
+        dispatchBlock(buffer);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    if (streamError) throw streamError;
+    if (!finalRun) {
+      throw new Error('Coherence analysis stream ended before returning a result.');
+    }
+    return finalRun;
+  }
+
+  // ── Feature 7: Supervisor Round Trip (Word Tracked Changes, Comments & Response Letter) ──
+
+  async importRoundTripDocx(
+    sessionId: string,
+    file: File,
+    options?: { reviewerName?: string; signal?: AbortSignal },
+  ): Promise<RoundTripImportResponse> {
+    const formData = new FormData();
+    formData.append('sessionId', sessionId);
+    if (options?.reviewerName?.trim()) {
+      formData.append('reviewerName', options.reviewerName.trim());
+    }
+    formData.append('file', file, file.name);
+
+    const res = await fetch('/api/roundtrip/import', {
+      method: 'POST',
+      body: formData,
+      signal: options?.signal,
+    });
+    if (!res.ok) {
+      let message = `Import failed (${res.status})`;
+      try {
+        const errJson = (await res.json()) as { error?: string };
+        if (errJson?.error) message = errJson.error;
+      } catch {
+        // Fallback to HTTP status message
+      }
+      throw new Error(message);
+    }
+    return (await res.json()) as RoundTripImportResponse;
+  }
+
+  getRoundTripForSession(
+    sessionId: string,
+    options?: { importId?: string; signal?: AbortSignal },
+  ): Promise<RoundTripListResponse> {
+    const query = options?.importId
+      ? `?importId=${encodeURIComponent(options.importId)}`
+      : '';
+    return this.request<RoundTripListResponse>(
+      `/api/roundtrip/${encodeURIComponent(sessionId)}${query}`,
+      { signal: options?.signal },
+    );
+  }
+
+  updateRoundTripItem(
+    itemId: string,
+    patch: UpdateRoundTripItemRequest,
+    signal?: AbortSignal,
+  ): Promise<UpdateRoundTripItemResponse> {
+    return this.request<UpdateRoundTripItemResponse>(
+      `/api/roundtrip/item/${encodeURIComponent(itemId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+        signal,
+      },
+    );
+  }
+
+  applyAcceptedRoundTripEdits(
+    importId: string,
+    signal?: AbortSignal,
+  ): Promise<ApplyAcceptedEditsResponse> {
+    return this.request<ApplyAcceptedEditsResponse>(
+      `/api/roundtrip/${encodeURIComponent(importId)}/apply-accepted`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+        signal,
+      },
+    );
+  }
+
+  generateRoundTripResponseLetter(
+    importId: string,
+    body?: Partial<Omit<ResponseLetterRequest, 'format'>>,
+    signal?: AbortSignal,
+  ): Promise<ResponseLetterMarkdownResponse> {
+    return this.request<ResponseLetterMarkdownResponse>(
+      `/api/roundtrip/${encodeURIComponent(importId)}/response-letter`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ ...(body ?? {}), format: 'md' }),
+        signal,
+      },
+    );
+  }
+
+  async downloadRoundTripResponseLetterDocx(
+    importId: string,
+    body?: Partial<Omit<ResponseLetterRequest, 'format'>>,
+    signal?: AbortSignal,
+  ): Promise<{ blob: Blob; filename: string }> {
+    const res = await fetch(
+      `/api/roundtrip/${encodeURIComponent(importId)}/response-letter`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...(body ?? {}), format: 'docx' }),
+        signal,
+      },
+    );
+    if (!res.ok) {
+      let message = `DOCX export failed (${res.status})`;
+      try {
+        const errJson = (await res.json()) as { error?: string };
+        if (errJson?.error) message = errJson.error;
+      } catch {
+        // Fallback
+      }
+      throw new Error(message);
+    }
+    const disposition = res.headers.get('Content-Disposition') ?? '';
+    const nameMatch = disposition.match(/filename="?([^";]+)"?/i);
+    const filename = nameMatch?.[1] || 'response-letter.docx';
+    const blob = await res.blob();
+    return { blob, filename };
+  }
+
+  deleteRoundTripImport(
+    importId: string,
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(
+      `/api/roundtrip/${encodeURIComponent(importId)}`,
+      { method: 'DELETE', signal },
+    );
+  }
+
+  // ── Feature 8: My Writing Record (Local Authorship Telemetry & AI-Use Disclosure) ──
+
+  flushWritingRecordBatch(
+    sessionId: string,
+    events: ReadonlyArray<WritingRecordEventInput>,
+    signal?: AbortSignal,
+  ): Promise<WritingRecordBatchResponse> {
+    return this.request<WritingRecordBatchResponse>(
+      `/api/writing-record/${encodeURIComponent(sessionId)}/batch`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ events }),
+        signal,
+      },
+    );
+  }
+
+  getWritingRecordSummary(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<WritingRecordSummaryResponse> {
+    return this.request<WritingRecordSummaryResponse>(
+      `/api/writing-record/${encodeURIComponent(sessionId)}/summary`,
+      { signal },
+    );
+  }
+
+  getWritingRecordTimeline(
+    sessionId: string,
+    params?: {
+      limit?: number;
+      offset?: number;
+      origin?: 'all' | WritingOrigin;
+      order?: 'asc' | 'desc';
+      search?: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<WritingRecordTimelineResponse> {
+    const qs = new URLSearchParams();
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    if (params?.offset !== undefined) qs.set('offset', String(params.offset));
+    if (params?.origin) qs.set('origin', params.origin);
+    if (params?.order) qs.set('order', params.order);
+    if (params?.search) qs.set('search', params.search);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return this.request<WritingRecordTimelineResponse>(
+      `/api/writing-record/${encodeURIComponent(sessionId)}/timeline${suffix}`,
+      { signal },
+    );
+  }
+
+  async exportWritingRecordPacket(
+    sessionId: string,
+    options: {
+      format: WritingRecordExportFormat;
+      template: DisclosureTemplateId;
+      manuscriptTitle?: string;
+      authorName?: string;
+      institutionOrVenue?: string;
+      customTasksNote?: string;
+      download?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<{ blob: Blob; filename: string; contentType: string }> {
+    const qs = new URLSearchParams();
+    qs.set('format', options.format);
+    qs.set('template', options.template);
+    if (options.download) qs.set('download', '1');
+    if (options.manuscriptTitle) qs.set('manuscriptTitle', options.manuscriptTitle);
+    if (options.authorName) qs.set('authorName', options.authorName);
+    if (options.institutionOrVenue) qs.set('institutionOrVenue', options.institutionOrVenue);
+    if (options.customTasksNote) qs.set('customTasksNote', options.customTasksNote);
+
+    const res = await fetch(
+      `/api/writing-record/${encodeURIComponent(sessionId)}/export?${qs.toString()}`,
+      { signal },
+    );
+    if (!res.ok) {
+      let message = `Writing record export failed (${res.status})`;
+      try {
+        const errJson = (await res.json()) as { error?: string };
+        if (errJson?.error) message = errJson.error;
+      } catch {
+        // Fallback
+      }
+      throw new Error(message);
+    }
+    const disposition = res.headers.get('Content-Disposition') ?? '';
+    const nameMatch = disposition.match(/filename="?([^";]+)"?/i);
+    const ext = options.format === 'json' ? 'json' : options.format === 'html' ? 'html' : 'md';
+    const filename = nameMatch?.[1] || `writing-record-${sessionId.slice(0, 12)}.${ext}`;
+    const contentType = res.headers.get('Content-Type') ?? 'application/octet-stream';
+    const blob = await res.blob();
+    return { blob, filename, contentType };
+  }
+
+  // ── Feature 12: Meta-Analysis You Can Click Through ──
+
+  getMetaAnalysis(
+    sessionId: string,
+    analysisName?: string,
+    signal?: AbortSignal,
+  ): Promise<MetaAnalysisGetResponse> {
+    const qs = analysisName ? `?analysisName=${encodeURIComponent(analysisName)}` : '';
+    return this.request<MetaAnalysisGetResponse>(
+      `/api/meta-analysis/${encodeURIComponent(sessionId)}${qs}`,
+      { signal },
+    );
+  }
+
+  seedMetaAnalysisFromMatrix(
+    sessionId: string,
+    options?: {
+      analysisName?: string;
+      effectMetric?: MetaEffectMetric;
+      replaceExisting?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<MetaAnalysisSeedResponse> {
+    return this.request<MetaAnalysisSeedResponse>(
+      `/api/meta-analysis/${encodeURIComponent(sessionId)}/seed-from-matrix`,
+      {
+        method: 'POST',
+        body: JSON.stringify(options ?? {}),
+        signal,
+      },
+    );
+  }
+
+  createMetaStudy(
+    sessionId: string,
+    payload: {
+      analysisName?: string;
+      effectMetric: MetaEffectMetric;
+      docId?: string | null;
+      studyLabel: string;
+      year?: number | null;
+      rawInputs: MetaRawInputs;
+      pdfPage?: number | null;
+      pdfBbox?: PdfBbox | null;
+      sourceTableCellText?: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<MetaStudyMutationResponse> {
+    return this.request<MetaStudyMutationResponse>(
+      `/api/meta-analysis/${encodeURIComponent(sessionId)}/study`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        signal,
+      },
+    );
+  }
+
+  updateMetaStudy(
+    studyId: string,
+    patch: {
+      analysisName?: string;
+      effectMetric?: MetaEffectMetric;
+      docId?: string | null;
+      studyLabel?: string;
+      year?: number | null;
+      rawInputs?: MetaRawInputs;
+      pdfPage?: number | null;
+      pdfBbox?: PdfBbox | null;
+      sourceTableCellText?: string;
+      confirmed?: boolean;
+      excludedReason?: string | null;
+    },
+    signal?: AbortSignal,
+  ): Promise<MetaStudyMutationResponse> {
+    return this.request<MetaStudyMutationResponse>(
+      `/api/meta-analysis/study/${encodeURIComponent(studyId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+        signal,
+      },
+    );
+  }
+
+  deleteMetaStudy(
+    studyId: string,
+    signal?: AbortSignal,
+  ): Promise<{ ok: true }> {
+    return this.request<{ ok: true }>(
+      `/api/meta-analysis/study/${encodeURIComponent(studyId)}`,
+      { method: 'DELETE', signal },
+    );
+  }
+
+  async exportMetaAnalysis(
+    sessionId: string,
+    options: {
+      format: 'csv' | 'svg';
+      model: MetaModelMode;
+      analysisName?: string;
+      download?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<{ blob: Blob; filename: string; contentType: string }> {
+    const qs = new URLSearchParams();
+    qs.set('format', options.format);
+    qs.set('model', options.model);
+    if (options.analysisName) qs.set('analysisName', options.analysisName);
+    if (options.download) qs.set('download', '1');
+    const res = await fetch(
+      `/api/meta-analysis/${encodeURIComponent(sessionId)}/export?${qs.toString()}`,
+      { signal },
+    );
+    if (!res.ok) {
+      let message = `Meta-analysis export failed (${res.status})`;
+      try {
+        const errJson = (await res.json()) as { error?: string };
+        if (errJson?.error) message = errJson.error;
+      } catch {
+        // Fallback
+      }
+      throw new Error(message);
+    }
+    const disposition = res.headers.get('Content-Disposition') ?? '';
+    const nameMatch = disposition.match(/filename="?([^";]+)"?/i);
+    const filename = nameMatch?.[1] || `meta-analysis.${options.format}`;
+    const contentType = res.headers.get('Content-Type') ?? 'application/octet-stream';
+    const blob = await res.blob();
+    return { blob, filename, contentType };
   }
 }
 

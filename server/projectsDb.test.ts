@@ -51,8 +51,8 @@ test('PROJECTS_DB_MIGRATIONS creates tables, composite indexes, CHECK constraint
   try {
     db.exec('PRAGMA foreign_keys = ON;');
     const result = runMigrations(db, PROJECTS_DB_MIGRATIONS);
-    assert.deepEqual(result.applied, [1, 2, 3, 4, 5, 6]);
-    assert.equal(result.toVersion, 6);
+    assert.deepEqual(result.applied, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert.equal(result.toVersion, 10);
 
     const tables = (
       db
@@ -71,6 +71,11 @@ test('PROJECTS_DB_MIGRATIONS creates tables, composite indexes, CHECK constraint
     assert.ok(tables.includes('library_notes'));
     assert.ok(tables.includes('library_shingle_index'));
     assert.ok(tables.includes('library_shingle_meta'));
+    assert.ok(tables.includes('project_coherence_runs'));
+    assert.ok(tables.includes('roundtrip_imports'));
+    assert.ok(tables.includes('roundtrip_items'));
+    assert.ok(tables.includes('writing_record_events'));
+    assert.ok(tables.includes('meta_analysis_studies'));
 
     const indexes = (
       db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{
@@ -91,6 +96,14 @@ test('PROJECTS_DB_MIGRATIONS creates tables, composite indexes, CHECK constraint
     assert.ok(indexes.includes('idx_library_shingle_doc'));
     assert.ok(indexes.includes('idx_library_notes_session_created'));
     assert.ok(indexes.includes('idx_library_notes_doc_page'));
+    assert.ok(indexes.includes('idx_project_coherence_runs_project_created'));
+    assert.ok(indexes.includes('idx_project_coherence_runs_project_hash'));
+    assert.ok(indexes.includes('idx_roundtrip_imports_session_created'));
+    assert.ok(indexes.includes('idx_roundtrip_items_import_status'));
+    assert.ok(indexes.includes('idx_writing_record_events_session_created'));
+    assert.ok(indexes.includes('idx_writing_record_events_session_origin'));
+    assert.ok(indexes.includes('idx_meta_analysis_studies_session_analysis'));
+    assert.ok(indexes.includes('idx_meta_analysis_studies_session_confirmed'));
 
     // Enforce kind CHECK constraint
     assert.throws(() => {
@@ -132,9 +145,37 @@ test('PROJECTS_DB_MIGRATIONS creates tables, composite indexes, CHECK constraint
       ).run();
     });
 
+    // Enforce roundtrip_items kind/action_type CHECK constraints
+    db.prepare(
+      `INSERT INTO roundtrip_imports (id, session_id, filename, reviewer_name, created_at, summary_json)
+       VALUES ('rt1', 's1', 'review.docx', 'Dr. Chen', 1, '{}')`,
+    ).run();
+    assert.throws(() => {
+      db.prepare(
+        `INSERT INTO roundtrip_items (id, import_id, kind, action_type, status)
+         VALUES ('rti1', 'rt1', 'invalid_kind', 'accept', 'open')`,
+      ).run();
+    });
+
+    // Enforce writing_record_events origin CHECK constraint
+    assert.throws(() => {
+      db.prepare(
+        `INSERT INTO writing_record_events (id, session_id, created_at, origin)
+         VALUES ('wr1', 's1', 1, 'invalid_origin')`,
+      ).run();
+    });
+
+    // Enforce meta_analysis_studies effect_metric CHECK constraint
+    assert.throws(() => {
+      db.prepare(
+        `INSERT INTO meta_analysis_studies (id, session_id, analysis_name, effect_metric, study_label)
+         VALUES ('ms1', 's1', 'Primary', 'invalid_metric', 'Smith 2023')`,
+      ).run();
+    });
+
     // Rollback cleanly to version 0
     const rolledBack = rollbackMigrations(db, PROJECTS_DB_MIGRATIONS, 0);
-    assert.deepEqual(rolledBack.rolledBack, [6, 5, 4, 3, 2, 1]);
+    assert.deepEqual(rolledBack.rolledBack, [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
     assert.equal(rolledBack.toVersion, 0);
     const tablesAfter = (
       db
@@ -153,6 +194,11 @@ test('PROJECTS_DB_MIGRATIONS creates tables, composite indexes, CHECK constraint
     assert.ok(!tablesAfter.includes('library_notes'));
     assert.ok(!tablesAfter.includes('library_shingle_index'));
     assert.ok(!tablesAfter.includes('library_shingle_meta'));
+    assert.ok(!tablesAfter.includes('project_coherence_runs'));
+    assert.ok(!tablesAfter.includes('roundtrip_imports'));
+    assert.ok(!tablesAfter.includes('roundtrip_items'));
+    assert.ok(!tablesAfter.includes('writing_record_events'));
+    assert.ok(!tablesAfter.includes('meta_analysis_studies'));
   } finally {
     db.close();
   }

@@ -24,6 +24,8 @@ import { OptionSelect } from './ui';
 import { councilClient } from '../council/client';
 import { COUNCIL_MOTION } from '../design/motion';
 import { ActionableErrorBanner } from './ActionableErrorBanner';
+import { FingerprintLockIcon } from './icons';
+import { requestOpenStudioFeature } from './studio/featurePanelRegistry';
 
 const CURRENT_DRAFT_KEY = '__current__';
 
@@ -66,6 +68,7 @@ function pairLinesSideBySide(lines: readonly DiffLineEntry[]): SideBySideRow[] {
 interface RevisionHistoryDrawerProps {
   councilId: string;
   currentMarkdown: string;
+  initialRevisionId?: string | null;
   onClose: () => void;
   onRestored: (session: CouncilSession, snapshot: ReportRevisionSnapshot) => void;
 }
@@ -73,12 +76,13 @@ interface RevisionHistoryDrawerProps {
 export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
   councilId,
   currentMarkdown,
+  initialRevisionId = null,
   onClose,
   onRestored,
 }: RevisionHistoryDrawerProps) {
   const [revisions, setRevisions] = useState<ReportRevisionSnapshot[]>([]);
   const [loading, setLoading] = useState(true);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialRevisionId);
   const [compareFromId, setCompareFromId] = useState<string | null>(null);
   const [compareToId, setCompareToId] = useState<string>(CURRENT_DRAFT_KEY);
   const [checkpointLabel, setCheckpointLabel] = useState('');
@@ -131,6 +135,13 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
     void loadRevisions();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [councilId]);
+
+  useEffect(() => {
+    if (initialRevisionId) {
+      setSelectedId(initialRevisionId);
+      setCompareFromId(initialRevisionId);
+    }
+  }, [initialRevisionId]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -288,14 +299,29 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
             {revisions.length} snapshot{revisions.length === 1 ? '' : 's'}
           </span>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close revision history"
-          className="p-1 text-ink-muted hover:text-ink rounded-md hover:bg-recessed transition-colors"
-        >
-          <X className="w-4 h-4" aria-hidden="true" />
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              requestOpenStudioFeature('writing-record');
+            }}
+            data-testid="revision-open-writing-record-btn"
+            title="Open My Writing Record (Alt+H) for local authorship timeline & AI-use disclosure"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] font-medium text-ink-muted hover:text-ink bg-surface hover:bg-recessed border border-hairline rounded-md transition-colors"
+          >
+            <FingerprintLockIcon className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
+            <span>Writing Record</span>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close revision history"
+            className="p-1 text-ink-muted hover:text-ink rounded-md hover:bg-recessed transition-colors"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       {/* Save Named Snapshot form */}

@@ -1,5 +1,6 @@
 import {
   AlignmentType,
+  Bookmark,
   BorderStyle,
   Document,
   ExternalHyperlink,
@@ -14,10 +15,15 @@ import {
   WidthType,
   type ParagraphChild,
 } from 'docx';
-import type { CouncilSession, CslStyleId, ResearchProtocolManifestEntry } from '../src/council/types';
+import type {
+  CouncilSession,
+  CslStyleId,
+  EvidenceRecord,
+  ResearchProtocolManifestEntry,
+} from '../src/council/types';
 import {
   formatBibliography,
-  formatInlineCitationsInMarkdown,
+  formatSingleInlineCitation,
 } from '../src/council/cslFormatter';
 import { stripManuscriptReferences } from '../src/council/referenceVisibility';
 
@@ -26,11 +32,157 @@ export interface DocxExportOptions {
   protocol?: ResearchProtocolManifestEntry | null;
 }
 
+const CITE_SENTINEL_START = '\uE000CC|';
+const CITE_SENTINEL_END = '\uE001';
+
+function sanitizeBookmarkSegment(raw: string): string {
+  const cleaned = raw.trim().replace(/[^A-Za-z0-9._-]/g, '_');
+  return cleaned.length > 0 ? cleaned.slice(0, 64) : 'unknown';
+}
+
+export function buildCouncilCiteBookmarkName(
+  docId: string,
+  page: number,
+  occurrence = 1,
+): string {
+  const safeDoc = sanitizeBookmarkSegment(docId);
+  const safePage = Number.isFinite(page) && page >= 1 ? Math.floor(page) : 1;
+  return occurrence <= 1
+    ? `council-cite:${safeDoc}:${safePage}`
+    : `council-cite:${safeDoc}:${safePage}:${occurrence}`;
+}
+
+interface FormattedCitationsWithBookmarksResult {
+  markdown: string;
+  citedOrder: string[];
+  referenceNumbers: Record<string, number>;
+}
+
+/**
+ * Formats inline `[ev-N]` (and numeric `[1]` fallback) citations using the selected
+ * CSL style while wrapping each individual citation in a sentinel carrying its
+ * `council-cite:<docId>:<page>` bookmark identifier so Word round-trips preserve
+ * 100% of Council's citation links.
+ */
+function formatInlineCitationsWithBookmarks(
+  markdown: string,
+  evidence: EvidenceRecord[],
+  style: CslStyleId,
+): FormattedCitationsWithBookmarksResult {
+  const activeEvidence = evidence.filter((e) => !e.isRetracted);
+  const evMap = new Map<string, EvidenceRecord>();
+  activeEvidence.forEach((e, idx) => {
+    evMap.set(e.id, e);
+    // Also index numeric shorthand "1", "2", ... if not colliding
+    const numericKey = String(idx + 1);
+    if (!evMap.has(numericKey)) {
+      evMap.set(numericKey, e);
+    }
+  });
+
+  const citedOrder: string[] = [];
+  const referenceNumbers: Record<string, number> = {};
+  const bookmarkOccurrences = new Map<string, number>();
+
+  const assignNumber = (evId: string): number => {
+    if (referenceNumbers[evId] === undefined) {
+      citedOrder.push(evId);
+      referenceNumbers[evId] = citedOrder.length;
+    }
+    return referenceNumbers[evId];
+  };
+
+  const wrapBookmarkSentinel = (ev: EvidenceRecord, label: string, isSuper = false): string => {
+    const docId = ev.vaultDocId?.trim() || ev.id;
+    const page = typeof ev.vaultPageNumber === 'number' && ev.vaultPageNumber >= 1
+      ? Math.floor(ev.vaultPageNumber)
+      : 1;
+    const baseKey = `${sanitizeBookmarkSegment(docId)}:${page}`;
+    const occ = (bookmarkOccurrences.get(baseKey) ?? 0) + 1;
+    bookmarkOccurrences.set(baseKey, occ);
+    const bookmarkName = buildCouncilCiteBookmarkName(docId, page, occ);
+    const safeLabel = label.replace(/[\uE000\uE001|]/g, '');
+    return `${CITE_SENTINEL_START}${bookmarkName}|${isSuper ? '1' : '0'}|${safeLabel}${CITE_SENTINEL_END}`;
+  };
+
+  const formatGroupWithSentinels = (
+    resolved: Array<{ ev: EvidenceRecord; refNum: number }>,
+  ): string => {
+    if (resolved.length === 0) return '';
+    if (style === 'ieee') {
+      if (resolved.length === 1) {
+        return wrapBookmarkSentinel(resolved[0].ev, `[${resolved[0].refNum}]`);
+      }
+      return `[${resolved.map((r) => wrapBookmarkSentinel(r.ev, String(r.refNum))).join(', ')}]`;
+    }
+    if (style === 'vancouver') {
+      if (resolved.length === 1) {
+        return wrapBookmarkSentinel(resolved[0].ev, `(${resolved[0].refNum})`);
+      }
+      return `(${resolved.map((r) => wrapBookmarkSentinel(r.ev, String(r.refNum))).join(', ')})`;
+    }
+    if (style === 'nature') {
+      return resolved
+        .map((r) => wrapBookmarkSentinel(r.ev, String(r.refNum), true))
+        .join(',');
+    }
+    if (resolved.length === 1) {
+      const single = formatSingleInlineCitation(resolved[0].ev, style, resolved[0].refNum);
+      return wrapBookmarkSentinel(resolved[0].ev, `(${single})`);
+    }
+    const parts = resolved.map((r) =>
+      wrapBookmarkSentinel(r.ev, formatSingleInlineCitation(r.ev, style, r.refNum)),
+    );
+    return `(${parts.join('; ')})`;
+  };
+
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  let inFence = false;
+  const outLines = lines.map((line) => {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('```')) {
+      inFence = !inFence;
+      return line;
+    }
+    if (inFence) return line;
+
+    return line.replace(
+      /\[((?:ev-\d+|\d+)(?:\s*,\s*(?:ev-\d+|\d+))*)\](?!\()/g,
+      (full, group: string) => {
+        const ids = group
+          .split(/\s*,\s*/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const resolved: Array<{ ev: EvidenceRecord; refNum: number }> = [];
+        for (const id of ids) {
+          const ev = evMap.get(id);
+          if (!ev) continue;
+          resolved.push({ ev, refNum: assignNumber(ev.id) });
+        }
+        if (resolved.length === 0) return full;
+        return formatGroupWithSentinels(resolved);
+      },
+    );
+  });
+
+  for (const ev of activeEvidence) {
+    if (referenceNumbers[ev.id] === undefined) {
+      referenceNumbers[ev.id] = Object.keys(referenceNumbers).length + 1;
+    }
+  }
+
+  return {
+    markdown: outLines.join('\n'),
+    citedOrder,
+    referenceNumbers,
+  };
+}
+
 function parseInlineRuns(text: string): ParagraphChild[] {
   const runs: ParagraphChild[] = [];
-  // Tokenize links, bold, italic, inline code, and superscript ^1,2
+  // Tokenize Council citation bookmarks, links, bold, italic, inline code, and superscript ^1,2
   const tokenRegex =
-    /(\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`|\^(\d+(?:,\d+)*))/g;
+    /(\uE000CC\|([^|\uE001]+)\|([01])\|([^\uE001]+)\uE001|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`|\^(\d+(?:,\d+)*))/g;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -45,14 +197,32 @@ function parseInlineRuns(text: string): ParagraphChild[] {
       );
     }
 
-    if (match[2] && match[3]) {
+    if (match[2] && match[4]) {
+      const bookmarkId = match[2];
+      const isSuper = match[3] === '1';
+      const citeLabel = match[4];
+      runs.push(
+        new Bookmark({
+          id: bookmarkId,
+          children: [
+            new TextRun({
+              text: citeLabel,
+              superScript: isSuper || undefined,
+              font: 'Georgia',
+              size: isSuper ? 18 : 22,
+              color: '164E63',
+            }),
+          ],
+        }),
+      );
+    } else if (match[5] && match[6]) {
       // Markdown link
       runs.push(
         new ExternalHyperlink({
-          link: match[3],
+          link: match[6],
           children: [
             new TextRun({
-              text: match[2],
+              text: match[5],
               style: 'Hyperlink',
               color: '164E63',
               underline: {},
@@ -62,23 +232,23 @@ function parseInlineRuns(text: string): ParagraphChild[] {
           ],
         }),
       );
-    } else if (match[4]) {
-      runs.push(new TextRun({ text: match[4], bold: true, font: 'Georgia', size: 22 }));
-    } else if (match[5]) {
-      runs.push(new TextRun({ text: match[5], italics: true, font: 'Georgia', size: 22 }));
-    } else if (match[6]) {
+    } else if (match[7]) {
+      runs.push(new TextRun({ text: match[7], bold: true, font: 'Georgia', size: 22 }));
+    } else if (match[8]) {
+      runs.push(new TextRun({ text: match[8], italics: true, font: 'Georgia', size: 22 }));
+    } else if (match[9]) {
       runs.push(
         new TextRun({
-          text: match[6],
+          text: match[9],
           font: 'Consolas',
           size: 20,
           shading: { type: ShadingType.CLEAR, fill: 'F0ECE3' },
         }),
       );
-    } else if (match[7]) {
+    } else if (match[10]) {
       runs.push(
         new TextRun({
-          text: match[7],
+          text: match[10],
           superScript: true,
           font: 'Georgia',
           size: 18,
@@ -279,7 +449,7 @@ export async function exportReportToDocxBuffer(
   const includeReferences = options.includeReferences ?? true;
   const rawMd = (session.report?.markdown || '').replace(/\r\n/g, '\n');
   const strippedLedger = stripManuscriptReferences(rawMd).trimEnd();
-  const { markdown: cslMd, citedOrder } = formatInlineCitationsInMarkdown(
+  const { markdown: cslMd, citedOrder } = formatInlineCitationsWithBookmarks(
     strippedLedger,
     session.evidence ?? [],
     style,

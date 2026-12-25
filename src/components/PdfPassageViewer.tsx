@@ -88,6 +88,8 @@ export interface PdfPassageViewerProps {
   fileUrl?: string;
   page?: number;
   highlight?: PdfHighlight | null;
+  targetBbox?: BboxInput | null;
+  highlightCellText?: string | null;
   textFallback?: string;
   title?: string;
   onClose?: () => void;
@@ -248,6 +250,8 @@ export function PdfPassageViewer({
   fileUrl,
   page,
   highlight,
+  targetBbox,
+  highlightCellText,
   textFallback,
   title,
   onClose,
@@ -857,51 +861,82 @@ export function PdfPassageViewer({
     sc.scrollTo({ top: el.offsetTop - 12, behavior: smooth ? 'smooth' : 'auto' });
   }, []);
 
-  const targetPage = highlight?.page ?? page;
+  const effectiveHighlight = useMemo<PdfHighlight | null>(() => {
+    if (!highlight && !targetBbox && !highlightCellText) return null;
+    const resolvedPage = highlight?.page ?? page ?? 1;
+    const resolvedText = highlightCellText?.trim() || highlight?.text;
+    const resolvedBbox = targetBbox ?? highlight?.bbox;
+    return {
+      page: resolvedPage,
+      bbox: resolvedBbox,
+      bboxes: highlight?.bboxes,
+      text: resolvedText,
+    };
+  }, [highlight, targetBbox, highlightCellText, page]);
+
+  const targetPage = effectiveHighlight?.page ?? page;
   const explicitBoxes = useMemo<NormalizedBox[]>(() => {
-    if (!highlight) return [];
+    if (!effectiveHighlight) return [];
     const list: NormalizedBox[] = [];
-    if (highlight.bboxes?.length) {
-      for (const b of highlight.bboxes) {
-        if (!b.page || b.page === highlight.page) list.push(toBox(b));
+    if (effectiveHighlight.bboxes?.length) {
+      for (const b of effectiveHighlight.bboxes) {
+        if (!b.page || b.page === effectiveHighlight.page) list.push(toBox(b));
       }
     }
-    if (highlight.bbox) {
-      list.push(toBox(highlight.bbox));
+    if (effectiveHighlight.bbox) {
+      list.push(toBox(effectiveHighlight.bbox));
     }
     return list;
-  }, [highlight]);
+  }, [effectiveHighlight]);
 
-  const hlKey = highlight
-    ? `${highlight.page}|${explicitBoxes.map((b) => b.join(',')).join(';')}|${highlight.text ?? ''}`
+  const hlKey = effectiveHighlight
+    ? `${effectiveHighlight.page}|${explicitBoxes.map((b) => b.join(',')).join(';')}|${effectiveHighlight.text ?? ''}`
     : '';
 
   useEffect(() => {
-    if (!pdf || !highlight || explicitBoxes.length > 0 || !highlight.text) {
+    if (!pdf || !effectiveHighlight || explicitBoxes.length > 0 || !effectiveHighlight.text) {
       setTextBox(null);
       return;
     }
     let cancelled = false;
     (async () => {
       try {
-        const p = await pdf.getPage(highlight.page);
-        const box = await findTextBbox(p, highlight.text ?? '');
-        if (!cancelled) setTextBox({ page: highlight.page, box, key: hlKey });
+        const p = await pdf.getPage(effectiveHighlight.page);
+        const box = await findTextBbox(p, effectiveHighlight.text ?? '');
+        if (!cancelled) setTextBox({ page: effectiveHighlight.page, box, key: hlKey });
       } catch {
-        if (!cancelled) setTextBox({ page: highlight.page, box: null, key: hlKey });
+        if (!cancelled) setTextBox({ page: effectiveHighlight.page, box: null, key: hlKey });
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [pdf, highlight, explicitBoxes.length, hlKey]);
+  }, [pdf, effectiveHighlight, explicitBoxes.length, hlKey]);
+
+  const activeTargetBox = useMemo<NormalizedBox | null>(() => {
+    if (explicitBoxes.length > 0) return explicitBoxes[0];
+    if (textBox && textBox.key === hlKey && textBox.box) return textBox.box;
+    return null;
+  }, [explicitBoxes, textBox, hlKey]);
 
   useEffect(() => {
     if (!pdf || !targetPage) return;
     const n = Math.min(Math.max(1, targetPage), numPages);
-    const t = setTimeout(() => scrollToPage(n), 60);
+    const t = setTimeout(() => {
+      const pageEl = pageEls.current.get(n);
+      const sc = scrollRef.current;
+      if (pageEl && sc && activeTargetBox) {
+        const cellTop = Math.max(
+          0,
+          pageEl.offsetTop + activeTargetBox[1] * pageEl.offsetHeight - sc.clientHeight / 3,
+        );
+        sc.scrollTo({ top: cellTop, behavior: 'smooth' });
+        return;
+      }
+      scrollToPage(n);
+    }, 60);
     return () => clearTimeout(t);
-  }, [pdf, targetPage, hlKey, numPages, scrollToPage]);
+  }, [pdf, targetPage, hlKey, numPages, activeTargetBox, scrollToPage]);
 
   useEffect(() => {
     if (!isTextReaderActive || !scrollRef.current) return;
@@ -1000,18 +1035,18 @@ export function PdfPassageViewer({
   };
 
   const overlayFor = useMemo(() => {
-    if (!highlight) return { page: -1, boxes: [] as NormalizedBox[], ring: false };
+    if (!effectiveHighlight) return { page: -1, boxes: [] as NormalizedBox[], ring: false };
     if (explicitBoxes.length > 0) {
-      return { page: highlight.page, boxes: explicitBoxes, ring: false };
+      return { page: effectiveHighlight.page, boxes: explicitBoxes, ring: false };
     }
-    if (highlight.text && textBox && textBox.key === hlKey) {
+    if (effectiveHighlight.text && textBox && textBox.key === hlKey) {
       return textBox.box
-        ? { page: highlight.page, boxes: [textBox.box], ring: false }
-        : { page: highlight.page, boxes: [], ring: true };
+        ? { page: effectiveHighlight.page, boxes: [textBox.box], ring: false }
+        : { page: effectiveHighlight.page, boxes: [], ring: true };
     }
-    if (!highlight.text) return { page: highlight.page, boxes: [], ring: true };
+    if (!effectiveHighlight.text) return { page: effectiveHighlight.page, boxes: [], ring: true };
     return { page: -1, boxes: [] as NormalizedBox[], ring: false };
-  }, [highlight, explicitBoxes, textBox, hlKey]);
+  }, [effectiveHighlight, explicitBoxes, textBox, hlKey]);
 
   const handleCopyFullText = async () => {
     if (!fullText) return;
@@ -1110,7 +1145,7 @@ export function PdfPassageViewer({
 
   const highlightCtx: HighlightContext = {
     findQuery,
-    citationNeedle: highlight?.text?.trim() ?? '',
+    citationNeedle: effectiveHighlight?.text?.trim() ?? '',
     activeFindIndex: activeFindIdx,
     findCounter: { current: 0 },
   };
