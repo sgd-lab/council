@@ -1086,3 +1086,317 @@ test('runHybridClaimVerification skips redundant cachedPrefix on single-batch ru
     'Multi-batch NLI cachedPrefix must exclude uncited evidence records',
   );
 });
+
+// ===========================================================================
+// 7. Disk-Indexed L2, Append-Only Log, Compaction & Corrupted Tail Regressions
+// ===========================================================================
+
+test('TwoTierCache L2 disk index does not pin evicted L1 value references in RAM and serves evicted keys via targeted disk reads', async () => {
+  await withTempDir('council-l2-evict-ram-', async (dir) => {
+    const cache = new TwoTierCache<{ id: number; tag: string; blob: string }>({
+      namespace: 'l2-index-evict',
+      diskDir: dir,
+      maxEntries: 500,
+      maxBytes: 120_000, // ~120 KB L1 budget
+      maxDiskEntries: 500,
+      maxDiskBytes: 16 * 1024 * 1024,
+      flushDebounceMs: 2_000,
+      persistToDisk: true,
+      registerGlobally: false,
+    });
+
+    const firstObj = { id: 0, tag: 'original-disk-value', blob: 'A'.repeat(16_000) };
+    cache.set('k-0', firstObj);
+    for (let i = 1; i < 60; i += 1) {
+      cache.set(`k-${i}`, { id: i, tag: `row-${i}`, blob: 'B'.repeat(16_000) });
+    }
+    cache.flushToDiskSync();
+
+    const stats = cache.getStats();
+    assert.ok(stats.bytesUsed <= 120_000, `L1 bytesUsed (${stats.bytesUsed}) must stay within 120 KB budget`);
+    assert.ok(stats.evictions >= 50, `Expected >=50 L1 evictions, got ${stats.evictions}`);
+    assert.equal(stats.diskEntries, 60, 'All 60 entries must remain indexed on L2 disk');
+
+    // Mutate the original JS object in memory. If L2 still pinned the object reference in RAM,
+    // reading k-0 back would return 'mutated-in-ram' instead of reading from disk.
+    firstObj.tag = 'mutated-in-ram';
+
+    const hit = cache.getWithMeta('k-0');
+    assert.equal(hit.hit, true);
+    assert.equal(hit.tier, 'L2');
+    assert.equal(hit.value?.id, 0);
+    assert.equal(
+      hit.value?.tag,
+      'original-disk-value',
+      'Evicted L1 value must be read fresh from L2 disk rather than pinned by JS reference in RAM',
+    );
+  });
+});
+
+test('TwoTierCache append-only log, tombstone deletion, UTF-8 byte offsets, and compaction preserve durability across reloads', async () => {
+  await withTempDir('council-l2-append-compact-', async (dir) => {
+    const cache1 = new TwoTierCache<{ v: number; label: string; pad: string }>({
+      namespace: 'append-compact',
+      diskDir: dir,
+      maxEntries: 200,
+      maxBytes: 10 * 1024 * 1024,
+      maxDiskEntries: 200,
+      maxDiskBytes: 32 * 1024 * 1024,
+      flushDebounceMs: 0, // immediate append-only mode
+      persistToDisk: true,
+      registerGlobally: false,
+    });
+
+    const unicodeKey = 'ключ-αβγ-émoji-🚀';
+    cache1.set(unicodeKey, { v: 1, label: 'initial-日本語-🧪', pad: 'p'.repeat(4000) });
+    cache1.set('delete-me', { v: 10, label: 'to-be-deleted', pad: 'd'.repeat(4000) });
+    cache1.set('overwrite-me', { v: 1, label: 'v1', pad: 'o'.repeat(4000) });
+
+    // Overwrite and delete to accumulate dead bytes + tombstones in append-only log
+    for (let i = 2; i <= 40; i += 1) {
+      cache1.set('overwrite-me', { v: i, label: `v${i}-é`, pad: 'o'.repeat(4000) });
+    }
+    assert.equal(cache1.delete('delete-me'), true);
+
+    // Reload BEFORE compaction: tombstones & latest overwrites must replay accurately
+    const preCompactReload = new TwoTierCache<{ v: number; label: string; pad: string }>({
+      namespace: 'append-compact',
+      diskDir: dir,
+      flushDebounceMs: 2_000,
+      persistToDisk: true,
+      registerGlobally: false,
+    });
+    assert.equal(preCompactReload.get('delete-me'), undefined, 'Tombstoned key must not resurrect on reload');
+    assert.equal(preCompactReload.get('overwrite-me')?.v, 40, 'Latest appended overwrite must win on reload');
+    assert.equal(
+      preCompactReload.get(unicodeKey)?.label,
+      'initial-日本語-🧪',
+      'Multi-byte UTF-8 keys & payloads must resolve exact byte offsets from disk',
+    );
+
+    const filePath = cache1.getDiskFilePath();
+    const sizeBeforeCompact = fs.statSync(filePath).size;
+    assert.equal(cache1.compactDiskSync(), true);
+    const sizeAfterCompact = fs.statSync(filePath).size;
+    assert.ok(
+      sizeAfterCompact < sizeBeforeCompact * 0.25,
+      `Compaction must reclaim dead append bytes (before=${sizeBeforeCompact}, after=${sizeAfterCompact})`,
+    );
+
+    // Reload AFTER compaction: all live keys intact, deleted key absent
+    const postCompactReload = new TwoTierCache<{ v: number; label: string; pad: string }>({
+      namespace: 'append-compact',
+      diskDir: dir,
+      flushDebounceMs: 2_000,
+      persistToDisk: true,
+      registerGlobally: false,
+    });
+    assert.equal(postCompactReload.get('delete-me'), undefined);
+    assert.equal(postCompactReload.get('overwrite-me')?.v, 40);
+    assert.equal(postCompactReload.get(unicodeKey)?.label, 'initial-日本語-🧪');
+    assert.equal(postCompactReload.getStats().diskEntries, 2);
+  });
+});
+
+test('TwoTierCache concurrent delete() and clear() generation fencing prevents stale L2 disk writes', async () => {
+  await withTempDir('council-l2-gen-fence-', async (dir) => {
+    const cache = new TwoTierCache<{ v: number }>({
+      namespace: 'l2-gen-fence',
+      diskDir: dir,
+      flushDebounceMs: 0,
+      persistToDisk: true,
+      registerGlobally: false,
+    });
+
+    // Seed disk with initial value, then trigger singleflight on a different key while deleting
+    cache.set('k-del', { v: 1 });
+    let finishFetch!: (val: { v: number }) => void;
+    const fetchPromise = new Promise<{ v: number }>((resolve) => {
+      finishFetch = resolve;
+    });
+
+    const waiter = cache.singleflight('k-race', async () => fetchPromise);
+    cache.delete('k-race');
+    cache.delete('k-del');
+
+    await assert.rejects(
+      () => waiter,
+      (err: unknown) => err instanceof Error && err.name === 'AbortError',
+    );
+
+    finishFetch({ v: 777 });
+    await new Promise((r) => setTimeout(r, 15));
+    cache.flushToDiskSync();
+
+    const reloaded = new TwoTierCache<{ v: number }>({
+      namespace: 'l2-gen-fence',
+      diskDir: dir,
+      persistToDisk: true,
+      registerGlobally: false,
+    });
+    assert.equal(reloaded.get('k-race'), undefined, 'Fenced in-flight fetch must never persist to L2 disk');
+    assert.equal(reloaded.get('k-del'), undefined, 'Deleted key must remain absent on L2 disk reload');
+  });
+});
+
+test('TwoTierCache tolerates a corrupted partial tail line without trailing newline and heals cleanly on subsequent appends', async () => {
+  await withTempDir('council-l2-corrupt-tail-', async (dir) => {
+    const cache1 = new TwoTierCache<{ seq: number; text: string }>({
+      namespace: 'corrupt-tail',
+      diskDir: dir,
+      flushDebounceMs: 0,
+      persistToDisk: true,
+      registerGlobally: false,
+    });
+
+    cache1.set('k1', { seq: 1, text: 'first-valid' });
+    cache1.set('k2', { seq: 2, text: 'second-valid' });
+    cache1.flushToDiskSync();
+
+    // Simulate crash mid-write: append truncated JSON WITHOUT a trailing newline
+    const filePath = cache1.getDiskFilePath();
+    fs.appendFileSync(filePath, '{"key":"k3","value":{"seq":3,"text":"trunca', 'utf8');
+
+    const cache2 = new TwoTierCache<{ seq: number; text: string }>({
+      namespace: 'corrupt-tail',
+      diskDir: dir,
+      flushDebounceMs: 2_000,
+      persistToDisk: true,
+      registerGlobally: false,
+    });
+    assert.deepEqual(cache2.get('k1'), { seq: 1, text: 'first-valid' });
+    assert.deepEqual(cache2.get('k2'), { seq: 2, text: 'second-valid' });
+    assert.equal(cache2.get('k3'), undefined, 'Truncated tail record must be safely ignored');
+
+    // Subsequent writes after recovery must persist cleanly without concatenating onto broken tail
+    cache2.set('k4', { seq: 4, text: 'after-recovery' });
+    cache2.flushToDiskSync();
+
+    const cache3 = new TwoTierCache<{ seq: number; text: string }>({
+      namespace: 'corrupt-tail',
+      diskDir: dir,
+      persistToDisk: true,
+      registerGlobally: false,
+    });
+    assert.deepEqual(cache3.get('k1'), { seq: 1, text: 'first-valid' });
+    assert.deepEqual(cache3.get('k2'), { seq: 2, text: 'second-valid' });
+    assert.deepEqual(cache3.get('k4'), { seq: 4, text: 'after-recovery' });
+    assert.equal(cache3.getStats().diskEntries, 3);
+  });
+});
+
+test('TwoTierCache debounced delete -> set -> delete and delete -> set -> LRU evict never resurrect stale on-disk values', async () => {
+  await withTempDir('council-l2-no-resurrect-', async (dir) => {
+    // Scenario A: delete -> set -> delete before flush (with another live key present)
+    const cacheA = new TwoTierCache<string>({
+      namespace: 'no-resurrect-delete',
+      diskDir: dir,
+      maxEntries: 10,
+      maxDiskEntries: 10,
+      flushDebounceMs: 60_000,
+      persistToDisk: true,
+      registerGlobally: false,
+    });
+    cacheA.set('anchor', 'keep-alive');
+    cacheA.set('target', 'v1-on-disk');
+    cacheA.flushToDiskSync();
+
+    // Debounced sequence without intermediate flush:
+    assert.equal(cacheA.delete('target'), true);
+    cacheA.set('target', 'v2-buffered');
+    assert.equal(cacheA.delete('target'), true);
+    cacheA.flushToDiskSync();
+
+    const reloadA = new TwoTierCache<string>({
+      namespace: 'no-resurrect-delete',
+      diskDir: dir,
+      maxEntries: 10,
+      maxDiskEntries: 10,
+      persistToDisk: true,
+      registerGlobally: false,
+    });
+    assert.equal(reloadA.get('anchor'), 'keep-alive');
+    assert.equal(
+      reloadA.get('target'),
+      undefined,
+      'v1-on-disk must NOT resurrect after debounced delete -> set -> delete',
+    );
+
+    // Scenario B: delete -> set -> LRU eviction before flush
+    const cacheB = new TwoTierCache<string>({
+      namespace: 'no-resurrect-evict',
+      diskDir: dir,
+      maxEntries: 2,
+      maxDiskEntries: 2,
+      flushDebounceMs: 60_000,
+      persistToDisk: true,
+      registerGlobally: false,
+    });
+    cacheB.set('k-target', 'v1-on-disk');
+    cacheB.set('k-other', 'other-v1');
+    cacheB.flushToDiskSync();
+
+    // Delete k-target (queues tombstone), re-insert it, then push 2 newer keys to evict k-target from L2
+    assert.equal(cacheB.delete('k-target'), true);
+    cacheB.set('k-target', 'v2-buffered');
+    cacheB.set('k-new-1', 'new-1');
+    cacheB.set('k-new-2', 'new-2');
+    cacheB.flushToDiskSync();
+
+    const reloadB = new TwoTierCache<string>({
+      namespace: 'no-resurrect-evict',
+      diskDir: dir,
+      maxEntries: 2,
+      maxDiskEntries: 2,
+      persistToDisk: true,
+      registerGlobally: false,
+    });
+    assert.equal(
+      reloadB.get('k-target'),
+      undefined,
+      'v1-on-disk must NOT resurrect after debounced delete -> set -> LRU eviction',
+    );
+    assert.equal(reloadB.get('k-new-1'), 'new-1');
+    assert.equal(reloadB.get('k-new-2'), 'new-2');
+  });
+});
+
+test('TwoTierCache.compactDiskSync drops dangling l2Index entries if source file was externally removed and exit flush skips deleted temp dirs', async () => {
+  await withTempDir('council-l2-missing-src-', async (dir) => {
+    const cache = new TwoTierCache<string>({
+      namespace: 'missing-source',
+      diskDir: dir,
+      flushDebounceMs: 60_000,
+      persistToDisk: true,
+      registerGlobally: false,
+    });
+    cache.set('k1', 'v1');
+    cache.set('k2', 'v2');
+    cache.flushToDiskSync();
+    assert.equal(cache.getStats().diskEntries, 2);
+
+    // Simulate external deletion of the backing NDJSON file
+    fs.unlinkSync(cache.getDiskFilePath());
+    assert.equal(cache.compactDiskSync(), true);
+    assert.equal(cache.getStats().diskEntries, 0, 'Dangling l2Index entries must be pruned when source file is missing');
+    assert.equal(cache.getStats().diskBytes, 0);
+  });
+
+  // Verify flushForProcessExitSync does not recreate a removed temp dir directly under os.tmpdir()
+  const ephemeralDir = fs.mkdtempSync(path.join(os.tmpdir(), 'council-exit-skip-'));
+  const cache = new TwoTierCache<string>({
+    namespace: 'exit-skip',
+    diskDir: ephemeralDir,
+    flushDebounceMs: 60_000,
+    persistToDisk: true,
+    registerGlobally: false,
+  });
+  cache.set('k1', 'pending-value');
+  fs.rmSync(ephemeralDir, { recursive: true, force: true });
+  cache.flushForProcessExitSync();
+  assert.equal(
+    fs.existsSync(ephemeralDir),
+    false,
+    'Exit flush must not recreate an explicitly removed temporary directory',
+  );
+});

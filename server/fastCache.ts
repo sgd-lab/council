@@ -263,6 +263,7 @@ export const academicMetadataDiskCache = new TwoTierCache<unknown>({
   defaultSwrMs: ACADEMIC_METADATA_SWR_MS,
   negativeTtlMs: ACADEMIC_NEGATIVE_TTL_MS,
   persistToDisk: true,
+  flushDebounceMs: 2_500,
   registerGlobally: true,
 });
 
@@ -273,6 +274,7 @@ export const academicSearchDiskCache = new TwoTierCache<unknown>({
   defaultTtlMs: ACADEMIC_SEARCH_TTL_MS,
   defaultSwrMs: 60 * 60_000,
   persistToDisk: true,
+  flushDebounceMs: 2_500,
   registerGlobally: true,
 });
 
@@ -283,6 +285,7 @@ export const oaFullTextDiskCache = new TwoTierCache<unknown>({
   defaultTtlMs: ACADEMIC_METADATA_TTL_MS,
   defaultSwrMs: ACADEMIC_METADATA_SWR_MS,
   persistToDisk: true,
+  flushDebounceMs: 2_500,
   registerGlobally: true,
 });
 
