@@ -1284,3 +1284,119 @@ test('TwoTierCache tolerates a corrupted partial tail line without trailing newl
     assert.equal(cache3.getStats().diskEntries, 3);
   });
 });
+
+test('TwoTierCache debounced delete -> set -> delete and delete -> set -> LRU evict never resurrect stale on-disk values', async () => {
+  await withTempDir('council-l2-no-resurrect-', async (dir) => {
+    // Scenario A: delete -> set -> delete before flush (with another live key present)
+    const cacheA = new TwoTierCache<string>({
+      namespace: 'no-resurrect-delete',
+      diskDir: dir,
+      maxEntries: 10,
+      maxDiskEntries: 10,
+      flushDebounceMs: 60_000,
+      persistToDisk: true,
+      registerGlobally: false,
+    });
+    cacheA.set('anchor', 'keep-alive');
+    cacheA.set('target', 'v1-on-disk');
+    cacheA.flushToDiskSync();
+
+    // Debounced sequence without intermediate flush:
+    assert.equal(cacheA.delete('target'), true);
+    cacheA.set('target', 'v2-buffered');
+    assert.equal(cacheA.delete('target'), true);
+    cacheA.flushToDiskSync();
+
+    const reloadA = new TwoTierCache<string>({
+      namespace: 'no-resurrect-delete',
+      diskDir: dir,
+      maxEntries: 10,
+      maxDiskEntries: 10,
+      persistToDisk: true,
+      registerGlobally: false,
+    });
+    assert.equal(reloadA.get('anchor'), 'keep-alive');
+    assert.equal(
+      reloadA.get('target'),
+      undefined,
+      'v1-on-disk must NOT resurrect after debounced delete -> set -> delete',
+    );
+
+    // Scenario B: delete -> set -> LRU eviction before flush
+    const cacheB = new TwoTierCache<string>({
+      namespace: 'no-resurrect-evict',
+      diskDir: dir,
+      maxEntries: 2,
+      maxDiskEntries: 2,
+      flushDebounceMs: 60_000,
+      persistToDisk: true,
+      registerGlobally: false,
+    });
+    cacheB.set('k-target', 'v1-on-disk');
+    cacheB.set('k-other', 'other-v1');
+    cacheB.flushToDiskSync();
+
+    // Delete k-target (queues tombstone), re-insert it, then push 2 newer keys to evict k-target from L2
+    assert.equal(cacheB.delete('k-target'), true);
+    cacheB.set('k-target', 'v2-buffered');
+    cacheB.set('k-new-1', 'new-1');
+    cacheB.set('k-new-2', 'new-2');
+    cacheB.flushToDiskSync();
+
+    const reloadB = new TwoTierCache<string>({
+      namespace: 'no-resurrect-evict',
+      diskDir: dir,
+      maxEntries: 2,
+      maxDiskEntries: 2,
+      persistToDisk: true,
+      registerGlobally: false,
+    });
+    assert.equal(
+      reloadB.get('k-target'),
+      undefined,
+      'v1-on-disk must NOT resurrect after debounced delete -> set -> LRU eviction',
+    );
+    assert.equal(reloadB.get('k-new-1'), 'new-1');
+    assert.equal(reloadB.get('k-new-2'), 'new-2');
+  });
+});
+
+test('TwoTierCache.compactDiskSync drops dangling l2Index entries if source file was externally removed and exit flush skips deleted temp dirs', async () => {
+  await withTempDir('council-l2-missing-src-', async (dir) => {
+    const cache = new TwoTierCache<string>({
+      namespace: 'missing-source',
+      diskDir: dir,
+      flushDebounceMs: 60_000,
+      persistToDisk: true,
+      registerGlobally: false,
+    });
+    cache.set('k1', 'v1');
+    cache.set('k2', 'v2');
+    cache.flushToDiskSync();
+    assert.equal(cache.getStats().diskEntries, 2);
+
+    // Simulate external deletion of the backing NDJSON file
+    fs.unlinkSync(cache.getDiskFilePath());
+    assert.equal(cache.compactDiskSync(), true);
+    assert.equal(cache.getStats().diskEntries, 0, 'Dangling l2Index entries must be pruned when source file is missing');
+    assert.equal(cache.getStats().diskBytes, 0);
+  });
+
+  // Verify flushForProcessExitSync does not recreate a removed temp dir directly under os.tmpdir()
+  const ephemeralDir = fs.mkdtempSync(path.join(os.tmpdir(), 'council-exit-skip-'));
+  const cache = new TwoTierCache<string>({
+    namespace: 'exit-skip',
+    diskDir: ephemeralDir,
+    flushDebounceMs: 60_000,
+    persistToDisk: true,
+    registerGlobally: false,
+  });
+  cache.set('k1', 'pending-value');
+  fs.rmSync(ephemeralDir, { recursive: true, force: true });
+  cache.flushForProcessExitSync();
+  assert.equal(
+    fs.existsSync(ephemeralDir),
+    false,
+    'Exit flush must not recreate an explicitly removed temporary directory',
+  );
+});

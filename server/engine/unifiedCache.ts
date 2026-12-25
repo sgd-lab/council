@@ -206,8 +206,8 @@ function registerPersistentCacheExitHooks(cache: ExitFlushableCache): void {
     return handler;
   };
 
-  process.on('SIGINT', makeSignalHandler('SIGINT', 130));
-  process.on('SIGTERM', makeSignalHandler('SIGTERM', 143));
+  process.prependListener('SIGINT', makeSignalHandler('SIGINT', 130));
+  process.prependListener('SIGTERM', makeSignalHandler('SIGTERM', 143));
 }
 
 function writeAllSync(fd: number, buf: Buffer): void {
@@ -308,6 +308,7 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
   private readonly negativeTtlMs: number;
   private readonly persistToDisk: boolean;
   private readonly explicitDiskDir: string | null;
+  private readonly explicitDiskDirExistedAtInit: boolean;
   private readonly maxDiskEntries: number;
   private readonly maxDiskBytes: number;
   private readonly flushDebounceMs: number;
@@ -349,6 +350,7 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
     this.negativeTtlMs = Math.max(1, Math.floor(options.negativeTtlMs ?? 60 * 60_000));
     this.persistToDisk = options.persistToDisk ?? true;
     this.explicitDiskDir = options.diskDir ? path.resolve(options.diskDir) : null;
+    this.explicitDiskDirExistedAtInit = this.explicitDiskDir ? fs.existsSync(this.explicitDiskDir) : false;
     this.maxDiskEntries = Math.max(this.maxEntries, Math.floor(options.maxDiskEntries ?? this.maxEntries * 4));
     this.maxDiskBytes = Math.max(this.maxBytes, Math.floor(options.maxDiskBytes ?? Math.max(this.maxBytes * 4, 64 * 1024 * 1024)));
     this.flushDebounceMs = Math.max(
@@ -860,6 +862,10 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
             recordBytes: item.meta.length + 1,
           });
           writeOffset += item.meta.length + 1;
+        } else {
+          // Source file was externally removed or slice metadata is invalid; drop dangling index entry cleanly.
+          this.l2Index.delete(item.key);
+          this.l2LiveBytes = Math.max(0, this.l2LiveBytes - item.meta.bytes);
         }
       }
 
@@ -937,10 +943,12 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
   /** Internal exit hook: flushes buffered disk ops without recreating already-removed temp dirs. */
   flushForProcessExitSync(): void {
     if (!this.persistToDisk || this.pendingDiskOps.size === 0) return;
+    const dir = path.dirname(this.getDiskFilePath());
     if (
-      this.explicitDiskDir &&
-      !fs.existsSync(this.explicitDiskDir) &&
-      !fs.existsSync(path.dirname(this.explicitDiskDir))
+      ((this.dirEnsured || this.explicitDiskDirExistedAtInit) && !fs.existsSync(dir)) ||
+      (this.explicitDiskDir &&
+        !fs.existsSync(this.explicitDiskDir) &&
+        !fs.existsSync(path.dirname(this.explicitDiskDir)))
     ) {
       this.pendingDiskOps.clear();
       this.pendingDiskBytes = 0;
@@ -1139,10 +1147,10 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
 
     if (this.persistToDisk && entry.bytes <= this.maxBytes && serializedValue !== null) {
       this.ensureDiskLoaded();
+      let wasOnDisk = this.pendingDiskOps.get(key)?.kind === 'del';
       const prev = this.l2Index.get(key);
-      let wasOnDisk = false;
       if (prev) {
-        wasOnDisk = prev.onDisk;
+        wasOnDisk = prev.onDisk || wasOnDisk;
         this.l2LiveBytes = Math.max(0, this.l2LiveBytes - prev.bytes);
         if (prev.offset >= 0) {
           this.l2DeadBytes += prev.recordBytes;
@@ -1293,13 +1301,20 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
     this.inFlight.clear();
 
     if (this.persistToDisk) {
+      const filePath = this.getDiskFilePath();
       try {
-        const filePath = this.getDiskFilePath();
         if (fs.existsSync(filePath)) {
           fs.unlinkSync(filePath);
         }
       } catch {
-        // Ignore cleanup errors on already-removed files.
+        // Fallback for Windows EBUSY/EPERM: truncate in place so cleared records cannot resurrect on reload.
+        try {
+          if (fs.existsSync(filePath)) {
+            fs.truncateSync(filePath, 0);
+          }
+        } catch {
+          // Ignore cleanup errors on already-removed or inaccessible files.
+        }
       }
     }
   }
