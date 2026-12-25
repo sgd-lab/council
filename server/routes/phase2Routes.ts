@@ -833,6 +833,13 @@ export function createPhase2Router(): express.Router {
       res.status(404).json({ error: 'Extraction job not found.' });
       return;
     }
+    if (existing.status === 'running' || existing.status === 'cancelled') {
+      res.status(409).json({
+        error: `Cannot retry failed cells while extraction job is ${existing.status}.`,
+        job: existing,
+      });
+      return;
+    }
     const evidenceId = req.body?.evidenceId ? String(req.body.evidenceId).trim() : undefined;
     const columnId = req.body?.columnId ? String(req.body.columnId).trim() : undefined;
     const retriedCount = store.resetFailedCellsForRetry(existing.id, { evidenceId, columnId });

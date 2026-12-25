@@ -91,6 +91,7 @@ function resolveClientId(req: express.Request, verifiedToken?: string): string {
 export function buildMcpClientConfigSnippets(params: {
   workspacePath?: string;
   endpointUrl?: string;
+  includeHostCwd?: boolean;
 }) {
   const baseUrl = params.endpointUrl || 'http://127.0.0.1:3000/api/mcp';
   const stdioArgs = ['--import', 'tsx', 'server/mcp/stdioServer.ts'];
@@ -141,7 +142,7 @@ export function buildMcpClientConfigSnippets(params: {
           council: {
             command: 'node',
             args: stdioArgs,
-            cwd: process.cwd(),
+            ...(params.includeHostCwd === false ? {} : { cwd: process.cwd() }),
             env: {
               COUNCIL_AIR_GAP: '0',
             },
@@ -189,9 +190,12 @@ export function createMcpRouter(options: McpRouterOptions = {}): express.Router 
     });
   };
 
-  router.get('/api/mcp/status', (_req, res) => {
+  router.get('/api/mcp/status', (req, res) => {
     const httpEnabled = resolveMcpHttpEnabled(options.httpEnabled);
-    const tokenConfigured = Boolean(resolveExpectedMcpToken(options));
+    const expectedToken = resolveExpectedMcpToken(options);
+    const tokenConfigured = Boolean(expectedToken);
+    const suppliedToken = extractBearerToken(req.headers.authorization);
+    const isAuthed = !tokenConfigured || timingSafeBearerMatch(suppliedToken, expectedToken);
     const allowResearch = resolveMcpAllowResearch(options.toolContext);
     const maxBudgetUsd = resolveMcpMaxBudgetUsd(options.toolContext);
     const rlDefaults = resolveMcpRateLimitConfigFromEnv();
@@ -216,11 +220,12 @@ export function createMcpRouter(options: McpRouterOptions = {}): express.Router 
       airGapActive: isAirGapEnabled(),
       endpointPath: '/api/mcp',
       stdioCommand: 'npm run mcp',
-      rateLimiterStats: rateLimiter.getStats(),
+      ...(isAuthed ? { rateLimiterStats: rateLimiter.getStats() } : {}),
       tools,
       resources,
       clientConfigs: buildMcpClientConfigSnippets({
         endpointUrl: options.endpointUrl,
+        includeHostCwd: isAuthed,
       }),
     });
   });
