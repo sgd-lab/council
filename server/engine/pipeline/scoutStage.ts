@@ -832,6 +832,7 @@ export async function runScoutStage(
         }
       }
       if (scoutCtrl?.signal.aborted) {
+        finalizedScoutBranches.add(tb.id);
         completeSubagentSafe(scoutTid, { status: 'cancelled', result: 'Stopped by user' });
         scoutCtrlByBranch.get(tb.id)?.dispose();
         return;

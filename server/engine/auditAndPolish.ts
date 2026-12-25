@@ -307,10 +307,19 @@ export function splitReportIntoAuditChunks(reportMarkdown: string): ReportAuditC
           chunks.push({ sectionSlug, text: chunkText, citedIds: ids });
         } else {
           for (let i = 0; i < ids.length; i += AUDIT_MAX_IDS_PER_CHUNK) {
+            const sliceIds = ids.slice(i, i + AUDIT_MAX_IDS_PER_CHUNK);
+            const sliceSet = new Set(sliceIds);
+            const relevantParas = currentParas.filter((p) =>
+              extractCitedEvidenceIds(p).some((id) => sliceSet.has(id)),
+            );
+            const sliceText = (relevantParas.length > 0 ? relevantParas.join('\n\n') : chunkText).slice(
+              0,
+              AUDIT_MAX_CHUNK_CHARS,
+            );
             chunks.push({
               sectionSlug,
-              text: chunkText.slice(0, AUDIT_MAX_CHUNK_CHARS),
-              citedIds: ids.slice(i, i + AUDIT_MAX_IDS_PER_CHUNK),
+              text: sliceText,
+              citedIds: sliceIds,
             });
           }
         }
