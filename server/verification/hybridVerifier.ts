@@ -221,8 +221,9 @@ function numericMentionsMatch(claimNum: NumericMention, evNum: NumericMention): 
   }
 
   if (claimNum.kind === 'pvalue' && evNum.kind === 'pvalue') {
-    const claimSig = claimNum.operator === '<' ? claimNum.value <= 0.05 : claimNum.value < 0.05;
-    const evSig = evNum.operator === '<' ? evNum.value <= 0.05 : evNum.value < 0.05;
+    const isUpperBound = (op?: string) => op === '<' || op === '≤' || op === '<=';
+    const claimSig = isUpperBound(claimNum.operator) ? claimNum.value <= 0.05 : claimNum.value < 0.05;
+    const evSig = isUpperBound(evNum.operator) ? evNum.value <= 0.05 : evNum.value < 0.05;
     if (claimSig !== evSig) return false;
     return Math.abs(claimNum.value - evNum.value) <= Math.max(0.005, evNum.value * 0.15);
   }
