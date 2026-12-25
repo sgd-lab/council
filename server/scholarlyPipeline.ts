@@ -961,7 +961,11 @@ Return JSON with \`decisions\` array.`,
       if (!parsed) {
         throw new Error('Malformed JSON response from PRISMA screener.');
       }
-      const byId = new Map((parsed.decisions ?? []).map((d) => [d.evidenceId.trim(), d]));
+      const byId = new Map(
+        (parsed.decisions ?? [])
+          .filter((d) => typeof d?.evidenceId === 'string' && d.evidenceId.trim().length > 0)
+          .map((d) => [d.evidenceId.trim(), d]),
+      );
 
       return batch.map<PrismaScreeningRecord>((ev) => {
         const item = byId.get(ev.id);
