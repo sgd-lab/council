@@ -103,8 +103,9 @@ export function ImportSourcesModal({
     const prev = document.activeElement as HTMLElement | null;
     dialogRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
+        e.stopImmediatePropagation();
         onClose();
         return;
       }

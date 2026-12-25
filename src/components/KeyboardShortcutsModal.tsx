@@ -20,8 +20,9 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = mem
       dialogRef.current?.focus();
 
       const handleKeyDown = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') {
+        if (e.key === 'Escape' && !e.defaultPrevented) {
           e.preventDefault();
+          e.stopImmediatePropagation();
           onClose();
           return;
         }

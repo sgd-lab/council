@@ -44,8 +44,9 @@ export function SpawnPieceModal({ open, session, onClose, onSpawn }: SpawnPieceM
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
+        e.stopImmediatePropagation();
         onClose();
       }
     };

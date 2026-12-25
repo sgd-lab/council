@@ -83,8 +83,9 @@ export const WorkDiffModal = memo(function WorkDiffModal({
   useEffect(() => {
     if (!entry) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
+        e.stopImmediatePropagation();
         onClose();
       }
     };
