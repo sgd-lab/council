@@ -1636,7 +1636,6 @@ async function runZoteroTwoWaySyncImpl(
   }
   for (const group of pendingAnnotationPushes) {
     if (!group.syncRecord) continue;
-    if (failedAnnCanonicals.has(group.canonicalKey)) continue;
     const confirmed = confirmedAnnsByCanonical.get(group.canonicalKey) ?? [];
     const combinedRemoteAnns: ZoteroSyncAnnotation[] = [
       ...group.syncRecord.baseRemoteAnns,
@@ -1649,7 +1648,7 @@ async function runZoteroTwoWaySyncImpl(
       doc_id: group.syncRecord.docId,
       zotero_key: group.zoteroKey,
       zotero_version: Math.max(group.syncRecord.zoteroVersion, maxAnnVersion),
-      local_hash: group.syncRecord.localHash,
+      local_hash: failedAnnCanonicals.has(group.canonicalKey) ? '' : group.syncRecord.localHash,
       remote_hash: remoteHash,
       aliases_json: JSON.stringify(group.syncRecord.aliases),
       last_synced_at: nowIso,
@@ -1765,7 +1764,16 @@ export async function syncZoteroLocalSnapshotFile(params: {
     items: client.getAllItemsSnapshot(),
     annotations: client.getAllAnnotationsSnapshot(),
   };
-  fs.writeFileSync(params.snapshotPath, JSON.stringify(updatedSnapshot, null, 2), 'utf8');
+  const tmpSnapshotPath = `${params.snapshotPath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmpSnapshotPath, JSON.stringify(updatedSnapshot, null, 2), 'utf8');
+    fs.renameSync(tmpSnapshotPath, params.snapshotPath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpSnapshotPath)) fs.unlinkSync(tmpSnapshotPath);
+    } catch {}
+    throw err;
+  }
   return {
     ...result,
     snapshotPath: params.snapshotPath,
