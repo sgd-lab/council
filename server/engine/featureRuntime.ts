@@ -772,6 +772,39 @@ export class FeatureRuntime implements UnifiedCacheLike {
     return mapWithConcurrency(items, limit, signal, fn);
   }
 
+  getL1Stats(): {
+    namespace: string;
+    l1Hits: number;
+    l2Hits: number;
+    misses: number;
+    coalesced: number;
+    evictions: number;
+    l1Entries: number;
+    l1BytesUsed: number;
+    l1MaxBytes: number;
+    l2MaxBytes: number;
+    inFlight: number;
+    lastHeapUsedBytes: number;
+    peakHeapDeltaBytes: number;
+  } {
+    const l1Stats = this.l1.getStats();
+    return {
+      namespace: this.namespace,
+      l1Hits: this.l1Hits,
+      l2Hits: this.l2Hits,
+      misses: this.misses,
+      coalesced: this.coalesced,
+      evictions: l1Stats.evictions,
+      l1Entries: l1Stats.size,
+      l1BytesUsed: l1Stats.bytesUsed,
+      l1MaxBytes: this.l1MaxBytes,
+      l2MaxBytes: this.l2MaxBytes,
+      inFlight: this.inFlight.size,
+      lastHeapUsedBytes: this.lastHeapUsedBytes || process.memoryUsage().heapUsed,
+      peakHeapDeltaBytes: this.peakHeapDeltaBytes,
+    };
+  }
+
   getDetailedStats(): FeatureRuntimeStats {
     const l1Stats = this.l1.getStats();
     const l2Stats = getFeatureCacheStats();

@@ -90,6 +90,7 @@ import type {
   StormRoundtableData,
   StructuredLogLevel,
   SystemDiagnosticsResponse,
+  PruneFeatureCacheResponse,
   ThinkingLevelOption,
   FeatureCacheStatsSnapshot,
   ProjectChapterRecord,
@@ -1882,6 +1883,18 @@ export class CouncilClient {
     if (opts?.logSearch) params.set('logSearch', opts.logSearch);
     const qs = params.toString();
     return this.request(`/api/system/diagnostics${qs ? `?${qs}` : ''}`);
+  }
+
+  pruneDiagnosticsFeatureCache(opts?: {
+    maxBytes?: number;
+    clearL1?: boolean;
+    feature?: string;
+  }): Promise<PruneFeatureCacheResponse> {
+    return this.request('/api/system/diagnostics/prune-feature-cache', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(opts ?? {}),
+    });
   }
 
   recallChat(

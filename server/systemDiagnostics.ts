@@ -9,6 +9,8 @@ import { getLibraryDbPath } from './libraryDb';
 import { getRevisionsDbPath } from './revisionsDb';
 import { getExtractionQueueStore } from './extractionQueue';
 import { getDiscoveryAuditDbPath } from './discoveryAuditLog';
+import { getProjectsDbPath } from './projectsDb';
+import { featureRuntime } from './engine/featureRuntime';
 import { getAirGapStatus } from './airGapGuard';
 import { buildProviderHealthReport } from './engine/providerReliability';
 import { getCachedModelCatalog } from './modelCatalog';
@@ -24,6 +26,65 @@ import {
 import { getLoadedSessionCacheSavingsSnapshot } from './costLedger';
 import { getRoutingSettings } from './engine/costQualityRouter';
 import { structuredLogger, type StructuredLogLevel } from './structuredLogger';
+
+export interface ScholarlyFeatureTableStat {
+  table: string;
+  feature: string;
+  rowCount: number;
+  present: boolean;
+}
+
+export interface ScholarlyFeaturesDiagnostics {
+  projectsDb: DatabaseDiagnosticEntry;
+  featureTables: ScholarlyFeatureTableStat[];
+  totalRows: number;
+  cache: {
+    l1Hits: number;
+    l2Hits: number;
+    misses: number;
+    coalesced: number;
+    evictions: number;
+    inFlight: number;
+    hitRate: number;
+    l1Entries: number;
+    l1BytesUsed: number;
+    l1MaxBytes: number;
+    l1RamMb: number;
+    l2Entries: number;
+    l2BytesUsed: number;
+    l2MaxBytes: number;
+    l2SqliteMb: number;
+    byFeature: Record<string, { entries: number; bytes: number }>;
+  };
+}
+
+const SCHOLARLY_FEATURE_TABLE_SPECS: ReadonlyArray<{
+  table: string;
+  feature: string;
+  optional?: boolean;
+}> = [
+  { table: 'projects', feature: 'Multi-Chapter Projects' },
+  { table: 'project_chapters', feature: 'Multi-Chapter Projects' },
+  { table: 'novelty_analyses', feature: 'Novelty Grid' },
+  { table: 'disagreement_analyses', feature: 'Disagreement Analyzer' },
+  { table: 'tracked_terms', feature: 'Term Drift Guard' },
+  { table: 'term_source_definitions', feature: 'Term Drift Guard' },
+  { table: 'draft_audits', feature: 'Draft Citation Audit' },
+  { table: 'draft_audit_items', feature: 'Draft Citation Audit' },
+  { table: 'library_notes', feature: 'Quote & Wording Guard' },
+  { table: 'library_shingle_index', feature: 'Quote & Wording Guard' },
+  { table: 'library_shingle_meta', feature: 'Quote & Wording Guard' },
+  { table: 'project_coherence_runs', feature: 'Argument Coherence' },
+  { table: 'roundtrip_imports', feature: 'Supervisor Round Trip' },
+  { table: 'roundtrip_items', feature: 'Supervisor Round Trip' },
+  { table: 'writing_record_events', feature: 'My Writing Record' },
+  { table: 'meta_analysis_studies', feature: 'Meta-Analysis Forest Plots' },
+  { table: 'scholarly_feature_cache', feature: 'L2 Feature Cache' },
+  { table: 'chronology_events', feature: 'Chronology Builder', optional: true },
+  { table: 'people_entities', feature: 'People & Organizations', optional: true },
+  { table: 'interview_segments', feature: 'Interview & Field Notes', optional: true },
+  { table: 'viva_sessions', feature: 'Viva & Reviewer Defense', optional: true },
+];
 
 export interface DatabaseDiagnosticEntry {
   name: string;
@@ -176,10 +237,190 @@ interface CachedDatabaseDiagnostics {
   entries: DatabaseDiagnosticEntry[];
 }
 
+interface CachedScholarlyFeaturesProbe {
+  collectedAtMs: number;
+  dbPath: string;
+  projectsDb: DatabaseDiagnosticEntry;
+  featureTables: ScholarlyFeatureTableStat[];
+  l2Entries: number;
+  l2BytesUsed: number;
+  byFeature: Record<string, { entries: number; bytes: number }>;
+}
+
 let cachedDatabaseDiagnostics: CachedDatabaseDiagnostics | null = null;
+let cachedScholarlyFeaturesProbe: CachedScholarlyFeaturesProbe | null = null;
+
+export function invalidateDatabaseDiagnosticsCache(): void {
+  cachedDatabaseDiagnostics = null;
+  cachedScholarlyFeaturesProbe = null;
+}
 
 export function resetDatabaseDiagnosticsCacheForTests(): void {
-  cachedDatabaseDiagnostics = null;
+  invalidateDatabaseDiagnosticsCache();
+}
+
+function probeScholarlyFeaturesDb(options?: {
+  bypassCache?: boolean;
+  ttlMs?: number;
+}): CachedScholarlyFeaturesProbe {
+  const dbPath = getProjectsDbPath();
+  const ttlMs = options?.ttlMs ?? DATABASE_DIAGNOSTICS_TTL_MS;
+  const now = Date.now();
+
+  if (
+    !options?.bypassCache &&
+    cachedScholarlyFeaturesProbe &&
+    cachedScholarlyFeaturesProbe.dbPath === dbPath &&
+    now - cachedScholarlyFeaturesProbe.collectedAtMs < ttlMs
+  ) {
+    return {
+      ...cachedScholarlyFeaturesProbe,
+      projectsDb: { ...cachedScholarlyFeaturesProbe.projectsDb },
+      featureTables: cachedScholarlyFeaturesProbe.featureTables.map((t) => ({ ...t })),
+      byFeature: Object.fromEntries(
+        Object.entries(cachedScholarlyFeaturesProbe.byFeature).map(([k, v]) => [k, { ...v }]),
+      ),
+    };
+  }
+
+  const projectsDb = inspectSqliteDatabase('projects.db', dbPath);
+  const featureTables: ScholarlyFeatureTableStat[] = [];
+  let l2Entries = 0;
+  let l2BytesUsed = 0;
+  const byFeature: Record<string, { entries: number; bytes: number }> = {};
+
+  if (!dbPath || dbPath === ':memory:' || !fs.existsSync(dbPath) || projectsDb.status !== 'ok') {
+    for (const spec of SCHOLARLY_FEATURE_TABLE_SPECS) {
+      if (spec.optional) continue;
+      featureTables.push({
+        table: spec.table,
+        feature: spec.feature,
+        rowCount: 0,
+        present: false,
+      });
+    }
+  } else {
+    let conn: DatabaseSync | null = null;
+    try {
+      conn = new DatabaseSync(dbPath, { readOnly: true });
+      const existingRows = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .all() as Array<{ name: string }>;
+      const existingTables = new Set(existingRows.map((r) => r.name));
+
+      for (const spec of SCHOLARLY_FEATURE_TABLE_SPECS) {
+        const present = existingTables.has(spec.table);
+        if (!present && spec.optional) continue;
+        let rowCount = 0;
+        if (present) {
+          try {
+            const cntRow = conn
+              .prepare(`SELECT COUNT(*) AS cnt FROM "${spec.table}"`)
+              .get() as { cnt?: number } | undefined;
+            rowCount = Number(cntRow?.cnt ?? 0);
+          } catch {
+            rowCount = 0;
+          }
+        }
+        featureTables.push({
+          table: spec.table,
+          feature: spec.feature,
+          rowCount,
+          present,
+        });
+      }
+
+      if (existingTables.has('scholarly_feature_cache')) {
+        const aggRows = conn
+          .prepare(
+            `SELECT feature, COUNT(*) AS cnt, COALESCE(SUM(byte_size), 0) AS total_bytes
+             FROM scholarly_feature_cache
+             GROUP BY feature
+             ORDER BY feature ASC`,
+          )
+          .all() as Array<{ feature: string; cnt: number; total_bytes: number }>;
+        for (const row of aggRows) {
+          const entries = Number(row.cnt ?? 0);
+          const bytes = Number(row.total_bytes ?? 0);
+          l2Entries += entries;
+          l2BytesUsed += bytes;
+          byFeature[row.feature] = { entries, bytes };
+        }
+      }
+    } catch {
+      for (const spec of SCHOLARLY_FEATURE_TABLE_SPECS) {
+        if (spec.optional) continue;
+        featureTables.push({
+          table: spec.table,
+          feature: spec.feature,
+          rowCount: 0,
+          present: false,
+        });
+      }
+    } finally {
+      if (conn) {
+        try {
+          conn.close();
+        } catch {
+          // ignore close failure
+        }
+      }
+    }
+  }
+
+  const probe: CachedScholarlyFeaturesProbe = {
+    collectedAtMs: now,
+    dbPath,
+    projectsDb,
+    featureTables,
+    l2Entries,
+    l2BytesUsed,
+    byFeature,
+  };
+  cachedScholarlyFeaturesProbe = probe;
+  return {
+    ...probe,
+    projectsDb: { ...probe.projectsDb },
+    featureTables: probe.featureTables.map((t) => ({ ...t })),
+    byFeature: Object.fromEntries(
+      Object.entries(probe.byFeature).map(([k, v]) => [k, { ...v }]),
+    ),
+  };
+}
+
+export function collectScholarlyFeaturesDiagnostics(options?: {
+  bypassCache?: boolean;
+  ttlMs?: number;
+}): ScholarlyFeaturesDiagnostics {
+  const probe = probeScholarlyFeaturesDb(options);
+  const l1 = featureRuntime.getL1Stats();
+  const hits = l1.l1Hits + l1.l2Hits;
+  const totalReq = hits + l1.misses + l1.coalesced;
+  const totalRows = probe.featureTables.reduce((sum, t) => sum + t.rowCount, 0);
+
+  return {
+    projectsDb: probe.projectsDb,
+    featureTables: probe.featureTables,
+    totalRows,
+    cache: {
+      l1Hits: l1.l1Hits,
+      l2Hits: l1.l2Hits,
+      misses: l1.misses,
+      coalesced: l1.coalesced,
+      evictions: l1.evictions,
+      inFlight: l1.inFlight,
+      hitRate: totalReq > 0 ? (hits + l1.coalesced) / totalReq : 0,
+      l1Entries: l1.l1Entries,
+      l1BytesUsed: l1.l1BytesUsed,
+      l1MaxBytes: l1.l1MaxBytes,
+      l1RamMb: Number((l1.l1BytesUsed / (1024 * 1024)).toFixed(3)),
+      l2Entries: probe.l2Entries,
+      l2BytesUsed: probe.l2BytesUsed,
+      l2MaxBytes: l1.l2MaxBytes,
+      l2SqliteMb: Number((probe.l2BytesUsed / (1024 * 1024)).toFixed(3)),
+      byFeature: probe.byFeature,
+    },
+  };
 }
 
 export function collectDatabaseDiagnostics(options?: {
@@ -319,6 +560,9 @@ export function buildSystemDiagnostics(options?: {
     // chats.db may be uninitialized in minimal test harnesses
   }
 
+  const scholarlyFeatures = collectScholarlyFeaturesDiagnostics({
+    bypassCache: options?.bypassDbCache,
+  });
   const health = buildLivenessHealthFromDatabases(databases, airGap);
   return {
     health,
@@ -339,6 +583,7 @@ export function buildSystemDiagnostics(options?: {
     },
     airGap,
     databases,
+    scholarlyFeatures,
     runs: {
       activeInMemory: options?.activeRuns ?? [],
       runningCheckpoints,

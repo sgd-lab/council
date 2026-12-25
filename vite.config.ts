@@ -45,6 +45,8 @@ export default defineConfig(() => ({
             { name: 'vendor-reactflow', test: /node_modules[\\/](@xyflow|elkjs)[\\/]/, priority: 28 },
             { name: 'vendor-markmap', test: /node_modules[\\/](markmap-|d3-)/, priority: 26 },
             { name: 'vendor-tiptap', test: /node_modules[\\/](@tiptap|prosemirror-)/, priority: 25 },
+            { name: 'vendor-xlsx', test: /node_modules[\\/]xlsx[\\/]/, priority: 23 },
+            { name: 'vendor-docx', test: /node_modules[\\/]docx[\\/]/, priority: 22 },
             { name: 'vendor-motion', test: /node_modules[\\/](motion|framer-motion)[\\/]/, priority: 20 },
             { name: 'vendor-katex', test: /node_modules[\\/]katex[\\/]/, priority: 18 },
             { name: 'vendor-zod', test: /node_modules[\\/]zod[\\/]/, priority: 16 },

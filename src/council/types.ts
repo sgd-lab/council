@@ -1936,6 +1936,48 @@ export interface HealthResponse {
   }>;
 }
 
+export interface ScholarlyFeatureTableStat {
+  table: string;
+  feature: string;
+  rowCount: number;
+  present: boolean;
+}
+
+export interface ScholarlyFeaturesDiagnostics {
+  projectsDb: DatabaseDiagnosticEntry;
+  featureTables: ScholarlyFeatureTableStat[];
+  totalRows: number;
+  cache: {
+    l1Hits: number;
+    l2Hits: number;
+    misses: number;
+    coalesced: number;
+    evictions: number;
+    inFlight: number;
+    hitRate: number;
+    l1Entries: number;
+    l1BytesUsed: number;
+    l1MaxBytes: number;
+    l1RamMb: number;
+    l2Entries: number;
+    l2BytesUsed: number;
+    l2MaxBytes: number;
+    l2SqliteMb: number;
+    byFeature: Record<string, { entries: number; bytes: number }>;
+  };
+}
+
+export interface PruneFeatureCacheResponse {
+  ok: true;
+  clearedL1Entries: number;
+  clearedL1Bytes: number;
+  l2EvictedCount: number;
+  l2EvictedBytes: number;
+  remainingL2Entries: number;
+  remainingL2Bytes: number;
+  scholarlyFeatures: ScholarlyFeaturesDiagnostics;
+}
+
 export interface SystemDiagnosticsResponse {
   health: HealthResponse;
   process: {
@@ -1960,6 +2002,7 @@ export interface SystemDiagnosticsResponse {
     recentBlocked?: Array<{ url?: string; host?: string; timestamp?: string }>;
   };
   databases: DatabaseDiagnosticEntry[];
+  scholarlyFeatures?: ScholarlyFeaturesDiagnostics;
   runs: {
     activeInMemory: Array<{ councilId: string; runId: string }>;
     runningCheckpoints: Array<{

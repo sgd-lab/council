@@ -238,24 +238,39 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
-    const writeEvent = (event: DraftAuditStreamEvent) => {
-      if (res.writableEnded || res.destroyed) return;
-      try {
-        res.write(`data: ${JSON.stringify(event)}\n\n`);
-        (res as Response & { flush?: () => void }).flush?.();
-      } catch {
-        // Client disconnected mid-write
-      }
-    };
+    let clientClosed = false;
 
     const handleDisconnect = () => {
       if (res.writableEnded) return;
+      clientClosed = true;
       if (!controller.signal.aborted) {
         controller.abort(new Error('Client disconnected from audit stream.'));
       }
     };
+
+    const writeEvent = (event: DraftAuditStreamEvent) => {
+      if (clientClosed || res.writableEnded || res.destroyed) return;
+      try {
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
+        (res as Response & { flush?: () => void }).flush?.();
+      } catch {
+        handleDisconnect();
+      }
+    };
+
     req.on('aborted', handleDisconnect);
     res.on('close', handleDisconnect);
+    res.on('error', handleDisconnect);
+
+    const heartbeat = setInterval(() => {
+      if (clientClosed || res.writableEnded || res.destroyed) return;
+      try {
+        res.write(': keep-alive\n\n');
+      } catch {
+        handleDisconnect();
+      }
+    }, 15_000);
+    heartbeat.unref?.();
 
     const offlineOnly =
       req.query.offlineOnly === '1' || req.query.offlineOnly === 'true';
@@ -273,7 +288,7 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
         onEvent: writeEvent,
       });
     } catch (err) {
-      if (!isAbortError(err) && !res.writableEnded && !res.destroyed) {
+      if (!clientClosed && !isAbortError(err) && !res.writableEnded && !res.destroyed) {
         writeEvent({
           type: 'error',
           auditId,
@@ -281,8 +296,10 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
         });
       }
     } finally {
+      clearInterval(heartbeat);
       req.off('aborted', handleDisconnect);
       res.off('close', handleDisconnect);
+      res.off('error', handleDisconnect);
       if (activeControllers.get(auditId) === controller) {
         activeControllers.delete(auditId);
       }

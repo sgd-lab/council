@@ -6,7 +6,8 @@ import {
   type ReactNode,
 } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
-import { Button, Spinner } from '../ui';
+import { Button } from '../ui';
+import { WorkspaceViewFallback } from '../app/WorkspaceViewFallback';
 import {
   studioFeatureRegistry,
   useStudioFeature,
@@ -151,9 +152,8 @@ export function StudioFeatureHost({
           <X className="size-3.5" aria-hidden="true" />
         </Button>
       </div>
-      <div className="flex-1 flex items-center justify-center gap-2 text-xs text-ink-muted">
-        <Spinner size="sm" />
-        <span>Loading {feature.label}…</span>
+      <div className="flex-1 overflow-hidden">
+        <WorkspaceViewFallback label={feature.label} />
       </div>
     </aside>
   );

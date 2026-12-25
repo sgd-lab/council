@@ -657,6 +657,7 @@ export const RichReportEditor = memo(function RichReportEditor({
   // Listen for "Jump to warning" clicks coming from TermDriftPanel
   useEffect(() => {
     if (!editor) return;
+    let jumpTimer: number | null = null;
     const onJump = (evt: Event) => {
       const custom = evt as CustomEvent<TermDriftJumpDetail>;
       if (!custom.detail || custom.detail.sessionId !== sessionId) return;
@@ -668,7 +669,10 @@ export const RichReportEditor = memo(function RichReportEditor({
       );
       if (el) {
         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        window.setTimeout(() => {
+        if (jumpTimer !== null) window.clearTimeout(jumpTimer);
+        jumpTimer = window.setTimeout(() => {
+          jumpTimer = null;
+          if (editor.isDestroyed || !el.isConnected) return;
           setActiveDriftPopover({
             warning,
             anchorRect: el.getBoundingClientRect(),
@@ -681,6 +685,10 @@ export const RichReportEditor = memo(function RichReportEditor({
     window.addEventListener(TERM_DRIFT_JUMP_EVENT, onJump);
     return () => {
       window.removeEventListener(TERM_DRIFT_JUMP_EVENT, onJump);
+      if (jumpTimer !== null) {
+        window.clearTimeout(jumpTimer);
+        jumpTimer = null;
+      }
     };
   }, [editor, sessionId]);
 
@@ -813,6 +821,11 @@ export const RichReportEditor = memo(function RichReportEditor({
 
       const cache = quoteGuardCacheRef.current;
       const plan = buildIncrementalScanPlan(markdown, sessionId, quoteGuardSettings, cache);
+      // Precompute word count synchronously so the full `markdown` string is not retained across async fetch
+      const scannedWordCount = plan.paragraphs.reduce((acc, p) => {
+        const trimmed = p.text.trim();
+        return acc + (trimmed ? trimmed.split(/\s+/).length : 0);
+      }, 0);
       const dismissedSet = new Set(dismissedQuoteGuardKeys);
 
       // Fast path: all paragraphs unchanged -> reuse cached results immediately without hitting network
@@ -834,7 +847,7 @@ export const RichReportEditor = memo(function RichReportEditor({
             borrowedSpans: merged.borrowedSpans,
             durationMs: 0,
             indexedDocCount: 0,
-            scannedWordCount: markdown.trim().split(/\s+/).length,
+            scannedWordCount,
             quotedSpanCount: merged.alteredQuotes.length,
           },
           scanning: false,
@@ -875,7 +888,7 @@ export const RichReportEditor = memo(function RichReportEditor({
               ...res,
               alteredQuotes: merged.alteredQuotes,
               borrowedSpans: merged.borrowedSpans,
-              scannedWordCount: markdown.trim().split(/\s+/).length,
+              scannedWordCount,
             },
             scanning: false,
             error: null,
@@ -914,6 +927,7 @@ export const RichReportEditor = memo(function RichReportEditor({
   // Feature 5: Listen for "Jump to Draft" clicks from QuoteGuardPanel
   useEffect(() => {
     if (!editor) return;
+    let jumpTimer: number | null = null;
     const onJump = (evt: Event) => {
       const custom = evt as CustomEvent<QuoteGuardJumpEventDetail>;
       if (!custom.detail || custom.detail.sessionId !== sessionId || editor.isDestroyed) return;
@@ -923,7 +937,10 @@ export const RichReportEditor = memo(function RichReportEditor({
       );
       if (!el) return;
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      window.setTimeout(() => {
+      if (jumpTimer !== null) window.clearTimeout(jumpTimer);
+      jumpTimer = window.setTimeout(() => {
+        jumpTimer = null;
+        if (editor.isDestroyed || !el.isConnected) return;
         const rect = el.getBoundingClientRect();
         if (kind === 'altered') {
           const hit = quoteGuardHitsRef.current.alteredQuotes.find((h) => h.id === hitId);
@@ -938,6 +955,10 @@ export const RichReportEditor = memo(function RichReportEditor({
     window.addEventListener(QUOTE_GUARD_JUMP_EVENT, onJump);
     return () => {
       window.removeEventListener(QUOTE_GUARD_JUMP_EVENT, onJump);
+      if (jumpTimer !== null) {
+        window.clearTimeout(jumpTimer);
+        jumpTimer = null;
+      }
     };
   }, [editor, sessionId]);
 
@@ -1032,8 +1053,10 @@ export const RichReportEditor = memo(function RichReportEditor({
   }, [editor, sessionId, markdown]);
 
   useEffect(() => {
+    const cache = quoteGuardCacheRef.current;
     return () => {
       quoteGuardAbortRef.current?.abort();
+      cache.clear();
     };
   }, []);
 

@@ -35,6 +35,15 @@ import {
   getDiscoveryAuditDb,
   getDiscoveryAuditDbPath,
 } from './discoveryAuditLog';
+import {
+  closeProjectsDb,
+  getProjectsDb,
+  getProjectsDbPath,
+} from './projectsDb';
+import {
+  isRawAudioArtifactPath,
+  sanitizeProjectsDbSnapshotForUnencryptedBackup,
+} from './embargoExportGate';
 import { clearCouncilSessionCache } from './councilEngine';
 import { getWorkspacesRoot } from './workspaceStore';
 import { atomicWriteFileSyncWithRetry, resolveSafeChildPath } from './fsAtomic';
@@ -74,6 +83,9 @@ export interface BackupManifest {
   createdAt: string;
   dbVersions: Record<string, number>;
   includesKeys: boolean;
+  includesSensitiveAudio?: boolean;
+  includedFeatureTables?: string[];
+  excludedSensitiveArtifacts?: string[];
   libraryEncryptionMode: string;
   files: Record<string, BackupManifestFileEntry>;
 }
@@ -84,6 +96,8 @@ export interface CreateBackupOptions {
   archiveFilename?: string;
   passphrase?: string;
   includeKeys?: boolean;
+  /** Opt-in to include raw interview audio and off-record rows (requires `passphrase`). */
+  includeSensitiveAudio?: boolean;
   keyVaultPath?: string;
   skipRecord?: boolean;
   pruneAfter?: boolean;
@@ -339,6 +353,7 @@ export function pruneScheduledBackups(retentionCount: number): string[] {
 export function createFullBackup(options: CreateBackupOptions = {}): CreateBackupResult {
   const kind: BackupRunKind = options.kind ?? 'manual';
   const includeKeys = options.includeKeys === true;
+  const includeSensitiveAudio = options.includeSensitiveAudio === true;
   const passphrase = typeof options.passphrase === 'string' && options.passphrase.length > 0
     ? options.passphrase
     : undefined;
@@ -346,6 +361,11 @@ export function createFullBackup(options: CreateBackupOptions = {}): CreateBacku
   if (includeKeys && !passphrase) {
     throw new Error(
       'Including API keys (provider_keys.json) in a backup requires an encryption passphrase.',
+    );
+  }
+  if (includeSensitiveAudio && !passphrase) {
+    throw new Error(
+      'Including raw interview audio or off-record segments in a backup requires an encryption passphrase.',
     );
   }
 
@@ -365,6 +385,8 @@ export function createFullBackup(options: CreateBackupOptions = {}): CreateBacku
   const manifestFiles: Record<string, BackupManifestFileEntry> = {};
   const zipEntries: ZipEntryInput[] = [];
   const dbVersions: Record<string, number> = {};
+  const includedFeatureTables: string[] = [];
+  const excludedSensitiveArtifacts: string[] = [];
 
   const addEntry = (zipPath: string, raw: Buffer | string, store?: boolean) => {
     const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, 'utf8');
@@ -402,15 +424,49 @@ export function createFullBackup(options: CreateBackupOptions = {}): CreateBacku
       addEntry(spec.archiveName, snapBytes);
     }
 
-    // Content-addressed .artifacts blobs
+    // Include projects.db (all scholarly feature tables) whenever initialized on disk
+    const projectsDbPath = getProjectsDbPath();
+    if (projectsDbPath && projectsDbPath !== ':memory:' && fs.existsSync(projectsDbPath)) {
+      const projectsDb = getProjectsDb();
+      dbVersions['projects.db'] = readDbUserVersion(projectsDb);
+      const tableRows = projectsDb
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations' ORDER BY name ASC",
+        )
+        .all() as Array<{ name: string }>;
+      for (const row of tableRows) {
+        includedFeatureTables.push(row.name);
+      }
+      const projectsSnapPath = path.join(stageDir, 'projects.db');
+      snapshotSqliteDb(projectsDb, projectsSnapPath);
+      if (!includeSensitiveAudio) {
+        const sanitized = sanitizeProjectsDbSnapshotForUnencryptedBackup(projectsSnapPath);
+        if (sanitized.removedRows > 0) {
+          excludedSensitiveArtifacts.push(
+            `projects.db:off_record_rows(${sanitized.removedRows})`,
+          );
+        }
+      }
+      addEntry('db/projects.db', fs.readFileSync(projectsSnapPath));
+    }
+
+    // Content-addressed .artifacts blobs (excluding raw interview audio unless encrypted opt-in)
     const artifactsDir = getArtifactsDir();
     for (const file of walkFilesRelativePosix(artifactsDir)) {
+      if (!includeSensitiveAudio && isRawAudioArtifactPath(file.relPosix)) {
+        excludedSensitiveArtifacts.push(`artifacts/${file.relPosix}`);
+        continue;
+      }
       addEntry(`artifacts/${file.relPosix}`, fs.readFileSync(file.absPath));
     }
 
-    // Uploaded library files
+    // Uploaded library files (excluding raw interview audio unless encrypted opt-in)
     const libraryFilesDir = getLibraryFilesDir();
     for (const file of walkFilesRelativePosix(libraryFilesDir)) {
+      if (!includeSensitiveAudio && isRawAudioArtifactPath(file.relPosix)) {
+        excludedSensitiveArtifacts.push(`library/files/${file.relPosix}`);
+        continue;
+      }
       addEntry(`library/files/${file.relPosix}`, fs.readFileSync(file.absPath));
     }
 
@@ -442,6 +498,9 @@ export function createFullBackup(options: CreateBackupOptions = {}): CreateBacku
       createdAt,
       dbVersions,
       includesKeys: keysIncluded,
+      ...(includeSensitiveAudio ? { includesSensitiveAudio: true } : {}),
+      ...(includedFeatureTables.length > 0 ? { includedFeatureTables } : {}),
+      ...(excludedSensitiveArtifacts.length > 0 ? { excludedSensitiveArtifacts } : {}),
       libraryEncryptionMode: libEncStatus.mode,
       files: manifestFiles,
     };
@@ -548,6 +607,17 @@ function parseAndValidateManifest(raw: Buffer): { manifest: BackupManifest | nul
       createdAt: obj.createdAt!,
       dbVersions: obj.dbVersions!,
       includesKeys: Boolean(obj.includesKeys),
+      ...(obj.includesSensitiveAudio === true ? { includesSensitiveAudio: true } : {}),
+      ...(Array.isArray(obj.includedFeatureTables)
+        ? { includedFeatureTables: obj.includedFeatureTables.filter((t): t is string => typeof t === 'string') }
+        : {}),
+      ...(Array.isArray(obj.excludedSensitiveArtifacts)
+        ? {
+            excludedSensitiveArtifacts: obj.excludedSensitiveArtifacts.filter(
+              (a): a is string => typeof a === 'string',
+            ),
+          }
+        : {}),
       libraryEncryptionMode:
         typeof obj.libraryEncryptionMode === 'string' ? obj.libraryEncryptionMode : 'plaintext',
       files: obj.files!,
@@ -718,6 +788,7 @@ export function restoreFullBackup(
     'db/revisions.db': getRevisionsDbPath(),
     'db/extraction_queue.db': getExtractionDbPathSafe(),
     'db/discovery-audit.db': getDiscoveryAuditDbPath(),
+    'db/projects.db': getProjectsDbPath(),
   };
 
   // Capture dirs before closing handles
@@ -728,12 +799,13 @@ export function restoreFullBackup(
     ? path.resolve(options.keyVaultPath)
     : path.join(workspacesRoot, 'provider_keys.json');
 
-  // Close all 5 SQLite DB handles cleanly
+  // Close all SQLite DB handles cleanly
   clearCouncilSessionCache();
   closeLibraryDb();
   closeRevisionsDb();
   closeExtractionQueueStore();
   closeDiscoveryAuditDb();
+  closeProjectsDb();
   closeChatsDb();
 
   const restoredDatabases: string[] = [];
@@ -787,6 +859,9 @@ export function restoreFullBackup(
     getRevisionsDb();
     getExtractionQueueStore();
     getDiscoveryAuditDb();
+    if (entries.has('db/projects.db') || fs.existsSync(getProjectsDbPath())) {
+      getProjectsDb();
+    }
     clearCouncilSessionCache();
   }
 

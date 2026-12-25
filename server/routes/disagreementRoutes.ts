@@ -92,18 +92,20 @@ export function createDisagreementRouter(
       }
     };
 
-    // Node 22: listen to req 'aborted' and res 'close' (when !res.writableEnded), never req 'close'.
+    // Node 22: listen to req 'aborted', res 'close' (when !res.writableEnded), and res 'error'.
     req.on('aborted', handleDisconnect);
     res.on('close', handleDisconnect);
+    res.on('error', handleDisconnect);
 
     const heartbeat = setInterval(() => {
       if (clientClosed || res.writableEnded || res.destroyed) return;
       try {
         res.write(': keep-alive\n\n');
       } catch {
-        // Ignore broken pipe
+        handleDisconnect();
       }
     }, 15_000);
+    heartbeat.unref?.();
 
     try {
       let doneEmitted = false;
@@ -157,6 +159,7 @@ export function createDisagreementRouter(
       clearInterval(heartbeat);
       req.off('aborted', handleDisconnect);
       res.off('close', handleDisconnect);
+      res.off('error', handleDisconnect);
       if (!res.writableEnded && !res.destroyed) {
         res.end();
       }

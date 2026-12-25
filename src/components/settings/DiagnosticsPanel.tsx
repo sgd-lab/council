@@ -6,6 +6,7 @@ import {
   RefreshCw,
   Search,
   Terminal,
+  Trash2,
 } from 'lucide-react';
 import { DatabaseExportIcon, FingerprintLockIcon, HardDrivesIcon, HeartbeatIcon } from '../icons';
 import type {
@@ -54,6 +55,9 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
   const [logLevel, setLogLevel] = useState<StructuredLogLevel | 'all'>('all');
   const [logSearch, setLogSearch] = useState('');
   const [copied, setCopied] = useState(false);
+  const [pruningCache, setPruningCache] = useState(false);
+  const [pruneMessage, setPruneMessage] = useState<string | null>(null);
+  const [pruneError, setPruneError] = useState<string | null>(null);
 
   const loadReqIdRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -105,6 +109,35 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
       }, 1800);
     } catch {
       setCopied(false);
+    }
+  };
+
+  const handlePruneFeatureCache = async () => {
+    setPruningCache(true);
+    setPruneError(null);
+    setPruneMessage(null);
+    try {
+      const result = await councilClient.pruneDiagnosticsFeatureCache({ maxBytes: 0, clearL1: true });
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              scholarlyFeatures: result.scholarlyFeatures,
+            }
+          : prev,
+      );
+      const freedBytes = result.clearedL1Bytes + result.l2EvictedBytes;
+      const totalEvicted = result.clearedL1Entries + result.l2EvictedCount;
+      setPruneMessage(
+        totalEvicted > 0
+          ? `Pruned ${result.clearedL1Entries} L1 + ${result.l2EvictedCount} L2 cached entries (${formatBytes(freedBytes)} freed).`
+          : 'Feature cache is already clean (0 cached entries evicted).',
+      );
+      void loadDiagnostics();
+    } catch (err) {
+      setPruneError(err instanceof Error ? err.message : 'Unable to prune feature cache.');
+    } finally {
+      setPruningCache(false);
     }
   };
 
@@ -169,6 +202,10 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
   const llmHitPct = llmTotal > 0 ? Math.round((data.cache.llmHits / llmTotal) * 100) : 0;
   const embTotal = data.cache.embeddingHits + data.cache.embeddingMisses;
   const embHitPct = embTotal > 0 ? Math.round((data.cache.embeddingHits / embTotal) * 100) : 0;
+  const sf = data.scholarlyFeatures;
+  const featureHitPct = sf ? Math.round(sf.cache.hitRate * 100) : 0;
+  const l1MaxMb = sf ? (sf.cache.l1MaxBytes / (1024 * 1024)).toFixed(0) : '32';
+  const l2MaxMb = sf ? (sf.cache.l2MaxBytes / (1024 * 1024)).toFixed(0) : '150';
 
   return (
     <div data-testid="diagnostics-panel" className="space-y-5">
@@ -345,6 +382,110 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
           </div>
         </div>
       </section>
+
+      {/* Scholarly Feature Cache & projects.db Storage */}
+      {sf && (
+        <section
+          data-testid="scholarly-feature-cache-section"
+          className="rounded-2xl border border-hairline bg-paper p-5 space-y-4 shadow-[var(--shadow-paper)]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <HardDrivesIcon className="w-4 h-4 text-accent" aria-hidden="true" />
+              <h2 className="text-[14px] font-semibold text-ink">
+                Scholarly Feature Cache &amp; Storage
+              </h2>
+              <span
+                className={`px-2 py-0.5 rounded-full border text-[10px] font-mono uppercase ${
+                  sf.projectsDb.status === 'ok'
+                    ? 'bg-done-tint border-done-border text-signal-done'
+                    : sf.projectsDb.status === 'missing'
+                      ? 'bg-recessed border-hairline text-ink-muted'
+                      : 'bg-error-tint border-error-border text-signal-error'
+                }`}
+              >
+                projects.db · v{sf.projectsDb.userVersion}
+              </span>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="prune-feature-cache-btn"
+              onClick={() => void handlePruneFeatureCache()}
+              disabled={pruningCache}
+            >
+              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{pruningCache ? 'Pruning…' : 'Prune Feature Cache'}</span>
+            </Button>
+          </div>
+
+          {pruneMessage && (
+            <div
+              data-testid="prune-feature-cache-status"
+              className="rounded-lg border border-done-border bg-done-tint px-3 py-2 text-[12px] text-signal-done font-medium"
+            >
+              {pruneMessage}
+            </div>
+          )}
+          {pruneError && (
+            <div className="rounded-lg border border-error-border bg-error-tint px-3 py-2 text-[12px] text-signal-error font-medium">
+              {pruneError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px] font-mono tabular-nums">
+            <div className="p-3 rounded-xl border border-hairline bg-desk/50">
+              <div className="text-[10.5px] text-ink-muted uppercase">Feature Hit Rate</div>
+              <div className="text-ink mt-1">
+                {featureHitPct}% ({sf.cache.l1Hits + sf.cache.l2Hits} hits · {sf.cache.misses} miss)
+              </div>
+            </div>
+            <div className="p-3 rounded-xl border border-hairline bg-desk/50">
+              <div className="text-[10.5px] text-ink-muted uppercase">L1 Cache (RAM)</div>
+              <div className="text-ink mt-1">
+                {sf.cache.l1RamMb.toFixed(2)} / {l1MaxMb} MB ({sf.cache.l1Entries} keys)
+              </div>
+            </div>
+            <div className="p-3 rounded-xl border border-hairline bg-desk/50">
+              <div className="text-[10.5px] text-ink-muted uppercase">L2 Cache (SQLite)</div>
+              <div className="text-ink mt-1">
+                {sf.cache.l2SqliteMb.toFixed(2)} / {l2MaxMb} MB ({sf.cache.l2Entries} rows)
+              </div>
+            </div>
+            <div className="p-3 rounded-xl border border-hairline bg-desk/50">
+              <div className="text-[10.5px] text-ink-muted uppercase">projects.db Footprint</div>
+              <div className="text-ink mt-1">
+                {formatBytes(sf.projectsDb.sizeBytes + sf.projectsDb.walBytes)} · {sf.totalRows} rows
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto rounded-xl border border-hairline">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-hairline bg-desk/60 text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
+                  <th className="px-3.5 py-2">Feature</th>
+                  <th className="px-3.5 py-2">SQLite Table</th>
+                  <th className="px-3.5 py-2">Status</th>
+                  <th className="px-3.5 py-2 text-right">Rows</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-hairline text-[12px] font-mono tabular-nums">
+                {sf.featureTables.map((tbl) => (
+                  <tr key={tbl.table} className="hover:bg-desk/40">
+                    <td className="px-3.5 py-1.5 text-ink font-sans text-[12px]">{tbl.feature}</td>
+                    <td className="px-3.5 py-1.5 text-ink-secondary">{tbl.table}</td>
+                    <td className="px-3.5 py-1.5 text-ink-muted">
+                      {tbl.present ? 'active' : 'uninitialized'}
+                    </td>
+                    <td className="px-3.5 py-1.5 text-right text-ink">{tbl.rowCount}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* Redacted Structured Logs */}
       <section className="rounded-2xl border border-hairline bg-paper overflow-hidden shadow-[var(--shadow-paper)]">

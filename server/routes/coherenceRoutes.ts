@@ -103,6 +103,7 @@ export function createCoherenceRouter(options: CoherenceRouterOptions = {}): exp
 
     req.on('aborted', handleDisconnect);
     res.on('close', handleDisconnect);
+    res.on('error', handleDisconnect);
 
     if (wantJson) {
       try {
@@ -132,6 +133,7 @@ export function createCoherenceRouter(options: CoherenceRouterOptions = {}): exp
       } finally {
         req.off('aborted', handleDisconnect);
         res.off('close', handleDisconnect);
+        res.off('error', handleDisconnect);
       }
       return;
     }
@@ -150,9 +152,10 @@ export function createCoherenceRouter(options: CoherenceRouterOptions = {}): exp
       try {
         res.write(': keep-alive\n\n');
       } catch {
-        // Ignore broken pipe
+        handleDisconnect();
       }
     }, 15_000);
+    heartbeat.unref?.();
 
     let doneEmitted = false;
     try {
@@ -182,7 +185,7 @@ export function createCoherenceRouter(options: CoherenceRouterOptions = {}): exp
         });
       }
     } catch (err) {
-      if (!clientClosed && !res.writableEnded) {
+      if (!clientClosed && !res.writableEnded && !res.destroyed) {
         const aborted = isAbortError(err) || abortController.signal.aborted;
         writeSseEvent(res, 'error', {
           error: err instanceof Error ? err.message : 'Coherence analysis failed.',
@@ -193,7 +196,8 @@ export function createCoherenceRouter(options: CoherenceRouterOptions = {}): exp
       clearInterval(heartbeat);
       req.off('aborted', handleDisconnect);
       res.off('close', handleDisconnect);
-      if (!res.writableEnded) {
+      res.off('error', handleDisconnect);
+      if (!res.writableEnded && !res.destroyed) {
         res.end();
       }
     }

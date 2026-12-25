@@ -406,6 +406,13 @@ export const TermDriftExtension = Extension.create<TermDriftExtensionOptions>({
             },
           },
         },
+        view() {
+          return {
+            destroy() {
+              lastHoveredId = null;
+            },
+          };
+        },
       }),
     ];
   },

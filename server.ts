@@ -3,8 +3,15 @@ import crypto from 'node:crypto';
 import express from 'express';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
+import { z } from 'zod';
 import { createAsyncCompressionMiddleware } from './server/httpCompression';
-import { buildLivenessHealth, buildSystemDiagnostics } from './server/systemDiagnostics';
+import {
+  buildLivenessHealth,
+  buildSystemDiagnostics,
+  collectScholarlyFeaturesDiagnostics,
+  invalidateDatabaseDiagnosticsCache,
+} from './server/systemDiagnostics';
+import { featureRuntime } from './server/engine/featureRuntime';
 import { structuredLogger, type StructuredLogLevel } from './server/structuredLogger';
 import {
   cleanupUploadedFiles,
@@ -374,6 +381,94 @@ async function startServer() {
       logSearch,
     });
     res.json(diagnostics);
+  });
+
+  const PruneFeatureCacheSchema = z.object({
+    maxBytes: z.number().int().min(0).max(1_073_741_824).optional(),
+    clearL1: z.boolean().optional(),
+    feature: z.string().trim().min(1).max(80).optional(),
+  });
+
+  app.post('/api/system/diagnostics/prune-feature-cache', (req, res) => {
+    const parsed = PruneFeatureCacheSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Invalid feature cache prune parameters.',
+        issues: parsed.error.issues,
+      });
+      return;
+    }
+
+    try {
+      const beforeL1 = featureRuntime.getL1Stats();
+      const shouldClearL1 = parsed.data.clearL1 !== false;
+      const targetFeature = parsed.data.feature;
+      const targetMaxBytes = parsed.data.maxBytes ?? 0;
+
+      let clearedL1Entries = 0;
+      let clearedL1Bytes = 0;
+      let l2EvictedCount = 0;
+      let l2EvictedBytes = 0;
+      let remainingL2Entries = 0;
+      let remainingL2Bytes = 0;
+
+      if (targetFeature) {
+        const beforeDiag = collectScholarlyFeaturesDiagnostics({ bypassCache: true });
+        const featureBefore = beforeDiag.cache.byFeature[targetFeature];
+        l2EvictedCount = featureRuntime.invalidateFeature(targetFeature);
+        l2EvictedBytes = featureBefore?.bytes ?? 0;
+        if (shouldClearL1) {
+          clearedL1Entries = beforeL1.l1Entries;
+          clearedL1Bytes = beforeL1.l1BytesUsed;
+          featureRuntime.clearL1();
+        }
+        invalidateDatabaseDiagnosticsCache();
+        const afterDiag = collectScholarlyFeaturesDiagnostics({ bypassCache: true });
+        remainingL2Entries = afterDiag.cache.l2Entries;
+        remainingL2Bytes = afterDiag.cache.l2BytesUsed;
+        res.json({
+          ok: true,
+          clearedL1Entries,
+          clearedL1Bytes,
+          l2EvictedCount,
+          l2EvictedBytes,
+          remainingL2Entries,
+          remainingL2Bytes,
+          scholarlyFeatures: afterDiag,
+        });
+        return;
+      }
+
+      if (shouldClearL1) {
+        clearedL1Entries = beforeL1.l1Entries;
+        clearedL1Bytes = beforeL1.l1BytesUsed;
+        featureRuntime.clearL1();
+      }
+
+      const pruneRes = featureRuntime.pruneL2(targetMaxBytes);
+      l2EvictedCount = pruneRes.evictedCount;
+      l2EvictedBytes = pruneRes.evictedBytes;
+      remainingL2Entries = pruneRes.remainingEntries;
+      remainingL2Bytes = pruneRes.remainingBytes;
+
+      invalidateDatabaseDiagnosticsCache();
+      const scholarlyFeatures = collectScholarlyFeaturesDiagnostics({ bypassCache: true });
+
+      res.json({
+        ok: true,
+        clearedL1Entries,
+        clearedL1Bytes,
+        l2EvictedCount,
+        l2EvictedBytes,
+        remainingL2Entries,
+        remainingL2Bytes,
+        scholarlyFeatures,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to prune scholarly feature cache.',
+      });
+    }
   });
 
   app.get('/api/favicon', async (req, res) => {

@@ -152,6 +152,11 @@ export function getLatestQuoteGuardResult(sessionId: string): QuoteGuardResultEv
   return latestResultBySession.get(sessionId) ?? null;
 }
 
+export function clearQuoteGuardSessionSnapshot(sessionId: string): void {
+  if (!sessionId) return;
+  latestResultBySession.delete(sessionId);
+}
+
 export function publishQuoteGuardResult(detail: QuoteGuardResultEventDetail): void {
   latestResultBySession.set(detail.sessionId, detail);
   // Cap map size to avoid unbounded memory growth across long multi-session runs
@@ -788,6 +793,13 @@ export const QuoteGuardExtension = Extension.create<QuoteGuardExtensionOptions>(
               return false;
             },
           },
+        },
+        view() {
+          return {
+            destroy() {
+              // No retained timers or document strings in plugin closure
+            },
+          };
         },
       }),
     ];

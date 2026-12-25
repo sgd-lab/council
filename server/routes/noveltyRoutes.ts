@@ -97,9 +97,10 @@ export function createNoveltyRouter(options: NoveltyRouterOptions = {}): express
     };
 
     // Note: In Node.js >= 16, req 'close' fires once the POST body finishes reading.
-    // Listen to res 'close' (when !res.writableEnded) and req 'aborted' for actual client disconnect.
+    // Listen to res 'close' (when !res.writableEnded), req 'aborted', and stream 'error' for actual client disconnect.
     req.on('aborted', handleDisconnect);
     res.on('close', handleDisconnect);
+    res.on('error', handleDisconnect);
 
     // Keep-alive comment heartbeat every 15s for long LLM/citation-graph runs
     const heartbeat = setInterval(() => {
@@ -107,9 +108,10 @@ export function createNoveltyRouter(options: NoveltyRouterOptions = {}): express
       try {
         res.write(': keep-alive\n\n');
       } catch {
-        // Ignore broken pipe
+        handleDisconnect();
       }
     }, 15_000);
+    heartbeat.unref?.();
 
     let doneEmitted = false;
     try {
@@ -162,6 +164,7 @@ export function createNoveltyRouter(options: NoveltyRouterOptions = {}): express
       clearInterval(heartbeat);
       req.off('aborted', handleDisconnect);
       res.off('close', handleDisconnect);
+      res.off('error', handleDisconnect);
       if (!res.writableEnded && !res.destroyed) {
         res.end();
       }

@@ -12,6 +12,13 @@ import {
 } from './chatsDb';
 import { getRevisionsDb } from './revisionsDb';
 import { getDiscoveryAuditDb } from './discoveryAuditLog';
+import { getProjectsDb, getProjectsDbPath } from './projectsDb';
+import {
+  assertEmbargoExportAllowed,
+  filterSensitiveRowsForExport,
+  isRawAudioArtifactPath,
+  type EmbargoSegmentInput,
+} from './embargoExportGate';
 import {
   buildCouncilPack,
   verifyCouncilPack,
@@ -41,6 +48,25 @@ export interface ProjectBundleManifest {
   files: Record<string, ProjectBundleManifestEntry>;
 }
 
+export interface ProjectBundleScholarlyFeatures {
+  projects: Array<Record<string, unknown>>;
+  projectChapters: Array<Record<string, unknown>>;
+  noveltyAnalyses: Array<Record<string, unknown>>;
+  disagreementAnalyses: Array<Record<string, unknown>>;
+  trackedTerms: Array<Record<string, unknown>>;
+  termSourceDefinitions: Array<Record<string, unknown>>;
+  draftAudits: Array<Record<string, unknown>>;
+  draftAuditItems: Array<Record<string, unknown>>;
+  libraryNotes: Array<Record<string, unknown>>;
+  projectCoherenceRuns: Array<Record<string, unknown>>;
+  roundtripImports: Array<Record<string, unknown>>;
+  roundtripItems: Array<Record<string, unknown>>;
+  writingRecordEvents: Array<Record<string, unknown>>;
+  metaAnalysisStudies: Array<Record<string, unknown>>;
+  chronologyEvents?: Array<Record<string, unknown>>;
+  peopleEntities?: Array<Record<string, unknown>>;
+}
+
 export interface ProjectBundlePayload {
   format: typeof PROJECT_BUNDLE_FORMAT;
   formatVersion: 1;
@@ -62,6 +88,8 @@ export interface ProjectBundlePayload {
   revisions: Array<Record<string, unknown>>;
   discoveryRuns: Array<Record<string, unknown>>;
   discoveryQueries: Array<Record<string, unknown>>;
+  scholarlyFeatures?: ProjectBundleScholarlyFeatures;
+  excludedSensitiveArtifacts?: string[];
 }
 
 export interface ExportProjectBundleResult {
@@ -86,6 +114,7 @@ export interface ProjectBundleImportedCounts {
   revisions: number;
   discoveryRuns: number;
   discoveryQueries: number;
+  scholarlyRows?: number;
 }
 
 export interface ImportProjectBundleOptions {
@@ -331,6 +360,245 @@ export function exportProjectBundleZip(councilId: string): ExportProjectBundleRe
     discoveryQueries = [];
   }
 
+  // Session-scoped scholarly feature records from projects.db (only if projects.db exists)
+  const excludedSensitiveArtifacts: string[] = [];
+  let scholarlyFeatures: ProjectBundleScholarlyFeatures | undefined;
+  let scholarlyRowCount = 0;
+  const offRecordSegmentsForGate: EmbargoSegmentInput[] = [];
+
+  try {
+    const projectsDbPath = getProjectsDbPath();
+    if (projectsDbPath && (projectsDbPath === ':memory:' || fs.existsSync(projectsDbPath))) {
+      const pdb = getProjectsDb();
+      const chapterRowsForSession = queryRowsIfTable(
+        pdb,
+        'project_chapters',
+        'SELECT * FROM project_chapters WHERE session_id = ? ORDER BY order_index ASC',
+        cleanId,
+      );
+      const projectIds = Array.from(
+        new Set(chapterRowsForSession.map((c) => String(c.project_id ?? '')).filter(Boolean)),
+      );
+      let projects: Array<Record<string, unknown>> = [];
+      let projectCoherenceRuns: Array<Record<string, unknown>> = [];
+      if (projectIds.length > 0) {
+        const ph = projectIds.map(() => '?').join(', ');
+        projects = queryRowsIfTable(
+          pdb,
+          'projects',
+          `SELECT * FROM projects WHERE id IN (${ph}) ORDER BY created_at ASC`,
+          ...projectIds,
+        );
+        projectCoherenceRuns = queryRowsIfTable(
+          pdb,
+          'project_coherence_runs',
+          `SELECT * FROM project_coherence_runs WHERE project_id IN (${ph}) ORDER BY created_at ASC`,
+          ...projectIds,
+        );
+      }
+
+      const noveltyAnalyses = queryRowsIfTable(
+        pdb,
+        'novelty_analyses',
+        'SELECT * FROM novelty_analyses WHERE session_id = ? ORDER BY created_at ASC',
+        cleanId,
+      );
+      const disagreementAnalyses = queryRowsIfTable(
+        pdb,
+        'disagreement_analyses',
+        'SELECT * FROM disagreement_analyses WHERE session_id = ? ORDER BY created_at ASC',
+        cleanId,
+      );
+      const trackedTerms = queryRowsIfTable(
+        pdb,
+        'tracked_terms',
+        'SELECT * FROM tracked_terms WHERE session_id = ? ORDER BY updated_at ASC',
+        cleanId,
+      );
+      let termSourceDefinitions: Array<Record<string, unknown>> = [];
+      if (trackedTerms.length > 0) {
+        const termIds = trackedTerms.map((t) => String(t.id ?? '')).filter(Boolean);
+        if (termIds.length > 0) {
+          const ph = termIds.map(() => '?').join(', ');
+          termSourceDefinitions = queryRowsIfTable(
+            pdb,
+            'term_source_definitions',
+            `SELECT * FROM term_source_definitions WHERE term_id IN (${ph})`,
+            ...termIds,
+          );
+        }
+      }
+
+      const draftAudits = queryRowsIfTable(
+        pdb,
+        'draft_audits',
+        'SELECT * FROM draft_audits WHERE session_id = ? ORDER BY created_at ASC',
+        cleanId,
+      );
+      let draftAuditItems: Array<Record<string, unknown>> = [];
+      if (draftAudits.length > 0) {
+        const auditIds = draftAudits.map((a) => String(a.id ?? '')).filter(Boolean);
+        if (auditIds.length > 0) {
+          const ph = auditIds.map(() => '?').join(', ');
+          draftAuditItems = queryRowsIfTable(
+            pdb,
+            'draft_audit_items',
+            `SELECT * FROM draft_audit_items WHERE audit_id IN (${ph}) ORDER BY item_index ASC`,
+            ...auditIds,
+          );
+        }
+      }
+
+      const rawLibraryNotes = queryRowsIfTable(
+        pdb,
+        'library_notes',
+        'SELECT * FROM library_notes WHERE session_id = ? ORDER BY created_at ASC',
+        cleanId,
+      );
+      const filteredNotes = filterSensitiveRowsForExport(rawLibraryNotes);
+      if (filteredNotes.excludedCount > 0) {
+        excludedSensitiveArtifacts.push(
+          `library_notes:off_record(${filteredNotes.excludedCount})`,
+        );
+      }
+
+      // Collect any off-record interview_segments rows (optional table) for the Embargo Export Gate
+      if (tableExists(pdb, 'interview_segments')) {
+        const segRows = queryRowsIfTable(
+          pdb,
+          'interview_segments',
+          'SELECT * FROM interview_segments WHERE session_id = ?',
+          cleanId,
+        );
+        for (const seg of segRows) {
+          const cls = String(seg.classification ?? '').toLowerCase();
+          if (cls === 'off_record' || cls === 'embargoed') {
+            offRecordSegmentsForGate.push({
+              id: String(seg.id ?? 'seg'),
+              classification: cls === 'embargoed' ? 'embargoed' : 'off_record',
+              text: String(seg.text ?? seg.quote ?? ''),
+              speaker: typeof seg.speaker === 'string' ? seg.speaker : undefined,
+              embargoUntil: typeof seg.embargo_until === 'string' ? seg.embargo_until : null,
+            });
+          }
+        }
+        const filteredSegs = filterSensitiveRowsForExport(segRows);
+        if (filteredSegs.excludedCount > 0) {
+          excludedSensitiveArtifacts.push(
+            `interview_segments:off_record(${filteredSegs.excludedCount})`,
+          );
+        }
+      }
+
+      const roundtripImports = queryRowsIfTable(
+        pdb,
+        'roundtrip_imports',
+        'SELECT * FROM roundtrip_imports WHERE session_id = ? ORDER BY created_at ASC',
+        cleanId,
+      );
+      let roundtripItems: Array<Record<string, unknown>> = [];
+      if (roundtripImports.length > 0) {
+        const impIds = roundtripImports.map((r) => String(r.id ?? '')).filter(Boolean);
+        if (impIds.length > 0) {
+          const ph = impIds.map(() => '?').join(', ');
+          roundtripItems = queryRowsIfTable(
+            pdb,
+            'roundtrip_items',
+            `SELECT * FROM roundtrip_items WHERE import_id IN (${ph}) ORDER BY paragraph_index ASC`,
+            ...impIds,
+          );
+        }
+      }
+
+      const writingRecordEvents = queryRowsIfTable(
+        pdb,
+        'writing_record_events',
+        'SELECT * FROM writing_record_events WHERE session_id = ? ORDER BY created_at ASC',
+        cleanId,
+      );
+      const metaAnalysisStudies = queryRowsIfTable(
+        pdb,
+        'meta_analysis_studies',
+        'SELECT * FROM meta_analysis_studies WHERE session_id = ? ORDER BY year ASC',
+        cleanId,
+      );
+
+      const chronologyEvents = tableExists(pdb, 'chronology_events')
+        ? filterSensitiveRowsForExport(
+            queryRowsIfTable(
+              pdb,
+              'chronology_events',
+              'SELECT * FROM chronology_events WHERE session_id = ?',
+              cleanId,
+            ),
+          ).keptRows
+        : undefined;
+      const peopleEntities = tableExists(pdb, 'people_entities')
+        ? queryRowsIfTable(
+            pdb,
+            'people_entities',
+            'SELECT * FROM people_entities WHERE session_id = ?',
+            cleanId,
+          )
+        : undefined;
+
+      scholarlyRowCount =
+        projects.length +
+        chapterRowsForSession.length +
+        noveltyAnalyses.length +
+        disagreementAnalyses.length +
+        trackedTerms.length +
+        termSourceDefinitions.length +
+        draftAudits.length +
+        draftAuditItems.length +
+        filteredNotes.keptRows.length +
+        projectCoherenceRuns.length +
+        roundtripImports.length +
+        roundtripItems.length +
+        writingRecordEvents.length +
+        metaAnalysisStudies.length +
+        (chronologyEvents?.length ?? 0) +
+        (peopleEntities?.length ?? 0);
+
+      if (scholarlyRowCount > 0) {
+        scholarlyFeatures = {
+          projects,
+          projectChapters: chapterRowsForSession,
+          noveltyAnalyses,
+          disagreementAnalyses,
+          trackedTerms,
+          termSourceDefinitions,
+          draftAudits,
+          draftAuditItems,
+          libraryNotes: filteredNotes.keptRows,
+          projectCoherenceRuns,
+          roundtripImports,
+          roundtripItems,
+          writingRecordEvents,
+          metaAnalysisStudies,
+          ...(chronologyEvents ? { chronologyEvents } : {}),
+          ...(peopleEntities ? { peopleEntities } : {}),
+        };
+      }
+    }
+  } catch {
+    scholarlyFeatures = undefined;
+  }
+
+  // Enforce Embargo Export Gate on both live and persisted manuscript markdown before packaging unencrypted portable bundle
+  const liveSession = getCouncilSession(cleanId);
+  const liveMarkdown =
+    typeof liveSession?.report?.markdown === 'string' ? liveSession.report.markdown : '';
+  const persistedMarkdown =
+    typeof sessionRow.report_markdown === 'string' ? sessionRow.report_markdown : '';
+  const reportMarkdown =
+    liveMarkdown && persistedMarkdown && liveMarkdown !== persistedMarkdown
+      ? `${liveMarkdown}\n\n${persistedMarkdown}`
+      : liveMarkdown || persistedMarkdown;
+  if (reportMarkdown) {
+    assertEmbargoExportAllowed(reportMarkdown, offRecordSegmentsForGate);
+  }
+
   const manifestFiles: Record<string, ProjectBundleManifestEntry> = {};
   const zipEntries: ZipEntryInput[] = [];
   const addEntry = (zipPath: string, data: Buffer | string) => {
@@ -342,12 +610,17 @@ export function exportProjectBundleZip(councilId: string): ExportProjectBundleRe
     zipEntries.push({ name: zipPath, data: buf });
   };
 
-  // Include external artifact blobs safely
+  // Include external artifact blobs safely (strictly excluding raw interview audio files)
   const baseWorkspacesDir = path.dirname(getArtifactsDir());
   const addedBlobs = new Set<string>();
   for (const art of artifacts) {
     const extPath = typeof art.external_path === 'string' ? art.external_path : null;
+    const mimeType = typeof art.mime_type === 'string' ? art.mime_type : undefined;
     if (!extPath || addedBlobs.has(extPath)) continue;
+    if (isRawAudioArtifactPath(extPath, mimeType)) {
+      excludedSensitiveArtifacts.push(`blobs/${path.basename(extPath)}`);
+      continue;
+    }
     try {
       const fullPath = resolveSafeChildPath(baseWorkspacesDir, extPath);
       if (fs.existsSync(fullPath)) {
@@ -395,6 +668,8 @@ export function exportProjectBundleZip(councilId: string): ExportProjectBundleRe
     revisions,
     discoveryRuns,
     discoveryQueries,
+    ...(scholarlyFeatures ? { scholarlyFeatures } : {}),
+    ...(excludedSensitiveArtifacts.length > 0 ? { excludedSensitiveArtifacts } : {}),
   };
 
   addEntry(PROJECT_BUNDLE_DATA_FILE, `${JSON.stringify(payload, null, 2)}\n`);
@@ -428,6 +703,7 @@ export function exportProjectBundleZip(councilId: string): ExportProjectBundleRe
     revisions: revisions.length,
     discoveryRuns: discoveryRuns.length,
     discoveryQueries: discoveryQueries.length,
+    ...(scholarlyRowCount > 0 ? { scholarlyRows: scholarlyRowCount } : {}),
   };
 
   return {
@@ -857,6 +1133,197 @@ export function importProjectBundle(
         );
         counts.discoveryQueries += 1;
       }
+    }
+  }
+
+  // Restore session-scoped scholarly feature rows in projects.db (if present in bundle)
+  if (payload.scholarlyFeatures) {
+    const sf = payload.scholarlyFeatures;
+    const pdb = getProjectsDb();
+    let importedScholarly = 0;
+
+    const projectIdMap = new Map<string, string>();
+    const projCols = getTableColumns(pdb, 'projects');
+    for (const row of sf.projects ?? []) {
+      const oldId = String(row.id ?? '');
+      const newId = `proj-imp-${crypto.randomBytes(5).toString('hex')}`;
+      projectIdMap.set(oldId, newId);
+      insertRowMatchingColumns(pdb, 'projects', { ...row, id: newId }, projCols);
+      importedScholarly += 1;
+    }
+
+    const chapCols = getTableColumns(pdb, 'project_chapters');
+    for (const row of sf.projectChapters ?? []) {
+      const mappedProj = projectIdMap.get(String(row.project_id ?? ''));
+      if (!mappedProj) continue;
+      insertRowMatchingColumns(
+        pdb,
+        'project_chapters',
+        {
+          ...row,
+          id: `chap-imp-${crypto.randomBytes(5).toString('hex')}`,
+          project_id: mappedProj,
+          session_id: targetCouncilId,
+        },
+        chapCols,
+      );
+      importedScholarly += 1;
+    }
+
+    const novCols = getTableColumns(pdb, 'novelty_analyses');
+    for (const row of sf.noveltyAnalyses ?? []) {
+      insertRowMatchingColumns(
+        pdb,
+        'novelty_analyses',
+        { ...row, id: `nov-imp-${crypto.randomBytes(5).toString('hex')}`, session_id: targetCouncilId },
+        novCols,
+      );
+      importedScholarly += 1;
+    }
+
+    const disCols = getTableColumns(pdb, 'disagreement_analyses');
+    for (const row of sf.disagreementAnalyses ?? []) {
+      insertRowMatchingColumns(
+        pdb,
+        'disagreement_analyses',
+        { ...row, id: `dis-imp-${crypto.randomBytes(5).toString('hex')}`, session_id: targetCouncilId },
+        disCols,
+      );
+      importedScholarly += 1;
+    }
+
+    const termIdMap = new Map<string, string>();
+    const termCols = getTableColumns(pdb, 'tracked_terms');
+    for (const row of sf.trackedTerms ?? []) {
+      const oldId = String(row.id ?? '');
+      const newId = `term-imp-${crypto.randomBytes(5).toString('hex')}`;
+      termIdMap.set(oldId, newId);
+      insertRowMatchingColumns(
+        pdb,
+        'tracked_terms',
+        { ...row, id: newId, session_id: targetCouncilId },
+        termCols,
+      );
+      importedScholarly += 1;
+    }
+
+    const defCols = getTableColumns(pdb, 'term_source_definitions');
+    for (const row of sf.termSourceDefinitions ?? []) {
+      const mappedTerm = termIdMap.get(String(row.term_id ?? ''));
+      if (!mappedTerm) continue;
+      insertRowMatchingColumns(
+        pdb,
+        'term_source_definitions',
+        { ...row, id: `tdef-imp-${crypto.randomBytes(5).toString('hex')}`, term_id: mappedTerm },
+        defCols,
+      );
+      importedScholarly += 1;
+    }
+
+    const auditIdMap = new Map<string, string>();
+    const auditCols = getTableColumns(pdb, 'draft_audits');
+    for (const row of sf.draftAudits ?? []) {
+      const oldId = String(row.id ?? '');
+      const newId = `daud-imp-${crypto.randomBytes(5).toString('hex')}`;
+      auditIdMap.set(oldId, newId);
+      insertRowMatchingColumns(
+        pdb,
+        'draft_audits',
+        { ...row, id: newId, session_id: targetCouncilId },
+        auditCols,
+      );
+      importedScholarly += 1;
+    }
+
+    const auditItemCols = getTableColumns(pdb, 'draft_audit_items');
+    for (const row of sf.draftAuditItems ?? []) {
+      const mappedAudit = auditIdMap.get(String(row.audit_id ?? ''));
+      if (!mappedAudit) continue;
+      insertRowMatchingColumns(
+        pdb,
+        'draft_audit_items',
+        { ...row, id: `dai-imp-${crypto.randomBytes(5).toString('hex')}`, audit_id: mappedAudit },
+        auditItemCols,
+      );
+      importedScholarly += 1;
+    }
+
+    const noteCols = getTableColumns(pdb, 'library_notes');
+    for (const row of sf.libraryNotes ?? []) {
+      insertRowMatchingColumns(
+        pdb,
+        'library_notes',
+        { ...row, id: `ln-imp-${crypto.randomBytes(5).toString('hex')}`, session_id: targetCouncilId },
+        noteCols,
+      );
+      importedScholarly += 1;
+    }
+
+    const cohCols = getTableColumns(pdb, 'project_coherence_runs');
+    for (const row of sf.projectCoherenceRuns ?? []) {
+      const mappedProj = projectIdMap.get(String(row.project_id ?? ''));
+      if (!mappedProj) continue;
+      insertRowMatchingColumns(
+        pdb,
+        'project_coherence_runs',
+        { ...row, id: `coh-imp-${crypto.randomBytes(5).toString('hex')}`, project_id: mappedProj },
+        cohCols,
+      );
+      importedScholarly += 1;
+    }
+
+    const rtIdMap = new Map<string, string>();
+    const rtImpCols = getTableColumns(pdb, 'roundtrip_imports');
+    for (const row of sf.roundtripImports ?? []) {
+      const oldId = String(row.id ?? '');
+      const newId = `rt-imp-${crypto.randomBytes(5).toString('hex')}`;
+      rtIdMap.set(oldId, newId);
+      insertRowMatchingColumns(
+        pdb,
+        'roundtrip_imports',
+        { ...row, id: newId, session_id: targetCouncilId },
+        rtImpCols,
+      );
+      importedScholarly += 1;
+    }
+
+    const rtItemCols = getTableColumns(pdb, 'roundtrip_items');
+    for (const row of sf.roundtripItems ?? []) {
+      const mappedImp = rtIdMap.get(String(row.import_id ?? ''));
+      if (!mappedImp) continue;
+      insertRowMatchingColumns(
+        pdb,
+        'roundtrip_items',
+        { ...row, id: `rti-imp-${crypto.randomBytes(5).toString('hex')}`, import_id: mappedImp },
+        rtItemCols,
+      );
+      importedScholarly += 1;
+    }
+
+    const wrCols = getTableColumns(pdb, 'writing_record_events');
+    for (const row of sf.writingRecordEvents ?? []) {
+      insertRowMatchingColumns(
+        pdb,
+        'writing_record_events',
+        { ...row, id: `wr-imp-${crypto.randomBytes(5).toString('hex')}`, session_id: targetCouncilId },
+        wrCols,
+      );
+      importedScholarly += 1;
+    }
+
+    const metaCols = getTableColumns(pdb, 'meta_analysis_studies');
+    for (const row of sf.metaAnalysisStudies ?? []) {
+      insertRowMatchingColumns(
+        pdb,
+        'meta_analysis_studies',
+        { ...row, id: `ma-imp-${crypto.randomBytes(5).toString('hex')}`, session_id: targetCouncilId },
+        metaCols,
+      );
+      importedScholarly += 1;
+    }
+
+    if (importedScholarly > 0) {
+      counts.scholarlyRows = importedScholarly;
     }
   }
 

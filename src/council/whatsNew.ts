@@ -15,6 +15,37 @@ export const LAST_SEEN_VERSION_KEY = 'council.lastSeenVersion.v1';
 
 export const WHATS_NEW_RELEASES: ReadonlyArray<WhatsNewRelease> = [
   {
+    version: '0.5.0',
+    date: '2026-12-25',
+    headline: 'Scholarly Research Studio Suite, Meta-Analysis & Hardened Cache',
+    items: [
+      {
+        category: 'Feature',
+        title: 'Click-Through Meta-Analysis & Evidence Verification Drawers',
+        detail:
+          'Compute deterministic fixed-effect & DerSimonian-Laird random-effects Forest Plots (Alt+M) with mandatory human-value confirmation, plus Novelty Grid (Alt+N), Disagreement Analyzer (Alt+D), Term Drift Guard (Alt+T), and Full-Manuscript Draft Citation Audit (Alt+A).',
+      },
+      {
+        category: 'Trust',
+        title: 'Zero-LLM Quote Guard, Coherence Engine, Round Trip & Writing Record',
+        detail:
+          'Detect altered quotes and unquoted borrowed wording in < 250ms with 0 LLM tokens (Alt+Q), audit multi-chapter thesis coherence (Alt+C), round-trip Word tracked changes and response letters (Alt+W), and export local authorship & AI-use disclosures (Alt+H).',
+      },
+      {
+        category: 'Performance',
+        title: 'Rolldown Vendor Splitting & Live Feature Cache Telemetry',
+        detail:
+          'Isolated ECharts, React Flow, PDF.js, TipTap, XLSX, and DOCX into cacheable lazy chunks, with live L1 RAM / L2 SQLite hit-rate monitoring and 1-click Prune Feature Cache in System Diagnostics.',
+      },
+      {
+        category: 'Reliability',
+        title: 'Embargo-Safe Backups & Portable Project Bundles',
+        detail:
+          'Full backups and portable .council-project.zip bundles now preserve all projects.db scholarly tables while automatically excluding raw interview audio and blocking off-record quote leaks unless an encrypted local archive is explicitly requested.',
+      },
+    ],
+  },
+  {
     version: '0.4.0',
     date: '2026-12-21',
     headline: '10k-Doc Performance, Accessibility & Long-Lived Research',

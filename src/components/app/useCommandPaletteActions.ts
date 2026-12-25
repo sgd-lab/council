@@ -196,6 +196,14 @@ export function useCommandPaletteActions({
         onSelect: () => handleOpenSettingsSection('providers'),
       },
       {
+        id: 'open-diagnostics',
+        group: 'Actions',
+        icon: 'action',
+        label: 'System Diagnostics & Feature Cache',
+        hint: 'Inspect RAM, SQLite tables, L1/L2 feature cache hit rate, and prune cache',
+        onSelect: () => handleOpenSettingsSection('diagnostics'),
+      },
+      {
         id: 'open-import',
         group: 'Actions',
         icon: 'action',
@@ -235,6 +243,7 @@ export function useCommandPaletteActions({
         icon: 'action' as const,
         label: `Studio · ${feat.label}`,
         hint: feat.description,
+        badge: feat.id === 'meta-analysis' ? 'Stats' : feat.category ?? 'Studio',
         shortcut: feat.shortcut,
         onSelect: () => {
           navigateToMode('studio', { reportMode: 'document' });

@@ -23,6 +23,7 @@ import {
 const CreateBackupSchema = z.object({
   passphrase: z.string().optional(),
   includeKeys: z.boolean().optional(),
+  includeSensitiveAudio: z.boolean().optional(),
   targetDir: z.string().trim().min(1).optional(),
   archiveFilename: z.string().trim().min(1).optional(),
 });
@@ -101,10 +102,16 @@ export function createBackupRouter(): Router {
       res.status(400).json({ error: 'Invalid backup request.', details: parsed.error.issues });
       return;
     }
-    const { passphrase, includeKeys, targetDir, archiveFilename } = parsed.data;
+    const { passphrase, includeKeys, includeSensitiveAudio, targetDir, archiveFilename } = parsed.data;
     if (includeKeys && (!passphrase || passphrase.length === 0)) {
       res.status(400).json({
         error: 'Including API keys (provider_keys.json) in a backup requires an encryption passphrase.',
+      });
+      return;
+    }
+    if (includeSensitiveAudio && (!passphrase || passphrase.length === 0)) {
+      res.status(400).json({
+        error: 'Including raw interview audio or off-record segments in a backup requires an encryption passphrase.',
       });
       return;
     }
@@ -113,6 +120,7 @@ export function createBackupRouter(): Router {
         kind: 'manual',
         passphrase: passphrase || undefined,
         includeKeys: Boolean(includeKeys),
+        includeSensitiveAudio: Boolean(includeSensitiveAudio),
         targetDir,
         archiveFilename,
       });
