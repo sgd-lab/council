@@ -386,3 +386,85 @@ test('Express /api/writing-record routes validate batches, support text/plain be
     }
   });
 });
+
+test('cached summary & incremental chain checkpoint stay consistent across appends, backdated inserts, deletes, and direct SQL tampering', async () => {
+  await withIsolatedWritingRecordDb(() => {
+    const sessionId = 'session-cache-invalidation';
+    const t0 = Date.UTC(2026, 4, 1, 8, 0, 0);
+
+    const b1 = insertWritingRecordBatch(sessionId, [
+      {
+        createdAt: t0,
+        durationMs: 0, // zero-duration burst with words -> 2s floor
+        origin: 'typed',
+        wordsAdded: 100,
+        wordsDeleted: 10,
+        charsAdded: 600,
+        sectionHeading: 'Intro',
+        modelId: '',
+        promptSummary: '',
+        contentSha256: '',
+      },
+      {
+        createdAt: t0 + 120_000,
+        durationMs: 120_000,
+        origin: 'ai_drafted',
+        wordsAdded: 50,
+        wordsDeleted: 0,
+        charsAdded: 300,
+        sectionHeading: 'Intro',
+        modelId: 'model-a',
+        promptSummary: 'Draft intro',
+        contentSha256: '',
+      },
+    ]);
+
+    const s1 = getWritingRecordSummary(sessionId);
+    const s1Warm = getWritingRecordSummary(sessionId);
+    assert.deepEqual(s1Warm, s1);
+    assert.equal(s1.totalEvents, 2);
+    assert.equal(s1.sessionCount, 1);
+    assert.equal(s1.chainIntegrity.valid, true);
+
+    // Append across >30m session gap -> incremental checkpoint updates without full re-hash
+    insertWritingRecordBatch(sessionId, [
+      {
+        createdAt: t0 + 45 * 60_000,
+        durationMs: 180_000,
+        origin: 'ai_edited',
+        wordsAdded: 50,
+        wordsDeleted: 5,
+        charsAdded: 280,
+        sectionHeading: 'Methods',
+        modelId: 'model-b',
+        promptSummary: 'Refine methods',
+        contentSha256: '',
+      },
+    ]);
+    const s2 = getWritingRecordSummary(sessionId);
+    assert.equal(s2.totalEvents, 3);
+    assert.equal(s2.totalWordsAdded, 200);
+    assert.equal(s2.totalWordsDeleted, 15);
+    assert.equal(s2.sessionCount, 2);
+    assert.deepEqual(s2.modelsUsed, ['model-a', 'model-b']);
+    assert.deepEqual(s2.aiActionsUsed, ['Draft intro', 'Refine methods']);
+    assert.equal(s2.chainIntegrity.valid, true);
+    assert.equal(s2.chainIntegrity.checkedCount, 3);
+
+    // Direct out-of-band SQLite tampering MUST invalidate the warm cache immediately
+    const db = getProjectsDb();
+    db.prepare('UPDATE writing_record_events SET words_added = 777 WHERE id = ?').run(b1[0].id);
+
+    const sTampered = getWritingRecordSummary(sessionId);
+    assert.equal(sTampered.chainIntegrity.valid, false);
+    assert.equal(sTampered.chainIntegrity.brokenAtEventId, b1[0].id);
+    assert.equal(sTampered.totalWordsAdded, 877);
+
+    // Delete resets session cleanly
+    assert.equal(deleteWritingRecordForSession(sessionId), 3);
+    const sEmpty = getWritingRecordSummary(sessionId);
+    assert.equal(sEmpty.totalEvents, 0);
+    assert.equal(sEmpty.chainIntegrity.valid, true);
+    assert.equal(sEmpty.chainIntegrity.checkedCount, 0);
+  });
+});

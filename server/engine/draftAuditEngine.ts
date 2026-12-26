@@ -1042,11 +1042,415 @@ function scoreCandidateMatch(
   return Math.min(0.98, Number(score.toFixed(3)));
 }
 
+interface IndexedLocalCandidate {
+  order: number;
+  kind: 'library' | 'session_evidence';
+  doc?: LibraryDocumentFull;
+  ev?: EvidenceRecord;
+  normDoi: string | undefined;
+  title: string;
+  normTitle: string;
+  titleTokenSet: ReadonlySet<string>;
+  firstSurname: string | undefined;
+  allAuthorsLower: string;
+  titleLower: string;
+  year: number | undefined;
+}
+
+export interface DraftAuditLocalIndex {
+  candidates: IndexedLocalCandidate[];
+  evidenceByIdLower: Map<string, EvidenceRecord>;
+  byDoiFirstIdx: Map<string, number>;
+  byNormTitle: Map<string, number[]>;
+  byTitleToken: Map<string, number[]>;
+  byFirstSurname: Map<string, number[]>;
+  emptyTitleTokenCandidates: number[];
+  docDetailCache: Map<string, LibraryDocumentDetailFull | null>;
+  libraryEvidenceCache: Map<string, EvidenceRecord>;
+  getCachedDocDetail: (docId: string) => LibraryDocumentDetailFull | null;
+  getCachedLibraryEvidence: (doc: LibraryDocumentFull) => EvidenceRecord;
+  /** Reusable scratch array for O(touched) Jaccard intersection counts (single-threaded JS). */
+  interCounts: Int32Array;
+  touchedFlags: Uint8Array;
+}
+
+export function createDraftAuditLocalIndex(
+  session: CouncilSession | null,
+  libraryDocs: ReadonlyArray<LibraryDocumentFull>,
+  getLibraryDocDetailFn: (docId: string) => LibraryDocumentDetailFull | null,
+): DraftAuditLocalIndex {
+  const candidates: IndexedLocalCandidate[] = [];
+  const evidenceByIdLower = new Map<string, EvidenceRecord>();
+  const byDoiFirstIdx = new Map<string, number>();
+  const byNormTitle = new Map<string, number[]>();
+  const byTitleToken = new Map<string, number[]>();
+  const byFirstSurname = new Map<string, number[]>();
+  const emptyTitleTokenCandidates: number[] = [];
+
+  const addToBucket = (map: Map<string, number[]>, key: string, idx: number) => {
+    const existing = map.get(key);
+    if (existing) existing.push(idx);
+    else map.set(key, [idx]);
+  };
+
+  const indexCandidate = (
+    kind: 'library' | 'session_evidence',
+    raw: {
+      title: string;
+      authors?: string[];
+      year?: number;
+      doi?: string;
+    },
+    doc?: LibraryDocumentFull,
+    ev?: EvidenceRecord,
+  ) => {
+    const order = candidates.length;
+    const normDoi = normalizeDoiClean(raw.doi);
+    const normTitle = normalizeTitleForComparison(raw.title);
+    const titleTokenSet = new Set(tokenizeForRetrieval(normTitle || raw.title));
+    const firstSurname = raw.authors?.length
+      ? extractFirstAuthorSurnameFromList(raw.authors)
+      : extractPrimarySurname(raw.title);
+    const allAuthorsLower = (raw.authors ?? []).join(' ').toLowerCase();
+    const titleLower = raw.title.toLowerCase();
+
+    candidates.push({
+      order,
+      kind,
+      doc,
+      ev,
+      normDoi,
+      title: raw.title,
+      normTitle,
+      titleTokenSet,
+      firstSurname,
+      allAuthorsLower,
+      titleLower,
+      year: raw.year,
+    });
+
+    if (normDoi && !byDoiFirstIdx.has(normDoi)) {
+      byDoiFirstIdx.set(normDoi, order);
+    }
+    if (normTitle) {
+      addToBucket(byNormTitle, normTitle, order);
+    }
+    if (titleTokenSet.size === 0) {
+      emptyTitleTokenCandidates.push(order);
+    } else {
+      for (const tok of titleTokenSet) {
+        addToBucket(byTitleToken, tok, order);
+      }
+    }
+    if (firstSurname) {
+      addToBucket(byFirstSurname, firstSurname, order);
+    }
+  };
+
+  for (let i = 0; i < libraryDocs.length; i += 1) {
+    const doc = libraryDocs[i];
+    indexCandidate(
+      'library',
+      {
+        title: doc.title,
+        authors: doc.authors,
+        year: doc.year,
+        doi: doc.doi,
+      },
+      doc,
+      undefined,
+    );
+  }
+
+  const sessionEvs = session?.evidence ?? [];
+  for (let i = 0; i < sessionEvs.length; i += 1) {
+    const ev = sessionEvs[i];
+    const lowId = ev.id.toLowerCase();
+    if (!evidenceByIdLower.has(lowId)) {
+      evidenceByIdLower.set(lowId, ev);
+    }
+    indexCandidate(
+      'session_evidence',
+      {
+        title: ev.title,
+        authors: ev.authors,
+        year: ev.publicationYear,
+        doi: ev.doi,
+      },
+      undefined,
+      ev,
+    );
+  }
+
+  const docDetailCache = new Map<string, LibraryDocumentDetailFull | null>();
+  const libraryEvidenceCache = new Map<string, EvidenceRecord>();
+
+  const getCachedDocDetail = (docId: string): LibraryDocumentDetailFull | null => {
+    if (docDetailCache.has(docId)) {
+      return docDetailCache.get(docId) ?? null;
+    }
+    const detail = getLibraryDocDetailFn(docId);
+    docDetailCache.set(docId, detail);
+    return detail;
+  };
+
+  const getCachedLibraryEvidence = (doc: LibraryDocumentFull): EvidenceRecord => {
+    const cached = libraryEvidenceCache.get(doc.id);
+    if (cached) return cached;
+    const detail = getCachedDocDetail(doc.id);
+    const ev = libraryDocToEvidence(doc, detail);
+    libraryEvidenceCache.set(doc.id, ev);
+    return ev;
+  };
+
+  return {
+    candidates,
+    evidenceByIdLower,
+    byDoiFirstIdx,
+    byNormTitle,
+    byTitleToken,
+    byFirstSurname,
+    emptyTitleTokenCandidates,
+    docDetailCache,
+    libraryEvidenceCache,
+    getCachedDocDetail,
+    getCachedLibraryEvidence,
+    interCounts: new Int32Array(candidates.length),
+    touchedFlags: new Uint8Array(candidates.length),
+  };
+}
+
+function scoreIndexedCandidate(
+  cand: IndexedLocalCandidate,
+  draftDoi: string | undefined,
+  draftTitle: string,
+  normDraftTitle: string,
+  draftTitleHas3Words: boolean,
+  draftTitleTokenCount: number,
+  interCount: number,
+  draftSurname: string | undefined,
+  draftYear: number | undefined,
+): number {
+  if (draftDoi && cand.normDoi && draftDoi === cand.normDoi) {
+    return 1.0;
+  }
+
+  let score = 0;
+  if (draftTitle && cand.title) {
+    const normA = normDraftTitle;
+    const normB = cand.normTitle;
+    if (normA && normB && normA === normB) {
+      score += 0.68;
+    } else if (
+      normA &&
+      normB &&
+      draftTitleHas3Words &&
+      (normB.includes(normA) || normA.includes(normB))
+    ) {
+      score += 0.62;
+    } else if (draftTitleTokenCount > 0 && cand.titleTokenSet.size > 0 && interCount > 0) {
+      const union = draftTitleTokenCount + cand.titleTokenSet.size - interCount;
+      const jac = union > 0 ? interCount / union : 0;
+      score += jac * 0.62;
+    }
+  }
+
+  if (draftSurname) {
+    if (cand.firstSurname && cand.firstSurname === draftSurname) {
+      score += draftTitle ? 0.24 : 0.62;
+    } else if (
+      cand.allAuthorsLower.includes(draftSurname) ||
+      cand.titleLower.startsWith(draftSurname)
+    ) {
+      score += draftTitle ? 0.16 : 0.45;
+    }
+  }
+
+  if (draftYear !== undefined && cand.year !== undefined) {
+    const diff = Math.abs(draftYear - cand.year);
+    if (diff === 0) {
+      score += draftTitle ? 0.12 : 0.28;
+    } else if (diff === 1) {
+      score += draftTitle ? 0.08 : 0.2;
+    }
+  }
+
+  return Math.min(0.98, Number(score.toFixed(3)));
+}
+
+function findBestLocalCandidateIndexed(
+  citation: ExtractedDraftCitation,
+  localIndex: DraftAuditLocalIndex,
+): { score: number; cand: IndexedLocalCandidate } | null {
+  const { candidates } = localIndex;
+  if (candidates.length === 0) return null;
+
+  const bib = citation.bibliographyEntry;
+  const draftDoi = normalizeDoiClean(bib?.doi);
+  if (draftDoi) {
+    const doiIdx = localIndex.byDoiFirstIdx.get(draftDoi);
+    if (doiIdx !== undefined) {
+      return { score: 1.0, cand: candidates[doiIdx] };
+    }
+  }
+
+  const draftTitle = bib?.title ?? '';
+  const draftSurname = bib?.firstAuthorSurname ?? citation.citedSurname;
+  const draftYear = bib?.year ?? citation.citedYear;
+
+  let bestScore = -1;
+  let bestIdx = -1;
+
+  const consider = (idx: number, score: number) => {
+    if (score >= 0.52 && (score > bestScore || (score === bestScore && idx < bestIdx))) {
+      bestScore = score;
+      bestIdx = idx;
+    }
+  };
+
+  if (draftTitle) {
+    const normDraftTitle = normalizeTitleForComparison(draftTitle);
+    const draftTitleHas3Words = normDraftTitle.length > 0 && normDraftTitle.split(' ').length >= 3;
+    const draftTitleTokens = Array.from(new Set(tokenizeForRetrieval(normDraftTitle || draftTitle)));
+    const draftTitleTokenCount = draftTitleTokens.length;
+
+    if (draftTitleTokenCount === 0) {
+      // Rare fallback: title has no retrieval tokens (e.g. pure stopwords/symbols)
+      for (let i = 0; i < candidates.length; i += 1) {
+        const s = scoreIndexedCandidate(
+          candidates[i],
+          draftDoi,
+          draftTitle,
+          normDraftTitle,
+          draftTitleHas3Words,
+          0,
+          0,
+          draftSurname,
+          draftYear,
+        );
+        consider(i, s);
+      }
+      return bestIdx >= 0 ? { score: bestScore, cand: candidates[bestIdx] } : null;
+    }
+
+    const { interCounts, touchedFlags } = localIndex;
+    const touched: number[] = [];
+
+    // Accumulate exact token intersection counts via inverted index
+    for (let t = 0; t < draftTitleTokens.length; t += 1) {
+      const bucket = localIndex.byTitleToken.get(draftTitleTokens[t]);
+      if (!bucket) continue;
+      for (let b = 0; b < bucket.length; b += 1) {
+        const idx = bucket[b];
+        if (touchedFlags[idx] === 0) {
+          touchedFlags[idx] = 1;
+          touched.push(idx);
+        }
+        interCounts[idx] += 1;
+      }
+    }
+
+    // Ensure exact normalized title matches & empty-token candidates are always evaluated
+    if (normDraftTitle) {
+      const exactBucket = localIndex.byNormTitle.get(normDraftTitle);
+      if (exactBucket) {
+        for (let b = 0; b < exactBucket.length; b += 1) {
+          const idx = exactBucket[b];
+          if (touchedFlags[idx] === 0) {
+            touchedFlags[idx] = 1;
+            touched.push(idx);
+          }
+        }
+      }
+    }
+    for (let e = 0; e < localIndex.emptyTitleTokenCandidates.length; e += 1) {
+      const idx = localIndex.emptyTitleTokenCandidates[e];
+      if (touchedFlags[idx] === 0) {
+        touchedFlags[idx] = 1;
+        touched.push(idx);
+      }
+    }
+
+    for (let i = 0; i < touched.length; i += 1) {
+      const idx = touched[i];
+      const s = scoreIndexedCandidate(
+        candidates[idx],
+        draftDoi,
+        draftTitle,
+        normDraftTitle,
+        draftTitleHas3Words,
+        draftTitleTokenCount,
+        interCounts[idx],
+        draftSurname,
+        draftYear,
+      );
+      consider(idx, s);
+      // Clean scratch slots immediately for next citation
+      interCounts[idx] = 0;
+      touchedFlags[idx] = 0;
+    }
+
+    return bestIdx >= 0 ? { score: bestScore, cand: candidates[bestIdx] } : null;
+  }
+
+  // No bibliography title: surname match is mathematically required to reach >= 0.52
+  // (year alone caps at 0.28).
+  if (!draftSurname) return null;
+
+  const firstSurnameBucket = localIndex.byFirstSurname.get(draftSurname);
+  if (firstSurnameBucket) {
+    for (let i = 0; i < firstSurnameBucket.length; i += 1) {
+      const idx = firstSurnameBucket[i];
+      const s = scoreIndexedCandidate(
+        candidates[idx],
+        draftDoi,
+        '',
+        '',
+        false,
+        0,
+        0,
+        draftSurname,
+        draftYear,
+      );
+      consider(idx, s);
+    }
+  }
+
+  // Non-firstSurname match caps at 0.45 + 0.28 = 0.73. If bestScore > 0.73 (or 0.73 at idx 0),
+  // no non-firstSurname candidate can beat it.
+  if (bestScore <= 0.73) {
+    for (let i = 0; i < candidates.length; i += 1) {
+      const cand = candidates[i];
+      if (cand.firstSurname === draftSurname) continue;
+      if (
+        cand.allAuthorsLower.includes(draftSurname) ||
+        cand.titleLower.startsWith(draftSurname)
+      ) {
+        const s = scoreIndexedCandidate(
+          cand,
+          draftDoi,
+          '',
+          '',
+          false,
+          0,
+          0,
+          draftSurname,
+          draftYear,
+        );
+        consider(i, s);
+      }
+    }
+  }
+
+  return bestIdx >= 0 ? { score: bestScore, cand: candidates[bestIdx] } : null;
+}
+
 export async function resolveDraftCitation(
   citation: ExtractedDraftCitation,
   context: {
     session: CouncilSession | null;
     libraryDocs: ReadonlyArray<LibraryDocumentFull>;
+    localIndex?: DraftAuditLocalIndex;
     offlineOnly: boolean;
     signal?: AbortSignal;
     deps: Required<
@@ -1061,7 +1465,7 @@ export async function resolveDraftCitation(
     >;
   },
 ): Promise<ResolvedCitationTarget | null> {
-  const { session, libraryDocs, offlineOnly, signal, deps } = context;
+  const { session, libraryDocs, localIndex, offlineOnly, signal, deps } = context;
   const bib = citation.bibliographyEntry;
   const draftDoi = normalizeDoiClean(bib?.doi);
 
@@ -1073,9 +1477,10 @@ export async function resolveDraftCitation(
 
   // Tier 1a: Exact Council [ev-N] match in session.evidence
   if (citation.citationKind === 'ev_id' && citation.evId && session?.evidence?.length) {
-    const matchedEv = session.evidence.find(
-      (ev) => ev.id.toLowerCase() === citation.evId?.toLowerCase(),
-    );
+    const evIdLower = citation.evId.toLowerCase();
+    const matchedEv = localIndex
+      ? localIndex.evidenceByIdLower.get(evIdLower)
+      : session.evidence.find((ev) => ev.id.toLowerCase() === evIdLower);
     if (matchedEv) {
       const retractionNote = checkRetraction(
         matchedEv.doi,
@@ -1115,8 +1520,9 @@ export async function resolveDraftCitation(
   if (draftDoi) {
     const exactDoc = deps.findLibraryDocByDoi(draftDoi);
     if (exactDoc) {
-      const detail = deps.getLibraryDocDetail(exactDoc.id);
-      const ev = libraryDocToEvidence(exactDoc, detail);
+      const ev = localIndex
+        ? localIndex.getCachedLibraryEvidence(exactDoc)
+        : libraryDocToEvidence(exactDoc, deps.getLibraryDocDetail(exactDoc.id));
       const retractionNote = checkRetraction(exactDoc.doi, exactDoc.pmid);
       const metadataDiffs = computeMetadataDiffs({
         citedSurname: citation.citedSurname,
@@ -1155,35 +1561,48 @@ export async function resolveDraftCitation(
     ev?: EvidenceRecord;
   } | null = null;
 
-  for (const doc of libraryDocs) {
-    const score = scoreCandidateMatch(citation, {
-      title: doc.title,
-      authors: doc.authors,
-      year: doc.year,
-      doi: doc.doi,
-    });
-    if (score >= 0.52 && (!bestLocal || score > bestLocal.score)) {
-      bestLocal = { score, kind: 'library', doc };
+  if (localIndex) {
+    const hit = findBestLocalCandidateIndexed(citation, localIndex);
+    if (hit) {
+      bestLocal = {
+        score: hit.score,
+        kind: hit.cand.kind,
+        doc: hit.cand.doc,
+        ev: hit.cand.ev,
+      };
     }
-  }
+  } else {
+    for (const doc of libraryDocs) {
+      const score = scoreCandidateMatch(citation, {
+        title: doc.title,
+        authors: doc.authors,
+        year: doc.year,
+        doi: doc.doi,
+      });
+      if (score >= 0.52 && (!bestLocal || score > bestLocal.score)) {
+        bestLocal = { score, kind: 'library', doc };
+      }
+    }
 
-  for (const ev of session?.evidence ?? []) {
-    const score = scoreCandidateMatch(citation, {
-      title: ev.title,
-      authors: ev.authors,
-      year: ev.publicationYear,
-      doi: ev.doi,
-    });
-    if (score >= 0.52 && (!bestLocal || score > bestLocal.score)) {
-      bestLocal = { score, kind: 'session_evidence', ev };
+    for (const ev of session?.evidence ?? []) {
+      const score = scoreCandidateMatch(citation, {
+        title: ev.title,
+        authors: ev.authors,
+        year: ev.publicationYear,
+        doi: ev.doi,
+      });
+      if (score >= 0.52 && (!bestLocal || score > bestLocal.score)) {
+        bestLocal = { score, kind: 'session_evidence', ev };
+      }
     }
   }
 
   if (bestLocal) {
     if (bestLocal.kind === 'library' && bestLocal.doc) {
       const doc = bestLocal.doc;
-      const detail = deps.getLibraryDocDetail(doc.id);
-      const ev = libraryDocToEvidence(doc, detail);
+      const ev = localIndex
+        ? localIndex.getCachedLibraryEvidence(doc)
+        : libraryDocToEvidence(doc, deps.getLibraryDocDetail(doc.id));
       const retractionNote = checkRetraction(doc.doi, doc.pmid);
       const metadataDiffs = computeMetadataDiffs({
         citedSurname: citation.citedSurname,
@@ -1552,18 +1971,20 @@ async function evaluateSingleDraftAuditItem(
   context: {
     session: CouncilSession | null;
     libraryDocs: ReadonlyArray<LibraryDocumentFull>;
+    localIndex: DraftAuditLocalIndex;
     offlineOnly: boolean;
     modelId: string;
     signal?: AbortSignal;
     deps: ReturnType<typeof resolveDefaultDeps>;
   },
 ): Promise<DraftAuditItemResultPatch> {
-  const { session, libraryDocs, offlineOnly, modelId, signal, deps } = context;
+  const { session, libraryDocs, localIndex, offlineOnly, modelId, signal, deps } = context;
   const extracted = recoverExtractedCitationFromItem(item);
 
   const resolved = await resolveDraftCitation(extracted, {
     session,
     libraryDocs,
+    localIndex,
     offlineOnly,
     signal,
     deps,
@@ -1816,6 +2237,7 @@ export async function runOrResumeDraftAudit(
 
   const session = deps.getSession(existingAudit.sessionId) ?? null;
   const libraryDocs = deps.listLibraryDocs(existingAudit.sessionId);
+  const localIndex = createDraftAuditLocalIndex(session, libraryDocs, deps.getLibraryDocDetail);
   const offlineOnly = Boolean(options.offlineOnly);
   const modelId = options.modelId ?? 'local-draft-audit-nli';
 
@@ -1863,6 +2285,7 @@ export async function runOrResumeDraftAudit(
             const patch = await evaluateSingleDraftAuditItem(item, {
               session,
               libraryDocs,
+              localIndex,
               offlineOnly,
               modelId,
               signal: itemSignal,
@@ -1876,20 +2299,22 @@ export async function runOrResumeDraftAudit(
             itemsById.set(item.id, updatedItem);
             completedCount += 1;
 
-            const currentItems = Array.from(itemsById.values()).sort(
-              (a, b) => a.orderIndex - b.orderIndex,
-            );
-            options.onEvent?.({
-              type: 'item',
-              auditId,
-              item: updatedItem,
-              completedCitations: completedCount,
-              totalCitations: allItems.length,
-              summary: computeDraftAuditSummaryCounts(currentItems, {
-                totalCitations: allItems.length,
+            if (options.onEvent) {
+              const currentItems = Array.from(itemsById.values()).sort(
+                (a, b) => a.orderIndex - b.orderIndex,
+              );
+              options.onEvent({
+                type: 'item',
+                auditId,
+                item: updatedItem,
                 completedCitations: completedCount,
-              }),
-            });
+                totalCitations: allItems.length,
+                summary: computeDraftAuditSummaryCounts(currentItems, {
+                  totalCitations: allItems.length,
+                  completedCitations: completedCount,
+                }),
+              });
+            }
             return patch;
           },
         );

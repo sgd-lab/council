@@ -199,14 +199,19 @@ export function scoreModality(sentence: string): ModalityScoreResult {
 // ── Markdown Sentence & Section Parsing ───────────────────────────────────────
 
 function stripInlineMarkdown(raw: string): string {
-  return raw
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/[*_~]+/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  let out = raw;
+  if (out.includes('`')) {
+    out = out.replace(/```[\s\S]*?```/g, ' ').replace(/`([^`]+)`/g, '$1');
+  }
+  if (out.includes('[')) {
+    out = out
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+  }
+  if (out.includes('*') || out.includes('_') || out.includes('~')) {
+    out = out.replace(/[*_~]+/g, '');
+  }
+  return out.replace(/\s+/g, ' ').trim();
 }
 
 export function extractMarkdownSentences(
@@ -652,15 +657,20 @@ function normalizeTermExpansion(raw: string): string {
     .trim();
 }
 
-function extractAbbreviationDefinitions(chapter: CoherenceChapterInput): AbbreviationDefinition[] {
+function extractAbbreviationDefinitions(
+  chapter: CoherenceChapterInput,
+  sentencesOverride?: ReadonlyArray<MarkdownSentenceSpan>,
+): AbbreviationDefinition[] {
   const defs: AbbreviationDefinition[] = [];
-  const sentences = extractMarkdownSentences(chapter.markdown, chapter.title);
+  const sentences = sentencesOverride ?? extractMarkdownSentences(chapter.markdown, chapter.title);
 
   // Match "Full Multi-Word Term (ACRONYM)"
   const pattern =
     /\b([A-Za-z][A-Za-z0-9-]*(?:\s+(?:of|and|for|in|the|to|on|with|[A-Za-z][A-Za-z0-9-]*)){1,6})\s*\(([A-Z]{2,6})\)/g;
 
   for (const span of sentences) {
+    if (!span.text.includes('(')) continue;
+    pattern.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = pattern.exec(span.text)) !== null) {
       const acronym = m[2];
@@ -744,10 +754,15 @@ export function detectTermDriftAcrossChapters(
 
   const issues: CoherenceIssue[] = [];
 
+  const chapterSentences = chapters.map((chapter) => ({
+    chapter,
+    sentences: extractMarkdownSentences(chapter.markdown, chapter.title),
+  }));
+
   // 1. Conflicting abbreviation definitions across chapters
   const defsByAcronym = new Map<string, AbbreviationDefinition[]>();
-  for (const ch of chapters) {
-    for (const def of extractAbbreviationDefinitions(ch)) {
+  for (const { chapter, sentences } of chapterSentences) {
+    for (const def of extractAbbreviationDefinitions(chapter, sentences)) {
       const list = defsByAcronym.get(def.acronym) ?? [];
       list.push(def);
       defsByAcronym.set(def.acronym, list);
@@ -787,26 +802,26 @@ export function detectTermDriftAcrossChapters(
 
   // 2. Hyphenation / compound spelling drift across chapters
   // Collect all hyphenated technical bigrams `wordA-wordB` across all chapters,
-  // then check if another chapter uses the open (`wordA wordB`) or closed (`wordAwordB`) form.
+  // then perform a single O(S) word & adjacent-bigram scan across all sentences to locate
+  // the earliest hyphenated / open (`wordA wordB`) / closed (`wordAwordB`) occurrence per chapter.
   interface CompoundOccurrence {
     chapter: CoherenceChapterInput;
     form: string;
     variant: 'hyphenated' | 'open' | 'closed';
+    variantPriority: number; // 3 = hyphenated, 2 = open, 1 = closed
+    sentenceIdx: number;
     sentence: string;
     sectionHeading: string;
     charOffset: number;
   }
-
-  const chapterSentences = chapters.map((chapter) => ({
-    chapter,
-    sentences: extractMarkdownSentences(chapter.markdown, chapter.title),
-  }));
 
   const candidateCompounds = new Map<string, { left: string; right: string }>();
   const hyphenRegex = /\b([a-z]{3,14})-([a-z]{3,14})\b/gi;
 
   for (const { sentences } of chapterSentences) {
     for (const span of sentences) {
+      if (!span.text.includes('-')) continue;
+      hyphenRegex.lastIndex = 0;
       let m: RegExpExecArray | null;
       while ((m = hyphenRegex.exec(span.text)) !== null) {
         const left = m[1].toLowerCase();
@@ -822,34 +837,145 @@ export function detectTermDriftAcrossChapters(
     }
   }
 
-  let compoundIssuesAdded = 0;
-  for (const [key, { left, right }] of candidateCompounds.entries()) {
-    if (compoundIssuesAdded >= 6) break;
-    const hyphenRe = new RegExp(`\\b${left}-${right}\\b`, 'i');
-    const openRe = new RegExp(`\\b${left}\\s+${right}\\b`, 'i');
-    const closedRe = new RegExp(`\\b${left}${right}\\b`, 'i');
+  if (candidateCompounds.size === 0) return issues;
 
-    const perChapterFirst = new Map<string, CompoundOccurrence>();
-    for (const { chapter, sentences } of chapterSentences) {
-      for (const span of sentences) {
-        const hm = span.text.match(hyphenRe);
-        const om = !hm ? span.text.match(openRe) : null;
-        const cm = !hm && !om ? span.text.match(closedRe) : null;
-        if (hm || om || cm) {
-          if (!perChapterFirst.has(chapter.chapterId)) {
-            perChapterFirst.set(chapter.chapterId, {
-              chapter,
-              form: (hm?.[0] ?? om?.[0] ?? cm?.[0] ?? key).trim(),
-              variant: hm ? 'hyphenated' : om ? 'open' : 'closed',
-              sentence: span.text,
-              sectionHeading: span.sectionHeading,
-              charOffset: span.charOffset,
-            });
-          }
-          break;
-        }
+  const leftWordsSet = new Set<string>();
+  const openKeyToCompound = new Map<string, string>();
+  const closedKeyToCompounds = new Map<string, string[]>();
+  let minClosedLen = 28;
+  let maxClosedLen = 6;
+  for (const [key, { left, right }] of candidateCompounds.entries()) {
+    leftWordsSet.add(left);
+    openKeyToCompound.set(`${left} ${right}`, key);
+    const closedKey = `${left}${right}`;
+    if (closedKey.length < minClosedLen) minClosedLen = closedKey.length;
+    if (closedKey.length > maxClosedLen) maxClosedLen = closedKey.length;
+    const existingClosed = closedKeyToCompounds.get(closedKey);
+    if (existingClosed) existingClosed.push(key);
+    else closedKeyToCompounds.set(closedKey, [key]);
+  }
+
+  const perCompoundChapterFirst = new Map<string, Map<string, CompoundOccurrence>>();
+  const recordOccurrence = (
+    compoundKey: string,
+    chapter: CoherenceChapterInput,
+    span: MarkdownSentenceSpan,
+    sentenceIdx: number,
+    variant: 'hyphenated' | 'open' | 'closed',
+    variantPriority: number,
+    form: string,
+  ) => {
+    let byChapter = perCompoundChapterFirst.get(compoundKey);
+    if (!byChapter) {
+      byChapter = new Map<string, CompoundOccurrence>();
+      perCompoundChapterFirst.set(compoundKey, byChapter);
+    }
+    const existing = byChapter.get(chapter.chapterId);
+    if (existing) {
+      // Earliest sentence in chapter wins; within the same sentence, priority is hyphenated > open > closed,
+      // and leftmost match wins on equal priority.
+      if (existing.sentenceIdx < sentenceIdx) return;
+      if (existing.sentenceIdx === sentenceIdx && existing.variantPriority >= variantPriority) return;
+    }
+    byChapter.set(chapter.chapterId, {
+      chapter,
+      form: form.trim(),
+      variant,
+      variantPriority,
+      sentenceIdx,
+      sentence: span.text,
+      sectionHeading: span.sectionHeading,
+      charOffset: span.charOffset,
+    });
+  };
+
+  const isAllWhitespaceRange = (text: string, start: number, end: number): boolean => {
+    for (let i = start; i < end; i += 1) {
+      const ch = text.charCodeAt(i);
+      if (ch !== 32 && ch !== 9 && ch !== 10 && ch !== 13 && ch !== 160 && !/\s/.test(text[i])) {
+        return false;
       }
     }
+    return true;
+  };
+
+  const wordTokenRe = /[A-Za-z0-9_]+/g;
+
+  for (let cIdx = 0; cIdx < chapterSentences.length; cIdx += 1) {
+    const { chapter, sentences } = chapterSentences[cIdx];
+    for (let sIdx = 0; sIdx < sentences.length; sIdx += 1) {
+      const span = sentences[sIdx];
+      const text = span.text;
+      wordTokenRe.lastIndex = 0;
+
+      let prevLower = '';
+      let prevIsLeftWord: boolean = false;
+      let prevStart = -1;
+      let prevEnd = -1;
+      let m: RegExpExecArray | null;
+
+      while ((m = wordTokenRe.exec(text)) !== null) {
+        const raw = m[0];
+        const len = raw.length;
+        const start = m.index;
+        const end = start + len;
+        const needsLower: boolean =
+          prevIsLeftWord || (len >= 3 && len <= 14) || (len >= minClosedLen && len <= maxClosedLen);
+        const lower: string = needsLower ? raw.toLowerCase() : '';
+
+        if (len >= minClosedLen && len <= maxClosedLen) {
+          const closedKeys = closedKeyToCompounds.get(lower);
+          if (closedKeys) {
+            for (let k = 0; k < closedKeys.length; k += 1) {
+              recordOccurrence(closedKeys[k], chapter, span, sIdx, 'closed', 1, raw);
+            }
+          }
+        }
+
+        if (prevIsLeftWord && len >= 3 && len <= 14) {
+          const gapLen = start - prevEnd;
+          if (gapLen === 1 && text.charCodeAt(prevEnd) === 45) {
+            const hKey = `${prevLower}-${lower}`;
+            if (candidateCompounds.has(hKey)) {
+              recordOccurrence(
+                hKey,
+                chapter,
+                span,
+                sIdx,
+                'hyphenated',
+                3,
+                text.slice(prevStart, end),
+              );
+            }
+          } else if (gapLen >= 1 && isAllWhitespaceRange(text, prevEnd, start)) {
+            const oCompoundKey = openKeyToCompound.get(`${prevLower} ${lower}`);
+            if (oCompoundKey) {
+              recordOccurrence(
+                oCompoundKey,
+                chapter,
+                span,
+                sIdx,
+                'open',
+                2,
+                text.slice(prevStart, end),
+              );
+            }
+          }
+        }
+
+        prevLower = lower;
+        prevIsLeftWord = len >= 3 && len <= 14 && leftWordsSet.has(lower);
+        prevStart = start;
+        prevEnd = end;
+      }
+    }
+  }
+
+  let compoundIssuesAdded = 0;
+  for (const key of candidateCompounds.keys()) {
+    if (compoundIssuesAdded >= 6) break;
+    const perChapterFirst = perCompoundChapterFirst.get(key);
+    if (!perChapterFirst || perChapterFirst.size < 2) continue;
 
     const occurrences = Array.from(perChapterFirst.values()).sort(
       (a, b) => a.chapter.orderIndex - b.chapter.orderIndex,

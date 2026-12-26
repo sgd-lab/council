@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
-import { closeProjectsDb, setProjectsDbPathForTests } from '../projectsDb';
+import { closeProjectsDb, getProjectsDb, setProjectsDbPathForTests } from '../projectsDb';
+import { queryShinglesByFingerprints } from '../quoteGuardDb';
 import {
   closeLibraryDb,
   setLibraryDbPathForTests,
@@ -619,5 +620,81 @@ test('Express /api/notes CRUD and /api/quote-guard scan & reindex endpoints vali
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+test('scoped shingle queries use composite (fingerprint, doc_id) index and single-chunk misses avoid full-doc tokenization', async () => {
+  await withIsolatedQuoteGuardDbs(() => {
+    const chunksDoc1 = [];
+    for (let i = 0; i < 8; i += 1) {
+      chunksDoc1.push({
+        id: `d1-ch-${i}`,
+        pageStart: i + 1,
+        text:
+          i === 3
+            ? 'Cryogenic superconducting flux qubits did not eliminate low-frequency magnetic interference across thirty-two planar resonators.'
+            : `Background chunk ${i} detailing independent fabrication step alpha_${i} beta_${i} gamma_${i} delta_${i} epsilon_${i} for silicon substrates.`,
+      });
+    }
+    const doc1 = seedLibraryDoc({
+      id: 'doc-scoped-1',
+      title: 'Scoped Quantum Paper',
+      authors: ['Sato, Kenji'],
+      year: 2024,
+      chunks: chunksDoc1,
+    });
+    const doc2 = seedLibraryDoc({
+      id: 'doc-unscoped-2',
+      title: 'Unscoped Quantum Paper',
+      authors: ['Vargas, Luis'],
+      year: 2024,
+      chunks: [
+        {
+          id: 'd2-ch-0',
+          pageStart: 1,
+          text: 'Cryogenic superconducting flux qubits did not eliminate low-frequency magnetic interference across thirty-two planar resonators.',
+        },
+      ],
+    });
+
+    indexLibraryDocumentShingles(doc1.id, doc1);
+    indexLibraryDocumentShingles(doc2.id, doc2);
+
+    // 1. Verify composite index exists and SQLite uses it for scoped fingerprint queries
+    const tokens = tokenizeWithOffsets(chunksDoc1[3].text);
+    const fps = Array.from(new Set(computeKgramHashes(tokens, SHINGLE_K)));
+    const scopedRows = queryShinglesByFingerprints(fps, [doc1.id]);
+    assert.ok(scopedRows.length > 0);
+    assert.ok(scopedRows.every((r) => r.docId === doc1.id), 'SQL doc_id filter must exclude unscoped docs');
+
+    const db = getProjectsDb();
+    const planRows = db
+      .prepare(
+        `EXPLAIN QUERY PLAN
+         SELECT doc_id, chunk_id, fingerprint, token_offset
+         FROM library_shingle_index
+         WHERE fingerprint IN (?, ?) AND doc_id IN (?)`,
+      )
+      .all(fps[0], fps[1] ?? fps[0], doc1.id) as Array<{ detail?: string }>;
+    const planText = planRows.map((r) => r.detail ?? '').join(' ');
+    assert.ok(
+      planText.includes('idx_library_shingle_fp_doc'),
+      `Expected query plan to use idx_library_shingle_fp_doc, got: ${planText}`,
+    );
+
+    // 2. Verify cold-cache scan loads ONLY matched chunk(s), not all 8 chunks of doc1
+    clearQuoteGuardMemoryCache();
+    const draft =
+      'Sato (2024) wrote "Cryogenic superconducting flux qubits did eliminate low-frequency magnetic interference across thirty-two planar resonators."';
+    const scan = checkDraftAgainstLibrary(draft, [doc1.id], { skipLazyIndex: true });
+    assert.equal(scan.alteredQuotes.length, 1);
+    assert.equal(scan.alteredQuotes[0].chunkId, doc1.chunks[3].id);
+
+    const memStats = getQuoteGuardMemoryCacheStats();
+    assert.equal(
+      memStats.chunkEntries,
+      1,
+      `Expected only 1 matched chunk cached on cold miss, got ${memStats.chunkEntries}`,
+    );
   });
 });

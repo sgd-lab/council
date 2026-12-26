@@ -21,13 +21,16 @@ import { createWordAddinRouter } from '../routes/wordAddinRoutes';
 import { RetractionWatchIndex } from '../verification/retractionIndex';
 import {
   computeMetadataDiffs,
+  createDraftAuditLocalIndex,
   detectSecondaryCitation,
   exportAuditSheet,
   extractDraftCitations,
   prepareDraftAudit,
+  resolveDraftCitation,
   runOrResumeDraftAudit,
   sanitizeSpreadsheetCell,
   type DraftAuditEngineDeps,
+  type ExtractedDraftCitation,
 } from './draftAuditEngine';
 import { FeatureRuntime } from './featureRuntime';
 
@@ -676,5 +679,147 @@ test('Express /api/draft-audit routes and Word Add-in auditWholeDocument work en
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+test('pre-indexed resolveDraftCitation matches unindexed tie-breaks/scores identically and caches getLibraryDocDetail per run', async () => {
+  await withIsolatedProjectsDb(async () => {
+    const docA = makeFakeLibraryDoc({
+      id: 'doc-tie-1',
+      title: 'Adaptive Circadian Lighting for Clinical Nurses',
+      authors: ['Elena Morales', 'Chris Wong'],
+      year: 2022,
+    });
+    const docB = makeFakeLibraryDoc({
+      id: 'doc-tie-2',
+      title: 'Adaptive Circadian Lighting for Clinical Nurses',
+      authors: ['Elena Morales', 'Chris Wong'],
+      year: 2022,
+    });
+    const docCoauthor = makeFakeLibraryDoc({
+      id: 'doc-coauthor-1',
+      title: 'Metabolic Biomarkers in Overnight Hospital Shifts',
+      authors: ['First Author', 'Nadia Okafor'],
+      year: 2023,
+    });
+    const docs = [docA, docB, docCoauthor];
+    const details = new Map([
+      [docA.id, makeFakeDocDetail(docA, 'Circadian lighting reduced fatigue by 21% across shift nurses.', 2)],
+      [docB.id, makeFakeDocDetail(docB, 'Duplicate title document should lose tie-break to earlier docA.', 3)],
+      [docCoauthor.id, makeFakeDocDetail(docCoauthor, 'Metabolic biomarkers stabilized over 6 weeks.', 4)],
+    ]);
+
+    const citations: ExtractedDraftCitation[] = [
+      {
+        orderIndex: 0,
+        locationLabel: 'Intro · ¶1',
+        draftSentence: 'Adaptive circadian lighting reduced fatigue (Morales et al., 2022).',
+        rawCitationText: '(Morales et al., 2022)',
+        citationKind: 'author_year',
+        citedSurname: 'morales',
+        citedYear: 2022,
+      },
+      {
+        orderIndex: 1,
+        locationLabel: 'Intro · ¶2',
+        draftSentence: 'Co-author surname match works without first-author hit (Okafor, 2023).',
+        rawCitationText: '(Okafor, 2023)',
+        citationKind: 'author_year',
+        citedSurname: 'okafor',
+        citedYear: 2023,
+      },
+      {
+        orderIndex: 2,
+        locationLabel: 'Intro · ¶3',
+        draftSentence: 'Fuzzy title match resolves cleanly [1].',
+        rawCitationText: '[1]',
+        citationKind: 'numbered',
+        refNumber: 1,
+        bibliographyEntry: {
+          key: 'num:1',
+          refNumber: 1,
+          firstAuthorSurname: 'morales',
+          authorsText: 'Morales, E., & Wong, C.',
+          year: 2021, // +/- 1 year preprint offset
+          title: 'Adaptive Circadian Lighting for Nurses',
+          rawText: '[1] Morales, E. (2021). Adaptive Circadian Lighting for Nurses.',
+        },
+      },
+    ];
+
+    const baseDeps = {
+      getLibraryDocDetail: (id: string) => details.get(id) ?? null,
+      findLibraryDocByDoi: () => null,
+      lookupCrossrefDoi: async () => null,
+      searchAcademic: async () => [],
+      retractionIndex: new RetractionWatchIndex([]),
+    };
+
+    const localIndex = createDraftAuditLocalIndex(null, docs, baseDeps.getLibraryDocDetail);
+    for (const c of citations) {
+      const unindexed = await resolveDraftCitation(c, {
+        session: null,
+        libraryDocs: docs,
+        offlineOnly: true,
+        deps: baseDeps,
+      });
+      const indexed = await resolveDraftCitation(c, {
+        session: null,
+        libraryDocs: docs,
+        localIndex,
+        offlineOnly: true,
+        deps: baseDeps,
+      });
+      assert.ok(unindexed && indexed, `Expected both paths to resolve citation #${c.orderIndex}`);
+      assert.equal(indexed.docId, unindexed.docId);
+      assert.equal(indexed.confidence, unindexed.confidence);
+      assert.equal(indexed.source, unindexed.source);
+      assert.deepEqual(indexed.metadataDiffs, unindexed.metadataDiffs);
+    }
+
+    // Verify per-run getLibraryDocDetail cache in runOrResumeDraftAudit: 5 citations to docA -> 1 fetch!
+    const manuscript = [
+      '# Repeated Citations',
+      'Sentence 1 confirms circadian lighting reduced fatigue by 21% [1].',
+      'Sentence 2 confirms circadian lighting reduced fatigue by 21% [1].',
+      'Sentence 3 confirms circadian lighting reduced fatigue by 21% [1].',
+      'Sentence 4 confirms circadian lighting reduced fatigue by 21% [1].',
+      'Sentence 5 confirms circadian lighting reduced fatigue by 21% [1].',
+      '',
+      '## References',
+      '[1] Morales, E., & Wong, C. (2022). Adaptive Circadian Lighting for Clinical Nurses. Sleep Health.',
+    ].join('\n');
+
+    let detailFetches = 0;
+    const prepared = await prepareDraftAudit({
+      sessionId: 'sess-cache-test',
+      filename: 'repeated.md',
+      text: manuscript,
+    });
+    const detail = await runOrResumeDraftAudit(prepared.audit.id, {
+      offlineOnly: true,
+      deps: {
+        getSession: () => null,
+        listLibraryDocs: () => docs,
+        getLibraryDocDetail: (id) => {
+          detailFetches += 1;
+          return details.get(id) ?? null;
+        },
+        findLibraryDocByDoi: () => null,
+        chunkLoader: async (ev) => {
+          const d = ev.vaultDocId ? details.get(ev.vaultDocId) : null;
+          return d ? { docId: d.id, title: d.title, chunks: d.chunks, tables: [] } : null;
+        },
+        runtime: new FeatureRuntime({ namespace: 'test-draft-detail-cache', registerGlobally: false }),
+        verifyClaimOverride: async () => ({
+          granularVerdict: 'supported',
+          rationale: 'Matched',
+          sourcePassage: 'Circadian lighting reduced fatigue by 21% across shift nurses.',
+          sourcePage: 2,
+        }),
+      },
+    });
+    assert.equal(detail.items.length, 5);
+    assert.equal(detailFetches, 1, 'Expected getLibraryDocDetail to be called once and cached per run');
   });
 });
