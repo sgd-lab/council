@@ -344,6 +344,7 @@ class WorkerHandle {
   }) {
     this.worker = new Worker(WORKER_SOURCE, {
       eval: true,
+      execArgv: [],
       workerData: options,
     });
     // Don't keep the Node event loop alive purely due to an idle worker if the caller forgets,

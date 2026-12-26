@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, it } from 'node:test';
+import WebSocket from 'ws';
 import { setCostLedgerRootDirForTests, setSessionBudgetCap } from '../costLedger';
 import {
   DEFAULT_HANDOFF_TOKEN_CAP,
@@ -52,7 +54,10 @@ import {
   ProviderCommitBatch,
 } from './ProviderCommitBatch';
 import { decideProviderSessionTransition } from './ProviderSessionTransitionPolicy';
-import { runOrchestrationMigrations } from './schema';
+import { buildProjectionQueriesForEvent, ProjectionStore } from './ProjectionStore';
+import { ORCHESTRATION_PROJECTION_SCHEMA_VERSION, runOrchestrationMigrations } from './schema';
+import { Orchestrator } from './Orchestrator';
+import { attachOrchestrationWebSocket } from './wsServer';
 import {
   ERR_SQLITE_NOT_WAL,
   SQLITE_BUSY_TIMEOUT_MS,
@@ -829,5 +834,534 @@ describe('Phase 1 orchestration unit tests', () => {
     } finally {
       await db.close();
     }
+  });
+
+  it('schema v2 creates partial & covering perf indexes and ProjectionStore single-SQL getLimitRecoveryCandidates + bounded getThreadProjection are exact', async () => {
+    const dir = makeTempDir('council-proj-opt-');
+    cleanupDirs.push(dir);
+    const db = new SqliteWorkerClient({
+      filename: path.join(dir, 'proj.db'),
+      readerWorker: true,
+      writerWorker: true,
+      onMigrate: runOrchestrationMigrations,
+    });
+    await db.open();
+    try {
+      const ver = await db.get<{ user_version: number }>('PRAGMA user_version');
+      assert.equal(Number(ver?.user_version), ORCHESTRATION_PROJECTION_SCHEMA_VERSION);
+      const indexes = await db.all<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'index'",
+      );
+      const idxNames = new Set(indexes.map((r) => r.name));
+      for (const expected of [
+        'idx_orch_outbox_settled_prune',
+        'idx_orch_outbox_running',
+        'idx_orch_outbox_pending_lane',
+        'idx_orch_outbox_pending_global',
+        'idx_orch_items_thread_type',
+        'idx_orch_threads_limit_recovery',
+      ]) {
+        assert.ok(idxNames.has(expected), `missing index ${expected}`);
+      }
+
+      const store = new ProjectionStore(db);
+      const now = '2026-12-25T10:00:00.000Z';
+      const resetAt = '2026-12-25T10:05:00.000Z';
+
+      // Seed 3 eligible threads + 2 ineligible threads
+      await db.batch(
+        [
+          ...buildProjectionQueriesForEvent({
+            type: 'thread.created',
+            threadId: 'rec-1',
+            occurredAt: now,
+            payload: makeThread({
+              id: 'rec-1',
+              status: 'failed',
+              lastErrorClass: 'usage_limit',
+              usageLimitResetAt: resetAt,
+            }),
+          }),
+          ...buildProjectionQueriesForEvent({
+            type: 'run.created',
+            threadId: 'rec-1',
+            runId: 'run-1-a',
+            occurredAt: now,
+            payload: {
+              id: 'run-1-a',
+              threadId: 'rec-1',
+              ordinal: 1,
+              status: 'completed',
+              messageId: 'm1',
+              modelSelection: makeThread().modelSelection,
+              activeAttemptId: null,
+              rootNodeId: null,
+              requestedAt: now,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          }),
+          ...buildProjectionQueriesForEvent({
+            type: 'run.created',
+            threadId: 'rec-1',
+            runId: 'run-1-b',
+            occurredAt: now,
+            payload: {
+              id: 'run-1-b',
+              threadId: 'rec-1',
+              ordinal: 2,
+              status: 'failed',
+              messageId: 'm2',
+              modelSelection: makeThread().modelSelection,
+              activeAttemptId: null,
+              rootNodeId: null,
+              requestedAt: now,
+              startedAt: now,
+              completedAt: '2026-12-25T10:01:00.000Z',
+              updatedAt: '2026-12-25T10:01:00.000Z',
+            },
+          }),
+          ...buildProjectionQueriesForEvent({
+            type: 'runtime-request.updated',
+            threadId: 'rec-1',
+            occurredAt: now,
+            payload: {
+              id: 'rr-pend',
+              threadId: 'rec-1',
+              providerSessionId: 'ps-1',
+              providerTurnId: null,
+              kind: 'approval',
+              prompt: 'Allow?',
+              status: 'pending',
+              createdAt: now,
+              updatedAt: now,
+            },
+          }),
+          ...buildProjectionQueriesForEvent({
+            type: 'thread.created',
+            threadId: 'rec-2',
+            occurredAt: now,
+            payload: makeThread({
+              id: 'rec-2',
+              status: 'failed',
+              lastErrorClass: 'usage_limit',
+              usageLimitResetAt: resetAt,
+            }),
+          }),
+          ...buildProjectionQueriesForEvent({
+            type: 'runtime-request.updated',
+            threadId: 'rec-2',
+            occurredAt: now,
+            payload: {
+              id: 'rr-res',
+              threadId: 'rec-2',
+              providerSessionId: 'ps-1',
+              providerTurnId: null,
+              kind: 'approval',
+              prompt: 'Already resolved',
+              status: 'resolved',
+              createdAt: now,
+              updatedAt: now,
+            },
+          }),
+          ...buildProjectionQueriesForEvent({
+            type: 'thread.created',
+            threadId: 'rec-archived',
+            occurredAt: now,
+            payload: makeThread({
+              id: 'rec-archived',
+              status: 'failed',
+              lastErrorClass: 'usage_limit',
+              usageLimitResetAt: resetAt,
+              archivedAt: now,
+            }),
+          }),
+        ],
+        { atomic: true },
+      );
+
+      const candidates = await store.getLimitRecoveryCandidates();
+      assert.equal(candidates.length, 2);
+      const c1 = candidates.find((c) => c.id === 'rec-1')!;
+      const c2 = candidates.find((c) => c.id === 'rec-2')!;
+      assert.equal(c1.latestRunId, 'run-1-b');
+      assert.equal(c1.latestRunCompletedAt, '2026-12-25T10:01:00.000Z');
+      assert.equal(c1.hasPendingRuntimeRequest, true);
+      assert.equal(c2.latestRunId, null);
+      assert.equal(c2.hasPendingRuntimeRequest, false);
+
+      // Verify bounded SQL LIMIT on getThreadProjection preserves ascending order & exact tail.
+      const msgQueries = [];
+      for (let i = 0; i < 30; i += 1) {
+        const ts = new Date(Date.parse(now) + i * 1000).toISOString();
+        msgQueries.push(
+          ...buildProjectionQueriesForEvent({
+            type: 'message.updated',
+            threadId: 'rec-1',
+            occurredAt: ts,
+            payload: {
+              ...makeAssistantMessage(`Msg ${i}`, false, `m-${String(i).padStart(3, '0')}`),
+              threadId: 'rec-1',
+              createdAt: ts,
+              updatedAt: ts,
+            },
+          }),
+        );
+      }
+      for (let i = 0; i < 40; i += 1) {
+        const ts = new Date(Date.parse(now) + i * 500).toISOString();
+        msgQueries.push(
+          ...buildProjectionQueriesForEvent({
+            type: 'turn-item.updated',
+            threadId: 'rec-1',
+            occurredAt: ts,
+            payload: {
+              id: `ti-${String(i).padStart(3, '0')}`,
+              threadId: 'rec-1',
+              runId: 'run-1-a',
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: i,
+              status: 'completed',
+              title: `Step ${i}`,
+              startedAt: ts,
+              completedAt: ts,
+              updatedAt: ts,
+              type: 'reasoning',
+              text: `R ${i}`,
+              streaming: false,
+            },
+          }),
+        );
+      }
+      await db.batch(msgQueries, { atomic: true });
+
+      const bounded = await store.getThreadProjection('rec-1', {
+        fromWriter: true,
+        maxMessages: 5,
+        maxTurnItems: 8,
+      });
+      assert.ok(bounded);
+      assert.deepEqual(
+        bounded.messages.map((m) => m.id),
+        ['m-025', 'm-026', 'm-027', 'm-028', 'm-029'],
+      );
+      assert.deepEqual(
+        bounded.turnItems.map((it) => it.ordinal),
+        [32, 33, 34, 35, 36, 37, 38, 39],
+      );
+      assert.equal(bounded.visibleTurnItems.length, 8);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('EffectOutbox claimBatch, earliest-availableAt delayed wakeup, flaky retry storm & pruneSettled work accurately', async () => {
+    const dir = makeTempDir('council-outbox-opt-');
+    cleanupDirs.push(dir);
+    const db = new SqliteWorkerClient({
+      filename: path.join(dir, 'outbox-opt.db'),
+      readerWorker: false,
+      writerWorker: false,
+      onMigrate: runOrchestrationMigrations,
+    });
+    await db.open();
+    try {
+      const outbox = new EffectOutbox(db);
+      await outbox.enqueue(
+        Array.from({ length: 6 }, (_, i) => ({
+          id: `batch-eff-${i}`,
+          commandId: 'cmd-b',
+          threadId: `t-${i}`,
+          delegated: i >= 2,
+          request: { type: 'provider-turn.start' as const, runId: `r-${i}`, delegated: i >= 2 },
+        })),
+      );
+      // Foreground batch claim only returns the 2 non-delegated effects.
+      const fg = await outbox.claimBatch({
+        lane: 'turns',
+        workerId: 'w-batch',
+        delegateFilter: 'foreground',
+        limit: 10,
+      });
+      assert.equal(fg.length, 2);
+      assert.deepEqual(
+        fg.map((e) => e.id).sort(),
+        ['batch-eff-0', 'batch-eff-1'],
+      );
+      // Remaining 4 delegated effects claimed in one batch.
+      const rest = await outbox.claimBatch({
+        lane: 'turns',
+        workerId: 'w-batch',
+        limit: 10,
+      });
+      assert.equal(rest.length, 4);
+      // Succeed all 6 concurrently via group-commit.
+      const okFlags = await Promise.all(
+        [...fg, ...rest].map((e) => outbox.succeed({ effectId: e.id, workerId: 'w-batch' })),
+      );
+      assert.ok(okFlags.every(Boolean));
+
+      // Verify delayed (+60ms) effect + flaky retry wake up promptly despite 10s livenessPollIntervalMs.
+      let delayedRanAt = 0;
+      let flakyDone = 0;
+      let resolveAll!: () => void;
+      const allDone = new Promise<void>((r) => {
+        resolveAll = r;
+      });
+      const worker = new EffectWorker(
+        outbox,
+        {
+          execute: async (eff) => {
+            if (eff.id === 'eff-delay-1') {
+              delayedRanAt = Date.now();
+            } else if (eff.id.startsWith('eff-flaky-')) {
+              if (eff.attemptCount < 3) throw new Error('Transient');
+              flakyDone += 1;
+            }
+            if (delayedRanAt > 0 && flakyDone === 5) resolveAll();
+          },
+        },
+        { livenessPollIntervalMs: 10_000, maxAttempts: 5 },
+      );
+      worker.start();
+      await new Promise((r) => setTimeout(r, 60));
+      const t0 = Date.now();
+      await outbox.enqueue([
+        {
+          id: 'eff-delay-1',
+          commandId: 'cmd-d',
+          threadId: 't-d',
+          availableAt: new Date(Date.now() + 60).toISOString(),
+          request: { type: 'provider-turn.start', runId: 'r-d' },
+        },
+        ...Array.from({ length: 5 }, (_, i) => ({
+          id: `eff-flaky-${i}`,
+          commandId: 'cmd-f',
+          threadId: `t-f-${i}`,
+          request: { type: 'provider-turn.start' as const, runId: `r-f-${i}` },
+        })),
+      ]);
+      await Promise.race([
+        allDone,
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('Delayed/flaky worker timed out')), 4_000)),
+      ]);
+      const elapsed = Date.now() - t0;
+      await worker.stop();
+      assert.equal(flakyDone, 5);
+      assert.ok(delayedRanAt - t0 >= 40, 'delayed effect must not fire prematurely');
+      assert.ok(elapsed < 4_000, `expected prompt delayed+retry completion (<4s vs 10s poll), got ${elapsed}ms`);
+
+      // Prune old settled rows while preserving recent ones.
+      const veryOld = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString();
+      await db.run(
+        `UPDATE orch_effect_outbox SET completed_at = ? WHERE effect_id IN ('batch-eff-0', 'batch-eff-1')`,
+        [veryOld],
+      );
+      const pruned = await outbox.pruneSettled();
+      assert.equal(pruned, 2);
+      assert.equal(await outbox.get('batch-eff-0'), null);
+      assert.notEqual(await outbox.get('batch-eff-2'), null);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('wsServer negotiates perMessageDeflate and compresses large snapshots while supporting deflate-disabled clients', async () => {
+    const dir = makeTempDir('council-ws-deflate-');
+    cleanupDirs.push(dir);
+    const orch = new Orchestrator({
+      dbPath: path.join(dir, 'ws.db'),
+      readerWorker: false,
+      writerWorker: false,
+      startWorkers: false,
+    });
+    await orch.init();
+    const httpServer = http.createServer((_req, res) => {
+      res.writeHead(404);
+      res.end();
+    });
+    const attached = attachOrchestrationWebSocket(httpServer, orch);
+    await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+    const port = (httpServer.address() as { port: number }).port;
+
+    try {
+      const now = '2026-12-25T10:00:00.000Z';
+      const payloadText = 'Repeated orchestration snapshot payload content for zlib compression verification. '.repeat(40);
+      await orch.db.batch(
+        [
+          ...buildProjectionQueriesForEvent({
+            type: 'thread.created',
+            threadId: 'ws-t1',
+            occurredAt: now,
+            payload: makeThread({ id: 'ws-t1' }),
+          }),
+          ...Array.from({ length: 15 }, (_, i) =>
+            buildProjectionQueriesForEvent({
+              type: 'message.updated',
+              threadId: 'ws-t1',
+              occurredAt: now,
+              payload: {
+                ...makeAssistantMessage(`[${i}] ${payloadText}`, false, `ws-m-${i}`),
+                threadId: 'ws-t1',
+              },
+            }),
+          ).flat(),
+        ],
+        { atomic: true },
+      );
+
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/orchestration`, {
+        perMessageDeflate: true,
+      });
+      await new Promise<void>((resolve, reject) => {
+        ws.once('open', () => resolve());
+        ws.once('error', reject);
+      });
+      assert.ok(
+        String(ws.extensions).includes('permessage-deflate'),
+        `expected permessage-deflate negotiation, got "${ws.extensions}"`,
+      );
+      const sock = (ws as unknown as { _socket?: { bytesRead: number } })._socket;
+      const beforeBytes = sock?.bytesRead ?? 0;
+      const rawBytes = await new Promise<number>((resolve, reject) => {
+        ws.once('message', (raw) => resolve(Buffer.byteLength(String(raw), 'utf8')));
+        ws.once('error', reject);
+        ws.send(JSON.stringify({ id: 1, method: 'getThreadProjection', params: { threadId: 'ws-t1' } }));
+      });
+      const wireBytes = (sock?.bytesRead ?? 0) - beforeBytes;
+      assert.ok(rawBytes > 40_000, `expected >40KB raw payload, got ${rawBytes}`);
+      assert.ok(wireBytes < rawBytes / 5, `expected >5x compression, raw=${rawBytes}, wire=${wireBytes}`);
+      ws.close();
+
+      // Deflate-disabled client still works seamlessly.
+      const wsPlain = new WebSocket(`ws://127.0.0.1:${port}/ws/orchestration`, {
+        perMessageDeflate: false,
+      });
+      await new Promise<void>((resolve, reject) => {
+        wsPlain.once('open', () => resolve());
+        wsPlain.once('error', reject);
+      });
+      const pong = await new Promise<string>((resolve, reject) => {
+        wsPlain.once('message', (raw) => resolve(String(raw)));
+        wsPlain.once('error', reject);
+        wsPlain.send(JSON.stringify({ id: 2, method: 'ping' }));
+      });
+      assert.equal((JSON.parse(pong) as { ok: boolean }).ok, true);
+      wsPlain.close();
+    } finally {
+      await attached.close();
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      await orch.close();
+    }
+  });
+
+  it('ThreadStream makeLiveTextDeltaBatchEncoder fuses mirrored long streams and falls back to full event on prefix mutation', () => {
+    const encode = makeLiveTextDeltaBatchEncoder();
+    const now = '2026-12-25T10:00:00.000Z';
+    let acc = '';
+    let seq = 1;
+    let reconstructed = '';
+
+    for (let i = 0; i < 60; i += 1) {
+      const piece = `Chunk-${String(i).padStart(3, '0')}: ${'abcdefghij'.repeat(6)} `;
+      acc += piece;
+      const streaming = i < 59;
+      const out = encode([
+        {
+          kind: 'event',
+          sequence: seq++,
+          event: {
+            type: 'message.updated',
+            threadId: 'thr-1',
+            runId: 'run-1',
+            occurredAt: now,
+            payload: makeAssistantMessage(acc, streaming, 'msg-long'),
+          },
+        },
+        {
+          kind: 'event',
+          sequence: seq++,
+          event: {
+            type: 'turn-item.updated',
+            threadId: 'thr-1',
+            runId: 'run-1',
+            occurredAt: now,
+            payload: {
+              id: 'ti-long',
+              threadId: 'thr-1',
+              runId: 'run-1',
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: streaming ? 'running' : 'completed',
+              title: 'Assistant',
+              startedAt: now,
+              completedAt: streaming ? null : now,
+              updatedAt: now,
+              type: 'assistant_message',
+              messageId: 'msg-long',
+              text: acc,
+              streaming,
+            },
+          },
+        },
+      ]);
+      if (i === 0) {
+        assert.equal(out.length, 2);
+        assert.equal(out[0]!.kind, 'event');
+        reconstructed = acc;
+      } else {
+        assert.equal(out.length, 1, 'mirrored message + turn-item must fuse into 1 text-delta');
+        const delta = out[0]!;
+        assert.equal(delta.kind, 'text-delta');
+        if (delta.kind === 'text-delta') {
+          assert.equal(delta.mirrorItemId, 'ti-long');
+          assert.equal(delta.offset, reconstructed.length);
+          reconstructed += delta.chunk;
+          assert.equal(Boolean(delta.done), !streaming);
+        }
+      }
+    }
+    assert.equal(reconstructed, acc);
+
+    // Prefix mutation on final chunk (> 2KB) MUST fall back to full authoritative event.
+    const prefix = 'X'.repeat(2_500);
+    encode([
+      {
+        kind: 'event',
+        sequence: seq++,
+        event: {
+          type: 'message.updated',
+          threadId: 'thr-1',
+          runId: 'run-1',
+          occurredAt: now,
+          payload: makeAssistantMessage(prefix, true, 'msg-mut'),
+        },
+      },
+    ]);
+    const mutatedFinal = `X${'Y'}${'X'.repeat(2_498)}done`;
+    const mutOut = encode([
+      {
+        kind: 'event',
+        sequence: seq++,
+        event: {
+          type: 'message.updated',
+          threadId: 'thr-1',
+          runId: 'run-1',
+          occurredAt: now,
+          payload: makeAssistantMessage(mutatedFinal, false, 'msg-mut'),
+        },
+      },
+    ]);
+    assert.equal(mutOut.length, 1);
+    assert.equal(mutOut[0]!.kind, 'event', 'mutated prefix on final chunk must emit full event, not corrupt delta');
   });
 });

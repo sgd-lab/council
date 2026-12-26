@@ -1,6 +1,7 @@
 import type { DelegateLaunches, LaunchSlot } from './DelegateLaunches';
 import {
   EFFECT_LANES,
+  EFFECT_LANE_BY_TYPE,
   type DelegateClaimFilter,
   type EffectLane,
   type EffectOutbox,
@@ -62,42 +63,6 @@ export interface EffectWorkerOptions {
   readonly lanes?: Partial<Record<EffectLane, Partial<OrchestrationEffectLaneOptions>>>;
   readonly launches?: DelegateLaunches;
   readonly onError?: (err: unknown, context: { lane?: EffectLane; effect?: OrchestrationEffect }) => void;
-}
-
-class AsyncSemaphore {
-  private permits: number;
-  private readonly waiters: Array<() => void> = [];
-
-  constructor(permits: number) {
-    this.permits = Math.max(1, Math.floor(permits));
-  }
-
-  async take(signal?: AbortSignal): Promise<boolean> {
-    if (signal?.aborted) return false;
-    if (this.permits > 0) {
-      this.permits -= 1;
-      return true;
-    }
-    return new Promise<boolean>((resolve) => {
-      const onAbort = () => {
-        const idx = this.waiters.indexOf(onGrant);
-        if (idx >= 0) this.waiters.splice(idx, 1);
-        resolve(false);
-      };
-      const onGrant = () => {
-        signal?.removeEventListener('abort', onAbort);
-        resolve(true);
-      };
-      this.waiters.push(onGrant);
-      signal?.addEventListener('abort', onAbort, { once: true });
-    });
-  }
-
-  release(): void {
-    const next = this.waiters.shift();
-    if (next) next();
-    else this.permits += 1;
-  }
 }
 
 export function computeDelegateFilter(
@@ -176,6 +141,69 @@ export class EffectWorker {
     };
   }
 
+  private async executeClaimedEffect(
+    effect: OrchestrationEffect,
+    options?: {
+      readonly lane?: EffectLane;
+      readonly launchSlot?: LaunchSlot;
+    },
+  ): Promise<void> {
+    const execAbort = new AbortController();
+    this.activeExecAborts.add(execAbort);
+    let cancelled = false;
+    const unsubCancel = this.outbox.onCancellation(effect.id, () => {
+      cancelled = true;
+      execAbort.abort(new Error(`Effect ${effect.id} cancelled`));
+    });
+
+    try {
+      // onCancellation synchronously checks outbox.cancelledIds, closing the claim-to-cancel race
+      // without an extra writer-worker SQLite round-trip on every claimed effect.
+      if (cancelled || execAbort.signal.aborted) {
+        return;
+      }
+
+      const willRetry = effect.attemptCount < this.maxAttempts;
+      await this.executor.execute(effect, {
+        willRetry,
+        signal: execAbort.signal,
+        launchSlot: options?.launchSlot,
+      });
+
+      if (cancelled || execAbort.signal.aborted) {
+        return;
+      }
+      await this.outbox.succeed({ effectId: effect.id, workerId: this.workerId });
+    } catch (err) {
+      if (cancelled) return;
+      const errText = err instanceof Error ? err.message : String(err ?? 'Effect failed');
+      const nonRetryable =
+        isNonRetryableTurnControlFailure(effect.request.type, errText) ||
+        (err as { code?: string })?.code === 'BUDGET_EXCEEDED' ||
+        (err instanceof Error && (err.name === 'AbortError' || err.name === 'BudgetExceededError'));
+      if (nonRetryable || effect.attemptCount >= this.maxAttempts) {
+        await this.outbox.fail({
+          effectId: effect.id,
+          workerId: this.workerId,
+          error: errText,
+        });
+      } else {
+        await this.outbox.retry({
+          effectId: effect.id,
+          workerId: this.workerId,
+          error: errText,
+          delayMs: computeEffectRetryDelayMs(effect.attemptCount),
+          lane: options?.lane ?? EFFECT_LANE_BY_TYPE[effect.request.type],
+        });
+      }
+      this.onError?.(err, { lane: options?.lane, effect });
+    } finally {
+      unsubCancel();
+      this.activeExecAborts.delete(execAbort);
+      this.outbox.clearCancellation(effect.id);
+    }
+  }
+
   async runOnce(options?: {
     readonly lane?: EffectLane;
     readonly delegateFilter?: DelegateClaimFilter;
@@ -189,68 +217,11 @@ export class EffectWorker {
       excludeRestartContinuations: options?.excludeRestartContinuations,
     });
     if (!effect) return false;
-
-    const execAbort = new AbortController();
-    this.activeExecAborts.add(execAbort);
-    let cancelled = false;
-    const unsubCancel = this.outbox.onCancellation(effect.id, () => {
-      cancelled = true;
-      execAbort.abort(new Error(`Effect ${effect.id} cancelled`));
+    await this.executeClaimedEffect(effect, {
+      lane: options?.lane,
+      launchSlot: options?.launchSlot,
     });
-
-    try {
-      // Double-check durable state after registering listener to close the claim-to-cancel race.
-      const current = await this.outbox.get(effect.id);
-      if (!current || current.status === 'cancelled' || cancelled) {
-        return true;
-      }
-
-      const willRetry = effect.attemptCount < this.maxAttempts;
-      await this.executor.execute(effect, {
-        willRetry,
-        signal: execAbort.signal,
-        launchSlot: options?.launchSlot,
-      });
-
-      if (cancelled || execAbort.signal.aborted) {
-        return true;
-      }
-      await this.outbox.succeed({ effectId: effect.id, workerId: this.workerId });
-      return true;
-    } catch (err) {
-      if (cancelled) return true;
-      const errText = err instanceof Error ? err.message : String(err ?? 'Effect failed');
-      const nonRetryable =
-        isNonRetryableTurnControlFailure(effect.request.type, errText) ||
-        (err as { code?: string })?.code === 'BUDGET_EXCEEDED' ||
-        (err instanceof Error && (err.name === 'AbortError' || err.name === 'BudgetExceededError'));
-      if (nonRetryable) {
-        await this.outbox.fail({
-          effectId: effect.id,
-          workerId: this.workerId,
-          error: errText,
-        });
-      } else if (effect.attemptCount >= this.maxAttempts) {
-        await this.outbox.fail({
-          effectId: effect.id,
-          workerId: this.workerId,
-          error: errText,
-        });
-      } else {
-        await this.outbox.retry({
-          effectId: effect.id,
-          workerId: this.workerId,
-          error: errText,
-          delayMs: computeEffectRetryDelayMs(effect.attemptCount),
-        });
-      }
-      this.onError?.(err, { lane: options?.lane, effect });
-      return true;
-    } finally {
-      unsubCancel();
-      this.activeExecAborts.delete(execAbort);
-      this.outbox.clearCancellation(effect.id);
-    }
+    return true;
   }
 
   async drain(maxEffects = Number.MAX_SAFE_INTEGER): Promise<number> {
@@ -272,100 +243,171 @@ export class EffectWorker {
 
   private async runLane(lane: EffectLane, signal: AbortSignal): Promise<void> {
     const config = this.laneConfigs[lane];
-    const hardSemaphore = new AsyncSemaphore(config.hardCap);
+    let activeSlots = 0;
+    let slotWaiter: (() => void) | null = null;
+    const notifySlotFree = () => {
+      const fn = slotWaiter;
+      if (fn) {
+        slotWaiter = null;
+        fn();
+      }
+    };
+    const waitForSlotFree = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        if (signal.aborted) {
+          resolve();
+          return;
+        }
+        const onAbort = () => {
+          if (slotWaiter === onFree) slotWaiter = null;
+          resolve();
+        };
+        const onFree = () => {
+          signal.removeEventListener('abort', onAbort);
+          resolve();
+        };
+        slotWaiter = onFree;
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
 
-    const runWorker = async () => {
-      while (!signal.aborted) {
-        const acquired = await hardSemaphore.take(signal);
-        if (!acquired || signal.aborted) return;
+    while (!signal.aborted) {
+      const availConcurrency = config.concurrency - activeSlots;
+      const free = config.hardCap - this.laneInFlight[lane];
+      const avail = Math.min(availConcurrency, free);
+      if (avail <= 0) {
+        await waitForSlotFree();
+        continue;
+      }
 
-        const free = config.hardCap - this.laneInFlight[lane];
+      const seqBeforeClaim = this.outbox.getNotifySeq(lane);
+      const delegateFilter = computeDelegateFilter(lane, config.hardCap, free, this.launches);
+      // Cap batch size so a single claim never crosses the `free === 2` quotaBlocks
+      // or `free <= 1` foreground-only reservation thresholds on the `turns` lane.
+      const batchLimit =
+        lane === 'turns' && config.hardCap > 1
+          ? free <= 2
+            ? 1
+            : Math.min(avail, free - 2)
+          : avail;
+
+      let claimed: OrchestrationEffect[];
+      try {
+        claimed = await this.outbox.claimBatch({
+          lane,
+          workerId: this.workerId,
+          delegateFilter,
+          limit: batchLimit,
+        });
+      } catch (err) {
+        this.onError?.(err, { lane });
+        await new Promise<void>((r) => {
+          const t = setTimeout(r, Math.min(1_000, this.livenessPollIntervalMs));
+          t.unref?.();
+        });
+        continue;
+      }
+
+      if (signal.aborted) return;
+
+      for (const effect of claimed) {
+        activeSlots += 1;
         this.laneInFlight[lane] += 1;
         if (this.laneInFlight[lane] > this.lanePeakInFlight[lane]) {
           this.lanePeakInFlight[lane] = this.laneInFlight[lane];
         }
 
-        const delegateFilter = computeDelegateFilter(lane, config.hardCap, free, this.launches);
-
-        let resolveSlot!: (outcome: 'worked' | 'idle' | 'failed') => void;
-        const slotDone = new Promise<'worked' | 'idle' | 'failed'>((resolve) => {
-          resolveSlot = resolve;
-        });
         let slotReleased = false;
-        const releaseSlotEarly = () => {
-          if (!slotReleased) {
-            slotReleased = true;
-            resolveSlot('worked');
+        let slotTimer: ReturnType<typeof setTimeout> | null = null;
+        const releaseConcurrencySlot = () => {
+          if (slotReleased) return;
+          slotReleased = true;
+          if (slotTimer) {
+            clearTimeout(slotTimer);
+            slotTimer = null;
           }
+          activeSlots = Math.max(0, activeSlots - 1);
+          notifySlotFree();
         };
+
+        slotTimer = setTimeout(releaseConcurrencySlot, config.slotWaitMs);
+        slotTimer.unref?.();
 
         const launchSlot: LaunchSlot | undefined =
           lane === 'turns'
             ? {
                 capacity: Math.max(1, Math.min(config.concurrency, config.hardCap) - 1),
-                release: releaseSlotEarly,
+                release: releaseConcurrencySlot,
               }
             : undefined;
 
-        void this.runOnce({ lane, delegateFilter, launchSlot })
-          .then((worked) => {
-            if (!slotReleased) {
-              slotReleased = true;
-              resolveSlot(worked ? 'worked' : 'idle');
-            }
-          })
+        void this.executeClaimedEffect(effect, { lane, launchSlot })
           .catch((err) => {
-            this.onError?.(err, { lane });
-            if (!slotReleased) {
-              slotReleased = true;
-              resolveSlot('failed');
-            }
+            this.onError?.(err, { lane, effect });
           })
           .finally(() => {
             this.laneInFlight[lane] = Math.max(0, this.laneInFlight[lane] - 1);
-            hardSemaphore.release();
+            releaseConcurrencySlot();
+            notifySlotFree();
           });
+      }
 
-        const outcome = await new Promise<'worked' | 'idle' | 'failed'>((resolve) => {
-          const timer = setTimeout(() => resolve('worked'), config.slotWaitMs);
-          timer.unref?.();
-          void slotDone.then((res) => {
-            clearTimeout(timer);
-            resolve(res);
-          });
-        });
+      if (claimed.length >= batchLimit) {
+        await new Promise<void>((r) => setImmediate(r));
+        continue;
+      }
 
-        if (signal.aborted) return;
-        if (outcome === 'worked') {
+      const seqBeforeNextAt = this.outbox.getNotifySeq(lane);
+      if (seqBeforeNextAt !== seqBeforeClaim) {
+        continue;
+      }
+
+      const currentFree = config.hardCap - this.laneInFlight[lane];
+      const nextFilter = computeDelegateFilter(lane, config.hardCap, currentFree, this.launches);
+      const nextAt = await this.outbox
+        .nextClaimableAt({
+          lane,
+          delegateFilter: nextFilter,
+        })
+        .catch(() => null);
+      if (signal.aborted) return;
+
+      let sleepMs = this.livenessPollIntervalMs;
+      if (nextAt !== null) {
+        const delayMs = Date.parse(nextAt) - Date.now();
+        if (delayMs <= 0) {
           await new Promise<void>((r) => setImmediate(r));
           continue;
         }
-        if (outcome === 'failed') {
-          await new Promise<void>((r) => setTimeout(r, Math.min(1_000, this.livenessPollIntervalMs)));
-          continue;
-        }
-
-        const nextAt = await this.outbox
-          .nextClaimableAt({
-            lane,
-            delegateFilter: computeDelegateFilter(
-              lane,
-              config.hardCap,
-              config.hardCap - this.laneInFlight[lane],
-              this.launches,
-            ),
-          })
-          .catch(() => null);
-        const now = Date.now();
-        const sleepMs =
-          nextAt === null
-            ? this.livenessPollIntervalMs
-            : Math.min(this.livenessPollIntervalMs, Math.max(20, Date.parse(nextAt) - now));
-        await this.outbox.awaitAvailable(lane, sleepMs, signal);
+        sleepMs = Math.min(this.livenessPollIntervalMs, Math.max(1, delayMs));
       }
-    };
 
-    await Promise.all(Array.from({ length: config.concurrency }, () => runWorker()));
+      if (nextFilter !== undefined) {
+        const sleepCtrl = new AbortController();
+        const onOuterAbort = () => sleepCtrl.abort();
+        signal.addEventListener('abort', onOuterAbort, { once: true });
+        const slotPromise = new Promise<void>((resolve) => {
+          const prevWaiter = slotWaiter;
+          const wake = () => {
+            prevWaiter?.();
+            sleepCtrl.abort();
+            resolve();
+          };
+          slotWaiter = wake;
+        });
+        try {
+          await Promise.race([
+            this.outbox.awaitAvailable(lane, sleepMs, sleepCtrl.signal, seqBeforeNextAt),
+            slotPromise,
+          ]);
+        } finally {
+          slotWaiter = null;
+          sleepCtrl.abort();
+          signal.removeEventListener('abort', onOuterAbort);
+        }
+      } else {
+        await this.outbox.awaitAvailable(lane, sleepMs, signal, seqBeforeNextAt);
+      }
+    }
   }
 
   async stop(): Promise<void> {

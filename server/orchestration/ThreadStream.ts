@@ -84,6 +84,10 @@ export function buildBoundedThreadStreamSnapshot(input: {
     input.projection.turnItems.length > maxTurnItems
       ? input.projection.turnItems.slice(-maxTurnItems)
       : input.projection.turnItems;
+  const visibleTurnItems =
+    input.projection.visibleTurnItems.length > maxTurnItems
+      ? input.projection.visibleTurnItems.slice(-maxTurnItems)
+      : input.projection.visibleTurnItems;
   const hasMoreHistory =
     input.projection.messages.length > maxMessages ||
     input.projection.turnItems.length > maxTurnItems;
@@ -99,6 +103,7 @@ export function buildBoundedThreadStreamSnapshot(input: {
       ...input.projection,
       messages,
       turnItems,
+      visibleTurnItems,
     },
     historyCursor: hasMoreHistory && firstMsg ? firstMsg.id : null,
     hasMoreHistory,
@@ -106,8 +111,44 @@ export function buildBoundedThreadStreamSnapshot(input: {
   };
 }
 
-function extendsPrefix(nextText: string, previousText: string): boolean {
-  return nextText.length >= previousText.length && nextText.startsWith(previousText);
+const EXACT_PREFIX_CHECK_THRESHOLD = 1024;
+
+interface TrackedDeltaEntry<T> {
+  record: T;
+  lastVerifiedLen: number;
+}
+
+function extendsPrefixTracked(
+  nextText: string,
+  previousText: string,
+  entry: TrackedDeltaEntry<unknown>,
+  forceExact: boolean,
+): boolean {
+  const prevLen = previousText.length;
+  const nextLen = nextText.length;
+  if (nextLen < prevLen) return false;
+  if (prevLen === 0 || nextText === previousText) return true;
+
+  if (
+    forceExact ||
+    prevLen <= EXACT_PREFIX_CHECK_THRESHOLD ||
+    nextLen >= entry.lastVerifiedLen * 2
+  ) {
+    if (!nextText.startsWith(previousText)) return false;
+    entry.lastVerifiedLen = Math.max(EXACT_PREFIX_CHECK_THRESHOLD, nextLen);
+    return true;
+  }
+
+  // O(1) boundary + interior anchor probes between geometric full-prefix verifications
+  // (full check also runs unconditionally on final `done` chunk and every 2x length growth -> amortized O(N)).
+  if (
+    nextText.charCodeAt(prevLen - 1) !== previousText.charCodeAt(prevLen - 1) ||
+    nextText.charCodeAt(0) !== previousText.charCodeAt(0) ||
+    nextText.charCodeAt(prevLen >>> 1) !== previousText.charCodeAt(prevLen >>> 1)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function deltaValuesEqual(left: unknown, right: unknown): boolean {
@@ -140,55 +181,6 @@ function deltaValuesEqual(left: unknown, right: unknown): boolean {
   let rightCount = 0;
   for (const key in rightObj) {
     if (Object.prototype.hasOwnProperty.call(rightObj, key)) rightCount += 1;
-  }
-  return leftCount === rightCount;
-}
-
-function sameRecordExcept(
-  left: object,
-  right: object,
-  ignore1: string,
-  ignore2?: string,
-  ignore3?: string,
-  ignore4?: string,
-  ignore5?: string,
-): boolean {
-  const leftObj = left as Readonly<Record<string, unknown>>;
-  const rightObj = right as Readonly<Record<string, unknown>>;
-  let leftCount = 0;
-  for (const key in leftObj) {
-    if (!Object.prototype.hasOwnProperty.call(leftObj, key)) continue;
-    leftCount += 1;
-    if (
-      key === ignore1 ||
-      key === ignore2 ||
-      key === ignore3 ||
-      key === ignore4 ||
-      key === ignore5
-    ) {
-      continue;
-    }
-    if (
-      !Object.prototype.hasOwnProperty.call(rightObj, key) ||
-      !deltaValuesEqual(leftObj[key], rightObj[key])
-    ) {
-      return false;
-    }
-  }
-  let rightCount = 0;
-  for (const key in rightObj) {
-    if (!Object.prototype.hasOwnProperty.call(rightObj, key)) continue;
-    rightCount += 1;
-    if (
-      key !== ignore1 &&
-      key !== ignore2 &&
-      key !== ignore3 &&
-      key !== ignore4 &&
-      key !== ignore5 &&
-      !Object.prototype.hasOwnProperty.call(leftObj, key)
-    ) {
-      return false;
-    }
   }
   return leftCount === rightCount;
 }
@@ -233,47 +225,95 @@ function turnItemText(item: StreamableTextTurnItem): string {
   return item.type === 'proposed_plan' ? item.markdown : item.text;
 }
 
+function sameAttachments(
+  left: ConversationMessage['attachments'],
+  right: ConversationMessage['attachments'],
+): boolean {
+  if (left === right) return true;
+  if (left.length === 0 && right.length === 0) return true;
+  return deltaValuesEqual(left, right);
+}
+
+function sameMessageExceptStreamingFields(
+  previous: ConversationMessage,
+  next: ConversationMessage,
+): boolean {
+  return (
+    previous.id === next.id &&
+    previous.threadId === next.threadId &&
+    previous.runId === next.runId &&
+    previous.role === next.role &&
+    previous.createdBy === next.createdBy &&
+    previous.creationSource === next.creationSource &&
+    previous.senderThreadId === next.senderThreadId &&
+    previous.scheduledTaskId === next.scheduledTaskId &&
+    previous.context === next.context &&
+    previous.usageLimitResume === next.usageLimitResume &&
+    previous.compactionCommand === next.compactionCommand &&
+    previous.createdAt === next.createdAt &&
+    sameAttachments(previous.attachments, next.attachments)
+  );
+}
+
 function sameTurnItemExceptStreamingFields(
   previous: StreamableTextTurnItem,
   next: StreamableTextTurnItem,
 ): boolean {
   if (previous.type !== next.type) return false;
-  if (previous.type === 'proposed_plan') {
-    return sameRecordExcept(
-      previous,
-      next,
-      'markdown',
-      'updatedAt',
-      'streaming',
-      'status',
-      'completedAt',
-    );
+  if (
+    previous.id !== next.id ||
+    previous.threadId !== next.threadId ||
+    previous.runId !== next.runId ||
+    previous.nodeId !== next.nodeId ||
+    previous.providerThreadId !== next.providerThreadId ||
+    previous.providerTurnId !== next.providerTurnId ||
+    previous.nativeItemRef !== next.nativeItemRef ||
+    previous.parentItemId !== next.parentItemId ||
+    previous.ordinal !== next.ordinal ||
+    previous.title !== next.title ||
+    previous.startedAt !== next.startedAt
+  ) {
+    return false;
   }
-  return sameRecordExcept(
-    previous,
-    next,
-    'text',
-    'updatedAt',
-    'streaming',
-    'status',
-    'completedAt',
+  if (previous.type === 'proposed_plan') {
+    return previous.planId === (next as Extract<StreamableTextTurnItem, { type: 'proposed_plan' }>).planId;
+  }
+  if (previous.type === 'assistant_message') {
+    const nextMsg = next as Extract<StreamableTextTurnItem, { type: 'assistant_message' }>;
+    return previous.messageId === nextMsg.messageId && previous.textOmitted === nextMsg.textOmitted;
+  }
+  return true;
+}
+
+function samePlanExceptMarkdown(
+  previous: StreamableProposedPlan,
+  next: StreamableProposedPlan,
+): boolean {
+  return (
+    previous.id === next.id &&
+    previous.threadId === next.threadId &&
+    previous.runId === next.runId &&
+    previous.kind === next.kind &&
+    previous.status === next.status &&
+    previous.title === next.title &&
+    previous.createdAt === next.createdAt &&
+    previous.updatedAt === next.updatedAt
   );
 }
 
 function matchMessageDelta(
-  previous: ConversationMessage | undefined,
-  item: ThreadEventStreamItem & {
-    readonly event: Extract<ThreadEventStreamItem['event'], { readonly type: 'message.updated' }>;
-  },
+  entry: TrackedDeltaEntry<ConversationMessage> | undefined,
+  next: ConversationMessage,
+  occurredAt: string,
 ) {
-  const next = item.event.payload;
+  if (entry === undefined) return null;
+  const previous = entry.record;
   if (
-    previous === undefined ||
     !previous.streaming ||
     previous.id !== next.id ||
     previous.role !== next.role ||
-    !extendsPrefix(next.text, previous.text) ||
-    !sameRecordExcept(previous, next, 'text', 'updatedAt', 'streaming')
+    !sameMessageExceptStreamingFields(previous, next) ||
+    !extendsPrefixTracked(next.text, previous.text, entry, !next.streaming)
   ) {
     return null;
   }
@@ -281,21 +321,28 @@ function matchMessageDelta(
     offset: previous.text.length,
     chunk: next.text.slice(previous.text.length),
     done: !next.streaming,
-    occurredAt: item.event.occurredAt,
+    occurredAt,
     updatedAt: next.updatedAt,
+    previousText: previous.text,
+    nextText: next.text,
     next,
   } as const;
 }
 
 function matchTurnItemDelta(
-  previous: StreamableTextTurnItem | undefined,
-  item: ThreadEventStreamItem & {
-    readonly event: Extract<ThreadEventStreamItem['event'], { readonly type: 'turn-item.updated' }>;
+  entry: TrackedDeltaEntry<StreamableTextTurnItem> | undefined,
+  next: TurnItem,
+  occurredAt: string,
+  knownMirror?: {
+    readonly previousText: string;
+    readonly nextText: string;
+    readonly offset: number;
+    readonly chunk: string;
   },
 ) {
-  const next = item.event.payload;
+  if (entry === undefined) return null;
+  const previous = entry.record;
   if (
-    previous === undefined ||
     !isStreamableTextTurnItem(next) ||
     previous.type !== next.type ||
     !previous.streaming ||
@@ -319,44 +366,59 @@ function matchTurnItemDelta(
     }
     done = true;
   }
+  if (!sameTurnItemExceptStreamingFields(previous, next)) {
+    return null;
+  }
   const previousText = turnItemText(previous);
   const nextText = turnItemText(next);
   if (
-    !extendsPrefix(nextText, previousText) ||
-    !sameTurnItemExceptStreamingFields(previous, next)
+    knownMirror !== undefined &&
+    previousText === knownMirror.previousText &&
+    nextText === knownMirror.nextText
   ) {
+    return {
+      offset: knownMirror.offset,
+      chunk: knownMirror.chunk,
+      done,
+      occurredAt,
+      updatedAt: next.updatedAt,
+      next,
+    } as const;
+  }
+  if (!extendsPrefixTracked(nextText, previousText, entry, done)) {
     return null;
   }
   return {
     offset: previousText.length,
     chunk: nextText.slice(previousText.length),
     done,
-    occurredAt: item.event.occurredAt,
+    occurredAt,
     updatedAt: next.updatedAt,
     next,
   } as const;
 }
 
 function matchPlanDelta(
-  previous: StreamableProposedPlan | undefined,
-  item: ThreadEventStreamItem & {
-    readonly event: Extract<ThreadEventStreamItem['event'], { readonly type: 'plan.updated' }>;
-  },
+  entry: TrackedDeltaEntry<StreamableProposedPlan> | undefined,
+  next: PlanArtifact,
+  occurredAt: string,
 ) {
-  const next = item.event.payload;
+  if (entry === undefined) return null;
+  const previous = entry.record;
   if (
-    previous === undefined ||
     !isStreamableProposedPlan(next) ||
     previous.status !== next.status ||
-    !extendsPrefix(next.markdown, previous.markdown) ||
-    !sameRecordExcept(previous, next, 'markdown')
+    !samePlanExceptMarkdown(previous, next) ||
+    !extendsPrefixTracked(next.markdown, previous.markdown, entry, false)
   ) {
     return null;
   }
   return {
     offset: previous.markdown.length,
     chunk: next.markdown.slice(previous.markdown.length),
-    occurredAt: item.event.occurredAt,
+    occurredAt,
+    previousText: previous.markdown,
+    nextText: next.markdown,
     next,
   } as const;
 }
@@ -368,9 +430,9 @@ function matchPlanDelta(
 export function makeLiveTextDeltaBatchEncoder(): (
   items: ReadonlyArray<ThreadStreamItem>,
 ) => Array<ThreadStreamItem> {
-  const messages = new Map<MessageId, ConversationMessage>();
-  const turnItems = new Map<TurnItemId, StreamableTextTurnItem>();
-  const plans = new Map<PlanId, StreamableProposedPlan>();
+  const messages = new Map<MessageId, TrackedDeltaEntry<ConversationMessage>>();
+  const turnItems = new Map<TurnItemId, TrackedDeltaEntry<StreamableTextTurnItem>>();
+  const plans = new Map<PlanId, TrackedDeltaEntry<StreamableProposedPlan>>();
 
   const clear = () => {
     messages.clear();
@@ -378,27 +440,60 @@ export function makeLiveTextDeltaBatchEncoder(): (
     plans.clear();
   };
 
-  const recordMessage = (message: ConversationMessage) => {
-    if (message.streaming) rememberBounded(messages, message.id, message);
-    else messages.delete(message.id);
+  const recordMessage = (message: ConversationMessage, existing?: TrackedDeltaEntry<ConversationMessage>) => {
+    if (message.streaming) {
+      if (existing) {
+        existing.record = message;
+        rememberBounded(messages, message.id, existing);
+      } else {
+        rememberBounded(messages, message.id, {
+          record: message,
+          lastVerifiedLen: Math.max(EXACT_PREFIX_CHECK_THRESHOLD, message.text.length),
+        });
+      }
+    } else {
+      messages.delete(message.id);
+    }
   };
 
-  const recordTurnItem = (turnItem: TurnItem) => {
+  const recordTurnItem = (
+    turnItem: TurnItem,
+    existing?: TrackedDeltaEntry<StreamableTextTurnItem>,
+  ) => {
     if (
       isStreamableTextTurnItem(turnItem) &&
       turnItem.streaming &&
       turnItem.status === 'running' &&
       !(turnItem.type === 'assistant_message' && turnItem.textOmitted === true)
     ) {
-      rememberBounded(turnItems, turnItem.id, turnItem);
+      if (existing) {
+        existing.record = turnItem;
+        rememberBounded(turnItems, turnItem.id, existing);
+      } else {
+        rememberBounded(turnItems, turnItem.id, {
+          record: turnItem,
+          lastVerifiedLen: Math.max(EXACT_PREFIX_CHECK_THRESHOLD, turnItemText(turnItem).length),
+        });
+      }
       return;
     }
     turnItems.delete(turnItem.id);
   };
 
-  const recordPlan = (plan: PlanArtifact) => {
-    if (isStreamableProposedPlan(plan)) rememberBounded(plans, plan.id, plan);
-    else plans.delete(plan.id);
+  const recordPlan = (plan: PlanArtifact, existing?: TrackedDeltaEntry<StreamableProposedPlan>) => {
+    if (isStreamableProposedPlan(plan)) {
+      if (existing) {
+        existing.record = plan;
+        rememberBounded(plans, plan.id, existing);
+      } else {
+        rememberBounded(plans, plan.id, {
+          record: plan,
+          lastVerifiedLen: Math.max(EXACT_PREFIX_CHECK_THRESHOLD, plan.markdown.length),
+        });
+      }
+    } else {
+      plans.delete(plan.id);
+    }
   };
 
   const seedFromSnapshot = (snapshot: ThreadSnapshotStreamItem) => {
@@ -407,10 +502,10 @@ export function makeLiveTextDeltaBatchEncoder(): (
       snapshot.projection.messages.map((message) => [message.id, message.text] as const),
     );
     for (const message of snapshot.projection.messages) {
-      if (message.streaming) rememberBounded(messages, message.id, message);
+      if (message.streaming) recordMessage(message);
     }
     for (const plan of snapshot.projection.plans) {
-      if (isStreamableProposedPlan(plan)) rememberBounded(plans, plan.id, plan);
+      if (isStreamableProposedPlan(plan)) recordPlan(plan);
     }
     const seedTurnItem = (turnItem: TurnItem) => {
       if (
@@ -424,10 +519,10 @@ export function makeLiveTextDeltaBatchEncoder(): (
         const restoredText = messageTextById.get(turnItem.messageId);
         if (restoredText === undefined) return;
         const { textOmitted: _omitted, ...rest } = turnItem;
-        rememberBounded(turnItems, turnItem.id, { ...rest, text: restoredText });
+        recordTurnItem({ ...rest, text: restoredText });
         return;
       }
-      rememberBounded(turnItems, turnItem.id, turnItem);
+      recordTurnItem(turnItem);
     };
     for (const turnItem of snapshot.projection.turnItems) seedTurnItem(turnItem);
     if (snapshot.turnItemsOmitLocalVisible === true) {
@@ -459,7 +554,8 @@ export function makeLiveTextDeltaBatchEncoder(): (
         continue;
       }
       if (event.type === 'message.updated') {
-        const matched = matchMessageDelta(messages.get(event.payload.id), { ...item, event });
+        const msgEntry = messages.get(event.payload.id);
+        const matched = matchMessageDelta(msgEntry, event.payload, event.occurredAt);
         if (matched === null) {
           recordMessage(event.payload);
           out.push(item);
@@ -475,18 +571,21 @@ export function makeLiveTextDeltaBatchEncoder(): (
           nextItem.event.payload.type === 'assistant_message' &&
           nextItem.event.payload.messageId === event.payload.id
         ) {
-          const mirror = matchTurnItemDelta(turnItems.get(nextItem.event.payload.id), {
-            ...nextItem,
-            event: nextItem.event,
-          });
+          const tiEntry = turnItems.get(nextItem.event.payload.id);
+          const mirror = matchTurnItemDelta(
+            tiEntry,
+            nextItem.event.payload,
+            nextItem.event.occurredAt,
+            matched,
+          );
           if (
             mirror !== null &&
             mirror.offset === matched.offset &&
             mirror.chunk === matched.chunk &&
             mirror.done === matched.done
           ) {
-            recordMessage(matched.next);
-            recordTurnItem(mirror.next);
+            recordMessage(matched.next, msgEntry);
+            recordTurnItem(mirror.next, tiEntry);
             const occurredAt = mirror.occurredAt;
             const delta: ThreadTextDelta = {
               kind: 'text-delta',
@@ -510,7 +609,7 @@ export function makeLiveTextDeltaBatchEncoder(): (
             continue;
           }
         }
-        recordMessage(matched.next);
+        recordMessage(matched.next, msgEntry);
         const delta: ThreadTextDelta = {
           kind: 'text-delta',
           sequence: item.sequence,
@@ -528,7 +627,8 @@ export function makeLiveTextDeltaBatchEncoder(): (
         continue;
       }
       if (event.type === 'plan.updated') {
-        const matched = matchPlanDelta(plans.get(event.payload.id), { ...item, event });
+        const planEntry = plans.get(event.payload.id);
+        const matched = matchPlanDelta(planEntry, event.payload, event.occurredAt);
         if (matched === null) {
           recordPlan(event.payload);
           out.push(item);
@@ -544,18 +644,21 @@ export function makeLiveTextDeltaBatchEncoder(): (
           nextItem.event.payload.type === 'proposed_plan' &&
           nextItem.event.payload.planId === event.payload.id
         ) {
-          const mirror = matchTurnItemDelta(turnItems.get(nextItem.event.payload.id), {
-            ...nextItem,
-            event: nextItem.event,
-          });
+          const tiEntry = turnItems.get(nextItem.event.payload.id);
+          const mirror = matchTurnItemDelta(
+            tiEntry,
+            nextItem.event.payload,
+            nextItem.event.occurredAt,
+            matched,
+          );
           if (
             mirror !== null &&
             !mirror.done &&
             mirror.offset === matched.offset &&
             mirror.chunk === matched.chunk
           ) {
-            recordPlan(matched.next);
-            recordTurnItem(mirror.next);
+            recordPlan(matched.next, planEntry);
+            recordTurnItem(mirror.next, tiEntry);
             const occurredAt = mirror.occurredAt;
             const delta: ThreadTextDelta = {
               kind: 'text-delta',
@@ -575,7 +678,7 @@ export function makeLiveTextDeltaBatchEncoder(): (
             continue;
           }
         }
-        recordPlan(matched.next);
+        recordPlan(matched.next, planEntry);
         const delta: ThreadTextDelta = {
           kind: 'text-delta',
           sequence: item.sequence,
@@ -589,13 +692,14 @@ export function makeLiveTextDeltaBatchEncoder(): (
         continue;
       }
       if (event.type === 'turn-item.updated') {
-        const matched = matchTurnItemDelta(turnItems.get(event.payload.id), { ...item, event });
+        const tiEntry = turnItems.get(event.payload.id);
+        const matched = matchTurnItemDelta(tiEntry, event.payload, event.occurredAt);
         if (matched === null) {
           recordTurnItem(event.payload);
           out.push(item);
           continue;
         }
-        recordTurnItem(matched.next);
+        recordTurnItem(matched.next, tiEntry);
         const delta: ThreadTextDelta = {
           kind: 'text-delta',
           sequence: item.sequence,
