@@ -491,3 +491,38 @@ test('Express coherence routes stream SSE analysis, report latest+stale status, 
     }
   });
 });
+
+test('detectTermDriftAcrossChapters single-pass scanner preserves same-sentence priority, closed/open drift, and 6-issue cap', () => {
+  const chapters: CoherenceChapterInput[] = [
+    {
+      chapterId: 'ch-1',
+      sessionId: 's-1',
+      title: 'Chapter 1',
+      orderIndex: 0,
+      markdown: [
+        '## Terms',
+        // Same sentence contains open form BEFORE hyphenated form: hyphenated must win priority!
+        'Participants rated well being and Self-Efficacy alongside decision-making, bio-feedback, neuro-plasticity, sleep-hygiene, stress-buffering, and coping-style.',
+      ].join('\n\n'),
+    },
+    {
+      chapterId: 'ch-2',
+      sessionId: 's-2',
+      title: 'Chapter 2',
+      orderIndex: 1,
+      markdown: [
+        '## Follow-up',
+        'Later ratings reported wellbeing, self efficacy, decision making, biofeedback, neuroplasticity, sleep hygiene, stress buffering, and coping style.',
+      ].join('\n\n'),
+    },
+  ];
+
+  const issues = detectTermDriftAcrossChapters(chapters);
+  const formIssues = issues.filter((i) => i.id.startsWith('issue-term-form-'));
+  // Cap at 6 compound drift issues max
+  assert.equal(formIssues.length, 6);
+  // Preserves exact original casing ("Self-Efficacy" -> "self efficacy")
+  const selfEff = formIssues.find((i) => /Self-Efficacy/.test(i.summary));
+  assert.ok(selfEff, 'Expected original casing Self-Efficacy in summary');
+  assert.match(selfEff.summary, /self efficacy/);
+});

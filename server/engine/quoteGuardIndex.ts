@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { FastCache } from '../fastCache';
 import {
+  getLibraryDb,
   getLibraryDocumentDetail,
   listLibraryDocuments,
   type LibraryDocumentDetailFull,
@@ -14,6 +15,7 @@ import {
   queryShinglesByFingerprints,
   replaceDocShingles,
   type ShingleIndexInsertRow,
+  type ShingleMatchRow,
 } from '../quoteGuardDb';
 import {
   computeKgramHashes,
@@ -60,6 +62,7 @@ interface CachedDocHeader {
   title: string;
   citationLabel: string;
   chunkIds: string[];
+  allChunksCached: boolean;
 }
 
 const docHeaderCache = new FastCache<CachedDocHeader>({
@@ -162,8 +165,70 @@ function cacheDocumentChunks(detail: LibraryDocumentDetailFull): CachedDocHeader
     title: detail.title,
     citationLabel,
     chunkIds,
+    allChunksCached: true,
   };
   docHeaderCache.set(detail.id, header, undefined, 256 + chunkIds.length * 32);
+  return header;
+}
+
+const libDbStmtCache = new WeakMap<
+  ReturnType<typeof getLibraryDb>,
+  {
+    docHeaderStmt: ReturnType<ReturnType<typeof getLibraryDb>['prepare']>;
+    chunkStmt: ReturnType<ReturnType<typeof getLibraryDb>['prepare']>;
+  }
+>();
+
+function getLibraryLookupStmts() {
+  const db = getLibraryDb();
+  let cached = libDbStmtCache.get(db);
+  if (!cached) {
+    cached = {
+      docHeaderStmt: db.prepare('SELECT id, title, authors_json, year FROM documents WHERE id = ?'),
+      chunkStmt: db.prepare(
+        'SELECT id, page_number, text FROM document_chunks WHERE doc_id = ? AND id = ?',
+      ),
+    };
+    libDbStmtCache.set(db, cached);
+  }
+  return cached;
+}
+
+function getOrLoadDocHeaderLightweight(docId: string): CachedDocHeader | null {
+  const cached = docHeaderCache.get(docId);
+  if (cached) return cached;
+
+  const { docHeaderStmt } = getLibraryLookupStmts();
+  const row = docHeaderStmt.get(docId) as
+    | {
+        id: string;
+        title: string;
+        authors_json: string | null;
+        year: number | null;
+      }
+    | undefined;
+  if (!row) return null;
+
+  let authors: string[] = [];
+  if (row.authors_json) {
+    try {
+      const parsed: unknown = JSON.parse(row.authors_json);
+      if (Array.isArray(parsed)) {
+        authors = parsed.filter((a): a is string => typeof a === 'string');
+      }
+    } catch {
+      authors = [];
+    }
+  }
+
+  const header: CachedDocHeader = {
+    docId: row.id,
+    title: row.title,
+    citationLabel: buildCitationLabel({ title: row.title, authors, year: row.year }),
+    chunkIds: [],
+    allChunksCached: false,
+  };
+  docHeaderCache.set(row.id, header, undefined, 256);
   return header;
 }
 
@@ -172,15 +237,43 @@ function loadChunkEntry(docId: string, chunkId: string): CachedChunkEntry | null
   const cached = chunkTextCache.get(key);
   if (cached) return cached;
 
-  const detail = getLibraryDocumentDetail(docId);
-  if (!detail) return null;
-  cacheDocumentChunks(detail);
-  return chunkTextCache.get(key) ?? null;
+  // Lightweight single-chunk DB lookup avoids loading/tokenizing the entire document on a single-chunk miss
+  const header = getOrLoadDocHeaderLightweight(docId);
+  if (!header) return null;
+
+  const { chunkStmt } = getLibraryLookupStmts();
+  const chunkRow = chunkStmt.get(docId, chunkId) as
+    | {
+        id: string;
+        page_number: number | null;
+        text: string;
+      }
+    | undefined;
+  if (!chunkRow || !chunkRow.text || chunkRow.text.trim().length < 16) return null;
+
+  const tokens = tokenizeWithOffsets(chunkRow.text);
+  const tokenSet = new Set(tokens.map((t) => t.token));
+  const entry: CachedChunkEntry = {
+    docId: header.docId,
+    docTitle: header.title,
+    citationLabel: header.citationLabel,
+    chunkId: chunkRow.id,
+    page: typeof chunkRow.page_number === 'number' && chunkRow.page_number > 0 ? chunkRow.page_number : null,
+    text: chunkRow.text,
+    tokens,
+    tokenSet,
+  };
+  const estBytes = chunkRow.text.length * 2 + tokens.length * 48 + 256;
+  chunkTextCache.set(key, entry, undefined, estBytes);
+  if (!header.chunkIds.includes(chunkRow.id)) {
+    header.chunkIds.push(chunkRow.id);
+  }
+  return entry;
 }
 
 function loadDocumentChunksForFallback(docId: string): CachedChunkEntry[] {
   const header = docHeaderCache.get(docId);
-  if (header) {
+  if (header && header.allChunksCached) {
     const entries: CachedChunkEntry[] = [];
     let allFound = true;
     for (const cid of header.chunkIds) {
@@ -787,20 +880,61 @@ export function checkDraftAgainstLibrary(
   const quotedSpans = extractQuotedSpans(draftText, 5);
   const alteredQuotes: AlteredQuoteHit[] = [];
 
-  for (let q = 0; q < quotedSpans.length && alteredQuotes.length < maxHits; q += 1) {
+  // Pre-parse all quoted spans and batch all quote fingerprints into 1 SQLite query (eliminates N+1)
+  interface PreparedQuoteSpan {
+    span: (typeof quotedSpans)[number];
+    quoteTokens: TextToken[];
+    uniqueQuoteFps: number[];
+  }
+  const preparedQuotes: PreparedQuoteSpan[] = [];
+  const allQuoteFpSet = new Set<number>();
+
+  for (let q = 0; q < quotedSpans.length; q += 1) {
     const span = quotedSpans[q];
     const parsedBrackets = parseQuoteEditorialBrackets(span.innerText);
     const searchText = parsedBrackets.cleanedForSearch || span.innerText;
     const quoteTokens = tokenizeWithOffsets(searchText);
     if (quoteTokens.length < 4) continue;
 
-    // Fast path: query winnowed shingle index using ALL 5-grams of the draft quote
     const quoteHashes = computeKgramHashes(quoteTokens, SHINGLE_K);
+    const uniqueQuoteFps: number[] = [];
+    if (quoteHashes.length > 0) {
+      const seenInQuote = new Set<number>();
+      for (let h = 0; h < quoteHashes.length; h += 1) {
+        const fp = quoteHashes[h];
+        if (!seenInQuote.has(fp)) {
+          seenInQuote.add(fp);
+          uniqueQuoteFps.push(fp);
+          allQuoteFpSet.add(fp);
+        }
+      }
+    }
+    preparedQuotes.push({ span, quoteTokens, uniqueQuoteFps });
+  }
+
+  const quoteMatchesByFp = new Map<number, ShingleMatchRow[]>();
+  if (allQuoteFpSet.size > 0) {
+    const batchedMatches = queryShinglesByFingerprints(Array.from(allQuoteFpSet), targetDocIds);
+    for (let m = 0; m < batchedMatches.length; m += 1) {
+      const row = batchedMatches[m];
+      let list = quoteMatchesByFp.get(row.fingerprint);
+      if (!list) {
+        list = [];
+        quoteMatchesByFp.set(row.fingerprint, list);
+      }
+      list.push(row);
+    }
+  }
+
+  for (let q = 0; q < preparedQuotes.length && alteredQuotes.length < maxHits; q += 1) {
+    const { span, quoteTokens, uniqueQuoteFps } = preparedQuotes[q];
+
+    // Fast path: aggregate pre-fetched winnowed shingle hits for this quote
     const candidateScoreByChunk = new Map<string, { docId: string; chunkId: string; hits: number }>();
 
-    if (quoteHashes.length > 0) {
-      const fpList = Array.from(quoteHashes);
-      const matches = queryShinglesByFingerprints(fpList, targetDocIds);
+    for (let f = 0; f < uniqueQuoteFps.length; f += 1) {
+      const matches = quoteMatchesByFp.get(uniqueQuoteFps[f]);
+      if (!matches) continue;
       for (let m = 0; m < matches.length; m += 1) {
         const row = matches[m];
         const key = chunkCacheKey(row.docId, row.chunkId);

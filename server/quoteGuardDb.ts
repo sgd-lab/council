@@ -9,10 +9,25 @@ import type {
   UpdateLibraryNoteRequest,
 } from '../src/council/quoteGuardTypes';
 
-// ── Local Transaction Helper ─────────────────────────────────────────────────
+// ── Local Transaction & Composite Index Helper ───────────────────────────────
+
+const ensuredCompositeIndexDbs = new WeakSet<DatabaseSync>();
+
+function getQuoteGuardDb(): DatabaseSync {
+  const db = getProjectsDb();
+  if (!ensuredCompositeIndexDbs.has(db)) {
+    // Idempotent composite index for scoped fingerprint lookups without bumping migration version
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_library_shingle_fp_doc
+        ON library_shingle_index (fingerprint, doc_id);
+    `);
+    ensuredCompositeIndexDbs.add(db);
+  }
+  return db;
+}
 
 function runQuoteGuardTransaction<T>(fn: (db: DatabaseSync) => T): T {
-  const db = getProjectsDb();
+  const db = getQuoteGuardDb();
   db.exec('BEGIN IMMEDIATE;');
   try {
     const result = fn(db);
@@ -290,47 +305,85 @@ export function deleteDocShingles(docId: string): void {
 }
 
 /**
- * Queries `library_shingle_index` in bounded batches (<= 450 SQL parameters per query)
- * using the `idx_library_shingle_fingerprint` index. Optionally restricts to `scopedDocIds`.
+ * Queries `library_shingle_index` in bounded batches using the composite
+ * `idx_library_shingle_fp_doc (fingerprint, doc_id)` index. Pushes `AND doc_id IN (...)`
+ * into SQL whenever `scopedDocIds` is provided so unscoped documents are skipped in the B-tree.
  */
 export function queryShinglesByFingerprints(
   fingerprints: ReadonlyArray<number>,
   scopedDocIds?: ReadonlyArray<string>,
 ): ShingleMatchRow[] {
   if (fingerprints.length === 0) return [];
-  const db = getProjectsDb();
+  const db = getQuoteGuardDb();
   const uniqueFps = Array.from(new Set(fingerprints));
-  const scopedSet =
-    scopedDocIds && scopedDocIds.length > 0 ? new Set(scopedDocIds) : null;
+  const uniqueDocIds =
+    scopedDocIds && scopedDocIds.length > 0 ? Array.from(new Set(scopedDocIds)) : null;
 
-  const BATCH_SIZE = 450;
   const results: ShingleMatchRow[] = [];
 
-  for (let start = 0; start < uniqueFps.length; start += BATCH_SIZE) {
-    const slice = uniqueFps.slice(start, start + BATCH_SIZE);
-    const placeholders = slice.map(() => '?').join(',');
-    const rows = db
-      .prepare(
-        `SELECT doc_id, chunk_id, fingerprint, token_offset
-         FROM library_shingle_index
-         WHERE fingerprint IN (${placeholders})`,
-      )
-      .all(...slice) as Array<{
-      doc_id: string;
-      chunk_id: string;
-      fingerprint: number;
-      token_offset: number;
-    }>;
+  if (!uniqueDocIds) {
+    const BATCH_SIZE = 450;
+    for (let start = 0; start < uniqueFps.length; start += BATCH_SIZE) {
+      const slice = uniqueFps.slice(start, start + BATCH_SIZE);
+      const placeholders = slice.map(() => '?').join(',');
+      const rows = db
+        .prepare(
+          `SELECT doc_id, chunk_id, fingerprint, token_offset
+           FROM library_shingle_index
+           WHERE fingerprint IN (${placeholders})`,
+        )
+        .all(...slice) as Array<{
+        doc_id: string;
+        chunk_id: string;
+        fingerprint: number;
+        token_offset: number;
+      }>;
 
-    for (let i = 0; i < rows.length; i += 1) {
-      const r = rows[i];
-      if (scopedSet && !scopedSet.has(r.doc_id)) continue;
-      results.push({
-        docId: r.doc_id,
-        chunkId: r.chunk_id,
-        fingerprint: r.fingerprint,
-        tokenOffset: r.token_offset,
-      });
+      for (let i = 0; i < rows.length; i += 1) {
+        const r = rows[i];
+        results.push({
+          docId: r.doc_id,
+          chunkId: r.chunk_id,
+          fingerprint: r.fingerprint,
+          tokenOffset: r.token_offset,
+        });
+      }
+    }
+    return results;
+  }
+
+  // Push AND doc_id IN (...) into SQL in bounded parameter batches (<= 900 SQL variables per query)
+  const DOC_BATCH_SIZE = 200;
+  for (let dStart = 0; dStart < uniqueDocIds.length; dStart += DOC_BATCH_SIZE) {
+    const docSlice = uniqueDocIds.slice(dStart, dStart + DOC_BATCH_SIZE);
+    const docPlaceholders = docSlice.map(() => '?').join(',');
+    const fpBatchSize = Math.max(50, Math.min(450, 900 - docSlice.length));
+
+    for (let fStart = 0; fStart < uniqueFps.length; fStart += fpBatchSize) {
+      const fpSlice = uniqueFps.slice(fStart, fStart + fpBatchSize);
+      const fpPlaceholders = fpSlice.map(() => '?').join(',');
+      const rows = db
+        .prepare(
+          `SELECT doc_id, chunk_id, fingerprint, token_offset
+           FROM library_shingle_index
+           WHERE fingerprint IN (${fpPlaceholders}) AND doc_id IN (${docPlaceholders})`,
+        )
+        .all(...fpSlice, ...docSlice) as Array<{
+        doc_id: string;
+        chunk_id: string;
+        fingerprint: number;
+        token_offset: number;
+      }>;
+
+      for (let i = 0; i < rows.length; i += 1) {
+        const r = rows[i];
+        results.push({
+          docId: r.doc_id,
+          chunkId: r.chunk_id,
+          fingerprint: r.fingerprint,
+          tokenOffset: r.token_offset,
+        });
+      }
     }
   }
 
