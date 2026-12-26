@@ -364,7 +364,7 @@ export async function checkResearchAlertNow(
   const seenKeysList = safeJsonParse<string[]>(alert.last_seen_keys_json, []);
   const seenKeys = new Set<string>(seenKeysList);
 
-  const collected: Array<{
+  type ProviderPaper = {
     doi?: string;
     openAlexId?: string;
     title: string;
@@ -372,22 +372,32 @@ export async function checkResearchAlertNow(
     abstract?: string;
     venue?: string;
     url?: string;
-  }> = [];
-  for (const provider of providers) {
-    if (options?.signal?.aborted) break;
-    if (isAirGapEnabled()) {
-      throw new AirGapViolationError(
-        'fetch',
-        `alert:${provider}`,
-        'Air-gap mode activated during alert check.',
-      );
-    }
-    if (provider === 'openalex') {
-      const res = await searchOpenAlex(alert.query, maxPerProvider, options?.signal, fetchImpl, true);
-      collected.push(...res);
-    } else if (provider === 'crossref') {
-      const res = await searchCrossref(alert.query, maxPerProvider, options?.signal, fetchImpl, true);
-      collected.push(...res);
+  };
+  const collected: ProviderPaper[] = [];
+  if (!options?.signal?.aborted) {
+    const providerBatches = await Promise.all(
+      providers.map(async (provider): Promise<ProviderPaper[]> => {
+        if (options?.signal?.aborted) return [];
+        if (isAirGapEnabled()) {
+          throw new AirGapViolationError(
+            'fetch',
+            `alert:${provider}`,
+            'Air-gap mode activated during alert check.',
+          );
+        }
+        if (provider === 'openalex') {
+          return searchOpenAlex(alert.query, maxPerProvider, options?.signal, fetchImpl, true);
+        }
+        if (provider === 'crossref') {
+          return searchCrossref(alert.query, maxPerProvider, options?.signal, fetchImpl, true);
+        }
+        return [];
+      }),
+    );
+    for (const batch of providerBatches) {
+      for (const item of batch) {
+        collected.push(item);
+      }
     }
   }
 
@@ -533,9 +543,12 @@ export function ackResearchAlertHit(
 let schedulerTimer: ReturnType<typeof setInterval> | null = null;
 let schedulerRunning = false;
 
+const DEFAULT_DUE_ALERT_CONCURRENCY = 5;
+
 export async function runDueResearchAlertsTick(options?: {
   nowMs?: number;
   fetchImpl?: typeof fetch;
+  concurrency?: number;
 }): Promise<{ checkedAlerts: number; totalNewHits: number; skippedAirGap: boolean }> {
   if (schedulerRunning) {
     return { checkedAlerts: 0, totalNewHits: 0, skippedAirGap: false };
@@ -554,25 +567,38 @@ export async function runDueResearchAlertsTick(options?: {
       .prepare('SELECT * FROM research_alerts WHERE enabled = 1')
       .all() as unknown as StoredAlertRow[];
     const nowMs = options?.nowMs ?? Date.now();
-    let checkedAlerts = 0;
-    let totalNewHits = 0;
-
-    for (const alert of enabledAlerts) {
-      if (isAirGapEnabled()) break;
+    const dueAlerts = enabledAlerts.filter((alert) => {
       const lastMs = alert.last_checked_at ? Date.parse(alert.last_checked_at) : 0;
       const intervalMs = Math.max(0.5, Number(alert.interval_hours) || 24) * 3_600_000;
-      if (lastMs > 0 && nowMs - lastMs < intervalMs) continue;
+      return !(lastMs > 0 && nowMs - lastMs < intervalMs);
+    });
 
-      try {
-        const res = await checkResearchAlertNow(alert.id, { fetchImpl: options?.fetchImpl });
-        if (res.checked) {
-          checkedAlerts += 1;
-          totalNewHits += res.newHits.length;
+    let checkedAlerts = 0;
+    let totalNewHits = 0;
+    const workerCount = Math.min(
+      dueAlerts.length,
+      Math.max(1, Math.min(10, Math.floor(options?.concurrency ?? DEFAULT_DUE_ALERT_CONCURRENCY))),
+    );
+    let nextIdx = 0;
+
+    const runWorker = async () => {
+      while (nextIdx < dueAlerts.length) {
+        if (isAirGapEnabled()) break;
+        const alert = dueAlerts[nextIdx];
+        nextIdx += 1;
+        try {
+          const res = await checkResearchAlertNow(alert.id, { fetchImpl: options?.fetchImpl });
+          if (res.checked) {
+            checkedAlerts += 1;
+            totalNewHits += res.newHits.length;
+          }
+        } catch {
+          // Leave last_checked_at untouched so the next scheduled tick retries cleanly.
         }
-      } catch {
-        // Leave last_checked_at untouched so the next scheduled tick retries cleanly.
       }
-    }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
     return { checkedAlerts, totalNewHits, skippedAirGap: false };
   } finally {

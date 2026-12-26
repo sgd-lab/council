@@ -12,11 +12,17 @@ import {
   openSpeechWsStream,
   resolveTranscriptCommit,
   shouldFinishDictationOnRelease,
+  transcribeAudioFallback,
   voiceInputBlocksSubmission,
   type SpeechSocketLike,
   type SpeechStreamHandle,
   type VoiceInputPhase,
 } from './index';
+import {
+  encodeBytesToBase64,
+  encodeBytesToBase64PureJs,
+  encodeBytesToBase64Sync,
+} from './speechWsClient';
 
 function makeSine(sampleRate: number, freqHz: number, durationSec: number): Float32Array {
   const n = Math.round(sampleRate * durationSec);
@@ -418,5 +424,52 @@ describe('speechWsClient & VoiceLevelBus', () => {
     unsub();
     bus.push(0.1);
     assert.equal(notifications, 2);
+  });
+
+  it('encodes binary PCM payloads to exact Base64 across all mod-3 lengths without UI-blocking concat', async () => {
+    for (const len of [0, 1, 2, 3, 4, 5, 6, 48_001, 100_000]) {
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i += 1) {
+        bytes[i] = (i * 131 + 17) & 0xff;
+      }
+      const expected = Buffer.from(bytes).toString('base64');
+      assert.equal(encodeBytesToBase64PureJs(bytes), expected, `pure-JS mismatch at len=${len}`);
+      assert.equal(encodeBytesToBase64Sync(bytes), expected, `sync mismatch at len=${len}`);
+      assert.equal(await encodeBytesToBase64(bytes), expected, `async mismatch at len=${len}`);
+    }
+
+    // Verify transcribeAudioFallback sends exact Base64 payload for multi-chunk PCM
+    const origFetch = globalThis.fetch;
+    let receivedBase64 = '';
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as { audioBase64?: string };
+      receivedBase64 = parsed.audioBase64 ?? '';
+      return new Response(
+        JSON.stringify({
+          text: 'fallback ok',
+          rawText: 'fallback ok',
+          provider: 'openai',
+          model: 'gpt-transcribe',
+          durationMs: 50,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    try {
+      const c1 = new Int16Array([100, -200, 300]);
+      const c2 = new Int16Array([400, -500]);
+      const res = await transcribeAudioFallback({ pcmChunks: [c1, c2], provider: 'openai' });
+      assert.equal(res.text, 'fallback ok');
+      const expectedMerged = new Int16Array([100, -200, 300, 400, -500]);
+      const expectedB64 = Buffer.from(
+        expectedMerged.buffer,
+        expectedMerged.byteOffset,
+        expectedMerged.byteLength,
+      ).toString('base64');
+      assert.equal(receivedBase64, expectedB64);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

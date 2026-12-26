@@ -1,17 +1,15 @@
 import crypto from 'node:crypto';
 import { assertSafeResolvedUrl } from '../ssrfGuard';
 import fs from 'node:fs';
+import type { DatabaseSync } from 'node:sqlite';
 import {
   computeSha256,
-  createDocumentAnnotation,
   flushLibraryDb,
   getLibraryDb,
+  invalidateVectorCache,
   runLibraryDbTransaction,
-  listDocumentAnnotations,
   listLibraryDocuments,
   normalizeTags,
-  updateLibraryDocumentMetadata,
-  upsertLibraryDocument,
   type LibraryDocumentFull,
   type PdfAnnotationRecord,
 } from '../libraryDb';
@@ -193,23 +191,34 @@ const HEX_TO_COLOR_NAME: Record<string, string> = {
   '#f19837': 'orange',
 };
 
+const initializedZoteroStateDbs = new WeakSet<DatabaseSync>();
+
 export function ensureZoteroSyncStateTable(): void {
   const db = getLibraryDb();
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS sync_zotero_state (
-      canonical_key TEXT PRIMARY KEY,
-      doc_id TEXT NOT NULL,
-      zotero_key TEXT NOT NULL,
-      zotero_version INTEGER NOT NULL DEFAULT 0,
-      local_hash TEXT NOT NULL,
-      remote_hash TEXT NOT NULL,
-      aliases_json TEXT NOT NULL DEFAULT '[]',
-      last_synced_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_sync_zotero_doc ON sync_zotero_state(doc_id);
-    CREATE INDEX IF NOT EXISTS idx_sync_zotero_key ON sync_zotero_state(zotero_key);
-  `);
-  flushLibraryDb();
+  if (initializedZoteroStateDbs.has(db)) {
+    return;
+  }
+  const existing = db
+    .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'sync_zotero_state' LIMIT 1")
+    .get() as { ok?: number } | undefined;
+  if (!existing?.ok) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS sync_zotero_state (
+        canonical_key TEXT PRIMARY KEY,
+        doc_id TEXT NOT NULL,
+        zotero_key TEXT NOT NULL,
+        zotero_version INTEGER NOT NULL DEFAULT 0,
+        local_hash TEXT NOT NULL,
+        remote_hash TEXT NOT NULL,
+        aliases_json TEXT NOT NULL DEFAULT '[]',
+        last_synced_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_sync_zotero_doc ON sync_zotero_state(doc_id);
+      CREATE INDEX IF NOT EXISTS idx_sync_zotero_key ON sync_zotero_state(zotero_key);
+    `);
+    flushLibraryDb();
+  }
+  initializedZoteroStateDbs.add(db);
 }
 
 export function listZoteroSyncStates(): ZoteroSyncStateRow[] {
@@ -223,31 +232,35 @@ export function listZoteroSyncStates(): ZoteroSyncStateRow[] {
     .all() as unknown as ZoteroSyncStateRow[];
 }
 
-function saveZoteroSyncState(row: ZoteroSyncStateRow): void {
+const UPSERT_ZOTERO_STATE_SQL = `INSERT INTO sync_zotero_state (
+  canonical_key, doc_id, zotero_key, zotero_version, local_hash, remote_hash, aliases_json, last_synced_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(canonical_key) DO UPDATE SET
+  doc_id = excluded.doc_id,
+  zotero_key = excluded.zotero_key,
+  zotero_version = excluded.zotero_version,
+  local_hash = excluded.local_hash,
+  remote_hash = excluded.remote_hash,
+  aliases_json = excluded.aliases_json,
+  last_synced_at = excluded.last_synced_at`;
+
+function saveZoteroSyncStatesBatch(rows: readonly ZoteroSyncStateRow[]): void {
+  if (rows.length === 0) return;
   ensureZoteroSyncStateTable();
   runLibraryDbTransaction((db) => {
-    db.prepare(
-      `INSERT INTO sync_zotero_state (
-        canonical_key, doc_id, zotero_key, zotero_version, local_hash, remote_hash, aliases_json, last_synced_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(canonical_key) DO UPDATE SET
-        doc_id = excluded.doc_id,
-        zotero_key = excluded.zotero_key,
-        zotero_version = excluded.zotero_version,
-        local_hash = excluded.local_hash,
-        remote_hash = excluded.remote_hash,
-        aliases_json = excluded.aliases_json,
-        last_synced_at = excluded.last_synced_at`,
-    ).run(
-      row.canonical_key,
-      row.doc_id,
-      row.zotero_key,
-      row.zotero_version,
-      row.local_hash,
-      row.remote_hash,
-      row.aliases_json,
-      row.last_synced_at,
-    );
+    const stmt = db.prepare(UPSERT_ZOTERO_STATE_SQL);
+    for (const row of rows) {
+      stmt.run(
+        row.canonical_key,
+        row.doc_id,
+        row.zotero_key,
+        row.zotero_version,
+        row.local_hash,
+        row.remote_hash,
+        row.aliases_json,
+        row.last_synced_at,
+      );
+    }
   });
 }
 
@@ -997,14 +1010,65 @@ export class InMemoryZoteroApiClient implements ZoteroApiClient {
   }
 }
 
-function upsertRemoteItemIntoCouncil(params: {
-  item: ZoteroSyncItem;
-  canonicalKey: string;
-  existingDoc?: LibraryDocumentFull;
-  councilId?: string | null;
-  collectionId?: string | null;
-}): LibraryDocumentFull {
-  const { item, canonicalKey, existingDoc, councilId, collectionId } = params;
+interface PendingDocInsert {
+  docId: string;
+  sha256: string;
+  filename: string;
+  title: string;
+  authors: string[];
+  year: number | null;
+  venue: string | null;
+  doi: string | null;
+  arxivId: string | null;
+  pmid: string | null;
+  sourceUrl: string | null;
+  sizeBytes: number;
+  wordCount: number;
+  summary: string;
+  tags: string[];
+  textBody: string;
+  tokenEstimate: number;
+  collectionId: string | null;
+  councilId: string | null;
+  now: string;
+}
+
+interface PendingDocUpdate {
+  docId: string;
+  title: string;
+  titleChanged: boolean;
+  authors: string[];
+  year: number | null;
+  venue: string | null;
+  doi: string | null;
+  tags: string[];
+  summary: string | null;
+  now: string;
+}
+
+interface PendingAnnotationInsert {
+  record: PdfAnnotationRecord;
+}
+
+interface PendingLocalSyncBatch {
+  docInserts: PendingDocInsert[];
+  docUpdates: PendingDocUpdate[];
+  annotationInserts: PendingAnnotationInsert[];
+  syncStates: ZoteroSyncStateRow[];
+}
+
+function stageRemoteItemIntoBatch(
+  batch: PendingLocalSyncBatch,
+  params: {
+    item: ZoteroSyncItem;
+    canonicalKey: string;
+    existingDoc?: LibraryDocumentFull;
+    councilId?: string | null;
+    collectionId?: string | null;
+    now: string;
+  },
+): LibraryDocumentFull {
+  const { item, canonicalKey, existingDoc, councilId, collectionId, now } = params;
   const extra = parseExtraFields(item.data.extra);
   const title = (item.data.title || existingDoc?.title || 'Untitled Zotero Item').trim();
   const authors = creatorsToAuthors(item.data.creators);
@@ -1018,37 +1082,50 @@ function upsertRemoteItemIntoCouncil(params: {
 
   if (existingDoc) {
     const mergedTags = normalizeTags([...existingDoc.tags, ...remoteTags]);
-    const updated = updateLibraryDocumentMetadata(existingDoc.id, {
+    const nextAuthors = authors.length > 0 ? authors : existingDoc.authors;
+    const nextYear = year ?? existingDoc.year ?? null;
+    const nextVenue = venue ?? existingDoc.venue ?? null;
+    const nextDoi = doi ?? existingDoc.doi ?? null;
+    const nextSummary = summary && summary !== (existingDoc.executiveSummary ?? '') ? summary : null;
+
+    batch.docUpdates.push({
+      docId: existingDoc.id,
       title,
-      authors: authors.length > 0 ? authors : existingDoc.authors,
-      year: year ?? existingDoc.year ?? null,
-      venue: venue ?? existingDoc.venue ?? null,
-      doi: doi ?? existingDoc.doi ?? null,
+      titleChanged: title !== existingDoc.title,
+      authors: nextAuthors,
+      year: nextYear,
+      venue: nextVenue,
+      doi: nextDoi,
       tags: mergedTags,
+      summary: nextSummary,
+      now,
     });
-    if (summary && summary !== (existingDoc.executiveSummary ?? '')) {
-      runLibraryDbTransaction((db) => {
-        db.prepare('UPDATE documents SET executive_summary = ?, updated_at = ? WHERE id = ?').run(
-          summary,
-          new Date().toISOString(),
-          existingDoc.id,
-        );
-      });
-      if (updated) {
-        updated.executiveSummary = summary;
-      }
-    }
-    return updated ?? existingDoc;
+
+    return {
+      ...existingDoc,
+      title,
+      authors: nextAuthors,
+      year: nextYear ?? undefined,
+      venue: nextVenue ?? undefined,
+      doi: nextDoi ?? undefined,
+      tags: mergedTags,
+      executiveSummary: nextSummary ?? existingDoc.executiveSummary,
+      updatedAt: now,
+    };
   }
 
   const textBody = [title, authors.join(', '), venue ?? '', summary].filter(Boolean).join('\n\n');
   const sha256 = computeSha256(`council-sync:${canonicalKey}`);
   const wordCount = textBody.split(/\s+/).filter(Boolean).length;
   const docId = `doc-zot-${crypto.createHash('sha1').update(canonicalKey).digest('hex').slice(0, 12)}`;
-  const created = upsertLibraryDocument({
-    id: docId,
+  const sizeBytes = Buffer.byteLength(textBody, 'utf8');
+  const tokenEstimate = Math.max(1, Math.ceil(wordCount * 1.3));
+  const filename = `${item.key}.zotero.txt`;
+
+  batch.docInserts.push({
+    docId,
     sha256,
-    filename: `${item.key}.zotero.txt`,
+    filename,
     title,
     authors,
     year,
@@ -1057,42 +1134,63 @@ function upsertRemoteItemIntoCouncil(params: {
     arxivId,
     pmid,
     sourceUrl: item.data.url ?? null,
+    sizeBytes,
+    wordCount,
+    summary,
+    tags: remoteTags,
+    textBody,
+    tokenEstimate,
+    collectionId: collectionId ?? null,
+    councilId: councilId ?? null,
+    now,
+  });
+
+  return {
+    id: docId,
+    councilId: councilId ?? 'global',
+    sha256,
+    filename,
+    filePath: null,
+    title,
+    authors,
+    year: year ?? undefined,
+    venue: venue ?? undefined,
+    doi: doi ?? undefined,
+    arxivId: arxivId ?? undefined,
+    pmid: pmid ?? undefined,
+    sourceUrl: item.data.url ?? undefined,
     kind: 'other',
     mimeType: 'text/plain',
-    sizeBytes: Buffer.byteLength(textBody, 'utf8'),
+    sizeBytes,
+    pageCount: 1,
+    wordCount,
+    chunkCount: 1,
+    embeddedChunkCount: 0,
+    tableCount: 0,
+    metricCount: 0,
     executiveSummary: summary,
+    keyPoints: [],
+    entities: [],
     tags: remoteTags,
     collectionIds: collectionId ? [collectionId] : [],
-    councilId: councilId ?? null,
-    pages: [
-      {
-        pageNumber: 1,
-        text: textBody,
-        wordCount,
-      },
-    ],
-    chunks: [
-      {
-        id: `chunk-${crypto.createHash('sha1').update(canonicalKey).digest('hex').slice(0, 12)}`,
-        docId,
-        docTitle: title,
-        pageNumber: 1,
-        sectionHeading: 'Metadata',
-        chunkIndex: 0,
-        text: textBody,
-        tokenEstimate: Math.max(1, Math.ceil(wordCount * 1.3)),
-        charStart: 0,
-        charEnd: textBody.length,
-      },
-    ],
-  });
-  return created;
+    linkedCouncilIds: councilId ? [councilId] : [],
+    ocrEngine: 'local-parser',
+    embeddingModel: 'bm25-lexical',
+    status: 'ready',
+    hasFile: false,
+    uploadedAt: now,
+    addedAt: now,
+    createdAt: now,
+    updatedAt: now,
+  };
 }
 
-function mergeRemoteAnnotationsIntoCouncil(
+function stageRemoteAnnotationsIntoBatch(
+  batch: PendingLocalSyncBatch,
   docId: string,
   existingAnnotations: PdfAnnotationRecord[],
   remoteAnnotations: ZoteroSyncAnnotation[],
+  now: string,
 ): { pulledCount: number; updatedList: PdfAnnotationRecord[] } {
   const existingFingerprints = new Set<string>(
     existingAnnotations.map((a) =>
@@ -1107,20 +1205,241 @@ function mergeRemoteAnnotationsIntoCouncil(
     if (!normalized.quote && !normalized.note) continue;
     const fp = annotationFingerprint(normalized);
     if (existingFingerprints.has(fp)) continue;
-    const created = createDocumentAnnotation(docId, {
+    const created: PdfAnnotationRecord = {
+      id: `ann-${crypto.randomBytes(5).toString('hex')}`,
+      docId,
       page: normalized.page,
       rects: [],
       quote: normalized.quote,
       note: normalized.note,
-      color: normalized.color,
+      color: normalized.color.slice(0, 32),
       tags: normalized.tags,
-    });
+      linkedClaimIds: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    batch.annotationInserts.push({ record: created });
     existingFingerprints.add(fp);
     nextList.push(created);
     pulledCount += 1;
   }
 
   return { pulledCount, updatedList: nextList };
+}
+
+function flushLocalSyncBatch(batch: PendingLocalSyncBatch): void {
+  if (
+    batch.docInserts.length === 0 &&
+    batch.docUpdates.length === 0 &&
+    batch.annotationInserts.length === 0 &&
+    batch.syncStates.length === 0
+  ) {
+    return;
+  }
+  ensureZoteroSyncStateTable();
+  runLibraryDbTransaction((db) => {
+    if (batch.docInserts.length > 0) {
+      const insertDoc = db.prepare(
+        `INSERT INTO documents (
+          id, sha256, filename, file_path, title, authors_json, year, venue, doi, arxiv_id, pmid, source_url,
+          kind, mime_type, size_bytes, page_count, word_count, executive_summary, key_points_json,
+          entities_json, tags_json, ocr_engine, embedding_model, status, error_message, created_at, updated_at
+        ) VALUES (
+          ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?,
+          'other', 'text/plain', ?, 1, ?, ?, '[]',
+          '[]', ?, 'local-parser', 'bm25-lexical', 'ready', NULL, ?, ?
+        )
+        ON CONFLICT(id) DO UPDATE SET
+          sha256 = excluded.sha256,
+          filename = excluded.filename,
+          file_path = COALESCE(excluded.file_path, documents.file_path),
+          title = excluded.title,
+          authors_json = excluded.authors_json,
+          year = excluded.year,
+          venue = excluded.venue,
+          doi = excluded.doi,
+          arxiv_id = excluded.arxiv_id,
+          pmid = excluded.pmid,
+          source_url = excluded.source_url,
+          kind = excluded.kind,
+          mime_type = excluded.mime_type,
+          size_bytes = excluded.size_bytes,
+          page_count = excluded.page_count,
+          word_count = excluded.word_count,
+          executive_summary = excluded.executive_summary,
+          key_points_json = excluded.key_points_json,
+          entities_json = excluded.entities_json,
+          tags_json = excluded.tags_json,
+          ocr_engine = excluded.ocr_engine,
+          embedding_model = excluded.embedding_model,
+          status = excluded.status,
+          error_message = excluded.error_message,
+          updated_at = excluded.updated_at`,
+      );
+      const delPages = db.prepare('DELETE FROM document_pages WHERE doc_id = ?');
+      const insPage = db.prepare(
+        `INSERT INTO document_pages (doc_id, page_number, heading, text, width, height, word_count, has_tables, has_figures)
+         VALUES (?, 1, NULL, ?, NULL, NULL, ?, 0, 0)`,
+      );
+      const delFts = db.prepare('DELETE FROM document_chunks_fts WHERE doc_id = ?');
+      const delChunks = db.prepare('DELETE FROM document_chunks WHERE doc_id = ?');
+      const insChunk = db.prepare(
+        `INSERT INTO document_chunks (
+          id, doc_id, page_number, section_heading, chunk_index, text, token_estimate,
+          char_start, char_end, is_table_chunk, bbox_json, embedding_blob, embedding_dim, embedding_model
+        ) VALUES (?, ?, 1, 'Metadata', 0, ?, ?, 0, ?, 0, NULL, NULL, 0, NULL)`,
+      );
+      const insFts = db.prepare(
+        `INSERT INTO document_chunks_fts (chunk_id, doc_id, doc_title, section_heading, text)
+         VALUES (?, ?, ?, 'Metadata', ?)`,
+      );
+      const delTables = db.prepare('DELETE FROM document_tables WHERE doc_id = ?');
+      const delMetrics = db.prepare('DELETE FROM document_metrics WHERE doc_id = ?');
+      const checkColl = db.prepare('SELECT id FROM collections WHERE id = ?');
+      const insColl = db.prepare(
+        'INSERT OR IGNORE INTO document_collections (doc_id, collection_id, added_at) VALUES (?, ?, ?)',
+      );
+      const insCouncil = db.prepare(
+        'INSERT OR IGNORE INTO council_documents (council_id, doc_id, linked_at) VALUES (?, ?, ?)',
+      );
+
+      for (const d of batch.docInserts) {
+        insertDoc.run(
+          d.docId,
+          d.sha256,
+          d.filename,
+          d.title,
+          JSON.stringify(d.authors),
+          d.year,
+          d.venue,
+          d.doi,
+          d.arxivId,
+          d.pmid,
+          d.sourceUrl,
+          d.sizeBytes,
+          d.wordCount,
+          d.summary,
+          JSON.stringify(d.tags),
+          d.now,
+          d.now,
+        );
+        delPages.run(d.docId);
+        insPage.run(d.docId, d.textBody, d.wordCount);
+        delFts.run(d.docId);
+        delChunks.run(d.docId);
+        const chunkId = `${d.docId}#c01`;
+        insChunk.run(chunkId, d.docId, d.textBody, d.tokenEstimate, d.textBody.length);
+        insFts.run(chunkId, d.docId, d.title, d.textBody);
+        delTables.run(d.docId);
+        delMetrics.run(d.docId);
+        if (d.collectionId && checkColl.get(d.collectionId)) {
+          insColl.run(d.docId, d.collectionId, d.now);
+        }
+        if (d.councilId) {
+          insCouncil.run(d.councilId, d.docId, d.now);
+        }
+      }
+    }
+
+    if (batch.docUpdates.length > 0) {
+      const updateDocWithSummary = db.prepare(
+        `UPDATE documents
+         SET title = ?, tags_json = ?, authors_json = ?, year = ?, venue = ?, doi = ?, executive_summary = ?, updated_at = ?
+         WHERE id = ?`,
+      );
+      const updateDocMetaOnly = db.prepare(
+        `UPDATE documents
+         SET title = ?, tags_json = ?, authors_json = ?, year = ?, venue = ?, doi = ?, updated_at = ?
+         WHERE id = ?`,
+      );
+      const selectChunks = db.prepare(
+        'SELECT id, section_heading, text FROM document_chunks WHERE doc_id = ?',
+      );
+      const delFts = db.prepare('DELETE FROM document_chunks_fts WHERE doc_id = ?');
+      const insFts = db.prepare(
+        'INSERT INTO document_chunks_fts (chunk_id, doc_id, doc_title, section_heading, text) VALUES (?, ?, ?, ?, ?)',
+      );
+
+      for (const u of batch.docUpdates) {
+        if (u.summary !== null) {
+          updateDocWithSummary.run(
+            u.title,
+            JSON.stringify(u.tags),
+            JSON.stringify(u.authors),
+            u.year,
+            u.venue,
+            u.doi,
+            u.summary,
+            u.now,
+            u.docId,
+          );
+        } else {
+          updateDocMetaOnly.run(
+            u.title,
+            JSON.stringify(u.tags),
+            JSON.stringify(u.authors),
+            u.year,
+            u.venue,
+            u.doi,
+            u.now,
+            u.docId,
+          );
+        }
+        if (u.titleChanged) {
+          const chunks = selectChunks.all(u.docId) as Array<{
+            id: string;
+            section_heading: string;
+            text: string;
+          }>;
+          delFts.run(u.docId);
+          for (const c of chunks) {
+            insFts.run(c.id, u.docId, u.title, c.section_heading, c.text);
+          }
+        }
+      }
+    }
+
+    if (batch.annotationInserts.length > 0) {
+      const insertAnn = db.prepare(
+        `INSERT INTO annotations (
+          id, doc_id, page, rects_json, quote, note, color, tags_json, linked_claim_ids_json, created_at, updated_at
+        ) VALUES (?, ?, ?, '[]', ?, ?, ?, ?, '[]', ?, ?)`,
+      );
+      for (const { record } of batch.annotationInserts) {
+        insertAnn.run(
+          record.id,
+          record.docId,
+          record.page,
+          record.quote,
+          record.note,
+          record.color,
+          JSON.stringify(record.tags),
+          record.createdAt,
+          record.updatedAt,
+        );
+      }
+    }
+
+    if (batch.syncStates.length > 0) {
+      const upsertState = db.prepare(UPSERT_ZOTERO_STATE_SQL);
+      for (const row of batch.syncStates) {
+        upsertState.run(
+          row.canonical_key,
+          row.doc_id,
+          row.zotero_key,
+          row.zotero_version,
+          row.local_hash,
+          row.remote_hash,
+          row.aliases_json,
+          row.last_synced_at,
+        );
+      }
+    }
+  });
+
+  if (batch.docInserts.length > 0) {
+    invalidateVectorCache();
+  }
 }
 
 let zoteroSyncTail: Promise<void> = Promise.resolve();
@@ -1270,6 +1589,12 @@ async function runZoteroTwoWaySyncImpl(
   }> = [];
 
   const nowIso = new Date().toISOString();
+  const localBatch: PendingLocalSyncBatch = {
+    docInserts: [],
+    docUpdates: [],
+    annotationInserts: [],
+    syncStates: [],
+  };
 
   for (const canonicalKey of allKeys) {
     const localDoc = localByCanonical.get(canonicalKey);
@@ -1284,17 +1609,20 @@ async function runZoteroTwoWaySyncImpl(
         skippedUnchanged += 1;
         continue;
       }
-      const createdDoc = upsertRemoteItemIntoCouncil({
+      const createdDoc = stageRemoteItemIntoBatch(localBatch, {
         item: remoteItem,
         canonicalKey,
         councilId: options.councilId,
         collectionId: options.collectionId,
+        now: nowIso,
       });
       const rAnns = remoteAnnotationsByParent.get(remoteItem.key) ?? [];
-      const { pulledCount, updatedList } = mergeRemoteAnnotationsIntoCouncil(
+      const { pulledCount, updatedList } = stageRemoteAnnotationsIntoBatch(
+        localBatch,
         createdDoc.id,
         [],
         rAnns,
+        nowIso,
       );
       annotationsPulled += pulledCount;
       annotationsByDocId.set(createdDoc.id, updatedList);
@@ -1303,7 +1631,7 @@ async function runZoteroTwoWaySyncImpl(
 
       const localHash = computeDocFingerprintHash(createdDoc, updatedList);
       const remoteHash = computeRemoteFingerprintHash(remoteItem, rAnns);
-      saveZoteroSyncState({
+      localBatch.syncStates.push({
         canonical_key: canonicalKey,
         doc_id: createdDoc.id,
         zotero_key: remoteItem.key,
@@ -1345,7 +1673,7 @@ async function runZoteroTwoWaySyncImpl(
       if (!localChanged && !remoteChanged) {
         skippedUnchanged += 1;
         if (!prevState || prevState.canonical_key !== canonicalKey) {
-          saveZoteroSyncState({
+          localBatch.syncStates.push({
             canonical_key: canonicalKey,
             doc_id: localDoc.id,
             zotero_key: remoteItem.key,
@@ -1375,21 +1703,24 @@ async function runZoteroTwoWaySyncImpl(
         }
         if (conflictPolicy === 'remote_wins') {
           if (direction !== 'push') {
-            const updatedDoc = upsertRemoteItemIntoCouncil({
+            const updatedDoc = stageRemoteItemIntoBatch(localBatch, {
               item: remoteItem,
               canonicalKey,
               existingDoc: localDoc,
+              now: nowIso,
             });
-            const { pulledCount, updatedList } = mergeRemoteAnnotationsIntoCouncil(
+            const { pulledCount, updatedList } = stageRemoteAnnotationsIntoBatch(
+              localBatch,
               updatedDoc.id,
               localAnns,
               remoteAnns,
+              nowIso,
             );
             annotationsPulled += pulledCount;
             annotationsByDocId.set(updatedDoc.id, updatedList);
             updatedLocal += 1;
             const nextLocalHash = computeDocFingerprintHash(updatedDoc, updatedList);
-            saveZoteroSyncState({
+            localBatch.syncStates.push({
               canonical_key: canonicalKey,
               doc_id: updatedDoc.id,
               zotero_key: remoteItem.key,
@@ -1422,21 +1753,24 @@ async function runZoteroTwoWaySyncImpl(
           skippedUnchanged += 1;
           continue;
         }
-        const updatedDoc = upsertRemoteItemIntoCouncil({
+        const updatedDoc = stageRemoteItemIntoBatch(localBatch, {
           item: remoteItem,
           canonicalKey,
           existingDoc: localDoc,
+          now: nowIso,
         });
-        const { pulledCount, updatedList } = mergeRemoteAnnotationsIntoCouncil(
+        const { pulledCount, updatedList } = stageRemoteAnnotationsIntoBatch(
+          localBatch,
           updatedDoc.id,
           localAnns,
           remoteAnns,
+          nowIso,
         );
         annotationsPulled += pulledCount;
         annotationsByDocId.set(updatedDoc.id, updatedList);
         updatedLocal += 1;
         const nextLocalHash = computeDocFingerprintHash(updatedDoc, updatedList);
-        saveZoteroSyncState({
+        localBatch.syncStates.push({
           canonical_key: canonicalKey,
           doc_id: updatedDoc.id,
           zotero_key: remoteItem.key,
@@ -1472,6 +1806,11 @@ async function runZoteroTwoWaySyncImpl(
       }
     }
   }
+
+  // Commit all local pull/merge mutations + sync states in ONE SQLite transaction
+  flushLocalSyncBatch(localBatch);
+
+  const pushedSyncStates: ZoteroSyncStateRow[] = [];
 
   for (let i = 0; i < pendingPushItems.length; i += batchSize) {
     const batch = pendingPushItems.slice(i, i + batchSize);
@@ -1571,7 +1910,7 @@ async function runZoteroTwoWaySyncImpl(
         });
       } else {
         const remoteHash = computeRemoteFingerprintHash(nextRemoteItem, entry.remoteAnns);
-        saveZoteroSyncState({
+        pushedSyncStates.push({
           canonical_key: entry.canonicalKey,
           doc_id: entry.doc.id,
           zotero_key: ok.key,
@@ -1643,7 +1982,7 @@ async function runZoteroTwoWaySyncImpl(
     ];
     const remoteHash = computeRemoteFingerprintHash(group.syncRecord.nextRemoteItem, combinedRemoteAnns);
     const maxAnnVersion = confirmed.reduce((acc, a) => Math.max(acc, a.version), group.syncRecord.zoteroVersion);
-    saveZoteroSyncState({
+    pushedSyncStates.push({
       canonical_key: group.canonicalKey,
       doc_id: group.syncRecord.docId,
       zotero_key: group.zoteroKey,
@@ -1654,6 +1993,7 @@ async function runZoteroTwoWaySyncImpl(
       last_synced_at: nowIso,
     });
   }
+  saveZoteroSyncStatesBatch(pushedSyncStates);
 
   return {
     ok: true,
@@ -1678,6 +2018,7 @@ async function runZoteroTwoWaySyncImpl(
 export function exportCouncilLibraryToZoteroSnapshot(): ZoteroLocalSnapshot {
   const docs = listLibraryDocuments();
   const states = listZoteroSyncStates();
+  const annotationsByDocId = listAllAnnotationsGroupedByDocId();
   const stateByDocId = new Map<string, ZoteroSyncStateRow>();
   for (const st of states) {
     stateByDocId.set(st.doc_id, st);
@@ -1702,7 +2043,7 @@ export function exportCouncilLibraryToZoteroSnapshot(): ZoteroLocalSnapshot {
     });
     version = Math.max(version, st?.zotero_version ?? 1);
 
-    const docAnns = listDocumentAnnotations(doc.id);
+    const docAnns = annotationsByDocId.get(doc.id) ?? [];
     for (let aIdx = 0; aIdx < docAnns.length; aIdx += 1) {
       const ann = docAnns[aIdx];
       const wa = buildZoteroWriteAnnotation(ann, zoteroKey);
@@ -1736,8 +2077,8 @@ export async function syncZoteroLocalSnapshotFile(params: {
     items: [],
     annotations: [],
   };
-  if (fs.existsSync(params.snapshotPath)) {
-    const raw = fs.readFileSync(params.snapshotPath, 'utf8');
+  try {
+    const raw = await fs.promises.readFile(params.snapshotPath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<ZoteroLocalSnapshot>;
     seed = {
       version: typeof parsed.version === 'number' ? parsed.version : 1,
@@ -1745,6 +2086,10 @@ export async function syncZoteroLocalSnapshotFile(params: {
       items: Array.isArray(parsed.items) ? parsed.items : [],
       annotations: Array.isArray(parsed.annotations) ? parsed.annotations : [],
     };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      throw err;
+    }
   }
   const client = new InMemoryZoteroApiClient({
     items: seed.items,
@@ -1766,11 +2111,11 @@ export async function syncZoteroLocalSnapshotFile(params: {
   };
   const tmpSnapshotPath = `${params.snapshotPath}.${process.pid}.${Date.now()}.tmp`;
   try {
-    fs.writeFileSync(tmpSnapshotPath, JSON.stringify(updatedSnapshot, null, 2), 'utf8');
-    fs.renameSync(tmpSnapshotPath, params.snapshotPath);
+    await fs.promises.writeFile(tmpSnapshotPath, JSON.stringify(updatedSnapshot, null, 2), 'utf8');
+    await fs.promises.rename(tmpSnapshotPath, params.snapshotPath);
   } catch (err) {
     try {
-      if (fs.existsSync(tmpSnapshotPath)) fs.unlinkSync(tmpSnapshotPath);
+      await fs.promises.unlink(tmpSnapshotPath);
     } catch {}
     throw err;
   }

@@ -1,6 +1,9 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 import { listLibraryDocuments, type LibraryDocumentFull } from '../libraryDb';
 import { resolveSafeChildPath } from '../workspaceStore';
 import {
@@ -560,6 +563,46 @@ function renderLatexDocument(params: {
   ].join('\n');
 }
 
+function parsePorcelainWithBranch(output: string): {
+  branch: string;
+  modifiedFiles: string[];
+  untrackedFiles: string[];
+  stagedFiles: string[];
+} {
+  let branch = 'main';
+  const modifiedFiles: string[] = [];
+  const untrackedFiles: string[] = [];
+  const stagedFiles: string[] = [];
+
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    if (line.startsWith('## ')) {
+      const header = line.slice(3).trim();
+      if (header.startsWith('No commits yet on ')) {
+        branch = header.slice('No commits yet on '.length).trim() || 'main';
+      } else if (header.startsWith('Initial commit on ')) {
+        branch = header.slice('Initial commit on '.length).trim() || 'main';
+      } else if (header.startsWith('HEAD')) {
+        branch = 'HEAD';
+      } else {
+        branch = header.split('...')[0]?.trim() || 'main';
+      }
+      continue;
+    }
+    const x = line[0];
+    const y = line[1];
+    const file = line.slice(3).trim();
+    if (x === '?' && y === '?') {
+      untrackedFiles.push(file);
+    } else {
+      if (x !== ' ') stagedFiles.push(file);
+      if (y !== ' ') modifiedFiles.push(file);
+    }
+  }
+
+  return { branch, modifiedFiles, untrackedFiles, stagedFiles };
+}
+
 export function getOverleafGitStatus(repoDir: string): OverleafGitStatusSummary {
   const gitDir = path.join(repoDir, '.git');
   if (!fs.existsSync(gitDir)) {
@@ -586,26 +629,54 @@ export function getOverleafGitStatus(repoDir: string): OverleafGitStatusSummary 
     }
   };
 
-  const branch = runGit(['rev-parse', '--abbrev-ref', 'HEAD']) || 'main';
-  const porcelain = runGit(['status', '--porcelain']);
-  const modifiedFiles: string[] = [];
-  const untrackedFiles: string[] = [];
-  const stagedFiles: string[] = [];
+  // Single `git status --porcelain=v1 -b` retrieves both branch and status (saves 1 spawn).
+  const porcelain = runGit(['status', '--porcelain=v1', '-b']);
+  const { branch, modifiedFiles, untrackedFiles, stagedFiles } = parsePorcelainWithBranch(porcelain);
+  // Skip `git diff --stat` spawn when there are no unstaged tracked modifications.
+  const diffStat = modifiedFiles.length > 0 ? runGit(['diff', '--stat']) : '';
 
-  for (const line of porcelain.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const x = line[0];
-    const y = line[1];
-    const file = line.slice(3).trim();
-    if (x === '?' && y === '?') {
-      untrackedFiles.push(file);
-    } else {
-      if (x !== ' ') stagedFiles.push(file);
-      if (y !== ' ') modifiedFiles.push(file);
-    }
+  return {
+    isGitRepo: true,
+    branch,
+    clean: modifiedFiles.length === 0 && untrackedFiles.length === 0 && stagedFiles.length === 0,
+    modifiedFiles,
+    untrackedFiles,
+    stagedFiles,
+    diffStat,
+  };
+}
+
+export async function getOverleafGitStatusAsync(repoDir: string): Promise<OverleafGitStatusSummary> {
+  const gitDir = path.join(repoDir, '.git');
+  try {
+    await fs.promises.access(gitDir);
+  } catch {
+    return {
+      isGitRepo: false,
+      branch: null,
+      clean: true,
+      modifiedFiles: [],
+      untrackedFiles: [],
+      stagedFiles: [],
+      diffStat: '',
+    };
   }
 
-  const diffStat = runGit(['diff', '--stat']);
+  const runGit = async (args: string[]): Promise<string> => {
+    try {
+      const { stdout } = await execFileAsync('git', args, {
+        cwd: repoDir,
+        encoding: 'utf8',
+      });
+      return stdout.trimEnd();
+    } catch {
+      return '';
+    }
+  };
+
+  const porcelain = await runGit(['status', '--porcelain=v1', '-b']);
+  const { branch, modifiedFiles, untrackedFiles, stagedFiles } = parsePorcelainWithBranch(porcelain);
+  const diffStat = modifiedFiles.length > 0 ? await runGit(['diff', '--stat']) : '';
 
   return {
     isGitRepo: true,
@@ -652,10 +723,25 @@ export function syncOverleafGitFolder(options: OverleafGitSyncOptions): Overleaf
 
   let importedManuscript: OverleafImportedManuscript | null = null;
   let importedBibEntries: OverleafImportedBibEntry[] = [];
+  let cachedTexContent: string | null | undefined;
+  let cachedBibContent: string | null | undefined;
+
+  const readTexOnce = (): string | null => {
+    if (cachedTexContent === undefined) {
+      cachedTexContent = fs.existsSync(texPath) ? fs.readFileSync(texPath, 'utf8') : null;
+    }
+    return cachedTexContent;
+  };
+  const readBibOnce = (): string | null => {
+    if (cachedBibContent === undefined) {
+      cachedBibContent = fs.existsSync(bibPath) ? fs.readFileSync(bibPath, 'utf8') : null;
+    }
+    return cachedBibContent;
+  };
 
   if (direction === 'import' || direction === 'bidirectional') {
-    if (fs.existsSync(texPath)) {
-      const texContent = fs.readFileSync(texPath, 'utf8');
+    const texContent = readTexOnce();
+    if (texContent !== null) {
       const parsed = latexToMarkdown(texContent);
       importedManuscript = {
         title: parsed.title,
@@ -664,8 +750,8 @@ export function syncOverleafGitFolder(options: OverleafGitSyncOptions): Overleaf
         texPath,
       };
     }
-    if (fs.existsSync(bibPath)) {
-      const bibContent = fs.readFileSync(bibPath, 'utf8');
+    const bibContent = readBibOnce();
+    if (bibContent !== null) {
       importedBibEntries = parseBibtexFile(bibContent);
     }
   }
@@ -698,7 +784,7 @@ export function syncOverleafGitFolder(options: OverleafGitSyncOptions): Overleaf
 
     const builtBib = buildBibtexFile(refs);
     bibEntriesCount = builtBib.entriesCount;
-    const prevBib = fs.existsSync(bibPath) ? fs.readFileSync(bibPath, 'utf8') : null;
+    const prevBib = readBibOnce();
     if (prevBib !== builtBib.bibtex) {
       fs.writeFileSync(bibPath, builtBib.bibtex, 'utf8');
     }
@@ -722,7 +808,7 @@ export function syncOverleafGitFolder(options: OverleafGitSyncOptions): Overleaf
       const title = options.manuscriptTitle ?? importedManuscript?.title ?? 'Council Manuscript';
       const authors = options.manuscriptAuthors ?? [];
       const bibStem = bibFilename.replace(/\.bib$/i, '');
-      const existingTex = fs.existsSync(texPath) ? fs.readFileSync(texPath, 'utf8') : null;
+      const existingTex = readTexOnce();
       const latexBody = markdownToLatexBody(markdownToExport);
       const renderedTex = renderLatexDocument({
         title,
@@ -739,6 +825,154 @@ export function syncOverleafGitFolder(options: OverleafGitSyncOptions): Overleaf
   }
 
   const gitStatus = getOverleafGitStatus(repoDir);
+
+  return {
+    ok: true,
+    repoDir,
+    texPath,
+    bibPath,
+    figuresDir,
+    direction,
+    texWritten,
+    bibEntriesCount,
+    figuresWritten,
+    importedManuscript,
+    importedBibEntries,
+    gitStatus,
+    syncedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Async non-blocking variant of `syncOverleafGitFolder` using `fs.promises`
+ * and async `execFile('git', ...)` without blocking the event loop.
+ */
+export async function syncOverleafGitFolderAsync(
+  options: OverleafGitSyncOptions,
+): Promise<OverleafGitSyncResult> {
+  const repoDir = path.resolve(options.repoDir);
+  const texFilename = options.texFilename ?? 'main.tex';
+  const bibFilename = options.bibFilename ?? 'references.bib';
+  const figuresSubdir = options.figuresSubdir ?? 'figures';
+  const direction = options.direction ?? 'bidirectional';
+
+  await fs.promises.mkdir(repoDir, { recursive: true });
+  const figuresDir = resolveSafeChildPath(repoDir, figuresSubdir);
+  const texPath = resolveSafeChildPath(repoDir, texFilename);
+  const bibPath = resolveSafeChildPath(repoDir, bibFilename);
+
+  if (options.initGitIfMissing) {
+    let hasGit = true;
+    try {
+      await fs.promises.access(path.join(repoDir, '.git'));
+    } catch {
+      hasGit = false;
+    }
+    if (!hasGit) {
+      await execFileAsync('git', ['init'], { cwd: repoDir });
+    }
+  }
+
+  const readOptional = async (p: string): Promise<string | null> => {
+    try {
+      return await fs.promises.readFile(p, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+      throw err;
+    }
+  };
+
+  const [existingTex, existingBib] = await Promise.all([readOptional(texPath), readOptional(bibPath)]);
+
+  let importedManuscript: OverleafImportedManuscript | null = null;
+  let importedBibEntries: OverleafImportedBibEntry[] = [];
+
+  if (direction === 'import' || direction === 'bidirectional') {
+    if (existingTex !== null) {
+      const parsed = latexToMarkdown(existingTex);
+      importedManuscript = {
+        title: parsed.title,
+        markdown: parsed.markdown,
+        citedKeys: parsed.citedKeys,
+        texPath,
+      };
+    }
+    if (existingBib !== null) {
+      importedBibEntries = parseBibtexFile(existingBib);
+    }
+  }
+
+  let texWritten = false;
+  let bibEntriesCount = importedBibEntries.length;
+  const figuresWritten: string[] = [];
+
+  if (direction === 'export' || direction === 'bidirectional') {
+    const refs: OverleafReferenceRecord[] = [...(options.references ?? [])];
+    if (options.includeLibraryDocuments !== false) {
+      for (const doc of listLibraryDocuments()) {
+        refs.push(libraryDocToOverleafRef(doc));
+      }
+    }
+    for (const importedRef of importedBibEntries) {
+      refs.push({
+        citekey: importedRef.citekey,
+        canonicalKey: importedRef.canonicalKey,
+        title: importedRef.title,
+        authors: importedRef.authors,
+        year: importedRef.year,
+        venue: importedRef.venue,
+        doi: importedRef.doi,
+        arxivId: importedRef.arxivId,
+        pmid: importedRef.pmid,
+        url: importedRef.url,
+      });
+    }
+
+    const builtBib = buildBibtexFile(refs);
+    bibEntriesCount = builtBib.entriesCount;
+
+    const writeOps: Array<Promise<void>> = [];
+    if (existingBib !== builtBib.bibtex) {
+      writeOps.push(fs.promises.writeFile(bibPath, builtBib.bibtex, 'utf8'));
+    }
+
+    if (options.figures && options.figures.length > 0) {
+      await fs.promises.mkdir(figuresDir, { recursive: true });
+      for (const fig of options.figures) {
+        const safeName = sanitizeFigureFilename(fig.filename);
+        const destPath = path.join(figuresDir, safeName);
+        writeOps.push(
+          Buffer.isBuffer(fig.content)
+            ? fs.promises.writeFile(destPath, fig.content)
+            : fs.promises.writeFile(destPath, fig.content, 'utf8'),
+        );
+        figuresWritten.push(path.posix.join(figuresSubdir, safeName));
+      }
+    }
+
+    const markdownToExport = options.manuscriptMarkdown ?? importedManuscript?.markdown;
+    if (markdownToExport !== undefined) {
+      const title = options.manuscriptTitle ?? importedManuscript?.title ?? 'Council Manuscript';
+      const authors = options.manuscriptAuthors ?? [];
+      const bibStem = bibFilename.replace(/\.bib$/i, '');
+      const latexBody = markdownToLatexBody(markdownToExport);
+      const renderedTex = renderLatexDocument({
+        title,
+        authors,
+        latexBody,
+        bibStem,
+        existingTex,
+      });
+      if (existingTex !== renderedTex) {
+        writeOps.push(fs.promises.writeFile(texPath, renderedTex, 'utf8'));
+        texWritten = true;
+      }
+    }
+
+    await Promise.all(writeOps);
+  }
+
+  const gitStatus = await getOverleafGitStatusAsync(repoDir);
 
   return {
     ok: true,

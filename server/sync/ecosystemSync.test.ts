@@ -11,6 +11,7 @@ import {
   listDocumentAnnotations,
   listLibraryDocuments,
   setLibraryDbPathForTests,
+  setLibraryEncryptionKeyForTests,
   updateLibraryDocumentMetadata,
   upsertLibraryDocument,
 } from '../libraryDb';
@@ -23,6 +24,7 @@ import {
 } from './canonicalKey';
 import {
   InMemoryZoteroApiClient,
+  exportCouncilLibraryToZoteroSnapshot,
   runZoteroTwoWaySync,
   syncZoteroLocalSnapshotFile,
   type ZoteroSyncAnnotation,
@@ -31,10 +33,12 @@ import {
 import {
   parseObsidianLiteratureNote,
   syncObsidianVault,
+  syncObsidianVaultAsync,
 } from './obsidianVaultBridge';
 import {
   parseBibtexFile,
   syncOverleafGitFolder,
+  syncOverleafGitFolderAsync,
 } from './overleafGitBridge';
 import { createSyncRouter } from '../routes/syncRoutes';
 
@@ -690,5 +694,73 @@ describe('1,000-Item Zotero <-> Council <-> Obsidian Round-Trip Stress Test', ()
     console.log(
       `[stress-metrics] 1000-item Zotero<->Council<->Obsidian double round-trip: ${elapsedMs}ms, uniqueCanonicalKeys=${canonicalKeys.size}, duplicates=0, annotations=${totalAnnotations}`,
     );
+  });
+
+  it('batches Zotero snapshot export, encrypted page-store Zotero sync, and async Obsidian/Overleaf sync cleanly', async () => {
+    const encRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'council-sync-enc-test-'));
+    try {
+      closeLibraryDb();
+      setLibraryDbPathForTests(path.join(encRoot, 'library.enc.db'));
+      setLibraryEncryptionKeyForTests(Buffer.alloc(32, 0x5a));
+
+      const client = new InMemoryZoteroApiClient({
+        items: Array.from({ length: 6 }, (_, i) => ({
+          key: `ENCT${String(i + 1).padStart(4, '0')}`,
+          version: 1,
+          data: {
+            itemType: 'journalArticle',
+            title: `Encrypted Sync Study ${i + 1}`,
+            creators: [{ firstName: 'Marie', lastName: `Curie${i + 1}` }],
+            date: '2025',
+            DOI: `10.1000/enc.${i + 1}`,
+            abstractNote: `Encrypted summary ${i + 1}`,
+            tags: [{ tag: 'encrypted' }],
+          },
+        })),
+        annotations: Array.from({ length: 6 }, (_, i) => ({
+          key: `EANN${String(i + 1).padStart(4, '0')}`,
+          version: 1,
+          parentItem: `ENCT${String(i + 1).padStart(4, '0')}`,
+          data: {
+            itemType: 'annotation',
+            annotationType: 'highlight',
+            annotationText: `Encrypted highlight ${i + 1}`,
+            annotationComment: `Encrypted note ${i + 1}`,
+            annotationColor: '#ffd400',
+            annotationPageLabel: '2',
+          },
+        })),
+        libraryVersion: 1,
+      });
+
+      const sync1 = await runZoteroTwoWaySync({ client, conflictPolicy: 'remote_wins' });
+      assert.equal(sync1.pulledNew, 6);
+      assert.equal(sync1.annotationsPulled, 6);
+
+      const snap = exportCouncilLibraryToZoteroSnapshot();
+      assert.equal(snap.items.length, 6);
+      assert.equal(snap.annotations.length, 6);
+
+      const vaultDir = path.join(encRoot, 'async-vault');
+      const obsAsync = await syncObsidianVaultAsync({ vaultDir, direction: 'export' });
+      assert.equal(obsAsync.notesExportedNew, 6);
+
+      const repoDir = path.join(encRoot, 'async-overleaf');
+      const olAsync = await syncOverleafGitFolderAsync({
+        repoDir,
+        direction: 'export',
+        initGitIfMissing: true,
+        manuscriptTitle: 'Async Overleaf Test',
+        manuscriptMarkdown: '# Results\n\nAll batched.',
+        figures: [{ filename: 'plot.svg', content: '<svg/>' }],
+      });
+      assert.equal(olAsync.texWritten, true);
+      assert.equal(olAsync.bibEntriesCount, 6);
+      assert.equal(olAsync.gitStatus.isGitRepo, true);
+    } finally {
+      closeLibraryDb();
+      setLibraryEncryptionKeyForTests(null);
+      fs.rmSync(encRoot, { recursive: true, force: true });
+    }
   });
 });
