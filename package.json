@@ -14,7 +14,7 @@
     "typecheck": "tsc --noEmit",
     "mcp": "node --import tsx server/mcp/stdioServer.ts",
     "eval": "node --import tsx server/eval/evalCli.ts",
-    "test": "node --import tsx --test \"src/**/*.test.ts\" \"server/**/*.test.ts\" \"extensions/**/*.test.ts\""
+    "test": "node --expose-gc --import tsx --test \"src/**/*.test.ts\" \"server/**/*.test.ts\" \"extensions/**/*.test.ts\""
   },
   "dependencies": {
     "@base-ui/react": "^1.10.0",

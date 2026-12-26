@@ -110,16 +110,18 @@ function formatInlineCitationsWithBookmarks(
   ): string => {
     if (resolved.length === 0) return '';
     if (style === 'ieee') {
-      if (resolved.length === 1) {
-        return wrapBookmarkSentinel(resolved[0].ev, `[${resolved[0].refNum}]`);
-      }
-      return `[${resolved.map((r) => wrapBookmarkSentinel(r.ev, String(r.refNum))).join(', ')}]`;
+      const combined = `[${resolved.map((r) => String(r.refNum)).join(', ')}]`;
+      return (
+        wrapBookmarkSentinel(resolved[0].ev, combined) +
+        resolved.slice(1).map((r) => wrapBookmarkSentinel(r.ev, '')).join('')
+      );
     }
     if (style === 'vancouver') {
-      if (resolved.length === 1) {
-        return wrapBookmarkSentinel(resolved[0].ev, `(${resolved[0].refNum})`);
-      }
-      return `(${resolved.map((r) => wrapBookmarkSentinel(r.ev, String(r.refNum))).join(', ')})`;
+      const combined = `(${resolved.map((r) => String(r.refNum)).join(', ')})`;
+      return (
+        wrapBookmarkSentinel(resolved[0].ev, combined) +
+        resolved.slice(1).map((r) => wrapBookmarkSentinel(r.ev, '')).join('')
+      );
     }
     if (style === 'nature') {
       return resolved
@@ -182,7 +184,7 @@ function parseInlineRuns(text: string): ParagraphChild[] {
   const runs: ParagraphChild[] = [];
   // Tokenize Council citation bookmarks, links, bold, italic, inline code, and superscript ^1,2
   const tokenRegex =
-    /(\uE000CC\|([^|\uE001]+)\|([01])\|([^\uE001]+)\uE001|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`|\^(\d+(?:,\d+)*))/g;
+    /(\uE000CC\|([^|\uE001]+)\|([01])\|([^\uE001]*)\uE001|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`|\^(\d+(?:,\d+)*))/g;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -197,22 +199,24 @@ function parseInlineRuns(text: string): ParagraphChild[] {
       );
     }
 
-    if (match[2] && match[4]) {
+    if (match[2] !== undefined && match[4] !== undefined) {
       const bookmarkId = match[2];
       const isSuper = match[3] === '1';
       const citeLabel = match[4];
       runs.push(
         new Bookmark({
           id: bookmarkId,
-          children: [
-            new TextRun({
-              text: citeLabel,
-              superScript: isSuper || undefined,
-              font: 'Georgia',
-              size: isSuper ? 18 : 22,
-              color: '164E63',
-            }),
-          ],
+          children: citeLabel
+            ? [
+                new TextRun({
+                  text: citeLabel,
+                  superScript: isSuper || undefined,
+                  font: 'Georgia',
+                  size: isSuper ? 18 : 22,
+                  color: '164E63',
+                }),
+              ]
+            : [],
         }),
       );
     } else if (match[5] && match[6]) {
