@@ -14,6 +14,8 @@ import {
   deleteLibraryCollection,
   deleteLibraryDocument,
   exportDocumentAnnotations,
+  findChunksMissingEmbeddings,
+  findLibraryDocumentByDoi,
   getLibraryDb,
   getLibraryDocumentDetail,
   getLibraryDocumentFile,
@@ -24,7 +26,10 @@ import {
   listAllLibraryTags,
   listDocumentAnnotations,
   listLibraryCollections,
+  listLibraryDocumentIds,
   listLibraryDocuments,
+  migrateAllLegacyVaultsOnStartup,
+  saveChunkEmbeddings,
   setDocumentCouncilLink,
   setLibraryDbPathForTests,
   storeRawLibraryFile,
@@ -499,3 +504,170 @@ test(
     assert.ok(rssMb < 500, `Expected RSS < 500MB, got ${rssMb.toFixed(1)}MB`);
   }),
 );
+
+test(
+  'perf indexes, FTS rowid mapping, listLibraryDocumentIds, single-tx batchDelete, and startup migration memoization',
+  withTempLibraryDb(() => {
+    const db = getLibraryDb();
+
+    // 1. Verify SQLite query plans use our perf indexes
+    const planMissing = db
+      .prepare(
+        `EXPLAIN QUERY PLAN
+         SELECT c.id FROM document_chunks c
+         CROSS JOIN documents d ON d.id = c.doc_id
+         WHERE c.embedding_dim = 0 AND d.status = 'ready'
+         ORDER BY d.created_at DESC, c.chunk_index ASC LIMIT 36`,
+      )
+      .all() as Array<{ detail: string }>;
+    assert.ok(
+      planMissing.some((r) => r.detail.includes('idx_chunks_missing_embedding')),
+      `Expected idx_chunks_missing_embedding in query plan: ${JSON.stringify(planMissing)}`,
+    );
+
+    const planDoi = db
+      .prepare('EXPLAIN QUERY PLAN SELECT * FROM documents WHERE doi IS NOT NULL AND LOWER(doi) = ? LIMIT 1')
+      .all('10.1038/test') as Array<{ detail: string }>;
+    assert.ok(
+      planDoi.some((r) => r.detail.includes('idx_documents_doi_lower')),
+      `Expected idx_documents_doi_lower in query plan: ${JSON.stringify(planDoi)}`,
+    );
+
+    const planI8 = db
+      .prepare(
+        `EXPLAIN QUERY PLAN
+         SELECT id, doc_id, embedding_i8_blob, embedding_i8_scale
+         FROM document_chunks
+         WHERE embedding_dim = 4 AND embedding_i8_blob IS NOT NULL AND embedding_i8_scale IS NOT NULL`,
+      )
+      .all() as Array<{ detail: string }>;
+    assert.ok(
+      planI8.some((r) => r.detail.includes('idx_chunks_i8_cover')),
+      `Expected covering index idx_chunks_i8_cover in query plan: ${JSON.stringify(planI8)}`,
+    );
+
+    // 2. Verify listLibraryDocumentIds, findLibraryDocumentByDoi, findChunksMissingEmbeddings, and FTS map sync
+    const d1 = upsertLibraryDocument({
+      id: 'perf-doc-1',
+      sha256: computeSha256('perf-1'),
+      filename: 'perf1.pdf',
+      title: 'Perovskite Quantum Dots',
+      doi: '10.1038/S41560-026-PERF1',
+      kind: 'pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 100,
+      tags: ['solar', 'perovskite'],
+      councilId: 'c-perf',
+      pages: [{ pageNumber: 1, text: 'Perovskite quantum dots achieve 22% efficiency.', wordCount: 7 }],
+      chunks: [
+        {
+          id: 'perf-doc-1#c01',
+          docId: 'perf-doc-1',
+          docTitle: 'Perovskite Quantum Dots',
+          pageNumber: 1,
+          sectionHeading: 'Results',
+          chunkIndex: 0,
+          text: 'Perovskite quantum dots achieve 22% efficiency.',
+          tokenEstimate: 10,
+          charStart: 0,
+          charEnd: 47,
+        },
+      ],
+    });
+
+    const d2 = upsertLibraryDocument({
+      id: 'perf-doc-2',
+      sha256: computeSha256('perf-2'),
+      filename: 'perf2.pdf',
+      title: 'Fusion Magnetics',
+      doi: '10.1038/S41560-026-PERF2',
+      kind: 'pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 100,
+      tags: ['fusion'],
+      pages: [{ pageNumber: 1, text: 'High-temperature superconducting tokamak coils.', wordCount: 5 }],
+      chunks: [
+        {
+          id: 'perf-doc-2#c01',
+          docId: 'perf-doc-2',
+          docTitle: 'Fusion Magnetics',
+          pageNumber: 1,
+          sectionHeading: 'Coils',
+          chunkIndex: 0,
+          text: 'High-temperature superconducting tokamak coils.',
+          tokenEstimate: 10,
+          charStart: 0,
+          charEnd: 47,
+          embedding: [0.2, 0.8, 0.1, 0.0],
+          embeddingModel: 'test-4d',
+        },
+      ],
+    });
+
+    assert.deepEqual(listLibraryDocumentIds({ councilId: 'c-perf' }), [d1.id]);
+    assert.deepEqual(listLibraryDocumentIds({ tag: 'fusion' }), [d2.id]);
+    assert.equal(findLibraryDocumentByDoi('10.1038/s41560-026-perf1')?.id, d1.id);
+
+    const missingBefore = findChunksMissingEmbeddings({ limit: 10 });
+    assert.deepEqual(
+      missingBefore.map((m) => m.chunkId),
+      ['perf-doc-1#c01'],
+    );
+    saveChunkEmbeddings([
+      { chunkId: 'perf-doc-1#c01', docId: d1.id, embedding: [0.9, 0.1, 0.0, 0.0], model: 'test-4d' },
+    ]);
+    assert.equal(findChunksMissingEmbeddings({ limit: 10 }).length, 0);
+
+    // FTS map should track both docs and stay in sync through rename and single-tx batch delete
+    const mapCountBefore = (
+      db.prepare('SELECT COUNT(*) AS cnt FROM document_chunks_fts_map').get() as { cnt: number }
+    ).cnt;
+    assert.equal(mapCountBefore, 2);
+
+    updateLibraryDocumentMetadata(d1.id, { title: 'Renamed Tandem Cell Paper' });
+    assert.equal(hybridSearchLibrary({ query: 'Renamed Tandem' }).hits[0]?.docId, d1.id);
+
+    const deleted = batchDeleteLibraryDocuments([d1.id, d2.id, 'nonexistent-doc']);
+    assert.equal(deleted, 2);
+    const ftsLeft = (
+      db.prepare('SELECT COUNT(*) AS cnt FROM document_chunks_fts').get() as { cnt: number }
+    ).cnt;
+    const mapLeft = (
+      db.prepare('SELECT COUNT(*) AS cnt FROM document_chunks_fts_map').get() as { cnt: number }
+    ).cnt;
+    assert.equal(ftsLeft, 0);
+    assert.equal(mapLeft, 0);
+  }),
+);
+
+test('migrateAllLegacyVaultsOnStartup is memoized per workspace root and resets on closeLibraryDb', () => {
+  const fakeCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'council-legacy-memo-'));
+  const origCwd = process.cwd();
+  const origReaddir = fs.readdirSync;
+  let readdirCalls = 0;
+
+  try {
+    fs.mkdirSync(path.join(fakeCwd, '.council-workspaces', 'council-empty'), { recursive: true });
+    setLibraryDbPathForTests(null);
+    process.chdir(fakeCwd);
+
+    fs.readdirSync = ((...args: Parameters<typeof fs.readdirSync>) => {
+      readdirCalls += 1;
+      return origReaddir(...args);
+    }) as typeof fs.readdirSync;
+
+    migrateAllLegacyVaultsOnStartup();
+    migrateAllLegacyVaultsOnStartup();
+    migrateAllLegacyVaultsOnStartup();
+    assert.equal(readdirCalls, 1, 'should scan legacy workspace directory only once per process/root');
+
+    closeLibraryDb();
+    migrateAllLegacyVaultsOnStartup();
+    assert.equal(readdirCalls, 2, 'closeLibraryDb should reset startup migration memo');
+  } finally {
+    fs.readdirSync = origReaddir;
+    process.chdir(origCwd);
+    closeLibraryDb();
+    fs.rmSync(fakeCwd, { recursive: true, force: true });
+  }
+});

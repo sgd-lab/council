@@ -204,6 +204,8 @@ let customDbPathForTests: string | null = null;
 let customEncryptionKeyForTests: Buffer | string | null = null;
 let dbInstance: DatabaseSync | null = null;
 let dbInstancePath: string | null = null;
+const migratedLegacyStartupRoots = new Set<string>();
+const checkedLegacyCouncilKeys = new Set<string>();
 let encryptedPageStore: EncryptedPageStore | null = null;
 let encryptedWorkingFilePath: string | null = null;
 let activeEncryptionMode: 'plaintext' | 'page-store' | 'sqlcipher' = 'plaintext';
@@ -477,41 +479,63 @@ function getOrLoadVectorBucket(
   let written = 0;
 
   if (mode === 'int8') {
-    const hasI8Cols =
-      tableHasColumn(db, 'document_chunks', 'embedding_i8_blob') &&
-      tableHasColumn(db, 'document_chunks', 'embedding_i8_scale');
+    const cols = db.prepare('PRAGMA table_info(document_chunks)').all() as Array<{ name: string }>;
+    const colSet = new Set(cols.map((c) => c.name));
+    const hasI8Cols = colSet.has('embedding_i8_blob') && colSet.has('embedding_i8_scale');
     const q8Vectors = new Int8Array(expectedCount * dim);
     const q8Scales = new Float32Array(expectedCount);
-    const stmt = prepareCached(
-      db,
-      hasI8Cols
-        ? 'SELECT id, doc_id, embedding_blob, embedding_i8_blob, embedding_i8_scale FROM document_chunks WHERE embedding_dim = ? AND embedding_blob IS NOT NULL'
-        : 'SELECT id, doc_id, embedding_blob, NULL AS embedding_i8_blob, NULL AS embedding_i8_scale FROM document_chunks WHERE embedding_dim = ? AND embedding_blob IS NOT NULL',
-    );
-    const scratch = new Float32Array(dim);
-    for (const rawRow of stmt.iterate(dim)) {
-      const row = rawRow as {
-        id: string;
-        doc_id: string;
-        embedding_blob: Uint8Array | null;
-        embedding_i8_blob: Uint8Array | null;
-        embedding_i8_scale: number | null;
-      };
-      if (written >= expectedCount) break;
-      const offset = written * dim;
-      const i8Blob = row.embedding_i8_blob;
-      if (
-        i8Blob &&
-        i8Blob.byteLength === dim &&
-        typeof row.embedding_i8_scale === 'number' &&
-        Number.isFinite(row.embedding_i8_scale)
-      ) {
+
+    if (hasI8Cols) {
+      // Fast path: select ONLY compact int8 blobs + scales — avoids reading/allocating 4x larger float32 blobs.
+      const fastStmt = prepareCached(
+        db,
+        'SELECT id, doc_id, embedding_i8_blob, embedding_i8_scale FROM document_chunks WHERE embedding_dim = ? AND embedding_i8_blob IS NOT NULL AND embedding_i8_scale IS NOT NULL',
+      );
+      for (const rawRow of fastStmt.iterate(dim)) {
+        const row = rawRow as {
+          id: string;
+          doc_id: string;
+          embedding_i8_blob: Uint8Array | null;
+          embedding_i8_scale: number | null;
+        };
+        if (written >= expectedCount) break;
+        const i8Blob = row.embedding_i8_blob;
+        if (
+          !i8Blob ||
+          i8Blob.byteLength !== dim ||
+          typeof row.embedding_i8_scale !== 'number' ||
+          !Number.isFinite(row.embedding_i8_scale)
+        ) {
+          continue;
+        }
         const srcQ8 = new Int8Array(i8Blob.buffer, i8Blob.byteOffset, dim);
-        q8Vectors.set(srcQ8, offset);
+        q8Vectors.set(srcQ8, written * dim);
         q8Scales[written] = row.embedding_i8_scale;
-      } else {
+        chunkIds[written] = row.id;
+        docIds[written] = row.doc_id;
+        written += 1;
+      }
+    }
+
+    // Fallback ONLY for legacy/raw-SQL rows missing pre-quantized int8 columns.
+    if (written < expectedCount) {
+      const fallbackStmt = prepareCached(
+        db,
+        hasI8Cols
+          ? 'SELECT id, doc_id, embedding_blob FROM document_chunks WHERE embedding_dim = ? AND embedding_blob IS NOT NULL AND (embedding_i8_blob IS NULL OR embedding_i8_scale IS NULL)'
+          : 'SELECT id, doc_id, embedding_blob FROM document_chunks WHERE embedding_dim = ? AND embedding_blob IS NOT NULL',
+      );
+      const scratch = new Float32Array(dim);
+      for (const rawRow of fallbackStmt.iterate(dim)) {
+        const row = rawRow as {
+          id: string;
+          doc_id: string;
+          embedding_blob: Uint8Array | null;
+        };
+        if (written >= expectedCount) break;
         const blob = row.embedding_blob;
         if (!blob || blob.byteLength !== expectedBytes) continue;
+        const offset = written * dim;
         let normSq = 0;
         if (blob.byteOffset % 4 === 0) {
           const src = new Float32Array(blob.buffer, blob.byteOffset, dim);
@@ -548,10 +572,10 @@ function getOrLoadVectorBucket(
             }
           }
         }
+        chunkIds[written] = row.id;
+        docIds[written] = row.doc_id;
+        written += 1;
       }
-      chunkIds[written] = row.id;
-      docIds[written] = row.doc_id;
-      written += 1;
     }
 
     const finalQ8 = written === expectedCount ? q8Vectors : q8Vectors.subarray(0, written * dim);
@@ -918,6 +942,8 @@ function scanTopKVectors(
 
 export function closeLibraryDb(): void {
   invalidateVectorCache();
+  migratedLegacyStartupRoots.clear();
+  checkedLegacyCouncilKeys.clear();
   if (dbInstance && encryptedPageStore && encryptedWorkingFilePath) {
     try {
       flushLibraryDb();
@@ -1349,9 +1375,103 @@ export function runLibraryTransaction<T>(fn: (db: DatabaseSync) => T): T {
   return runInTransaction(db, () => fn(db));
 }
 
+function ensureLibraryPerfIndexes(db: DatabaseSync): void {
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_chunks_missing_embedding
+      ON document_chunks(doc_id, chunk_index)
+      WHERE embedding_dim = 0;
+
+    CREATE INDEX IF NOT EXISTS idx_documents_doi_lower
+      ON documents(LOWER(doi))
+      WHERE doi IS NOT NULL;
+
+    CREATE INDEX IF NOT EXISTS idx_chunks_embedding_dim
+      ON document_chunks(embedding_dim)
+      WHERE embedding_blob IS NOT NULL;
+
+    CREATE INDEX IF NOT EXISTS idx_chunks_i8_cover
+      ON document_chunks(embedding_dim, id, doc_id, embedding_i8_scale, embedding_i8_blob)
+      WHERE embedding_i8_blob IS NOT NULL AND embedding_i8_scale IS NOT NULL;
+
+    CREATE INDEX IF NOT EXISTS idx_chunks_doc_emb_dim
+      ON document_chunks(doc_id, embedding_dim);
+
+    CREATE INDEX IF NOT EXISTS idx_doc_collections_coll
+      ON document_collections(collection_id);
+
+    CREATE INDEX IF NOT EXISTS idx_documents_file_path
+      ON documents(file_path)
+      WHERE file_path IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS document_chunks_fts_map (
+      fts_rowid INTEGER PRIMARY KEY,
+      doc_id TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_chunks_fts_map_doc
+      ON document_chunks_fts_map(doc_id);
+  `);
+
+  // One-time backfill of fts_rowid -> doc_id mapping for existing databases.
+  const mapHasRow = db
+    .prepare('SELECT 1 AS ok FROM document_chunks_fts_map LIMIT 1')
+    .get() as { ok?: number } | undefined;
+  if (!mapHasRow?.ok) {
+    const ftsHasRow = db
+      .prepare('SELECT 1 AS ok FROM document_chunks_fts LIMIT 1')
+      .get() as { ok?: number } | undefined;
+    if (ftsHasRow?.ok) {
+      runInTransaction(db, () => {
+        db.exec(
+          `INSERT OR IGNORE INTO document_chunks_fts_map (fts_rowid, doc_id)
+           SELECT rowid, doc_id FROM document_chunks_fts`,
+        );
+      });
+    }
+  }
+}
+
+function deleteFtsChunksForDocs(db: DatabaseSync, docIds: string[]): void {
+  if (docIds.length === 0) return;
+  const selectMappedRowids = prepareCached(
+    db,
+    'SELECT fts_rowid FROM document_chunks_fts_map WHERE doc_id = ?',
+  );
+  const deleteFtsByRowid = prepareCached(db, 'DELETE FROM document_chunks_fts WHERE rowid = ?');
+  const deleteMapByDoc = prepareCached(
+    db,
+    'DELETE FROM document_chunks_fts_map WHERE doc_id = ?',
+  );
+  const hasChunksStmt = prepareCached(
+    db,
+    'SELECT 1 AS ok FROM document_chunks WHERE doc_id = ? LIMIT 1',
+  );
+  const fallbackDeleteFts = prepareCached(
+    db,
+    'DELETE FROM document_chunks_fts WHERE doc_id = ?',
+  );
+
+  for (const docId of docIds) {
+    const mapped = selectMappedRowids.all(docId) as Array<{ fts_rowid: number }>;
+    if (mapped.length > 0) {
+      for (const r of mapped) {
+        deleteFtsByRowid.run(r.fts_rowid);
+      }
+      deleteMapByDoc.run(docId);
+    } else {
+      // Only fall back to FTS scan if chunks actually exist for this doc (e.g. raw SQL insert).
+      const hasChunks = hasChunksStmt.get(docId) as { ok?: number } | undefined;
+      if (hasChunks?.ok) {
+        fallbackDeleteFts.run(docId);
+      }
+    }
+  }
+}
+
 function initSchema(db: DatabaseSync, isMemory = false): void {
   applyPerformancePragmas(db, isMemory);
   runMigrations(db, LIBRARY_DB_MIGRATIONS);
+  ensureLibraryPerfIndexes(db);
 }
 
 export function getLibraryDb(): DatabaseSync {
@@ -1511,62 +1631,166 @@ interface DocumentRow {
   updated_at: string;
 }
 
+const FLAT_FILENAME_RE = /^[a-zA-Z0-9._-]+$/;
+
 function hydrateDocumentRows(
   db: DatabaseSync,
   rows: DocumentRow[],
   preferredCouncilId = 'global',
 ): LibraryDocumentFull[] {
   if (rows.length === 0) return [];
+
+  // Single-row fast path: reuse cached prepared statements (zero SQL recompilation).
+  if (rows.length === 1) {
+    const row = rows[0];
+    const counts = prepareCached(
+      db,
+      `SELECT
+        (SELECT COUNT(*) FROM document_chunks WHERE doc_id = ?) AS chunk_total,
+        (SELECT COUNT(*) FROM document_chunks WHERE doc_id = ? AND embedding_dim > 0) AS chunk_embedded,
+        (SELECT COUNT(*) FROM document_tables WHERE doc_id = ?) AS table_cnt,
+        (SELECT COUNT(*) FROM document_metrics WHERE doc_id = ?) AS metric_cnt`,
+    ).get(row.id, row.id, row.id, row.id) as {
+      chunk_total: number;
+      chunk_embedded: number;
+      table_cnt: number;
+      metric_cnt: number;
+    };
+    const collRows = prepareCached(
+      db,
+      'SELECT collection_id FROM document_collections WHERE doc_id = ?',
+    ).all(row.id) as Array<{ collection_id: string }>;
+    const councilRows = prepareCached(
+      db,
+      'SELECT council_id FROM council_documents WHERE doc_id = ?',
+    ).all(row.id) as Array<{ council_id: string }>;
+
+    const linkedCouncilIds = councilRows.map((r) => r.council_id);
+    const hasFile = Boolean(resolveLibraryFilePath(row.file_path));
+    return [
+      {
+        id: row.id,
+        councilId: linkedCouncilIds.includes(preferredCouncilId)
+          ? preferredCouncilId
+          : linkedCouncilIds[0] ?? preferredCouncilId,
+        sha256: row.sha256,
+        filename: row.filename,
+        filePath: row.file_path,
+        title: row.title,
+        authors: safeJsonParse<string[]>(row.authors_json, []),
+        year: row.year ?? undefined,
+        venue: row.venue ?? undefined,
+        doi: row.doi ?? undefined,
+        arxivId: row.arxiv_id ?? undefined,
+        pmid: row.pmid ?? undefined,
+        sourceUrl: row.source_url ?? undefined,
+        kind: (row.kind as LibraryDocumentKind) || 'other',
+        mimeType: row.mime_type,
+        sizeBytes: Number(row.size_bytes) || 0,
+        pageCount: Number(row.page_count) || 0,
+        wordCount: Number(row.word_count) || 0,
+        chunkCount: Number(counts?.chunk_total) || 0,
+        embeddedChunkCount: Number(counts?.chunk_embedded) || 0,
+        tableCount: Number(counts?.table_cnt) || 0,
+        metricCount: Number(counts?.metric_cnt) || 0,
+        executiveSummary: row.executive_summary || '',
+        keyPoints: safeJsonParse<string[]>(row.key_points_json, []),
+        entities: safeJsonParse<string[]>(row.entities_json, []),
+        tags: safeJsonParse<string[]>(row.tags_json, []),
+        collectionIds: collRows.map((r) => r.collection_id),
+        linkedCouncilIds,
+        ocrEngine: row.ocr_engine || 'local-parser',
+        embeddingModel: row.embedding_model || 'bm25-lexical',
+        status: (row.status as VaultProcessingStatus) || 'ready',
+        errorMessage: row.error_message ?? undefined,
+        hasFile,
+        uploadedAt: row.created_at,
+        addedAt: row.created_at,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      },
+    ];
+  }
+
   const docIds = rows.map((r) => r.id);
-  const placeholders = docIds.map(() => '?').join(',');
-
   const chunkCounts = new Map<string, { total: number; embedded: number }>();
-  const chunkRows = db
-    .prepare(
-      `SELECT doc_id, COUNT(*) AS total, SUM(CASE WHEN embedding_dim > 0 THEN 1 ELSE 0 END) AS embedded
-       FROM document_chunks WHERE doc_id IN (${placeholders}) GROUP BY doc_id`,
-    )
-    .all(...docIds) as Array<{ doc_id: string; total: number; embedded: number }>;
-  for (const r of chunkRows) {
-    chunkCounts.set(r.doc_id, { total: Number(r.total) || 0, embedded: Number(r.embedded) || 0 });
-  }
-
   const tableCounts = new Map<string, number>();
-  const tableRows = db
-    .prepare(`SELECT doc_id, COUNT(*) AS cnt FROM document_tables WHERE doc_id IN (${placeholders}) GROUP BY doc_id`)
-    .all(...docIds) as Array<{ doc_id: string; cnt: number }>;
-  for (const r of tableRows) tableCounts.set(r.doc_id, Number(r.cnt) || 0);
-
   const metricCounts = new Map<string, number>();
-  const metricRows = db
-    .prepare(`SELECT doc_id, COUNT(*) AS cnt FROM document_metrics WHERE doc_id IN (${placeholders}) GROUP BY doc_id`)
-    .all(...docIds) as Array<{ doc_id: string; cnt: number }>;
-  for (const r of metricRows) metricCounts.set(r.doc_id, Number(r.cnt) || 0);
-
   const collMap = new Map<string, string[]>();
-  const collRows = db
-    .prepare(`SELECT doc_id, collection_id FROM document_collections WHERE doc_id IN (${placeholders})`)
-    .all(...docIds) as Array<{ doc_id: string; collection_id: string }>;
-  for (const r of collRows) {
-    const arr = collMap.get(r.doc_id) ?? [];
-    arr.push(r.collection_id);
-    collMap.set(r.doc_id, arr);
+  const councilMap = new Map<string, string[]>();
+
+  const BATCH_SIZE = 400;
+  for (let start = 0; start < docIds.length; start += BATCH_SIZE) {
+    const batch = docIds.slice(start, start + BATCH_SIZE);
+    const placeholders = batch.map(() => '?').join(',');
+
+    const chunkRows = db
+      .prepare(
+        `SELECT doc_id, COUNT(*) AS total, SUM(CASE WHEN embedding_dim > 0 THEN 1 ELSE 0 END) AS embedded
+         FROM document_chunks WHERE doc_id IN (${placeholders}) GROUP BY doc_id`,
+      )
+      .all(...batch) as Array<{ doc_id: string; total: number; embedded: number }>;
+    for (const r of chunkRows) {
+      chunkCounts.set(r.doc_id, { total: Number(r.total) || 0, embedded: Number(r.embedded) || 0 });
+    }
+
+    const tableRows = db
+      .prepare(`SELECT doc_id, COUNT(*) AS cnt FROM document_tables WHERE doc_id IN (${placeholders}) GROUP BY doc_id`)
+      .all(...batch) as Array<{ doc_id: string; cnt: number }>;
+    for (const r of tableRows) tableCounts.set(r.doc_id, Number(r.cnt) || 0);
+
+    const metricRows = db
+      .prepare(`SELECT doc_id, COUNT(*) AS cnt FROM document_metrics WHERE doc_id IN (${placeholders}) GROUP BY doc_id`)
+      .all(...batch) as Array<{ doc_id: string; cnt: number }>;
+    for (const r of metricRows) metricCounts.set(r.doc_id, Number(r.cnt) || 0);
+
+    const collRows = db
+      .prepare(`SELECT doc_id, collection_id FROM document_collections WHERE doc_id IN (${placeholders})`)
+      .all(...batch) as Array<{ doc_id: string; collection_id: string }>;
+    for (const r of collRows) {
+      const arr = collMap.get(r.doc_id) ?? [];
+      arr.push(r.collection_id);
+      collMap.set(r.doc_id, arr);
+    }
+
+    const councilRows = db
+      .prepare(`SELECT doc_id, council_id FROM council_documents WHERE doc_id IN (${placeholders})`)
+      .all(...batch) as Array<{ doc_id: string; council_id: string }>;
+    for (const r of councilRows) {
+      const arr = councilMap.get(r.doc_id) ?? [];
+      arr.push(r.council_id);
+      councilMap.set(r.doc_id, arr);
+    }
   }
 
-  const councilMap = new Map<string, string[]>();
-  const councilRows = db
-    .prepare(`SELECT doc_id, council_id FROM council_documents WHERE doc_id IN (${placeholders})`)
-    .all(...docIds) as Array<{ doc_id: string; council_id: string }>;
-  for (const r of councilRows) {
-    const arr = councilMap.get(r.doc_id) ?? [];
-    arr.push(r.council_id);
-    councilMap.set(r.doc_id, arr);
+  // Read library files directory ONCE instead of N synchronous fs.existsSync syscalls.
+  let existingFiles: Set<string> | null = null;
+  if (rows.some((r) => Boolean(r.file_path))) {
+    try {
+      existingFiles = new Set(fs.readdirSync(getLibraryFilesDir()));
+    } catch {
+      existingFiles = new Set();
+    }
   }
+
+  const checkHasFile = (storedFilePath: string | null | undefined): boolean => {
+    if (!storedFilePath || !existingFiles) return false;
+    if (FLAT_FILENAME_RE.test(storedFilePath) && storedFilePath !== '.' && storedFilePath !== '..') {
+      return existingFiles.has(storedFilePath);
+    }
+    if (path.isAbsolute(storedFilePath)) {
+      const base = path.basename(storedFilePath);
+      if (FLAT_FILENAME_RE.test(base) && base !== '.' && base !== '..') {
+        return existingFiles.has(base);
+      }
+    }
+    return Boolean(resolveLibraryFilePath(storedFilePath));
+  };
 
   return rows.map((row) => {
     const cc = chunkCounts.get(row.id) ?? { total: 0, embedded: 0 };
     const linkedCouncilIds = councilMap.get(row.id) ?? [];
-    const hasFile = Boolean(resolveLibraryFilePath(row.file_path));
+    const hasFile = checkHasFile(row.file_path);
     return {
       id: row.id,
       councilId: linkedCouncilIds.includes(preferredCouncilId)
@@ -1637,9 +1861,10 @@ export function findLibraryDocumentByDoi(doi: string): LibraryDocumentFull | nul
   const clean = doi.trim().toLowerCase();
   if (!clean) return null;
   const db = getLibraryDb();
-  const row = prepareCached(db, 'SELECT * FROM documents WHERE LOWER(doi) = ? LIMIT 1').get(clean) as
-    | DocumentRow
-    | undefined;
+  const row = prepareCached(
+    db,
+    'SELECT * FROM documents WHERE doi IS NOT NULL AND LOWER(doi) = ? LIMIT 1',
+  ).get(clean) as DocumentRow | undefined;
   if (!row) return null;
   return hydrateDocumentRows(db, [row])[0] ?? null;
 }
@@ -1666,7 +1891,11 @@ export function upsertLibraryDocument(input: UpsertLibraryDocumentInput): Librar
   const entities = (input.entities ?? []).map((e) => String(e).trim()).filter(Boolean);
 
   runInTransaction(db, () => {
-    db.prepare(
+    const existed = Boolean(
+      prepareCached(db, 'SELECT 1 AS ok FROM documents WHERE id = ? LIMIT 1').get(docId),
+    );
+    prepareCached(
+      db,
       `INSERT INTO documents (
         id, sha256, filename, file_path, title, authors_json, year, venue, doi, arxiv_id, pmid, source_url,
         kind, mime_type, size_bytes, page_count, word_count, executive_summary, key_points_json,
@@ -1732,8 +1961,16 @@ export function upsertLibraryDocument(input: UpsertLibraryDocumentInput): Librar
       now,
     );
 
-    db.prepare('DELETE FROM document_pages WHERE doc_id = ?').run(docId);
-    const insertPage = db.prepare(
+    if (existed) {
+      prepareCached(db, 'DELETE FROM document_pages WHERE doc_id = ?').run(docId);
+      deleteFtsChunksForDocs(db, [docId]);
+      prepareCached(db, 'DELETE FROM document_chunks WHERE doc_id = ?').run(docId);
+      prepareCached(db, 'DELETE FROM document_tables WHERE doc_id = ?').run(docId);
+      prepareCached(db, 'DELETE FROM document_metrics WHERE doc_id = ?').run(docId);
+    }
+
+    const insertPage = prepareCached(
+      db,
       `INSERT INTO document_pages (doc_id, page_number, heading, text, width, height, word_count, has_tables, has_figures)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
@@ -1751,12 +1988,11 @@ export function upsertLibraryDocument(input: UpsertLibraryDocumentInput): Librar
       );
     }
 
-    db.prepare('DELETE FROM document_chunks_fts WHERE doc_id = ?').run(docId);
-    db.prepare('DELETE FROM document_chunks WHERE doc_id = ?').run(docId);
-    const hasI8Cols =
-      tableHasColumn(db, 'document_chunks', 'embedding_i8_blob') &&
-      tableHasColumn(db, 'document_chunks', 'embedding_i8_scale');
-    const insertChunk = db.prepare(
+    const cols = db.prepare('PRAGMA table_info(document_chunks)').all() as Array<{ name: string }>;
+    const colSet = new Set(cols.map((c) => c.name));
+    const hasI8Cols = colSet.has('embedding_i8_blob') && colSet.has('embedding_i8_scale');
+    const insertChunk = prepareCached(
+      db,
       hasI8Cols
         ? `INSERT INTO document_chunks (
             id, doc_id, page_number, section_heading, chunk_index, text, token_estimate,
@@ -1768,9 +2004,14 @@ export function upsertLibraryDocument(input: UpsertLibraryDocumentInput): Librar
             char_start, char_end, is_table_chunk, bbox_json, embedding_blob, embedding_dim, embedding_model
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    const insertFts = db.prepare(
+    const insertFts = prepareCached(
+      db,
       `INSERT INTO document_chunks_fts (chunk_id, doc_id, doc_title, section_heading, text)
        VALUES (?, ?, ?, ?, ?)`,
+    );
+    const insertFtsMap = prepareCached(
+      db,
+      'INSERT OR REPLACE INTO document_chunks_fts_map (fts_rowid, doc_id) VALUES (?, ?)',
     );
     for (let i = 0; i < chunks.length; i += 1) {
       const c = chunks[i];
@@ -1817,40 +2058,46 @@ export function upsertLibraryDocument(input: UpsertLibraryDocumentInput): Librar
           c.embeddingModel ?? (embDim > 0 ? embeddingModel : null),
         );
       }
-      insertFts.run(chunkId, docId, input.title, c.sectionHeading || input.title, c.text);
+      const ftsRes = insertFts.run(chunkId, docId, input.title, c.sectionHeading || input.title, c.text);
+      insertFtsMap.run(Number(ftsRes.lastInsertRowid), docId);
     }
 
-    db.prepare('DELETE FROM document_tables WHERE doc_id = ?').run(docId);
-    const insertTable = db.prepare(
-      `INSERT INTO document_tables (id, doc_id, title, page_number, headers_json, rows_json)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    );
-    for (let i = 0; i < tables.length; i += 1) {
-      const t = tables[i];
-      insertTable.run(
-        t.id || `tbl-${i + 1}`,
-        docId,
-        t.title,
-        t.pageNumber,
-        JSON.stringify(t.headers),
-        JSON.stringify(t.rows),
+    if (tables.length > 0) {
+      const insertTable = prepareCached(
+        db,
+        `INSERT INTO document_tables (id, doc_id, title, page_number, headers_json, rows_json)
+         VALUES (?, ?, ?, ?, ?, ?)`,
       );
+      for (let i = 0; i < tables.length; i += 1) {
+        const t = tables[i];
+        insertTable.run(
+          t.id || `tbl-${i + 1}`,
+          docId,
+          t.title,
+          t.pageNumber,
+          JSON.stringify(t.headers),
+          JSON.stringify(t.rows),
+        );
+      }
     }
 
-    db.prepare('DELETE FROM document_metrics WHERE doc_id = ?').run(docId);
-    const insertMetric = db.prepare(
-      `INSERT INTO document_metrics (doc_id, label, value, unit, page_number, context)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    );
-    for (const m of metrics) {
-      insertMetric.run(docId, m.label, m.value, m.unit ?? null, m.pageNumber ?? null, m.context ?? null);
+    if (metrics.length > 0) {
+      const insertMetric = prepareCached(
+        db,
+        `INSERT INTO document_metrics (doc_id, label, value, unit, page_number, context)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      );
+      for (const m of metrics) {
+        insertMetric.run(docId, m.label, m.value, m.unit ?? null, m.pageNumber ?? null, m.context ?? null);
+      }
     }
 
     if (input.collectionIds && input.collectionIds.length > 0) {
-      const insertColl = db.prepare(
+      const insertColl = prepareCached(
+        db,
         `INSERT OR IGNORE INTO document_collections (doc_id, collection_id, added_at) VALUES (?, ?, ?)`,
       );
-      const checkColl = db.prepare('SELECT id FROM collections WHERE id = ?');
+      const checkColl = prepareCached(db, 'SELECT id FROM collections WHERE id = ?');
       for (const cid of input.collectionIds) {
         if (cid && checkColl.get(cid)) {
           insertColl.run(docId, cid, now);
@@ -1859,7 +2106,8 @@ export function upsertLibraryDocument(input: UpsertLibraryDocumentInput): Librar
     }
 
     if (input.councilId) {
-      db.prepare(
+      prepareCached(
+        db,
         `INSERT OR IGNORE INTO council_documents (council_id, doc_id, linked_at) VALUES (?, ?, ?)`,
       ).run(input.councilId, docId, now);
     }
@@ -1969,6 +2217,16 @@ export function listLibraryDocumentsPage(
   };
 }
 
+export function listLibraryDocumentIds(filter: ListLibraryDocumentsFilter = {}): string[] {
+  const db = getLibraryDb();
+  const { whereSql, params } = buildDocumentsWhereClause(filter);
+  const sql = `SELECT d.id FROM documents d ${whereSql} ORDER BY d.created_at DESC, d.id DESC`;
+  const rows = (params.length <= 4 ? prepareCached(db, sql) : db.prepare(sql)).all(...params) as Array<{
+    id: string;
+  }>;
+  return rows.map((r) => r.id);
+}
+
 export function listLibraryDocuments(filter: ListLibraryDocumentsFilter = {}): LibraryDocumentFull[] {
   const db = getLibraryDb();
   const { whereSql, params } = buildDocumentsWhereClause(filter);
@@ -1979,15 +2237,26 @@ export function listLibraryDocuments(filter: ListLibraryDocumentsFilter = {}): L
 
 export function listAllLibraryTags(): string[] {
   const db = getLibraryDb();
-  const rows = db.prepare('SELECT tags_json FROM documents').all() as Array<{ tags_json: string }>;
-  const tagSet = new Set<string>();
-  for (const r of rows) {
-    for (const t of safeJsonParse<string[]>(r.tags_json, [])) {
-      const clean = String(t).trim().toLowerCase();
-      if (clean) tagSet.add(clean);
+  try {
+    const rows = prepareCached(
+      db,
+      `SELECT DISTINCT LOWER(TRIM(je.value)) AS tag
+       FROM documents d, json_each(d.tags_json) je
+       WHERE d.tags_json != '[]' AND TRIM(je.value) != ''
+       ORDER BY tag ASC`,
+    ).all() as Array<{ tag: string }>;
+    return rows.map((r) => r.tag);
+  } catch {
+    const rows = db.prepare('SELECT tags_json FROM documents').all() as Array<{ tags_json: string }>;
+    const tagSet = new Set<string>();
+    for (const r of rows) {
+      for (const t of safeJsonParse<string[]>(r.tags_json, [])) {
+        const clean = String(t).trim().toLowerCase();
+        if (clean) tagSet.add(clean);
+      }
     }
+    return Array.from(tagSet).sort();
   }
-  return Array.from(tagSet).sort();
 }
 
 export function getLibraryDocumentDetail(
@@ -2172,15 +2441,22 @@ export function updateLibraryDocumentMetadata(
     ).run(nextTitle, nextTagsJson, nextAuthorsJson, nextYear, nextVenue, nextDoi, now, docId);
 
     if (nextTitle !== existing.title) {
-      const existingChunks = db
-        .prepare('SELECT id, section_heading, text FROM document_chunks WHERE doc_id = ?')
-        .all(docId) as Array<{ id: string; section_heading: string; text: string }>;
-      db.prepare('DELETE FROM document_chunks_fts WHERE doc_id = ?').run(docId);
-      const ins = db.prepare(
+      const existingChunks = prepareCached(
+        db,
+        'SELECT id, section_heading, text FROM document_chunks WHERE doc_id = ?',
+      ).all(docId) as Array<{ id: string; section_heading: string; text: string }>;
+      deleteFtsChunksForDocs(db, [docId]);
+      const ins = prepareCached(
+        db,
         `INSERT INTO document_chunks_fts (chunk_id, doc_id, doc_title, section_heading, text) VALUES (?, ?, ?, ?, ?)`,
       );
+      const insMap = prepareCached(
+        db,
+        'INSERT OR REPLACE INTO document_chunks_fts_map (fts_rowid, doc_id) VALUES (?, ?)',
+      );
       for (const c of existingChunks) {
-        ins.run(c.id, docId, nextTitle, c.section_heading, c.text);
+        const ftsRes = ins.run(c.id, docId, nextTitle, c.section_heading, c.text);
+        insMap.run(Number(ftsRes.lastInsertRowid), docId);
       }
     }
 
@@ -2204,19 +2480,20 @@ export function updateLibraryDocumentMetadata(
 
 export function deleteLibraryDocument(docId: string): boolean {
   const db = getLibraryDb();
-  const row = db.prepare('SELECT sha256, file_path FROM documents WHERE id = ?').get(docId) as
+  const row = prepareCached(db, 'SELECT sha256, file_path FROM documents WHERE id = ?').get(docId) as
     | { sha256: string; file_path: string | null }
     | undefined;
   if (!row) return false;
 
   let remainingSameFile = 0;
   runInTransaction(db, () => {
-    db.prepare('DELETE FROM document_chunks_fts WHERE doc_id = ?').run(docId);
-    db.prepare('DELETE FROM documents WHERE id = ?').run(docId);
+    deleteFtsChunksForDocs(db, [docId]);
+    prepareCached(db, 'DELETE FROM documents WHERE id = ?').run(docId);
     if (row.file_path) {
-      const cntRow = db
-        .prepare('SELECT COUNT(*) AS cnt FROM documents WHERE file_path = ?')
-        .get(row.file_path) as { cnt: number };
+      const cntRow = prepareCached(
+        db,
+        'SELECT COUNT(*) AS cnt FROM documents WHERE file_path = ?',
+      ).get(row.file_path) as { cnt: number };
       remainingSameFile = Number(cntRow?.cnt) || 0;
     }
   });
@@ -2237,11 +2514,63 @@ export function deleteLibraryDocument(docId: string): boolean {
 }
 
 export function batchDeleteLibraryDocuments(docIds: string[]): number {
-  let deleted = 0;
-  for (const id of new Set(docIds.filter(Boolean))) {
-    if (deleteLibraryDocument(id)) deleted += 1;
+  const uniqueIds = Array.from(new Set(docIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return 0;
+
+  const db = getLibraryDb();
+  const candidateFilePaths = new Set<string>();
+  const existingIds: string[] = [];
+  const BATCH_SIZE = 400;
+
+  for (let i = 0; i < uniqueIds.length; i += BATCH_SIZE) {
+    const slice = uniqueIds.slice(i, i + BATCH_SIZE);
+    const placeholders = slice.map(() => '?').join(',');
+    const rows = db
+      .prepare(`SELECT id, file_path FROM documents WHERE id IN (${placeholders})`)
+      .all(...slice) as Array<{ id: string; file_path: string | null }>;
+    for (const r of rows) {
+      existingIds.push(r.id);
+      if (r.file_path) candidateFilePaths.add(r.file_path);
+    }
   }
-  return deleted;
+
+  if (existingIds.length === 0) return 0;
+
+  const stillReferencedFiles = new Set<string>();
+  runInTransaction(db, () => {
+    deleteFtsChunksForDocs(db, existingIds);
+    for (let i = 0; i < existingIds.length; i += BATCH_SIZE) {
+      const slice = existingIds.slice(i, i + BATCH_SIZE);
+      const placeholders = slice.map(() => '?').join(',');
+      db.prepare(`DELETE FROM documents WHERE id IN (${placeholders})`).run(...slice);
+    }
+    if (candidateFilePaths.size > 0) {
+      const fileList = Array.from(candidateFilePaths);
+      for (let i = 0; i < fileList.length; i += BATCH_SIZE) {
+        const slice = fileList.slice(i, i + BATCH_SIZE);
+        const placeholders = slice.map(() => '?').join(',');
+        const refRows = db
+          .prepare(`SELECT DISTINCT file_path FROM documents WHERE file_path IN (${placeholders})`)
+          .all(...slice) as Array<{ file_path: string }>;
+        for (const r of refRows) stillReferencedFiles.add(r.file_path);
+      }
+    }
+  });
+
+  invalidateVectorCache();
+
+  for (const fp of candidateFilePaths) {
+    if (stillReferencedFiles.has(fp)) continue;
+    const abs = resolveLibraryFilePath(fp);
+    if (abs) {
+      try {
+        fs.unlinkSync(abs);
+      } catch {
+        void 0;
+      }
+    }
+  }
+  return existingIds.length;
 }
 
 export function setDocumentCouncilLink(
@@ -2468,16 +2797,15 @@ export function findChunksMissingEmbeddings(opts: {
   const limit = Math.max(1, Math.min(200, opts.limit ?? 36));
   params.push(limit);
 
-  const rows = db
-    .prepare(
-      `SELECT c.id AS chunk_id, c.doc_id, d.title AS doc_title, c.section_heading, c.text
+  const sql = `SELECT c.id AS chunk_id, c.doc_id, d.title AS doc_title, c.section_heading, c.text
        FROM document_chunks c
-       JOIN documents d ON d.id = c.doc_id
+       CROSS JOIN documents d ON d.id = c.doc_id
        WHERE ${where.join(' AND ')}
        ORDER BY d.created_at DESC, c.chunk_index ASC
-       LIMIT ?`,
-    )
-    .all(...params) as Array<{
+       LIMIT ?`;
+  const rows = (
+    !opts.scopedDocIds?.length ? prepareCached(db, sql) : db.prepare(sql)
+  ).all(...params) as Array<{
     chunk_id: string;
     doc_id: string;
     doc_title: string;
@@ -2500,9 +2828,9 @@ export function saveChunkEmbeddings(
   if (updates.length === 0) return;
   const db = getLibraryDb();
   runInTransaction(db, () => {
-    const hasI8Cols =
-      tableHasColumn(db, 'document_chunks', 'embedding_i8_blob') &&
-      tableHasColumn(db, 'document_chunks', 'embedding_i8_scale');
+    const cols = db.prepare('PRAGMA table_info(document_chunks)').all() as Array<{ name: string }>;
+    const colSet = new Set(cols.map((c) => c.name));
+    const hasI8Cols = colSet.has('embedding_i8_blob') && colSet.has('embedding_i8_scale');
     const updChunk = db.prepare(
       hasI8Cols
         ? `UPDATE document_chunks SET embedding_blob = ?, embedding_dim = ?, embedding_model = ?, embedding_i8_blob = ?, embedding_i8_scale = ? WHERE id = ?`
@@ -2574,12 +2902,11 @@ export function hybridSearchLibrary(params: HybridSearchLibraryParams): HybridSe
   if (params.scopedDocIds && params.scopedDocIds.length > 0) {
     allowedDocIds = Array.from(new Set(params.scopedDocIds.filter(Boolean)));
   } else if (params.councilId || params.collectionId || params.tag) {
-    const docs = listLibraryDocuments({
+    allowedDocIds = listLibraryDocumentIds({
       councilId: params.councilId,
       collectionId: params.collectionId,
       tag: params.tag,
     });
-    allowedDocIds = docs.map((d) => d.id);
   }
 
   if (allowedDocIds && allowedDocIds.length === 0) {
@@ -3301,18 +3628,26 @@ export function importLegacyVaultRecords(councilId: string, legacy: LegacyVaultI
 
 export function migrateLegacyCouncilVaultIfNeeded(councilId: string): void {
   if (!councilId || councilId === '__global__' || customDbPathForTests) return;
+  const cacheKey = `${getLibraryDbPath()}:${councilId}`;
+  if (checkedLegacyCouncilKeys.has(cacheKey)) return;
+
   const db = getLibraryDb();
 
-  const already = db
-    .prepare('SELECT 1 FROM migrated_legacy_vaults WHERE council_id = ?')
-    .get(councilId);
-  if (already) return;
+  const already = prepareCached(
+    db,
+    'SELECT 1 FROM migrated_legacy_vaults WHERE council_id = ?',
+  ).get(councilId);
+  if (already) {
+    checkedLegacyCouncilKeys.add(cacheKey);
+    return;
+  }
 
   let indexPath: string | null = null;
   try {
     const councilDir = getCouncilDir(councilId);
     indexPath = resolveSafeChildPath(councilDir, 'vault', 'index.json');
   } catch {
+    checkedLegacyCouncilKeys.add(cacheKey);
     return;
   }
 
@@ -3330,15 +3665,19 @@ export function migrateLegacyCouncilVaultIfNeeded(councilId: string): void {
   }
 
   runInTransaction(db, () => {
-    db.prepare(
+    prepareCached(
+      db,
       'INSERT OR IGNORE INTO migrated_legacy_vaults (council_id, migrated_at) VALUES (?, ?)',
     ).run(councilId, new Date().toISOString());
   });
+  checkedLegacyCouncilKeys.add(cacheKey);
 }
 
 export function migrateAllLegacyVaultsOnStartup(): void {
   if (customDbPathForTests) return;
   const root = path.resolve(process.cwd(), '.council-workspaces');
+  if (migratedLegacyStartupRoots.has(root)) return;
+  migratedLegacyStartupRoots.add(root);
   if (!fs.existsSync(root)) return;
   try {
     const entries = fs.readdirSync(root, { withFileTypes: true });

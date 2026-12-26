@@ -2,10 +2,7 @@ import type { LlmProviderId } from '../../src/council/types';
 import {
   getAllChatMessagesForBranch,
   getArtifact,
-  getBoardMessagesPage,
-  getChatEmbeddings,
-  listCompactionSummaries,
-  listResearchLedger,
+  getChatsDb,
   searchChatFts,
   upsertChatEmbedding,
   type ChatFtsSearchHit,
@@ -13,7 +10,6 @@ import {
 import { embedTextsWithCache } from '../ragVault';
 import { rerankLocalSync } from '../reranker';
 import {
-  cosineSimilarity,
   fuseReciprocalRank,
   packContextWithBudget,
   tokenizeForContext,
@@ -140,62 +136,258 @@ export async function indexChatItemEmbedding(params: {
   }
 }
 
-function hydrateItemText(
-  councilId: string,
-  branchId: string,
-  itemType: string,
-  itemId: string,
-  seq: number | null,
-): { title: string; text: string; createdAt?: string } | null {
-  if (itemType === 'artifact') {
-    const art = getArtifact(councilId, itemId, { includeContent: true, offsetChars: 0, limitChars: 1200 });
-    return art ? { title: art.title, text: art.content || art.preview, createdAt: art.createdAt } : null;
+interface DenseCandidateRec {
+  itemId: string;
+  branchId: string;
+  itemType: string;
+  seq: number | null;
+}
+
+interface HydratedRecallItem {
+  title: string;
+  text: string;
+  createdAt?: string;
+}
+
+function normalizeQueryVector(queryVec: number[]): Float32Array | null {
+  const dim = queryVec.length;
+  if (dim === 0) return null;
+  const qNorm = new Float32Array(dim);
+  let normSq = 0;
+  for (let i = 0; i < dim; i += 1) {
+    const v = queryVec[i];
+    if (!Number.isFinite(v)) return null;
+    qNorm[i] = v;
+    normSq += v * v;
   }
-  if (itemType === 'message') {
-    const msgs = getAllChatMessagesForBranch(councilId, branchId);
-    const hit = msgs.find((m) => m.id === itemId || (seq !== null && m.seq === seq));
-    return hit
-      ? { title: hit.role, text: (hit.text || hit.partialText || '').slice(0, 1200), createdAt: hit.timestamp }
-      : null;
+  if (normSq <= 0) return null;
+  const invNorm = 1 / Math.sqrt(normSq);
+  for (let i = 0; i < dim; i += 1) {
+    qNorm[i] *= invNorm;
   }
-  if (itemType === 'board') {
-    if (seq === null) return null;
-    let beforeSeq: number | null = null;
-    while (true) {
-      const page = getBoardMessagesPage(councilId, { limit: 500, beforeSeq });
-      if (page.messages.length === 0) return null;
-      const hit = page.messages.find((b) => b.seq === seq);
-      if (hit) {
-        return { title: `${hit.author} #${hit.channel}`, text: hit.text.slice(0, 1200), createdAt: hit.timestamp };
-      }
-      if (page.messages[0].seq <= seq || !page.hasMore || page.nextBeforeSeq === null) {
-        return null;
-      }
-      beforeSeq = page.nextBeforeSeq;
+  return qNorm;
+}
+
+function cosineWithUnitQueryBlob(qNorm: Float32Array, blob: Uint8Array | null): number | undefined {
+  const dim = qNorm.length;
+  const expectedBytes = dim * 4;
+  if (!blob || blob.byteLength !== expectedBytes) return undefined;
+  let dot = 0;
+  let normBSq = 0;
+  if ((blob.byteOffset & 3) === 0) {
+    const vec = new Float32Array(blob.buffer, blob.byteOffset, dim);
+    const dim4 = dim - (dim & 3);
+    let i = 0;
+    for (; i < dim4; i += 4) {
+      const b0 = vec[i];
+      const b1 = vec[i + 1];
+      const b2 = vec[i + 2];
+      const b3 = vec[i + 3];
+      dot += qNorm[i] * b0 + qNorm[i + 1] * b1 + qNorm[i + 2] * b2 + qNorm[i + 3] * b3;
+      normBSq += b0 * b0 + b1 * b1 + b2 * b2 + b3 * b3;
+    }
+    for (; i < dim; i += 1) {
+      const b = vec[i];
+      dot += qNorm[i] * b;
+      normBSq += b * b;
+    }
+  } else {
+    const dv = new DataView(blob.buffer, blob.byteOffset, expectedBytes);
+    for (let i = 0; i < dim; i += 1) {
+      const b = dv.getFloat32(i * 4, true);
+      dot += qNorm[i] * b;
+      normBSq += b * b;
     }
   }
-  if (itemType === 'summary') {
-    const sum = listCompactionSummaries(councilId, { branchId, includeSuperseded: true }).find((s) => s.id === itemId);
-    return sum
-      ? {
-          title: `compaction ${sum.scope} #${sum.startSeq}-#${sum.endSeq}`,
-          text: sum.renderedMarkdown.slice(0, 1200),
-          createdAt: sum.createdAt,
-        }
-      : null;
+  if (!Number.isFinite(dot) || !Number.isFinite(normBSq)) return undefined;
+  if (normBSq <= 0) return 0;
+  const sim = dot / Math.sqrt(normBSq);
+  return Number.isFinite(sim) ? Math.max(-1, Math.min(1, sim)) : 0;
+}
+
+function batchHydrateItems(
+  councilId: string,
+  items: DenseCandidateRec[],
+): Map<string, HydratedRecallItem> {
+  const out = new Map<string, HydratedRecallItem>();
+  if (items.length === 0) return out;
+
+  const db = getChatsDb();
+  const messageItems: DenseCandidateRec[] = [];
+  const boardItems: DenseCandidateRec[] = [];
+  const summaryItems: DenseCandidateRec[] = [];
+  const ledgerItems: DenseCandidateRec[] = [];
+  const artifactItems: DenseCandidateRec[] = [];
+
+  for (const item of items) {
+    if (item.itemType === 'message') messageItems.push(item);
+    else if (item.itemType === 'board') boardItems.push(item);
+    else if (item.itemType === 'summary') summaryItems.push(item);
+    else if (item.itemType === 'ledger') ledgerItems.push(item);
+    else if (item.itemType === 'artifact') artifactItems.push(item);
   }
-  if (itemType === 'ledger') {
-    const evId = itemId.includes(':') ? itemId.split(':').slice(1).join(':') : itemId;
-    const hit = listResearchLedger(councilId).find((e) => e.id === evId);
-    return hit
-      ? {
-          title: `${hit.id} ${hit.title}`,
-          text: `${hit.rawSnippet} ${hit.extractedFacts.join(' ')}`.slice(0, 1200),
-          createdAt: hit.retrievedAt,
+
+  // 1. Messages: single PK-indexed IN(...) query; rare seq-only fallback cached per branch
+  if (messageItems.length > 0) {
+    const ids = Array.from(new Set(messageItems.map((m) => m.itemId)));
+    const placeholders = ids.map(() => '?').join(',');
+    const rows = db
+      .prepare(
+        `SELECT id, role, text, partial_text, created_at
+         FROM chat_messages
+         WHERE council_id = ? AND id IN (${placeholders})`,
+      )
+      .all(councilId, ...ids) as Array<{
+      id: string;
+      role: string;
+      text: string;
+      partial_text: string;
+      created_at: string;
+    }>;
+    for (const row of rows) {
+      out.set(row.id, {
+        title: row.role,
+        text: (row.text || row.partial_text || '').slice(0, 1200),
+        createdAt: row.created_at,
+      });
+    }
+
+    const unmatched = messageItems.filter((m) => !out.has(m.itemId) && m.seq !== null);
+    if (unmatched.length > 0) {
+      const branchCache = new Map<string, ReturnType<typeof getAllChatMessagesForBranch>>();
+      for (const m of unmatched) {
+        let branchMsgs = branchCache.get(m.branchId);
+        if (!branchMsgs) {
+          branchMsgs = getAllChatMessagesForBranch(councilId, m.branchId);
+          branchCache.set(m.branchId, branchMsgs);
         }
-      : null;
+        const hit = branchMsgs.find((msg) => msg.id === m.itemId || (m.seq !== null && msg.seq === m.seq));
+        if (hit) {
+          out.set(m.itemId, {
+            title: hit.role,
+            text: (hit.text || hit.partialText || '').slice(0, 1200),
+            createdAt: hit.timestamp,
+          });
+        }
+      }
+    }
   }
-  return null;
+
+  // 2. Board messages: single PK-indexed (council_id, seq) IN(...) query
+  if (boardItems.length > 0) {
+    const seqs = Array.from(
+      new Set(boardItems.map((b) => b.seq).filter((s): s is number => s !== null)),
+    );
+    if (seqs.length > 0) {
+      const placeholders = seqs.map(() => '?').join(',');
+      const rows = db
+        .prepare(
+          `SELECT seq, author, channel, text, created_at
+           FROM chat_board_messages
+           WHERE council_id = ? AND seq IN (${placeholders})`,
+        )
+        .all(councilId, ...seqs) as Array<{
+        seq: number;
+        author: string;
+        channel: string;
+        text: string;
+        created_at: string;
+      }>;
+      const bySeq = new Map(rows.map((r) => [Number(r.seq), r]));
+      for (const b of boardItems) {
+        if (b.seq === null) continue;
+        const hit = bySeq.get(b.seq);
+        if (hit) {
+          out.set(b.itemId, {
+            title: `${hit.author} #${hit.channel}`,
+            text: hit.text.slice(0, 1200),
+            createdAt: hit.created_at,
+          });
+        }
+      }
+    }
+  }
+
+  // 3. Compaction summaries: single PK-indexed IN(...) query
+  if (summaryItems.length > 0) {
+    const ids = Array.from(new Set(summaryItems.map((s) => s.itemId)));
+    const placeholders = ids.map(() => '?').join(',');
+    const rows = db
+      .prepare(
+        `SELECT id, scope, start_seq, end_seq, rendered_markdown, created_at
+         FROM compaction_summaries
+         WHERE council_id = ? AND id IN (${placeholders})`,
+      )
+      .all(councilId, ...ids) as Array<{
+      id: string;
+      scope: string;
+      start_seq: number;
+      end_seq: number;
+      rendered_markdown: string;
+      created_at: string;
+    }>;
+    for (const row of rows) {
+      out.set(row.id, {
+        title: `compaction ${row.scope} #${row.start_seq}-#${row.end_seq}`,
+        text: row.rendered_markdown.slice(0, 1200),
+        createdAt: row.created_at,
+      });
+    }
+  }
+
+  // 4. Research ledger: single PK-indexed (council_id, ev_id) IN(...) query
+  if (ledgerItems.length > 0) {
+    const evPairs = ledgerItems.map((item) => ({
+      itemId: item.itemId,
+      evId: item.itemId.includes(':') ? item.itemId.split(':').slice(1).join(':') : item.itemId,
+    }));
+    const evIds = Array.from(new Set(evPairs.map((p) => p.evId)));
+    const placeholders = evIds.map(() => '?').join(',');
+    const rows = db
+      .prepare(
+        `SELECT ev_id, title, snippet, extracted_facts_json, retrieved_at
+         FROM research_ledger
+         WHERE council_id = ? AND ev_id IN (${placeholders})`,
+      )
+      .all(councilId, ...evIds) as Array<{
+      ev_id: string;
+      title: string;
+      snippet: string;
+      extracted_facts_json: string;
+      retrieved_at: string;
+    }>;
+    const byEvId = new Map(rows.map((r) => [r.ev_id, r]));
+    for (const pair of evPairs) {
+      const hit = byEvId.get(pair.evId);
+      if (!hit) continue;
+      let facts: string[] = [];
+      try {
+        const parsed = JSON.parse(hit.extracted_facts_json) as unknown;
+        if (Array.isArray(parsed)) facts = parsed.map(String);
+      } catch {
+        facts = [];
+      }
+      out.set(pair.itemId, {
+        title: `${hit.ev_id} ${hit.title}`,
+        text: `${hit.snippet} ${facts.join(' ')}`.slice(0, 1200),
+        createdAt: hit.retrieved_at,
+      });
+    }
+  }
+
+  // 5. Artifacts: PK lookup via getArtifact (handles disk-spilled blobs safely)
+  for (const a of artifactItems) {
+    const art = getArtifact(councilId, a.itemId, { includeContent: true, offsetChars: 0, limitChars: 1200 });
+    if (art) {
+      out.set(a.itemId, {
+        title: art.title,
+        text: art.content || art.preview,
+        createdAt: art.createdAt,
+      });
+    }
+  }
+
+  return out;
 }
 
 export async function hybridRecallChatContext(params: {
@@ -284,45 +476,110 @@ export async function hybridRecallChatContext(params: {
   }
 
   // 2. Dense vector pass via chat_embeddings (gracefully degrades to BM25 if unavailable)
+  const db = getChatsDb();
   let queryVec = params.queryEmbedding;
-  let storedEmbeddings = getChatEmbeddings(params.councilId);
-  if (storedEmbeddings.length > 0 && !queryVec) {
-    try {
-      const embedded = await embedTextsWithCache([params.query.slice(0, 4000)], {
-        embedFn: params.embedFn,
-      });
-      if (Array.isArray(embedded.vectors[0]) && embedded.vectors[0].length > 0) {
-        queryVec = embedded.vectors[0];
+  if (!queryVec) {
+    const hasAnyEmbedding = db
+      .prepare('SELECT 1 AS ok FROM chat_embeddings WHERE council_id = ? LIMIT 1')
+      .get(params.councilId) as { ok?: number } | undefined;
+    if (hasAnyEmbedding?.ok) {
+      try {
+        const embedded = await embedTextsWithCache([params.query.slice(0, 4000)], {
+          embedFn: params.embedFn,
+        });
+        if (Array.isArray(embedded.vectors[0]) && embedded.vectors[0].length > 0) {
+          queryVec = embedded.vectors[0];
+        }
+      } catch {
+        queryVec = undefined;
       }
-    } catch {
-      queryVec = undefined;
     }
   }
 
   let usedDenseVectors = false;
-  if (queryVec && queryVec.length > 0 && storedEmbeddings.length > 0) {
+  const qNorm = queryVec ? normalizeQueryVector(queryVec) : null;
+  if (qNorm) {
     const typeFilter = itemTypes ? new Set(itemTypes) : null;
-    const scoredDense: Array<{ itemId: string; sim: number; rec: (typeof storedEmbeddings)[number] }> = [];
-    for (const rec of storedEmbeddings) {
-      if (rec.embeddingDim !== queryVec.length) continue;
-      if (typeFilter && !typeFilter.has(rec.itemType as ChatFtsSearchHit['itemType'])) continue;
-      if (rec.itemType === 'message' && rec.branchId !== branchId) continue;
-      if (!passesFilters(rec.seq, rec.itemType)) continue;
-      const sim = cosineSimilarity(queryVec, Array.from(rec.vector));
-      if (sim !== undefined && sim > 0) {
-        scoredDense.push({ itemId: rec.itemId, sim, rec });
+    const denseLimit = topK * 3;
+    const topDense: Array<{ itemId: string; sim: number; rec: DenseCandidateRec }> = [];
+    let minTopSim = 0;
+    let minTopIdx = 0;
+
+    const embStmt = db.prepare(
+      `SELECT item_id, branch_id, item_type, seq, embedding_blob
+       FROM chat_embeddings
+       WHERE council_id = ? AND embedding_dim = ?`,
+    );
+    for (const rawRow of embStmt.iterate(params.councilId, qNorm.length)) {
+      const row = rawRow as {
+        item_id: string;
+        branch_id: string;
+        item_type: string;
+        seq: number | null;
+        embedding_blob: Uint8Array | null;
+      };
+      if (typeFilter && !typeFilter.has(row.item_type as ChatFtsSearchHit['itemType'])) continue;
+      if (row.item_type === 'message' && row.branch_id !== branchId) continue;
+      const seqNum = row.seq === null ? null : Number(row.seq);
+      if (!passesFilters(seqNum, row.item_type)) continue;
+
+      const sim = cosineWithUnitQueryBlob(qNorm, row.embedding_blob);
+      if (sim === undefined || sim <= minTopSim) continue;
+
+      const entry = {
+        itemId: row.item_id,
+        sim,
+        rec: {
+          itemId: row.item_id,
+          branchId: row.branch_id,
+          itemType: row.item_type,
+          seq: seqNum,
+        },
+      };
+
+      if (topDense.length < denseLimit) {
+        topDense.push(entry);
+        if (topDense.length === denseLimit) {
+          minTopSim = topDense[0].sim;
+          minTopIdx = 0;
+          for (let k = 1; k < denseLimit; k += 1) {
+            if (topDense[k].sim < minTopSim) {
+              minTopSim = topDense[k].sim;
+              minTopIdx = k;
+            }
+          }
+        }
+      } else {
+        topDense[minTopIdx] = entry;
+        minTopSim = topDense[0].sim;
+        minTopIdx = 0;
+        for (let k = 1; k < denseLimit; k += 1) {
+          if (topDense[k].sim < minTopSim) {
+            minTopSim = topDense[k].sim;
+            minTopIdx = k;
+          }
+        }
       }
     }
-    scoredDense.sort((a, b) => b.sim - a.sim);
-    const topDense = scoredDense.slice(0, topK * 3);
+
     if (topDense.length > 0) {
+      topDense.sort((a, b) => b.sim - a.sim);
       usedDenseVectors = true;
+      const missingRecs: DenseCandidateRec[] = [];
       for (const d of topDense) {
         const existing = candidateMap.get(d.itemId);
         if (existing) {
           existing.denseScore = d.sim;
         } else {
-          const hydrated = hydrateItemText(params.councilId, d.rec.branchId, d.rec.itemType, d.itemId, d.rec.seq);
+          missingRecs.push(d.rec);
+        }
+      }
+
+      if (missingRecs.length > 0) {
+        const hydratedMap = batchHydrateItems(params.councilId, missingRecs);
+        for (const d of topDense) {
+          if (candidateMap.has(d.itemId)) continue;
+          const hydrated = hydratedMap.get(d.itemId);
           if (!hydrated) continue;
           const itemType = d.rec.itemType as ChatFtsSearchHit['itemType'];
           candidateMap.set(d.itemId, {

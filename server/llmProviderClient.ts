@@ -2201,6 +2201,70 @@ export async function testCustomOpenAiEndpoint(params: {
   }
 }
 
+const GEMINI_EMBED_BATCH_SIZE = 100;
+const GEMINI_EMBED_CONCURRENCY = 4;
+const OPENAI_EMBED_BATCH_SIZE = 256;
+const OPENAI_EMBED_CONCURRENCY = 4;
+const OLLAMA_EMBED_BATCH_SIZE = 256;
+const OLLAMA_EMBED_CONCURRENCY = 4;
+const OLLAMA_LEGACY_EMBED_CONCURRENCY = 8;
+
+const NON_FALLBACK_EMBED_ERROR_RE =
+  /\b(401|403|429)\b|API_KEY_INVALID|PERMISSION_DENIED|UNAUTHENTICATED|RESOURCE_EXHAUSTED|quota|rate[- ]?limit/i;
+
+async function runWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+  signal?: AbortSignal,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+
+  const runWorker = async (): Promise<void> => {
+    while (true) {
+      if (signal?.aborted) {
+        throw createAbortError('Embedding request aborted.');
+      }
+      const idx = nextIndex;
+      if (idx >= items.length) return;
+      nextIndex = idx + 1;
+      results[idx] = await worker(items[idx], idx);
+    }
+  };
+
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  return results;
+}
+
+function mergeTokenUsage(usages: Array<LlmTokenUsage | undefined>): LlmTokenUsage | undefined {
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let cachedTokens = 0;
+  let reasoningTokens = 0;
+  let totalTokens = 0;
+  let any = false;
+  for (const u of usages) {
+    if (!u) continue;
+    any = true;
+    promptTokens += u.promptTokens;
+    completionTokens += u.completionTokens;
+    cachedTokens += u.cachedTokens;
+    reasoningTokens += u.reasoningTokens ?? 0;
+    totalTokens += u.totalTokens;
+  }
+  if (!any) return undefined;
+  return {
+    promptTokens,
+    completionTokens,
+    cachedTokens,
+    ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
+    totalTokens,
+  };
+}
+
 export async function embedTexts(
   texts: string[],
   options: EmbedTextsOptions = {},
@@ -2232,21 +2296,62 @@ export async function embedTexts(
     if (!apiKey) throw new Error('GEMINI_API_KEY not configured');
     const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
     const model = options.model ?? 'gemini-embedding-001';
-    const safeInputs = guardEmbeddingTexts('gemini', model);
-    const vectors: number[][] = [];
-    for (const text of safeInputs) {
+    const safeInputs = guardEmbeddingTexts('gemini', model).map((t) => t || ' ');
+
+    const batches: string[][] = [];
+    for (let i = 0; i < safeInputs.length; i += GEMINI_EMBED_BATCH_SIZE) {
+      batches.push(safeInputs.slice(i, i + GEMINI_EMBED_BATCH_SIZE));
+    }
+
+    const embedSingle = async (text: string): Promise<number[]> => {
       if (options.signal?.aborted) {
-        const abortErr = new Error('Embedding request aborted.');
-        abortErr.name = 'AbortError';
-        throw abortErr;
+        throw createAbortError('Embedding request aborted.');
       }
       const resp = await ai.models.embedContent({
         model,
         contents: text || ' ',
         ...(options.signal ? { config: { abortSignal: options.signal } } : {}),
       });
-      vectors.push(Array.from(resp.embeddings?.[0]?.values ?? []));
-    }
+      return Array.from(resp.embeddings?.[0]?.values ?? []);
+    };
+
+    const batchResults = await runWithConcurrency(
+      batches,
+      GEMINI_EMBED_CONCURRENCY,
+      async (batch) => {
+        if (options.signal?.aborted) {
+          throw createAbortError('Embedding request aborted.');
+        }
+        if (batch.length === 1) {
+          return [await embedSingle(batch[0])];
+        }
+        try {
+          const resp = await ai.models.embedContent({
+            model,
+            contents: batch,
+            ...(options.signal ? { config: { abortSignal: options.signal } } : {}),
+          });
+          const embs = resp.embeddings;
+          if (Array.isArray(embs) && embs.length === batch.length) {
+            return embs.map((e) => Array.from(e?.values ?? []));
+          }
+        } catch (err) {
+          if (options.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+            throw err;
+          }
+          const msg = err instanceof Error ? err.message : String(err);
+          if (NON_FALLBACK_EMBED_ERROR_RE.test(msg)) {
+            throw err;
+          }
+          // Fall back to individual per-chunk calls if batch endpoint fails
+          // (e.g. single malformed chunk, proxy incompatibility, or older API).
+        }
+        return runWithConcurrency(batch, GEMINI_EMBED_CONCURRENCY, embedSingle, options.signal);
+      },
+      options.signal,
+    );
+
+    const vectors = batchResults.flat();
     return { vectors, provider: 'gemini', model, dimensions: vectors[0]?.length ?? 0 };
   };
 
@@ -2263,60 +2368,127 @@ export async function embedTexts(
     const model = options.model ?? defaultModel;
     const baseUrl = getOpenAiProviderBaseUrl(provider);
     const safeInputs = guardEmbeddingTexts(provider, model, baseUrl);
+    const headers = buildOpenAiCompatHeaders(provider, key, { 'Content-Type': 'application/json' });
 
-    const res = await fetchFn(`${baseUrl}/embeddings`, {
-      method: 'POST',
-      headers: buildOpenAiCompatHeaders(provider, key, { 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ model, input: safeInputs }),
-      signal: options.signal,
-    });
-    if (!res.ok) {
-      const snippet = (await res.text().catch(() => '')).slice(0, 180);
-      throw new Error(`${def.name} embeddings HTTP ${res.status}: ${snippet}`);
+    const batches: string[][] = [];
+    for (let i = 0; i < safeInputs.length; i += OPENAI_EMBED_BATCH_SIZE) {
+      batches.push(safeInputs.slice(i, i + OPENAI_EMBED_BATCH_SIZE));
     }
-    const data = (await res.json()) as { data?: Array<{ index?: number; embedding?: number[] }>; usage?: Record<string, unknown> };
-    const rows = Array.isArray(data.data) ? [...data.data].sort((a, b) => (a.index ?? 0) - (b.index ?? 0)) : [];
-    const vectors = rows.map((r) => (Array.isArray(r.embedding) ? r.embedding : []));
-    if (vectors.length !== cleaned.length) {
-      throw new Error(`${def.name} embeddings returned ${vectors.length} vectors for ${cleaned.length} inputs.`);
-    }
-    const usage = extractOpenAiUsage(data.usage);
+
+    const batchResults = await runWithConcurrency(
+      batches,
+      OPENAI_EMBED_CONCURRENCY,
+      async (batch) => {
+        const res = await fetchFn(`${baseUrl}/embeddings`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ model, input: batch }),
+          signal: options.signal,
+        });
+        if (!res.ok) {
+          const snippet = (await res.text().catch(() => '')).slice(0, 180);
+          throw new Error(`${def.name} embeddings HTTP ${res.status}: ${snippet}`);
+        }
+        const data = (await res.json()) as {
+          data?: Array<{ index?: number; embedding?: number[] }>;
+          usage?: Record<string, unknown>;
+        };
+        const rows = Array.isArray(data.data) ? [...data.data].sort((a, b) => (a.index ?? 0) - (b.index ?? 0)) : [];
+        const vectors = rows.map((r) => (Array.isArray(r.embedding) ? r.embedding : []));
+        if (vectors.length !== batch.length) {
+          throw new Error(`${def.name} embeddings returned ${vectors.length} vectors for ${batch.length} inputs.`);
+        }
+        return { vectors, usage: extractOpenAiUsage(data.usage) };
+      },
+      options.signal,
+    );
+
+    const vectors = batchResults.flatMap((r) => r.vectors);
+    const usage = mergeTokenUsage(batchResults.map((r) => r.usage));
     return { vectors, provider, model, dimensions: vectors[0]?.length ?? 0, ...(usage ? { usage } : {}) };
   };
 
   const tryOllama = async (): Promise<EmbedTextsResult> => {
     const baseUrl = getOllamaNativeBaseUrl();
     const model = options.model ?? process.env.OLLAMA_EMBED_MODEL?.trim() ?? 'nomic-embed-text';
-    const res = await fetchFn(`${baseUrl}/api/embed`, {
+    const inputs = cleaned.map((t) => t || ' ');
+
+    const embedLegacySingle = async (text: string): Promise<number[]> => {
+      if (options.signal?.aborted) {
+        throw createAbortError('Embedding request aborted.');
+      }
+      const leg = await fetchFn(`${baseUrl}/api/embeddings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, prompt: text || ' ' }),
+        signal: options.signal,
+      });
+      if (!leg.ok) throw new Error(`Ollama /api/embeddings HTTP ${leg.status}`);
+      const legData = (await leg.json()) as { embedding?: number[] };
+      return Array.isArray(legData.embedding) ? legData.embedding : [];
+    };
+
+    const batches: string[][] = [];
+    for (let i = 0; i < inputs.length; i += OLLAMA_EMBED_BATCH_SIZE) {
+      batches.push(inputs.slice(i, i + OLLAMA_EMBED_BATCH_SIZE));
+    }
+
+    // Probe the first batch via modern /api/embed; fall back to concurrent /api/embeddings on 404.
+    const firstRes = await fetchFn(`${baseUrl}/api/embed`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, input: cleaned.map((t) => t || ' ') }),
+      body: JSON.stringify({ model, input: batches[0] }),
       signal: options.signal,
     });
-    if (res.ok) {
-      const data = (await res.json()) as { embeddings?: number[][] };
-      const vectors = Array.isArray(data.embeddings) ? data.embeddings : [];
-      if (vectors.length === cleaned.length) {
-        return { vectors, provider: 'ollama', model, dimensions: vectors[0]?.length ?? 0 };
-      }
-    }
-    if (res.status === 404) {
-      const vectors: number[][] = [];
-      for (const text of cleaned) {
-        const leg = await fetchFn(`${baseUrl}/api/embeddings`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model, prompt: text || ' ' }),
-          signal: options.signal,
-        });
-        if (!leg.ok) throw new Error(`Ollama /api/embeddings HTTP ${leg.status}`);
-        const legData = (await leg.json()) as { embedding?: number[] };
-        vectors.push(Array.isArray(legData.embedding) ? legData.embedding : []);
-      }
+    if (firstRes.status === 404) {
+      const vectors = await runWithConcurrency(
+        inputs,
+        OLLAMA_LEGACY_EMBED_CONCURRENCY,
+        embedLegacySingle,
+        options.signal,
+      );
       return { vectors, provider: 'ollama', model, dimensions: vectors[0]?.length ?? 0 };
     }
-    const snippet = (await res.text().catch(() => '')).slice(0, 180);
-    throw new Error(`Ollama /api/embed HTTP ${res.status}: ${snippet}`);
+    if (!firstRes.ok) {
+      const snippet = (await firstRes.text().catch(() => '')).slice(0, 180);
+      throw new Error(`Ollama /api/embed HTTP ${firstRes.status}: ${snippet}`);
+    }
+    const firstData = (await firstRes.json()) as { embeddings?: number[][] };
+    const firstVectors = Array.isArray(firstData.embeddings) ? firstData.embeddings : [];
+    if (firstVectors.length !== batches[0].length) {
+      throw new Error(`Ollama /api/embed returned ${firstVectors.length} vectors for ${batches[0].length} inputs.`);
+    }
+
+    if (batches.length === 1) {
+      return { vectors: firstVectors, provider: 'ollama', model, dimensions: firstVectors[0]?.length ?? 0 };
+    }
+
+    const restBatches = await runWithConcurrency(
+      batches.slice(1),
+      OLLAMA_EMBED_CONCURRENCY,
+      async (batch) => {
+        const res = await fetchFn(`${baseUrl}/api/embed`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model, input: batch }),
+          signal: options.signal,
+        });
+        if (!res.ok) {
+          const snippet = (await res.text().catch(() => '')).slice(0, 180);
+          throw new Error(`Ollama /api/embed HTTP ${res.status}: ${snippet}`);
+        }
+        const data = (await res.json()) as { embeddings?: number[][] };
+        const vecs = Array.isArray(data.embeddings) ? data.embeddings : [];
+        if (vecs.length !== batch.length) {
+          throw new Error(`Ollama /api/embed returned ${vecs.length} vectors for ${batch.length} inputs.`);
+        }
+        return vecs;
+      },
+      options.signal,
+    );
+
+    const vectors = [...firstVectors, ...restBatches.flat()];
+    return { vectors, provider: 'ollama', model, dimensions: vectors[0]?.length ?? 0 };
   };
 
   const runProvider = (prov: LlmProviderId): Promise<EmbedTextsResult> => {

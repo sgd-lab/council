@@ -15,12 +15,15 @@ import {
 } from '../../src/council/modelResilience';
 import {
   closeChatsDb,
+  insertCompactionSummary,
   saveCouncilSessionToDb,
   setChatsDbPathForTests,
   setCouncilBudgetCapInDb,
   storeArtifact,
+  upsertBoardMessage,
   upsertChatEmbedding,
   upsertChatMessage,
+  upsertResearchLedgerEntry,
 } from '../chatsDb';
 import {
   BudgetExceededError,
@@ -487,6 +490,151 @@ test('longChatRoutes exposes GET /context-budget, GET /recall, and POST /compact
     assert.equal(compactJson.rawHistoryPreserved, true);
   } finally {
     server.close();
+    env.cleanup();
+  }
+});
+
+test('hybridRecallChatContext batch-hydrates all 5 item types (message, board, summary, ledger, artifact) via direct Float32 cosine scoring', async () => {
+  const env = setupTempDbAndLedger();
+  try {
+    const cid = 'recall-batch-hydrate';
+    saveCouncilSessionToDb(makeSession(cid));
+
+    // Seed 60 messages + board + summary + ledger + artifact, all with orthogonal text to query
+    for (let i = 1; i <= 60; i += 1) {
+      const msgId = `bm-${i}`;
+      upsertChatMessage(cid, {
+        id: msgId,
+        role: i % 2 === 0 ? 'assistant' : 'user',
+        text: `Archived message #${i} about cryogenic superconducting magnets.`,
+        timestamp: `2026-12-20T09:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}Z`,
+        seq: i,
+        status: 'complete',
+      });
+      upsertChatEmbedding({
+        itemId: msgId,
+        councilId: cid,
+        branchId: 'main',
+        itemType: 'message',
+        seq: i,
+        vector: Float32Array.from(i === 17 ? [1, 0, 0, 0] : [0, 1, 0, 0]),
+        embeddingModel: 'test:embed',
+      });
+    }
+
+    upsertBoardMessage(cid, {
+      seq: 5,
+      channel: 'methods',
+      author: 'analyst-1',
+      text: 'Board note confirming magnetic flux stability at 12 Tesla.',
+      timestamp: '2026-12-20T09:10:00Z',
+      mentions: [],
+      channelMentions: [],
+      isAll: false,
+      isDone: false,
+      isStall: false,
+      isQuota: false,
+      isFeedback: false,
+      isDefaultFeedback: false,
+      refs: [],
+    });
+    upsertChatEmbedding({
+      itemId: `${cid}:board:5`,
+      councilId: cid,
+      branchId: 'main',
+      itemType: 'board',
+      seq: 5,
+      vector: Float32Array.from([0.99, 0.05, 0, 0]),
+      embeddingModel: 'test:embed',
+    });
+
+    const summary = insertCompactionSummary({
+      councilId: cid,
+      branchId: 'main',
+      scope: 'chat',
+      startSeq: 1,
+      endSeq: 20,
+      structured: {},
+      renderedMarkdown: 'Compacted findings covering quench protection thresholds.',
+      tokenEstimate: 12,
+      rawTokensReplaced: 400,
+      summarizerModel: 'test:sum',
+      verificationStatus: 'verified',
+      verification: {},
+    });
+    upsertChatEmbedding({
+      itemId: summary.id,
+      councilId: cid,
+      branchId: 'main',
+      itemType: 'summary',
+      seq: 20,
+      vector: Float32Array.from([0.98, 0.08, 0, 0]),
+      embeddingModel: 'test:embed',
+    });
+
+    upsertResearchLedgerEntry(cid, {
+      id: 'ev-7',
+      provider: 'openalex',
+      query: 'flux pinning',
+      url: 'https://example.org/ev-7',
+      title: 'REBCO Tape Pinning Study',
+      rawSnippet: 'Critical current density reached 4.2 MA/cm2.',
+      extractedFacts: ['Jc = 4.2 MA/cm2 at 20K'],
+      retrievedBy: 'scout-1',
+      retrievedAt: '2026-12-20T09:15:00Z',
+    });
+    upsertChatEmbedding({
+      itemId: `${cid}:ev-7`,
+      councilId: cid,
+      branchId: 'main',
+      itemType: 'ledger',
+      seq: null,
+      vector: Float32Array.from([0.97, 0.1, 0, 0]),
+      embeddingModel: 'test:embed',
+    });
+
+    const art = storeArtifact({
+      councilId: cid,
+      kind: 'tool_result',
+      title: 'Magnet Spec Sheet',
+      content: 'Peak field 14.5 T under liquid helium cooling.',
+    });
+    upsertChatEmbedding({
+      itemId: art.id,
+      councilId: cid,
+      branchId: 'main',
+      itemType: 'artifact',
+      seq: null,
+      vector: Float32Array.from([0.96, 0.12, 0, 0]),
+      embeddingModel: 'test:embed',
+    });
+
+    // Query with unmatched lexical text so every hit comes strictly from dense vector scoring + batch hydration
+    const res = await hybridRecallChatContext({
+      councilId: cid,
+      query: 'zzzzunmatchedquerytoken',
+      queryEmbedding: [1, 0, 0, 0],
+      topK: 6,
+    });
+    assert.equal(res.usedDenseVectors, true);
+    const ids = new Set(res.snippets.map((s) => s.itemId));
+    assert.equal(ids.has('bm-17'), true, 'should hydrate message hit');
+    assert.equal(ids.has(`${cid}:board:5`), true, 'should hydrate board hit');
+    assert.equal(ids.has(summary.id), true, 'should hydrate summary hit');
+    assert.equal(ids.has(`${cid}:ev-7`), true, 'should hydrate ledger hit');
+    assert.equal(ids.has(art.id), true, 'should hydrate artifact hit');
+
+    // Verify excludeSeqAfter excludes message seq > 10 while keeping board/ledger/artifact
+    const excluded = await hybridRecallChatContext({
+      councilId: cid,
+      query: 'zzzzunmatchedquerytoken',
+      queryEmbedding: [1, 0, 0, 0],
+      excludeSeqAfter: 10,
+      topK: 6,
+    });
+    assert.equal(excluded.snippets.some((s) => s.itemId === 'bm-17'), false);
+    assert.equal(excluded.snippets.some((s) => s.itemId === `${cid}:board:5`), true);
+  } finally {
     env.cleanup();
   }
 });
