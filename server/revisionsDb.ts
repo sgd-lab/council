@@ -10,6 +10,15 @@ import type {
 import { computeLineDiff } from '../src/council/diffEngine';
 import { runMigrations, type SchemaMigration } from './dbMigrations';
 
+function ensureRevisionsPerfIndexes(db: DatabaseSync): void {
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_report_revisions_council_meta
+      ON report_revisions (council_id, created_at DESC, revision DESC, id, label, author, word_count, summary);
+    CREATE INDEX IF NOT EXISTS idx_report_revisions_council_rev_created
+      ON report_revisions (council_id, revision, created_at);
+  `);
+}
+
 export const REVISIONS_DB_MIGRATIONS: readonly SchemaMigration[] = [
   {
     version: 1,
@@ -42,9 +51,12 @@ export const REVISIONS_DB_MIGRATIONS: readonly SchemaMigration[] = [
       if (!colNames.has('summary')) {
         db.exec('ALTER TABLE report_revisions ADD COLUMN summary TEXT');
       }
+      ensureRevisionsPerfIndexes(db);
     },
     down(db: DatabaseSync): void {
       db.exec(`
+        DROP INDEX IF EXISTS idx_report_revisions_council_rev_created;
+        DROP INDEX IF EXISTS idx_report_revisions_council_meta;
         DROP INDEX IF EXISTS idx_report_revisions_council;
         DROP TABLE IF EXISTS report_revisions;
       `);
@@ -97,8 +109,12 @@ export function getRevisionsDb(): DatabaseSync {
     PRAGMA synchronous = NORMAL;
     PRAGMA foreign_keys = ON;
     PRAGMA busy_timeout = 5000;
+    PRAGMA temp_store = MEMORY;
+    PRAGMA cache_size = -16384;
+    PRAGMA mmap_size = 67108864;
   `);
   runMigrations(db, REVISIONS_DB_MIGRATIONS);
+  ensureRevisionsPerfIndexes(db);
 
   dbInstance = db;
   dbInstancePath = targetPath;
@@ -184,19 +200,86 @@ export function saveReportRevisionSnapshot(params: {
   };
 }
 
+interface RevisionMetaRow {
+  id: string;
+  council_id: string;
+  revision: number;
+  label: string;
+  author: string;
+  word_count: number;
+  summary: string | null;
+  created_at: string;
+}
+
+export type ReportRevisionMeta = Omit<ReportRevisionSnapshot, 'markdown'>;
+
+function mapMetaRow(row: RevisionMetaRow): ReportRevisionMeta {
+  return {
+    id: row.id,
+    councilId: row.council_id,
+    revision: row.revision,
+    label: row.label,
+    author: row.author,
+    wordCount: row.word_count,
+    summary: row.summary ?? undefined,
+    createdAt: row.created_at,
+  };
+}
+
 /**
- * Lists immutable revision snapshots for a council session, newest first.
+ * Lists metadata-only revision entries for a council session via a covering index
+ * without touching inline markdown blobs.
  */
-export function listReportRevisions(councilId: string, limit = 100): ReportRevisionSnapshot[] {
+export function listReportRevisionMeta(councilId: string, limit = 100): ReportRevisionMeta[] {
   const db = getRevisionsDb();
   const safeLimit = Math.max(1, Math.min(500, limit));
   const rows = db
     .prepare(
-      `SELECT id, council_id, revision, markdown, label, author, word_count, summary, created_at
+      `SELECT id, council_id, revision, label, author, word_count, summary, created_at
        FROM report_revisions
        WHERE council_id = ?
        ORDER BY created_at DESC, revision DESC, rowid DESC
        LIMIT ?`,
+    )
+    .all(councilId, safeLimit) as unknown as RevisionMetaRow[];
+
+  return rows.map(mapMetaRow);
+}
+
+/**
+ * Lists immutable revision snapshots for a council session, newest first.
+ * Pass `{ includeMarkdown: false }` to serve purely from the covering metadata index
+ * without reading large inline markdown blobs.
+ */
+export function listReportRevisions(
+  councilId: string,
+  limit = 100,
+  options?: { includeMarkdown?: boolean },
+): ReportRevisionSnapshot[] {
+  if (options?.includeMarkdown === false) {
+    return listReportRevisionMeta(councilId, limit).map((meta) => ({
+      ...meta,
+      markdown: '',
+    }));
+  }
+
+  const db = getRevisionsDb();
+  const safeLimit = Math.max(1, Math.min(500, limit));
+  // Select the top N rowids using the covering metadata index first so SQLite never
+  // copies discarded large markdown blobs into a temp B-tree sort.
+  const rows = db
+    .prepare(
+      `WITH top_revs AS (
+         SELECT rowid AS rid, created_at, revision
+         FROM report_revisions
+         WHERE council_id = ?
+         ORDER BY created_at DESC, revision DESC, rowid DESC
+         LIMIT ?
+       )
+       SELECT r.id, r.council_id, r.revision, r.markdown, r.label, r.author, r.word_count, r.summary, r.created_at
+       FROM top_revs t
+       JOIN report_revisions r ON r.rowid = t.rid
+       ORDER BY t.created_at DESC, t.revision DESC, t.rid DESC`,
     )
     .all(councilId, safeLimit) as unknown as RevisionRow[];
 

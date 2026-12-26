@@ -1,7 +1,5 @@
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import * as mammoth from 'mammoth';
-import * as XLSX from 'xlsx';
 import type { LibraryDocumentKind, PdfBbox } from '../src/council/types';
 import {
   chunkDocumentStructured,
@@ -499,7 +497,22 @@ function extractHtmlTables(html: string): VaultExtractedTable[] {
   return tables;
 }
 
+let mammothPromise: Promise<typeof import('mammoth')> | null = null;
+const getMammoth = async (): Promise<typeof import('mammoth')> => {
+  const mod = await (mammothPromise ??= import('mammoth'));
+  return ((mod as unknown as { default?: typeof import('mammoth') }).default ?? mod);
+};
+
+let xlsxModule: typeof import('xlsx') | null = null;
+const getXlsx = (): typeof import('xlsx') => {
+  if (!xlsxModule) {
+    xlsxModule = require('xlsx') as typeof import('xlsx');
+  }
+  return xlsxModule;
+};
+
 export async function parseDocxBufferLocally(buffer: Buffer, fallbackTitle: string): Promise<{ pages: ParsedPageWithSpans[]; tables: VaultExtractedTable[]; title?: string }> {
+  const mammoth = await getMammoth();
   const [rawRes, htmlRes] = await Promise.all([mammoth.extractRawText({ buffer }), mammoth.convertToHtml({ buffer }).catch(() => ({ value: '' }))]);
   const rawText = (rawRes.value || '').replace(/\r\n/g, '\n').trim();
   const tables = htmlRes.value ? extractHtmlTables(htmlRes.value) : [];
@@ -511,6 +524,7 @@ export async function parseDocxBufferLocally(buffer: Buffer, fallbackTitle: stri
 }
 
 export function parseXlsxBufferLocally(buffer: Buffer, fallbackTitle: string): { pages: ParsedPageWithSpans[]; tables: VaultExtractedTable[] } {
+  const XLSX = getXlsx();
   const workbook = XLSX.read(buffer, { type: 'buffer' });
   const pages: ParsedPageWithSpans[] = [], tables: VaultExtractedTable[] = [];
   workbook.SheetNames.forEach((sheetName, idx) => {

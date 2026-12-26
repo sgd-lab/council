@@ -31,6 +31,7 @@ import { useSafeTimeout } from '../hooks/useSafeTimeout';
 import type { PdfBbox } from '../council/types';
 import {
   buildNormalizedPageText,
+  computePdfMatchBoxes,
   extractPdfTextItems,
   findPdfTextMatches,
   findTextBbox,
@@ -352,6 +353,7 @@ export function PdfPassageViewer({
   const bubbleRef = useRef<HTMLDivElement | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const pageEls = useRef(new Map<number, HTMLDivElement>());
+  const measuredPagesRef = useRef(new Set<number>());
   const register = useCallback((n: number, el: HTMLDivElement | null) => {
     if (el) pageEls.current.set(n, el);
     else pageEls.current.delete(n);
@@ -437,38 +439,42 @@ export function PdfPassageViewer({
             void doc.destroy?.();
             return;
           }
-          const out: PdfPageSize[] = [];
-          for (let i = 1; i <= doc.numPages; i++) {
-            const p = await doc.getPage(i);
-            const v = p.getViewport({ scale: 1 });
-            out.push({ w: v.width, h: v.height });
+          const numPagesTotal = doc.numPages;
+          let defaultW = 612;
+          let defaultH = 792;
+          if (numPagesTotal >= 1) {
+            const firstPage = await doc.getPage(1);
             if (cancelled) return;
+            const firstVp = firstPage.getViewport({ scale: 1 });
+            defaultW = firstVp.width;
+            defaultH = firstVp.height;
           }
-          setSizes(out);
+          const knownSizes = new Map<number, PdfPageSize>();
+          if (pages?.length) {
+            for (const pg of pages) {
+              const maybeW = (pg as { width?: number }).width;
+              const maybeH = (pg as { height?: number }).height;
+              if (
+                typeof maybeW === 'number' &&
+                maybeW > 0 &&
+                typeof maybeH === 'number' &&
+                maybeH > 0
+              ) {
+                knownSizes.set(pg.pageNumber, { w: maybeW, h: maybeH });
+              }
+            }
+          }
+          const initialSizes: PdfPageSize[] = new Array(numPagesTotal);
+          for (let i = 1; i <= numPagesTotal; i += 1) {
+            initialSizes[i - 1] =
+              i === 1
+                ? { w: defaultW, h: defaultH }
+                : (knownSizes.get(i) ?? { w: defaultW, h: defaultH });
+          }
+          measuredPagesRef.current = new Set<number>(numPagesTotal >= 1 ? [1] : []);
+          setSizes(initialSizes);
           setPdf(doc);
           setLoading(false);
-
-          const extracted: PdfPageTextEntry[] = [];
-          for (let i = 1; i <= doc.numPages; i++) {
-            if (cancelled) return;
-            const p = await doc.getPage(i);
-            const [content, vp] = await Promise.all([
-              p.getTextContent(),
-              Promise.resolve(p.getViewport({ scale: 1 })),
-            ]);
-            if (cancelled) return;
-            const items = extractPdfTextItems(content);
-            const { text } = buildNormalizedPageText(items);
-            extracted.push({
-              pageNumber: i,
-              text,
-              items,
-              viewport: { width: vp.width, height: vp.height, transform: vp.transform },
-            });
-          }
-          if (!cancelled) {
-            setPdfPageTexts(extracted);
-          }
         } catch {
           if (cancelled) return;
           setPdfFailed(true);
@@ -537,33 +543,104 @@ export function PdfPassageViewer({
     isPdfActive || isTextReaderActive || (!loading && isImageDoc && Boolean(fullText));
   const canSearchDocument = isPdfActive || isTextReaderActive;
 
+  // Defer all-page PDF.js getTextContent() extraction until Find is actually opened.
+  useEffect(() => {
+    if (!pdf || !findOpen || pdfPageTexts.length > 0) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const total = pdf.numPages;
+        const extracted: Array<PdfPageTextEntry | undefined> = new Array(total);
+        const concurrency = Math.min(4, Math.max(1, total));
+        let nextPage = 1;
+        const worker = async () => {
+          while (!cancelled) {
+            const pageNum = nextPage;
+            nextPage += 1;
+            if (pageNum > total) break;
+            const p = await pdf.getPage(pageNum);
+            if (cancelled) return;
+            const vp = p.getViewport({ scale: 1 });
+            const content = await p.getTextContent();
+            if (cancelled) return;
+            const items = extractPdfTextItems(content);
+            const { text } = buildNormalizedPageText(items);
+            extracted[pageNum - 1] = {
+              pageNumber: pageNum,
+              text,
+              items,
+              viewport: { width: vp.width, height: vp.height, transform: vp.transform },
+            };
+          }
+        };
+        await Promise.all(Array.from({ length: concurrency }, () => worker()));
+        if (!cancelled) {
+          setPdfPageTexts(extracted.filter((e): e is PdfPageTextEntry => Boolean(e)));
+        }
+      } catch {
+        // Fallback to server-extracted sortedPages text when PDF.js text extraction fails.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [pdf, findOpen, pdfPageTexts.length]);
+
   const effectivePdfSearchPages = useMemo<PdfPageTextEntry[]>(() => {
     if (pdfPageTexts.length > 0) return pdfPageTexts;
     return sortedPages.map((pg) => ({ pageNumber: pg.pageNumber, text: pg.text }));
   }, [pdfPageTexts, sortedPages]);
 
+  const pdfSearchPageByNumber = useMemo(() => {
+    const map = new Map<number, PdfPageTextEntry>();
+    for (const entry of effectivePdfSearchPages) {
+      map.set(entry.pageNumber, entry);
+    }
+    return map;
+  }, [effectivePdfSearchPages]);
+
   const pdfFindMatches = useMemo(() => {
-    if (!isPdfActive) return [];
-    return findPdfTextMatches(effectivePdfSearchPages, findQuery);
-  }, [isPdfActive, effectivePdfSearchPages, findQuery]);
+    if (!isPdfActive || !findOpen) return [];
+    return findPdfTextMatches(effectivePdfSearchPages, findQuery, { deferBoxes: true });
+  }, [isPdfActive, findOpen, effectivePdfSearchPages, findQuery]);
+
+  const activePdfFindPage = useMemo(() => {
+    if (pdfFindMatches.length === 0) return -1;
+    const clamped = activeFindIdx >= pdfFindMatches.length ? 0 : activeFindIdx;
+    return pdfFindMatches[clamped]?.pageNumber ?? -1;
+  }, [pdfFindMatches, activeFindIdx]);
 
   const pdfFindHighlightsByPage = useMemo(() => {
     const byPage = new Map<number, PdfPageFindHighlight[]>();
     if (!isPdfActive || pdfFindMatches.length === 0) return byPage;
+    const minVisiblePage = Math.max(1, current - 4);
+    const maxVisiblePage = current + 4;
     pdfFindMatches.forEach((match, idx) => {
+      const pNum = match.pageNumber;
+      if (pNum !== activePdfFindPage && (pNum < minVisiblePage || pNum > maxVisiblePage)) {
+        return;
+      }
+      const pageEntry = pdfSearchPageByNumber.get(pNum);
+      const boxes =
+        match.boxes.length > 0
+          ? match.boxes
+          : pageEntry
+            ? computePdfMatchBoxes(pageEntry, match)
+            : [];
+      if (boxes.length === 0) return;
       const isActive = idx === activeFindIdx;
-      const list = byPage.get(match.pageNumber) ?? [];
-      match.boxes.forEach((box, boxIdx) => {
+      const list = byPage.get(pNum) ?? [];
+      boxes.forEach((box, boxIdx) => {
         list.push({
           id: `${match.id}:${boxIdx}`,
           box,
           isActive,
         });
       });
-      byPage.set(match.pageNumber, list);
+      byPage.set(pNum, list);
     });
     return byPage;
-  }, [isPdfActive, pdfFindMatches, activeFindIdx]);
+  }, [isPdfActive, pdfFindMatches, activeFindIdx, current, activePdfFindPage, pdfSearchPageByNumber]);
 
   const annotationsByPage = useMemo(() => {
     const byPage = new Map<number, PdfAnnotationRecord[]>();
@@ -875,6 +952,60 @@ export function PdfPassageViewer({
   }, [highlight, targetBbox, highlightCellText, page]);
 
   const targetPage = effectiveHighlight?.page ?? page;
+
+  // Lazily refine individual page dimensions near the active viewport / target page
+  // so mixed-size PDFs (e.g. landscape pages) update accurately without blocking initial open.
+  useEffect(() => {
+    if (!pdf || pdf.numPages <= 1) return;
+    const candidates = new Set<number>();
+    const addWindow = (center: number) => {
+      const start = Math.max(1, center - 2);
+      const end = Math.min(pdf.numPages, center + 2);
+      for (let p = start; p <= end; p += 1) {
+        if (!measuredPagesRef.current.has(p)) candidates.add(p);
+      }
+    };
+    addWindow(current);
+    if (targetPage && targetPage >= 1 && targetPage <= pdf.numPages) {
+      addWindow(targetPage);
+    }
+    if (candidates.size === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      const updates: Array<{ index: number; size: PdfPageSize }> = [];
+      for (const pNum of candidates) {
+        if (cancelled) return;
+        try {
+          const p = await pdf.getPage(pNum);
+          if (cancelled) return;
+          const vp = p.getViewport({ scale: 1 });
+          measuredPagesRef.current.add(pNum);
+          updates.push({ index: pNum - 1, size: { w: vp.width, h: vp.height } });
+        } catch {
+          // keep estimated dimensions
+        }
+      }
+      if (cancelled || updates.length === 0) return;
+      setSizes((prev) => {
+        let changed = false;
+        let next: PdfPageSize[] | null = null;
+        for (const { index, size } of updates) {
+          const cur = prev[index];
+          if (!cur) continue;
+          if (Math.abs(cur.w - size.w) > 0.5 || Math.abs(cur.h - size.h) > 0.5) {
+            if (!next) next = [...prev];
+            next[index] = size;
+            changed = true;
+          }
+        }
+        return changed && next ? next : prev;
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [pdf, current, targetPage]);
   const explicitBoxes = useMemo<NormalizedBox[]>(() => {
     if (!effectiveHighlight) return [];
     const list: NormalizedBox[] = [];
@@ -977,7 +1108,10 @@ export function PdfPassageViewer({
     const pageEl = pageEls.current.get(activeMatch.pageNumber);
     const sc = scrollRef.current;
     if (pageEl && sc) {
-      const firstBox = activeMatch.boxes[0];
+      const pageEntry = pdfSearchPageByNumber.get(activeMatch.pageNumber);
+      const firstBox =
+        activeMatch.boxes[0] ??
+        (pageEntry ? computePdfMatchBoxes(pageEntry, activeMatch)[0] : undefined);
       if (firstBox) {
         const targetTop = Math.max(
           0,
@@ -988,7 +1122,7 @@ export function PdfPassageViewer({
         scrollToPage(activeMatch.pageNumber);
       }
     }
-  }, [isPdfActive, findQuery, pdfFindMatches, activeFindIdx, scrollToPage]);
+  }, [isPdfActive, findQuery, pdfFindMatches, activeFindIdx, scrollToPage, pdfSearchPageByNumber]);
 
   useEffect(() => {
     if (!isTextReaderActive || !scrollRef.current) {

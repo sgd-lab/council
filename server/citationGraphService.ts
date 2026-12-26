@@ -101,13 +101,16 @@ function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
+const NON_ASCII_RE = /[^\x00-\x7f]/;
+
 export function normalizeTitleForKey(title?: string | null): string {
-  return String(title ?? '')
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
+  const raw = String(title ?? '');
+  if (!raw) return '';
+  const lower = raw.toLowerCase();
+  const normalized = NON_ASCII_RE.test(lower)
+    ? lower.normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    : lower;
+  return normalized.replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
 export function computePaperKey(input: {
@@ -157,14 +160,111 @@ function findMatchingLibraryDocId(
   return null;
 }
 
+const SQL_IN_CHUNK_SIZE = 400;
+const CITATION_FETCH_CONCURRENCY = 4;
+const initializedCitationDbs = new WeakSet<object>();
+
+function ensureCitationGraphIndexes(db: ReturnType<typeof getLibraryDb>): void {
+  if (initializedCitationDbs.has(db)) return;
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS citation_graph_council_nodes (
+      council_id TEXT NOT NULL,
+      paper_key TEXT NOT NULL,
+      is_seed INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (council_id, paper_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_citation_council_nodes_paper
+      ON citation_graph_council_nodes(paper_key);
+    CREATE INDEX IF NOT EXISTS idx_citation_edges_rel_source
+      ON citation_graph_edges(relation, source_key);
+    CREATE INDEX IF NOT EXISTS idx_citation_edges_rel_target
+      ON citation_graph_edges(relation, target_key);
+    CREATE TABLE IF NOT EXISTS citation_graph_index_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+  `);
+
+  const backfilled = db
+    .prepare("SELECT value FROM citation_graph_index_meta WHERE key = 'council_nodes_backfilled_v1'")
+    .get() as { value?: string } | undefined;
+
+  if (!backfilled) {
+    db.exec('SAVEPOINT sp_cit_graph_backfill');
+    try {
+      const rows = db
+        .prepare("SELECT paper_key, metadata_json FROM citation_graph_nodes WHERE metadata_json LIKE '%councilIds%'")
+        .all() as Array<{ paper_key: string; metadata_json: string }>;
+      if (rows.length > 0) {
+        const ins = db.prepare(
+          `INSERT INTO citation_graph_council_nodes (council_id, paper_key, is_seed)
+           VALUES (?, ?, ?)
+           ON CONFLICT(council_id, paper_key)
+           DO UPDATE SET is_seed = MAX(is_seed, excluded.is_seed)`,
+        );
+        for (const row of rows) {
+          const meta = safeJsonParse<NodeMetadata>(row.metadata_json, {});
+          const cids = meta.councilIds;
+          if (!Array.isArray(cids) || cids.length === 0) continue;
+          const seedSet = new Set(meta.seedForCouncilIds ?? []);
+          for (const cid of cids) {
+            if (cid && cid.trim()) {
+              ins.run(cid, row.paper_key, seedSet.has(cid) ? 1 : 0);
+            }
+          }
+        }
+      }
+      db.prepare(
+        "INSERT OR REPLACE INTO citation_graph_index_meta (key, value) VALUES ('council_nodes_backfilled_v1', '1')",
+      ).run();
+      db.exec('RELEASE SAVEPOINT sp_cit_graph_backfill');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK TO SAVEPOINT sp_cit_graph_backfill');
+        db.exec('RELEASE SAVEPOINT sp_cit_graph_backfill');
+      } catch {
+        // ignore savepoint cleanup failure
+      }
+      throw err;
+    }
+  }
+
+  initializedCitationDbs.add(db);
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let cursor = 0;
+  const runWorker = async () => {
+    while (true) {
+      const idx = cursor;
+      cursor += 1;
+      if (idx >= items.length) break;
+      results[idx] = await worker(items[idx], idx);
+    }
+  };
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  return results;
+}
+
 function buildLibraryLookupMaps(): {
   byDoi: Map<string, string>;
   byTitle: Map<string, string>;
 } {
-  const docs = listLibraryDocuments({});
+  const db = getLibraryDb();
+  const rows = db
+    .prepare('SELECT id, doi, title FROM documents')
+    .all() as Array<{ id: string; doi: string | null; title: string }>;
   const byDoi = new Map<string, string>();
   const byTitle = new Map<string, string>();
-  for (const doc of docs) {
+  for (const doc of rows) {
     const cleanDoi = normalizeDoi(doc.doi);
     if (cleanDoi && !byDoi.has(cleanDoi)) byDoi.set(cleanDoi, doc.id);
     const normTitle = normalizeTitleForKey(doc.title);
@@ -222,6 +322,7 @@ interface UpsertNodeInput {
 }
 
 function upsertNodeIntoDb(db: ReturnType<typeof getLibraryDb>, input: UpsertNodeInput): string {
+  ensureCitationGraphIndexes(db);
   const now = new Date().toISOString();
   const cleanDoi = normalizeDoi(input.doi) ?? null;
   const cleanOa = normalizeOpenAlexId(input.openAlexId) ?? null;
@@ -312,6 +413,15 @@ function upsertNodeIntoDb(db: ReturnType<typeof getLibraryDb>, input: UpsertNode
       JSON.stringify(nextMeta),
       now,
     );
+  }
+
+  if (input.councilId && input.councilId.trim()) {
+    db.prepare(
+      `INSERT INTO citation_graph_council_nodes (council_id, paper_key, is_seed)
+       VALUES (?, ?, ?)
+       ON CONFLICT(council_id, paper_key)
+       DO UPDATE SET is_seed = MAX(is_seed, excluded.is_seed)`,
+    ).run(input.councilId, targetKey, input.isSeed ? 1 : 0);
   }
 
   return targetKey;
@@ -819,6 +929,7 @@ function buildPayloadFromAnalysis(
 
 function persistAnalysisToDb(analysis: GraphAnalysisResult): void {
   runLibraryTransaction((db) => {
+    ensureCitationGraphIndexes(db);
     const updateNode = db.prepare(
       `UPDATE citation_graph_nodes
        SET influential_score = ?, is_seminal = ?, cluster_id = ?
@@ -833,19 +944,39 @@ function persistAnalysisToDb(analysis: GraphAnalysisResult): void {
       );
     }
 
-    // Replace stale co_cited edges among this subgraph cleanly
+    // Replace stale co_cited edges among this subgraph cleanly using indexed batched IN(...) deletes
     const nodeKeys = analysis.nodes.map((n) => n.paperKey);
-    if (nodeKeys.length > 0) {
-      const delNodeCo = db.prepare(
+    for (let offset = 0; offset < nodeKeys.length; offset += SQL_IN_CHUNK_SIZE) {
+      const chunk = nodeKeys.slice(offset, offset + SQL_IN_CHUNK_SIZE);
+      const placeholders = chunk.map(() => '?').join(',');
+      db.prepare(
         `DELETE FROM citation_graph_edges
-         WHERE relation = 'co_cited' AND (source_key = ? OR target_key = ?)`,
-      );
-      for (const k of nodeKeys) {
-        delNodeCo.run(k, k);
-      }
+         WHERE relation = 'co_cited' AND source_key IN (${placeholders})`,
+      ).run(...chunk);
+      db.prepare(
+        `DELETE FROM citation_graph_edges
+         WHERE relation = 'co_cited' AND target_key IN (${placeholders})`,
+      ).run(...chunk);
     }
-    for (const e of analysis.coCitedEdges) {
-      upsertEdgeIntoDb(db, e.sourceKey, e.targetKey, 'co_cited', e.weight, e.provider);
+
+    if (analysis.coCitedEdges.length > 0) {
+      const now = new Date().toISOString();
+      const upsertCoEdge = db.prepare(
+        `INSERT INTO citation_graph_edges (source_key, target_key, relation, weight, provider, created_at)
+         VALUES (?, ?, 'co_cited', ?, ?, ?)
+         ON CONFLICT(source_key, target_key, relation)
+         DO UPDATE SET weight = MAX(weight, excluded.weight)`,
+      );
+      for (const e of analysis.coCitedEdges) {
+        if (!e.sourceKey || !e.targetKey || e.sourceKey === e.targetKey) continue;
+        upsertCoEdge.run(
+          e.sourceKey,
+          e.targetKey,
+          Number.isFinite(e.weight) ? e.weight : 1.0,
+          e.provider,
+          now,
+        );
+      }
     }
   });
 }
@@ -855,36 +986,52 @@ function loadCouncilSubgraphRows(
   seedKeysInput?: string[],
 ): { nodes: StoredNodeRow[]; edges: StoredEdgeRow[] } {
   const db = getLibraryDb();
-  const allNodes = db.prepare('SELECT * FROM citation_graph_nodes').all() as unknown as StoredNodeRow[];
-  const allEdges = db.prepare('SELECT * FROM citation_graph_edges').all() as unknown as StoredEdgeRow[];
+  ensureCitationGraphIndexes(db);
 
   if (!councilId && (!seedKeysInput || seedKeysInput.length === 0)) {
+    const allNodes = db.prepare('SELECT * FROM citation_graph_nodes').all() as unknown as StoredNodeRow[];
+    const allEdges = db.prepare('SELECT * FROM citation_graph_edges').all() as unknown as StoredEdgeRow[];
     return { nodes: allNodes, edges: allEdges };
   }
 
-  const session = councilId ? getCouncilSession(councilId) : null;
-  const evDois = new Set<string>();
-  const evOas = new Set<string>();
-  for (const ev of session?.evidence ?? []) {
-    const d = normalizeDoi(ev.doi);
-    if (d) evDois.add(d);
-    const oa = normalizeOpenAlexId(ev.openAlexId);
-    if (oa) evOas.add(oa);
-  }
-
   const includedKeys = new Set<string>(seedKeysInput ?? []);
-  for (const row of allNodes) {
-    const meta = safeJsonParse<NodeMetadata>(row.metadata_json, {});
-    if (councilId && meta.councilIds?.includes(councilId)) {
+
+  if (councilId) {
+    const councilRows = db
+      .prepare('SELECT paper_key FROM citation_graph_council_nodes WHERE council_id = ?')
+      .all(councilId) as Array<{ paper_key: string }>;
+    for (const row of councilRows) {
       includedKeys.add(row.paper_key);
-      continue;
     }
-    if (row.doi && evDois.has(row.doi.toLowerCase())) {
-      includedKeys.add(row.paper_key);
-      continue;
+
+    const session = getCouncilSession(councilId);
+    const evDois = new Set<string>();
+    const evOas = new Set<string>();
+    for (const ev of session?.evidence ?? []) {
+      const d = normalizeDoi(ev.doi);
+      if (d) evDois.add(d);
+      const oa = normalizeOpenAlexId(ev.openAlexId);
+      if (oa) evOas.add(oa);
     }
-    if (row.openalex_id && evOas.has(row.openalex_id.toUpperCase())) {
-      includedKeys.add(row.paper_key);
+
+    const doiArr = Array.from(evDois);
+    for (let offset = 0; offset < doiArr.length; offset += SQL_IN_CHUNK_SIZE) {
+      const chunk = doiArr.slice(offset, offset + SQL_IN_CHUNK_SIZE);
+      const placeholders = chunk.map(() => '?').join(',');
+      const rows = db
+        .prepare(`SELECT paper_key FROM citation_graph_nodes WHERE doi IN (${placeholders})`)
+        .all(...chunk) as Array<{ paper_key: string }>;
+      for (const r of rows) includedKeys.add(r.paper_key);
+    }
+
+    const oaArr = Array.from(evOas);
+    for (let offset = 0; offset < oaArr.length; offset += SQL_IN_CHUNK_SIZE) {
+      const chunk = oaArr.slice(offset, offset + SQL_IN_CHUNK_SIZE);
+      const placeholders = chunk.map(() => '?').join(',');
+      const rows = db
+        .prepare(`SELECT paper_key FROM citation_graph_nodes WHERE openalex_id IN (${placeholders})`)
+        .all(...chunk) as Array<{ paper_key: string }>;
+      for (const r of rows) includedKeys.add(r.paper_key);
     }
   }
 
@@ -892,25 +1039,55 @@ function loadCouncilSubgraphRows(
     return { nodes: [], edges: [] };
   }
 
-  // Pull 1-hop connected neighbors so missing papers discovered from shared seeds appear.
+  // Pull 1-hop connected neighbors via indexed source_key / target_key lookups.
+  const includedArr = Array.from(includedKeys);
   const neighborKeys = new Set<string>(includedKeys);
-  for (const edge of allEdges) {
-    if (includedKeys.has(edge.source_key)) neighborKeys.add(edge.target_key);
-    if (includedKeys.has(edge.target_key)) neighborKeys.add(edge.source_key);
+  for (let offset = 0; offset < includedArr.length; offset += SQL_IN_CHUNK_SIZE) {
+    const chunk = includedArr.slice(offset, offset + SQL_IN_CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(',');
+    const outRows = db
+      .prepare(`SELECT target_key FROM citation_graph_edges WHERE source_key IN (${placeholders})`)
+      .all(...chunk) as Array<{ target_key: string }>;
+    for (const r of outRows) neighborKeys.add(r.target_key);
+    const inRows = db
+      .prepare(`SELECT source_key FROM citation_graph_edges WHERE target_key IN (${placeholders})`)
+      .all(...chunk) as Array<{ source_key: string }>;
+    for (const r of inRows) neighborKeys.add(r.source_key);
   }
 
-  const nodes = allNodes.filter((n) => neighborKeys.has(n.paper_key));
-  const edges = allEdges.filter(
-    (e) => neighborKeys.has(e.source_key) && neighborKeys.has(e.target_key),
-  );
+  const neighborArr = Array.from(neighborKeys);
+  const nodes: StoredNodeRow[] = [];
+  const edges: StoredEdgeRow[] = [];
+
+  for (let offset = 0; offset < neighborArr.length; offset += SQL_IN_CHUNK_SIZE) {
+    const chunk = neighborArr.slice(offset, offset + SQL_IN_CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(',');
+    const nodeBatch = db
+      .prepare(`SELECT * FROM citation_graph_nodes WHERE paper_key IN (${placeholders})`)
+      .all(...chunk) as unknown as StoredNodeRow[];
+    for (const n of nodeBatch) nodes.push(n);
+
+    // Every edge with both endpoints in neighborKeys has source_key IN neighborKeys.
+    const edgeBatch = db
+      .prepare(`SELECT * FROM citation_graph_edges WHERE source_key IN (${placeholders})`)
+      .all(...chunk) as unknown as StoredEdgeRow[];
+    for (const e of edgeBatch) {
+      if (neighborKeys.has(e.target_key)) {
+        edges.push(e);
+      }
+    }
+  }
+
   return { nodes, edges };
 }
 
 export function getCitationGraphForCouncil(councilId: string): CitationGraphPayload {
+  const { nodes: nodeRows, edges: edgeRows } = loadCouncilSubgraphRows(councilId);
   const session = getCouncilSession(councilId);
   const evMaps = buildEvidenceLookupMaps(session?.evidence ?? []);
-  const libraryMaps = buildLibraryLookupMaps();
-  const { nodes: nodeRows, edges: edgeRows } = loadCouncilSubgraphRows(councilId);
+  const libraryMaps = nodeRows.some((r) => !r.in_library_doc_id)
+    ? buildLibraryLookupMaps()
+    : { byDoi: new Map<string, string>(), byTitle: new Map<string, string>() };
 
   const mappedNodes = nodeRows.map((row) => mapStoredNode(row, councilId, evMaps, libraryMaps));
   const mappedEdges: CitationGraphEdge[] = edgeRows.map((row) => ({
@@ -1062,86 +1239,113 @@ export async function buildOrExpandCitationGraph(
   const touchedKeys: string[] = [];
 
   // Persist initial seed nodes locally first
-  runLibraryTransaction((db) => {
-    for (const seed of activeSeeds) {
-      const libId = findMatchingLibraryDocId(seed.doi, seed.title, libraryMaps.byDoi, libraryMaps.byTitle);
-      const key = upsertNodeIntoDb(db, {
-        doi: seed.doi,
-        openAlexId: seed.openAlexId,
-        title: seed.title,
-        authors: seed.authors,
-        year: seed.year,
-        venue: seed.venue,
-        citationCount: seed.citationCount,
-        inLibraryDocId: libId,
-        url: seed.url,
-        abstract: seed.abstract,
-        councilId,
-        isSeed: true,
-        provider: 'seed',
-      });
-      touchedKeys.push(key);
-    }
-  });
+  if (activeSeeds.length > 0) {
+    runLibraryTransaction((db) => {
+      for (const seed of activeSeeds) {
+        const libId = findMatchingLibraryDocId(seed.doi, seed.title, libraryMaps.byDoi, libraryMaps.byTitle);
+        const key = upsertNodeIntoDb(db, {
+          doi: seed.doi,
+          openAlexId: seed.openAlexId,
+          title: seed.title,
+          authors: seed.authors,
+          year: seed.year,
+          venue: seed.venue,
+          citationCount: seed.citationCount,
+          inLibraryDocId: libId,
+          url: seed.url,
+          abstract: seed.abstract,
+          councilId,
+          isSeed: true,
+          provider: 'seed',
+        });
+        touchedKeys.push(key);
+      }
+    });
+  }
 
   let fetchedCount = 0;
 
   if (!offlineOnly && activeSeeds.length > 0 && !params.signal?.aborted) {
     await assertNetworkUrlAllowed('https://api.openalex.org/works', fetchImpl);
 
-    for (let sIdx = 0; sIdx < activeSeeds.length; sIdx += 1) {
-      if (params.signal?.aborted) break;
-      const seed = activeSeeds[sIdx];
-      let seedKey = touchedKeys[sIdx];
+    const seedBatchResults = await mapWithConcurrency(
+      activeSeeds,
+      CITATION_FETCH_CONCURRENCY,
+      async (seed, sIdx) => {
+        if (params.signal?.aborted) {
+          return { seedKey: touchedKeys[sIdx], extraKeys: [] as string[], fetched: 0 };
+        }
+        let seedKey = touchedKeys[sIdx];
+        const extraKeys: string[] = [];
+        let localFetched = 0;
 
-      let oaWork: AcademicPaperResult | null = null;
-      if (seed.openAlexId || seed.doi) {
-        oaWork = await scheduleFetch('openalex', () =>
-          fetchOpenAlexWorkByIdentifier(seed.openAlexId ?? seed.doi!, {
-            signal: params.signal,
-            fetchImpl,
-          }),
-        );
-      }
+        let oaWork: AcademicPaperResult | null = null;
+        if (seed.openAlexId || seed.doi) {
+          oaWork = await scheduleFetch('openalex', () =>
+            fetchOpenAlexWorkByIdentifier(seed.openAlexId ?? seed.doi!, {
+              signal: params.signal,
+              fetchImpl,
+            }),
+          );
+        }
 
-      if (oaWork) {
-        fetchedCount += 1;
-        runLibraryTransaction((db) => {
-          seedKey = upsertNodeIntoDb(db, {
-            paperKey: seedKey,
-            doi: oaWork!.doi ?? seed.doi,
-            openAlexId: oaWork!.openAlexId ?? seed.openAlexId,
-            title: oaWork!.title,
-            authors: oaWork!.authors,
-            year: oaWork!.publicationYear ?? seed.year,
-            venue: oaWork!.venue ?? seed.venue,
-            citationCount: oaWork!.citationCount ?? seed.citationCount,
-            inLibraryDocId: findMatchingLibraryDocId(
-              oaWork!.doi ?? seed.doi,
-              oaWork!.title,
-              libraryMaps.byDoi,
-              libraryMaps.byTitle,
-            ),
-            url: oaWork!.url,
-            abstract: oaWork!.abstract,
-            councilId,
-            isSeed: true,
-            provider: 'openalex',
-          });
-        });
-        touchedKeys[sIdx] = seedKey;
+        if (oaWork && !params.signal?.aborted) {
+          localFetched += 1;
+          const refIds = (oaWork.referencedWorkIds ?? []).slice(0, 16);
+          const relIds = includeRelated ? (oaWork.relatedWorkIds ?? []).slice(0, 10) : [];
 
-        // Backward references (cites)
-        const refIds = (oaWork.referencedWorkIds ?? []).slice(0, 16);
-        if (refIds.length > 0) {
-          const refPapers = await fetchOpenAlexWorksByIds(refIds, {
-            relation: 'reference',
-            hop: 1,
-            signal: params.signal,
-            fetchImpl,
-          });
-          fetchedCount += refPapers.length;
+          const [refPapers, citingPapers, relatedPapers] = await Promise.all([
+            refIds.length > 0
+              ? fetchOpenAlexWorksByIds(refIds, {
+                  relation: 'reference',
+                  hop: 1,
+                  signal: params.signal,
+                  fetchImpl,
+                })
+              : Promise.resolve<AcademicPaperResult[]>([]),
+            includeForward && oaWork.openAlexId
+              ? fetchOpenAlexCitingWorks(oaWork.openAlexId, {
+                  limit: 12,
+                  hop: 1,
+                  signal: params.signal,
+                  fetchImpl,
+                })
+              : Promise.resolve<AcademicPaperResult[]>([]),
+            relIds.length > 0
+              ? fetchOpenAlexWorksByIds(relIds, {
+                  relation: 'related',
+                  hop: 1,
+                  signal: params.signal,
+                  fetchImpl,
+                })
+              : Promise.resolve<AcademicPaperResult[]>([]),
+          ]);
+
+          localFetched += refPapers.length + citingPapers.length + relatedPapers.length;
+
           runLibraryTransaction((db) => {
+            seedKey = upsertNodeIntoDb(db, {
+              paperKey: seedKey,
+              doi: oaWork!.doi ?? seed.doi,
+              openAlexId: oaWork!.openAlexId ?? seed.openAlexId,
+              title: oaWork!.title,
+              authors: oaWork!.authors,
+              year: oaWork!.publicationYear ?? seed.year,
+              venue: oaWork!.venue ?? seed.venue,
+              citationCount: oaWork!.citationCount ?? seed.citationCount,
+              inLibraryDocId: findMatchingLibraryDocId(
+                oaWork!.doi ?? seed.doi,
+                oaWork!.title,
+                libraryMaps.byDoi,
+                libraryMaps.byTitle,
+              ),
+              url: oaWork!.url,
+              abstract: oaWork!.abstract,
+              councilId,
+              isSeed: true,
+              provider: 'openalex',
+            });
+
             for (const ref of refPapers) {
               const refKey = upsertNodeIntoDb(db, {
                 doi: ref.doi,
@@ -1164,21 +1368,9 @@ export async function buildOrExpandCitationGraph(
                 provider: 'openalex',
               });
               upsertEdgeIntoDb(db, seedKey, refKey, 'cites', 1.0, 'openalex');
-              touchedKeys.push(refKey);
+              extraKeys.push(refKey);
             }
-          });
-        }
 
-        // Forward citations (cited_by)
-        if (includeForward && oaWork.openAlexId) {
-          const citingPapers = await fetchOpenAlexCitingWorks(oaWork.openAlexId, {
-            limit: 12,
-            hop: 1,
-            signal: params.signal,
-            fetchImpl,
-          });
-          fetchedCount += citingPapers.length;
-          runLibraryTransaction((db) => {
             for (const citing of citingPapers) {
               const citingKey = upsertNodeIntoDb(db, {
                 doi: citing.doi,
@@ -1201,21 +1393,9 @@ export async function buildOrExpandCitationGraph(
                 provider: 'openalex',
               });
               upsertEdgeIntoDb(db, seedKey, citingKey, 'cited_by', 1.0, 'openalex');
-              touchedKeys.push(citingKey);
+              extraKeys.push(citingKey);
             }
-          });
-        }
 
-        // Related works (related)
-        if (includeRelated && (oaWork.relatedWorkIds?.length ?? 0) > 0) {
-          const relatedPapers = await fetchOpenAlexWorksByIds(oaWork.relatedWorkIds!.slice(0, 10), {
-            relation: 'related',
-            hop: 1,
-            signal: params.signal,
-            fetchImpl,
-          });
-          fetchedCount += relatedPapers.length;
-          runLibraryTransaction((db) => {
             for (const rel of relatedPapers) {
               const relKey = upsertNodeIntoDb(db, {
                 doi: rel.doi,
@@ -1238,55 +1418,65 @@ export async function buildOrExpandCitationGraph(
                 provider: 'openalex',
               });
               upsertEdgeIntoDb(db, seedKey, relKey, 'related', 0.8, 'openalex');
-              touchedKeys.push(relKey);
+              extraKeys.push(relKey);
             }
           });
         }
-      }
 
-      // Crossref DOI reference enrichment (fills references when OpenAlex misses them or lacks DOI edges)
-      if (seed.doi && (!oaWork || (oaWork.referencedWorkIds?.length ?? 0) === 0)) {
-        await assertNetworkUrlAllowed(`https://api.crossref.org/works/${encodeURIComponent(seed.doi)}`, fetchImpl);
-        const crMeta = await scheduleFetch('crossref', () =>
-          lookupCrossrefDoiMetadata(seed.doi!, {
-            signal: params.signal,
-            fetchImpl,
-            bypassCache: fetchImpl !== fetch,
-          }),
-        );
-        if (crMeta?.found) {
-          fetchedCount += 1;
-          runLibraryTransaction((db) => {
-            seedKey = upsertNodeIntoDb(db, {
-              paperKey: seedKey,
-              doi: crMeta.doi,
-              title: crMeta.title ?? seed.title,
-              authors: crMeta.authors ?? seed.authors,
-              year: crMeta.publicationYear ?? seed.year,
-              venue: crMeta.venue ?? seed.venue,
-              citationCount: crMeta.citationCount ?? seed.citationCount,
-              url: crMeta.url ?? seed.url,
-              abstract: crMeta.abstract ?? seed.abstract,
-              councilId,
-              isSeed: true,
-              provider: 'crossref',
-            });
-            for (const refDoi of (crMeta.referencedDois ?? []).slice(0, 20)) {
-              const refKey = upsertNodeIntoDb(db, {
-                doi: refDoi,
-                title: `DOI ${refDoi}`,
-                inLibraryDocId: findMatchingLibraryDocId(refDoi, undefined, libraryMaps.byDoi),
+        // Crossref DOI reference enrichment (fills references when OpenAlex misses them or lacks DOI edges)
+        if (!params.signal?.aborted && seed.doi && (!oaWork || (oaWork.referencedWorkIds?.length ?? 0) === 0)) {
+          await assertNetworkUrlAllowed(`https://api.crossref.org/works/${encodeURIComponent(seed.doi)}`, fetchImpl);
+          const crMeta = await scheduleFetch('crossref', () =>
+            lookupCrossrefDoiMetadata(seed.doi!, {
+              signal: params.signal,
+              fetchImpl,
+              bypassCache: fetchImpl !== fetch,
+            }),
+          );
+          if (crMeta?.found) {
+            localFetched += 1;
+            runLibraryTransaction((db) => {
+              seedKey = upsertNodeIntoDb(db, {
+                paperKey: seedKey,
+                doi: crMeta.doi,
+                title: crMeta.title ?? seed.title,
+                authors: crMeta.authors ?? seed.authors,
+                year: crMeta.publicationYear ?? seed.year,
+                venue: crMeta.venue ?? seed.venue,
+                citationCount: crMeta.citationCount ?? seed.citationCount,
+                url: crMeta.url ?? seed.url,
+                abstract: crMeta.abstract ?? seed.abstract,
                 councilId,
-                isSeed: false,
+                isSeed: true,
                 provider: 'crossref',
               });
-              upsertEdgeIntoDb(db, seedKey, refKey, 'cites', 1.0, 'crossref');
-              touchedKeys.push(refKey);
-            }
-          });
+              for (const refDoi of (crMeta.referencedDois ?? []).slice(0, 20)) {
+                const refKey = upsertNodeIntoDb(db, {
+                  doi: refDoi,
+                  title: `DOI ${refDoi}`,
+                  inLibraryDocId: findMatchingLibraryDocId(refDoi, undefined, libraryMaps.byDoi),
+                  councilId,
+                  isSeed: false,
+                  provider: 'crossref',
+                });
+                upsertEdgeIntoDb(db, seedKey, refKey, 'cites', 1.0, 'crossref');
+                extraKeys.push(refKey);
+              }
+            });
+          }
         }
-      }
+
+        return { seedKey, extraKeys, fetched: localFetched };
+      },
+    );
+
+    for (let sIdx = 0; sIdx < seedBatchResults.length; sIdx += 1) {
+      const res = seedBatchResults[sIdx];
+      touchedKeys[sIdx] = res.seedKey;
+      fetchedCount += res.fetched;
+      for (const k of res.extraKeys) touchedKeys.push(k);
     }
+
     // Optional Hop-2 expansion over top newly discovered 1-hop neighbors when maxHops === 2.
     if (maxHops >= 2 && !params.signal?.aborted) {
       const hop1Db = getLibraryDb();
@@ -1294,52 +1484,64 @@ export async function buildOrExpandCitationGraph(
       const hop1Candidates = Array.from(new Set(touchedKeys))
         .filter((k) => !seedKeySet.has(k))
         .slice(0, Math.min(maxSeeds, 6));
-      for (const hopKey of hop1Candidates) {
-        if (params.signal?.aborted) break;
-        const row = hop1Db
-          .prepare('SELECT openalex_id, doi FROM citation_graph_nodes WHERE paper_key = ?')
-          .get(hopKey) as { openalex_id: string | null; doi: string | null } | undefined;
-        const lookupId = row?.openalex_id || row?.doi;
-        if (!lookupId) continue;
-        const hopWork = await scheduleFetch('openalex', () =>
-          fetchOpenAlexWorkByIdentifier(lookupId, {
-            signal: params.signal,
-            fetchImpl,
-          }),
-        );
-        if (!hopWork) continue;
-        fetchedCount += 1;
-        const hop2RefIds = (hopWork.referencedWorkIds ?? []).slice(0, 10);
-        if (hop2RefIds.length > 0) {
-          const hop2Refs = await scheduleFetch('openalex', () =>
-            fetchOpenAlexWorksByIds(hop2RefIds, {
+
+      const hop2Results = await mapWithConcurrency(
+        hop1Candidates,
+        CITATION_FETCH_CONCURRENCY,
+        async (hopKey) => {
+          if (params.signal?.aborted) return { extraKeys: [] as string[], fetched: 0 };
+          const row = hop1Db
+            .prepare('SELECT openalex_id, doi FROM citation_graph_nodes WHERE paper_key = ?')
+            .get(hopKey) as { openalex_id: string | null; doi: string | null } | undefined;
+          const lookupId = row?.openalex_id || row?.doi;
+          if (!lookupId) return { extraKeys: [] as string[], fetched: 0 };
+          const hopWork = await scheduleFetch('openalex', () =>
+            fetchOpenAlexWorkByIdentifier(lookupId, {
               signal: params.signal,
               fetchImpl,
             }),
           );
-          fetchedCount += hop2Refs.length;
-          runLibraryTransaction((db) => {
-            for (const ref of hop2Refs) {
-              const refKey = upsertNodeIntoDb(db, {
-                doi: ref.doi,
-                openAlexId: ref.openAlexId,
-                title: ref.title,
-                authors: ref.authors,
-                year: ref.publicationYear ?? null,
-                venue: ref.venue ?? null,
-                citationCount: ref.citationCount ?? 0,
-                inLibraryDocId: findMatchingLibraryDocId(ref.doi, ref.title, libraryMaps.byDoi, libraryMaps.byTitle),
-                url: ref.url,
-                abstract: ref.abstract,
-                councilId,
-                isSeed: false,
-                provider: 'openalex',
-              });
-              upsertEdgeIntoDb(db, hopKey, refKey, 'cites', 0.85, 'openalex');
-              touchedKeys.push(refKey);
-            }
-          });
-        }
+          if (!hopWork || params.signal?.aborted) return { extraKeys: [] as string[], fetched: 0 };
+          let localFetched = 1;
+          const extraKeys: string[] = [];
+          const hop2RefIds = (hopWork.referencedWorkIds ?? []).slice(0, 10);
+          if (hop2RefIds.length > 0) {
+            const hop2Refs = await scheduleFetch('openalex', () =>
+              fetchOpenAlexWorksByIds(hop2RefIds, {
+                signal: params.signal,
+                fetchImpl,
+              }),
+            );
+            localFetched += hop2Refs.length;
+            runLibraryTransaction((db) => {
+              for (const ref of hop2Refs) {
+                const refKey = upsertNodeIntoDb(db, {
+                  doi: ref.doi,
+                  openAlexId: ref.openAlexId,
+                  title: ref.title,
+                  authors: ref.authors,
+                  year: ref.publicationYear ?? null,
+                  venue: ref.venue ?? null,
+                  citationCount: ref.citationCount ?? 0,
+                  inLibraryDocId: findMatchingLibraryDocId(ref.doi, ref.title, libraryMaps.byDoi, libraryMaps.byTitle),
+                  url: ref.url,
+                  abstract: ref.abstract,
+                  councilId,
+                  isSeed: false,
+                  provider: 'openalex',
+                });
+                upsertEdgeIntoDb(db, hopKey, refKey, 'cites', 0.85, 'openalex');
+                extraKeys.push(refKey);
+              }
+            });
+          }
+          return { extraKeys, fetched: localFetched };
+        },
+      );
+
+      for (const r of hop2Results) {
+        fetchedCount += r.fetched;
+        for (const k of r.extraKeys) touchedKeys.push(k);
       }
     }
   }

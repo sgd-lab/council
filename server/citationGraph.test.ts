@@ -796,4 +796,65 @@ describe('WS5: Citation Graph, Clustering, Snowballing & Research Alerts', () =>
       await srv.close();
     }
   });
+
+  it('backfills citation_graph_council_nodes from legacy metadata_json and uses indexed subgraph + co_cited delete queries', async () => {
+    const db = getLibraryDb();
+    const now = new Date().toISOString();
+
+    // Seed legacy nodes directly into citation_graph_nodes across 2 councils + a shared 1-hop bridge & inter-neighbor edge
+    db.exec('BEGIN IMMEDIATE');
+    const insNode = db.prepare(
+      `INSERT INTO citation_graph_nodes (
+        paper_key, doi, openalex_id, title, authors_json, year, venue,
+        citation_count, influential_score, is_seminal, cluster_id,
+        in_library_doc_id, metadata_json, updated_at
+      ) VALUES (?, ?, NULL, ?, '[]', 2024, 'Nature', 50, 0, 0, NULL, NULL, ?, ?)`,
+    );
+    insNode.run('doi:10.1000/c1-seed', '10.1000/c1-seed', 'Council 1 Seed', JSON.stringify({ councilIds: [councilId], seedForCouncilIds: [councilId] }), now);
+    insNode.run('doi:10.1000/c1-nb-a', '10.1000/c1-nb-a', 'Neighbor A', JSON.stringify({ councilIds: [] }), now);
+    insNode.run('doi:10.1000/c1-nb-b', '10.1000/c1-nb-b', 'Neighbor B', JSON.stringify({ councilIds: [] }), now);
+    insNode.run('doi:10.1000/other-council', '10.1000/other-council', 'Unrelated Council Node', JSON.stringify({ councilIds: ['other-council-id'] }), now);
+
+    const insEdge = db.prepare(
+      `INSERT INTO citation_graph_edges (source_key, target_key, relation, weight, provider, created_at)
+       VALUES (?, ?, ?, 1.0, 'openalex', ?)`,
+    );
+    insEdge.run('doi:10.1000/c1-seed', 'doi:10.1000/c1-nb-a', 'cites', now);
+    insEdge.run('doi:10.1000/c1-seed', 'doi:10.1000/c1-nb-b', 'cites', now);
+    // Edge between two 1-hop neighbors must still be included in subgraph parity
+    insEdge.run('doi:10.1000/c1-nb-a', 'doi:10.1000/c1-nb-b', 'cites', now);
+    insEdge.run('doi:10.1000/other-council', 'doi:10.1000/other-council', 'cites', now);
+    db.exec('COMMIT');
+
+    const graph = getCitationGraphForCouncil(councilId);
+    const keys = new Set(graph.nodes.map((n) => n.paperKey));
+    assert.equal(keys.has('doi:10.1000/c1-seed'), true);
+    assert.equal(keys.has('doi:10.1000/c1-nb-a'), true);
+    assert.equal(keys.has('doi:10.1000/c1-nb-b'), true);
+    assert.equal(keys.has('doi:10.1000/other-council'), false, 'Unrelated council nodes must not leak into subgraph');
+    assert.ok(
+      graph.edges.some((e) => e.sourceKey === 'doi:10.1000/c1-nb-a' && e.targetKey === 'doi:10.1000/c1-nb-b'),
+      'Edges between 1-hop neighbors must be preserved',
+    );
+
+    // Verify indexed EXPLAIN QUERY PLAN for co_cited delete & council node lookup
+    const delPlanSrc = db
+      .prepare("EXPLAIN QUERY PLAN DELETE FROM citation_graph_edges WHERE relation = 'co_cited' AND source_key IN (?, ?)")
+      .all('doi:10.1000/c1-seed', 'doi:10.1000/c1-nb-a') as Array<{ detail: string }>;
+    const delPlanTgt = db
+      .prepare("EXPLAIN QUERY PLAN DELETE FROM citation_graph_edges WHERE relation = 'co_cited' AND target_key IN (?, ?)")
+      .all('doi:10.1000/c1-seed', 'doi:10.1000/c1-nb-a') as Array<{ detail: string }>;
+    assert.ok(
+      delPlanSrc.some((r) => /idx_citation_edges_rel_source/i.test(r.detail)),
+      `Expected idx_citation_edges_rel_source in plan: ${JSON.stringify(delPlanSrc)}`,
+    );
+    assert.ok(
+      delPlanTgt.some((r) => /idx_citation_edges_rel_target/i.test(r.detail)),
+      `Expected idx_citation_edges_rel_target in plan: ${JSON.stringify(delPlanTgt)}`,
+    );
+
+    // Offline persist rewrites co_cited edges cleanly via batched indexed DELETE
+    const offline = await buildOrExpandCitationGraph({ councilId, offlineOnly: true });
+    assert.equal(offline.graph.nodes.length, 3);
+  });
 });

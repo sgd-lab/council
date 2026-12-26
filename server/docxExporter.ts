@@ -1,20 +1,13 @@
-import {
-  AlignmentType,
-  Bookmark,
-  BorderStyle,
-  Document,
-  ExternalHyperlink,
-  HeadingLevel,
-  Packer,
+import type {
   Paragraph,
-  ShadingType,
+  ParagraphChild,
   Table,
-  TableCell,
   TableRow,
-  TextRun,
-  WidthType,
-  type ParagraphChild,
 } from 'docx';
+
+type DocxModule = typeof import('docx');
+let docxModulePromise: Promise<DocxModule> | null = null;
+const getDocxModule = (): Promise<DocxModule> => (docxModulePromise ??= import('docx'));
 import type {
   CouncilSession,
   CslStyleId,
@@ -180,7 +173,8 @@ function formatInlineCitationsWithBookmarks(
   };
 }
 
-function parseInlineRuns(text: string): ParagraphChild[] {
+function parseInlineRuns(docxLib: DocxModule, text: string): ParagraphChild[] {
+  const { Bookmark, ExternalHyperlink, ShadingType, TextRun } = docxLib;
   const runs: ParagraphChild[] = [];
   // Tokenize Council citation bookmarks, links, bold, italic, inline code, and superscript ^1,2
   const tokenRegex =
@@ -277,7 +271,8 @@ function parseInlineRuns(text: string): ParagraphChild[] {
   return runs.length > 0 ? runs : [new TextRun({ text, font: 'Georgia', size: 22 })];
 }
 
-function buildStyledTable(headerCells: string[], dataRows: string[][]): Table {
+function buildStyledTable(docxLib: DocxModule, headerCells: string[], dataRows: string[][]): Table {
+  const { BorderStyle, Paragraph, ShadingType, Table, TableCell, TableRow, TextRun, WidthType } = docxLib;
   const borderSpec = {
     style: BorderStyle.SINGLE,
     size: 4,
@@ -325,7 +320,7 @@ function buildStyledTable(headerCells: string[], dataRows: string[][]): Table {
                 margins: { top: 75, bottom: 75, left: 120, right: 120 },
                 children: [
                   new Paragraph({
-                    children: parseInlineRuns(row[idx] ?? ''),
+                    children: parseInlineRuns(docxLib, row[idx] ?? ''),
                   }),
                 ],
               }),
@@ -340,7 +335,12 @@ function buildStyledTable(headerCells: string[], dataRows: string[][]): Table {
   });
 }
 
-function buildVisualSummaryBlocks(rawBody: string, figureNumber: number): Array<Paragraph | Table> {
+function buildVisualSummaryBlocks(
+  docxLib: DocxModule,
+  rawBody: string,
+  figureNumber: number,
+): Array<Paragraph | Table> {
+  const { BorderStyle, Paragraph, ShadingType, TextRun } = docxLib;
   let title = `Figure ${figureNumber}`;
   let caption = '';
   let kind = 'visual';
@@ -424,7 +424,7 @@ function buildVisualSummaryBlocks(rawBody: string, figureNumber: number): Array<
   );
 
   if (columns && rows && rows.length > 0) {
-    out.push(buildStyledTable(columns, rows));
+    out.push(buildStyledTable(docxLib, columns, rows));
   } else if (nodesSummary && nodesSummary.length > 0) {
     out.push(
       new Paragraph({
@@ -450,6 +450,8 @@ export async function exportReportToDocxBuffer(
   style: CslStyleId = 'apa',
   options: DocxExportOptions = {},
 ): Promise<Buffer> {
+  const docxLib = await getDocxModule();
+  const { AlignmentType, BorderStyle, Document, HeadingLevel, Packer, Paragraph, ShadingType, TextRun } = docxLib;
   const includeReferences = options.includeReferences ?? true;
   const rawMd = (session.report?.markdown || '').replace(/\r\n/g, '\n');
   const strippedLedger = stripManuscriptReferences(rawMd).trimEnd();
@@ -552,7 +554,7 @@ export async function exportReportToDocxBuffer(
 
       if (fenceLang.startsWith('council-')) {
         figureNumber += 1;
-        children.push(...buildVisualSummaryBlocks(fenceLines.join('\n'), figureNumber));
+        children.push(...buildVisualSummaryBlocks(docxLib, fenceLines.join('\n'), figureNumber));
       } else {
         children.push(
           new Paragraph({
@@ -634,7 +636,7 @@ export async function exportReportToDocxBuffer(
             ...(calloutLabel
               ? [new TextRun({ text: calloutLabel, bold: true, font: 'Calibri', size: 21, color: '164E63' })]
               : []),
-            ...parseInlineRuns(quoteParts.join(' ').trim()),
+            ...parseInlineRuns(docxLib, quoteParts.join(' ').trim()),
           ],
         }),
       );
@@ -662,7 +664,7 @@ export async function exportReportToDocxBuffer(
         dataRows.push(parseRow(lines[i]));
         i += 1;
       }
-      children.push(buildStyledTable(headerCells, dataRows));
+      children.push(buildStyledTable(docxLib, headerCells, dataRows));
       children.push(new Paragraph({ spacing: { after: 100 }, children: [] }));
       continue;
     }
@@ -762,7 +764,7 @@ export async function exportReportToDocxBuffer(
         new Paragraph({
           bullet: { level: 0 },
           spacing: { after: 60 },
-          children: parseInlineRuns(bullet[1]),
+          children: parseInlineRuns(docxLib, bullet[1]),
         }),
       );
       i += 1;
@@ -777,7 +779,7 @@ export async function exportReportToDocxBuffer(
           spacing: { after: 60 },
           children: [
             new TextRun({ text: `${ordered[1]}. `, bold: true, font: 'Georgia', size: 22 }),
-            ...parseInlineRuns(ordered[2]),
+            ...parseInlineRuns(docxLib, ordered[2]),
           ],
         }),
       );
@@ -788,7 +790,7 @@ export async function exportReportToDocxBuffer(
     children.push(
       new Paragraph({
         spacing: { after: 140, line: 276 },
-        children: parseInlineRuns(trimmed),
+        children: parseInlineRuns(docxLib, trimmed),
       }),
     );
     i += 1;
@@ -817,7 +819,7 @@ export async function exportReportToDocxBuffer(
         new Paragraph({
           indent: { left: 420, hanging: 420 },
           spacing: { after: 100 },
-          children: parseInlineRuns(item.formatted),
+          children: parseInlineRuns(docxLib, item.formatted),
         }),
       );
     }
@@ -843,42 +845,48 @@ export async function exportReportToDocxBuffer(
       new Paragraph({
         spacing: { after: 80 },
         children: parseInlineRuns(
+          docxLib,
           `**Protocol:** ${pr.title} (v${pr.version}, \`${pr.id}\`) · **SHA-256:** \`${pr.sha256}\``,
         ),
       }),
       new Paragraph({
         spacing: { after: 80 },
         children: parseInlineRuns(
+          docxLib,
           `**Date Window:** ${spec.dateWindow.fromDate || 'unbounded'} to ${spec.dateWindow.toDate || 'present'} · **Databases:** ${spec.databases.join(', ') || 'none recorded'}`,
         ),
       }),
       new Paragraph({
         spacing: { after: 80 },
         children: parseInlineRuns(
+          docxLib,
           `**Search Strings:** ${spec.searchStrings.join(' | ') || 'none recorded'}`,
         ),
       }),
       new Paragraph({
         spacing: { after: 80 },
         children: parseInlineRuns(
+          docxLib,
           `**Inclusion Criteria:** ${spec.inclusionCriteria.join('; ') || 'none recorded'}`,
         ),
       }),
       new Paragraph({
         spacing: { after: 80 },
         children: parseInlineRuns(
+          docxLib,
           `**Exclusion Criteria:** ${spec.exclusionCriteria.join('; ') || 'none recorded'}`,
         ),
       }),
       new Paragraph({
         spacing: { after: 80 },
         children: parseInlineRuns(
+          docxLib,
           `**Prompt Fingerprints:** system=\`${spec.prompts.systemPromptSha256.slice(0, 16)}\` · research=\`${spec.prompts.researchPromptSha256.slice(0, 16)}\``,
         ),
       }),
       new Paragraph({
         spacing: { after: 120 },
-        children: parseInlineRuns(`**Reproducibility Note:** ${spec.honestyNote}`),
+        children: parseInlineRuns(docxLib, `**Reproducibility Note:** ${spec.honestyNote}`),
       }),
     );
   }
