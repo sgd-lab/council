@@ -1,7 +1,7 @@
 ---
-version: "DESIGN.md Pro — Council Edition 2.2"
+version: "DESIGN.md Pro — Council Edition 2.3"
 name: "Council — Tactile Research Instrument"
-description: "A kinetic, editorial-grade research studio where warm archival paper (or obsidian telemetry in dark mode), calibrated WCAG 2.1 AA ink tokens, tactile spring physics, the Archival Vernier TOC, and the Quorum Seal turn multi-agent research into an unmistakable instrument."
+description: "A kinetic, editorial-grade research studio where warm archival paper (or obsidian telemetry in dark mode), calibrated WCAG 2.1 AA ink tokens, custom Swiss-editorial icons & subagent mascots, tactile spring physics, the Archival Vernier TOC, and the Quorum Seal turn multi-agent research into an unmistakable instrument."
 
 colors:
   light:
@@ -115,7 +115,13 @@ motion:
 
 ## Overview
 
-`/council` is a **Tactile Research Instrument** — built to feel like a cross between a Swiss editorial desk, a precision flight deck, and a living chess board. Every screen pairs warm surface tones, WCAG 2.1 AA contrast, crisp typographic hierarchy, accessible `@base-ui/react` primitives (`src/components/ui/`), and immediate kinetic feedback.
+`/council` is a **Tactile Research Instrument** — built to feel like a cross between a Swiss editorial desk, a precision flight deck, and a living chess board. Every screen pairs warm surface tones, WCAG 2.1 AA contrast, crisp typographic hierarchy, a bespoke Council icon & subagent mascot library (`src/components/icons/`), accessible `@base-ui/react` primitives (`src/components/ui/`), and immediate kinetic feedback.
+
+## Custom Icon System & Subagent Mascots (`src/components/icons/`)
+
+- **Swiss-Editorial Icon Library:** Custom geometric stroke icons replace generic stock icons across navigation, Settings, Usage & Budget, Research Skills, Studio panels, and toolbar actions, honoring semantic `currentColor` ink/accent tokens across all 3 themes.
+- **6 Bespoke Subagent Category Mascots (`SubagentMascotIcons.tsx`):** Every orchestrated subagent category receives a distinct, readable mascot emblem—`Scout`, `Critique`, `Synthesis`, `Coordinator`, `Analyst`, and `Coder`—displayed consistently across the relocated left-sidebar `Agents` tab (`Sessions | Files | Agents`), `SubagentsPanel`, and `SideThreadPane`.
+- **Editorial Context Handoff Divider:** Mid-thread model and provider switches render as a crisp editorial divider featuring `SwissMetroSplitIcon`, provider brand marks, and structured handoff metadata rather than a generic inline system banner.
 
 ## Runtime Theme & Typography Engine (`src/theme/`)
 
@@ -137,16 +143,16 @@ Every user action responds with physically grounded springs via `motion/react` w
 
 1. **Shared-Element Tab Glide:** Switching views animates a single active indicator using `layoutId` (`spring-snappy`).
 2. **Archival Vernier Table of Contents:** Nested H1–H4 outline with active tick, reading progress gauge, topic filter, word/citation counts, `IntersectionObserver` scroll-spy, and `.ink-sweep-highlight` section jumps.
-3. **Living Chess Pieces & Subagent Streams:** Active pieces and subagent rows show crisp telemetry, elapsed timers, and inline steering/stop controls inside virtualized `@legendapp/list` feeds (`SubagentsPanel.tsx`) and `SideThreadPane.tsx`.
-4. **Interactive Citation Popovers & Claim Provenance:** Hovering or focusing `[04]` opens a floating Evidence Preview Card; clicking opens the "Why do you believe this?" `ClaimProvenanceDrawer`.
+3. **Living Chess Pieces, Left-Sidebar Agents & Subagent Streams:** Active pieces and subagent rows show bespoke category mascots, crisp telemetry, elapsed timers, and inline steering/stop controls inside the left-sidebar `Agents` tab, virtualized `@legendapp/list` feeds (`SubagentsPanel.tsx`), and `SideThreadPane.tsx`.
+4. **Interactive Citation Popovers, Claim Provenance & Inline Manuscript Guards:** Hovering or focusing `[04]` opens a floating Evidence Preview Card; clicking opens the "Why do you believe this?" `ClaimProvenanceDrawer`. Tiptap v3 inline decorations surface Term Drift (`TermDriftExtension`), Quote & Borrowed-Wording Guard (`QuoteGuardExtension`), and Writing Record (`WritingRecordExtension`) cues without visual clutter.
 5. **Board `#seq` Flash & Magnetic Mentions:** Clicking `#seq` glides to the message with a 900ms warm amber ink-sweep highlight. Typing `@` or `/` opens keyboard-navigable document/folder/model/skill popovers.
-6. **Command Palette (`⌘K`) & Customizable Shortcuts:** Fuzzy jump to any view, document, session, skill, theme, or action with `<kbd>` keycaps (`src/design/keyboard.ts`, `src/lib/keybindings.ts`).
+6. **Command Palette (`⌘K`) & Customizable Shortcuts:** Fuzzy jump to any view, document, session, skill, studio panel, theme, or action with `<kbd>` keycaps (`src/design/keyboard.ts`, `src/lib/keybindings.ts`), with strict Escape-key propagation guards across stacked modals, drawers, and menus.
 
 ## Do's and Don'ts
 
 ### Do
-- Use semantic CSS tokens (`var(--c-*)`, `bg-desk`, `bg-paper`, `text-ink`, `border-hairline`, `text-accent`) exclusively across components and all 3 lazy-loaded visualization engines (`echarts`, `reactflow`, `markmap`).
-- Build new controls from `src/components/ui/` (`@base-ui/react` primitives), `OptionSelect`, and `ModelPicker`.
+- Use semantic CSS tokens (`var(--c-*)`, `bg-desk`, `bg-paper`, `text-ink`, `border-hairline`, `text-accent`) exclusively across components, custom icons, all 10 lazy Studio feature panels, and all 3 lazy-loaded visualization engines (`echarts`, `reactflow`, `markmap`).
+- Build new controls from `src/components/ui/` (`@base-ui/react` primitives), `src/components/icons/`, `OptionSelect`, and `ModelPicker`.
 - Keep heavy views wrapped in `React.memo`, virtualize long feeds (`@legendapp/list` / `useVirtualRows`), and pre-index lookups with `Map`/`Set` in `useMemo`.
 
 ### Don't
