@@ -603,5 +603,74 @@ test('costLedger computes live burn-down telemetry and triggers soft warning at 
   });
 });
 
+test('costLedger preserves O(1) LRU idempotency recency past cap and flushes evicted councils asynchronously without data loss', async () => {
+  const {
+    MAX_LEDGER_CACHE_ENTRIES,
+    MAX_SEEN_IDEMPOTENCY_KEYS,
+    flushCostLedgerAsync,
+    getLedgerCacheSize,
+    hasRecordedIdempotencyKey,
+  } = await import('./costLedger');
+
+  await withTempLedgerRoot(async () => {
+    // 1. LRU recency refresh past MAX_SEEN_IDEMPOTENCY_KEYS
+    const cid = 'lru-idempotency-recency';
+    for (let i = 0; i < MAX_SEEN_IDEMPOTENCY_KEYS; i += 1) {
+      recordSessionLlmUsage({
+        councilId: cid,
+        provider: 'ollama',
+        model: 'ollama:qwen3:8b',
+        idempotencyKey: `k:${i}`,
+        usage: { promptTokens: 10, completionTokens: 5, cachedTokens: 0, totalTokens: 15 },
+      });
+    }
+    // Replay oldest key k:0 to refresh its LRU recency
+    const replayed = recordSessionLlmUsage({
+      councilId: cid,
+      provider: 'ollama',
+      model: 'ollama:qwen3:8b',
+      idempotencyKey: 'k:0',
+      usage: { promptTokens: 10, completionTokens: 5, cachedTokens: 0, totalTokens: 15 },
+    });
+    assert.equal(replayed.deduplicated, true);
+
+    // Add one new key: k:1 (now oldest) should be evicted, while refreshed k:0 MUST remain
+    recordSessionLlmUsage({
+      councilId: cid,
+      provider: 'ollama',
+      model: 'ollama:qwen3:8b',
+      idempotencyKey: 'k:overflow',
+      usage: { promptTokens: 10, completionTokens: 5, cachedTokens: 0, totalTokens: 15 },
+    });
+    assert.equal(hasRecordedIdempotencyKey(cid, 'k:0'), true);
+    assert.equal(hasRecordedIdempotencyKey(cid, 'k:1'), false);
+    assert.equal(hasRecordedIdempotencyKey(cid, 'k:overflow'), true);
+
+    // 2. 40-council LRU eviction (> MAX_LEDGER_CACHE_ENTRIES = 32) flushes async without losing updates
+    const totalCouncils = MAX_LEDGER_CACHE_ENTRIES + 8;
+    for (let round = 0; round < 2; round += 1) {
+      for (let c = 0; c < totalCouncils; c += 1) {
+        recordSessionLlmUsage({
+          councilId: `evict-council-${c}`,
+          provider: 'openai',
+          model: 'openai:gpt-4o-mini',
+          idempotencyKey: `r${round}-c${c}`,
+          usage: { promptTokens: 1000, completionTokens: 200, cachedTokens: 0, totalTokens: 1200 },
+        });
+      }
+    }
+    assert.ok(getLedgerCacheSize() <= MAX_LEDGER_CACHE_ENTRIES);
+    await flushCostLedgerAsync();
+    clearSessionUsageCache();
+
+    // Reload every council from disk and verify both rounds persisted accurately
+    for (let c = 0; c < totalCouncils; c += 1) {
+      const summary = getSessionUsageSummary(`evict-council-${c}`);
+      assert.equal(summary.totalCalls, 2, `council ${c} should have 2 calls persisted`);
+      assert.equal(summary.totalTokens, 2400);
+    }
+  });
+});
+
 
 

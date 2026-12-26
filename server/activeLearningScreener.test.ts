@@ -99,4 +99,36 @@ describe('activeLearningScreener — ASReview-Style Local Active Learning', () =
     assert.equal(result.stoppingHeuristic.shouldStop, true);
     assert.ok(result.rankedCandidates[0].evidenceId.startsWith('rel-'));
   });
+
+  it('maintains ranking quality across repeated warm-started clicks and handles corpus copies/updates cleanly', () => {
+    const { evidence, relevantIds } = makeCorpus();
+    const embeddings: Record<string, number[]> = {};
+    for (const ev of evidence) {
+      embeddings[ev.id] = ev.id.startsWith('rel-') ? [0.9, 0.1, 0.2, 0.05] : [0.1, 0.9, 0.05, 0.2];
+    }
+
+    const labels: ActiveLearningLabel[] = [
+      { evidenceId: 'rel-1', label: 'include' },
+      { evidenceId: 'irr-1', label: 'exclude' },
+      { evidenceId: 'irr-2', label: 'exclude' },
+    ];
+
+    // Cold click
+    const cold = rankActiveLearningCandidates({ evidence, labels: [...labels], embeddings });
+    assert.equal(cold.featureStats.modelMode, 'logistic_l2');
+    assert.equal(cold.featureStats.usedDenseEmbeddings, true);
+
+    // Warm click with shallow-copied evidence array
+    labels.push({ evidenceId: 'rel-2', label: 'include' });
+    const warm = rankActiveLearningCandidates({ evidence: [...evidence], labels: [...labels], embeddings });
+    assert.equal(warm.rankedCandidates.length, evidence.length - labels.length);
+    const top10Hits = warm.rankedCandidates.slice(0, 10).filter((c) => relevantIds.has(c.evidenceId)).length;
+    assert.ok(top10Hits >= 9, `Expected >=9 relevant hits in top 10 on warm click, got ${top10Hits}`);
+
+    // Explicit mutated corpus invalidates cache cleanly
+    const modifiedEvidence = evidence.slice(0, 20);
+    const smallRes = rankActiveLearningCandidates({ evidence: modifiedEvidence, labels: labels.slice(0, 2), embeddings });
+    assert.equal(smallRes.stoppingHeuristic.totalDocuments, 20);
+    assert.equal(smallRes.rankedCandidates.length, 18);
+  });
 });

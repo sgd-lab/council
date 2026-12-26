@@ -54,7 +54,7 @@ import { clearCouncilSessionCache, createCouncilSession, getCouncilSession } fro
 import { setWorkspacesRootForTests } from './workspaceStore';
 import { setCostLedgerRootDirForTests } from './costLedger';
 import { setProviderKeyStorePathForTests } from './providerKeyStore';
-import { buildZipArchive, extractZipArchive, normalizeSafeZipEntryPath } from './zipArchive';
+import { buildZipArchive, extractZipArchive, listZipEntries, normalizeSafeZipEntryPath } from './zipArchive';
 import {
   BACKUP_ENCRYPTED_MAGIC,
   createFullBackup,
@@ -134,11 +134,13 @@ describe('WS8: ZIP helper & zip-slip defense', () => {
       assert.throws(() => normalizeSafeZipEntryPath(badPath), /Unsafe/i);
     }
 
-    // Tampering payload byte triggers CRC mismatch error
+    // Tampering payload byte triggers CRC mismatch error on extract, while CDH-only listZipEntries still lists entries without inflating
     const tampered = Buffer.from(zip);
     const lfhNameLen = tampered.readUInt16LE(26);
     const lfhExtraLen = tampered.readUInt16LE(28);
     tampered[30 + lfhNameLen + lfhExtraLen] ^= 0xff;
+    assert.deepEqual(listZipEntries(zip), ['main.tex', 'figures/chart.svg', 'tiny.txt']);
+    assert.deepEqual(listZipEntries(tampered), ['main.tex', 'figures/chart.svg', 'tiny.txt']);
     assert.throws(() => extractZipArchive(tampered), /CRC-32|inflate|invalid|mismatch/i);
   });
 });
@@ -246,8 +248,15 @@ describe('WS8: chats.db v8 CRUD & Full Backup / Encryption / Verify / Restore', 
       fs.rmSync(path.join(libFilesDir, 'paper1.bin'), { force: true });
       fs.writeFileSync(env.keyVaultPath, JSON.stringify({ openai: { apiKey: 'sk-current-kept' } }));
 
-      // Tampered restore MUST abort without mutating state
-      assert.throws(() => restoreFullBackup(tamperedEnc, { passphrase }));
+      // Tampered restore MUST abort without mutating state or leaving stray safety backups
+      const safetyDir = path.join(env.dir, 'safety-check');
+      fs.mkdirSync(safetyDir, { recursive: true });
+      assert.throws(() => restoreFullBackup(tamperedEnc, { passphrase, safetyBackupDir: safetyDir }));
+      assert.equal(
+        fs.readdirSync(safetyDir).filter((f) => f.startsWith('pre-restore-')).length,
+        0,
+        'Failed restore verification must clean up pre-restore safety snapshot',
+      );
 
       const receipt1 = restoreFullBackup(enc.run.archivePath, {
         passphrase,

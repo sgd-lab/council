@@ -82,7 +82,7 @@ function toDosDateTime(date: Date): { dosTime: number; dosDate: number } {
 function shouldSkipCompression(name: string, raw: Buffer, forceStore?: boolean): boolean {
   if (forceStore || raw.length < 64) return true;
   const ext = path.posix.extname(name).toLowerCase();
-  return (
+  if (
     ext === '.zip' ||
     ext === '.gz' ||
     ext === '.png' ||
@@ -91,7 +91,23 @@ function shouldSkipCompression(name: string, raw: Buffer, forceStore?: boolean):
     ext === '.webp' ||
     ext === '.pdf' ||
     ext === '.enc'
-  );
+  ) {
+    return true;
+  }
+  // Fast compressibility pre-check for large buffers (>= 32 KiB) to avoid wasting
+  // level-6 deflate CPU time on already-compressed or random binary blobs.
+  if (raw.length >= 32 * 1024) {
+    const sampleSize = 4096;
+    const headCompressed = zlib.deflateRawSync(raw.subarray(0, sampleSize), { level: 1 });
+    if (headCompressed.length >= sampleSize) {
+      const midStart = (raw.length - sampleSize) >>> 1;
+      const midCompressed = zlib.deflateRawSync(raw.subarray(midStart, midStart + sampleSize), { level: 1 });
+      if (midCompressed.length >= sampleSize) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -321,6 +337,68 @@ export function extractZipArchive(
   return files;
 }
 
-export function listZipEntries(zipBuffer: Buffer): string[] {
-  return Array.from(extractZipArchive(zipBuffer).keys());
+/**
+ * Lists safe relative POSIX entry paths by scanning ONLY the EOCD and Central Directory
+ * Headers (CDH) — without inflating entry payloads or computing CRC-32 checksums.
+ * Still enforces zip-slip path rejection, entry count limits, and duplicate path rejection.
+ */
+export function listZipEntries(
+  zipBuffer: Buffer,
+  options: Pick<ZipExtractOptions, 'maxEntries'> = {},
+): string[] {
+  const maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES;
+  const eocdOffset = findEocdOffset(zipBuffer);
+  const entryCount = zipBuffer.readUInt16LE(eocdOffset + 10);
+  const cdSize = zipBuffer.readUInt32LE(eocdOffset + 12);
+  const cdOffset = zipBuffer.readUInt32LE(eocdOffset + 16);
+
+  if (entryCount > maxEntries) {
+    throw new Error(`ZIP archive has ${entryCount} entries, exceeding limit of ${maxEntries}.`);
+  }
+  if (cdOffset + cdSize > eocdOffset) {
+    throw new Error('Invalid ZIP archive: central directory extends past archive end.');
+  }
+
+  const seen = new Set<string>();
+  const names: string[] = [];
+  let cursor = cdOffset;
+
+  for (let i = 0; i < entryCount; i += 1) {
+    if (cursor + 46 > eocdOffset) {
+      throw new Error('Invalid ZIP archive: truncated central directory entry.');
+    }
+    const sig = zipBuffer.readUInt32LE(cursor);
+    if (sig !== CDH_SIGNATURE) {
+      throw new Error('Invalid ZIP archive: bad central directory header signature.');
+    }
+
+    const flags = zipBuffer.readUInt16LE(cursor + 8);
+    const nameLen = zipBuffer.readUInt16LE(cursor + 28);
+    const extraLen = zipBuffer.readUInt16LE(cursor + 30);
+    const commentLen = zipBuffer.readUInt16LE(cursor + 32);
+
+    const nameEnd = cursor + 46 + nameLen;
+    if (nameEnd + extraLen + commentLen > eocdOffset) {
+      throw new Error('Invalid ZIP archive: central directory entry overflows archive.');
+    }
+
+    const rawName = zipBuffer.subarray(cursor + 46, nameEnd).toString('utf8');
+    cursor = nameEnd + extraLen + commentLen;
+
+    if (rawName.endsWith('/') || rawName.endsWith('\\')) {
+      continue;
+    }
+    if ((flags & 0x01) !== 0) {
+      throw new Error(`Unsupported ZIP-level encryption on entry "${rawName}".`);
+    }
+
+    const safeName = normalizeSafeZipEntryPath(rawName);
+    if (seen.has(safeName)) {
+      throw new Error(`Duplicate entry path in ZIP archive: "${safeName}".`);
+    }
+    seen.add(safeName);
+    names.push(safeName);
+  }
+
+  return names;
 }

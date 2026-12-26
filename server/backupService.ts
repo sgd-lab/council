@@ -212,11 +212,27 @@ export function encryptBackupPayload(plaintextZip: Buffer, passphrase: string): 
   const salt = crypto.randomBytes(SALT_BYTES);
   const iv = crypto.randomBytes(IV_BYTES);
   const key = crypto.scryptSync(passphrase, salt, KEY_BYTES, SCRYPT_PARAMS);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const ciphertext = Buffer.concat([cipher.update(plaintextZip), cipher.final()]);
-  const authTag = cipher.getAuthTag();
-  key.fill(0);
-  return Buffer.concat([BACKUP_ENCRYPTED_MAGIC, salt, iv, authTag, ciphertext]);
+  try {
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const ct1 = cipher.update(plaintextZip);
+    const ct2 = cipher.final();
+    const authTag = cipher.getAuthTag();
+    const out = Buffer.allocUnsafe(HEADER_BYTES + ct1.length + ct2.length);
+    let offset = 0;
+    BACKUP_ENCRYPTED_MAGIC.copy(out, offset);
+    offset += BACKUP_ENCRYPTED_MAGIC.length;
+    salt.copy(out, offset);
+    offset += SALT_BYTES;
+    iv.copy(out, offset);
+    offset += IV_BYTES;
+    authTag.copy(out, offset);
+    offset += AUTH_TAG_BYTES;
+    ct1.copy(out, offset);
+    if (ct2.length > 0) ct2.copy(out, offset + ct1.length);
+    return out;
+  } finally {
+    key.fill(0);
+  }
 }
 
 export function decryptBackupPayload(encryptedBuf: Buffer, passphrase: string): Buffer {
@@ -626,43 +642,57 @@ function parseAndValidateManifest(raw: Buffer): { manifest: BackupManifest | nul
   };
 }
 
-/**
- * Verifies a full backup archive: decrypts if encrypted (`CNCLBK01`), validates
- * `backup-manifest.json` and recomputes SHA-256 + byte length of every file.
- */
-export function verifyFullBackup(
+interface VerifiedBackupWithEntries {
+  result: VerifyBackupResult;
+  entries: Map<string, Buffer> | null;
+  archiveSizeBytes: number;
+}
+
+function verifyFullBackupInternal(
   archivePath: string,
   passphrase?: string,
   recordRunId?: string,
-): VerifyBackupResult {
+  retainEntries = false,
+): VerifiedBackupWithEntries {
   const resolved = path.resolve(archivePath);
   if (!fs.existsSync(resolved)) {
     return {
-      valid: false,
-      encrypted: false,
-      archiveSha256: '',
-      errors: [`Backup archive not found: ${resolved}`],
-      manifest: null,
+      result: {
+        valid: false,
+        encrypted: false,
+        archiveSha256: '',
+        errors: [`Backup archive not found: ${resolved}`],
+        manifest: null,
+      },
+      entries: null,
+      archiveSizeBytes: 0,
     };
   }
 
-  const rawBuf = fs.readFileSync(resolved);
+  let rawBuf: Buffer | null = fs.readFileSync(resolved);
+  const archiveSizeBytes = rawBuf.length;
   const archiveSha256 = sha256Buffer(rawBuf);
   const encrypted = isEncryptedBackupBuffer(rawBuf);
-  let zipBuf: Buffer = rawBuf;
+  let zipBuf: Buffer | null = rawBuf;
 
   if (encrypted) {
     try {
       zipBuf = decryptBackupPayload(rawBuf, passphrase ?? '');
     } catch (err) {
       return {
-        valid: false,
-        encrypted: true,
-        archiveSha256,
-        errors: [err instanceof Error ? err.message : 'Failed to decrypt backup archive.'],
-        manifest: null,
+        result: {
+          valid: false,
+          encrypted: true,
+          archiveSha256,
+          errors: [err instanceof Error ? err.message : 'Failed to decrypt backup archive.'],
+          manifest: null,
+        },
+        entries: null,
+        archiveSizeBytes,
       };
     }
+    // Release encrypted buffer promptly so peak RAM stays low during ZIP extraction.
+    rawBuf = null;
   }
 
   let entries: Map<string, Buffer>;
@@ -670,28 +700,43 @@ export function verifyFullBackup(
     entries = extractZipArchive(zipBuf);
   } catch (err) {
     return {
-      valid: false,
-      encrypted,
-      archiveSha256,
-      errors: [err instanceof Error ? err.message : 'Failed to extract backup ZIP archive.'],
-      manifest: null,
+      result: {
+        valid: false,
+        encrypted,
+        archiveSha256,
+        errors: [err instanceof Error ? err.message : 'Failed to extract backup ZIP archive.'],
+        manifest: null,
+      },
+      entries: null,
+      archiveSizeBytes,
     };
   }
+  // Release ZIP buffer immediately after extracting entry buffers.
+  zipBuf = null;
+  rawBuf = null;
 
   const manifestBuf = entries.get(BACKUP_MANIFEST_FILENAME);
   if (!manifestBuf) {
     return {
-      valid: false,
-      encrypted,
-      archiveSha256,
-      errors: [`Missing required ${BACKUP_MANIFEST_FILENAME} in backup archive.`],
-      manifest: null,
+      result: {
+        valid: false,
+        encrypted,
+        archiveSha256,
+        errors: [`Missing required ${BACKUP_MANIFEST_FILENAME} in backup archive.`],
+        manifest: null,
+      },
+      entries: null,
+      archiveSizeBytes,
     };
   }
 
   const { manifest, errors } = parseAndValidateManifest(manifestBuf);
   if (!manifest) {
-    return { valid: false, encrypted, archiveSha256, errors, manifest: null };
+    return {
+      result: { valid: false, encrypted, archiveSha256, errors, manifest: null },
+      entries: null,
+      archiveSizeBytes,
+    };
   }
 
   for (const [filePath, meta] of Object.entries(manifest.files)) {
@@ -723,7 +768,39 @@ export function verifyFullBackup(
   if (valid && recordRunId) {
     updateBackupRunStatus(recordRunId, 'verified', null);
   }
-  return { valid, encrypted, archiveSha256, errors, manifest };
+  return {
+    result: { valid, encrypted, archiveSha256, errors, manifest },
+    entries: valid && retainEntries ? entries : null,
+    archiveSizeBytes,
+  };
+}
+
+/**
+ * Verifies a full backup archive: decrypts if encrypted (`CNCLBK01`), validates
+ * `backup-manifest.json` and recomputes SHA-256 + byte length of every file.
+ */
+export function verifyFullBackup(
+  archivePath: string,
+  passphrase?: string,
+  recordRunId?: string,
+): VerifyBackupResult {
+  return verifyFullBackupInternal(archivePath, passphrase, recordRunId, false).result;
+}
+
+function peekArchiveHeaderEncrypted(resolved: string): { exists: boolean; encrypted: boolean; sizeBytes: number } {
+  if (!fs.existsSync(resolved)) {
+    return { exists: false, encrypted: false, sizeBytes: 0 };
+  }
+  const stat = fs.statSync(resolved);
+  const head = Buffer.alloc(BACKUP_ENCRYPTED_MAGIC.length);
+  const fd = fs.openSync(resolved, 'r');
+  try {
+    const bytesRead = fs.readSync(fd, head, 0, head.length, 0);
+    const encrypted = bytesRead === head.length && head.equals(BACKUP_ENCRYPTED_MAGIC);
+    return { exists: true, encrypted, sizeBytes: stat.size };
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function removeSqliteSidecars(dbPath: string): void {
@@ -734,19 +811,26 @@ function removeSqliteSidecars(dbPath: string): void {
 }
 
 /**
- * Verifies archive integrity FIRST, creates a pre-restore safety snapshot,
- * closes all 5 SQLite DB handles cleanly, restores files atomically (skipping
- * `secrets/provider_keys.json` unless `restoreKeys: true`), and reopens DBs.
+ * Verifies archive integrity in a single pass (no redundant read/decrypt/extract),
+ * creates a pre-restore safety snapshot before loading the restore archive into RAM
+ * (cleaning up the safety snapshot if verification fails), closes all 5 SQLite DB
+ * handles cleanly, restores files atomically (skipping `secrets/provider_keys.json`
+ * unless `restoreKeys: true`), and reopens DBs.
  */
 export function restoreFullBackup(
   archivePath: string,
   options: RestoreBackupOptions = {},
 ): RestoreBackupReceipt {
   const resolved = path.resolve(archivePath);
-  const verification = verifyFullBackup(resolved, options.passphrase);
-  if (!verification.valid || !verification.manifest) {
+
+  // Fast pre-flight checks before allocating safety backup or decrypting restore archive
+  const peek = peekArchiveHeaderEncrypted(resolved);
+  if (!peek.exists) {
+    throw new Error(`Backup verification failed; restore aborted. Backup archive not found: ${resolved}`);
+  }
+  if (peek.encrypted && (!options.passphrase || options.passphrase.length === 0)) {
     throw new Error(
-      `Backup verification failed; restore aborted. ${verification.errors.join(' ')}`,
+      'Backup verification failed; restore aborted. Passphrase is required to decrypt this backup archive.',
     );
   }
 
@@ -757,13 +841,9 @@ export function restoreFullBackup(
     );
   }
 
-  const rawBuf = fs.readFileSync(resolved);
-  const zipBuf = verification.encrypted
-    ? decryptBackupPayload(rawBuf, options.passphrase ?? '')
-    : rawBuf;
-  const entries = extractZipArchive(zipBuf);
-
-  // Take automatic pre-restore safety snapshot before touching live files
+  // Create pre-restore safety snapshot BEFORE loading the restore archive into memory
+  // so peak RAM is max(safetyBackup, restoreArchive) rather than their sum.
+  // If verification fails below, the unneeded safety snapshot is deleted cleanly.
   let safetyBackupPath: string | null = null;
   if (!options.allowSkipSafetyBackup) {
     try {
@@ -781,6 +861,25 @@ export function restoreFullBackup(
       );
     }
   }
+
+  // Single-pass read + decrypt + ZIP extract + manifest/SHA-256 verification
+  const verified = verifyFullBackupInternal(resolved, options.passphrase, undefined, true);
+  const verification = verified.result;
+  if (!verification.valid || !verification.manifest || !verified.entries) {
+    if (safetyBackupPath) {
+      try {
+        fs.rmSync(safetyBackupPath, { force: true });
+      } catch {
+        // best-effort cleanup
+      }
+    }
+    throw new Error(
+      `Backup verification failed; restore aborted. ${verification.errors.join(' ')}`,
+    );
+  }
+
+  const entries = verified.entries;
+  const archiveSizeBytes = verified.archiveSizeBytes;
 
   const dbTargets: Record<string, string> = {
     'db/chats.db': getChatsDbPath(),
@@ -819,11 +918,13 @@ export function restoreFullBackup(
       fs.mkdirSync(path.dirname(destPath), { recursive: true });
       removeSqliteSidecars(destPath);
       atomicWriteFileSyncWithRetry(destPath, dbBuf);
+      entries.delete(archiveName);
       restoredDatabases.push(path.basename(destPath));
       restoredFiles += 1;
     }
 
     for (const [entryPath, data] of entries.entries()) {
+      entries.delete(entryPath);
       if (entryPath === BACKUP_MANIFEST_FILENAME || entryPath.startsWith('db/')) {
         continue;
       }
@@ -878,7 +979,7 @@ export function restoreFullBackup(
       archivePath: resolved,
       encrypted: verification.encrypted,
       includesKeys: verification.manifest.includesKeys,
-      sizeBytes: rawBuf.length,
+      sizeBytes: archiveSizeBytes,
       sha256: verification.archiveSha256,
       status: 'restored',
       manifest: verification.manifest as unknown as Record<string, unknown>,

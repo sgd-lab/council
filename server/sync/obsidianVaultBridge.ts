@@ -3,12 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   computeSha256,
-  createDocumentAnnotation,
   getLibraryDb,
+  invalidateVectorCache,
   listLibraryDocuments,
   normalizeTags,
-  updateLibraryDocumentMetadata,
-  upsertLibraryDocument,
+  runLibraryDbTransaction,
   type LibraryDocumentFull,
   type PdfAnnotationRecord,
 } from '../libraryDb';
@@ -571,7 +570,231 @@ function extractManualNotesText(note: ParsedObsidianNote): string {
   return note.body.trim();
 }
 
-export function syncObsidianVault(options: ObsidianVaultSyncOptions): ObsidianVaultSyncResult {
+interface PendingObsidianDocInsert {
+  docId: string;
+  sha256: string;
+  filename: string;
+  title: string;
+  authors: string[];
+  year: number | null;
+  venue: string | null;
+  doi: string | null;
+  pmid: string | null;
+  arxivId: string | null;
+  sizeBytes: number;
+  wordCount: number;
+  summary: string;
+  tags: string[];
+  bodyText: string;
+  tokenEstimate: number;
+  collectionId: string | null;
+  councilId: string | null;
+  now: string;
+}
+
+interface PendingObsidianDocUpdate {
+  docId: string;
+  title: string;
+  titleChanged: boolean;
+  authors: string[];
+  year: number | null;
+  venue: string | null;
+  doi: string | null;
+  tags: string[];
+  now: string;
+}
+
+function flushObsidianImportBatch(batch: {
+  docInserts: PendingObsidianDocInsert[];
+  docUpdates: PendingObsidianDocUpdate[];
+  annotations: PdfAnnotationRecord[];
+}): void {
+  if (
+    batch.docInserts.length === 0 &&
+    batch.docUpdates.length === 0 &&
+    batch.annotations.length === 0
+  ) {
+    return;
+  }
+
+  runLibraryDbTransaction((db) => {
+    if (batch.docInserts.length > 0) {
+      const insertDoc = db.prepare(
+        `INSERT INTO documents (
+          id, sha256, filename, file_path, title, authors_json, year, venue, doi, arxiv_id, pmid, source_url,
+          kind, mime_type, size_bytes, page_count, word_count, executive_summary, key_points_json,
+          entities_json, tags_json, ocr_engine, embedding_model, status, error_message, created_at, updated_at
+        ) VALUES (
+          ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, NULL,
+          'markdown', 'text/markdown', ?, 1, ?, ?, '[]',
+          '[]', ?, 'local-parser', 'bm25-lexical', 'ready', NULL, ?, ?
+        )
+        ON CONFLICT(id) DO UPDATE SET
+          sha256 = excluded.sha256,
+          filename = excluded.filename,
+          file_path = COALESCE(excluded.file_path, documents.file_path),
+          title = excluded.title,
+          authors_json = excluded.authors_json,
+          year = excluded.year,
+          venue = excluded.venue,
+          doi = excluded.doi,
+          arxiv_id = excluded.arxiv_id,
+          pmid = excluded.pmid,
+          source_url = excluded.source_url,
+          kind = excluded.kind,
+          mime_type = excluded.mime_type,
+          size_bytes = excluded.size_bytes,
+          page_count = excluded.page_count,
+          word_count = excluded.word_count,
+          executive_summary = excluded.executive_summary,
+          key_points_json = excluded.key_points_json,
+          entities_json = excluded.entities_json,
+          tags_json = excluded.tags_json,
+          ocr_engine = excluded.ocr_engine,
+          embedding_model = excluded.embedding_model,
+          status = excluded.status,
+          error_message = excluded.error_message,
+          updated_at = excluded.updated_at`,
+      );
+      const delPages = db.prepare('DELETE FROM document_pages WHERE doc_id = ?');
+      const insPage = db.prepare(
+        `INSERT INTO document_pages (doc_id, page_number, heading, text, width, height, word_count, has_tables, has_figures)
+         VALUES (?, 1, NULL, ?, NULL, NULL, ?, 0, 0)`,
+      );
+      const delFts = db.prepare('DELETE FROM document_chunks_fts WHERE doc_id = ?');
+      const delChunks = db.prepare('DELETE FROM document_chunks WHERE doc_id = ?');
+      const insChunk = db.prepare(
+        `INSERT INTO document_chunks (
+          id, doc_id, page_number, section_heading, chunk_index, text, token_estimate,
+          char_start, char_end, is_table_chunk, bbox_json, embedding_blob, embedding_dim, embedding_model
+        ) VALUES (?, ?, 1, 'Obsidian Note', 0, ?, ?, 0, ?, 0, NULL, NULL, 0, NULL)`,
+      );
+      const insFts = db.prepare(
+        `INSERT INTO document_chunks_fts (chunk_id, doc_id, doc_title, section_heading, text)
+         VALUES (?, ?, ?, 'Obsidian Note', ?)`,
+      );
+      const delTables = db.prepare('DELETE FROM document_tables WHERE doc_id = ?');
+      const delMetrics = db.prepare('DELETE FROM document_metrics WHERE doc_id = ?');
+      const checkColl = db.prepare('SELECT id FROM collections WHERE id = ?');
+      const insColl = db.prepare(
+        'INSERT OR IGNORE INTO document_collections (doc_id, collection_id, added_at) VALUES (?, ?, ?)',
+      );
+      const insCouncil = db.prepare(
+        'INSERT OR IGNORE INTO council_documents (council_id, doc_id, linked_at) VALUES (?, ?, ?)',
+      );
+
+      for (const d of batch.docInserts) {
+        insertDoc.run(
+          d.docId,
+          d.sha256,
+          d.filename,
+          d.title,
+          JSON.stringify(d.authors),
+          d.year,
+          d.venue,
+          d.doi,
+          d.arxivId,
+          d.pmid,
+          d.sizeBytes,
+          d.wordCount,
+          d.summary,
+          JSON.stringify(d.tags),
+          d.now,
+          d.now,
+        );
+        delPages.run(d.docId);
+        insPage.run(d.docId, d.bodyText, d.wordCount);
+        delFts.run(d.docId);
+        delChunks.run(d.docId);
+        const chunkId = `${d.docId}#c01`;
+        insChunk.run(chunkId, d.docId, d.bodyText, d.tokenEstimate, d.bodyText.length);
+        insFts.run(chunkId, d.docId, d.title, d.bodyText);
+        delTables.run(d.docId);
+        delMetrics.run(d.docId);
+        if (d.collectionId && checkColl.get(d.collectionId)) {
+          insColl.run(d.docId, d.collectionId, d.now);
+        }
+        if (d.councilId) {
+          insCouncil.run(d.councilId, d.docId, d.now);
+        }
+      }
+    }
+
+    if (batch.docUpdates.length > 0) {
+      const updateDoc = db.prepare(
+        `UPDATE documents
+         SET title = ?, tags_json = ?, authors_json = ?, year = ?, venue = ?, doi = ?, updated_at = ?
+         WHERE id = ?`,
+      );
+      const selectChunks = db.prepare(
+        'SELECT id, section_heading, text FROM document_chunks WHERE doc_id = ?',
+      );
+      const delFts = db.prepare('DELETE FROM document_chunks_fts WHERE doc_id = ?');
+      const insFts = db.prepare(
+        'INSERT INTO document_chunks_fts (chunk_id, doc_id, doc_title, section_heading, text) VALUES (?, ?, ?, ?, ?)',
+      );
+
+      for (const u of batch.docUpdates) {
+        updateDoc.run(
+          u.title,
+          JSON.stringify(u.tags),
+          JSON.stringify(u.authors),
+          u.year,
+          u.venue,
+          u.doi,
+          u.now,
+          u.docId,
+        );
+        if (u.titleChanged) {
+          const chunks = selectChunks.all(u.docId) as Array<{
+            id: string;
+            section_heading: string;
+            text: string;
+          }>;
+          delFts.run(u.docId);
+          for (const c of chunks) {
+            insFts.run(c.id, u.docId, u.title, c.section_heading, c.text);
+          }
+        }
+      }
+    }
+
+    if (batch.annotations.length > 0) {
+      const insertAnn = db.prepare(
+        `INSERT INTO annotations (
+          id, doc_id, page, rects_json, quote, note, color, tags_json, linked_claim_ids_json, created_at, updated_at
+        ) VALUES (?, ?, ?, '[]', ?, ?, ?, '[]', '[]', ?, ?)`,
+      );
+      for (const ann of batch.annotations) {
+        insertAnn.run(
+          ann.id,
+          ann.docId,
+          ann.page,
+          ann.quote,
+          ann.note,
+          ann.color,
+          ann.createdAt,
+          ann.updatedAt,
+        );
+      }
+    }
+  });
+
+  if (batch.docInserts.length > 0) {
+    invalidateVectorCache();
+  }
+}
+
+function runObsidianCore(
+  options: ObsidianVaultSyncOptions,
+  fileContents: Array<{ filePath: string; rawContent: string }>,
+): {
+  resultBase: Omit<ObsidianVaultSyncResult, 'manuscriptsSynced' | 'sourcesExported'>;
+  filesToWrite: Array<{ filePath: string; content: string }>;
+  literatureDir: string;
+  manuscriptsDir: string;
+  sourcesDir: string;
+} {
   const vaultDir = path.resolve(options.vaultDir);
   const literatureSubdir = options.literatureSubdir ?? 'Literature';
   const manuscriptsSubdir = options.manuscriptsSubdir ?? 'Manuscripts';
@@ -580,14 +803,6 @@ export function syncObsidianVault(options: ObsidianVaultSyncOptions): ObsidianVa
   const literatureDir = resolveSafeChildPath(vaultDir, literatureSubdir);
   const manuscriptsDir = resolveSafeChildPath(vaultDir, manuscriptsSubdir);
   const sourcesDir = resolveSafeChildPath(vaultDir, sourcesSubdir);
-
-  fs.mkdirSync(literatureDir, { recursive: true });
-  if (options.manuscripts && options.manuscripts.length > 0) {
-    fs.mkdirSync(manuscriptsDir, { recursive: true });
-  }
-  if (options.evidence && options.evidence.length > 0 && direction !== 'import') {
-    fs.mkdirSync(sourcesDir, { recursive: true });
-  }
 
   const registry = new CanonicalIdentityRegistry();
   const zoteroStates = listZoteroSyncStates();
@@ -623,12 +838,6 @@ export function syncObsidianVault(options: ObsidianVaultSyncOptions): ObsidianVa
     docByCanonical.set(resolved.canonicalKey, doc);
   }
 
-  const existingFiles = fs
-    .readdirSync(literatureDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
-    .map((entry) => path.join(literatureDir, entry.name))
-    .sort();
-
   const noteByCanonical = new Map<string, ParsedObsidianNote>();
   const rawContentByPath = new Map<string, string>();
 
@@ -636,8 +845,18 @@ export function syncObsidianVault(options: ObsidianVaultSyncOptions): ObsidianVa
   let notesImportedUpdated = 0;
   let annotationsImported = 0;
 
-  for (const filePath of existingFiles) {
-    const rawContent = fs.readFileSync(filePath, 'utf8');
+  const nowIso = new Date().toISOString();
+  const importBatch: {
+    docInserts: PendingObsidianDocInsert[];
+    docUpdates: PendingObsidianDocUpdate[];
+    annotations: PdfAnnotationRecord[];
+  } = {
+    docInserts: [],
+    docUpdates: [],
+    annotations: [],
+  };
+
+  for (const { filePath, rawContent } of fileContents) {
     rawContentByPath.set(filePath, rawContent);
     const parsed = parseObsidianLiteratureNote(filePath, rawContent);
     const noteTitle = extractTitleFromNote(parsed);
@@ -707,17 +926,27 @@ export function syncObsidianVault(options: ObsidianVaultSyncOptions): ObsidianVa
         JSON.stringify(mergedTags) !== JSON.stringify(normalizeTags(existingDoc.tags));
 
       if (metadataChanged) {
-        const updated = updateLibraryDocumentMetadata(existingDoc.id, {
+        importBatch.docUpdates.push({
+          docId: existingDoc.id,
           title: nextTitle,
+          titleChanged: nextTitle !== existingDoc.title,
           authors: nextAuthors,
           year: nextYear,
           venue: nextVenue,
           doi: nextDoi,
           tags: mergedTags,
+          now: nowIso,
         });
-        if (updated) {
-          docByCanonical.set(resolved.canonicalKey, updated);
-        }
+        docByCanonical.set(resolved.canonicalKey, {
+          ...existingDoc,
+          title: nextTitle,
+          authors: nextAuthors,
+          year: nextYear ?? undefined,
+          venue: nextVenue ?? undefined,
+          doi: nextDoi ?? undefined,
+          tags: mergedTags,
+          updatedAt: nowIso,
+        });
         notesImportedUpdated += 1;
       }
 
@@ -729,13 +958,20 @@ export function syncObsidianVault(options: ObsidianVaultSyncOptions): ObsidianVa
         if (parsedAnn.id && existingIds.has(parsedAnn.id)) continue;
         const fp = annotationFingerprint(parsedAnn);
         if (existingFps.has(fp)) continue;
-        const created = createDocumentAnnotation(existingDoc.id, {
-          page: parsedAnn.page,
+        const created: PdfAnnotationRecord = {
+          id: `ann-${crypto.randomBytes(5).toString('hex')}`,
+          docId: existingDoc.id,
+          page: Number.isFinite(parsedAnn.page) && parsedAnn.page >= 1 ? Math.floor(parsedAnn.page) : 1,
           rects: [],
-          quote: parsedAnn.quote,
-          note: parsedAnn.note,
-          color: parsedAnn.color,
-        });
+          quote: parsedAnn.quote.trim(),
+          note: parsedAnn.note.trim(),
+          color: (parsedAnn.color.trim() || 'yellow').slice(0, 32),
+          tags: [],
+          linkedClaimIds: [],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        importBatch.annotations.push(created);
         existingIds.add(created.id);
         existingFps.add(fp);
         existingAnns.push(created);
@@ -748,10 +984,15 @@ export function syncObsidianVault(options: ObsidianVaultSyncOptions): ObsidianVa
       const sha256 = computeSha256(`council-sync:${resolved.canonicalKey}`);
       const wordCount = bodyText.split(/\s+/).filter(Boolean).length;
       const docId = `doc-obs-${crypto.createHash('sha1').update(resolved.canonicalKey).digest('hex').slice(0, 12)}`;
-      const createdDoc = upsertLibraryDocument({
-        id: docId,
+      const sizeBytes = Buffer.byteLength(rawContent, 'utf8');
+      const tokenEstimate = Math.max(1, Math.ceil(wordCount * 1.3));
+      const summary = manualText.slice(0, 1000);
+      const filename = path.basename(filePath);
+
+      importBatch.docInserts.push({
+        docId,
         sha256,
-        filename: path.basename(filePath),
+        filename,
         title: noteTitle,
         authors: fmAuthors,
         year: fmYear,
@@ -759,29 +1000,54 @@ export function syncObsidianVault(options: ObsidianVaultSyncOptions): ObsidianVa
         doi: fmDoi,
         pmid: fmPmid,
         arxivId: fmArxiv,
+        sizeBytes,
+        wordCount,
+        summary,
+        tags: fmTags,
+        bodyText,
+        tokenEstimate,
+        collectionId: options.collectionId ?? null,
+        councilId: options.councilId ?? null,
+        now: nowIso,
+      });
+
+      const createdDoc: LibraryDocumentFull = {
+        id: docId,
+        councilId: options.councilId ?? 'global',
+        sha256,
+        filename,
+        filePath: null,
+        title: noteTitle,
+        authors: fmAuthors,
+        year: fmYear ?? undefined,
+        venue: fmVenue ?? undefined,
+        doi: fmDoi ?? undefined,
+        pmid: fmPmid ?? undefined,
+        arxivId: fmArxiv ?? undefined,
         kind: 'markdown',
         mimeType: 'text/markdown',
-        sizeBytes: Buffer.byteLength(rawContent, 'utf8'),
-        executiveSummary: manualText.slice(0, 1000),
+        sizeBytes,
+        pageCount: 1,
+        wordCount,
+        chunkCount: 1,
+        embeddedChunkCount: 0,
+        tableCount: 0,
+        metricCount: 0,
+        executiveSummary: summary,
+        keyPoints: [],
+        entities: [],
         tags: fmTags,
         collectionIds: options.collectionId ? [options.collectionId] : [],
-        councilId: options.councilId ?? null,
-        pages: [{ pageNumber: 1, text: bodyText, wordCount }],
-        chunks: [
-          {
-            id: `chunk-${crypto.createHash('sha1').update(resolved.canonicalKey).digest('hex').slice(0, 12)}`,
-            docId,
-            docTitle: noteTitle,
-            pageNumber: 1,
-            sectionHeading: 'Obsidian Note',
-            chunkIndex: 0,
-            text: bodyText,
-            tokenEstimate: Math.max(1, Math.ceil(wordCount * 1.3)),
-            charStart: 0,
-            charEnd: bodyText.length,
-          },
-        ],
-      });
+        linkedCouncilIds: options.councilId ? [options.councilId] : [],
+        ocrEngine: 'local-parser',
+        embeddingModel: 'bm25-lexical',
+        status: 'ready',
+        hasFile: false,
+        uploadedAt: nowIso,
+        addedAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
       docByCanonical.set(resolved.canonicalKey, createdDoc);
       registry.setRecordId(resolved.canonicalKey, createdDoc.id);
       notesImportedNew += 1;
@@ -791,13 +1057,20 @@ export function syncObsidianVault(options: ObsidianVaultSyncOptions): ObsidianVa
       for (const parsedAnn of parsed.annotations) {
         const fp = annotationFingerprint(parsedAnn);
         if (seenFps.has(fp)) continue;
-        const created = createDocumentAnnotation(createdDoc.id, {
-          page: parsedAnn.page,
+        const created: PdfAnnotationRecord = {
+          id: `ann-${crypto.randomBytes(5).toString('hex')}`,
+          docId: createdDoc.id,
+          page: Number.isFinite(parsedAnn.page) && parsedAnn.page >= 1 ? Math.floor(parsedAnn.page) : 1,
           rects: [],
-          quote: parsedAnn.quote,
-          note: parsedAnn.note,
-          color: parsedAnn.color,
-        });
+          quote: parsedAnn.quote.trim(),
+          note: parsedAnn.note.trim(),
+          color: (parsedAnn.color.trim() || 'yellow').slice(0, 32),
+          tags: [],
+          linkedClaimIds: [],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        importBatch.annotations.push(created);
         seenFps.add(fp);
         createdAnns.push(created);
         annotationsImported += 1;
@@ -806,9 +1079,13 @@ export function syncObsidianVault(options: ObsidianVaultSyncOptions): ObsidianVa
     }
   }
 
+  // Commit ALL imported docs, metadata updates, and annotations in ONE SQLite transaction
+  flushObsidianImportBatch(importBatch);
+
   let notesExportedNew = 0;
   let notesExportedUpdated = 0;
   let notesUnchanged = 0;
+  const filesToWrite: Array<{ filePath: string; content: string }> = [];
 
   if (direction !== 'import') {
     for (const [canonicalKey, doc] of docByCanonical.entries()) {
@@ -835,7 +1112,7 @@ export function syncObsidianVault(options: ObsidianVaultSyncOptions): ObsidianVa
       if (previousRaw === rendered) {
         notesUnchanged += 1;
       } else {
-        fs.writeFileSync(targetPath, rendered, 'utf8');
+        filesToWrite.push({ filePath: targetPath, content: rendered });
         if (previousRaw === undefined) {
           notesExportedNew += 1;
         } else {
@@ -845,40 +1122,127 @@ export function syncObsidianVault(options: ObsidianVaultSyncOptions): ObsidianVa
     }
   }
 
+  return {
+    resultBase: {
+      ok: true,
+      vaultDir,
+      literatureDir,
+      direction,
+      notesExportedNew,
+      notesExportedUpdated,
+      notesUnchanged,
+      notesImportedNew,
+      notesImportedUpdated,
+      annotationsImported,
+      duplicatesPrevented,
+      totalCanonicalKeys: registry.size(),
+      syncedAt: new Date().toISOString(),
+    },
+    filesToWrite,
+    literatureDir,
+    manuscriptsDir,
+    sourcesDir,
+  };
+}
+
+function buildSourceNoteMarkdown(ev: EvidenceRecord, councilId?: string | null): string {
+  const fm = serializeObsidianFrontmatter({
+    evidence_id: ev.id,
+    council_id: councilId ?? undefined,
+    title: ev.title,
+    authors: ev.authors ?? [],
+    doi: normalizeDoi(ev.doi) ?? undefined,
+    venue: ev.venue ?? undefined,
+    year: normalizeYear(ev.publishedDate) ?? undefined,
+    epistemic_tier: ev.epistemicTier ?? undefined,
+    url: ev.url ?? undefined,
+    tags: ['council-source', ev.id],
+  });
+  const snippet = (ev.rawSnippet || ev.fullTextExcerpt || '').trim();
+  const lines = [
+    fm,
+    '',
+    OBSIDIAN_MANAGED_START,
+    `# ${ev.title}`,
+    '',
+    `- **Evidence ID**: [[${ev.id}]]`,
+    ...(ev.doi ? [`- **DOI**: \`${ev.doi}\``] : []),
+    ...(ev.url ? [`- **URL**: ${ev.url}`] : []),
+    ...(ev.epistemicTier ? [`- **Epistemic Tier**: T${ev.epistemicTier}`] : []),
+    '',
+    ...(snippet ? ['## Excerpt', '', snippet, ''] : []),
+    OBSIDIAN_MANAGED_END,
+    '',
+  ];
+  return lines.join('\n');
+}
+
+function buildManuscriptExportMarkdown(
+  ms: ObsidianManuscriptInput,
+  evidence?: EvidenceRecord[],
+): string {
+  const fm = serializeObsidianFrontmatter({
+    council_manuscript_id: ms.id,
+    title: ms.title,
+    tags: ['council-manuscript'],
+  });
+  const evidenceLinks =
+    evidence && evidence.length > 0 ? evidence.map((ev) => `[[${ev.id}]]`) : [];
+  const allRefLinks = Array.from(
+    new Set([...(ms.citekeys ?? []).map((k) => `[[${k}]]`), ...evidenceLinks]),
+  );
+  const linkFooter =
+    allRefLinks.length > 0
+      ? `\n\n## References\n\n${allRefLinks.map((k) => `- ${k}`).join('\n')}\n`
+      : '\n';
+  const markdownWithLinks =
+    evidence && evidence.length > 0
+      ? ms.markdown.trim().replace(/\[(ev-\d+)\]/g, '[[$1]]')
+      : ms.markdown.trim();
+  return `${fm}\n\n${markdownWithLinks}${linkFooter}`;
+}
+
+export function syncObsidianVault(options: ObsidianVaultSyncOptions): ObsidianVaultSyncResult {
+  const vaultDir = path.resolve(options.vaultDir);
+  const literatureSubdir = options.literatureSubdir ?? 'Literature';
+  const manuscriptsSubdir = options.manuscriptsSubdir ?? 'Manuscripts';
+  const sourcesSubdir = options.sourcesSubdir ?? 'Sources';
+  const direction = options.direction ?? 'bidirectional';
+  const literatureDir = resolveSafeChildPath(vaultDir, literatureSubdir);
+  const manuscriptsDir = resolveSafeChildPath(vaultDir, manuscriptsSubdir);
+  const sourcesDir = resolveSafeChildPath(vaultDir, sourcesSubdir);
+
+  fs.mkdirSync(literatureDir, { recursive: true });
+  if (options.manuscripts && options.manuscripts.length > 0) {
+    fs.mkdirSync(manuscriptsDir, { recursive: true });
+  }
+  if (options.evidence && options.evidence.length > 0 && direction !== 'import') {
+    fs.mkdirSync(sourcesDir, { recursive: true });
+  }
+
+  const existingFiles = fs
+    .readdirSync(literatureDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
+    .map((entry) => path.join(literatureDir, entry.name))
+    .sort();
+
+  const fileContents = existingFiles.map((filePath) => ({
+    filePath,
+    rawContent: fs.readFileSync(filePath, 'utf8'),
+  }));
+
+  const { resultBase, filesToWrite } = runObsidianCore(options, fileContents);
+
+  for (const item of filesToWrite) {
+    fs.writeFileSync(item.filePath, item.content, 'utf8');
+  }
+
   let sourcesExported = 0;
   if (options.evidence && options.evidence.length > 0 && direction !== 'import') {
     for (const ev of options.evidence) {
       const safeEvId = ev.id.replace(/[^a-zA-Z0-9._-]+/g, '-') || 'ev';
       const evPath = resolveSafeChildPath(sourcesDir, `${safeEvId}.md`);
-      const fm = serializeObsidianFrontmatter({
-        evidence_id: ev.id,
-        council_id: options.councilId ?? undefined,
-        title: ev.title,
-        authors: ev.authors ?? [],
-        doi: normalizeDoi(ev.doi) ?? undefined,
-        venue: ev.venue ?? undefined,
-        year: normalizeYear(ev.publishedDate) ?? undefined,
-        epistemic_tier: ev.epistemicTier ?? undefined,
-        url: ev.url ?? undefined,
-        tags: ['council-source', ev.id],
-      });
-      const snippet = (ev.rawSnippet || ev.fullTextExcerpt || '').trim();
-      const lines = [
-        fm,
-        '',
-        OBSIDIAN_MANAGED_START,
-        `# ${ev.title}`,
-        '',
-        `- **Evidence ID**: [[${ev.id}]]`,
-        ...(ev.doi ? [`- **DOI**: \`${ev.doi}\``] : []),
-        ...(ev.url ? [`- **URL**: ${ev.url}`] : []),
-        ...(ev.epistemicTier ? [`- **Epistemic Tier**: T${ev.epistemicTier}`] : []),
-        '',
-        ...(snippet ? ['## Excerpt', '', snippet, ''] : []),
-        OBSIDIAN_MANAGED_END,
-        '',
-      ];
-      fs.writeFileSync(evPath, lines.join('\n'), 'utf8');
+      fs.writeFileSync(evPath, buildSourceNoteMarkdown(ev, options.councilId), 'utf8');
       sourcesExported += 1;
     }
   }
@@ -900,27 +1264,7 @@ export function syncObsidianVault(options: ObsidianVaultSyncOptions): ObsidianVa
         importedEdits,
       });
     } else if (direction !== 'import') {
-      const fm = serializeObsidianFrontmatter({
-        council_manuscript_id: ms.id,
-        title: ms.title,
-        tags: ['council-manuscript'],
-      });
-      const evidenceLinks =
-        options.evidence && options.evidence.length > 0
-          ? options.evidence.map((ev) => `[[${ev.id}]]`)
-          : [];
-      const allRefLinks = Array.from(
-        new Set([...(ms.citekeys ?? []).map((k) => `[[${k}]]`), ...evidenceLinks]),
-      );
-      const linkFooter =
-        allRefLinks.length > 0
-          ? `\n\n## References\n\n${allRefLinks.map((k) => `- ${k}`).join('\n')}\n`
-          : '\n';
-      const markdownWithLinks =
-        options.evidence && options.evidence.length > 0
-          ? ms.markdown.trim().replace(/\[(ev-\d+)\]/g, '[[$1]]')
-          : ms.markdown.trim();
-      const content = `${fm}\n\n${markdownWithLinks}${linkFooter}`;
+      const content = buildManuscriptExportMarkdown(ms, options.evidence);
       fs.writeFileSync(msPath, content, 'utf8');
       manuscriptsSynced.push({
         id: ms.id,
@@ -933,20 +1277,127 @@ export function syncObsidianVault(options: ObsidianVaultSyncOptions): ObsidianVa
   }
 
   return {
-    ok: true,
-    vaultDir,
-    literatureDir,
+    ...resultBase,
     sourcesExported,
-    direction,
-    notesExportedNew,
-    notesExportedUpdated,
-    notesUnchanged,
-    notesImportedNew,
-    notesImportedUpdated,
-    annotationsImported,
     manuscriptsSynced,
-    duplicatesPrevented,
-    totalCanonicalKeys: registry.size(),
-    syncedAt: new Date().toISOString(),
+  };
+}
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  const limit = Math.min(items.length, Math.max(1, concurrency));
+  let nextIdx = 0;
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      while (nextIdx < items.length) {
+        const i = nextIdx;
+        nextIdx += 1;
+        await worker(items[i]!, i);
+      }
+    }),
+  );
+}
+
+/**
+ * Async non-blocking variant of `syncObsidianVault` using `fs.promises` with
+ * bounded I/O concurrency (24) and single-transaction batched SQLite imports.
+ */
+export async function syncObsidianVaultAsync(
+  options: ObsidianVaultSyncOptions,
+): Promise<ObsidianVaultSyncResult> {
+  const vaultDir = path.resolve(options.vaultDir);
+  const literatureSubdir = options.literatureSubdir ?? 'Literature';
+  const manuscriptsSubdir = options.manuscriptsSubdir ?? 'Manuscripts';
+  const sourcesSubdir = options.sourcesSubdir ?? 'Sources';
+  const direction = options.direction ?? 'bidirectional';
+  const literatureDir = resolveSafeChildPath(vaultDir, literatureSubdir);
+  const manuscriptsDir = resolveSafeChildPath(vaultDir, manuscriptsSubdir);
+  const sourcesDir = resolveSafeChildPath(vaultDir, sourcesSubdir);
+
+  await fs.promises.mkdir(literatureDir, { recursive: true });
+  if (options.manuscripts && options.manuscripts.length > 0) {
+    await fs.promises.mkdir(manuscriptsDir, { recursive: true });
+  }
+  if (options.evidence && options.evidence.length > 0 && direction !== 'import') {
+    await fs.promises.mkdir(sourcesDir, { recursive: true });
+  }
+
+  const dirEntries = await fs.promises.readdir(literatureDir, { withFileTypes: true });
+  const existingFiles = dirEntries
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
+    .map((entry) => path.join(literatureDir, entry.name))
+    .sort();
+
+  const fileContents = new Array<{ filePath: string; rawContent: string }>(existingFiles.length);
+  await runWithConcurrency(existingFiles, 24, async (filePath, idx) => {
+    const rawContent = await fs.promises.readFile(filePath, 'utf8');
+    fileContents[idx] = { filePath, rawContent };
+  });
+
+  const { resultBase, filesToWrite } = runObsidianCore(options, fileContents);
+
+  await runWithConcurrency(filesToWrite, 24, async (item) => {
+    await fs.promises.writeFile(item.filePath, item.content, 'utf8');
+  });
+
+  let sourcesExported = 0;
+  if (options.evidence && options.evidence.length > 0 && direction !== 'import') {
+    const sourceWrites = options.evidence.map((ev) => {
+      const safeEvId = ev.id.replace(/[^a-zA-Z0-9._-]+/g, '-') || 'ev';
+      return {
+        evPath: resolveSafeChildPath(sourcesDir, `${safeEvId}.md`),
+        content: buildSourceNoteMarkdown(ev, options.councilId),
+      };
+    });
+    await runWithConcurrency(sourceWrites, 24, async (item) => {
+      await fs.promises.writeFile(item.evPath, item.content, 'utf8');
+    });
+    sourcesExported = sourceWrites.length;
+  }
+
+  const manuscriptsSynced: ObsidianManuscriptSynced[] = [];
+  for (const ms of options.manuscripts ?? []) {
+    const slug = ms.id.replace(/[^a-zA-Z0-9._-]+/g, '-') || 'manuscript';
+    const msPath = resolveSafeChildPath(manuscriptsDir, `${slug}.md`);
+    let diskContent: string | null = null;
+    if (direction !== 'export') {
+      try {
+        diskContent = await fs.promises.readFile(msPath, 'utf8');
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+      }
+    }
+    if (diskContent !== null && direction !== 'export') {
+      const { body } = parseObsidianFrontmatter(diskContent);
+      const trimmedBody = body.trim();
+      const importedEdits = trimmedBody !== ms.markdown.trim();
+      manuscriptsSynced.push({
+        id: ms.id,
+        title: ms.title,
+        filePath: msPath,
+        markdown: trimmedBody,
+        importedEdits,
+      });
+    } else if (direction !== 'import') {
+      const content = buildManuscriptExportMarkdown(ms, options.evidence);
+      await fs.promises.writeFile(msPath, content, 'utf8');
+      manuscriptsSynced.push({
+        id: ms.id,
+        title: ms.title,
+        filePath: msPath,
+        markdown: ms.markdown,
+        importedEdits: false,
+      });
+    }
+  }
+
+  return {
+    ...resultBase,
+    sourcesExported,
+    manuscriptsSynced,
   };
 }

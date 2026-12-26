@@ -134,16 +134,86 @@ const PERSIST_DEBOUNCE_MS = 200;
 export const MAX_LEDGER_CACHE_ENTRIES = 32;
 let rootDirOverrideForTests: string | null = null;
 const ledgerCache = new Map<string, StoredUsageLedger>();
+const pendingEvictedLedgers = new Map<string, StoredUsageLedger>();
+
+interface SeenKeyState {
+  map: Map<string, string>;
+  cachedObj: Record<string, string> | null;
+}
+const seenKeyStateByLedger = new WeakMap<StoredUsageLedger, SeenKeyState>();
+
+function trimSeenKeyMap(map: Map<string, string>, cap = MAX_SEEN_IDEMPOTENCY_KEYS): void {
+  while (map.size > cap) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function attachSeenKeyProperty(ledger: StoredUsageLedger, state: SeenKeyState): void {
+  seenKeyStateByLedger.set(ledger, state);
+  Object.defineProperty(ledger, 'seenIdempotencyKeys', {
+    enumerable: true,
+    configurable: true,
+    get(): Record<string, string> {
+      if (!state.cachedObj) {
+        const obj: Record<string, string> = {};
+        for (const [k, v] of state.map) {
+          obj[k] = v;
+        }
+        state.cachedObj = obj;
+      }
+      return state.cachedObj;
+    },
+    set(next: Record<string, string>) {
+      state.map.clear();
+      if (next && typeof next === 'object') {
+        for (const [k, v] of Object.entries(next)) {
+          if (typeof v === 'string') {
+            state.map.set(k, v);
+          }
+        }
+        trimSeenKeyMap(state.map);
+      }
+      state.cachedObj = null;
+    },
+  });
+}
+
+function getOrCreateSeenKeyState(ledger: StoredUsageLedger): SeenKeyState {
+  let state = seenKeyStateByLedger.get(ledger);
+  if (!state) {
+    const map = new Map<string, string>();
+    const raw = ledger.seenIdempotencyKeys;
+    if (raw && typeof raw === 'object') {
+      for (const [k, v] of Object.entries(raw)) {
+        if (typeof v === 'string') {
+          map.set(k, v);
+        }
+      }
+      trimSeenKeyMap(map);
+    }
+    state = { map, cachedObj: null };
+    attachSeenKeyProperty(ledger, state);
+  }
+  return state;
+}
 
 function evictLedgerCacheIfNeeded(): void {
   while (ledgerCache.size > MAX_LEDGER_CACHE_ENTRIES) {
     const oldestKey = ledgerCache.keys().next().value;
     if (!oldestKey) break;
     const evicted = ledgerCache.get(oldestKey);
-    if (evicted && (dirtyLedgers.has(oldestKey) || persistTimers.has(oldestKey))) {
-      persistLedgerSync(evicted);
-    }
     ledgerCache.delete(oldestKey);
+    if (evicted && (dirtyLedgers.has(oldestKey) || persistTimers.has(oldestKey))) {
+      const existingTimer = persistTimers.get(oldestKey);
+      if (existingTimer) {
+        clearTimeout(existingTimer);
+        persistTimers.delete(oldestKey);
+      }
+      pendingEvictedLedgers.set(oldestKey, evicted);
+      void enqueueAsyncLedgerWrite(oldestKey, evicted);
+    }
   }
 }
 
@@ -161,14 +231,14 @@ function nextPersistVersion(councilId: string): number {
   return next;
 }
 
-function enqueueAsyncLedgerWrite(councilId: string): Promise<void> {
+function enqueueAsyncLedgerWrite(councilId: string, evictedSnapshot?: StoredUsageLedger): Promise<void> {
   const version = nextPersistVersion(councilId);
   const prev = persistWriteChains.get(councilId) ?? Promise.resolve();
   const next = prev
     .catch(() => undefined)
     .then(async () => {
       if (persistVersions.get(councilId) !== version) return;
-      const current = ledgerCache.get(councilId);
+      const current = ledgerCache.get(councilId) ?? pendingEvictedLedgers.get(councilId) ?? evictedSnapshot;
       if (!current) return;
       dirtyLedgers.delete(councilId);
       let filePath = '';
@@ -177,6 +247,9 @@ function enqueueAsyncLedgerWrite(councilId: string): Promise<void> {
         const payload = serializeLedger(current);
         if (persistVersions.get(councilId) !== version) return;
         await atomicWriteFileAsyncWithRetry(filePath, payload);
+        if (persistVersions.get(councilId) === version) {
+          pendingEvictedLedgers.delete(councilId);
+        }
       } catch (err) {
         if (persistVersions.get(councilId) === version) {
           dirtyLedgers.add(councilId);
@@ -234,6 +307,7 @@ export function setCostLedgerRootDirForTests(dir: string | null): void {
   dirtyLedgers.clear();
   persistWriteChains.clear();
   persistVersions.clear();
+  pendingEvictedLedgers.clear();
   reservedUsdByCouncil.clear();
   rootDirOverrideForTests = dir;
   ledgerCache.clear();
@@ -243,10 +317,12 @@ export function clearSessionUsageCache(councilId?: string): void {
   if (councilId) {
     flushCostLedger(councilId);
     ledgerCache.delete(councilId);
+    pendingEvictedLedgers.delete(councilId);
     reservedUsdByCouncil.delete(councilId);
   } else {
     flushCostLedger();
     ledgerCache.clear();
+    pendingEvictedLedgers.clear();
     reservedUsdByCouncil.clear();
   }
 }
@@ -602,41 +678,27 @@ function normalizeIdempotencyKey(raw?: string | null): string | undefined {
   return trimmed.length > 0 ? trimmed.slice(0, 256) : undefined;
 }
 
-function trimSeenIdempotencyKeys(
-  rawMap: Record<string, string>,
-  cap = MAX_SEEN_IDEMPOTENCY_KEYS,
-): Record<string, string> {
-  const keys = Object.keys(rawMap);
-  if (keys.length <= cap) return rawMap;
-  const trimmed: Record<string, string> = {};
-  const start = Math.max(0, keys.length - cap);
-  for (let i = start; i < keys.length; i += 1) {
-    const k = keys[i];
-    trimmed[k] = rawMap[k];
-  }
-  return trimmed;
-}
-
-function normalizeSeenIdempotencyKeys(
+function normalizeSeenIdempotencyKeysToMap(
   raw: unknown,
   records: CostUsageRecord[],
-): Record<string, string> {
-  const out: Record<string, string> = {};
+): Map<string, string> {
+  const map = new Map<string, string>();
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
       const cleanKey = normalizeIdempotencyKey(key);
       if (cleanKey && typeof val === 'string' && val.trim()) {
-        out[cleanKey] = val.trim();
+        map.set(cleanKey, val.trim());
       }
     }
   }
   for (const rec of records) {
     const cleanKey = normalizeIdempotencyKey(rec.idempotencyKey);
-    if (cleanKey && !out[cleanKey]) {
-      out[cleanKey] = rec.id;
+    if (cleanKey && !map.has(cleanKey)) {
+      map.set(cleanKey, rec.id);
     }
   }
-  return trimSeenIdempotencyKeys(out);
+  trimSeenKeyMap(map);
+  return map;
 }
 
 function readFailSafeBudgetCap(councilId: string, explicitFallback?: number | null): number | null {
@@ -698,6 +760,19 @@ export function loadSessionUsageLedger(
     return cached;
   }
 
+  const pendingEvicted = pendingEvictedLedgers.get(councilId);
+  if (pendingEvicted) {
+    pendingEvictedLedgers.delete(councilId);
+    if (pendingEvicted.budgetCapUsd === null && options?.fallbackBudgetCapUsd !== undefined) {
+      const norm = normalizeBudgetCapUsd(options.fallbackBudgetCapUsd);
+      if (norm !== null) pendingEvicted.budgetCapUsd = norm;
+    }
+    ledgerCache.set(councilId, pendingEvicted);
+    evictLedgerCacheIfNeeded();
+    return pendingEvicted;
+  }
+
+  let seenMap = new Map<string, string>();
   let loaded: StoredUsageLedger = {
     version: 1,
     councilId,
@@ -720,13 +795,14 @@ export function loadSessionUsageLedger(
         normalizeBudgetCapUsd(parsed.budgetCapUsd) ??
         readFailSafeBudgetCap(councilId, options?.fallbackBudgetCapUsd);
       const records = Array.isArray(parsed.records) ? parsed.records : [];
+      seenMap = normalizeSeenIdempotencyKeysToMap(parsed.seenIdempotencyKeys, records);
       loaded = {
         version: 1,
         councilId,
         budgetCapUsd,
         totals: normalizeStoredTotals(parsed.totals, records, budgetCapUsd),
         records,
-        seenIdempotencyKeys: normalizeSeenIdempotencyKeys(parsed.seenIdempotencyKeys, records),
+        seenIdempotencyKeys: {},
       };
     }
   } catch (err) {
@@ -737,6 +813,7 @@ export function loadSessionUsageLedger(
         `Backed up to "${backupPath ?? 'backup_failed'}". Preserved budgetCapUsd=${preservedCap === null ? 'null' : `$${preservedCap.toFixed(4)}`}.`,
       err,
     );
+    seenMap = new Map<string, string>();
     loaded = {
       version: 1,
       councilId,
@@ -749,20 +826,30 @@ export function loadSessionUsageLedger(
     };
   }
 
+  attachSeenKeyProperty(loaded, { map: seenMap, cachedObj: null });
   ledgerCache.set(councilId, loaded);
   evictLedgerCacheIfNeeded();
   return loaded;
 }
 
 function serializeLedger(ledger: StoredUsageLedger): string {
-  ledger.seenIdempotencyKeys = trimSeenIdempotencyKeys(ledger.seenIdempotencyKeys);
+  const seenState = getOrCreateSeenKeyState(ledger);
+  trimSeenKeyMap(seenState.map);
+  const seenObj = seenState.cachedObj ?? (() => {
+    const obj: Record<string, string> = {};
+    for (const [k, v] of seenState.map) {
+      obj[k] = v;
+    }
+    seenState.cachedObj = obj;
+    return obj;
+  })();
   const trimmed: StoredUsageLedger = {
     version: 1,
     councilId: ledger.councilId,
     budgetCapUsd: ledger.budgetCapUsd,
     totals: ledger.totals,
     records: ledger.records.slice(-MAX_PERSISTED_RECORDS),
-    seenIdempotencyKeys: ledger.seenIdempotencyKeys,
+    seenIdempotencyKeys: seenObj,
   };
   return JSON.stringify(trimmed);
 }
@@ -778,6 +865,7 @@ function persistLedgerSync(ledger: StoredUsageLedger): void {
   try {
     const filePath = getUsageFilePath(ledger.councilId);
     atomicWriteFile(filePath, serializeLedger(ledger));
+    pendingEvictedLedgers.delete(ledger.councilId);
   } catch (err) {
     dirtyLedgers.add(ledger.councilId);
     console.error(`[costLedger] Failed to persist usage.json synchronously for "${ledger.councilId}":`, err);
@@ -803,23 +891,35 @@ function schedulePersistLedgerAsync(ledger: StoredUsageLedger): void {
 
 export function flushCostLedger(councilId?: string): void {
   if (councilId) {
-    if (dirtyLedgers.has(councilId) || persistTimers.has(councilId)) {
-      const ledger = ledgerCache.get(councilId);
+    if (dirtyLedgers.has(councilId) || persistTimers.has(councilId) || pendingEvictedLedgers.has(councilId)) {
+      const ledger = ledgerCache.get(councilId) ?? pendingEvictedLedgers.get(councilId);
       if (ledger) persistLedgerSync(ledger);
     }
     return;
   }
-  const pendingIds = new Set([...dirtyLedgers, ...persistTimers.keys()]);
+  const pendingIds = new Set([...dirtyLedgers, ...persistTimers.keys(), ...pendingEvictedLedgers.keys()]);
   for (const id of pendingIds) {
-    const ledger = ledgerCache.get(id);
+    const ledger = ledgerCache.get(id) ?? pendingEvictedLedgers.get(id);
     if (ledger) persistLedgerSync(ledger);
   }
 }
 
 export async function flushCostLedgerAsync(councilId?: string): Promise<void> {
   const targetIds = councilId
-    ? (dirtyLedgers.has(councilId) || persistTimers.has(councilId) || persistWriteChains.has(councilId) ? [councilId] : [])
-    : Array.from(new Set([...dirtyLedgers, ...persistTimers.keys(), ...persistWriteChains.keys()]));
+    ? (dirtyLedgers.has(councilId) ||
+       persistTimers.has(councilId) ||
+       persistWriteChains.has(councilId) ||
+       pendingEvictedLedgers.has(councilId)
+        ? [councilId]
+        : [])
+    : Array.from(
+        new Set([
+          ...dirtyLedgers,
+          ...persistTimers.keys(),
+          ...persistWriteChains.keys(),
+          ...pendingEvictedLedgers.keys(),
+        ]),
+      );
   await Promise.all(
     targetIds.map(async (id) => {
       const t = persistTimers.get(id);
@@ -828,9 +928,9 @@ export async function flushCostLedgerAsync(councilId?: string): Promise<void> {
         persistTimers.delete(id);
       }
       if (dirtyLedgers.has(id) || t) {
-        const ledger = ledgerCache.get(id);
+        const ledger = ledgerCache.get(id) ?? pendingEvictedLedgers.get(id);
         if (ledger) {
-          await enqueueAsyncLedgerWrite(id);
+          await enqueueAsyncLedgerWrite(id, ledger);
           return;
         }
       }
@@ -945,7 +1045,7 @@ export function hasRecordedIdempotencyKey(councilId: string, idempotencyKey: str
   const cleanKey = normalizeIdempotencyKey(idempotencyKey);
   if (!cleanKey) return false;
   const ledger = loadSessionUsageLedger(councilId);
-  return Boolean(ledger.seenIdempotencyKeys[cleanKey]);
+  return getOrCreateSeenKeyState(ledger).map.has(cleanKey);
 }
 
 export function recordSessionLlmUsage(params: {
@@ -966,12 +1066,15 @@ export function recordSessionLlmUsage(params: {
     ledger.budgetCapUsd = normalizeBudgetCapUsd(params.budgetCapUsd);
   }
 
+  const seenState = getOrCreateSeenKeyState(ledger);
+  const seenMap = seenState.map;
   const cleanIdempotencyKey = normalizeIdempotencyKey(params.idempotencyKey);
-  if (cleanIdempotencyKey && ledger.seenIdempotencyKeys[cleanIdempotencyKey]) {
-    const existingId = ledger.seenIdempotencyKeys[cleanIdempotencyKey];
-    // Refresh recency for deterministic LRU retention under MAX_SEEN_IDEMPOTENCY_KEYS.
-    delete ledger.seenIdempotencyKeys[cleanIdempotencyKey];
-    ledger.seenIdempotencyKeys[cleanIdempotencyKey] = existingId;
+  const existingId = cleanIdempotencyKey ? seenMap.get(cleanIdempotencyKey) : undefined;
+  if (cleanIdempotencyKey && existingId) {
+    // O(1) LRU recency refresh under MAX_SEEN_IDEMPOTENCY_KEYS.
+    seenMap.delete(cleanIdempotencyKey);
+    seenMap.set(cleanIdempotencyKey, existingId);
+    seenState.cachedObj = null;
     const existingRecord =
       ledger.records.find((r) => r.id === existingId || r.idempotencyKey === cleanIdempotencyKey) ?? {
         id: existingId,
@@ -1044,11 +1147,12 @@ export function recordSessionLlmUsage(params: {
     ledger.budgetCapUsd !== null && ledger.totals.totalCostUsd >= ledger.budgetCapUsd;
   ledger.records.push(record);
   if (cleanIdempotencyKey) {
-    delete ledger.seenIdempotencyKeys[cleanIdempotencyKey];
-    ledger.seenIdempotencyKeys[cleanIdempotencyKey] = record.id;
-    ledger.seenIdempotencyKeys = trimSeenIdempotencyKeys(ledger.seenIdempotencyKeys);
+    seenMap.delete(cleanIdempotencyKey);
+    seenMap.set(cleanIdempotencyKey, record.id);
+    trimSeenKeyMap(seenMap);
+    seenState.cachedObj = null;
   }
-  if (ledger.records.length > MAX_PERSISTED_RECORDS) {
+  if (ledger.records.length > MAX_PERSISTED_RECORDS + 256) {
     ledger.records = ledger.records.slice(-MAX_PERSISTED_RECORDS);
   }
   if (nowExceeded && !wasExceeded) {

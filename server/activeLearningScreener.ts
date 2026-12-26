@@ -62,95 +62,281 @@ const STOPWORDS = new Set([
   'paper', 'results', 'methods', 'conclusion', 'background', 'objective',
 ]);
 
-interface SparseVector {
-  indices: number[];
-  values: number[];
+interface CachedDenseEmbeddings {
+  dim: number;
+  count: number;
+  matrix: Float32Array;
+  present: Uint8Array;
+  firstIdx: number;
+  firstRef: number[] | null;
+  lastIdx: number;
+  lastRef: number[] | null;
 }
 
-function tokenizeDocument(ev: EvidenceRecord): string[] {
-  const raw = [
-    ev.title || '',
-    ev.title || '',
-    ev.rawSnippet || '',
-    (ev.fullTextExcerpt || '').slice(0, 1800),
-    ev.venue || '',
-    (ev.extractedFacts ?? []).join(' '),
-  ].join(' ');
-
-  const tokens = raw
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim()
-    .split(/\s+/)
-    .filter((t) => t.length >= 3 && !STOPWORDS.has(t));
-
-  return tokens;
+interface WarmLogisticModel {
+  totalDim: number;
+  l2Lambda: number;
+  learningRate: number;
+  labeledCount: number;
+  weights: Float64Array;
+  bias: number;
 }
 
-function buildTfIdfMatrix(
-  evidence: EvidenceRecord[],
-  maxVocab = 4096,
-): { vectors: SparseVector[]; vocabSize: number } {
-  const docTokens = evidence.map(tokenizeDocument);
+interface CachedTfIdfCorpus {
+  evidenceRefs: EvidenceRecord[];
+  docIds: string[];
+  rowOffsets: Int32Array;
+  colIndices: Int32Array;
+  values: Float32Array;
+  vocabSize: number;
+  denseByRef: WeakMap<Record<string, number[]>, CachedDenseEmbeddings>;
+  warmModel: WarmLogisticModel | null;
+}
+
+const MAX_RECENT_CORPORA = 4;
+const corpusCacheByArrayRef = new WeakMap<EvidenceRecord[], CachedTfIdfCorpus>();
+const recentCorpora: CachedTfIdfCorpus[] = [];
+
+const TOKEN_REGEX = /[a-z0-9]{3,}/g;
+
+function countDocTerms(ev: EvidenceRecord): Map<string, number> {
+  const tf = new Map<string, number>();
+
+  const scanText = (text: string | undefined, weight: number) => {
+    if (!text) return;
+    const lower = text.toLowerCase();
+    TOKEN_REGEX.lastIndex = 0;
+    let m: RegExpExecArray | null = TOKEN_REGEX.exec(lower);
+    while (m !== null) {
+      const tok = m[0];
+      if (!STOPWORDS.has(tok)) {
+        tf.set(tok, (tf.get(tok) ?? 0) + weight);
+      }
+      m = TOKEN_REGEX.exec(lower);
+    }
+  };
+
+  // Match original 2x title weighting + snippet + excerpt (1800 chars) + venue + extractedFacts
+  scanText(ev.title, 2);
+  scanText(ev.rawSnippet, 1);
+  if (ev.fullTextExcerpt) {
+    scanText(
+      ev.fullTextExcerpt.length > 1800 ? ev.fullTextExcerpt.slice(0, 1800) : ev.fullTextExcerpt,
+      1,
+    );
+  }
+  scanText(ev.venue, 1);
+  if (ev.extractedFacts && ev.extractedFacts.length > 0) {
+    for (let i = 0; i < ev.extractedFacts.length; i += 1) {
+      scanText(ev.extractedFacts[i], 1);
+    }
+  }
+  return tf;
+}
+
+function buildCachedTfIdfCorpus(evidence: EvidenceRecord[], maxVocab = 4096): CachedTfIdfCorpus {
+  const nDocs = evidence.length;
+  const docTfs: Array<Map<string, number>> = new Array(nDocs);
   const docFreq = new Map<string, number>();
 
-  for (const tokens of docTokens) {
-    const seen = new Set(tokens);
-    for (const tok of seen) {
+  for (let i = 0; i < nDocs; i += 1) {
+    const tf = countDocTerms(evidence[i]);
+    docTfs[i] = tf;
+    for (const tok of tf.keys()) {
       docFreq.set(tok, (docFreq.get(tok) ?? 0) + 1);
     }
   }
 
-  const totalDocs = Math.max(1, evidence.length);
-  const rankedTerms = Array.from(docFreq.entries())
-    .filter(([, df]) => df >= 1 && (totalDocs <= 3 || df < totalDocs))
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .slice(0, maxVocab);
+  const totalDocs = Math.max(1, nDocs);
+  const rankedTerms: Array<[string, number]> = [];
+  for (const entry of docFreq.entries()) {
+    const df = entry[1];
+    if (df >= 1 && (totalDocs <= 3 || df < totalDocs)) {
+      rankedTerms.push(entry);
+    }
+  }
+  rankedTerms.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const vocabSize = Math.min(maxVocab, rankedTerms.length);
 
   const termToIdx = new Map<string, number>();
-  const idf = new Float64Array(rankedTerms.length);
-  for (let i = 0; i < rankedTerms.length; i += 1) {
+  const idf = new Float64Array(vocabSize);
+  for (let i = 0; i < vocabSize; i += 1) {
     termToIdx.set(rankedTerms[i][0], i);
     idf[i] = Math.log((totalDocs + 1) / (rankedTerms[i][1] + 1)) + 1;
   }
 
-  const vectors: SparseVector[] = docTokens.map((tokens) => {
-    const tf = new Map<number, number>();
-    for (const tok of tokens) {
+  const rowOffsets = new Int32Array(nDocs + 1);
+  let totalNnz = 0;
+  for (let i = 0; i < nDocs; i += 1) {
+    const tf = docTfs[i];
+    let nnz = 0;
+    for (const tok of tf.keys()) {
+      if (termToIdx.has(tok)) nnz += 1;
+    }
+    rowOffsets[i] = totalNnz;
+    totalNnz += nnz;
+  }
+  rowOffsets[nDocs] = totalNnz;
+
+  const colIndices = new Int32Array(totalNnz);
+  const values = new Float32Array(totalNnz);
+  const docIds = new Array<string>(nDocs);
+
+  for (let i = 0; i < nDocs; i += 1) {
+    docIds[i] = evidence[i].id;
+    const tf = docTfs[i];
+    const start = rowOffsets[i];
+    let write = start;
+    let normSq = 0;
+    for (const [tok, count] of tf.entries()) {
       const idx = termToIdx.get(tok);
       if (idx !== undefined) {
-        tf.set(idx, (tf.get(idx) ?? 0) + 1);
+        const w = (1 + Math.log(count)) * idf[idx];
+        colIndices[write] = idx;
+        values[write] = w;
+        normSq += w * w;
+        write += 1;
       }
     }
-    const indices: number[] = [];
-    const values: number[] = [];
-    let normSq = 0;
-    for (const [idx, count] of tf.entries()) {
-      const weight = (1 + Math.log(count)) * idf[idx];
-      indices.push(idx);
-      values.push(weight);
-      normSq += weight * weight;
+    if (normSq > 0) {
+      const invNorm = 1 / Math.sqrt(normSq);
+      for (let p = start; p < write; p += 1) {
+        values[p] *= invNorm;
+      }
     }
-    const norm = Math.sqrt(normSq) || 1;
-    for (let i = 0; i < values.length; i += 1) {
-      values[i] /= norm;
-    }
-    return { indices, values };
-  });
+  }
 
-  return { vectors, vocabSize: rankedTerms.length };
+  return {
+    evidenceRefs: evidence.slice(),
+    docIds,
+    rowOffsets,
+    colIndices,
+    values,
+    vocabSize,
+    denseByRef: new WeakMap(),
+    warmModel: null,
+  };
 }
 
-function normalizeDenseVector(vec: number[]): number[] {
-  let normSq = 0;
-  for (let i = 0; i < vec.length; i += 1) {
-    normSq += vec[i] * vec[i];
+function evidenceMatchesCached(evidence: EvidenceRecord[], cached: CachedTfIdfCorpus): boolean {
+  const n = evidence.length;
+  if (cached.evidenceRefs.length !== n) return false;
+  for (let i = 0; i < n; i += 1) {
+    if (cached.evidenceRefs[i] !== evidence[i]) return false;
   }
-  const norm = Math.sqrt(normSq);
-  if (!Number.isFinite(norm) || norm <= 1e-12) {
-    return vec.map(() => 0);
+  return true;
+}
+
+function getOrBuildTfIdfCorpus(evidence: EvidenceRecord[]): CachedTfIdfCorpus {
+  const byRef = corpusCacheByArrayRef.get(evidence);
+  if (byRef && evidenceMatchesCached(evidence, byRef)) {
+    return byRef;
   }
-  return vec.map((v) => v / norm);
+
+  const n = evidence.length;
+  for (let i = 0; i < recentCorpora.length; i += 1) {
+    const candidate = recentCorpora[i];
+    if (
+      candidate.evidenceRefs.length === n &&
+      (n === 0 ||
+        (candidate.evidenceRefs[0] === evidence[0] &&
+          candidate.evidenceRefs[n - 1] === evidence[n - 1])) &&
+      evidenceMatchesCached(evidence, candidate)
+    ) {
+      corpusCacheByArrayRef.set(evidence, candidate);
+      if (i > 0) {
+        recentCorpora.splice(i, 1);
+        recentCorpora.unshift(candidate);
+      }
+      return candidate;
+    }
+  }
+
+  const built = buildCachedTfIdfCorpus(evidence);
+  corpusCacheByArrayRef.set(evidence, built);
+  recentCorpora.unshift(built);
+  if (recentCorpora.length > MAX_RECENT_CORPORA) {
+    recentCorpora.length = MAX_RECENT_CORPORA;
+  }
+  return built;
+}
+
+function getOrBuildDenseEmbeddings(
+  corpus: CachedTfIdfCorpus,
+  embeddings: Record<string, number[]> | undefined,
+): CachedDenseEmbeddings | null {
+  if (!embeddings) return null;
+  const cached = corpus.denseByRef.get(embeddings);
+  if (cached) {
+    const validFirst =
+      cached.firstIdx < 0 || embeddings[corpus.docIds[cached.firstIdx]] === cached.firstRef;
+    const validLast =
+      cached.lastIdx < 0 || embeddings[corpus.docIds[cached.lastIdx]] === cached.lastRef;
+    if (validFirst && validLast) {
+      return cached;
+    }
+  }
+
+  const nDocs = corpus.docIds.length;
+  let dim = 0;
+  for (let i = 0; i < nDocs; i += 1) {
+    const vec = embeddings[corpus.docIds[i]];
+    if (Array.isArray(vec) && vec.length > 0) {
+      dim = vec.length;
+      break;
+    }
+  }
+  if (dim === 0) return null;
+
+  const matrix = new Float32Array(nDocs * dim);
+  const present = new Uint8Array(nDocs);
+  let count = 0;
+  let firstIdx = -1;
+  let firstRef: number[] | null = null;
+  let lastIdx = -1;
+  let lastRef: number[] | null = null;
+
+  for (let i = 0; i < nDocs; i += 1) {
+    const vec = embeddings[corpus.docIds[i]];
+    if (!Array.isArray(vec) || vec.length !== dim) continue;
+    let normSq = 0;
+    for (let d = 0; d < dim; d += 1) {
+      const v = vec[d];
+      normSq += v * v;
+    }
+    present[i] = 1;
+    count += 1;
+    if (firstIdx < 0) {
+      firstIdx = i;
+      firstRef = vec;
+    }
+    lastIdx = i;
+    lastRef = vec;
+
+    const norm = Math.sqrt(normSq);
+    if (Number.isFinite(norm) && norm > 1e-12) {
+      const invNorm = 1 / norm;
+      const base = i * dim;
+      for (let d = 0; d < dim; d += 1) {
+        matrix[base + d] = vec[d] * invNorm;
+      }
+    }
+  }
+
+  if (count === 0) return null;
+
+  const entry: CachedDenseEmbeddings = {
+    dim,
+    count,
+    matrix,
+    present,
+    firstIdx,
+    firstRef,
+    lastIdx,
+    lastRef,
+  };
+  corpus.denseByRef.set(embeddings, entry);
+  return entry;
 }
 
 function sigmoid(z: number): number {
@@ -159,19 +345,25 @@ function sigmoid(z: number): number {
   return 1 / (1 + Math.exp(-z));
 }
 
-function dotSparse(vec: SparseVector, weights: Float64Array): number {
+function dotDenseRow(
+  matrix: Float32Array,
+  base: number,
+  weights: Float64Array,
+  offset: number,
+  dim: number,
+): number {
   let sum = 0;
-  for (let i = 0; i < vec.indices.length; i += 1) {
-    sum += vec.values[i] * weights[vec.indices[i]];
+  const dim4 = dim - (dim & 3);
+  let j = 0;
+  for (; j < dim4; j += 4) {
+    sum +=
+      matrix[base + j] * weights[offset + j] +
+      matrix[base + j + 1] * weights[offset + j + 1] +
+      matrix[base + j + 2] * weights[offset + j + 2] +
+      matrix[base + j + 3] * weights[offset + j + 3];
   }
-  return sum;
-}
-
-function dotDense(vec: number[] | undefined, weights: Float64Array, offset: number): number {
-  if (!vec) return 0;
-  let sum = 0;
-  for (let i = 0; i < vec.length; i += 1) {
-    sum += vec[i] * weights[offset + i];
+  for (; j < dim; j += 1) {
+    sum += matrix[base + j] * weights[offset + j];
   }
   return sum;
 }
@@ -198,7 +390,8 @@ export function rankActiveLearningCandidates(
     options.consecutiveIrrelevantThreshold ?? Math.max(10, Math.round(totalDocuments * 0.1));
 
   const labelById = new Map<string, ActiveLearningLabelValue>();
-  for (const item of labels) {
+  for (let i = 0; i < labels.length; i += 1) {
+    const item = labels[i];
     labelById.set(item.evidenceId, item.label);
   }
 
@@ -209,154 +402,230 @@ export function rankActiveLearningCandidates(
     else excludedCount += 1;
   }
 
-  const { vectors: sparseVectors, vocabSize } = buildTfIdfMatrix(evidence);
+  const corpus = getOrBuildTfIdfCorpus(evidence);
+  const { vocabSize, rowOffsets, colIndices, values: sparseValues, docIds } = corpus;
 
-  let embeddingDimension = 0;
-  if (embeddings) {
-    for (const ev of evidence) {
-      const vec = embeddings[ev.id];
-      if (Array.isArray(vec) && vec.length > 0) {
-        embeddingDimension = vec.length;
-        break;
-      }
-    }
-  }
+  const dense = getOrBuildDenseEmbeddings(corpus, embeddings);
+  const embeddingDimension = dense ? dense.dim : 0;
+  const usedDenseEmbeddings = dense !== null && dense.count > 0 && embeddingDimension > 0;
+  const denseMatrix = dense ? dense.matrix : null;
+  const densePresent = dense ? dense.present : null;
 
-  const normalizedEmbeddings = new Map<string, number[]>();
-  if (embeddings && embeddingDimension > 0) {
-    for (const ev of evidence) {
-      const vec = embeddings[ev.id];
-      if (Array.isArray(vec) && vec.length === embeddingDimension) {
-        normalizedEmbeddings.set(ev.id, normalizeDenseVector(vec));
-      }
-    }
-  }
-  const usedDenseEmbeddings = normalizedEmbeddings.size > 0 && embeddingDimension > 0;
-
-  const labeledIndices: number[] = [];
-  const unlabeledIndices: number[] = [];
-  for (let i = 0; i < evidence.length; i += 1) {
-    if (labelById.has(evidence[i].id)) {
-      labeledIndices.push(i);
+  const labeledDocIndices: number[] = [];
+  const unlabeledDocIndices: number[] = [];
+  for (let i = 0; i < totalDocuments; i += 1) {
+    if (labelById.has(docIds[i])) {
+      labeledDocIndices.push(i);
     } else {
-      unlabeledIndices.push(i);
+      unlabeledDocIndices.push(i);
     }
   }
 
-  const probabilities = new Map<string, number>();
+  const labeledCount = labeledDocIndices.length;
+  const unlabeledCount = unlabeledDocIndices.length;
+  const unlabeledProbs = new Float64Array(unlabeledCount);
   let modelMode: 'logistic_l2' | 'positive_centroid' | 'uninitialized' = 'uninitialized';
 
   if (includedCount > 0 && excludedCount > 0 && vocabSize + embeddingDimension > 0) {
     modelMode = 'logistic_l2';
     const totalDim = vocabSize + embeddingDimension;
-    const weights = new Float64Array(totalDim);
-    let bias = Math.log((includedCount + 0.5) / (excludedCount + 0.5));
-
     const l2Lambda = options.l2Lambda ?? 0.015;
-    const epochs = options.epochs ?? 75;
+    const baseEpochs = options.epochs ?? 75;
     const learningRate = options.learningRate ?? 0.9;
 
-    const totalLabeled = labeledIndices.length;
-    const posWeight = totalLabeled / (2 * includedCount);
-    const negWeight = totalLabeled / (2 * excludedCount);
-    const grad = new Float64Array(totalDim);
+    const posWeight = labeledCount / (2 * includedCount);
+    const negWeight = labeledCount / (2 * excludedCount);
 
-    for (let epoch = 0; epoch < epochs; epoch += 1) {
+    // Pre-pack indexed typed arrays to eliminate all Map/string lookups in the inner loop
+    const labeledIdxArr = new Int32Array(labeledCount);
+    const labeledY = new Float64Array(labeledCount);
+    const labeledW = new Float64Array(labeledCount);
+    for (let k = 0; k < labeledCount; k += 1) {
+      const dIdx = labeledDocIndices[k];
+      labeledIdxArr[k] = dIdx;
+      const isPos = labelById.get(docIds[dIdx]) === 'include';
+      labeledY[k] = isPos ? 1 : 0;
+      labeledW[k] = isPos ? posWeight : negWeight;
+    }
+
+    const weights = new Float64Array(totalDim);
+    let bias = Math.log((includedCount + 0.5) / (excludedCount + 0.5));
+    let epochsToRun = baseEpochs;
+    let isWarmStart = false;
+
+    const prevWarm = corpus.warmModel;
+    if (
+      options.epochs === undefined &&
+      prevWarm !== null &&
+      prevWarm.totalDim === totalDim &&
+      prevWarm.l2Lambda === l2Lambda &&
+      prevWarm.learningRate === learningRate &&
+      Math.abs(labeledCount - prevWarm.labeledCount) <= 10
+    ) {
+      weights.set(prevWarm.weights);
+      bias = prevWarm.bias;
+      epochsToRun = Math.min(baseEpochs, 18);
+      isWarmStart = true;
+    }
+
+    const grad = new Float64Array(totalDim);
+    const invN = 1 / labeledCount;
+    const dim4 = embeddingDimension - (embeddingDimension & 3);
+
+    for (let epoch = 0; epoch < epochsToRun; epoch += 1) {
       grad.fill(0);
       let gradBias = 0;
 
-      for (const idx of labeledIndices) {
-        const ev = evidence[idx];
-        const y = labelById.get(ev.id) === 'include' ? 1 : 0;
-        const sampleWeight = y === 1 ? posWeight : negWeight;
-        const sv = sparseVectors[idx];
-        const dv = normalizedEmbeddings.get(ev.id);
+      for (let k = 0; k < labeledCount; k += 1) {
+        const docIdx = labeledIdxArr[k];
+        const y = labeledY[k];
+        const sampleWeight = labeledW[k];
 
-        const logit = bias + dotSparse(sv, weights) + dotDense(dv, weights, vocabSize);
+        let logit = bias;
+        const rStart = rowOffsets[docIdx];
+        const rEnd = rowOffsets[docIdx + 1];
+        for (let p = rStart; p < rEnd; p += 1) {
+          logit += sparseValues[p] * weights[colIndices[p]];
+        }
+        const hasDense = denseMatrix !== null && densePresent![docIdx] === 1;
+        const dBase = hasDense ? docIdx * embeddingDimension : 0;
+        if (hasDense) {
+          logit += dotDenseRow(denseMatrix!, dBase, weights, vocabSize, embeddingDimension);
+        }
+
         const diff = (sigmoid(logit) - y) * sampleWeight;
         gradBias += diff;
 
-        for (let j = 0; j < sv.indices.length; j += 1) {
-          grad[sv.indices[j]] += diff * sv.values[j];
+        for (let p = rStart; p < rEnd; p += 1) {
+          grad[colIndices[p]] += diff * sparseValues[p];
         }
-        if (dv) {
-          for (let j = 0; j < dv.length; j += 1) {
-            grad[vocabSize + j] += diff * dv[j];
+        if (hasDense) {
+          let j = 0;
+          for (; j < dim4; j += 4) {
+            grad[vocabSize + j] += diff * denseMatrix![dBase + j];
+            grad[vocabSize + j + 1] += diff * denseMatrix![dBase + j + 1];
+            grad[vocabSize + j + 2] += diff * denseMatrix![dBase + j + 2];
+            grad[vocabSize + j + 3] += diff * denseMatrix![dBase + j + 3];
+          }
+          for (; j < embeddingDimension; j += 1) {
+            grad[vocabSize + j] += diff * denseMatrix![dBase + j];
           }
         }
       }
 
-      const step = learningRate / (1 + epoch * 0.04);
-      const invN = 1 / totalLabeled;
-      bias -= step * (gradBias * invN);
+      const step = isWarmStart
+        ? (learningRate * 0.65) / (1 + epoch * 0.08)
+        : learningRate / (1 + epoch * 0.04);
+      const biasDelta = step * (gradBias * invN);
+      bias -= biasDelta;
+      let maxDelta = Math.abs(biasDelta);
+
       for (let d = 0; d < totalDim; d += 1) {
-        weights[d] -= step * (grad[d] * invN + l2Lambda * weights[d]);
+        const delta = step * (grad[d] * invN + l2Lambda * weights[d]);
+        weights[d] -= delta;
+        const absD = delta < 0 ? -delta : delta;
+        if (absD > maxDelta) maxDelta = absD;
+      }
+
+      if (maxDelta < 1e-4 && epoch >= 4) {
+        break;
       }
     }
 
-    for (const idx of unlabeledIndices) {
-      const ev = evidence[idx];
-      const sv = sparseVectors[idx];
-      const dv = normalizedEmbeddings.get(ev.id);
-      const logit = bias + dotSparse(sv, weights) + dotDense(dv, weights, vocabSize);
-      probabilities.set(ev.id, sigmoid(logit));
+    corpus.warmModel = {
+      totalDim,
+      l2Lambda,
+      learningRate,
+      labeledCount,
+      weights: new Float64Array(weights),
+      bias,
+    };
+
+    for (let u = 0; u < unlabeledCount; u += 1) {
+      const docIdx = unlabeledDocIndices[u];
+      let logit = bias;
+      const rStart = rowOffsets[docIdx];
+      const rEnd = rowOffsets[docIdx + 1];
+      for (let p = rStart; p < rEnd; p += 1) {
+        logit += sparseValues[p] * weights[colIndices[p]];
+      }
+      if (denseMatrix !== null && densePresent![docIdx] === 1) {
+        logit += dotDenseRow(
+          denseMatrix,
+          docIdx * embeddingDimension,
+          weights,
+          vocabSize,
+          embeddingDimension,
+        );
+      }
+      unlabeledProbs[u] = sigmoid(logit);
     }
   } else if (includedCount > 0 && vocabSize + embeddingDimension > 0) {
     modelMode = 'positive_centroid';
     const totalDim = vocabSize + embeddingDimension;
     const centroid = new Float64Array(totalDim);
-    for (const idx of labeledIndices) {
-      const ev = evidence[idx];
-      if (labelById.get(ev.id) !== 'include') continue;
-      const sv = sparseVectors[idx];
-      for (let j = 0; j < sv.indices.length; j += 1) {
-        centroid[sv.indices[j]] += sv.values[j] / includedCount;
+    const invInc = 1 / includedCount;
+    for (let k = 0; k < labeledCount; k += 1) {
+      const docIdx = labeledDocIndices[k];
+      if (labelById.get(docIds[docIdx]) !== 'include') continue;
+      const rStart = rowOffsets[docIdx];
+      const rEnd = rowOffsets[docIdx + 1];
+      for (let p = rStart; p < rEnd; p += 1) {
+        centroid[colIndices[p]] += sparseValues[p] * invInc;
       }
-      const dv = normalizedEmbeddings.get(ev.id);
-      if (dv) {
-        for (let j = 0; j < dv.length; j += 1) {
-          centroid[vocabSize + j] += dv[j] / includedCount;
+      if (denseMatrix !== null && densePresent![docIdx] === 1) {
+        const dBase = docIdx * embeddingDimension;
+        for (let j = 0; j < embeddingDimension; j += 1) {
+          centroid[vocabSize + j] += denseMatrix[dBase + j] * invInc;
         }
       }
     }
-    for (const idx of unlabeledIndices) {
-      const ev = evidence[idx];
-      const sv = sparseVectors[idx];
-      const dv = normalizedEmbeddings.get(ev.id);
-      const sim = dotSparse(sv, centroid) + dotDense(dv, centroid, vocabSize);
-      probabilities.set(ev.id, sigmoid(sim * 4 - 0.5));
+    for (let u = 0; u < unlabeledCount; u += 1) {
+      const docIdx = unlabeledDocIndices[u];
+      let sim = 0;
+      const rStart = rowOffsets[docIdx];
+      const rEnd = rowOffsets[docIdx + 1];
+      for (let p = rStart; p < rEnd; p += 1) {
+        sim += sparseValues[p] * centroid[colIndices[p]];
+      }
+      if (denseMatrix !== null && densePresent![docIdx] === 1) {
+        sim += dotDenseRow(
+          denseMatrix,
+          docIdx * embeddingDimension,
+          centroid,
+          vocabSize,
+          embeddingDimension,
+        );
+      }
+      unlabeledProbs[u] = sigmoid(sim * 4 - 0.5);
     }
   } else {
-    for (const idx of unlabeledIndices) {
-      probabilities.set(evidence[idx].id, 0.5);
-    }
+    unlabeledProbs.fill(0.5);
   }
 
-  const rankedCandidates: ActiveLearningCandidateScore[] = unlabeledIndices
-    .map((idx) => {
-      const evId = evidence[idx].id;
-      const prob = probabilities.get(evId) ?? 0.5;
-      const roundedProb = Math.round(prob * 10000) / 10000;
-      return {
-        evidenceId: evId,
-        priorityScore: Math.round(prob * 1000) / 10,
-        relevanceProbability: roundedProb,
-        rank: 0,
-      };
-    })
-    .sort((a, b) => b.relevanceProbability - a.relevanceProbability || a.evidenceId.localeCompare(b.evidenceId))
-    .map((item, index) => ({
-      ...item,
-      rank: index + 1,
-    }));
+  const rankedCandidates: ActiveLearningCandidateScore[] = new Array(unlabeledCount);
+  for (let u = 0; u < unlabeledCount; u += 1) {
+    const prob = unlabeledProbs[u];
+    const roundedProb = Math.round(prob * 10000) / 10000;
+    rankedCandidates[u] = {
+      evidenceId: docIds[unlabeledDocIndices[u]],
+      priorityScore: Math.round(prob * 1000) / 10,
+      relevanceProbability: roundedProb,
+      rank: 0,
+    };
+  }
+  rankedCandidates.sort(
+    (a, b) => b.relevanceProbability - a.relevanceProbability || a.evidenceId.localeCompare(b.evidenceId),
+  );
+  for (let i = 0; i < rankedCandidates.length; i += 1) {
+    rankedCandidates[i].rank = i + 1;
+  }
 
   const consecutiveIrrelevantCount = computeConsecutiveIrrelevant(labels);
-  const unlabeledCount = unlabeledIndices.length;
-  const labeledCount = labeledIndices.length;
 
   let expectedRemainingRaw = 0;
-  for (const cand of rankedCandidates) {
-    expectedRemainingRaw += cand.relevanceProbability;
+  for (let i = 0; i < rankedCandidates.length; i += 1) {
+    expectedRemainingRaw += rankedCandidates[i].relevanceProbability;
   }
   const estimatedRemainingRelevant = Math.round(expectedRemainingRaw * 100) / 100;
 
