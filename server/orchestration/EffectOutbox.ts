@@ -319,6 +319,29 @@ export class EffectOutbox {
     titles: [],
     housekeeping: [],
   };
+  private readonly laneNotifySeq: Record<EffectLane, number> = {
+    control: 0,
+    turns: 0,
+    titles: 0,
+    housekeeping: 0,
+  };
+  private readonly laneDelayedWakeup: Record<
+    EffectLane,
+    { timer: ReturnType<typeof setTimeout>; atMs: number; count: number } | null
+  > = {
+    control: null,
+    turns: null,
+    titles: null,
+    housekeeping: null,
+  };
+  private readonly pendingSettlements: Array<{
+    query: SqlQuery;
+    onSettled: (changes: number) => void;
+    resolve: (ok: boolean) => void;
+    reject: (err: unknown) => void;
+  }> = [];
+  private settlementFlushScheduled = false;
+  private settlementFlushInFlight = false;
   private readonly cancellationWaiters = new Map<string, Array<() => void>>();
   private readonly cancelledIds = new Set<string>();
   private readonly settledWaiters = new Map<string, Array<() => void>>();
@@ -343,9 +366,14 @@ export class EffectOutbox {
     return prev.then(fn).finally(() => release());
   }
 
+  getNotifySeq(lane: EffectLane): number {
+    return this.laneNotifySeq[lane];
+  }
+
   notifyAvailable(lanes: ReadonlyArray<EffectLane> = EFFECT_LANES, count = 1): void {
     const n = Math.min(200, Math.max(1, Math.floor(count)));
     for (const lane of lanes) {
+      this.laneNotifySeq[lane] += 1;
       const queue = this.laneWaiters[lane];
       for (let i = 0; i < n && queue.length > 0; i += 1) {
         const wake = queue.shift()!;
@@ -354,8 +382,47 @@ export class EffectOutbox {
     }
   }
 
-  awaitAvailable(lane: EffectLane, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+  scheduleWakeupAt(lane: EffectLane, atMs: number, count = 1): void {
+    const delayMs = atMs - Date.now();
+    if (delayMs <= 0) {
+      this.notifyAvailable([lane], count);
+      return;
+    }
+    const cur = this.laneDelayedWakeup[lane];
+    if (cur && cur.atMs <= atMs) {
+      if (atMs - cur.atMs <= 50) {
+        cur.count = Math.min(200, cur.count + count);
+      }
+      return;
+    }
+    if (cur) {
+      clearTimeout(cur.timer);
+    }
+    const entry = {
+      atMs,
+      count: Math.min(200, Math.max(1, Math.floor(count))),
+      timer: null as unknown as ReturnType<typeof setTimeout>,
+    };
+    entry.timer = setTimeout(() => {
+      if (this.laneDelayedWakeup[lane] === entry) {
+        this.laneDelayedWakeup[lane] = null;
+      }
+      this.notifyAvailable([lane], entry.count);
+    }, Math.max(1, Math.ceil(delayMs)));
+    entry.timer.unref?.();
+    this.laneDelayedWakeup[lane] = entry;
+  }
+
+  awaitAvailable(
+    lane: EffectLane,
+    timeoutMs: number,
+    signal?: AbortSignal,
+    sinceSeq?: number,
+  ): Promise<boolean> {
     if (signal?.aborted) return Promise.resolve(false);
+    if (sinceSeq !== undefined && this.laneNotifySeq[lane] !== sinceSeq) {
+      return Promise.resolve(true);
+    }
     return new Promise<boolean>((resolve) => {
       let settled = false;
       const done = (notified: boolean) => {
@@ -378,14 +445,33 @@ export class EffectOutbox {
 
   async enqueue(effects: ReadonlyArray<PendingOrchestrationEffect>): Promise<void> {
     if (effects.length === 0) return;
-    await this.db.batch(buildEnqueueEffectQueries(effects), { atomic: true });
-    const countsByLane = new Map<EffectLane, number>();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    await this.db.batch(buildEnqueueEffectQueries(effects, nowIso), { atomic: true });
+    const readyByLane = new Map<EffectLane, number>();
+    const earliestFutureByLane = new Map<EffectLane, { atMs: number; count: number }>();
     for (const e of effects) {
       const lane = EFFECT_LANE_BY_TYPE[e.request.type];
-      countsByLane.set(lane, (countsByLane.get(lane) ?? 0) + 1);
+      const availMs = e.availableAt ? Date.parse(e.availableAt) : nowMs;
+      if (Number.isFinite(availMs) && availMs > nowMs) {
+        const prev = earliestFutureByLane.get(lane);
+        if (!prev) {
+          earliestFutureByLane.set(lane, { atMs: availMs, count: 1 });
+        } else {
+          earliestFutureByLane.set(lane, {
+            atMs: Math.min(prev.atMs, availMs),
+            count: prev.count + 1,
+          });
+        }
+      } else {
+        readyByLane.set(lane, (readyByLane.get(lane) ?? 0) + 1);
+      }
     }
-    for (const [lane, cnt] of countsByLane) {
+    for (const [lane, cnt] of readyByLane) {
       this.notifyAvailable([lane], cnt);
+    }
+    for (const [lane, future] of earliestFutureByLane) {
+      this.scheduleWakeupAt(lane, future.atMs, future.count);
     }
   }
 
@@ -428,11 +514,14 @@ export class EffectOutbox {
     return rows.map(rowToEffect);
   }
 
-  async claimNext(options: ClaimOptions): Promise<OrchestrationEffect | null> {
+  async claimBatch(
+    options: ClaimOptions & { readonly limit?: number },
+  ): Promise<Array<OrchestrationEffect>> {
+    const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 1)));
     return this.withClaimLock(options.lane ?? 'any', async () => {
       const nowIso = new Date().toISOString();
       const clauses: string[] = ["status = 'pending'", 'available_at <= ?'];
-      const params: Array<string> = [nowIso];
+      const params: Array<string | number> = [nowIso];
       if (options.lane) {
         clauses.push('lane = ?');
         params.push(options.lane);
@@ -445,8 +534,9 @@ export class EffectOutbox {
         clauses.push(del.clause.replace(/^AND /, ''));
         params.push(...del.params);
       }
+      params.push(limit);
 
-      // Single atomic UPDATE ... WHERE effect_id = (SELECT ...) RETURNING * ensures zero double-claims.
+      // Single atomic UPDATE ... WHERE effect_id IN (SELECT ... LIMIT ?) RETURNING * ensures zero double-claims.
       const res = await this.db.batch(
         [
           {
@@ -455,11 +545,11 @@ export class EffectOutbox {
                       lease_owner = ?,
                       attempt_count = attempt_count + 1,
                       updated_at = ?
-                  WHERE effect_id = (
+                  WHERE effect_id IN (
                     SELECT effect_id FROM orch_effect_outbox
                     WHERE ${clauses.join(' AND ')}
                     ORDER BY available_at ASC, created_at ASC
-                    LIMIT 1
+                    LIMIT ?
                   )
                   AND status = 'pending'
                   RETURNING *`,
@@ -469,9 +559,21 @@ export class EffectOutbox {
         ],
         { atomic: true },
       );
-      const row = res.rows[0] as unknown as EffectRow | undefined;
-      return row ? rowToEffect(row) : null;
+      const effects = (res.rows as unknown as EffectRow[]).map(rowToEffect);
+      if (effects.length > 1) {
+        effects.sort((a, b) =>
+          a.availableAt !== b.availableAt
+            ? a.availableAt.localeCompare(b.availableAt)
+            : a.createdAt.localeCompare(b.createdAt),
+        );
+      }
+      return effects;
     });
+  }
+
+  async claimNext(options: ClaimOptions): Promise<OrchestrationEffect | null> {
+    const rows = await this.claimBatch({ ...options, limit: 1 });
+    return rows[0] ?? null;
   }
 
   async nextClaimableAt(options?: {
@@ -548,19 +650,71 @@ export class EffectOutbox {
     await waitPromise;
   }
 
+  private enqueueSettlement(
+    query: SqlQuery,
+    onSettled: (changes: number) => void,
+  ): Promise<boolean> {
+    return new Promise<boolean>((resolve, reject) => {
+      this.pendingSettlements.push({ query, onSettled, resolve, reject });
+      if (!this.settlementFlushScheduled && !this.settlementFlushInFlight) {
+        this.settlementFlushScheduled = true;
+        queueMicrotask(() => {
+          this.settlementFlushScheduled = false;
+          void this.flushSettlements();
+        });
+      }
+    });
+  }
+
+  private async flushSettlements(): Promise<void> {
+    if (this.settlementFlushInFlight || this.pendingSettlements.length === 0) return;
+    this.settlementFlushInFlight = true;
+    try {
+      while (this.pendingSettlements.length > 0) {
+        const batch = this.pendingSettlements.splice(0, 200);
+        try {
+          const res = await this.db.batch(
+            batch.map((item) => item.query),
+            { atomic: true },
+          );
+          for (let i = 0; i < batch.length; i += 1) {
+            const item = batch[i]!;
+            const changes = res.results[i]?.changes ?? 0;
+            if (changes > 0) item.onSettled(changes);
+            item.resolve(changes > 0);
+          }
+        } catch (err) {
+          for (const item of batch) {
+            item.reject(err);
+          }
+        }
+      }
+    } finally {
+      this.settlementFlushInFlight = false;
+      if (this.pendingSettlements.length > 0 && !this.settlementFlushScheduled) {
+        this.settlementFlushScheduled = true;
+        queueMicrotask(() => {
+          this.settlementFlushScheduled = false;
+          void this.flushSettlements();
+        });
+      }
+    }
+  }
+
   async succeed(input: { readonly effectId: string; readonly workerId: string }): Promise<boolean> {
     const nowIso = new Date().toISOString();
-    const res = await this.db.run(
-      `UPDATE orch_effect_outbox
-       SET status = 'succeeded', lease_owner = NULL, completed_at = ?, updated_at = ?, last_error = NULL
-       WHERE effect_id = ? AND status = 'running' AND lease_owner = ?`,
-      [nowIso, nowIso, input.effectId, input.workerId],
+    return this.enqueueSettlement(
+      {
+        sql: `UPDATE orch_effect_outbox
+              SET status = 'succeeded', lease_owner = NULL, completed_at = ?, updated_at = ?, last_error = NULL
+              WHERE effect_id = ? AND status = 'running' AND lease_owner = ?`,
+        params: [nowIso, nowIso, input.effectId, input.workerId],
+        returnsRows: false,
+      },
+      () => {
+        this.resolveSettled(input.effectId);
+      },
     );
-    if (res.changes > 0) {
-      this.resolveSettled(input.effectId);
-      return true;
-    }
-    return false;
   }
 
   async retry(input: {
@@ -568,10 +722,32 @@ export class EffectOutbox {
     readonly workerId: string;
     readonly error: string;
     readonly delayMs: number;
+    readonly lane?: EffectLane;
   }): Promise<boolean> {
     const nowMs = Date.now();
+    const delayMs = Math.max(0, Math.floor(input.delayMs));
+    const availableAtMs = nowMs + delayMs;
     const nowIso = new Date(nowMs).toISOString();
-    const availableAt = new Date(nowMs + Math.max(0, Math.floor(input.delayMs))).toISOString();
+    const availableAt = new Date(availableAtMs).toISOString();
+    if (input.lane) {
+      const lane = input.lane;
+      return this.enqueueSettlement(
+        {
+          sql: `UPDATE orch_effect_outbox
+                SET status = 'pending', lease_owner = NULL, resend_waiting = 0, available_at = ?, updated_at = ?, last_error = ?
+                WHERE effect_id = ? AND status = 'running' AND lease_owner = ?`,
+          params: [availableAt, nowIso, input.error.slice(0, 2000), input.effectId, input.workerId],
+          returnsRows: false,
+        },
+        () => {
+          if (delayMs <= 0) {
+            this.notifyAvailable([lane], 1);
+          } else {
+            this.scheduleWakeupAt(lane, availableAtMs, 1);
+          }
+        },
+      );
+    }
     const res = await this.db.batch(
       [
         {
@@ -587,7 +763,11 @@ export class EffectOutbox {
     );
     if (res.rows.length > 0) {
       const lane = String(res.rows[0]!.lane) as EffectLane;
-      if (input.delayMs <= 0) this.notifyAvailable([lane], 1);
+      if (delayMs <= 0) {
+        this.notifyAvailable([lane], 1);
+      } else {
+        this.scheduleWakeupAt(lane, availableAtMs, 1);
+      }
       return true;
     }
     return false;
@@ -599,17 +779,18 @@ export class EffectOutbox {
     readonly error: string;
   }): Promise<boolean> {
     const nowIso = new Date().toISOString();
-    const res = await this.db.run(
-      `UPDATE orch_effect_outbox
-       SET status = 'failed', lease_owner = NULL, completed_at = ?, updated_at = ?, last_error = ?
-       WHERE effect_id = ? AND status = 'running' AND lease_owner = ?`,
-      [nowIso, nowIso, input.error.slice(0, 2000), input.effectId, input.workerId],
+    return this.enqueueSettlement(
+      {
+        sql: `UPDATE orch_effect_outbox
+              SET status = 'failed', lease_owner = NULL, completed_at = ?, updated_at = ?, last_error = ?
+              WHERE effect_id = ? AND status = 'running' AND lease_owner = ?`,
+        params: [nowIso, nowIso, input.error.slice(0, 2000), input.effectId, input.workerId],
+        returnsRows: false,
+      },
+      () => {
+        this.resolveSettled(input.effectId);
+      },
     );
-    if (res.changes > 0) {
-      this.resolveSettled(input.effectId);
-      return true;
-    }
-    return false;
   }
 
   async cancelUnsettled(input: {
@@ -734,7 +915,9 @@ export class EffectOutbox {
       `DELETE FROM orch_effect_outbox
        WHERE effect_id IN (
          SELECT effect_id FROM orch_effect_outbox
-         WHERE status IN ('succeeded', 'failed', 'cancelled') AND completed_at <= ?
+         WHERE status IN ('succeeded', 'failed', 'cancelled')
+           AND completed_at IS NOT NULL
+           AND completed_at <= ?
          LIMIT ?
        )`,
       [cutoff, PRUNE_BATCH_SIZE],
@@ -744,6 +927,11 @@ export class EffectOutbox {
 
   wakeAllStop(): void {
     for (const lane of EFFECT_LANES) {
+      const pendingTimer = this.laneDelayedWakeup[lane];
+      if (pendingTimer) {
+        clearTimeout(pendingTimer.timer);
+        this.laneDelayedWakeup[lane] = null;
+      }
       const queue = this.laneWaiters[lane].splice(0);
       for (const fn of queue) fn();
     }

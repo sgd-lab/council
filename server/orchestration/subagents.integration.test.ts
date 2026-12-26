@@ -816,4 +816,134 @@ describe('Phase 1 Subagent Projections, Work-Log Schema, Steering & Control', ()
       await orchestrator.close();
     }
   });
+
+  it('(d) getSubagentFamily aggregates multi-level descendants, work counts, pending requests & turn tokens via bulk readerWorker queries', async () => {
+    const dir = makeTempDir('council-p1-family-bulk-');
+    cleanupDirs.push(dir);
+    setCostLedgerRootDirForTests(dir);
+    const councilId = 'p1-family-bulk';
+    setSessionBudgetCap(councilId, 50);
+
+    const orchestrator = new Orchestrator({
+      dbPath: path.join(dir, 'orch-bulk.db'),
+      readerWorker: true,
+      writerWorker: true,
+      startWorkers: false,
+    });
+    await orchestrator.init();
+
+    try {
+      const rootId = 'bulk-root';
+      await orchestrator.ensureRootThread({
+        threadId: rootId,
+        councilId,
+        title: 'Bulk Root',
+        modelSelection: { instanceId: 'byok:openai', provider: 'openai', model: 'openai:gpt-4o-mini' },
+      });
+
+      // Spawn 6 level-1 children + 4 level-2 grandchildren (10 descendants total).
+      for (let i = 0; i < 6; i += 1) {
+        const cid = `bulk-c-${i}`;
+        await orchestrator.registerSubagentThread({
+          threadId: cid,
+          councilId,
+          parentThreadId: rootId,
+          title: `Child ${i}`,
+          wavePhase: i < 3 ? 'Scout' : 'Critique',
+          source: 'deep_research',
+          modelSelection: { instanceId: 'byok:openai', provider: 'openai', model: 'openai:gpt-4o-mini' },
+          prompt: `Child task ${i}`,
+          objective: `Obj ${i}`,
+          initialStatus: i === 0 ? 'completed' : 'running',
+        });
+        await orchestrator.emitWorkLogItem({
+          threadId: cid,
+          item: { type: 'search', engine: 'academic', query: `q-${i}`, resultCount: 2, sources: [] },
+        });
+        await orchestrator.emitWorkLogItem({
+          threadId: cid,
+          item: { type: 'tool_call', toolName: 'check', callStatus: 'completed' },
+        });
+        await orchestrator.eventSink.write({
+          events: [
+            {
+              type: 'provider-turn.updated',
+              threadId: cid,
+              occurredAt: new Date().toISOString(),
+              payload: {
+                id: `pt-${cid}`,
+                threadId: cid,
+                providerThreadId: `pth-${cid}`,
+                runId: null,
+                runAttemptId: null,
+                nodeId: null,
+                ordinal: 1,
+                status: 'completed',
+                tokenUsage: {
+                  usedTokens: 300,
+                  promptTokens: 200,
+                  completionTokens: 100,
+                  updatedAt: new Date().toISOString(),
+                },
+                startedAt: new Date().toISOString(),
+                completedAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              },
+            },
+          ],
+        });
+      }
+
+      for (let g = 0; g < 4; g += 1) {
+        const gid = `bulk-gc-${g}`;
+        const parentCid = `bulk-c-${g % 2}`;
+        await orchestrator.registerSubagentThread({
+          threadId: gid,
+          councilId,
+          parentThreadId: parentCid,
+          title: `Grandchild ${g}`,
+          wavePhase: 'Scout',
+          source: 'deep_research',
+          modelSelection: { instanceId: 'byok:openai', provider: 'openai', model: 'openai:gpt-4o-mini' },
+          prompt: `GC ${g}`,
+          objective: `GCObj ${g}`,
+          initialStatus: 'running',
+        });
+      }
+
+      // Bubble a pending approval from a grandchild up to root.
+      await orchestrator.requestChildInput({
+        threadId: 'bulk-gc-0',
+        kind: 'approval',
+        prompt: 'Approve grandchild query?',
+        waitForResponse: false,
+      });
+
+      // Run 5 concurrent polls over readerWorker and verify identical exact results.
+      const polls = await Promise.all(
+        Array.from({ length: 5 }, () => orchestrator.getSubagentFamily(rootId)),
+      );
+      for (const fam of polls) {
+        assert.equal(fam.subagents.length, 10);
+        assert.equal(fam.summary.total, 10);
+        // Both bulk-gc-0 and its parent bulk-c-0 (which received the bubbled pending request) report waiting.
+        assert.equal(fam.summary.waiting, 2);
+        assert.equal(fam.summary.totalTokens, 6 * 300);
+        assert.equal(fam.pendingRequests.length, 1);
+        assert.equal(fam.pendingRequests[0]?.sourceThreadId, 'bulk-gc-0');
+        const c0 = fam.subagents.find((s) => s.threadId === 'bulk-c-0')!;
+        const c2 = fam.subagents.find((s) => s.threadId === 'bulk-c-2')!;
+        const gc0 = fam.subagents.find((s) => s.threadId === 'bulk-gc-0')!;
+        assert.equal(c0.childCount, 2);
+        assert.equal(c0.workCount, 2);
+        assert.equal(c0.inputTokens, 200);
+        assert.equal(c0.outputTokens, 100);
+        assert.equal(c2.childCount, 0);
+        assert.equal(gc0.status, 'waiting');
+        assert.equal(gc0.pendingRequestKind, 'approval');
+      }
+    } finally {
+      await orchestrator.close();
+    }
+  });
 });

@@ -102,23 +102,6 @@ function summarizeActionPreview(text: string | null | undefined): string | null 
   return line.length > 140 ? `${line.slice(0, 137)}...` : line;
 }
 
-function isWorkLogItemType(type: TurnItem['type']): boolean {
-  return (
-    type === 'reasoning' ||
-    type === 'resource_read' ||
-    type === 'search' ||
-    type === 'file_edit' ||
-    type === 'draft_write' ||
-    type === 'tool_call' ||
-    type === 'question_answer' ||
-    type === 'command_execution' ||
-    type === 'file_change' ||
-    type === 'file_search' ||
-    type === 'web_search' ||
-    type === 'dynamic_tool'
-  );
-}
-
 function summarizeWorkLogItem(item: TurnItem): string | null {
   switch (item.type) {
     case 'search':
@@ -1241,10 +1224,12 @@ export class Orchestrator {
   }
 
   private async cancelPendingRequestsForThread(threadId: ThreadId, reason: string): Promise<void> {
-    const projection = await this.projectionStore.getThreadProjection(threadId, true);
-    if (!projection) return;
-    const pending = projection.runtimeRequests.filter((r) => r.status === 'pending' && !r.bubbledFromChild);
+    const allPending = await this.projectionStore.getPendingRuntimeRequests(threadId, false);
+    const pending = allPending.filter((r) => r.status === 'pending' && !r.bubbledFromChild);
     if (pending.length === 0) return;
+
+    const thread = await this.projectionStore.getThread(threadId, true);
+    if (!thread) return;
 
     const now = new Date().toISOString();
     const events: DomainEvent[] = [];
@@ -1257,7 +1242,7 @@ export class Orchestrator {
       });
       // Resolve bubbled copies on ancestors.
       const seen = new Set<ThreadId>([threadId]);
-      let ancId = projection.thread.parentThreadId;
+      let ancId = thread.parentThreadId;
       while (ancId && !seen.has(ancId)) {
         seen.add(ancId);
         const anc = await this.projectionStore.getThread(ancId, true);
@@ -1290,8 +1275,10 @@ export class Orchestrator {
   }
 
   async getSubagentFamily(rootThreadId: ThreadId): Promise<SubagentFamilyResponse> {
-    const root = await this.projectionStore.getThread(rootThreadId, true);
-    if (!root) {
+    const bulk = await this.projectionStore.getSubagentFamilyData(rootThreadId, {
+      fromWriter: false,
+    });
+    if (!bulk) {
       return {
         rootThreadId,
         subagents: [],
@@ -1300,31 +1287,20 @@ export class Orchestrator {
       };
     }
 
-    const descendants: AppThread[] = [];
-    const childCountByThread = new Map<ThreadId, number>();
-    const queue: ThreadId[] = [rootThreadId];
-    const seen = new Set<ThreadId>([rootThreadId]);
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      const children = await this.projectionStore.getChildThreads(current, true);
-      childCountByThread.set(current, children.length);
-      for (const child of children) {
-        if (seen.has(child.id)) continue;
-        seen.add(child.id);
-        descendants.push(child);
-        queue.push(child.id);
-      }
-    }
+    const {
+      root,
+      descendants,
+      childCountByThread,
+      rootPendingRequests: pendingRequests,
+      directPendingByThread,
+      workCountByThread,
+      turnTokensByThread,
+    } = bulk;
 
-    const rootProj = await this.projectionStore.getThreadProjection(rootThreadId, true);
     const pendingBySource = new Map<ThreadId, RuntimeRequest>();
-    const pendingRequests: RuntimeRequest[] = [];
-    for (const req of rootProj?.runtimeRequests ?? []) {
-      if (req.status === 'pending') {
-        pendingRequests.push(req);
-        const src = req.sourceThreadId ?? req.threadId;
-        if (!pendingBySource.has(src)) pendingBySource.set(src, req);
-      }
+    for (const req of pendingRequests) {
+      const src = req.sourceThreadId ?? req.threadId;
+      if (!pendingBySource.has(src)) pendingBySource.set(src, req);
     }
 
     const counts: {
@@ -1367,23 +1343,17 @@ export class Orchestrator {
 
     const subagents: SubagentThreadSummary[] = [];
     for (const child of descendants) {
-      const proj = await this.projectionStore.getThreadProjection(child.id, true);
-      const workCount = (proj?.turnItems ?? []).filter((it) => isWorkLogItemType(it.type)).length;
+      const workCount = workCountByThread.get(child.id) ?? 0;
       const directPending =
-        (proj?.runtimeRequests ?? []).find((r) => r.status === 'pending') ??
-        pendingBySource.get(child.id) ??
-        null;
+        directPendingByThread.get(child.id) ?? pendingBySource.get(child.id) ?? null;
       const effectiveStatus = directPending ? 'waiting' : toSubagentStatus(child.status);
       counts.total += 1;
       counts[effectiveStatus] += 1;
 
       const ledgerUsage = usageByAgent.get(child.id) ?? usageByAgent.get(child.title);
-      let turnPromptTokens = 0;
-      let turnCompletionTokens = 0;
-      for (const pt of proj?.providerTurns ?? []) {
-        turnPromptTokens += Number(pt.tokenUsage?.promptTokens) || 0;
-        turnCompletionTokens += Number(pt.tokenUsage?.completionTokens) || 0;
-      }
+      const turnTokens = turnTokensByThread.get(child.id);
+      const turnPromptTokens = turnTokens?.promptTokens ?? 0;
+      const turnCompletionTokens = turnTokens?.completionTokens ?? 0;
       const inputTokens = Math.max(ledgerUsage?.inputTokens ?? 0, turnPromptTokens);
       const outputTokens = Math.max(ledgerUsage?.outputTokens ?? 0, turnCompletionTokens);
       const costUsd = Number((ledgerUsage?.costUsd ?? 0).toFixed(6));
@@ -2962,7 +2932,7 @@ export class Orchestrator {
     const seen = new Set<ThreadId>([parentThreadId]);
     while (queue.length > 0) {
       const current = queue.shift()!;
-      const children = await this.projectionStore.getChildThreads(current.id, true);
+      const children = await this.projectionStore.getChildThreads(current.id, false);
       for (const child of children) {
         if (seen.has(child.id)) continue;
         seen.add(child.id);
@@ -3054,9 +3024,9 @@ export class Orchestrator {
         effects: interruptEffects,
       });
     }
-    for (const child of descendants) {
-      await this.cancelPendingRequestsForThread(child.id, reason);
-    }
+    await Promise.all(
+      descendants.map((child) => this.cancelPendingRequestsForThread(child.id, reason)),
+    );
   }
 
   private async executeTurnStart(
@@ -3065,7 +3035,9 @@ export class Orchestrator {
   ): Promise<void> {
     if (effect.request.type !== 'provider-turn.start') return;
     const { runId } = effect.request;
-    const projection = await this.projectionStore.getThreadProjection(effect.threadId, true);
+    // Prior enqueue + claimBatch already committed in WAL; read projection on readerWorker so
+    // 100+ concurrent turn starts never saturate writerWorker behind 1,300+ serialized reads.
+    const projection = await this.projectionStore.getThreadProjection(effect.threadId, false);
     if (!projection) return;
     const { thread } = projection;
     const run = projection.runs.find((r) => r.id === runId);
@@ -3533,6 +3505,29 @@ export class Orchestrator {
       highWaterAtSubscribe = highWater;
       const initial: ThreadStreamItem[] = [];
 
+      const loadBoundedSnapshot = async (): Promise<void> => {
+        const maxMessages = Math.max(1, input.maxMessages ?? 200);
+        const maxTurnItems = Math.max(1, input.maxTurnItems ?? 400);
+        // Fetch max + 1 rows via SQL LIMIT on readerWorker (safe after getLatestSequence barrier)
+        // so `buildBoundedThreadStreamSnapshot` preserves exact `hasMoreHistory` without loading
+        // unbounded history or queuing behind writerWorker bursts.
+        const projection = await this.projectionStore.getThreadProjection(input.threadId, {
+          fromWriter: false,
+          maxMessages: maxMessages + 1,
+          maxTurnItems: maxTurnItems + 1,
+        });
+        if (projection) {
+          initial.push(
+            buildBoundedThreadStreamSnapshot({
+              snapshotSequence: highWater,
+              projection,
+              maxMessages,
+              maxTurnItems,
+            }),
+          );
+        }
+      };
+
       if (input.afterSequence !== undefined) {
         const stats = await this.projectionStore.getReplayStats({
           threadId: input.threadId,
@@ -3565,43 +3560,13 @@ export class Orchestrator {
           if (plan.mode === 'replay') {
             initial.push(...replayItems);
           } else {
-            const projection = await this.projectionStore.getThreadProjection(input.threadId, true);
-            if (projection) {
-              initial.push(
-                buildBoundedThreadStreamSnapshot({
-                  snapshotSequence: highWater,
-                  projection,
-                  maxMessages: input.maxMessages,
-                  maxTurnItems: input.maxTurnItems,
-                }),
-              );
-            }
+            await loadBoundedSnapshot();
           }
         } else {
-          const projection = await this.projectionStore.getThreadProjection(input.threadId, true);
-          if (projection) {
-            initial.push(
-              buildBoundedThreadStreamSnapshot({
-                snapshotSequence: highWater,
-                projection,
-                maxMessages: input.maxMessages,
-                maxTurnItems: input.maxTurnItems,
-              }),
-            );
-          }
+          await loadBoundedSnapshot();
         }
       } else {
-        const projection = await this.projectionStore.getThreadProjection(input.threadId, true);
-        if (projection) {
-          initial.push(
-            buildBoundedThreadStreamSnapshot({
-              snapshotSequence: highWater,
-              projection,
-              maxMessages: input.maxMessages,
-              maxTurnItems: input.maxTurnItems,
-            }),
-          );
-        }
+        await loadBoundedSnapshot();
       }
 
       if (input.requestCompletionMarker !== false) {

@@ -1,6 +1,6 @@
 import type { SQLInputValue } from 'node:sqlite';
 
-export const ORCHESTRATION_PROJECTION_SCHEMA_VERSION = 1;
+export const ORCHESTRATION_PROJECTION_SCHEMA_VERSION = 2;
 
 export interface OrchestrationMigrationContext {
   exec: (sql: string) => Promise<void>;
@@ -251,6 +251,29 @@ CREATE INDEX IF NOT EXISTS idx_orch_rreq_thread_status
   ON orch_runtime_requests(thread_id, status);
 `;
 
+const MIGRATION_V2_SQL = `
+CREATE INDEX IF NOT EXISTS idx_orch_outbox_settled_prune
+  ON orch_effect_outbox(completed_at, effect_id)
+  WHERE status IN ('succeeded', 'failed', 'cancelled') AND completed_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_orch_outbox_running
+  ON orch_effect_outbox(effect_type)
+  WHERE status = 'running';
+CREATE INDEX IF NOT EXISTS idx_orch_outbox_pending_lane
+  ON orch_effect_outbox(lane, available_at, created_at)
+  WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_orch_outbox_pending_global
+  ON orch_effect_outbox(available_at, created_at)
+  WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_orch_items_thread_type
+  ON orch_turn_items(thread_id, item_type);
+CREATE INDEX IF NOT EXISTS idx_orch_threads_limit_recovery
+  ON orch_threads(status, last_error_class, usage_limit_reset_at)
+  WHERE archived_at IS NULL
+    AND status = 'failed'
+    AND last_error_class = 'usage_limit'
+    AND usage_limit_reset_at IS NOT NULL;
+`;
+
 export async function runOrchestrationMigrations(
   ctx: OrchestrationMigrationContext,
 ): Promise<void> {
@@ -261,12 +284,23 @@ export async function runOrchestrationMigrations(
   }
   await ctx.exec('BEGIN IMMEDIATE;');
   try {
-    await ctx.exec(MIGRATION_V1_SQL);
-    await ctx.run(
-      `INSERT OR IGNORE INTO orch_schema_migrations (version, name, applied_at)
-       VALUES (?, ?, ?)`,
-      [ORCHESTRATION_PROJECTION_SCHEMA_VERSION, 'orchestration_v1_core', new Date().toISOString()],
-    );
+    const nowIso = new Date().toISOString();
+    if (currentVersion < 1) {
+      await ctx.exec(MIGRATION_V1_SQL);
+      await ctx.run(
+        `INSERT OR IGNORE INTO orch_schema_migrations (version, name, applied_at)
+         VALUES (?, ?, ?)`,
+        [1, 'orchestration_v1_core', nowIso],
+      );
+    }
+    if (currentVersion < 2) {
+      await ctx.exec(MIGRATION_V2_SQL);
+      await ctx.run(
+        `INSERT OR IGNORE INTO orch_schema_migrations (version, name, applied_at)
+         VALUES (?, ?, ?)`,
+        [2, 'orchestration_v2_perf_indexes', nowIso],
+      );
+    }
     await ctx.exec(`PRAGMA user_version = ${ORCHESTRATION_PROJECTION_SCHEMA_VERSION};`);
     await ctx.exec('COMMIT;');
   } catch (err) {

@@ -1,3 +1,4 @@
+import { ORCHESTRATION_PROJECTION_SCHEMA_VERSION } from './schema';
 import type { SqlQuery, SqliteWorkerClient } from './SqliteWorkerClient';
 import type {
   AppThread,
@@ -22,7 +23,26 @@ import type {
 } from './types';
 import type { LimitRecoveryCandidate } from './usageLimitRecovery';
 
-export const ORCHESTRATION_PROJECTION_SCHEMA_VERSION = 1;
+export { ORCHESTRATION_PROJECTION_SCHEMA_VERSION };
+
+export interface GetThreadProjectionOptions {
+  readonly fromWriter?: boolean;
+  readonly maxMessages?: number;
+  readonly maxTurnItems?: number;
+}
+
+export interface SubagentFamilyBulkData {
+  readonly root: AppThread;
+  readonly descendants: Array<AppThread>;
+  readonly childCountByThread: Map<ThreadId, number>;
+  readonly rootPendingRequests: Array<RuntimeRequest>;
+  readonly directPendingByThread: Map<ThreadId, RuntimeRequest>;
+  readonly workCountByThread: Map<ThreadId, number>;
+  readonly turnTokensByThread: Map<ThreadId, { readonly promptTokens: number; readonly completionTokens: number }>;
+}
+
+const WORK_LOG_ITEM_TYPES_SQL = `'reasoning','resource_read','search','file_edit','draft_write','tool_call','question_answer','command_execution','file_change','file_search','web_search','dynamic_tool'`;
+const SQL_IN_CHUNK_SIZE = 500;
 
 export function emptyProjection(thread: AppThread): ThreadProjection {
   return {
@@ -475,7 +495,34 @@ export class ProjectionStore {
     return row ? (JSON.parse(row.data_json) as Run) : null;
   }
 
-  async getThreadProjection(threadId: ThreadId, fromWriter = false): Promise<ThreadProjection | null> {
+  async getPendingRuntimeRequests(
+    threadId: ThreadId,
+    fromWriter = false,
+  ): Promise<Array<RuntimeRequest>> {
+    const rows = await this.db.all<{ data_json: string }>(
+      `SELECT data_json FROM orch_runtime_requests
+       WHERE thread_id = ? AND status = 'pending'
+       ORDER BY updated_at ASC`,
+      [threadId],
+      { fromWriter },
+    );
+    return parseJsonRows<RuntimeRequest>(rows);
+  }
+
+  async getThreadProjection(
+    threadId: ThreadId,
+    fromWriterOrOptions: boolean | GetThreadProjectionOptions = false,
+  ): Promise<ThreadProjection | null> {
+    const opts: GetThreadProjectionOptions =
+      typeof fromWriterOrOptions === 'boolean'
+        ? { fromWriter: fromWriterOrOptions }
+        : fromWriterOrOptions;
+    const fromWriter = opts.fromWriter ?? false;
+    const maxMessages =
+      opts.maxMessages !== undefined ? Math.max(1, Math.floor(opts.maxMessages)) : undefined;
+    const maxTurnItems =
+      opts.maxTurnItems !== undefined ? Math.max(1, Math.floor(opts.maxTurnItems)) : undefined;
+
     const thread = await this.getThread(threadId, fromWriter);
     if (!thread) return null;
 
@@ -500,14 +547,39 @@ export class ProjectionStore {
       this.db.all('SELECT data_json FROM orch_provider_turns WHERE thread_id = ? ORDER BY ordinal ASC', [threadId], { fromWriter }),
       this.db.all('SELECT data_json FROM orch_nodes WHERE thread_id = ? ORDER BY updated_at ASC', [threadId], { fromWriter }),
       this.db.all('SELECT data_json FROM orch_subagents WHERE thread_id = ? ORDER BY updated_at ASC', [threadId], { fromWriter }),
-      this.db.all('SELECT data_json FROM orch_messages WHERE thread_id = ? ORDER BY created_at ASC, message_id ASC', [threadId], { fromWriter }),
-      this.db.all('SELECT data_json FROM orch_turn_items WHERE thread_id = ? ORDER BY ordinal ASC, item_id ASC', [threadId], { fromWriter }),
+      maxMessages !== undefined
+        ? this.db.all(
+            'SELECT data_json FROM orch_messages WHERE thread_id = ? ORDER BY created_at DESC, message_id DESC LIMIT ?',
+            [threadId, maxMessages],
+            { fromWriter },
+          )
+        : this.db.all(
+            'SELECT data_json FROM orch_messages WHERE thread_id = ? ORDER BY created_at ASC, message_id ASC',
+            [threadId],
+            { fromWriter },
+          ),
+      maxTurnItems !== undefined
+        ? this.db.all(
+            'SELECT data_json FROM orch_turn_items WHERE thread_id = ? ORDER BY ordinal DESC, item_id DESC LIMIT ?',
+            [threadId, maxTurnItems],
+            { fromWriter },
+          )
+        : this.db.all(
+            'SELECT data_json FROM orch_turn_items WHERE thread_id = ? ORDER BY ordinal ASC, item_id ASC',
+            [threadId],
+            { fromWriter },
+          ),
       this.db.all('SELECT data_json FROM orch_plans WHERE thread_id = ? ORDER BY updated_at ASC', [threadId], { fromWriter }),
       this.db.all('SELECT data_json FROM orch_handoffs WHERE thread_id = ? ORDER BY created_at ASC', [threadId], { fromWriter }),
       this.db.all('SELECT data_json FROM orch_runtime_requests WHERE thread_id = ? ORDER BY updated_at ASC', [threadId], { fromWriter }),
     ]);
 
+    const messages = parseJsonRows<ConversationMessage>(msgRows);
+    if (maxMessages !== undefined) messages.reverse();
+
     const turnItems = parseJsonRows<TurnItem>(itemRows);
+    if (maxTurnItems !== undefined) turnItems.reverse();
+
     const visibleTurnItems: VisibleTurnItemRow[] = turnItems.map((item) => ({
       visibility: item.threadId === threadId ? 'local' : 'inherited',
       sourceThreadId: item.threadId,
@@ -523,12 +595,184 @@ export class ProjectionStore {
       providerTurns: parseJsonRows<ProviderTurn>(pTurnRows),
       nodes: parseJsonRows<ExecutionNode>(nodeRows),
       subagents: parseJsonRows<SubagentRecord>(subagentRows),
-      messages: parseJsonRows<ConversationMessage>(msgRows),
+      messages,
       turnItems,
       visibleTurnItems,
       plans: parseJsonRows<PlanArtifact>(planRows),
       handoffs: parseJsonRows<ContextHandoff>(handoffRows),
       runtimeRequests: parseJsonRows<RuntimeRequest>(rreqRows),
+    };
+  }
+
+  /**
+   * Bulk-loads the entire subagent family tree + aggregated work-log counts, pending runtime
+   * requests, and provider-turn token usage in 4 reader-worker queries (instead of N*13 writer ops).
+   */
+  async getSubagentFamilyData(
+    rootThreadId: ThreadId,
+    options?: { readonly fromWriter?: boolean },
+  ): Promise<SubagentFamilyBulkData | null> {
+    const fromWriter = options?.fromWriter ?? false;
+    const treeRows = await this.db.all<{ data_json: string; depth: number }>(
+      `WITH RECURSIVE tree(thread_id, parent_thread_id, depth) AS (
+         SELECT thread_id, parent_thread_id, 0
+         FROM orch_threads
+         WHERE thread_id = ?
+         UNION ALL
+         SELECT t.thread_id, t.parent_thread_id, tree.depth + 1
+         FROM orch_threads t
+         JOIN tree ON t.parent_thread_id = tree.thread_id
+         WHERE tree.depth < 32
+       )
+       SELECT t.data_json, tree.depth
+       FROM tree
+       JOIN orch_threads t ON t.thread_id = tree.thread_id
+       ORDER BY tree.depth ASC, t.updated_at ASC`,
+      [rootThreadId],
+      { fromWriter },
+    );
+    if (treeRows.length === 0) return null;
+
+    let root: AppThread | null = null;
+    const descendants: AppThread[] = [];
+    const childCountByThread = new Map<ThreadId, number>();
+    const seen = new Set<ThreadId>();
+
+    for (const row of treeRows) {
+      const thread = JSON.parse(row.data_json) as AppThread;
+      if (seen.has(thread.id)) continue;
+      seen.add(thread.id);
+      if (Number(row.depth) === 0 || thread.id === rootThreadId) {
+        root = thread;
+      } else {
+        descendants.push(thread);
+        if (thread.parentThreadId) {
+          childCountByThread.set(
+            thread.parentThreadId,
+            (childCountByThread.get(thread.parentThreadId) ?? 0) + 1,
+          );
+        }
+      }
+    }
+    if (!root) return null;
+
+    const rootPendingRequests: RuntimeRequest[] = [];
+    const directPendingByThread = new Map<ThreadId, RuntimeRequest>();
+    const workCountByThread = new Map<ThreadId, number>();
+    const turnTokensByThread = new Map<
+      ThreadId,
+      { readonly promptTokens: number; readonly completionTokens: number }
+    >();
+
+    const descendantIds = descendants.map((d) => d.id);
+    const allIds = [rootThreadId, ...descendantIds];
+
+    const chunked = <T,>(arr: ReadonlyArray<T>): Array<ReadonlyArray<T>> => {
+      if (arr.length <= SQL_IN_CHUNK_SIZE) return arr.length > 0 ? [arr] : [];
+      const out: Array<ReadonlyArray<T>> = [];
+      for (let i = 0; i < arr.length; i += SQL_IN_CHUNK_SIZE) {
+        out.push(arr.slice(i, i + SQL_IN_CHUNK_SIZE));
+      }
+      return out;
+    };
+
+    const reqPromise = Promise.all(
+      chunked(allIds).map((ids) =>
+        this.db.all<{ thread_id: string; data_json: string }>(
+          `SELECT thread_id, data_json
+           FROM orch_runtime_requests
+           WHERE thread_id IN (${ids.map(() => '?').join(',')})
+             AND status = 'pending'
+           ORDER BY updated_at ASC`,
+          ids,
+          { fromWriter },
+        ),
+      ),
+    );
+
+    const workPromise =
+      descendantIds.length === 0
+        ? Promise.resolve([])
+        : Promise.all(
+            chunked(descendantIds).map((ids) =>
+              this.db.all<{ thread_id: string; work_count: number }>(
+                `SELECT thread_id, COUNT(*) AS work_count
+                 FROM orch_turn_items
+                 WHERE thread_id IN (${ids.map(() => '?').join(',')})
+                   AND item_type IN (${WORK_LOG_ITEM_TYPES_SQL})
+                 GROUP BY thread_id`,
+                ids,
+                { fromWriter },
+              ),
+            ),
+          );
+
+    const tokensPromise =
+      descendantIds.length === 0
+        ? Promise.resolve([])
+        : Promise.all(
+            chunked(descendantIds).map((ids) =>
+              this.db.all<{
+                thread_id: string;
+                prompt_tokens: number | null;
+                completion_tokens: number | null;
+              }>(
+                `SELECT
+                   thread_id,
+                   COALESCE(SUM(COALESCE(json_extract(data_json, '$.tokenUsage.promptTokens'), 0)), 0) AS prompt_tokens,
+                   COALESCE(SUM(COALESCE(json_extract(data_json, '$.tokenUsage.completionTokens'), 0)), 0) AS completion_tokens
+                 FROM orch_provider_turns
+                 WHERE thread_id IN (${ids.map(() => '?').join(',')})
+                 GROUP BY thread_id`,
+                ids,
+                { fromWriter },
+              ),
+            ),
+          );
+
+    const [reqChunks, workChunks, tokenChunks] = await Promise.all([
+      reqPromise,
+      workPromise,
+      tokensPromise,
+    ]);
+
+    for (const rows of reqChunks) {
+      for (const row of rows) {
+        const req = JSON.parse(row.data_json) as RuntimeRequest;
+        if (row.thread_id === rootThreadId) {
+          rootPendingRequests.push(req);
+        } else if (!directPendingByThread.has(row.thread_id)) {
+          directPendingByThread.set(row.thread_id, req);
+        }
+      }
+    }
+    if (reqChunks.length > 1) {
+      rootPendingRequests.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+    }
+
+    for (const rows of workChunks) {
+      for (const row of rows) {
+        workCountByThread.set(row.thread_id, Number(row.work_count ?? 0));
+      }
+    }
+
+    for (const rows of tokenChunks) {
+      for (const row of rows) {
+        turnTokensByThread.set(row.thread_id, {
+          promptTokens: Number(row.prompt_tokens ?? 0),
+          completionTokens: Number(row.completion_tokens ?? 0),
+        });
+      }
+    }
+
+    return {
+      root,
+      descendants,
+      childCountByThread,
+      rootPendingRequests,
+      directPendingByThread,
+      workCountByThread,
+      turnTokensByThread,
     };
   }
 
@@ -578,22 +822,36 @@ export class ProjectionStore {
   }
 
   async getLimitRecoveryCandidates(): Promise<Array<LimitRecoveryCandidate>> {
-    const rows = await this.db.all<{ data_json: string }>(
-      `SELECT data_json FROM orch_threads
-       WHERE status = 'failed'
-         AND last_error_class = 'usage_limit'
-         AND usage_limit_reset_at IS NOT NULL
-         AND archived_at IS NULL`,
+    const rows = await this.db.all<{
+      thread_json: string;
+      latest_run_json: string | null;
+      has_pending_req: number;
+    }>(
+      `SELECT
+         t.data_json AS thread_json,
+         (
+           SELECT r.data_json
+           FROM orch_runs r
+           WHERE r.thread_id = t.thread_id
+           ORDER BY r.ordinal DESC
+           LIMIT 1
+         ) AS latest_run_json,
+         EXISTS (
+           SELECT 1
+           FROM orch_runtime_requests rr
+           WHERE rr.thread_id = t.thread_id
+             AND rr.status = 'pending'
+         ) AS has_pending_req
+       FROM orch_threads t
+       WHERE t.status = 'failed'
+         AND t.last_error_class = 'usage_limit'
+         AND t.usage_limit_reset_at IS NOT NULL
+         AND t.archived_at IS NULL`,
     );
-    const out: LimitRecoveryCandidate[] = [];
-    for (const thread of parseJsonRows<AppThread>(rows)) {
-      const runs = await this.getRuns(thread.id);
-      const latestRun = runs[runs.length - 1] ?? null;
-      const pendingReq = await this.db.get<{ cnt: number }>(
-        `SELECT COUNT(*) AS cnt FROM orch_runtime_requests WHERE thread_id = ? AND status = 'pending'`,
-        [thread.id],
-      );
-      out.push({
+    return rows.map((row) => {
+      const thread = JSON.parse(row.thread_json) as AppThread;
+      const latestRun = row.latest_run_json ? (JSON.parse(row.latest_run_json) as Run) : null;
+      return {
         id: thread.id,
         status: thread.status,
         lastErrorClass: thread.lastErrorClass ?? null,
@@ -603,14 +861,13 @@ export class ProjectionStore {
         usageLimitResetAt: thread.usageLimitResetAt ?? null,
         archivedAt: thread.archivedAt ?? null,
         settledOverride: thread.settledOverride ?? null,
-        hasPendingRuntimeRequest: Number(pendingReq?.cnt ?? 0) > 0,
+        hasPendingRuntimeRequest: Number(row.has_pending_req ?? 0) > 0,
         limitRecovery: thread.limitRecovery ?? null,
         refusedContinuationOfRunId: thread.refusedContinuationOfRunId ?? null,
         snoozedUntil: thread.snoozedUntil ?? null,
         updatedAt: thread.updatedAt,
-      });
-    }
-    return out;
+      };
+    });
   }
 
   async getLatestSequence(threadId?: ThreadId): Promise<number> {
