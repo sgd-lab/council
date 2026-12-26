@@ -738,3 +738,121 @@ test('SubQ HTTP 400 unsupported completions model auto-falls back cleanly to sub
   });
 });
 
+test('embedTexts batches Gemini inputs in chunks of 100, falls back cleanly on batch failure, and parallelizes Ollama 404 fallback', async () => {
+  await withTempVault(async () => {
+    setProviderKey('gemini', { apiKey: 'AIza-batch-embed-test-key' });
+    const origFetch = globalThis.fetch;
+
+    try {
+      // 1. 150 inputs -> exactly 2 batchEmbedContents calls (100 + 50), exact order preserved
+      const batchSizes: number[] = [];
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          requests?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const reqs = Array.isArray(body.requests) ? body.requests : [];
+        batchSizes.push(reqs.length);
+        return new Response(
+          JSON.stringify({
+            embeddings: reqs.map((r) => {
+              const txt = r.content?.parts?.[0]?.text ?? '';
+              const num = Number(txt.replace(/[^0-9]/g, '')) || 0;
+              return { values: [num, num * 2] };
+            }),
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as typeof fetch;
+
+      const inputs150 = Array.from({ length: 150 }, (_, i) => `chunk-${i}`);
+      const batched = await embedTexts(inputs150, { provider: 'gemini' });
+      assert.equal(batched.provider, 'gemini');
+      assert.equal(batched.vectors.length, 150);
+      assert.equal(batchSizes.length, 2, `Expected 2 batched HTTP calls, got ${batchSizes.length}`);
+      assert.deepEqual([...batchSizes].sort((a, b) => b - a), [100, 50]);
+      assert.deepEqual(batched.vectors[0], [0, 0]);
+      assert.deepEqual(batched.vectors[99], [99, 198]);
+      assert.deepEqual(batched.vectors[149], [149, 298]);
+
+      // 2. Batch endpoint rejection (HTTP 400 on multi-request batch) falls back cleanly to per-item calls
+      let batchRejectCalls = 0;
+      let singleCalls = 0;
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          requests?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const reqs = Array.isArray(body.requests) ? body.requests : [];
+        if (reqs.length > 1) {
+          batchRejectCalls += 1;
+          return new Response(JSON.stringify({ error: { message: 'Batch unsupported by proxy' } }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        singleCalls += 1;
+        const txt = reqs[0]?.content?.parts?.[0]?.text ?? '';
+        const num = Number(txt.replace(/[^0-9]/g, '')) || 0;
+        return new Response(JSON.stringify({ embeddings: [{ values: [num, 1] }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+
+      const fallbackRes = await embedTexts(['item-1', 'item-2', 'item-3', 'item-4'], { provider: 'gemini' });
+      assert.equal(batchRejectCalls, 1);
+      assert.equal(singleCalls, 4);
+      assert.deepEqual(fallbackRes.vectors, [
+        [1, 1],
+        [2, 1],
+        [3, 1],
+        [4, 1],
+      ]);
+
+      // 3. HTTP 429 quota error must NOT trigger per-item fallback storm
+      let rateLimitCalls = 0;
+      globalThis.fetch = (async () => {
+        rateLimitCalls += 1;
+        return new Response(JSON.stringify({ error: { message: '429 RESOURCE_EXHAUSTED' } }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+
+      await assert.rejects(
+        () => embedTexts(['a', 'b', 'c', 'd'], { provider: 'gemini' }),
+        /429|RESOURCE_EXHAUSTED/i,
+      );
+      assert.equal(rateLimitCalls, 1, 'must not spam per-item fallback on HTTP 429');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    // 4. Ollama legacy 404 fallback (/api/embeddings) preserves exact order under concurrency
+    let maxInFlight = 0;
+    let inFlight = 0;
+    const ollama404Fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/embed')) {
+        return new Response('not found', { status: 404 });
+      }
+      inFlight += 1;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      await new Promise((r) => setTimeout(r, 10));
+      inFlight -= 1;
+      const body = JSON.parse(String(init?.body ?? '{}')) as { prompt?: string };
+      const idx = Number(String(body.prompt ?? '').replace(/[^0-9]/g, '')) || 0;
+      return new Response(JSON.stringify({ embedding: [idx, idx + 0.5] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const ollamaInputs = Array.from({ length: 16 }, (_, i) => `doc-${i}`);
+    const ollamaRes = await embedTexts(ollamaInputs, { provider: 'ollama', fetchImpl: ollama404Fetch });
+    assert.equal(ollamaRes.vectors.length, 16);
+    assert.ok(maxInFlight > 1, `Expected concurrent Ollama fallback requests, got maxInFlight=${maxInFlight}`);
+    assert.deepEqual(ollamaRes.vectors[0], [0, 0.5]);
+    assert.deepEqual(ollamaRes.vectors[15], [15, 15.5]);
+  });
+});
+

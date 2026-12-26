@@ -50,11 +50,14 @@ export function createLibraryRouter(): express.Router {
     maxFiles: Math.max(MAX_VAULT_BATCH_FILES, 12),
   });
 
+  // Run legacy vault migration at most once on router initialization (memoized in libraryDb)
+  // rather than scanning the filesystem synchronously on every GET /api/library/documents request.
+  migrateAllLegacyVaultsOnStartup();
+
   // ── Library Documents ───────────────────────────────────────────────────────
 
   const handleListLibraryDocuments = (req: express.Request, res: express.Response) => {
     try {
-      migrateAllLegacyVaultsOnStartup();
       const collectionId =
         typeof req.query.collectionId === 'string' && req.query.collectionId.trim()
           ? req.query.collectionId.trim()
