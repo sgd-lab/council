@@ -1,4 +1,4 @@
-import { memo, useMemo } from 'react';
+import { memo, useCallback, useMemo, type MouseEvent } from 'react';
 import type { Components } from 'hast-util-to-jsx-runtime';
 import { createMarkdownRenderer } from './markdownRenderer';
 
@@ -128,30 +128,34 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   onCitationClick,
 }: ChatMarkdownProps) {
   const rendered = useMemo(() => {
+    if (!cacheResult) {
+      const streamed = sharedRenderer.parseStreaming(text);
+      return sharedRenderer.elementStreaming(streamed);
+    }
     const entry = sharedRenderer.parse(text);
     const element = sharedRenderer.element(entry);
-    if (cacheResult) {
-      sharedRenderer.remember(entry);
-    }
+    sharedRenderer.remember(entry);
     return element;
   }, [text, cacheResult]);
+
+  const handleClick = useCallback(
+    (e: MouseEvent<HTMLDivElement>) => {
+      if (!onCitationClick) return;
+      const target = e.target as HTMLElement | null;
+      const anchor = target?.closest<HTMLAnchorElement>('a[data-citation-id]');
+      if (anchor) {
+        e.preventDefault();
+        const id = anchor.dataset.citationId;
+        if (id) onCitationClick(id);
+      }
+    },
+    [onCitationClick],
+  );
 
   return (
     <div
       className={`chat-markdown text-[13.5px] leading-[1.68] space-y-2 break-words ${className ?? ''}`}
-      onClick={
-        onCitationClick
-          ? (e) => {
-              const target = e.target as HTMLElement | null;
-              const anchor = target?.closest<HTMLAnchorElement>('a[data-citation-id]');
-              if (anchor) {
-                e.preventDefault();
-                const id = anchor.dataset.citationId;
-                if (id) onCitationClick(id);
-              }
-            }
-          : undefined
-      }
+      onClick={onCitationClick ? handleClick : undefined}
     >
       {rendered}
     </div>

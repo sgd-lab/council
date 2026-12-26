@@ -77,6 +77,36 @@ interface ExtractionMatrixPanelProps {
   onSessionUpdated?: (session: CouncilSession) => void;
 }
 
+const MATRIX_NUMERIC_COLLATOR = new Intl.Collator(undefined, { numeric: true });
+const MATRIX_TITLE_COLLATOR = new Intl.Collator();
+
+export function sortMatrixRows(
+  rows: ReadonlyArray<MatrixRowEntry>,
+  sortBy: { key: string; dir: 'asc' | 'desc' },
+): MatrixRowEntry[] {
+  const dir = sortBy.dir === 'asc' ? 1 : -1;
+  const copy = rows.slice();
+  if (sortBy.key === '__source') {
+    copy.sort((a, b) => MATRIX_TITLE_COLLATOR.compare(a.evidence.title, b.evidence.title) * dir);
+    return copy;
+  }
+  const colKey = sortBy.key;
+  copy.sort((a, b) => {
+    const cellA = a.row.cells[colKey];
+    const cellB = b.row.cells[colKey];
+    const valA = cellA?.value ?? '';
+    const valB = cellB?.value ?? '';
+    const cmp = MATRIX_NUMERIC_COLLATOR.compare(valA, valB);
+    if (cmp !== 0) return cmp * dir;
+    return (
+      (CONFIDENCE_RANK[cellA?.confidence ?? 'not_reported'] -
+        CONFIDENCE_RANK[cellB?.confidence ?? 'not_reported']) *
+      dir
+    );
+  });
+  return copy;
+}
+
 function sanitizeCellForMarkdown(text: string): string {
   return text.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').trim() || '—';
 }
@@ -401,23 +431,7 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
     }
 
     if (sortBy) {
-      const dir = sortBy.dir === 'asc' ? 1 : -1;
-      joined = [...joined].sort((a, b) => {
-        if (sortBy.key === '__source') {
-          return a.evidence.title.localeCompare(b.evidence.title) * dir;
-        }
-        const cellA = a.row.cells[sortBy.key];
-        const cellB = b.row.cells[sortBy.key];
-        const valA = cellA?.value ?? '';
-        const valB = cellB?.value ?? '';
-        const cmp = valA.localeCompare(valB, undefined, { numeric: true });
-        if (cmp !== 0) return cmp * dir;
-        return (
-          (CONFIDENCE_RANK[cellA?.confidence ?? 'not_reported'] -
-            CONFIDENCE_RANK[cellB?.confidence ?? 'not_reported']) *
-          dir
-        );
-      });
+      joined = sortMatrixRows(joined, sortBy);
     } else if (sortByActiveLearning && priorityMap.size > 0) {
       joined = [...joined].sort((a, b) => {
         const pa = priorityMap.get(a.evidence.id);

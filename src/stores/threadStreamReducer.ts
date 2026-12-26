@@ -37,11 +37,21 @@ export function emptyReducedThreadStreamState(): ReducedThreadStreamState {
   };
 }
 
+function findIndexFromEnd<T extends { readonly id: string }>(
+  list: ReadonlyArray<T>,
+  id: string,
+): number {
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i]!.id === id) return i;
+  }
+  return -1;
+}
+
 function upsertById<T extends { readonly id: string }>(
   list: ReadonlyArray<T>,
   nextItem: T,
 ): ReadonlyArray<T> {
-  const idx = list.findIndex((item) => item.id === nextItem.id);
+  const idx = findIndexFromEnd(list, nextItem.id);
   if (idx === -1) return [...list, nextItem];
   const copy = list.slice();
   copy[idx] = nextItem;
@@ -63,7 +73,7 @@ function applyTextDeltaToProjection(
   delta: ThreadTextDelta,
 ): { projection: ThreadProjection; gapDetected: boolean } {
   if (delta.target === 'message') {
-    const idx = projection.messages.findIndex((m) => m.id === delta.id);
+    const idx = findIndexFromEnd(projection.messages, delta.id);
     if (idx === -1) return { projection, gapDetected: true };
     const existing = projection.messages[idx]!;
     const mergedText = applyTextChunkAtOffset(existing.text, delta.offset, delta.chunk);
@@ -78,7 +88,7 @@ function applyTextDeltaToProjection(
 
     let nextTurnItems = projection.turnItems;
     if (delta.mirrorItemId) {
-      const mIdx = projection.turnItems.findIndex((ti) => ti.id === delta.mirrorItemId);
+      const mIdx = findIndexFromEnd(projection.turnItems, delta.mirrorItemId);
       if (mIdx !== -1) {
         const ti = projection.turnItems[mIdx]!;
         if (ti.type === 'assistant_message') {
@@ -110,7 +120,7 @@ function applyTextDeltaToProjection(
   }
 
   if (delta.target === 'turn-item') {
-    const idx = projection.turnItems.findIndex((ti) => ti.id === delta.id);
+    const idx = findIndexFromEnd(projection.turnItems, delta.id);
     if (idx === -1) return { projection, gapDetected: true };
     const existing = projection.turnItems[idx]!;
     const nextTurnItems = projection.turnItems.slice();
@@ -147,7 +157,7 @@ function applyTextDeltaToProjection(
   }
 
   if (delta.target === 'plan') {
-    const idx = projection.plans.findIndex((p) => p.id === delta.id);
+    const idx = findIndexFromEnd(projection.plans, delta.id);
     if (idx === -1) return { projection, gapDetected: true };
     const existing = projection.plans[idx]!;
     const merged = applyTextChunkAtOffset(existing.markdown, delta.offset, delta.chunk);
@@ -286,15 +296,469 @@ export function applyThreadStreamItem(
   };
 }
 
+interface DraftList<T extends { readonly id: string }> {
+  list: T[];
+  indexMap: Map<string, number> | null;
+  ownedIndices: Set<number> | null;
+  ops: number;
+}
+
+function createDraftList<T extends { readonly id: string }>(source: ReadonlyArray<T>): DraftList<T> {
+  return {
+    list: source.slice(),
+    indexMap: null,
+    ownedIndices: null,
+    ops: 0,
+  };
+}
+
+function findInDraft<T extends { readonly id: string }>(draft: DraftList<T>, id: string): number {
+  const list = draft.list;
+  const len = list.length;
+  // O(1) fast path for active tail element (streaming deltas & recent updates)
+  if (len > 0 && list[len - 1]!.id === id) {
+    return len - 1;
+  }
+  if (draft.indexMap !== null) {
+    const idx = draft.indexMap.get(id);
+    return idx === undefined ? -1 : idx;
+  }
+  draft.ops += 1;
+  // Lazily build O(1) index map once a batch touches multiple non-tail items on a non-trivial list
+  if (draft.ops >= 4 && len >= 16) {
+    const map = new Map<string, number>();
+    for (let i = 0; i < len; i += 1) {
+      map.set(list[i]!.id, i);
+    }
+    draft.indexMap = map;
+    const idx = map.get(id);
+    return idx === undefined ? -1 : idx;
+  }
+  return findIndexFromEnd(list, id);
+}
+
+function upsertInDraft<T extends { readonly id: string }>(draft: DraftList<T>, nextItem: T): void {
+  const idx = findInDraft(draft, nextItem.id);
+  if (idx === -1) {
+    const nextIdx = draft.list.length;
+    draft.list.push(nextItem);
+    if (draft.indexMap !== null) {
+      draft.indexMap.set(nextItem.id, nextIdx);
+    }
+    if (draft.ownedIndices !== null) {
+      draft.ownedIndices.delete(nextIdx);
+    }
+  } else {
+    draft.list[idx] = nextItem;
+    if (draft.ownedIndices !== null) {
+      draft.ownedIndices.delete(idx);
+    }
+  }
+}
+
 export function applyThreadStreamBatch(
   state: ReducedThreadStreamState,
   items: ReadonlyArray<ThreadStreamItem>,
 ): ReducedThreadStreamState {
-  let next = state;
-  for (const item of items) {
-    next = applyThreadStreamItem(next, item);
+  if (items.length === 0) return state;
+  if (items.length === 1) return applyThreadStreamItem(state, items[0]!);
+
+  let projection: ThreadProjection | null = state.projection;
+  let lastSequence = state.lastSequence;
+  let synchronized = state.synchronized;
+  let needsSnapshot = state.needsSnapshot;
+  let textDeltasApplied = state.textDeltasApplied;
+  let changed = false;
+
+  // Copy-on-write batch drafts: each collection is cloned at most ONCE per batch.
+  const drafts: {
+    thread: AppThread | null;
+    messages: DraftList<ConversationMessage> | null;
+    turnItems: DraftList<TurnItem> | null;
+    nodes: DraftList<ExecutionNode> | null;
+    subagents: DraftList<SubagentRecord> | null;
+    plans: DraftList<PlanArtifact> | null;
+    pendingRequests: DraftList<RuntimeRequest> | null;
+  } = {
+    thread: null,
+    messages: null,
+    turnItems: null,
+    nodes: null,
+    subagents: null,
+    plans: null,
+    pendingRequests: null,
+  };
+
+  const resetDrafts = () => {
+    drafts.thread = null;
+    drafts.messages = null;
+    drafts.turnItems = null;
+    drafts.nodes = null;
+    drafts.subagents = null;
+    drafts.plans = null;
+    drafts.pendingRequests = null;
+  };
+
+  const ensureMessagesDraft = (): DraftList<ConversationMessage> => {
+    if (drafts.messages === null) drafts.messages = createDraftList(projection!.messages);
+    return drafts.messages;
+  };
+  const ensureTurnItemsDraft = (): DraftList<TurnItem> => {
+    if (drafts.turnItems === null) drafts.turnItems = createDraftList(projection!.turnItems);
+    return drafts.turnItems;
+  };
+  const ensureNodesDraft = (): DraftList<ExecutionNode> => {
+    if (drafts.nodes === null) drafts.nodes = createDraftList(projection!.nodes);
+    return drafts.nodes;
+  };
+  const ensureSubagentsDraft = (): DraftList<SubagentRecord> => {
+    if (drafts.subagents === null) drafts.subagents = createDraftList(projection!.subagents);
+    return drafts.subagents;
+  };
+  const ensurePlansDraft = (): DraftList<PlanArtifact> => {
+    if (drafts.plans === null) drafts.plans = createDraftList(projection!.plans);
+    return drafts.plans;
+  };
+  const ensurePendingRequestsDraft = (): DraftList<RuntimeRequest> => {
+    if (drafts.pendingRequests === null) {
+      drafts.pendingRequests = createDraftList(projection!.pendingRequests ?? []);
+    }
+    return drafts.pendingRequests;
+  };
+
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!;
+
+    if (item.kind === 'snapshot') {
+      if (item.snapshotSequence < lastSequence && projection !== null) {
+        continue;
+      }
+      projection = item.projection;
+      lastSequence = Math.max(lastSequence, item.snapshotSequence);
+      needsSnapshot = false;
+      resetDrafts();
+      changed = true;
+      continue;
+    }
+
+    if (item.kind === 'synchronized') {
+      if (!synchronized) {
+        synchronized = true;
+        changed = true;
+      }
+      continue;
+    }
+
+    if (item.sequence <= lastSequence) continue;
+
+    if (projection === null) {
+      if (!needsSnapshot) {
+        needsSnapshot = true;
+        changed = true;
+      }
+      continue;
+    }
+
+    if (item.kind === 'text-delta') {
+      if (item.target === 'message') {
+        const msgList = drafts.messages ? drafts.messages.list : projection.messages;
+        const idx = drafts.messages
+          ? findInDraft(drafts.messages, item.id)
+          : findIndexFromEnd(msgList, item.id);
+        if (idx === -1) {
+          needsSnapshot = true;
+          changed = true;
+          continue;
+        }
+        const existing = msgList[idx]!;
+        const mergedText = applyTextChunkAtOffset(existing.text, item.offset, item.chunk);
+        if (mergedText === null) {
+          needsSnapshot = true;
+          changed = true;
+          continue;
+        }
+        const mDraft = ensureMessagesDraft();
+        if (mDraft.ownedIndices === null) mDraft.ownedIndices = new Set<number>();
+        if (mDraft.ownedIndices.has(idx)) {
+          const mutableMsg = mDraft.list[idx] as {
+            text: string;
+            streaming?: boolean;
+            updatedAt?: string;
+          };
+          mutableMsg.text = mergedText;
+          if (item.done) mutableMsg.streaming = false;
+          mutableMsg.updatedAt = item.updatedAt ?? item.occurredAt;
+        } else {
+          mDraft.list[idx] = {
+            ...existing,
+            text: mergedText,
+            streaming: item.done ? false : existing.streaming,
+            updatedAt: item.updatedAt ?? item.occurredAt,
+          };
+          mDraft.ownedIndices.add(idx);
+        }
+
+        if (item.mirrorItemId) {
+          const tiList = drafts.turnItems ? drafts.turnItems.list : projection.turnItems;
+          const mIdx = drafts.turnItems
+            ? findInDraft(drafts.turnItems, item.mirrorItemId)
+            : findIndexFromEnd(tiList, item.mirrorItemId);
+          if (mIdx !== -1) {
+            const ti = tiList[mIdx]!;
+            if (ti.type === 'assistant_message') {
+              const mirrorText = applyTextChunkAtOffset(ti.text, item.offset, item.chunk);
+              if (mirrorText !== null) {
+                const tDraft = ensureTurnItemsDraft();
+                if (tDraft.ownedIndices === null) tDraft.ownedIndices = new Set<number>();
+                if (tDraft.ownedIndices.has(mIdx)) {
+                  const mutableTi = tDraft.list[mIdx] as {
+                    text: string;
+                    streaming?: boolean;
+                    status: string;
+                    completedAt?: string | null;
+                    updatedAt: string;
+                  };
+                  mutableTi.text = mirrorText;
+                  if (item.done) {
+                    mutableTi.streaming = false;
+                    mutableTi.status = 'completed';
+                    mutableTi.completedAt = item.mirrorUpdatedAt ?? item.occurredAt;
+                  }
+                  mutableTi.updatedAt = item.mirrorUpdatedAt ?? item.occurredAt;
+                } else {
+                  tDraft.list[mIdx] = {
+                    ...ti,
+                    text: mirrorText,
+                    streaming: item.done ? false : ti.streaming,
+                    status: item.done ? 'completed' : ti.status,
+                    completedAt: item.done
+                      ? (item.mirrorUpdatedAt ?? item.occurredAt)
+                      : ti.completedAt,
+                    updatedAt: item.mirrorUpdatedAt ?? item.occurredAt,
+                  };
+                  tDraft.ownedIndices.add(mIdx);
+                }
+              }
+            }
+          }
+        }
+
+        lastSequence = item.sequence;
+        textDeltasApplied += 1;
+        changed = true;
+        continue;
+      }
+
+      if (item.target === 'turn-item') {
+        const tiList = drafts.turnItems ? drafts.turnItems.list : projection.turnItems;
+        const idx = drafts.turnItems
+          ? findInDraft(drafts.turnItems, item.id)
+          : findIndexFromEnd(tiList, item.id);
+        if (idx === -1) {
+          needsSnapshot = true;
+          changed = true;
+          continue;
+        }
+        const existing = tiList[idx]!;
+        if (existing.type === 'proposed_plan') {
+          const merged = applyTextChunkAtOffset(existing.markdown, item.offset, item.chunk);
+          if (merged === null) {
+            needsSnapshot = true;
+            changed = true;
+            continue;
+          }
+          const tDraft = ensureTurnItemsDraft();
+          if (tDraft.ownedIndices === null) tDraft.ownedIndices = new Set<number>();
+          if (tDraft.ownedIndices.has(idx)) {
+            const mutableTi = tDraft.list[idx] as {
+              markdown: string;
+              streaming?: boolean;
+              status: string;
+              completedAt?: string | null;
+              updatedAt: string;
+            };
+            mutableTi.markdown = merged;
+            if (item.done) {
+              mutableTi.streaming = false;
+              mutableTi.status = 'completed';
+              mutableTi.completedAt = item.updatedAt ?? item.occurredAt;
+            }
+            mutableTi.updatedAt = item.updatedAt ?? item.occurredAt;
+          } else {
+            tDraft.list[idx] = {
+              ...existing,
+              markdown: merged,
+              streaming: item.done ? false : existing.streaming,
+              status: item.done ? 'completed' : existing.status,
+              completedAt: item.done ? (item.updatedAt ?? item.occurredAt) : existing.completedAt,
+              updatedAt: item.updatedAt ?? item.occurredAt,
+            };
+            tDraft.ownedIndices.add(idx);
+          }
+        } else if (existing.type === 'assistant_message' || existing.type === 'reasoning') {
+          const merged = applyTextChunkAtOffset(existing.text, item.offset, item.chunk);
+          if (merged === null) {
+            needsSnapshot = true;
+            changed = true;
+            continue;
+          }
+          const tDraft = ensureTurnItemsDraft();
+          if (tDraft.ownedIndices === null) tDraft.ownedIndices = new Set<number>();
+          if (tDraft.ownedIndices.has(idx)) {
+            const mutableTi = tDraft.list[idx] as {
+              text: string;
+              streaming?: boolean;
+              status: string;
+              completedAt?: string | null;
+              updatedAt: string;
+            };
+            mutableTi.text = merged;
+            if (item.done) {
+              mutableTi.streaming = false;
+              mutableTi.status = 'completed';
+              mutableTi.completedAt = item.updatedAt ?? item.occurredAt;
+            }
+            mutableTi.updatedAt = item.updatedAt ?? item.occurredAt;
+          } else {
+            tDraft.list[idx] = {
+              ...existing,
+              text: merged,
+              streaming: item.done ? false : existing.streaming,
+              status: item.done ? 'completed' : existing.status,
+              completedAt: item.done ? (item.updatedAt ?? item.occurredAt) : existing.completedAt,
+              updatedAt: item.updatedAt ?? item.occurredAt,
+            };
+            tDraft.ownedIndices.add(idx);
+          }
+        }
+
+        lastSequence = item.sequence;
+        textDeltasApplied += 1;
+        changed = true;
+        continue;
+      }
+
+      if (item.target === 'plan') {
+        const planList = drafts.plans ? drafts.plans.list : projection.plans;
+        const idx = drafts.plans
+          ? findInDraft(drafts.plans, item.id)
+          : findIndexFromEnd(planList, item.id);
+        if (idx === -1) {
+          needsSnapshot = true;
+          changed = true;
+          continue;
+        }
+        const existing = planList[idx]!;
+        const merged = applyTextChunkAtOffset(existing.markdown, item.offset, item.chunk);
+        if (merged === null) {
+          needsSnapshot = true;
+          changed = true;
+          continue;
+        }
+        const pDraft = ensurePlansDraft();
+        if (pDraft.ownedIndices === null) pDraft.ownedIndices = new Set<number>();
+        if (pDraft.ownedIndices.has(idx)) {
+          const mutablePlan = pDraft.list[idx] as { markdown: string; updatedAt: string };
+          mutablePlan.markdown = merged;
+          mutablePlan.updatedAt = item.updatedAt ?? item.occurredAt;
+        } else {
+          pDraft.list[idx] = {
+            ...existing,
+            markdown: merged,
+            updatedAt: item.updatedAt ?? item.occurredAt,
+          };
+          pDraft.ownedIndices.add(idx);
+        }
+
+        lastSequence = item.sequence;
+        textDeltasApplied += 1;
+        changed = true;
+        continue;
+      }
+
+      lastSequence = item.sequence;
+      textDeltasApplied += 1;
+      changed = true;
+      continue;
+    }
+
+    // item.kind === 'event'
+    const ev = item.event;
+    switch (ev.type) {
+      case 'thread.created':
+      case 'thread.updated':
+        drafts.thread = ev.payload as AppThread;
+        break;
+      case 'thread.model-selection-updated': {
+        const payload = ev.payload as { modelSelection: AppThread['modelSelection'] };
+        const baseThread: AppThread = drafts.thread ?? projection.thread;
+        drafts.thread = {
+          ...baseThread,
+          modelSelection: payload.modelSelection,
+          updatedAt: ev.occurredAt,
+        };
+        break;
+      }
+      case 'node.updated':
+        upsertInDraft(ensureNodesDraft(), ev.payload as ExecutionNode);
+        break;
+      case 'subagent.updated':
+        upsertInDraft(ensureSubagentsDraft(), ev.payload as SubagentRecord);
+        break;
+      case 'message.updated':
+        upsertInDraft(ensureMessagesDraft(), ev.payload as ConversationMessage);
+        break;
+      case 'turn-item.updated':
+        upsertInDraft(ensureTurnItemsDraft(), ev.payload as TurnItem);
+        break;
+      case 'plan.updated':
+        upsertInDraft(ensurePlansDraft(), ev.payload as PlanArtifact);
+        break;
+      case 'runtime-request.updated':
+        upsertInDraft(ensurePendingRequestsDraft(), ev.payload as RuntimeRequest);
+        break;
+      default:
+        break;
+    }
+
+    lastSequence = item.sequence;
+    changed = true;
   }
-  return next;
+
+  if (!changed) return state;
+
+  const hasProjectionDrafts =
+    drafts.thread !== null ||
+    drafts.messages !== null ||
+    drafts.turnItems !== null ||
+    drafts.nodes !== null ||
+    drafts.subagents !== null ||
+    drafts.plans !== null ||
+    drafts.pendingRequests !== null;
+
+  const finalProjection =
+    projection !== null && hasProjectionDrafts
+      ? {
+          ...projection,
+          ...(drafts.thread !== null ? { thread: drafts.thread } : {}),
+          ...(drafts.messages !== null ? { messages: drafts.messages.list } : {}),
+          ...(drafts.turnItems !== null ? { turnItems: drafts.turnItems.list } : {}),
+          ...(drafts.nodes !== null ? { nodes: drafts.nodes.list } : {}),
+          ...(drafts.subagents !== null ? { subagents: drafts.subagents.list } : {}),
+          ...(drafts.plans !== null ? { plans: drafts.plans.list } : {}),
+          ...(drafts.pendingRequests !== null
+            ? { pendingRequests: drafts.pendingRequests.list }
+            : {}),
+        }
+      : projection;
+
+  return {
+    projection: finalProjection,
+    lastSequence,
+    synchronized,
+    needsSnapshot,
+    textDeltasApplied,
+  };
 }
 
 export function mapRawStatusToSubagentDisplay(

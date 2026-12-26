@@ -539,6 +539,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
 
   const rowPad = compact ? 'px-3' : 'px-5';
   const openSubagentsPanel = onOpenOverview ?? onOpenBoard;
+  const sessionId = session?.id ?? '';
+  const hasSession = Boolean(session);
+  const memberCount = session?.members.length ?? 0;
 
   const renderItem = useCallback(
     ({ item }: { item: TimelineRenderItem }) => {
@@ -560,7 +563,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
             className={`max-w-(--chat-content-max-width) mx-auto ${rowPad} pb-3.5`}
           >
             <CompactedMarker
-              councilId={session?.id ?? ''}
+              councilId={sessionId}
               summary={item.summary}
               onJumpToSeq={onJumpToSeq}
             />
@@ -777,8 +780,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       const hasSecondaryActions =
         (canProposeManuscriptPatch && !isMsgRunning && displayText.trim().length > 0) ||
         (!compact && Boolean(onPinMessage)) ||
-        (!compact && Boolean(session)) ||
-        (!compact && Boolean(session && session.members.length > 0));
+        (!compact && hasSession) ||
+        (!compact && memberCount > 0);
 
       return (
         <div
@@ -802,6 +805,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           {cleanedAssistant.trim().length > 0 ? (
             <ChatMarkdown
               text={cleanedAssistant}
+              cacheResult={!isMsgRunning}
               onCitationClick={onCitationClick}
               className={
                 msg.stage === 'error'
@@ -936,7 +940,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                       <span>Pin to notes</span>
                     </MenuItem>
                   )}
-                  {!compact && session && (
+                  {!compact && hasSession && (
                     <>
                       <MenuSeparator />
                       <MenuItem onClick={onOpenReport}>
@@ -945,10 +949,10 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                       </MenuItem>
                     </>
                   )}
-                  {!compact && session && session.members.length > 0 && (
+                  {!compact && memberCount > 0 && (
                     <MenuItem onClick={openSubagentsPanel}>
                       <Users className="size-3.5 text-ink-muted shrink-0" aria-hidden="true" />
-                      <span>View Subagents ({session.members.length})</span>
+                      <span>View Subagents ({memberCount})</span>
                     </MenuItem>
                   )}
                 </MenuPopup>
@@ -961,7 +965,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     [
       rowPad,
       compact,
-      session,
+      sessionId,
+      hasSession,
+      memberCount,
       messages.length,
       workGroupMode,
       expandedUserMsgIds,

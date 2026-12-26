@@ -63,6 +63,124 @@ export type {
   RightPaneLayoutSize,
 };
 
+interface StudioScrollChannel {
+  readProgress: number;
+  activeHeadingId: string | null;
+  progressListeners: Set<(progress: number) => void>;
+  outlineListeners: Set<() => void>;
+}
+
+const StudioReadProgressBar = memo(function StudioReadProgressBar({
+  channel,
+  visible,
+  mode,
+}: {
+  channel: StudioScrollChannel;
+  visible: boolean;
+  mode: 'reading' | 'toolbar';
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const fillRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const syncDom = (progress: number) => {
+      const container = containerRef.current;
+      const fill = fillRef.current;
+      if (!container || !fill) return;
+      const show = visible && progress > 0.5;
+      container.style.opacity = show ? '1' : '0';
+      fill.style.width = `${progress}%`;
+    };
+    syncDom(channel.readProgress);
+    channel.progressListeners.add(syncDom);
+    return () => {
+      channel.progressListeners.delete(syncDom);
+    };
+  }, [channel, visible]);
+
+  if (!visible) return null;
+
+  return (
+    <div
+      ref={containerRef}
+      aria-hidden="true"
+      data-testid="report-reading-progress"
+      style={{ opacity: channel.readProgress > 0.5 ? 1 : 0 }}
+      className={
+        mode === 'reading'
+          ? 'print-hide pointer-events-none fixed top-0 left-0 right-0 h-[2px] z-40 bg-transparent overflow-hidden'
+          : 'print-hide pointer-events-none absolute left-0 right-0 top-10 -mt-[2px] h-[2px] z-40 bg-transparent overflow-hidden'
+      }
+    >
+      <div
+        ref={fillRef}
+        className="h-full bg-accent transition-[width] duration-75"
+        style={{ width: `${channel.readProgress}%` }}
+      />
+    </div>
+  );
+});
+
+const ScrollAwareOutlineSidebar = memo(function ScrollAwareOutlineSidebar({
+  channel,
+  visible,
+  isOverlayMode,
+  tree,
+  flatNodes,
+  wordCount,
+  readMinutes,
+  onJumpToNode,
+  onClose,
+}: {
+  channel: StudioScrollChannel;
+  visible: boolean;
+  isOverlayMode?: boolean;
+  tree: TocNode[];
+  flatNodes: TocNode[];
+  wordCount: number;
+  readMinutes: number;
+  onJumpToNode: (node: TocNode) => void;
+  onClose: () => void;
+}) {
+  const [snapshot, setSnapshot] = useState<{ readProgress: number; activeHeadingId: string | null }>(() => ({
+    readProgress: Math.round(channel.readProgress),
+    activeHeadingId: channel.activeHeadingId,
+  }));
+
+  useEffect(() => {
+    if (!visible) return;
+    const sync = () => {
+      const rounded = Math.round(channel.readProgress);
+      const heading = channel.activeHeadingId;
+      setSnapshot((prev) =>
+        prev.readProgress === rounded && prev.activeHeadingId === heading
+          ? prev
+          : { readProgress: rounded, activeHeadingId: heading },
+      );
+    };
+    sync();
+    channel.outlineListeners.add(sync);
+    return () => {
+      channel.outlineListeners.delete(sync);
+    };
+  }, [channel, visible]);
+
+  return (
+    <StudioOutlineSidebar
+      visible={visible}
+      isOverlayMode={isOverlayMode}
+      tree={tree}
+      flatNodes={flatNodes}
+      activeHeadingId={snapshot.activeHeadingId}
+      readProgress={snapshot.readProgress}
+      wordCount={wordCount}
+      readMinutes={readMinutes}
+      onJumpToNode={onJumpToNode}
+      onClose={onClose}
+    />
+  );
+});
+
 export const ReportStudioView = memo(function ReportStudioView({
   session,
   models = [],
@@ -150,8 +268,45 @@ export const ReportStudioView = memo(function ReportStudioView({
   const [provenanceError, setProvenanceError] = useState<string | null>(null);
   const [selectedClaimId, setSelectedClaimId] = useState<string | null>(null);
   const [expandedRefSnippets, setExpandedRefSnippets] = useState<Record<string, boolean>>({});
-  const [readProgress, setReadProgress] = useState(0);
-  const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
+
+  const scrollChannelRef = useRef<StudioScrollChannel | null>(null);
+  if (scrollChannelRef.current === null) {
+    scrollChannelRef.current = {
+      readProgress: 0,
+      activeHeadingId: null,
+      progressListeners: new Set(),
+      outlineListeners: new Set(),
+    };
+  }
+  const scrollChannel = scrollChannelRef.current;
+
+  const publishScrollState = useCallback(
+    (nextProgress: number, nextHeadingId?: string | null) => {
+      const ch = scrollChannelRef.current!;
+      const progressChanged = Math.abs(ch.readProgress - nextProgress) >= 0.25 || (nextProgress === 0 && ch.readProgress !== 0);
+      const roundedChanged = Math.round(ch.readProgress) !== Math.round(nextProgress);
+      const headingChanged =
+        nextHeadingId !== undefined && nextHeadingId !== ch.activeHeadingId;
+
+      if (progressChanged) {
+        ch.readProgress = nextProgress;
+        for (const fn of ch.progressListeners) fn(nextProgress);
+      }
+      if (headingChanged) {
+        ch.activeHeadingId = nextHeadingId ?? null;
+      }
+      if (roundedChanged || headingChanged) {
+        for (const fn of ch.outlineListeners) fn();
+      }
+    },
+    [],
+  );
+
+  const outlineVisible =
+    (readingMode ? readingOutlineOpen : showOutline) &&
+    (surfaceMode === 'document' || surfaceMode === 'source');
+  const outlineVisibleRef = useRef(outlineVisible);
+  outlineVisibleRef.current = outlineVisible;
 
   const editorContainerRef = useRef<HTMLDivElement>(null);
   const paperViewportRef = useRef<HTMLDivElement>(null);
@@ -267,9 +422,8 @@ export const ReportStudioView = memo(function ReportStudioView({
     setActiveFeatureDrawerId(null);
     setActiveFeatureClaimText(undefined);
     setExportingFormat(null);
-    setReadProgress(0);
-    setActiveHeadingId(null);
-  }, []);
+    publishScrollState(0, null);
+  }, [publishScrollState]);
 
   const {
     draftMarkdown,
@@ -690,8 +844,10 @@ export const ReportStudioView = memo(function ReportStudioView({
     }
   };
 
-  const handleBuildMatrixMarkdownForSlash = () =>
-    buildMatrixMarkdownForSlash(session, evidenceMap);
+  const handleBuildMatrixMarkdownForSlash = useCallback(
+    () => buildMatrixMarkdownForSlash(session, evidenceMap),
+    [session, evidenceMap],
+  );
 
   const handleCopyMarkdown = async () => {
     try {
@@ -732,7 +888,7 @@ export const ReportStudioView = memo(function ReportStudioView({
   }, []);
 
   const jumpToReferences = useCallback(() => {
-    setActiveHeadingId('report-references-dossier');
+    publishScrollState(scrollChannelRef.current!.readProgress, 'report-references-dossier');
     if (surfaceMode !== 'document') {
       setSurfaceMode('document');
     }
@@ -745,11 +901,11 @@ export const ReportStudioView = memo(function ReportStudioView({
         if (el) scrollViewportToElement(el);
       });
     });
-  }, [surfaceMode, setSurfaceMode, showReferences, setShowReferences, scrollViewportToElement]);
+  }, [publishScrollState, surfaceMode, setSurfaceMode, showReferences, setShowReferences, scrollViewportToElement]);
 
   const jumpToTocNode = useCallback(
     (node: TocNode) => {
-      setActiveHeadingId(node.id);
+      publishScrollState(scrollChannelRef.current!.readProgress, node.id);
       if (node.isReferences) {
         jumpToReferences();
         return;
@@ -816,7 +972,7 @@ export const ReportStudioView = memo(function ReportStudioView({
         if (visible.length > 0) {
           const el = visible[0].target as HTMLElement;
           const id = el.getAttribute('data-toc-id') || el.id;
-          if (id) setActiveHeadingId(id);
+          if (id) publishScrollState(scrollChannelRef.current!.readProgress, id);
         }
       },
       {
@@ -828,11 +984,40 @@ export const ReportStudioView = memo(function ReportStudioView({
 
     for (const el of observed) observer.observe(el);
     return () => observer.disconnect();
-  }, [surfaceMode, toc.flat, syncedRevision, showReferences]);
+  }, [surfaceMode, toc.flat, syncedRevision, showReferences, publishScrollState]);
 
-  const toggleRefSnippet = (evId: string) => {
+  const toggleRefSnippet = useCallback((evId: string) => {
     setExpandedRefSnippets((prev) => ({ ...prev, [evId]: !prev[evId] }));
-  };
+  }, []);
+
+  const handleInspectEvidenceFromDoc = useCallback((id: string) => {
+    setShowHistoryDrawer(false);
+    setSelectedClaimId(null);
+    setInspectedEvidenceId(id);
+  }, []);
+
+  const handleSelectClaimFromDoc = useCallback((claim: SentenceProvenanceRecord) => {
+    setShowHistoryDrawer(false);
+    setInspectedEvidenceId(null);
+    setSelectedClaimId(claim.claimId);
+  }, []);
+
+  const handleRefreshProvenance = useCallback(() => {
+    void fetchProvenance();
+  }, [fetchProvenance]);
+
+  const handleExitReviewerMode = useCallback(() => {
+    setReviewerMode(false);
+    setSelectedClaimId(null);
+  }, []);
+
+  const handleRejectChatPatch = useCallback(() => {
+    setPendingChatPatch(null);
+  }, [setPendingChatPatch]);
+
+  const handleCloseReadingOutline = useCallback(() => {
+    setReadingOutlineOpen(false);
+  }, []);
 
   const handleOpenCitationsDossier = () => {
     setShowHistoryDrawer(false);
@@ -853,29 +1038,30 @@ export const ReportStudioView = memo(function ReportStudioView({
       const el = paperViewportRef.current;
       if (!el) return;
       const maxScroll = el.scrollHeight - el.clientHeight;
-      if (maxScroll <= 16) {
-        setReadProgress(0);
-      } else {
-        setReadProgress(Math.min(100, Math.max(0, (el.scrollTop / maxScroll) * 100)));
-      }
-      if (Date.now() < scrollLockUntilRef.current) return;
-      const container = editorContainerRef.current;
-      if (!container) return;
-      const viewportTop = el.getBoundingClientRect().top + 96;
-      const nodes = Array.from(container.querySelectorAll<HTMLElement>('[data-toc-id]'));
-      const refsEl = document.getElementById('report-references-dossier');
-      if (refsEl) nodes.push(refsEl);
-      let currentId: string | null = null;
-      for (const node of nodes) {
-        if (node.getBoundingClientRect().top <= viewportTop) {
-          currentId = node.getAttribute('data-toc-id') || node.id;
-        } else {
-          break;
+      const nextProgress =
+        maxScroll <= 16 ? 0 : Math.min(100, Math.max(0, (el.scrollTop / maxScroll) * 100));
+
+      let currentId: string | undefined;
+      if (outlineVisibleRef.current && Date.now() >= scrollLockUntilRef.current) {
+        const container = editorContainerRef.current;
+        if (container) {
+          const viewportTop = el.getBoundingClientRect().top + 96;
+          const nodes = Array.from(container.querySelectorAll<HTMLElement>('[data-toc-id]'));
+          const refsEl = document.getElementById('report-references-dossier');
+          if (refsEl) nodes.push(refsEl);
+          for (const node of nodes) {
+            if (node.getBoundingClientRect().top <= viewportTop) {
+              currentId = node.getAttribute('data-toc-id') || node.id;
+            } else {
+              break;
+            }
+          }
         }
       }
-      if (currentId) setActiveHeadingId(currentId);
+
+      publishScrollState(nextProgress, currentId);
     });
-  }, []);
+  }, [publishScrollState]);
 
   return (
     <div
@@ -889,7 +1075,7 @@ export const ReportStudioView = memo(function ReportStudioView({
     >
       <StudioReadingModeBar
         visible={readingMode && surfaceMode === 'document'}
-        readProgress={readProgress}
+        readProgress={0}
         fontStyle={fontStyle}
         onChangeFontStyle={setFontStyle}
         widthMeasure={widthMeasure}
@@ -909,7 +1095,7 @@ export const ReportStudioView = memo(function ReportStudioView({
           sessionId={session.id}
           surfaceMode={surfaceMode}
           onChangeSurfaceMode={setSurfaceMode}
-          readProgress={readProgress}
+          readProgress={0}
           isDirty={isDirty}
           autosaveStatus={autosaveStatus}
           saving={saving}
@@ -1005,6 +1191,12 @@ export const ReportStudioView = memo(function ReportStudioView({
         />
       )}
 
+      <StudioReadProgressBar
+        channel={scrollChannel}
+        visible={surfaceMode === 'document'}
+        mode={readingMode ? 'reading' : 'toolbar'}
+      />
+
       <StudioBanners
         epistemicToast={epistemicToast}
         onDismissToast={() => setEpistemicToast(null)}
@@ -1022,20 +1214,16 @@ export const ReportStudioView = memo(function ReportStudioView({
           data-testid="report-studio-body"
           className="flex-1 min-h-0 flex overflow-hidden relative"
         >
-          <StudioOutlineSidebar
-            visible={
-              (readingMode ? readingOutlineOpen : showOutline) &&
-              (surfaceMode === 'document' || surfaceMode === 'source')
-            }
+          <ScrollAwareOutlineSidebar
+            channel={scrollChannel}
+            visible={outlineVisible}
             isOverlayMode={readingMode}
             tree={toc.tree}
             flatNodes={toc.flat}
-            activeHeadingId={activeHeadingId}
-            readProgress={readProgress}
             wordCount={wordCount}
             readMinutes={readMinutes}
             onJumpToNode={jumpToTocNode}
-            onClose={readingMode ? () => setReadingOutlineOpen(false) : handleCloseOutline}
+            onClose={readingMode ? handleCloseReadingOutline : handleCloseOutline}
           />
 
           {surfaceMode === 'document' ? (
@@ -1054,11 +1242,7 @@ export const ReportStudioView = memo(function ReportStudioView({
               verdictMap={verdictMap}
               citationMap={citationMap}
               inspectedEvidenceId={inspectedEvidenceId}
-              onInspectEvidence={(id) => {
-                setShowHistoryDrawer(false);
-                setSelectedClaimId(null);
-                setInspectedEvidenceId(id);
-              }}
+              onInspectEvidence={handleInspectEvidenceFromDoc}
               reviewerMode={reviewerMode}
               provenance={provenanceData}
               provenanceLoading={provenanceLoading}
@@ -1066,16 +1250,9 @@ export const ReportStudioView = memo(function ReportStudioView({
               reviewerFilter={reviewerFilter}
               onChangeReviewerFilter={setReviewerFilter}
               selectedClaimId={selectedClaimId}
-              onSelectClaim={(claim) => {
-                setShowHistoryDrawer(false);
-                setInspectedEvidenceId(null);
-                setSelectedClaimId(claim.claimId);
-              }}
-              onRefreshProvenance={() => void fetchProvenance()}
-              onExitReviewerMode={() => {
-                setReviewerMode(false);
-                setSelectedClaimId(null);
-              }}
+              onSelectClaim={handleSelectClaimFromDoc}
+              onRefreshProvenance={handleRefreshProvenance}
+              onExitReviewerMode={handleExitReviewerMode}
               onNavigateClaim={handleNavigateClaim}
               readingMode={readingMode}
               fontStyle={fontStyle}
@@ -1093,7 +1270,7 @@ export const ReportStudioView = memo(function ReportStudioView({
               scopedDocIds={scopedDocIds}
               pendingChatPatch={pendingChatPatch}
               onAcceptChatPatch={handleAcceptChatPatch}
-              onRejectChatPatch={() => setPendingChatPatch(null)}
+              onRejectChatPatch={handleRejectChatPatch}
               onChangeMarkdown={handleChangeVisibleMarkdown}
               onSaveShortcut={handleSave}
               onRequestInsertMatrix={handleBuildMatrixMarkdownForSlash}

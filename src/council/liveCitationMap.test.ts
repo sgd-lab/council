@@ -182,4 +182,35 @@ describe('liveCitationMap (live sequential CSL numbering parity with cslFormatte
     assert.deepEqual(displayMap.get('ev-1'), { displayLabel: '[2]', displayNumber: 2 });
     assert.equal(displayMap.has('ev-4'), false);
   });
+
+  it('assigns contiguous O(E) reference numbers accurately across 1,000 evidence records', () => {
+    const largeEvidence: EvidenceRecord[] = Array.from({ length: 1000 }, (_, i) => ({
+      id: `ev-${i + 1}`,
+      provider: 'openalex',
+      query: 'scale',
+      title: `Paper ${i + 1}`,
+      url: `https://example.org/${i + 1}`,
+      retrievedBy: 'scout-1',
+      retrievedAt: '2026-12-01T10:00:00Z',
+      rawSnippet: 'snippet',
+      extractedFacts: [],
+      authors: [`Author ${i + 1}`],
+      publicationYear: 2024,
+      isRetracted: i === 500, // ev-501 retracted -> 999 active
+    }));
+    const manuscript = 'Key results in [ev-999, ev-10] and [ev-501] and [ev-2].';
+    const index = buildLiveCitationIndex(manuscript, largeEvidence, 'ieee');
+
+    assert.deepEqual(index.citedOrder, ['ev-999', 'ev-10', 'ev-2']);
+    assert.equal(index.getNumber('ev-999'), 1);
+    assert.equal(index.getNumber('ev-10'), 2);
+    assert.equal(index.getNumber('ev-2'), 3);
+    assert.equal(index.getNumber('ev-501'), undefined);
+    // First uncited active evidence ev-1 gets 4; total active entries = 999
+    assert.equal(index.getNumber('ev-1'), 4);
+    assert.equal(Object.keys(index.referenceNumbers).length, 999);
+    const uniqueNums = new Set(Object.values(index.referenceNumbers));
+    assert.equal(uniqueNums.size, 999);
+    assert.equal(Math.max(...uniqueNums), 999);
+  });
 });

@@ -24,6 +24,7 @@ import type {
 } from './orchestrationTypes';
 
 export const ORCHESTRATION_WS_PATH = '/ws/orchestration';
+export const MAX_RETAINED_UNSUBSCRIBED_THREADS = 8;
 const RECONNECT_BASE_MS = 500;
 const RECONNECT_MAX_MS = 15_000;
 
@@ -133,6 +134,44 @@ let manualClose = false;
 let rpcSeq = 0;
 const pendingRpcs = new Map<string, PendingRpc>();
 const desiredSubscriptions = new Map<ThreadId, string>();
+const unsubscribedThreadLru = new Set<ThreadId>();
+
+function isThreadTreeMetaEqual(prev: AppThread | undefined, next: AppThread): boolean {
+  if (!prev) return false;
+  return (
+    prev.id === next.id &&
+    prev.title === next.title &&
+    prev.status === next.status &&
+    prev.parentThreadId === next.parentThreadId &&
+    prev.role === next.role &&
+    prev.modelSelection?.model === next.modelSelection?.model &&
+    prev.lastErrorClass === next.lastErrorClass &&
+    Boolean(prev.activeRunId) === Boolean(next.activeRunId)
+  );
+}
+
+function resolveScopeRoot(
+  threadsById: Record<ThreadId, AppThread>,
+  subagentsByThread: Record<ThreadId, ReadonlyArray<SubagentRecord>>,
+  explicitRoot?: ThreadId | null,
+  activeThreadId?: ThreadId | null,
+): ThreadId | null {
+  if (explicitRoot !== undefined) return explicitRoot;
+  if (!activeThreadId) return null;
+  if (threadsById[activeThreadId] || subagentsByThread[activeThreadId]) {
+    // Walk up to top-level root if activeThreadId is a child thread
+    let root = activeThreadId;
+    const seen = new Set<string>();
+    while (root && !seen.has(root)) {
+      seen.add(root);
+      const parent = threadsById[root]?.parentThreadId;
+      if (parent && threadsById[parent]) root = parent;
+      else break;
+    }
+    return root;
+  }
+  return null;
+}
 
 function clearReconnectTimer(): void {
   if (reconnectTimer !== null) {
@@ -154,12 +193,46 @@ function computeSubagentTreeFromState(
   subagentsByThread: Record<ThreadId, ReadonlyArray<SubagentRecord>>,
   rootThreadId?: ThreadId | null,
 ): SubagentTreeNode[] {
+  if (rootThreadId) {
+    // Scoped collection: only gather the connected subtree rooted at `rootThreadId`
+    const scopedIds = new Set<string>([rootThreadId]);
+    const scopedThreads: AppThread[] = [];
+    const rootThr = threadsById[rootThreadId];
+    if (rootThr) scopedThreads.push(rootThr);
+
+    // Collect descendants in one pass over parent pointers
+    let added = true;
+    const allThreads = Object.values(threadsById);
+    while (added) {
+      added = false;
+      for (let i = 0; i < allThreads.length; i += 1) {
+        const t = allThreads[i]!;
+        if (!scopedIds.has(t.id) && t.parentThreadId && scopedIds.has(t.parentThreadId)) {
+          scopedIds.add(t.id);
+          scopedThreads.push(t);
+          added = true;
+        }
+      }
+    }
+
+    const scopedSubagents: SubagentRecord[] = [];
+    for (const id of scopedIds) {
+      const list = subagentsByThread[id];
+      if (list) {
+        for (let i = 0; i < list.length; i += 1) {
+          scopedSubagents.push(list[i]!);
+        }
+      }
+    }
+    return buildSubagentTree(scopedThreads, scopedSubagents, rootThreadId);
+  }
+
   const allThreads = Object.values(threadsById);
   const allSubagents: SubagentRecord[] = [];
   for (const list of Object.values(subagentsByThread)) {
-    for (const s of list) allSubagents.push(s);
+    for (let i = 0; i < list.length; i += 1) allSubagents.push(list[i]!);
   }
-  return buildSubagentTree(allThreads, allSubagents, rootThreadId ?? null);
+  return buildSubagentTree(allThreads, allSubagents, null);
 }
 
 export const useOrchestrationStreamStore = create<OrchestrationStreamState>((set, get) => {
@@ -326,7 +399,18 @@ export const useOrchestrationStreamStore = create<OrchestrationStreamState>((set
       if (!cleanId) return;
       const subId = `sub:${cleanId}`;
       desiredSubscriptions.set(cleanId, subId);
-      set({ activeThreadId: cleanId });
+      unsubscribedThreadLru.delete(cleanId);
+      set((state) => {
+        if (state.activeThreadId === cleanId) return state;
+        const scopeRoot = resolveScopeRoot(state.threadsById, state.subagentsByThread, undefined, cleanId);
+        return {
+          activeThreadId: cleanId,
+          subagentTree:
+            scopeRoot !== null
+              ? computeSubagentTreeFromState(state.threadsById, state.subagentsByThread, scopeRoot)
+              : state.subagentTree,
+        };
+      });
 
       if (!socket || socket.readyState !== 1) {
         if (get().status === 'idle') {
@@ -349,8 +433,98 @@ export const useOrchestrationStreamStore = create<OrchestrationStreamState>((set
 
     unsubscribeThread: async (threadId) => {
       const cleanId = threadId.trim();
+      if (!cleanId) return;
       const subId = desiredSubscriptions.get(cleanId);
       desiredSubscriptions.delete(cleanId);
+
+      // Record in LRU of unsubscribed threads and evict oldest entries beyond MAX_RETAINED_UNSUBSCRIBED_THREADS
+      unsubscribedThreadLru.delete(cleanId);
+      unsubscribedThreadLru.add(cleanId);
+
+      if (unsubscribedThreadLru.size > MAX_RETAINED_UNSUBSCRIBED_THREADS) {
+        const toEvict: ThreadId[] = [];
+        for (const candidate of unsubscribedThreadLru) {
+          if (unsubscribedThreadLru.size - toEvict.length <= MAX_RETAINED_UNSUBSCRIBED_THREADS) {
+            break;
+          }
+          if (!desiredSubscriptions.has(candidate)) {
+            toEvict.push(candidate);
+          }
+        }
+        if (toEvict.length > 0) {
+          for (const id of toEvict) unsubscribedThreadLru.delete(id);
+          const evictSet = new Set<ThreadId>(toEvict);
+          set((state) => {
+            const nextStreams = { ...state.streamsByThread };
+            const nextThreads = { ...state.threadsById };
+            const nextSubagents = { ...state.subagentsByThread };
+            const nextSummaries = { ...state.subagentSummariesByRoot };
+            const nextPending = { ...state.pendingRequestsByThread };
+            let mutated = false;
+            let treeMutated = false;
+
+            for (const id of evictSet) {
+              if (id in nextStreams) {
+                delete nextStreams[id];
+                mutated = true;
+              }
+              if (id in nextSubagents) {
+                delete nextSubagents[id];
+                mutated = true;
+                treeMutated = true;
+              }
+              if (id in nextSummaries) {
+                delete nextSummaries[id];
+                mutated = true;
+              }
+              if (id in nextPending) {
+                delete nextPending[id];
+                mutated = true;
+              }
+              if (id in nextThreads) {
+                delete nextThreads[id];
+                mutated = true;
+                treeMutated = true;
+              }
+            }
+
+            // Also evict orphaned child threads whose parent was evicted and aren't subscribed
+            for (const [tid, thr] of Object.entries(nextThreads)) {
+              if (
+                thr.parentThreadId &&
+                evictSet.has(thr.parentThreadId) &&
+                !desiredSubscriptions.has(tid)
+              ) {
+                delete nextThreads[tid];
+                delete nextStreams[tid];
+                delete nextSubagents[tid];
+                delete nextPending[tid];
+                mutated = true;
+                treeMutated = true;
+              }
+            }
+
+            if (!mutated) return state;
+            const nextActive =
+              state.activeThreadId && evictSet.has(state.activeThreadId)
+                ? null
+                : state.activeThreadId;
+            const scopeRoot = resolveScopeRoot(nextThreads, nextSubagents, undefined, nextActive);
+            return {
+              activeThreadId: nextActive,
+              streamsByThread: nextStreams,
+              threadsById: nextThreads,
+              subagentsByThread: nextSubagents,
+              subagentSummariesByRoot: nextSummaries,
+              pendingRequestsByThread: nextPending,
+              subagentTree: treeMutated
+                ? computeSubagentTreeFromState(nextThreads, nextSubagents, scopeRoot)
+                : state.subagentTree,
+            };
+          });
+        }
+      }
+
       if (subId && socket && socket.readyState === 1) {
         await get().sendRpc('unsubscribeThread', { subscriptionId: subId }).catch(() => {});
       }
@@ -370,9 +544,12 @@ export const useOrchestrationStreamStore = create<OrchestrationStreamState>((set
 
         if (next.projection) {
           const thr = next.projection.thread;
-          if (state.threadsById[thr.id] !== thr) {
+          const prevThr = state.threadsById[thr.id];
+          if (prevThr !== thr) {
             nextThreadsById = { ...state.threadsById, [thr.id]: thr };
-            treeDirty = true;
+            if (!isThreadTreeMetaEqual(prevThr, thr)) {
+              treeDirty = true;
+            }
           }
           if (next.projection.subagents !== state.subagentsByThread[threadId]) {
             nextSubagentsByThread = {
@@ -407,6 +584,10 @@ export const useOrchestrationStreamStore = create<OrchestrationStreamState>((set
           });
         }
 
+        const scopeRoot = treeDirty
+          ? resolveScopeRoot(nextThreadsById, nextSubagentsByThread, undefined, state.activeThreadId)
+          : null;
+
         return {
           streamsByThread: {
             ...state.streamsByThread,
@@ -416,7 +597,7 @@ export const useOrchestrationStreamStore = create<OrchestrationStreamState>((set
           subagentsByThread: nextSubagentsByThread,
           pendingRequestsByThread: nextPendingRequestsByThread,
           subagentTree: treeDirty
-            ? computeSubagentTreeFromState(nextThreadsById, nextSubagentsByThread)
+            ? computeSubagentTreeFromState(nextThreadsById, nextSubagentsByThread, scopeRoot)
             : state.subagentTree,
         };
       });
@@ -426,12 +607,21 @@ export const useOrchestrationStreamStore = create<OrchestrationStreamState>((set
       if (threads.length === 0) return;
       set((state) => {
         const nextThreads = { ...state.threadsById };
+        let treeDirty = false;
         for (const t of threads) {
+          if (!isThreadTreeMetaEqual(nextThreads[t.id], t)) {
+            treeDirty = true;
+          }
           nextThreads[t.id] = t;
         }
+        const scopeRoot = treeDirty
+          ? resolveScopeRoot(nextThreads, state.subagentsByThread, undefined, state.activeThreadId)
+          : null;
         return {
           threadsById: nextThreads,
-          subagentTree: computeSubagentTreeFromState(nextThreads, state.subagentsByThread),
+          subagentTree: treeDirty
+            ? computeSubagentTreeFromState(nextThreads, state.subagentsByThread, scopeRoot)
+            : state.subagentTree,
         };
       });
     },
@@ -439,9 +629,15 @@ export const useOrchestrationStreamStore = create<OrchestrationStreamState>((set
     upsertSubagents: (threadId, subagents) => {
       set((state) => {
         const nextSubagents = { ...state.subagentsByThread, [threadId]: subagents };
+        const scopeRoot = resolveScopeRoot(
+          state.threadsById,
+          nextSubagents,
+          undefined,
+          state.activeThreadId,
+        );
         return {
           subagentsByThread: nextSubagents,
-          subagentTree: computeSubagentTreeFromState(state.threadsById, nextSubagents),
+          subagentTree: computeSubagentTreeFromState(state.threadsById, nextSubagents, scopeRoot),
         };
       });
     },
@@ -539,6 +735,7 @@ export const useOrchestrationStreamStore = create<OrchestrationStreamState>((set
       manualClose = true;
       clearReconnectTimer();
       desiredSubscriptions.clear();
+      unsubscribedThreadLru.clear();
       if (socket) {
         const prev = socket;
         socket = null;

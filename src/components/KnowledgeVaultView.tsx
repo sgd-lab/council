@@ -78,6 +78,7 @@ const CENTER_TABS: ReadonlyArray<{ id: CenterMode; label: string; spark?: boolea
   { id: 'alerts', label: 'Alerts', alerts: true },
 ];
 
+const VAULT_TITLE_COLLATOR = new Intl.Collator();
 const isInternalDocDrag = (e: DragEvent): boolean => Array.from(e.dataTransfer.types).includes(COUNCIL_DOC_DRAG_MIME);
 const formatAuthors = (authors?: string[] | string): string =>
   !authors ? '' : typeof authors === 'string' ? authors : authors.length <= 2 ? authors.join(', ') : `${authors[0]} et al.`;
@@ -92,6 +93,85 @@ const normalizeKindBucket = (doc: LibraryDocument): 'pdf' | 'office' | 'text' =>
   if (k === 'pdf' || fn.endsWith('.pdf')) return 'pdf';
   return OFFICE_KINDS.has(k) || OFFICE_EXT_RE.test(fn) ? 'office' : 'text';
 };
+
+export interface IndexedVaultDocument {
+  readonly doc: LibraryDocument;
+  readonly dateMs: number;
+  readonly yearNum: number;
+  readonly pageCount: number;
+  readonly kindBucket: 'pdf' | 'office' | 'text';
+  readonly searchHaystack: string;
+}
+
+export function indexVaultDocuments(documents: ReadonlyArray<LibraryDocument>): IndexedVaultDocument[] {
+  const indexed = new Array<IndexedVaultDocument>(documents.length);
+  for (let i = 0; i < documents.length; i += 1) {
+    const doc = documents[i]!;
+    indexed[i] = {
+      doc,
+      dateMs: docDateMs(doc),
+      yearNum: Number(doc.year ?? 0),
+      pageCount: doc.pageCount ?? 0,
+      kindBucket: normalizeKindBucket(doc),
+      searchHaystack: [
+        doc.title,
+        doc.filename,
+        doc.doi ?? '',
+        formatAuthors(doc.authors),
+        ...(doc.tags ?? []),
+      ]
+        .join(' ')
+        .toLowerCase(),
+    };
+  }
+  return indexed;
+}
+
+export function filterAndSortVaultDocuments(
+  indexedDocs: ReadonlyArray<IndexedVaultDocument>,
+  opts: {
+    collectionFilter: CollectionFilter;
+    councilId: string | null;
+    activeTag: string;
+    kindFilter: KindFilter;
+    searchQuery: string;
+    sortBy: SortKey;
+  },
+): LibraryDocument[] {
+  const q = opts.searchQuery.trim().toLowerCase();
+  const matched: IndexedVaultDocument[] = [];
+  for (let i = 0; i < indexedDocs.length; i += 1) {
+    const item = indexedDocs[i]!;
+    const doc = item.doc;
+    if (opts.collectionFilter === 'linked') {
+      if (!opts.councilId || !(doc.linkedCouncilIds ?? []).includes(opts.councilId)) continue;
+    } else if (opts.collectionFilter === 'unfiled') {
+      if ((doc.collectionIds ?? []).length > 0) continue;
+    } else if (opts.collectionFilter !== 'all') {
+      if (!(doc.collectionIds ?? []).includes(opts.collectionFilter)) continue;
+    }
+    if (opts.activeTag && !(doc.tags ?? []).includes(opts.activeTag)) continue;
+    if (opts.kindFilter !== 'all' && item.kindBucket !== opts.kindFilter) continue;
+    if (q && !item.searchHaystack.includes(q)) continue;
+    matched.push(item);
+  }
+
+  if (opts.sortBy === 'title') {
+    matched.sort((a, b) => VAULT_TITLE_COLLATOR.compare(a.doc.title, b.doc.title));
+  } else if (opts.sortBy === 'year') {
+    matched.sort((a, b) => b.yearNum - a.yearNum);
+  } else if (opts.sortBy === 'pages') {
+    matched.sort((a, b) => b.pageCount - a.pageCount);
+  } else {
+    matched.sort((a, b) => b.dateMs - a.dateMs);
+  }
+
+  const out = new Array<LibraryDocument>(matched.length);
+  for (let i = 0; i < matched.length; i += 1) {
+    out[i] = matched[i]!.doc;
+  }
+  return out;
+}
 
 interface DocRowActions {
   onOpenReader: (doc: LibraryDocument) => void;
@@ -474,28 +554,20 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
     return { linkedCount: linked, unfiledCount: unfiled, collectionCounts: colMap };
   }, [documents, councilId]);
 
-  const filteredDocs = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return documents
-      .filter((doc) => {
-        if (collectionFilter === 'linked') { if (!councilId || !(doc.linkedCouncilIds ?? []).includes(councilId)) return false; }
-        else if (collectionFilter === 'unfiled') { if ((doc.collectionIds ?? []).length > 0) return false; }
-        else if (collectionFilter !== 'all') { if (!(doc.collectionIds ?? []).includes(collectionFilter)) return false; }
-        if (activeTag && !(doc.tags ?? []).includes(activeTag)) return false;
-        if (kindFilter !== 'all' && normalizeKindBucket(doc) !== kindFilter) return false;
-        if (q) {
-          const hay = [doc.title, doc.filename, doc.doi ?? '', formatAuthors(doc.authors), ...(doc.tags ?? [])].join(' ').toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      })
-      .sort((a, b) => {
-        if (sortBy === 'title') return a.title.localeCompare(b.title);
-        if (sortBy === 'year') return Number(b.year ?? 0) - Number(a.year ?? 0);
-        if (sortBy === 'pages') return (b.pageCount ?? 0) - (a.pageCount ?? 0);
-        return docDateMs(b) - docDateMs(a);
-      });
-  }, [documents, collectionFilter, councilId, activeTag, kindFilter, searchQuery, sortBy]);
+  const indexedDocs = useMemo(() => indexVaultDocuments(documents), [documents]);
+
+  const filteredDocs = useMemo(
+    () =>
+      filterAndSortVaultDocuments(indexedDocs, {
+        collectionFilter,
+        councilId,
+        activeTag,
+        kindFilter,
+        searchQuery,
+        sortBy,
+      }),
+    [indexedDocs, collectionFilter, councilId, activeTag, kindFilter, searchQuery, sortBy],
+  );
 
   const docsVirtual = useVirtualRows({
     totalCount: filteredDocs.length,

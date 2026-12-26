@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -33,7 +34,7 @@ interface StudioReferencesDossierProps {
   hideOnPrint?: boolean;
 }
 
-export function StudioReferencesDossier({
+export const StudioReferencesDossier = memo(function StudioReferencesDossier({
   citedEvidence,
   totalCitations,
   verifiedCitations,
@@ -307,4 +308,4 @@ export function StudioReferencesDossier({
       )}
     </section>
   );
-}
+});
