@@ -2,7 +2,6 @@ import 'dotenv/config';
 import crypto from 'node:crypto';
 import express from 'express';
 import path from 'node:path';
-import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
 import { createAsyncCompressionMiddleware } from './server/httpCompression';
 import {
@@ -187,7 +186,66 @@ function timingSafeTokenMatch(provided: string, expected: string): boolean {
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
 }
-const faviconCache = new Map<string, { buf: Buffer; contentType: string; fetchedAt: number }>();
+interface FaviconCacheEntry {
+  buf: Buffer;
+  contentType: string;
+  fetchedAt: number;
+}
+const FAVICON_POSITIVE_TTL_MS = 86_400_000;
+const FAVICON_NEGATIVE_TTL_MS = 900_000; // 15 minutes
+const MAX_FAVICON_CACHE_ENTRIES = 250;
+const MAX_FAVICON_NEGATIVE_CACHE_ENTRIES = 500;
+const faviconCache = new Map<string, FaviconCacheEntry>();
+const faviconNegativeCache = new Map<string, number>();
+const faviconInFlight = new Map<string, Promise<FaviconCacheEntry | null>>();
+
+function getFaviconCacheEntry(domain: string): FaviconCacheEntry | null {
+  const entry = faviconCache.get(domain);
+  if (!entry) return null;
+  if (Date.now() - entry.fetchedAt >= FAVICON_POSITIVE_TTL_MS) {
+    faviconCache.delete(domain);
+    return null;
+  }
+  // Refresh LRU recency
+  faviconCache.delete(domain);
+  faviconCache.set(domain, entry);
+  return entry;
+}
+
+function setFaviconCacheEntry(domain: string, entry: FaviconCacheEntry): void {
+  faviconNegativeCache.delete(domain);
+  if (faviconCache.has(domain)) faviconCache.delete(domain);
+  while (faviconCache.size >= MAX_FAVICON_CACHE_ENTRIES) {
+    const oldestKey = faviconCache.keys().next().value;
+    if (!oldestKey) break;
+    faviconCache.delete(oldestKey);
+  }
+  faviconCache.set(domain, entry);
+}
+
+function hasFreshNegativeFavicon(domain: string): boolean {
+  const cachedAt = faviconNegativeCache.get(domain);
+  if (cachedAt === undefined) return false;
+  if (Date.now() - cachedAt >= FAVICON_NEGATIVE_TTL_MS) {
+    faviconNegativeCache.delete(domain);
+    return false;
+  }
+  // Refresh LRU recency
+  faviconNegativeCache.delete(domain);
+  faviconNegativeCache.set(domain, cachedAt);
+  return true;
+}
+
+function setNegativeFaviconCache(domain: string): void {
+  if (faviconNegativeCache.has(domain)) faviconNegativeCache.delete(domain);
+  while (faviconNegativeCache.size >= MAX_FAVICON_NEGATIVE_CACHE_ENTRIES) {
+    const oldestKey = faviconNegativeCache.keys().next().value;
+    if (!oldestKey) break;
+    faviconNegativeCache.delete(oldestKey);
+  }
+  faviconNegativeCache.set(domain, Date.now());
+}
+
 const mediaCache = new Map<string, { buf: Buffer; contentType: string; fetchedAt: number }>();
 const MAX_MEDIA_CACHE_ENTRIES = 24;
 const MAX_MEDIA_CACHE_BYTES = 48 * 1024 * 1024;
@@ -486,12 +544,18 @@ async function startServer() {
       return;
     }
 
-    const cached = faviconCache.get(rawDomain);
-    if (cached && Date.now() - cached.fetchedAt < 86_400_000) {
+    const cached = getFaviconCacheEntry(rawDomain);
+    if (cached) {
       res.setHeader('Content-Type', cached.contentType);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'public, max-age=86400');
       res.send(cached.buf);
+      return;
+    }
+
+    if (hasFreshNegativeFavicon(rawDomain)) {
+      res.setHeader('Cache-Control', 'public, max-age=900');
+      res.status(204).end();
       return;
     }
 
@@ -514,48 +578,70 @@ async function startServer() {
     ];
 
     try {
-      for (const candidateUrl of candidates) {
-        try {
-          const { response: upstream } = await safeFetchWithManualRedirects(candidateUrl, {
-            requirePublicDomain: true,
-            maxRedirects: 3,
-            timeoutMs: 3000,
-            headers: {
-              Accept: 'image/png,image/x-icon,image/vnd.microsoft.icon,image/webp,image/*;q=0.8',
-              'User-Agent': 'Mozilla/5.0 (compatible; CouncilFaviconProxy/2.0)',
-            },
-          });
-          if (!upstream.ok) {
-            void upstream.body?.cancel().catch(() => {});
-            continue;
+      let pending = faviconInFlight.get(rawDomain);
+      if (!pending) {
+        pending = (async (): Promise<FaviconCacheEntry | null> => {
+          const raceController = new AbortController();
+          try {
+            const winner = await Promise.any(
+              candidates.map(async (candidateUrl): Promise<FaviconCacheEntry> => {
+                const { response: upstream } = await safeFetchWithManualRedirects(candidateUrl, {
+                  requirePublicDomain: true,
+                  maxRedirects: 3,
+                  timeoutMs: 3000,
+                  signal: raceController.signal,
+                  headers: {
+                    Accept: 'image/png,image/x-icon,image/vnd.microsoft.icon,image/webp,image/*;q=0.8',
+                    'User-Agent': 'Mozilla/5.0 (compatible; CouncilFaviconProxy/2.0)',
+                  },
+                });
+                if (!upstream.ok) {
+                  void upstream.body?.cancel().catch(() => {});
+                  throw new Error(`HTTP ${upstream.status}`);
+                }
+
+                const rawCt = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+                if (rawCt && !ALLOWED_FAVICON_MIME.has(rawCt)) {
+                  void upstream.body?.cancel().catch(() => {});
+                  throw new Error('Disallowed favicon MIME');
+                }
+
+                const buf = await readResponseBufferBounded(upstream, 200_000);
+                if (!buf || buf.length < 40) {
+                  throw new Error('Favicon payload empty or oversized');
+                }
+
+                const contentType = detectImageMagicBytes(buf, { allowIco: true });
+                if (!contentType) {
+                  throw new Error('Invalid favicon magic bytes');
+                }
+
+                return { buf, contentType, fetchedAt: Date.now() };
+              }),
+            );
+            setFaviconCacheEntry(rawDomain, winner);
+            return winner;
+          } catch {
+            setNegativeFaviconCache(rawDomain);
+            return null;
+          } finally {
+            raceController.abort();
           }
-
-          const rawCt = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-          if (rawCt && !ALLOWED_FAVICON_MIME.has(rawCt)) {
-            void upstream.body?.cancel().catch(() => {});
-            continue;
-          }
-
-          const buf = await readResponseBufferBounded(upstream, 200_000);
-          if (!buf || buf.length < 40) continue;
-
-          const contentType = detectImageMagicBytes(buf, { allowIco: true });
-          if (!contentType) continue;
-
-          if (faviconCache.size > 250) {
-            const firstKey = faviconCache.keys().next().value;
-            if (firstKey) faviconCache.delete(firstKey);
-          }
-          faviconCache.set(rawDomain, { buf, contentType, fetchedAt: Date.now() });
-          res.setHeader('Content-Type', contentType);
-          res.setHeader('X-Content-Type-Options', 'nosniff');
-          res.setHeader('Cache-Control', 'public, max-age=86400');
-          res.send(buf);
-          return;
-        } catch {
-
-        }
+        })().finally(() => {
+          faviconInFlight.delete(rawDomain);
+        });
+        faviconInFlight.set(rawDomain, pending);
       }
+
+      const resolved = await pending;
+      if (resolved) {
+        res.setHeader('Content-Type', resolved.contentType);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.send(resolved.buf);
+        return;
+      }
+      res.setHeader('Cache-Control', 'public, max-age=900');
       res.status(204).end();
     } catch {
       res.status(204).end();
@@ -1938,6 +2024,7 @@ app.use(createBackupRouter());
 
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

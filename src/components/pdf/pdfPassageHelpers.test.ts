@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   buildNormalizedPageText,
+  computePdfMatchBoxes,
   computeSpanRangeBoxes,
   computeTextBboxFromItems,
   extractPdfTextItems,
   findPdfTextMatches,
   findTextBbox,
+  getCachedNormalizedPageText,
   normalizeSearchText,
   stepFindIndex,
   type PdfPageLike,
@@ -172,5 +174,42 @@ describe('pdfPassageHelpers', () => {
     assert.equal(stepFindIndex(2, 1, 3), 0);
     assert.equal(stepFindIndex(0, -1, 3), 2);
     assert.equal(stepFindIndex(0, 1, 0), 0);
+  });
+
+  it('caches normalized page text and produces identical lazy boxes via deferBoxes + computePdfMatchBoxes', () => {
+    const page1Items = Array.from({ length: 20 }, (_, i) =>
+      makeItem(i % 4 === 0 ? `Methodology block ${i}` : `Background text ${i}`, 40 + (i % 4) * 120, 740 - i * 24, 110, 12),
+    );
+    const page2Items = Array.from({ length: 16 }, (_, i) =>
+      makeItem(i % 3 === 0 ? `Methodology section ${i}` : `Discussion line ${i}`, 40 + (i % 4) * 120, 740 - i * 24, 110, 12),
+    );
+
+    const cached1 = getCachedNormalizedPageText(page1Items);
+    const cached2 = getCachedNormalizedPageText(page1Items);
+    assert.strictEqual(cached1, cached2, 'Expected WeakMap cache hit for unchanged items array');
+
+    const pages = [
+      { pageNumber: 1, text: cached1.text, items: page1Items, viewport },
+      { pageNumber: 2, text: getCachedNormalizedPageText(page2Items).text, items: page2Items, viewport },
+    ];
+    const pageByNum = new Map(pages.map((p) => [p.pageNumber, p]));
+
+    const eager = findPdfTextMatches(pages, 'methodology');
+    const deferred = findPdfTextMatches(pages, 'methodology', { deferBoxes: true });
+    assert.equal(deferred.length, eager.length);
+    assert.ok(eager.length >= 10);
+
+    for (let i = 0; i < eager.length; i += 1) {
+      assert.equal(deferred[i].id, eager[i].id);
+      assert.equal(deferred[i].start, eager[i].start);
+      assert.equal(deferred[i].end, eager[i].end);
+      assert.deepEqual(deferred[i].boxes, []);
+      const lazyBoxes = computePdfMatchBoxes(pageByNum.get(deferred[i].pageNumber)!, deferred[i]);
+      assert.deepEqual(lazyBoxes, eager[i].boxes);
+    }
+
+    const page2Only = findPdfTextMatches(pages, 'methodology', { boxPages: new Set([2]) });
+    assert.ok(page2Only.filter((m) => m.pageNumber === 1).every((m) => m.boxes.length === 0));
+    assert.ok(page2Only.filter((m) => m.pageNumber === 2).every((m) => m.boxes.length >= 1));
   });
 });

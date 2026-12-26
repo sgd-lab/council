@@ -1,14 +1,9 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import {
-  BorderStyle,
-  Document,
-  HeadingLevel,
-  Packer,
-  Paragraph,
-  ShadingType,
-  TextRun,
-} from 'docx';
+import type { Paragraph } from 'docx';
+
+let docxModulePromise: Promise<typeof import('docx')> | null = null;
+const getDocxModule = (): Promise<typeof import('docx')> => (docxModulePromise ??= import('docx'));
 import type { EvidenceRecord } from '../../src/council/types';
 import {
   recomputeSummaryFromItems,
@@ -805,6 +800,15 @@ export async function generateResponseLetterDocxBuffer(
   items: ReadonlyArray<RoundTripItemRecord>,
   options: Partial<ResponseLetterRequest> = {},
 ): Promise<{ buffer: Buffer; filename: string; itemCount: number }> {
+  const {
+    BorderStyle,
+    Document,
+    HeadingLevel,
+    Packer,
+    Paragraph,
+    ShadingType,
+    TextRun,
+  } = await getDocxModule();
   const includeUnresolved = options.includeUnresolved ?? true;
   const filtered = includeUnresolved
     ? [...items]
