@@ -353,6 +353,12 @@ export function extractClaimsFromMarkdown(
       continue;
     }
 
+    if (/^(references|bibliography|grounded reference ledger|works cited)$/i.test(currentHeading)) {
+      flushBuffer();
+      runningOffset += lineLen;
+      continue;
+    }
+
     if (!trimmed || /^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
       flushBuffer();
       runningOffset += lineLen;
@@ -399,6 +405,10 @@ export function extractClaimsFromMarkdown(
       continue;
     }
 
+    const isListItem = /^[-*+]\s+/.test(trimmed) || /^\d+[.)]\s+/.test(trimmed);
+    if (isListItem && buffer.length > 0) {
+      flushBuffer();
+    }
     if (buffer.length === 0) {
       bufferStartOffset = runningOffset;
     }

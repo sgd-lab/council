@@ -308,8 +308,9 @@ function matchFallbackCitationsInText(
         ev = byId.get(part.toLowerCase());
       } else if (/^\d+$/.test(part)) {
         const idx = parseInt(part, 10) - 1;
-        if (idx >= 0 && idx < activeEvidence.length) {
-          ev = activeEvidence[idx];
+        const candidate = idx >= 0 && idx < evidence.length ? evidence[idx] : undefined;
+        if (candidate && !candidate.isRetracted) {
+          ev = candidate;
         }
       }
       if (ev) {
@@ -370,10 +371,32 @@ function matchFallbackCitationsInText(
 
 function splitTopLevelParagraphs(xml: string): string[] {
   const paragraphs: string[] = [];
-  const pRe = /<w:p\b[^>]*>[\s\S]*?<\/w:p>/g;
+  const tagRe = /<(\/)?w:p(?=\s|>|\/)[^>]*>/g;
+  let depth = 0;
+  let startIdx = -1;
   let m: RegExpExecArray | null;
-  while ((m = pRe.exec(xml)) !== null) {
-    paragraphs.push(m[0]);
+  while ((m = tagRe.exec(xml)) !== null) {
+    const fullTag = m[0];
+    const isClosing = m[1] === '/';
+    const isSelfClosing = !isClosing && /\/\s*>$/.test(fullTag);
+    if (isSelfClosing) {
+      if (depth === 0) {
+        paragraphs.push(fullTag);
+      }
+      continue;
+    }
+    if (!isClosing) {
+      if (depth === 0) {
+        startIdx = m.index;
+      }
+      depth += 1;
+    } else if (depth > 0) {
+      depth -= 1;
+      if (depth === 0 && startIdx >= 0) {
+        paragraphs.push(xml.slice(startIdx, m.index + fullTag.length));
+        startIdx = -1;
+      }
+    }
   }
   return paragraphs;
 }
