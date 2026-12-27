@@ -344,6 +344,18 @@ interface PersistedEvidenceFastCheck {
   crossmarkChecked: boolean | undefined;
   retractionNote: string | undefined;
   citationStanceRef: unknown;
+  pageWordCount: number | undefined;
+  imageUrl: string | undefined;
+  imageCaption: string | undefined;
+  vaultDocId: string | undefined;
+  vaultPageNumber: number | undefined;
+  vaultChunkId: string | undefined;
+  vaultBboxesRef: unknown;
+  vaultBboxesLen: number;
+  citationHop: number | undefined;
+  citationRelation: EvidenceRecord['citationRelation'];
+  citedFromEvidenceId: string | undefined;
+  identificationSource: EvidenceRecord['identificationSource'];
 }
 
 interface PersistedMatrixRefMeta {
@@ -1878,6 +1890,7 @@ export function generateUniqueCouncilId(title: string): string {
 export function allocateNextEvidenceNum(councilId: string, minFloor = 1): number {
   const db = getChatsDb();
   const floor = Math.max(1, Math.floor(minFloor));
+  const now = new Date().toISOString();
   const row = db
     .prepare(
       `UPDATE chat_sessions
@@ -1886,9 +1899,17 @@ export function allocateNextEvidenceNum(councilId: string, minFloor = 1): number
        WHERE id = ?
        RETURNING next_evidence_num - 1 AS allocated`,
     )
-    .get(floor, new Date().toISOString(), councilId) as { allocated?: number } | undefined;
+    .get(floor, now, councilId) as { allocated?: number } | undefined;
   if (!row || typeof row.allocated !== 'number') {
     throw new Error(`Cannot allocate evidence ID: council session "${councilId}" not found in chats.db.`);
+  }
+  const cached = persistedFingerprintsByDb.get(db)?.get(councilId);
+  if (cached?.sessionCols) {
+    const nextVal = row.allocated + 1;
+    if (nextVal > Number(cached.sessionCols.values.next_evidence_num ?? 0)) {
+      cached.sessionCols.values.next_evidence_num = nextVal;
+    }
+    cached.sessionCols.values.updated_at = now;
   }
   return row.allocated;
 }
@@ -1900,6 +1921,7 @@ export function allocateNextEvidenceId(councilId: string, minFloor = 1): string 
 export function allocateNextCitationNum(councilId: string, minFloor = 1): number {
   const db = getChatsDb();
   const floor = Math.max(1, Math.floor(minFloor));
+  const now = new Date().toISOString();
   const row = db
     .prepare(
       `UPDATE chat_sessions
@@ -1908,9 +1930,17 @@ export function allocateNextCitationNum(councilId: string, minFloor = 1): number
        WHERE id = ?
        RETURNING next_citation_num - 1 AS allocated`,
     )
-    .get(floor, new Date().toISOString(), councilId) as { allocated?: number } | undefined;
+    .get(floor, now, councilId) as { allocated?: number } | undefined;
   if (!row || typeof row.allocated !== 'number') {
     throw new Error(`Cannot allocate citation ID: council session "${councilId}" not found in chats.db.`);
+  }
+  const cached = persistedFingerprintsByDb.get(db)?.get(councilId);
+  if (cached?.sessionCols) {
+    const nextVal = row.allocated + 1;
+    if (nextVal > Number(cached.sessionCols.values.next_citation_num ?? 0)) {
+      cached.sessionCols.values.next_citation_num = nextVal;
+    }
+    cached.sessionCols.values.updated_at = now;
   }
   return row.allocated;
 }
@@ -4100,6 +4130,18 @@ function buildEvidenceFastCheck(ev: EvidenceRecord): PersistedEvidenceFastCheck 
     crossmarkChecked: ev.crossmarkChecked,
     retractionNote: ev.retractionNote,
     citationStanceRef: ev.citationStance,
+    pageWordCount: ev.pageWordCount,
+    imageUrl: ev.imageUrl,
+    imageCaption: ev.imageCaption,
+    vaultDocId: ev.vaultDocId,
+    vaultPageNumber: ev.vaultPageNumber,
+    vaultChunkId: ev.vaultChunkId,
+    vaultBboxesRef: ev.vaultBboxes,
+    vaultBboxesLen: ev.vaultBboxes?.length ?? 0,
+    citationHop: ev.citationHop,
+    citationRelation: ev.citationRelation,
+    citedFromEvidenceId: ev.citedFromEvidenceId,
+    identificationSource: ev.identificationSource,
   };
 }
 
@@ -4136,7 +4178,19 @@ function matchesEvidenceFastCheck(ev: EvidenceRecord, fast: PersistedEvidenceFas
     fast.fullTextExcerpt === ev.fullTextExcerpt &&
     fast.crossmarkChecked === ev.crossmarkChecked &&
     fast.retractionNote === ev.retractionNote &&
-    fast.citationStanceRef === ev.citationStance
+    fast.citationStanceRef === ev.citationStance &&
+    fast.pageWordCount === ev.pageWordCount &&
+    fast.imageUrl === ev.imageUrl &&
+    fast.imageCaption === ev.imageCaption &&
+    fast.vaultDocId === ev.vaultDocId &&
+    fast.vaultPageNumber === ev.vaultPageNumber &&
+    fast.vaultChunkId === ev.vaultChunkId &&
+    fast.vaultBboxesRef === ev.vaultBboxes &&
+    fast.vaultBboxesLen === (ev.vaultBboxes?.length ?? 0) &&
+    fast.citationHop === ev.citationHop &&
+    fast.citationRelation === ev.citationRelation &&
+    fast.citedFromEvidenceId === ev.citedFromEvidenceId &&
+    fast.identificationSource === ev.identificationSource
   );
 }
 
@@ -4614,7 +4668,9 @@ export function saveCouncilSessionToDb(
         // Preserve COALESCE(excluded.budget_cap_usd, chat_sessions.budget_cap_usd)
         const nextBudgetCap = session.budgetCapUsd ?? null;
         if (nextBudgetCap !== null && prevVals.budget_cap_usd !== nextBudgetCap) {
-          checkCol('budget_cap_usd', nextBudgetCap);
+          dirtySetClauses.push('budget_cap_usd = COALESCE(?, budget_cap_usd)');
+          dirtyParams.push(nextBudgetCap);
+          pendingUpdates.push(['budget_cap_usd', nextBudgetCap]);
         }
 
         checkCol('last_failed_prompt', session.lastFailedPrompt ?? null);
@@ -4623,23 +4679,24 @@ export function saveCouncilSessionToDb(
         checkCol('verified_citations_count', verifiedCitationsCount);
         checkCol('total_citations_count', totalCitationsCount);
 
-        // Preserve MAX(chat_sessions.col, excluded.col) monotonicity
-        if (nextChatSeqVal > Number(prevVals.next_chat_seq ?? 0)) {
-          checkCol('next_chat_seq', nextChatSeqVal);
-        }
-        if (nextBoardSeqVal > Number(prevVals.next_board_seq ?? 0)) {
-          checkCol('next_board_seq', nextBoardSeqVal);
-        }
-        if (maxEvFloor > Number(prevVals.next_evidence_num ?? 0)) {
-          checkCol('next_evidence_num', maxEvFloor);
-        }
-        if (maxCitFloor > Number(prevVals.next_citation_num ?? 0)) {
-          checkCol('next_citation_num', maxCitFloor);
-        }
+        // Preserve MAX(chat_sessions.col, excluded.col) monotonicity even across out-of-band allocations
+        const checkMaxCol = (col: string, nextVal: number): void => {
+          if (nextVal > Number(prevVals[col] ?? 0)) {
+            dirtySetClauses.push(`${col} = MAX(${col}, ?)`);
+            dirtyParams.push(nextVal);
+            pendingUpdates.push([col, nextVal]);
+          }
+        };
+        checkMaxCol('next_chat_seq', nextChatSeqVal);
+        checkMaxCol('next_board_seq', nextBoardSeqVal);
+        checkMaxCol('next_evidence_num', maxEvFloor);
+        checkMaxCol('next_citation_num', maxCitFloor);
 
         // Preserve COALESCE(chat_sessions.legacy_migrated_from, excluded.legacy_migrated_from)
         if (prevVals.legacy_migrated_from === null && legacyFrom !== null) {
-          checkCol('legacy_migrated_from', legacyFrom);
+          dirtySetClauses.push('legacy_migrated_from = COALESCE(legacy_migrated_from, ?)');
+          dirtyParams.push(legacyFrom);
+          pendingUpdates.push(['legacy_migrated_from', legacyFrom]);
         }
 
         checkCol('updated_at', session.updatedAt);

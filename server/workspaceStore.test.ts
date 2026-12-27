@@ -16,6 +16,10 @@ import {
   setWorkspacesRootForTests,
 } from './workspaceStore';
 import {
+  allocateNextCitationId,
+  allocateNextEvidenceId,
+} from './chatsDb';
+import {
   closeLibraryDb,
   listLibraryDocuments,
   setLibraryDbPathForTests,
@@ -343,6 +347,76 @@ describe('workspaceStore persistence & performance', () => {
           process.env.COUNCIL_MIRROR_FLAT_FILES = prevMirror;
         }
       }
+    }),
+  );
+
+  it(
+    'preserves strictly monotonic C-19 evidence/citation IDs across save -> allocate -> prune -> save and persists in-place EvidenceRecord restMeta edits',
+    withTempWorkspaceAndLibrary(() => {
+      const session = makeTestSession('c19-monotonic-and-restmeta');
+      session.evidence = session.evidence.slice(0, 2); // ev-1, ev-2
+      session.citations = [
+        {
+          id: 'cit-1',
+          sectionSlug: 'intro',
+          claimText: 'Initial claim',
+          evidenceId: 'ev-1',
+          verdict: 'verified',
+          auditor: 'auditor-1',
+          auditorNote: 'ok',
+          checkedAt: session.createdAt,
+        },
+      ];
+      saveCouncilSession(session);
+
+      // Allocate ev-3, ev-4, ev-5 and cit-2, cit-3, cit-4 in SQLite
+      assert.equal(allocateNextEvidenceId(session.id), 'ev-3');
+      assert.equal(allocateNextEvidenceId(session.id), 'ev-4');
+      assert.equal(allocateNextEvidenceId(session.id), 'ev-5');
+      assert.equal(allocateNextCitationId(session.id), 'cit-2');
+      assert.equal(allocateNextCitationId(session.id), 'cit-3');
+      assert.equal(allocateNextCitationId(session.id), 'cit-4');
+
+      // Prune ev-4, ev-5 and cit-3, cit-4; add only ev-3 and cit-2 then save
+      session.evidence.push({
+        id: 'ev-3',
+        title: 'Paper 3',
+        url: 'https://example.org/paper-3',
+        query: 'monotonicity test',
+        provider: 'openalex',
+        retrievedBy: 'scout-1',
+        retrievedAt: session.updatedAt,
+        rawSnippet: 'Snippet 3',
+        extractedFacts: ['Fact 3'],
+      });
+      session.citations.push({
+        id: 'cit-2',
+        sectionSlug: 'intro',
+        claimText: 'Second claim',
+        evidenceId: 'ev-3',
+        verdict: 'verified',
+        auditor: 'auditor-1',
+        auditorNote: 'ok',
+        checkedAt: session.updatedAt,
+      });
+      // Also mutate restMeta properties in place on ev-1
+      session.evidence[0].pageWordCount = 4321;
+      session.evidence[0].identificationSource = 'citation_snowballing_backward';
+      session.evidence[0].vaultDocId = 'doc-vault-99';
+      session.updatedAt = new Date(Date.now() + 4000).toISOString();
+      saveCouncilSession(session);
+
+      // Next allocations MUST continue from 6 and 5 — never regress to 4 / 3
+      assert.equal(allocateNextEvidenceId(session.id), 'ev-6');
+      assert.equal(allocateNextCitationId(session.id), 'cit-5');
+
+      const reloaded = loadCouncilSession(session.id);
+      assert.ok(reloaded);
+      const ev1 = reloaded.evidence.find((e) => e.id === 'ev-1');
+      assert.ok(ev1);
+      assert.equal(ev1.pageWordCount, 4321);
+      assert.equal(ev1.identificationSource, 'citation_snowballing_backward');
+      assert.equal(ev1.vaultDocId, 'doc-vault-99');
     }),
   );
 
