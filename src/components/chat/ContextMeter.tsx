@@ -42,13 +42,13 @@ export const ContextMeter = memo(function ContextMeter({
 
   const budget = budgetData?.budget ?? null;
   const used = budget?.usedInputTokens ?? fallbackUsedTokens;
-  const limit = budget?.inputTokenLimit ?? fallbackLimit;
+  const limit = budget?.usableInputBudget ?? budget?.inputTokenLimit ?? fallbackLimit;
   const ratio = limit > 0 ? Math.min(1.2, used / limit) : 0;
   const pct = Math.min(100, Math.round(ratio * 100));
   const tone = getContextMeterTone(ratio);
   const thresholdRatio = budget?.tokenBudgetRatio ?? 0.7;
   const uncompactedTurns = budgetData?.counts.uncompactedTurns ?? 0;
-  const compactDisabled = compacting || isRunActive || uncompactedTurns < 8;
+  const compactDisabled = compacting || isRunActive || uncompactedTurns < 7;
 
   const barFillClass =
     tone === 'error'

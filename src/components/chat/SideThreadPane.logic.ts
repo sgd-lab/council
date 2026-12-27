@@ -299,14 +299,22 @@ export function projectSubagentStreamToTimeline(params: {
     const workEntriesByMessageId: Record<string, TimelineWorkEntry[]> = {};
     const trailingWorkEntries: TimelineWorkEntry[] = [];
     const lastMsgId = messages.at(-1)?.id ?? null;
+    const assistantMsgIdByRunId = new Map<string, string>();
+    for (const m of projection.messages) {
+      if (m.role === 'assistant' && m.runId) {
+        assistantMsgIdByRunId.set(m.runId, m.id);
+      }
+    }
 
     for (const ti of projection.turnItems) {
       const entry = mapTurnItemToWorkEntry(ti);
       if (!entry) continue;
-      if (lastMsgId) {
-        const list = workEntriesByMessageId[lastMsgId] ?? [];
+      const targetMsgId =
+        (ti.runId ? assistantMsgIdByRunId.get(ti.runId) : undefined) ?? lastMsgId;
+      if (targetMsgId) {
+        const list = workEntriesByMessageId[targetMsgId] ?? [];
         list.push(entry);
-        workEntriesByMessageId[lastMsgId] = list;
+        workEntriesByMessageId[targetMsgId] = list;
       } else {
         trailingWorkEntries.push(entry);
       }
