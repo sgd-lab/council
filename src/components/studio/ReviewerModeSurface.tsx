@@ -124,14 +124,14 @@ export function filterProvenanceClaims(
         (s) =>
           s.auditVerdict !== 'supported' ||
           s.hasDisagreement ||
-          s.review?.decision === 'needs_revision',
+          (!s.reviewStale && s.review?.decision === 'needs_revision'),
       );
     case 'approved':
-      return sentences.filter((s) => s.review?.decision === 'approved');
+      return sentences.filter((s) => !s.reviewStale && s.review?.decision === 'approved');
     case 'rejected':
-      return sentences.filter((s) => s.review?.decision === 'rejected');
+      return sentences.filter((s) => !s.reviewStale && s.review?.decision === 'rejected');
     case 'needs_revision':
-      return sentences.filter((s) => s.review?.decision === 'needs_revision');
+      return sentences.filter((s) => !s.reviewStale && s.review?.decision === 'needs_revision');
     case 'all':
     default:
       return sentences;

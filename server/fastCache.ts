@@ -63,6 +63,7 @@ export class FastCoalescingCache<T> {
   private coalesced = 0;
   private evictions = 0;
   private generation = 0;
+  private keyGenerations = new Map<string, number>();
 
   constructor(options: FastCacheOptions = {}) {
     this.maxEntries = Math.max(1, Math.floor(options.maxEntries ?? 256));
@@ -140,21 +141,22 @@ export class FastCoalescingCache<T> {
   }
 
   delete(key: string): boolean {
-    this.generation += 1;
+    this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
     this.inFlight.delete(key);
     return this.removeEntry(key);
   }
 
   deleteByPrefix(prefix: string): number {
-    this.generation += 1;
     for (const key of Array.from(this.inFlight.keys())) {
       if (key.startsWith(prefix)) {
+        this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
         this.inFlight.delete(key);
       }
     }
     let removed = 0;
     for (const key of Array.from(this.store.keys())) {
       if (key.startsWith(prefix)) {
+        this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
         if (this.removeEntry(key)) removed += 1;
       }
     }
@@ -181,9 +183,14 @@ export class FastCoalescingCache<T> {
 
     this.misses += 1;
     const gen = this.generation;
+    const keyGen = this.keyGenerations.get(key) ?? 0;
     const promise = (async () => {
       const value = await fetcher();
-      if (gen === this.generation && (options.shouldCache ? options.shouldCache(value) : true)) {
+      if (
+        gen === this.generation &&
+        keyGen === (this.keyGenerations.get(key) ?? 0) &&
+        (options.shouldCache ? options.shouldCache(value) : true)
+      ) {
         this.set(key, value, options.ttlMs);
       }
       return value;
@@ -204,6 +211,7 @@ export class FastCoalescingCache<T> {
 
   clear(): void {
     this.generation += 1;
+    this.keyGenerations.clear();
     this.store.clear();
     this.bytesUsed = 0;
     this.inFlight.clear();
