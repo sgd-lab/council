@@ -1,4 +1,5 @@
-import { Type, type FunctionDeclaration } from '@google/genai';
+import type { FunctionDeclaration } from '@google/genai';
+import { Type } from '../genaiTypes';
 import { getProviderFromModelId } from '../../src/council/modelCapabilities';
 import { checkSessionBudgetOrThrow } from '../costLedger';
 import type {

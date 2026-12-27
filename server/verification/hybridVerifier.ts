@@ -1,4 +1,4 @@
-import { Type } from '@google/genai';
+import { Type } from '../genaiTypes';
 import type { EvidenceRecord } from '../../src/council/types';
 import { BudgetExceededError } from '../costLedger';
 import { parseJsonObjectSafely } from '../engine/modelGateway';

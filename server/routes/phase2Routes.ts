@@ -12,6 +12,7 @@ import {
   callCouncilStructuredModel,
   enrichSessionEpistemicMetadata,
   getCouncilSession,
+  getSessionStreamSeq,
   persistAndBroadcastSession,
   runSessionFullNliAudit,
   updateReportMarkdown,
@@ -63,7 +64,9 @@ import {
 } from '../riskOfBias';
 import {
   getReportRevisionById,
+  listReportRevisionMeta,
   listReportRevisions,
+  resolveRevisionSnapshot,
   saveReportRevisionSnapshot,
 } from '../revisionsDb';
 import {
@@ -78,6 +81,24 @@ import { executeResearchSearch } from '../researchMesh';
 
 export function createPhase2Router(): express.Router {
   const router = express.Router();
+
+  function wantsFullSession(req: express.Request): boolean {
+    return (
+      req.query.includeSession === '1' ||
+      req.query.includeSession === 'true' ||
+      req.query.full === '1'
+    );
+  }
+
+  function wantsCompactResponse(req: express.Request): boolean {
+    return req.query.compact === '1' || req.query.compact === 'true';
+  }
+
+  function attachStreamSeq(res: express.Response, councilId: string): number {
+    const seq = getSessionStreamSeq(councilId);
+    res.setHeader('X-Council-Stream-Seq', String(seq));
+    return seq;
+  }
 
   function getOrInitPrisma2020State(session: NonNullable<ReturnType<typeof getCouncilSession>>): Prisma2020State {
     const existing = loadPrisma2020State<Prisma2020State>(session.id);
@@ -181,7 +202,17 @@ export function createPhase2Router(): express.Router {
     const filtered = filterEvidenceByEpistemicPolicy(session.evidence, blockTier4Sources);
     session.evidence = filtered.all;
     persistAndBroadcastSession(session, true);
-    res.json({ session, tierBreakdown: filtered.tierBreakdown });
+    const streamSeq = attachStreamSeq(res, session.id);
+    if (wantsCompactResponse(req)) {
+      res.json({
+        ok: true,
+        blockTier4Sources,
+        tierBreakdown: filtered.tierBreakdown,
+        streamSeq,
+      });
+      return;
+    }
+    res.json({ session, tierBreakdown: filtered.tierBreakdown, streamSeq });
   });
 
   router.post('/api/councils/:id/epistemic/enrich', async (req, res) => {
@@ -297,7 +328,18 @@ export function createPhase2Router(): express.Router {
       });
     }
     persistAndBroadcastSession(session, true);
-    res.json({ session, matrix: session.extractionMatrix });
+    const streamSeq = attachStreamSeq(res, session.id);
+    const updatedRow = session.extractionMatrix.rows.find((r) => r.evidenceId === evidenceId);
+    const cell = updatedRow?.cells[columnId] ?? null;
+    res.json({
+      ok: true,
+      evidenceId,
+      columnId,
+      cell,
+      generatedAt: session.extractionMatrix.generatedAt,
+      streamSeq,
+      ...(wantsFullSession(req) ? { session, matrix: session.extractionMatrix } : {}),
+    });
   });
 
   router.post('/api/councils/:id/matrix/reextract', async (req, res) => {
@@ -351,7 +393,15 @@ export function createPhase2Router(): express.Router {
     const columnId = String(req.params.columnId ?? '').trim();
     session.extractionMatrix = deleteMatrixColumn(session.extractionMatrix, columnId);
     persistAndBroadcastSession(session, true);
-    res.json({ session, matrix: session.extractionMatrix });
+    const streamSeq = attachStreamSeq(res, session.id);
+    res.json({
+      ok: true,
+      deletedColumnId: columnId,
+      columns: session.extractionMatrix.columns,
+      generatedAt: session.extractionMatrix.generatedAt,
+      streamSeq,
+      ...(wantsFullSession(req) ? { session, matrix: session.extractionMatrix } : {}),
+    });
   });
 
   router.patch('/api/councils/:id/matrix/columns/reorder', (req, res) => {
@@ -373,7 +423,14 @@ export function createPhase2Router(): express.Router {
     }
     session.extractionMatrix = reorderMatrixColumns(session.extractionMatrix, columnIds);
     persistAndBroadcastSession(session, true);
-    res.json({ session, matrix: session.extractionMatrix });
+    const streamSeq = attachStreamSeq(res, session.id);
+    res.json({
+      ok: true,
+      columns: session.extractionMatrix.columns,
+      generatedAt: session.extractionMatrix.generatedAt,
+      streamSeq,
+      ...(wantsFullSession(req) ? { session, matrix: session.extractionMatrix } : {}),
+    });
   });
 
   router.post('/api/councils/:id/prisma/screen', async (req, res) => {
@@ -437,7 +494,22 @@ export function createPhase2Router(): express.Router {
       reason,
     });
     persistAndBroadcastSession(session, true);
-    res.json({ session, prismaScreening: session.prismaScreening });
+    const streamSeq = attachStreamSeq(res, session.id);
+    const record =
+      session.prismaScreening.records.find((r) => r.evidenceId === evidenceId) ?? null;
+    res.json({
+      ok: true,
+      evidenceId,
+      record,
+      counts: session.prismaScreening.counts,
+      updatedAt: session.prismaScreening.updatedAt,
+      inclusionCriteria: session.prismaScreening.inclusionCriteria,
+      exclusionCriteria: session.prismaScreening.exclusionCriteria,
+      streamSeq,
+      ...(wantsFullSession(req)
+        ? { session, prismaScreening: session.prismaScreening }
+        : {}),
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -462,7 +534,13 @@ export function createPhase2Router(): express.Router {
       }));
     session.customStormPersonas = personas;
     persistAndBroadcastSession(session, true);
-    res.json({ session, customStormPersonas: personas });
+    const streamSeq = attachStreamSeq(res, session.id);
+    res.json({
+      ok: true,
+      customStormPersonas: personas,
+      streamSeq,
+      ...(wantsFullSession(req) ? { session } : {}),
+    });
   });
 
   router.post('/api/councils/:id/storm/dispatch-scout', async (req, res) => {
@@ -618,7 +696,13 @@ export function createPhase2Router(): express.Router {
     }
     session.stormRoundtable = storm;
     persistAndBroadcastSession(session, true);
-    res.json({ session, blindSpot });
+    const streamSeq = attachStreamSeq(res, session.id);
+    res.json({
+      ok: true,
+      blindSpot,
+      streamSeq,
+      ...(wantsFullSession(req) ? { session } : {}),
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -631,8 +715,37 @@ export function createPhase2Router(): express.Router {
       res.status(404).json({ error: 'Council session not found.' });
       return;
     }
-    const revisions = listReportRevisions(session.id);
+    const rawLimit = Number(req.query.limit);
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(500, Math.floor(rawLimit)) : 100;
+    const rawIncludeMarkdown =
+      typeof req.query.includeMarkdown === 'string'
+        ? req.query.includeMarkdown.trim().toLowerCase()
+        : '';
+    const includeMarkdown = rawIncludeMarkdown !== 'false' && rawIncludeMarkdown !== '0';
+    const revisions = includeMarkdown
+      ? listReportRevisions(session.id, limit)
+      : listReportRevisionMeta(session.id, limit);
     res.json({ revisions });
+  });
+
+  router.get('/api/councils/:id/revisions/:revId', (req, res, next) => {
+    // Allow literal `/revisions/compare` route mounted in collabRoutes to handle comparison requests.
+    if (req.params.revId === 'compare') {
+      next();
+      return;
+    }
+    const session = getCouncilSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    const snapshot = resolveRevisionSnapshot(session.id, req.params.revId);
+    if (!snapshot) {
+      res.status(404).json({ error: 'Revision snapshot not found.' });
+      return;
+    }
+    res.json({ snapshot });
   });
 
   router.post('/api/councils/:id/revisions', (req, res) => {

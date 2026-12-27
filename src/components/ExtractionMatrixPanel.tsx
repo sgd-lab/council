@@ -177,6 +177,8 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
   const [localPrisma, setLocalPrisma] = useState<PrismaScreeningState | null>(
     session.prismaScreening ?? null,
   );
+  const localPrismaRef = useRef<PrismaScreeningState | null>(session.prismaScreening ?? null);
+  localPrismaRef.current = localPrisma;
   const [searchQuery, setSearchQuery] = useState('');
   const [confidenceFilter, setConfidenceFilter] = useState<
     'all' | ExtractionMatrixCell['confidence']
@@ -230,7 +232,9 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
   }, [session.id, session.extractionMatrix]);
 
   useEffect(() => {
-    setLocalPrisma(session.prismaScreening ?? null);
+    const nextPrisma = session.prismaScreening ?? null;
+    localPrismaRef.current = nextPrisma;
+    setLocalPrisma(nextPrisma);
     setInclusionCriteria(
       session.prismaScreening?.inclusionCriteria ??
         'Peer-reviewed empirical studies, primary regulatory filings, or quantitative benchmarks published within scope.',
@@ -491,8 +495,50 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
         ]);
         if (activeSessionIdRef.current !== targetSessionId) return;
         if (legacyRes.status === 'fulfilled') {
-          setLocalPrisma(legacyRes.value.prismaScreening);
-          onSessionUpdated?.(legacyRes.value.session);
+          const val = legacyRes.value;
+          if (val.prismaScreening) {
+            localPrismaRef.current = val.prismaScreening;
+            setLocalPrisma(val.prismaScreening);
+            onSessionUpdated?.(
+              val.session ?? {
+                ...session,
+                prismaScreening: val.prismaScreening,
+                ...(val.streamSeq !== undefined ? { streamSeq: val.streamSeq } : {}),
+              },
+            );
+          } else {
+            const nextRecord: PrismaScreeningRecord = val.record ?? {
+              evidenceId,
+              decision,
+              reason: reason ?? '',
+              humanOverride: true,
+              updatedAt: val.updatedAt ?? new Date().toISOString(),
+            };
+            const prev = localPrismaRef.current ?? session.prismaScreening;
+            const baseRecords = prev?.records ?? [];
+            const exists = baseRecords.some((r) => r.evidenceId === evidenceId);
+            const nextRecords = exists
+              ? baseRecords.map((r) => (r.evidenceId === evidenceId ? nextRecord : r))
+              : [...baseRecords, nextRecord];
+            const computedNext: PrismaScreeningState = {
+              inclusionCriteria:
+                val.inclusionCriteria ?? prev?.inclusionCriteria ?? inclusionCriteria,
+              exclusionCriteria:
+                val.exclusionCriteria ?? prev?.exclusionCriteria ?? exclusionCriteria,
+              updatedAt: val.updatedAt ?? new Date().toISOString(),
+              counts: val.counts ?? computePrismaCounts(session.evidence.length, nextRecords),
+              records: nextRecords,
+            };
+            localPrismaRef.current = computedNext;
+            setLocalPrisma(computedNext);
+            onSessionUpdated?.(
+              val.session ?? {
+                ...session,
+                prismaScreening: computedNext,
+                ...(val.streamSeq !== undefined ? { streamSeq: val.streamSeq } : {}),
+              },
+            );
+          }
         }
         if (stageRes.status === 'fulfilled') {
           setPrisma2020Counts(stageRes.value.counts);
@@ -509,7 +555,7 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
         }
       }
     },
-    [onSessionUpdated, prismaStage, session.id],
+    [exclusionCriteria, inclusionCriteria, onSessionUpdated, prismaStage, session],
   );
 
   const handleRunSnowball = useCallback(
@@ -796,15 +842,32 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
       try {
         const res = await councilClient.deleteMatrixColumn(targetSessionId, columnId);
         if (activeSessionIdRef.current !== targetSessionId) return;
-        setLocalMatrix(res.matrix);
-        onSessionUpdated?.(res.session);
+        const nextMatrix: EvidenceExtractionMatrix = res.matrix ?? {
+          ...activeMatrix,
+          generatedAt: res.generatedAt ?? activeMatrix.generatedAt,
+          columns: res.columns ?? activeMatrix.columns.filter((c) => c.id !== columnId),
+          rows: activeMatrix.rows.map((row) => {
+            if (!(columnId in row.cells)) return row;
+            const nextCells = { ...row.cells };
+            delete nextCells[columnId];
+            return { ...row, cells: nextCells };
+          }),
+        };
+        setLocalMatrix(nextMatrix);
+        onSessionUpdated?.(
+          res.session ?? {
+            ...session,
+            extractionMatrix: nextMatrix,
+            ...(res.streamSeq !== undefined ? { streamSeq: res.streamSeq } : {}),
+          },
+        );
       } catch (err) {
         if (activeSessionIdRef.current === targetSessionId) {
           setErrorMessage(err instanceof Error ? err.message : 'Unable to delete column.');
         }
       }
     },
-    [onSessionUpdated, session.id],
+    [activeMatrix, onSessionUpdated, session],
   );
 
   const handleMoveColumn = useCallback(
@@ -821,15 +884,30 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
       try {
         const res = await councilClient.reorderMatrixColumns(targetSessionId, reordered);
         if (activeSessionIdRef.current !== targetSessionId) return;
-        setLocalMatrix(res.matrix);
-        onSessionUpdated?.(res.session);
+        const colById = new Map(activeMatrix.columns.map((c) => [c.id, c]));
+        const fallbackCols = reordered
+          .map((id) => colById.get(id))
+          .filter((c): c is NonNullable<typeof c> => Boolean(c));
+        const nextMatrix: EvidenceExtractionMatrix = res.matrix ?? {
+          ...activeMatrix,
+          generatedAt: res.generatedAt ?? activeMatrix.generatedAt,
+          columns: res.columns ?? fallbackCols,
+        };
+        setLocalMatrix(nextMatrix);
+        onSessionUpdated?.(
+          res.session ?? {
+            ...session,
+            extractionMatrix: nextMatrix,
+            ...(res.streamSeq !== undefined ? { streamSeq: res.streamSeq } : {}),
+          },
+        );
       } catch (err) {
         if (activeSessionIdRef.current === targetSessionId) {
           setErrorMessage(err instanceof Error ? err.message : 'Unable to reorder columns.');
         }
       }
     },
-    [activeMatrix.columns, onSessionUpdated, session.id],
+    [activeMatrix, onSessionUpdated, session],
   );
 
   const handleSaveCellEdit = useCallback(async () => {
@@ -838,16 +916,55 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
     setSavingCell(true);
     setErrorMessage(null);
     try {
+      const cleanedValue = editingCell.value.trim() || 'Not reported';
       const res = await councilClient.updateMatrixCell(targetSessionId, {
         evidenceId: editingCell.evidenceId,
         columnId: editingCell.columnId,
-        value: editingCell.value.trim() || 'Not reported',
+        value: cleanedValue,
         confidence: editingCell.confidence,
         humanVerified: true,
       });
       if (activeSessionIdRef.current !== targetSessionId) return;
-      setLocalMatrix(res.matrix);
-      onSessionUpdated?.(res.session);
+      const nextMatrix: EvidenceExtractionMatrix =
+        res.matrix ??
+        (() => {
+          const nextCell: ExtractionMatrixCell = res.cell ?? {
+            value: cleanedValue,
+            confidence: editingCell.confidence,
+            humanVerified: true,
+          };
+          let found = false;
+          const nextRows = activeMatrix.rows.map((row) => {
+            if (row.evidenceId !== editingCell.evidenceId) return row;
+            found = true;
+            return {
+              ...row,
+              cells: {
+                ...row.cells,
+                [editingCell.columnId]: nextCell,
+              },
+            };
+          });
+          if (!found) {
+            nextRows.push({
+              evidenceId: editingCell.evidenceId,
+              cells: { [editingCell.columnId]: nextCell },
+            });
+          }
+          return {
+            ...activeMatrix,
+            generatedAt: res.generatedAt ?? activeMatrix.generatedAt,
+            rows: nextRows,
+          };
+        })();
+      setLocalMatrix(nextMatrix);
+      onSessionUpdated?.(
+        res.session ?? {
+          ...session,
+          extractionMatrix: nextMatrix,
+          ...(res.streamSeq !== undefined ? { streamSeq: res.streamSeq } : {}),
+        },
+      );
       setEditingCell(null);
     } catch (err) {
       if (activeSessionIdRef.current === targetSessionId) {
@@ -858,7 +975,7 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
         setSavingCell(false);
       }
     }
-  }, [editingCell, onSessionUpdated, savingCell, session.id]);
+  }, [activeMatrix, editingCell, onSessionUpdated, savingCell, session]);
 
   const handleRetryCell = useCallback(
     async (evidenceId: string, columnId: string) => {

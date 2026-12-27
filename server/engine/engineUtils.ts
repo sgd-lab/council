@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { ThinkingLevel } from '@google/genai';
+import { ThinkingLevel } from '../genaiTypes';
 import type {
   CouncilSession,
   ResearchProviderId,
