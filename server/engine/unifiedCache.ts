@@ -745,8 +745,16 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
       // Disk persistence is best-effort; L1 remains fully operational.
       this.dirEnsured = false;
       if (this.pendingDiskBytes > this.pendingFlushThresholdBytes * 2) {
-        this.pendingDiskOps.clear();
-        this.pendingDiskBytes = 0;
+        // Preserve 'del' tombstones so deleted entries cannot resurrect from disk on restart.
+        let retainedBytes = 0;
+        for (const [key, op] of this.pendingDiskOps.entries()) {
+          if (op.kind === 'set') {
+            this.pendingDiskOps.delete(key);
+          } else {
+            retainedBytes += Buffer.byteLength(`{"op":"del","key":${JSON.stringify(key)}}\n`, 'utf8');
+          }
+        }
+        this.pendingDiskBytes = retainedBytes;
       }
     } finally {
       if (fd !== null) {
