@@ -14,7 +14,7 @@ import type { LlmTokenUsage } from './llmProviderClient';
 import { getModelsDevPricing } from './reasoningRegistry';
 import { getChatsDbPath, getSessionBudgetCapFromDb } from './chatsDb';
 import { atomicWriteFileAsyncWithRetry } from './fsAtomic';
-import { atomicWriteFile, getCouncilDir, resolveSafeChildPath } from './workspaceStore';
+import { atomicWriteFile, getCouncilDir, getWorkspacesRoot, resolveSafeChildPath } from './workspaceStore';
 
 export interface ModelPricingRule {
   pattern: RegExp;
@@ -131,10 +131,90 @@ const MAX_PERSISTED_RECORDS = 1000;
 export const MAX_SEEN_IDEMPOTENCY_KEYS = 5_000;
 const PERSIST_DEBOUNCE_MS = 200;
 
+export interface CouncilUsageSummary {
+  totalCostUsd: number;
+  totalTokens: number;
+  budgetCapUsd: number | null;
+}
+
 export const MAX_LEDGER_CACHE_ENTRIES = 32;
+export const MAX_USAGE_SUMMARY_CACHE_ENTRIES = 5_000;
+const USAGE_SUMMARY_REVALIDATE_MS = 30_000;
 let rootDirOverrideForTests: string | null = null;
 const ledgerCache = new Map<string, StoredUsageLedger>();
 const pendingEvictedLedgers = new Map<string, StoredUsageLedger>();
+
+interface CachedUsageSummaryEntry {
+  summary: CouncilUsageSummary;
+  filePath: string;
+  mtimeMs: number;
+  size: number;
+  checkedAtMs: number;
+}
+const usageSummaryCache = new Map<string, CachedUsageSummaryEntry>();
+let lastUsageSummaryRoot: string | null = null;
+
+function syncUsageSummaryCacheRoot(): void {
+  const activeRoot = rootDirOverrideForTests ?? getWorkspacesRoot();
+  if (lastUsageSummaryRoot !== activeRoot) {
+    usageSummaryCache.clear();
+    lastUsageSummaryRoot = activeRoot;
+  }
+}
+
+function setUsageSummaryCacheEntry(
+  councilId: string,
+  summary: CouncilUsageSummary,
+  filePath: string,
+  mtimeMs: number,
+  size: number,
+  nowMs = Date.now(),
+): void {
+  syncUsageSummaryCacheRoot();
+  usageSummaryCache.delete(councilId);
+  usageSummaryCache.set(councilId, {
+    summary: {
+      totalCostUsd: roundUsd(summary.totalCostUsd),
+      totalTokens: Math.max(0, Math.floor(summary.totalTokens)),
+      budgetCapUsd: normalizeBudgetCapUsd(summary.budgetCapUsd),
+    },
+    filePath,
+    mtimeMs,
+    size,
+    checkedAtMs: nowMs,
+  });
+  while (usageSummaryCache.size > MAX_USAGE_SUMMARY_CACHE_ENTRIES) {
+    const oldestKey = usageSummaryCache.keys().next().value;
+    if (!oldestKey) break;
+    usageSummaryCache.delete(oldestKey);
+  }
+}
+
+function syncUsageSummaryFromLedger(ledger: StoredUsageLedger): void {
+  let filePath = '';
+  try {
+    filePath = getUsageFilePath(ledger.councilId);
+  } catch {
+    return;
+  }
+  const existing = usageSummaryCache.get(ledger.councilId);
+  setUsageSummaryCacheEntry(
+    ledger.councilId,
+    {
+      totalCostUsd: ledger.totals.totalCostUsd,
+      totalTokens: ledger.totals.totalTokens,
+      budgetCapUsd: ledger.budgetCapUsd,
+    },
+    filePath,
+    existing?.mtimeMs ?? -1,
+    existing?.size ?? -1,
+  );
+}
+
+export function getUsageSummaryCacheSize(): number {
+  syncUsageSummaryCacheRoot();
+  return usageSummaryCache.size;
+}
 
 interface SeenKeyState {
   map: Map<string, string>;
@@ -311,6 +391,8 @@ export function setCostLedgerRootDirForTests(dir: string | null): void {
   reservedUsdByCouncil.clear();
   rootDirOverrideForTests = dir;
   ledgerCache.clear();
+  usageSummaryCache.clear();
+  lastUsageSummaryRoot = null;
 }
 
 export function clearSessionUsageCache(councilId?: string): void {
@@ -319,12 +401,28 @@ export function clearSessionUsageCache(councilId?: string): void {
     ledgerCache.delete(councilId);
     pendingEvictedLedgers.delete(councilId);
     reservedUsdByCouncil.delete(councilId);
+    usageSummaryCache.delete(councilId);
   } else {
     flushCostLedger();
     ledgerCache.clear();
     pendingEvictedLedgers.clear();
     reservedUsdByCouncil.clear();
+    usageSummaryCache.clear();
   }
+}
+
+export function deleteSessionUsage(councilId: string): void {
+  const existingTimer = persistTimers.get(councilId);
+  if (existingTimer) {
+    clearTimeout(existingTimer);
+    persistTimers.delete(councilId);
+  }
+  nextPersistVersion(councilId);
+  dirtyLedgers.delete(councilId);
+  ledgerCache.delete(councilId);
+  pendingEvictedLedgers.delete(councilId);
+  reservedUsdByCouncil.delete(councilId);
+  usageSummaryCache.delete(councilId);
 }
 
 function getUsageFilePath(councilId: string): string {
@@ -828,6 +926,7 @@ export function loadSessionUsageLedger(
 
   attachSeenKeyProperty(loaded, { map: seenMap, cachedObj: null });
   ledgerCache.set(councilId, loaded);
+  syncUsageSummaryFromLedger(loaded);
   evictLedgerCacheIfNeeded();
   return loaded;
 }
@@ -996,6 +1095,171 @@ export function settleSessionBudgetReservation(councilId: string, reservationId:
   return roundUsd(released);
 }
 
+function extractLightweightSummaryFromParsed(
+  councilId: string,
+  parsed: Partial<StoredUsageLedger>,
+  options?: { fallbackBudgetCapUsd?: number | null; knownDbBudgetCapUsd?: number | null },
+): CouncilUsageSummary {
+  const parsedCap = normalizeBudgetCapUsd(parsed.budgetCapUsd);
+  let budgetCapUsd: number | null;
+  if (parsedCap !== null) {
+    budgetCapUsd = parsedCap;
+  } else if (options?.knownDbBudgetCapUsd !== undefined && !budgetCapFallbackProvider) {
+    budgetCapUsd =
+      normalizeBudgetCapUsd(options.knownDbBudgetCapUsd) ??
+      normalizeBudgetCapUsd(options.fallbackBudgetCapUsd);
+  } else {
+    budgetCapUsd = readFailSafeBudgetCap(councilId, options?.fallbackBudgetCapUsd);
+  }
+
+  const records = Array.isArray(parsed.records) ? parsed.records : [];
+  const rawTotals = parsed.totals as Partial<CumulativeUsageTotals> | undefined;
+  if (
+    rawTotals &&
+    typeof rawTotals === 'object' &&
+    typeof rawTotals.totalCalls === 'number' &&
+    Number.isFinite(rawTotals.totalCalls) &&
+    rawTotals.totalCalls >= records.length
+  ) {
+    return {
+      totalCostUsd: roundUsd(Number(rawTotals.totalCostUsd ?? 0)),
+      totalTokens: Number.isFinite(rawTotals.totalTokens) ? Math.max(0, Number(rawTotals.totalTokens)) : 0,
+      budgetCapUsd,
+    };
+  }
+
+  let totalCostUsd = 0;
+  let totalTokens = 0;
+  for (const rec of records) {
+    totalCostUsd += Number(rec.estimatedCostUsd ?? 0);
+    totalTokens += Number(rec.totalTokens ?? 0);
+  }
+  return {
+    totalCostUsd: roundUsd(totalCostUsd),
+    totalTokens: Math.max(0, Math.floor(totalTokens)),
+    budgetCapUsd,
+  };
+}
+
+/**
+ * Lightweight summary-only lookup for council listing (`GET /api/councils`).
+ * Uses a bounded summary cache (`MAX_USAGE_SUMMARY_CACHE_ENTRIES = 5,000`) and reads
+ * `usage.json` directly on cache miss without thrashing the 32-slot full-ledger cache.
+ */
+export function getCouncilUsageSummary(
+  councilId: string,
+  options?: { fallbackBudgetCapUsd?: number | null; knownDbBudgetCapUsd?: number | null },
+): CouncilUsageSummary {
+  syncUsageSummaryCacheRoot();
+
+  const liveLedger = ledgerCache.get(councilId) ?? pendingEvictedLedgers.get(councilId);
+  if (liveLedger) {
+    const cap =
+      liveLedger.budgetCapUsd !== null
+        ? liveLedger.budgetCapUsd
+        : normalizeBudgetCapUsd(options?.fallbackBudgetCapUsd);
+    return {
+      totalCostUsd: liveLedger.totals.totalCostUsd,
+      totalTokens: liveLedger.totals.totalTokens,
+      budgetCapUsd: cap,
+    };
+  }
+
+  const nowMs = Date.now();
+  const cached = usageSummaryCache.get(councilId);
+  if (cached && nowMs - cached.checkedAtMs < USAGE_SUMMARY_REVALIDATE_MS) {
+    const cap =
+      cached.summary.budgetCapUsd !== null
+        ? cached.summary.budgetCapUsd
+        : normalizeBudgetCapUsd(options?.fallbackBudgetCapUsd);
+    return {
+      totalCostUsd: cached.summary.totalCostUsd,
+      totalTokens: cached.summary.totalTokens,
+      budgetCapUsd: cap,
+    };
+  }
+
+  let filePath = '';
+  try {
+    filePath = getUsageFilePath(councilId);
+  } catch {
+    return {
+      totalCostUsd: 0,
+      totalTokens: 0,
+      budgetCapUsd: normalizeBudgetCapUsd(options?.fallbackBudgetCapUsd),
+    };
+  }
+
+  if (cached && cached.filePath === filePath) {
+    let stillFresh = false;
+    try {
+      const st = fs.statSync(filePath);
+      if (st.mtimeMs === cached.mtimeMs && st.size === cached.size) {
+        cached.checkedAtMs = nowMs;
+        stillFresh = true;
+      }
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code === 'ENOENT' && cached.mtimeMs === -1) {
+        cached.checkedAtMs = nowMs;
+        stillFresh = true;
+      }
+    }
+    if (stillFresh) {
+      usageSummaryCache.delete(councilId);
+      usageSummaryCache.set(councilId, cached);
+      const cap =
+        cached.summary.budgetCapUsd !== null
+          ? cached.summary.budgetCapUsd
+          : normalizeBudgetCapUsd(options?.fallbackBudgetCapUsd);
+      return {
+        totalCostUsd: cached.summary.totalCostUsd,
+        totalTokens: cached.summary.totalTokens,
+        budgetCapUsd: cap,
+      };
+    }
+  }
+
+  try {
+    const st = fs.statSync(filePath);
+    const rawText = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(rawText) as Partial<StoredUsageLedger>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('usage.json root is not a JSON object');
+    }
+    const summary = extractLightweightSummaryFromParsed(councilId, parsed, options);
+    setUsageSummaryCacheEntry(councilId, summary, filePath, st.mtimeMs, st.size, nowMs);
+    return { ...summary };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT') {
+      const empty: CouncilUsageSummary = {
+        totalCostUsd: 0,
+        totalTokens: 0,
+        budgetCapUsd: null,
+      };
+      setUsageSummaryCacheEntry(councilId, empty, filePath, -1, -1, nowMs);
+      return {
+        totalCostUsd: 0,
+        totalTokens: 0,
+        budgetCapUsd: normalizeBudgetCapUsd(options?.fallbackBudgetCapUsd),
+      };
+    }
+    // Corrupt usage.json: delegate to full loader to preserve fail-safe backup & recovery behavior.
+    const recovered = loadSessionUsageLedger(councilId, {
+      fallbackBudgetCapUsd: options?.fallbackBudgetCapUsd,
+    });
+    return {
+      totalCostUsd: recovered.totals.totalCostUsd,
+      totalTokens: recovered.totals.totalTokens,
+      budgetCapUsd:
+        recovered.budgetCapUsd !== null
+          ? recovered.budgetCapUsd
+          : normalizeBudgetCapUsd(options?.fallbackBudgetCapUsd),
+    };
+  }
+}
+
 export function getSessionUsageSummary(
   councilId: string,
   fallbackCap?: number | null,
@@ -1020,6 +1284,7 @@ export function setSessionBudgetCap(
   } else if (!ledger.totals.budgetExceededAt) {
     ledger.totals.budgetExceededAt = ledger.totals.updatedAt;
   }
+  syncUsageSummaryFromLedger(ledger);
   persistLedgerSync(ledger);
   return summarizeFromTotals(ledger.totals, ledger.records, ledger.budgetCapUsd);
 }
@@ -1155,6 +1420,7 @@ export function recordSessionLlmUsage(params: {
   if (ledger.records.length > MAX_PERSISTED_RECORDS + 256) {
     ledger.records = ledger.records.slice(-MAX_PERSISTED_RECORDS);
   }
+  syncUsageSummaryFromLedger(ledger);
   if (nowExceeded && !wasExceeded) {
     persistLedgerSync(ledger);
   } else {

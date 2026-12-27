@@ -13,6 +13,7 @@ import {
   computeContentSha256,
   countTextWords,
   createProject,
+  deleteFeatureCacheEntry,
   deleteProject,
   deleteProjectChapter,
   findProjectsBySessionId,
@@ -470,4 +471,111 @@ test('scholarly_feature_cache LRU pruner evicts oldest last_accessed_at rows und
     assert.equal(getFeatureCacheEntry('k-a', 7_000), null);
     assert.ok(getFeatureCacheEntry('k-d', 7_000));
   });
+});
+
+test('scholarly_feature_cache covering index, O(1) running byte tracker, throttled touch, and batched LRU eviction', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'council-projects-cache-opt-'));
+  const dbPath = path.join(tmpDir, 'projects.db');
+  setProjectsDbPathForTests(dbPath);
+  try {
+    const db = getProjectsDb();
+
+    // 1. Covering index created idempotently on open and used by SUM(byte_size)
+    const sumPlan = db
+      .prepare(
+        `EXPLAIN QUERY PLAN
+         SELECT COUNT(*) AS cnt, COALESCE(SUM(byte_size), 0) AS total_bytes
+         FROM scholarly_feature_cache`,
+      )
+      .all() as Array<{ detail: string }>;
+    assert.ok(
+      sumPlan.some(
+        (r) =>
+          r.detail.includes('COVERING INDEX') &&
+          r.detail.includes('idx_scholarly_feature_cache_lru_cover'),
+      ),
+      `Expected covering index scan, got: ${JSON.stringify(sumPlan)}`,
+    );
+
+    // 2. Track running bytes across inserts, overwrites, deletes, and auto-prune fast path
+    const p1 = putFeatureCacheEntry({
+      cacheKey: 'k1',
+      feature: 'stylometry',
+      contentHash: 'h1',
+      payloadJson: 'a'.repeat(500),
+      byteSize: 500,
+      nowMs: 10_000,
+      maxBytes: 2_000,
+    });
+    assert.equal(p1.pruneResult?.evictedCount, 0);
+    assert.equal(p1.pruneResult?.remainingBytes, 500);
+
+    // Overwrite k1 with smaller size -> tracked totalBytes updates accurately
+    const p1Upd = putFeatureCacheEntry({
+      cacheKey: 'k1',
+      feature: 'stylometry',
+      contentHash: 'h1b',
+      payloadJson: 'a'.repeat(200),
+      byteSize: 200,
+      nowMs: 10_500,
+      maxBytes: 2_000,
+    });
+    assert.equal(p1Upd.pruneResult?.remainingBytes, 200);
+    assert.equal(p1Upd.pruneResult?.remainingEntries, 1);
+
+    // 3. Hot hit within 60s skips DB write-lock UPDATE, stale hit (>60s) persists immediately
+    const hotHit = getFeatureCacheEntry('k1', 15_000);
+    assert.equal(hotHit?.lastAccessedAt, 15_000);
+    const rawAfterHot = db
+      .prepare('SELECT last_accessed_at FROM scholarly_feature_cache WHERE cache_key = ?')
+      .get('k1') as { last_accessed_at: number };
+    assert.equal(rawAfterHot.last_accessed_at, 10_500, 'Hot hit within 60s should skip SQLite UPDATE');
+
+    const staleHit = getFeatureCacheEntry('k1', 80_000);
+    assert.equal(staleHit?.lastAccessedAt, 80_000);
+    const rawAfterStale = db
+      .prepare('SELECT last_accessed_at FROM scholarly_feature_cache WHERE cache_key = ?')
+      .get('k1') as { last_accessed_at: number };
+    assert.equal(rawAfterStale.last_accessed_at, 80_000, 'Stale hit >60s should persist last_accessed_at');
+
+    // 4. External DB connection write invalidates cached running byte counter via PRAGMA data_version
+    const externalDb = new DatabaseSync(dbPath);
+    try {
+      externalDb
+        .prepare(
+          `INSERT INTO scholarly_feature_cache (
+             cache_key, feature, content_hash, payload_json, byte_size, created_at, last_accessed_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run('k-ext', 'stylometry', 'hext', 'z'.repeat(1_500), 1_500, 1_000, 1_000);
+    } finally {
+      externalDb.close();
+    }
+
+    // Putting another 600B entry pushes real total to 200 + 1500 + 600 = 2300 > 1800,
+    // so data_version invalidation MUST detect k-ext and evict oldest (k-ext @ 1000).
+    const pAfterExt = putFeatureCacheEntry({
+      cacheKey: 'k2',
+      feature: 'stylometry',
+      contentHash: 'h2',
+      payloadJson: 'b'.repeat(600),
+      byteSize: 600,
+      nowMs: 90_000,
+      maxBytes: 1_800,
+    });
+    assert.equal(pAfterExt.pruneResult?.evictedCount, 1);
+    assert.equal(getFeatureCacheEntry('k-ext', 91_000), null);
+    assert.ok(getFeatureCacheEntry('k1', 91_000));
+    assert.ok(getFeatureCacheEntry('k2', 91_000));
+
+    // 5. deleteFeatureCacheEntry invalidates counter cleanly
+    assert.equal(deleteFeatureCacheEntry('k2'), true);
+    const afterDelPrune = pruneFeatureCache(10_000);
+    assert.equal(afterDelPrune.remainingEntries, 1);
+    assert.equal(afterDelPrune.remainingBytes, 200);
+  } finally {
+    closeProjectsDb();
+    setProjectsDbPathForTests(null);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

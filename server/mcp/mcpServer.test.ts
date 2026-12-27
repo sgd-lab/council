@@ -697,4 +697,47 @@ describe('Council MCP JSON-RPC 2.0 Server', () => {
       }
     }),
   );
+
+  it('decodes multi-chunk NDJSON, split Content-Length headers, multi-byte UTF-8, and mixed frames in O(N)', () => {
+    const decoder = new StdioFrameDecoder({ maxFrameBytes: 2 * 1024 * 1024 });
+
+    // 1. Split Content-Length prefix ("Content-" + "Length: ...") and split \r\n\r\n separator + multi-byte UTF-8
+    const utf8Body = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 'utf8-1',
+      method: 'ping',
+      params: { text: '🔬 研究データ naïve café '.repeat(200) },
+    });
+    const utf8ByteLen = Buffer.byteLength(utf8Body, 'utf8');
+    const clBuf = Buffer.from(`Content-Length: ${utf8ByteLen}\r\n\r\n${utf8Body}`, 'utf8');
+
+    const clFrames = [];
+    // Feed in 7-byte slices to split header keyword, CRLF separator, and multi-byte UTF-8 codepoints
+    for (let off = 0; off < clBuf.length; off += 7) {
+      clFrames.push(...decoder.push(clBuf.subarray(off, off + 7)));
+    }
+    assert.equal(clFrames.length, 1);
+    assert.equal(clFrames[0].mode, 'content-length');
+    assert.equal(clFrames[0].raw, utf8Body);
+    assert.equal(decoder.getBufferedBytes(), 0);
+
+    // 2. Leading blank lines + multiple NDJSON frames in a single chunk + trailing partial flushed
+    const nd1 = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' });
+    const nd2 = JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping', params: { big: 'x'.repeat(32_768) } });
+    const nd3 = JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'ping' });
+    const ndStream = Buffer.from(`\r\n\n${nd1}\r\n${nd2}\n${nd3}`, 'utf8');
+
+    const ndFrames = [];
+    for (let off = 0; off < ndStream.length; off += 257) {
+      ndFrames.push(...decoder.push(ndStream.subarray(off, off + 257)));
+    }
+    ndFrames.push(...decoder.flushRemaining());
+
+    assert.equal(ndFrames.length, 3);
+    assert.equal(ndFrames[0].mode, 'ndjson');
+    assert.equal(ndFrames[0].raw, nd1);
+    assert.equal(ndFrames[1].raw, nd2);
+    assert.equal(ndFrames[2].raw, nd3);
+    assert.equal(decoder.getBufferedBytes(), 0);
+  });
 });
