@@ -188,7 +188,19 @@ export function listResearchAlertsSnapshot(councilId?: string | null): ResearchA
   });
 
   const hits = hitRows.map(mapHitRow);
-  const unreadCount = hits.filter((h) => !h.seen).length;
+  const unreadRow = (
+    councilId
+      ? db
+          .prepare(
+            `SELECT COUNT(*) AS cnt
+             FROM research_alert_hits h
+             JOIN research_alerts a ON a.id = h.alert_id
+             WHERE h.seen = 0 AND (a.council_id = ? OR a.council_id IS NULL)`,
+          )
+          .get(councilId)
+      : db.prepare('SELECT COUNT(*) AS cnt FROM research_alert_hits WHERE seen = 0').get()
+  ) as { cnt?: number } | undefined;
+  const unreadCount = Number(unreadRow?.cnt ?? 0);
 
   return {
     featureEnabled: getAlertsFeatureFlag(),
@@ -522,7 +534,7 @@ export function ackResearchAlertHit(
     }
   }
 
-  const nextSeen = options?.seen === false ? Boolean(row.seen) : true;
+  const nextSeen = options?.seen === false ? false : true;
   runLibraryTransaction((conn) => {
     conn
       .prepare('UPDATE research_alert_hits SET seen = ?, imported_to_prisma = ? WHERE id = ?')
