@@ -388,7 +388,7 @@ studioFeatureRegistry.register({
 studioFeatureRegistry.register({
   id: 'statistical-forensics',
   label: 'Forensics',
-  description: 'Deterministic GRIM, Statcheck (t/F/χ²/r/z), and percentage/denominator verification',
+  description: 'Check GRIM, Statcheck (t/F/χ²/r/z), and percentages',
   placement: 'drawer',
   icon: MathFunctionIcon,
   order: 98,
