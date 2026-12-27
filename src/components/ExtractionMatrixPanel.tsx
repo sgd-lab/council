@@ -177,6 +177,8 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
   const [localPrisma, setLocalPrisma] = useState<PrismaScreeningState | null>(
     session.prismaScreening ?? null,
   );
+  const localPrismaRef = useRef<PrismaScreeningState | null>(session.prismaScreening ?? null);
+  localPrismaRef.current = localPrisma;
   const [searchQuery, setSearchQuery] = useState('');
   const [confidenceFilter, setConfidenceFilter] = useState<
     'all' | ExtractionMatrixCell['confidence']
@@ -230,7 +232,9 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
   }, [session.id, session.extractionMatrix]);
 
   useEffect(() => {
-    setLocalPrisma(session.prismaScreening ?? null);
+    const nextPrisma = session.prismaScreening ?? null;
+    localPrismaRef.current = nextPrisma;
+    setLocalPrisma(nextPrisma);
     setInclusionCriteria(
       session.prismaScreening?.inclusionCriteria ??
         'Peer-reviewed empirical studies, primary regulatory filings, or quantitative benchmarks published within scope.',
@@ -493,6 +497,7 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
         if (legacyRes.status === 'fulfilled') {
           const val = legacyRes.value;
           if (val.prismaScreening) {
+            localPrismaRef.current = val.prismaScreening;
             setLocalPrisma(val.prismaScreening);
             onSessionUpdated?.(
               val.session ?? {
@@ -509,39 +514,30 @@ export const ExtractionMatrixPanel = memo(function ExtractionMatrixPanel({
               humanOverride: true,
               updatedAt: val.updatedAt ?? new Date().toISOString(),
             };
-            let computedNext: PrismaScreeningState | null = null;
-            setLocalPrisma((prev) => {
-              const baseRecords = prev?.records ?? session.prismaScreening?.records ?? [];
-              const exists = baseRecords.some((r) => r.evidenceId === evidenceId);
-              const nextRecords = exists
-                ? baseRecords.map((r) => (r.evidenceId === evidenceId ? nextRecord : r))
-                : [...baseRecords, nextRecord];
-              computedNext = {
-                inclusionCriteria:
-                  val.inclusionCriteria ??
-                  prev?.inclusionCriteria ??
-                  session.prismaScreening?.inclusionCriteria ??
-                  inclusionCriteria,
-                exclusionCriteria:
-                  val.exclusionCriteria ??
-                  prev?.exclusionCriteria ??
-                  session.prismaScreening?.exclusionCriteria ??
-                  exclusionCriteria,
-                updatedAt: val.updatedAt ?? new Date().toISOString(),
-                counts: val.counts ?? computePrismaCounts(session.evidence.length, nextRecords),
-                records: nextRecords,
-              };
-              return computedNext;
-            });
-            if (val.session || computedNext) {
-              onSessionUpdated?.(
-                val.session ?? {
-                  ...session,
-                  prismaScreening: computedNext!,
-                  ...(val.streamSeq !== undefined ? { streamSeq: val.streamSeq } : {}),
-                },
-              );
-            }
+            const prev = localPrismaRef.current ?? session.prismaScreening;
+            const baseRecords = prev?.records ?? [];
+            const exists = baseRecords.some((r) => r.evidenceId === evidenceId);
+            const nextRecords = exists
+              ? baseRecords.map((r) => (r.evidenceId === evidenceId ? nextRecord : r))
+              : [...baseRecords, nextRecord];
+            const computedNext: PrismaScreeningState = {
+              inclusionCriteria:
+                val.inclusionCriteria ?? prev?.inclusionCriteria ?? inclusionCriteria,
+              exclusionCriteria:
+                val.exclusionCriteria ?? prev?.exclusionCriteria ?? exclusionCriteria,
+              updatedAt: val.updatedAt ?? new Date().toISOString(),
+              counts: val.counts ?? computePrismaCounts(session.evidence.length, nextRecords),
+              records: nextRecords,
+            };
+            localPrismaRef.current = computedNext;
+            setLocalPrisma(computedNext);
+            onSessionUpdated?.(
+              val.session ?? {
+                ...session,
+                prismaScreening: computedNext,
+                ...(val.streamSeq !== undefined ? { streamSeq: val.streamSeq } : {}),
+              },
+            );
           }
         }
         if (stageRes.status === 'fulfilled') {
