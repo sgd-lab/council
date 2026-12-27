@@ -156,7 +156,7 @@ export function useWorkspaceKeyboardShortcuts({
           setReadingMode(!readingMode);
           return;
         }
-        if (lowerKey === 'n') {
+        if (e.shiftKey && lowerKey === 'n') {
           e.preventDefault();
           requestOpenStudioFeature('novelty-grid', undefined, undefined, { toggle: true });
           return;
@@ -186,7 +186,7 @@ export function useWorkspaceKeyboardShortcuts({
           requestOpenStudioFeature('argument-coherence', undefined, undefined, { toggle: true });
           return;
         }
-        if (lowerKey === 'w') {
+        if (e.shiftKey && lowerKey === 'w') {
           e.preventDefault();
           requestOpenStudioFeature('supervisor-roundtrip', undefined, undefined, { toggle: true });
           return;
