@@ -265,6 +265,7 @@ export default function WritingRecordPanel({
   const [hasMore, setHasMore] = useState(false);
   const [originFilter, setOriginFilter] = useState<'all' | WritingOrigin>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -278,13 +279,25 @@ export default function WritingRecordPanel({
   const [exportingFormat, setExportingFormat] = useState<WritingRecordExportFormat | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const loadMoreAbortRef = useRef<AbortController | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
+  const queryKeyRef = useRef('');
+  const currentQueryKey = `${session.id}::${originFilter}::${debouncedSearch.trim()}`;
+  queryKeyRef.current = currentQueryKey;
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(searchQuery);
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
 
   const loadData = useCallback(
     async (opts?: { resetOffset?: boolean; nextOrigin?: 'all' | WritingOrigin; nextSearch?: string }) => {
       const targetOrigin = opts?.nextOrigin ?? originFilter;
-      const targetSearch = opts?.nextSearch ?? searchQuery;
+      const targetSearch = opts?.nextSearch ?? debouncedSearch;
       abortRef.current?.abort();
+      loadMoreAbortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
 
@@ -319,13 +332,14 @@ export default function WritingRecordPanel({
         }
       }
     },
-    [session.id, originFilter, searchQuery],
+    [session.id, originFilter, debouncedSearch],
   );
 
   useEffect(() => {
     void loadData({ resetOffset: true });
     return () => {
       abortRef.current?.abort();
+      loadMoreAbortRef.current?.abort();
     };
   }, [loadData]);
 
@@ -365,22 +379,34 @@ export default function WritingRecordPanel({
 
   const handleLoadMore = async () => {
     if (loadingMore || !hasMore) return;
+    const requestQueryKey = queryKeyRef.current;
+    loadMoreAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    loadMoreAbortRef.current = ctrl;
     setLoadingMore(true);
     try {
-      const res = await councilClient.getWritingRecordTimeline(session.id, {
-        limit: 40,
-        offset: timeline.length,
-        origin: originFilter,
-        order: 'desc',
-        search: searchQuery.trim() || undefined,
-      });
+      const res = await councilClient.getWritingRecordTimeline(
+        session.id,
+        {
+          limit: 40,
+          offset: timeline.length,
+          origin: originFilter,
+          order: 'desc',
+          search: debouncedSearch.trim() || undefined,
+        },
+        ctrl.signal,
+      );
+      if (ctrl.signal.aborted || queryKeyRef.current !== requestQueryKey) return;
       setTimeline((prev) => [...prev, ...res.items]);
       setTimelineTotal(res.total);
       setHasMore(res.hasMore);
     } catch (err) {
+      if (ctrl.signal.aborted || queryKeyRef.current !== requestQueryKey) return;
       setError(err instanceof Error ? err.message : 'Unable to load more timeline entries.');
     } finally {
-      setLoadingMore(false);
+      if (!ctrl.signal.aborted && queryKeyRef.current === requestQueryKey) {
+        setLoadingMore(false);
+      }
     }
   };
 
@@ -717,7 +743,6 @@ export default function WritingRecordPanel({
                         data-testid={`wr-filter-${flt.id}`}
                         onClick={() => {
                           setOriginFilter(flt.id);
-                          void loadData({ resetOffset: true, nextOrigin: flt.id });
                         }}
                         className={`px-2 py-1 text-[11px] font-medium rounded-md border transition-colors ${
                           active

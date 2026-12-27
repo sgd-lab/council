@@ -161,6 +161,22 @@ export const ResponseLetterModal = memo(function ResponseLetterModal({
   const [itemCount, setItemCount] = useState(0);
 
   const abortRef = useRef<AbortController | null>(null);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setAddressee(
+      importRecord.reviewerName ? `Dear ${importRecord.reviewerName},` : 'Dear Supervisor,',
+    );
+  }, [importRecord.id, importRecord.reviewerName]);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const fetchPreview = useCallback(async () => {
     abortRef.current?.abort();
@@ -189,7 +205,9 @@ export const ResponseLetterModal = memo(function ResponseLetterModal({
         err instanceof Error ? err.message : 'Failed to generate Response Letter preview.',
       );
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [addressee, importRecord.id, includeUnresolved, manuscriptTitle, openingNote]);
 
@@ -222,7 +240,13 @@ export const ResponseLetterModal = memo(function ResponseLetterModal({
       await navigator.clipboard.writeText(markdown);
       setCopied(true);
       onShowToast?.('Response Letter Markdown copied to clipboard.');
-      setTimeout(() => setCopied(false), 2_000);
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopied(false);
+      }, 2_000);
     } catch {
       setErrorMessage('Clipboard access denied by browser.');
     }
