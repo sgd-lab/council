@@ -480,6 +480,34 @@ export const ReportStudioView = memo(function ReportStudioView({
     return () => window.removeEventListener('keydown', onKey);
   }, [inspectedEvidenceId]);
 
+  useEffect(() => {
+    if (!readingMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        setReadingMode(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [readingMode, setReadingMode]);
+
+  const pendingPrintRef = useRef(false);
+  useEffect(() => {
+    if (!pendingPrintRef.current || surfaceMode !== 'document') return;
+    pendingPrintRef.current = false;
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        window.print();
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [surfaceMode]);
+
   const evidenceMap = useMemo(
     () => new Map(session.evidence.map((e) => [e.id, e])),
     [session.evidence],
@@ -764,7 +792,9 @@ export const ReportStudioView = memo(function ReportStudioView({
       // still allow printing current view
     }
     if (surfaceMode !== 'document') {
+      pendingPrintRef.current = true;
       setSurfaceMode('document');
+      return;
     }
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
@@ -1027,6 +1057,9 @@ export const ReportStudioView = memo(function ReportStudioView({
 
   const handleOpenCitationsDossier = () => {
     setShowHistoryDrawer(false);
+    setShowCommentsDrawer(false);
+    setActiveFeatureDrawerId(null);
+    setSelectedClaimId(null);
     if (surfaceMode !== 'document') {
       setSurfaceMode('document');
     }
