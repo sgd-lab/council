@@ -25,8 +25,8 @@ export interface ZoteroSyncParams { mode: 'local' | 'web'; sqlitePath?: string; 
 const BATCH_CONCURRENCY = 6;
 const dedupe = <T>(xs: T[]): T[] => Array.from(new Set(xs));
 const extractYear = (raw?: string): number | undefined => { const m = (raw || '').match(/\b(19|20)\d{2}\b/); return m ? Number(m[0]) : undefined; };
-const isPdfBuffer = (buf: Buffer): boolean => buf.byteLength >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-';
-const safeSlugFilename = (base: string, ext: string): string => `${base.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'document'}${ext}`;
+export const isPdfBuffer = (buf: Buffer): boolean => buf.byteLength >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-';
+export const safeSlugFilename = (base: string, ext: string): string => `${base.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'document'}${ext}`;
 const normalizeAuthorName = (raw: string): string => {
   const cleaned = raw.trim();
   if (!cleaned.includes(',')) return cleaned;
@@ -251,7 +251,7 @@ export function parseRisEntries(content: string): ParsedReferenceRecord[] {
   return records;
 }
 
-async function fetchRemoteDocumentBuffer(
+export async function fetchRemoteDocumentBuffer(
   url: string,
   maxBytes = 20 * 1024 * 1024,
   signal?: AbortSignal,

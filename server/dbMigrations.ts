@@ -671,6 +671,55 @@ export const PROJECTS_DB_MIGRATIONS: readonly SchemaMigration[] = [
       `);
     },
   },
+  {
+    version: 11,
+    name: 'draft_audit_sources_v11',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS draft_audit_sources (
+          id TEXT PRIMARY KEY,
+          audit_id TEXT NOT NULL,
+          ref_index INTEGER NOT NULL,
+          ref_key TEXT NOT NULL,
+          raw_reference TEXT NOT NULL,
+          parsed_title TEXT,
+          parsed_authors_json TEXT NOT NULL DEFAULT '[]',
+          parsed_year INTEGER,
+          parsed_doi TEXT,
+          parsed_pmid TEXT,
+          parsed_arxiv_id TEXT,
+          status TEXT NOT NULL,
+          existence_verdict TEXT NOT NULL,
+          existence_reason TEXT NOT NULL DEFAULT '',
+          library_doc_id TEXT,
+          matched_via TEXT,
+          oa_source TEXT,
+          oa_pdf_url TEXT,
+          canonical_title TEXT,
+          canonical_authors_json TEXT NOT NULL DEFAULT '[]',
+          canonical_year INTEGER,
+          canonical_venue TEXT,
+          canonical_doi TEXT,
+          citation_count_in_draft INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY(audit_id) REFERENCES draft_audits(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_draft_audit_sources_audit_status
+          ON draft_audit_sources (audit_id, status);
+
+        CREATE INDEX IF NOT EXISTS idx_draft_audit_sources_audit_ref_index
+          ON draft_audit_sources (audit_id, ref_index ASC);
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_draft_audit_sources_audit_ref_index;
+        DROP INDEX IF EXISTS idx_draft_audit_sources_audit_status;
+        DROP TABLE IF EXISTS draft_audit_sources;
+      `);
+    },
+  },
 ];
 
 

@@ -1,10 +1,13 @@
 import express, { type Request, type Response } from 'express';
 import path from 'node:path';
 import {
+  computeDraftAuditSourceSummary,
   computeDraftAuditSummaryCounts,
+  DraftAuditPreflightRequestSchema,
   ExportDraftAuditQuerySchema,
   StartDraftAuditJsonRequestSchema,
   UpdateDraftAuditItemRequestSchema,
+  type DraftAuditPreflightStreamEvent,
   type DraftAuditStreamEvent,
 } from '../../src/council/draftAuditTypes';
 import { getCouncilSession } from '../councilEngine';
@@ -12,6 +15,7 @@ import {
   deleteDraftAudit,
   getDraftAuditById,
   getDraftAuditDetail,
+  listDraftAuditSources,
   listDraftAuditsBySession,
   updateDraftAuditItemDecision,
 } from '../draftAuditDb';
@@ -21,6 +25,12 @@ import {
   runOrResumeDraftAudit,
   type DraftAuditEngineDeps,
 } from '../engine/draftAuditEngine';
+import {
+  matchAndIngestDroppedPdfs,
+  recheckSingleDraftAuditSource,
+  runDraftAuditSourcePreflight,
+  type DraftAuditPreflightDeps,
+} from '../engine/draftAuditPreflight';
 import { isAbortError } from '../engine/featureRuntime';
 import {
   cleanupUploadedFiles,
@@ -29,10 +39,12 @@ import {
 } from '../uploadTemp';
 
 const MAX_DRAFT_FILE_BYTES = 25 * 1024 * 1024; // 25 MB streamed via uploadTemp.ts
+const MAX_DROPPED_PDF_FILES = 50;
 const ALLOWED_DRAFT_EXTENSIONS = new Set(['.docx', '.pdf', '.md', '.markdown', '.txt']);
 
 export interface DraftAuditRouterOptions {
   engineDeps?: DraftAuditEngineDeps;
+  preflightDeps?: DraftAuditPreflightDeps;
 }
 
 function sanitizeDownloadFilename(raw: string): string {
@@ -51,13 +63,26 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
     maxFileBytes: MAX_DRAFT_FILE_BYTES,
     maxFiles: 1,
   });
+  const pdfDropUpload = createDiskUploadMiddleware({
+    maxFileBytes: MAX_DRAFT_FILE_BYTES,
+    maxFiles: MAX_DROPPED_PDF_FILES,
+  });
 
   // Track active streaming runs by auditId so Pause/Delete or duplicate clients coordinate cleanly
   const activeControllers = new Map<string, AbortController>();
+  const activePreflightControllers = new Map<string, AbortController>();
 
   const runSingleUploadMiddleware = (req: Request, res: Response): Promise<void> =>
     new Promise((resolve, reject) => {
       diskUpload.single('file')(req, res, (err: unknown) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+
+  const runMultiPdfUploadMiddleware = (req: Request, res: Response): Promise<void> =>
+    new Promise((resolve, reject) => {
+      pdfDropUpload.array('files', MAX_DROPPED_PDF_FILES)(req, res, (err: unknown) => {
         if (err) reject(err);
         else resolve();
       });
@@ -117,6 +142,8 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
           audit: prepared.audit,
           items: prepared.items,
           summary: computeDraftAuditSummaryCounts(prepared.items, prepared.audit),
+          sources: prepared.sources,
+          sourceSummary: computeDraftAuditSourceSummary(prepared.sources),
         });
       } catch (err) {
         res.status(400).json({
@@ -184,6 +211,8 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
         audit: prepared.audit,
         items: prepared.items,
         summary: computeDraftAuditSummaryCounts(prepared.items, prepared.audit),
+        sources: prepared.sources,
+        sourceSummary: computeDraftAuditSourceSummary(prepared.sources),
       });
     } catch (err) {
       res.status(500).json({
@@ -445,7 +474,279 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
     }
   });
 
-  // GET /api/draft-audit/:auditId — load full audit record + items + summary counts
+  // ── Source Preflight Endpoints ("Drop a Draft, Get the Sources") ──────────
+
+  // GET /api/draft-audit/:auditId/sources — list preflight source records & summary
+  router.get('/:auditId/sources', (req: Request, res: Response) => {
+    const auditId = String(req.params.auditId ?? '').trim();
+    if (!auditId || auditId.length > 160) {
+      res.status(400).json({ error: 'Invalid auditId parameter.' });
+      return;
+    }
+    const existing = getDraftAuditById(auditId);
+    if (!existing) {
+      res.status(404).json({ error: `Draft audit "${auditId}" not found.` });
+      return;
+    }
+    try {
+      const sources = listDraftAuditSources(auditId);
+      const summary = computeDraftAuditSourceSummary(sources);
+      res.json({ ok: true, auditId, sources, summary });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to load draft audit sources.',
+      });
+    }
+  });
+
+  // GET /api/draft-audit/:auditId/preflight/stream — SSE stream for Source Preflight
+  router.get('/:auditId/preflight/stream', async (req: Request, res: Response) => {
+    const auditId = String(req.params.auditId ?? '').trim();
+    if (!auditId || auditId.length > 160) {
+      res.status(400).json({ error: 'Invalid auditId parameter.' });
+      return;
+    }
+    const existing = getDraftAuditById(auditId);
+    if (!existing) {
+      res.status(404).json({ error: `Draft audit "${auditId}" not found.` });
+      return;
+    }
+
+    const offlineOnly =
+      req.query.offlineOnly === '1' || req.query.offlineOnly === 'true';
+    const autoFetchOa =
+      req.query.autoFetchOa !== '0' && req.query.autoFetchOa !== 'false';
+    const forceRecheck =
+      req.query.forceRecheck === '1' || req.query.forceRecheck === 'true';
+
+    const prev = activePreflightControllers.get(auditId);
+    if (prev && !prev.signal.aborted) {
+      prev.abort(new Error('Superseded by new preflight stream connection.'));
+    }
+    const controller = new AbortController();
+    activePreflightControllers.set(auditId, controller);
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const sendEvent = (ev: DraftAuditPreflightStreamEvent) => {
+      if (res.writableEnded || res.destroyed) return;
+      res.write(`data: ${JSON.stringify(ev)}\n\n`);
+    };
+
+    const handleDisconnect = () => {
+      if (!res.writableEnded && !controller.signal.aborted) {
+        controller.abort(new Error('Client disconnected from preflight SSE stream.'));
+      }
+    };
+    req.on('aborted', handleDisconnect);
+    res.on('close', handleDisconnect);
+
+    try {
+      await runDraftAuditSourcePreflight(auditId, {
+        offlineOnly,
+        autoFetchOa,
+        forceRecheck,
+        signal: controller.signal,
+        onEvent: sendEvent,
+        deps: options.preflightDeps,
+      });
+    } catch (err) {
+      if (!isAbortError(err) && !res.writableEnded && !res.destroyed) {
+        sendEvent({
+          type: 'preflight_error',
+          auditId,
+          message: err instanceof Error ? err.message : 'Source preflight failed.',
+        });
+      }
+    } finally {
+      req.off('aborted', handleDisconnect);
+      res.off('close', handleDisconnect);
+      if (activePreflightControllers.get(auditId) === controller) {
+        activePreflightControllers.delete(auditId);
+      }
+      if (!res.writableEnded && !res.destroyed) {
+        res.end();
+      }
+    }
+  });
+
+  // POST /api/draft-audit/:auditId/preflight — run/re-run Source Preflight synchronously
+  router.post('/:auditId/preflight', async (req: Request, res: Response) => {
+    const auditId = String(req.params.auditId ?? '').trim();
+    if (!auditId || auditId.length > 160) {
+      res.status(400).json({ error: 'Invalid auditId parameter.' });
+      return;
+    }
+    const existing = getDraftAuditById(auditId);
+    if (!existing) {
+      res.status(404).json({ error: `Draft audit "${auditId}" not found.` });
+      return;
+    }
+
+    const parsed = DraftAuditPreflightRequestSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Invalid preflight request payload.',
+        issues: parsed.error.issues,
+      });
+      return;
+    }
+
+    const prev = activePreflightControllers.get(auditId);
+    if (prev && !prev.signal.aborted) {
+      prev.abort(new Error('Superseded by new preflight request.'));
+    }
+    const controller = new AbortController();
+    activePreflightControllers.set(auditId, controller);
+
+    const handleDisconnect = () => {
+      if (!res.writableEnded && !controller.signal.aborted) {
+        controller.abort(new Error('Client disconnected during source preflight.'));
+      }
+    };
+    req.on('aborted', handleDisconnect);
+    res.on('close', handleDisconnect);
+
+    try {
+      const result = await runDraftAuditSourcePreflight(auditId, {
+        offlineOnly: parsed.data.offlineOnly,
+        autoFetchOa: parsed.data.autoFetchOa,
+        forceRecheck: parsed.data.forceRecheck,
+        signal: controller.signal,
+        deps: options.preflightDeps,
+      });
+      if (res.writableEnded || res.destroyed) return;
+      res.json({ ok: true, auditId, ...result });
+    } catch (err) {
+      if (isAbortError(err) || res.writableEnded || res.destroyed) return;
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to run source preflight.',
+      });
+    } finally {
+      req.off('aborted', handleDisconnect);
+      res.off('close', handleDisconnect);
+      if (activePreflightControllers.get(auditId) === controller) {
+        activePreflightControllers.delete(auditId);
+      }
+    }
+  });
+
+  // POST /api/draft-audit/:auditId/preflight/pause — abort an in-flight preflight stream
+  router.post('/:auditId/preflight/pause', (req: Request, res: Response) => {
+    const auditId = String(req.params.auditId ?? '').trim();
+    if (!auditId || auditId.length > 160) {
+      res.status(400).json({ error: 'Invalid auditId parameter.' });
+      return;
+    }
+    const existing = getDraftAuditById(auditId);
+    if (!existing) {
+      res.status(404).json({ error: `Draft audit "${auditId}" not found.` });
+      return;
+    }
+    const controller = activePreflightControllers.get(auditId);
+    if (controller && !controller.signal.aborted) {
+      controller.abort(new Error('Source preflight paused by user.'));
+    }
+    activePreflightControllers.delete(auditId);
+    const sources = listDraftAuditSources(auditId);
+    const summary = computeDraftAuditSourceSummary(sources);
+    res.json({ ok: true, auditId, sources, summary });
+  });
+
+  // POST /api/draft-audit/:auditId/sources/drop — drop a folder or batch of PDFs to match missing references
+  router.post('/:auditId/sources/drop', async (req: Request, res: Response) => {
+    const auditId = String(req.params.auditId ?? '').trim();
+    if (!auditId || auditId.length > 160) {
+      res.status(400).json({ error: 'Invalid auditId parameter.' });
+      return;
+    }
+    const existing = getDraftAuditById(auditId);
+    if (!existing) {
+      res.status(404).json({ error: `Draft audit "${auditId}" not found.` });
+      return;
+    }
+
+    let uploadedFiles: Express.Multer.File[] = [];
+    try {
+      await runMultiPdfUploadMiddleware(req, res);
+      uploadedFiles = Array.isArray(req.files) ? req.files : [];
+      if (uploadedFiles.length === 0) {
+        res.status(400).json({
+          error: 'No PDF files uploaded (expected multipart form field "files").',
+        });
+        return;
+      }
+
+      const rawBody = (req.body ?? {}) as Record<string, unknown>;
+      const targetSourceId =
+        typeof rawBody.targetSourceId === 'string' && rawBody.targetSourceId.trim().length > 0
+          ? rawBody.targetSourceId.trim().slice(0, 160)
+          : undefined;
+
+      const droppedInputs = await Promise.all(
+        uploadedFiles.map(async (f) => ({
+          originalname: path.basename(f.originalname || 'paper.pdf'),
+          mimetype: f.mimetype || 'application/pdf',
+          buffer: await readMulterFileBuffer(f),
+        })),
+      );
+
+      const batchResult = await matchAndIngestDroppedPdfs(auditId, droppedInputs, {
+        targetSourceId,
+        deps: options.preflightDeps,
+      });
+      const detail = getDraftAuditDetail(auditId);
+      res.json({
+        ...batchResult,
+        audit: detail?.audit,
+        summary: detail?.summary,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to process dropped PDF files.',
+      });
+    } finally {
+      if (uploadedFiles.length > 0) {
+        cleanupUploadedFiles(uploadedFiles);
+      }
+    }
+  });
+
+  // POST /api/draft-audit/:auditId/sources/:sourceId/recheck — re-check one reference & retry OA fetch
+  router.post('/:auditId/sources/:sourceId/recheck', async (req: Request, res: Response) => {
+    const auditId = String(req.params.auditId ?? '').trim();
+    const sourceId = String(req.params.sourceId ?? '').trim();
+    if (!auditId || auditId.length > 160 || !sourceId || sourceId.length > 160) {
+      res.status(400).json({ error: 'Invalid auditId or sourceId parameter.' });
+      return;
+    }
+    const parsed = DraftAuditPreflightRequestSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Invalid recheck payload.',
+        issues: parsed.error.issues,
+      });
+      return;
+    }
+
+    try {
+      const result = await recheckSingleDraftAuditSource(auditId, sourceId, {
+        offlineOnly: parsed.data.offlineOnly,
+        autoFetchOa: parsed.data.autoFetchOa,
+        deps: options.preflightDeps,
+      });
+      res.json({ ok: true, auditId, ...result });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to recheck draft audit source.';
+      res.status(msg.includes('not found') ? 404 : 500).json({ error: msg });
+    }
+  });
+
+  // GET /api/draft-audit/:auditId — load full audit record + items + summary counts + sources
   router.get('/:auditId', (req: Request, res: Response) => {
     const auditId = String(req.params.auditId ?? '').trim();
     if (!auditId || auditId.length > 160) {
@@ -466,7 +767,7 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
     }
   });
 
-  // DELETE /api/draft-audit/:auditId — abort if running and delete audit + items
+  // DELETE /api/draft-audit/:auditId — abort if running and delete audit + items + sources
   router.delete('/:auditId', (req: Request, res: Response) => {
     const auditId = String(req.params.auditId ?? '').trim();
     if (!auditId || auditId.length > 160) {
@@ -478,6 +779,12 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
       controller.abort(new Error('Audit deleted by user.'));
     }
     activeControllers.delete(auditId);
+
+    const preflightController = activePreflightControllers.get(auditId);
+    if (preflightController && !preflightController.signal.aborted) {
+      preflightController.abort(new Error('Audit deleted by user.'));
+    }
+    activePreflightControllers.delete(auditId);
 
     const deleted = deleteDraftAudit(auditId);
     if (!deleted) {

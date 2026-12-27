@@ -770,15 +770,7 @@ export function SessionSplitWorkspace({
             </motion.div>
           </div>
         ) : !session ? (
-          <div
-            role="status"
-            aria-busy="true"
-            aria-label="Loading research workspace"
-            className="flex-1 flex flex-col items-center justify-center gap-3 px-6 bg-surface text-muted-foreground"
-          >
-            <Spinner size="md" />
-            <span className="text-xs font-medium">Loading research workspace…</span>
-          </div>
+          <WorkspaceViewFallback label="Research Workspace" />
         ) : (
           <ChatRightPanel
             activeTab={rightPanelTab}

@@ -24,11 +24,16 @@ import {
 } from 'lucide-react';
 import { councilClient } from '../../council/client';
 import {
+  computeDraftAuditSourceSummary,
   computeDraftAuditSummaryCounts,
   type DraftAuditDetail,
+  type DraftAuditDropMatchBatchResponse,
   type DraftAuditFilterTab,
   type DraftAuditItem,
+  type DraftAuditPreflightStreamEvent,
   type DraftAuditRecord,
+  type DraftAuditSourceRecord,
+  type DraftAuditSourceSummary,
   type DraftAuditStreamEvent,
   type DraftAuditUserDecision,
 } from '../../council/draftAuditTypes';
@@ -36,6 +41,11 @@ import { ChecklistIcon } from '../icons';
 import type { StudioFeatureComponentProps } from '../studio/featurePanelRegistry';
 import { Button, Input, Spinner } from '../ui';
 import { AuditItemDiffCard } from './AuditItemDiffCard';
+import { DraftAuditSourcesPreflight } from './DraftAuditSourcesPreflight';
+
+type AuditWorkspaceStage = 'preflight' | 'claims';
+
+const EMPTY_SOURCE_SUMMARY: DraftAuditSourceSummary = computeDraftAuditSourceSummary([]);
 
 const FILTER_TABS: ReadonlyArray<{ id: DraftAuditFilterTab; label: string }> = [
   { id: 'all', label: 'All' },
@@ -57,10 +67,15 @@ export default function DraftAuditPanel({
   const [expanded, setExpanded] = useState(false);
   const [audits, setAudits] = useState<DraftAuditRecord[]>([]);
   const [activeDetail, setActiveDetail] = useState<DraftAuditDetail | null>(null);
+  const [workspaceStage, setWorkspaceStage] = useState<AuditWorkspaceStage>('preflight');
   const [loadingList, setLoadingList] = useState(true);
   const [starting, setStarting] = useState(false);
   const [streaming, setStreaming] = useState(false);
-  const [offlineOnly, setOfflineOnly] = useState(true);
+  const [preflightStreaming, setPreflightStreaming] = useState(false);
+  const [uploadingPdfs, setUploadingPdfs] = useState(false);
+  const [recheckingSourceIds, setRecheckingSourceIds] = useState<Set<string>>(() => new Set());
+  const [lastDropResult, setLastDropResult] = useState<DraftAuditDropMatchBatchResponse | null>(null);
+  const [offlineOnly, setOfflineOnly] = useState(false);
   const [filterTab, setFilterTab] = useState<DraftAuditFilterTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -69,6 +84,7 @@ export default function DraftAuditPanel({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const stopStreamRef = useRef<(() => void) | null>(null);
+  const stopPreflightStreamRef = useRef<(() => void) | null>(null);
 
   const stopActiveStream = useCallback(() => {
     if (stopStreamRef.current) {
@@ -78,11 +94,20 @@ export default function DraftAuditPanel({
     setStreaming(false);
   }, []);
 
+  const stopActivePreflightStream = useCallback(() => {
+    if (stopPreflightStreamRef.current) {
+      stopPreflightStreamRef.current();
+      stopPreflightStreamRef.current = null;
+    }
+    setPreflightStreaming(false);
+  }, []);
+
   useEffect(() => {
     return () => {
       stopActiveStream();
+      stopActivePreflightStream();
     };
-  }, [stopActiveStream]);
+  }, [stopActivePreflightStream, stopActiveStream]);
 
   // Load saved audits for this session
   const loadSessionAudits = useCallback(
@@ -97,11 +122,21 @@ export default function DraftAuditPanel({
         if (targetId) {
           const detail = await councilClient.getDraftAudit(targetId, signal);
           if (!signal?.aborted) {
-            setActiveDetail({
+            const hydrated: DraftAuditDetail = {
               audit: detail.audit,
               items: detail.items,
               summary: detail.summary,
-            });
+              sources: detail.sources ?? [],
+              sourceSummary:
+                detail.sourceSummary ?? computeDraftAuditSourceSummary(detail.sources ?? []),
+            };
+            setActiveDetail(hydrated);
+            // If claim audit already has progress, show Claims tab; otherwise open Sources Preflight
+            if (hydrated.audit.completedCitations > 0) {
+              setWorkspaceStage('claims');
+            } else {
+              setWorkspaceStage('preflight');
+            }
           }
         } else {
           setActiveDetail(null);
@@ -122,15 +157,19 @@ export default function DraftAuditPanel({
     activeSessionIdRef.current = session.id;
     const controller = new AbortController();
     stopActiveStream();
+    stopActivePreflightStream();
     setAudits([]);
     setActiveDetail(null);
+    setWorkspaceStage('preflight');
+    setLastDropResult(null);
     setFilterTab('all');
     setSearchQuery('');
     setErrorMessage(null);
     setBusyItemIds(new Set());
+    setRecheckingSourceIds(new Set());
     void loadSessionAudits(undefined, controller.signal);
     return () => controller.abort();
-  }, [session.id, loadSessionAudits, stopActiveStream]);
+  }, [session.id, loadSessionAudits, stopActivePreflightStream, stopActiveStream]);
 
   // Connect to SSE stream for a prepared/paused audit
   const startStreamForAudit = useCallback(
@@ -146,11 +185,13 @@ export default function DraftAuditPanel({
           onEvent: (event: DraftAuditStreamEvent) => {
             if (activeSessionIdRef.current !== sessionAtStart) return;
             if (event.type === 'init') {
-              setActiveDetail({
+              setActiveDetail((prev) => ({
                 audit: event.audit,
                 items: event.items,
                 summary: event.summary,
-              });
+                sources: prev?.audit.id === event.audit.id ? prev.sources : undefined,
+                sourceSummary: prev?.audit.id === event.audit.id ? prev.sourceSummary : undefined,
+              }));
               setAudits((prev) => [
                 event.audit,
                 ...prev.filter((a) => a.id !== event.audit.id),
@@ -168,6 +209,7 @@ export default function DraftAuditPanel({
                   status: 'running',
                 };
                 return {
+                  ...prev,
                   audit: nextAudit,
                   items: nextItems,
                   summary: event.summary,
@@ -241,6 +283,84 @@ export default function DraftAuditPanel({
     [onShowToast, session.id, stopActiveStream],
   );
 
+  // Connect to SSE stream for Source Preflight (existence check + OA PDF auto-fetch)
+  const startPreflightStreamForAudit = useCallback(
+    (auditId: string, useOfflineOnly: boolean, forceRecheck = false) => {
+      const sessionAtStart = session.id;
+      stopActivePreflightStream();
+      setPreflightStreaming(true);
+      setErrorMessage(null);
+
+      const unsubscribe = councilClient.streamDraftAuditPreflight(
+        auditId,
+        {
+          onEvent: (event: DraftAuditPreflightStreamEvent) => {
+            if (activeSessionIdRef.current !== sessionAtStart) return;
+            if (event.type === 'preflight_init') {
+              setActiveDetail((prev) =>
+                prev && prev.audit.id === event.auditId
+                  ? { ...prev, sources: event.sources, sourceSummary: event.summary }
+                  : prev,
+              );
+            } else if (event.type === 'preflight_source') {
+              setActiveDetail((prev) => {
+                if (!prev || prev.audit.id !== event.auditId) return prev;
+                const prevSources = prev.sources ?? [];
+                const nextSources = prevSources.some((s) => s.id === event.source.id)
+                  ? prevSources.map((s) => (s.id === event.source.id ? event.source : s))
+                  : [...prevSources, event.source];
+                return {
+                  ...prev,
+                  sources: nextSources,
+                  sourceSummary: event.summary,
+                };
+              });
+            } else if (event.type === 'preflight_complete') {
+              stopPreflightStreamRef.current = null;
+              setActiveDetail((prev) =>
+                prev && prev.audit.id === event.auditId
+                  ? { ...prev, sources: event.sources, sourceSummary: event.summary }
+                  : prev,
+              );
+              setPreflightStreaming(false);
+              onShowToast?.(
+                `Sources ready: ${event.summary.readyCount} full-text · ${event.summary.missingPdf} missing PDF · ${event.summary.flaggedNonexistent} flagged.`,
+                3600,
+              );
+            } else if (event.type === 'preflight_paused') {
+              stopPreflightStreamRef.current = null;
+              setActiveDetail((prev) =>
+                prev && prev.audit.id === event.auditId
+                  ? { ...prev, sourceSummary: event.summary }
+                  : prev,
+              );
+              setPreflightStreaming(false);
+            } else if (event.type === 'preflight_error') {
+              stopPreflightStreamRef.current = null;
+              setErrorMessage(event.message);
+              setPreflightStreaming(false);
+            }
+          },
+          onError: (err) => {
+            if (activeSessionIdRef.current !== sessionAtStart) return;
+            stopPreflightStreamRef.current = null;
+            setErrorMessage(err.message);
+            setPreflightStreaming(false);
+          },
+          onClose: () => {
+            if (activeSessionIdRef.current !== sessionAtStart) return;
+            stopPreflightStreamRef.current = null;
+            setPreflightStreaming(false);
+          },
+        },
+        { offlineOnly: useOfflineOnly, autoFetchOa: true, forceRecheck },
+      );
+
+      stopPreflightStreamRef.current = unsubscribe;
+    },
+    [onShowToast, session.id, stopActivePreflightStream],
+  );
+
   const handleAuditCurrentDraft = useCallback(async () => {
     const markdown = draftMarkdown.trim() || session.report.markdown.trim();
     if (!markdown) {
@@ -249,6 +369,7 @@ export default function DraftAuditPanel({
     }
     setStarting(true);
     setErrorMessage(null);
+    setLastDropResult(null);
     setFilterTab('all');
     try {
       const prepared = await councilClient.startDraftAuditFromSession({
@@ -258,50 +379,78 @@ export default function DraftAuditPanel({
         offlineOnly,
         runImmediately: false,
       });
+      const sources = prepared.sources ?? [];
+      const sourceSummary =
+        prepared.sourceSummary ?? computeDraftAuditSourceSummary(sources);
       setActiveDetail({
         audit: prepared.audit,
         items: prepared.items,
         summary: prepared.summary,
+        sources,
+        sourceSummary,
       });
       setAudits((prev) => [
         prepared.audit,
         ...prev.filter((a) => a.id !== prepared.audit.id),
       ]);
-      if (prepared.audit.totalCitations > 0) {
+      if (sources.length > 0) {
+        setWorkspaceStage('preflight');
+        startPreflightStreamForAudit(prepared.audit.id, offlineOnly, false);
+      } else if (prepared.audit.totalCitations > 0) {
+        setWorkspaceStage('claims');
         startStreamForAudit(prepared.audit.id, offlineOnly);
       } else {
-        onShowToast?.('No inline citations found in the current draft.', 3000);
+        onShowToast?.('No references or inline citations found in the current draft.', 3000);
       }
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to start Studio draft audit.');
     } finally {
       setStarting(false);
     }
-  }, [draftMarkdown, offlineOnly, onShowToast, session.id, session.report.markdown, session.title, startStreamForAudit]);
+  }, [
+    draftMarkdown,
+    offlineOnly,
+    onShowToast,
+    session.id,
+    session.report.markdown,
+    session.title,
+    startPreflightStreamForAudit,
+    startStreamForAudit,
+  ]);
 
   const handleUploadFile = useCallback(
     async (file: File) => {
       setStarting(true);
       setErrorMessage(null);
+      setLastDropResult(null);
       setFilterTab('all');
       try {
         const prepared = await councilClient.startDraftAuditFromFile(session.id, file, {
           offlineOnly,
           runImmediately: false,
         });
+        const sources = prepared.sources ?? [];
+        const sourceSummary =
+          prepared.sourceSummary ?? computeDraftAuditSourceSummary(sources);
         setActiveDetail({
           audit: prepared.audit,
           items: prepared.items,
           summary: prepared.summary,
+          sources,
+          sourceSummary,
         });
         setAudits((prev) => [
           prepared.audit,
           ...prev.filter((a) => a.id !== prepared.audit.id),
         ]);
-        if (prepared.audit.totalCitations > 0) {
+        if (sources.length > 0) {
+          setWorkspaceStage('preflight');
+          startPreflightStreamForAudit(prepared.audit.id, offlineOnly, false);
+        } else if (prepared.audit.totalCitations > 0) {
+          setWorkspaceStage('claims');
           startStreamForAudit(prepared.audit.id, offlineOnly);
         } else {
-          onShowToast?.(`No inline citations detected in "${file.name}".`, 3000);
+          onShowToast?.(`No references or inline citations detected in "${file.name}".`, 3000);
         }
       } catch (err) {
         setErrorMessage(err instanceof Error ? err.message : 'Failed to upload manuscript for audit.');
@@ -309,7 +458,7 @@ export default function DraftAuditPanel({
         setStarting(false);
       }
     },
-    [offlineOnly, onShowToast, session.id, startStreamForAudit],
+    [offlineOnly, onShowToast, session.id, startPreflightStreamForAudit, startStreamForAudit],
   );
 
   const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -334,37 +483,153 @@ export default function DraftAuditPanel({
     stopActiveStream();
     try {
       const paused = await councilClient.pauseDraftAudit(activeDetail.audit.id);
-      setActiveDetail({
+      setActiveDetail((prev) => ({
         audit: paused.audit,
         items: paused.items,
         summary: paused.summary,
-      });
+        sources: paused.sources ?? prev?.sources ?? [],
+        sourceSummary:
+          paused.sourceSummary ??
+          prev?.sourceSummary ??
+          computeDraftAuditSourceSummary(paused.sources ?? []),
+      }));
     } catch {
       // Stream disconnect already triggers checkpoint pause
     }
   }, [activeDetail, stopActiveStream]);
 
+  const handlePausePreflight = useCallback(async () => {
+    if (!activeDetail) return;
+    stopActivePreflightStream();
+    try {
+      const paused = await councilClient.pauseDraftAuditPreflight(activeDetail.audit.id);
+      setActiveDetail((prev) =>
+        prev && prev.audit.id === paused.auditId
+          ? { ...prev, sources: paused.sources, sourceSummary: paused.summary }
+          : prev,
+      );
+    } catch {
+      // ignore disconnect pause race
+    }
+  }, [activeDetail, stopActivePreflightStream]);
+
+  const handleUploadSourcePdfs = useCallback(
+    async (files: File[], targetSourceId?: string) => {
+      if (!activeDetail || files.length === 0) return;
+      setUploadingPdfs(true);
+      setErrorMessage(null);
+      try {
+        const res = await councilClient.uploadDraftAuditSourcePdfs(activeDetail.audit.id, files, {
+          targetSourceId,
+        });
+        setLastDropResult(res);
+        setActiveDetail((prev) => {
+          if (!prev || prev.audit.id !== activeDetail.audit.id) return prev;
+          return {
+            ...prev,
+            audit: res.audit ?? prev.audit,
+            summary: res.summary ?? prev.summary,
+            sources: res.sources,
+            sourceSummary: res.sourceSummary,
+          };
+        });
+        if (res.matchedCount > 0) {
+          onShowToast?.(
+            `Matched ${res.matchedCount} PDF${res.matchedCount === 1 ? '' : 's'} into Library${
+              res.requeuedItemsCount > 0
+                ? ` (${res.requeuedItemsCount} claims ready to re-verify)`
+                : ''
+            }.`,
+            3500,
+          );
+        } else {
+          onShowToast?.(
+            'Dropped PDFs did not match any missing references in this draft.',
+            3000,
+          );
+        }
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Failed to match dropped PDFs.');
+      } finally {
+        setUploadingPdfs(false);
+      }
+    },
+    [activeDetail, onShowToast],
+  );
+
+  const handleRecheckSource = useCallback(
+    async (sourceId: string) => {
+      if (!activeDetail) return;
+      setRecheckingSourceIds((prev) => {
+        const next = new Set(prev);
+        next.add(sourceId);
+        return next;
+      });
+      setErrorMessage(null);
+      try {
+        const res = await councilClient.recheckDraftAuditSource(activeDetail.audit.id, sourceId, {
+          offlineOnly,
+          autoFetchOa: true,
+        });
+        setActiveDetail((prev) =>
+          prev && prev.audit.id === activeDetail.audit.id
+            ? { ...prev, sources: res.sources, sourceSummary: res.summary }
+            : prev,
+        );
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Failed to recheck reference.');
+      } finally {
+        setRecheckingSourceIds((prev) => {
+          const next = new Set(prev);
+          next.delete(sourceId);
+          return next;
+        });
+      }
+    },
+    [activeDetail, offlineOnly],
+  );
+
+  const handleProceedToClaimAudit = useCallback(() => {
+    if (!activeDetail) return;
+    setWorkspaceStage('claims');
+    const hasPendingClaims =
+      activeDetail.audit.completedCitations < activeDetail.audit.totalCitations ||
+      activeDetail.audit.status === 'pending' ||
+      activeDetail.audit.status === 'paused';
+    if (hasPendingClaims && !streaming && activeDetail.audit.totalCitations > 0) {
+      startStreamForAudit(activeDetail.audit.id, offlineOnly);
+    }
+  }, [activeDetail, offlineOnly, startStreamForAudit, streaming]);
+
   const handleResumeAudit = useCallback(() => {
     if (!activeDetail) return;
+    setWorkspaceStage('claims');
     startStreamForAudit(activeDetail.audit.id, offlineOnly);
   }, [activeDetail, offlineOnly, startStreamForAudit]);
 
   const handleSelectAudit = useCallback(
     async (auditId: string) => {
       stopActiveStream();
+      stopActivePreflightStream();
+      setLastDropResult(null);
       setErrorMessage(null);
       try {
         const detail = await councilClient.getDraftAudit(auditId);
-        setActiveDetail({
+        const sources = detail.sources ?? [];
+        const hydrated: DraftAuditDetail = {
           audit: detail.audit,
           items: detail.items,
           summary: detail.summary,
-        });
+          sources,
+          sourceSummary: detail.sourceSummary ?? computeDraftAuditSourceSummary(sources),
+        };
+        setActiveDetail(hydrated);
+        setWorkspaceStage(hydrated.audit.completedCitations > 0 ? 'claims' : 'preflight');
       } catch (err) {
         setErrorMessage(err instanceof Error ? err.message : 'Unable to load selected audit.');
       }
     },
-    [stopActiveStream],
+    [stopActivePreflightStream, stopActiveStream],
   );
 
   const handleDeleteAudit = useCallback(async () => {
@@ -372,6 +637,7 @@ export default function DraftAuditPanel({
     const deletedId = activeDetail.audit.id;
     const sessionAtDelete = session.id;
     stopActiveStream();
+    stopActivePreflightStream();
     try {
       await councilClient.deleteDraftAudit(deletedId);
       if (activeSessionIdRef.current !== sessionAtDelete) return;
@@ -388,7 +654,15 @@ export default function DraftAuditPanel({
       if (activeSessionIdRef.current !== sessionAtDelete) return;
       setErrorMessage(err instanceof Error ? err.message : 'Unable to delete draft audit.');
     }
-  }, [activeDetail, audits, handleSelectAudit, onShowToast, session.id, stopActiveStream]);
+  }, [
+    activeDetail,
+    audits,
+    handleSelectAudit,
+    onShowToast,
+    session.id,
+    stopActivePreflightStream,
+    stopActiveStream,
+  ]);
 
   const handleDecisionChange = useCallback(
     async (itemId: string, userDecision: DraftAuditUserDecision, userNote?: string) => {
@@ -427,6 +701,22 @@ export default function DraftAuditPanel({
   const summary = useMemo(() => {
     if (!activeDetail) return null;
     return activeDetail.summary;
+  }, [activeDetail]);
+
+  const activeSources = useMemo<DraftAuditSourceRecord[]>(
+    () => activeDetail?.sources ?? [],
+    [activeDetail],
+  );
+
+  const activeSourceSummary = useMemo<DraftAuditSourceSummary>(() => {
+    if (!activeDetail) return EMPTY_SOURCE_SUMMARY;
+    return activeDetail.sourceSummary ?? computeDraftAuditSourceSummary(activeDetail.sources ?? []);
+  }, [activeDetail]);
+
+  const pendingReverifyCount = useMemo(() => {
+    if (!activeDetail) return 0;
+    if (activeDetail.audit.completedCitations === 0) return 0;
+    return Math.max(0, activeDetail.audit.totalCitations - activeDetail.audit.completedCitations);
   }, [activeDetail]);
 
   const filteredItems = useMemo<DraftAuditItem[]>(() => {
@@ -554,103 +844,124 @@ export default function DraftAuditPanel({
         </div>
       </header>
 
-      {/* Intake & Controls */}
-      <div className="shrink-0 px-4 py-3 border-b border-hairline bg-desk/35 space-y-2.5">
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragActive(true);
-          }}
-          onDragLeave={() => setDragActive(false)}
-          onDrop={handleDrop}
-          data-testid="draft-audit-dropzone"
-          className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2.5 transition-colors ${
-            dragActive
-              ? 'border-accent bg-accent-tint/50'
-              : 'border-hairline bg-surface hover:border-ink-faint'
-          }`}
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Upload className="size-4 text-ink-muted shrink-0" aria-hidden="true" />
-            <div className="min-w-0">
-              <div className="text-[12px] font-medium text-ink">
-                Drop a manuscript (.docx, .pdf, .md, .txt) or audit this Studio draft
-              </div>
-              <div className="text-[11px] text-ink-muted">
-                Minor metadata diffs are separated from claim support so real papers are never
-                falsely flagged.
+      {/* Intake & Controls (compact toolbar when an audit is active so Sources Preflight has room to breathe) */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragActive(true);
+        }}
+        onDragLeave={() => setDragActive(false)}
+        onDrop={handleDrop}
+        data-testid="draft-audit-dropzone"
+        className={`shrink-0 px-4 border-b border-hairline transition-colors ${
+          activeDetail ? 'py-2 space-y-2' : 'py-3 space-y-2.5'
+        } ${dragActive ? 'bg-accent-tint/50' : 'bg-desk/35'}`}
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".docx,.pdf,.md,.markdown,.txt"
+          onChange={handleFileInputChange}
+          className="hidden"
+          data-testid="draft-audit-file-input"
+        />
+
+        {!activeDetail ? (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2.5 transition-colors ${
+              dragActive
+                ? 'border-accent bg-accent-tint/50'
+                : 'border-hairline bg-surface hover:border-ink-faint'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Upload className="size-4 text-ink-muted shrink-0" aria-hidden="true" />
+              <div className="min-w-0">
+                <div className="text-[12px] font-medium text-ink">
+                  Drop a manuscript (.docx, .pdf, .md, .txt) or audit this Studio draft
+                </div>
+                <div className="text-[11px] text-ink-muted">
+                  Minor metadata diffs are separated from claim support so real papers are never
+                  falsely flagged.
+                </div>
               </div>
             </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={starting}
+                onClick={() => fileInputRef.current?.click()}
+                data-testid="draft-audit-upload-btn"
+              >
+                <Upload className="size-3" aria-hidden="true" />
+                <span>Upload File</span>
+              </Button>
+              <Button
+                type="button"
+                variant="default"
+                size="xs"
+                disabled={starting}
+                onClick={() => void handleAuditCurrentDraft()}
+                data-testid="draft-audit-current-btn"
+              >
+                {starting ? (
+                  <Spinner size="xs" />
+                ) : (
+                  <FileText className="size-3" aria-hidden="true" />
+                )}
+                <span>Audit Current Studio Draft</span>
+              </Button>
+            </div>
           </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={starting}
+                onClick={() => fileInputRef.current?.click()}
+                data-testid="draft-audit-upload-btn"
+                title="Upload or drop a .docx, .pdf, .md, or .txt manuscript"
+              >
+                <Upload className="size-3" aria-hidden="true" />
+                <span>New Draft File</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={starting}
+                onClick={() => void handleAuditCurrentDraft()}
+                data-testid="draft-audit-current-btn"
+              >
+                {starting ? (
+                  <Spinner size="xs" />
+                ) : (
+                  <FileText className="size-3" aria-hidden="true" />
+                )}
+                <span>Re-audit Studio Draft</span>
+              </Button>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".docx,.pdf,.md,.markdown,.txt"
-              onChange={handleFileInputChange}
-              className="hidden"
-              data-testid="draft-audit-file-input"
-            />
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              disabled={starting}
-              onClick={() => fileInputRef.current?.click()}
-              data-testid="draft-audit-upload-btn"
-            >
-              <Upload className="size-3" aria-hidden="true" />
-              <span>Upload File</span>
-            </Button>
-            <Button
-              type="button"
-              variant="default"
-              size="xs"
-              disabled={starting}
-              onClick={() => void handleAuditCurrentDraft()}
-              data-testid="draft-audit-current-btn"
-            >
-              {starting ? (
-                <Spinner size="xs" />
-              ) : (
-                <FileText className="size-3" aria-hidden="true" />
-              )}
-              <span>Audit Current Studio Draft</span>
-            </Button>
-          </div>
-        </div>
-
-        {/* Options + Saved Audit Switcher + Exports */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <label className="inline-flex items-center gap-1.5 text-[11px] text-ink-muted cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={offlineOnly}
-                onChange={(e) => setOfflineOnly(e.target.checked)}
-                className="rounded border-hairline accent-accent"
-                data-testid="draft-audit-offline-toggle"
-              />
-              <span>Local Library &amp; Session only</span>
-            </label>
-
-            {audits.length > 0 && (
-              <div className="flex items-center gap-1">
-                <select
-                  aria-label="Select saved draft audit"
-                  value={activeDetail?.audit.id ?? ''}
-                  onChange={(e) => void handleSelectAudit(e.target.value)}
-                  data-testid="draft-audit-history-select"
-                  className="h-7 max-w-[210px] rounded-md border border-hairline bg-surface px-2 text-[11.5px] text-ink focus:outline-none focus:ring-1 focus:ring-accent"
-                >
-                  {audits.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.filename} ({a.completedCitations}/{a.totalCitations})
-                    </option>
-                  ))}
-                </select>
-                {activeDetail && (
+              {audits.length > 0 && (
+                <div className="flex items-center gap-1">
+                  <select
+                    aria-label="Select saved draft audit"
+                    value={activeDetail.audit.id}
+                    onChange={(e) => void handleSelectAudit(e.target.value)}
+                    data-testid="draft-audit-history-select"
+                    className="h-7 max-w-[185px] rounded-md border border-hairline bg-surface px-2 text-[11.5px] text-ink focus:outline-none focus:ring-1 focus:ring-accent"
+                  >
+                    {audits.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.filename} ({a.completedCitations}/{a.totalCitations})
+                      </option>
+                    ))}
+                  </select>
                   <Button
                     type="button"
                     variant="ghost"
@@ -662,29 +973,73 @@ export default function DraftAuditPanel({
                   >
                     <Trash2 className="size-3 text-ink-muted hover:text-signal-error" />
                   </Button>
-                )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-ink-muted cursor-pointer select-none whitespace-nowrap">
+                <input
+                  type="checkbox"
+                  checked={offlineOnly}
+                  onChange={(e) => setOfflineOnly(e.target.checked)}
+                  className="rounded border-hairline accent-accent"
+                  data-testid="draft-audit-offline-toggle"
+                />
+                <span>Offline only</span>
+              </label>
+
+              <div className="flex items-center gap-1 shrink-0" data-testid="draft-audit-export-group">
+                {(['xlsx', 'csv', 'md'] as const).map((fmt) => (
+                  <a
+                    key={fmt}
+                    href={councilClient.getDraftAuditExportUrl(activeDetail.audit.id, fmt)}
+                    download
+                    data-testid={`draft-audit-export-${fmt}`}
+                    className="inline-flex items-center gap-1 h-6 px-1.5 rounded border border-hairline bg-surface hover:bg-desk text-[10.5px] font-mono uppercase text-ink transition-colors"
+                  >
+                    <Download className="size-2.5 text-ink-muted" aria-hidden="true" />
+                    <span>{fmt}</span>
+                  </a>
+                ))}
               </div>
+            </div>
+          </div>
+        )}
+
+        {!activeDetail && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-ink-muted cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={offlineOnly}
+                onChange={(e) => setOfflineOnly(e.target.checked)}
+                className="rounded border-hairline accent-accent"
+                data-testid="draft-audit-offline-toggle"
+              />
+              <span>Offline / Local Library only</span>
+            </label>
+
+            {audits.length > 0 && (
+              <select
+                aria-label="Select saved draft audit"
+                value=""
+                onChange={(e) => void handleSelectAudit(e.target.value)}
+                data-testid="draft-audit-history-select"
+                className="h-7 max-w-[210px] rounded-md border border-hairline bg-surface px-2 text-[11.5px] text-ink focus:outline-none focus:ring-1 focus:ring-accent"
+              >
+                <option value="" disabled>
+                  Load saved audit...
+                </option>
+                {audits.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.filename} ({a.completedCitations}/{a.totalCitations})
+                  </option>
+                ))}
+              </select>
             )}
           </div>
-
-          {activeDetail && (
-            <div className="flex items-center gap-1 shrink-0" data-testid="draft-audit-export-group">
-              <span className="text-[10.5px] text-ink-faint mr-0.5">Export:</span>
-              {(['xlsx', 'csv', 'md'] as const).map((fmt) => (
-                <a
-                  key={fmt}
-                  href={councilClient.getDraftAuditExportUrl(activeDetail.audit.id, fmt)}
-                  download
-                  data-testid={`draft-audit-export-${fmt}`}
-                  className="inline-flex items-center gap-1 h-6 px-2 rounded border border-hairline bg-surface hover:bg-desk text-[11px] font-mono uppercase text-ink transition-colors"
-                >
-                  <Download className="size-3 text-ink-muted" aria-hidden="true" />
-                  <span>{fmt}</span>
-                </a>
-              ))}
-            </div>
-          )}
-        </div>
+        )}
       </div>
 
       {/* Error Banner */}
@@ -710,203 +1065,304 @@ export default function DraftAuditPanel({
         </div>
       )}
 
-      {/* Resumable Progress Strip */}
-      {activeDetail && (streaming || canResume || activeDetail.audit.totalCitations > 0) && (
+      {/* Two-Stage Workspace Switcher: 1. Sources Preflight -> 2. Claim Verification */}
+      {activeDetail && (
         <div
-          data-testid="draft-audit-progress-bar"
-          className="shrink-0 px-4 py-2 border-b border-hairline bg-surface space-y-1.5"
+          className="shrink-0 px-4 py-1.5 border-b border-hairline bg-desk/55 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5"
+          role="tablist"
+          aria-label="Draft audit workflow stages"
         >
-          <div className="flex items-center justify-between gap-2 text-[11.5px]">
-            <div className="flex items-center gap-2 min-w-0">
-              {streaming && <Spinner size="xs" />}
-              <span className="font-medium text-ink truncate">
-                {streaming
-                  ? 'Auditing citations in concurrent batches (checkpointing every 10)...'
-                  : activeDetail.audit.status === 'paused'
-                    ? 'Audit paused at SQLite checkpoint'
-                    : activeDetail.audit.status === 'completed'
-                      ? `Completed · ${activeDetail.audit.filename}`
-                      : `Ready · ${activeDetail.audit.filename}`}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={workspaceStage === 'preflight'}
+              data-testid="draft-audit-stage-preflight"
+              onClick={() => setWorkspaceStage('preflight')}
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md px-2.5 h-7 text-[11.5px] font-medium transition-colors ${
+                workspaceStage === 'preflight'
+                  ? 'bg-surface text-ink border border-hairline shadow-xs'
+                  : 'text-ink-muted hover:text-ink hover:bg-surface/60'
+              }`}
+            >
+              <span>1. Sources Preflight</span>
+              <span className="font-mono text-[10.5px] tabular-nums text-ink-muted">
+                {activeSourceSummary.readyCount}/{activeSourceSummary.total}
               </span>
-            </div>
+              {activeSourceSummary.missingPdf > 0 && (
+                <span className="rounded px-1 text-[10px] font-mono bg-warn-tint text-signal-warn">
+                  {activeSourceSummary.missingPdf} missing
+                </span>
+              )}
+              {activeSourceSummary.flaggedNonexistent > 0 && (
+                <span className="rounded px-1 text-[10px] font-mono bg-error-tint text-signal-error">
+                  {activeSourceSummary.flaggedNonexistent} flagged
+                </span>
+              )}
+            </button>
 
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="font-mono text-[11px] tabular-nums text-ink-muted">
-                {activeDetail.audit.completedCitations}/{activeDetail.audit.totalCitations} (
-                {progressPct}%)
+            <button
+              type="button"
+              role="tab"
+              aria-selected={workspaceStage === 'claims'}
+              data-testid="draft-audit-stage-claims"
+              onClick={() => setWorkspaceStage('claims')}
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md px-2.5 h-7 text-[11.5px] font-medium transition-colors ${
+                workspaceStage === 'claims'
+                  ? 'bg-surface text-ink border border-hairline shadow-xs'
+                  : 'text-ink-muted hover:text-ink hover:bg-surface/60'
+              }`}
+            >
+              <span>2. Claim Verification</span>
+              <span className="font-mono text-[10.5px] tabular-nums text-ink-muted">
+                {activeDetail.audit.completedCitations}/{activeDetail.audit.totalCitations}
               </span>
-              {streaming && (
+            </button>
+          </div>
+
+          {summary && workspaceStage === 'claims' && (
+            <div
+              data-testid="draft-audit-coverage-tally"
+              className="flex items-center gap-2 text-[10.5px] font-mono tabular-nums text-ink-muted whitespace-nowrap"
+            >
+              <span className="text-signal-done">Full text: {summary.fullTextVerified}</span>
+              <span>·</span>
+              <span className="text-signal-warn">Abstract only: {summary.abstractOnlyVerified}</span>
+              <span>·</span>
+              <span>Missing: {summary.missingSource}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Stage 1: Sources Preflight */}
+      {activeDetail && workspaceStage === 'preflight' ? (
+        <DraftAuditSourcesPreflight
+          auditFilename={activeDetail.audit.filename}
+          sources={activeSources}
+          summary={activeSourceSummary}
+          preflightRunning={preflightStreaming}
+          uploadingPdfs={uploadingPdfs}
+          recheckingIds={recheckingSourceIds}
+          lastDropResult={lastDropResult}
+          hasStartedClaimAudit={activeDetail.audit.completedCitations > 0}
+          totalClaimsCount={activeDetail.audit.totalCitations}
+          pendingReverifyCount={pendingReverifyCount}
+          offlineOnly={offlineOnly}
+          onDismissDropResult={() => setLastDropResult(null)}
+          onStartPreflight={(forceRecheck) =>
+            startPreflightStreamForAudit(activeDetail.audit.id, offlineOnly, Boolean(forceRecheck))
+          }
+          onPausePreflight={() => void handlePausePreflight()}
+          onUploadPdfs={handleUploadSourcePdfs}
+          onRecheckSource={handleRecheckSource}
+          onProceedToClaimAudit={handleProceedToClaimAudit}
+          onOpenLibraryPassage={onOpenLibraryPassage}
+        />
+      ) : (
+        <>
+          {/* Resumable Progress Strip */}
+          {activeDetail && (streaming || canResume || activeDetail.audit.totalCitations > 0) && (
+            <div
+              data-testid="draft-audit-progress-bar"
+              className="shrink-0 px-4 py-2 border-b border-hairline bg-surface space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                <div className="flex items-center gap-2 min-w-0">
+                  {streaming && <Spinner size="xs" />}
+                  <span className="font-medium text-ink truncate">
+                    {streaming
+                      ? 'Auditing citations in concurrent batches (checkpointing every 10)...'
+                      : activeDetail.audit.status === 'paused'
+                        ? 'Audit paused at SQLite checkpoint'
+                        : activeDetail.audit.status === 'completed'
+                          ? `Completed · ${activeDetail.audit.filename}`
+                          : `Ready · ${activeDetail.audit.filename}`}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="font-mono text-[11px] tabular-nums text-ink-muted">
+                    {activeDetail.audit.completedCitations}/{activeDetail.audit.totalCitations} (
+                    {progressPct}%)
+                  </span>
+                  {streaming && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => void handlePauseAudit()}
+                      data-testid="draft-audit-pause-btn"
+                    >
+                      <Pause className="size-3" aria-hidden="true" />
+                      <span>Pause</span>
+                    </Button>
+                  )}
+                  {canResume && (
+                    <Button
+                      type="button"
+                      variant="default"
+                      size="xs"
+                      onClick={handleResumeAudit}
+                      data-testid="draft-audit-resume-btn"
+                    >
+                      <Play className="size-3" aria-hidden="true" />
+                      <span>
+                        {activeDetail.audit.completedCitations > 0 ? 'Resume Audit' : 'Run Audit'}
+                      </span>
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              <div className="h-1.5 w-full rounded-full bg-desk overflow-hidden">
+                <div
+                  className={`h-full transition-[width] duration-200 ${
+                    activeDetail.audit.status === 'paused' ? 'bg-signal-warn' : 'bg-accent'
+                  }`}
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Filter Tabs & Search */}
+          {activeDetail && summary && (
+            <div className="shrink-0 px-4 py-2 border-b border-hairline bg-desk/35 space-y-2">
+              <div
+                className="flex flex-wrap items-center gap-1"
+                role="tablist"
+                aria-label="Filter audited citations by verdict"
+              >
+                {FILTER_TABS.map((tab) => {
+                  const active = filterTab === tab.id;
+                  const count = getTabCount(tab.id);
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      data-testid={`draft-audit-filter-${tab.id}`}
+                      onClick={() => setFilterTab(tab.id)}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 h-6 text-[11px] font-medium transition-colors ${
+                        active
+                          ? 'bg-accent-tint text-accent'
+                          : 'text-ink-muted hover:text-ink hover:bg-surface'
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      <span className="font-mono tabular-nums text-[10.5px] opacity-85">
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="relative">
+                <Search
+                  className="size-3.5 text-ink-faint absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <Input
+                  type="text"
+                  size="sm"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Filter citations by sentence, passage, author, or location..."
+                  aria-label="Filter audited citations"
+                  data-testid="draft-audit-search-input"
+                  className="h-7 pl-8 pr-7 text-[11.5px]"
+                />
+                {searchQuery && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-tiny"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear search"
+                    className="absolute right-1 top-1/2 -translate-y-1/2"
+                  >
+                    <X className="size-3" />
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Main Virtualized Body */}
+          <div className="flex-1 min-h-0 flex flex-col">
+            {loadingList ? (
+              <div className="flex-1 flex flex-col items-center justify-center gap-2 p-8 text-ink-muted">
+                <Spinner size="sm" />
+                <span className="text-[12px]">Loading draft audits...</span>
+              </div>
+            ) : !activeDetail ? (
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2.5">
+                <ChecklistIcon className="size-8 text-ink-faint" aria-hidden="true" />
+                <h3 className="text-[13.5px] font-semibold text-ink">No draft audit yet</h3>
+                <p className="text-[12px] text-ink-muted max-w-sm leading-relaxed">
+                  Click <strong>Audit Current Studio Draft</strong> or drop a <code>.docx</code>,{' '}
+                  <code>.pdf</code>, or <code>.md</code> manuscript. Council will verify your
+                  references, auto-fetch Open-Access PDFs, and highlight only the missing paywalled
+                  papers before checking claims.
+                </p>
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  disabled={starting}
+                  onClick={() => void handleAuditCurrentDraft()}
+                >
+                  <FileText className="size-3.5" aria-hidden="true" />
+                  <span>Audit Current Studio Draft</span>
+                </Button>
+              </div>
+            ) : activeDetail.items.length === 0 ? (
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2">
+                <FileText className="size-7 text-ink-faint" aria-hidden="true" />
+                <div className="text-[13px] font-medium text-ink">No inline citations detected</div>
+                <p className="text-[12px] text-ink-muted max-w-sm">
+                  Supported citation styles include <code>[ev-1]</code>, numbered <code>[1]</code>, and
+                  author-year <code>(Smith et al., 2021)</code> or <code>Smith (2021)</code>.
+                </p>
+              </div>
+            ) : filteredItems.length === 0 ? (
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2">
+                <Search className="size-5 text-ink-faint" aria-hidden="true" />
+                <div className="text-[12.5px] font-medium text-ink">
+                  No citations match this filter
+                </div>
                 <Button
                   type="button"
                   variant="outline"
                   size="xs"
-                  onClick={() => void handlePauseAudit()}
-                  data-testid="draft-audit-pause-btn"
+                  onClick={() => {
+                    setFilterTab('all');
+                    setSearchQuery('');
+                  }}
                 >
-                  <Pause className="size-3" aria-hidden="true" />
-                  <span>Pause</span>
+                  <RefreshCw className="size-3" aria-hidden="true" />
+                  <span>Reset filters</span>
                 </Button>
-              )}
-              {canResume && (
-                <Button
-                  type="button"
-                  variant="default"
-                  size="xs"
-                  onClick={handleResumeAudit}
-                  data-testid="draft-audit-resume-btn"
-                >
-                  <Play className="size-3" aria-hidden="true" />
-                  <span>Resume Audit</span>
-                </Button>
-              )}
-            </div>
-          </div>
-
-          <div className="h-1.5 w-full rounded-full bg-desk overflow-hidden">
-            <div
-              className={`h-full transition-[width] duration-200 ${
-                activeDetail.audit.status === 'paused' ? 'bg-signal-warn' : 'bg-accent'
-              }`}
-              style={{ width: `${progressPct}%` }}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Filter Tabs & Search */}
-      {activeDetail && summary && (
-        <div className="shrink-0 px-4 py-2 border-b border-hairline bg-desk/35 space-y-2">
-          <div
-            className="flex flex-wrap items-center gap-1"
-            role="tablist"
-            aria-label="Filter audited citations by verdict"
-          >
-            {FILTER_TABS.map((tab) => {
-              const active = filterTab === tab.id;
-              const count = getTabCount(tab.id);
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  data-testid={`draft-audit-filter-${tab.id}`}
-                  onClick={() => setFilterTab(tab.id)}
-                  className={`inline-flex items-center gap-1 rounded-md px-2 h-6 text-[11px] font-medium transition-colors ${
-                    active
-                      ? 'bg-accent-tint text-accent'
-                      : 'text-ink-muted hover:text-ink hover:bg-surface'
-                  }`}
-                >
-                  <span>{tab.label}</span>
-                  <span className="font-mono tabular-nums text-[10.5px] opacity-85">
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="relative">
-            <Search
-              className="size-3.5 text-ink-faint absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <Input
-              type="text"
-              size="sm"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter citations by sentence, passage, author, or location..."
-              aria-label="Filter audited citations"
-              data-testid="draft-audit-search-input"
-              className="h-7 pl-8 pr-7 text-[11.5px]"
-            />
-            {searchQuery && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-tiny"
-                onClick={() => setSearchQuery('')}
-                aria-label="Clear search"
-                className="absolute right-1 top-1/2 -translate-y-1/2"
-              >
-                <X className="size-3" />
-              </Button>
+              </div>
+            ) : (
+              <LegendList<DraftAuditItem>
+                data={filteredItems}
+                renderItem={renderAuditItem}
+                keyExtractor={(item) => item.id}
+                estimatedItemSize={240}
+                drawDistance={480}
+                recycleItems={false}
+                data-testid="draft-audit-virtual-list"
+                className="virtualized-scroller flex-1 min-h-0 py-1"
+                style={{ overflowAnchor: 'none' }}
+              />
             )}
           </div>
-        </div>
+        </>
       )}
-
-      {/* Main Virtualized Body */}
-      <div className="flex-1 min-h-0 flex flex-col">
-        {loadingList ? (
-          <div className="flex-1 flex flex-col items-center justify-center gap-2 p-8 text-ink-muted">
-            <Spinner size="sm" />
-            <span className="text-[12px]">Loading draft audits...</span>
-          </div>
-        ) : !activeDetail ? (
-          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2.5">
-            <ChecklistIcon className="size-8 text-ink-faint" aria-hidden="true" />
-            <h3 className="text-[13.5px] font-semibold text-ink">No draft audit yet</h3>
-            <p className="text-[12px] text-ink-muted max-w-sm leading-relaxed">
-              Click <strong>Audit Current Studio Draft</strong> or upload a <code>.docx</code>,{' '}
-              <code>.pdf</code>, or <code>.md</code> manuscript to verify every citation against
-              your Library and scholarly indexes.
-            </p>
-            <Button
-              type="button"
-              variant="default"
-              size="sm"
-              disabled={starting}
-              onClick={() => void handleAuditCurrentDraft()}
-            >
-              <FileText className="size-3.5" aria-hidden="true" />
-              <span>Audit Current Studio Draft</span>
-            </Button>
-          </div>
-        ) : activeDetail.items.length === 0 ? (
-          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2">
-            <FileText className="size-7 text-ink-faint" aria-hidden="true" />
-            <div className="text-[13px] font-medium text-ink">No inline citations detected</div>
-            <p className="text-[12px] text-ink-muted max-w-sm">
-              Supported citation styles include <code>[ev-1]</code>, numbered <code>[1]</code>, and
-              author-year <code>(Smith et al., 2021)</code> or <code>Smith (2021)</code>.
-            </p>
-          </div>
-        ) : filteredItems.length === 0 ? (
-          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2">
-            <Search className="size-5 text-ink-faint" aria-hidden="true" />
-            <div className="text-[12.5px] font-medium text-ink">
-              No citations match this filter
-            </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={() => {
-                setFilterTab('all');
-                setSearchQuery('');
-              }}
-            >
-              <RefreshCw className="size-3" aria-hidden="true" />
-              <span>Reset filters</span>
-            </Button>
-          </div>
-        ) : (
-          <LegendList<DraftAuditItem>
-            data={filteredItems}
-            renderItem={renderAuditItem}
-            keyExtractor={(item) => item.id}
-            estimatedItemSize={240}
-            drawDistance={480}
-            recycleItems={false}
-            data-testid="draft-audit-virtual-list"
-            className="virtualized-scroller flex-1 min-h-0 py-1"
-            style={{ overflowAnchor: 'none' }}
-          />
-        )}
-      </div>
 
       {/* Footer Reviewer Tally */}
       {summary && (
@@ -914,11 +1370,28 @@ export default function DraftAuditPanel({
           data-testid="draft-audit-footer"
           className="shrink-0 h-8 px-4 border-t border-hairline bg-desk/75 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-ink-muted"
         >
-          <span>
-            Confirmed: {summary.confirmedIssue} · Dismissed: {summary.dismissed} · Fixed:{' '}
-            {summary.fixed} · Pending: {summary.pendingReview}
-          </span>
-          <span className="truncate">Showing {filteredItems.length} of {summary.total}</span>
+          {workspaceStage === 'preflight' ? (
+            <>
+              <span>
+                Ready: {activeSourceSummary.readyCount} · Missing PDFs:{' '}
+                {activeSourceSummary.missingPdf} · Flagged: {activeSourceSummary.flaggedNonexistent}
+              </span>
+              <span className="truncate">
+                {activeSourceSummary.total} unique reference
+                {activeSourceSummary.total === 1 ? '' : 's'}
+              </span>
+            </>
+          ) : (
+            <>
+              <span>
+                Confirmed: {summary.confirmedIssue} · Dismissed: {summary.dismissed} · Fixed:{' '}
+                {summary.fixed} · Pending: {summary.pendingReview}
+              </span>
+              <span className="truncate">
+                Showing {filteredItems.length} of {summary.total}
+              </span>
+            </>
+          )}
         </footer>
       )}
     </aside>

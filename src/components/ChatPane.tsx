@@ -46,6 +46,7 @@ import { buildUnifiedSubagentEntries } from './chat/SubagentsPanel.logic';
 import { useOrchestrationStreamStore } from '../stores/orchestrationStreamStore';
 import { useUiLayoutStore } from '../stores/uiLayoutStore';
 import { ContextMeter, ModelSwitchWarningStrip } from './chat/ContextMeter';
+import type { ComposerOverlaySide } from './chat/jumpToLatestLayout';
 import {
   BudgetBurnDownBanner,
   CompactingBanner,
@@ -202,6 +203,15 @@ export const ChatPane = memo(function ChatPane({
     label: string;
     warning: ModelSwitchWarning;
   } | null>(null);
+  const [composerOverlaySide, setComposerOverlaySide] = useState<ComposerOverlaySide>('none');
+  const [contextMeterOpen, setContextMeterOpen] = useState(false);
+
+  const effectiveComposerOverlaySide: ComposerOverlaySide =
+    composerOverlaySide !== 'none'
+      ? composerOverlaySide
+      : contextMeterOpen
+        ? 'right'
+        : 'none';
 
   const modelsById = useMemo(() => new Map(models.map((m) => [m.id, m])), [models]);
   const activeModelObj = modelsById.get(selectedModel);
@@ -1149,6 +1159,7 @@ export const ChatPane = memo(function ChatPane({
         onOpenOverview={onOpenOverview}
         onOpenSubAgentChat={onOpenSubAgentChat}
         onOpenBoard={onOpenBoard}
+        composerOverlaySide={effectiveComposerOverlaySide}
       />
 
       <ChatComposer
@@ -1213,6 +1224,7 @@ export const ChatPane = memo(function ChatPane({
         onChangeRoutingPreset={handleChangeRoutingPreset}
         costEstimate={costEstimate}
         costEstimateLoading={costEstimateLoading}
+        onOverlaySideChange={setComposerOverlaySide}
         bannerSlot={(() => {
           const items: ComposerBannerItem[] = [];
           const usage = session?.usageSummary;
@@ -1392,6 +1404,7 @@ export const ChatPane = memo(function ChatPane({
               budgetCapUsd={session?.usageSummary?.budgetCapUsd ?? null}
               onCompactNow={onCompactNow ? () => { void handleCompactNow(); } : undefined}
               onChangeThreshold={handleChangeThreshold}
+              onOpenChange={setContextMeterOpen}
             />
           ) : undefined
         }

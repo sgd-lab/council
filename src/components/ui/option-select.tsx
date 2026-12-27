@@ -43,6 +43,7 @@ export interface OptionSelectProps<T extends string = string> {
   headerSlot?: ReactNode;
   footerSlot?: ReactNode;
   emptyMessage?: string;
+  onOpenChange?: (open: boolean) => void;
 }
 
 const BADGE_TONE_CLASSES: Record<NonNullable<SelectOptionBadge['tone']>, string> = {
@@ -80,6 +81,7 @@ export function OptionSelect<T extends string = string>({
   headerSlot,
   footerSlot,
   emptyMessage = 'No matching options',
+  onOpenChange,
 }: OptionSelectProps<T>) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -116,6 +118,7 @@ export function OptionSelect<T extends string = string>({
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
       setOpen(nextOpen);
+      onOpenChange?.(nextOpen);
       if (nextOpen) {
         setQuery('');
         const currentIdx = options.findIndex((o) => o.value === value);
@@ -125,7 +128,7 @@ export function OptionSelect<T extends string = string>({
         }
       }
     },
-    [options, value, showSearch],
+    [options, value, showSearch, onOpenChange],
   );
 
   const commitSelection = useCallback(
@@ -133,8 +136,9 @@ export function OptionSelect<T extends string = string>({
       if (opt.disabled) return;
       onChange(opt.value);
       setOpen(false);
+      onOpenChange?.(false);
     },
-    [onChange],
+    [onChange, onOpenChange],
   );
 
   const handleKeyDown = useCallback(
@@ -156,9 +160,10 @@ export function OptionSelect<T extends string = string>({
       } else if (e.key === 'Escape') {
         e.preventDefault();
         setOpen(false);
+        onOpenChange?.(false);
       }
     },
-    [activeIndex, commitSelection, filtered],
+    [activeIndex, commitSelection, filtered, onOpenChange],
   );
 
   const sizeClasses =
@@ -186,7 +191,7 @@ export function OptionSelect<T extends string = string>({
         aria-haspopup="listbox"
         aria-expanded={open}
         className={cn(
-          'relative inline-flex items-center justify-between border font-medium text-foreground select-none whitespace-nowrap outline-none transition-[background-color,border-color,color,transform] duration-120 active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-50 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11',
+          'relative inline-flex min-w-0 items-center justify-between border font-medium text-foreground select-none whitespace-nowrap outline-none transition-[background-color,border-color,color,transform] duration-120 active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-50 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11',
           sizeClasses,
           variantClasses,
           fullWidth ? 'w-full' : 'max-w-full',

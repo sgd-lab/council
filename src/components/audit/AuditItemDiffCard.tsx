@@ -15,6 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  getDraftAuditItemCoverageLevel,
   getDraftAuditVerdictLabel,
   getMetadataDiffFieldLabel,
   type DraftAuditItem,
@@ -171,6 +172,42 @@ export const AuditItemDiffCard = memo(function AuditItemDiffCard({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {/* Coverage transparency badge: full-text vs abstract-only vs missing source */}
+          {(() => {
+            const coverage = getDraftAuditItemCoverageLevel(item);
+            if (coverage === 'full_text') {
+              return (
+                <span
+                  data-testid={`audit-coverage-badge-${item.orderIndex}`}
+                  className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium border border-done-border/70 bg-done-tint/50 text-signal-done"
+                  title="Verified against full-text Library document passages"
+                >
+                  Full text
+                </span>
+              );
+            }
+            if (coverage === 'abstract_only') {
+              return (
+                <span
+                  data-testid={`audit-coverage-badge-${item.orderIndex}`}
+                  className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium border border-warn-border/70 bg-warn-tint/50 text-signal-warn"
+                  title="Checked against abstract/metadata only — upload the PDF in Sources Preflight for full-text verification"
+                >
+                  Abstract only
+                </span>
+              );
+            }
+            return (
+              <span
+                data-testid={`audit-coverage-badge-${item.orderIndex}`}
+                className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium border border-hairline bg-desk text-ink-muted"
+                title="No source PDF or abstract available yet"
+              >
+                Missing source
+              </span>
+            );
+          })()}
+
           {/* (a) Reference Resolution Confidence — explicitly separated from Claim Support */}
           <span
             data-testid={`audit-resolution-badge-${item.orderIndex}`}

@@ -249,7 +249,7 @@ export const studioFeatureRegistry = new StudioFeatureRegistry();
 studioFeatureRegistry.register({
   id: 'project-chapters',
   label: 'Chapters',
-  description: 'Organize multi-chapter projects, reorder chapters, and switch manuscripts',
+  description: 'Organize, reorder, and switch project chapters',
   placement: 'drawer',
   icon: BooksMethodIcon,
   order: 10,
@@ -262,7 +262,7 @@ studioFeatureRegistry.register({
 studioFeatureRegistry.register({
   id: 'novelty-grid',
   label: 'Novelty',
-  description: 'Has my idea already been done? Passage-grounded 5-facet novelty & overlap matrix',
+  description: 'Check if your idea overlaps existing studies',
   placement: 'drawer',
   icon: TelescopeIcon,
   order: 20,
@@ -276,7 +276,7 @@ studioFeatureRegistry.register({
 studioFeatureRegistry.register({
   id: 'disagreement-analyzer',
   label: 'Disagreements',
-  description: 'Why do these studies disagree? Deterministic moderator splitter & testable hypotheses',
+  description: 'Find why cited studies reach different results',
   placement: 'drawer',
   icon: FileDiffIcon,
   order: 30,
@@ -290,7 +290,7 @@ studioFeatureRegistry.register({
 studioFeatureRegistry.register({
   id: 'term-drift',
   label: 'Terms',
-  description: 'Same word, different meaning — construct & definition consistency guard',
+  description: 'Catch shifting term definitions across sources',
   placement: 'drawer',
   icon: FeatherQuillIcon,
   order: 40,
@@ -304,7 +304,7 @@ studioFeatureRegistry.register({
 studioFeatureRegistry.register({
   id: 'draft-audit',
   label: 'Audit Draft',
-  description: 'Audit my own draft — full-manuscript citation fact-checker with side-by-side passage comparison',
+  description: 'Verify every citation against source passages',
   placement: 'drawer',
   icon: ChecklistIcon,
   order: 50,
@@ -318,7 +318,7 @@ studioFeatureRegistry.register({
 studioFeatureRegistry.register({
   id: 'quote-guard',
   label: 'Quote Guard',
-  description: 'Zero-LLM direct quote accuracy diff, borrowed-wording detector & provenance notes',
+  description: 'Detect altered quotes and borrowed wording',
   placement: 'drawer',
   icon: SealCheckIcon,
   order: 60,
@@ -332,7 +332,7 @@ studioFeatureRegistry.register({
 studioFeatureRegistry.register({
   id: 'argument-coherence',
   label: 'Coherence',
-  description: 'Does my argument hold together? Multi-chapter traceability matrix, flow graph & drift checks',
+  description: 'Check argument flow and drift across chapters',
   placement: 'drawer',
   icon: TopologyStarIcon,
   order: 70,
@@ -346,7 +346,7 @@ studioFeatureRegistry.register({
 studioFeatureRegistry.register({
   id: 'supervisor-roundtrip',
   label: 'Round Trip',
-  description: 'Word tracked changes, comments, preserved citation links & point-by-point response letter',
+  description: 'Import Word edits, comments, and reply letters',
   placement: 'drawer',
   icon: GitMergeAiIcon,
   order: 80,
@@ -360,7 +360,7 @@ studioFeatureRegistry.register({
 studioFeatureRegistry.register({
   id: 'writing-record',
   label: 'Writing Record',
-  description: 'Local authorship telemetry, daily activity timeline & AI-use disclosure statements',
+  description: 'View writing timeline and AI-use disclosure',
   placement: 'drawer',
   icon: FingerprintLockIcon,
   order: 90,
@@ -374,7 +374,7 @@ studioFeatureRegistry.register({
 studioFeatureRegistry.register({
   id: 'meta-analysis',
   label: 'Meta-Analysis',
-  description: 'Interactive Fixed-Effect & DerSimonian-Laird Forest Plot with human-confirmed values & PDF cell click-through',
+  description: 'Build forest plots linked to PDF tables',
   placement: 'drawer',
   icon: MathFunctionIcon,
   order: 95,

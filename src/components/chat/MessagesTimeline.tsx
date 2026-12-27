@@ -73,6 +73,7 @@ import {
   type WorkGroupFilterMode,
 } from './TimelineWorkGroupRows.logic';
 import { TopicPlanCard } from './TopicPlanCard';
+import { resolveJumpToLatestLayout, type ComposerOverlaySide } from './jumpToLatestLayout';
 
 export type TimelineRenderItem =
   | { readonly kind: 'parent_delegation'; readonly id: string; readonly delegation: ParentDelegationPayload }
@@ -161,6 +162,8 @@ export interface MessagesTimelineProps {
   onOpenBoard: () => void;
   onCitationClick?: (citationId: string) => void;
   compact?: boolean;
+  /** Active composer popover/slash menu position so Jump to latest shifts out of the way. */
+  composerOverlaySide?: ComposerOverlaySide;
 }
 
 /**
@@ -438,6 +441,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   onOpenBoard,
   onCitationClick,
   compact = false,
+  composerOverlaySide = 'none',
 }: MessagesTimelineProps) {
   const storeDividers = useThreadStore((s) => s.modelSwitchDividers);
   const storeWorkMode = useUiLayoutStore((s) => s.workGroupFilterMode);
@@ -1001,7 +1005,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   return (
     <div
       {...(!compact ? workspaceAreaProps('conversation', 3, 'Conversation timeline') : {})}
-      className="flex-1 min-h-0 flex flex-col relative focus:outline-none bg-surface"
+      className="flex-1 min-h-0 flex flex-col relative z-10 focus:outline-none bg-surface"
     >
       {timelineItems.length === 0 ? (
         <div
@@ -1142,20 +1146,36 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         />
       )}
 
-      {showScrollToBottom && timelineItems.length > 0 && (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={scrollToBottom}
-          aria-label="Jump to latest message"
-          data-testid="chat-scroll-to-bottom-btn"
-          className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 rounded-full shadow-md"
-        >
-          <span>Jump to latest</span>
-          <ArrowDown className="size-3.5" aria-hidden="true" />
-        </Button>
-      )}
+      {showScrollToBottom && timelineItems.length > 0 && (() => {
+        const jumpLayout = resolveJumpToLatestLayout({
+          overlaySide: composerOverlaySide,
+          compactPane: compact,
+        });
+        const isIconOnly = jumpLayout.mode === 'icon';
+        return (
+          <Button
+            type="button"
+            variant="outline"
+            size={isIconOnly ? 'icon-sm' : 'xs'}
+            onClick={scrollToBottom}
+            aria-label="Jump to latest message"
+            title="Jump to latest"
+            data-testid="chat-scroll-to-bottom-btn"
+            data-jump-mode={jumpLayout.mode}
+            data-jump-align={jumpLayout.align}
+            className={cn(
+              'absolute z-20 w-auto rounded-full bg-elevated/95 backdrop-blur-sm border-hairline-strong shadow-[var(--shadow-popover)] transition-[left,right,transform,opacity] duration-150',
+              isIconOnly
+                ? 'size-8 p-0 text-ink hover:bg-surface-raised'
+                : 'h-7 px-2.5 gap-1 text-[11px] font-medium text-ink hover:bg-surface-raised',
+              jumpLayout.positionClass,
+            )}
+          >
+            {!isIconOnly && <span>Latest</span>}
+            <ArrowDown className="size-3.5 shrink-0" aria-hidden="true" />
+          </Button>
+        );
+      })()}
     </div>
   );
 });

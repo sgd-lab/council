@@ -28,6 +28,7 @@ import {
   Button, Input, Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, OptionSelect, Spinner,
 } from './ui';
 import { ActionableErrorBanner } from './ActionableErrorBanner';
+import { WorkspaceViewFallback } from './app/WorkspaceViewFallback';
 import { useVirtualRows } from './matrix/useVirtualRows';
 
 const PdfPassageViewer = lazy(() => import('./PdfPassageViewer').then((m) => ({ default: m.PdfPassageViewer })));
@@ -1105,11 +1106,11 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
         </div>
 
         {centerMode === 'graph' ? (
-          <Suspense fallback={<div className="flex-1 flex items-center justify-center gap-2 text-xs font-mono text-muted-foreground bg-surface" aria-busy="true"><Spinner size="xs" />Loading citation graph…</div>}>
+          <Suspense fallback={<WorkspaceViewFallback label="Citation Graph" compact />}>
             <CitationGraphView councilId={councilId} onNotice={onNotice} />
           </Suspense>
         ) : centerMode === 'alerts' ? (
-          <Suspense fallback={<div className="flex-1 flex items-center justify-center gap-2 text-xs font-mono text-muted-foreground bg-surface" aria-busy="true"><Spinner size="xs" />Loading research alerts…</div>}>
+          <Suspense fallback={<WorkspaceViewFallback label="Research Alerts" compact />}>
             <ResearchAlertsPanel councilId={councilId} onNotice={onNotice} onUnreadCountChange={setUnreadAlertCount} />
           </Suspense>
         ) : centerMode === 'documents' ? (
@@ -1257,7 +1258,7 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
 
       {readerFocus && (
         <div data-testid="library-pdf-split-pane" className="w-full lg:w-[48%] xl:w-[50%] shrink-0 h-full min-h-0 flex flex-col border-l border-border bg-surface">
-          <Suspense fallback={<div className="flex-1 flex items-center justify-center gap-2 text-xs font-mono text-muted-foreground" aria-busy="true"><Spinner size="xs" />Loading PDF viewer…</div>}>
+          <Suspense fallback={<WorkspaceViewFallback label="PDF Viewer" compact />}>
             <PdfPassageViewer
               docId={readerFocus.docId}
               page={readerFocus.page ?? 1}

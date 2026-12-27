@@ -42,6 +42,7 @@ export interface ModelPickerProps {
   onToggleSearchMesh?: () => void;
   researchMode?: ResearchMode;
   onResearchModeChange?: (mode: ResearchMode) => void;
+  onOpenChange?: (open: boolean) => void;
 }
 
 const PROVIDER_ORDER = [
@@ -120,6 +121,7 @@ export const ModelPicker = memo(function ModelPicker({
   fullWidth = false,
   disabled = false,
   className = '',
+  onOpenChange,
 }: ModelPickerProps) {
   const [providerFilter, setProviderFilter] = useState<string>('all');
 
@@ -365,6 +367,7 @@ export const ModelPicker = memo(function ModelPicker({
       headerSlot={headerSlot}
       footerSlot={footerSlot}
       emptyMessage="No models match your filter"
+      onOpenChange={onOpenChange}
     />
   );
 });

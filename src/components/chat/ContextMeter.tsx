@@ -23,6 +23,7 @@ export interface ContextMeterProps {
   budgetCapUsd?: number | null;
   onCompactNow?: () => Promise<void> | void;
   onChangeThreshold?: (ratio: number) => Promise<void> | void;
+  onOpenChange?: (open: boolean) => void;
 }
 
 export const ContextMeter = memo(function ContextMeter({
@@ -37,6 +38,7 @@ export const ContextMeter = memo(function ContextMeter({
   budgetCapUsd,
   onCompactNow,
   onChangeThreshold,
+  onOpenChange,
 }: ContextMeterProps) {
   const [open, setOpen] = useState(false);
 
@@ -69,7 +71,13 @@ export const ContextMeter = memo(function ContextMeter({
     (typeof sessionCostUsd === 'number' && sessionCostUsd > 0);
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        onOpenChange?.(next);
+      }}
+    >
       <PopoverTrigger
         render={
           <button

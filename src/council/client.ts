@@ -110,9 +110,14 @@ import type {
 } from './noveltyTypes';
 import type {
   DraftAuditDetail,
+  DraftAuditDropMatchBatchResponse,
   DraftAuditExportFormat,
   DraftAuditItem,
+  DraftAuditPreflightRequest,
+  DraftAuditPreflightStreamEvent,
   DraftAuditRecord,
+  DraftAuditSourceRecord,
+  DraftAuditSourceSummary,
   DraftAuditStreamEvent,
   DraftAuditSummaryCounts,
   StartDraftAuditJsonRequest,
@@ -3348,6 +3353,163 @@ export class CouncilClient {
     };
 
     return cleanup;
+  }
+
+  getDraftAuditSources(
+    auditId: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    ok: true;
+    auditId: string;
+    sources: DraftAuditSourceRecord[];
+    summary: DraftAuditSourceSummary;
+  }> {
+    return this.request(`/api/draft-audit/${encodeURIComponent(auditId)}/sources`, { signal });
+  }
+
+  runDraftAuditPreflight(
+    auditId: string,
+    body?: DraftAuditPreflightRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<{
+    ok: true;
+    auditId: string;
+    sources: DraftAuditSourceRecord[];
+    summary: DraftAuditSourceSummary;
+  }> {
+    return this.request(`/api/draft-audit/${encodeURIComponent(auditId)}/preflight`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+      signal: options?.signal,
+    });
+  }
+
+  pauseDraftAuditPreflight(auditId: string): Promise<{
+    ok: true;
+    auditId: string;
+    sources: DraftAuditSourceRecord[];
+    summary: DraftAuditSourceSummary;
+  }> {
+    return this.request(`/api/draft-audit/${encodeURIComponent(auditId)}/preflight/pause`, {
+      method: 'POST',
+    });
+  }
+
+  streamDraftAuditPreflight(
+    auditId: string,
+    handlers: {
+      onEvent: (event: DraftAuditPreflightStreamEvent) => void;
+      onError?: (err: Error) => void;
+      onClose?: () => void;
+    },
+    options?: { offlineOnly?: boolean; autoFetchOa?: boolean; forceRecheck?: boolean },
+  ): () => void {
+    const params = new URLSearchParams();
+    if (options?.offlineOnly) params.set('offlineOnly', '1');
+    if (options?.autoFetchOa === false) params.set('autoFetchOa', '0');
+    if (options?.forceRecheck) params.set('forceRecheck', '1');
+    const qs = params.toString();
+    const url = `${this.base}/api/draft-audit/${encodeURIComponent(auditId)}/preflight/stream${qs ? `?${qs}` : ''}`;
+
+    const es = new EventSource(url);
+    let closed = false;
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      es.close();
+      handlers.onClose?.();
+    };
+
+    es.onmessage = (msg) => {
+      try {
+        const parsed = JSON.parse(msg.data) as DraftAuditPreflightStreamEvent;
+        handlers.onEvent(parsed);
+        if (
+          parsed.type === 'preflight_complete' ||
+          parsed.type === 'preflight_paused' ||
+          parsed.type === 'preflight_error'
+        ) {
+          cleanup();
+        }
+      } catch (err) {
+        handlers.onError?.(
+          err instanceof Error ? err : new Error('Failed to parse preflight stream event.'),
+        );
+      }
+    };
+
+    es.onerror = () => {
+      if (closed) return;
+      cleanup();
+    };
+
+    return cleanup;
+  }
+
+  async uploadDraftAuditSourcePdfs(
+    auditId: string,
+    files: ReadonlyArray<File>,
+    options?: { targetSourceId?: string; signal?: AbortSignal },
+  ): Promise<
+    DraftAuditDropMatchBatchResponse & {
+      audit?: DraftAuditRecord;
+      summary?: DraftAuditSummaryCounts;
+    }
+  > {
+    const formData = new FormData();
+    for (const file of files) {
+      formData.append('files', file, file.name);
+    }
+    if (options?.targetSourceId) {
+      formData.append('targetSourceId', options.targetSourceId);
+    }
+
+    const res = await this.fetchImpl(
+      `${this.base}/api/draft-audit/${encodeURIComponent(auditId)}/sources/drop`,
+      {
+        method: 'POST',
+        body: formData,
+        signal: options?.signal,
+      },
+    );
+    const text = await res.text();
+    let parsed: (DraftAuditDropMatchBatchResponse & {
+      audit?: DraftAuditRecord;
+      summary?: DraftAuditSummaryCounts;
+      error?: string;
+    });
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error(`PDF drop upload failed (HTTP ${res.status}).`);
+    }
+    if (!res.ok) {
+      throw new Error(parsed.error || `PDF drop upload failed (HTTP ${res.status}).`);
+    }
+    return parsed;
+  }
+
+  recheckDraftAuditSource(
+    auditId: string,
+    sourceId: string,
+    body?: DraftAuditPreflightRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<{
+    ok: true;
+    auditId: string;
+    source: DraftAuditSourceRecord;
+    sources: DraftAuditSourceRecord[];
+    summary: DraftAuditSourceSummary;
+  }> {
+    return this.request(
+      `/api/draft-audit/${encodeURIComponent(auditId)}/sources/${encodeURIComponent(sourceId)}/recheck`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body ?? {}),
+        signal: options?.signal,
+      },
+    );
   }
 
   // ── Feature 5: Quote & Borrowed-Wording Guard (/api/notes, /api/quote-guard) ─

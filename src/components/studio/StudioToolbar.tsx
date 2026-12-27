@@ -13,7 +13,7 @@ import { MessageAiIcon, SealCheckIcon, SentinelEyeIcon } from '../icons';
 import type { CslStyleId } from '../../council/types';
 import { COUNCIL_MOTION } from '../../design/motion';
 import type { CouncilTheme } from '../../design/theme';
-import { Button, Spinner } from '../ui';
+import { ActionTooltipContent, Button, Spinner, Tooltip, TooltipProvider } from '../ui';
 import { StudioExportMenu } from './StudioExportMenu';
 import { StudioMoreMenu } from './StudioMoreMenu';
 import { ProjectChapterSwitcher } from './ProjectChapterSwitcher';
@@ -183,10 +183,11 @@ export function StudioToolbar({
   const drawerFeatures = useStudioFeatures('drawer');
 
   return (
-    <div
-      data-testid="report-studio-toolbar"
-      className="@container print-hide h-10 shrink-0 border-b border-border px-2.5 flex items-center justify-between gap-2 bg-surface relative z-40"
-    >
+    <TooltipProvider delay={180} closeDelay={75}>
+      <div
+        data-testid="report-studio-toolbar"
+        className="@container print-hide h-10 shrink-0 border-b border-border px-2.5 flex items-center justify-between gap-2 bg-surface relative z-40"
+      >
       {showDocControls && readProgress > 0.5 && (
         <div
           aria-hidden="true"
@@ -209,35 +210,43 @@ export function StudioToolbar({
           >
             {SURFACE_TABS.map(({ id, label, icon: Icon }) => {
               const active = surfaceMode === id;
+              const tabDesc =
+                id === 'document'
+                  ? 'Formatted report editor'
+                  : 'Raw Markdown source editor';
               return (
-                <button
+                <Tooltip
                   key={id}
-                  role="tab"
-                  aria-selected={active}
-                  type="button"
-                  title={label}
-                  aria-label={label}
-                  data-testid={`report-surface-${id}`}
-                  onClick={() => onChangeSurfaceMode(id)}
-                  className={`relative inline-flex items-center gap-1.5 h-6 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
-                    active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
-                  }`}
+                  side="bottom"
+                  content={<ActionTooltipContent title={label} description={tabDesc} />}
                 >
-                  {active && (
-                    <motion.span
-                      layoutId="report-mode-pill"
-                      transition={COUNCIL_MOTION.springSnappy}
-                      className="absolute inset-0 bg-surface-raised border border-border-strong rounded-md shadow-xs"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <Icon className="size-3.5 relative z-10" aria-hidden="true" />
-                  <span
-                    className={`relative z-10 hidden ${isDirty ? '@[940px]:inline' : '@[820px]:inline'}`}
+                  <button
+                    role="tab"
+                    aria-selected={active}
+                    type="button"
+                    aria-label={label}
+                    data-testid={`report-surface-${id}`}
+                    onClick={() => onChangeSurfaceMode(id)}
+                    className={`relative inline-flex items-center gap-1.5 h-6 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+                      active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
+                    }`}
                   >
-                    {label}
-                  </span>
-                </button>
+                    {active && (
+                      <motion.span
+                        layoutId="report-mode-pill"
+                        transition={COUNCIL_MOTION.springSnappy}
+                        className="absolute inset-0 bg-surface-raised border border-border-strong rounded-md shadow-xs"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <Icon className="size-3.5 relative z-10" aria-hidden="true" />
+                    <span
+                      className={`relative z-10 hidden ${isDirty ? '@[1060px]:inline' : '@[960px]:inline'}`}
+                    >
+                      {label}
+                    </span>
+                  </button>
+                </Tooltip>
               );
             })}
           </div>
@@ -291,15 +300,24 @@ export function StudioToolbar({
                   )}
                 </span>
               )}
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                onClick={onRevertDraft}
-                title="Revert unsaved edits"
-                aria-label="Revert unsaved edits"
+              <Tooltip
+                side="bottom"
+                content={
+                  <ActionTooltipContent
+                    title="Revert Draft"
+                    description="Discard unsaved local edits"
+                  />
+                }
               >
-                <RotateCcw className="size-3.5" aria-hidden="true" />
-              </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={onRevertDraft}
+                  aria-label="Revert unsaved edits"
+                >
+                  <RotateCcw className="size-3.5" aria-hidden="true" />
+                </Button>
+              </Tooltip>
               <Button
                 variant="default"
                 size="xs"
@@ -324,107 +342,149 @@ export function StudioToolbar({
         {showDocControls && (
           <>
             {onToggleReviewerMode && (
-              <Button
-                variant={reviewerMode ? 'default' : 'outline'}
-                size="xs"
-                onClick={onToggleReviewerMode}
-                aria-pressed={reviewerMode}
-                aria-label={reviewerMode ? 'Exit Reviewer Mode' : 'Open Reviewer Mode'}
-                data-testid="studio-toggle-reviewer-btn"
-                title="Toggle inline sentence-level trust indicators & claim review"
-                className="gap-1 whitespace-nowrap"
+              <Tooltip
+                side="bottom"
+                content={
+                  <ActionTooltipContent
+                    title="Reviewer Mode"
+                    description="Inspect sentence trust badges and claim support"
+                  />
+                }
               >
-                <SealCheckIcon className="size-3.5" aria-hidden="true" />
-                <span className="hidden @[780px]:inline">Reviewer</span>
-                {disagreementCount > 0 && (
-                  <span
-                    className={`font-mono text-3xs tabular-nums px-1 rounded ${
-                      reviewerMode
-                        ? 'bg-primary-foreground/20 text-primary-foreground'
-                        : 'bg-error-tint text-signal-error'
-                    }`}
-                  >
-                    {disagreementCount}
-                  </span>
-                )}
-              </Button>
+                <Button
+                  variant={reviewerMode ? 'default' : 'outline'}
+                  size="xs"
+                  onClick={onToggleReviewerMode}
+                  aria-pressed={reviewerMode}
+                  aria-label={reviewerMode ? 'Exit Reviewer Mode' : 'Open Reviewer Mode'}
+                  data-testid="studio-toggle-reviewer-btn"
+                  className="gap-1 whitespace-nowrap"
+                >
+                  <SealCheckIcon className="size-3.5" aria-hidden="true" />
+                  <span className="hidden @[780px]:inline">Reviewer</span>
+                  {disagreementCount > 0 && (
+                    <span
+                      className={`font-mono text-3xs tabular-nums px-1 rounded ${
+                        reviewerMode
+                          ? 'bg-primary-foreground/20 text-primary-foreground'
+                          : 'bg-error-tint text-signal-error'
+                      }`}
+                    >
+                      {disagreementCount}
+                    </span>
+                  )}
+                </Button>
+              </Tooltip>
             )}
-            <Button
-              variant={showReferences ? 'outline' : 'secondary'}
-              size="xs"
-              onClick={onToggleReferences}
-              aria-pressed={!showReferences}
-              aria-label={
-                showReferences
-                  ? `Hide sources (${referencesCount})`
-                  : `Show sources (${referencesCount})`
+            <Tooltip
+              side="bottom"
+              content={
+                <ActionTooltipContent
+                  title={showReferences ? 'Hide Sources' : 'Show Sources'}
+                  description="Toggle inline citations and source list"
+                />
               }
-              data-testid="studio-toggle-references-btn"
-              title={
-                showReferences
-                  ? 'Hide inline citations and end-of-report sources'
-                  : 'Show inline citations and end-of-report sources'
-              }
-              className="gap-1 whitespace-nowrap shrink-0"
             >
-              {showReferences ? (
-                <EyeOff className="size-3.5" aria-hidden="true" />
-              ) : (
-                <SentinelEyeIcon className="size-3.5" aria-hidden="true" />
-              )}
-              <span className="hidden @[840px]:inline">
-                {showReferences ? 'Hide sources' : 'Show sources'}
-              </span>
-              <span className="hidden @[920px]:inline font-mono text-3xs tabular-nums">
-                ({referencesCount})
-              </span>
-              <span className="@[840px]:hidden font-mono text-3xs tabular-nums">{referencesCount}</span>
-            </Button>
-            <Button
-              variant="outline"
-              size="xs"
-              onClick={onEnterReadingMode}
-              aria-label="Enter distraction-free full-screen reading mode"
-              data-testid="studio-reading-mode-toggle"
-              title="Distraction-free full-screen reading mode (Alt+R)"
-              className="gap-1 whitespace-nowrap shrink-0"
-            >
-              <BookOpen className="size-3.5" aria-hidden="true" />
-              <span className="hidden @[840px]:inline @[960px]:hidden">Read</span>
-              <span className="hidden @[960px]:inline">Reading mode</span>
-            </Button>
-            {onToggleCommentsDrawer && (
               <Button
-                variant={showCommentsDrawer ? 'secondary' : 'outline'}
+                variant={showReferences ? 'outline' : 'secondary'}
                 size="xs"
-                onClick={onToggleCommentsDrawer}
-                aria-pressed={showCommentsDrawer}
-                aria-label="Review comments and suggestions"
-                data-testid="report-comments-btn"
-                title="Open review comments & suggestions"
+                onClick={onToggleReferences}
+                aria-pressed={!showReferences}
+                aria-label={
+                  showReferences
+                    ? `Hide sources (${referencesCount})`
+                    : `Show sources (${referencesCount})`
+                }
+                data-testid="studio-toggle-references-btn"
                 className="gap-1 whitespace-nowrap shrink-0"
               >
-                <MessageAiIcon className="size-3.5" aria-hidden="true" />
-                <span className="hidden 2xl:inline">Comments</span>
-                {openCommentsCount > 0 && (
-                  <span className="font-mono text-3xs tabular-nums px-1 rounded bg-warn-tint text-signal-warn">
-                    {openCommentsCount}
-                  </span>
+                {showReferences ? (
+                  <EyeOff className="size-3.5" aria-hidden="true" />
+                ) : (
+                  <SentinelEyeIcon className="size-3.5" aria-hidden="true" />
                 )}
+                <span className="hidden @[840px]:inline">
+                  {showReferences ? 'Hide sources' : 'Show sources'}
+                </span>
+                <span className="hidden @[920px]:inline font-mono text-3xs tabular-nums">
+                  ({referencesCount})
+                </span>
+                <span className="@[840px]:hidden font-mono text-3xs tabular-nums">{referencesCount}</span>
               </Button>
-            )}
-            <Button
-              variant={showHistoryDrawer ? 'secondary' : 'ghost'}
-              size="icon-xs"
-              onClick={onToggleHistoryDrawer}
-              aria-pressed={showHistoryDrawer}
-              aria-label="Version history"
-              data-testid="report-history-btn"
-              title="Version history, snapshots & diffs"
-              className="shrink-0"
+            </Tooltip>
+            <Tooltip
+              side="bottom"
+              content={
+                <ActionTooltipContent
+                  title="Reading Mode"
+                  description="Full-screen distraction-free reading view"
+                  shortcut="Alt+R"
+                />
+              }
             >
-              <History className="size-3.5" aria-hidden="true" />
-            </Button>
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={onEnterReadingMode}
+                aria-label="Enter distraction-free full-screen reading mode"
+                data-testid="studio-reading-mode-toggle"
+                className="gap-1 whitespace-nowrap shrink-0"
+              >
+                <BookOpen className="size-3.5" aria-hidden="true" />
+                <span className="hidden @[840px]:inline @[960px]:hidden">Read</span>
+                <span className="hidden @[960px]:inline">Reading mode</span>
+              </Button>
+            </Tooltip>
+            {onToggleCommentsDrawer && (
+              <Tooltip
+                side="bottom"
+                content={
+                  <ActionTooltipContent
+                    title="Comments"
+                    description="View review notes and suggested edits"
+                  />
+                }
+              >
+                <Button
+                  variant={showCommentsDrawer ? 'secondary' : 'outline'}
+                  size="xs"
+                  onClick={onToggleCommentsDrawer}
+                  aria-pressed={showCommentsDrawer}
+                  aria-label="Review comments and suggestions"
+                  data-testid="report-comments-btn"
+                  className="gap-1 whitespace-nowrap shrink-0"
+                >
+                  <MessageAiIcon className="size-3.5" aria-hidden="true" />
+                  <span className="hidden 2xl:inline">Comments</span>
+                  {openCommentsCount > 0 && (
+                    <span className="font-mono text-3xs tabular-nums px-1 rounded bg-warn-tint text-signal-warn">
+                      {openCommentsCount}
+                    </span>
+                  )}
+                </Button>
+              </Tooltip>
+            )}
+            <Tooltip
+              side="bottom"
+              content={
+                <ActionTooltipContent
+                  title="Version History"
+                  description="Browse saved snapshots and diffs"
+                />
+              }
+            >
+              <Button
+                variant={showHistoryDrawer ? 'secondary' : 'ghost'}
+                size="icon-xs"
+                onClick={onToggleHistoryDrawer}
+                aria-pressed={showHistoryDrawer}
+                aria-label="Version history"
+                data-testid="report-history-btn"
+                className="shrink-0"
+              >
+                <History className="size-3.5" aria-hidden="true" />
+              </Button>
+            </Tooltip>
             {onToggleFeatureDrawer &&
               drawerFeatures
                 .filter((feat) => feat.id !== 'project-chapters')
@@ -432,19 +492,29 @@ export function StudioToolbar({
                   const Icon = feat.icon;
                   const active = activeFeatureDrawerId === feat.id;
                   return (
-                    <Button
+                    <Tooltip
                       key={feat.id}
-                      variant={active ? 'secondary' : 'ghost'}
-                      size="icon-xs"
-                      onClick={() => onToggleFeatureDrawer(feat.id)}
-                      aria-pressed={active}
-                      aria-label={feat.label}
-                      data-testid={`studio-feature-btn-${feat.id}`}
-                      title={feat.description}
-                      className="shrink-0"
+                      side="bottom"
+                      content={
+                        <ActionTooltipContent
+                          title={feat.label}
+                          description={feat.description}
+                          shortcut={feat.shortcut}
+                        />
+                      }
                     >
-                      <Icon className="size-3.5" aria-hidden="true" />
-                    </Button>
+                      <Button
+                        variant={active ? 'secondary' : 'ghost'}
+                        size="icon-xs"
+                        onClick={() => onToggleFeatureDrawer(feat.id)}
+                        aria-pressed={active}
+                        aria-label={feat.label}
+                        data-testid={`studio-feature-btn-${feat.id}`}
+                        className="shrink-0"
+                      >
+                        <Icon className="size-3.5" aria-hidden="true" />
+                      </Button>
+                    </Tooltip>
                   );
                 })}
           </>
@@ -504,5 +574,6 @@ export function StudioToolbar({
         />
       </div>
     </div>
+    </TooltipProvider>
   );
 }

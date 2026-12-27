@@ -54,7 +54,14 @@ export {
   SelectPopup,
   SelectItem,
 } from './select';
-export { TooltipProvider, Tooltip, TooltipTrigger, TooltipPopup } from './tooltip';
+export {
+  TooltipProvider,
+  Tooltip,
+  TooltipTrigger,
+  TooltipPopup,
+  ActionTooltipContent,
+  type ActionTooltipContentProps,
+} from './tooltip';
 export { Tabs, TabsList, TabsTab, TabsPanel } from './tabs';
 export { ToggleGroup, Toggle } from './toggle-group';
 export { Collapsible, CollapsibleTrigger, CollapsiblePanel } from './collapsible';

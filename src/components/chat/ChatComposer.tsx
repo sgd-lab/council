@@ -86,6 +86,10 @@ import {
   type ComposerPromptEditorHandle,
 } from './ComposerPromptEditorTiptap';
 import { ModelMentionChip } from './ModelMentionChip';
+import {
+  resolveActiveComposerOverlaySide,
+  type ComposerOverlaySide,
+} from './jumpToLatestLayout';
 import type { ComposerMenuItem } from './useComposerMenuItems';
 import { VoiceInputPill } from './VoiceInputPill';
 import {
@@ -208,6 +212,7 @@ export interface ChatComposerProps {
   onChangeRoutingPreset?: (preset: RoutingPresetId) => void;
   costEstimate?: CostEstimateResult | null;
   costEstimateLoading?: boolean;
+  onOverlaySideChange?: (side: ComposerOverlaySide) => void;
 }
 
 export const ChatComposer = memo(function ChatComposer({
@@ -269,10 +274,37 @@ export const ChatComposer = memo(function ChatComposer({
   bannerSlot,
   routingPreset = 'balanced',
   onChangeRoutingPreset,
+  onOverlaySideChange,
 }: ChatComposerProps) {
   const [dismissedIdentifier, setDismissedIdentifier] = useState<string | null>(null);
   const [importingIdentifier, setImportingIdentifier] = useState(false);
   const [composerExpanded, setComposerExpanded] = useState(false);
+  const [slashMenuOpen, setSlashMenuOpen] = useState(false);
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const [compactMenuOpen, setCompactMenuOpen] = useState(false);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [presetPickerOpen, setPresetPickerOpen] = useState(false);
+
+  useEffect(() => {
+    if (!onOverlaySideChange) return;
+    onOverlaySideChange(
+      resolveActiveComposerOverlaySide({
+        slashOrMentionOpen: slashMenuOpen,
+        plusMenuOpen,
+        modeMenuOpen: modeMenuOpen || compactMenuOpen,
+        modelPickerOpen,
+        presetPickerOpen,
+      }),
+    );
+  }, [
+    onOverlaySideChange,
+    slashMenuOpen,
+    plusMenuOpen,
+    modeMenuOpen,
+    compactMenuOpen,
+    modelPickerOpen,
+    presetPickerOpen,
+  ]);
   const { preferences: topicPrefs } = useUserResearchPreferences();
   const [promptSeed, setPromptSeed] = useState<number>(() => getNextSessionSuggestionSeed());
   const personalizedComposer = useMemo(
@@ -464,7 +496,7 @@ export const ChatComposer = memo(function ChatComposer({
       onSubmit={guardedSubmit}
       data-chat-composer-form=""
       {...workspaceAreaProps('composer', 3.5, 'Research prompt composer')}
-      className="shrink-0 px-3 sm:px-4 pb-3 pt-1.5 bg-surface focus:outline-none"
+      className="relative z-30 shrink-0 px-3 sm:px-4 pb-3 pt-1.5 bg-surface focus:outline-none"
     >
       <div className="max-w-(--chat-content-max-width) mx-auto relative">
         {formError && (
@@ -832,6 +864,7 @@ export const ChatComposer = memo(function ChatComposer({
               onSlashAction={handleSlashAction}
               onLargePasteToAttachment={handleLargePaste}
               onArrowUpEmpty={handleArrowUpEmpty}
+              onMenuOpenChange={setSlashMenuOpen}
               className="w-full min-w-0"
             />
           </div>
@@ -852,8 +885,8 @@ export const ChatComposer = memo(function ChatComposer({
           )}
 
           {/* Unified composer footer */}
-          <div className="px-2.5 pb-2 pt-1 flex items-center justify-between gap-1.5">
-            <div className="flex items-center gap-1 min-w-0">
+          <div className="@container/composer-footer px-2.5 pb-2 pt-1 flex items-center justify-between gap-1.5 min-w-0">
+            <div className="flex items-center gap-1 min-w-0 flex-1">
               <Popover
                 open={plusMenuOpen}
                 onOpenChange={(next) => {
@@ -998,9 +1031,9 @@ export const ChatComposer = memo(function ChatComposer({
                 </PopoverPopup>
               </Popover>
 
-              {/* Desktop mode selector + integrated split ModelPicker */}
-              <div className="hidden sm:flex items-center gap-1 min-w-0">
-                <Menu>
+              {/* Container-aware mode selector (never shrinks under ModelPicker) */}
+              <div className="hidden @[360px]/composer-footer:flex items-center shrink-0">
+                <Menu open={modeMenuOpen} onOpenChange={setModeMenuOpen}>
                   <MenuTrigger
                     render={
                       <Button
@@ -1010,7 +1043,7 @@ export const ChatComposer = memo(function ChatComposer({
                         data-testid="chat-mode-selector"
                         title={activeChatModeObj.hint}
                         aria-label={`Routing mode: ${activeChatModeObj.label}`}
-                        className="h-7 gap-1 px-2 text-[12px] text-ink-secondary hover:text-ink"
+                        className="h-7 shrink-0 gap-1 px-1.5 text-[11.5px] text-ink-secondary hover:text-ink whitespace-nowrap"
                       />
                     }
                   >
@@ -1039,6 +1072,26 @@ export const ChatComposer = memo(function ChatComposer({
                         ))}
                       </MenuRadioGroup>
                     </MenuGroup>
+                    {onChangeRoutingPreset && (
+                      <div className="@[390px]/composer-footer:hidden">
+                        <MenuSeparator />
+                        <MenuGroup>
+                          <MenuGroupLabel>Report Depth</MenuGroupLabel>
+                          <MenuRadioGroup
+                            value={routingPreset}
+                            onValueChange={(v) => {
+                              const next = v as RoutingPresetId;
+                              onChangeRoutingPreset(next);
+                              onChangeResearchMode(next === 'fast' ? 'fast' : 'deep');
+                            }}
+                          >
+                            <MenuRadioItem value="fast">Fast</MenuRadioItem>
+                            <MenuRadioItem value="balanced">Balanced</MenuRadioItem>
+                            <MenuRadioItem value="max_rigor">Max rigor</MenuRadioItem>
+                          </MenuRadioGroup>
+                        </MenuGroup>
+                      </div>
+                    )}
                     {onChangeProvider && (
                       <>
                         <MenuSeparator />
@@ -1062,17 +1115,18 @@ export const ChatComposer = memo(function ChatComposer({
                 </Menu>
               </div>
 
-              {/* Compact narrow-viewport menu */}
-              <div className="flex sm:hidden items-center">
-                <Menu>
+              {/* Compact ultra-narrow pane menu (< 360px) */}
+              <div className="flex @[360px]/composer-footer:hidden items-center shrink-0">
+                <Menu open={compactMenuOpen} onOpenChange={setCompactMenuOpen}>
                   <MenuTrigger
                     render={
                       <Button
                         type="button"
                         variant="ghost"
                         size="icon-sm"
-                        aria-label="Mode and routing options"
-                        title="Mode & routing options"
+                        aria-label="Mode and report depth options"
+                        title="Mode & report depth"
+                        className="shrink-0"
                       />
                     }
                   >
@@ -1096,7 +1150,7 @@ export const ChatComposer = memo(function ChatComposer({
                       <>
                         <MenuSeparator />
                         <MenuGroup>
-                          <MenuGroupLabel>Speed &amp; Rigor</MenuGroupLabel>
+                          <MenuGroupLabel>Report Depth</MenuGroupLabel>
                           <MenuRadioGroup
                             value={routingPreset}
                             onValueChange={(v) => {
@@ -1118,41 +1172,86 @@ export const ChatComposer = memo(function ChatComposer({
                 </Menu>
               </div>
 
-              <ModelPicker
-                id="gemini-model-select"
-                ariaLabel="Research model"
-                value={selectedModel}
-                models={propModels && propModels.length > 0 ? propModels : catalogModels}
-                totalCatalogCount={catalogTotal}
-                direction="up"
-                variant="subtle"
-                size="sm"
-                onChange={handleModelSwitchWithDivider}
-                onManageModels={onOpenModelSettings}
-                thinkingLevel={
-                  reasoningState.visible
-                    ? (reasoningState.effectiveValue as ThinkingLevelOption)
-                    : undefined
-                }
-                thinkingLevels={
-                  reasoningState.visible && reasoningState.interactive
-                    ? thinkingOptions.map((o) => ({
-                        value: o.value,
-                        label: o.label,
-                        description: o.description,
-                      }))
-                    : undefined
-                }
-                onThinkingLevelChange={
-                  reasoningState.visible && reasoningState.interactive
-                    ? onChangeThinking
-                    : undefined
-                }
-                searchMeshEnabled={searchMeshEnabled}
-                onToggleSearchMesh={handleToggleSearchMesh}
-                researchMode={researchMode}
-                onResearchModeChange={handleResearchModeChange}
-              />
+              {/* ModelPicker constrained so long model labels ellipsize cleanly without colliding */}
+              <div className="min-w-0 shrink max-w-[116px] @[435px]/composer-footer:max-w-[138px] @[540px]/composer-footer:max-w-[210px]">
+                <ModelPicker
+                  id="gemini-model-select"
+                  ariaLabel="Research model"
+                  value={selectedModel}
+                  models={propModels && propModels.length > 0 ? propModels : catalogModels}
+                  totalCatalogCount={catalogTotal}
+                  direction="up"
+                  variant="subtle"
+                  size="sm"
+                  className="h-7 px-1.5 text-[11.5px] max-w-full"
+                  onChange={handleModelSwitchWithDivider}
+                  onOpenChange={setModelPickerOpen}
+                  onManageModels={onOpenModelSettings}
+                  thinkingLevel={
+                    reasoningState.visible
+                      ? (reasoningState.effectiveValue as ThinkingLevelOption)
+                      : undefined
+                  }
+                  thinkingLevels={
+                    reasoningState.visible && reasoningState.interactive
+                      ? thinkingOptions.map((o) => ({
+                          value: o.value,
+                          label: o.label,
+                          description: o.description,
+                        }))
+                      : undefined
+                  }
+                  onThinkingLevelChange={
+                    reasoningState.visible && reasoningState.interactive
+                      ? onChangeThinking
+                      : undefined
+                  }
+                  searchMeshEnabled={searchMeshEnabled}
+                  onToggleSearchMesh={handleToggleSearchMesh}
+                  researchMode={researchMode}
+                  onResearchModeChange={handleResearchModeChange}
+                />
+              </div>
+
+              {/* Report Depth / Rigor Preset selector matching Home Launchpad */}
+              {onChangeRoutingPreset && (
+                <div className="hidden @[390px]/composer-footer:flex items-center shrink-0">
+                  <OptionSelect
+                    id="chat-routing-preset-select"
+                    testId="chat-routing-preset-select"
+                    ariaLabel="Report depth and speed preset"
+                    value={routingPreset}
+                    options={[
+                      {
+                        value: 'fast',
+                        label: 'Fast',
+                        description: 'Quick brief using fast models',
+                      },
+                      {
+                        value: 'balanced',
+                        label: 'Balanced',
+                        description: 'Thorough report with strong synthesis & audit',
+                      },
+                      {
+                        value: 'max_rigor',
+                        label: 'Max rigor',
+                        description: 'Deep detailed report with strongest reasoning',
+                      },
+                    ]}
+                    direction="up"
+                    size="sm"
+                    variant="subtle"
+                    minMenuWidth="w-60"
+                    className="h-7 px-1.5 text-[11.5px] shrink-0"
+                    onOpenChange={setPresetPickerOpen}
+                    onChange={(next) => {
+                      const nextPreset = next as RoutingPresetId;
+                      onChangeRoutingPreset(nextPreset);
+                      onChangeResearchMode(nextPreset === 'fast' ? 'fast' : 'deep');
+                    }}
+                  />
+                </div>
+              )}
             </div>
 
             <div className="flex items-center gap-1 shrink-0">

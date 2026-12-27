@@ -133,6 +133,7 @@ export interface ComposerPromptEditorTiptapProps {
   onLargePasteToAttachment?: (text: string) => void;
   onArrowUpEmpty?: () => void;
   onPasteFallback?: (e: ClipboardEvent<HTMLElement>) => void;
+  onMenuOpenChange?: (open: boolean) => void;
   className?: string;
 }
 
@@ -177,6 +178,7 @@ export const ComposerPromptEditorTiptap = forwardRef<
     onLargePasteToAttachment,
     onArrowUpEmpty,
     onPasteFallback,
+    onMenuOpenChange,
     className,
   },
   ref,
@@ -208,6 +210,16 @@ export const ComposerPromptEditorTiptap = forwardRef<
   useEffect(() => {
     setActiveIndex(0);
   }, [trigger?.kind, trigger?.query]);
+
+  useEffect(() => {
+    onMenuOpenChange?.(menuOpen);
+  }, [menuOpen, onMenuOpenChange]);
+
+  useEffect(() => {
+    return () => {
+      onMenuOpenChange?.(false);
+    };
+  }, [onMenuOpenChange]);
 
   const selectMenuItemRef = useRef<(item: ComposerMenuItem) => void>(() => {});
   const onSubmitRef = useRef(onSubmit);
@@ -480,7 +492,7 @@ export const ComposerPromptEditorTiptap = forwardRef<
           role="listbox"
           aria-label={groupedLabel}
           data-testid="composer-mention-menu"
-          className="absolute bottom-full left-0 right-0 mb-2 z-40 max-h-64 overflow-y-auto rounded-xl border border-hairline-strong bg-elevated shadow-[var(--shadow-popover)] p-1.5 space-y-0.5"
+          className="absolute bottom-full left-0 right-8 mb-2 z-40 max-h-64 overflow-y-auto rounded-xl border border-hairline-strong bg-elevated shadow-[var(--shadow-popover)] p-1.5 space-y-0.5"
         >
           <div className="px-2 py-1 text-[10.5px] font-mono uppercase tracking-wider text-ink-faint">
             {groupedLabel}

@@ -1,12 +1,20 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  computeDraftAuditSourceSummary,
   computeDraftAuditSummaryCounts,
+  DraftAuditExistenceVerdictSchema,
+  DraftAuditSourceMatchMethodSchema,
+  DraftAuditSourceStatusSchema,
   MetadataFieldDiffSchema,
   type DraftAuditDetail,
+  type DraftAuditExistenceVerdict,
   type DraftAuditItem,
   type DraftAuditRecord,
   type DraftAuditResolutionSource,
+  type DraftAuditSourceMatchMethod,
+  type DraftAuditSourceRecord,
+  type DraftAuditSourceStatus,
   type DraftAuditStatus,
   type DraftAuditUserDecision,
   type DraftAuditVerdict,
@@ -545,10 +553,522 @@ export function deleteDraftAudit(auditId: string): boolean {
   return Number(res.changes ?? 0) > 0;
 }
 
+// ── Draft Audit Sources (Preflight Table) ────────────────────────────────────
+
+interface DraftAuditSourceRow {
+  id: string;
+  audit_id: string;
+  ref_index: number;
+  ref_key: string;
+  raw_reference: string;
+  parsed_title: string | null;
+  parsed_authors_json: string;
+  parsed_year: number | null;
+  parsed_doi: string | null;
+  parsed_pmid: string | null;
+  parsed_arxiv_id: string | null;
+  status: string;
+  existence_verdict: string;
+  existence_reason: string;
+  library_doc_id: string | null;
+  matched_via: string | null;
+  oa_source: string | null;
+  oa_pdf_url: string | null;
+  canonical_title: string | null;
+  canonical_authors_json: string;
+  canonical_year: number | null;
+  canonical_venue: string | null;
+  canonical_doi: string | null;
+  citation_count_in_draft: number;
+  updated_at: string;
+}
+
+function parseJsonStringArray(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((entry) => (typeof entry === 'string' ? entry.trim() : ''))
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function mapSourceRow(row: DraftAuditSourceRow): DraftAuditSourceRecord {
+  const parsedStatus = DraftAuditSourceStatusSchema.safeParse(row.status);
+  const parsedVerdict = DraftAuditExistenceVerdictSchema.safeParse(row.existence_verdict);
+  const parsedMatch = row.matched_via
+    ? DraftAuditSourceMatchMethodSchema.safeParse(row.matched_via)
+    : null;
+
+  return {
+    id: row.id,
+    auditId: row.audit_id,
+    refIndex: Number(row.ref_index) || 0,
+    refKey: row.ref_key,
+    rawReference: row.raw_reference,
+    parsedTitle: row.parsed_title ?? null,
+    parsedAuthors: parseJsonStringArray(row.parsed_authors_json),
+    parsedYear: row.parsed_year !== null && row.parsed_year !== undefined ? Number(row.parsed_year) : null,
+    parsedDoi: row.parsed_doi ?? null,
+    parsedPmid: row.parsed_pmid ?? null,
+    parsedArxivId: row.parsed_arxiv_id ?? null,
+    status: parsedStatus.success ? parsedStatus.data : 'pending',
+    existenceVerdict: parsedVerdict.success ? parsedVerdict.data : 'pending',
+    existenceReason: row.existence_reason || '',
+    libraryDocId: row.library_doc_id ?? null,
+    matchedVia: parsedMatch?.success ? parsedMatch.data : null,
+    oaSource: row.oa_source ?? null,
+    oaPdfUrl: row.oa_pdf_url ?? null,
+    canonicalTitle: row.canonical_title ?? null,
+    canonicalAuthors: parseJsonStringArray(row.canonical_authors_json),
+    canonicalYear:
+      row.canonical_year !== null && row.canonical_year !== undefined
+        ? Number(row.canonical_year)
+        : null,
+    canonicalVenue: row.canonical_venue ?? null,
+    canonicalDoi: row.canonical_doi ?? null,
+    citationCountInDraft: Number(row.citation_count_in_draft) || 0,
+    updatedAt: row.updated_at,
+  };
+}
+
+export interface UpsertDraftAuditSourceInput {
+  id?: string;
+  refIndex: number;
+  refKey: string;
+  rawReference: string;
+  parsedTitle?: string | null;
+  parsedAuthors?: string[];
+  parsedYear?: number | null;
+  parsedDoi?: string | null;
+  parsedPmid?: string | null;
+  parsedArxivId?: string | null;
+  status?: DraftAuditSourceStatus;
+  existenceVerdict?: DraftAuditExistenceVerdict;
+  existenceReason?: string;
+  libraryDocId?: string | null;
+  matchedVia?: DraftAuditSourceMatchMethod | null;
+  oaSource?: string | null;
+  oaPdfUrl?: string | null;
+  canonicalTitle?: string | null;
+  canonicalAuthors?: string[];
+  canonicalYear?: number | null;
+  canonicalVenue?: string | null;
+  canonicalDoi?: string | null;
+  citationCountInDraft?: number;
+}
+
+export function upsertDraftAuditSources(
+  auditId: string,
+  sources: ReadonlyArray<UpsertDraftAuditSourceInput>,
+): DraftAuditSourceRecord[] {
+  if (sources.length === 0) return [];
+  const nowIso = new Date().toISOString();
+
+  return runProjectsTransaction((db) => {
+    const existingRows = db
+      .prepare(`SELECT id, ref_key FROM draft_audit_sources WHERE audit_id = ?`)
+      .all(auditId) as Array<{ id: string; ref_key: string }>;
+    const idByRefKey = new Map(existingRows.map((r) => [r.ref_key, r.id]));
+
+    const stmt = db.prepare(`
+      INSERT INTO draft_audit_sources (
+        id, audit_id, ref_index, ref_key, raw_reference,
+        parsed_title, parsed_authors_json, parsed_year, parsed_doi, parsed_pmid, parsed_arxiv_id,
+        status, existence_verdict, existence_reason,
+        library_doc_id, matched_via, oa_source, oa_pdf_url,
+        canonical_title, canonical_authors_json, canonical_year, canonical_venue, canonical_doi,
+        citation_count_in_draft, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        ref_index = excluded.ref_index,
+        raw_reference = excluded.raw_reference,
+        parsed_title = excluded.parsed_title,
+        parsed_authors_json = excluded.parsed_authors_json,
+        parsed_year = excluded.parsed_year,
+        parsed_doi = excluded.parsed_doi,
+        parsed_pmid = excluded.parsed_pmid,
+        parsed_arxiv_id = excluded.parsed_arxiv_id,
+        status = excluded.status,
+        existence_verdict = excluded.existence_verdict,
+        existence_reason = excluded.existence_reason,
+        library_doc_id = excluded.library_doc_id,
+        matched_via = excluded.matched_via,
+        oa_source = excluded.oa_source,
+        oa_pdf_url = excluded.oa_pdf_url,
+        canonical_title = excluded.canonical_title,
+        canonical_authors_json = excluded.canonical_authors_json,
+        canonical_year = excluded.canonical_year,
+        canonical_venue = excluded.canonical_venue,
+        canonical_doi = excluded.canonical_doi,
+        citation_count_in_draft = excluded.citation_count_in_draft,
+        updated_at = excluded.updated_at
+    `);
+
+    const saved: DraftAuditSourceRecord[] = [];
+    for (const s of sources) {
+      const id =
+        s.id ||
+        idByRefKey.get(s.refKey) ||
+        `dasrc-${crypto.randomBytes(6).toString('hex')}`;
+      const status: DraftAuditSourceStatus = s.status ?? 'pending';
+      const existenceVerdict: DraftAuditExistenceVerdict = s.existenceVerdict ?? 'pending';
+      const parsedAuthors = s.parsedAuthors ?? [];
+      const canonicalAuthors = s.canonicalAuthors ?? [];
+
+      stmt.run(
+        id,
+        auditId,
+        s.refIndex,
+        s.refKey,
+        s.rawReference,
+        s.parsedTitle ?? null,
+        JSON.stringify(parsedAuthors),
+        s.parsedYear ?? null,
+        s.parsedDoi ?? null,
+        s.parsedPmid ?? null,
+        s.parsedArxivId ?? null,
+        status,
+        existenceVerdict,
+        s.existenceReason ?? '',
+        s.libraryDocId ?? null,
+        s.matchedVia ?? null,
+        s.oaSource ?? null,
+        s.oaPdfUrl ?? null,
+        s.canonicalTitle ?? null,
+        JSON.stringify(canonicalAuthors),
+        s.canonicalYear ?? null,
+        s.canonicalVenue ?? null,
+        s.canonicalDoi ?? null,
+        s.citationCountInDraft ?? 0,
+        nowIso,
+      );
+
+      saved.push({
+        id,
+        auditId,
+        refIndex: s.refIndex,
+        refKey: s.refKey,
+        rawReference: s.rawReference,
+        parsedTitle: s.parsedTitle ?? null,
+        parsedAuthors,
+        parsedYear: s.parsedYear ?? null,
+        parsedDoi: s.parsedDoi ?? null,
+        parsedPmid: s.parsedPmid ?? null,
+        parsedArxivId: s.parsedArxivId ?? null,
+        status,
+        existenceVerdict,
+        existenceReason: s.existenceReason ?? '',
+        libraryDocId: s.libraryDocId ?? null,
+        matchedVia: s.matchedVia ?? null,
+        oaSource: s.oaSource ?? null,
+        oaPdfUrl: s.oaPdfUrl ?? null,
+        canonicalTitle: s.canonicalTitle ?? null,
+        canonicalAuthors,
+        canonicalYear: s.canonicalYear ?? null,
+        canonicalVenue: s.canonicalVenue ?? null,
+        canonicalDoi: s.canonicalDoi ?? null,
+        citationCountInDraft: s.citationCountInDraft ?? 0,
+        updatedAt: nowIso,
+      });
+    }
+    return saved;
+  });
+}
+
+export function listDraftAuditSources(
+  auditId: string,
+  options?: { status?: DraftAuditSourceStatus | 'all' },
+): DraftAuditSourceRecord[] {
+  const db = getProjectsDb();
+  const statusFilter = options?.status && options.status !== 'all' ? options.status : null;
+  const rows = statusFilter
+    ? (db
+        .prepare(
+          `SELECT * FROM draft_audit_sources
+           WHERE audit_id = ? AND status = ?
+           ORDER BY ref_index ASC, citation_count_in_draft DESC, id ASC`,
+        )
+        .all(auditId, statusFilter) as unknown as DraftAuditSourceRow[])
+    : (db
+        .prepare(
+          `SELECT * FROM draft_audit_sources
+           WHERE audit_id = ?
+           ORDER BY ref_index ASC, citation_count_in_draft DESC, id ASC`,
+        )
+        .all(auditId) as unknown as DraftAuditSourceRow[]);
+  return rows.map(mapSourceRow);
+}
+
+export function getDraftAuditSourceById(sourceId: string): DraftAuditSourceRecord | null {
+  const db = getProjectsDb();
+  const row = db
+    .prepare(`SELECT * FROM draft_audit_sources WHERE id = ?`)
+    .get(sourceId) as unknown as DraftAuditSourceRow | undefined;
+  return row ? mapSourceRow(row) : null;
+}
+
+export interface UpdateDraftAuditSourcePatch {
+  status?: DraftAuditSourceStatus;
+  existenceVerdict?: DraftAuditExistenceVerdict;
+  existenceReason?: string;
+  libraryDocId?: string | null;
+  matchedVia?: DraftAuditSourceMatchMethod | null;
+  oaSource?: string | null;
+  oaPdfUrl?: string | null;
+  canonicalTitle?: string | null;
+  canonicalAuthors?: string[];
+  canonicalYear?: number | null;
+  canonicalVenue?: string | null;
+  canonicalDoi?: string | null;
+  citationCountInDraft?: number;
+}
+
+export function updateDraftAuditSource(
+  sourceId: string,
+  patch: UpdateDraftAuditSourcePatch,
+): DraftAuditSourceRecord | null {
+  const db = getProjectsDb();
+  const existing = getDraftAuditSourceById(sourceId);
+  if (!existing) return null;
+
+  const updatedAt = new Date().toISOString();
+  const next: DraftAuditSourceRecord = {
+    ...existing,
+    status: patch.status ?? existing.status,
+    existenceVerdict: patch.existenceVerdict ?? existing.existenceVerdict,
+    existenceReason:
+      patch.existenceReason !== undefined ? patch.existenceReason : existing.existenceReason,
+    libraryDocId:
+      patch.libraryDocId !== undefined ? patch.libraryDocId : existing.libraryDocId,
+    matchedVia: patch.matchedVia !== undefined ? patch.matchedVia : existing.matchedVia,
+    oaSource: patch.oaSource !== undefined ? patch.oaSource : existing.oaSource,
+    oaPdfUrl: patch.oaPdfUrl !== undefined ? patch.oaPdfUrl : existing.oaPdfUrl,
+    canonicalTitle:
+      patch.canonicalTitle !== undefined ? patch.canonicalTitle : existing.canonicalTitle,
+    canonicalAuthors:
+      patch.canonicalAuthors !== undefined ? patch.canonicalAuthors : existing.canonicalAuthors,
+    canonicalYear:
+      patch.canonicalYear !== undefined ? patch.canonicalYear : existing.canonicalYear,
+    canonicalVenue:
+      patch.canonicalVenue !== undefined ? patch.canonicalVenue : existing.canonicalVenue,
+    canonicalDoi:
+      patch.canonicalDoi !== undefined ? patch.canonicalDoi : existing.canonicalDoi,
+    citationCountInDraft:
+      patch.citationCountInDraft !== undefined
+        ? patch.citationCountInDraft
+        : existing.citationCountInDraft,
+    updatedAt,
+  };
+
+  db.prepare(
+    `UPDATE draft_audit_sources
+     SET status = ?,
+         existence_verdict = ?,
+         existence_reason = ?,
+         library_doc_id = ?,
+         matched_via = ?,
+         oa_source = ?,
+         oa_pdf_url = ?,
+         canonical_title = ?,
+         canonical_authors_json = ?,
+         canonical_year = ?,
+         canonical_venue = ?,
+         canonical_doi = ?,
+         citation_count_in_draft = ?,
+         updated_at = ?
+     WHERE id = ?`,
+  ).run(
+    next.status,
+    next.existenceVerdict,
+    next.existenceReason,
+    next.libraryDocId,
+    next.matchedVia,
+    next.oaSource,
+    next.oaPdfUrl,
+    next.canonicalTitle,
+    JSON.stringify(next.canonicalAuthors),
+    next.canonicalYear,
+    next.canonicalVenue,
+    next.canonicalDoi,
+    next.citationCountInDraft,
+    next.updatedAt,
+    sourceId,
+  );
+
+  db.prepare(`UPDATE draft_audits SET updated_at = ? WHERE id = ?`).run(
+    Date.now(),
+    existing.auditId,
+  );
+
+  return next;
+}
+
+/**
+ * When a user drops/matches a PDF for a previously missing source after a claim
+ * audit has already started or completed, reset any affected items that were
+ * `source_unavailable` or only checked against external abstracts (`resolved_doc_id IS NULL`)
+ * back to `processed = 0` so resuming the audit immediately re-verifies them
+ * against the full-text Library document.
+ */
+export function requeueAuditItemsForMatchedSource(
+  auditId: string,
+  source: Pick<
+    DraftAuditSourceRecord,
+    | 'refIndex'
+    | 'refKey'
+    | 'parsedDoi'
+    | 'canonicalDoi'
+    | 'parsedTitle'
+    | 'canonicalTitle'
+    | 'parsedAuthors'
+    | 'canonicalAuthors'
+    | 'parsedYear'
+    | 'canonicalYear'
+  >,
+): number {
+  const items = listDraftAuditItems(auditId);
+  if (items.length === 0) return 0;
+
+  const targetDois = new Set(
+    [source.parsedDoi, source.canonicalDoi]
+      .map((d) => (d ? d.trim().toLowerCase() : ''))
+      .filter(Boolean),
+  );
+  const targetTitles = [source.canonicalTitle, source.parsedTitle]
+    .map((t) =>
+      (t ?? '')
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    )
+    .filter((t) => t.length >= 10);
+  const targetSurnames = new Set<string>();
+  for (const author of [...source.canonicalAuthors, ...source.parsedAuthors]) {
+    const trimmed = author.trim();
+    if (!trimmed) continue;
+    const rawSurname = trimmed.includes(',')
+      ? trimmed.split(',')[0].trim()
+      : trimmed.split(/\s+/).pop() ?? '';
+    const norm = rawSurname.toLowerCase().replace(/[^a-z-]/g, '');
+    if (norm.length >= 2) targetSurnames.add(norm);
+  }
+  const targetYears = new Set<number>(
+    [source.canonicalYear, source.parsedYear].filter((y): y is number => typeof y === 'number'),
+  );
+  const refNumMatch = source.refKey.match(/^num:(\d+)$/);
+  const targetRefNum = refNumMatch ? Number(refNumMatch[1]) : source.refIndex > 0 ? source.refIndex : null;
+
+  const matchingIds: string[] = [];
+
+  for (const item of items) {
+    // Only re-queue items that have already been processed AND lack full-text Library resolution
+    if (!item.processed) continue;
+    const needsFullTextUpgrade =
+      item.verdict === 'source_unavailable' ||
+      item.resolvedDocId === null ||
+      item.resolutionSource === 'crossref' ||
+      item.resolutionSource === 'openalex' ||
+      item.resolutionSource === 'unresolved';
+    if (!needsFullTextUpgrade) continue;
+
+    let isMatch = false;
+
+    if (item.resolvedDoi && targetDois.has(item.resolvedDoi.trim().toLowerCase())) {
+      isMatch = true;
+    }
+
+    if (!isMatch && targetRefNum !== null) {
+      const rawNum = item.rawCitationText.trim().match(/^\[(\d{1,3})\]$/);
+      if (rawNum && Number(rawNum[1]) === targetRefNum) {
+        isMatch = true;
+      }
+    }
+
+    if (!isMatch && item.resolvedTitle && targetTitles.length > 0) {
+      const itemNormTitle = item.resolvedTitle
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (
+        itemNormTitle.length >= 10 &&
+        targetTitles.some((t) => t.includes(itemNormTitle) || itemNormTitle.includes(t))
+      ) {
+        isMatch = true;
+      }
+    }
+
+    if (!isMatch && targetSurnames.size > 0) {
+      const rawLower = item.rawCitationText.toLowerCase();
+      for (const surname of targetSurnames) {
+        if (rawLower.includes(surname)) {
+          if (targetYears.size === 0) {
+            isMatch = true;
+            break;
+          }
+          for (const yr of targetYears) {
+            if (
+              rawLower.includes(String(yr)) ||
+              rawLower.includes(String(yr - 1)) ||
+              rawLower.includes(String(yr + 1))
+            ) {
+              isMatch = true;
+              break;
+            }
+          }
+          if (isMatch) break;
+        }
+      }
+    }
+
+    if (isMatch) {
+      matchingIds.push(item.id);
+    }
+  }
+
+  if (matchingIds.length === 0) return 0;
+
+  return runProjectsTransaction((db) => {
+    const resetStmt = db.prepare(
+      `UPDATE draft_audit_items
+       SET processed = 0
+       WHERE id = ? AND audit_id = ?`,
+    );
+    for (const id of matchingIds) {
+      resetStmt.run(id, auditId);
+    }
+
+    const countRow = db
+      .prepare(
+        `SELECT COUNT(*) AS total, SUM(CASE WHEN processed = 1 THEN 1 ELSE 0 END) AS done
+         FROM draft_audit_items
+         WHERE audit_id = ?`,
+      )
+      .get(auditId) as { total: number; done: number | null } | undefined;
+    const completedCitations = Number(countRow?.done ?? 0) || 0;
+    const nextStatus: DraftAuditStatus = completedCitations > 0 ? 'paused' : 'pending';
+
+    db.prepare(
+      `UPDATE draft_audits
+       SET completed_citations = ?, status = ?, updated_at = ?
+       WHERE id = ?`,
+    ).run(completedCitations, nextStatus, Date.now(), auditId);
+
+    return matchingIds.length;
+  });
+}
+
 export function getDraftAuditDetail(auditId: string): DraftAuditDetail | null {
   const audit = getDraftAuditById(auditId);
   if (!audit) return null;
   const items = listDraftAuditItems(auditId);
   const summary = computeDraftAuditSummaryCounts(items, audit);
-  return { audit, items, summary };
+  const sources = listDraftAuditSources(auditId);
+  const sourceSummary = computeDraftAuditSourceSummary(sources);
+  return { audit, items, summary, sources, sourceSummary };
 }

@@ -16,6 +16,7 @@ import { extractPrimarySurname } from '../../src/council/termDriftScanner';
 import type { CouncilSession, EvidenceRecord } from '../../src/council/types';
 import {
   lookupCrossrefDoiMetadata,
+  normalizeArxivId,
   runAcademicSearchProvider,
   type CrossrefDoiLookupResult,
 } from '../academicSearch';
@@ -29,8 +30,10 @@ import {
   insertDraftAuditItems,
   listDraftAuditItems,
   updateDraftAuditProgress,
+  upsertDraftAuditSources,
   type DraftAuditItemResultPatch,
   type InsertDraftAuditItemInput,
+  type UpsertDraftAuditSourceInput,
 } from '../draftAuditDb';
 import { classifyEpistemicTier } from '../epistemicEngine';
 import {
@@ -66,6 +69,7 @@ import {
 export const DRAFT_AUDIT_CONCURRENCY = 4;
 export const DRAFT_AUDIT_CHECKPOINT_SIZE = 10;
 export const DRAFT_AUDIT_MAX_CITATIONS = 500;
+export const DRAFT_AUDIT_MAX_SOURCES = 500;
 const DRAFT_AUDIT_CACHE_VERSION = 'v1';
 
 export interface ParsedBibliographyEntry {
@@ -73,11 +77,14 @@ export interface ParsedBibliographyEntry {
   refNumber?: number;
   firstAuthorSurname?: string;
   authorsText: string;
+  authors?: string[];
   year?: number;
   title: string;
   venue?: string;
   doi?: string;
   pmid?: string;
+  arxivId?: string;
+  url?: string;
   rawText: string;
 }
 
@@ -312,6 +319,84 @@ export function splitManuscriptBodyAndReferences(fullText: string): {
   };
 }
 
+const PAGE_NOISE_LINE_RE =
+  /^(?:page\s+\d{1,4}(?:\s+of\s+\d{1,4})?|[-–—]?\s*\d{1,4}\s*[-–—]?)$/i;
+
+const AUTHOR_START_LINE_RE =
+  /^(?:[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ'’-]{1,28}(?:\s+(?:van|von|de|del|della|da|di|du|la|le|der|den|st\.?)\s+[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ'’-]{1,28})?,\s+[A-ZÀ-ÖØ-Þ](?:\.|[a-zÀ-ÖØ-öø-ÿ]+))/;
+
+function joinBibliographyLines(lines: ReadonlyArray<string>): string {
+  let out = '';
+  for (const raw of lines) {
+    const part = raw.trim();
+    if (!part) continue;
+    if (!out) {
+      out = part;
+      continue;
+    }
+    // De-hyphenate PDF wrapped words like "trans-" + "former" -> "transformer"
+    if (/[a-z]-$/.test(out) && /^[a-z]/.test(part)) {
+      out = `${out.slice(0, -1)}${part}`;
+    } else {
+      out = `${out} ${part}`;
+    }
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+function parseAuthorsListFromText(authorsText: string): string[] {
+  const cleaned = authorsText
+    .replace(/\bet\s+al\.?/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return [];
+
+  // Style 1: "Chen, A. M., & Patel, D." or "Chen, Alice, and Patel, David"
+  const surnameInitialMatches = Array.from(
+    cleaned.matchAll(
+      /([A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ'’-]+(?:\s+[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ'’-]+)?,\s*(?:[A-Z]\.(?:\s*[A-Z]\.)*|[A-Z][a-zÀ-ÖØ-öø-ÿ]+))/g,
+    ),
+  )
+    .map((m) => m[1].trim())
+    .filter(Boolean);
+  if (surnameInitialMatches.length >= 1) {
+    return Array.from(new Set(surnameInitialMatches)).slice(0, 12);
+  }
+
+  // Style 2: "A. B. Chen, D. Patel, and S. Kim" or Vancouver "Chen AM, Patel D"
+  const split = cleaned
+    .replace(/\s+(?:and|&)\s+/gi, ', ')
+    .split(/[;,]/)
+    .map((p) => p.trim().replace(/^and\s+/i, '').trim())
+    .filter((p) => p.length >= 2 && /[A-Za-zÀ-ÖØ-öø-ÿ]{2,}/.test(p));
+  return Array.from(new Set(split)).slice(0, 12);
+}
+
+function extractArxivIdFromText(text: string): string | undefined {
+  const urlMatch = text.match(
+    /arxiv\.org\/(?:abs|pdf|html)\/([^\s?#;)\]]+?)(?:\.pdf)?(?=$|[?#;)\]\s])/i,
+  );
+  if (urlMatch?.[1]) {
+    const cleaned = urlMatch[1].replace(/[.,]+$/, '');
+    const id = normalizeArxivId(cleaned);
+    if (id) return id;
+  }
+  const tagMatch = text.match(
+    /\barxiv\s*[:#]?\s*([0-9]{4}\.[0-9]{4,5}(?:v\d+)?|[a-z-]+(?:\.[a-z-]+)?\/\d{7}(?:v\d+)?)\b/i,
+  );
+  if (tagMatch?.[1]) {
+    const id = normalizeArxivId(tagMatch[1]);
+    if (id) return id;
+  }
+  return undefined;
+}
+
+function extractFirstUrlFromText(text: string): string | undefined {
+  const m = text.match(/\b(https?:\/\/[^\s<>"')\]]+)/i);
+  if (!m?.[1]) return undefined;
+  return m[1].replace(/[.,;]+$/, '');
+}
+
 export function parseBibliographyEntries(referencesText: string): ParsedBibliographyEntry[] {
   const trimmed = referencesText.trim();
   if (!trimmed) return [];
@@ -321,7 +406,7 @@ export function parseBibliographyEntries(referencesText: string): ParsedBibliogr
   let current: string[] = [];
 
   const flush = () => {
-    const joined = current.join(' ').replace(/\s+/g, ' ').trim();
+    const joined = joinBibliographyLines(current);
     if (joined.length >= 12) blocks.push(joined);
     current = [];
   };
@@ -332,11 +417,31 @@ export function parseBibliographyEntries(referencesText: string): ParsedBibliogr
       flush();
       continue;
     }
-    const startsNewNumbered = /^(?:\[\d{1,3}\]|\d{1,3}[.)])\s+/.test(line);
+    if (PAGE_NOISE_LINE_RE.test(line)) {
+      continue;
+    }
+    // Skip repeated "References" running header on subsequent PDF pages
+    if (REFERENCES_HEADING_RE.test(line)) {
+      continue;
+    }
+
+    const startsNewNumbered =
+      /^(?:\[\d{1,3}\]|\d{1,3}[.)])\s+(?!$)/.test(line) && !/^(?:19|20)\d{2}[.)]\s+/.test(line);
+    const prevLine = current.length > 0 ? current[current.length - 1] : '';
+    const prevEndedCleanly =
+      /[.?!)]$/.test(prevLine) ||
+      /10\.\d{4,9}\/\S+$/.test(prevLine) ||
+      /https?:\/\/\S+$/.test(prevLine) ||
+      /\d+[-–—]\d+\.?$/.test(prevLine);
+
+    const hasAuthorLineStart = AUTHOR_START_LINE_RE.test(line);
+    const lineHasYear = /\((?:19|20)\d{2}[a-z]?\)|\.\s*(?:19|20)\d{2}[a-z]?\./.test(line);
     const startsNewAuthorLine =
       current.length > 0 &&
-      /^[A-Z][A-Za-z'-]+,\s+[A-Z]\./.test(line) &&
-      /\((?:19|20)\d{2}[a-z]?\)/.test(line);
+      hasAuthorLineStart &&
+      (lineHasYear || prevEndedCleanly) &&
+      // Do not split if the line is clearly indented more than 2 spaces (hanging indent continuation)
+      !/^\s{3,}/.test(rawLine);
 
     if ((startsNewNumbered || startsNewAuthorLine) && current.length > 0) {
       flush();
@@ -346,8 +451,9 @@ export function parseBibliographyEntries(referencesText: string): ParsedBibliogr
   flush();
 
   const entries: ParsedBibliographyEntry[] = [];
-  for (let i = 0; i < blocks.length; i += 1) {
-    const block = blocks[i];
+  const cappedBlocks = blocks.slice(0, DRAFT_AUDIT_MAX_SOURCES);
+  for (let i = 0; i < cappedBlocks.length; i += 1) {
+    const block = cappedBlocks[i];
     let rest = block;
     let refNumber: number | undefined;
 
@@ -359,24 +465,75 @@ export function parseBibliographyEntries(referencesText: string): ParsedBibliogr
 
     const doiMatch = rest.match(/\b(10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+)\b/);
     const doi = normalizeDoiClean(doiMatch?.[1]);
-    const pmidMatch = rest.match(/\bPMID\s*[:#]?\s*(\d{6,9})\b/i);
+    const pmidMatch =
+      rest.match(/\bPMID\s*[:#]?\s*(\d{6,9})\b/i) ??
+      rest.match(/pubmed\.ncbi\.nlm\.nih\.gov\/(\d{6,9})\b/i);
     const pmid = pmidMatch?.[1];
+    const arxivId = extractArxivIdFromText(rest);
+    const url = extractFirstUrlFromText(rest);
 
-    const yearMatch = rest.match(/\(((?:19|20)\d{2})[a-z]?\)|\b((?:19|20)\d{2})\b/);
-    const year = yearMatch ? Number(yearMatch[1] ?? yearMatch[2]) : undefined;
+    const yearMatch =
+      rest.match(/\(((?:19|20)\d{2})[a-z]?\)/) ??
+      rest.match(/\b((?:19|20)\d{2})[a-z]?(?:[;.,)]|\s*$)/) ??
+      rest.match(/\b((?:19|20)\d{2})\b/);
+    const year = yearMatch ? Number(yearMatch[1]) : undefined;
 
     let authorsText = '';
     let title = '';
     let venue: string | undefined;
 
+    // Pattern 1: APA / Harvard — Authors (2023). Title. Venue.
     const parenYearMatch = rest.match(/^(.+?)\s*\(((?:19|20)\d{2})[a-z]?\)\.?\s*(.+)$/);
+    // Pattern 2: Chicago Author-Date — Authors. 2023. "Title." Venue.
+    const chicagoYearMatch = !parenYearMatch
+      ? rest.match(/^(.+?)\.\s*((?:19|20)\d{2})[a-z]?\.\s*(.+)$/)
+      : null;
+    // Pattern 3: IEEE / Quoted title — A. B. Author and C. D. Author, "Title," Venue, 2023.
+    const ieeeQuotedMatch =
+      !parenYearMatch && !chicagoYearMatch
+        ? rest.match(/^(.+?),\s*["“]([^"”]{6,320}?)[.,]?["”]\s*(.*)$/)
+        : null;
+
     if (parenYearMatch) {
       authorsText = parenYearMatch[1].trim();
       const afterYear = parenYearMatch[3].trim();
-      const titleParts = afterYear.split(/\.\s+/);
-      title = (titleParts[0] ?? '').replace(/^["'“]|["'”]$/g, '').trim();
-      if (titleParts.length > 1) {
-        venue = titleParts
+      const quotedInAfter = afterYear.match(/^["“]([^"”]{6,320}?)[.,]?["”]\s*(.*)$/);
+      if (quotedInAfter) {
+        title = quotedInAfter[1].trim();
+        venue = quotedInAfter[2]
+          .replace(/https?:\/\/\S+/gi, '')
+          .replace(/\bdoi:\s*\S+/gi, '')
+          .replace(/^[,.\s]+/, '')
+          .trim()
+          .slice(0, 140);
+      } else {
+        const titleParts = afterYear.split(/\.\s+/);
+        title = (titleParts[0] ?? '').replace(/^["'“]|["'”]$/g, '').trim();
+        if (titleParts.length > 1) {
+          venue = titleParts
+            .slice(1)
+            .join('. ')
+            .replace(/https?:\/\/\S+/gi, '')
+            .replace(/\bdoi:\s*\S+/gi, '')
+            .trim()
+            .slice(0, 140);
+        }
+      }
+    } else if (chicagoYearMatch) {
+      authorsText = chicagoYearMatch[1].trim();
+      const afterYear = chicagoYearMatch[3].trim();
+      const quoted = afterYear.match(/^["“]([^"”]{6,320}?)[.,]?["”]\s*(.*)$/);
+      if (quoted) {
+        title = quoted[1].trim();
+        venue = quoted[2]
+          .replace(/https?:\/\/\S+/gi, '')
+          .replace(/\bdoi:\s*\S+/gi, '')
+          .trim()
+          .slice(0, 140);
+      } else {
+        const parts = afterYear.split(/\.\s+/);
+        title = (parts[0] ?? '').replace(/^["'“]|["'”]$/g, '').trim();
+        venue = parts
           .slice(1)
           .join('. ')
           .replace(/https?:\/\/\S+/gi, '')
@@ -384,16 +541,33 @@ export function parseBibliographyEntries(referencesText: string): ParsedBibliogr
           .trim()
           .slice(0, 140);
       }
+    } else if (ieeeQuotedMatch) {
+      authorsText = ieeeQuotedMatch[1].trim();
+      title = ieeeQuotedMatch[2].trim();
+      venue = ieeeQuotedMatch[3]
+        .replace(/https?:\/\/\S+/gi, '')
+        .replace(/\bdoi:\s*\S+/gi, '')
+        .replace(/^[,.\s]+/, '')
+        .trim()
+        .slice(0, 140);
     } else {
-      // Fallback: Period-separated Vancouver / IEEE style
-      const segments = rest.split(/\.\s+/).map((s) => s.trim()).filter(Boolean);
+      // Pattern 4: Vancouver / Period-separated — Chen AM, Patel D. Title. Journal. 2023;...
+      const segments = rest
+        .split(/\.\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
       authorsText = segments[0] ?? '';
       title = (segments[1] ?? segments[0] ?? '').replace(/^["'“]|["'”]$/g, '').trim();
       if (segments.length > 2) {
-        venue = segments[2].replace(/https?:\/\/\S+/gi, '').trim().slice(0, 140);
+        venue = segments[2]
+          .replace(/https?:\/\/\S+/gi, '')
+          .replace(/\bdoi:\s*\S+/gi, '')
+          .trim()
+          .slice(0, 140);
       }
     }
 
+    const authors = parseAuthorsListFromText(authorsText);
     const parsedSurnames = extractSurnameListFromText(authorsText);
     const firstAuthorSurname =
       parsedSurnames[0] ||
@@ -405,16 +579,92 @@ export function parseBibliographyEntries(referencesText: string): ParsedBibliogr
       refNumber,
       firstAuthorSurname,
       authorsText: authorsText.slice(0, 240),
+      authors,
       year,
       title: title.slice(0, 320),
       venue: venue || undefined,
       doi,
       pmid,
-      rawText: block.slice(0, 600),
+      arxivId,
+      url,
+      rawText: block.slice(0, 700),
     });
   }
 
   return entries;
+}
+
+export function extractInlineIdentifiersNotInBibliography(
+  bodyText: string,
+  bibliography: ReadonlyArray<ParsedBibliographyEntry>,
+): ParsedBibliographyEntry[] {
+  const existingDois = new Set(
+    bibliography.map((b) => normalizeDoiClean(b.doi)).filter((v): v is string => Boolean(v)),
+  );
+  const existingArxiv = new Set(
+    bibliography
+      .map((b) => (b.arxivId ? normalizeArxivId(b.arxivId) : undefined))
+      .filter((v): v is string => Boolean(v)),
+  );
+  const existingPmids = new Set(
+    bibliography.map((b) => b.pmid?.trim()).filter((v): v is string => Boolean(v)),
+  );
+
+  const extras: ParsedBibliographyEntry[] = [];
+  const seenDois = new Set<string>();
+  const seenArxiv = new Set<string>();
+  const seenPmids = new Set<string>();
+
+  for (const m of bodyText.matchAll(/\b(10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+)\b/g)) {
+    const doi = normalizeDoiClean(m[1]);
+    if (!doi || existingDois.has(doi) || seenDois.has(doi)) continue;
+    seenDois.add(doi);
+    extras.push({
+      key: `inline:doi:${doi}`,
+      authorsText: '',
+      authors: [],
+      title: `Inline DOI ${doi}`,
+      doi,
+      url: `https://doi.org/${doi}`,
+      rawText: `Inline DOI in manuscript body: ${doi}`,
+    });
+  }
+
+  for (const m of bodyText.matchAll(
+    /(?:arxiv\.org\/(?:abs|pdf|html)\/|\barxiv\s*[:#]?\s*)([0-9]{4}\.[0-9]{4,5}(?:v\d+)?|[a-z-]+(?:\.[a-z-]+)?\/\d{7}(?:v\d+)?)/gi,
+  )) {
+    const arxivId = normalizeArxivId(m[1]);
+    if (!arxivId || existingArxiv.has(arxivId) || seenArxiv.has(arxivId)) continue;
+    seenArxiv.add(arxivId);
+    extras.push({
+      key: `inline:arxiv:${arxivId}`,
+      authorsText: '',
+      authors: [],
+      title: `Inline arXiv:${arxivId}`,
+      arxivId,
+      url: `https://arxiv.org/abs/${arxivId}`,
+      rawText: `Inline arXiv identifier in manuscript body: arXiv:${arxivId}`,
+    });
+  }
+
+  for (const m of bodyText.matchAll(
+    /(?:\bPMID\s*[:#]?\s*|pubmed\.ncbi\.nlm\.nih\.gov\/)(\d{6,9})\b/gi,
+  )) {
+    const pmid = m[1];
+    if (!pmid || existingPmids.has(pmid) || seenPmids.has(pmid)) continue;
+    seenPmids.add(pmid);
+    extras.push({
+      key: `inline:pmid:${pmid}`,
+      authorsText: '',
+      authors: [],
+      title: `Inline PMID:${pmid}`,
+      pmid,
+      url: `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`,
+      rawText: `Inline PubMed ID in manuscript body: PMID:${pmid}`,
+    });
+  }
+
+  return extras;
 }
 
 function expandNumericCitationGroup(inner: string): number[] {
@@ -1516,7 +1766,7 @@ export async function resolveDraftCitation(
     }
   }
 
-  // Tier 1b: Exact DOI match in local library
+  // Tier 1b: Exact DOI / arXiv / PMID match in local library
   if (draftDoi) {
     const exactDoc = deps.findLibraryDocByDoi(draftDoi);
     if (exactDoc) {
@@ -1549,6 +1799,48 @@ export async function resolveDraftCitation(
         evidenceRecord: ev,
         metadataDiffs,
         abstractOrSummary: exactDoc.executiveSummary,
+      };
+    }
+  }
+
+  const draftArxiv = bib?.arxivId ? normalizeArxivId(bib.arxivId) : undefined;
+  const draftPmid = bib?.pmid?.trim();
+  if (draftArxiv || draftPmid) {
+    const exactIdDoc = libraryDocs.find(
+      (d) =>
+        (draftArxiv && d.arxivId && normalizeArxivId(d.arxivId) === draftArxiv) ||
+        (draftPmid && d.pmid && d.pmid.trim() === draftPmid),
+    );
+    if (exactIdDoc) {
+      const ev = localIndex
+        ? localIndex.getCachedLibraryEvidence(exactIdDoc)
+        : libraryDocToEvidence(exactIdDoc, deps.getLibraryDocDetail(exactIdDoc.id));
+      const retractionNote = checkRetraction(exactIdDoc.doi, exactIdDoc.pmid);
+      const metadataDiffs = computeMetadataDiffs({
+        citedSurname: citation.citedSurname,
+        citedYear: citation.citedYear,
+        bibliographyEntry: bib,
+        resolvedTitle: exactIdDoc.title,
+        resolvedAuthors: exactIdDoc.authors,
+        resolvedYear: exactIdDoc.year,
+        resolvedVenue: ev.venue,
+        resolvedDoi: exactIdDoc.doi,
+        retractionNote,
+      });
+      return {
+        docId: exactIdDoc.id,
+        title: exactIdDoc.title,
+        authors: exactIdDoc.authors,
+        year: exactIdDoc.year,
+        venue: ev.venue,
+        doi: exactIdDoc.doi,
+        pmid: exactIdDoc.pmid,
+        url: ev.url,
+        source: 'library',
+        confidence: 0.99,
+        evidenceRecord: ev,
+        metadataDiffs,
+        abstractOrSummary: exactIdDoc.executiveSummary,
       };
     }
   }
@@ -1836,12 +2128,129 @@ function selectBestPassageFromContext(
 
 // ── Prepare & Execute Resumable Draft Audit ──────────────────────────────────
 
+export function buildPreflightSourceInputsFromDraft(
+  fullText: string,
+  citations: ReadonlyArray<ExtractedDraftCitation>,
+  bibliography: ReadonlyArray<ParsedBibliographyEntry>,
+): UpsertDraftAuditSourceInput[] {
+  const { bodyText } = splitManuscriptBodyAndReferences(fullText);
+  const inlineExtras = extractInlineIdentifiersNotInBibliography(bodyText, bibliography);
+
+  // Count how many times each bibliography entry is cited in the draft body
+  const countByBibKey = new Map<string, number>();
+  const orphanCiteByKey = new Map<
+    string,
+    { raw: string; surname?: string; year?: number; count: number }
+  >();
+
+  for (const cite of citations) {
+    if (cite.bibliographyEntry) {
+      countByBibKey.set(
+        cite.bibliographyEntry.key,
+        (countByBibKey.get(cite.bibliographyEntry.key) ?? 0) + 1,
+      );
+      continue;
+    }
+    if (cite.citationKind === 'author_year' && cite.citedSurname) {
+      const key = `inline:ay:${cite.citedSurname}:${cite.citedYear ?? 'nd'}`;
+      const existing = orphanCiteByKey.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        orphanCiteByKey.set(key, {
+          raw: cite.rawCitationText,
+          surname: cite.citedSurname,
+          year: cite.citedYear,
+          count: 1,
+        });
+      }
+    }
+  }
+
+  const inputs: UpsertDraftAuditSourceInput[] = [];
+  const seenKeys = new Set<string>();
+
+  for (let i = 0; i < bibliography.length; i += 1) {
+    const entry = bibliography[i];
+    if (seenKeys.has(entry.key)) continue;
+    seenKeys.add(entry.key);
+    inputs.push({
+      refIndex: entry.refNumber ?? i + 1,
+      refKey: entry.key,
+      rawReference: entry.rawText,
+      parsedTitle: entry.title || null,
+      parsedAuthors:
+        entry.authors && entry.authors.length > 0
+          ? entry.authors
+          : entry.authorsText
+            ? [entry.authorsText]
+            : [],
+      parsedYear: entry.year ?? null,
+      parsedDoi: entry.doi ?? null,
+      parsedPmid: entry.pmid ?? null,
+      parsedArxivId: entry.arxivId ?? null,
+      status: 'pending',
+      existenceVerdict: 'pending',
+      existenceReason: '',
+      citationCountInDraft: countByBibKey.get(entry.key) ?? 0,
+    });
+  }
+
+  for (const extra of inlineExtras) {
+    if (seenKeys.has(extra.key) || inputs.length >= DRAFT_AUDIT_MAX_SOURCES) continue;
+    seenKeys.add(extra.key);
+    inputs.push({
+      refIndex: 0,
+      refKey: extra.key,
+      rawReference: extra.rawText,
+      parsedTitle: extra.title || null,
+      parsedAuthors: extra.authors ?? [],
+      parsedYear: extra.year ?? null,
+      parsedDoi: extra.doi ?? null,
+      parsedPmid: extra.pmid ?? null,
+      parsedArxivId: extra.arxivId ?? null,
+      status: 'pending',
+      existenceVerdict: 'pending',
+      existenceReason: '',
+      citationCountInDraft: 1,
+    });
+  }
+
+  // If the draft has inline author-year citations that had no matching bibliography entry,
+  // include them so the user immediately sees unreferenced inline citations in Preflight too!
+  for (const [key, orphan] of orphanCiteByKey) {
+    if (seenKeys.has(key) || inputs.length >= DRAFT_AUDIT_MAX_SOURCES) continue;
+    seenKeys.add(key);
+    const displaySurname = orphan.surname
+      ? orphan.surname.charAt(0).toUpperCase() + orphan.surname.slice(1)
+      : 'Unknown';
+    inputs.push({
+      refIndex: 0,
+      refKey: key,
+      rawReference: `${orphan.raw} (inline citation without bibliography entry)`,
+      parsedTitle: null,
+      parsedAuthors: orphan.surname ? [displaySurname] : [],
+      parsedYear: orphan.year ?? null,
+      parsedDoi: null,
+      parsedPmid: null,
+      parsedArxivId: null,
+      status: 'pending',
+      existenceVerdict: 'pending',
+      existenceReason: '',
+      citationCountInDraft: orphan.count,
+    });
+  }
+
+  return inputs.slice(0, DRAFT_AUDIT_MAX_SOURCES);
+}
+
 export async function prepareDraftAudit(
   input: PrepareDraftAuditInput,
 ): Promise<{
   audit: DraftAuditRecord;
   items: DraftAuditItem[];
   bibliography: ParsedBibliographyEntry[];
+  sources: ReturnType<typeof upsertDraftAuditSources>;
 }> {
   let fullText = input.text ?? '';
   let parsedPages: ParsedPageWithSpans[] | undefined;
@@ -1882,7 +2291,9 @@ export async function prepareDraftAudit(
   }));
 
   const items = insertDraftAuditItems(audit.id, itemInputs);
-  return { audit, items, bibliography };
+  const sourceInputs = buildPreflightSourceInputsFromDraft(fullText, citations, bibliography);
+  const sources = upsertDraftAuditSources(audit.id, sourceInputs);
+  return { audit, items, bibliography, sources };
 }
 
 function recoverExtractedCitationFromItem(item: DraftAuditItem): ExtractedDraftCitation {
