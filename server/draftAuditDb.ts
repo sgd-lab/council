@@ -10,6 +10,7 @@ import {
   type DraftAuditDetail,
   type DraftAuditExistenceVerdict,
   type DraftAuditItem,
+  type DraftAuditPreflightStatus,
   type DraftAuditRecord,
   type DraftAuditResolutionSource,
   type DraftAuditSourceMatchMethod,
@@ -47,6 +48,7 @@ interface DraftAuditRow {
   total_citations: number;
   completed_citations: number;
   status: DraftAuditStatus;
+  preflight_status?: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -104,6 +106,13 @@ function normalizeResolutionSource(raw: string | null | undefined): DraftAuditRe
   return 'unresolved';
 }
 
+function normalizePreflightStatus(raw: string | null | undefined): DraftAuditPreflightStatus {
+  if (raw === 'idle' || raw === 'running' || raw === 'completed' || raw === 'paused') {
+    return raw;
+  }
+  return 'idle';
+}
+
 function mapAuditRow(row: DraftAuditRow): DraftAuditRecord {
   return {
     id: row.id,
@@ -113,6 +122,7 @@ function mapAuditRow(row: DraftAuditRow): DraftAuditRecord {
     totalCitations: Number(row.total_citations) || 0,
     completedCitations: Number(row.completed_citations) || 0,
     status: row.status,
+    preflightStatus: normalizePreflightStatus(row.preflight_status),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
   };
@@ -151,6 +161,7 @@ export interface CreateDraftAuditInput {
   contentHash: string;
   totalCitations: number;
   status?: DraftAuditStatus;
+  preflightStatus?: DraftAuditPreflightStatus;
   nowMs?: number;
 }
 
@@ -159,12 +170,13 @@ export function createDraftAudit(input: CreateDraftAuditInput): DraftAuditRecord
   const id = input.id?.trim() || `audit-${crypto.randomUUID().slice(0, 12)}`;
   const now = input.nowMs ?? Date.now();
   const status: DraftAuditStatus = input.status ?? 'pending';
+  const preflightStatus: DraftAuditPreflightStatus = input.preflightStatus ?? 'idle';
 
   db.prepare(
     `INSERT INTO draft_audits (
       id, session_id, filename, content_hash,
-      total_citations, completed_citations, status, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+      total_citations, completed_citations, status, preflight_status, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
   ).run(
     id,
     input.sessionId,
@@ -172,6 +184,7 @@ export function createDraftAudit(input: CreateDraftAuditInput): DraftAuditRecord
     input.contentHash,
     Math.max(0, Math.floor(input.totalCitations)),
     status,
+    preflightStatus,
     now,
     now,
   );
@@ -184,9 +197,22 @@ export function createDraftAudit(input: CreateDraftAuditInput): DraftAuditRecord
     totalCitations: Math.max(0, Math.floor(input.totalCitations)),
     completedCitations: 0,
     status,
+    preflightStatus,
     createdAt: now,
     updatedAt: now,
   };
+}
+
+export function updateDraftAuditPreflightStatus(
+  auditId: string,
+  preflightStatus: DraftAuditPreflightStatus,
+): void {
+  const db = getProjectsDb();
+  db.prepare(
+    `UPDATE draft_audits
+     SET preflight_status = ?, updated_at = ?
+     WHERE id = ?`,
+  ).run(preflightStatus, Date.now(), auditId);
 }
 
 export function getDraftAuditById(auditId: string): DraftAuditRecord | null {
@@ -194,7 +220,7 @@ export function getDraftAuditById(auditId: string): DraftAuditRecord | null {
   const row = db
     .prepare(
       `SELECT id, session_id, filename, content_hash, total_citations,
-              completed_citations, status, created_at, updated_at
+              completed_citations, status, preflight_status, created_at, updated_at
        FROM draft_audits
        WHERE id = ?`,
     )
@@ -207,7 +233,7 @@ export function listDraftAuditsBySession(sessionId: string, limit = 30): DraftAu
   const rows = db
     .prepare(
       `SELECT id, session_id, filename, content_hash, total_citations,
-              completed_citations, status, created_at, updated_at
+              completed_citations, status, preflight_status, created_at, updated_at
        FROM draft_audits
        WHERE session_id = ?
        ORDER BY updated_at DESC

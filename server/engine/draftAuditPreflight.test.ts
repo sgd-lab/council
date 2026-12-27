@@ -140,7 +140,7 @@ test('migration v11 draft_audit_sources round-trips cleanly and cascades on draf
     // Rollback to v10 and re-apply to v11
     const rb = rollbackMigrations(db, PROJECTS_DB_MIGRATIONS, 10);
     assert.equal(rb.toVersion, 10);
-    const reUp = runMigrations(db, PROJECTS_DB_MIGRATIONS);
+    const reUp = runMigrations(db, PROJECTS_DB_MIGRATIONS, 11);
     assert.equal(reUp.toVersion, 11);
   } finally {
     db.close();

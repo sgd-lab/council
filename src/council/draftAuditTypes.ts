@@ -11,6 +11,16 @@ export const DRAFT_AUDIT_STATUSES = [
 export type DraftAuditStatus = (typeof DRAFT_AUDIT_STATUSES)[number];
 export const DraftAuditStatusSchema = z.enum(DRAFT_AUDIT_STATUSES);
 
+export const DRAFT_AUDIT_PREFLIGHT_STATUSES = [
+  'idle',
+  'running',
+  'completed',
+  'paused',
+] as const;
+
+export type DraftAuditPreflightStatus = (typeof DRAFT_AUDIT_PREFLIGHT_STATUSES)[number];
+export const DraftAuditPreflightStatusSchema = z.enum(DRAFT_AUDIT_PREFLIGHT_STATUSES);
+
 export const DRAFT_AUDIT_VERDICTS = [
   'supported',
   'stretched',
@@ -76,6 +86,7 @@ export const DraftAuditRecordSchema = z.object({
   totalCitations: z.number().int().nonnegative(),
   completedCitations: z.number().int().nonnegative(),
   status: DraftAuditStatusSchema,
+  preflightStatus: DraftAuditPreflightStatusSchema.default('idle'),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
 });
@@ -138,6 +149,7 @@ export const DRAFT_AUDIT_SOURCE_STATUSES = [
   'missing_pdf',
   'flagged_nonexistent',
   'unchecked_offline',
+  'skipped_abstract_only',
 ] as const;
 
 export type DraftAuditSourceStatus = (typeof DRAFT_AUDIT_SOURCE_STATUSES)[number];
@@ -164,6 +176,7 @@ export const DRAFT_AUDIT_SOURCE_MATCH_METHODS = [
   'oa_fulltext',
   'folder_drop',
   'manual_upload',
+  'manual_bind',
 ] as const;
 
 export type DraftAuditSourceMatchMethod = (typeof DRAFT_AUDIT_SOURCE_MATCH_METHODS)[number];
@@ -220,6 +233,8 @@ export const DraftAuditSourceSummarySchema = z.object({
   doiMismatch: z.number().int().nonnegative(),
   notFound: z.number().int().nonnegative(),
   uncheckedOffline: z.number().int().nonnegative(),
+  skippedAbstractOnly: z.number().int().nonnegative().default(0),
+  fullTextCoveragePct: z.number().int().min(0).max(100).default(0),
   totalCitationsCoveredByFullText: z.number().int().nonnegative(),
   totalCitationsAbstractOnly: z.number().int().nonnegative(),
   totalCitationsFlaggedOrMissing: z.number().int().nonnegative(),
@@ -235,6 +250,18 @@ export const DraftAuditPreflightRequestSchema = z.object({
 
 export type DraftAuditPreflightRequest = z.infer<typeof DraftAuditPreflightRequestSchema>;
 
+export const BindDraftAuditSourceDocRequestSchema = z.union([
+  z.object({
+    docId: z.string().trim().min(1).max(160),
+    action: z.literal('bind_doc').optional(),
+  }),
+  z.object({
+    action: z.literal('skip_abstract_only'),
+  }),
+]);
+
+export type BindDraftAuditSourceDocRequest = z.infer<typeof BindDraftAuditSourceDocRequestSchema>;
+
 export const DraftAuditDropMatchResultItemSchema = z.object({
   filename: z.string(),
   outcome: z.enum(['matched', 'already_in_library', 'unmatched', 'invalid_file', 'error']),
@@ -246,6 +273,8 @@ export const DraftAuditDropMatchResultItemSchema = z.object({
   matchMethod: z.string().nullable(),
   requeuedItemsCount: z.number().int().nonnegative(),
   message: z.string(),
+  extractedTitle: z.string().nullable().optional(),
+  extractedDoi: z.string().nullable().optional(),
 });
 
 export type DraftAuditDropMatchResultItem = z.infer<typeof DraftAuditDropMatchResultItemSchema>;
@@ -331,6 +360,7 @@ export const StartDraftAuditJsonRequestSchema = z.object({
   offlineOnly: z.boolean().optional(),
   modelId: z.string().trim().min(1).max(120).optional(),
   runImmediately: z.boolean().optional(),
+  preflightOnly: z.boolean().optional(),
 });
 
 export type StartDraftAuditJsonRequest = z.infer<typeof StartDraftAuditJsonRequestSchema>;
@@ -432,6 +462,7 @@ export function computeDraftAuditSourceSummary(
   let doiMismatch = 0;
   let notFound = 0;
   let uncheckedOffline = 0;
+  let skippedAbstractOnly = 0;
   let totalCitationsCoveredByFullText = 0;
   let totalCitationsAbstractOnly = 0;
   let totalCitationsFlaggedOrMissing = 0;
@@ -458,6 +489,10 @@ export function computeDraftAuditSourceSummary(
         missingPdf += 1;
         totalCitationsAbstractOnly += cites;
         break;
+      case 'skipped_abstract_only':
+        skippedAbstractOnly += 1;
+        totalCitationsAbstractOnly += cites;
+        break;
       case 'flagged_nonexistent':
         flaggedNonexistent += 1;
         totalCitationsFlaggedOrMissing += cites;
@@ -472,6 +507,9 @@ export function computeDraftAuditSourceSummary(
   }
 
   const readyCount = inLibrary + oaFetched + matchedFromDrop;
+  const fullTextCoveragePct =
+    sources.length > 0 ? Math.round((readyCount / sources.length) * 100) : 0;
+
   return {
     total: sources.length,
     checked: sources.length - pending,
@@ -485,6 +523,8 @@ export function computeDraftAuditSourceSummary(
     doiMismatch,
     notFound,
     uncheckedOffline,
+    skippedAbstractOnly,
+    fullTextCoveragePct,
     totalCitationsCoveredByFullText,
     totalCitationsAbstractOnly,
     totalCitationsFlaggedOrMissing,

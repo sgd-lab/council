@@ -1,13 +1,16 @@
 import express, { type Request, type Response } from 'express';
 import path from 'node:path';
 import {
+  BindDraftAuditSourceDocRequestSchema,
   computeDraftAuditSourceSummary,
   computeDraftAuditSummaryCounts,
   DraftAuditPreflightRequestSchema,
+  DraftAuditSourceStatusSchema,
   ExportDraftAuditQuerySchema,
   StartDraftAuditJsonRequestSchema,
   UpdateDraftAuditItemRequestSchema,
   type DraftAuditPreflightStreamEvent,
+  type DraftAuditSourceStatus,
   type DraftAuditStreamEvent,
 } from '../../src/council/draftAuditTypes';
 import { getCouncilSession } from '../councilEngine';
@@ -26,9 +29,12 @@ import {
   type DraftAuditEngineDeps,
 } from '../engine/draftAuditEngine';
 import {
+  bindLibraryDocToAuditSource,
   matchAndIngestDroppedPdfs,
+  MAX_DROPPED_PDF_BYTES,
   recheckSingleDraftAuditSource,
   runDraftAuditSourcePreflight,
+  skipAuditSourceAbstractOnly,
   type DraftAuditPreflightDeps,
 } from '../engine/draftAuditPreflight';
 import { isAbortError } from '../engine/featureRuntime';
@@ -39,7 +45,7 @@ import {
 } from '../uploadTemp';
 
 const MAX_DRAFT_FILE_BYTES = 25 * 1024 * 1024; // 25 MB streamed via uploadTemp.ts
-const MAX_DROPPED_PDF_FILES = 50;
+const MAX_DROPPED_PDF_FILES = 100;
 const ALLOWED_DRAFT_EXTENSIONS = new Set(['.docx', '.pdf', '.md', '.markdown', '.txt']);
 
 export interface DraftAuditRouterOptions {
@@ -64,7 +70,7 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
     maxFiles: 1,
   });
   const pdfDropUpload = createDiskUploadMiddleware({
-    maxFileBytes: MAX_DRAFT_FILE_BYTES,
+    maxFileBytes: MAX_DROPPED_PDF_BYTES,
     maxFiles: MAX_DROPPED_PDF_FILES,
   });
 
@@ -476,7 +482,7 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
 
   // ── Source Preflight Endpoints ("Drop a Draft, Get the Sources") ──────────
 
-  // GET /api/draft-audit/:auditId/sources — list preflight source records & summary
+  // GET /api/draft-audit/:auditId/sources?status=... — list preflight source records & summary
   router.get('/:auditId/sources', (req: Request, res: Response) => {
     const auditId = String(req.params.auditId ?? '').trim();
     if (!auditId || auditId.length > 160) {
@@ -488,9 +494,23 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
       res.status(404).json({ error: `Draft audit "${auditId}" not found.` });
       return;
     }
+
+    let statusFilter: DraftAuditSourceStatus | undefined;
+    if (typeof req.query.status === 'string' && req.query.status.trim() && req.query.status !== 'all') {
+      const parsedStatus = DraftAuditSourceStatusSchema.safeParse(req.query.status.trim());
+      if (!parsedStatus.success) {
+        res.status(400).json({ error: `Invalid source status filter "${req.query.status}".` });
+        return;
+      }
+      statusFilter = parsedStatus.data;
+    }
+
     try {
-      const sources = listDraftAuditSources(auditId);
-      const summary = computeDraftAuditSourceSummary(sources);
+      const allSources = listDraftAuditSources(auditId);
+      const summary = computeDraftAuditSourceSummary(allSources);
+      const sources = statusFilter
+        ? allSources.filter((s) => s.status === statusFilter)
+        : allSources;
       res.json({ ok: true, auditId, sources, summary });
     } catch (err) {
       res.status(500).json({
@@ -657,8 +677,8 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
     res.json({ ok: true, auditId, sources, summary });
   });
 
-  // POST /api/draft-audit/:auditId/sources/drop — drop a folder or batch of PDFs to match missing references
-  router.post('/:auditId/sources/drop', async (req: Request, res: Response) => {
+  // Shared handler for POST /:auditId/sources/drop and POST /:auditId/sources/match-pdfs
+  const handlePdfDropMatch = async (req: Request, res: Response) => {
     const auditId = String(req.params.auditId ?? '').trim();
     if (!auditId || auditId.length > 160) {
       res.status(400).json({ error: 'Invalid auditId parameter.' });
@@ -700,8 +720,33 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
         deps: options.preflightDeps,
       });
       const detail = getDraftAuditDetail(auditId);
+      const sourceById = new Map(batchResult.sources.map((s) => [s.id, s]));
+
+      const matched = batchResult.results
+        .filter((r) => r.outcome === 'matched' && r.matchedSourceId && r.libraryDocId)
+        .map((r) => ({
+          filename: r.filename,
+          sourceId: r.matchedSourceId!,
+          refIndex: sourceById.get(r.matchedSourceId!)?.refIndex ?? 0,
+          title: r.matchedTitle ?? r.filename,
+          docId: r.libraryDocId!,
+          confidence: r.matchScore,
+          matchReason: r.matchMethod ?? 'folder_drop',
+        }));
+
+      const unmatched = batchResult.results
+        .filter((r) => r.outcome === 'unmatched' || r.outcome === 'invalid_file' || r.outcome === 'error')
+        .map((r) => ({
+          filename: r.filename,
+          extractedTitle: r.extractedTitle ?? undefined,
+          extractedDoi: r.extractedDoi ?? undefined,
+          reason: r.message,
+        }));
+
       res.json({
         ...batchResult,
+        matched,
+        unmatched,
         audit: detail?.audit,
         summary: detail?.summary,
       });
@@ -713,6 +758,62 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
       if (uploadedFiles.length > 0) {
         cleanupUploadedFiles(uploadedFiles);
       }
+    }
+  };
+
+  // POST /api/draft-audit/:auditId/sources/drop — drop a folder or batch of PDFs to match missing references
+  router.post('/:auditId/sources/drop', handlePdfDropMatch);
+
+  // POST /api/draft-audit/:auditId/sources/match-pdfs — spec endpoint alias for folder/batch PDF auto-matching
+  router.post('/:auditId/sources/match-pdfs', handlePdfDropMatch);
+
+  // POST /api/draft-audit/:auditId/sources/:sourceId/bind-doc — manually bind an existing Library doc or mark abstract-only
+  router.post('/:auditId/sources/:sourceId/bind-doc', (req: Request, res: Response) => {
+    const auditId = String(req.params.auditId ?? '').trim();
+    const sourceId = String(req.params.sourceId ?? '').trim();
+    if (!auditId || auditId.length > 160 || !sourceId || sourceId.length > 160) {
+      res.status(400).json({ error: 'Invalid auditId or sourceId parameter.' });
+      return;
+    }
+
+    const parsed = BindDraftAuditSourceDocRequestSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Invalid bind-doc request payload. Provide { docId } or { action: "skip_abstract_only" }.',
+        issues: parsed.error.issues,
+      });
+      return;
+    }
+
+    try {
+      if (parsed.data.action === 'skip_abstract_only') {
+        const result = skipAuditSourceAbstractOnly(auditId, sourceId);
+        res.json({
+          ok: true,
+          auditId,
+          ...result,
+          requeuedItemsCount: 0,
+        });
+        return;
+      }
+
+      const result = bindLibraryDocToAuditSource(
+        auditId,
+        sourceId,
+        parsed.data.docId,
+        options.preflightDeps,
+      );
+      const detail = getDraftAuditDetail(auditId);
+      res.json({
+        ok: true,
+        auditId,
+        ...result,
+        audit: detail?.audit,
+        auditSummary: detail?.summary,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to update draft audit source.';
+      res.status(msg.includes('not found') ? 404 : 500).json({ error: msg });
     }
   });
 

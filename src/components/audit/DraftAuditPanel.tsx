@@ -41,7 +41,13 @@ import { ChecklistIcon } from '../icons';
 import type { StudioFeatureComponentProps } from '../studio/featurePanelRegistry';
 import { Button, Input, Spinner } from '../ui';
 import { AuditItemDiffCard } from './AuditItemDiffCard';
-import { DraftAuditSourcesPreflight } from './DraftAuditSourcesPreflight';
+import {
+  DraftAuditSourcesPreflight,
+  type PdfUploadBatchProgress,
+  type UnmatchedDroppedPdfItem,
+} from './DraftAuditSourcesPreflight';
+
+const PDF_DROP_BATCH_SIZE = 18;
 
 type AuditWorkspaceStage = 'preflight' | 'claims';
 
@@ -73,6 +79,8 @@ export default function DraftAuditPanel({
   const [streaming, setStreaming] = useState(false);
   const [preflightStreaming, setPreflightStreaming] = useState(false);
   const [uploadingPdfs, setUploadingPdfs] = useState(false);
+  const [pdfUploadProgress, setPdfUploadProgress] = useState<PdfUploadBatchProgress | null>(null);
+  const [unmatchedDroppedPdfs, setUnmatchedDroppedPdfs] = useState<UnmatchedDroppedPdfItem[]>([]);
   const [recheckingSourceIds, setRecheckingSourceIds] = useState<Set<string>>(() => new Set());
   const [lastDropResult, setLastDropResult] = useState<DraftAuditDropMatchBatchResponse | null>(null);
   const [offlineOnly, setOfflineOnly] = useState(false);
@@ -85,6 +93,7 @@ export default function DraftAuditPanel({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const stopStreamRef = useRef<(() => void) | null>(null);
   const stopPreflightStreamRef = useRef<(() => void) | null>(null);
+  const pdfUploadAbortRef = useRef<AbortController | null>(null);
 
   const stopActiveStream = useCallback(() => {
     if (stopStreamRef.current) {
@@ -106,6 +115,7 @@ export default function DraftAuditPanel({
     return () => {
       stopActiveStream();
       stopActivePreflightStream();
+      pdfUploadAbortRef.current?.abort();
     };
   }, [stopActivePreflightStream, stopActiveStream]);
 
@@ -516,12 +526,155 @@ export default function DraftAuditPanel({
   const handleUploadSourcePdfs = useCallback(
     async (files: File[], targetSourceId?: string) => {
       if (!activeDetail || files.length === 0) return;
+      pdfUploadAbortRef.current?.abort();
+      const uploadController = new AbortController();
+      pdfUploadAbortRef.current = uploadController;
+
+      setUploadingPdfs(true);
+      setErrorMessage(null);
+
+      const totalFiles = files.length;
+      const chunks: File[][] = targetSourceId
+        ? [files]
+        : Array.from(
+            { length: Math.ceil(totalFiles / PDF_DROP_BATCH_SIZE) },
+            (_, idx) => files.slice(idx * PDF_DROP_BATCH_SIZE, (idx + 1) * PDF_DROP_BATCH_SIZE),
+          );
+
+      let totalMatched = 0;
+      let totalUnmatched = 0;
+      let totalInvalid = 0;
+      let totalRequeued = 0;
+      let processedFiles = 0;
+      const allResults: DraftAuditDropMatchBatchResponse['results'] = [];
+      const newUnmatchedItems: UnmatchedDroppedPdfItem[] = [];
+      let latestSources = activeDetail.sources ?? [];
+      let latestSourceSummary =
+        activeDetail.sourceSummary ?? computeDraftAuditSourceSummary(latestSources);
+
+      try {
+        for (let batchIdx = 0; batchIdx < chunks.length; batchIdx += 1) {
+          if (uploadController.signal.aborted) break;
+          const batch = chunks[batchIdx];
+          setPdfUploadProgress({
+            completed: processedFiles,
+            total: totalFiles,
+            batchIndex: batchIdx + 1,
+            totalBatches: chunks.length,
+          });
+
+          const res = await councilClient.uploadDraftAuditSourcePdfs(activeDetail.audit.id, batch, {
+            targetSourceId,
+            signal: uploadController.signal,
+          });
+          if (uploadController.signal.aborted) break;
+
+          totalMatched += res.matchedCount;
+          totalUnmatched += res.unmatchedCount;
+          totalInvalid += res.invalidCount;
+          totalRequeued += res.requeuedItemsCount;
+          processedFiles += batch.length;
+          allResults.push(...res.results);
+          latestSources = res.sources;
+          latestSourceSummary = res.sourceSummary;
+
+          // Capture unmatched File objects so the user can manually pair them in 1 click
+          const batchFileByName = new Map(batch.map((f) => [f.name, f]));
+          for (const item of res.results) {
+            if (item.outcome === 'unmatched') {
+              const matchedFile = batchFileByName.get(item.filename);
+              if (matchedFile) {
+                newUnmatchedItems.push({
+                  id: `${item.filename}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                  file: matchedFile,
+                  filename: item.filename,
+                  extractedTitle: item.extractedTitle ?? null,
+                  extractedDoi: item.extractedDoi ?? null,
+                  reason: item.message,
+                });
+              }
+            }
+          }
+
+          setActiveDetail((prev) => {
+            if (!prev || prev.audit.id !== activeDetail.audit.id) return prev;
+            return {
+              ...prev,
+              audit: res.audit ?? prev.audit,
+              summary: res.summary ?? prev.summary,
+              sources: res.sources,
+              sourceSummary: res.sourceSummary,
+            };
+          });
+        }
+
+        if (!uploadController.signal.aborted) {
+          setLastDropResult({
+            ok: true,
+            matchedCount: totalMatched,
+            unmatchedCount: totalUnmatched,
+            invalidCount: totalInvalid,
+            requeuedItemsCount: totalRequeued,
+            results: allResults,
+            sources: latestSources,
+            sourceSummary: latestSourceSummary,
+          });
+          if (newUnmatchedItems.length > 0) {
+            setUnmatchedDroppedPdfs((prev) => {
+              const existingNames = new Set(prev.map((u) => u.filename));
+              return [
+                ...prev,
+                ...newUnmatchedItems.filter((u) => !existingNames.has(u.filename)),
+              ];
+            });
+          }
+
+          if (totalMatched > 0) {
+            onShowToast?.(
+              `Matched ${totalMatched} PDF${totalMatched === 1 ? '' : 's'} into Library${
+                latestSourceSummary.missingPdf > 0
+                  ? ` · ${latestSourceSummary.missingPdf} still missing`
+                  : ''
+              }${
+                totalRequeued > 0
+                  ? ` (${totalRequeued} claim${totalRequeued === 1 ? '' : 's'} ready to re-verify)`
+                  : ''
+              }.`,
+              3800,
+            );
+          } else {
+            onShowToast?.(
+              'Dropped PDFs did not auto-match a missing reference — use Unmatched PDFs below to pair manually.',
+              3600,
+            );
+          }
+        }
+      } catch (err) {
+        if (!uploadController.signal.aborted) {
+          setErrorMessage(err instanceof Error ? err.message : 'Failed to match dropped PDFs.');
+        }
+      } finally {
+        setUploadingPdfs(false);
+        setPdfUploadProgress(null);
+      }
+    },
+    [activeDetail, onShowToast],
+  );
+
+  const handleBindUnmatchedPdf = useCallback(
+    async (unmatchedId: string, targetSourceId: string) => {
+      if (!activeDetail) return;
+      const entry = unmatchedDroppedPdfs.find((u) => u.id === unmatchedId);
+      if (!entry) return;
       setUploadingPdfs(true);
       setErrorMessage(null);
       try {
-        const res = await councilClient.uploadDraftAuditSourcePdfs(activeDetail.audit.id, files, {
-          targetSourceId,
-        });
+        const res = await councilClient.uploadDraftAuditSourcePdfs(
+          activeDetail.audit.id,
+          [entry.file],
+          { targetSourceId },
+        );
+        setUnmatchedDroppedPdfs((prev) => prev.filter((u) => u.id !== unmatchedId));
         setLastDropResult(res);
         setActiveDetail((prev) => {
           if (!prev || prev.audit.id !== activeDetail.audit.id) return prev;
@@ -533,25 +686,37 @@ export default function DraftAuditPanel({
             sourceSummary: res.sourceSummary,
           };
         });
-        if (res.matchedCount > 0) {
-          onShowToast?.(
-            `Matched ${res.matchedCount} PDF${res.matchedCount === 1 ? '' : 's'} into Library${
-              res.requeuedItemsCount > 0
-                ? ` (${res.requeuedItemsCount} claims ready to re-verify)`
-                : ''
-            }.`,
-            3500,
-          );
-        } else {
-          onShowToast?.(
-            'Dropped PDFs did not match any missing references in this draft.',
-            3000,
-          );
-        }
+        onShowToast?.(`Paired "${entry.filename}" and added to Library.`, 3000);
       } catch (err) {
-        setErrorMessage(err instanceof Error ? err.message : 'Failed to match dropped PDFs.');
+        setErrorMessage(err instanceof Error ? err.message : 'Failed to pair unmatched PDF.');
       } finally {
         setUploadingPdfs(false);
+      }
+    },
+    [activeDetail, onShowToast, unmatchedDroppedPdfs],
+  );
+
+  const handleDismissUnmatchedPdf = useCallback((unmatchedId: string) => {
+    setUnmatchedDroppedPdfs((prev) => prev.filter((u) => u.id !== unmatchedId));
+  }, []);
+
+  const handleSkipSourceAbstractOnly = useCallback(
+    async (sourceId: string) => {
+      if (!activeDetail) return;
+      setErrorMessage(null);
+      try {
+        const res = await councilClient.skipDraftAuditSourceAbstractOnly(
+          activeDetail.audit.id,
+          sourceId,
+        );
+        setActiveDetail((prev) =>
+          prev && prev.audit.id === activeDetail.audit.id
+            ? { ...prev, sources: res.sources, sourceSummary: res.summary }
+            : prev,
+        );
+        onShowToast?.('Marked reference to proceed with abstract-only verification.', 2500);
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Failed to update source status.');
       }
     },
     [activeDetail, onShowToast],
@@ -611,7 +776,10 @@ export default function DraftAuditPanel({
     async (auditId: string) => {
       stopActiveStream();
       stopActivePreflightStream();
+      pdfUploadAbortRef.current?.abort();
       setLastDropResult(null);
+      setUnmatchedDroppedPdfs([]);
+      setPdfUploadProgress(null);
       setErrorMessage(null);
       try {
         const detail = await councilClient.getDraftAudit(auditId);
@@ -1143,6 +1311,8 @@ export default function DraftAuditPanel({
           summary={activeSourceSummary}
           preflightRunning={preflightStreaming}
           uploadingPdfs={uploadingPdfs}
+          uploadProgress={pdfUploadProgress}
+          unmatchedPdfs={unmatchedDroppedPdfs}
           recheckingIds={recheckingSourceIds}
           lastDropResult={lastDropResult}
           hasStartedClaimAudit={activeDetail.audit.completedCitations > 0}
@@ -1155,6 +1325,9 @@ export default function DraftAuditPanel({
           }
           onPausePreflight={() => void handlePausePreflight()}
           onUploadPdfs={handleUploadSourcePdfs}
+          onBindUnmatchedPdf={handleBindUnmatchedPdf}
+          onDismissUnmatchedPdf={handleDismissUnmatchedPdf}
+          onSkipSourceAbstractOnly={handleSkipSourceAbstractOnly}
           onRecheckSource={handleRecheckSource}
           onProceedToClaimAudit={handleProceedToClaimAudit}
           onOpenLibraryPassage={onOpenLibraryPassage}

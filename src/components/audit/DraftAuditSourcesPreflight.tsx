@@ -12,9 +12,12 @@ import {
   AlertTriangle,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   ExternalLink,
   FileWarning,
   FolderUp,
+  Link2,
   Pause,
   Play,
   RefreshCw,
@@ -34,12 +37,32 @@ import { Button, Input, Spinner } from '../ui';
 
 type SourceBucketTab = 'missing_pdf' | 'flagged' | 'ready' | 'offline' | 'all';
 
+export interface PdfUploadBatchProgress {
+  completed: number;
+  total: number;
+  batchIndex: number;
+  totalBatches: number;
+}
+
+export interface UnmatchedDroppedPdfItem {
+  id: string;
+  file: File;
+  filename: string;
+  extractedTitle?: string | null;
+  extractedDoi?: string | null;
+  reason: string;
+}
+
+const MAX_FOLDER_DROP_PDFS = 250;
+
 export interface DraftAuditSourcesPreflightProps {
   auditFilename: string;
   sources: DraftAuditSourceRecord[];
   summary: DraftAuditSourceSummary;
   preflightRunning: boolean;
   uploadingPdfs: boolean;
+  uploadProgress?: PdfUploadBatchProgress | null;
+  unmatchedPdfs?: UnmatchedDroppedPdfItem[];
   recheckingIds: Set<string>;
   lastDropResult: DraftAuditDropMatchBatchResponse | null;
   hasStartedClaimAudit: boolean;
@@ -50,6 +73,9 @@ export interface DraftAuditSourcesPreflightProps {
   onStartPreflight: (forceRecheck?: boolean) => void;
   onPausePreflight: () => void;
   onUploadPdfs: (files: File[], targetSourceId?: string) => Promise<void> | void;
+  onBindUnmatchedPdf?: (unmatchedId: string, targetSourceId: string) => Promise<void> | void;
+  onDismissUnmatchedPdf?: (unmatchedId: string) => void;
+  onSkipSourceAbstractOnly?: (sourceId: string) => Promise<void> | void;
   onRecheckSource: (sourceId: string) => Promise<void> | void;
   onProceedToClaimAudit: () => void;
   onOpenLibraryPassage?: (focus: LibraryPassageFocus) => void;
@@ -98,12 +124,18 @@ async function readAllDirectoryEntries(
   return all;
 }
 
+function isValidPdfFileEntry(file: File): boolean {
+  if (!file.name || file.name.startsWith('.')) return false;
+  return /\.pdf$/i.test(file.name) || file.type === 'application/pdf';
+}
+
 async function traverseEntryForPdfs(
   entry: WebkitFileSystemEntryLike,
   out: File[],
   depth = 0,
 ): Promise<void> {
-  if (depth > 6 || out.length >= 50) return;
+  if (depth > 6 || out.length >= MAX_FOLDER_DROP_PDFS) return;
+  if (entry.name.startsWith('.')) return;
   if (entry.isFile && entry.file) {
     const file = await new Promise<File | null>((resolve) => {
       entry.file?.(
@@ -111,7 +143,7 @@ async function traverseEntryForPdfs(
         () => resolve(null),
       );
     });
-    if (file && (/\.pdf$/i.test(file.name) || file.type === 'application/pdf')) {
+    if (file && isValidPdfFileEntry(file)) {
       out.push(file);
     }
     return;
@@ -119,7 +151,7 @@ async function traverseEntryForPdfs(
   if (entry.isDirectory && entry.createReader) {
     const entries = await readAllDirectoryEntries(entry.createReader());
     for (const child of entries) {
-      if (out.length >= 50) break;
+      if (out.length >= MAX_FOLDER_DROP_PDFS) break;
       await traverseEntryForPdfs(child, out, depth + 1);
     }
   }
@@ -144,12 +176,12 @@ async function collectDroppedPdfFiles(dataTransfer: DataTransfer): Promise<File[
   }
 
   if (usedEntries && collected.length > 0) {
-    return collected.slice(0, 50);
+    return collected.slice(0, MAX_FOLDER_DROP_PDFS);
   }
 
   return Array.from(dataTransfer.files ?? [])
-    .filter((f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf')
-    .slice(0, 50);
+    .filter(isValidPdfFileEntry)
+    .slice(0, MAX_FOLDER_DROP_PDFS);
 }
 
 function formatMatchViaLabel(source: DraftAuditSourceRecord): string {
@@ -168,6 +200,8 @@ function formatMatchViaLabel(source: DraftAuditSourceRecord): string {
       return 'In Library · PMID';
     case 'library_fuzzy':
       return 'In Library · Matched';
+    case 'manual_bind':
+      return 'In Library · Linked';
     case 'session_evidence':
       return 'Session Full Text';
     default:
@@ -181,6 +215,8 @@ export function DraftAuditSourcesPreflight({
   summary,
   preflightRunning,
   uploadingPdfs,
+  uploadProgress,
+  unmatchedPdfs = [],
   recheckingIds,
   lastDropResult,
   hasStartedClaimAudit,
@@ -191,6 +227,9 @@ export function DraftAuditSourcesPreflight({
   onStartPreflight,
   onPausePreflight,
   onUploadPdfs,
+  onBindUnmatchedPdf,
+  onDismissUnmatchedPdf,
+  onSkipSourceAbstractOnly,
   onRecheckSource,
   onProceedToClaimAudit,
   onOpenLibraryPassage,
@@ -205,6 +244,8 @@ export function DraftAuditSourcesPreflight({
   const [searchQuery, setSearchQuery] = useState('');
   const [pdfDragActive, setPdfDragActive] = useState(false);
   const [rowUploadTargetId, setRowUploadTargetId] = useState<string | null>(null);
+  const [unmatchedOpen, setUnmatchedOpen] = useState(true);
+  const [manualPairTargets, setManualPairTargets] = useState<Record<string, string>>({});
 
   const pdfFilesInputRef = useRef<HTMLInputElement | null>(null);
   const pdfFolderInputRef = useRef<HTMLInputElement | null>(null);
@@ -257,12 +298,10 @@ export function DraftAuditSourcesPreflight({
   };
 
   const handleMultiPdfInputChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? []).filter(
-      (f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf',
-    );
+    const files = Array.from(e.target.files ?? []).filter(isValidPdfFileEntry);
     e.target.value = '';
     if (files.length > 0) {
-      void onUploadPdfs(files.slice(0, 50));
+      void onUploadPdfs(files.slice(0, MAX_FOLDER_DROP_PDFS));
     }
   };
 
@@ -384,6 +423,12 @@ export function DraftAuditSourcesPreflight({
                   </span>
                 )}
 
+                {s.status === 'skipped_abstract_only' && (
+                  <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium border border-hairline bg-desk text-ink-muted">
+                    <span>Abstract Only</span>
+                  </span>
+                )}
+
                 {s.status === 'unchecked_offline' && (
                   <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium border border-hairline bg-desk text-ink-muted">
                     <span>Unchecked (Offline)</span>
@@ -477,6 +522,19 @@ export function DraftAuditSourcesPreflight({
                     <Upload className="size-3" aria-hidden="true" />
                     <span>Upload PDF</span>
                   </Button>
+                  {isMissing && onSkipSourceAbstractOnly && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      disabled={uploadingPdfs}
+                      onClick={() => void onSkipSourceAbstractOnly(s.id)}
+                      title="Proceed with abstract/metadata verification only for this paywalled reference"
+                      data-testid={`preflight-skip-abstract-${s.refIndex || s.refKey}`}
+                    >
+                      <span>Abstract Only</span>
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     variant="ghost"
@@ -514,8 +572,28 @@ export function DraftAuditSourcesPreflight({
         </article>
       );
     },
-    [onOpenLibraryPassage, onRecheckSource, preflightRunning, recheckingIds, uploadingPdfs],
+    [
+      onOpenLibraryPassage,
+      onRecheckSource,
+      onSkipSourceAbstractOnly,
+      preflightRunning,
+      recheckingIds,
+      uploadingPdfs,
+    ],
   );
+
+  const pairableSources = useMemo(() => {
+    const rank: Record<string, number> = {
+      missing_pdf: 0,
+      unchecked_offline: 1,
+      pending: 2,
+      flagged_nonexistent: 3,
+      skipped_abstract_only: 4,
+    };
+    return sources
+      .filter((s) => s.status in rank)
+      .sort((a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9) || a.refIndex - b.refIndex);
+  }, [sources]);
 
   const bucketTabs: ReadonlyArray<{ id: SourceBucketTab; label: string; count: number }> = [
     { id: 'missing_pdf', label: 'Missing PDFs Only', count: summary.missingPdf },
@@ -532,7 +610,9 @@ export function DraftAuditSourcesPreflight({
       ? `Resume & Re-verify (${pendingReverifyCount})`
       : hasStartedClaimAudit
         ? 'View Claim Verification'
-        : `Run Full Claim Audit (${totalClaimsCount})`;
+        : summary.total > 0
+          ? `Run Claim Audit (${summary.readyCount}/${summary.total} full-text)`
+          : `Run Full Claim Audit (${totalClaimsCount})`;
 
   return (
     <div
@@ -633,13 +713,33 @@ export function DraftAuditSourcesPreflight({
           </div>
         </div>
 
-        {/* Progress Bar during live preflight */}
-        {(preflightRunning || summary.pending > 0) && (
-          <div className="h-1.5 w-full rounded-full bg-desk overflow-hidden">
-            <div
-              className="h-full bg-accent transition-[width] duration-200"
-              style={{ width: `${preflightPct}%` }}
-            />
+        {/* Full-Text Coverage Meter & Live Preflight Progress Bar */}
+        {summary.total > 0 && (
+          <div className="space-y-1" data-testid="preflight-coverage-meter">
+            <div className="flex items-center justify-between text-[10.5px] font-mono tabular-nums">
+              <span className="text-signal-done font-medium">
+                {summary.fullTextCoveragePct}% Full-Text Ready ({summary.readyCount}/{summary.total})
+              </span>
+              {preflightRunning || summary.pending > 0 ? (
+                <span className="text-ink-muted">Checking {preflightPct}%</span>
+              ) : (
+                <span className="text-ink-muted">
+                  {summary.skippedAbstractOnly > 0
+                    ? `${summary.skippedAbstractOnly} abstract-only`
+                    : `${summary.total} references`}
+                </span>
+              )}
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-desk overflow-hidden">
+              <div
+                className={`h-full transition-[width] duration-200 ${
+                  preflightRunning ? 'bg-accent' : 'bg-signal-done'
+                }`}
+                style={{
+                  width: `${preflightRunning ? preflightPct : summary.fullTextCoveragePct}%`,
+                }}
+              />
+            </div>
           </div>
         )}
 
@@ -738,6 +838,39 @@ export function DraftAuditSourcesPreflight({
           </div>
         </div>
 
+        {/* Chunked Folder Upload Live Progress Bar */}
+        {uploadProgress && (
+          <div
+            data-testid="preflight-upload-progress"
+            className="rounded-md border border-hairline bg-desk/50 px-3 py-1.5 space-y-1"
+          >
+            <div className="flex items-center justify-between text-[11px] text-ink-muted font-mono tabular-nums">
+              <span>
+                Matching batch {uploadProgress.batchIndex}/{uploadProgress.totalBatches} (
+                {uploadProgress.completed}/{uploadProgress.total} PDFs)
+              </span>
+              <span>
+                {Math.min(
+                  100,
+                  Math.round((uploadProgress.completed / Math.max(1, uploadProgress.total)) * 100),
+                )}
+                %
+              </span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-surface overflow-hidden">
+              <div
+                className="h-full bg-accent transition-[width] duration-200"
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.round((uploadProgress.completed / Math.max(1, uploadProgress.total)) * 100),
+                  )}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
         {/* Last Folder Drop Batch Feedback */}
         {lastDropResult && (
           <div
@@ -790,6 +923,118 @@ export function DraftAuditSourcesPreflight({
                 </span>
               </div>
             ))}
+          </div>
+        )}
+
+        {/* Collapsible Unmatched PDFs Drawer with One-Click Manual Pairing */}
+        {unmatchedPdfs.length > 0 && (
+          <div
+            data-testid="preflight-unmatched-drawer"
+            className="rounded-md border border-warn-border/70 bg-warn-tint/25 overflow-hidden"
+          >
+            <button
+              type="button"
+              onClick={() => setUnmatchedOpen((prev) => !prev)}
+              aria-expanded={unmatchedOpen}
+              data-testid="preflight-unmatched-toggle"
+              className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-[11.5px] font-medium text-ink hover:bg-warn-tint/40 transition-colors"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                {unmatchedOpen ? (
+                  <ChevronDown className="size-3.5 text-signal-warn" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="size-3.5 text-signal-warn" aria-hidden="true" />
+                )}
+                <span>Unmatched PDFs ({unmatchedPdfs.length}) — pair manually to a reference</span>
+              </span>
+              <span className="text-[10.5px] text-ink-muted font-normal">
+                {unmatchedOpen ? 'Hide' : 'Expand'}
+              </span>
+            </button>
+
+            {unmatchedOpen && (
+              <div className="px-3 pb-2.5 pt-1 space-y-2 border-t border-warn-border/40">
+                {unmatchedPdfs.map((item, idx) => {
+                  const defaultTarget = pairableSources[0]?.id ?? '';
+                  const selectedTarget = manualPairTargets[item.id] ?? defaultTarget;
+                  return (
+                    <div
+                      key={item.id}
+                      data-testid={`preflight-unmatched-row-${idx}`}
+                      className="rounded border border-hairline bg-surface px-2.5 py-2 space-y-1.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[11.5px] font-mono font-medium text-ink truncate">
+                            {item.filename}
+                          </div>
+                          {(item.extractedTitle || item.extractedDoi) && (
+                            <div className="text-[10.5px] text-ink-muted truncate">
+                              {item.extractedTitle ? item.extractedTitle : ''}
+                              {item.extractedTitle && item.extractedDoi ? ' · ' : ''}
+                              {item.extractedDoi ? `doi:${item.extractedDoi}` : ''}
+                            </div>
+                          )}
+                        </div>
+                        {onDismissUnmatchedPdf && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-tiny"
+                            onClick={() => onDismissUnmatchedPdf(item.id)}
+                            aria-label={`Dismiss ${item.filename}`}
+                          >
+                            <X className="size-3" />
+                          </Button>
+                        )}
+                      </div>
+
+                      {pairableSources.length > 0 && onBindUnmatchedPdf ? (
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            aria-label={`Pair ${item.filename} with reference`}
+                            value={selectedTarget}
+                            onChange={(e) =>
+                              setManualPairTargets((prev) => ({
+                                ...prev,
+                                [item.id]: e.target.value,
+                              }))
+                            }
+                            data-testid={`preflight-pair-select-${idx}`}
+                            className="flex-1 min-w-0 h-7 rounded border border-hairline bg-desk/40 px-2 text-[11px] text-ink focus:outline-none focus:ring-1 focus:ring-accent"
+                          >
+                            {pairableSources.map((src) => {
+                              const label = src.canonicalTitle || src.parsedTitle || src.rawReference;
+                              return (
+                                <option key={src.id} value={src.id}>
+                                  {src.refIndex > 0 ? `[${src.refIndex}] ` : ''}
+                                  {label.slice(0, 72)}
+                                </option>
+                              );
+                            })}
+                          </select>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            disabled={uploadingPdfs || !selectedTarget}
+                            onClick={() => void onBindUnmatchedPdf(item.id, selectedTarget)}
+                            data-testid={`preflight-pair-btn-${idx}`}
+                          >
+                            <Link2 className="size-3" aria-hidden="true" />
+                            <span>Pair</span>
+                          </Button>
+                        </div>
+                      ) : (
+                        <div className="text-[10.5px] text-ink-muted">
+                          All references already have full text attached.
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </div>

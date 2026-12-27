@@ -3357,14 +3357,18 @@ export class CouncilClient {
 
   getDraftAuditSources(
     auditId: string,
-    signal?: AbortSignal,
+    signalOrOptions?: AbortSignal | { status?: string; signal?: AbortSignal },
   ): Promise<{
     ok: true;
     auditId: string;
     sources: DraftAuditSourceRecord[];
     summary: DraftAuditSourceSummary;
   }> {
-    return this.request(`/api/draft-audit/${encodeURIComponent(auditId)}/sources`, { signal });
+    const isSignal = signalOrOptions instanceof AbortSignal;
+    const status = !isSignal ? signalOrOptions?.status : undefined;
+    const signal = isSignal ? signalOrOptions : signalOrOptions?.signal;
+    const qs = status && status !== 'all' ? `?status=${encodeURIComponent(status)}` : '';
+    return this.request(`/api/draft-audit/${encodeURIComponent(auditId)}/sources${qs}`, { signal });
   }
 
   runDraftAuditPreflight(
@@ -3466,7 +3470,7 @@ export class CouncilClient {
     }
 
     const res = await this.fetchImpl(
-      `${this.base}/api/draft-audit/${encodeURIComponent(auditId)}/sources/drop`,
+      `${this.base}/api/draft-audit/${encodeURIComponent(auditId)}/sources/match-pdfs`,
       {
         method: 'POST',
         body: formData,
@@ -3488,6 +3492,53 @@ export class CouncilClient {
       throw new Error(parsed.error || `PDF drop upload failed (HTTP ${res.status}).`);
     }
     return parsed;
+  }
+
+  bindDraftAuditSourceDoc(
+    auditId: string,
+    sourceId: string,
+    docId: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<{
+    ok: true;
+    auditId: string;
+    source: DraftAuditSourceRecord;
+    sources: DraftAuditSourceRecord[];
+    summary: DraftAuditSourceSummary;
+    requeuedItemsCount: number;
+    audit?: DraftAuditRecord;
+    auditSummary?: DraftAuditSummaryCounts;
+  }> {
+    return this.request(
+      `/api/draft-audit/${encodeURIComponent(auditId)}/sources/${encodeURIComponent(sourceId)}/bind-doc`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ docId }),
+        signal: options?.signal,
+      },
+    );
+  }
+
+  skipDraftAuditSourceAbstractOnly(
+    auditId: string,
+    sourceId: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<{
+    ok: true;
+    auditId: string;
+    source: DraftAuditSourceRecord;
+    sources: DraftAuditSourceRecord[];
+    summary: DraftAuditSourceSummary;
+    requeuedItemsCount: number;
+  }> {
+    return this.request(
+      `/api/draft-audit/${encodeURIComponent(auditId)}/sources/${encodeURIComponent(sourceId)}/bind-doc`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action: 'skip_abstract_only' }),
+        signal: options?.signal,
+      },
+    );
   }
 
   recheckDraftAuditSource(

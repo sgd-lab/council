@@ -1,7 +1,5 @@
 import {
   computeDraftAuditSourceSummary,
-  type DraftAuditDropMatchBatchResponse,
-  type DraftAuditDropMatchResultItem,
   type DraftAuditExistenceVerdict,
   type DraftAuditPreflightStreamEvent,
   type DraftAuditSourceMatchMethod,
@@ -27,6 +25,7 @@ import {
   getDraftAuditSourceById,
   listDraftAuditSources,
   requeueAuditItemsForMatchedSource,
+  updateDraftAuditPreflightStatus,
   updateDraftAuditSource,
   type UpdateDraftAuditSourcePatch,
 } from '../draftAuditDb';
@@ -56,11 +55,11 @@ import {
 export const PREFLIGHT_CONCURRENCY = 4;
 const PREFLIGHT_CACHE_VERSION = 'v1';
 const MAX_REMOTE_OA_PDF_BYTES = 22 * 1024 * 1024;
-const MAX_DROPPED_PDF_BYTES = 25 * 1024 * 1024;
 
 export interface DraftAuditPreflightDeps {
   getSession?: (sessionId: string) => CouncilSession | null | undefined;
   listLibraryDocs?: (councilId?: string) => LibraryDocumentFull[];
+  getLibraryDocDetail?: (docId: string) => LibraryDocumentDetailFull | null;
   findLibraryDocByDoi?: (doi: string) => LibraryDocumentFull | null;
   linkDocToCouncil?: (docId: string, councilId: string, linked: boolean) => void;
   isAirGapActive?: () => boolean;
@@ -126,18 +125,6 @@ export interface RunPreflightOptions {
   forceRecheck?: boolean;
   signal?: AbortSignal;
   onEvent?: (event: DraftAuditPreflightStreamEvent) => void;
-  deps?: DraftAuditPreflightDeps;
-}
-
-export interface DroppedPdfInput {
-  originalname: string;
-  mimetype?: string;
-  buffer: Buffer;
-}
-
-export interface MatchDroppedPdfsOptions {
-  targetSourceId?: string;
-  signal?: AbortSignal;
   deps?: DraftAuditPreflightDeps;
 }
 
@@ -989,6 +976,8 @@ export async function runDraftAuditSourcePreflight(
   const initialSources = listDraftAuditSources(auditId);
   const initialSummary = computeDraftAuditSourceSummary(initialSources);
 
+  updateDraftAuditPreflightStatus(auditId, 'running');
+
   options.onEvent?.({
     type: 'preflight_init',
     auditId,
@@ -997,6 +986,7 @@ export async function runDraftAuditSourcePreflight(
   });
 
   if (initialSources.length === 0) {
+    updateDraftAuditPreflightStatus(auditId, 'completed');
     options.onEvent?.({
       type: 'preflight_complete',
       auditId,
@@ -1020,6 +1010,7 @@ export async function runDraftAuditSourcePreflight(
     'in_library',
     'oa_fetched',
     'matched_from_drop',
+    'skipped_abstract_only',
   ]);
   const toProcess = workingSources.filter(
     (s) => forceRecheck || !readyStatuses.has(s.status),
@@ -1065,6 +1056,7 @@ export async function runDraftAuditSourcePreflight(
     );
   } catch (err) {
     if (options.signal?.aborted || isAbortError(err)) {
+      updateDraftAuditPreflightStatus(auditId, 'paused');
       const latest = listDraftAuditSources(auditId);
       const summary = computeDraftAuditSourceSummary(latest);
       options.onEvent?.({
@@ -1075,6 +1067,7 @@ export async function runDraftAuditSourcePreflight(
       });
       return { sources: latest, summary };
     }
+    updateDraftAuditPreflightStatus(auditId, 'paused');
     const message = err instanceof Error ? err.message : 'Source preflight failed.';
     options.onEvent?.({
       type: 'preflight_error',
@@ -1084,6 +1077,7 @@ export async function runDraftAuditSourcePreflight(
     throw err;
   }
 
+  updateDraftAuditPreflightStatus(auditId, 'completed');
   const finalSources = listDraftAuditSources(auditId);
   const finalSummary = computeDraftAuditSourceSummary(finalSources);
   options.onEvent?.({
@@ -1135,437 +1129,19 @@ export async function recheckSingleDraftAuditSource(
   return { source: updated, sources, summary };
 }
 
-// ── Folder / Multi-PDF Drop Auto-Matching ────────────────────────────────────
+// ── Folder / Multi-PDF Drop Auto-Matching (delegated to draftAuditFolderMatcher) ─
 
-interface ExtractedPdfFingerprint {
-  filename: string;
-  filenameTokens: Set<string>;
-  filenameYear: number | null;
-  dois: Set<string>;
-  arxivIds: Set<string>;
-  pmids: Set<string>;
-  titleGuess: string;
-  firstPagesText: string;
-  firstPagesNormalized: string;
-  firstPagesTokens: Set<string>;
-}
+export {
+  bindLibraryDocToAuditSource,
+  extractPdfFingerprint,
+  matchAndIngestDroppedPdfs,
+  matchDroppedPdfsToAuditSources,
+  MAX_DROPPED_PDF_BYTES,
+  scoreDroppedPdfAgainstSource,
+  skipAuditSourceAbstractOnly,
+  type DroppedPdfInput,
+  type ExtractedPdfFingerprint,
+  type FolderMatcherDeps,
+  type MatchDroppedPdfsOptions,
+} from './draftAuditFolderMatcher';
 
-function extractPdfFingerprint(
-  filename: string,
-  parsedTitle: string | undefined,
-  pages: ReadonlyArray<{ pageNumber: number; text: string }>,
-): ExtractedPdfFingerprint {
-  const firstPagesText = pages
-    .slice(0, 2)
-    .map((p) => p.text)
-    .join('\n')
-    .slice(0, 12_000);
-
-  const dois = new Set<string>();
-  for (const m of firstPagesText.matchAll(/\b(10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+)\b/g)) {
-    const clean = normalizeDoiClean(m[1]);
-    if (clean) dois.add(clean);
-  }
-  const filenameDoi = filename.match(/(10\.\d{4,9}[_-][A-Za-z0-9._-]+)/);
-  if (filenameDoi) {
-    const clean = normalizeDoiClean(filenameDoi[1].replace(/_/g, '/'));
-    if (clean) dois.add(clean);
-  }
-
-  const arxivIds = new Set<string>();
-  for (const m of firstPagesText.matchAll(
-    /(?:arxiv\.org\/(?:abs|pdf)\/|\barxiv\s*[:#]?\s*)([0-9]{4}\.[0-9]{4,5}(?:v\d+)?)/gi,
-  )) {
-    const id = normalizeArxivId(m[1]);
-    if (id) arxivIds.add(id);
-  }
-  const fnArxiv = filename.match(/\b(\d{4}\.\d{4,5}(?:v\d+)?)\b/);
-  if (fnArxiv) {
-    const id = normalizeArxivId(fnArxiv[1]);
-    if (id) arxivIds.add(id);
-  }
-
-  const pmids = new Set<string>();
-  for (const m of firstPagesText.matchAll(/\bPMID\s*[:#]?\s*(\d{6,9})\b/gi)) {
-    pmids.add(m[1]);
-  }
-
-  // Pick a clean title guess from parsed title or prominent lines on page 1
-  const page1Lines = (pages[0]?.text ?? '')
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length >= 16 && l.length <= 220 && !/^https?:\/\//i.test(l));
-  const titleGuess =
-    (parsedTitle && parsedTitle.trim().length >= 12 && !/\.pdf$/i.test(parsedTitle.trim())
-      ? parsedTitle.trim()
-      : page1Lines.slice(0, 3).join(' ').slice(0, 220)) || '';
-
-  const baseName = filename.replace(/\.pdf$/i, '');
-  const filenameYearMatch = baseName.match(/\b((?:19|20)\d{2})\b/);
-  const filenameYear = filenameYearMatch ? Number(filenameYearMatch[1]) : null;
-  const filenameTokens = new Set(
-    tokenizeForRetrieval(baseName.replace(/[_-]+/g, ' ')),
-  );
-  const firstPagesNormalized = normalizeTitleForComparison(firstPagesText);
-  const firstPagesTokens = new Set(tokenizeForRetrieval(firstPagesText));
-
-  return {
-    filename,
-    filenameTokens,
-    filenameYear,
-    dois,
-    arxivIds,
-    pmids,
-    titleGuess,
-    firstPagesText,
-    firstPagesNormalized,
-    firstPagesTokens,
-  };
-}
-
-function scoreDroppedPdfAgainstSource(
-  fp: ExtractedPdfFingerprint,
-  source: DraftAuditSourceRecord,
-): { score: number; method: string } {
-  const sourceDois = [source.canonicalDoi, source.parsedDoi]
-    .map((d) => normalizeDoiClean(d))
-    .filter((v): v is string => Boolean(v));
-  for (const d of sourceDois) {
-    if (fp.dois.has(d)) {
-      return { score: 1.0, method: 'doi' };
-    }
-  }
-
-  const sourceArxiv = source.parsedArxivId ? normalizeArxivId(source.parsedArxivId) : undefined;
-  if (sourceArxiv && fp.arxivIds.has(sourceArxiv)) {
-    return { score: 0.98, method: 'arxiv' };
-  }
-
-  if (source.parsedPmid && fp.pmids.has(source.parsedPmid.trim())) {
-    return { score: 0.98, method: 'pmid' };
-  }
-
-  const targetTitles = [source.canonicalTitle, source.parsedTitle].filter(
-    (t): t is string => Boolean(t && !isGenericInlineTitle(t)),
-  );
-  const targetSurnames = extractSurnameSet([
-    ...source.canonicalAuthors,
-    ...source.parsedAuthors,
-  ]);
-  const targetYear = source.canonicalYear ?? source.parsedYear;
-
-  let bestContentScore = 0;
-  for (const title of targetTitles) {
-    const titleSim = computeTitleSimilarity(title, fp.titleGuess);
-    const normTitle = normalizeTitleForComparison(title);
-    const exactSubstringInPage =
-      normTitle.length >= 18 && fp.firstPagesNormalized.includes(normTitle);
-
-    const titleToks = Array.from(new Set(tokenizeForRetrieval(title)));
-    let titleRecallInPage = 0;
-    if (titleToks.length > 0) {
-      const hits = titleToks.filter((t) => fp.firstPagesTokens.has(t)).length;
-      titleRecallInPage = hits / titleToks.length;
-    }
-
-    let surnameHit = false;
-    for (const s of targetSurnames) {
-      if (fp.firstPagesTokens.has(s) || fp.firstPagesText.toLowerCase().includes(s)) {
-        surnameHit = true;
-        break;
-      }
-    }
-    const yearHit =
-      typeof targetYear === 'number' &&
-      (fp.firstPagesText.includes(String(targetYear)) ||
-        fp.firstPagesText.includes(String(targetYear - 1)) ||
-        fp.firstPagesText.includes(String(targetYear + 1)));
-
-    let candidateScore = exactSubstringInPage
-      ? 0.90
-      : Math.max(titleSim * 0.78, titleRecallInPage * 0.70);
-    if (surnameHit) candidateScore += 0.14;
-    if (yearHit) candidateScore += 0.06;
-    if (candidateScore > bestContentScore) bestContentScore = Math.min(0.96, candidateScore);
-  }
-
-  if (bestContentScore >= 0.52) {
-    return { score: bestContentScore, method: 'content_title_author' };
-  }
-
-  // Fallback: filename matching (e.g., "Chen_2023_Sleep_Restriction.pdf")
-  let filenameScore = 0;
-  let filenameSurnameHit = false;
-  for (const s of targetSurnames) {
-    if (fp.filenameTokens.has(s) || fp.filename.toLowerCase().includes(s)) {
-      filenameSurnameHit = true;
-      break;
-    }
-  }
-  const filenameYearHit =
-    typeof targetYear === 'number' &&
-    fp.filenameYear !== null &&
-    Math.abs(fp.filenameYear - targetYear) <= 1;
-
-  let filenameTitleOverlap = 0;
-  for (const title of targetTitles) {
-    const titleToks = Array.from(new Set(tokenizeForRetrieval(title)));
-    if (titleToks.length === 0) continue;
-    const hits = titleToks.filter((t) => fp.filenameTokens.has(t)).length;
-    const ratio = hits / Math.min(titleToks.length, Math.max(3, fp.filenameTokens.size));
-    if (ratio > filenameTitleOverlap) filenameTitleOverlap = Math.min(1, ratio);
-  }
-
-  if (filenameSurnameHit) filenameScore += 0.34;
-  if (filenameYearHit) filenameScore += 0.22;
-  filenameScore += filenameTitleOverlap * 0.36;
-
-  // Require at least two signals (e.g., surname + year, or surname + title tokens, or strong title tokens)
-  const hasEnoughFilenameEvidence =
-    (filenameSurnameHit && (filenameYearHit || filenameTitleOverlap >= 0.3)) ||
-    filenameTitleOverlap >= 0.65;
-
-  if (hasEnoughFilenameEvidence && filenameScore >= 0.48) {
-    return { score: Math.min(0.84, filenameScore), method: 'filename_fallback' };
-  }
-
-  return { score: Math.max(bestContentScore, filenameScore), method: 'none' };
-}
-
-export async function matchAndIngestDroppedPdfs(
-  auditId: string,
-  files: ReadonlyArray<DroppedPdfInput>,
-  options: MatchDroppedPdfsOptions = {},
-): Promise<DraftAuditDropMatchBatchResponse> {
-  const deps = resolveDefaultPreflightDeps(options.deps);
-  const audit = getDraftAuditById(auditId);
-  if (!audit) {
-    throw new Error(`Draft audit not found: ${auditId}`);
-  }
-
-  const allSources = listDraftAuditSources(auditId);
-  const claimedSourceIds = new Set<string>();
-  const results: DraftAuditDropMatchResultItem[] = [];
-  let matchedCount = 0;
-  let unmatchedCount = 0;
-  let invalidCount = 0;
-  let totalRequeuedItems = 0;
-
-  const priorityOrder = (status: DraftAuditSourceStatus): number => {
-    switch (status) {
-      case 'missing_pdf':
-        return 0;
-      case 'unchecked_offline':
-        return 1;
-      case 'pending':
-        return 2;
-      case 'flagged_nonexistent':
-        return 3;
-      default:
-        return 4;
-    }
-  };
-
-  for (const file of files) {
-    if (options.signal?.aborted) break;
-
-    if (!file.buffer || file.buffer.byteLength === 0 || file.buffer.byteLength > MAX_DROPPED_PDF_BYTES) {
-      invalidCount += 1;
-      results.push({
-        filename: file.originalname,
-        outcome: 'invalid_file',
-        matchedSourceId: null,
-        matchedRefKey: null,
-        matchedTitle: null,
-        libraryDocId: null,
-        matchScore: 0,
-        matchMethod: null,
-        requeuedItemsCount: 0,
-        message: 'File is empty or exceeds the 25 MB per-PDF limit.',
-      });
-      continue;
-    }
-
-    if (!isPdfBuffer(file.buffer)) {
-      invalidCount += 1;
-      results.push({
-        filename: file.originalname,
-        outcome: 'invalid_file',
-        matchedSourceId: null,
-        matchedRefKey: null,
-        matchedTitle: null,
-        libraryDocId: null,
-        matchScore: 0,
-        matchMethod: null,
-        requeuedItemsCount: 0,
-        message: 'File is not a valid PDF (missing %PDF- header).',
-      });
-      continue;
-    }
-
-    try {
-      let targetSource: DraftAuditSourceRecord | null = null;
-      let matchScore = 0;
-      let matchMethod = '';
-
-      if (options.targetSourceId && files.length === 1) {
-        const direct = allSources.find((s) => s.id === options.targetSourceId) ?? null;
-        if (direct) {
-          targetSource = direct;
-          matchScore = 1.0;
-          matchMethod = 'manual_upload';
-        }
-      }
-
-      if (!targetSource) {
-        const parsed = await deps.parsePdfBuffer(file.buffer, {
-          docId: `drop-probe-${Date.now()}`,
-          filename: file.originalname,
-          mimeType: 'application/pdf',
-        });
-        const fp = extractPdfFingerprint(file.originalname, parsed.title, parsed.pages);
-
-        const sortedCandidates = [...allSources].sort(
-          (a, b) => priorityOrder(a.status) - priorityOrder(b.status),
-        );
-
-        let bestCandidate: { source: DraftAuditSourceRecord; score: number; method: string } | null = null;
-        for (const candidate of sortedCandidates) {
-          if (claimedSourceIds.has(candidate.id)) continue;
-          const scored = scoreDroppedPdfAgainstSource(fp, candidate);
-          const minThreshold = scored.method === 'filename_fallback' ? 0.48 : 0.52;
-          if (scored.score < minThreshold) continue;
-
-          // Slightly prefer unresolved sources over already-ready sources on near ties
-          const statusBonus = priorityOrder(candidate.status) <= 3 ? 0.04 : 0;
-          const adjusted = scored.score + statusBonus;
-          const bestAdjusted = bestCandidate
-            ? bestCandidate.score + (priorityOrder(bestCandidate.source.status) <= 3 ? 0.04 : 0)
-            : -1;
-          if (adjusted > bestAdjusted) {
-            bestCandidate = { source: candidate, score: scored.score, method: scored.method };
-          }
-        }
-
-        if (bestCandidate) {
-          targetSource = bestCandidate.source;
-          matchScore = bestCandidate.score;
-          matchMethod = bestCandidate.method;
-        }
-      }
-
-      if (!targetSource) {
-        unmatchedCount += 1;
-        results.push({
-          filename: file.originalname,
-          outcome: 'unmatched',
-          matchedSourceId: null,
-          matchedRefKey: null,
-          matchedTitle: null,
-          libraryDocId: null,
-          matchScore: 0,
-          matchMethod: null,
-          requeuedItemsCount: 0,
-          message: 'No matching reference found in this draft bibliography.',
-        });
-        continue;
-      }
-
-      claimedSourceIds.add(targetSource.id);
-      const bestTitle =
-        targetSource.canonicalTitle ||
-        targetSource.parsedTitle ||
-        file.originalname.replace(/\.pdf$/i, '');
-      const bestAuthors =
-        targetSource.canonicalAuthors.length > 0
-          ? targetSource.canonicalAuthors
-          : targetSource.parsedAuthors;
-      const bestYear = targetSource.canonicalYear ?? targetSource.parsedYear ?? undefined;
-      const bestDoi = targetSource.canonicalDoi ?? targetSource.parsedDoi ?? undefined;
-
-      const ingested = await deps.ingestDocument(
-        {
-          originalname: file.originalname,
-          mimetype: 'application/pdf',
-          buffer: file.buffer,
-          size: file.buffer.byteLength,
-        },
-        {
-          councilId: audit.sessionId,
-          title: bestTitle,
-          authors: bestAuthors,
-          year: bestYear,
-          doi: bestDoi,
-          arxivId: targetSource.parsedArxivId ?? undefined,
-          pmid: targetSource.parsedPmid ?? undefined,
-          tags: ['draft-audit-upload', 'pdf'],
-        },
-      );
-
-      deps.linkDocToCouncil(ingested.id, audit.sessionId, true);
-
-      const updatedSource = updateDraftAuditSource(targetSource.id, {
-        status: 'matched_from_drop',
-        existenceVerdict: 'verified_real',
-        existenceReason: `Matched dropped PDF "${file.originalname}" (${matchMethod.replace(/_/g, ' ')}) and ingested into Library.`,
-        libraryDocId: ingested.id,
-        matchedVia: options.targetSourceId ? 'manual_upload' : 'folder_drop',
-        canonicalTitle: targetSource.canonicalTitle ?? ingested.title ?? bestTitle,
-        canonicalAuthors:
-          targetSource.canonicalAuthors.length > 0
-            ? targetSource.canonicalAuthors
-            : ingested.authors ?? bestAuthors,
-        canonicalYear: targetSource.canonicalYear ?? ingested.year ?? bestYear ?? null,
-        canonicalDoi: targetSource.canonicalDoi ?? ingested.doi ?? bestDoi ?? null,
-      });
-
-      const requeued = requeueAuditItemsForMatchedSource(auditId, updatedSource ?? targetSource);
-      totalRequeuedItems += requeued;
-      matchedCount += 1;
-
-      results.push({
-        filename: file.originalname,
-        outcome: 'matched',
-        matchedSourceId: targetSource.id,
-        matchedRefKey: targetSource.refKey,
-        matchedTitle: bestTitle,
-        libraryDocId: ingested.id,
-        matchScore: Number(matchScore.toFixed(3)),
-        matchMethod,
-        requeuedItemsCount: requeued,
-        message:
-          requeued > 0
-            ? `Matched "${bestTitle}" and queued ${requeued} citation${requeued === 1 ? '' : 's'} for full-text re-verification.`
-            : `Matched "${bestTitle}" and added to Library for full-text verification.`,
-      });
-    } catch (err) {
-      invalidCount += 1;
-      results.push({
-        filename: file.originalname,
-        outcome: 'error',
-        matchedSourceId: null,
-        matchedRefKey: null,
-        matchedTitle: null,
-        libraryDocId: null,
-        matchScore: 0,
-        matchMethod: null,
-        requeuedItemsCount: 0,
-        message: err instanceof Error ? err.message : 'Failed to parse or ingest PDF.',
-      });
-    }
-  }
-
-  const sources = listDraftAuditSources(auditId);
-  const sourceSummary = computeDraftAuditSourceSummary(sources);
-
-  return {
-    ok: true,
-    matchedCount,
-    unmatchedCount,
-    invalidCount,
-    requeuedItemsCount: totalRequeuedItems,
-    results,
-    sources,
-    sourceSummary,
-  };
-}

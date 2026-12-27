@@ -720,6 +720,28 @@ export const PROJECTS_DB_MIGRATIONS: readonly SchemaMigration[] = [
       `);
     },
   },
+  {
+    version: 12,
+    name: 'draft_audit_preflight_status_v12',
+    up(db: DatabaseSync): void {
+      const cols = db.prepare(`PRAGMA table_info(draft_audits)`).all() as Array<{ name: string }>;
+      if (!cols.some((c) => c.name === 'preflight_status')) {
+        db.exec(`
+          ALTER TABLE draft_audits
+          ADD COLUMN preflight_status TEXT NOT NULL DEFAULT 'idle';
+        `);
+      }
+    },
+    down(db: DatabaseSync): void {
+      const cols = db.prepare(`PRAGMA table_info(draft_audits)`).all() as Array<{ name: string }>;
+      if (cols.some((c) => c.name === 'preflight_status')) {
+        db.exec(`
+          ALTER TABLE draft_audits
+          DROP COLUMN preflight_status;
+        `);
+      }
+    },
+  },
 ];
 
 

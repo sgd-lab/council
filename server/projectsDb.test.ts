@@ -52,8 +52,8 @@ test('PROJECTS_DB_MIGRATIONS creates tables, composite indexes, CHECK constraint
   try {
     db.exec('PRAGMA foreign_keys = ON;');
     const result = runMigrations(db, PROJECTS_DB_MIGRATIONS);
-    assert.deepEqual(result.applied, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    assert.equal(result.toVersion, 10);
+    assert.deepEqual(result.applied, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    assert.equal(result.toVersion, 12);
 
     const tables = (
       db
@@ -69,6 +69,7 @@ test('PROJECTS_DB_MIGRATIONS creates tables, composite indexes, CHECK constraint
     assert.ok(tables.includes('term_source_definitions'));
     assert.ok(tables.includes('draft_audits'));
     assert.ok(tables.includes('draft_audit_items'));
+    assert.ok(tables.includes('draft_audit_sources'));
     assert.ok(tables.includes('library_notes'));
     assert.ok(tables.includes('library_shingle_index'));
     assert.ok(tables.includes('library_shingle_meta'));
@@ -93,6 +94,7 @@ test('PROJECTS_DB_MIGRATIONS creates tables, composite indexes, CHECK constraint
     assert.ok(indexes.includes('idx_draft_audits_session_updated'));
     assert.ok(indexes.includes('idx_draft_audit_items_audit_verdict'));
     assert.ok(indexes.includes('idx_draft_audit_items_audit_order'));
+    assert.ok(indexes.includes('idx_draft_audit_sources_audit_status'));
     assert.ok(indexes.includes('idx_library_shingle_fingerprint'));
     assert.ok(indexes.includes('idx_library_shingle_doc'));
     assert.ok(indexes.includes('idx_library_notes_session_created'));
@@ -176,7 +178,7 @@ test('PROJECTS_DB_MIGRATIONS creates tables, composite indexes, CHECK constraint
 
     // Rollback cleanly to version 0
     const rolledBack = rollbackMigrations(db, PROJECTS_DB_MIGRATIONS, 0);
-    assert.deepEqual(rolledBack.rolledBack, [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+    assert.deepEqual(rolledBack.rolledBack, [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
     assert.equal(rolledBack.toVersion, 0);
     const tablesAfter = (
       db
@@ -192,6 +194,7 @@ test('PROJECTS_DB_MIGRATIONS creates tables, composite indexes, CHECK constraint
     assert.ok(!tablesAfter.includes('term_source_definitions'));
     assert.ok(!tablesAfter.includes('draft_audits'));
     assert.ok(!tablesAfter.includes('draft_audit_items'));
+    assert.ok(!tablesAfter.includes('draft_audit_sources'));
     assert.ok(!tablesAfter.includes('library_notes'));
     assert.ok(!tablesAfter.includes('library_shingle_index'));
     assert.ok(!tablesAfter.includes('library_shingle_meta'));
