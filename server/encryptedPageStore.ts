@@ -552,6 +552,7 @@ export class EncryptedPageStore {
   private readonly dirtyPages = new Set<number>();
   private readonly pageHashes = new Map<number, Buffer>();
 
+  private headerDirty = false;
   private flushCount = 0;
   private totalPagesWritten = 0;
   private lastFlushPagesWritten = 0;
@@ -675,7 +676,7 @@ export class EncryptedPageStore {
     if (version !== PAGE_STORE_VERSION) {
       throw new EncryptedPageStoreIntegrityError(`Unsupported encrypted page store version ${version}`);
     }
-    const storedPageSize = validatePageSize(header.readUInt32LE(12));
+    const rawPageSize = header.readUInt32LE(12);
     const storedLogicalSize = Number(header.readBigUInt64LE(16));
     const storedSalt = Buffer.from(header.subarray(24, 40));
     const storedGeneration = Number(header.readBigUInt64LE(40));
@@ -686,6 +687,7 @@ export class EncryptedPageStore {
     if (!crypto.timingSafeEqual(storedMac, expectedMac)) {
       throw new EncryptedPageStoreIntegrityError('Encrypted page store header MAC verification failed');
     }
+    const storedPageSize = validatePageSize(rawPageSize);
 
     this.pageSize = storedPageSize;
     this.slotSize = storedPageSize + PAGE_OVERHEAD_SIZE;
@@ -757,6 +759,7 @@ export class EncryptedPageStore {
       if (this.dirtyPages.has(oldestKey) && oldestBuf) {
         this.writeSingleDirtyPageToDisk(oldestKey, oldestBuf);
         this.totalPagesWritten += 1;
+        this.headerDirty = true;
       }
       this.cache.delete(oldestKey);
     }
@@ -831,6 +834,7 @@ export class EncryptedPageStore {
     const minLogicalSize = pageIndex * this.pageSize + data.length;
     if (minLogicalSize > this.logicalSize) {
       this.logicalSize = minLogicalSize;
+      this.headerDirty = true;
     }
   }
 
@@ -855,7 +859,10 @@ export class EncryptedPageStore {
         this.pageHashes.delete(pageIdx);
       }
     }
-    this.logicalSize = newLogicalSize;
+    if (this.logicalSize !== newLogicalSize) {
+      this.logicalSize = newLogicalSize;
+      this.headerDirty = true;
+    }
   }
 
   public readAll(): Buffer {
@@ -905,7 +912,10 @@ export class EncryptedPageStore {
       }
     }
 
-    this.logicalSize = newLogicalSize;
+    if (this.logicalSize !== newLogicalSize) {
+      this.logicalSize = newLogicalSize;
+      this.headerDirty = true;
+    }
     return {
       changedPages,
       totalPages: newPageCount,
@@ -1071,7 +1081,10 @@ export class EncryptedPageStore {
       }
     }
 
-    this.logicalSize = newLogicalSize;
+    if (this.logicalSize !== newLogicalSize) {
+      this.logicalSize = newLogicalSize;
+      this.headerDirty = true;
+    }
     return {
       changedPages,
       totalPages: newPageCount,
@@ -1143,7 +1156,10 @@ export class EncryptedPageStore {
       }
     }
 
-    this.logicalSize = newLogicalSize;
+    if (this.logicalSize !== newLogicalSize) {
+      this.logicalSize = newLogicalSize;
+      this.headerDirty = true;
+    }
     return {
       changedPages,
       totalPages: newPageCount,
@@ -1173,11 +1189,12 @@ export class EncryptedPageStore {
       fs.ftruncateSync(this.fd, expectedFileSize);
     }
 
-    if (pagesWritten > 0 || currentFileSize !== expectedFileSize) {
+    if (pagesWritten > 0 || currentFileSize !== expectedFileSize || this.headerDirty) {
       this.generation += 1;
       this.writeHeaderToDisk();
       bytesWritten += PAGE_STORE_HEADER_SIZE;
       fs.fsyncSync(this.fd);
+      this.headerDirty = false;
     }
 
     this.flushCount += 1;
@@ -1215,7 +1232,7 @@ export class EncryptedPageStore {
   public close(): void {
     if (this.closed) return;
     try {
-      if (this.dirtyPages.size > 0) {
+      if (this.dirtyPages.size > 0 || this.headerDirty) {
         this.flush();
       }
     } finally {
