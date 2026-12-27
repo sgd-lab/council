@@ -422,5 +422,28 @@ describe('markdownBridge leaked visual blocks and protocol leak regressions', ()
       ),
     );
   });
+
+  it('handles sticky-regex edge cases: h/H/d/D prose, balanced URL parens, escaped dollar, unclosed delimiters, and HTML entities', () => {
+    const md =
+      'Hardware & Data <test> "quoted" with \\$50 and https://en.wikipedia.org/wiki/Lithium_(battery). plus DOI:10.1002/adma.202000751; and unclosed *star [bracket **bold *nested* `code` [ev-2]**.';
+    const html = markdownToTiptapHtml(md);
+
+    assert.ok(html.includes('Hardware &amp; Data &lt;test&gt; &quot;quoted&quot; with $50'));
+    assert.ok(
+      html.includes(
+        '<a href="https://en.wikipedia.org/wiki/Lithium_(battery)" target="_blank" rel="noopener noreferrer">https://en.wikipedia.org/wiki/Lithium_(battery)</a>.',
+      ),
+    );
+    assert.ok(
+      html.includes(
+        '<a href="https://doi.org/10.1002/adma.202000751" target="_blank" rel="noopener noreferrer">doi:10.1002/adma.202000751</a>;',
+      ),
+    );
+    assert.ok(
+      html.includes(
+        '<strong>bold <em>nested</em> <code>code</code> <span data-type="evidence-citation" data-ev-id="ev-2"></span></strong>',
+      ),
+    );
+  });
 });
 

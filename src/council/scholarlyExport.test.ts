@@ -10,6 +10,7 @@ import {
   exportExtractionMatrixToCsv,
   exportReportToLaTeX,
   exportReportToTypst,
+  exportShareableReportHtml,
   generateBibTeXKey,
   normalizeExtractionMatrix,
 } from './scholarlyExport';
@@ -438,5 +439,10 @@ describe('scholarlyExport (Method 3: BibTeX, LaTeX, CSV & Extraction Matrix)', (
     const htmlWithRefs = exportAuditProofBundleHtml(session, 'apa', { includeReferences: true });
     assert.ok(htmlWithRefs.includes('<section class="references">'));
     assert.ok(htmlWithRefs.includes('Reference Ledger (APA)'));
+
+    const shareHtml = exportShareableReportHtml(session, 'apa');
+    assert.ok(shareHtml.includes('id="evidence-ev-1"'));
+    assert.ok(shareHtml.includes('id="council-ev-map"'));
+    assert.ok(shareHtml.includes('12 mS/cm ionic conductivity at room temperature.'));
   });
 });

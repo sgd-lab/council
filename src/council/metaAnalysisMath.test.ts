@@ -315,6 +315,44 @@ test('Leave-One-Out sensitivity recalculates pooled estimates excluding each stu
   // Removing the huge outlier drops I^2 to 0 and pulls pooled effect down near ~0.2233
   assert.equal(withoutOutlier.iSquared, 0);
   approx(withoutOutlier.pooledEffect, (0.20 + 0.25 + 0.22) / 3, 1e-4, 'LOO without outlier');
+
+  // Verify algebraic fixed & lean-scalar random LOO match direct independent per-subset pooling to 1e-10
+  for (const ratioScale of [false, true]) {
+    const fixedLoo = computeLeaveOneOut(comp.studies, 'fixed', ratioScale);
+    const randLoo = computeLeaveOneOut(comp.studies, 'random', ratioScale);
+    assert.equal(fixedLoo.length, comp.studies.length);
+    assert.equal(randLoo.length, comp.studies.length);
+
+    for (let i = 0; i < comp.studies.length; i += 1) {
+      const sub = comp.studies.filter((_, idx) => idx !== i);
+      const sumW = sub.reduce((a, s) => a + 1 / s.variance, 0);
+      const sumWY = sub.reduce((a, s) => a + s.effect / s.variance, 0);
+      const sumW2 = sub.reduce((a, s) => a + (1 / s.variance) ** 2, 0);
+      const fe = sumWY / sumW;
+      const feSe = Math.sqrt(1 / sumW);
+      const q = sub.reduce((a, s) => a + (1 / s.variance) * (s.effect - fe) ** 2, 0);
+      const df = sub.length - 1;
+      const i2 = Math.max(0, Math.min(100, q > 0 ? ((q - df) / q) * 100 : 0));
+      const cConst = sumW - sumW2 / sumW;
+      const tau2 = cConst > 0 ? Math.max(0, (q - df) / cConst) : 0;
+      const sumRW = sub.reduce((a, s) => a + 1 / (s.variance + tau2), 0);
+      const re = sub.reduce((a, s) => a + s.effect / (s.variance + tau2), 0) / sumRW;
+      const reSe = Math.sqrt(1 / sumRW);
+
+      approx(fixedLoo[i].pooledEffect, fe, 1e-10, `FE LOO[${i}] effect`);
+      approx(fixedLoo[i].se, feSe, 1e-10, `FE LOO[${i}] se`);
+      approx(fixedLoo[i].iSquared, i2, 1e-9, `FE LOO[${i}] I^2`);
+      approx(fixedLoo[i].tauSquared, tau2, 1e-10, `FE LOO[${i}] tau^2`);
+      approx(randLoo[i].pooledEffect, re, 1e-10, `RE LOO[${i}] effect`);
+      approx(randLoo[i].se, reSe, 1e-10, `RE LOO[${i}] se`);
+      approx(
+        randLoo[i].displayEffect,
+        ratioScale ? Math.exp(re) : re,
+        1e-10,
+        `RE LOO[${i}] displayEffect`,
+      );
+    }
+  }
 });
 
 test("Egger's regression detects strong small-study asymmetry and stays null on symmetric studies", () => {
