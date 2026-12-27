@@ -324,7 +324,7 @@ export function applySurgicalSectionUpdate(
     if (hasHeading) {
       const parsedReplacement = parseMarkdownH2Sections(cleanBlock);
       if (parsedReplacement.sections.length > 0) {
-        sections[matchedIdx] = parsedReplacement.sections[0];
+        sections.splice(matchedIdx, 1, ...parsedReplacement.sections);
       } else {
         sections[matchedIdx] = {
           headingLine: target.headingLine,
@@ -1424,11 +1424,14 @@ export async function handleTargetedResearchAppend(
     const newEvidenceText = newlyAddedEvidence
       .map((e) => `[${e.id}] ${e.title} (${e.url}) — ${e.rawSnippet.slice(0, 320)}`)
       .join('\n');
-    const targetSectionCitedIds = new Set(
-      targetSection
-        ? Array.from(targetSection.body.matchAll(/\[(ev-\d+)\]/gi), (m) => m[1].toLowerCase())
-        : [],
-    );
+    const targetSectionCitedIds = new Set<string>();
+    if (targetSection) {
+      for (const bracketMatch of targetSection.body.matchAll(/\[([^\]]*\bev-\d+\b[^\]]*)\]/gi)) {
+        for (const idMatch of bracketMatch[1].matchAll(/\bev-\d+\b/gi)) {
+          targetSectionCitedIds.add(idMatch[0].toLowerCase());
+        }
+      }
+    }
     const promptTerms = prompt
       .toLowerCase()
       .split(/[^a-z0-9]+/)
