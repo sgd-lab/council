@@ -14,6 +14,7 @@ import {
 import { getGeminiClient, isProviderConfigured } from './researchMesh';
 import { embedTexts, extractGeminiUsage, isLlmProviderConfigured } from './llmProviderClient';
 import { executeManagedGeminiCall, parseJsonObjectSafely } from './engine/modelGateway';
+import { activeTelemetryStorage } from './engine/engineUtils';
 import { isAirGapEnabled } from './airGapGuard';
 import { applyPreEgressPiiGuard, PiiBlockedError } from './engine/piiScanner';
 import { recordSessionLlmUsage } from './costLedger';
@@ -89,7 +90,8 @@ async function generateContentWithFallback(
             },
           }),
       });
-      if (meta?.councilId) {
+      const activeTelemetry = activeTelemetryStorage.getStore();
+      if (meta?.councilId && activeTelemetry?.session.id !== meta.councilId) {
         try {
           recordSessionLlmUsage({
             councilId: meta.councilId,
@@ -1082,7 +1084,10 @@ export async function askLibraryQuestion(params: {
     topK: params.topK ?? 10,
     maxTokenBudget: Math.max(500, params.maxTokenBudget ?? 4000),
   });
-  const hits = packed.hits.length > 0 ? packed.hits : rawHits;
+  if (packed.hits.length === 0) {
+    throw new Error('Matching passages exceeded the configured token budget and could not be packed safely.');
+  }
+  const hits = packed.hits;
   const hitByKey = packed.citationMap;
   const contextBlocks =
     packed.formattedContext.trim().length > 0
