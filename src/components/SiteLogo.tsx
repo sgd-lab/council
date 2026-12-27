@@ -109,6 +109,7 @@ export const SiteLogo: React.FC<SiteLogoProps> = memo(({
           ref={imgRef}
           src={faviconSrc}
           alt=""
+          loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
           onLoad={(e) => {

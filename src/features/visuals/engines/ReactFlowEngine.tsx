@@ -1,5 +1,15 @@
 import { sanitizeDownloadSlug, triggerBlobDownload, triggerDataUrlDownload } from '../../../council/downloadHelper';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -35,8 +45,45 @@ interface SwissNodeData extends Record<string, unknown> {
   tone: RFNodeTone;
   sourceIds: string[];
   direction: 'LR' | 'TB';
-  isSelectedNode: boolean;
   onInspectEvidence?: (evId: string) => void;
+}
+
+interface RfSelectionStore {
+  get: () => string | null;
+  set: (next: string | null) => void;
+  subscribe: (listener: () => void) => () => void;
+}
+
+function createRfSelectionStore(): RfSelectionStore {
+  let current: string | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => current,
+    set: (next: string | null) => {
+      if (current === next) return;
+      current = next;
+      for (const fn of listeners) fn();
+    },
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
+const SelectedRfNodeContext = createContext<RfSelectionStore | null>(null);
+
+function useIsRfNodeSelected(nodeId: string): boolean {
+  const store = useContext(SelectedRfNodeContext);
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => (store ? store.subscribe(onStoreChange) : () => {}),
+    [store],
+  );
+  const getSnapshot = useCallback(
+    () => (store ? store.get() === nodeId : false),
+    [store, nodeId],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 type SwissFlowNode = Node<SwissNodeData, 'swiss'>;
@@ -82,14 +129,15 @@ const TONE_STYLES: Record<
   },
 };
 
-const SwissCustomNode = memo(function SwissCustomNode({ data }: NodeProps<SwissFlowNode>) {
+const SwissCustomNode = memo(function SwissCustomNode({ id, data }: NodeProps<SwissFlowNode>) {
   const style = TONE_STYLES[data.tone] ?? TONE_STYLES.neutral;
   const isLR = data.direction === 'LR';
+  const isSelectedNode = useIsRfNodeSelected(id);
 
   return (
     <div
       className={`relative w-[228px] rounded-xl border px-3.5 py-2.5 transition-all duration-150 ${style.card} ${
-        data.isSelectedNode ? 'ring-2 ring-accent/35' : ''
+        isSelectedNode ? 'ring-2 ring-accent/35' : ''
       }`}
     >
       <Handle
@@ -238,6 +286,13 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
   const [positions, setPositions] = useState<Record<string, PositionedReactFlowNode>>({});
   const [layoutReady, setLayoutReady] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const selectionStoreRef = useRef<RfSelectionStore | null>(null);
+  if (selectionStoreRef.current === null) {
+    selectionStoreRef.current = createRfSelectionStore();
+  }
+  useEffect(() => {
+    selectionStoreRef.current?.set(selectedNodeId);
+  }, [selectedNodeId]);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -288,13 +343,12 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
           tone: n.tone ?? 'neutral',
           sourceIds: n.sourceIds ?? [],
           direction: spec.direction ?? 'LR',
-          isSelectedNode: selectedNodeId === n.id,
           onInspectEvidence,
         },
         draggable: false,
       };
     });
-  }, [spec.nodes, spec.direction, positions, selectedNodeId, onInspectEvidence]);
+  }, [spec.nodes, spec.direction, positions, onInspectEvidence]);
 
   const rfEdges: Edge[] = useMemo(() => {
     const validIds = new Set(spec.nodes.map((n) => n.id));
@@ -437,25 +491,28 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
       </div>
 
       <div style={{ height: canvasHeight }} className="w-full relative">
-        <ReactFlow
-          nodes={rfNodes}
-          edges={rfEdges}
-          nodeTypes={NODE_TYPES}
-          onNodeClick={(_evt, node) =>
-            setSelectedNodeId((prev) => (prev === node.id ? null : node.id))
-          }
-          onPaneClick={() => setSelectedNodeId(null)}
-          fitView
-          fitViewOptions={{ padding: 0.16 }}
-          minZoom={0.35}
-          maxZoom={1.8}
-          nodesDraggable={false}
-          nodesConnectable={false}
-          elementsSelectable
-          proOptions={{ hideAttribution: false }}
-        >
-          <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="var(--c-hairline-strong)" />
-        </ReactFlow>
+        <SelectedRfNodeContext.Provider value={selectionStoreRef.current}>
+          <ReactFlow
+            nodes={rfNodes}
+            edges={rfEdges}
+            nodeTypes={NODE_TYPES}
+            onlyRenderVisibleElements
+            onNodeClick={(_evt, node) =>
+              setSelectedNodeId((prev) => (prev === node.id ? null : node.id))
+            }
+            onPaneClick={() => setSelectedNodeId(null)}
+            fitView
+            fitViewOptions={{ padding: 0.16 }}
+            minZoom={0.35}
+            maxZoom={1.8}
+            nodesDraggable={false}
+            nodesConnectable={false}
+            elementsSelectable
+            proOptions={{ hideAttribution: false }}
+          >
+            <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="var(--c-hairline-strong)" />
+          </ReactFlow>
+        </SelectedRfNodeContext.Provider>
       </div>
 
       {selectedSpecNode && (

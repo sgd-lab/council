@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence } from 'motion/react';
 import type {
   CitationCheck,
@@ -12,11 +12,17 @@ import { countMarkdownWords } from '../council/protocol';
 import { buildReportToc, type TocNode } from '../council/reportToc';
 import { stripManuscriptReferences } from '../council/referenceVisibility';
 import { councilClient } from '../council/client';
-import { ExtractionMatrixPanel } from './ExtractionMatrixPanel';
 import { RevisionHistoryDrawer } from './RevisionHistoryDrawer';
 import { ReportCommentsDrawer } from './studio/ReportCommentsDrawer';
 import type { ReportExcerptActionMode, ReportExcerptPayload } from './RichReportEditor';
-import { StormRoundtablePanel } from './StormRoundtablePanel';
+import { WorkspaceViewFallback } from './app/WorkspaceViewFallback';
+
+const ExtractionMatrixPanel = lazy(() =>
+  import('./ExtractionMatrixPanel').then((m) => ({ default: m.ExtractionMatrixPanel })),
+);
+const StormRoundtablePanel = lazy(() =>
+  import('./StormRoundtablePanel').then((m) => ({ default: m.StormRoundtablePanel })),
+);
 import {
   buildCitedEvidenceList,
   buildMatrixMarkdownForSlash,
@@ -1284,30 +1290,34 @@ export const ReportStudioView = memo(function ReportStudioView({
               onPaperScroll={handlePaperScroll}
             />
           ) : surfaceMode === 'matrix' ? (
-            <ExtractionMatrixPanel
-              session={session}
-              onInspectEvidence={(id) => {
-                setShowHistoryDrawer(false);
-                setSelectedClaimId(null);
-                setInspectedEvidenceId(id);
-              }}
-              onOpenOverview={onOpenOverview}
-              onOpenLibraryPassage={onOpenLibraryPassage}
-              onInsertTableIntoManuscript={handleInsertTableIntoManuscript}
-              onSessionUpdated={onSessionUpdated}
-            />
+            <Suspense fallback={<WorkspaceViewFallback label="Evidence Matrix" />}>
+              <ExtractionMatrixPanel
+                session={session}
+                onInspectEvidence={(id) => {
+                  setShowHistoryDrawer(false);
+                  setSelectedClaimId(null);
+                  setInspectedEvidenceId(id);
+                }}
+                onOpenOverview={onOpenOverview}
+                onOpenLibraryPassage={onOpenLibraryPassage}
+                onInsertTableIntoManuscript={handleInsertTableIntoManuscript}
+                onSessionUpdated={onSessionUpdated}
+              />
+            </Suspense>
           ) : surfaceMode === 'review' ? (
-            <StormRoundtablePanel
-              session={session}
-              models={models}
-              onInspectEvidence={(id) => {
-                setShowHistoryDrawer(false);
-                setSelectedClaimId(null);
-                setInspectedEvidenceId(id);
-              }}
-              onApplyManuscriptPatch={handleApplyStormPatch}
-              onSessionUpdated={onSessionUpdated}
-            />
+            <Suspense fallback={<WorkspaceViewFallback label="STORM Roundtable" />}>
+              <StormRoundtablePanel
+                session={session}
+                models={models}
+                onInspectEvidence={(id) => {
+                  setShowHistoryDrawer(false);
+                  setSelectedClaimId(null);
+                  setInspectedEvidenceId(id);
+                }}
+                onApplyManuscriptPatch={handleApplyStormPatch}
+                onSessionUpdated={onSessionUpdated}
+              />
+            </Suspense>
           ) : (
             <StudioMarkdownSourceEditor
               draftMarkdown={draftMarkdown}

@@ -35,12 +35,10 @@ import type {
 } from '../ReportStudioView';
 import type { StudioPanelMode } from '../WorkspaceTabBar';
 import { ChatRightPanel } from '../chat/ChatRightPanel';
-import { SubagentsPanel } from '../chat/SubagentsPanel';
 import {
   buildUnifiedSubagentEntries,
   type SubagentEntry,
 } from '../chat/SubagentsPanel.logic';
-import { SideThreadPane } from '../chat/SideThreadPane';
 import { useOrchestrationStreamStore } from '../../stores/orchestrationStreamStore';
 import { useResearchPanelsStore } from '../../stores/researchPanelsStore';
 import { DEFAULT_CHAT_WIDTH_PCT, useUiLayoutStore } from '../../stores/uiLayoutStore';
@@ -54,6 +52,12 @@ const loadReportStudioView = () =>
 
 const ChatPane = lazy(loadChatPane);
 const ReportStudioView = lazy(loadReportStudioView);
+const SubagentsPanel = lazy(() =>
+  import('../chat/SubagentsPanel').then((m) => ({ default: m.SubagentsPanel })),
+);
+const SideThreadPane = lazy(() =>
+  import('../chat/SideThreadPane').then((m) => ({ default: m.SideThreadPane })),
+);
 
 export interface SessionSplitWorkspaceProps {
   splitContainerRef: RefObject<HTMLDivElement | null>;
@@ -523,43 +527,45 @@ export function SessionSplitWorkspace({
         data-testid="main-view-subagent-shell"
         className="flex-1 min-h-0 flex flex-col bg-paper overflow-hidden"
       >
-        <SideThreadPane
-          entry={mainEntry}
-          openTabs={openSideThreadTabs}
-          onSelectTab={(id) => openSubagentInMainView(id)}
-          onCloseTab={(id) => {
-            closeSideThread(id);
-            if (id === mainEntry.id) closeMainViewSubagent();
-          }}
-          projection={projection}
-          pendingRequests={mainPending}
-          member={legacyMember}
-          session={session}
-          models={models}
-          documents={libraryDocuments}
-          collections={libraryCollections}
-          inMainView
-          workGroupFilterMode={workGroupFilterMode}
-          onChangeWorkGroupFilterMode={setWorkGroupFilterMode}
-          onBackToSubagents={() => {
-            closeMainViewSubagent();
-            setRightPanelTab('subagents');
-          }}
-          onOpenParent={() => closeMainViewSubagent()}
-          onClose={() => closeMainViewSubagent()}
-          onStopSubagent={handleStopSubagent}
-          onRetrySubagent={handleRetrySubagent}
-          onSendMessage={handleSendSubagentMessage}
-          onRespondToRequest={handleRespondToRequest}
-          onOpenResource={handleOpenResourceFromWork}
-          onInsertIntoManuscript={onInsertIntoManuscript}
-          onProposeManuscriptPatch={onProposeManuscriptPatch}
-          onOpenReport={() => {
-            closeMainViewSubagent();
-            onOpenReport();
-          }}
-          onOpenBoard={onOpenSubagents}
-        />
+        <Suspense fallback={<WorkspaceViewFallback label="Subagent Thread" />}>
+          <SideThreadPane
+            entry={mainEntry}
+            openTabs={openSideThreadTabs}
+            onSelectTab={(id) => openSubagentInMainView(id)}
+            onCloseTab={(id) => {
+              closeSideThread(id);
+              if (id === mainEntry.id) closeMainViewSubagent();
+            }}
+            projection={projection}
+            pendingRequests={mainPending}
+            member={legacyMember}
+            session={session}
+            models={models}
+            documents={libraryDocuments}
+            collections={libraryCollections}
+            inMainView
+            workGroupFilterMode={workGroupFilterMode}
+            onChangeWorkGroupFilterMode={setWorkGroupFilterMode}
+            onBackToSubagents={() => {
+              closeMainViewSubagent();
+              setRightPanelTab('subagents');
+            }}
+            onOpenParent={() => closeMainViewSubagent()}
+            onClose={() => closeMainViewSubagent()}
+            onStopSubagent={handleStopSubagent}
+            onRetrySubagent={handleRetrySubagent}
+            onSendMessage={handleSendSubagentMessage}
+            onRespondToRequest={handleRespondToRequest}
+            onOpenResource={handleOpenResourceFromWork}
+            onInsertIntoManuscript={onInsertIntoManuscript}
+            onProposeManuscriptPatch={onProposeManuscriptPatch}
+            onOpenReport={() => {
+              closeMainViewSubagent();
+              onOpenReport();
+            }}
+            onOpenBoard={onOpenSubagents}
+          />
+        </Suspense>
       </div>
     );
   }
@@ -877,59 +883,63 @@ export function SessionSplitWorkspace({
                 className="flex-1 min-h-0 flex flex-col overflow-hidden"
               >
                 {rightPanelTab === 'side-thread' && sideEntry ? (
-                  <SideThreadPane
-                    entry={sideEntry}
-                    openTabs={openSideThreadTabs}
-                    onSelectTab={(id) => {
-                      const target = entryById.get(id);
-                      openSubagentInSidePane(id, target?.title ?? id);
-                    }}
-                    onCloseTab={(id) => closeSideThread(id)}
-                    projection={wsStreamsByThread[sideEntry.threadId]?.projection ?? null}
-                    pendingRequests={[
-                      ...(wsPendingRequestsByThread[sideEntry.threadId] ?? []),
-                      ...(rootThreadId ? (wsPendingRequestsByThread[rootThreadId] ?? []) : []),
-                    ]}
-                    member={sideEntry.agentName ? (memberByName.get(sideEntry.agentName) ?? null) : null}
-                    session={session}
-                    models={models}
-                    documents={libraryDocuments}
-                    collections={libraryCollections}
-                    workGroupFilterMode={workGroupFilterMode}
-                    onChangeWorkGroupFilterMode={setWorkGroupFilterMode}
-                    onBackToSubagents={() => setRightPanelTab('subagents')}
-                    onOpenParent={() => {
-                      if (sideEntry.parentThreadId) {
-                        const parent = entryById.get(sideEntry.parentThreadId);
-                        openSubagentInSidePane(
-                          sideEntry.parentThreadId,
-                          parent?.title ?? sideEntry.parentThreadId,
-                        );
-                        return;
-                      }
-                      closeSideThread(sideEntry.id);
-                    }}
-                    onOpenInMainView={() => handleOpenInMainView(sideEntry)}
-                    onClose={() => closeSideThread(sideEntry.id)}
-                    onStopSubagent={handleStopSubagent}
-                    onRetrySubagent={handleRetrySubagent}
-                    onSendMessage={handleSendSubagentMessage}
-                    onRespondToRequest={handleRespondToRequest}
-                    onOpenResource={handleOpenResourceFromWork}
-                    onInsertIntoManuscript={onInsertIntoManuscript}
-                    onProposeManuscriptPatch={onProposeManuscriptPatch}
-                    onOpenReport={onOpenReport}
-                    onOpenBoard={onOpenSubagents}
-                  />
+                  <Suspense fallback={<WorkspaceViewFallback label="Subagent Thread" />}>
+                    <SideThreadPane
+                      entry={sideEntry}
+                      openTabs={openSideThreadTabs}
+                      onSelectTab={(id) => {
+                        const target = entryById.get(id);
+                        openSubagentInSidePane(id, target?.title ?? id);
+                      }}
+                      onCloseTab={(id) => closeSideThread(id)}
+                      projection={wsStreamsByThread[sideEntry.threadId]?.projection ?? null}
+                      pendingRequests={[
+                        ...(wsPendingRequestsByThread[sideEntry.threadId] ?? []),
+                        ...(rootThreadId ? (wsPendingRequestsByThread[rootThreadId] ?? []) : []),
+                      ]}
+                      member={sideEntry.agentName ? (memberByName.get(sideEntry.agentName) ?? null) : null}
+                      session={session}
+                      models={models}
+                      documents={libraryDocuments}
+                      collections={libraryCollections}
+                      workGroupFilterMode={workGroupFilterMode}
+                      onChangeWorkGroupFilterMode={setWorkGroupFilterMode}
+                      onBackToSubagents={() => setRightPanelTab('subagents')}
+                      onOpenParent={() => {
+                        if (sideEntry.parentThreadId) {
+                          const parent = entryById.get(sideEntry.parentThreadId);
+                          openSubagentInSidePane(
+                            sideEntry.parentThreadId,
+                            parent?.title ?? sideEntry.parentThreadId,
+                          );
+                          return;
+                        }
+                        closeSideThread(sideEntry.id);
+                      }}
+                      onOpenInMainView={() => handleOpenInMainView(sideEntry)}
+                      onClose={() => closeSideThread(sideEntry.id)}
+                      onStopSubagent={handleStopSubagent}
+                      onRetrySubagent={handleRetrySubagent}
+                      onSendMessage={handleSendSubagentMessage}
+                      onRespondToRequest={handleRespondToRequest}
+                      onOpenResource={handleOpenResourceFromWork}
+                      onInsertIntoManuscript={onInsertIntoManuscript}
+                      onProposeManuscriptPatch={onProposeManuscriptPatch}
+                      onOpenReport={onOpenReport}
+                      onOpenBoard={onOpenSubagents}
+                    />
+                  </Suspense>
                 ) : studioPanelMode === 'subagents' ? (
-                  <SubagentsPanel
-                    entries={subagentEntries}
-                    selectedSubagentId={openSideThreadId}
-                    onOpenInSidePane={handleOpenInSidePane}
-                    onOpenInMainView={handleOpenInMainView}
-                    onStopSubagent={handleStopSubagent}
-                    onStopWave={handleStopWave}
-                  />
+                  <Suspense fallback={<WorkspaceViewFallback label="Subagents" />}>
+                    <SubagentsPanel
+                      entries={subagentEntries}
+                      selectedSubagentId={openSideThreadId}
+                      onOpenInSidePane={handleOpenInSidePane}
+                      onOpenInMainView={handleOpenInMainView}
+                      onStopSubagent={handleStopSubagent}
+                      onStopWave={handleStopWave}
+                    />
+                  </Suspense>
                 ) : (
                   <Suspense fallback={<WorkspaceViewFallback label="Publication Studio" />}>
                     <ReportStudioView

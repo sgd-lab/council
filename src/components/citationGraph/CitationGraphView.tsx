@@ -1,4 +1,14 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -50,9 +60,46 @@ interface CitationFlowNodeData extends Record<string, unknown> {
   node: CitationGraphNode;
   clusterColorVar: string;
   clusterLabel: string;
-  isSelected: boolean;
   isMissing: boolean;
   sizeScale: number;
+}
+
+interface SelectionStore {
+  get: () => string | null;
+  set: (next: string | null) => void;
+  subscribe: (listener: () => void) => () => void;
+}
+
+function createSelectionStore(): SelectionStore {
+  let current: string | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => current,
+    set: (next: string | null) => {
+      if (current === next) return;
+      current = next;
+      for (const fn of listeners) fn();
+    },
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
+const SelectedCitationContext = createContext<SelectionStore | null>(null);
+
+function useIsCitationSelected(nodeKey: string): boolean {
+  const store = useContext(SelectedCitationContext);
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => (store ? store.subscribe(onStoreChange) : () => {}),
+    [store],
+  );
+  const getSnapshot = useCallback(
+    () => (store ? store.get() === nodeKey : false),
+    [store, nodeKey],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 type CitationFlowNode = Node<CitationFlowNodeData, 'citation'>;
@@ -84,7 +131,8 @@ function clusterColorFor(clusterId?: number | null): string {
 }
 
 const CitationNodeCard = memo(function CitationNodeCard({ data }: NodeProps<CitationFlowNode>) {
-  const { node, clusterColorVar, clusterLabel, isSelected, isMissing, sizeScale } = data;
+  const { node, clusterColorVar, clusterLabel, isMissing, sizeScale } = data;
+  const isSelected = useIsCitationSelected(node.paperKey);
   const widthPx = Math.round(188 + sizeScale * 56);
   const borderColor = isSelected
     ? 'var(--c-accent)'
@@ -186,6 +234,7 @@ const CitationFlowCanvas = memo(function CitationFlowCanvas({
         nodes={nodes}
         edges={edges}
         nodeTypes={NODE_TYPES}
+        onlyRenderVisibleElements
         fitView
         minZoom={0.2}
         maxZoom={2.2}
@@ -248,6 +297,13 @@ export const CitationGraphView = memo(function CitationGraphView({
   const [missingOnly, setMissingOnly] = useState(false);
   const [showMissingDrawer, setShowMissingDrawer] = useState(true);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const selectionStoreRef = useRef<SelectionStore | null>(null);
+  if (selectionStoreRef.current === null) {
+    selectionStoreRef.current = createSelectionStore();
+  }
+  useEffect(() => {
+    selectionStoreRef.current?.set(selectedKey);
+  }, [selectedKey]);
   const [layoutPositions, setLayoutPositions] = useState<Record<string, { x: number; y: number }>>({});
 
   const loadGraph = useCallback(async () => {
@@ -378,15 +434,19 @@ export const CitationGraphView = memo(function CitationGraphView({
     [visibleNodesRaw],
   );
 
-  const visibleEdgesRaw = useMemo(
+  // Edges used for ELK layout depend only on visible nodes — toggling edge-type visibility
+  // filters must NOT re-run ELK layout or shift node positions.
+  const layoutEdgesRaw = useMemo(
     () =>
       (payload?.edges ?? []).filter(
-        (e) =>
-          enabledRelations.has(e.relation) &&
-          visibleNodeIdSet.has(e.sourceKey) &&
-          visibleNodeIdSet.has(e.targetKey),
+        (e) => visibleNodeIdSet.has(e.sourceKey) && visibleNodeIdSet.has(e.targetKey),
       ),
-    [payload?.edges, enabledRelations, visibleNodeIdSet],
+    [payload?.edges, visibleNodeIdSet],
+  );
+
+  const visibleEdgesRaw = useMemo(
+    () => layoutEdgesRaw.filter((e) => enabledRelations.has(e.relation)),
+    [layoutEdgesRaw, enabledRelations],
   );
 
   useEffect(() => {
@@ -409,7 +469,7 @@ export const CitationGraphView = memo(function CitationGraphView({
         sourceIds: [],
         position: { x: 0, y: 0 },
       })),
-      edges: visibleEdgesRaw.map((e, idx) => ({
+      edges: layoutEdgesRaw.map((e, idx) => ({
         id: `${e.sourceKey}-${e.targetKey}-${e.relation}-${idx}`,
         source: e.sourceKey,
         target: e.targetKey,
@@ -433,7 +493,7 @@ export const CitationGraphView = memo(function CitationGraphView({
     return () => {
       cancelled = true;
     };
-  }, [visibleNodesRaw, visibleEdgesRaw]);
+  }, [visibleNodesRaw, layoutEdgesRaw]);
 
   const maxCitations = useMemo(
     () => Math.max(1, ...visibleNodesRaw.map((n) => Math.log10((n.citationCount ?? 0) + 1))),
@@ -458,13 +518,12 @@ export const CitationGraphView = memo(function CitationGraphView({
             node,
             clusterColorVar: clusterColorFor(cid),
             clusterLabel: cluster?.label ?? `Cluster ${cid + 1}`,
-            isSelected: selectedKey === node.paperKey,
             isMissing: missingKeySet.has(node.paperKey),
             sizeScale: Math.min(1, Math.max(0, scale)),
           },
         };
       }),
-    [visibleNodesRaw, layoutPositions, clusterById, maxCitations, selectedKey, missingKeySet],
+    [visibleNodesRaw, layoutPositions, clusterById, maxCitations, missingKeySet],
   );
 
   const flowEdges = useMemo<Edge[]>(
@@ -722,13 +781,15 @@ export const CitationGraphView = memo(function CitationGraphView({
             </div>
           </div>
         ) : (
-          <ReactFlowProvider>
-            <CitationFlowCanvas
-              nodes={flowNodes}
-              edges={flowEdges}
-              onSelectNode={setSelectedKey}
-            />
-          </ReactFlowProvider>
+          <SelectedCitationContext.Provider value={selectionStoreRef.current}>
+            <ReactFlowProvider>
+              <CitationFlowCanvas
+                nodes={flowNodes}
+                edges={flowEdges}
+                onSelectNode={setSelectedKey}
+              />
+            </ReactFlowProvider>
+          </SelectedCitationContext.Provider>
         )}
 
         {(selectedNode || showMissingDrawer) && (

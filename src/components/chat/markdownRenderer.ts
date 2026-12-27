@@ -14,9 +14,7 @@ import { toJsxRuntime, type Components } from 'hast-util-to-jsx-runtime';
 import { urlAttributes } from 'html-url-attributes';
 import type { ReactElement } from 'react';
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
-import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
-import remarkMath from 'remark-math';
 import remarkParse from 'remark-parse';
 import remarkRehype from 'remark-rehype';
 import { unified } from 'unified';
@@ -39,6 +37,7 @@ export interface RenderedMarkdownEntry {
   readonly key: string;
   readonly tree: Root;
   readonly fromCache: boolean;
+  readonly mathPending?: boolean;
   element?: ReactElement;
 }
 
@@ -76,19 +75,65 @@ let streamBlockCachedChars = 0;
 
 const frozenProcessors = new Map<string, FrozenHastProcessor>();
 
+type RemarkMathPlugin = typeof import('remark-math')['default'];
+type RehypeKatexPlugin = typeof import('rehype-katex')['default'];
+
+interface LoadedMathPlugins {
+  readonly remarkMath: RemarkMathPlugin;
+  readonly rehypeKatex: RehypeKatexPlugin;
+}
+
+let loadedMathPlugins: LoadedMathPlugins | null = null;
+let mathLoadPromise: Promise<boolean> | null = null;
+
+export function isKatexLoaded(): boolean {
+  return loadedMathPlugins !== null;
+}
+
+/**
+ * Lazily loads `remark-math`, `rehype-katex` (which bundles KaTeX), and KaTeX CSS
+ * only when math delimiters are actually encountered. Non-math sessions never pay
+ * the ~506 KB KaTeX bundle cost.
+ */
+export function ensureKatexLoaded(): Promise<boolean> {
+  if (loadedMathPlugins) return Promise.resolve(true);
+  if (!mathLoadPromise) {
+    mathLoadPromise = Promise.all([
+      import('remark-math'),
+      import('rehype-katex'),
+      typeof document !== 'undefined' ? import('katex/dist/katex.min.css') : Promise.resolve(null),
+    ])
+      .then(([remarkMathMod, rehypeKatexMod]) => {
+        loadedMathPlugins = {
+          remarkMath: (remarkMathMod.default ?? remarkMathMod) as RemarkMathPlugin,
+          rehypeKatex: (rehypeKatexMod.default ?? rehypeKatexMod) as RehypeKatexPlugin,
+        };
+        frozenProcessors.delete('0:1');
+        frozenProcessors.delete('1:1');
+        return true;
+      })
+      .catch(() => {
+        mathLoadPromise = null;
+        return false;
+      });
+  }
+  return mathLoadPromise;
+}
+
 function getFrozenProcessor(gfm: boolean, math: boolean): FrozenHastProcessor {
-  const key = `${gfm ? 1 : 0}:${math ? 1 : 0}`;
+  const effectiveMath = math && loadedMathPlugins !== null;
+  const key = `${gfm ? 1 : 0}:${effectiveMath ? 1 : 0}`;
   const existing = frozenProcessors.get(key);
   if (existing) return existing;
 
   let proc: FrozenHastProcessor;
-  if (gfm && math) {
+  if (gfm && effectiveMath && loadedMathPlugins) {
     proc = unified()
       .use(remarkParse)
       .use(remarkGfm)
-      .use(remarkMath)
+      .use(loadedMathPlugins.remarkMath)
       .use(remarkRehype, { allowDangerousHtml: false })
-      .use(rehypeKatex, { strict: false, throwOnError: false })
+      .use(loadedMathPlugins.rehypeKatex, { strict: false, throwOnError: false })
       .freeze() as unknown as FrozenHastProcessor;
   } else if (gfm) {
     proc = unified()
@@ -96,12 +141,12 @@ function getFrozenProcessor(gfm: boolean, math: boolean): FrozenHastProcessor {
       .use(remarkGfm)
       .use(remarkRehype, { allowDangerousHtml: false })
       .freeze() as unknown as FrozenHastProcessor;
-  } else if (math) {
+  } else if (effectiveMath && loadedMathPlugins) {
     proc = unified()
       .use(remarkParse)
-      .use(remarkMath)
+      .use(loadedMathPlugins.remarkMath)
       .use(remarkRehype, { allowDangerousHtml: false })
-      .use(rehypeKatex, { strict: false, throwOnError: false })
+      .use(loadedMathPlugins.rehypeKatex, { strict: false, throwOnError: false })
       .freeze() as unknown as FrozenHastProcessor;
   } else {
     proc = unified()
@@ -365,14 +410,20 @@ export function preserveCouncilCitationLinks(markdown: string): string {
     .join('');
 }
 
-function buildHastTree(source: string, options: MarkdownParseOptions): Root {
+function buildHastTree(
+  source: string,
+  options: MarkdownParseOptions,
+): { tree: Root; mathPending: boolean } {
   const preprocessed =
     options.preserveCitations !== false ? preserveCouncilCitationLinks(source) : source;
   const gfm = options.gfm !== false && hasGfmSyntax(preprocessed);
-  // Skip remarkMath + rehypeKatex when no math delimiters exist in the text.
-  const math = options.math !== false && hasMathDelimiters(preprocessed);
-  const proc = getFrozenProcessor(gfm, math);
-  return proc.runSync(proc.parse(preprocessed)) as Root;
+  // Skip remarkMath + rehypeKatex when no math delimiters exist in the text,
+  // or fall back to sync non-math parse while KaTeX is loading asynchronously.
+  const wantMath = options.math !== false && hasMathDelimiters(preprocessed);
+  const useMath = wantMath && loadedMathPlugins !== null;
+  const mathPending = wantMath && !useMath;
+  const proc = getFrozenProcessor(gfm, useMath);
+  return { tree: proc.runSync(proc.parse(preprocessed)) as Root, mathPending };
 }
 
 /**
@@ -424,9 +475,9 @@ export function createMarkdownRenderer({
       return { ...existing, fromCache: true };
     }
     cacheMisses += 1;
-    const tree = buildHastTree(text, markdown);
+    const { tree, mathPending } = buildHastTree(text, markdown);
     applyUrlTransform(tree);
-    return { key, tree, fromCache: false };
+    return { key, tree, fromCache: false, mathPending };
   };
 
   const parseStreaming = (text: string): StreamedMarkdownResult => {
@@ -442,20 +493,23 @@ export function createMarkdownRenderer({
         streamBlockCache.set(blockKey, existing);
         stableEntries[i] = existing;
       } else {
-        const tree = buildHastTree(block, markdown);
+        const { tree, mathPending } = buildHastTree(block, markdown);
         applyUrlTransform(tree);
-        const created: RenderedMarkdownEntry = { key: blockKey, tree, fromCache: false };
-        rememberStreamBlock(blockKey, created);
+        const created: RenderedMarkdownEntry = { key: blockKey, tree, fromCache: false, mathPending };
+        if (!mathPending) {
+          rememberStreamBlock(blockKey, created);
+        }
         stableEntries[i] = created;
       }
     }
 
-    const tailTree = buildHastTree(activeTail, markdown);
+    const { tree: tailTree, mathPending: tailMathPending } = buildHastTree(activeTail, markdown);
     applyUrlTransform(tailTree);
     const tailEntry: RenderedMarkdownEntry = {
       key: `${keyPrefix}tail\u0000${activeTail.length}`,
       tree: tailTree,
       fromCache: false,
+      mathPending: tailMathPending,
     };
 
     return { stableEntries, tailEntry };
@@ -497,6 +551,7 @@ export function createMarkdownRenderer({
     element,
     elementStreaming,
     remember: (entry: RenderedMarkdownEntry): boolean => {
+      if (entry.mathPending) return false;
       return remember(entry.key, { ...entry, fromCache: true });
     },
   };

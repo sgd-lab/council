@@ -4,9 +4,11 @@ import {
   clearMarkdownCache,
   createMarkdownRenderer,
   defaultMarkdownUrlTransform,
+  ensureKatexLoaded,
   ENTRY_OVERHEAD_CHARS,
   getMarkdownCacheStats,
   hasMathDelimiters,
+  isKatexLoaded,
   MAX_CACHEABLE_ENTRY_CHARS,
   MAX_CACHED_CHARS,
   preserveCouncilCitationLinks,
@@ -46,7 +48,7 @@ test('markdownRenderer enforces 500k LRU cap and skips entries > 125k', () => {
   assert.equal(missCheck.fromCache, false);
 });
 
-test('markdownRenderer parses GFM tables, KaTeX math, preserves [E1] citations, and blocks javascript: URLs', () => {
+test('markdownRenderer parses GFM tables, lazy KaTeX math, preserves [E1] citations, and blocks javascript: URLs', async () => {
   clearMarkdownCache();
   const renderer = createMarkdownRenderer();
   const sample = [
@@ -61,7 +63,21 @@ test('markdownRenderer parses GFM tables, KaTeX math, preserves [E1] citations, 
   assert.match(preserved, /\[E12\]\(#citation-E12\)/);
   assert.match(preserved, /`\[E99\]`/);
 
+  // Sync fast-path before KaTeX is loaded: non-math never triggers pending, math marks mathPending and skips cache.
+  const plainEntry = renderer.parse('Plain prose without math [E1]');
+  assert.equal(plainEntry.mathPending, false);
+  if (!isKatexLoaded()) {
+    const preEntry = renderer.parse(sample);
+    assert.equal(preEntry.mathPending, true);
+    assert.equal(renderer.remember(preEntry), false);
+  }
+
+  const loaded = await ensureKatexLoaded();
+  assert.equal(loaded, true);
+  assert.equal(isKatexLoaded(), true);
+
   const entry = renderer.parse(sample);
+  assert.equal(entry.mathPending, false);
   const json = JSON.stringify(entry.tree);
   assert.match(json, /"tagName":"table"/);
   assert.match(json, /katex/);

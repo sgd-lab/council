@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -34,6 +34,9 @@ interface StudioReferencesDossierProps {
   hideOnPrint?: boolean;
 }
 
+const INITIAL_VISIBLE_REFS = 25;
+const REFS_PAGE_STEP = 50;
+
 export const StudioReferencesDossier = memo(function StudioReferencesDossier({
   citedEvidence,
   totalCitations,
@@ -49,6 +52,45 @@ export const StudioReferencesDossier = memo(function StudioReferencesDossier({
   hideOnPrint = false,
 }: StudioReferencesDossierProps) {
   const displayCount = referencesCount ?? citedEvidence.length;
+  const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_REFS);
+  const [isPrinting, setIsPrinting] = useState(false);
+
+  // Mount full print DOM on demand when browser print is triggered so collapsed or
+  // large dossiers never bloat the live DOM with hundreds of hidden print nodes.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onBeforePrint = () => setIsPrinting(true);
+    const onAfterPrint = () => setIsPrinting(false);
+    window.addEventListener('beforeprint', onBeforePrint);
+    window.addEventListener('afterprint', onAfterPrint);
+    const mql =
+      typeof window.matchMedia === 'function' ? window.matchMedia('print') : null;
+    const onMediaChange = (e: MediaQueryListEvent) => setIsPrinting(e.matches);
+    mql?.addEventListener?.('change', onMediaChange);
+    return () => {
+      window.removeEventListener('beforeprint', onBeforePrint);
+      window.removeEventListener('afterprint', onAfterPrint);
+      mql?.removeEventListener?.('change', onMediaChange);
+    };
+  }, []);
+
+  const inspectedIndex = useMemo(() => {
+    if (!inspectedEvidenceId) return -1;
+    return citedEvidence.findIndex((ev) => ev.id === inspectedEvidenceId);
+  }, [citedEvidence, inspectedEvidenceId]);
+
+  const effectiveLimit = isPrinting
+    ? citedEvidence.length
+    : Math.max(visibleLimit, inspectedIndex >= 0 ? inspectedIndex + 1 : 0);
+
+  const visibleEvidence = useMemo(
+    () =>
+      effectiveLimit >= citedEvidence.length
+        ? citedEvidence
+        : citedEvidence.slice(0, effectiveLimit),
+    [citedEvidence, effectiveLimit],
+  );
+  const remainingCount = Math.max(0, citedEvidence.length - visibleEvidence.length);
 
   if (!showReferences) {
     return (
@@ -75,7 +117,7 @@ export const StudioReferencesDossier = memo(function StudioReferencesDossier({
             <ChevronDown className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
           </button>
         </section>
-        {!hideOnPrint && citedEvidence.length > 0 && (
+        {isPrinting && !hideOnPrint && citedEvidence.length > 0 && (
           <section
             aria-label="References for print"
             className="hidden print:block mt-10 pt-6 border-t border-hairline"
@@ -148,8 +190,9 @@ export const StudioReferencesDossier = memo(function StudioReferencesDossier({
           </p>
         </div>
       ) : (
+        <>
         <ol className="divide-y divide-hairline">
-          {citedEvidence.map((ev) => {
+          {visibleEvidence.map((ev) => {
             const domain = extractSourceLabel(ev.url, ev.title, ev.provider);
             const num = extractCitationOrdinal(ev.id).padStart(2, '0');
             const isSelected = inspectedEvidenceId === ev.id;
@@ -305,6 +348,27 @@ export const StudioReferencesDossier = memo(function StudioReferencesDossier({
             );
           })}
         </ol>
+        {remainingCount > 0 && (
+          <div className="print-hide mt-4 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              data-testid="dossier-show-more-refs-btn"
+              onClick={() => setVisibleLimit((n) => n + REFS_PAGE_STEP)}
+              className="px-3.5 py-1.5 rounded-lg border border-hairline bg-desk hover:bg-recessed text-[12px] font-medium text-ink-secondary hover:text-ink transition-colors"
+            >
+              Show {Math.min(REFS_PAGE_STEP, remainingCount)} more ({remainingCount} remaining)
+            </button>
+            <button
+              type="button"
+              data-testid="dossier-show-all-refs-btn"
+              onClick={() => setVisibleLimit(citedEvidence.length)}
+              className="px-3 py-1.5 rounded-lg border border-hairline bg-paper hover:bg-recessed text-[11.5px] font-mono text-ink-muted hover:text-ink transition-colors"
+            >
+              Show all {citedEvidence.length}
+            </button>
+          </div>
+        )}
+        </>
       )}
     </section>
   );

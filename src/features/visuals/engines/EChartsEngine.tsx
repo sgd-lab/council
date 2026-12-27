@@ -135,6 +135,11 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
     } as EChartsCoreOption;
   }, [spec.option]);
 
+  const latestOptionRef = useRef<EChartsCoreOption>(resolvedOption);
+  latestOptionRef.current = resolvedOption;
+  const appliedOptionRef = useRef<EChartsCoreOption | null>(null);
+
+  // Initialize/dispose ECharts only on mount, viewMode toggle, or theme switch.
   useEffect(() => {
     if (viewMode !== 'chart') return;
     const el = containerRef.current;
@@ -143,7 +148,8 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
     const themeName = ensureSwissTheme(visualTheme.theme);
     const chart = echarts.init(el, themeName, { renderer: 'canvas' });
     instanceRef.current = chart;
-    chart.setOption(resolvedOption, true);
+    chart.setOption(latestOptionRef.current, true);
+    appliedOptionRef.current = latestOptionRef.current;
 
     let rafResize = 0;
     let debounceTimer = 0;
@@ -164,8 +170,19 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
       ro.disconnect();
       chart.dispose();
       instanceRef.current = null;
+      appliedOptionRef.current = null;
     };
-  }, [resolvedOption, viewMode, visualTheme.theme]);
+  }, [viewMode, visualTheme.theme]);
+
+  // Update existing ECharts instance in-place when option changes (no dispose+init thrash).
+  useEffect(() => {
+    if (viewMode !== 'chart') return;
+    const chart = instanceRef.current;
+    if (!chart || chart.isDisposed()) return;
+    if (appliedOptionRef.current === resolvedOption) return;
+    chart.setOption(resolvedOption, true);
+    appliedOptionRef.current = resolvedOption;
+  }, [resolvedOption, viewMode]);
 
   const handleExportPng = useCallback(() => {
     const chart = instanceRef.current;

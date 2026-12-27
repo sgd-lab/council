@@ -263,14 +263,20 @@ export const ChatPane = memo(function ChatPane({
     };
   }, [sessionId, session?.routingPreset, session?.modelPolicy?.routingPreset]);
 
-  // Debounced pre-run cost estimate (WS4)
+  // Debounced pre-run cost estimate (WS4) — skip network POST when composer draft is empty
+  const trimmedDraft = draft.trim();
   useEffect(() => {
+    if (!trimmedDraft) {
+      setCostEstimate(null);
+      setCostEstimateLoading(false);
+      return;
+    }
     let cancelled = false;
     const timer = window.setTimeout(() => {
       setCostEstimateLoading(true);
       councilClient
         .estimateRunCost({
-          prompt: draft.trim(),
+          prompt: trimmedDraft,
           councilId: sessionId || undefined,
           preset: routingPreset,
           researchMode,
@@ -291,7 +297,7 @@ export const ChatPane = memo(function ChatPane({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [draft, sessionId, routingPreset, researchMode, selectedModel, scopedDocIds.length]);
+  }, [trimmedDraft, sessionId, routingPreset, researchMode, selectedModel, scopedDocIds.length]);
 
   const handleChangeRoutingPreset = useCallback(
     (nextPreset: RoutingPresetId) => {
@@ -349,45 +355,62 @@ export const ChatPane = memo(function ChatPane({
     return () => clearSafeTimeout(draftSaveTimerRef.current);
   }, [draftStorageKey, draft, setSafeTimeout, clearSafeTimeout]);
 
-  // Load long-chat metadata (compactions, pinned memory, interrupted checkpoints) with in-flight deduplication
+  // Load long-chat metadata with in-flight deduplication.
+  // Static session metadata (pinned memory & interrupted checkpoints) is fetched only on
+  // session switch — never polled every 1.5s when streaming messages.length grows.
   const metadataInFlightRef = useRef<string | null>(null);
   const metadataTimerRef = useRef<number | null>(null);
   const lastMetadataKeyRef = useRef<string>('');
+  const lastStaticSessionIdRef = useRef<string>('');
 
-  const refreshLongChatMetadata = useCallback(async (cid: string, modelId: string) => {
-    if (!cid) return;
-    const reqKey = `${cid}:${modelId}`;
-    if (metadataInFlightRef.current === reqKey) return;
-    metadataInFlightRef.current = reqKey;
-    setContextBudgetLoading(true);
-    setPinnedLoading(true);
-    try {
-      const [budgetRes, compactRes, pinnedRes, ckptRes] = await Promise.allSettled([
-        councilClient.getContextBudget(cid, { model: modelId }),
-        councilClient.listCompactions(cid, { scope: 'chat', includeSuperseded: false }),
-        councilClient.listPinnedMemory(cid, false),
-        councilClient.listCheckpoints(cid, { status: 'interrupted', limit: 5 }),
-      ]);
-      if (draftStorageKeyRef.current !== cid) return;
-      if (budgetRes.status === 'fulfilled') setContextBudget(budgetRes.value);
-      if (compactRes.status === 'fulfilled') setCompactions(compactRes.value.summaries ?? []);
-      if (pinnedRes.status === 'fulfilled') {
-        setPinnedItems(pinnedRes.value.items ?? []);
-        setPinnedTokens(pinnedRes.value.totalTokens ?? 0);
+  const refreshLongChatMetadata = useCallback(
+    async (cid: string, modelId: string, opts?: { includeStatic?: boolean }) => {
+      if (!cid) return;
+      const includeStatic = opts?.includeStatic ?? false;
+      const reqKey = `${cid}:${modelId}:${includeStatic ? 'full' : 'budget'}`;
+      if (metadataInFlightRef.current === reqKey) return;
+      metadataInFlightRef.current = reqKey;
+      setContextBudgetLoading(true);
+      if (includeStatic) setPinnedLoading(true);
+      try {
+        if (includeStatic) {
+          const [budgetRes, compactRes, pinnedRes, ckptRes] = await Promise.allSettled([
+            councilClient.getContextBudget(cid, { model: modelId }),
+            councilClient.listCompactions(cid, { scope: 'chat', includeSuperseded: false }),
+            councilClient.listPinnedMemory(cid, false),
+            councilClient.listCheckpoints(cid, { status: 'interrupted', limit: 5 }),
+          ]);
+          if (draftStorageKeyRef.current !== cid) return;
+          if (budgetRes.status === 'fulfilled') setContextBudget(budgetRes.value);
+          if (compactRes.status === 'fulfilled') setCompactions(compactRes.value.summaries ?? []);
+          if (pinnedRes.status === 'fulfilled') {
+            setPinnedItems(pinnedRes.value.items ?? []);
+            setPinnedTokens(pinnedRes.value.totalTokens ?? 0);
+          }
+          if (ckptRes.status === 'fulfilled') {
+            setInterruptedCheckpoints(ckptRes.value.checkpoints ?? []);
+          }
+        } else {
+          const [budgetRes, compactRes] = await Promise.allSettled([
+            councilClient.getContextBudget(cid, { model: modelId }),
+            councilClient.listCompactions(cid, { scope: 'chat', includeSuperseded: false }),
+          ]);
+          if (draftStorageKeyRef.current !== cid) return;
+          if (budgetRes.status === 'fulfilled') setContextBudget(budgetRes.value);
+          if (compactRes.status === 'fulfilled') setCompactions(compactRes.value.summaries ?? []);
+        }
+      } finally {
+        if (metadataInFlightRef.current === reqKey) {
+          metadataInFlightRef.current = null;
+        }
+        if (draftStorageKeyRef.current === cid) {
+          setContextBudgetLoading(false);
+          if (includeStatic) setPinnedLoading(false);
+        }
       }
-      if (ckptRes.status === 'fulfilled') {
-        setInterruptedCheckpoints(ckptRes.value.checkpoints ?? []);
-      }
-    } finally {
-      if (metadataInFlightRef.current === reqKey) {
-        metadataInFlightRef.current = null;
-      }
-      if (draftStorageKeyRef.current === cid) {
-        setContextBudgetLoading(false);
-        setPinnedLoading(false);
-      }
-    }
-  }, []);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (metadataTimerRef.current !== null) {
@@ -396,6 +419,7 @@ export const ChatPane = memo(function ChatPane({
     }
     if (!sessionId) {
       lastMetadataKeyRef.current = '';
+      lastStaticSessionIdRef.current = '';
       setContextBudget(null);
       setCompactions([]);
       setPinnedItems([]);
@@ -406,16 +430,23 @@ export const ChatPane = memo(function ChatPane({
       return;
     }
     const baseKey = `${sessionId}:${selectedModel}`;
+    const isSessionSwitched = lastStaticSessionIdRef.current !== sessionId;
     const isInitialOrSwitched = lastMetadataKeyRef.current !== baseKey;
     lastMetadataKeyRef.current = baseKey;
+    if (isSessionSwitched) {
+      lastStaticSessionIdRef.current = sessionId;
+    }
     if (isInitialOrSwitched) {
-      void refreshLongChatMetadata(sessionId, selectedModel);
+      void refreshLongChatMetadata(sessionId, selectedModel, {
+        includeStatic: isSessionSwitched,
+      });
       return;
     }
-    // Coalesce frequent message updates during streaming to at most once every 1.5s.
+    // Coalesce frequent message updates during streaming to at most once every 1.5s,
+    // refreshing only dynamic budget + compactions (never re-fetching static pins/checkpoints).
     metadataTimerRef.current = window.setTimeout(() => {
       metadataTimerRef.current = null;
-      void refreshLongChatMetadata(sessionId, selectedModel);
+      void refreshLongChatMetadata(sessionId, selectedModel, { includeStatic: false });
     }, 1500);
     return () => {
       if (metadataTimerRef.current !== null) {
@@ -1045,6 +1076,28 @@ export const ChatPane = memo(function ChatPane({
     [interruptedCheckpoints, dismissedRunIds],
   );
 
+  // Stabilize callbacks passed to memo(ChatMessageList) and memo(ChatHeaderBar) so
+  // typing in `draft` never busts memoization and cascades across the message timeline.
+  const handleLoadEarlierMessagesRef = useRef(handleLoadEarlierMessages);
+  handleLoadEarlierMessagesRef.current = handleLoadEarlierMessages;
+
+  const handleLoadEarlierMessagesStable = useCallback(() => {
+    void handleLoadEarlierMessagesRef.current();
+  }, []);
+
+  const handleSelectStarterPrompt = useCallback((prompt: string) => {
+    setDraft(prompt);
+    setFormError(null);
+  }, []);
+
+  const handlePinMessage = useCallback((msg: ChatMessage) => {
+    setPinTargetMsg(msg);
+  }, []);
+
+  const handleOpenPinnedMemory = useCallback(() => {
+    setPinnedDrawerOpen(true);
+  }, []);
+
   return (
     <section
       aria-label="Research chat"
@@ -1089,7 +1142,7 @@ export const ChatPane = memo(function ChatPane({
         showSearchSettings={showSearchSettings}
         copiedChatMd={copiedChatMd}
         pinnedMemoryCount={activePinnedCount}
-        onOpenPinnedMemory={() => setPinnedDrawerOpen(true)}
+        onOpenPinnedMemory={handleOpenPinnedMemory}
         onSelectSession={onSelectSession}
         onRenameSession={onRenameSession}
         onDeleteSession={onDeleteSession}
@@ -1112,7 +1165,7 @@ export const ChatPane = memo(function ChatPane({
         compactions={compactions}
         hasMoreMessages={hasMoreMessages}
         loadingMoreMessages={loadingMoreMessages}
-        onLoadEarlierMessages={() => void handleLoadEarlierMessages()}
+        onLoadEarlierMessages={handleLoadEarlierMessagesStable}
         selectedModel={selectedModel}
         isOrchestrating={isOrchestrating}
         stopping={stopping}
@@ -1121,10 +1174,7 @@ export const ChatPane = memo(function ChatPane({
         editDraft={editDraft}
         actionBusyId={actionBusyId}
         onChangeEditDraft={setEditDraft}
-        onSelectStarterPrompt={(prompt) => {
-          setDraft(prompt);
-          setFormError(null);
-        }}
+        onSelectStarterPrompt={handleSelectStarterPrompt}
         onCopyMessage={handleCopyMessage}
         onBeginEdit={handleBeginEdit}
         onCancelEdit={handleCancelEdit}
@@ -1132,7 +1182,7 @@ export const ChatPane = memo(function ChatPane({
         onRetry={handleRetry}
         onStop={handleStop}
         onQuoteMessage={handleQuoteMessage}
-        onPinMessage={sessionId ? (msg) => setPinTargetMsg(msg) : undefined}
+        onPinMessage={sessionId ? handlePinMessage : undefined}
         onJumpToSeq={onJumpToSeq}
         onManuscriptAction={handleManuscriptAction}
         canInsertIntoManuscript={Boolean(onInsertIntoManuscript)}

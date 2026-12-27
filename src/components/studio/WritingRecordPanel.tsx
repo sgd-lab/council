@@ -123,16 +123,12 @@ const DailyBreakdownChart = memo(function DailyBreakdownChart({
 }: DailyBreakdownChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
+  const hasBuckets = summary.dailyBuckets.length > 0;
 
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el || summary.dailyBuckets.length === 0) return;
-
-    const chart = echarts.init(el, undefined, { renderer: 'canvas' });
-    chartRef.current = chart;
-
+  const chartOption = useMemo<DailyChartOption | null>(() => {
+    if (!hasBuckets) return null;
     const dates = summary.dailyBuckets.map((b) => b.date.slice(5)); // MM-DD
-    const option: DailyChartOption = {
+    return {
       animation: true,
       animationDuration: 260,
       tooltip: {
@@ -208,8 +204,23 @@ const DailyBreakdownChart = memo(function DailyBreakdownChart({
         },
       ],
     };
+  }, [hasBuckets, summary.dailyBuckets]);
 
-    chart.setOption(option);
+  const latestOptionRef = useRef<DailyChartOption | null>(chartOption);
+  latestOptionRef.current = chartOption;
+  const appliedOptionRef = useRef<DailyChartOption | null>(null);
+
+  // Initialize/dispose ECharts instance once when chart mounts (not on every bucket refresh).
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !hasBuckets) return;
+
+    const chart = echarts.init(el, undefined, { renderer: 'canvas' });
+    chartRef.current = chart;
+    if (latestOptionRef.current) {
+      chart.setOption(latestOptionRef.current, true);
+      appliedOptionRef.current = latestOptionRef.current;
+    }
 
     const observer = new ResizeObserver(() => {
       if (chartRef.current && !chartRef.current.isDisposed()) {
@@ -224,8 +235,18 @@ const DailyBreakdownChart = memo(function DailyBreakdownChart({
         chart.dispose();
       }
       chartRef.current = null;
+      appliedOptionRef.current = null;
     };
-  }, [summary.dailyBuckets]);
+  }, [hasBuckets]);
+
+  // Update existing ECharts instance in-place via setOption() when daily buckets change.
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || chart.isDisposed() || !chartOption) return;
+    if (appliedOptionRef.current === chartOption) return;
+    chart.setOption(chartOption, true);
+    appliedOptionRef.current = chartOption;
+  }, [chartOption]);
 
   if (summary.dailyBuckets.length === 0) {
     return (
@@ -265,7 +286,15 @@ export default function WritingRecordPanel({
   const [hasMore, setHasMore] = useState(false);
   const [originFilter, setOriginFilter] = useState<'all' | WritingOrigin>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery);
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -283,7 +312,7 @@ export default function WritingRecordPanel({
   const loadData = useCallback(
     async (opts?: { resetOffset?: boolean; nextOrigin?: 'all' | WritingOrigin; nextSearch?: string }) => {
       const targetOrigin = opts?.nextOrigin ?? originFilter;
-      const targetSearch = opts?.nextSearch ?? searchQuery;
+      const targetSearch = opts?.nextSearch ?? debouncedSearchQuery;
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
@@ -319,7 +348,7 @@ export default function WritingRecordPanel({
         }
       }
     },
-    [session.id, originFilter, searchQuery],
+    [session.id, originFilter, debouncedSearchQuery],
   );
 
   useEffect(() => {
@@ -715,10 +744,7 @@ export default function WritingRecordPanel({
                         key={flt.id}
                         type="button"
                         data-testid={`wr-filter-${flt.id}`}
-                        onClick={() => {
-                          setOriginFilter(flt.id);
-                          void loadData({ resetOffset: true, nextOrigin: flt.id });
-                        }}
+                        onClick={() => setOriginFilter(flt.id)}
                         className={`px-2 py-1 text-[11px] font-medium rounded-md border transition-colors ${
                           active
                             ? 'bg-paper text-ink border-hairline-strong shadow-xs'
