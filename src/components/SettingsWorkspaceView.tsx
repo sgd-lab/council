@@ -750,49 +750,62 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                 subtitle="Connect Zotero libraries, import academic identifiers, and configure live search mesh routing."
               />
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div className={`${SECTION_BOX_CLS} p-4 space-y-3`}>
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-lg bg-surface border border-border flex items-center justify-center text-accent shrink-0">
-                      <BridgeIcon className="w-4 h-4" aria-hidden="true" />
-                    </div>
+              <section className="rounded-xl border border-border bg-surface divide-y divide-border">
+                <div className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <BridgeIcon className="w-4 h-4 text-accent shrink-0 mt-0.5" aria-hidden="true" />
                     <div className="min-w-0">
-                      <div className="text-[13.5px] font-semibold text-foreground">Zotero, DOI, BibTeX &amp; RIS</div>
-                      <div className="text-[12px] text-muted-foreground tabular-nums">
-                        {libraryDocCount} documents currently indexed
+                      <div className="flex items-center gap-2">
+                        <span className="text-[13.5px] font-medium text-foreground">
+                          Zotero, DOI, BibTeX &amp; RIS
+                        </span>
+                        <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                          {libraryDocCount} indexed
+                        </span>
                       </div>
+                      <p className="text-[12px] text-muted-foreground mt-0.5">
+                        Import from local Zotero SQLite, Zotero Web API, DOIs, arXiv, PubMed, or reference files.
+                      </p>
                     </div>
                   </div>
-                  <p className="text-[12.5px] text-muted-foreground leading-relaxed">
-                    Import papers directly from local Zotero SQLite, Zotero Web API, DOIs, arXiv IDs, PubMed IDs, or reference files.
-                  </p>
-                  <div className="flex items-center gap-2 pt-0.5">
-                    <Button size="sm" onClick={onOpenImportModal}>Open Importer</Button>
-                    <Button variant="outline" size="sm" onClick={onOpenLibrary}>Browse Library</Button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Button variant="outline" size="xs" onClick={onOpenLibrary}>
+                      Browse Library
+                    </Button>
+                    <Button size="xs" onClick={onOpenImportModal}>
+                      Open Importer
+                    </Button>
                   </div>
                 </div>
 
-                <div className={`${SECTION_BOX_CLS} p-4 space-y-3`}>
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-lg bg-surface border border-border flex items-center justify-center text-accent shrink-0">
-                      <ApiAppIcon className="w-4 h-4" aria-hidden="true" />
-                    </div>
+                <div className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <ApiAppIcon className="w-4 h-4 text-accent shrink-0 mt-0.5" aria-hidden="true" />
                     <div className="min-w-0">
-                      <div className="text-[13.5px] font-semibold text-foreground">Search Mesh Engines</div>
-                      <div className="text-[12px] text-muted-foreground tabular-nums">
-                        {activeProviderCount} / {providers.length} active
+                      <div className="flex items-center gap-2">
+                        <span className="text-[13.5px] font-medium text-foreground">
+                          Search Mesh Credentials
+                        </span>
+                        <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                          {activeProviderCount} / {providers.length} active
+                        </span>
                       </div>
+                      <p className="text-[12px] text-muted-foreground mt-0.5">
+                        Configure Tavily, Exa, Brave, Semantic Scholar, OpenAlex, and Crossref keys.
+                      </p>
                     </div>
                   </div>
-                  <p className="text-[12.5px] text-muted-foreground leading-relaxed">
-                    Configure Tavily, Exa, Brave, Semantic Scholar, OpenAlex, and Crossref keys in Providers &amp; Models.
-                  </p>
-                  <Button variant="outline" size="sm" onClick={() => onChangeSection('providers')}>
-                    <BrainResearchIcon className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
-                    <span>Manage Provider Keys</span>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => onChangeSection('providers')}
+                    className="shrink-0"
+                  >
+                    <BrainResearchIcon className="w-3.5 h-3.5 text-muted-foreground" aria-hidden="true" />
+                    <span>Manage Keys</span>
                   </Button>
                 </div>
-              </div>
+              </section>
 
               {session?.providerPolicy ? (
                 <Suspense fallback={<PanelFallback label="Search Mesh & Sandbox" />}>

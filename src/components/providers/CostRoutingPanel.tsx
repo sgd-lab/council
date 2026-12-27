@@ -1,3 +1,4 @@
+import { Button, Switch } from '../ui';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -503,122 +504,136 @@ export const CostRoutingPanel = memo(function CostRoutingPanel({
       </div>
 
       {/* Content-Hashed LLM & Embedding Cache */}
-      <div className="paper-sheet rounded-2xl p-6 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
+      <section className="rounded-xl border border-border bg-surface overflow-hidden">
+        <div className="px-4 py-3.5 border-b border-border flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-0.5 min-w-0">
             <div className="flex items-center gap-2">
-              <DatabaseExportIcon className="w-4 h-4 text-accent" aria-hidden="true" />
-              <h3 className="text-[14px] font-semibold text-ink">Content-Hashed Response &amp; Embedding Cache</h3>
+              <DatabaseExportIcon className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+              <h3 className="text-[13.5px] font-semibold text-foreground">
+                Response &amp; Embedding Cache
+              </h3>
             </div>
-            <p className="text-[12px] text-ink-muted">
-              SHA-256 content-addressed cache for deterministic LLM calls (temp &le; 0.2, including multi-turn messages) and document embeddings.
+            <p className="text-[12px] text-muted-foreground">
+              SHA-256 content-addressed cache for deterministic LLM calls (temp &le; 0.2) and document embeddings.
             </p>
           </div>
-          <label className="inline-flex items-center gap-2 text-[12.5px] font-medium text-ink cursor-pointer select-none">
-            <input
-              type="checkbox"
+          <div className="inline-flex items-center gap-2.5 shrink-0">
+            <span className="text-[12px] font-medium text-foreground">LLM cache</span>
+            <Switch
               checked={settings.cacheLlmEnabled}
               data-testid="cache-llm-enabled-toggle"
-              onChange={(e) => {
-                const cacheLlmEnabled = e.target.checked;
+              aria-label="Enable LLM cache"
+              onCheckedChange={(cacheLlmEnabled) => {
                 setSettings((prev) => ({ ...prev, cacheLlmEnabled }));
                 void handleSave({ cacheLlmEnabled });
               }}
-              className="w-4 h-4 accent-[var(--c-accent)]"
             />
-            <span>Enable LLM cache</span>
-          </label>
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          {CACHE_POLICIES.map((pol) => {
-            const active = settings.cachePolicy === pol.id;
-            return (
-              <button
-                key={pol.id}
-                type="button"
-                data-testid={`cache-policy-${pol.id}`}
-                onClick={() => {
-                  setSettings((prev) => ({ ...prev, cachePolicy: pol.id }));
-                  void handleSave({ cachePolicy: pol.id });
-                }}
-                className={`rounded-xl border px-3 py-2.5 text-left transition-colors ${
-                  active
-                    ? 'border-accent bg-accent-tint/40 text-ink'
-                    : 'border-hairline bg-desk/50 text-ink-secondary hover:border-hairline-strong'
-                }`}
-              >
-                <div className="text-[12.5px] font-semibold">{pol.label}</div>
-                <div className="text-[11px] text-ink-muted mt-0.5">{pol.hint}</div>
-              </button>
-            );
-          })}
+        {/* Sleek Segmented Cache Policy Selector */}
+        <div className="px-4 py-3.5 border-b border-border bg-desk/30">
+          <div
+            role="radiogroup"
+            aria-label="Cache policy"
+            className="grid grid-cols-1 sm:grid-cols-3 gap-1 p-1 rounded-lg bg-recessed/80 border border-border"
+          >
+            {CACHE_POLICIES.map((pol) => {
+              const active = settings.cachePolicy === pol.id;
+              return (
+                <button
+                  key={pol.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  data-testid={`cache-policy-${pol.id}`}
+                  onClick={() => {
+                    setSettings((prev) => ({ ...prev, cachePolicy: pol.id }));
+                    void handleSave({ cachePolicy: pol.id });
+                  }}
+                  className={`rounded-md px-3 py-2 text-left transition-all ${
+                    active
+                      ? 'bg-surface text-foreground shadow-xs border border-border-strong/70'
+                      : 'border border-transparent text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <div className="text-[12px] font-medium">{pol.label}</div>
+                  <div className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
+                    {pol.hint}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
-          <div className="rounded-xl border border-hairline bg-desk px-3.5 py-2.5">
-            <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
-              LLM Hits / Misses
+        {/* Flat Hairline-Divided Telemetry Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-border border-b border-border">
+          <div className="px-4 py-3">
+            <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
+              LLM Hits
             </div>
-            <div className="mt-1 font-mono tabular-nums text-[16px] font-semibold text-ink">
+            <div className="mt-0.5 font-mono tabular-nums text-[14.5px] font-semibold text-foreground">
               {cacheStats?.llmHits ?? 0}{' '}
-              <span className="text-[12px] font-normal text-ink-muted">
+              <span className="text-[11.5px] font-normal text-muted-foreground">
                 / {cacheStats?.llmMisses ?? 0} ({llmHitRatePct}%)
               </span>
             </div>
           </div>
-          <div className="rounded-xl border border-hairline bg-desk px-3.5 py-2.5">
-            <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
+          <div className="px-4 py-3">
+            <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
               Estimated Saved
             </div>
-            <div className="mt-1 font-mono tabular-nums text-[16px] font-semibold text-signal-done">
+            <div className="mt-0.5 font-mono tabular-nums text-[14.5px] font-semibold text-signal-done">
               ${(cacheStats?.llmSavedUsd ?? 0).toFixed(4)}
             </div>
           </div>
-          <div className="rounded-xl border border-hairline bg-desk px-3.5 py-2.5">
-            <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
-              Embedding Hits
+          <div className="px-4 py-3">
+            <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
+              Embeddings
             </div>
-            <div className="mt-1 font-mono tabular-nums text-[16px] font-semibold text-ink">
+            <div className="mt-0.5 font-mono tabular-nums text-[14.5px] font-semibold text-foreground">
               {cacheStats?.embeddingHits ?? 0}{' '}
-              <span className="text-[12px] font-normal text-ink-muted">
+              <span className="text-[11.5px] font-normal text-muted-foreground">
                 / {cacheStats?.embeddingMisses ?? 0}
               </span>
             </div>
           </div>
-          <div className="rounded-xl border border-hairline bg-desk px-3.5 py-2.5">
-            <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
-              Entries / Disk
+          <div className="px-4 py-3">
+            <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
+              Storage
             </div>
-            <div className="mt-1 font-mono tabular-nums text-[16px] font-semibold text-ink">
+            <div className="mt-0.5 font-mono tabular-nums text-[14.5px] font-semibold text-foreground">
               {cacheStats?.entryCount ?? 0}{' '}
-              <span className="text-[12px] font-normal text-ink-muted">
+              <span className="text-[11.5px] font-normal text-muted-foreground">
                 · {formatBytes(cacheStats?.diskBytes ?? 0)}
               </span>
             </div>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-          <button
+        <div className="px-4 py-2.5 bg-desk/25 flex flex-wrap items-center justify-end gap-2">
+          <Button
             type="button"
+            variant="ghost"
+            size="xs"
             disabled={refreshingStats}
             onClick={() => void handleRefreshCacheStats()}
-            className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8.5 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
           >
             <RefreshCw
               className={`w-3.5 h-3.5 ${refreshingStats ? 'council-spinner-step' : ''}`}
               aria-hidden="true"
             />
-            <span>Refresh stats</span>
-          </button>
-          <motion.button
+            <span>Refresh</span>
+          </Button>
+          <Button
             type="button"
-            whileTap={COUNCIL_MOTION.tactileTap}
+            variant="outline"
+            size="xs"
             disabled={clearingCache}
             data-testid="clear-cache-btn"
             onClick={() => void handleClearCache()}
-            className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8.5 px-3 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 text-signal-error disabled:opacity-50"
+            className="text-signal-error hover:text-signal-error hover:border-error-border hover:bg-error-tint/50"
           >
             {clearingCache ? (
               <Loader2 className="w-3.5 h-3.5 council-spinner-step" aria-hidden="true" />
@@ -626,9 +641,9 @@ export const CostRoutingPanel = memo(function CostRoutingPanel({
               <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
             )}
             <span>Clear Cache</span>
-          </motion.button>
+          </Button>
         </div>
-      </div>
+      </section>
     </section>
   );
 });

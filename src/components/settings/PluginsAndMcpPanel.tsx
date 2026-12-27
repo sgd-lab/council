@@ -665,24 +665,22 @@ export const PluginsAndMcpPanel = memo(function PluginsAndMcpPanel({
       </section>
 
       {/* ── MCP Server Status & Copyable Client Configs ──────────────────────── */}
-      <section className={`${CARD_CLS} p-6 space-y-5`}>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
+      <section className="rounded-xl border border-border bg-surface overflow-hidden">
+        <div className="px-4 py-3.5 border-b border-border flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-0.5 min-w-0">
             <div className="flex items-center gap-2">
-              <Terminal className="w-4 h-4 text-accent" aria-hidden="true" />
-              <h2 className="text-[15px] font-semibold text-ink">MCP Server &amp; Client Setup</h2>
+              <Terminal className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+              <h2 className="text-[14px] font-semibold text-foreground">MCP Server &amp; Client Setup</h2>
             </div>
-            <p className="text-[12.5px] text-ink-muted">
-              Connect Claude Desktop, Cursor, or Antigravity over hardened <code className="font-mono">stdio</code>{' '}
-              (<code className="font-mono">{mcpStatus?.stdioCommand ?? 'npm run mcp'}</code>) or optional
-              Bearer-authenticated HTTP <code className="font-mono">/api/mcp</code>.
+            <p className="text-[12px] text-muted-foreground">
+              Connect Claude Desktop, Cursor, or Antigravity over <code className="font-mono text-foreground/85">stdio</code>{' '}
+              (<code className="font-mono text-foreground/85">{mcpStatus?.stdioCommand ?? 'npm run mcp'}</code>) or HTTP{' '}
+              <code className="font-mono text-foreground/85">/api/mcp</code>.
             </p>
           </div>
           <span
-            className={`px-2.5 py-1 rounded-full font-mono text-[11px] border inline-flex items-center gap-1.5 ${
-              mcpStatus?.airGapActive
-                ? 'bg-warn-tint text-signal-warn border-warn-border'
-                : 'bg-done-tint text-signal-done border-done-border'
+            className={`inline-flex items-center gap-1.5 text-[11.5px] font-mono shrink-0 ${
+              mcpStatus?.airGapActive ? 'text-signal-warn' : 'text-signal-done'
             }`}
           >
             <SealCheckIcon className="w-3.5 h-3.5" aria-hidden="true" />
@@ -692,49 +690,59 @@ export const PluginsAndMcpPanel = memo(function PluginsAndMcpPanel({
 
         {mcpStatus && (
           <>
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="p-3 rounded-xl bg-desk/60 border border-hairline">
-                <div className={LABEL_CLS}>HTTP /api/mcp</div>
-                <div className="text-[13px] font-mono font-medium text-ink mt-1">
-                  {mcpStatus.httpEnabled ? 'Enabled' : 'Disabled (Default)'}
+            {/* Unified hairline telemetry strip */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-border border-b border-border">
+              <div className="px-4 py-3">
+                <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
+                  HTTP /api/mcp
                 </div>
-                <div className="text-[11px] font-mono text-ink-muted mt-0.5 flex items-center gap-1">
+                <div className="text-[12.5px] font-mono font-medium text-foreground mt-0.5">
+                  {mcpStatus.httpEnabled ? 'Enabled' : 'Disabled'}
+                </div>
+                <div className="text-[11px] font-mono text-muted-foreground mt-0.5 flex items-center gap-1">
                   <Lock className="w-3 h-3" aria-hidden="true" />
-                  <span>{mcpStatus.tokenConfigured ? 'Bearer configured' : 'Token missing'}</span>
+                  <span>{mcpStatus.tokenConfigured ? 'Bearer set' : 'No token'}</span>
                 </div>
               </div>
-              <div className="p-3 rounded-xl bg-desk/60 border border-hairline">
-                <div className={LABEL_CLS}>Research Gate</div>
-                <div className="text-[13px] font-mono font-medium text-ink mt-1">
+              <div className="px-4 py-3">
+                <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
+                  Research Gate
+                </div>
+                <div className="text-[12.5px] font-mono font-medium text-foreground mt-0.5">
                   {mcpStatus.allowResearch ? 'Write Allowed' : 'Read-Only'}
                 </div>
-                <div className="text-[11px] font-mono tabular-nums text-ink-muted mt-0.5">
-                  Max cap: ${mcpStatus.maxBudgetUsd.toFixed(2)}
+                <div className="text-[11px] font-mono tabular-nums text-muted-foreground mt-0.5">
+                  Cap ${mcpStatus.maxBudgetUsd.toFixed(2)}
                 </div>
               </div>
-              <div className="p-3 rounded-xl bg-desk/60 border border-hairline">
-                <div className={LABEL_CLS}>Rate Limits</div>
-                <div className="text-[13px] font-mono tabular-nums font-medium text-ink mt-1">
-                  {mcpStatus.maxRpm} RPM · {mcpStatus.maxConcurrency} conc
+              <div className="px-4 py-3">
+                <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
+                  Rate Limits
                 </div>
-                <div className="text-[11px] font-mono tabular-nums text-ink-muted mt-0.5">
-                  Frame cap: {formatBytesMb(mcpStatus.maxFrameBytes)}
+                <div className="text-[12.5px] font-mono tabular-nums font-medium text-foreground mt-0.5">
+                  {mcpStatus.maxRpm} RPM · {mcpStatus.maxConcurrency}×
+                </div>
+                <div className="text-[11px] font-mono tabular-nums text-muted-foreground mt-0.5">
+                  Frame {formatBytesMb(mcpStatus.maxFrameBytes)}
                 </div>
               </div>
-              <div className="p-3 rounded-xl bg-desk/60 border border-hairline">
-                <div className={LABEL_CLS}>Catalog</div>
-                <div className="text-[13px] font-mono tabular-nums font-medium text-ink mt-1">
+              <div className="px-4 py-3">
+                <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
+                  Catalog
+                </div>
+                <div className="text-[12.5px] font-mono tabular-nums font-medium text-foreground mt-0.5">
                   {mcpStatus.tools.length} tools
                 </div>
-                <div className="text-[11px] font-mono tabular-nums text-ink-muted mt-0.5">
+                <div className="text-[11px] font-mono tabular-nums text-muted-foreground mt-0.5">
                   {mcpStatus.resources.length} resources
                 </div>
               </div>
             </div>
 
-            <div className="space-y-2.5">
+            {/* Client Config Snippet */}
+            <div className="p-4 border-b border-border space-y-2.5 bg-desk/25">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="inline-flex rounded-lg border border-hairline bg-desk p-0.5">
+                <div className="inline-flex rounded-lg border border-border bg-recessed/70 p-0.5">
                   {CONFIG_TABS.map((tab) => {
                     const active = configTab === tab.id;
                     return (
@@ -742,10 +750,10 @@ export const PluginsAndMcpPanel = memo(function PluginsAndMcpPanel({
                         key={tab.id}
                         type="button"
                         onClick={() => setConfigTab(tab.id)}
-                        className={`px-3 py-1.5 rounded-md text-[12px] font-medium transition-colors ${
+                        className={`px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-colors ${
                           active
-                            ? 'bg-paper text-ink shadow-sm'
-                            : 'text-ink-muted hover:text-ink'
+                            ? 'bg-surface text-foreground shadow-xs'
+                            : 'text-muted-foreground hover:text-foreground'
                         }`}
                       >
                         {tab.label}
@@ -757,7 +765,7 @@ export const PluginsAndMcpPanel = memo(function PluginsAndMcpPanel({
                   type="button"
                   onClick={() => void handleCopy(configTab, activeSnippet)}
                   data-testid="mcp-copy-config-btn"
-                  className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px]"
+                  className="border border-border-strong bg-surface text-foreground hover:bg-recessed transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent h-7.5 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[11.5px] font-medium"
                 >
                   {copiedKey === configTab ? (
                     <>
@@ -772,36 +780,48 @@ export const PluginsAndMcpPanel = memo(function PluginsAndMcpPanel({
                   )}
                 </button>
               </div>
-              <pre className="rounded-xl border border-hairline bg-desk p-4 font-mono text-[11.5px] leading-relaxed text-ink overflow-x-auto">
+              <pre className="rounded-lg border border-border bg-desk p-3.5 font-mono text-[11.5px] leading-relaxed text-foreground/90 overflow-x-auto">
                 {activeSnippet}
               </pre>
             </div>
 
-            <div className="space-y-2">
-              <div className={LABEL_CLS}>Registered MCP Tools</div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {/* Clean Hairline-Divided Registered MCP Tools List (replaces boxy 2-col clipped card grid) */}
+            <div>
+              <div className="px-4 py-2.5 border-b border-border bg-desk/35 flex items-center justify-between">
+                <span className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
+                  Registered MCP Tools
+                </span>
+                <span className="text-[10.5px] font-mono tabular-nums text-muted-foreground">
+                  {mcpStatus.tools.length} registered
+                </span>
+              </div>
+              <div className="divide-y divide-border/70">
                 {mcpStatus.tools.map((tool) => (
                   <div
                     key={tool.name}
-                    className="rounded-xl border border-hairline bg-desk/50 px-3.5 py-2.5 space-y-1"
+                    className="px-4 py-3 hover:bg-desk/35 transition-colors flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-4"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[12px] font-medium text-ink">
+                    <div className="sm:w-56 shrink-0 flex items-center justify-between sm:justify-start gap-2">
+                      <span className="font-mono text-[12px] font-medium text-foreground">
                         {tool.name}
                       </span>
-                      <span
-                        className={`px-1.5 py-0.5 rounded font-mono text-[10px] border ${
-                          tool.isWrite
-                            ? 'bg-warn-tint text-signal-warn border-warn-border'
-                            : 'bg-recessed text-ink-muted border-hairline'
-                        }`}
-                      >
-                        {tool.isWrite ? 'gated write' : 'read'}
-                      </span>
                     </div>
-                    <p className="text-[11.5px] text-ink-muted leading-snug line-clamp-2">
+                    <p className="text-[12px] text-muted-foreground leading-relaxed flex-1 min-w-0">
                       {tool.description}
                     </p>
+                    <span
+                      className={`inline-flex items-center gap-1.5 font-mono text-[10.5px] shrink-0 whitespace-nowrap ${
+                        tool.isWrite ? 'text-signal-warn' : 'text-muted-foreground'
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`size-1.5 rounded-full ${
+                          tool.isWrite ? 'bg-signal-warn' : 'bg-border-strong'
+                        }`}
+                      />
+                      {tool.isWrite ? 'gated write' : 'read'}
+                    </span>
                   </div>
                 ))}
               </div>

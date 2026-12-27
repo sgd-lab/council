@@ -15,24 +15,30 @@ export function WorkspaceViewFallback({ label, compact = false }: WorkspaceViewF
       className="flex-1 min-h-0 flex flex-col items-center justify-center bg-desk px-6 py-10 select-none"
     >
       <div className="flex flex-col items-center text-center">
-        <AnimatedCouncilMark size={compact ? 34 : 46} />
-        <span
+        <div className="relative flex items-center justify-center">
+          <AnimatedCouncilMark size={compact ? 30 : 38} />
+        </div>
+        <div
           className={
             compact
-              ? 'mt-3 text-[12.5px] font-medium tracking-[-0.01em] text-ink-secondary'
-              : 'mt-4 text-[13.5px] font-medium tracking-[-0.01em] text-ink-secondary'
+              ? 'mt-3 inline-flex items-center gap-2 text-[12px] font-medium tracking-[-0.01em] text-ink-secondary'
+              : 'mt-3.5 inline-flex items-center gap-2 text-[13px] font-medium tracking-[-0.01em] text-ink-secondary'
           }
         >
-          Loading {label}
-        </span>
-        <div
-          aria-hidden="true"
-          className="mt-2.5 h-[1.5px] w-14 overflow-hidden rounded-full bg-hairline"
-        >
-          <div className="h-full w-1/2 rounded-full bg-accent/80 council-loader-sheen" />
+          <span>Loading {label}</span>
+          <span aria-hidden="true" className="inline-flex items-center gap-0.5">
+            <span className="council-loader-dot size-1 rounded-full bg-ink-muted" />
+            <span
+              className="council-loader-dot size-1 rounded-full bg-ink-muted"
+              style={{ animationDelay: '180ms' }}
+            />
+            <span
+              className="council-loader-dot size-1 rounded-full bg-ink-muted"
+              style={{ animationDelay: '360ms' }}
+            />
+          </span>
         </div>
       </div>
     </div>
   );
 }
-

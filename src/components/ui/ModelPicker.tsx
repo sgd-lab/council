@@ -1,10 +1,12 @@
-import { memo, useMemo, useState } from 'react';
-import { ArrowUpRight } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, Search, Sparkles, X } from 'lucide-react';
 import { AnimatedReasoningIcon, ModelStackIcon, ProviderBrandIcon } from '../icons';
 import type { ModelCatalogEntry, ResearchMode, ThinkingLevelOption } from '../../council/types';
-import { OptionSelect, type SelectOption, type SelectOptionBadge } from './option-select';
-import { formatReasoningTag, PROVIDER_SHORT_LABEL } from '../chat/chatHelpers';
+import { formatEffortLabel, resolveComposerReasoningState } from '../../council/reasoningSupport';
+import { Popover, PopoverPopup, PopoverTrigger } from './popover';
+import { PROVIDER_SHORT_LABEL } from '../chat/chatHelpers';
 import { getProviderBrandMeta } from '../chat/SubagentsPanel.logic';
+import { cn } from '../../lib/utils';
 
 export interface ModelPickerProps {
   id?: string;
@@ -99,9 +101,24 @@ export function ProviderMonogram({
   );
 }
 
+const SIZE_CLASSES: Record<'xs' | 'sm' | 'md', string> = {
+  xs: 'h-7 px-2 text-[11.5px] gap-1',
+  sm: 'h-8 px-2.5 text-[12px] gap-1.5',
+  md: 'h-9 px-3 text-[12.5px] gap-1.5',
+};
+
+const VARIANT_CLASSES: Record<'default' | 'subtle' | 'pill', string> = {
+  default:
+    'rounded-lg border border-border bg-surface text-foreground hover:bg-recessed hover:border-border-strong',
+  subtle:
+    'rounded-md border border-transparent bg-transparent text-ink-secondary hover:text-ink hover:bg-recessed',
+  pill:
+    'rounded-full border border-border bg-surface text-foreground hover:bg-recessed',
+};
+
 /**
- * Studio-grade, searchable, provider-grouped Model Picker used uniformly across
- * main chat, subagent side-chat, Home launchpad, STORM personas, and provider settings.
+ * T3 Code-grade, concise Model Picker with integrated hover/focus thinking-level
+ * flyout so users pick both model and reasoning depth without composer bloat.
  */
 export const ModelPicker = memo(function ModelPicker({
   id,
@@ -121,9 +138,28 @@ export const ModelPicker = memo(function ModelPicker({
   fullWidth = false,
   disabled = false,
   className = '',
+  thinkingLevel,
+  onThinkingLevelChange,
   onOpenChange,
 }: ModelPickerProps) {
+  const [open, setOpen] = useState(false);
   const [providerFilter, setProviderFilter] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [hoveredModelId, setHoveredModelId] = useState<string | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const thinkingEnabled = typeof onThinkingLevelChange === 'function';
+
+  useEffect(() => {
+    if (open) {
+      setHoveredModelId(value || null);
+      if (models.length > 5) {
+        requestAnimationFrame(() => searchInputRef.current?.focus());
+      }
+    } else {
+      setSearchQuery('');
+      setHoveredModelId(null);
+    }
+  }, [open, value, models.length]);
 
   const sortedModels = useMemo(() => {
     return [...models].sort((a, b) => {
@@ -161,101 +197,79 @@ export const ModelPicker = memo(function ModelPicker({
       ? providerFilter
       : 'all';
 
-  const options = useMemo<Array<SelectOption<string>>>(() => {
-    const list: Array<SelectOption<string>> = [];
-
-    if (defaultOption) {
-      list.push({
-        value: defaultOption.value,
-        label: defaultOption.label,
-        description: defaultOption.description,
-        group: 'Routing',
-        icon: (
-          <span
-            aria-hidden="true"
-            className="inline-flex size-5.5 items-center justify-center rounded-md border border-hairline bg-desk text-ink-muted"
-          >
-            <AnimatedReasoningIcon active={false} className="size-3.5" />
-          </span>
-        ),
-      });
-    }
-
-    const visible = sortedModels.filter((m) => {
-      if (effectiveFilter === 'all') return true;
-      if (effectiveFilter === 'free') return Boolean(m.isFree);
-      return inferProviderFromModel(m) === effectiveFilter;
-    });
-
-    for (const m of visible) {
+  const groupedModels = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = sortedModels.filter((m) => {
+      if (effectiveFilter === 'free' && !m.isFree) return false;
+      if (
+        effectiveFilter !== 'all' &&
+        effectiveFilter !== 'free' &&
+        inferProviderFromModel(m) !== effectiveFilter
+      ) {
+        return false;
+      }
+      if (!q) return true;
       const prov = inferProviderFromModel(m);
       const providerLabel = PROVIDER_SHORT_LABEL[prov] ?? getProviderBrandMeta(prov).label;
-      const badges: SelectOptionBadge[] = [];
+      const hay = `${m.id} ${m.label} ${m.shortLabel ?? ''} ${providerLabel} ${m.isFree ? 'free' : ''}`.toLowerCase();
+      return hay.includes(q);
+    });
 
-      const ctx = formatContextWindow(m.inputTokenLimit);
-      if (ctx) badges.push({ label: ctx, tone: 'muted' });
-
-      if (m.reasoningSupport?.supported && m.reasoningSupport.mode !== 'none') {
-        badges.push({
-          label: m.reasoningSupport.mode === 'fixed' ? 'Reasoning' : 'Think',
-          tone: 'accent',
-        });
+    const groups: Array<{ group: string; items: ModelCatalogEntry[] }> = [];
+    const byGroup = new Map<string, ModelCatalogEntry[]>();
+    for (const m of filtered) {
+      const prov = inferProviderFromModel(m);
+      const providerLabel = PROVIDER_SHORT_LABEL[prov] ?? getProviderBrandMeta(prov).label;
+      let bucket = byGroup.get(providerLabel);
+      if (!bucket) {
+        bucket = [];
+        byGroup.set(providerLabel, bucket);
+        groups.push({ group: providerLabel, items: bucket });
       }
-
-      if (m.isFree) {
-        badges.push({ label: 'Free', tone: 'done' });
-      } else if (m.tier === 'deep') {
-        badges.push({ label: 'Deep', tone: 'neutral' });
-      } else if (m.tier === 'fast') {
-        badges.push({ label: 'Fast', tone: 'muted' });
-      }
-
-      const reasonTag = formatReasoningTag(m.reasoningSupport);
-      const descParts = [reasonTag, m.quotaNote || m.description].filter(Boolean);
-
-      list.push({
-        value: m.id,
-        label: m.shortLabel || m.label || m.id,
-        description: descParts.join(' · ') || undefined,
-        group: providerLabel,
-        badges,
-        keywords: `${m.id} ${m.label} ${providerLabel} ${m.tier} ${m.isFree ? 'free' : ''} ${
-          m.reasoningSupport?.supported ? 'reasoning thinking' : ''
-        }`,
-        icon: <ProviderBrandIcon provider={prov} modelId={m.id} className="size-4 shrink-0" />,
-      });
+      bucket.push(m);
     }
-
-    // Preserve a currently selected model even if filtered out or not in the catalog list
-    const selectedPresent = list.some((o) => o.value === value);
-    if (value && !selectedPresent) {
-      const catalogMatch = models.find((m) => m.id === value);
-      if (catalogMatch) {
-        const prov = inferProviderFromModel(catalogMatch);
-        list.unshift({
-          value: catalogMatch.id,
-          label: catalogMatch.shortLabel || catalogMatch.label || catalogMatch.id,
-          description: catalogMatch.quotaNote || catalogMatch.description,
-          group: 'Selected',
-          icon: <ProviderBrandIcon provider={prov} modelId={value} className="size-4 shrink-0" />,
-        });
-      } else if (fallbackLabel) {
-        const prov = inferProviderFromModel({ id: value });
-        list.unshift({
-          value,
-          label: fallbackLabel,
-          group: 'Selected',
-          icon: <ProviderMonogram provider={prov} size="md" />,
-        });
-      }
-    }
-
-    return list;
-  }, [sortedModels, effectiveFilter, defaultOption, value, models, fallbackLabel]);
+    return groups;
+  }, [sortedModels, effectiveFilter, searchQuery]);
 
   const activeModel = useMemo(() => models.find((m) => m.id === value), [models, value]);
+  const hoveredModel = useMemo(
+    () => models.find((m) => m.id === hoveredModelId) ?? activeModel ?? null,
+    [models, hoveredModelId, activeModel],
+  );
+
+  const hoveredReasoningState = useMemo(() => {
+    if (!hoveredModel) return null;
+    const seedSelection = hoveredModel.id === value ? thinkingLevel : 'AUTO';
+    return resolveComposerReasoningState(hoveredModel.reasoningSupport, seedSelection);
+  }, [hoveredModel, value, thinkingLevel]);
+
+  const activeReasoningState = useMemo(() => {
+    if (!activeModel) return null;
+    return resolveComposerReasoningState(activeModel.reasoningSupport, thinkingLevel);
+  }, [activeModel, thinkingLevel]);
+
+  const triggerLabel = activeModel
+    ? activeModel.shortLabel || activeModel.label || activeModel.id
+    : value && defaultOption && value === defaultOption.value
+      ? defaultOption.label
+      : fallbackLabel || value || 'Select model';
+
+  const triggerThinkingBadge = useMemo(() => {
+    if (!thinkingEnabled || !activeReasoningState) return null;
+    if (activeReasoningState.interactive) {
+      const eff = activeReasoningState.effectiveValue;
+      return eff === 'AUTO' ? 'Auto' : formatEffortLabel(eff);
+    }
+    if (activeReasoningState.mode === 'fixed') return 'Fixed';
+    return null;
+  }, [thinkingEnabled, activeReasoningState]);
+
   const triggerIcon = activeModel ? (
-    <ProviderBrandIcon provider={inferProviderFromModel(activeModel)} modelId={activeModel.id} className="size-3.5 shrink-0" />
+    <ProviderBrandIcon
+      provider={inferProviderFromModel(activeModel)}
+      modelId={activeModel.id}
+      className="size-3.5 shrink-0"
+    />
   ) : value && defaultOption && value === defaultOption.value ? (
     <AnimatedReasoningIcon active={false} className="size-3.5 text-accent" aria-hidden="true" />
   ) : (
@@ -265,109 +279,369 @@ export const ModelPicker = memo(function ModelPicker({
   const showProviderPills =
     availableProviders.entries.length > 1 || availableProviders.freeCount > 0;
 
-  const headerSlot = showProviderPills ? (
-    <div
-      role="group"
-      aria-label="Filter models by provider"
-      className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5"
-    >
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          setProviderFilter('all');
-        }}
-        className={`shrink-0 px-2 py-0.5 rounded-md text-[10.5px] font-medium transition-colors ${
-          effectiveFilter === 'all'
-            ? 'bg-ink text-paper'
-            : 'bg-desk text-ink-muted hover:text-ink hover:bg-recessed'
-        }`}
-      >
-        All ({models.length})
-      </button>
-      {availableProviders.freeCount > 0 && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            setProviderFilter('free');
-          }}
-          className={`shrink-0 px-2 py-0.5 rounded-md text-[10.5px] font-medium transition-colors ${
-            effectiveFilter === 'free'
-              ? 'bg-done-tint text-signal-done border border-done-border'
-              : 'bg-desk text-ink-muted hover:text-ink hover:bg-recessed'
-          }`}
-        >
-          Free ({availableProviders.freeCount})
-        </button>
-      )}
-      {availableProviders.entries.map((p) => (
-        <button
-          key={p.id}
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            setProviderFilter(p.id);
-          }}
-          className={`shrink-0 px-2 py-0.5 rounded-md text-[10.5px] font-medium transition-colors ${
-            effectiveFilter === p.id
-              ? 'bg-accent-tint text-accent border border-accent/30'
-              : 'bg-desk text-ink-muted hover:text-ink hover:bg-recessed'
-          }`}
-        >
-          {p.label}
-        </button>
-      ))}
-    </div>
-  ) : undefined;
+  const handleSelectModel = (modelId: string) => {
+    onChange(modelId);
+    setOpen(false);
+    onOpenChange?.(false);
+  };
 
-  const footerSlot = (
-    <div className="flex items-center justify-between gap-2 text-[11px] text-ink-muted">
-      <span className="font-mono tabular-nums">
-        {models.length}
-        {typeof totalCatalogCount === 'number' && totalCatalogCount > models.length
-          ? ` / ${totalCatalogCount}`
-          : ''}{' '}
-        model{models.length === 1 ? '' : 's'}
-      </span>
-      {onManageModels && (
-        <button
-          type="button"
-          onClick={() => {
-            onManageModels();
-          }}
-          className="inline-flex items-center gap-1 font-medium text-ink hover:text-accent transition-colors"
-        >
-          <span>Manage models</span>
-          <ArrowUpRight className="size-3" aria-hidden="true" />
-        </button>
-      )}
-    </div>
-  );
+  const handleSelectModelAndThinking = (modelId: string, level: ThinkingLevelOption) => {
+    if (modelId !== value) {
+      onChange(modelId);
+    }
+    onThinkingLevelChange?.(level);
+    setOpen(false);
+    onOpenChange?.(false);
+  };
 
   return (
-    <OptionSelect
-      id={id}
-      testId={testId}
-      ariaLabel={ariaLabel}
-      value={value}
-      options={options}
-      onChange={onChange}
-      leadingIcon={triggerIcon}
-      searchable={models.length > 4}
-      searchPlaceholder="Search models, providers, reasoning…"
-      size={size}
-      variant={variant}
-      direction={direction}
-      align={align}
-      minMenuWidth="w-[min(340px,calc(100vw-24px))]"
-      fullWidth={fullWidth}
-      disabled={disabled}
-      className={className}
-      headerSlot={headerSlot}
-      footerSlot={footerSlot}
-      emptyMessage="No models match your filter"
-      onOpenChange={onOpenChange}
-    />
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        if (disabled) return;
+        setOpen(next);
+        onOpenChange?.(next);
+      }}
+    >
+      <PopoverTrigger
+        render={
+          <button
+            id={id}
+            type="button"
+            disabled={disabled}
+            aria-label={ariaLabel}
+            data-testid={testId || (id ? `${id}-trigger` : 'model-picker-trigger')}
+            className={cn(
+              'inline-flex items-center justify-between font-medium transition-colors select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent disabled:opacity-50 disabled:pointer-events-none',
+              SIZE_CLASSES[size],
+              VARIANT_CLASSES[variant],
+              fullWidth && 'w-full',
+              className,
+            )}
+          />
+        }
+      >
+        <span className="inline-flex items-center gap-1.5 min-w-0">
+          {triggerIcon}
+          <span className="truncate">{triggerLabel}</span>
+          {triggerThinkingBadge && (
+            <span
+              data-testid="model-picker-thinking-chip"
+              className="hidden sm:inline-flex items-center text-[10.5px] font-normal text-muted-foreground shrink-0 before:content-['·'] before:mr-1 before:opacity-60"
+            >
+              {triggerThinkingBadge}
+            </span>
+          )}
+        </span>
+        <ChevronDown
+          className={cn(
+            'size-3 text-ink-faint shrink-0 transition-transform duration-150',
+            open && 'rotate-180',
+          )}
+          aria-hidden="true"
+        />
+      </PopoverTrigger>
+
+      <PopoverPopup
+        side={direction === 'up' ? 'top' : 'bottom'}
+        align={align === 'right' ? 'end' : 'start'}
+        sideOffset={6}
+        data-testid="model-picker-popover"
+        className="p-0 overflow-visible border-0 bg-transparent shadow-none w-auto max-w-[calc(100vw-24px)]"
+      >
+        <div className="flex items-stretch gap-1.5">
+          {/* Primary Model List */}
+          <div className="w-[min(296px,calc(100vw-24px))] rounded-xl border border-border-strong bg-surface shadow-xl overflow-hidden flex flex-col">
+            {/* Search & Compact Provider Filter Strip */}
+            {(models.length > 5 || showProviderPills) && (
+              <div className="px-2.5 pt-2 pb-1.5 border-b border-border space-y-1.5 bg-desk/35">
+                {models.length > 5 && (
+                  <div className="relative">
+                    <Search
+                      className="size-3.5 text-muted-foreground absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none"
+                      aria-hidden="true"
+                    />
+                    <input
+                      ref={searchInputRef}
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Filter models…"
+                      aria-label="Filter models"
+                      className="w-full h-7 pl-7 pr-6 rounded-md bg-surface border border-border text-[12px] text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-accent"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        aria-label="Clear search"
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                      >
+                        <X className="size-3" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {showProviderPills && (
+                  <div
+                    role="group"
+                    aria-label="Filter models by provider"
+                    className="flex items-center gap-0.5 overflow-x-auto no-scrollbar"
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setProviderFilter('all');
+                      }}
+                      className={cn(
+                        'shrink-0 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors',
+                        effectiveFilter === 'all'
+                          ? 'bg-recessed text-foreground'
+                          : 'text-muted-foreground hover:text-foreground hover:bg-recessed/60',
+                      )}
+                    >
+                      All
+                    </button>
+                    {availableProviders.freeCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setProviderFilter('free');
+                        }}
+                        className={cn(
+                          'shrink-0 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors',
+                          effectiveFilter === 'free'
+                            ? 'bg-done-tint text-signal-done'
+                            : 'text-muted-foreground hover:text-foreground hover:bg-recessed/60',
+                        )}
+                      >
+                        Free
+                      </button>
+                    )}
+                    {availableProviders.entries.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setProviderFilter(p.id);
+                        }}
+                        className={cn(
+                          'shrink-0 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors',
+                          effectiveFilter === p.id
+                            ? 'bg-recessed text-foreground'
+                            : 'text-muted-foreground hover:text-foreground hover:bg-recessed/60',
+                        )}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Clean Single-Line Model Rows */}
+            <div className="max-h-[300px] overflow-y-auto py-1" role="listbox" aria-label={ariaLabel}>
+              {defaultOption && (
+                <div className="px-1 pb-1 mb-1 border-b border-border/60">
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={value === defaultOption.value}
+                    onMouseEnter={() => setHoveredModelId(null)}
+                    onClick={() => handleSelectModel(defaultOption.value)}
+                    className={cn(
+                      'w-full px-2 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left transition-colors',
+                      value === defaultOption.value
+                        ? 'bg-recessed text-foreground'
+                        : 'text-ink-secondary hover:bg-recessed/70 hover:text-foreground',
+                    )}
+                  >
+                    <span className="inline-flex items-center gap-2 min-w-0">
+                      <AnimatedReasoningIcon active={false} className="size-3.5 text-accent shrink-0" />
+                      <span className="text-[12.5px] font-medium truncate">{defaultOption.label}</span>
+                    </span>
+                    {value === defaultOption.value && (
+                      <Check className="size-3.5 text-accent shrink-0" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+              )}
+
+              {groupedModels.length === 0 ? (
+                <div className="px-3 py-6 text-center text-[12px] text-muted-foreground">
+                  No models match your filter
+                </div>
+              ) : (
+                groupedModels.map(({ group, items }) => (
+                  <div key={group} className="px-1 py-0.5">
+                    <div className="px-2 py-1 text-[10px] font-mono uppercase tracking-[0.06em] text-muted-foreground/80">
+                      {group}
+                    </div>
+                    {items.map((m) => {
+                      const prov = inferProviderFromModel(m);
+                      const isSelected = m.id === value;
+                      const isHovered = m.id === hoveredModel?.id;
+                      const ctx = formatContextWindow(m.inputTokenLimit);
+                      const supportsEffort =
+                        m.reasoningSupport?.supported &&
+                        (m.reasoningSupport.mode === 'effort' || m.reasoningSupport.mode === 'toggle');
+
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          data-testid={`model-option-${m.id}`}
+                          onMouseEnter={() => setHoveredModelId(m.id)}
+                          onFocus={() => setHoveredModelId(m.id)}
+                          onClick={() => handleSelectModel(m.id)}
+                          className={cn(
+                            'w-full px-2 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left transition-colors',
+                            isHovered || isSelected
+                              ? 'bg-recessed text-foreground'
+                              : 'text-ink-secondary hover:bg-recessed/70 hover:text-foreground',
+                          )}
+                        >
+                          <span className="inline-flex items-center gap-2 min-w-0">
+                            <ProviderBrandIcon
+                              provider={prov}
+                              modelId={m.id}
+                              className="size-3.5 shrink-0"
+                            />
+                            <span className="text-[12.5px] font-medium truncate">
+                              {m.shortLabel || m.label || m.id}
+                            </span>
+                          </span>
+
+                          <span className="inline-flex items-center gap-1.5 shrink-0">
+                            {m.isFree && (
+                              <span className="text-[10px] font-mono text-signal-done">Free</span>
+                            )}
+                            {ctx && (
+                              <span className="text-[10.5px] font-mono tabular-nums text-muted-foreground">
+                                {ctx}
+                              </span>
+                            )}
+                            {isSelected && (
+                              <Check className="size-3.5 text-accent shrink-0" aria-hidden="true" />
+                            )}
+                            {thinkingEnabled && (
+                              <ChevronRight
+                                className={cn(
+                                  'size-3 shrink-0 transition-opacity',
+                                  isHovered
+                                    ? 'text-foreground opacity-100'
+                                    : supportsEffort
+                                      ? 'text-muted-foreground opacity-50'
+                                      : 'opacity-20',
+                                )}
+                                aria-hidden="true"
+                              />
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Minimal Footer */}
+            <div className="px-3 py-2 border-t border-border bg-desk/35 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+              <span className="font-mono tabular-nums">
+                {models.length}
+                {typeof totalCatalogCount === 'number' && totalCatalogCount > models.length
+                  ? ` / ${totalCatalogCount}`
+                  : ''}{' '}
+                model{models.length === 1 ? '' : 's'}
+              </span>
+              {onManageModels && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    onOpenChange?.(false);
+                    onManageModels();
+                  }}
+                  className="inline-flex items-center gap-0.5 font-medium text-foreground hover:text-accent transition-colors"
+                >
+                  <span>Manage</span>
+                  <ArrowUpRight className="size-3" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Integrated Thinking-Level Flyout (shown seamlessly beside hovered/active model) */}
+          {thinkingEnabled && hoveredModel && hoveredReasoningState && (
+            <div
+              data-testid="model-thinking-flyout"
+              className="w-[172px] rounded-xl border border-border-strong bg-surface shadow-xl overflow-hidden flex flex-col self-start"
+            >
+              <div className="px-2.5 py-2 border-b border-border bg-desk/35">
+                <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
+                  <Sparkles className="size-3 text-accent shrink-0" aria-hidden="true" />
+                  <span>Thinking</span>
+                </div>
+                <div className="mt-0.5 text-[11.5px] font-medium text-foreground truncate">
+                  {hoveredModel.shortLabel || hoveredModel.label}
+                </div>
+              </div>
+
+              {hoveredReasoningState.interactive && hoveredReasoningState.options.length > 0 ? (
+                <div className="p-1 space-y-0.5" role="menu" aria-label="Thinking depth">
+                  {hoveredReasoningState.options.map((opt) => {
+                    const isCurrentModel = hoveredModel.id === value;
+                    const isSelectedLevel =
+                      isCurrentModel &&
+                      hoveredReasoningState.effectiveValue.toLowerCase() ===
+                        opt.value.toLowerCase();
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={isSelectedLevel}
+                        data-testid={`thinking-option-${opt.value.toLowerCase()}`}
+                        onClick={() =>
+                          handleSelectModelAndThinking(
+                            hoveredModel.id,
+                            opt.value as ThinkingLevelOption,
+                          )
+                        }
+                        className={cn(
+                          'w-full px-2 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left text-[12px] transition-colors',
+                          isSelectedLevel
+                            ? 'bg-recessed text-foreground font-medium'
+                            : 'text-ink-secondary hover:bg-recessed/70 hover:text-foreground',
+                        )}
+                      >
+                        <span className="truncate">{opt.label}</span>
+                        {isSelectedLevel && (
+                          <Check className="size-3.5 text-accent shrink-0" aria-hidden="true" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="px-3 py-3 text-[11.5px] text-muted-foreground leading-relaxed">
+                  {hoveredReasoningState.mode === 'fixed'
+                    ? 'Uses built-in fixed reasoning. Effort level cannot be changed.'
+                    : 'This model does not support configurable thinking levels.'}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </PopoverPopup>
+    </Popover>
   );
 });

@@ -1,9 +1,6 @@
 import { memo, useMemo, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import {
-  ArrowUpRight,
-  Search,
-} from 'lucide-react';
+import { ArrowUpRight, Search } from 'lucide-react';
 import { SealCheckIcon } from '../icons';
 import type {
   ProviderRoutingMode,
@@ -14,7 +11,7 @@ import type {
 } from '../../council/types';
 import { councilClient } from '../../council/client';
 import { COUNCIL_MOTION } from '../../design/motion';
-import { OptionSelect, type SelectOption } from '../ui';
+import { Button, Input, OptionSelect, Switch, type SelectOption } from '../ui';
 import { SiteLogo } from '../SiteLogo';
 
 export interface SearchMeshPanelProps {
@@ -22,6 +19,23 @@ export interface SearchMeshPanelProps {
   policy: ProviderRoutingPolicy;
   configuredSearchCount: number;
   onUpdatePolicy: (policy: ProviderRoutingPolicy) => Promise<void>;
+}
+
+function formatEndpointSummary(raw: string): string {
+  const parts = raw
+    .split(/\s*·\s*|\s*,\s*/)
+    .map((segment) => {
+      const trimmed = segment.trim();
+      if (!trimmed) return '';
+      try {
+        const u = new URL(trimmed);
+        return u.host.replace(/^www\./, '');
+      } catch {
+        return trimmed;
+      }
+    })
+    .filter(Boolean);
+  return parts.join(' · ') || raw;
 }
 
 export const SearchMeshPanel = memo(function SearchMeshPanel({
@@ -95,12 +109,12 @@ export const SearchMeshPanel = memo(function SearchMeshPanel({
     }
   };
 
-  const handleToggleFallback = async () => {
+  const handleToggleFallback = async (checked: boolean) => {
     setPolicySaving(true);
     try {
       await onUpdatePolicy({
         ...policy,
-        fallbackToGoogleSearch: !policy.fallbackToGoogleSearch,
+        fallbackToGoogleSearch: checked,
       });
     } catch (err) {
       setTestError(err instanceof Error ? err.message : 'Unable to update fallback setting.');
@@ -132,124 +146,135 @@ export const SearchMeshPanel = memo(function SearchMeshPanel({
   };
 
   return (
-    <>
-      <section className="paper-sheet rounded-2xl p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-4">
-            <OptionSelect
-              id="routing-mode-select"
-              ariaLabel="Routing mode"
-              prefix="Routing:"
-              value={policy.mode}
-              options={routingOptions}
-              size="md"
-              minMenuWidth="w-72"
-              onChange={handleModeChange}
-            />
-
-            <label className="inline-flex items-center gap-2 text-[12.5px] text-ink-secondary cursor-pointer">
-              <input
-                type="checkbox"
-                checked={policy.fallbackToGoogleSearch}
-                onChange={handleToggleFallback}
-                className="rounded border-hairline-strong accent-ink"
-              />
-              Auto-fallback to Google Search grounding when unset or rate-limited
-            </label>
-          </div>
-          {policySaving && (
-            <span className="font-mono text-[11.5px] text-accent">Saving…</span>
-          )}
-        </div>
-      </section>
-
+    <div className="space-y-5">
+      {/* Compact Routing Policy & Retrieval Engine List */}
       <section
         aria-labelledby="providers-table-heading"
-        className="paper-sheet rounded-2xl overflow-hidden"
+        className="rounded-xl border border-border bg-surface overflow-hidden"
       >
-        <div className="px-6 py-4 border-b border-hairline flex flex-wrap items-baseline justify-between gap-2">
-          <h2 id="providers-table-heading" className="text-[14px] font-semibold text-ink">
-            Configured Retrieval Engines ({providers.length})
-          </h2>
-          <div className="flex items-center gap-3 text-[11.5px] text-ink-muted">
+        {/* Top bar: Title + status */}
+        <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h2 id="providers-table-heading" className="text-[13.5px] font-semibold text-foreground">
+              Retrieval Engines
+            </h2>
+            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+              {configuredSearchCount} / {providers.length} active
+            </span>
+          </div>
+          <div className="flex items-center gap-3 text-[11.5px] text-muted-foreground">
+            {policySaving && <span className="font-mono text-accent">Saving…</span>}
             <span className="inline-flex items-center gap-1">
               <SealCheckIcon className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
-              Server Secrets Only
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">
-              {configuredSearchCount} of {providers.length} active
+              <span>Server secrets only</span>
             </span>
           </div>
         </div>
 
+        {/* Inline Routing Controls (replaces separate floating card & raw checkbox) */}
+        <div className="px-4 py-3 border-b border-border bg-desk/35 flex flex-wrap items-center justify-between gap-3">
+          <OptionSelect
+            id="routing-mode-select"
+            ariaLabel="Routing mode"
+            prefix="Routing:"
+            value={policy.mode}
+            options={routingOptions}
+            size="sm"
+            minMenuWidth="w-72"
+            onChange={handleModeChange}
+          />
+
+          <div className="inline-flex items-center gap-2.5">
+            <span className="text-[12px] text-muted-foreground">
+              Auto-fallback to Google Search
+            </span>
+            <Switch
+              checked={policy.fallbackToGoogleSearch}
+              onCheckedChange={(checked) => void handleToggleFallback(checked)}
+              aria-label="Auto-fallback to Google Search grounding when unset or rate-limited"
+            />
+          </div>
+        </div>
+
+        {/* Clean Hairline Engine Table */}
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-[12.5px]">
             <thead>
-              <tr className="border-b border-hairline bg-desk text-[11px] text-ink-muted">
-                <th className="py-2.5 pl-5 pr-2 font-medium w-14">Use</th>
-                <th className="py-2.5 px-3 font-medium">Provider &amp; Secret</th>
-                <th className="py-2.5 px-3 font-medium whitespace-nowrap">Status</th>
-                <th className="py-2.5 px-3 font-medium whitespace-nowrap">Rate Pool</th>
-                <th className="py-2.5 pl-3 pr-5 font-medium">Specialty &amp; Endpoint</th>
+              <tr className="border-b border-border bg-desk/25 text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
+                <th className="py-2 pl-4 pr-2 font-medium w-14">On</th>
+                <th className="py-2 px-3 font-medium">Engine</th>
+                <th className="py-2 px-3 font-medium whitespace-nowrap">Status</th>
+                <th className="py-2 px-3 font-medium whitespace-nowrap">Quota</th>
+                <th className="py-2 pl-3 pr-4 font-medium">Specialty</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-hairline">
+            <tbody className="divide-y divide-border/70">
               {providers.map((p) => {
                 const enabled = enabledProviderSet.has(p.id);
                 const cooldownSecs = p.cooldownUntil
                   ? Math.max(0, Math.ceil((Date.parse(p.cooldownUntil) - Date.now()) / 1000))
                   : 0;
+                const endpointSummary = formatEndpointSummary(p.endpoint);
+
                 return (
                   <tr
                     key={p.id}
                     data-provider-id={p.id}
-                    className="hover:bg-desk/70 transition-colors align-top"
+                    className="hover:bg-desk/40 transition-colors align-middle"
                   >
-                    <td className="py-3.5 pl-5 pr-2">
-                      <input
-                        type="checkbox"
+                    <td className="py-2.5 pl-4 pr-2">
+                      <Switch
                         checked={enabled}
                         disabled={p.id === 'google_search'}
-                        onChange={() => void handleToggleProvider(p.id)}
+                        onCheckedChange={() => void handleToggleProvider(p.id)}
                         aria-label={`Enable ${p.name}`}
-                        className="mt-0.5 rounded border-hairline-strong accent-ink"
+                        className="scale-[0.85] origin-left"
                       />
                     </td>
-                    <td className="py-3.5 px-3 whitespace-nowrap">
-                      <div className="font-medium text-ink">{p.name}</div>
-                      <div className="font-mono text-[11px] text-ink-muted mt-0.5">
-                        {p.envVar === 'FREE_OPEN_API' ? 'Zero-Key Open API' : p.envVar}
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      <div className="font-medium text-foreground">{p.name}</div>
+                      <div className="font-mono text-[10.5px] text-muted-foreground">
+                        {p.envVar === 'FREE_OPEN_API' ? 'Keyless' : p.envVar}
                       </div>
                     </td>
-                    <td className="py-3.5 px-3 font-mono text-[11.5px] whitespace-nowrap">
+                    <td className="py-2.5 px-3 font-mono text-[11.5px] whitespace-nowrap">
                       {cooldownSecs > 0 ? (
-                        <span className="text-signal-warn">Cooldown {cooldownSecs}s</span>
+                        <span className="inline-flex items-center gap-1.5 text-signal-warn">
+                          <span className="size-1.5 rounded-full bg-signal-warn" aria-hidden="true" />
+                          Cooldown {cooldownSecs}s
+                        </span>
                       ) : p.configured ? (
-                        <span className="text-signal-done">Active</span>
+                        <span className="inline-flex items-center gap-1.5 text-signal-done">
+                          <span className="size-1.5 rounded-full bg-signal-done" aria-hidden="true" />
+                          Active
+                        </span>
                       ) : (
-                        <span className="text-ink-muted">Fallback Ready</span>
+                        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                          <span className="size-1.5 rounded-full bg-border-strong" aria-hidden="true" />
+                          Fallback
+                        </span>
                       )}
                       {p.lastLatencyMs !== undefined && (
-                        <div className="text-[10.5px] text-ink-faint mt-0.5 tabular-nums">
+                        <div className="text-[10.5px] text-muted-foreground/80 tabular-nums pl-3">
                           {p.lastLatencyMs}ms
                         </div>
                       )}
                     </td>
-                    <td className="py-3.5 px-3 font-mono text-[11.5px] text-ink-secondary whitespace-nowrap tabular-nums">
-                      <div>
-                        {p.rpmUsed}/{p.rpmLimit} req/min
+                    <td className="py-2.5 px-3 font-mono text-[11.5px] text-muted-foreground whitespace-nowrap tabular-nums">
+                      <div className="text-foreground/90">
+                        {p.rpmUsed}/{p.rpmLimit} <span className="text-muted-foreground">rpm</span>
                       </div>
-                      <div className="text-[10.5px] text-ink-faint mt-0.5">
-                        {p.concurrencyLimit}x parallel
-                      </div>
+                      <div className="text-[10.5px]">{p.concurrencyLimit}× parallel</div>
                     </td>
-                    <td className="py-3.5 pl-3 pr-5 min-w-[200px]">
-                      <div className="text-[12.5px] text-ink-secondary leading-snug">
+                    <td className="py-2.5 pl-3 pr-4 min-w-[220px]">
+                      <div className="text-[12px] text-foreground/85 leading-snug">
                         {p.specialty}
                       </div>
-                      <div className="font-mono text-[10.5px] text-ink-faint mt-0.5 break-all">
-                        {p.endpoint}
+                      <div
+                        title={p.endpoint}
+                        className="font-mono text-[10.5px] text-muted-foreground/80 mt-0.5 truncate max-w-[340px]"
+                      >
+                        {endpointSummary}
                       </div>
                     </td>
                   </tr>
@@ -260,12 +285,12 @@ export const SearchMeshPanel = memo(function SearchMeshPanel({
         </div>
       </section>
 
-      <section className="paper-sheet rounded-2xl p-6 space-y-4">
+      {/* Clean Query Sandbox */}
+      <section className="rounded-xl border border-border bg-surface p-4 space-y-3.5">
         <div>
-          <h2 className="text-[14px] font-semibold text-ink">Live Research Query Sandbox</h2>
-          <p className="text-[12.5px] text-ink-muted mt-0.5">
-            Run a live server-side search query through any of the {providers.length} engines and
-            verify provenance, latency, and automatic rate-limit failover.
+          <h2 className="text-[13.5px] font-semibold text-foreground">Query Sandbox</h2>
+          <p className="text-[12px] text-muted-foreground mt-0.5">
+            Test any of the {providers.length} engines live and verify provenance, latency, and failover.
           </p>
         </div>
 
@@ -275,37 +300,38 @@ export const SearchMeshPanel = memo(function SearchMeshPanel({
             ariaLabel="Provider to test"
             value={testProvider}
             options={sandboxOptions}
-            size="md"
-            minMenuWidth="w-56"
+            size="sm"
+            minMenuWidth="w-52"
             onChange={setTestProvider}
           />
 
           <label htmlFor="sandbox-query-input" className="sr-only">
             Test search query
           </label>
-          <input
+          <Input
             id="sandbox-query-input"
             data-search-input="true"
             type="text"
             value={testQuery}
             onChange={(e) => setTestQuery(e.target.value)}
             placeholder="Enter a live research query…"
-            className="flex-1 bg-desk focus:bg-paper border border-hairline focus:border-ink/40 rounded-xl px-3.5 py-2 text-[13px] text-ink placeholder:text-ink-faint focus:outline-none transition-colors"
+            className="flex-1 h-8 text-[12.5px]"
           />
 
-          <motion.button
+          <Button
             type="submit"
-            whileTap={COUNCIL_MOTION.tactileTap}
+            size="sm"
+            variant="outline"
             disabled={testLoading}
-            className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center justify-center gap-1.5 px-4 py-2 text-[12.5px] font-medium rounded-xl disabled:opacity-50 whitespace-nowrap shrink-0"
+            className="shrink-0"
           >
             <Search className="w-3.5 h-3.5" aria-hidden="true" />
-            {testLoading ? 'Searching…' : 'Run Query'}
-          </motion.button>
+            <span>{testLoading ? 'Searching…' : 'Run Query'}</span>
+          </Button>
         </form>
 
         {testError && (
-          <div className="text-[12.5px] text-signal-error" role="alert">
+          <div className="text-[12px] text-signal-error" role="alert">
             {testError}
           </div>
         )}
@@ -318,11 +344,11 @@ export const SearchMeshPanel = memo(function SearchMeshPanel({
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -4 }}
               transition={COUNCIL_MOTION.springSnappy}
-              className="border-t border-hairline pt-4 space-y-3"
+              className="border-t border-border pt-3.5 space-y-2.5"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 font-mono tabular-nums text-[12px] text-ink-muted">
+              <div className="flex flex-wrap items-center justify-between gap-2 font-mono tabular-nums text-[11.5px] text-muted-foreground">
                 <span>
-                  Used: <strong className="text-ink">{testResult.usedProvider}</strong>
+                  Used: <strong className="text-foreground">{testResult.usedProvider}</strong>
                   {testResult.fallbackUsed && ` (Fallback: ${testResult.fallbackReason})`}
                 </span>
                 <span>
@@ -330,23 +356,23 @@ export const SearchMeshPanel = memo(function SearchMeshPanel({
                 </span>
               </div>
 
-              <div className="divide-y divide-hairline border border-hairline rounded-xl overflow-hidden">
+              <div className="divide-y divide-border border border-border rounded-lg overflow-hidden">
                 {testResult.results.map((r, i) => (
                   <div
                     key={i}
-                    className="p-4 bg-desk/60 hover:bg-desk transition-colors"
+                    className="p-3.5 bg-desk/35 hover:bg-desk/60 transition-colors"
                   >
                     <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-start gap-2.5 min-w-0">
+                      <div className="flex items-start gap-2 min-w-0">
                         <SiteLogo url={r.url} label={r.title} size="sm" className="mt-0.5" />
-                        <h3 className="text-[13.5px] font-semibold text-ink">{r.title}</h3>
+                        <h3 className="text-[13px] font-medium text-foreground">{r.title}</h3>
                       </div>
                       {r.url && (
                         <a
                           href={r.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-0.5 text-[11.5px] font-medium text-accent hover:text-accent-bright hover:underline shrink-0"
+                          className="inline-flex items-center gap-0.5 text-[11.5px] font-medium text-accent hover:underline shrink-0"
                         >
                           Source
                           <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
@@ -357,16 +383,16 @@ export const SearchMeshPanel = memo(function SearchMeshPanel({
                       r.venue ||
                       typeof r.citationCount === 'number' ||
                       r.doi) && (
-                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-7 mt-1 text-[11.5px] text-ink-muted font-mono tabular-nums">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-6 mt-1 text-[11px] text-muted-foreground font-mono tabular-nums">
                         {r.authors && r.authors.length > 0 && (
-                          <span className="font-sans text-ink-secondary">
+                          <span className="font-sans text-foreground/80">
                             {r.authors.slice(0, 3).join(', ')}
                             {r.authors.length > 3 ? ' et al.' : ''}
                             {r.publicationYear ? ` (${r.publicationYear})` : ''}
                           </span>
                         )}
                         {r.venue && (
-                          <span className="font-sans italic text-ink-secondary">{r.venue}</span>
+                          <span className="font-sans italic text-foreground/80">{r.venue}</span>
                         )}
                         {typeof r.citationCount === 'number' && (
                           <span>{r.citationCount.toLocaleString()} cites</span>
@@ -383,7 +409,7 @@ export const SearchMeshPanel = memo(function SearchMeshPanel({
                         )}
                       </div>
                     )}
-                    <p className="text-[12.5px] text-ink-secondary mt-1 leading-relaxed pl-7">
+                    <p className="text-[12px] text-muted-foreground mt-1 leading-relaxed pl-6">
                       {r.snippet}
                     </p>
                   </div>
@@ -393,6 +419,6 @@ export const SearchMeshPanel = memo(function SearchMeshPanel({
           )}
         </AnimatePresence>
       </section>
-    </>
+    </div>
   );
 });

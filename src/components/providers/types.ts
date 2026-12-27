@@ -66,12 +66,12 @@ export interface ProviderLimitDraft {
 }
 
 export const SUB_TABS: Array<{ id: SourcesSubTab; label: string; icon: React.ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }> }> = [
-  { id: 'vault', label: 'API Vault & Providers', icon: SecretMaskBarIcon },
-  { id: 'models', label: 'Model Registry & Reasoning', icon: ModelStackIcon },
-  { id: 'limits', label: 'Rate Limits & Pool', icon: SpeedometerIcon },
-  { id: 'routing', label: 'Cost & Routing', icon: ReceiptLedgerIcon },
-  { id: 'health', label: 'Health & Fallbacks', icon: HeartbeatIcon },
-  { id: 'search', label: 'Search Mesh & Sandbox', icon: Search },
+  { id: 'vault', label: 'API Keys', icon: SecretMaskBarIcon },
+  { id: 'models', label: 'Models', icon: ModelStackIcon },
+  { id: 'limits', label: 'Rate Limits', icon: SpeedometerIcon },
+  { id: 'routing', label: 'Cost & Cache', icon: ReceiptLedgerIcon },
+  { id: 'health', label: 'Health', icon: HeartbeatIcon },
+  { id: 'search', label: 'Search Mesh', icon: Search },
 ];
 
 export const LLM_PROVIDER_LABELS: Record<LlmProviderId, string> = {

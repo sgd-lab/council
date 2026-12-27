@@ -972,24 +972,14 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
                     direction="down"
                     onChange={onChangeModel}
                     onManageModels={onOpenModelSettings}
+                    thinkingLevel={reasoningState.effectiveValue as ThinkingLevelOption}
+                    thinkingLevels={thinkingOptions.map((o) => ({
+                      value: o.value,
+                      label: o.label,
+                      description: o.description,
+                    }))}
+                    onThinkingLevelChange={onChangeThinking}
                   />
-
-                  {reasoningState.visible && reasoningState.interactive ? (
-                    <OptionSelect
-                      id="home-thinking-select" ariaLabel="Thinking level" prefix="Think:"
-                      value={reasoningState.effectiveValue as ThinkingLevelOption} options={thinkingOptions}
-                      direction="down" minMenuWidth="w-56" onChange={onChangeThinking}
-                    />
-                  ) : reasoningState.mode === 'fixed' && reasoningState.badgeLabel ? (
-                    <span
-                      data-testid="home-fixed-thinking-badge"
-                      title="This model uses fixed internal reasoning that cannot be overridden"
-                      className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-border bg-surface text-[11px] font-mono text-muted-foreground whitespace-nowrap select-none"
-                    >
-                      <span className="w-1.5 h-1.5 rounded-full bg-accent" aria-hidden="true" />
-                      {reasoningState.badgeLabel}
-                    </span>
-                  ) : null}
 
                   <OptionSelect
                     id="home-routing-preset-select"

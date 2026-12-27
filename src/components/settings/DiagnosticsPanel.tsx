@@ -14,7 +14,7 @@ import type {
   SystemDiagnosticsResponse,
 } from '../../council/types';
 import { councilClient } from '../../council/client';
-import { Button, OptionSelect } from '../ui';
+import { Button, Input, OptionSelect } from '../ui';
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -34,17 +34,17 @@ function formatUptime(sec: number): string {
   return `${s}s`;
 }
 
-function logLevelBadge(level: StructuredLogLevel): string {
+function logLevelTone(level: StructuredLogLevel): string {
   switch (level) {
     case 'error':
-      return 'bg-recessed text-signal-error border-border';
+      return 'text-signal-error';
     case 'warn':
-      return 'bg-recessed text-signal-warn border-border';
+      return 'text-signal-warn';
     case 'debug':
-      return 'bg-recessed text-muted-foreground border-border';
+      return 'text-muted-foreground';
     case 'info':
     default:
-      return 'bg-recessed text-accent border-border';
+      return 'text-accent';
   }
 }
 
@@ -144,14 +144,9 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
   if (loading && !data) {
     return (
       <div data-testid="diagnostics-loading" className="space-y-4">
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="h-20 rounded-2xl border border-hairline bg-recessed/70" />
-          <div className="h-20 rounded-2xl border border-hairline bg-recessed/60" />
-          <div className="h-20 rounded-2xl border border-hairline bg-recessed/60" />
-          <div className="h-20 rounded-2xl border border-hairline bg-recessed/50" />
-        </div>
-        <div className="h-48 rounded-2xl border border-hairline bg-recessed/60" />
-        <div className="h-56 rounded-2xl border border-hairline bg-recessed/50" />
+        <div className="h-20 rounded-xl border border-border bg-recessed/50" />
+        <div className="h-44 rounded-xl border border-border bg-recessed/40" />
+        <div className="h-52 rounded-xl border border-border bg-recessed/35" />
       </div>
     );
   }
@@ -169,7 +164,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
             <p className="text-[12.5px] text-muted-foreground">{error}</p>
           </div>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void loadDiagnostics()}>
+        <Button variant="outline" size="xs" onClick={() => void loadDiagnostics()}>
           <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Retry</span>
         </Button>
@@ -183,9 +178,9 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
         data-testid="diagnostics-empty"
         className="rounded-xl border border-border bg-surface p-6 text-center space-y-2"
       >
-        <HeartbeatIcon className="w-6 h-6 text-muted-foreground mx-auto" aria-hidden="true" />
-        <div className="text-[13.5px] font-medium text-foreground">No diagnostics snapshot loaded</div>
-        <Button variant="outline" size="sm" onClick={() => void loadDiagnostics()}>
+        <HeartbeatIcon className="w-5 h-5 text-muted-foreground mx-auto" aria-hidden="true" />
+        <div className="text-[13px] font-medium text-foreground">No diagnostics snapshot loaded</div>
+        <Button variant="outline" size="xs" onClick={() => void loadDiagnostics()}>
           Load Diagnostics
         </Button>
       </div>
@@ -209,136 +204,154 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
 
   return (
     <div data-testid="diagnostics-panel" className="space-y-5">
-      {/* Header toolbar */}
+      {/* Compact status bar + actions */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-3">
           <span
-            className={`text-xs font-medium inline-flex items-center gap-1.5 ${
+            className={`text-[12px] font-medium inline-flex items-center gap-1.5 ${
               data.health.ok ? 'text-signal-done' : 'text-signal-error'
             }`}
           >
-            <HeartbeatIcon className="w-3.5 h-3.5" aria-hidden="true" />
+            <span
+              aria-hidden="true"
+              className={`size-2 rounded-full ${data.health.ok ? 'bg-signal-done' : 'bg-signal-error'}`}
+            />
             <span>{data.health.ok ? 'Health OK' : 'Degraded'}</span>
           </span>
-          <span className="text-xs font-mono text-muted-foreground tabular-nums">
+          <span className="text-[11.5px] font-mono text-muted-foreground tabular-nums">
             v{data.health.version} · {data.health.nodeVersion} · up {formatUptime(data.process.uptimeSec)}
           </span>
           {data.airGap.enabled && (
-            <span className="text-xs font-medium text-signal-warn inline-flex items-center gap-1">
+            <span className="text-[11.5px] font-medium text-signal-warn inline-flex items-center gap-1">
               <FingerprintLockIcon className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Air-Gap active</span>
+              <span>Air-Gap</span>
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => void handleCopyJson()}>
+        <div className="flex items-center gap-1.5">
+          <Button variant="ghost" size="xs" onClick={() => void handleCopyJson()}>
             {copied ? (
               <Check className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
             ) : (
               <Copy className="w-3.5 h-3.5" aria-hidden="true" />
             )}
-            <span>{copied ? 'Copied JSON' : 'Copy JSON'}</span>
+            <span>{copied ? 'Copied' : 'Copy JSON'}</span>
           </Button>
-          <Button variant="outline" size="sm" onClick={() => void loadDiagnostics()} disabled={loading}>
+          <Button variant="outline" size="xs" onClick={() => void loadDiagnostics()} disabled={loading}>
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'council-spinner-step' : ''}`} aria-hidden="true" />
             <span>Refresh</span>
           </Button>
         </div>
       </div>
 
-      {/* Telemetry summary cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="rounded-2xl border border-hairline bg-paper p-4 space-y-1 shadow-[var(--shadow-paper)]">
-          <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
-            Process Memory (RSS)
+      {/* Unified hairline telemetry strip (replaces 4 heavy boxy KPI cards) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-border rounded-xl border border-border bg-surface">
+        <div className="px-4 py-3">
+          <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
+            Memory (RSS)
           </div>
-          <div className="text-[20px] font-mono font-medium text-ink tabular-nums">
+          <div className="mt-0.5 text-[16px] font-mono font-semibold text-foreground tabular-nums">
             {formatBytes(data.process.memory.rssBytes)}
           </div>
-          <div className="text-[11px] font-mono text-ink-muted tabular-nums">
+          <div className="text-[11px] font-mono text-muted-foreground tabular-nums">
             Heap {formatBytes(data.process.memory.heapUsedBytes)} / {formatBytes(data.process.memory.heapTotalBytes)}
           </div>
         </div>
 
-        <div className="rounded-2xl border border-hairline bg-paper p-4 space-y-1 shadow-[var(--shadow-paper)]">
-          <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
-            Active / Interrupted Runs
+        <div className="px-4 py-3">
+          <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
+            Runs (Active / Int)
           </div>
-          <div className="text-[20px] font-mono font-medium text-ink tabular-nums">
+          <div className="mt-0.5 text-[16px] font-mono font-semibold text-foreground tabular-nums">
             {data.runs.activeInMemory.length} / {data.runs.interruptedCheckpoints.length}
           </div>
-          <div className="text-[11px] font-mono text-ink-muted tabular-nums">
+          <div className="text-[11px] font-mono text-muted-foreground tabular-nums">
             {data.runs.runningCheckpoints.length} running checkpoint(s)
           </div>
         </div>
 
-        <div className="rounded-2xl border border-hairline bg-paper p-4 space-y-1 shadow-[var(--shadow-paper)]">
-          <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
-            Provider Health
+        <div className="px-4 py-3">
+          <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
+            Providers
           </div>
-          <div className="text-[20px] font-mono font-medium text-ink tabular-nums">
+          <div className="mt-0.5 text-[16px] font-mono font-semibold text-foreground tabular-nums">
             {healthyProviders} healthy
           </div>
-          <div className="text-[11px] font-mono text-ink-muted tabular-nums">
+          <div className="text-[11px] font-mono text-muted-foreground tabular-nums">
             {openBreakers > 0 ? `${openBreakers} breaker/cooldown` : 'No open breakers'}
           </div>
         </div>
 
-        <div className="rounded-2xl border border-hairline bg-paper p-4 space-y-1 shadow-[var(--shadow-paper)]">
-          <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
-            Cache Hit Rates
+        <div className="px-4 py-3">
+          <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
+            Cache Hit Rate
           </div>
-          <div className="text-[20px] font-mono font-medium text-ink tabular-nums">
-            {llmHitPct}% / {embHitPct}%
+          <div className="mt-0.5 text-[16px] font-mono font-semibold text-foreground tabular-nums">
+            {llmHitPct}% <span className="text-[12px] font-normal text-muted-foreground">/ {embHitPct}%</span>
           </div>
-          <div className="text-[11px] font-mono text-ink-muted tabular-nums">
+          <div className="text-[11px] font-mono text-muted-foreground tabular-nums">
             Saved ${data.cache.llmSavedUsd.toFixed(4)} · {formatBytes(data.cache.diskBytes)}
           </div>
         </div>
       </div>
 
       {/* SQLite Databases */}
-      <section className="rounded-2xl border border-hairline bg-paper overflow-hidden shadow-[var(--shadow-paper)]">
-        <div className="px-5 py-3.5 border-b border-hairline flex items-center gap-2">
-          <DatabaseExportIcon className="w-4 h-4 text-accent" aria-hidden="true" />
-          <h2 className="text-[14px] font-semibold text-ink">SQLite Databases</h2>
+      <section className="rounded-xl border border-border bg-surface overflow-hidden">
+        <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <DatabaseExportIcon className="w-4 h-4 text-accent" aria-hidden="true" />
+            <h2 className="text-[13.5px] font-semibold text-foreground">SQLite Databases</h2>
+          </div>
+          <span className="text-[11px] font-mono tabular-nums text-muted-foreground">
+            {data.databases.length} databases
+          </span>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-hairline bg-desk/60 text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
-                <th className="px-4 py-2.5">Database</th>
-                <th className="px-4 py-2.5">Status</th>
-                <th className="px-4 py-2.5">Schema Ver</th>
-                <th className="px-4 py-2.5">Journal</th>
-                <th className="px-4 py-2.5 text-right">DB Size</th>
-                <th className="px-4 py-2.5 text-right">WAL Size</th>
+              <tr className="border-b border-border bg-desk/35 text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
+                <th className="px-4 py-2 font-medium">Database</th>
+                <th className="px-4 py-2 font-medium">Status</th>
+                <th className="px-4 py-2 font-medium">Schema</th>
+                <th className="px-4 py-2 font-medium">Journal</th>
+                <th className="px-4 py-2 font-medium text-right">DB Size</th>
+                <th className="px-4 py-2 font-medium text-right">WAL</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-hairline text-[12.5px] font-mono tabular-nums">
+            <tbody className="divide-y divide-border/70 text-[12px] font-mono tabular-nums">
               {data.databases.map((db) => (
-                <tr key={db.name} className="hover:bg-desk/40">
-                  <td className="px-4 py-2.5 text-ink font-medium">{db.name}</td>
+                <tr key={db.name} className="hover:bg-desk/35 transition-colors">
+                  <td className="px-4 py-2.5 text-foreground font-medium">{db.name}</td>
                   <td className="px-4 py-2.5">
                     <span
-                      className={`px-2 py-0.5 rounded-full border text-[10px] uppercase ${
+                      className={`inline-flex items-center gap-1.5 text-[11px] uppercase ${
                         db.status === 'ok'
-                          ? 'bg-done-tint border-done-border text-signal-done'
+                          ? 'text-signal-done'
                           : db.status === 'missing'
-                            ? 'bg-recessed border-hairline text-ink-muted'
-                            : 'bg-error-tint border-error-border text-signal-error'
+                            ? 'text-muted-foreground'
+                            : 'text-signal-error'
                       }`}
                     >
+                      <span
+                        aria-hidden="true"
+                        className={`size-1.5 rounded-full ${
+                          db.status === 'ok'
+                            ? 'bg-signal-done'
+                            : db.status === 'missing'
+                              ? 'bg-border-strong'
+                              : 'bg-signal-error'
+                        }`}
+                      />
                       {db.status}
                     </span>
                   </td>
-                  <td className="px-4 py-2.5 text-ink-secondary">
+                  <td className="px-4 py-2.5 text-muted-foreground">
                     v{db.userVersion}
                     {db.migrationCount > 0 ? ` (${db.migrationCount})` : ''}
                   </td>
-                  <td className="px-4 py-2.5 text-ink-muted">{db.journalMode}</td>
-                  <td className="px-4 py-2.5 text-right text-ink">{formatBytes(db.sizeBytes)}</td>
-                  <td className="px-4 py-2.5 text-right text-ink-muted">{formatBytes(db.walBytes)}</td>
+                  <td className="px-4 py-2.5 text-muted-foreground">{db.journalMode}</td>
+                  <td className="px-4 py-2.5 text-right text-foreground">{formatBytes(db.sizeBytes)}</td>
+                  <td className="px-4 py-2.5 text-right text-muted-foreground">{formatBytes(db.walBytes)}</td>
                 </tr>
               ))}
             </tbody>
@@ -346,39 +359,41 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
         </div>
       </section>
 
-      {/* Cache summary */}
-      <section className="rounded-2xl border border-hairline bg-paper p-5 space-y-3 shadow-[var(--shadow-paper)]">
-        <div className="flex items-center justify-between gap-2">
+      {/* Cache Telemetry (flat hairline strip, zero nested cards) */}
+      <section className="rounded-xl border border-border bg-surface overflow-hidden">
+        <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <HardDrivesIcon className="w-4 h-4 text-accent" aria-hidden="true" />
-            <h2 className="text-[14px] font-semibold text-ink">Cache Telemetry</h2>
+            <h2 className="text-[13.5px] font-semibold text-foreground">Cache Telemetry</h2>
           </div>
-          <span className="text-[11px] font-mono text-ink-muted">
-            Policy: {data.cache.cachePolicy} ({data.cache.cacheLlmEnabled ? 'LLM cache on' : 'LLM cache off'})
+          <span className="text-[11px] font-mono text-muted-foreground">
+            {data.cache.cachePolicy} · {data.cache.cacheLlmEnabled ? 'LLM cache on' : 'LLM cache off'}
           </span>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px] font-mono tabular-nums">
-          <div className="p-3 rounded-xl border border-hairline bg-desk/50">
-            <div className="text-[10.5px] text-ink-muted uppercase">LLM Hits / Misses</div>
-            <div className="text-ink mt-1">
-              {data.cache.llmHits} / {data.cache.llmMisses} ({llmHitPct}%)
+        <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-border text-[12px] font-mono tabular-nums">
+          <div className="px-4 py-3">
+            <div className="text-[10.5px] text-muted-foreground uppercase">LLM Hits / Misses</div>
+            <div className="text-foreground mt-0.5 font-medium">
+              {data.cache.llmHits} / {data.cache.llmMisses}{' '}
+              <span className="text-muted-foreground font-normal">({llmHitPct}%)</span>
             </div>
           </div>
-          <div className="p-3 rounded-xl border border-hairline bg-desk/50">
-            <div className="text-[10.5px] text-ink-muted uppercase">Embedding Hits / Misses</div>
-            <div className="text-ink mt-1">
-              {data.cache.embeddingHits} / {data.cache.embeddingMisses} ({embHitPct}%)
+          <div className="px-4 py-3">
+            <div className="text-[10.5px] text-muted-foreground uppercase">Embeddings</div>
+            <div className="text-foreground mt-0.5 font-medium">
+              {data.cache.embeddingHits} / {data.cache.embeddingMisses}{' '}
+              <span className="text-muted-foreground font-normal">({embHitPct}%)</span>
             </div>
           </div>
-          <div className="p-3 rounded-xl border border-hairline bg-desk/50">
-            <div className="text-[10.5px] text-ink-muted uppercase">Total Entries</div>
-            <div className="text-ink mt-1">
+          <div className="px-4 py-3">
+            <div className="text-[10.5px] text-muted-foreground uppercase">Entries</div>
+            <div className="text-foreground mt-0.5 font-medium">
               {data.cache.entryCount} mem / {data.cache.diskEntryCount} disk
             </div>
           </div>
-          <div className="p-3 rounded-xl border border-hairline bg-desk/50">
-            <div className="text-[10.5px] text-ink-muted uppercase">Estimated Saved</div>
-            <div className="text-ink mt-1">${data.cache.llmSavedUsd.toFixed(4)}</div>
+          <div className="px-4 py-3">
+            <div className="text-[10.5px] text-muted-foreground uppercase">Estimated Saved</div>
+            <div className="text-signal-done mt-0.5 font-medium">${data.cache.llmSavedUsd.toFixed(4)}</div>
           </div>
         </div>
       </section>
@@ -387,98 +402,111 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
       {sf && (
         <section
           data-testid="scholarly-feature-cache-section"
-          className="rounded-2xl border border-hairline bg-paper p-5 space-y-4 shadow-[var(--shadow-paper)]"
+          className="rounded-xl border border-border bg-surface overflow-hidden"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+          <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
               <HardDrivesIcon className="w-4 h-4 text-accent" aria-hidden="true" />
-              <h2 className="text-[14px] font-semibold text-ink">
-                Scholarly Feature Cache &amp; Storage
+              <h2 className="text-[13.5px] font-semibold text-foreground">
+                Scholarly Feature Cache
               </h2>
               <span
-                className={`px-2 py-0.5 rounded-full border text-[10px] font-mono uppercase ${
+                className={`inline-flex items-center gap-1.5 text-[11px] font-mono ${
                   sf.projectsDb.status === 'ok'
-                    ? 'bg-done-tint border-done-border text-signal-done'
+                    ? 'text-signal-done'
                     : sf.projectsDb.status === 'missing'
-                      ? 'bg-recessed border-hairline text-ink-muted'
-                      : 'bg-error-tint border-error-border text-signal-error'
+                      ? 'text-muted-foreground'
+                      : 'text-signal-error'
                 }`}
               >
-                projects.db · v{sf.projectsDb.userVersion}
+                <span
+                  aria-hidden="true"
+                  className={`size-1.5 rounded-full ${
+                    sf.projectsDb.status === 'ok'
+                      ? 'bg-signal-done'
+                      : sf.projectsDb.status === 'missing'
+                        ? 'bg-border-strong'
+                        : 'bg-signal-error'
+                  }`}
+                />
+                projects.db v{sf.projectsDb.userVersion}
               </span>
             </div>
             <Button
               variant="outline"
-              size="sm"
+              size="xs"
               data-testid="prune-feature-cache-btn"
               onClick={() => void handlePruneFeatureCache()}
               disabled={pruningCache}
             >
               <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{pruningCache ? 'Pruning…' : 'Prune Feature Cache'}</span>
+              <span>{pruningCache ? 'Pruning…' : 'Prune Cache'}</span>
             </Button>
           </div>
 
           {pruneMessage && (
             <div
               data-testid="prune-feature-cache-status"
-              className="rounded-lg border border-done-border bg-done-tint px-3 py-2 text-[12px] text-signal-done font-medium"
+              className="border-b border-done-border bg-done-tint/60 px-4 py-2 text-[12px] text-signal-done font-medium"
             >
               {pruneMessage}
             </div>
           )}
           {pruneError && (
-            <div className="rounded-lg border border-error-border bg-error-tint px-3 py-2 text-[12px] text-signal-error font-medium">
+            <div className="border-b border-error-border bg-error-tint/60 px-4 py-2 text-[12px] text-signal-error font-medium">
               {pruneError}
             </div>
           )}
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px] font-mono tabular-nums">
-            <div className="p-3 rounded-xl border border-hairline bg-desk/50">
-              <div className="text-[10.5px] text-ink-muted uppercase">Feature Hit Rate</div>
-              <div className="text-ink mt-1">
-                {featureHitPct}% ({sf.cache.l1Hits + sf.cache.l2Hits} hits · {sf.cache.misses} miss)
+          <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-border border-b border-border text-[12px] font-mono tabular-nums">
+            <div className="px-4 py-3">
+              <div className="text-[10.5px] text-muted-foreground uppercase">Hit Rate</div>
+              <div className="text-foreground mt-0.5 font-medium">
+                {featureHitPct}%{' '}
+                <span className="text-muted-foreground font-normal">
+                  ({sf.cache.l1Hits + sf.cache.l2Hits}/{sf.cache.misses})
+                </span>
               </div>
             </div>
-            <div className="p-3 rounded-xl border border-hairline bg-desk/50">
-              <div className="text-[10.5px] text-ink-muted uppercase">L1 Cache (RAM)</div>
-              <div className="text-ink mt-1">
-                {sf.cache.l1RamMb.toFixed(2)} / {l1MaxMb} MB ({sf.cache.l1Entries} keys)
+            <div className="px-4 py-3">
+              <div className="text-[10.5px] text-muted-foreground uppercase">L1 (RAM)</div>
+              <div className="text-foreground mt-0.5 font-medium">
+                {sf.cache.l1RamMb.toFixed(2)} / {l1MaxMb} MB
               </div>
             </div>
-            <div className="p-3 rounded-xl border border-hairline bg-desk/50">
-              <div className="text-[10.5px] text-ink-muted uppercase">L2 Cache (SQLite)</div>
-              <div className="text-ink mt-1">
-                {sf.cache.l2SqliteMb.toFixed(2)} / {l2MaxMb} MB ({sf.cache.l2Entries} rows)
+            <div className="px-4 py-3">
+              <div className="text-[10.5px] text-muted-foreground uppercase">L2 (SQLite)</div>
+              <div className="text-foreground mt-0.5 font-medium">
+                {sf.cache.l2SqliteMb.toFixed(2)} / {l2MaxMb} MB
               </div>
             </div>
-            <div className="p-3 rounded-xl border border-hairline bg-desk/50">
-              <div className="text-[10.5px] text-ink-muted uppercase">projects.db Footprint</div>
-              <div className="text-ink mt-1">
+            <div className="px-4 py-3">
+              <div className="text-[10.5px] text-muted-foreground uppercase">Footprint</div>
+              <div className="text-foreground mt-0.5 font-medium">
                 {formatBytes(sf.projectsDb.sizeBytes + sf.projectsDb.walBytes)} · {sf.totalRows} rows
               </div>
             </div>
           </div>
 
-          <div className="overflow-x-auto rounded-xl border border-hairline">
+          <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-hairline bg-desk/60 text-[10.5px] font-mono uppercase tracking-[0.06em] text-ink-muted">
-                  <th className="px-3.5 py-2">Feature</th>
-                  <th className="px-3.5 py-2">SQLite Table</th>
-                  <th className="px-3.5 py-2">Status</th>
-                  <th className="px-3.5 py-2 text-right">Rows</th>
+                <tr className="border-b border-border bg-desk/35 text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
+                  <th className="px-4 py-2 font-medium">Feature</th>
+                  <th className="px-4 py-2 font-medium">SQLite Table</th>
+                  <th className="px-4 py-2 font-medium">Status</th>
+                  <th className="px-4 py-2 font-medium text-right">Rows</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-hairline text-[12px] font-mono tabular-nums">
+              <tbody className="divide-y divide-border/70 text-[12px] font-mono tabular-nums">
                 {sf.featureTables.map((tbl) => (
-                  <tr key={tbl.table} className="hover:bg-desk/40">
-                    <td className="px-3.5 py-1.5 text-ink font-sans text-[12px]">{tbl.feature}</td>
-                    <td className="px-3.5 py-1.5 text-ink-secondary">{tbl.table}</td>
-                    <td className="px-3.5 py-1.5 text-ink-muted">
+                  <tr key={tbl.table} className="hover:bg-desk/35 transition-colors">
+                    <td className="px-4 py-2 text-foreground font-sans text-[12px]">{tbl.feature}</td>
+                    <td className="px-4 py-2 text-muted-foreground">{tbl.table}</td>
+                    <td className="px-4 py-2 text-muted-foreground">
                       {tbl.present ? 'active' : 'uninitialized'}
                     </td>
-                    <td className="px-3.5 py-1.5 text-right text-ink">{tbl.rowCount}</td>
+                    <td className="px-4 py-2 text-right text-foreground">{tbl.rowCount}</td>
                   </tr>
                 ))}
               </tbody>
@@ -488,27 +516,28 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
       )}
 
       {/* Redacted Structured Logs */}
-      <section className="rounded-2xl border border-hairline bg-paper overflow-hidden shadow-[var(--shadow-paper)]">
-        <div className="px-5 py-3.5 border-b border-hairline flex flex-wrap items-center justify-between gap-2.5">
+      <section className="rounded-xl border border-border bg-surface overflow-hidden">
+        <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
             <Terminal className="w-4 h-4 text-accent" aria-hidden="true" />
-            <h2 className="text-[14px] font-semibold text-ink">
-              Recent Structured Logs ({data.logs.entries.length} / {data.logs.stats.bufferedCount})
-            </h2>
+            <h2 className="text-[13.5px] font-semibold text-foreground">Structured Logs</h2>
+            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+              {data.logs.entries.length} / {data.logs.stats.bufferedCount}
+            </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative">
               <Search
-                className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none z-10"
                 aria-hidden="true"
               />
-              <input
+              <Input
                 type="search"
                 value={logSearch}
                 onChange={(e) => setLogSearch(e.target.value)}
-                placeholder="Search logs…"
+                placeholder="Filter logs…"
                 aria-label="Search structured logs"
-                className="h-8 pl-8 pr-2.5 w-48 rounded-lg border border-hairline bg-desk text-[12px] text-ink focus:outline-none focus:border-accent"
+                className="h-8 pl-8 pr-2.5 w-48 text-[12px]"
               />
             </div>
             <OptionSelect<StructuredLogLevel | 'all'>
@@ -517,7 +546,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
               onChange={setLogLevel}
               size="sm"
               align="right"
-              minMenuWidth="w-40"
+              minMenuWidth="w-36"
               searchable={false}
               options={[
                 { value: 'all', label: 'All levels' },
@@ -531,32 +560,30 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
         </div>
 
         {data.logs.entries.length === 0 ? (
-          <div className="p-6 text-center text-[12.5px] text-ink-muted">
+          <div className="py-8 text-center text-[12.5px] text-muted-foreground">
             No structured logs match the active filter.
           </div>
         ) : (
-          <div className="max-h-96 overflow-y-auto divide-y divide-hairline">
+          <div className="max-h-96 overflow-y-auto divide-y divide-border/70">
             {data.logs.entries.map((entry) => (
-              <div key={entry.seq} className="px-4 py-2.5 hover:bg-desk/40 space-y-1">
+              <div key={entry.seq} className="px-4 py-2.5 hover:bg-desk/35 space-y-0.5 transition-colors">
                 <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono tabular-nums">
-                  <span className="text-ink-faint">#{entry.seq}</span>
-                  <span className="text-ink-muted">
+                  <span className="text-muted-foreground/70">#{entry.seq}</span>
+                  <span className="text-muted-foreground">
                     {new Date(entry.ts).toLocaleTimeString([], {
                       hour: '2-digit',
                       minute: '2-digit',
                       second: '2-digit',
                     })}
                   </span>
-                  <span
-                    className={`px-1.5 py-0.5 rounded border text-[9.5px] uppercase ${logLevelBadge(entry.level)}`}
-                  >
+                  <span className={`uppercase font-semibold text-[10px] ${logLevelTone(entry.level)}`}>
                     {entry.level}
                   </span>
                   <span className="text-accent">[{entry.scope}]</span>
-                  {entry.runId && <span className="text-ink-muted">run={entry.runId}</span>}
-                  {entry.stage && <span className="text-ink-muted">stage={entry.stage}</span>}
+                  {entry.runId && <span className="text-muted-foreground">run={entry.runId}</span>}
+                  {entry.stage && <span className="text-muted-foreground">stage={entry.stage}</span>}
                 </div>
-                <div className="text-[12px] font-mono text-ink-secondary break-words">
+                <div className="text-[12px] font-mono text-foreground/85 break-words">
                   {entry.message}
                 </div>
               </div>

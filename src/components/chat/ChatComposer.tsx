@@ -1187,25 +1187,13 @@ export const ChatComposer = memo(function ChatComposer({
                   onChange={handleModelSwitchWithDivider}
                   onOpenChange={setModelPickerOpen}
                   onManageModels={onOpenModelSettings}
-                  thinkingLevel={
-                    reasoningState.visible
-                      ? (reasoningState.effectiveValue as ThinkingLevelOption)
-                      : undefined
-                  }
-                  thinkingLevels={
-                    reasoningState.visible && reasoningState.interactive
-                      ? thinkingOptions.map((o) => ({
-                          value: o.value,
-                          label: o.label,
-                          description: o.description,
-                        }))
-                      : undefined
-                  }
-                  onThinkingLevelChange={
-                    reasoningState.visible && reasoningState.interactive
-                      ? onChangeThinking
-                      : undefined
-                  }
+                  thinkingLevel={reasoningState.effectiveValue as ThinkingLevelOption}
+                  thinkingLevels={thinkingOptions.map((o) => ({
+                    value: o.value,
+                    label: o.label,
+                    description: o.description,
+                  }))}
+                  onThinkingLevelChange={onChangeThinking}
                   searchMeshEnabled={searchMeshEnabled}
                   onToggleSearchMesh={handleToggleSearchMesh}
                   researchMode={researchMode}

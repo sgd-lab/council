@@ -1,7 +1,5 @@
 import { memo, useEffect, useMemo, useState } from 'react';
-import {
-  RefreshCw,
-} from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import { SealCheckIcon } from './icons';
 import type { LlmProviderId, LlmProviderStatus } from '../council/types';
 import { AnimatedCounter } from './AnimatedCounter';
@@ -87,18 +85,19 @@ export const ProvidersView = memo(function ProvidersView({
 
   return (
     <div className="space-y-5" data-testid="providers-view">
-      <section className="space-y-4 pb-4 border-b border-border">
+      {/* Compact hairline status bar + unified metrics strip (zero boxy KPI bloat) */}
+      <section className="space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex items-center gap-2 text-[11px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
+          <div className="inline-flex items-center gap-2 text-[11.5px] text-muted-foreground">
             <SealCheckIcon className="w-3.5 h-3.5 text-signal-done shrink-0" aria-hidden="true" />
             <span>
-              Local Server Vault · {totalLlmProviderCount} LLM providers &amp; live reasoning registry
+              Local server vault · {totalLlmProviderCount} providers · {modelsDevBadge}
             </span>
           </div>
 
           <Button
             variant="outline"
-            size="sm"
+            size="xs"
             disabled={catalogRefreshing}
             onClick={() => void onRefreshCatalog(true)}
             aria-label="Sync live model catalog"
@@ -107,30 +106,30 @@ export const ProvidersView = memo(function ProvidersView({
             {catalogRefreshing ? (
               <Spinner size="xs" />
             ) : (
-              <RefreshCw className="w-3.5 h-3.5 text-muted-foreground" aria-hidden="true" />
+              <RefreshCw className="w-3 h-3 text-muted-foreground" aria-hidden="true" />
             )}
-            <span>{catalogRefreshing ? 'Syncing…' : 'Sync Live Catalog'}</span>
+            <span>{catalogRefreshing ? 'Syncing…' : 'Sync Catalog'}</span>
           </Button>
         </div>
 
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-          <div className="rounded-lg border border-border bg-surface-raised/60 px-3 py-2.5">
+        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-border rounded-xl border border-border bg-surface">
+          <div className="px-3.5 py-2.5">
             <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
               LLM Providers
             </div>
-            <div className="mt-1 flex items-baseline gap-1 font-mono text-[17px] font-semibold text-foreground tabular-nums">
+            <div className="mt-0.5 flex items-baseline gap-1 font-mono text-[15px] font-semibold text-foreground tabular-nums">
               <AnimatedCounter value={configuredLlmCount} />
-              <span className="text-[12px] font-normal text-muted-foreground">
+              <span className="text-[11.5px] font-normal text-muted-foreground">
                 / {totalLlmProviderCount} ready
               </span>
             </div>
           </div>
 
-          <div className="rounded-lg border border-border bg-surface-raised/60 px-3 py-2.5">
+          <div className="px-3.5 py-2.5">
             <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
-              Discovered Models
+              Models
             </div>
-            <div className="mt-1 flex items-baseline gap-1.5 font-mono text-[17px] font-semibold text-foreground tabular-nums">
+            <div className="mt-0.5 flex items-baseline gap-1.5 font-mono text-[15px] font-semibold text-foreground tabular-nums">
               <AnimatedCounter value={models.length} />
               <span className="text-[11.5px] font-normal text-muted-foreground">
                 ({freeModelsCount} free)
@@ -138,57 +137,63 @@ export const ProvidersView = memo(function ProvidersView({
             </div>
           </div>
 
-          <div className="rounded-lg border border-border bg-surface-raised/60 px-3 py-2.5">
+          <div className="px-3.5 py-2.5">
             <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
               Search Engines
             </div>
-            <div className="mt-1 flex items-baseline gap-1 font-mono text-[17px] font-semibold text-foreground tabular-nums">
+            <div className="mt-0.5 flex items-baseline gap-1 font-mono text-[15px] font-semibold text-foreground tabular-nums">
               <AnimatedCounter value={configuredSearchCount} />
-              <span className="text-[12px] font-normal text-muted-foreground">
+              <span className="text-[11.5px] font-normal text-muted-foreground">
                 / {providers.length} active
               </span>
             </div>
           </div>
 
-          <div className="rounded-lg border border-border bg-surface-raised/60 px-3 py-2.5">
+          <div className="px-3.5 py-2.5">
             <div className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
-              Reasoning Metadata
+              Last Sync
             </div>
-            <div className="mt-1 text-[12px] font-mono font-medium text-foreground truncate">
-              {modelsDevBadge}
-            </div>
-            <div className="text-[10.5px] font-mono tabular-nums text-muted-foreground mt-0.5 truncate">
-              Synced {formatSyncTime(catalogMeta?.lastRefreshedAt)}
+            <div className="mt-0.5 text-[12.5px] font-mono font-medium text-foreground tabular-nums truncate">
+              {formatSyncTime(catalogMeta?.lastRefreshedAt)}
             </div>
           </div>
         </div>
 
+        {/* Clean underline sub-tab bar — fits cleanly without horizontal scrollbar cutoff */}
         <div
           role="tablist"
           aria-label="Provider settings sections"
-          className="flex items-center gap-1 p-1 rounded-lg bg-recessed border border-border overflow-x-auto"
+          className="flex flex-wrap items-center gap-1 border-b border-border"
         >
           {SUB_TABS.map((tab) => {
             const Icon = tab.icon;
             const active = activeSubTab === tab.id;
             return (
-              <Button
+              <button
                 key={tab.id}
-                variant={active ? 'outline' : 'ghost'}
-                size="sm"
+                type="button"
                 role="tab"
                 aria-selected={active}
                 data-testid={`sources-subtab-${tab.id}`}
                 onClick={() => setActiveSubTab(tab.id)}
-                className={`whitespace-nowrap shrink-0 ${
+                className={`relative inline-flex items-center gap-1.5 px-3 py-2 text-[12.5px] font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
                   active
-                    ? 'bg-surface text-foreground border-border-strong shadow-xs'
+                    ? 'text-foreground'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                <Icon
+                  className={`w-3.5 h-3.5 ${active ? 'text-accent' : 'opacity-70'}`}
+                  aria-hidden="true"
+                />
                 <span>{tab.label}</span>
-              </Button>
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute left-2 right-2 bottom-0 h-[2px] rounded-full bg-accent"
+                  />
+                )}
+              </button>
             );
           })}
         </div>
@@ -264,30 +269,34 @@ export const ProvidersView = memo(function ProvidersView({
               onUpdatePolicy={onUpdatePolicy}
             />
           ) : (
-            <section className="rounded-xl border border-border bg-surface p-5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-[13.5px] font-semibold text-foreground">Live Search Mesh Status</h2>
+            <section className="rounded-xl border border-border bg-surface overflow-hidden">
+              <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-[13px] font-semibold text-foreground">Live Search Mesh Status</h2>
                 <span className="text-[11.5px] text-muted-foreground">
-                  Open a session to customize per-session routing policy
+                  Open a session to customize per-session routing
                 </span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              <div className="divide-y divide-border">
                 {providers.map((p) => {
                   const ready = p.configured || p.builtIn;
                   return (
                     <div
                       key={p.id}
-                      className="p-2.5 rounded-lg bg-surface-raised/60 border border-border flex items-center justify-between gap-2"
+                      className="px-4 py-2.5 flex items-center justify-between gap-3"
                     >
                       <div className="min-w-0">
                         <div className="text-[12.5px] font-medium text-foreground truncate">{p.name}</div>
-                        <div className="text-[11px] font-mono text-muted-foreground truncate">{p.specialty}</div>
+                        <div className="text-[11px] text-muted-foreground truncate">{p.specialty}</div>
                       </div>
                       <span
-                        className={`text-xs font-medium shrink-0 ${
+                        className={`inline-flex items-center gap-1.5 text-[11.5px] font-mono shrink-0 ${
                           ready ? 'text-signal-done' : 'text-muted-foreground'
                         }`}
                       >
+                        <span
+                          aria-hidden="true"
+                          className={`size-1.5 rounded-full ${ready ? 'bg-signal-done' : 'bg-border-strong'}`}
+                        />
                         {ready ? 'Ready' : 'Off'}
                       </span>
                     </div>

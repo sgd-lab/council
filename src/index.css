@@ -352,6 +352,17 @@ html.no-transitions *::after {
   }
 }
 
+@keyframes council-loader-dot {
+  0%, 80%, 100% {
+    opacity: 0.25;
+    transform: scale(0.85);
+  }
+  40% {
+    opacity: 0.95;
+    transform: scale(1);
+  }
+}
+
 .council-seal-arc-top {
   transform-box: view-box;
   transform-origin: 16px 16px;
@@ -391,14 +402,29 @@ html.no-transitions *::after {
   animation-play-state: var(--visible-animation-state, running);
 }
 
+.council-loader-dot {
+  animation: council-loader-dot 1.2s ease-in-out infinite;
+  animation-play-state: var(--visible-animation-state, running);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .council-seal-arc-top,
   .council-seal-arc-left,
   .council-seal-arc-bottom,
   .council-seal-keystone,
   .council-seal-orbit,
-  .council-loader-sheen {
+  .council-loader-sheen,
+  .council-loader-dot {
     animation: none !important;
+  }
+
+  .council-seal-orbit {
+    opacity: 0 !important;
+  }
+
+  .council-loader-dot {
+    opacity: 0.45 !important;
+    transform: none !important;
   }
 }
 
