@@ -6,6 +6,7 @@ import type {
   CopilotAssistResult,
   EvidenceRecord,
 } from '../src/council/types';
+import { loadReviewerFeedbackPromptBlock } from './engine/claimProvenance';
 import { hybridSearchLibraryAsync } from './libraryDb';
 import { embedTextsWithCache } from './ragVault';
 import type { StructuredModelCaller } from './scholarlyPipeline';
@@ -141,6 +142,10 @@ export async function runInlineCopilotAssist(params: {
     .join('\n\n');
 
   const actionGuide = ACTION_INSTRUCTIONS[action] ?? ACTION_INSTRUCTIONS.academic_tone;
+  const reviewerFeedbackBlock = loadReviewerFeedbackPromptBlock(params.councilId);
+  const reviewerFeedbackSection = reviewerFeedbackBlock
+    ? `\n\n${reviewerFeedbackBlock}\n`
+    : '';
 
   try {
     const res = await params.callModel({
@@ -166,7 +171,7 @@ ${request.customInstruction ? `\nAuthor Instruction: ${request.customInstruction
 Session Evidence Ledger (${relevantEvidence.length} relevant sources):
 ${evidenceContext || '(No indexed evidence in session)'}
 
-${libraryContext ? `Library Passages (${libraryHits.length} hits):\n${libraryContext}\n` : ''}
+${libraryContext ? `Library Passages (${libraryHits.length} hits):\n${libraryContext}\n` : ''}${reviewerFeedbackSection}
 Return structured JSON.`,
       responseMimeType: 'application/json',
       responseSchema: {

@@ -195,8 +195,11 @@ export const ResponseLetterModal = memo(function ResponseLetterModal({
 
   useEffect(() => {
     if (!open) return;
-    void fetchPreview();
+    const timer = setTimeout(() => {
+      void fetchPreview();
+    }, 300);
     return () => {
+      clearTimeout(timer);
       abortRef.current?.abort();
     };
   }, [open, fetchPreview]);

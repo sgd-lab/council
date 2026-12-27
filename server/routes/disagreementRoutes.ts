@@ -11,6 +11,7 @@ import {
   getCouncilSession,
   persistAndBroadcastSession,
   updateReportMarkdown,
+  withSessionLock,
 } from '../councilEngine';
 import {
   deleteDisagreementAnalysis,
@@ -241,7 +242,7 @@ export function createDisagreementRouter(
   });
 
   // POST /api/disagreement/:id/insert-discussion — append moderator hypotheses to active report Discussion
-  router.post('/:id/insert-discussion', (req, res) => {
+  router.post('/:id/insert-discussion', async (req, res) => {
     const analysisId = String(req.params.id ?? '').trim();
     if (!analysisId) {
       res.status(400).json({ error: 'Disagreement analysis id is required.' });
@@ -257,41 +258,50 @@ export function createDisagreementRouter(
       return;
     }
 
-    const record = getDisagreementAnalysisById(analysisId);
-    if (!record) {
-      res.status(404).json({ error: `Disagreement analysis "${analysisId}" not found.` });
-      return;
+    try {
+      const record = getDisagreementAnalysisById(analysisId);
+      if (!record) {
+        res.status(404).json({ error: `Disagreement analysis "${analysisId}" not found.` });
+        return;
+      }
+
+      const targetSessionId = parsed.data.sessionId?.trim() || record.sessionId;
+      const insertedMarkdown = formatDisagreementDiscussionMarkdown({
+        analysis: record.analysis,
+        hypothesisIds: parsed.data.hypothesisIds,
+        sectionHeading: parsed.data.sectionHeading,
+        includeStudyTable: parsed.data.includeStudyTable,
+      });
+
+      const updated = await withSessionLock(targetSessionId, () => {
+        const session = getCouncilSession(targetSessionId);
+        if (!session) return null;
+        const currentMarkdown = (session.report?.markdown ?? '').trimEnd();
+        const nextMarkdown = currentMarkdown
+          ? `${currentMarkdown}${insertedMarkdown}`
+          : insertedMarkdown.trimStart();
+        const nextSession = updateReportMarkdown(session, nextMarkdown);
+        persistAndBroadcastSession(nextSession, true);
+        return nextSession;
+      });
+
+      if (!updated) {
+        res.status(404).json({ error: `Session "${targetSessionId}" not found.` });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        analysisId: record.id,
+        sessionId: updated.id,
+        insertedMarkdown: insertedMarkdown.trim(),
+        session: updated,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to insert discussion into report.',
+      });
     }
-
-    const targetSessionId = parsed.data.sessionId?.trim() || record.sessionId;
-    const session = getCouncilSession(targetSessionId);
-    if (!session) {
-      res.status(404).json({ error: `Session "${targetSessionId}" not found.` });
-      return;
-    }
-
-    const insertedMarkdown = formatDisagreementDiscussionMarkdown({
-      analysis: record.analysis,
-      hypothesisIds: parsed.data.hypothesisIds,
-      sectionHeading: parsed.data.sectionHeading,
-      includeStudyTable: parsed.data.includeStudyTable,
-    });
-
-    const currentMarkdown = (session.report?.markdown ?? '').trimEnd();
-    const nextMarkdown = currentMarkdown
-      ? `${currentMarkdown}${insertedMarkdown}`
-      : insertedMarkdown.trimStart();
-
-    const updated = updateReportMarkdown(session, nextMarkdown);
-    persistAndBroadcastSession(updated, true);
-
-    res.json({
-      ok: true,
-      analysisId: record.id,
-      sessionId: updated.id,
-      insertedMarkdown: insertedMarkdown.trim(),
-      session: updated,
-    });
   });
 
   // DELETE /api/disagreement/:id — remove a saved disagreement analysis

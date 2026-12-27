@@ -30,7 +30,7 @@ export type ComposerMenuItem =
       readonly command: string;
       readonly label: string;
       readonly description: string;
-      readonly action: 'skill' | 'model' | 'delegate' | 'fork' | 'compact' | 'clear';
+      readonly action: 'skill' | 'model' | 'clear';
       readonly skill?: ResearchSkill;
     };
 
@@ -48,31 +48,13 @@ const BUILTIN_SLASH_COMMANDS: ReadonlyArray<{
   readonly command: string;
   readonly label: string;
   readonly description: string;
-  readonly action: 'model' | 'delegate' | 'fork' | 'compact' | 'clear';
+  readonly action: 'model' | 'clear';
 }> = [
   {
     command: '/model',
     label: 'Switch Model',
     description: 'Switch the active response model mid-thread (inserts timeline divider)',
     action: 'model',
-  },
-  {
-    command: '/delegate',
-    label: 'Delegate Subagents',
-    description: 'Dispatch parallel read-only subagent investigations',
-    action: 'delegate',
-  },
-  {
-    command: '/fork',
-    label: 'Fork Thread',
-    description: 'Branch the conversation from the latest turn',
-    action: 'fork',
-  },
-  {
-    command: '/compact',
-    label: 'Compact Context',
-    description: 'Summarize older turns to free context window budget',
-    action: 'compact',
   },
   {
     command: '/clear',

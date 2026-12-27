@@ -1,4 +1,5 @@
 import {
+  createElement,
   lazy,
   useEffect,
   useSyncExternalStore,
@@ -381,6 +382,61 @@ studioFeatureRegistry.register({
   category: 'Evidence',
   requiresSession: true,
   loader: () => import('../meta/MetaAnalysisPanel'),
+});
+
+// Built-in lazy drawer: Deterministic Statistical Forensics (GRIM, Statcheck, % checks)
+studioFeatureRegistry.register({
+  id: 'statistical-forensics',
+  label: 'Forensics',
+  description: 'Deterministic GRIM, Statcheck (t/F/χ²/r/z), and percentage/denominator verification',
+  placement: 'drawer',
+  icon: MathFunctionIcon,
+  order: 98,
+  shortcut: 'Alt+F',
+  category: 'Evidence',
+  requiresSession: true,
+  loader: async () => {
+    const { StatisticalForensicsPanel } = await import('./StatisticalForensicsPanel');
+    return {
+      default: ({ session, onClose }: StudioFeatureComponentProps) =>
+        createElement(
+          'aside',
+          {
+            'data-testid': 'studio-feature-drawer-statistical-forensics',
+            className:
+              'w-[440px] max-w-[94vw] shrink-0 h-full border-l border-hairline bg-surface flex flex-col z-30',
+          },
+          createElement(
+            'div',
+            {
+              className:
+                'h-10 px-3 border-b border-hairline flex items-center justify-between bg-desk shrink-0',
+            },
+            createElement(
+              'span',
+              { className: 'text-xs font-medium text-ink' },
+              'Statistical Forensics',
+            ),
+            createElement(
+              'button',
+              {
+                type: 'button',
+                onClick: onClose,
+                'aria-label': 'Close Statistical Forensics',
+                className:
+                  'px-1.5 py-0.5 rounded text-xs text-ink-muted hover:text-ink hover:bg-recessed transition-colors',
+              },
+              '×',
+            ),
+          ),
+          createElement(
+            'div',
+            { className: 'flex-1 overflow-y-auto p-3' },
+            createElement(StatisticalForensicsPanel, { councilId: session.id }),
+          ),
+        ),
+    };
+  },
 });
 
 export function useStudioFeatures(

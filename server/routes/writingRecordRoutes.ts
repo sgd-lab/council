@@ -52,6 +52,7 @@ function buildMarkdownPacket(
   summary: WritingRecordSummary,
   statementMarkdown: string,
   timeline: ReadonlyArray<WritingRecordTimelineItem>,
+  totalWindows?: number,
 ): string {
   const lines: string[] = [
     '# Local Writing Record & AI-Use Disclosure Packet',
@@ -113,6 +114,13 @@ function buildMarkdownPacket(
     }
   }
 
+  if (typeof totalWindows === 'number' && totalWindows > timeline.length) {
+    lines.push(
+      '',
+      `> **Note:** Export truncated — showing first ${timeline.length.toLocaleString('en-US')} of ${totalWindows.toLocaleString('en-US')} recorded windows.`,
+    );
+  }
+
   return lines.join('\n');
 }
 
@@ -122,6 +130,7 @@ function buildPrintableHtmlPacket(
   statementBody: string,
   timeline: ReadonlyArray<WritingRecordTimelineItem>,
   manuscriptTitle?: string,
+  totalWindows?: number,
 ): string {
   const titleText = manuscriptTitle?.trim() || `Writing Record (${summary.sessionId})`;
   const paragraphsHtml = statementBody
@@ -262,6 +271,11 @@ function buildPrintableHtmlPacket(
     </thead>
     <tbody>${timelineRowsHtml}</tbody>
   </table>
+  ${
+    typeof totalWindows === 'number' && totalWindows > timeline.length
+      ? `<div class="caveat"><strong>Note:</strong> Export truncated &mdash; showing first ${timeline.length.toLocaleString('en-US')} of ${totalWindows.toLocaleString('en-US')} recorded windows.</div>`
+      : ''
+  }
 </body>
 </html>`;
 }
@@ -392,6 +406,8 @@ export function createWritingRecordRouter(): express.Router {
         offset: 0,
         order: 'asc',
       });
+      const totalWindows = timelineResult.total;
+      const truncated = totalWindows > 200;
       const statement = generateAiUseDisclosureStatement(summary, {
         template,
         manuscriptTitle,
@@ -408,6 +424,8 @@ export function createWritingRecordRouter(): express.Router {
           schemaVersion: 1,
           exportedAtIso: new Date().toISOString(),
           caveat: WRITING_RECORD_HONESTY_CAVEAT,
+          truncated,
+          totalWindows,
           summary,
           disclosureStatement: statement,
           timeline: timelineResult.items,
@@ -429,6 +447,7 @@ export function createWritingRecordRouter(): express.Router {
           statement.body,
           timelineResult.items,
           manuscriptTitle,
+          truncated ? totalWindows : undefined,
         );
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         if (wantsDownload) {
@@ -441,7 +460,12 @@ export function createWritingRecordRouter(): express.Router {
         return;
       }
 
-      const md = buildMarkdownPacket(summary, statement.markdown, timelineResult.items);
+      const md = buildMarkdownPacket(
+        summary,
+        statement.markdown,
+        timelineResult.items,
+        truncated ? totalWindows : undefined,
+      );
       res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
       if (wantsDownload) {
         res.setHeader(

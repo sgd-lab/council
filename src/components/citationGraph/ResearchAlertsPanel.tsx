@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useState, type FormEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -134,14 +134,22 @@ export const ResearchAlertsPanel = memo(function ResearchAlertsPanel({
     }
   };
 
+  const alerts = snapshot?.alerts ?? [];
+  const hits = snapshot?.hits ?? [];
+  const alertById = useMemo(
+    () => new Map(alerts.map((a) => [a.id, a])),
+    [alerts],
+  );
+
   const handleAckHit = async (hit: ResearchAlertHitRecord, sendToPrisma: boolean) => {
     setAckingId(hit.id);
     setErrorMsg(null);
     try {
+      const targetCouncilId = councilId || alertById.get(hit.alertId)?.councilId || undefined;
       const res = await councilClient.ackResearchAlertHit(hit.id, {
         seen: true,
         sendToPrisma,
-        councilId: councilId ?? undefined,
+        councilId: targetCouncilId,
       });
       const msg = sendToPrisma
         ? res.skippedDuplicate
@@ -159,8 +167,6 @@ export const ResearchAlertsPanel = memo(function ResearchAlertsPanel({
   };
 
   const airGap = Boolean(snapshot?.airGapEnabled);
-  const alerts = snapshot?.alerts ?? [];
-  const hits = snapshot?.hits ?? [];
 
   return (
     <div data-testid="research-alerts-panel" className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5 bg-desk">
@@ -429,7 +435,11 @@ export const ResearchAlertsPanel = memo(function ResearchAlertsPanel({
                       )}
                       <button
                         type="button"
-                        disabled={ackingId === hit.id || hit.importedToPrisma || !councilId}
+                        disabled={
+                          ackingId === hit.id ||
+                          hit.importedToPrisma ||
+                          !(councilId || alertById.get(hit.alertId)?.councilId)
+                        }
                         onClick={() => void handleAckHit(hit, true)}
                         className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium disabled:opacity-50"
                       >

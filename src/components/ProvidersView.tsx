@@ -5,10 +5,12 @@ import {
 import { SealCheckIcon } from './icons';
 import type { LlmProviderId, LlmProviderStatus } from '../council/types';
 import { AnimatedCounter } from './AnimatedCounter';
+import { CostRoutingPanel } from './providers/CostRoutingPanel';
 import { KeyVaultPanel } from './providers/KeyVaultPanel';
 import { ModelCatalogPanel } from './providers/ModelCatalogPanel';
 import { ProviderHealthPanel } from './providers/ProviderHealthPanel';
 import { RateLimitsPanel } from './providers/RateLimitsPanel';
+import { SearchMeshPanel } from './providers/SearchMeshPanel';
 import {
   formatModelsDevBadge,
   formatSyncTime,
@@ -21,6 +23,7 @@ import { useProvidersVault } from './providers/useProvidersVault';
 import { Button, Spinner } from './ui';
 
 export const ProvidersView = memo(function ProvidersView({
+  session,
   providers,
   llmProviders = [],
   apiKeys = [],
@@ -31,6 +34,7 @@ export const ProvidersView = memo(function ProvidersView({
   onSnapshotUpdated,
   onModelsUpdated,
   onUpdateVisibleModels,
+  onUpdatePolicy,
 }: ProvidersViewProps) {
   const [activeSubTab, setActiveSubTab] = useState<SourcesSubTab>('vault');
 
@@ -237,11 +241,61 @@ export const ProvidersView = memo(function ProvidersView({
           />
         )}
 
+        {activeSubTab === 'routing' && (
+          <CostRoutingPanel
+            models={models}
+            councilId={session?.id}
+          />
+        )}
+
         {activeSubTab === 'health' && (
           <ProviderHealthPanel
             models={models}
             onRefreshCatalog={() => onRefreshCatalog(false)}
           />
+        )}
+
+        {activeSubTab === 'search' && (
+          session?.providerPolicy ? (
+            <SearchMeshPanel
+              providers={providers}
+              policy={session.providerPolicy}
+              configuredSearchCount={configuredSearchCount}
+              onUpdatePolicy={onUpdatePolicy}
+            />
+          ) : (
+            <section className="rounded-xl border border-border bg-surface p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-[13.5px] font-semibold text-foreground">Live Search Mesh Status</h2>
+                <span className="text-[11.5px] text-muted-foreground">
+                  Open a session to customize per-session routing policy
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {providers.map((p) => {
+                  const ready = p.configured || p.builtIn;
+                  return (
+                    <div
+                      key={p.id}
+                      className="p-2.5 rounded-lg bg-surface-raised/60 border border-border flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[12.5px] font-medium text-foreground truncate">{p.name}</div>
+                        <div className="text-[11px] font-mono text-muted-foreground truncate">{p.specialty}</div>
+                      </div>
+                      <span
+                        className={`text-xs font-medium shrink-0 ${
+                          ready ? 'text-signal-done' : 'text-muted-foreground'
+                        }`}
+                      >
+                        {ready ? 'Ready' : 'Off'}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )
         )}
       </div>
     </div>

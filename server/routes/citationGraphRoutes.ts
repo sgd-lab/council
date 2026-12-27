@@ -8,6 +8,11 @@ import {
 } from '../citationGraphService';
 import { getCouncilSession } from '../councilEngine';
 import {
+  exportDiscoveryReplayManifest,
+  listDiscoveryRuns,
+  replayDiscoveryRun,
+} from '../discoveryAuditLog';
+import {
   ackResearchAlertHit,
   checkResearchAlertNow,
   createResearchAlert,
@@ -254,6 +259,51 @@ export function createCitationGraphRouter(options?: CitationGraphRouterOptions):
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Failed to acknowledge alert hit.',
       });
+    }
+  });
+
+  router.get('/api/discovery-audit', (req, res) => {
+    const rawLimit = Number(req.query.limit);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(500, Math.floor(rawLimit)) : 50;
+    try {
+      res.json({ runs: listDiscoveryRuns(limit) });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to list discovery audit runs.',
+      });
+    }
+  });
+
+  router.get('/api/discovery-audit/:runId/manifest', (req, res) => {
+    const runId = String(req.params.runId ?? '').trim();
+    if (!runId) {
+      res.status(400).json({ error: 'runId is required.' });
+      return;
+    }
+    try {
+      res.json({ manifest: exportDiscoveryReplayManifest(runId) });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to export discovery replay manifest.';
+      res.status(msg.toLowerCase().includes('not found') ? 404 : 500).json({ error: msg });
+    }
+  });
+
+  router.post('/api/discovery-audit/:runId/replay', async (req, res) => {
+    const runId = String(req.params.runId ?? '').trim();
+    if (!runId) {
+      res.status(400).json({ error: 'runId is required.' });
+      return;
+    }
+    try {
+      const manifest = exportDiscoveryReplayManifest(runId);
+      const result = await replayDiscoveryRun(manifest, async (entry) => ({
+        paperIds: entry.newlyDiscoveredPaperIds,
+        rawHitCount: entry.rawHitCount,
+      }));
+      res.json({ result });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to replay discovery audit run.';
+      res.status(msg.toLowerCase().includes('not found') ? 404 : 500).json({ error: msg });
     }
   });
 

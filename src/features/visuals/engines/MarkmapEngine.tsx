@@ -62,8 +62,7 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
   const transformer = useMemo(() => new Transformer(), []);
 
   const parsedRoot = useMemo(() => {
-    const preRenderedMarkdown = renderInlineKatexInHtml(spec.markdown);
-    const { root } = transformer.transform(preRenderedMarkdown);
+    const { root } = transformer.transform(spec.markdown);
     hydrateKatexRecursive(root as MarkmapTreeNode);
     return root;
   }, [transformer, spec.markdown]);
@@ -139,8 +138,7 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
     (level: number) => {
       const mm = mmRef.current;
       if (!mm) return;
-      const preRenderedMarkdown = renderInlineKatexInHtml(spec.markdown);
-      const { root } = transformer.transform(preRenderedMarkdown);
+      const { root } = transformer.transform(spec.markdown);
       hydrateKatexRecursive(root as MarkmapTreeNode);
       setFoldRecursive(root as MarkmapTreeNode, 0, level);
       void mm.setData(root);
@@ -152,10 +150,25 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
   const handleExportSvg = useCallback(() => {
     const svgEl = svgRef.current;
     if (!svgEl) return;
-    const serialized = new XMLSerializer().serializeToString(svgEl);
+    const clone = svgEl.cloneNode(true) as SVGSVGElement;
+    const rect = svgEl.getBoundingClientRect();
+    const width = Math.max(1, Math.round(rect.width || svgEl.clientWidth || 720));
+    const height = Math.max(1, Math.round(rect.height || svgEl.clientHeight || spec.height || 360));
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    clone.setAttribute('width', String(width));
+    clone.setAttribute('height', String(height));
+    if (!clone.getAttribute('viewBox')) {
+      clone.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    }
+    const bgRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    bgRect.setAttribute('width', '100%');
+    bgRect.setAttribute('height', '100%');
+    bgRect.setAttribute('fill', visualTheme.desk);
+    clone.insertBefore(bgRect, clone.firstChild);
+    const serialized = new XMLSerializer().serializeToString(clone);
     const blob = new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' });
     triggerBlobDownload(blob, `${sanitizeDownloadSlug(spec.title, 'mindmap')}.svg`);
-  }, [spec.title]);
+  }, [spec.height, spec.title, visualTheme.desk]);
 
   return (
     <div className="bg-desk">

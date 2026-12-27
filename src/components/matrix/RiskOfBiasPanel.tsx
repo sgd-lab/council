@@ -67,7 +67,18 @@ export const RiskOfBiasPanel = memo(function RiskOfBiasPanel({
         if (cancelled || !res.templates?.length) return;
         const map = { ...DEFAULT_ROB_TEMPLATES };
         for (const tpl of res.templates) {
-          map[tpl.tool] = tpl;
+          const fallback = DEFAULT_ROB_TEMPLATES[tpl.tool];
+          const domainAllowed = tpl.domains?.find((d) => d.allowedJudgments?.length)?.allowedJudgments;
+          map[tpl.tool] = {
+            ...fallback,
+            ...tpl,
+            description: tpl.description ?? tpl.studyDesign ?? fallback?.description,
+            starBased: tpl.starBased ?? tpl.scoringMode === 'stars',
+            allowedJudgments:
+              tpl.allowedJudgments?.length
+                ? tpl.allowedJudgments
+                : domainAllowed ?? fallback?.allowedJudgments,
+          };
         }
         setTemplates(map);
       })
@@ -461,7 +472,7 @@ export const RiskOfBiasPanel = memo(function RiskOfBiasPanel({
                         aria-hidden="true"
                       />
                       {activeTemplate.starBased && typeof assessment?.totalStars === 'number'
-                        ? `${assessment.totalStars}/${assessment.maxStars ?? 9}★`
+                        ? `${assessment.totalStars}/${assessment.maxTotalStars ?? assessment.maxStars ?? 9}★`
                         : overallMeta.short}
                     </span>
                   </td>

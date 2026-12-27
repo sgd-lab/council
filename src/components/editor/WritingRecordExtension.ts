@@ -267,6 +267,7 @@ function defaultFlushTransport(
   sessionId: string,
   events: WritingRecordEventInput[],
   useBeacon: boolean,
+  onFailure?: (batch: WritingRecordEventInput[]) => void,
 ): void {
   if (!sessionId || events.length === 0 || typeof window === 'undefined') return;
   const url = `/api/writing-record/${encodeURIComponent(sessionId)}/batch`;
@@ -291,10 +292,13 @@ function defaultFlushTransport(
     .then((res) => {
       if (res.ok) {
         notifyWritingRecordUpdated(sessionId);
+      } else {
+        onFailure?.(events);
       }
     })
     .catch(() => {
-      // Telemetry failures must never disrupt manuscript editing
+      // Requeue failed batches so transient/offline edits are retried without disrupting editing
+      onFailure?.(events);
     });
 }
 
@@ -341,8 +345,13 @@ export const WritingRecordExtension = Extension.create<WritingRecordExtensionOpt
       }
       const events = coalescer.drain();
       if (events.length === 0) return;
-      const transport = extensionOptions.onFlushBatch ?? defaultFlushTransport;
-      transport(targetSessionId, events, useBeacon);
+      if (extensionOptions.onFlushBatch) {
+        extensionOptions.onFlushBatch(targetSessionId, events, useBeacon);
+      } else {
+        defaultFlushTransport(targetSessionId, events, useBeacon, (batch) => {
+          coalescer.requeue(batch);
+        });
+      }
     };
 
     const scheduleFlush = () => {

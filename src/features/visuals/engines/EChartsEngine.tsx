@@ -203,8 +203,13 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
   const handleExportCsv = useCallback(() => {
     if (!tableData) return;
     const esc = (v: string | number) => {
-      const s = String(v ?? '').replace(/\r?\n/g, ' ').trim();
-      const safe = /^[=+@]/.test(s) || (/^-/.test(s) && !/^-\d/.test(s)) ? `'${s}` : s;
+      const raw = String(v ?? '');
+      const s = raw.replace(/\r?\n/g, ' ').trim();
+      const target = /^[\t\r]/.test(raw) ? raw.replace(/\r?\n/g, ' ') : s;
+      const safe =
+        /^[=+\-@\t\r]/.test(target) && !/^-?\d+(\.\d+)?$/.test(target)
+          ? `'${target}`
+          : target;
       return /[",]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
     };
     const csv = [
