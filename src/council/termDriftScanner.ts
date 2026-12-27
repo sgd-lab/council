@@ -801,19 +801,21 @@ export function scanDraftForTermDrift(
   if (compiledTerms.length === 0) return [];
 
   // Build single combined pre-filter regex using fast \b word boundaries (V8 Irregexp fast path)
-  // when all variants are \w-bounded, falling back to lookbehind only for punctuation-edged variants.
+  // for \w-bounded variants, placing punctuation-edged fallback variants first so e.g. "c++" is
+  // never shadowed by \bc\b.
   let combinedTermRegex: RegExp | null = null;
+  const hasFallbackVariants = allFallbackVariants.size > 0;
   if (compiledTerms.length > 1) {
     const parts: string[] = [];
+    if (hasFallbackVariants) {
+      const sorted = Array.from(allFallbackVariants).sort((a, b) => b.length - a.length);
+      const esc = sorted.map((v) => escapeRegExp(v).replace(/\\ /g, '[\\s\\-]+'));
+      parts.push(`(?<![A-Za-z0-9_])(?:${esc.join('|')})(?![A-Za-z0-9_])`);
+    }
     if (allWordBoundedVariants.size > 0) {
       const sorted = Array.from(allWordBoundedVariants).sort((a, b) => b.length - a.length);
       const esc = sorted.map((v) => escapeRegExp(v).replace(/\\ /g, '[\\s\\-]+'));
       parts.push(`\\b(?:${esc.join('|')})\\b`);
-    }
-    if (allFallbackVariants.size > 0) {
-      const sorted = Array.from(allFallbackVariants).sort((a, b) => b.length - a.length);
-      const esc = sorted.map((v) => escapeRegExp(v).replace(/\\ /g, '[\\s\\-]+'));
-      parts.push(`(?<![A-Za-z0-9_])(?:${esc.join('|')})(?![A-Za-z0-9_])`);
     }
     combinedTermRegex = new RegExp(parts.join('|'), 'gi');
 
@@ -831,6 +833,24 @@ export function scanDraftForTermDrift(
             for (const idx of subOwners) {
               if (!ownerList.includes(idx)) ownerList.push(idx);
             }
+          }
+        }
+      }
+    }
+
+    // For punctuation-edged fallback variants (e.g. "c++"), propagate any other term whose regex
+    // matches inside the fallback variant (e.g. "c" inside "c++") so nothing is shadowed.
+    if (hasFallbackVariants) {
+      for (const fv of allFallbackVariants) {
+        const normFv = fv.replace(/[\s\-]+/g, ' ');
+        const ownerList = variantToTermIndices.get(normFv);
+        if (!ownerList) continue;
+        for (let tIdx = 0; tIdx < compiledTerms.length; tIdx += 1) {
+          if (ownerList.includes(tIdx)) continue;
+          const re = compiledTerms[tIdx].regex;
+          re.lastIndex = 0;
+          if (re.test(fv)) {
+            ownerList.push(tIdx);
           }
         }
       }
@@ -854,7 +874,8 @@ export function scanDraftForTermDrift(
       combinedTermRegex.lastIndex = 0;
       let preMatch: RegExpExecArray | null;
       while ((preMatch = combinedTermRegex.exec(sentText)) !== null) {
-        const normHit = preMatch[0].toLowerCase().replace(/[\s\-]+/g, ' ');
+        const matchedStr = preMatch[0];
+        const normHit = matchedStr.toLowerCase().replace(/[\s\-]+/g, ' ');
         const owners = variantToTermIndices.get(normHit);
         if (owners !== undefined) {
           for (let oi = 0; oi < owners.length; oi += 1) {
@@ -863,6 +884,17 @@ export function scanDraftForTermDrift(
               candidateFlag[tIdx] = 1;
               candidateList.push(tIdx);
             }
+          }
+        }
+        // Rewind to the next word after the first separator so partially overlapping multi-word
+        // terms (e.g. "cognitive load" + "load balancing") are never skipped; when fallback
+        // punctuation-edged variants exist, step by 1 char to preserve 100% overlap recall.
+        if (hasFallbackVariants) {
+          combinedTermRegex.lastIndex = preMatch.index + 1;
+        } else {
+          const sepIdx = matchedStr.search(/[\s-]/);
+          if (sepIdx >= 0) {
+            combinedTermRegex.lastIndex = preMatch.index + sepIdx + 1;
           }
         }
       }
