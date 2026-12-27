@@ -557,9 +557,10 @@ function parseWordXmlPart(ctx: ParsePartContext): ParsePartResult {
   let currentHeading = ctx.sourcePart === 'footnote' ? 'Footnotes' : 'Document Start';
   let paragraphIndex = ctx.startParagraphIndex;
 
-  // Comment ranges can span across multiple paragraphs
+  // Comment ranges and citation bookmarks can span across multiple paragraphs
   const openComments = new Map<string, ActiveCommentSpan>();
   const emittedCommentIds = new Set<string>();
+  const activeBookmarks = new Map<string, { marker: ParsedCitationMarker; chunks: string[] }>();
 
   const paragraphs = splitTopLevelParagraphs(ctx.xml);
 
@@ -574,7 +575,6 @@ function parseWordXmlPart(ctx: ParsePartContext): ParsePartResult {
     const pStyle = extractParagraphStyle(pXml);
     const paragraphCitations: PreservedCitationRef[] = [];
     const paragraphComments: ParsedRoundTripChange[] = [];
-    const activeBookmarks = new Map<string, { marker: ParsedCitationMarker; chunks: string[] }>();
     const hyperlinkStack: Array<{ marker: ParsedCitationMarker | null; chunks: string[] }> = [];
 
     interface ActiveRevision {
@@ -811,20 +811,6 @@ function parseWordXmlPart(ctx: ParsePartContext): ParsePartResult {
       lastIdx = tokenRe.lastIndex;
     }
 
-    // Close any unclosed paragraph-local bookmarks cleanly
-    for (const active of activeBookmarks.values()) {
-      const label = active.chunks.join('').replace(/\s+/g, ' ').trim() || active.marker.docId;
-      const ref: PreservedCitationRef = {
-        rawMarker: active.marker.rawMarker,
-        docId: active.marker.docId,
-        page: active.marker.page,
-        label,
-        source: 'bookmark',
-      };
-      paragraphCitations.push(ref);
-      allPreservedCitations.push(ref);
-    }
-
     const paragraphText = visibleTextChunks.join('').replace(/\s+/g, ' ').trim();
     const baseParagraphText = baseTextChunks.join('').replace(/\s+/g, ' ').trim();
     if (paragraphText) {
@@ -901,6 +887,19 @@ function parseWordXmlPart(ctx: ParsePartContext): ParsePartResult {
       }
     }
   }
+
+  // Flush any unclosed citation bookmarks (malformed Word files)
+  for (const active of activeBookmarks.values()) {
+    const label = active.chunks.join('').replace(/\s+/g, ' ').trim() || active.marker.docId;
+    allPreservedCitations.push({
+      rawMarker: active.marker.rawMarker,
+      docId: active.marker.docId,
+      page: active.marker.page,
+      label,
+      source: 'bookmark',
+    });
+  }
+  activeBookmarks.clear();
 
   // Flush any unclosed comment spans (malformed Word files)
   for (const span of openComments.values()) {
