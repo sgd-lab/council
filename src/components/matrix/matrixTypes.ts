@@ -80,9 +80,12 @@ export type PrismaExclusionReasonCode =
   | 'other';
 
 export interface PrismaDeduplicationPair {
-  keptId: string;
-  droppedId: string;
-  reason: string;
+  canonicalId?: string;
+  duplicateId?: string;
+  matchType?: string;
+  keptId?: string;
+  droppedId?: string;
+  reason?: string;
   matchKey?: string;
 }
 
@@ -190,6 +193,7 @@ export interface RiskOfBiasDomainTemplate {
   label: string;
   shortLabel?: string;
   description?: string;
+  allowedJudgments?: RiskOfBiasJudgment[];
   maxStars?: number;
 }
 
@@ -197,6 +201,9 @@ export interface RiskOfBiasTemplate {
   tool: RiskOfBiasToolId;
   name: string;
   description?: string;
+  studyDesign?: string;
+  scoringMode?: 'judgment' | 'stars';
+  maxTotalStars?: number;
   domains: RiskOfBiasDomainTemplate[];
   allowedJudgments?: RiskOfBiasJudgment[];
   starBased?: boolean;
@@ -214,6 +221,7 @@ export interface RiskOfBiasAssessment {
   domains: Record<string, RiskOfBiasDomainRating>;
   overallJudgment: RiskOfBiasJudgment;
   totalStars?: number;
+  maxTotalStars?: number;
   maxStars?: number;
   notes?: string;
   assessor?: string;

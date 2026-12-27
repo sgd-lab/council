@@ -491,8 +491,34 @@ function encryptVaultPayload(vault: StoredVaultFile): EncryptedVaultEnvelope {
   };
 }
 
-function decryptVaultEnvelope(env: EncryptedVaultEnvelope): StoredVaultFile {
-  const key = resolveVaultMasterKey();
+export class VaultKeyMismatchError extends Error {
+  constructor(filePath: string, cause?: unknown) {
+    super(
+      `Failed to decrypt provider key vault at ${filePath}. ` +
+        'The COUNCIL_MASTER_KEY or .vault_key may be missing, rotated, or invalid. ' +
+        'Refusing to overwrite the existing vault file.',
+    );
+    this.name = 'VaultKeyMismatchError';
+    if (cause !== undefined) {
+      (this as Error & { cause?: unknown }).cause = cause;
+    }
+  }
+}
+
+function readLocalVaultKeyIfExists(): Buffer | null {
+  const keyPath = getVaultKeyPath();
+  if (!fs.existsSync(keyPath)) return null;
+  const raw = fs.readFileSync(keyPath, 'utf8').trim();
+  if (/^[0-9a-f]{64}$/i.test(raw)) {
+    return Buffer.from(raw, 'hex');
+  }
+  if (raw.length > 0) {
+    return crypto.createHash('sha256').update(raw, 'utf8').digest();
+  }
+  return null;
+}
+
+function decryptVaultEnvelopeWithKey(env: EncryptedVaultEnvelope, key: Buffer): StoredVaultFile {
   const iv = Buffer.from(env.iv, 'base64');
   const tag = Buffer.from(env.tag, 'base64');
   const ciphertext = Buffer.from(env.ciphertext, 'base64');
@@ -507,6 +533,23 @@ function decryptVaultEnvelope(env: EncryptedVaultEnvelope): StoredVaultFile {
     };
   }
   return { version: 1, providers: {} };
+}
+
+function decryptVaultEnvelope(env: EncryptedVaultEnvelope): StoredVaultFile {
+  const key = resolveVaultMasterKey();
+  try {
+    return decryptVaultEnvelopeWithKey(env, key);
+  } catch (err) {
+    // Allow seamless migration when COUNCIL_MASTER_KEY is introduced over a vault
+    // previously encrypted with the local .vault_key.
+    if (process.env.COUNCIL_MASTER_KEY?.trim()) {
+      const localKey = readLocalVaultKeyIfExists();
+      if (localKey && !localKey.equals(key)) {
+        return decryptVaultEnvelopeWithKey(env, localKey);
+      }
+    }
+    throw err;
+  }
 }
 
 function isEncryptedVaultEnvelope(raw: unknown): raw is EncryptedVaultEnvelope {
@@ -556,7 +599,13 @@ function loadVault(): StoredVaultFile {
     }
     const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown;
     if (isEncryptedVaultEnvelope(raw)) {
-      const decrypted = decryptVaultEnvelope(raw);
+      let decrypted: StoredVaultFile;
+      try {
+        decrypted = decryptVaultEnvelope(raw);
+      } catch (err) {
+        vaultCache = null;
+        throw new VaultKeyMismatchError(filePath, err);
+      }
       vaultCache = { filePath, mtimeMs: stat.mtimeMs, size: stat.size, vault: cloneVault(decrypted) };
       return decrypted;
     }
@@ -574,8 +623,11 @@ function loadVault(): StoredVaultFile {
       }
       return migrated;
     }
-  } catch {
+  } catch (err) {
     vaultCache = null;
+    if (err instanceof VaultKeyMismatchError) {
+      throw err;
+    }
   }
   return { version: 1, providers: {} };
 }
