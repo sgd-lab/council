@@ -1,5 +1,8 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import express, { Router, type Request, type Response } from 'express';
 import multer from 'multer';
+import { getWorkspacesRoot } from '../workspaceStore';
 import { z } from 'zod';
 import { getBackupRunById, listBackupRuns, listSyncTargets } from '../chatsDb';
 import {
@@ -63,6 +66,28 @@ function parseBooleanQuery(val: unknown, fallback: boolean): boolean {
   return fallback;
 }
 
+function isPathWithinDirectory(rootDir: string, candidatePath: string): boolean {
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedCandidate = path.resolve(candidatePath);
+  const rel = path.relative(resolvedRoot, resolvedCandidate);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return false;
+  }
+  if (fs.existsSync(resolvedRoot) && fs.existsSync(resolvedCandidate)) {
+    try {
+      const realRoot = fs.realpathSync(resolvedRoot);
+      const realCandidate = fs.realpathSync(resolvedCandidate);
+      const realRel = path.relative(realRoot, realCandidate);
+      if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 function resolveArchivePath(body: { archivePath?: string; runId?: string }): {
   archivePath: string;
   runId?: string;
@@ -75,7 +100,21 @@ function resolveArchivePath(body: { archivePath?: string; runId?: string }): {
     return { archivePath: run.archivePath, runId: run.id };
   }
   if (body.archivePath) {
-    return { archivePath: body.archivePath };
+    const allowedRoots = Array.from(
+      new Set([
+        path.resolve(getBackupScheduleConfig().targetDir),
+        path.resolve(getWorkspacesRoot(), '.backups'),
+      ]),
+    );
+    const trimmed = body.archivePath.trim();
+    const candidate = path.isAbsolute(trimmed)
+      ? path.resolve(trimmed)
+      : path.resolve(allowedRoots[0], trimmed);
+    const allowed = allowedRoots.some((root) => isPathWithinDirectory(root, candidate));
+    if (!allowed) {
+      throw new Error('Archive path must reside within the configured backups directory.');
+    }
+    return { archivePath: candidate };
   }
   throw new Error('Either archivePath or runId is required.');
 }

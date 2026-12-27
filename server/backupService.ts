@@ -911,6 +911,7 @@ export function restoreFullBackup(
   let restoredFiles = 0;
   let keysRestored = false;
 
+  const hadProjectsDb = entries.has('db/projects.db');
   try {
     for (const [archiveName, destPath] of Object.entries(dbTargets)) {
       const dbBuf = entries.get(archiveName);
@@ -960,7 +961,7 @@ export function restoreFullBackup(
     getRevisionsDb();
     getExtractionQueueStore();
     getDiscoveryAuditDb();
-    if (entries.has('db/projects.db') || fs.existsSync(getProjectsDbPath())) {
+    if (hadProjectsDb || fs.existsSync(getProjectsDbPath())) {
       getProjectsDb();
     }
     clearCouncilSessionCache();
