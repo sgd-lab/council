@@ -917,6 +917,7 @@ export const ChatPane = memo(function ChatPane({
     const files = extractClipboardFiles(e.clipboardData);
     if (files.length > 0 && onUploadVaultFiles) {
       e.preventDefault();
+      const originKey = draftStorageKeyRef.current;
       setFormError(null);
       setPastingUploadLabel(
         files.length === 1
@@ -925,12 +926,16 @@ export const ChatPane = memo(function ChatPane({
       );
       void handleValidatedUpload(files)
         .catch((err) => {
-          setFormError(
-            err instanceof Error ? err.message : 'Unable to upload pasted file.',
-          );
+          if (draftStorageKeyRef.current === originKey) {
+            setFormError(
+              err instanceof Error ? err.message : 'Unable to upload pasted file.',
+            );
+          }
         })
         .finally(() => {
-          setPastingUploadLabel(null);
+          if (draftStorageKeyRef.current === originKey) {
+            setPastingUploadLabel(null);
+          }
         });
       return;
     }
@@ -998,8 +1003,11 @@ export const ChatPane = memo(function ChatPane({
     setIsDraggingFiles(false);
     const files = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
     if (files.length > 0) {
+      const originKey = draftStorageKeyRef.current;
       void handleValidatedUpload(files).catch((err) => {
-        setFormError(err instanceof Error ? err.message : 'Unable to upload dropped files.');
+        if (draftStorageKeyRef.current === originKey) {
+          setFormError(err instanceof Error ? err.message : 'Unable to upload dropped files.');
+        }
       });
     }
   };
