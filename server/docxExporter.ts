@@ -182,6 +182,77 @@ function formatInlineCitationsWithBookmarks(
   };
 }
 
+interface InlineRunStyle {
+  font?: string;
+  size?: number;
+  bold?: boolean;
+  italics?: boolean;
+  color?: string;
+}
+
+function parseStyledRuns(
+  docxLib: DocxModule,
+  text: string,
+  style: InlineRunStyle,
+): ParagraphChild[] {
+  const { Bookmark, TextRun } = docxLib;
+  const runs: ParagraphChild[] = [];
+  const sentinelRegex = /\uE000CC\|([^|\uE001]+)\|([01])\|([^\uE001]*)\uE001/g;
+  const baseFont = style.font ?? 'Georgia';
+  const baseSize = style.size ?? 22;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = sentinelRegex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      runs.push(
+        new TextRun({
+          text: text.slice(lastIndex, match.index),
+          bold: style.bold,
+          italics: style.italics,
+          font: baseFont,
+          size: baseSize,
+          color: style.color,
+        }),
+      );
+    }
+    const bookmarkId = match[1];
+    const isSuper = match[2] === '1';
+    const citeLabel = match[3];
+    runs.push(
+      new Bookmark({
+        id: bookmarkId,
+        children: citeLabel
+          ? [
+              new TextRun({
+                text: citeLabel,
+                superScript: isSuper || undefined,
+                bold: style.bold,
+                italics: style.italics,
+                font: baseFont,
+                size: isSuper ? Math.max(16, baseSize - 4) : baseSize,
+                color: '164E63',
+              }),
+            ]
+          : [],
+      }),
+    );
+    lastIndex = sentinelRegex.lastIndex;
+  }
+  if (lastIndex < text.length || runs.length === 0) {
+    runs.push(
+      new TextRun({
+        text: text.slice(lastIndex),
+        bold: style.bold,
+        italics: style.italics,
+        font: baseFont,
+        size: baseSize,
+        color: style.color,
+      }),
+    );
+  }
+  return runs;
+}
+
 function parseInlineRuns(docxLib: DocxModule, text: string): ParagraphChild[] {
   const { Bookmark, ExternalHyperlink, ShadingType, TextRun } = docxLib;
   const runs: ParagraphChild[] = [];
@@ -305,15 +376,12 @@ function buildStyledTable(docxLib: DocxModule, headerCells: string[], dataRows: 
             margins: { top: 90, bottom: 90, left: 120, right: 120 },
             children: [
               new Paragraph({
-                children: [
-                  new TextRun({
-                    text: h.replace(/\*\*/g, ''),
-                    bold: true,
-                    font: 'Calibri',
-                    size: 20,
-                    color: '12171D',
-                  }),
-                ],
+                children: parseStyledRuns(docxLib, h.replace(/\*\*/g, ''), {
+                  bold: true,
+                  font: 'Calibri',
+                  size: 20,
+                  color: '12171D',
+                }),
               }),
             ],
           }),
@@ -536,15 +604,12 @@ export async function exportReportToDocxBuffer(
         new Paragraph({
           heading: HeadingLevel.HEADING_1,
           spacing: { before: 320, after: 140 },
-          children: [
-            new TextRun({
-              text: h1Text,
-              bold: true,
-              font: 'Georgia',
-              size: 32,
-              color: '12171D',
-            }),
-          ],
+          children: parseStyledRuns(docxLib, h1Text, {
+            bold: true,
+            font: 'Georgia',
+            size: 32,
+            color: '12171D',
+          }),
         }),
       );
       i += 1;
@@ -689,15 +754,12 @@ export async function exportReportToDocxBuffer(
         new Paragraph({
           heading: HeadingLevel.HEADING_1,
           spacing: { before: 280, after: 120 },
-          children: [
-            new TextRun({
-              text: h2[1].trim(),
-              bold: true,
-              font: 'Georgia',
-              size: 30,
-              color: '12171D',
-            }),
-          ],
+          children: parseStyledRuns(docxLib, h2[1].trim(), {
+            bold: true,
+            font: 'Georgia',
+            size: 30,
+            color: '12171D',
+          }),
         }),
       );
       i += 1;
@@ -710,15 +772,12 @@ export async function exportReportToDocxBuffer(
         new Paragraph({
           heading: HeadingLevel.HEADING_2,
           spacing: { before: 220, after: 90 },
-          children: [
-            new TextRun({
-              text: h3[1].trim(),
-              bold: true,
-              font: 'Georgia',
-              size: 26,
-              color: '12171D',
-            }),
-          ],
+          children: parseStyledRuns(docxLib, h3[1].trim(), {
+            bold: true,
+            font: 'Georgia',
+            size: 26,
+            color: '12171D',
+          }),
         }),
       );
       i += 1;
@@ -731,15 +790,12 @@ export async function exportReportToDocxBuffer(
         new Paragraph({
           heading: HeadingLevel.HEADING_3,
           spacing: { before: 180, after: 70 },
-          children: [
-            new TextRun({
-              text: h4[1].trim(),
-              bold: true,
-              font: 'Georgia',
-              size: 23,
-              color: '164E63',
-            }),
-          ],
+          children: parseStyledRuns(docxLib, h4[1].trim(), {
+            bold: true,
+            font: 'Georgia',
+            size: 23,
+            color: '164E63',
+          }),
         }),
       );
       i += 1;
@@ -752,15 +808,12 @@ export async function exportReportToDocxBuffer(
         new Paragraph({
           heading: HeadingLevel.HEADING_4,
           spacing: { before: 140, after: 60 },
-          children: [
-            new TextRun({
-              text: h56[1].trim(),
-              bold: true,
-              italics: true,
-              font: 'Georgia',
-              size: 22,
-            }),
-          ],
+          children: parseStyledRuns(docxLib, h56[1].trim(), {
+            bold: true,
+            italics: true,
+            font: 'Georgia',
+            size: 22,
+          }),
         }),
       );
       i += 1;
