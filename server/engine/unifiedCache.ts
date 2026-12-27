@@ -329,6 +329,7 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
   private dirEnsured = false;
   private diskHydrated = false;
   private generation = 0;
+  private keyGenerations = new Map<string, number>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private compactTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -1205,7 +1206,7 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
   }
 
   delete(key: string): boolean {
-    this.generation += 1;
+    this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
     let removed = false;
     const slot = this.inFlight.get(key);
     if (slot) {
@@ -1273,6 +1274,7 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
 
   clear(): void {
     this.generation += 1;
+    this.keyGenerations.clear();
     if (this.flushTimer) {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
@@ -1346,6 +1348,7 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
     backgroundOnly: boolean,
   ): InFlightSlot<T> {
     const slotGeneration = this.generation;
+    const slotKeyGeneration = this.keyGenerations.get(key) ?? 0;
     const upstreamController = new AbortController();
     const slot: InFlightSlot<T> = {
       upstreamController,
@@ -1376,6 +1379,7 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
           const isNegative = options.isNegativeValue ? options.isNegativeValue(value) : false;
           const shouldStore =
             slotGeneration === this.generation &&
+            slotKeyGeneration === (this.keyGenerations.get(key) ?? 0) &&
             (options.shouldCache ? options.shouldCache(value) : true);
           if (shouldStore) {
             this.set(key, value, {
