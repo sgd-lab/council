@@ -127,6 +127,10 @@ export const SupervisorRoundTripPanel = memo(function SupervisorRoundTripPanel({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const loadAbortRef = useRef<AbortController | null>(null);
   const vaultAbortRef = useRef<AbortController | null>(null);
+  const activeSessionIdRef = useRef(session.id);
+  activeSessionIdRef.current = session.id;
+  const activeImportIdRef = useRef<string | null>(activeImport?.id ?? null);
+  activeImportIdRef.current = activeImport?.id ?? null;
 
   const loadSessionImports = useCallback(
     async (preferredImportId?: string) => {
@@ -149,7 +153,9 @@ export const SupervisorRoundTripPanel = memo(function SupervisorRoundTripPanel({
           err instanceof Error ? err.message : 'Unable to load Supervisor Round Trip imports.',
         );
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     },
     [session.id],
@@ -250,15 +256,19 @@ export const SupervisorRoundTripPanel = memo(function SupervisorRoundTripPanel({
     [onShowToast],
   );
 
-  const handleOpenReply = useCallback((item: RoundTripItemRecord) => {
-    setVaultOpenId(null);
-    setReplyOpenId((prev) => {
-      if (prev === item.id) return null;
+  const handleOpenReply = useCallback(
+    (item: RoundTripItemRecord) => {
+      setVaultOpenId(null);
+      if (replyOpenId === item.id) {
+        setReplyOpenId(null);
+        return;
+      }
       setReplyDraft(item.responseText);
       setProposedDraft(item.proposedText);
-      return item.id;
-    });
-  }, []);
+      setReplyOpenId(item.id);
+    },
+    [replyOpenId],
+  );
 
   const handleSaveReply = useCallback(
     async (item: RoundTripItemRecord) => {
@@ -351,7 +361,9 @@ export const SupervisorRoundTripPanel = memo(function SupervisorRoundTripPanel({
         if ((err as Error)?.name === 'AbortError') return;
         setVaultError(err instanceof Error ? err.message : 'Vault search failed.');
       } finally {
-        setVaultLoading(false);
+        if (!controller.signal.aborted) {
+          setVaultLoading(false);
+        }
       }
     },
     [session.evidence, session.id],
@@ -388,23 +400,35 @@ export const SupervisorRoundTripPanel = memo(function SupervisorRoundTripPanel({
 
   const handleApplyAccepted = useCallback(async () => {
     if (!activeImport) return;
+    const targetImportId = activeImport.id;
+    const targetSessionId = session.id;
     setApplying(true);
     setErrorMessage(null);
     setNoticeMessage(null);
     try {
-      const res = await councilClient.applyAcceptedRoundTripEdits(activeImport.id);
+      const res = await councilClient.applyAcceptedRoundTripEdits(targetImportId);
+      if (
+        activeSessionIdRef.current !== targetSessionId ||
+        activeImportIdRef.current !== targetImportId
+      ) {
+        return;
+      }
       setItems(res.items);
-      setActiveImport((prev) => (prev ? { ...prev, summary: res.summary } : prev));
+      setActiveImport((prev) =>
+        prev && prev.id === targetImportId ? { ...prev, summary: res.summary } : prev,
+      );
       setImports((prev) =>
         prev.map((imp) =>
-          imp.id === activeImport.id ? { ...imp, summary: res.summary } : imp,
+          imp.id === targetImportId ? { ...imp, summary: res.summary } : imp,
         ),
       );
       // Sync live TipTap editor & studio session immediately
       try {
-        const refreshedSession = await councilClient.getCouncil(session.id);
+        const refreshedSession = await councilClient.getCouncil(targetSessionId);
+        if (activeSessionIdRef.current !== targetSessionId) return;
         onSessionUpdated?.(refreshedSession);
       } catch {
+        if (activeSessionIdRef.current !== targetSessionId) return;
         onSessionUpdated?.({
           ...session,
           report: {
@@ -417,9 +441,11 @@ export const SupervisorRoundTripPanel = memo(function SupervisorRoundTripPanel({
       setNoticeMessage(msg);
       onShowToast?.(msg);
     } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Failed to apply accepted edits to draft.',
-      );
+      if (activeSessionIdRef.current === targetSessionId) {
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Failed to apply accepted edits to draft.',
+        );
+      }
     } finally {
       setApplying(false);
     }
