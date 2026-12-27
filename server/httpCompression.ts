@@ -13,6 +13,32 @@ export const DYNAMIC_GZIP_LEVEL = 1;
  * Uses zlib.createBrotliCompress() / zlib.createGzip() instead of synchronous
  * *Sync calls, and bypasses SSE, 204/304, already-encoded, and binary responses.
  */
+function negotiateEncoding(acceptEncodingHeader: string): 'br' | 'gzip' | null {
+  if (!acceptEncodingHeader) return null;
+  const weights = new Map<string, number>();
+  for (const rawPart of acceptEncodingHeader.split(',')) {
+    const trimmed = rawPart.trim();
+    if (!trimmed) continue;
+    const [codingPart, ...params] = trimmed.split(';').map((s) => s.trim());
+    const coding = codingPart.toLowerCase();
+    if (!coding) continue;
+    let q = 1;
+    for (const param of params) {
+      const match = /^q\s*=\s*([0-9.]+)$/i.exec(param);
+      if (match) {
+        const parsed = Number.parseFloat(match[1]);
+        q = Number.isFinite(parsed) ? Math.max(0, Math.min(1, parsed)) : 0;
+      }
+    }
+    weights.set(coding, q);
+  }
+  const wildcardQ = weights.get('*');
+  const brQ = weights.has('br') ? weights.get('br')! : (wildcardQ ?? 0);
+  const gzipQ = weights.has('gzip') ? weights.get('gzip')! : (wildcardQ ?? 0);
+  if (brQ <= 0 && gzipQ <= 0) return null;
+  return brQ >= gzipQ ? 'br' : 'gzip';
+}
+
 export function createAsyncCompressionMiddleware(): express.RequestHandler {
   return (req, res, next) => {
     if (req.method === 'HEAD' || req.path.endsWith('/stream')) {
@@ -20,11 +46,7 @@ export function createAsyncCompressionMiddleware(): express.RequestHandler {
       return;
     }
     const acceptEncoding = String(req.headers['accept-encoding'] ?? '');
-    const encoding: 'br' | 'gzip' | null = /\bbr\b/i.test(acceptEncoding)
-      ? 'br'
-      : /\bgzip\b/i.test(acceptEncoding)
-        ? 'gzip'
-        : null;
+    const encoding = negotiateEncoding(acceptEncoding);
     if (!encoding) {
       next();
       return;

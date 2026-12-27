@@ -128,7 +128,10 @@ function escapeBibValue(value: string): string {
 
 function sanitizeFigureFilename(filename: string): string {
   const base = path.basename(filename).replace(/[^a-zA-Z0-9._-]+/g, '-');
-  return base || 'figure.svg';
+  if (!base || base === '.' || base === '..') {
+    return 'figure.svg';
+  }
+  return base;
 }
 
 export function markdownToLatexBody(markdown: string): string {

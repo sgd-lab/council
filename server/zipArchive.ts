@@ -144,6 +144,16 @@ export function buildZipArchive(entries: readonly ZipEntryInput[]): Buffer {
       }
     }
 
+    if (nameBuf.length > 0xffff) {
+      throw new Error(`ZIP32 filename exceeds 65535 bytes: ${safeName.slice(0, 64)}`);
+    }
+    if (payload.length > 0xffffffff || uncompressed.length > 0xffffffff) {
+      throw new Error(`ZIP32 entry exceeds 4 GiB limit: ${safeName}`);
+    }
+    if (offset > 0xffffffff) {
+      throw new Error('ZIP32 archive local header offset exceeds 4 GiB limit.');
+    }
+
     // Local file header (30 bytes + name)
     const lfh = Buffer.alloc(30 + nameBuf.length);
     lfh.writeUInt32LE(LFH_SIGNATURE, 0);
@@ -187,6 +197,12 @@ export function buildZipArchive(entries: readonly ZipEntryInput[]): Buffer {
   }
 
   const centralBuf = Buffer.concat(centralChunks);
+  if (entries.length > 0xffff) {
+    throw new Error(`ZIP32 archive entry count (${entries.length}) exceeds 65535 limit.`);
+  }
+  if (centralBuf.length > 0xffffffff || offset > 0xffffffff) {
+    throw new Error('ZIP32 archive central directory size or offset exceeds 4 GiB limit.');
+  }
   const eocd = Buffer.alloc(22);
   eocd.writeUInt32LE(EOCD_SIGNATURE, 0);
   eocd.writeUInt16LE(0, 4); // disk number
