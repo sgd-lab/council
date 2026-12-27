@@ -210,8 +210,35 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
   const provenance = spec.provenance;
   const isDataBound = provenance?.status === 'data_bound';
   const showIllustrativeBadge =
-    provenance?.status === 'illustrative_unverified' ||
-    (!provenance && spec.kind === 'echarts');
+    provenance?.status === 'illustrative_unverified' || !provenance;
+
+  const provenanceBadge = isDataBound ? (
+    <span
+      data-testid="visual-provenance-badge"
+      data-provenance="data_bound"
+      className="ml-1 inline-flex items-center gap-1 rounded-full border border-signal-done/35 bg-signal-done/10 px-2 py-0.5 font-mono text-[10px] font-medium normal-case tracking-normal text-signal-done"
+      title={
+        provenance?.totalNumericPoints
+          ? `${provenance.verifiedNumericMatches ?? 0}/${provenance.totalNumericPoints} plotted values verified against cited evidence`
+          : 'Grounded in cited evidence'
+      }
+    >
+      <SealCheckIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
+      <span className="truncate max-w-[220px]">
+        Data Bound{provenance?.sourceLabel ? `: ${provenance.sourceLabel}` : ''}
+      </span>
+    </span>
+  ) : showIllustrativeBadge ? (
+    <span
+      data-testid="visual-provenance-badge"
+      data-provenance="illustrative_unverified"
+      className="ml-1 inline-flex items-center gap-1 rounded-full border border-signal-warn/40 bg-signal-warn/10 px-2 py-0.5 font-mono text-[10px] font-medium normal-case tracking-normal text-signal-warn"
+      title="Numeric series could not be automatically matched to cited evidence snippets or extraction matrix rows"
+    >
+      <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+      <span>Illustrative / Unverified</span>
+    </span>
+  ) : null;
 
   const renderEngineBody = (targetSpec: VisualArtifactSpec, skeletonHeight?: number) => (
     <VisualErrorBoundary
@@ -245,33 +272,7 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
                     <span className="normal-case">{spec.unit}</span>
                   </>
                 ) : null}
-                {isDataBound ? (
-                  <span
-                    data-testid="visual-provenance-badge"
-                    data-provenance="data_bound"
-                    className="ml-1 inline-flex items-center gap-1 rounded-full border border-signal-done/35 bg-signal-done/10 px-2 py-0.5 font-mono text-[10px] font-medium normal-case tracking-normal text-signal-done"
-                    title={
-                      provenance?.totalNumericPoints
-                        ? `${provenance.verifiedNumericMatches ?? 0}/${provenance.totalNumericPoints} plotted values verified against cited evidence`
-                        : 'Grounded in cited evidence'
-                    }
-                  >
-                    <SealCheckIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span className="truncate max-w-[220px]">
-                      Data Bound{provenance?.sourceLabel ? `: ${provenance.sourceLabel}` : ''}
-                    </span>
-                  </span>
-                ) : showIllustrativeBadge ? (
-                  <span
-                    data-testid="visual-provenance-badge"
-                    data-provenance="illustrative_unverified"
-                    className="ml-1 inline-flex items-center gap-1 rounded-full border border-signal-warn/40 bg-signal-warn/10 px-2 py-0.5 font-mono text-[10px] font-medium normal-case tracking-normal text-signal-warn"
-                    title="Numeric series could not be automatically matched to cited evidence snippets or extraction matrix rows"
-                  >
-                    <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span>Illustrative / Unverified</span>
-                  </span>
-                ) : null}
+                {provenanceBadge}
               </div>
               <figcaption className="font-editorial text-[17.5px] font-medium leading-snug tracking-[-0.015em] text-ink">
                 {spec.title}
@@ -347,7 +348,7 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
             >
               <div className="flex items-start justify-between gap-4 border-b border-hairline px-6 py-4 bg-elevated sticky top-0 z-10">
                 <div className="min-w-0 space-y-0.5">
-                  <div className="flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-[0.07em] text-ink-muted">
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-[0.07em] text-ink-muted">
                     <EngineIcon kind={spec.kind} />
                     <span>{meta.label}</span>
                     {'unit' in spec && spec.unit ? (
@@ -356,6 +357,7 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
                         <span className="normal-case">{spec.unit}</span>
                       </>
                     ) : null}
+                    {provenanceBadge}
                   </div>
                   <div className="font-editorial text-[20px] font-medium text-ink leading-snug">
                     {spec.title}

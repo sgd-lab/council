@@ -19,6 +19,8 @@ import type { ReactFlowVisualSpec } from '../schemas';
 import { buildPrismaFlowSpec } from '../schemas';
 import type { VisualEngineProps } from '../registry';
 import { computeElkGraphLayout, type PositionedReactFlowNode } from '../elkLayout';
+import type { SwissThemeTokens } from '../echartsTheme';
+import { useVisualTheme } from '../visualTheme';
 
 export { buildPrismaFlowSpec };
 
@@ -160,6 +162,7 @@ function escapeXml(str: string): string {
 function buildExportSvgString(
   spec: ReactFlowVisualSpec,
   positions: Record<string, PositionedReactFlowNode>,
+  theme: SwissThemeTokens,
 ): string {
   const boxes = Object.values(positions);
   if (boxes.length === 0) return '';
@@ -184,9 +187,9 @@ function buildExportSvgString(
         : `M ${x1} ${y1} L ${x1} ${my} L ${x2} ${my} L ${x2} ${y2}`;
       const dash = e.dashed ? ' stroke-dasharray="5 4"' : '';
       const lbl = e.label
-        ? `<text x="${mx}" y="${my - 6}" text-anchor="middle" font-size="10" font-family="monospace" fill="#525A6A">${escapeXml(e.label)}</text>`
+        ? `<text x="${mx}" y="${my - 6}" text-anchor="middle" font-size="10" font-family="monospace" fill="${theme.inkSecondary}">${escapeXml(e.label)}</text>`
         : '';
-      return `<path d="${d}" fill="none" stroke="#64748B" stroke-width="1.6"${dash} marker-end="url(#rf-exp-arrow)"/>${lbl}`;
+      return `<path d="${d}" fill="none" stroke="${theme.inkMuted}" stroke-width="1.6"${dash} marker-end="url(#rf-exp-arrow)"/>${lbl}`;
     })
     .join('');
 
@@ -194,31 +197,33 @@ function buildExportSvgString(
     .map((n) => {
       const b = positions[n.id];
       if (!b) return '';
-      const isDark = n.tone === 'primary';
-      const fill = isDark ? '#12171D' : '#FCFBF8';
-      const stroke = isDark
-        ? '#12171D'
+      const isPrimary = n.tone === 'primary';
+      const fill = isPrimary ? theme.ink : theme.paper;
+      const stroke = isPrimary
+        ? theme.ink
         : n.tone === 'accent'
-          ? '#164E63'
+          ? theme.accent
           : n.tone === 'constraint'
-            ? '#B45309'
+            ? theme.ochre
             : n.tone === 'outcome'
-              ? '#15803D'
-              : '#DDD8CC';
-      const titleFill = isDark ? '#FCFBF8' : '#12171D';
-      const subFill = isDark ? '#BDC4D0' : '#626C7A';
+              ? theme.forest
+              : theme.hairline;
+      const titleFill = isPrimary ? theme.paper : theme.ink;
+      const subFill = isPrimary ? theme.paper : theme.inkMuted;
+      const subOpacity = isPrimary ? ' fill-opacity="0.72"' : '';
+      const metricFill = isPrimary ? theme.accentBright : theme.accent;
       return `<g transform="translate(${b.x},${b.y})">
         <rect width="${b.width}" height="${b.height}" rx="10" fill="${fill}" stroke="${stroke}" stroke-width="1.2"/>
         <text x="14" y="28" font-size="12.5" font-weight="600" font-family="system-ui,sans-serif" fill="${titleFill}">${escapeXml(n.label.slice(0, 32))}</text>
-        ${n.sublabel ? `<text x="14" y="48" font-size="11" font-family="system-ui,sans-serif" fill="${subFill}">${escapeXml(n.sublabel.slice(0, 36))}</text>` : ''}
-        ${n.metric ? `<text x="14" y="${b.height - 14}" font-size="10.5" font-weight="600" font-family="monospace" fill="${isDark ? '#7DD3FC' : '#164E63'}">${escapeXml(n.metric)}</text>` : ''}
+        ${n.sublabel ? `<text x="14" y="48" font-size="11" font-family="system-ui,sans-serif" fill="${subFill}"${subOpacity}>${escapeXml(n.sublabel.slice(0, 36))}</text>` : ''}
+        ${n.metric ? `<text x="14" y="${b.height - 14}" font-size="10.5" font-weight="600" font-family="monospace" fill="${metricFill}">${escapeXml(n.metric)}</text>` : ''}
       </g>`;
     })
     .join('');
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${maxX}" height="${maxY}" viewBox="0 0 ${maxX} ${maxY}">
-    <rect width="100%" height="100%" fill="#F4F2EC"/>
-    <defs><marker id="rf-exp-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#64748B"/></marker></defs>
+    <rect width="100%" height="100%" fill="${theme.desk}"/>
+    <defs><marker id="rf-exp-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="${theme.inkMuted}"/></marker></defs>
     ${edgesSvg}${nodesSvg}
   </svg>`;
 }
@@ -229,6 +234,7 @@ function triggerDownload(blob: Blob, filename: string): void {
 
 function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlowVisualSpec>) {
   const { fitView, zoomIn, zoomOut } = useReactFlow();
+  const visualTheme = useVisualTheme();
   const [positions, setPositions] = useState<Record<string, PositionedReactFlowNode>>({});
   const [layoutReady, setLayoutReady] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -239,11 +245,16 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
     setLayoutReady(false);
     let cancelled = false;
 
-    void computeElkGraphLayout(spec).then((res) => {
-      if (cancelled || !mountedRef.current) return;
-      setPositions(res.positions);
-      setLayoutReady(true);
-    });
+    void computeElkGraphLayout(spec)
+      .then((res) => {
+        if (cancelled || !mountedRef.current) return;
+        setPositions(res.positions);
+        setLayoutReady(true);
+      })
+      .catch(() => {
+        if (cancelled || !mountedRef.current) return;
+        setLayoutReady(true);
+      });
 
     return () => {
       cancelled = true;
@@ -335,14 +346,14 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
   );
 
   const handleExportSvg = useCallback(() => {
-    const svgStr = buildExportSvgString(spec, positions);
+    const svgStr = buildExportSvgString(spec, positions, visualTheme);
     if (!svgStr) return;
     const slug = sanitizeDownloadSlug(spec.title, 'diagram');
     triggerDownload(new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' }), `${slug}.svg`);
-  }, [spec, positions]);
+  }, [spec, positions, visualTheme]);
 
   const handleExportPng = useCallback(() => {
-    const svgStr = buildExportSvgString(spec, positions);
+    const svgStr = buildExportSvgString(spec, positions, visualTheme);
     if (!svgStr) return;
     const img = new Image();
     const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
@@ -366,7 +377,7 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
     };
     img.onerror = () => URL.revokeObjectURL(url);
     img.src = url;
-  }, [spec, positions]);
+  }, [spec, positions, visualTheme]);
 
   const canvasHeight = spec.height ?? 380;
 
