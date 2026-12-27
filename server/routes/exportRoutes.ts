@@ -222,6 +222,11 @@ export function createExportRouter(): Router {
       });
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'",
+      );
       res.setHeader('Content-Disposition', `attachment; filename="${slug}-proof-bundle.html"`);
       res.send(html);
     } catch (err) {
@@ -277,6 +282,10 @@ export function createExportRouter(): Router {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'",
+      );
       res.setHeader(
         'Content-Disposition',
         `${printMode ? 'inline' : 'attachment'}; filename="${slug}-share.html"`,

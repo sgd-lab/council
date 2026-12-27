@@ -393,6 +393,7 @@ export function createProjectsRouter(): Router {
       return;
     }
 
+    let createdSessionId: string | null = null;
     try {
       const project = getProjectById(projectId);
       if (!project) {
@@ -400,12 +401,14 @@ export function createProjectsRouter(): Router {
         return;
       }
 
-      const { sessionId, createdSessionId } = ensureChapterSession({
+      const ensured = ensureChapterSession({
         sessionId: parsed.data.sessionId,
         createSession: parsed.data.createSession ?? !parsed.data.sessionId,
         chapterTitle: parsed.data.title,
         projectTitle: project.title,
       });
+      const sessionId = ensured.sessionId;
+      createdSessionId = ensured.createdSessionId;
 
       const sessionMetrics =
         parsed.data.content === undefined &&
@@ -432,6 +435,13 @@ export function createProjectsRouter(): Router {
         project: full,
       });
     } catch (err) {
+      if (createdSessionId) {
+        try {
+          removeCouncilSession(createdSessionId);
+        } catch {
+          // best-effort rollback
+        }
+      }
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Unable to add chapter.',
       });
