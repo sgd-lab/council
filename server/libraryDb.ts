@@ -11,6 +11,7 @@ import {
   type EncryptedPageStoreStats,
   isEncryptedPageStoreFile,
   isLegacyEncryptedFile,
+  parseSqliteWalDirtyPages,
   resolveWorkspaceEncryptionKey,
   tryApplySqlCipherPragmas,
 } from './encryptedPageStore';
@@ -209,6 +210,46 @@ const checkedLegacyCouncilKeys = new Set<string>();
 let encryptedPageStore: EncryptedPageStore | null = null;
 let encryptedWorkingFilePath: string | null = null;
 let activeEncryptionMode: 'plaintext' | 'page-store' | 'sqlcipher' = 'plaintext';
+let lastFlushedTotalChanges: number | null = null;
+let lastFlushedSchemaVersion: number | null = null;
+let lastFlushedMainMtimeMs: number | null = null;
+let expectedNextWalCheckpointSeq: number | null = null;
+
+function readSqliteTotalChanges(db: DatabaseSync): number | null {
+  try {
+    const row = prepareCached(db, 'SELECT total_changes() AS cnt').get() as { cnt?: number } | undefined;
+    return typeof row?.cnt === 'number' ? row.cnt : null;
+  } catch {
+    return null;
+  }
+}
+
+function readSqliteSchemaVersion(db: DatabaseSync): number | null {
+  try {
+    const row = db.prepare('PRAGMA schema_version').get() as { schema_version?: number } | undefined;
+    return typeof row?.schema_version === 'number' ? row.schema_version : null;
+  } catch {
+    return null;
+  }
+}
+
+function resetPageStoreWalTracking(): void {
+  lastFlushedTotalChanges = null;
+  lastFlushedSchemaVersion = null;
+  lastFlushedMainMtimeMs = null;
+  expectedNextWalCheckpointSeq = null;
+}
+
+function recordPageStoreBaseline(db: DatabaseSync, workingPath: string, nextWalCpSeq: number | null): void {
+  lastFlushedTotalChanges = readSqliteTotalChanges(db);
+  lastFlushedSchemaVersion = readSqliteSchemaVersion(db);
+  try {
+    lastFlushedMainMtimeMs = fs.existsSync(workingPath) ? fs.statSync(workingPath).mtimeMs : null;
+  } catch {
+    lastFlushedMainMtimeMs = null;
+  }
+  expectedNextWalCheckpointSeq = nextWalCpSeq;
+}
 
 export function getLibraryDbPath(): string {
   return customDbPathForTests ?? DEFAULT_DB_PATH;
@@ -245,13 +286,137 @@ export function flushLibraryDb(): EncryptedPageFlushResult | null {
   if (!dbInstance || !encryptedPageStore || !encryptedWorkingFilePath) {
     return null;
   }
-  try {
-    dbInstance.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-  } catch {
-    void 0;
+
+  const db = dbInstance;
+  const store = encryptedPageStore;
+  const workingPath = encryptedWorkingFilePath;
+  const walPath = `${workingPath}-wal`;
+  const pageSize = store.getPageSize();
+  const prevLogicalSize = store.getLogicalSize();
+  const prevPageCount = store.getPageCount();
+  const currentTotalChanges = readSqliteTotalChanges(db);
+  const currentSchemaVersion = readSqliteSchemaVersion(db);
+
+  // Confirm pre-checkpoint main DB file has not been modified out-of-band since last flush.
+  // Note: in SQLite WAL mode, UPDATEs do not increment page 0's file change counter, so we
+  // combine main-DB size, mtime, page-0 hash, total_changes(), schema_version, and WAL checkpointSeq.
+  let preMainMatchesStore = false;
+  if (prevPageCount > 0 && fs.existsSync(workingPath)) {
+    try {
+      const preStat = fs.statSync(workingPath);
+      const mtimeMatches =
+        lastFlushedMainMtimeMs !== null && preStat.mtimeMs === lastFlushedMainMtimeMs;
+      preMainMatchesStore =
+        preStat.size === prevLogicalSize &&
+        mtimeMatches &&
+        store.isPageUnchangedInFile(workingPath, 0);
+    } catch {
+      preMainMatchesStore = false;
+    }
   }
-  encryptedPageStore.syncFromFile(encryptedWorkingFilePath);
-  return encryptedPageStore.flush();
+
+  const walInfo = preMainMatchesStore
+    ? parseSqliteWalDirtyPages(walPath, pageSize)
+    : null;
+
+  // Fast-path no-op check: no WAL frames, no DML/DDL changes, main DB untouched.
+  const noDbChangesSinceLastFlush =
+    lastFlushedTotalChanges !== null &&
+    currentTotalChanges === lastFlushedTotalChanges &&
+    lastFlushedSchemaVersion !== null &&
+    currentSchemaVersion === lastFlushedSchemaVersion;
+
+  if (
+    preMainMatchesStore &&
+    walInfo &&
+    walInfo.valid &&
+    (walInfo.empty || walInfo.committedFrames === 0) &&
+    noDbChangesSinceLastFlush
+  ) {
+    if (!walInfo.empty && walInfo.uncommittedFrames > 0) {
+      // Truncate rolled-back uncommitted WAL tail if present.
+      try {
+        db.prepare('PRAGMA wal_checkpoint(TRUNCATE);').get();
+      } catch {
+        void 0;
+      }
+      recordPageStoreBaseline(db, workingPath, walInfo.checkpointSeq !== null ? walInfo.checkpointSeq + 1 : null);
+    }
+    return store.flush();
+  }
+
+  // Verify WAL checkpoint sequence continuity so an out-of-band wal_checkpoint(TRUNCATE)
+  // followed by a second write is caught and safely falls back to full chunked sync.
+  const walCpSeqMatches =
+    walInfo !== null &&
+    walInfo.valid &&
+    !walInfo.empty &&
+    walInfo.checkpointSeq !== null &&
+    (expectedNextWalCheckpointSeq === null || walInfo.checkpointSeq === expectedNextWalCheckpointSeq);
+
+  let checkpointOk = false;
+  try {
+    const cpRow = db.prepare('PRAGMA wal_checkpoint(TRUNCATE);').get() as
+      | { busy?: number; log?: number; checkpointed?: number }
+      | undefined;
+    checkpointOk =
+      cpRow !== undefined &&
+      Number(cpRow.busy ?? 1) === 0 &&
+      Number(cpRow.checkpointed ?? -1) === Number(cpRow.log ?? -2);
+  } catch {
+    checkpointOk = false;
+  }
+
+  let usedWalGuidedSync = false;
+  if (
+    preMainMatchesStore &&
+    checkpointOk &&
+    walInfo &&
+    walInfo.valid &&
+    walCpSeqMatches &&
+    walInfo.committedFrames > 0 &&
+    fs.existsSync(workingPath)
+  ) {
+    const postStat = fs.statSync(workingPath);
+    const newLogicalSize = postStat.size;
+    const newPageCount = Math.ceil(newLogicalSize / pageSize);
+
+    if (
+      newLogicalSize >= prevLogicalSize &&
+      walInfo.dbSizePages !== null &&
+      walInfo.dbSizePages >= prevPageCount &&
+      walInfo.dbSizePages * pageSize === newLogicalSize
+    ) {
+      const dirtySet = new Set<number>(walInfo.dirtyPages);
+      dirtySet.add(0);
+      for (let p = prevPageCount; p < newPageCount; p += 1) {
+        dirtySet.add(p);
+      }
+      let allInBounds = true;
+      for (const p of dirtySet) {
+        if (p < 0 || p >= newPageCount) {
+          allInBounds = false;
+          break;
+        }
+      }
+      if (allInBounds && dirtySet.size <= Math.max(1, Math.floor(newPageCount * 0.25))) {
+        store.syncDirtyPagesFromFile(workingPath, dirtySet);
+        usedWalGuidedSync = true;
+      }
+    }
+  }
+
+  if (!usedWalGuidedSync) {
+    store.syncFromFile(workingPath);
+  }
+
+  const flushRes = store.flush();
+  const nextExpectedCpSeq =
+    checkpointOk && walInfo && walInfo.valid && !walInfo.empty && walInfo.checkpointSeq !== null
+      ? walInfo.checkpointSeq + 1
+      : null;
+  recordPageStoreBaseline(db, workingPath, nextExpectedCpSeq);
+  return flushRes;
 }
 
 function shouldUseEncryptedLibraryStorage(targetPath: string): boolean {
@@ -972,6 +1137,7 @@ export function closeLibraryDb(): void {
     removeTempWorkingFiles(encryptedWorkingFilePath);
     encryptedWorkingFilePath = null;
   }
+  resetPageStoreWalTracking();
   activeEncryptionMode = 'plaintext';
 }
 
@@ -1036,23 +1202,40 @@ function prepareCached(db: DatabaseSync, sql: string): PreparedStmt {
   return stmt;
 }
 
-function applyPerformancePragmas(db: DatabaseSync, isMemory = false): void {
+function applyPerformancePragmas(
+  db: DatabaseSync,
+  isMemory = false,
+  isDisposablePageStore = false,
+): void {
   const pragmas = isMemory
     ? [
         'PRAGMA foreign_keys = ON;',
         'PRAGMA temp_store = MEMORY;',
         'PRAGMA cache_size = -65536;',
       ]
-    : [
-        'PRAGMA journal_mode = WAL;',
-        'PRAGMA synchronous = NORMAL;',
-        'PRAGMA foreign_keys = ON;',
-        'PRAGMA busy_timeout = 8000;',
-        'PRAGMA temp_store = MEMORY;',
-        'PRAGMA cache_size = -65536;',
-        'PRAGMA mmap_size = 268435456;',
-        'PRAGMA wal_autocheckpoint = 2000;',
-      ];
+    : isDisposablePageStore
+      ? [
+          // Disposable os.tmpdir() working file for page-store encryption: real durability
+          // is enforced by EncryptedPageStore.flush() fsyncSync on the encrypted store file.
+          'PRAGMA journal_mode = WAL;',
+          'PRAGMA synchronous = OFF;',
+          'PRAGMA foreign_keys = ON;',
+          'PRAGMA busy_timeout = 8000;',
+          'PRAGMA temp_store = MEMORY;',
+          'PRAGMA cache_size = -65536;',
+          'PRAGMA mmap_size = 268435456;',
+          'PRAGMA wal_autocheckpoint = 0;',
+        ]
+      : [
+          'PRAGMA journal_mode = WAL;',
+          'PRAGMA synchronous = NORMAL;',
+          'PRAGMA foreign_keys = ON;',
+          'PRAGMA busy_timeout = 8000;',
+          'PRAGMA temp_store = MEMORY;',
+          'PRAGMA cache_size = -65536;',
+          'PRAGMA mmap_size = 268435456;',
+          'PRAGMA wal_autocheckpoint = 2000;',
+        ];
   for (const pragma of pragmas) {
     try {
       db.exec(pragma);
@@ -1468,8 +1651,8 @@ function deleteFtsChunksForDocs(db: DatabaseSync, docIds: string[]): void {
   }
 }
 
-function initSchema(db: DatabaseSync, isMemory = false): void {
-  applyPerformancePragmas(db, isMemory);
+function initSchema(db: DatabaseSync, isMemory = false, isDisposablePageStore = false): void {
+  applyPerformancePragmas(db, isMemory, isDisposablePageStore);
   runMigrations(db, LIBRARY_DB_MIGRATIONS);
   ensureLibraryPerfIndexes(db);
 }
@@ -1523,20 +1706,24 @@ export function getLibraryDb(): DatabaseSync {
   try {
     const isFreshStore = store.getLogicalSize() === 0;
     if (!isFreshStore) {
-      store.materializeToFile(workingPath);
+      store.materializeToFile(workingPath, { fsync: false });
     }
     const db = new DatabaseSync(workingPath);
     if (isFreshStore) {
       db.exec(`PRAGMA page_size = ${store.getPageSize()};`);
     }
-    initSchema(db);
+    initSchema(db, false, true);
     dbInstance = db;
     dbInstancePath = targetPath;
     encryptedPageStore = store;
     encryptedWorkingFilePath = workingPath;
     activeEncryptionMode = 'page-store';
-    if (isFreshStore) {
+    const walPath = `${workingPath}-wal`;
+    const hasPendingInitWal = fs.existsSync(walPath) && fs.statSync(walPath).size > 0;
+    if (isFreshStore || hasPendingInitWal) {
       flushLibraryDb();
+    } else {
+      recordPageStoreBaseline(db, workingPath, 0);
     }
     return db;
   } catch (err) {

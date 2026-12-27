@@ -260,19 +260,128 @@ const sessionCitationFloors = new WeakMap<CouncilSession, number>();
 
 // Per-DatabaseSync prepared statement cache & delta-save tracking
 const stmtCacheByDb = new WeakMap<DatabaseSync, Map<string, StatementSync>>();
+const dynamicUpdateStmtCacheByDb = new WeakMap<DatabaseSync, Map<string, StatementSync>>();
 const ensuredMainBranchByDb = new WeakMap<DatabaseSync, Set<string>>();
+
+interface PersistedBoardFastCheck {
+  ref: BoardMessage;
+  channel: string;
+  author: string;
+  timestamp: string;
+  text: string;
+  flagsMask: number;
+  feedbackBody: unknown;
+  mentionsRef: unknown;
+  mentionsLen: number;
+  channelMentionsRef: unknown;
+  channelMentionsLen: number;
+  refsRef: unknown;
+  refsLen: number;
+}
 
 interface PersistedChatFingerprint {
   branchId: string;
   seq: number;
   contentFingerprint: string;
   updatedAt: string | null;
+  ref?: ChatMessage;
+  role?: string;
+  status?: string;
+  text?: string;
+  partialText?: string;
+  model?: string | null;
+  thinkingLevel?: string | null;
+  researchMode?: string | null;
+  chatMode?: string | null;
+  stage?: string | null;
+  reportUpdated?: number;
+  truncated?: number;
+  truncationReason?: string | null;
+  errorMessage?: string | null;
+  tokenEstimate?: number;
+  routingMetaRef?: unknown;
+  thinkingSummary?: string | null;
+  topicPlanRef?: unknown;
+  researchStatsRef?: unknown;
+  artifactIdsRef?: unknown;
+  artifactIdsLen?: number;
+  idempotencyKey?: string | null;
+  runId?: string | null;
+  startedAt?: string | null;
+  createdAt?: string;
+}
+
+interface PersistedEvidenceFastCheck {
+  ref: EvidenceRecord;
+  provider: string;
+  requestedProvider: string | null;
+  query: string;
+  url: string;
+  title: string;
+  rawSnippet: string;
+  extractedFactsRef: unknown;
+  extractedFactsLen: number;
+  authorsRef: unknown;
+  authorsLen: number;
+  doi: string | null;
+  arxivId: string | null;
+  pmid: string | null;
+  venue: string | null;
+  publicationYear: number | null;
+  citationCount: number | null;
+  epistemicTier: number | null;
+  isRetracted: number;
+  tierBlocked: number;
+  retrievedBy: string;
+  retrievedAt: string;
+  publishedDate: string | null;
+  openAlexId: string | null;
+  isOpenAccess: boolean | undefined;
+  fallbackUsed: boolean | undefined;
+  epistemicTierLabel: string | undefined;
+  epistemicTierReason: string | undefined;
+  fullTextExcerpt: string | undefined;
+  crossmarkChecked: boolean | undefined;
+  retractionNote: string | undefined;
+  citationStanceRef: unknown;
+  pageWordCount: number | undefined;
+  imageUrl: string | undefined;
+  imageCaption: string | undefined;
+  vaultDocId: string | undefined;
+  vaultPageNumber: number | undefined;
+  vaultChunkId: string | undefined;
+  vaultBboxesRef: unknown;
+  vaultBboxesLen: number;
+  citationHop: number | undefined;
+  citationRelation: EvidenceRecord['citationRelation'];
+  citedFromEvidenceId: string | undefined;
+  identificationSource: EvidenceRecord['identificationSource'];
+}
+
+interface PersistedMatrixRefMeta {
+  ref: EvidenceExtractionMatrix | undefined;
+  rowsRef: unknown;
+  colsRef: unknown;
+  rowsLen: number;
+  colsLen: number;
+  generatedAt: string | undefined;
+  updatedAt: string | undefined;
+}
+
+interface PersistedSessionColumns {
+  values: Record<string, string | number | null>;
+  matrixMeta: PersistedMatrixRefMeta | null;
+  lastReportMarkdownForEvFloor: string | null;
+  lastReportEvFloor: number;
 }
 
 interface PersistedCouncilRowFingerprints {
   board: Map<number, string>;
+  boardFast: Map<number, PersistedBoardFastCheck>;
   chat: Map<string, PersistedChatFingerprint>;
   evidence: Map<string, string>;
+  evidenceFast: Map<string, PersistedEvidenceFastCheck>;
+  sessionCols: PersistedSessionColumns | null;
 }
 
 const persistedFingerprintsByDb = new WeakMap<DatabaseSync, Map<string, PersistedCouncilRowFingerprints>>();
@@ -291,8 +400,27 @@ function prepareCached(db: DatabaseSync, sql: string): StatementSync {
   return stmt;
 }
 
+function prepareDynamicSessionUpdate(db: DatabaseSync, sql: string): StatementSync {
+  let cache = dynamicUpdateStmtCacheByDb.get(db);
+  if (!cache) {
+    cache = new Map();
+    dynamicUpdateStmtCacheByDb.set(db, cache);
+  }
+  let stmt = cache.get(sql);
+  if (!stmt) {
+    stmt = db.prepare(sql);
+    if (cache.size >= 64) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(sql, stmt);
+  }
+  return stmt;
+}
+
 function clearCachesForDb(db: DatabaseSync): void {
   stmtCacheByDb.delete(db);
+  dynamicUpdateStmtCacheByDb.delete(db);
   ensuredMainBranchByDb.delete(db);
   persistedFingerprintsByDb.delete(db);
 }
@@ -1762,6 +1890,7 @@ export function generateUniqueCouncilId(title: string): string {
 export function allocateNextEvidenceNum(councilId: string, minFloor = 1): number {
   const db = getChatsDb();
   const floor = Math.max(1, Math.floor(minFloor));
+  const now = new Date().toISOString();
   const row = db
     .prepare(
       `UPDATE chat_sessions
@@ -1770,9 +1899,17 @@ export function allocateNextEvidenceNum(councilId: string, minFloor = 1): number
        WHERE id = ?
        RETURNING next_evidence_num - 1 AS allocated`,
     )
-    .get(floor, new Date().toISOString(), councilId) as { allocated?: number } | undefined;
+    .get(floor, now, councilId) as { allocated?: number } | undefined;
   if (!row || typeof row.allocated !== 'number') {
     throw new Error(`Cannot allocate evidence ID: council session "${councilId}" not found in chats.db.`);
+  }
+  const cached = persistedFingerprintsByDb.get(db)?.get(councilId);
+  if (cached?.sessionCols) {
+    const nextVal = row.allocated + 1;
+    if (nextVal > Number(cached.sessionCols.values.next_evidence_num ?? 0)) {
+      cached.sessionCols.values.next_evidence_num = nextVal;
+    }
+    cached.sessionCols.values.updated_at = now;
   }
   return row.allocated;
 }
@@ -1784,6 +1921,7 @@ export function allocateNextEvidenceId(councilId: string, minFloor = 1): string 
 export function allocateNextCitationNum(councilId: string, minFloor = 1): number {
   const db = getChatsDb();
   const floor = Math.max(1, Math.floor(minFloor));
+  const now = new Date().toISOString();
   const row = db
     .prepare(
       `UPDATE chat_sessions
@@ -1792,9 +1930,17 @@ export function allocateNextCitationNum(councilId: string, minFloor = 1): number
        WHERE id = ?
        RETURNING next_citation_num - 1 AS allocated`,
     )
-    .get(floor, new Date().toISOString(), councilId) as { allocated?: number } | undefined;
+    .get(floor, now, councilId) as { allocated?: number } | undefined;
   if (!row || typeof row.allocated !== 'number') {
     throw new Error(`Cannot allocate citation ID: council session "${councilId}" not found in chats.db.`);
+  }
+  const cached = persistedFingerprintsByDb.get(db)?.get(councilId);
+  if (cached?.sessionCols) {
+    const nextVal = row.allocated + 1;
+    if (nextVal > Number(cached.sessionCols.values.next_citation_num ?? 0)) {
+      cached.sessionCols.values.next_citation_num = nextVal;
+    }
+    cached.sessionCols.values.updated_at = now;
   }
   return row.allocated;
 }
@@ -2226,6 +2372,13 @@ export function upsertChatMessage(
 
     const cached = persistedFingerprintsByDb.get(db)?.get(councilId);
     if (cached) {
+      if (!options?.skipSessionSeqUpdate && cached.sessionCols) {
+        const prevNextChat = Number(cached.sessionCols.values.next_chat_seq ?? 0);
+        if (seq + 1 > prevNextChat) {
+          cached.sessionCols.values.next_chat_seq = seq + 1;
+        }
+        cached.sessionCols.values.updated_at = updatedAt;
+      }
       cached.chat.set(msg.id, {
         branchId: effectiveBranch,
         seq,
@@ -2257,6 +2410,31 @@ export function upsertChatMessage(
           createdAt: effectiveCreatedAt,
         }),
         updatedAt,
+        ref: msg,
+        role: msg.role,
+        status,
+        text: msg.text,
+        partialText,
+        model: msg.model ?? null,
+        thinkingLevel: msg.thinkingLevel ?? null,
+        researchMode: msg.researchMode ?? null,
+        chatMode: msg.chatMode ?? null,
+        stage: msg.stage ?? null,
+        reportUpdated: msg.reportUpdated ? 1 : 0,
+        truncated: msg.truncated ? 1 : 0,
+        truncationReason: msg.truncationReason ?? null,
+        errorMessage: msg.errorMessage ?? null,
+        tokenEstimate,
+        routingMetaRef: msg.routingMeta,
+        thinkingSummary: msg.thinkingSummary ?? null,
+        topicPlanRef: msg.topicPlan,
+        researchStatsRef: msg.researchStats,
+        artifactIdsRef: msg.artifactIds,
+        artifactIdsLen: msg.artifactIds?.length ?? 0,
+        idempotencyKey: effectiveIdemKey,
+        runId: msg.runId ?? null,
+        startedAt: effectiveStartedAt,
+        createdAt: effectiveCreatedAt,
       });
     }
 
@@ -2547,10 +2725,17 @@ export function upsertBoardMessage(
   }
   const cached = persistedFingerprintsByDb.get(db)?.get(councilId);
   if (cached) {
+    if (!options?.skipSessionSeqUpdate && cached.sessionCols) {
+      const prevNextBoard = Number(cached.sessionCols.values.next_board_seq ?? 0);
+      if (msg.seq + 1 > prevNextBoard) {
+        cached.sessionCols.values.next_board_seq = msg.seq + 1;
+      }
+    }
     cached.board.set(
       msg.seq,
       computeBoardFingerprint(msg.channel, msg.author, msg.timestamp, metaJson, msg.text),
     );
+    cached.boardFast.delete(msg.seq);
   }
 }
 
@@ -3501,6 +3686,7 @@ export function upsertResearchLedgerEntry(
   const cached = persistedFingerprintsByDb.get(db)?.get(councilId);
   if (cached) {
     cached.evidence.set(c.id, computeEvidenceFingerprint(c));
+    cached.evidenceFast.delete(c.id);
   }
 }
 
@@ -3785,10 +3971,245 @@ interface SessionRow {
   updated_at: string;
 }
 
+function extractSessionColumnValuesFromRow(row: SessionRow): Record<string, string | number | null> {
+  return {
+    title: row.title,
+    research_brief: row.research_brief,
+    status: row.status,
+    orchestration_stage: row.orchestration_stage,
+    active_branch_id: row.active_branch_id,
+    default_model: row.default_model,
+    default_thinking_level: row.default_thinking_level,
+    research_mode: row.research_mode,
+    provider_policy_json: row.provider_policy_json,
+    model_policy_json: row.model_policy_json ?? null,
+    monitor_json: row.monitor_json,
+    view_json: row.view_json ?? null,
+    prefs_json: row.prefs_json,
+    report_title: row.report_title,
+    report_markdown: row.report_markdown ?? '',
+    report_revision: Number(row.report_revision ?? 0),
+    report_word_count: Number(row.report_word_count ?? 0),
+    report_edited_by_user: row.report_edited_by_user ? 1 : 0,
+    report_truncated: row.report_truncated ? 1 : 0,
+    report_truncation_warning: row.report_truncation_warning ?? null,
+    members_json: row.members_json,
+    channels_json: row.channels_json,
+    sections_meta_json: row.sections_meta_json,
+    sections_json: row.sections_json,
+    citations_json: row.citations_json,
+    activities_json: row.activities_json,
+    storm_json: row.storm_json ?? null,
+    matrix_json: row.matrix_json ?? null,
+    prisma_screening_json: row.prisma_screening_json ?? null,
+    block_tier4_sources: row.block_tier4_sources ? 1 : 0,
+    custom_storm_personas_json: row.custom_storm_personas_json ?? null,
+    budget_cap_usd:
+      row.budget_cap_usd !== null && row.budget_cap_usd !== undefined ? Number(row.budget_cap_usd) : null,
+    last_failed_prompt: row.last_failed_prompt ?? null,
+    member_count: Number(row.member_count ?? 0),
+    section_count: Number(row.section_count ?? 0),
+    verified_citations_count: Number(row.verified_citations_count ?? 0),
+    total_citations_count: Number(row.total_citations_count ?? 0),
+    next_chat_seq: Number(row.next_chat_seq ?? 1),
+    next_board_seq: Number(row.next_board_seq ?? 1),
+    next_evidence_num: Number(row.next_evidence_num ?? 1),
+    next_citation_num: Number(row.next_citation_num ?? 1),
+    legacy_migrated_from: row.legacy_migrated_from ?? null,
+    updated_at: row.updated_at,
+  };
+}
+
+function buildMatrixRefMeta(matrix: EvidenceExtractionMatrix | undefined): PersistedMatrixRefMeta {
+  return {
+    ref: matrix,
+    rowsRef: matrix?.rows,
+    colsRef: matrix?.columns,
+    rowsLen: matrix?.rows?.length ?? 0,
+    colsLen: matrix?.columns?.length ?? 0,
+    generatedAt: matrix?.generatedAt,
+    updatedAt: (matrix as { updatedAt?: string } | undefined)?.updatedAt,
+  };
+}
+
+function isMatrixRefUnchanged(
+  matrix: EvidenceExtractionMatrix | undefined,
+  prev: PersistedMatrixRefMeta | null,
+): boolean {
+  if (!prev) return false;
+  if (matrix !== prev.ref) return false;
+  if (!matrix) return true;
+  return (
+    matrix.rows === prev.rowsRef &&
+    matrix.columns === prev.colsRef &&
+    (matrix.rows?.length ?? 0) === prev.rowsLen &&
+    (matrix.columns?.length ?? 0) === prev.colsLen &&
+    matrix.generatedAt === prev.generatedAt &&
+    (matrix as { updatedAt?: string }).updatedAt === prev.updatedAt
+  );
+}
+
+function computeBoardFlagsMask(msg: BoardMessage): number {
+  return (
+    (msg.isAll ? 1 : 0) |
+    (msg.isDone ? 2 : 0) |
+    (msg.isStall ? 4 : 0) |
+    (msg.isQuota ? 8 : 0) |
+    (msg.isFeedback ? 16 : 0) |
+    (msg.isDefaultFeedback ? 32 : 0)
+  );
+}
+
+function buildBoardFastCheck(msg: BoardMessage): PersistedBoardFastCheck {
+  return {
+    ref: msg,
+    channel: msg.channel,
+    author: msg.author,
+    timestamp: msg.timestamp,
+    text: msg.text,
+    flagsMask: computeBoardFlagsMask(msg),
+    feedbackBody: msg.feedbackBody,
+    mentionsRef: msg.mentions,
+    mentionsLen: msg.mentions?.length ?? 0,
+    channelMentionsRef: msg.channelMentions,
+    channelMentionsLen: msg.channelMentions?.length ?? 0,
+    refsRef: msg.refs,
+    refsLen: msg.refs?.length ?? 0,
+  };
+}
+
+function matchesBoardFastCheck(msg: BoardMessage, fast: PersistedBoardFastCheck | undefined): boolean {
+  if (!fast || fast.ref !== msg) return false;
+  return (
+    fast.channel === msg.channel &&
+    fast.author === msg.author &&
+    fast.timestamp === msg.timestamp &&
+    fast.text === msg.text &&
+    fast.flagsMask === computeBoardFlagsMask(msg) &&
+    fast.feedbackBody === msg.feedbackBody &&
+    fast.mentionsRef === msg.mentions &&
+    fast.mentionsLen === (msg.mentions?.length ?? 0) &&
+    fast.channelMentionsRef === msg.channelMentions &&
+    fast.channelMentionsLen === (msg.channelMentions?.length ?? 0) &&
+    fast.refsRef === msg.refs &&
+    fast.refsLen === (msg.refs?.length ?? 0)
+  );
+}
+
+function buildEvidenceFastCheck(ev: EvidenceRecord): PersistedEvidenceFastCheck {
+  return {
+    ref: ev,
+    provider: ev.provider,
+    requestedProvider: ev.requestedProvider ?? null,
+    query: ev.query,
+    url: ev.url,
+    title: ev.title,
+    rawSnippet: ev.rawSnippet ?? '',
+    extractedFactsRef: ev.extractedFacts,
+    extractedFactsLen: ev.extractedFacts?.length ?? 0,
+    authorsRef: ev.authors,
+    authorsLen: ev.authors?.length ?? 0,
+    doi: ev.doi ?? null,
+    arxivId: ev.arxivId ?? null,
+    pmid: ev.pmid ?? null,
+    venue: ev.venue ?? null,
+    publicationYear: ev.publicationYear ?? null,
+    citationCount: ev.citationCount ?? null,
+    epistemicTier: ev.epistemicTier ?? null,
+    isRetracted: ev.isRetracted ? 1 : 0,
+    tierBlocked: ev.tierBlocked ? 1 : 0,
+    retrievedBy: ev.retrievedBy ?? 'coordinator',
+    retrievedAt: ev.retrievedAt,
+    publishedDate: ev.publishedDate ?? null,
+    openAlexId: ev.openAlexId ?? null,
+    isOpenAccess: ev.isOpenAccess,
+    fallbackUsed: ev.fallbackUsed,
+    epistemicTierLabel: ev.epistemicTierLabel,
+    epistemicTierReason: ev.epistemicTierReason,
+    fullTextExcerpt: ev.fullTextExcerpt,
+    crossmarkChecked: ev.crossmarkChecked,
+    retractionNote: ev.retractionNote,
+    citationStanceRef: ev.citationStance,
+    pageWordCount: ev.pageWordCount,
+    imageUrl: ev.imageUrl,
+    imageCaption: ev.imageCaption,
+    vaultDocId: ev.vaultDocId,
+    vaultPageNumber: ev.vaultPageNumber,
+    vaultChunkId: ev.vaultChunkId,
+    vaultBboxesRef: ev.vaultBboxes,
+    vaultBboxesLen: ev.vaultBboxes?.length ?? 0,
+    citationHop: ev.citationHop,
+    citationRelation: ev.citationRelation,
+    citedFromEvidenceId: ev.citedFromEvidenceId,
+    identificationSource: ev.identificationSource,
+  };
+}
+
+function matchesEvidenceFastCheck(ev: EvidenceRecord, fast: PersistedEvidenceFastCheck | undefined): boolean {
+  if (!fast || fast.ref !== ev) return false;
+  return (
+    fast.provider === ev.provider &&
+    fast.requestedProvider === (ev.requestedProvider ?? null) &&
+    fast.query === ev.query &&
+    fast.url === ev.url &&
+    fast.title === ev.title &&
+    fast.rawSnippet === (ev.rawSnippet ?? '') &&
+    fast.extractedFactsRef === ev.extractedFacts &&
+    fast.extractedFactsLen === (ev.extractedFacts?.length ?? 0) &&
+    fast.authorsRef === ev.authors &&
+    fast.authorsLen === (ev.authors?.length ?? 0) &&
+    fast.doi === (ev.doi ?? null) &&
+    fast.arxivId === (ev.arxivId ?? null) &&
+    fast.pmid === (ev.pmid ?? null) &&
+    fast.venue === (ev.venue ?? null) &&
+    fast.publicationYear === (ev.publicationYear ?? null) &&
+    fast.citationCount === (ev.citationCount ?? null) &&
+    fast.epistemicTier === (ev.epistemicTier ?? null) &&
+    fast.isRetracted === (ev.isRetracted ? 1 : 0) &&
+    fast.tierBlocked === (ev.tierBlocked ? 1 : 0) &&
+    fast.retrievedBy === (ev.retrievedBy ?? 'coordinator') &&
+    fast.retrievedAt === ev.retrievedAt &&
+    fast.publishedDate === (ev.publishedDate ?? null) &&
+    fast.openAlexId === (ev.openAlexId ?? null) &&
+    fast.isOpenAccess === ev.isOpenAccess &&
+    fast.fallbackUsed === ev.fallbackUsed &&
+    fast.epistemicTierLabel === ev.epistemicTierLabel &&
+    fast.epistemicTierReason === ev.epistemicTierReason &&
+    fast.fullTextExcerpt === ev.fullTextExcerpt &&
+    fast.crossmarkChecked === ev.crossmarkChecked &&
+    fast.retractionNote === ev.retractionNote &&
+    fast.citationStanceRef === ev.citationStance &&
+    fast.pageWordCount === ev.pageWordCount &&
+    fast.imageUrl === ev.imageUrl &&
+    fast.imageCaption === ev.imageCaption &&
+    fast.vaultDocId === ev.vaultDocId &&
+    fast.vaultPageNumber === ev.vaultPageNumber &&
+    fast.vaultChunkId === ev.vaultChunkId &&
+    fast.vaultBboxesRef === ev.vaultBboxes &&
+    fast.vaultBboxesLen === (ev.vaultBboxes?.length ?? 0) &&
+    fast.citationHop === ev.citationHop &&
+    fast.citationRelation === ev.citationRelation &&
+    fast.citedFromEvidenceId === ev.citedFromEvidenceId &&
+    fast.identificationSource === ev.identificationSource
+  );
+}
+
+function extractMaxReportEvidenceNumber(markdown: string): number {
+  let maxNum = 0;
+  if (!markdown) return 0;
+  const matches = markdown.matchAll(/\[ev-(\d+)\]/gi);
+  for (const m of matches) {
+    const n = Number.parseInt(m[1], 10);
+    if (Number.isFinite(n) && n > maxNum) maxNum = n;
+  }
+  return maxNum;
+}
+
 function seedCouncilFingerprintsFromDb(
   db: DatabaseSync,
   councilId: string,
   minBoardSeq: number | null,
+  existingSessionRow?: SessionRow,
 ): PersistedCouncilRowFingerprints {
   const board = new Map<number, string>();
   const boardRows = (
@@ -3881,7 +4302,23 @@ function seedCouncilFingerprintsFromDb(
     );
   }
 
-  return { board, chat, evidence };
+  const sessionCols: PersistedSessionColumns | null = existingSessionRow
+    ? {
+        values: extractSessionColumnValuesFromRow(existingSessionRow),
+        matrixMeta: null,
+        lastReportMarkdownForEvFloor: null,
+        lastReportEvFloor: 0,
+      }
+    : null;
+
+  return {
+    board,
+    boardFast: new Map(),
+    chat,
+    evidence,
+    evidenceFast: new Map(),
+    sessionCols,
+  };
 }
 
 export function saveCouncilSessionToDb(
@@ -3890,7 +4327,6 @@ export function saveCouncilSessionToDb(
 ): void {
   const exec = (db: DatabaseSync): void => {
     const reportMarkdown = session.report?.markdown ?? '';
-    const reportWordCount = session.report?.wordCount ?? countMarkdownWords(reportMarkdown);
     const activeBranchId = session.activeBranchId || 'main';
     const members = session.members ?? [];
     const sections = session.sections ?? [];
@@ -3903,9 +4339,6 @@ export function saveCouncilSessionToDb(
     const sectionCount = sections.length;
     const verifiedCitationsCount = citations.filter((c) => c.verdict === 'verified').length;
     const totalCitationsCount = citations.length;
-    const maxEvFloor = extractMaxEvidenceNumberFromSession(session) + 1;
-    const maxCitFloor = extractMaxCitationNumberFromSession(session) + 1;
-    const sectionsMeta = sections.map(({ content: _c, ...meta }) => meta);
     const legacyFrom = options?.legacyMigratedFrom ?? null;
 
     let maxBoardSeq = session.boardSeq ?? 0;
@@ -3923,273 +4356,579 @@ export function saveCouncilSessionToDb(
     const fpMap = getCouncilFingerprintMap(db);
     let cached = fpMap.get(session.id);
     if (!cached) {
-      const existed = Boolean(
-        prepareCached(db, 'SELECT 1 AS found FROM chat_sessions WHERE id = ?').get(session.id),
-      );
-      cached = existed
-        ? seedCouncilFingerprintsFromDb(db, session.id, minBoardSeq)
-        : { board: new Map(), chat: new Map(), evidence: new Map() };
+      const existingRow = prepareCached(db, 'SELECT * FROM chat_sessions WHERE id = ?').get(session.id) as
+        | SessionRow
+        | undefined;
+      cached = existingRow
+        ? seedCouncilFingerprintsFromDb(db, session.id, minBoardSeq, existingRow)
+        : {
+            board: new Map(),
+            boardFast: new Map(),
+            chat: new Map(),
+            evidence: new Map(),
+            evidenceFast: new Map(),
+            sessionCols: null,
+          };
       fpMap.set(session.id, cached);
     }
 
-    prepareCached(
-      db,
-      `INSERT INTO chat_sessions (
-        id, title, research_brief, status, orchestration_stage, active_branch_id,
-        default_model, default_thinking_level, research_mode, provider_policy_json,
-        model_policy_json, monitor_json, view_json, prefs_json,
-        report_title, report_markdown, report_revision, report_word_count,
-        report_edited_by_user, report_truncated, report_truncation_warning,
-        members_json, channels_json, sections_meta_json, sections_json,
-        citations_json, activities_json, storm_json, matrix_json, prisma_screening_json,
-        block_tier4_sources, custom_storm_personas_json, budget_cap_usd, last_failed_prompt,
-        member_count, section_count, verified_citations_count, total_citations_count,
-        next_chat_seq, next_board_seq, next_evidence_num, next_citation_num,
-        legacy_migrated_from, created_at, updated_at
-      ) VALUES (
-        ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?, ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?
-      )
-      ON CONFLICT(id) DO UPDATE SET
-        title = excluded.title,
-        research_brief = excluded.research_brief,
-        status = excluded.status,
-        orchestration_stage = excluded.orchestration_stage,
-        active_branch_id = excluded.active_branch_id,
-        default_model = excluded.default_model,
-        default_thinking_level = excluded.default_thinking_level,
-        research_mode = excluded.research_mode,
-        provider_policy_json = excluded.provider_policy_json,
-        model_policy_json = excluded.model_policy_json,
-        monitor_json = excluded.monitor_json,
-        view_json = excluded.view_json,
-        prefs_json = excluded.prefs_json,
-        report_title = excluded.report_title,
-        report_markdown = excluded.report_markdown,
-        report_revision = excluded.report_revision,
-        report_word_count = excluded.report_word_count,
-        report_edited_by_user = excluded.report_edited_by_user,
-        report_truncated = excluded.report_truncated,
-        report_truncation_warning = excluded.report_truncation_warning,
-        members_json = excluded.members_json,
-        channels_json = excluded.channels_json,
-        sections_meta_json = excluded.sections_meta_json,
-        sections_json = excluded.sections_json,
-        citations_json = excluded.citations_json,
-        activities_json = excluded.activities_json,
-        storm_json = excluded.storm_json,
-        matrix_json = excluded.matrix_json,
-        prisma_screening_json = excluded.prisma_screening_json,
-        block_tier4_sources = excluded.block_tier4_sources,
-        custom_storm_personas_json = excluded.custom_storm_personas_json,
-        budget_cap_usd = COALESCE(excluded.budget_cap_usd, chat_sessions.budget_cap_usd),
-        last_failed_prompt = excluded.last_failed_prompt,
-        member_count = excluded.member_count,
-        section_count = excluded.section_count,
-        verified_citations_count = excluded.verified_citations_count,
-        total_citations_count = excluded.total_citations_count,
-        next_chat_seq = MAX(chat_sessions.next_chat_seq, excluded.next_chat_seq),
-        next_board_seq = MAX(chat_sessions.next_board_seq, excluded.next_board_seq),
-        next_evidence_num = MAX(chat_sessions.next_evidence_num, excluded.next_evidence_num),
-        next_citation_num = MAX(chat_sessions.next_citation_num, excluded.next_citation_num),
-        legacy_migrated_from = COALESCE(chat_sessions.legacy_migrated_from, excluded.legacy_migrated_from),
-        updated_at = excluded.updated_at`,
-    ).run(
-      session.id,
-      session.title,
-      session.researchBrief,
-      session.status,
-      session.orchestrationStage ?? 'idle',
-      activeBranchId,
-      session.defaultModel,
-      session.defaultThinkingLevel ?? 'HIGH',
-      session.researchMode ?? 'deep',
-      JSON.stringify(session.providerPolicy),
-      session.modelPolicy ? JSON.stringify(session.modelPolicy) : null,
-      JSON.stringify(session.monitor),
-      JSON.stringify(session.view),
-      JSON.stringify(session.prefs ?? []),
-      session.report?.title ?? session.title,
-      reportMarkdown,
-      session.report?.revision ?? 0,
-      reportWordCount,
-      session.report?.editedByUser ? 1 : 0,
-      session.report?.truncated ? 1 : 0,
-      session.report?.truncationWarning ?? null,
-      JSON.stringify(members),
-      JSON.stringify(session.channels ?? []),
-      JSON.stringify(sectionsMeta),
-      JSON.stringify(sections),
-      JSON.stringify(citations),
-      JSON.stringify(activities),
-      session.stormRoundtable ? JSON.stringify(session.stormRoundtable) : null,
-      session.extractionMatrix ? JSON.stringify(session.extractionMatrix) : null,
-      session.prismaScreening ? JSON.stringify(session.prismaScreening) : null,
-      session.blockTier4Sources ? 1 : 0,
-      session.customStormPersonas?.length ? JSON.stringify(session.customStormPersonas) : null,
-      session.budgetCapUsd ?? null,
-      session.lastFailedPrompt ?? null,
-      memberCount,
-      sectionCount,
-      verifiedCitationsCount,
-      totalCitationsCount,
-      Math.max(1, maxChatSeq + 1),
-      Math.max(1, maxBoardSeq + 1),
-      maxEvFloor,
-      maxCitFloor,
-      legacyFrom,
-      session.createdAt,
-      session.updatedAt,
-    );
+    const prevCols = cached.sessionCols;
+    const reportWordCount =
+      session.report?.wordCount !== undefined
+        ? session.report.wordCount
+        : prevCols && prevCols.values.report_markdown === reportMarkdown
+          ? Number(prevCols.values.report_word_count ?? 0)
+          : countMarkdownWords(reportMarkdown);
 
-    ensureMainBranch(session.id, session.createdAt, db);
-
-    // 1. Board delta upsert (strictly non-destructive: preserves older SQLite history beyond bounded in-memory tails)
-    for (const msg of board) {
-      const metaJson = serializeBoardMeta(msg);
-      const fp = computeBoardFingerprint(msg.channel, msg.author, msg.timestamp, metaJson, msg.text);
-      if (cached.board.get(msg.seq) === fp) continue;
-      prepareCached(
-        db,
-        `INSERT INTO chat_board_messages (council_id, seq, channel, author, text, artifact_ids_json, meta_json, created_at)
-         VALUES (?, ?, ?, ?, ?, '[]', ?, ?)
-         ON CONFLICT(council_id, seq) DO UPDATE SET
-           channel = excluded.channel,
-           author = excluded.author,
-           text = excluded.text,
-           meta_json = excluded.meta_json,
-           created_at = excluded.created_at`,
-      ).run(session.id, msg.seq, msg.channel, msg.author, msg.text, metaJson, msg.timestamp);
-      cached.board.set(msg.seq, fp);
+    let reportEvFloor: number;
+    if (prevCols && prevCols.lastReportMarkdownForEvFloor === reportMarkdown) {
+      reportEvFloor = prevCols.lastReportEvFloor;
+    } else {
+      reportEvFloor = extractMaxReportEvidenceNumber(reportMarkdown);
     }
+    const maxEvFloor = Math.max(
+      extractMaxPrefixedNum(
+        evidence.map((e) => e.id),
+        'ev',
+      ),
+      reportEvFloor,
+    ) + 1;
+    const maxCitFloor = extractMaxCitationNumberFromSession(session) + 1;
+    const nextChatSeqVal = Math.max(1, maxChatSeq + 1);
+    const nextBoardSeqVal = Math.max(1, maxBoardSeq + 1);
 
-    // 2. Chat delta upsert (strictly non-destructive: skips unchanged rows while preserving bounded-tail & multi-branch history)
-    for (let i = 0; i < chat.length; i += 1) {
-      const m = chat[i];
-      const prev = cached.chat.get(m.id);
-      const branchId = prev ? prev.branchId : (m.branchId ?? activeBranchId);
-      const seq = prev ? prev.seq : (m.seq ?? i + 1);
-      const status = deriveChatMessageStatus(m);
-      const createdAt = m.timestamp || m.updatedAt || '';
-      const partialText = m.partialText ?? '';
-      const tokenEstimate = m.tokenEstimate ?? estimateTokensApprox(m.text || partialText);
-      const routingMetaJson = m.routingMeta ? JSON.stringify(m.routingMeta) : null;
-      const topicPlanJson = m.topicPlan ? JSON.stringify(m.topicPlan) : null;
-      const researchStatsJson = m.researchStats ? JSON.stringify(m.researchStats) : null;
-      const artifactIdsJson = JSON.stringify(m.artifactIds ?? []);
-      const startedAt = m.startedAt ?? (createdAt || null);
-      const contentFingerprint = computeChatContentFingerprint({
-        branchId,
-        seq,
-        role: m.role,
-        status,
-        text: m.text,
-        partialText,
-        model: m.model ?? null,
-        thinkingLevel: m.thinkingLevel ?? null,
-        researchMode: m.researchMode ?? null,
-        chatMode: m.chatMode ?? null,
-        stage: m.stage ?? null,
-        reportUpdated: m.reportUpdated ? 1 : 0,
-        truncated: m.truncated ? 1 : 0,
-        truncationReason: m.truncationReason ?? null,
-        errorMessage: m.errorMessage ?? null,
-        tokenEstimate,
-        routingMetaJson,
-        thinkingSummary: m.thinkingSummary ?? null,
-        topicPlanJson,
-        researchStatsJson,
-        artifactIdsJson,
-        idempotencyKey: m.idempotencyKey ?? null,
-        runId: m.runId ?? null,
-        startedAt,
-        createdAt,
-      });
+    try {
+      if (!prevCols) {
+        // Brand-new session row: full INSERT + seed sessionCols cache.
+        const sectionsMeta = sections.map(({ content: _c, ...meta }) => meta);
+        const providerPolicyJson = JSON.stringify(session.providerPolicy);
+        const modelPolicyJson = session.modelPolicy ? JSON.stringify(session.modelPolicy) : null;
+        const monitorJson = JSON.stringify(session.monitor);
+        const viewJson = JSON.stringify(session.view);
+        const prefsJson = JSON.stringify(session.prefs ?? []);
+        const membersJson = JSON.stringify(members);
+        const channelsJson = JSON.stringify(session.channels ?? []);
+        const sectionsMetaJson = JSON.stringify(sectionsMeta);
+        const sectionsJson = JSON.stringify(sections);
+        const citationsJson = JSON.stringify(citations);
+        const activitiesJson = JSON.stringify(activities);
+        const stormJson = session.stormRoundtable ? JSON.stringify(session.stormRoundtable) : null;
+        const matrixJson = session.extractionMatrix ? JSON.stringify(session.extractionMatrix) : null;
+        const prismaScreeningJson = session.prismaScreening ? JSON.stringify(session.prismaScreening) : null;
+        const customStormPersonasJson = session.customStormPersonas?.length
+          ? JSON.stringify(session.customStormPersonas)
+          : null;
+        const reportTitle = session.report?.title ?? session.title;
+        const reportRevision = session.report?.revision ?? 0;
+        const reportEditedByUser = session.report?.editedByUser ? 1 : 0;
+        const reportTruncated = session.report?.truncated ? 1 : 0;
+        const reportTruncationWarning = session.report?.truncationWarning ?? null;
+        const blockTier4Sources = session.blockTier4Sources ? 1 : 0;
+        const budgetCapUsd = session.budgetCapUsd ?? null;
+        const lastFailedPrompt = session.lastFailedPrompt ?? null;
+        const orchestrationStage = session.orchestrationStage ?? 'idle';
+        const defaultThinkingLevel = session.defaultThinkingLevel ?? 'HIGH';
+        const researchMode = session.researchMode ?? 'deep';
 
-      if (
-        prev &&
-        prev.contentFingerprint === contentFingerprint &&
-        (m.updatedAt === undefined || prev.updatedAt === m.updatedAt)
-      ) {
-        continue;
+        prepareCached(
+          db,
+          `INSERT INTO chat_sessions (
+            id, title, research_brief, status, orchestration_stage, active_branch_id,
+            default_model, default_thinking_level, research_mode, provider_policy_json,
+            model_policy_json, monitor_json, view_json, prefs_json,
+            report_title, report_markdown, report_revision, report_word_count,
+            report_edited_by_user, report_truncated, report_truncation_warning,
+            members_json, channels_json, sections_meta_json, sections_json,
+            citations_json, activities_json, storm_json, matrix_json, prisma_screening_json,
+            block_tier4_sources, custom_storm_personas_json, budget_cap_usd, last_failed_prompt,
+            member_count, section_count, verified_citations_count, total_citations_count,
+            next_chat_seq, next_board_seq, next_evidence_num, next_citation_num,
+            legacy_migrated_from, created_at, updated_at
+          ) VALUES (
+            ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?,
+            ?, ?, ?, ?,
+            ?, ?, ?, ?,
+            ?, ?, ?,
+            ?, ?, ?, ?,
+            ?, ?, ?, ?, ?,
+            ?, ?, ?, ?,
+            ?, ?, ?, ?,
+            ?, ?, ?, ?,
+            ?, ?, ?
+          )
+          ON CONFLICT(id) DO UPDATE SET
+            title = excluded.title,
+            research_brief = excluded.research_brief,
+            status = excluded.status,
+            orchestration_stage = excluded.orchestration_stage,
+            active_branch_id = excluded.active_branch_id,
+            default_model = excluded.default_model,
+            default_thinking_level = excluded.default_thinking_level,
+            research_mode = excluded.research_mode,
+            provider_policy_json = excluded.provider_policy_json,
+            model_policy_json = excluded.model_policy_json,
+            monitor_json = excluded.monitor_json,
+            view_json = excluded.view_json,
+            prefs_json = excluded.prefs_json,
+            report_title = excluded.report_title,
+            report_markdown = excluded.report_markdown,
+            report_revision = excluded.report_revision,
+            report_word_count = excluded.report_word_count,
+            report_edited_by_user = excluded.report_edited_by_user,
+            report_truncated = excluded.report_truncated,
+            report_truncation_warning = excluded.report_truncation_warning,
+            members_json = excluded.members_json,
+            channels_json = excluded.channels_json,
+            sections_meta_json = excluded.sections_meta_json,
+            sections_json = excluded.sections_json,
+            citations_json = excluded.citations_json,
+            activities_json = excluded.activities_json,
+            storm_json = excluded.storm_json,
+            matrix_json = excluded.matrix_json,
+            prisma_screening_json = excluded.prisma_screening_json,
+            block_tier4_sources = excluded.block_tier4_sources,
+            custom_storm_personas_json = excluded.custom_storm_personas_json,
+            budget_cap_usd = COALESCE(excluded.budget_cap_usd, chat_sessions.budget_cap_usd),
+            last_failed_prompt = excluded.last_failed_prompt,
+            member_count = excluded.member_count,
+            section_count = excluded.section_count,
+            verified_citations_count = excluded.verified_citations_count,
+            total_citations_count = excluded.total_citations_count,
+            next_chat_seq = MAX(chat_sessions.next_chat_seq, excluded.next_chat_seq),
+            next_board_seq = MAX(chat_sessions.next_board_seq, excluded.next_board_seq),
+            next_evidence_num = MAX(chat_sessions.next_evidence_num, excluded.next_evidence_num),
+            next_citation_num = MAX(chat_sessions.next_citation_num, excluded.next_citation_num),
+            legacy_migrated_from = COALESCE(chat_sessions.legacy_migrated_from, excluded.legacy_migrated_from),
+            updated_at = excluded.updated_at`,
+        ).run(
+          session.id,
+          session.title,
+          session.researchBrief,
+          session.status,
+          orchestrationStage,
+          activeBranchId,
+          session.defaultModel,
+          defaultThinkingLevel,
+          researchMode,
+          providerPolicyJson,
+          modelPolicyJson,
+          monitorJson,
+          viewJson,
+          prefsJson,
+          reportTitle,
+          reportMarkdown,
+          reportRevision,
+          reportWordCount,
+          reportEditedByUser,
+          reportTruncated,
+          reportTruncationWarning,
+          membersJson,
+          channelsJson,
+          sectionsMetaJson,
+          sectionsJson,
+          citationsJson,
+          activitiesJson,
+          stormJson,
+          matrixJson,
+          prismaScreeningJson,
+          blockTier4Sources,
+          customStormPersonasJson,
+          budgetCapUsd,
+          lastFailedPrompt,
+          memberCount,
+          sectionCount,
+          verifiedCitationsCount,
+          totalCitationsCount,
+          nextChatSeqVal,
+          nextBoardSeqVal,
+          maxEvFloor,
+          maxCitFloor,
+          legacyFrom,
+          session.createdAt,
+          session.updatedAt,
+        );
+
+        cached.sessionCols = {
+          values: {
+            title: session.title,
+            research_brief: session.researchBrief,
+            status: session.status,
+            orchestration_stage: orchestrationStage,
+            active_branch_id: activeBranchId,
+            default_model: session.defaultModel,
+            default_thinking_level: defaultThinkingLevel,
+            research_mode: researchMode,
+            provider_policy_json: providerPolicyJson,
+            model_policy_json: modelPolicyJson,
+            monitor_json: monitorJson,
+            view_json: viewJson,
+            prefs_json: prefsJson,
+            report_title: reportTitle,
+            report_markdown: reportMarkdown,
+            report_revision: reportRevision,
+            report_word_count: reportWordCount,
+            report_edited_by_user: reportEditedByUser,
+            report_truncated: reportTruncated,
+            report_truncation_warning: reportTruncationWarning,
+            members_json: membersJson,
+            channels_json: channelsJson,
+            sections_meta_json: sectionsMetaJson,
+            sections_json: sectionsJson,
+            citations_json: citationsJson,
+            activities_json: activitiesJson,
+            storm_json: stormJson,
+            matrix_json: matrixJson,
+            prisma_screening_json: prismaScreeningJson,
+            block_tier4_sources: blockTier4Sources,
+            custom_storm_personas_json: customStormPersonasJson,
+            budget_cap_usd: budgetCapUsd,
+            last_failed_prompt: lastFailedPrompt,
+            member_count: memberCount,
+            section_count: sectionCount,
+            verified_citations_count: verifiedCitationsCount,
+            total_citations_count: totalCitationsCount,
+            next_chat_seq: nextChatSeqVal,
+            next_board_seq: nextBoardSeqVal,
+            next_evidence_num: maxEvFloor,
+            next_citation_num: maxCitFloor,
+            legacy_migrated_from: legacyFrom,
+            updated_at: session.updatedAt,
+          },
+          matrixMeta: buildMatrixRefMeta(session.extractionMatrix),
+          lastReportMarkdownForEvFloor: reportMarkdown,
+          lastReportEvFloor: reportEvFloor,
+        };
+      } else {
+        // Existing session row: diff columns and issue a targeted UPDATE only for dirty columns.
+        const prevVals = prevCols.values;
+        const dirtySetClauses: string[] = [];
+        const dirtyParams: Array<string | number | null> = [];
+        const pendingUpdates: Array<[string, string | number | null]> = [];
+
+        const checkCol = (col: string, nextVal: string | number | null): void => {
+          if (prevVals[col] !== nextVal) {
+            dirtySetClauses.push(`${col} = ?`);
+            dirtyParams.push(nextVal);
+            pendingUpdates.push([col, nextVal]);
+          }
+        };
+
+        checkCol('title', session.title);
+        checkCol('research_brief', session.researchBrief);
+        checkCol('status', session.status);
+        checkCol('orchestration_stage', session.orchestrationStage ?? 'idle');
+        checkCol('active_branch_id', activeBranchId);
+        checkCol('default_model', session.defaultModel);
+        checkCol('default_thinking_level', session.defaultThinkingLevel ?? 'HIGH');
+        checkCol('research_mode', session.researchMode ?? 'deep');
+        checkCol('provider_policy_json', JSON.stringify(session.providerPolicy));
+        checkCol('model_policy_json', session.modelPolicy ? JSON.stringify(session.modelPolicy) : null);
+        checkCol('monitor_json', JSON.stringify(session.monitor));
+        checkCol('view_json', JSON.stringify(session.view));
+        checkCol('prefs_json', JSON.stringify(session.prefs ?? []));
+        checkCol('report_title', session.report?.title ?? session.title);
+        checkCol('report_markdown', reportMarkdown);
+        checkCol('report_revision', session.report?.revision ?? 0);
+        checkCol('report_word_count', reportWordCount);
+        checkCol('report_edited_by_user', session.report?.editedByUser ? 1 : 0);
+        checkCol('report_truncated', session.report?.truncated ? 1 : 0);
+        checkCol('report_truncation_warning', session.report?.truncationWarning ?? null);
+        checkCol('members_json', JSON.stringify(members));
+        checkCol('channels_json', JSON.stringify(session.channels ?? []));
+
+        const sectionsJson = JSON.stringify(sections);
+        if (prevVals.sections_json !== sectionsJson) {
+          const sectionsMetaJson = JSON.stringify(sections.map(({ content: _c, ...meta }) => meta));
+          checkCol('sections_meta_json', sectionsMetaJson);
+          checkCol('sections_json', sectionsJson);
+        }
+
+        checkCol('citations_json', JSON.stringify(citations));
+        checkCol('activities_json', JSON.stringify(activities));
+        checkCol('storm_json', session.stormRoundtable ? JSON.stringify(session.stormRoundtable) : null);
+
+        let nextMatrixMeta = prevCols.matrixMeta;
+        if (!isMatrixRefUnchanged(session.extractionMatrix, prevCols.matrixMeta)) {
+          const matrixJson = session.extractionMatrix ? JSON.stringify(session.extractionMatrix) : null;
+          checkCol('matrix_json', matrixJson);
+          nextMatrixMeta = buildMatrixRefMeta(session.extractionMatrix);
+        }
+
+        checkCol(
+          'prisma_screening_json',
+          session.prismaScreening ? JSON.stringify(session.prismaScreening) : null,
+        );
+        checkCol('block_tier4_sources', session.blockTier4Sources ? 1 : 0);
+        checkCol(
+          'custom_storm_personas_json',
+          session.customStormPersonas?.length ? JSON.stringify(session.customStormPersonas) : null,
+        );
+
+        // Preserve COALESCE(excluded.budget_cap_usd, chat_sessions.budget_cap_usd)
+        const nextBudgetCap = session.budgetCapUsd ?? null;
+        if (nextBudgetCap !== null && prevVals.budget_cap_usd !== nextBudgetCap) {
+          dirtySetClauses.push('budget_cap_usd = COALESCE(?, budget_cap_usd)');
+          dirtyParams.push(nextBudgetCap);
+          pendingUpdates.push(['budget_cap_usd', nextBudgetCap]);
+        }
+
+        checkCol('last_failed_prompt', session.lastFailedPrompt ?? null);
+        checkCol('member_count', memberCount);
+        checkCol('section_count', sectionCount);
+        checkCol('verified_citations_count', verifiedCitationsCount);
+        checkCol('total_citations_count', totalCitationsCount);
+
+        // Preserve MAX(chat_sessions.col, excluded.col) monotonicity even across out-of-band allocations
+        const checkMaxCol = (col: string, nextVal: number): void => {
+          if (nextVal > Number(prevVals[col] ?? 0)) {
+            dirtySetClauses.push(`${col} = MAX(${col}, ?)`);
+            dirtyParams.push(nextVal);
+            pendingUpdates.push([col, nextVal]);
+          }
+        };
+        checkMaxCol('next_chat_seq', nextChatSeqVal);
+        checkMaxCol('next_board_seq', nextBoardSeqVal);
+        checkMaxCol('next_evidence_num', maxEvFloor);
+        checkMaxCol('next_citation_num', maxCitFloor);
+
+        // Preserve COALESCE(chat_sessions.legacy_migrated_from, excluded.legacy_migrated_from)
+        if (prevVals.legacy_migrated_from === null && legacyFrom !== null) {
+          dirtySetClauses.push('legacy_migrated_from = COALESCE(legacy_migrated_from, ?)');
+          dirtyParams.push(legacyFrom);
+          pendingUpdates.push(['legacy_migrated_from', legacyFrom]);
+        }
+
+        checkCol('updated_at', session.updatedAt);
+
+        if (dirtySetClauses.length > 0) {
+          const updateSql = `UPDATE chat_sessions SET ${dirtySetClauses.join(', ')} WHERE id = ?`;
+          dirtyParams.push(session.id);
+          prepareDynamicSessionUpdate(db, updateSql).run(...dirtyParams);
+          for (const [col, val] of pendingUpdates) {
+            prevVals[col] = val;
+          }
+        }
+        prevCols.matrixMeta = nextMatrixMeta;
+        prevCols.lastReportMarkdownForEvFloor = reportMarkdown;
+        prevCols.lastReportEvFloor = reportEvFloor;
       }
 
-      upsertChatMessage(session.id, m, {
-        branchId,
-        seq,
-        db,
-        skipSessionSeqUpdate: true,
-      });
-    }
+      ensureMainBranch(session.id, session.createdAt, db);
 
-    // 3. Evidence (research_ledger) delta upsert (strictly non-destructive)
-    for (const ev of evidence) {
-      const c = extractEvidenceColumns(ev);
-      const fp = computeEvidenceFingerprint(c);
-      if (cached.evidence.get(ev.id) === fp) continue;
-      prepareCached(
-        db,
-        `INSERT INTO research_ledger (
-          council_id, ev_id, provider, requested_provider, query, url, title, snippet,
-          extracted_facts_json, full_text_artifact_id, doi, arxiv_id, pmid, authors_json,
-          venue, publication_year, citation_count, epistemic_tier, is_retracted, tier_blocked,
-          verdict, verdict_note, retrieved_by, retrieved_at, metadata_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?)
-        ON CONFLICT(council_id, ev_id) DO UPDATE SET
-          provider = excluded.provider,
-          requested_provider = excluded.requested_provider,
-          query = excluded.query,
-          url = excluded.url,
-          title = excluded.title,
-          snippet = excluded.snippet,
-          extracted_facts_json = excluded.extracted_facts_json,
-          doi = excluded.doi,
-          arxiv_id = excluded.arxiv_id,
-          pmid = excluded.pmid,
-          authors_json = excluded.authors_json,
-          venue = excluded.venue,
-          publication_year = excluded.publication_year,
-          citation_count = excluded.citation_count,
-          epistemic_tier = excluded.epistemic_tier,
-          is_retracted = excluded.is_retracted,
-          tier_blocked = excluded.tier_blocked,
-          retrieved_by = excluded.retrieved_by,
-          retrieved_at = excluded.retrieved_at,
-          metadata_json = excluded.metadata_json`,
-      ).run(
-        session.id,
-        c.id,
-        c.provider,
-        c.requestedProvider,
-        c.query,
-        c.url,
-        c.title,
-        c.snippet,
-        c.extractedFactsJson,
-        c.doi,
-        c.arxivId,
-        c.pmid,
-        c.authorsJson,
-        c.venue,
-        c.publicationYear,
-        c.citationCount,
-        c.epistemicTier,
-        c.isRetracted,
-        c.tierBlocked,
-        c.retrievedBy,
-        c.retrievedAt,
-        c.metadataJson,
-      );
-      cached.evidence.set(ev.id, fp);
+      // 1. Board delta upsert (strictly non-destructive: preserves older SQLite history beyond bounded in-memory tails)
+      for (const msg of board) {
+        if (matchesBoardFastCheck(msg, cached.boardFast.get(msg.seq))) {
+          continue;
+        }
+        const metaJson = serializeBoardMeta(msg);
+        const fp = computeBoardFingerprint(msg.channel, msg.author, msg.timestamp, metaJson, msg.text);
+        if (cached.board.get(msg.seq) === fp) {
+          cached.boardFast.set(msg.seq, buildBoardFastCheck(msg));
+          continue;
+        }
+        prepareCached(
+          db,
+          `INSERT INTO chat_board_messages (council_id, seq, channel, author, text, artifact_ids_json, meta_json, created_at)
+           VALUES (?, ?, ?, ?, ?, '[]', ?, ?)
+           ON CONFLICT(council_id, seq) DO UPDATE SET
+             channel = excluded.channel,
+             author = excluded.author,
+             text = excluded.text,
+             meta_json = excluded.meta_json,
+             created_at = excluded.created_at`,
+        ).run(session.id, msg.seq, msg.channel, msg.author, msg.text, metaJson, msg.timestamp);
+        cached.board.set(msg.seq, fp);
+        cached.boardFast.set(msg.seq, buildBoardFastCheck(msg));
+      }
+
+      // 2. Chat delta upsert (strictly non-destructive: skips unchanged rows while preserving bounded-tail & multi-branch history)
+      for (let i = 0; i < chat.length; i += 1) {
+        const m = chat[i];
+        const prev = cached.chat.get(m.id);
+        const branchId = prev ? prev.branchId : (m.branchId ?? activeBranchId);
+        const seq = prev ? prev.seq : (m.seq ?? i + 1);
+        const status = deriveChatMessageStatus(m);
+        const createdAt = m.timestamp || m.updatedAt || '';
+        const partialText = m.partialText ?? '';
+        const tokenEstimate = m.tokenEstimate ?? estimateTokensApprox(m.text || partialText);
+        const startedAt = m.startedAt ?? (createdAt || null);
+
+        if (
+          prev &&
+          prev.ref === m &&
+          prev.role === m.role &&
+          prev.status === status &&
+          prev.text === m.text &&
+          prev.partialText === partialText &&
+          prev.model === (m.model ?? null) &&
+          prev.thinkingLevel === (m.thinkingLevel ?? null) &&
+          prev.researchMode === (m.researchMode ?? null) &&
+          prev.chatMode === (m.chatMode ?? null) &&
+          prev.stage === (m.stage ?? null) &&
+          prev.reportUpdated === (m.reportUpdated ? 1 : 0) &&
+          prev.truncated === (m.truncated ? 1 : 0) &&
+          prev.truncationReason === (m.truncationReason ?? null) &&
+          prev.errorMessage === (m.errorMessage ?? null) &&
+          prev.tokenEstimate === tokenEstimate &&
+          prev.routingMetaRef === m.routingMeta &&
+          prev.thinkingSummary === (m.thinkingSummary ?? null) &&
+          prev.topicPlanRef === m.topicPlan &&
+          prev.researchStatsRef === m.researchStats &&
+          prev.artifactIdsRef === m.artifactIds &&
+          prev.artifactIdsLen === (m.artifactIds?.length ?? 0) &&
+          prev.idempotencyKey === (m.idempotencyKey ?? null) &&
+          prev.runId === (m.runId ?? null) &&
+          prev.startedAt === startedAt &&
+          prev.createdAt === createdAt &&
+          (m.updatedAt === undefined || prev.updatedAt === m.updatedAt)
+        ) {
+          continue;
+        }
+
+        const routingMetaJson = m.routingMeta ? JSON.stringify(m.routingMeta) : null;
+        const topicPlanJson = m.topicPlan ? JSON.stringify(m.topicPlan) : null;
+        const researchStatsJson = m.researchStats ? JSON.stringify(m.researchStats) : null;
+        const artifactIdsJson = JSON.stringify(m.artifactIds ?? []);
+        const contentFingerprint = computeChatContentFingerprint({
+          branchId,
+          seq,
+          role: m.role,
+          status,
+          text: m.text,
+          partialText,
+          model: m.model ?? null,
+          thinkingLevel: m.thinkingLevel ?? null,
+          researchMode: m.researchMode ?? null,
+          chatMode: m.chatMode ?? null,
+          stage: m.stage ?? null,
+          reportUpdated: m.reportUpdated ? 1 : 0,
+          truncated: m.truncated ? 1 : 0,
+          truncationReason: m.truncationReason ?? null,
+          errorMessage: m.errorMessage ?? null,
+          tokenEstimate,
+          routingMetaJson,
+          thinkingSummary: m.thinkingSummary ?? null,
+          topicPlanJson,
+          researchStatsJson,
+          artifactIdsJson,
+          idempotencyKey: m.idempotencyKey ?? null,
+          runId: m.runId ?? null,
+          startedAt,
+          createdAt,
+        });
+
+        if (
+          prev &&
+          prev.contentFingerprint === contentFingerprint &&
+          (m.updatedAt === undefined || prev.updatedAt === m.updatedAt)
+        ) {
+          prev.ref = m;
+          prev.role = m.role;
+          prev.status = status;
+          prev.text = m.text;
+          prev.partialText = partialText;
+          prev.model = m.model ?? null;
+          prev.thinkingLevel = m.thinkingLevel ?? null;
+          prev.researchMode = m.researchMode ?? null;
+          prev.chatMode = m.chatMode ?? null;
+          prev.stage = m.stage ?? null;
+          prev.reportUpdated = m.reportUpdated ? 1 : 0;
+          prev.truncated = m.truncated ? 1 : 0;
+          prev.truncationReason = m.truncationReason ?? null;
+          prev.errorMessage = m.errorMessage ?? null;
+          prev.tokenEstimate = tokenEstimate;
+          prev.routingMetaRef = m.routingMeta;
+          prev.thinkingSummary = m.thinkingSummary ?? null;
+          prev.topicPlanRef = m.topicPlan;
+          prev.researchStatsRef = m.researchStats;
+          prev.artifactIdsRef = m.artifactIds;
+          prev.artifactIdsLen = m.artifactIds?.length ?? 0;
+          prev.idempotencyKey = m.idempotencyKey ?? null;
+          prev.runId = m.runId ?? null;
+          prev.startedAt = startedAt;
+          prev.createdAt = createdAt;
+          continue;
+        }
+
+        upsertChatMessage(session.id, m, {
+          branchId,
+          seq,
+          db,
+          skipSessionSeqUpdate: true,
+        });
+      }
+
+      // 3. Evidence (research_ledger) delta upsert (strictly non-destructive)
+      for (const ev of evidence) {
+        if (matchesEvidenceFastCheck(ev, cached.evidenceFast.get(ev.id))) {
+          continue;
+        }
+        const c = extractEvidenceColumns(ev);
+        const fp = computeEvidenceFingerprint(c);
+        if (cached.evidence.get(ev.id) === fp) {
+          cached.evidenceFast.set(ev.id, buildEvidenceFastCheck(ev));
+          continue;
+        }
+        prepareCached(
+          db,
+          `INSERT INTO research_ledger (
+            council_id, ev_id, provider, requested_provider, query, url, title, snippet,
+            extracted_facts_json, full_text_artifact_id, doi, arxiv_id, pmid, authors_json,
+            venue, publication_year, citation_count, epistemic_tier, is_retracted, tier_blocked,
+            verdict, verdict_note, retrieved_by, retrieved_at, metadata_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?)
+          ON CONFLICT(council_id, ev_id) DO UPDATE SET
+            provider = excluded.provider,
+            requested_provider = excluded.requested_provider,
+            query = excluded.query,
+            url = excluded.url,
+            title = excluded.title,
+            snippet = excluded.snippet,
+            extracted_facts_json = excluded.extracted_facts_json,
+            doi = excluded.doi,
+            arxiv_id = excluded.arxiv_id,
+            pmid = excluded.pmid,
+            authors_json = excluded.authors_json,
+            venue = excluded.venue,
+            publication_year = excluded.publication_year,
+            citation_count = excluded.citation_count,
+            epistemic_tier = excluded.epistemic_tier,
+            is_retracted = excluded.is_retracted,
+            tier_blocked = excluded.tier_blocked,
+            retrieved_by = excluded.retrieved_by,
+            retrieved_at = excluded.retrieved_at,
+            metadata_json = excluded.metadata_json`,
+        ).run(
+          session.id,
+          c.id,
+          c.provider,
+          c.requestedProvider,
+          c.query,
+          c.url,
+          c.title,
+          c.snippet,
+          c.extractedFactsJson,
+          c.doi,
+          c.arxivId,
+          c.pmid,
+          c.authorsJson,
+          c.venue,
+          c.publicationYear,
+          c.citationCount,
+          c.epistemicTier,
+          c.isRetracted,
+          c.tierBlocked,
+          c.retrievedBy,
+          c.retrievedAt,
+          c.metadataJson,
+        );
+        cached.evidence.set(ev.id, fp);
+        cached.evidenceFast.set(ev.id, buildEvidenceFastCheck(ev));
+      }
+    } catch (err) {
+      invalidateCouncilFingerprints(db, session.id);
+      throw err;
     }
   };
 
@@ -4219,8 +4958,12 @@ export function loadCouncilSessionFromDb(councilId: string): CouncilSession | nu
 
   // Seed delta-save fingerprint cache from the hydrated rows so subsequent saves skip unchanged rows.
   const seededBoard = new Map<number, string>();
-  for (const r of boardRowsDesc) {
-    seededBoard.set(Number(r.seq), computeBoardFingerprint(r.channel, r.author, r.created_at, r.meta_json, r.text));
+  const seededBoardFast = new Map<number, PersistedBoardFastCheck>();
+  for (let i = 0; i < boardRowsDesc.length; i += 1) {
+    const r = boardRowsDesc[i];
+    const seq = Number(r.seq);
+    seededBoard.set(seq, computeBoardFingerprint(r.channel, r.author, r.created_at, r.meta_json, r.text));
+    seededBoardFast.set(seq, buildBoardFastCheck(board[i]));
   }
   const seededChat = new Map<string, PersistedChatFingerprint>();
   for (const m of chat) {
@@ -4229,6 +4972,7 @@ export function loadCouncilSessionFromDb(councilId: string): CouncilSession | nu
     const status = deriveChatMessageStatus(m);
     const partialText = m.partialText ?? '';
     const tokenEstimate = m.tokenEstimate ?? estimateTokensApprox(m.text || partialText);
+    const startedAt = m.startedAt ?? m.timestamp ?? null;
     seededChat.set(m.id, {
       branchId,
       seq,
@@ -4256,22 +5000,44 @@ export function loadCouncilSessionFromDb(councilId: string): CouncilSession | nu
         artifactIdsJson: JSON.stringify(m.artifactIds ?? []),
         idempotencyKey: m.idempotencyKey ?? null,
         runId: m.runId ?? null,
-        startedAt: m.startedAt ?? m.timestamp ?? null,
+        startedAt,
         createdAt: m.timestamp,
       }),
       updatedAt: m.updatedAt ?? null,
+      ref: m,
+      role: m.role,
+      status,
+      text: m.text,
+      partialText,
+      model: m.model ?? null,
+      thinkingLevel: m.thinkingLevel ?? null,
+      researchMode: m.researchMode ?? null,
+      chatMode: m.chatMode ?? null,
+      stage: m.stage ?? null,
+      reportUpdated: m.reportUpdated ? 1 : 0,
+      truncated: m.truncated ? 1 : 0,
+      truncationReason: m.truncationReason ?? null,
+      errorMessage: m.errorMessage ?? null,
+      tokenEstimate,
+      routingMetaRef: m.routingMeta,
+      thinkingSummary: m.thinkingSummary ?? null,
+      topicPlanRef: m.topicPlan,
+      researchStatsRef: m.researchStats,
+      artifactIdsRef: m.artifactIds,
+      artifactIdsLen: m.artifactIds?.length ?? 0,
+      idempotencyKey: m.idempotencyKey ?? null,
+      runId: m.runId ?? null,
+      startedAt,
+      createdAt: m.timestamp,
     });
   }
   const seededEvidence = new Map<string, string>();
+  const seededEvidenceFast = new Map<string, PersistedEvidenceFastCheck>();
   for (const ev of evidence) {
     const c = extractEvidenceColumns(ev);
     seededEvidence.set(ev.id, computeEvidenceFingerprint(c));
+    seededEvidenceFast.set(ev.id, buildEvidenceFastCheck(ev));
   }
-  getCouncilFingerprintMap(db).set(councilId, {
-    board: seededBoard,
-    chat: seededChat,
-    evidence: seededEvidence,
-  });
   const sections = safeJsonParse<ManuscriptSection[]>(row.sections_json, []);
   const citations = safeJsonParse<CitationCheck[]>(row.citations_json, []);
   const members = safeJsonParse<CouncilMember[]>(row.members_json, []);
@@ -4318,6 +5084,19 @@ export function loadCouncilSessionFromDb(councilId: string): CouncilSession | nu
     row.custom_storm_personas_json,
     undefined,
   );
+  getCouncilFingerprintMap(db).set(councilId, {
+    board: seededBoard,
+    boardFast: seededBoardFast,
+    chat: seededChat,
+    evidence: seededEvidence,
+    evidenceFast: seededEvidenceFast,
+    sessionCols: {
+      values: extractSessionColumnValuesFromRow(row),
+      matrixMeta: buildMatrixRefMeta(extractionMatrix),
+      lastReportMarkdownForEvFloor: null,
+      lastReportEvFloor: 0,
+    },
+  });
 
   const report: FinalReportDocument = {
     title: row.report_title || row.title,
@@ -4415,11 +5194,17 @@ export function listCouncilSessionSummariesFromDb(): CouncilSummary[] {
 
 export function setCouncilBudgetCapInDb(councilId: string, budgetCapUsd: number | null): void {
   const db = getChatsDb();
+  const now = new Date().toISOString();
   db.prepare('UPDATE chat_sessions SET budget_cap_usd = ?, updated_at = ? WHERE id = ?').run(
     budgetCapUsd,
-    new Date().toISOString(),
+    now,
     councilId,
   );
+  const cached = persistedFingerprintsByDb.get(db)?.get(councilId);
+  if (cached?.sessionCols) {
+    cached.sessionCols.values.budget_cap_usd = budgetCapUsd;
+    cached.sessionCols.values.updated_at = now;
+  }
 }
 
 export function getSessionBudgetCapFromDb(councilId: string): number | null {
@@ -4559,6 +5344,7 @@ export function updateChatMessagePartialText(params: {
     if (entry) {
       entry.contentFingerprint = '';
       entry.updatedAt = null;
+      entry.ref = undefined;
     }
   }
   return changed;

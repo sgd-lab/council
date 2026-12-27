@@ -259,6 +259,10 @@ function collectSessionWriteEntries(
 
 const saveGenerationByCouncil = new Map<string, number>();
 
+function isFlatFileMirrorEnabled(): boolean {
+  return process.env.COUNCIL_MIRROR_FLAT_FILES === '1';
+}
+
 function bumpSaveGeneration(councilId: string): number {
   const next = (saveGenerationByCouncil.get(councilId) ?? 0) + 1;
   saveGenerationByCouncil.set(councilId, next);
@@ -268,6 +272,12 @@ function bumpSaveGeneration(councilId: string): number {
 export function saveCouncilSession(session: CouncilSession): void {
   bumpSaveGeneration(session.id);
   ensureRootDir();
+
+  if (!isFlatFileMirrorEnabled()) {
+    saveCouncilSessionToDb(session);
+    return;
+  }
+
   const { sectionsDir, entries } = collectSessionWriteEntries(session);
   ensureDirSyncCached(sectionsDir);
 
@@ -293,6 +303,12 @@ async function saveCouncilSessionAsync(session: CouncilSession, expectedGen: num
   if ((saveGenerationByCouncil.get(session.id) ?? 0) !== expectedGen) return;
   await ensureDirAsyncCached(getWorkspacesRoot());
   if ((saveGenerationByCouncil.get(session.id) ?? 0) !== expectedGen) return;
+
+  if (!isFlatFileMirrorEnabled()) {
+    saveCouncilSessionToDb(session);
+    return;
+  }
+
   const { sectionsDir, entries } = collectSessionWriteEntries(session);
   await ensureDirAsyncCached(sectionsDir);
   if ((saveGenerationByCouncil.get(session.id) ?? 0) !== expectedGen) return;
