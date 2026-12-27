@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { runMigrations, type SchemaMigration } from './dbMigrations';
 
 export type DiscoveryOperationType =
@@ -313,6 +313,87 @@ export const DISCOVERY_AUDIT_DB_MIGRATIONS: readonly SchemaMigration[] = [
   },
 ];
 
+interface DiscoveryAuditStmts {
+  insertQueryLog: StatementSync;
+  updateRunAfterLog: StatementSync;
+  updateRunAfterBatch: StatementSync;
+  getRunById: StatementSync;
+  getQueryLogsByRun: StatementSync;
+  deleteRunsForCouncil: StatementSync;
+}
+
+const discoveryAuditStmtsByDb = new WeakMap<DatabaseSync, DiscoveryAuditStmts>();
+
+function getDiscoveryAuditStmts(db: DatabaseSync): DiscoveryAuditStmts {
+  let stmts = discoveryAuditStmtsByDb.get(db);
+  if (!stmts) {
+    stmts = {
+      insertQueryLog: db.prepare(
+        `INSERT INTO discovery_query_log (
+          run_id,
+          sequence_index,
+          round_number,
+          operation_type,
+          provider_name,
+          sub_query,
+          query_params_json,
+          replay_key_sha256,
+          executed_at,
+          latency_ms,
+          raw_hit_count,
+          newly_discovered_paper_ids_json,
+          cumulative_unique_count,
+          saturation_metrics_json,
+          error_message
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ),
+      updateRunAfterLog: db.prepare(
+        `UPDATE discovery_runs
+         SET total_queries = total_queries + 1,
+             total_raw_hits = total_raw_hits + ?,
+             total_unique_papers = ?,
+             saturation_metrics_json = ?
+         WHERE run_id = ?`,
+      ),
+      updateRunAfterBatch: db.prepare(
+        `UPDATE discovery_runs
+         SET total_queries = total_queries + ?,
+             total_raw_hits = total_raw_hits + ?,
+             total_unique_papers = ?,
+             saturation_metrics_json = ?
+         WHERE run_id = ?`,
+      ),
+      getRunById: db.prepare(`SELECT * FROM discovery_runs WHERE run_id = ?`),
+      getQueryLogsByRun: db.prepare(
+        `SELECT * FROM discovery_query_log WHERE run_id = ? ORDER BY sequence_index ASC, id ASC`,
+      ),
+      deleteRunsForCouncil: db.prepare(
+        `DELETE FROM discovery_runs
+         WHERE json_valid(config_json) AND json_extract(config_json, '$.councilId') = ?`,
+      ),
+    };
+    discoveryAuditStmtsByDb.set(db, stmts);
+  }
+  return stmts;
+}
+
+function runWithSavepoint<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec('SAVEPOINT discovery_audit_op');
+  try {
+    const result = fn();
+    db.exec('RELEASE SAVEPOINT discovery_audit_op');
+    return result;
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK TO SAVEPOINT discovery_audit_op');
+      db.exec('RELEASE SAVEPOINT discovery_audit_op');
+    } catch {
+      // ignore rollback cleanup errors
+    }
+    throw err;
+  }
+}
+
 function initializeDiscoveryAuditSchema(db: DatabaseSync): void {
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -321,6 +402,12 @@ function initializeDiscoveryAuditSchema(db: DatabaseSync): void {
     PRAGMA busy_timeout = 5000;
   `);
   runMigrations(db, DISCOVERY_AUDIT_DB_MIGRATIONS);
+  // Idempotent partial expression index accelerating COUNT/SELECT/DELETE by config_json $.councilId.
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_discovery_runs_council_id
+      ON discovery_runs (json_extract(config_json, '$.councilId'))
+      WHERE json_valid(config_json);
+  `);
 }
 
 export function getDiscoveryAuditDb(explicitPath?: string): DatabaseSync {
@@ -507,7 +594,7 @@ export function updateDiscoveryRunSubQueries(
     .run(canonicalJsonStringify(decomposedSubQueries), runId);
 }
 
-export function appendDiscoveryQueryLog(params: {
+export interface AppendDiscoveryQueryLogInput {
   runId: string;
   sequenceIndex: number;
   roundNumber: number;
@@ -523,8 +610,9 @@ export function appendDiscoveryQueryLog(params: {
   saturationMetrics: DiscoverySaturationMetrics;
   errorMessage?: string | null;
   db?: DatabaseSync;
-}): DiscoveryQueryLogEntry {
-  const db = params.db ?? getDiscoveryAuditDb();
+}
+
+function prepareQueryLogInsertValues(params: AppendDiscoveryQueryLogInput) {
   const executedAt = params.executedAt ?? new Date().toISOString();
   const queryParamsJson = canonicalJsonStringify(params.queryParams);
   const replayKeySha256 = computeDiscoveryReplayKey({
@@ -535,67 +623,161 @@ export function appendDiscoveryQueryLog(params: {
   });
   const newlyDiscoveredJson = canonicalJsonStringify(params.newlyDiscoveredPaperIds);
   const saturationJson = canonicalJsonStringify(params.saturationMetrics);
+  const latencyMs = Math.max(0, Math.round(params.latencyMs ?? 0));
+  const rawHitCount = Math.max(0, Math.round(params.rawHitCount));
+  const cumulativeUniqueCount = Math.max(0, Math.round(params.cumulativeUniqueCount));
+  const errorMessage = params.errorMessage ?? null;
+  return {
+    executedAt,
+    queryParamsJson,
+    replayKeySha256,
+    newlyDiscoveredJson,
+    saturationJson,
+    latencyMs,
+    rawHitCount,
+    cumulativeUniqueCount,
+    errorMessage,
+  };
+}
 
-  const info = db
-    .prepare(
-      `INSERT INTO discovery_query_log (
-        run_id,
-        sequence_index,
-        round_number,
-        operation_type,
-        provider_name,
-        sub_query,
-        query_params_json,
-        replay_key_sha256,
-        executed_at,
-        latency_ms,
-        raw_hit_count,
-        newly_discovered_paper_ids_json,
-        cumulative_unique_count,
-        saturation_metrics_json,
-        error_message
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
+function buildAppendedQueryLogEntry(
+  id: number,
+  params: AppendDiscoveryQueryLogInput,
+  vals: ReturnType<typeof prepareQueryLogInsertValues>,
+): DiscoveryQueryLogEntry {
+  return {
+    id,
+    runId: params.runId,
+    sequenceIndex: params.sequenceIndex,
+    roundNumber: params.roundNumber,
+    operationType: params.operationType,
+    providerName: params.providerName,
+    subQuery: params.subQuery,
+    queryParams: parseJsonSafe<Record<string, unknown>>(vals.queryParamsJson, {}),
+    queryParamsJson: vals.queryParamsJson,
+    replayKeySha256: vals.replayKeySha256,
+    executedAt: vals.executedAt,
+    latencyMs: vals.latencyMs,
+    rawHitCount: vals.rawHitCount,
+    newlyDiscoveredPaperIds: [...params.newlyDiscoveredPaperIds],
+    cumulativeUniqueCount: vals.cumulativeUniqueCount,
+    saturationMetrics: {
+      ...params.saturationMetrics,
+      uncoveredConstraintIds: [...params.saturationMetrics.uncoveredConstraintIds],
+    },
+    errorMessage: vals.errorMessage,
+  };
+}
+
+export function appendDiscoveryQueryLog(
+  params: AppendDiscoveryQueryLogInput,
+): DiscoveryQueryLogEntry {
+  const db = params.db ?? getDiscoveryAuditDb();
+  const stmts = getDiscoveryAuditStmts(db);
+  const vals = prepareQueryLogInsertValues(params);
+
+  const insertedId = runWithSavepoint(db, () => {
+    const info = stmts.insertQueryLog.run(
       params.runId,
       params.sequenceIndex,
       params.roundNumber,
       params.operationType,
       params.providerName,
       params.subQuery,
-      queryParamsJson,
-      replayKeySha256,
-      executedAt,
-      Math.max(0, Math.round(params.latencyMs ?? 0)),
-      Math.max(0, Math.round(params.rawHitCount)),
-      newlyDiscoveredJson,
-      Math.max(0, Math.round(params.cumulativeUniqueCount)),
-      saturationJson,
-      params.errorMessage ?? null,
+      vals.queryParamsJson,
+      vals.replayKeySha256,
+      vals.executedAt,
+      vals.latencyMs,
+      vals.rawHitCount,
+      vals.newlyDiscoveredJson,
+      vals.cumulativeUniqueCount,
+      vals.saturationJson,
+      vals.errorMessage,
     );
 
-  db.prepare(
-    `UPDATE discovery_runs
-     SET total_queries = total_queries + 1,
-         total_raw_hits = total_raw_hits + ?,
-         total_unique_papers = ?,
-         saturation_metrics_json = ?
-     WHERE run_id = ?`,
-  ).run(
-    Math.max(0, Math.round(params.rawHitCount)),
-    Math.max(0, Math.round(params.cumulativeUniqueCount)),
-    saturationJson,
-    params.runId,
-  );
+    stmts.updateRunAfterLog.run(
+      vals.rawHitCount,
+      vals.cumulativeUniqueCount,
+      vals.saturationJson,
+      params.runId,
+    );
 
-  const row = db
-    .prepare(`SELECT * FROM discovery_query_log WHERE id = ?`)
-    .get(Number(info.lastInsertRowid)) as unknown as DiscoveryQueryLogRow | undefined;
+    return Number(info.lastInsertRowid);
+  });
 
-  if (!row) {
-    throw new Error(`Failed to read appended query log entry for run ${params.runId}`);
-  }
-  return mapQueryLogRow(row);
+  return buildAppendedQueryLogEntry(insertedId, params, vals);
+}
+
+export function appendDiscoveryQueryLogBatch(
+  entries: readonly Omit<AppendDiscoveryQueryLogInput, 'db'>[],
+  db?: DatabaseSync,
+): DiscoveryQueryLogEntry[] {
+  if (entries.length === 0) return [];
+  const targetDb = db ?? getDiscoveryAuditDb();
+  const stmts = getDiscoveryAuditStmts(targetDb);
+
+  const prepared = entries.map((entry) => ({
+    entry,
+    vals: prepareQueryLogInsertValues(entry),
+  }));
+
+  const results: DiscoveryQueryLogEntry[] = new Array(prepared.length);
+
+  runWithSavepoint(targetDb, () => {
+    const runRollups = new Map<
+      string,
+      { count: number; rawHits: number; cumulativeUnique: number; saturationJson: string }
+    >();
+
+    for (let i = 0; i < prepared.length; i += 1) {
+      const { entry, vals } = prepared[i];
+      const info = stmts.insertQueryLog.run(
+        entry.runId,
+        entry.sequenceIndex,
+        entry.roundNumber,
+        entry.operationType,
+        entry.providerName,
+        entry.subQuery,
+        vals.queryParamsJson,
+        vals.replayKeySha256,
+        vals.executedAt,
+        vals.latencyMs,
+        vals.rawHitCount,
+        vals.newlyDiscoveredJson,
+        vals.cumulativeUniqueCount,
+        vals.saturationJson,
+        vals.errorMessage,
+      );
+      results[i] = buildAppendedQueryLogEntry(Number(info.lastInsertRowid), entry, vals);
+
+      const prev = runRollups.get(entry.runId);
+      if (prev) {
+        prev.count += 1;
+        prev.rawHits += vals.rawHitCount;
+        prev.cumulativeUnique = vals.cumulativeUniqueCount;
+        prev.saturationJson = vals.saturationJson;
+      } else {
+        runRollups.set(entry.runId, {
+          count: 1,
+          rawHits: vals.rawHitCount,
+          cumulativeUnique: vals.cumulativeUniqueCount,
+          saturationJson: vals.saturationJson,
+        });
+      }
+    }
+
+    for (const [runId, rollup] of runRollups) {
+      stmts.updateRunAfterBatch.run(
+        rollup.count,
+        rollup.rawHits,
+        rollup.cumulativeUnique,
+        rollup.saturationJson,
+        runId,
+      );
+    }
+  });
+
+  return results;
 }
 
 export function completeDiscoveryRun(params: {
@@ -654,9 +836,7 @@ export function completeDiscoveryRun(params: {
 
 export function getDiscoveryRun(runId: string, db?: DatabaseSync): DiscoveryRunRecord | null {
   const targetDb = db ?? getDiscoveryAuditDb();
-  const row = targetDb
-    .prepare(`SELECT * FROM discovery_runs WHERE run_id = ?`)
-    .get(runId) as unknown as DiscoveryRunRow | undefined;
+  const row = getDiscoveryAuditStmts(targetDb).getRunById.get(runId) as unknown as DiscoveryRunRow | undefined;
   return row ? mapRunRow(row) : null;
 }
 
@@ -665,21 +845,14 @@ export function getDiscoveryQueryLogs(
   db?: DatabaseSync,
 ): DiscoveryQueryLogEntry[] {
   const targetDb = db ?? getDiscoveryAuditDb();
-  const rows = targetDb
-    .prepare(`SELECT * FROM discovery_query_log WHERE run_id = ? ORDER BY sequence_index ASC, id ASC`)
-    .all(runId) as unknown as DiscoveryQueryLogRow[];
+  const rows = getDiscoveryAuditStmts(targetDb).getQueryLogsByRun.all(runId) as unknown as DiscoveryQueryLogRow[];
   return rows.map(mapQueryLogRow);
 }
 
 export function deleteDiscoveryRunsForCouncil(councilId: string): number {
   const db = getDiscoveryAuditDb();
   try {
-    const res = db
-      .prepare(
-        `DELETE FROM discovery_runs
-         WHERE json_valid(config_json) AND json_extract(config_json, '$.councilId') = ?`,
-      )
-      .run(councilId);
+    const res = getDiscoveryAuditStmts(db).deleteRunsForCouncil.run(councilId);
     return Number(res.changes ?? 0);
   } catch {
     return 0;

@@ -5,12 +5,15 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   appendDiscoveryQueryLog,
+  appendDiscoveryQueryLogBatch,
   canonicalJsonStringify,
   closeDiscoveryAuditDb,
   completeDiscoveryRun,
   computeDiscoveryReplayKey,
   createDiscoveryRun,
+  deleteDiscoveryRunsForCouncil,
   exportDiscoveryReplayManifest,
+  getDiscoveryAuditDb,
   getDiscoveryQueryLogs,
   getDiscoveryRun,
   listDiscoveryRuns,
@@ -197,5 +200,127 @@ test('discovery audit log persists runs, query logs, saturation metrics, and exp
     assert.equal(replayDrift.deterministicMatch, false);
     assert.equal(replayDrift.exactPaperSetMatch, false);
     assert.equal(replayDrift.mismatchedSteps, 1);
+  });
+});
+
+test('discovery audit log indexes councilId in config_json, deletes by council, and supports atomic batch appends', async () => {
+  await withTempAuditDb(() => {
+    const db = getDiscoveryAuditDb();
+
+    // 1. Verify partial expression index is used by COUNT and DELETE queries
+    const countPlan = db
+      .prepare(
+        `EXPLAIN QUERY PLAN
+         SELECT COUNT(*) AS cnt FROM discovery_runs
+         WHERE json_valid(config_json) AND json_extract(config_json, '$.councilId') = ?`,
+      )
+      .all('council-alpha') as Array<{ detail: string }>;
+    assert.ok(
+      countPlan.some((r) => r.detail.includes('idx_discovery_runs_council_id')),
+      `Expected idx_discovery_runs_council_id in COUNT plan, got: ${JSON.stringify(countPlan)}`,
+    );
+
+    const deletePlan = db
+      .prepare(
+        `EXPLAIN QUERY PLAN
+         DELETE FROM discovery_runs
+         WHERE json_valid(config_json) AND json_extract(config_json, '$.councilId') = ?`,
+      )
+      .all('council-alpha') as Array<{ detail: string }>;
+    assert.ok(
+      deletePlan.some((r) => r.detail.includes('idx_discovery_runs_council_id')),
+      `Expected idx_discovery_runs_council_id in DELETE plan, got: ${JSON.stringify(deletePlan)}`,
+    );
+
+    // 2. Batch append updates run counters atomically and matches persisted rows
+    const runA = createDiscoveryRun({
+      runId: 'run-batch-a',
+      initialPrompt: 'Batch test alpha',
+      decomposedSubQueries: ['q1', 'q2'],
+      providers: ['openalex'],
+      config: { councilId: 'council-alpha' },
+    });
+    const runB = createDiscoveryRun({
+      runId: 'run-batch-b',
+      initialPrompt: 'Batch test beta',
+      decomposedSubQueries: ['q3'],
+      providers: ['pubmed'],
+      config: { councilId: 'council-beta' },
+    });
+
+    const batchEntries = appendDiscoveryQueryLogBatch([
+      {
+        runId: runA.runId,
+        sequenceIndex: 1,
+        roundNumber: 1,
+        operationType: 'provider_search',
+        providerName: 'openalex',
+        subQuery: 'q1',
+        queryParams: { b: 2, a: 1 },
+        executedAt: '2026-02-01T00:00:01.000Z',
+        latencyMs: 42,
+        rawHitCount: 4,
+        newlyDiscoveredPaperIds: ['p1', 'p2'],
+        cumulativeUniqueCount: 2,
+        saturationMetrics: {
+          roundNumber: 1,
+          newUniquePapersThisStep: 2,
+          cumulativeUniquePapers: 2,
+          marginalGainRatio: 1,
+          constraintCoverageRatio: 0.5,
+          uncoveredConstraintIds: ['c1'],
+          saturated: false,
+        },
+      },
+      {
+        runId: runA.runId,
+        sequenceIndex: 2,
+        roundNumber: 1,
+        operationType: 'provider_search',
+        providerName: 'openalex',
+        subQuery: 'q2',
+        queryParams: { c: 3 },
+        executedAt: '2026-02-01T00:00:02.000Z',
+        latencyMs: 55,
+        rawHitCount: 3,
+        newlyDiscoveredPaperIds: ['p3'],
+        cumulativeUniqueCount: 3,
+        saturationMetrics: {
+          roundNumber: 1,
+          newUniquePapersThisStep: 1,
+          cumulativeUniquePapers: 3,
+          marginalGainRatio: 0.33,
+          constraintCoverageRatio: 1,
+          uncoveredConstraintIds: [],
+          saturated: true,
+          stopReason: 'all_constraints_covered',
+        },
+      },
+    ]);
+
+    assert.equal(batchEntries.length, 2);
+    const persistedLogs = getDiscoveryQueryLogs(runA.runId);
+    assert.deepEqual(batchEntries, persistedLogs);
+
+    const updatedRunA = getDiscoveryRun(runA.runId);
+    assert.equal(updatedRunA?.totalQueries, 2);
+    assert.equal(updatedRunA?.totalRawHits, 7);
+    assert.equal(updatedRunA?.totalUniquePapers, 3);
+    assert.equal(updatedRunA?.saturationMetrics.saturated, true);
+
+    // 3. Insert an invalid JSON config row and confirm deleteDiscoveryRunsForCouncil ignores it safely
+    db.prepare(
+      `INSERT INTO discovery_runs (
+         run_id, initial_prompt, decomposed_sub_queries_json, providers_json, config_json,
+         status, saturation_metrics_json, started_at
+       ) VALUES (?, ?, '[]', '[]', '{not-json', 'completed', '{}', '2026-02-01T00:00:00.000Z')`,
+    ).run('run-corrupt-json', 'Corrupt config');
+
+    const deleted = deleteDiscoveryRunsForCouncil('council-alpha');
+    assert.equal(deleted, 1);
+    assert.equal(getDiscoveryRun(runA.runId), null);
+    assert.equal(getDiscoveryQueryLogs(runA.runId).length, 0);
+    assert.ok(getDiscoveryRun(runB.runId));
+    assert.ok(getDiscoveryRun('run-corrupt-json'));
   });
 });

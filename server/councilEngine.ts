@@ -70,7 +70,7 @@ import {
   isKnownNonChatModelId,
   isLlmProviderConfigured,
 } from './llmProviderClient';
-import { clearSessionUsageCache, getSessionUsageSummary, setSessionBudgetCap } from './costLedger';
+import { clearSessionUsageCache, getCouncilUsageSummary, getSessionUsageSummary, setSessionBudgetCap } from './costLedger';
 import { normalizeRoutingPreset } from './engine/costQualityRouter';
 import { createSseSessionHub } from './engine/sseDiff';
 import {
@@ -506,7 +506,7 @@ export function getCouncilSession(councilId: string): CouncilSession | null {
 
 export function getAllCouncilSummaries(): CouncilSummary[] {
   return listCouncilSummaries().map((s) => {
-    const usage = getSessionUsageSummary(s.id);
+    const usage = getCouncilUsageSummary(s.id, { knownDbBudgetCapUsd: s.budgetCapUsd ?? null });
     return { ...s, totalCostUsd: usage.totalCostUsd, totalTokens: usage.totalTokens, budgetCapUsd: usage.budgetCapUsd };
   });
 }

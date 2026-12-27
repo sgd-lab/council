@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { PROJECTS_DB_MIGRATIONS, runMigrations } from './dbMigrations';
 import { getWorkspacesRoot } from './workspaceStore';
 
@@ -207,8 +207,152 @@ export function setProjectsDbPathForTests(dbPath: string | null): void {
   customDbPathForTests = dbPath ? path.resolve(dbPath) : null;
 }
 
+const FEATURE_CACHE_TOUCH_THROTTLE_MS = 60_000;
+const FEATURE_CACHE_MAX_PENDING_TOUCHES = 4_096;
+const FEATURE_CACHE_PRUNE_BATCH_SIZE = 256;
+
+interface FeatureCacheDbState {
+  totalBytes: number;
+  totalEntries: number;
+  dataVersion: number;
+  valid: boolean;
+  pendingTouches: Map<string, number>;
+  stmts: {
+    getEntry: StatementSync;
+    touchAccess: StatementSync;
+    touchAccessMax: StatementSync;
+    getByteSize: StatementSync;
+    upsertEntry: StatementSync;
+    deleteEntry: StatementSync;
+    deleteByFeature: StatementSync;
+    clearAll: StatementSync;
+    sumBytes: StatementSync;
+    selectLruBatch: StatementSync;
+    dataVersion: StatementSync;
+  };
+  deleteBatchStmts: Map<number, StatementSync>;
+}
+
+const featureCacheStateByDb = new WeakMap<DatabaseSync, FeatureCacheDbState>();
+
+function getFeatureCacheState(db: DatabaseSync): FeatureCacheDbState {
+  let state = featureCacheStateByDb.get(db);
+  if (!state) {
+    state = {
+      totalBytes: 0,
+      totalEntries: 0,
+      dataVersion: -1,
+      valid: false,
+      pendingTouches: new Map<string, number>(),
+      stmts: {
+        getEntry: db.prepare(
+          `SELECT cache_key, feature, content_hash, payload_json, byte_size, created_at, last_accessed_at
+           FROM scholarly_feature_cache
+           WHERE cache_key = ?`,
+        ),
+        touchAccess: db.prepare(
+          `UPDATE scholarly_feature_cache
+           SET last_accessed_at = ?
+           WHERE cache_key = ?`,
+        ),
+        touchAccessMax: db.prepare(
+          `UPDATE scholarly_feature_cache
+           SET last_accessed_at = CASE WHEN last_accessed_at < ? THEN ? ELSE last_accessed_at END
+           WHERE cache_key = ?`,
+        ),
+        getByteSize: db.prepare(
+          `SELECT byte_size FROM scholarly_feature_cache WHERE cache_key = ?`,
+        ),
+        upsertEntry: db.prepare(
+          `INSERT INTO scholarly_feature_cache (
+             cache_key, feature, content_hash, payload_json, byte_size, created_at, last_accessed_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(cache_key) DO UPDATE SET
+             feature = excluded.feature,
+             content_hash = excluded.content_hash,
+             payload_json = excluded.payload_json,
+             byte_size = excluded.byte_size,
+             created_at = excluded.created_at,
+             last_accessed_at = excluded.last_accessed_at`,
+        ),
+        deleteEntry: db.prepare('DELETE FROM scholarly_feature_cache WHERE cache_key = ?'),
+        deleteByFeature: db.prepare('DELETE FROM scholarly_feature_cache WHERE feature = ?'),
+        clearAll: db.prepare('DELETE FROM scholarly_feature_cache'),
+        sumBytes: db.prepare(
+          `SELECT COUNT(*) AS cnt, COALESCE(SUM(byte_size), 0) AS total_bytes
+           FROM scholarly_feature_cache`,
+        ),
+        selectLruBatch: db.prepare(
+          `SELECT cache_key, byte_size
+           FROM scholarly_feature_cache
+           ORDER BY last_accessed_at ASC, created_at ASC, rowid ASC
+           LIMIT ${FEATURE_CACHE_PRUNE_BATCH_SIZE}`,
+        ),
+        dataVersion: db.prepare('PRAGMA data_version'),
+      },
+      deleteBatchStmts: new Map<number, StatementSync>(),
+    };
+    featureCacheStateByDb.set(db, state);
+  }
+  return state;
+}
+
+function readDbDataVersion(state: FeatureCacheDbState): number {
+  const row = state.stmts.dataVersion.get() as { data_version?: number } | undefined;
+  return Number(row?.data_version ?? 0);
+}
+
+function syncFeatureCacheCountersIfNeeded(state: FeatureCacheDbState): void {
+  const currentDv = readDbDataVersion(state);
+  if (state.valid && state.dataVersion === currentDv) {
+    return;
+  }
+  const agg = state.stmts.sumBytes.get() as { cnt: number; total_bytes: number } | undefined;
+  state.totalEntries = Math.max(0, Number(agg?.cnt ?? 0));
+  state.totalBytes = Math.max(0, Number(agg?.total_bytes ?? 0));
+  state.dataVersion = currentDv;
+  state.valid = true;
+}
+
+function flushPendingFeatureCacheTouchesInTx(state: FeatureCacheDbState): void {
+  if (state.pendingTouches.size === 0) return;
+  for (const [key, ts] of state.pendingTouches) {
+    state.stmts.touchAccessMax.run(ts, ts, key);
+  }
+  state.pendingTouches.clear();
+}
+
+function flushPendingFeatureCacheTouches(db: DatabaseSync, state: FeatureCacheDbState): void {
+  if (state.pendingTouches.size === 0) return;
+  runImmediateTransaction(db, () => {
+    flushPendingFeatureCacheTouchesInTx(state);
+  });
+}
+
+function getBatchDeleteStmt(
+  db: DatabaseSync,
+  state: FeatureCacheDbState,
+  count: number,
+): StatementSync {
+  let stmt = state.deleteBatchStmts.get(count);
+  if (!stmt) {
+    const placeholders = new Array<string>(count).fill('?').join(', ');
+    stmt = db.prepare(`DELETE FROM scholarly_feature_cache WHERE cache_key IN (${placeholders})`);
+    state.deleteBatchStmts.set(count, stmt);
+  }
+  return stmt;
+}
+
 export function closeProjectsDb(): void {
   if (dbInstance) {
+    try {
+      const state = featureCacheStateByDb.get(dbInstance);
+      if (state && state.pendingTouches.size > 0) {
+        flushPendingFeatureCacheTouches(dbInstance, state);
+      }
+    } catch {
+      // ignore flush errors during teardown
+    }
     try {
       dbInstance.close();
     } catch {
@@ -237,6 +381,11 @@ export function getProjectsDb(): DatabaseSync {
     PRAGMA busy_timeout = 5000;
   `);
   runMigrations(db, PROJECTS_DB_MIGRATIONS);
+  // Idempotent covering index for O(index-only) SUM(byte_size) and LRU eviction without reading inline payload_json blobs.
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_scholarly_feature_cache_lru_cover
+      ON scholarly_feature_cache (last_accessed_at ASC, created_at ASC, byte_size, cache_key);
+  `);
 
   dbInstance = db;
   dbInstancePath = targetPath;
@@ -971,29 +1120,33 @@ export function getFeatureCacheEntry(
   const cleanKey = cacheKey.trim();
   if (!cleanKey) return null;
   const db = getProjectsDb();
+  const state = getFeatureCacheState(db);
   const now = Math.floor(nowMs);
 
-  return runImmediateTransaction(db, () => {
-    const row = db
-      .prepare(
-        `SELECT cache_key, feature, content_hash, payload_json, byte_size, created_at, last_accessed_at
-         FROM scholarly_feature_cache
-         WHERE cache_key = ?`,
-      )
-      .get(cleanKey) as unknown as CacheRow | undefined;
-    if (!row) return null;
+  const row = state.stmts.getEntry.get(cleanKey) as unknown as CacheRow | undefined;
+  if (!row) return null;
 
-    db.prepare(
-      `UPDATE scholarly_feature_cache
-       SET last_accessed_at = ?
-       WHERE cache_key = ?`,
-    ).run(now, cleanKey);
+  const persistedAccess = Number(row.last_accessed_at);
+  if (now - persistedAccess >= FEATURE_CACHE_TOUCH_THROTTLE_MS) {
+    // Stale hit (>60s since last persisted access): persist fresh LRU timestamp without opening BEGIN IMMEDIATE.
+    state.stmts.touchAccess.run(now, cleanKey);
+    state.pendingTouches.delete(cleanKey);
+  } else if (now > persistedAccess) {
+    // Hot hit within 60s throttle window: skip write-lock UPDATE and defer timestamp in memory
+    // so LRU eviction still preserves exact access ordering if pruneFeatureCache runs.
+    const prevPending = state.pendingTouches.get(cleanKey) ?? 0;
+    if (now > prevPending) {
+      state.pendingTouches.set(cleanKey, now);
+      if (state.pendingTouches.size > FEATURE_CACHE_MAX_PENDING_TOUCHES) {
+        flushPendingFeatureCacheTouches(db, state);
+      }
+    }
+  }
 
-    return {
-      ...mapCacheRow(row),
-      lastAccessedAt: now,
-    };
-  });
+  return {
+    ...mapCacheRow(row),
+    lastAccessedAt: now,
+  };
 }
 
 export function putFeatureCacheEntry(input: {
@@ -1020,18 +1173,20 @@ export function putFeatureCacheEntry(input: {
       : Buffer.byteLength(input.payloadJson, 'utf8') + Buffer.byteLength(cacheKey, 'utf8');
 
   const db = getProjectsDb();
-  db.prepare(
-    `INSERT INTO scholarly_feature_cache (
-       cache_key, feature, content_hash, payload_json, byte_size, created_at, last_accessed_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(cache_key) DO UPDATE SET
-       feature = excluded.feature,
-       content_hash = excluded.content_hash,
-       payload_json = excluded.payload_json,
-       byte_size = excluded.byte_size,
-       created_at = excluded.created_at,
-       last_accessed_at = excluded.last_accessed_at`,
-  ).run(cacheKey, feature, contentHash, input.payloadJson, byteSize, now, now);
+  const state = getFeatureCacheState(db);
+  syncFeatureCacheCountersIfNeeded(state);
+
+  const prevRow = state.stmts.getByteSize.get(cacheKey) as { byte_size?: number } | undefined;
+  state.stmts.upsertEntry.run(cacheKey, feature, contentHash, input.payloadJson, byteSize, now, now);
+  state.pendingTouches.delete(cacheKey);
+
+  if (prevRow && prevRow.byte_size !== undefined) {
+    const prevSize = Math.max(0, Number(prevRow.byte_size));
+    state.totalBytes = Math.max(0, state.totalBytes - prevSize + byteSize);
+  } else {
+    state.totalBytes += byteSize;
+    state.totalEntries += 1;
+  }
 
   const entry: ScholarlyFeatureCacheEntry = {
     cacheKey,
@@ -1047,7 +1202,20 @@ export function putFeatureCacheEntry(input: {
     return { entry };
   }
 
-  const maxBytes = input.maxBytes ?? DEFAULT_FEATURE_CACHE_MAX_BYTES;
+  const maxBytes = Math.max(0, Math.floor(input.maxBytes ?? DEFAULT_FEATURE_CACHE_MAX_BYTES));
+  if (state.valid && state.totalBytes <= maxBytes) {
+    return {
+      entry,
+      pruneResult: {
+        evictedCount: 0,
+        evictedBytes: 0,
+        remainingEntries: state.totalEntries,
+        remainingBytes: state.totalBytes,
+        maxBytes,
+      },
+    };
+  }
+
   const pruneResult = pruneFeatureCache(maxBytes);
   return { entry, pruneResult };
 }
@@ -1056,21 +1224,33 @@ export function deleteFeatureCacheEntry(cacheKey: string): boolean {
   const cleanKey = cacheKey.trim();
   if (!cleanKey) return false;
   const db = getProjectsDb();
-  const res = db
-    .prepare('DELETE FROM scholarly_feature_cache WHERE cache_key = ?')
-    .run(cleanKey);
-  return Number(res.changes ?? 0) > 0;
+  const state = getFeatureCacheState(db);
+  state.pendingTouches.delete(cleanKey);
+  const res = state.stmts.deleteEntry.run(cleanKey);
+  const changed = Number(res.changes ?? 0) > 0;
+  if (changed) {
+    state.valid = false;
+  }
+  return changed;
 }
 
 export function clearFeatureCache(feature?: string): number {
   const db = getProjectsDb();
+  const state = getFeatureCacheState(db);
   if (feature && feature.trim()) {
-    const res = db
-      .prepare('DELETE FROM scholarly_feature_cache WHERE feature = ?')
-      .run(feature.trim());
-    return Number(res.changes ?? 0);
+    const res = state.stmts.deleteByFeature.run(feature.trim());
+    const changes = Number(res.changes ?? 0);
+    if (changes > 0) {
+      state.valid = false;
+    }
+    return changes;
   }
-  const res = db.prepare('DELETE FROM scholarly_feature_cache').run();
+  const res = state.stmts.clearAll.run();
+  state.pendingTouches.clear();
+  state.totalBytes = 0;
+  state.totalEntries = 0;
+  state.dataVersion = readDbDataVersion(state);
+  state.valid = true;
   return Number(res.changes ?? 0);
 }
 
@@ -1083,65 +1263,94 @@ export function pruneFeatureCache(
 ): FeatureCachePruneResult {
   const budget = Math.max(0, Math.floor(maxBytes));
   const db = getProjectsDb();
+  const state = getFeatureCacheState(db);
 
-  return runImmediateTransaction(db, () => {
-    const agg = db
-      .prepare(
-        `SELECT COUNT(*) AS cnt, COALESCE(SUM(byte_size), 0) AS total_bytes
-         FROM scholarly_feature_cache`,
-      )
-      .get() as { cnt: number; total_bytes: number };
+  syncFeatureCacheCountersIfNeeded(state);
+  if (state.valid && state.totalBytes <= budget) {
+    return {
+      evictedCount: 0,
+      evictedBytes: 0,
+      remainingEntries: state.totalEntries,
+      remainingBytes: state.totalBytes,
+      maxBytes: budget,
+    };
+  }
 
-    let remainingEntries = Number(agg?.cnt ?? 0);
-    let remainingBytes = Number(agg?.total_bytes ?? 0);
+  try {
+    return runImmediateTransaction(db, () => {
+      const agg = state.stmts.sumBytes.get() as { cnt: number; total_bytes: number };
 
-    if (remainingBytes <= budget) {
+      let remainingEntries = Math.max(0, Number(agg?.cnt ?? 0));
+      let remainingBytes = Math.max(0, Number(agg?.total_bytes ?? 0));
+
+      if (remainingBytes <= budget) {
+        state.totalEntries = remainingEntries;
+        state.totalBytes = remainingBytes;
+        state.dataVersion = readDbDataVersion(state);
+        state.valid = true;
+        return {
+          evictedCount: 0,
+          evictedBytes: 0,
+          remainingEntries,
+          remainingBytes,
+          maxBytes: budget,
+        };
+      }
+
+      // Flush deferred hot-read touches inside the eviction tx so LRU order is exact.
+      flushPendingFeatureCacheTouchesInTx(state);
+
+      let evictedCount = 0;
+      let evictedBytes = 0;
+
+      while (remainingBytes > budget && remainingEntries > 0) {
+        const candidates = state.stmts.selectLruBatch.all() as Array<{
+          cache_key: string;
+          byte_size: number;
+        }>;
+        if (candidates.length === 0) break;
+
+        const keysToDelete: string[] = [];
+        for (const row of candidates) {
+          if (remainingBytes <= budget) break;
+          keysToDelete.push(row.cache_key);
+          const sz = Math.max(0, Number(row.byte_size ?? 0));
+          remainingBytes = Math.max(0, remainingBytes - sz);
+          remainingEntries = Math.max(0, remainingEntries - 1);
+          evictedCount += 1;
+          evictedBytes += sz;
+        }
+
+        if (keysToDelete.length === 0) break;
+        const batchDelete = getBatchDeleteStmt(db, state, keysToDelete.length);
+        batchDelete.run(...keysToDelete);
+      }
+
+      state.totalEntries = remainingEntries;
+      state.totalBytes = remainingBytes;
+      state.dataVersion = readDbDataVersion(state);
+      state.valid = true;
+
       return {
-        evictedCount: 0,
-        evictedBytes: 0,
+        evictedCount,
+        evictedBytes,
         remainingEntries,
         remainingBytes,
         maxBytes: budget,
       };
-    }
-
-    let evictedCount = 0;
-    let evictedBytes = 0;
-    const selectBatch = db.prepare(
-      `SELECT cache_key, byte_size
-       FROM scholarly_feature_cache
-       ORDER BY last_accessed_at ASC, created_at ASC, rowid ASC
-       LIMIT 64`,
-    );
-    const deleteStmt = db.prepare('DELETE FROM scholarly_feature_cache WHERE cache_key = ?');
-
-    while (remainingBytes > budget && remainingEntries > 0) {
-      const candidates = selectBatch.all() as Array<{ cache_key: string; byte_size: number }>;
-      if (candidates.length === 0) break;
-
-      for (const row of candidates) {
-        if (remainingBytes <= budget) break;
-        deleteStmt.run(row.cache_key);
-        const sz = Math.max(0, Number(row.byte_size ?? 0));
-        remainingBytes = Math.max(0, remainingBytes - sz);
-        remainingEntries = Math.max(0, remainingEntries - 1);
-        evictedCount += 1;
-        evictedBytes += sz;
-      }
-    }
-
-    return {
-      evictedCount,
-      evictedBytes,
-      remainingEntries,
-      remainingBytes,
-      maxBytes: budget,
-    };
-  });
+    });
+  } catch (err) {
+    state.valid = false;
+    throw err;
+  }
 }
 
 export function getFeatureCacheStats(): FeatureCacheDbStats {
   const db = getProjectsDb();
+  const state = getFeatureCacheState(db);
+  if (state.pendingTouches.size > 0) {
+    flushPendingFeatureCacheTouches(db, state);
+  }
   const rows = db
     .prepare(
       `SELECT
@@ -1178,6 +1387,11 @@ export function getFeatureCacheStats(): FeatureCacheDbStats {
       newestAccess: row.newest_access !== null ? Number(row.newest_access) : null,
     };
   }
+
+  state.totalEntries = totalEntries;
+  state.totalBytes = totalBytes;
+  state.dataVersion = readDbDataVersion(state);
+  state.valid = true;
 
   return {
     totalEntries,

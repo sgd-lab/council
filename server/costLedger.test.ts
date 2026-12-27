@@ -672,5 +672,69 @@ test('costLedger preserves O(1) LRU idempotency recency past cap and flushes evi
   });
 });
 
+test('getCouncilUsageSummary serves >32 councils from lightweight summary cache without thrashing full ledgerCache', async () => {
+  const {
+    MAX_LEDGER_CACHE_ENTRIES,
+    deleteSessionUsage,
+    flushCostLedger,
+    getCouncilUsageSummary,
+    getLedgerCacheSize,
+    getUsageSummaryCacheSize,
+  } = await import('./costLedger');
+
+  await withTempLedgerRoot(() => {
+    const count = MAX_LEDGER_CACHE_ENTRIES + 28; // 60 councils > 32-slot ledgerCache
+    for (let i = 0; i < count; i += 1) {
+      const cid = `summary-cache-council-${i}`;
+      setSessionBudgetCap(cid, i % 2 === 0 ? 1.5 : null);
+      recordSessionLlmUsage({
+        councilId: cid,
+        provider: 'openai',
+        model: 'openai:gpt-4o',
+        usage: { promptTokens: 10_000, completionTokens: 1_000, cachedTokens: 0, totalTokens: 11_000 },
+      });
+    }
+    flushCostLedger();
+    clearSessionUsageCache();
+    assert.equal(getLedgerCacheSize(), 0);
+    assert.equal(getUsageSummaryCacheSize(), 0);
+
+    // Cold summary read across all 60 councils MUST populate usageSummaryCache without touching ledgerCache
+    for (let i = 0; i < count; i += 1) {
+      const cid = `summary-cache-council-${i}`;
+      const s = getCouncilUsageSummary(cid);
+      assert.equal(s.totalTokens, 11_000);
+      assert.equal(s.totalCostUsd, 0.035);
+      assert.equal(s.budgetCapUsd, i % 2 === 0 ? 1.5 : null);
+    }
+    assert.equal(getLedgerCacheSize(), 0, 'getCouncilUsageSummary must not thrash 32-slot ledgerCache');
+    assert.equal(getUsageSummaryCacheSize(), count);
+
+    // Live mutations immediately update cached summaries
+    recordSessionLlmUsage({
+      councilId: 'summary-cache-council-0',
+      provider: 'openai',
+      model: 'openai:gpt-4o',
+      usage: { promptTokens: 10_000, completionTokens: 1_000, cachedTokens: 0, totalTokens: 11_000 },
+    });
+    assert.equal(getCouncilUsageSummary('summary-cache-council-0').totalTokens, 22_000);
+    assert.equal(getCouncilUsageSummary('summary-cache-council-0').totalCostUsd, 0.07);
+
+    setSessionBudgetCap('summary-cache-council-1', 4.25);
+    assert.equal(getCouncilUsageSummary('summary-cache-council-1').budgetCapUsd, 4.25);
+
+    // deleteSessionUsage evicts summary cache entry
+    deleteSessionUsage('summary-cache-council-2');
+    assert.equal(getUsageSummaryCacheSize(), count - 1);
+
+    // Missing council returns zero summary without throwing
+    const missing = getCouncilUsageSummary('nonexistent-council-xyz');
+    assert.equal(missing.totalCostUsd, 0);
+    assert.equal(missing.totalTokens, 0);
+    assert.equal(missing.budgetCapUsd, null);
+  });
+});
+
+
 
 

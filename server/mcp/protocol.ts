@@ -215,7 +215,18 @@ export class StdioFrameDecoder {
   public readonly maxFrameBytes: number;
   public readonly maxHeaderBytes: number;
   private readonly maxBufferBytes: number;
-  private buffer: Buffer = Buffer.alloc(0);
+  private chunks: Buffer[] = [];
+  private headIdx = 0;
+  private headOffset = 0;
+  private bufferedBytes = 0;
+  /** When non-null, a Content-Length header has already been parsed and consumed; waiting for body bytes. */
+  private pendingContentLength: number | null = null;
+  /** True once the current frame's leading bytes are known not to be a Content-Length header. */
+  private currentFrameIsNdjson = false;
+  /** Incremental scan state for the next 0x0a byte in NDJSON mode (O(N) total across chunks). */
+  private ndjsonScannedBytes = 0;
+  private ndjsonScanChunkIdx = 0;
+  private ndjsonScanChunkOffset = 0;
 
   constructor(options: StdioFrameDecoderOptions = {}) {
     this.maxFrameBytes = Math.max(256, Math.floor(options.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES));
@@ -224,21 +235,29 @@ export class StdioFrameDecoder {
   }
 
   public getBufferedBytes(): number {
-    return this.buffer.length;
+    return this.bufferedBytes;
   }
 
   public reset(): void {
-    this.buffer = Buffer.alloc(0);
+    this.chunks = [];
+    this.headIdx = 0;
+    this.headOffset = 0;
+    this.bufferedBytes = 0;
+    this.pendingContentLength = null;
+    this.currentFrameIsNdjson = false;
+    this.ndjsonScannedBytes = 0;
+    this.ndjsonScanChunkIdx = 0;
+    this.ndjsonScanChunkOffset = 0;
   }
 
   public push(chunk: Buffer | string): DecodedStdioFrame[] {
     const incoming = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
     if (incoming.length === 0) return [];
 
-    // Enforce strict buffer ceiling BEFORE allocating via Buffer.concat to prevent OOM DoS.
-    const projectedBytes = this.buffer.length + incoming.length;
+    // Enforce strict buffer ceiling BEFORE storing chunk to prevent OOM DoS.
+    const projectedBytes = this.bufferedBytes + incoming.length;
     if (projectedBytes > this.maxBufferBytes) {
-      this.buffer = Buffer.alloc(0);
+      this.reset();
       throw new McpFrameTooLargeError(
         this.maxFrameBytes,
         projectedBytes,
@@ -246,83 +265,114 @@ export class StdioFrameDecoder {
       );
     }
 
-    this.buffer = this.buffer.length === 0 ? incoming : Buffer.concat([this.buffer, incoming]);
+    this.chunks.push(incoming);
+    this.bufferedBytes = projectedBytes;
     const frames: DecodedStdioFrame[] = [];
 
-    while (this.buffer.length > 0) {
-      this.stripLeadingEmptyLines();
-      if (this.buffer.length === 0) break;
-
-      const headerPreview = this.buffer
-        .subarray(0, Math.min(this.buffer.length, Math.min(this.maxHeaderBytes, 1024)))
-        .toString('utf8');
-      const isHeaderFramed =
-        /^content-length\s*:/i.test(headerPreview) ||
-        (/^[a-z][a-z0-9-]*\s*:/i.test(headerPreview) &&
-          /(?:^|\r?\n)content-length\s*:/i.test(headerPreview));
-      if (isHeaderFramed) {
-        const headerInfo = this.findHeaderSeparator();
-        if (!headerInfo) {
-          if (this.buffer.length > this.maxHeaderBytes) {
-            const actual = this.buffer.length;
-            this.buffer = Buffer.alloc(0);
-            throw new McpFrameTooLargeError(
-              this.maxHeaderBytes,
-              actual,
-              `MCP Content-Length header exceeded maximum allowed size (${actual} bytes > ${this.maxHeaderBytes} bytes).`,
-            );
-          }
-          break;
-        }
-        if (headerInfo.index > this.maxHeaderBytes) {
-          this.buffer = Buffer.alloc(0);
-          throw new McpFrameTooLargeError(
-            this.maxHeaderBytes,
-            headerInfo.index,
-            `MCP Content-Length header exceeded maximum allowed size (${headerInfo.index} bytes > ${this.maxHeaderBytes} bytes).`,
-          );
-        }
-
-        const headerText = this.buffer.subarray(0, headerInfo.index).toString('utf8');
-        const match = headerText.match(/content-length\s*:\s*(\d+)/i);
-        if (!match) {
-          this.buffer = this.buffer.subarray(headerInfo.index + headerInfo.separatorLength);
-          frames.push({ raw: headerText, mode: 'content-length' });
-          continue;
-        }
-
-        const contentLength = Number.parseInt(match[1], 10);
-        if (!Number.isSafeInteger(contentLength) || contentLength < 0) {
-          this.buffer = Buffer.alloc(0);
-          throw new McpRpcError(
-            JsonRpcErrorCode.INVALID_REQUEST,
-            `Invalid Content-Length header value: ${match[1]}`,
-          );
-        }
-        if (contentLength > this.maxFrameBytes) {
-          this.buffer = Buffer.alloc(0);
-          throw new McpFrameTooLargeError(
-            this.maxFrameBytes,
-            contentLength,
-            `MCP Content-Length (${contentLength} bytes) exceeds maximum allowed frame size (${this.maxFrameBytes} bytes).`,
-          );
-        }
-
-        const bodyStart = headerInfo.index + headerInfo.separatorLength;
-        const bodyEnd = bodyStart + contentLength;
-        if (this.buffer.length < bodyEnd) break;
-
-        const raw = this.buffer.subarray(bodyStart, bodyEnd).toString('utf8');
-        this.buffer = this.buffer.subarray(bodyEnd);
+    while (this.bufferedBytes > 0) {
+      // Fast path: Content-Length header already parsed & consumed; wait in O(1) for body bytes.
+      if (this.pendingContentLength !== null) {
+        if (this.bufferedBytes < this.pendingContentLength) break;
+        const raw = this.consumeUtf8(this.pendingContentLength);
+        this.pendingContentLength = null;
+        this.resetFrameScanState();
         frames.push({ raw, mode: 'content-length' });
         continue;
       }
 
-      const newlineIdx = this.buffer.indexOf(0x0a);
+      if (!this.currentFrameIsNdjson) {
+        if (this.stripLeadingEmptyLines()) {
+          this.resetFrameScanState();
+        }
+        if (this.bufferedBytes === 0) break;
+
+        const firstByte = this.chunks[this.headIdx][this.headOffset];
+        const startsWithAsciiLetter =
+          (firstByte >= 0x41 && firstByte <= 0x5a) || (firstByte >= 0x61 && firstByte <= 0x7a);
+
+        let isHeaderFramed = false;
+        if (startsWithAsciiLetter) {
+          const previewLimit = Math.min(this.maxHeaderBytes, 1024);
+          const previewLen = Math.min(this.bufferedBytes, previewLimit);
+          const headerPreview = this.peekUtf8(previewLen);
+          isHeaderFramed =
+            /^content-length\s*:/i.test(headerPreview) ||
+            (/^[a-z][a-z0-9-]*\s*:/i.test(headerPreview) &&
+              /(?:^|\r?\n)content-length\s*:/i.test(headerPreview));
+          if (!isHeaderFramed && this.bufferedBytes >= previewLimit) {
+            this.currentFrameIsNdjson = true;
+          }
+        } else {
+          this.currentFrameIsNdjson = true;
+        }
+
+        if (isHeaderFramed) {
+          const headerInfo = this.findHeaderSeparator();
+          if (!headerInfo) {
+            if (this.bufferedBytes > this.maxHeaderBytes) {
+              const actual = this.bufferedBytes;
+              this.reset();
+              throw new McpFrameTooLargeError(
+                this.maxHeaderBytes,
+                actual,
+                `MCP Content-Length header exceeded maximum allowed size (${actual} bytes > ${this.maxHeaderBytes} bytes).`,
+              );
+            }
+            break;
+          }
+          if (headerInfo.index > this.maxHeaderBytes) {
+            this.reset();
+            throw new McpFrameTooLargeError(
+              this.maxHeaderBytes,
+              headerInfo.index,
+              `MCP Content-Length header exceeded maximum allowed size (${headerInfo.index} bytes > ${this.maxHeaderBytes} bytes).`,
+            );
+          }
+
+          const headerText = this.consumeUtf8(headerInfo.index);
+          this.discardBytes(headerInfo.separatorLength);
+          this.resetFrameScanState();
+
+          const match = headerText.match(/content-length\s*:\s*(\d+)/i);
+          if (!match) {
+            frames.push({ raw: headerText, mode: 'content-length' });
+            continue;
+          }
+
+          const contentLength = Number.parseInt(match[1], 10);
+          if (!Number.isSafeInteger(contentLength) || contentLength < 0) {
+            this.reset();
+            throw new McpRpcError(
+              JsonRpcErrorCode.INVALID_REQUEST,
+              `Invalid Content-Length header value: ${match[1]}`,
+            );
+          }
+          if (contentLength > this.maxFrameBytes) {
+            this.reset();
+            throw new McpFrameTooLargeError(
+              this.maxFrameBytes,
+              contentLength,
+              `MCP Content-Length (${contentLength} bytes) exceeds maximum allowed frame size (${this.maxFrameBytes} bytes).`,
+            );
+          }
+
+          if (this.bufferedBytes < contentLength) {
+            this.pendingContentLength = contentLength;
+            break;
+          }
+
+          const raw = this.consumeUtf8(contentLength);
+          this.resetFrameScanState();
+          frames.push({ raw, mode: 'content-length' });
+          continue;
+        }
+      }
+
+      const newlineIdx = this.findNewlineIncremental();
       if (newlineIdx === -1) {
-        if (this.buffer.length > this.maxFrameBytes) {
-          const actual = this.buffer.length;
-          this.buffer = Buffer.alloc(0);
+        if (this.bufferedBytes > this.maxFrameBytes) {
+          const actual = this.bufferedBytes;
+          this.reset();
           throw new McpFrameTooLargeError(
             this.maxFrameBytes,
             actual,
@@ -332,15 +382,19 @@ export class StdioFrameDecoder {
         break;
       }
       if (newlineIdx > this.maxFrameBytes) {
-        this.buffer = Buffer.alloc(0);
+        this.reset();
         throw new McpFrameTooLargeError(
           this.maxFrameBytes,
           newlineIdx,
           `MCP NDJSON frame exceeds maximum allowed size (${newlineIdx} bytes > ${this.maxFrameBytes} bytes).`,
         );
       }
-      const line = this.buffer.subarray(0, newlineIdx).toString('utf8').replace(/\r$/, '');
-      this.buffer = this.buffer.subarray(newlineIdx + 1);
+
+      const rawLine = this.consumeUtf8(newlineIdx);
+      this.discardBytes(1); // consume 0x0a
+      this.resetFrameScanState();
+
+      const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
       if (line.trim().length > 0) {
         frames.push({ raw: line, mode: 'ndjson' });
       }
@@ -350,40 +404,184 @@ export class StdioFrameDecoder {
   }
 
   public flushRemaining(): DecodedStdioFrame[] {
-    if (this.buffer.length > this.maxFrameBytes) {
-      const actual = this.buffer.length;
-      this.buffer = Buffer.alloc(0);
+    if (this.bufferedBytes > this.maxFrameBytes) {
+      const actual = this.bufferedBytes;
+      this.reset();
       throw new McpFrameTooLargeError(this.maxFrameBytes, actual);
     }
-    const remaining = this.buffer.toString('utf8').trim();
-    this.buffer = Buffer.alloc(0);
+    if (this.bufferedBytes === 0) {
+      this.reset();
+      return [];
+    }
+    const remaining = this.consumeUtf8(this.bufferedBytes).trim();
+    this.reset();
     if (!remaining) return [];
     return [{ raw: remaining, mode: 'ndjson' }];
   }
 
-  private stripLeadingEmptyLines(): void {
-    let offset = 0;
-    while (offset < this.buffer.length) {
-      const byte = this.buffer[offset];
-      if (byte === 0x0d || byte === 0x0a) {
-        offset += 1;
-      } else {
-        break;
-      }
+  private resetFrameScanState(): void {
+    this.currentFrameIsNdjson = false;
+    this.ndjsonScannedBytes = 0;
+    this.ndjsonScanChunkIdx = this.headIdx;
+    this.ndjsonScanChunkOffset = this.headOffset;
+  }
+
+  private compactChunksIfNeeded(): void {
+    if (this.bufferedBytes === 0) {
+      this.chunks = [];
+      this.headIdx = 0;
+      this.headOffset = 0;
+      this.ndjsonScanChunkIdx = 0;
+      this.ndjsonScanChunkOffset = 0;
+      return;
     }
-    if (offset > 0) {
-      this.buffer = this.buffer.subarray(offset);
+    if (this.headIdx >= 64 && this.headIdx * 2 >= this.chunks.length) {
+      const shift = this.headIdx;
+      this.chunks = this.chunks.slice(shift);
+      this.headIdx = 0;
+      this.ndjsonScanChunkIdx = Math.max(0, this.ndjsonScanChunkIdx - shift);
     }
   }
 
+  private stripLeadingEmptyLines(): boolean {
+    let stripped = false;
+    while (this.bufferedBytes > 0) {
+      const head = this.chunks[this.headIdx];
+      let off = this.headOffset;
+      while (off < head.length) {
+        const byte = head[off];
+        if (byte === 0x0d || byte === 0x0a) {
+          off += 1;
+          stripped = true;
+        } else {
+          break;
+        }
+      }
+      const delta = off - this.headOffset;
+      if (delta === 0) break;
+      this.bufferedBytes -= delta;
+      if (off >= head.length) {
+        this.headIdx += 1;
+        this.headOffset = 0;
+      } else {
+        this.headOffset = off;
+        break;
+      }
+    }
+    if (stripped) {
+      this.compactChunksIfNeeded();
+    }
+    return stripped;
+  }
+
+  private peekBuffer(byteLen: number): Buffer {
+    const head = this.chunks[this.headIdx];
+    const headAvail = head.length - this.headOffset;
+    if (byteLen <= headAvail) {
+      return head.subarray(this.headOffset, this.headOffset + byteLen);
+    }
+    const out = Buffer.allocUnsafe(byteLen);
+    let copied = 0;
+    let idx = this.headIdx;
+    let off = this.headOffset;
+    while (copied < byteLen && idx < this.chunks.length) {
+      const buf = this.chunks[idx];
+      const toCopy = Math.min(byteLen - copied, buf.length - off);
+      buf.copy(out, copied, off, off + toCopy);
+      copied += toCopy;
+      idx += 1;
+      off = 0;
+    }
+    return out;
+  }
+
+  private peekUtf8(byteLen: number): string {
+    if (byteLen <= 0) return '';
+    return this.peekBuffer(byteLen).toString('utf8');
+  }
+
+  private discardBytes(byteLen: number): void {
+    let remaining = byteLen;
+    while (remaining > 0 && this.headIdx < this.chunks.length) {
+      const head = this.chunks[this.headIdx];
+      const avail = head.length - this.headOffset;
+      if (remaining < avail) {
+        this.headOffset += remaining;
+        this.bufferedBytes -= remaining;
+        remaining = 0;
+      } else {
+        this.bufferedBytes -= avail;
+        remaining -= avail;
+        this.headIdx += 1;
+        this.headOffset = 0;
+      }
+    }
+    this.compactChunksIfNeeded();
+  }
+
+  private consumeUtf8(byteLen: number): string {
+    if (byteLen <= 0) return '';
+    const head = this.chunks[this.headIdx];
+    const headAvail = head.length - this.headOffset;
+    if (byteLen <= headAvail) {
+      const str = head.toString('utf8', this.headOffset, this.headOffset + byteLen);
+      this.bufferedBytes -= byteLen;
+      if (byteLen === headAvail) {
+        this.headIdx += 1;
+        this.headOffset = 0;
+      } else {
+        this.headOffset += byteLen;
+      }
+      this.compactChunksIfNeeded();
+      return str;
+    }
+
+    const out = Buffer.allocUnsafe(byteLen);
+    let copied = 0;
+    while (copied < byteLen && this.headIdx < this.chunks.length) {
+      const buf = this.chunks[this.headIdx];
+      const avail = buf.length - this.headOffset;
+      const toCopy = Math.min(byteLen - copied, avail);
+      buf.copy(out, copied, this.headOffset, this.headOffset + toCopy);
+      copied += toCopy;
+      this.bufferedBytes -= toCopy;
+      if (toCopy === avail) {
+        this.headIdx += 1;
+        this.headOffset = 0;
+      } else {
+        this.headOffset += toCopy;
+      }
+    }
+    this.compactChunksIfNeeded();
+    return out.toString('utf8');
+  }
+
   private findHeaderSeparator(): { index: number; separatorLength: number } | null {
-    const crlf = this.buffer.indexOf('\r\n\r\n');
-    const lf = this.buffer.indexOf('\n\n');
+    // Bounded to maxHeaderBytes + 4 so header scanning is strictly O(1) even with multi-MB bodies.
+    const scanLen = Math.min(this.bufferedBytes, this.maxHeaderBytes + 4);
+    const slice = this.peekBuffer(scanLen);
+    const crlf = slice.indexOf('\r\n\r\n');
+    const lf = slice.indexOf('\n\n');
     if (crlf === -1 && lf === -1) return null;
     if (crlf !== -1 && (lf === -1 || crlf < lf)) {
       return { index: crlf, separatorLength: 4 };
     }
     return { index: lf, separatorLength: 2 };
+  }
+
+  private findNewlineIncremental(): number {
+    while (this.ndjsonScanChunkIdx < this.chunks.length) {
+      const buf = this.chunks[this.ndjsonScanChunkIdx];
+      const startOff = this.ndjsonScanChunkOffset;
+      const found = buf.indexOf(0x0a, startOff);
+      if (found !== -1) {
+        return this.ndjsonScannedBytes + (found - startOff);
+      }
+      this.ndjsonScannedBytes += buf.length - startOff;
+      this.ndjsonScanChunkIdx += 1;
+      this.ndjsonScanChunkOffset = 0;
+    }
+    return -1;
   }
 }
 
