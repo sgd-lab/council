@@ -270,7 +270,7 @@ export async function runSynthesisStage(
       session.evidence = preFiltered.all;
     } catch {}
   }
-  const activeEvidence = session.evidence.filter((e) => !e.isRetracted);
+  const activeEvidence = session.evidence.filter((e) => !e.isRetracted && !e.tierBlocked);
   const vaultEvidence = activeEvidence.filter((e) => e.provider === 'vault_rag');
   const academicEvidence = activeEvidence
     .filter((e) => isAcademicProvider(e.provider) || Boolean(e.doi))

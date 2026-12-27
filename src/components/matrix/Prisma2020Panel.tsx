@@ -388,14 +388,19 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
               </button>
               {showDedupAudit && (
                 <div className="mt-2 max-h-28 overflow-y-auto space-y-1 text-[11px] font-mono text-ink-secondary">
-                  {dedupPairs.slice(0, 20).map((pair, idx) => (
-                    <div
-                      key={`${pair.keptId}-${pair.droppedId}-${idx}`}
-                      className="px-2 py-1 rounded bg-paper border border-hairline"
-                    >
-                      kept {pair.keptId} ← dropped {pair.droppedId} ({pair.reason})
-                    </div>
-                  ))}
+                  {dedupPairs.slice(0, 20).map((pair, idx) => {
+                    const kept = pair.canonicalId ?? pair.keptId ?? '—';
+                    const dropped = pair.duplicateId ?? pair.droppedId ?? '—';
+                    const match = pair.matchType ?? pair.reason ?? 'duplicate';
+                    return (
+                      <div
+                        key={`${kept}-${dropped}-${idx}`}
+                        className="px-2 py-1 rounded bg-paper border border-hairline"
+                      >
+                        kept {kept} ← dropped {dropped} ({match})
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -415,7 +420,7 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
           <div className="flex flex-wrap items-center gap-2 font-mono text-[11.5px] tabular-nums">
             <span className="text-ink">
               Agreement:{' '}
-              {conflictReport ? `${Math.round(conflictReport.percentAgreement * 100)}%` : '—'}
+              {conflictReport ? `${Math.round(conflictReport.percentAgreement)}%` : '—'}
             </span>
             <span className="text-ink-faint">·</span>
             <span

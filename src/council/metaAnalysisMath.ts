@@ -640,19 +640,23 @@ export function computeEggerTest(items: ReadonlyArray<PoolItem>): EggerRegressio
 export function runMetaAnalysis(
   studies: ReadonlyArray<MetaStudyRecord>,
   overrideMetric?: MetaEffectMetric,
-): MetaAnalysisComputation {
+): MetaAnalysisComputation & { warnings: string[] } {
   const effectMetric: MetaEffectMetric =
     overrideMetric ?? studies[0]?.effectMetric ?? 'SMD';
   const ratioScale = isRatioMetric(effectMetric, studies[0]?.rawInputs);
+  const warnings: string[] = [];
 
   let confirmedCount = 0;
   let pendingCount = 0;
   let excludedCount = 0;
+  const incompatibleLabels: string[] = [];
+  const doubleZeroLabels: string[] = [];
 
   const provisional: Array<{
     rec: MetaStudyRecord;
     calc: EffectSizeCalcResult;
     included: boolean;
+    validationError: string | null;
   }> = [];
 
   const poolItems: PoolItem[] = [];
@@ -668,8 +672,35 @@ export function runMetaAnalysis(
       pendingCount += 1;
     }
 
-    const included = rec.confirmed && !hasExclusion && calc.error === null && Number.isFinite(calc.variance) && calc.variance > 0;
-    provisional.push({ rec, calc, included });
+    const isBinaryMetric = rec.effectMetric === 'logOR' || rec.effectMetric === 'logRR';
+    const isDoubleZero =
+      isBinaryMetric && rec.rawInputs.events1 === 0 && rec.rawInputs.events2 === 0;
+    const isScaleMismatch = calc.isRatioScale !== ratioScale;
+
+    let validationError = calc.error;
+    if (!hasExclusion && rec.confirmed) {
+      if (isDoubleZero) {
+        doubleZeroLabels.push(rec.studyLabel);
+        validationError =
+          validationError ??
+          'Double-zero binary trial (0 events in both arms) excluded from pooling.';
+      } else if (isScaleMismatch) {
+        incompatibleLabels.push(`${rec.studyLabel} (${rec.effectMetric})`);
+        validationError =
+          validationError ??
+          `Incompatible effect scale (${calc.isRatioScale ? 'ratio' : 'continuous'} vs ${ratioScale ? 'ratio' : 'continuous'} ${effectMetric}); excluded from pooling.`;
+      }
+    }
+
+    const included =
+      rec.confirmed &&
+      !hasExclusion &&
+      !isDoubleZero &&
+      !isScaleMismatch &&
+      calc.error === null &&
+      Number.isFinite(calc.variance) &&
+      calc.variance > 0;
+    provisional.push({ rec, calc, included, validationError });
 
     if (included) {
       poolItems.push({
@@ -680,6 +711,17 @@ export function runMetaAnalysis(
         se: calc.se,
       });
     }
+  }
+
+  if (incompatibleLabels.length > 0) {
+    warnings.push(
+      `Mixed ratio and continuous effect scales detected; excluded ${incompatibleLabels.length} incompatible ${incompatibleLabels.length === 1 ? 'study' : 'studies'} from ${effectMetric} pooling: ${incompatibleLabels.join(', ')}.`,
+    );
+  }
+  if (doubleZeroLabels.length > 0) {
+    warnings.push(
+      `Excluded ${doubleZeroLabels.length} double-zero binary ${doubleZeroLabels.length === 1 ? 'trial' : 'trials'} (events1 === 0 && events2 === 0) from pooling: ${doubleZeroLabels.join(', ')}.`,
+    );
   }
 
   let fixed: PooledEstimate | null = null;
@@ -703,32 +745,34 @@ export function runMetaAnalysis(
     egger = computeEggerTest(poolItems);
   }
 
-  const computedStudies: ComputedStudyEffect[] = provisional.map(({ rec, calc, included }) => ({
-    studyId: rec.id,
-    studyLabel: rec.studyLabel,
-    year: rec.year,
-    docId: rec.docId,
-    effectMetric: rec.effectMetric,
-    effect: calc.effect,
-    variance: calc.variance,
-    se: calc.se,
-    ciLow: calc.ciLow,
-    ciHigh: calc.ciHigh,
-    displayEffect: calc.displayEffect,
-    displayCiLow: calc.displayCiLow,
-    displayCiHigh: calc.displayCiHigh,
-    isRatioScale: calc.isRatioScale,
-    continuityCorrected: calc.continuityCorrected,
-    fixedWeightPct: included ? (fixedWeightsPct.get(rec.id) ?? 0) : 0,
-    randomWeightPct: included ? (randomWeightsPct.get(rec.id) ?? 0) : 0,
-    confirmed: rec.confirmed,
-    excludedReason: rec.excludedReason,
-    includedInPool: included,
-    validationError: calc.error,
-    pdfPage: rec.pdfPage,
-    pdfBbox: rec.pdfBbox,
-    sourceTableCellText: rec.sourceTableCellText,
-  }));
+  const computedStudies: ComputedStudyEffect[] = provisional.map(
+    ({ rec, calc, included, validationError }) => ({
+      studyId: rec.id,
+      studyLabel: rec.studyLabel,
+      year: rec.year,
+      docId: rec.docId,
+      effectMetric: rec.effectMetric,
+      effect: calc.effect,
+      variance: calc.variance,
+      se: calc.se,
+      ciLow: calc.ciLow,
+      ciHigh: calc.ciHigh,
+      displayEffect: calc.displayEffect,
+      displayCiLow: calc.displayCiLow,
+      displayCiHigh: calc.displayCiHigh,
+      isRatioScale: calc.isRatioScale,
+      continuityCorrected: calc.continuityCorrected,
+      fixedWeightPct: included ? (fixedWeightsPct.get(rec.id) ?? 0) : 0,
+      randomWeightPct: included ? (randomWeightsPct.get(rec.id) ?? 0) : 0,
+      confirmed: rec.confirmed,
+      excludedReason: rec.excludedReason,
+      includedInPool: included,
+      validationError,
+      pdfPage: rec.pdfPage,
+      pdfBbox: rec.pdfBbox,
+      sourceTableCellText: rec.sourceTableCellText,
+    }),
+  );
 
   return {
     effectMetric,
@@ -749,5 +793,6 @@ export function runMetaAnalysis(
       random: leaveOneOutRandom,
     },
     egger,
+    warnings,
   };
 }

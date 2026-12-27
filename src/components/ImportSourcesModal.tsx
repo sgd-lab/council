@@ -33,7 +33,7 @@ const TABS: Array<{ id: Tab; label: string; icon: typeof FileText }> = [
   { id: 'zotero', label: 'Zotero', icon: BooksMethodIcon },
 ];
 
-const ACCEPT = '.pdf,.docx,.xlsx,.md,.csv,.txt,.pptx';
+const ACCEPT = '.pdf,.docx,.xlsx,.md,.csv,.txt,.pptx,.json,.png,.jpg,.jpeg,.webp,.html';
 const ACCEPT_EXT = ACCEPT.split(',');
 
 export type IdentifierKind = 'doi' | 'arxiv' | 'pmid' | 'url' | 'unknown';
@@ -44,7 +44,7 @@ export function classifyIdentifier(raw: string): IdentifierKind {
   if (/^(https?:\/\/(dx\.)?doi\.org\/|doi:\s*)?10\.\d{4,9}\/\S+$/i.test(s)) return 'doi';
   if (/^(arxiv:\s*)?(\d{4}\.\d{4,5}(v\d+)?|[a-z-]+(\.[A-Z]{2})?\/\d{7}(v\d+)?)$/i.test(s)) return 'arxiv';
   if (/^https?:\/\/arxiv\.org\/(abs|pdf)\//i.test(s)) return 'arxiv';
-  if (/^(pmid:\s*)?\d{1,9}$/i.test(s)) return 'pmid';
+  if (/^(pmid\s*[:#]?\s*\d{6,9}|\d{7,9})$/i.test(s)) return 'pmid';
   if (/^https?:\/\/\S+$/i.test(s)) return 'url';
   return 'unknown';
 }
@@ -54,7 +54,7 @@ function detectReferenceFormat(text: string, filename?: string): 'bibtex' | 'ris
   if (lower.endsWith('.bib')) return 'bibtex';
   if (lower.endsWith('.ris')) return 'ris';
   if (/^\s*@\w+\s*[{(]/m.test(text)) return 'bibtex';
-  if (/^TY {2}- /m.test(text)) return 'ris';
+  if (/^\s*TY\s{1,2}-\s/m.test(text)) return 'ris';
   return null;
 }
 
@@ -144,13 +144,29 @@ export function ImportSourcesModal({
   const refFormat = useMemo(() => detectReferenceFormat(refText, refName), [refText, refName]);
 
   const addFiles = (list: FileList | File[]) => {
-    const incoming = Array.from(list).filter((f) =>
-      ACCEPT_EXT.some((ext) => f.name.toLowerCase().endsWith(ext)),
-    );
-    setFiles((prev) => {
-      const seen = new Set(prev.map((f) => `${f.name}:${f.size}`));
-      return [...prev, ...incoming.filter((f) => !seen.has(`${f.name}:${f.size}`))];
-    });
+    const all = Array.from(list);
+    const incoming: File[] = [];
+    const rejected: string[] = [];
+    for (const f of all) {
+      if (ACCEPT_EXT.some((ext) => f.name.toLowerCase().endsWith(ext))) {
+        incoming.push(f);
+      } else {
+        rejected.push(f.name);
+      }
+    }
+    if (rejected.length > 0) {
+      setError(
+        `Unsupported file${rejected.length === 1 ? '' : 's'} skipped: ${rejected.join(', ')}. Supported formats: ${ACCEPT_EXT.join(', ')}.`,
+      );
+    } else if (incoming.length > 0) {
+      setError(null);
+    }
+    if (incoming.length > 0) {
+      setFiles((prev) => {
+        const seen = new Set(prev.map((f) => `${f.name}:${f.size}`));
+        return [...prev, ...incoming.filter((f) => !seen.has(`${f.name}:${f.size}`))];
+      });
+    }
   };
 
   const onDrop = (e: DragEvent) => {

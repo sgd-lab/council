@@ -18,6 +18,7 @@ import {
   listRunCheckpointsWithSummary,
   listRunStepTraces,
   loadCouncilSessionFromDb,
+  setActiveBranch,
   updatePinnedMemory,
   updateSessionCompactionSettings,
   type PinnedMemoryKind,
@@ -307,6 +308,54 @@ export function createLongChatRouter(): express.Router {
     }
     const branches = listBranches(councilId);
     res.json({ branches });
+  });
+
+  // Branch switching
+  router.post('/api/councils/:id/branches/:branchId/switch', async (req, res) => {
+    const councilId = req.params.id;
+    const branchId = req.params.branchId?.trim();
+    if (!branchId) {
+      res.status(400).json({ error: 'Branch ID is required.' });
+      return;
+    }
+    if (!ensureCouncilExists(councilId)) {
+      res.status(404).json({ error: 'Council session not found.' });
+      return;
+    }
+    try {
+      const result = await withSessionLock(councilId, () => {
+        const branches = listBranches(councilId);
+        const target = branches.find((b) => b.branchId === branchId);
+        if (!target) {
+          return null;
+        }
+        setActiveBranch(councilId, branchId);
+        const updatedSession = getCouncilSession(councilId);
+        if (updatedSession) {
+          updatedSession.activeBranchId = branchId;
+        }
+        const streamSeq = getSessionStreamSeq(councilId);
+        return {
+          ok: true,
+          councilId,
+          activeBranchId: branchId,
+          branch: target,
+          branches,
+          session: updatedSession ?? loadCouncilSessionFromDb(councilId),
+          streamSeq,
+        };
+      });
+      if (!result) {
+        res.status(404).json({ error: `Branch "${branchId}" not found.` });
+        return;
+      }
+      res.setHeader('X-Council-Stream-Seq', String(result.streamSeq));
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to switch branch.',
+      });
+    }
   });
 
   // Compaction summaries & range expansion
@@ -746,10 +795,11 @@ export function createLongChatRouter(): express.Router {
       return;
     }
     const limit = parseOptionalInt(req.query.limit) ?? 6;
+    const dbSession = loadCouncilSessionFromDb(councilId);
     const branchId =
       typeof req.query.branchId === 'string' && req.query.branchId.trim()
         ? req.query.branchId.trim()
-        : 'main';
+        : dbSession?.activeBranchId || 'main';
     const rawScope = typeof req.query.scope === 'string' ? req.query.scope.trim().toLowerCase() : 'all';
     const validScopes = new Set<RecallScope>(['all', 'chat', 'board', 'artifacts', 'summaries', 'ledger']);
     const scope: RecallScope = validScopes.has(rawScope as RecallScope) ? (rawScope as RecallScope) : 'all';

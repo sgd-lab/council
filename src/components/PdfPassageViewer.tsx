@@ -345,6 +345,7 @@ export function PdfPassageViewer({
   const [noteDraft, setNoteDraft] = useState('');
   const [noteColor, setNoteColor] = useState<HighlightColor>('amber');
   const [savingAnnotation, setSavingAnnotation] = useState(false);
+  const [annotationError, setAnnotationError] = useState<string | null>(null);
 
   const activeDocIdRef = useRef(docId);
   activeDocIdRef.current = docId;
@@ -814,6 +815,7 @@ export function PdfPassageViewer({
     if (!selectionBubble || savingAnnotation) return;
     const originDocId = docId;
     setSavingAnnotation(true);
+    setAnnotationError(null);
     try {
       const created = await createDocumentAnnotation(originDocId, {
         page: selectionBubble.page,
@@ -832,8 +834,10 @@ export function PdfPassageViewer({
       setNoteComposerOpen(false);
       setNoteDraft('');
       window.getSelection()?.removeAllRanges();
-    } catch {
-      return;
+    } catch (err) {
+      if (activeDocIdRef.current === originDocId) {
+        setAnnotationError(err instanceof Error ? err.message : 'Failed to save annotation.');
+      }
     } finally {
       if (activeDocIdRef.current === originDocId) {
         setSavingAnnotation(false);
@@ -846,24 +850,30 @@ export function PdfPassageViewer({
     patch: { note?: string; color?: HighlightColor; tags?: string[] },
   ) => {
     const originDocId = docId;
+    setAnnotationError(null);
     try {
       const updated = await updateDocumentAnnotation(originDocId, annotationId, patch);
       if (activeDocIdRef.current !== originDocId) return;
       setAnnotations((prev) => prev.map((item) => (item.id === annotationId ? updated : item)));
-    } catch {
-      return;
+    } catch (err) {
+      if (activeDocIdRef.current === originDocId) {
+        setAnnotationError(err instanceof Error ? err.message : 'Failed to update annotation.');
+      }
     }
   };
 
   const handleDeleteAnnotation = async (annotationId: string) => {
     const originDocId = docId;
+    setAnnotationError(null);
     try {
       await deleteDocumentAnnotation(originDocId, annotationId);
       if (activeDocIdRef.current !== originDocId) return;
       setAnnotations((prev) => prev.filter((item) => item.id !== annotationId));
       setActiveAnnotationId((prev) => (prev === annotationId ? null : prev));
-    } catch {
-      return;
+    } catch (err) {
+      if (activeDocIdRef.current === originDocId) {
+        setAnnotationError(err instanceof Error ? err.message : 'Failed to delete annotation.');
+      }
     }
   };
 
@@ -1566,6 +1576,23 @@ export function PdfPassageViewer({
           </div>
         )}
       </div>
+
+      {annotationError && (
+        <div
+          role="alert"
+          className="px-3 py-1.5 bg-error-tint border-b border-error-border text-signal-error text-xs flex items-center justify-between gap-2 shrink-0"
+        >
+          <span className="truncate">{annotationError}</span>
+          <button
+            type="button"
+            onClick={() => setAnnotationError(null)}
+            aria-label="Dismiss annotation error"
+            className="text-signal-error hover:opacity-80 shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       <div className="flex flex-1 min-h-0 overflow-hidden">
         <div ref={scrollRef} onScroll={onScroll} className="flex-1 min-h-0 overflow-auto relative">

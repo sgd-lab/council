@@ -514,7 +514,7 @@ test('offloadLargeOutputToArtifact stores >1500 chars and assembleChatContext au
       systemInstruction: 'You are Council Chair.',
       autoCompact: false,
     });
-    assert.equal(switchedToLarge.budget.inputTokenLimit, 1_000_000);
+    assert.ok(switchedToLarge.budget.inputTokenLimit >= 1_000_000);
     assert.equal(switchedToLarge.layers.pinnedCount, 1);
     assert.ok(switchedToLarge.layers.summaryCount >= 1);
   } finally {

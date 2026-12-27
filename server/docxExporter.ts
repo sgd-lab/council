@@ -29,7 +29,11 @@ const CITE_SENTINEL_START = '\uE000CC|';
 const CITE_SENTINEL_END = '\uE001';
 
 function sanitizeBookmarkSegment(raw: string): string {
-  const cleaned = raw.trim().replace(/[^A-Za-z0-9._-]/g, '_');
+  const cleaned = raw
+    .trim()
+    .replace(/[^A-Za-z0-9_]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
   return cleaned.length > 0 ? cleaned.slice(0, 64) : 'unknown';
 }
 
@@ -40,9 +44,14 @@ export function buildCouncilCiteBookmarkName(
 ): string {
   const safeDoc = sanitizeBookmarkSegment(docId);
   const safePage = Number.isFinite(page) && page >= 1 ? Math.floor(page) : 1;
-  return occurrence <= 1
-    ? `council-cite:${safeDoc}:${safePage}`
-    : `council-cite:${safeDoc}:${safePage}:${occurrence}`;
+  const suffix = occurrence <= 1 ? `_${safePage}` : `_${safePage}_o${Math.floor(occurrence)}`;
+  const longCandidate = `council_cite_${safeDoc}${suffix}`;
+  if (longCandidate.length <= 40) {
+    return longCandidate;
+  }
+  const shortPrefix = 'cc_';
+  const maxDocLen = Math.max(1, 40 - shortPrefix.length - suffix.length);
+  return `${shortPrefix}${safeDoc.slice(0, maxDocLen)}${suffix}`;
 }
 
 interface FormattedCitationsWithBookmarksResult {

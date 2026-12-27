@@ -444,7 +444,7 @@ export function applyAcceptedEditsToMarkdown(
       }
 
       // Check if insertion is already present in markdown
-      if (nextMarkdown.includes(insertionText)) {
+      if (insertionText.trim().length >= 24 && nextMarkdown.includes(insertionText)) {
         appliedItemIds.push(item.id);
         outcomes.push({
           itemId: item.id,

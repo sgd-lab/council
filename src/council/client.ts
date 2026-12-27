@@ -3233,7 +3233,7 @@ export class CouncilClient {
     if (options?.offlineOnly) formData.append('offlineOnly', 'true');
     if (options?.runImmediately) formData.append('runImmediately', 'true');
 
-    const res = await fetch(`${this.base}/api/draft-audit/start`, {
+    const res = await this.fetchImpl(`${this.base}/api/draft-audit/start`, {
       method: 'POST',
       body: formData,
       signal: options?.signal,

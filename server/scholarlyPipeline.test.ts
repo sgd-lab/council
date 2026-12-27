@@ -364,7 +364,8 @@ describe('scholarlyPipeline — Closed-Loop Multi-Model STORM', () => {
       callModel: synthFailCaller,
     });
 
-    assert.equal(synthFailed.status, 'failed');
+    assert.equal(synthFailed.status, 'partial_failure');
+    assert.ok(synthFailed.personas.length >= 1);
     assert.equal(synthFailed.consensusPoints.length, 0);
     assert.equal(synthFailed.blindSpots.length, 0);
     assert.match(synthFailed.error ?? '', /Synthesis failed: HTTP 500/);

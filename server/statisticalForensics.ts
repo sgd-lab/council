@@ -437,30 +437,33 @@ function lineNumberFromStarts(lineStarts: number[], index: number): number {
   return lo;
 }
 
-const P_TAIL = String.raw`[,;]\s*p\s*([=<>≤≥]|<=|>=)\s*((?:\d*\.?\d+)(?:e[-+]?\d+)?)`;
+const P_TAIL = String.raw`[,;]\s*[*_]?p[*_]?\s*([=<>≤≥]|<=|>=)\s*((?:\d*\.?\d+)(?:e[-+]?\d+)?)`;
 const MEAN_THEN_N_RE =
   /\b(?:M|mean)\s*[:=]\s*([-−]?\d+\.\d+)(?:[^;\n]{0,40}?)\b[Nn]\s*[:=]\s*(\d+)\b/gi;
 const N_THEN_MEAN_RE =
   /\b[Nn]\s*[:=]\s*(\d+)(?:[^;\n]{0,40}?)\b(?:M|mean)\s*[:=]\s*([-−]?\d+\.\d+)\b/gi;
 const T_STAT_RE = new RegExp(
-  String.raw`\bt\s*\(\s*(\d+(?:\.\d+)?)\s*\)\s*=\s*([-−]?\d*\.?\d+)\s*` + P_TAIL,
+  String.raw`(?<![A-Za-z0-9_])[*_]?t[*_]?\s*\(\s*(\d+(?:\.\d+)?)\s*\)\s*=\s*([-−]?\d*\.?\d+)\s*` +
+    P_TAIL,
   'gi',
 );
 const F_STAT_RE = new RegExp(
-  String.raw`\bF\s*\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)\s*=\s*(\d*\.?\d+)\s*` + P_TAIL,
+  String.raw`(?<![A-Za-z0-9_])[*_]?F[*_]?\s*\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)\s*=\s*(\d*\.?\d+)\s*` +
+    P_TAIL,
   'g',
 );
 const CHI2_STAT_RE = new RegExp(
-  String.raw`(?:\bchi2|\bchi-square|\bX2|χ²|χ2)\s*\(\s*(\d+(?:\.\d+)?)(?:\s*,\s*[Nn]\s*=\s*\d+)?\s*\)\s*=\s*(\d*\.?\d+)\s*` +
+  String.raw`(?<![A-Za-z0-9_])[*_]?(?:chi2|chi-square|X2|χ²|χ2)[*_]?\s*\(\s*(\d+(?:\.\d+)?)(?:\s*,\s*[Nn]\s*=\s*\d+)?\s*\)\s*=\s*(\d*\.?\d+)\s*` +
     P_TAIL,
   'gi',
 );
 const R_STAT_RE = new RegExp(
-  String.raw`\br\s*\(\s*(\d+(?:\.\d+)?)\s*\)\s*=\s*([-−]?\d*\.?\d+)\s*` + P_TAIL,
+  String.raw`(?<![A-Za-z0-9_])[*_]?r[*_]?\s*\(\s*(\d+(?:\.\d+)?)\s*\)\s*=\s*([-−]?\d*\.?\d+)\s*` +
+    P_TAIL,
   'gi',
 );
 const Z_STAT_RE = new RegExp(
-  String.raw`\b[zZ]\s*=\s*([-−]?\d*\.?\d+)\s*` + P_TAIL,
+  String.raw`(?<![A-Za-z0-9_])[*_]?[zZ][*_]?\s*=\s*([-−]?\d*\.?\d+)\s*` + P_TAIL,
   'g',
 );
 const FRAC_THEN_PCT_RE =

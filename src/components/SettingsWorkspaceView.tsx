@@ -836,6 +836,10 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                   </div>
                 </section>
               )}
+
+              <Suspense fallback={<PanelFallback label="Plugins & MCP" />}>
+                <PluginsAndMcpPanel onUseSkill={onUseSkill} />
+              </Suspense>
             </div>
           )}
         </div>

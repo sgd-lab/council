@@ -1551,26 +1551,23 @@ Return structured JSON.`,
   if (synthesisState.error) {
     errorParts.push(`Synthesis failed: ${synthesisState.error}`);
   }
-  const status: StormExecutionStatus = synthesisState.error
-    ? 'failed'
-    : failedPersonas.length > 0
+  const status: StormExecutionStatus =
+    synthesisState.error || failedPersonas.length > 0
       ? 'partial_failure'
       : 'completed';
 
   const finalMachineState: StormMachineState =
-    status === 'failed'
-      ? 'FAILED'
-      : status === 'partial_failure'
-        ? 'PARTIAL_FAILURE'
-        : 'COMPLETED';
+    status === 'partial_failure'
+      ? 'PARTIAL_FAILURE'
+      : 'COMPLETED';
   if (fsm.canTransition(finalMachineState)) {
     transition(
       finalMachineState,
       status === 'completed'
         ? `STORM DAG completed (${completedPersonas.length} Rooks + Bishop synthesis).`
-        : status === 'partial_failure'
-          ? `STORM DAG completed with ${failedPersonas.length} failed Rook(s).`
-          : `STORM Bishop synthesis failed: ${synthesisState.error ?? 'unknown error'}.`,
+        : synthesisState.error
+          ? `STORM Bishop synthesis failed; preserved ${completedPersonas.length} completed Rook critique(s): ${synthesisState.error}.`
+          : `STORM DAG completed with ${failedPersonas.length} failed Rook(s).`,
     );
   }
 

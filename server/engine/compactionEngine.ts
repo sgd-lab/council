@@ -8,6 +8,7 @@ import {
   insertCompactionSummary,
   listCompactionSummaries,
   listPinnedMemory,
+  loadCouncilSessionFromDb,
   runInTransaction,
   type CompactionSummaryRecord,
   type CompactionVerificationStatus,
@@ -103,6 +104,7 @@ export interface RunSessionCompactionParams {
   scope?: 'chat' | 'board';
   activeModel: string;
   summarizerModel?: string;
+  systemTokens?: number;
   targetRatio?: number;
   minVerbatimTailTurns?: number;
   maxActiveSummaries?: number;
@@ -400,7 +402,7 @@ export function verifyCompactionSummary(params: {
     if (!item.active) continue;
     const anchors = extractPinnedAnchorTerms(item);
     for (const anchor of anchors) {
-      if (!haystack.includes(anchor.toLowerCase())) {
+      if (rawLower.includes(anchor.toLowerCase()) && !haystack.includes(anchor.toLowerCase())) {
         // Check if this anchor is absent in the compacted summary
         if (!missingPinnedAnchors.includes(anchor)) {
           missingPinnedAnchors.push(anchor);
@@ -775,71 +777,81 @@ export async function rollupHierarchicalSummaries(params: {
 }): Promise<CompactionSummaryRecord | null> {
   const maxActive = Math.max(2, params.maxActiveSummaries ?? 4);
   const maxTokens = Math.max(1024, params.layer3MaxTokens ?? 16_000);
-  const active = listCompactionSummaries(params.councilId, {
-    branchId: params.branchId,
-    scope: params.scope,
-    includeSuperseded: false,
-  });
-  const totalTok = active.reduce((sum, s) => sum + s.tokenEstimate, 0);
-  if (active.length <= maxActive && totalTok <= maxTokens) return null;
-  if (active.length < 2) return null;
+  const MAX_ROLLUP_ITERATIONS = 5;
+  let lastRolled: CompactionSummaryRecord | null = null;
+  let previousTotalTok = Number.POSITIVE_INFINITY;
 
-  // Roll up the oldest contiguous batch of active summaries (at least 2).
-  const batchCount = Math.min(active.length, Math.max(2, Math.min(4, active.length - 1)));
-  const children = active.slice(0, batchCount);
-  const nextLevel = children.reduce((mx, c) => Math.max(mx, c.level), 0) + 1;
-  const startSeq = children[0].startSeq;
-  const endSeq = children[children.length - 1].endSeq;
-  const combinedText = children
-    .map((c) => `[Summary ${c.id} | #${c.startSeq}-#${c.endSeq} | L${c.level}]\n${c.renderedMarkdown}`)
-    .join('\n\n');
-  const rawTokensReplaced = children.reduce((sum, c) => sum + c.tokenEstimate, 0);
-  const requiredCitations = extractCitationIdsFromText(combinedText, 40);
+  for (let iter = 0; iter < MAX_ROLLUP_ITERATIONS; iter += 1) {
+    const active = listCompactionSummaries(params.councilId, {
+      branchId: params.branchId,
+      scope: params.scope,
+      includeSuperseded: false,
+    });
+    const totalTok = active.reduce((sum, s) => sum + s.tokenEstimate, 0);
+    if (active.length <= maxActive && totalTok <= maxTokens) break;
+    if (active.length < 2) break;
+    if (iter > 0 && active.length <= maxActive && totalTok >= previousTotalTok) break;
+    previousTotalTok = totalTok;
 
-  const outcome = await summarizeWithVerificationAndRetry({
-    councilId: params.councilId,
-    rawText: combinedText,
-    rawTokensReplaced,
-    pinnedItems: params.pinnedItems,
-    requiredCitationIds: requiredCitations,
-    summarizerModel: params.summarizerModel,
-    thinkingLevel: params.thinkingLevel,
-    callModel: params.callModel,
-    usesCustomCallModel: params.usesCustomCallModel,
-    signal: params.signal,
-    label: `rollup-${params.scope}-${startSeq}-${endSeq}-L${nextLevel}`,
-  });
+    // Roll up the oldest contiguous batch of active summaries (at least 2).
+    const batchCount = Math.min(active.length, Math.max(2, Math.min(4, active.length - 1)));
+    const children = active.slice(0, batchCount);
+    const nextLevel = children.reduce((mx, c) => Math.max(mx, c.level), 0) + 1;
+    const startSeq = children[0].startSeq;
+    const endSeq = children[children.length - 1].endSeq;
+    const combinedText = children
+      .map((c) => `[Summary ${c.id} | #${c.startSeq}-#${c.endSeq} | L${c.level}]\n${c.renderedMarkdown}`)
+      .join('\n\n');
+    const rawTokensReplaced = children.reduce((sum, c) => sum + c.tokenEstimate, 0);
+    const requiredCitations = extractCitationIdsFromText(combinedText, 40);
 
-  if (!outcome.ok || !outcome.parsed || outcome.verificationStatus === 'failed') {
-    return null;
+    const outcome = await summarizeWithVerificationAndRetry({
+      councilId: params.councilId,
+      rawText: combinedText,
+      rawTokensReplaced,
+      pinnedItems: params.pinnedItems,
+      requiredCitationIds: requiredCitations,
+      summarizerModel: params.summarizerModel,
+      thinkingLevel: params.thinkingLevel,
+      callModel: params.callModel,
+      usesCustomCallModel: params.usesCustomCallModel,
+      signal: params.signal,
+      label: `rollup-${params.scope}-${startSeq}-${endSeq}-L${nextLevel}`,
+    });
+
+    if (!outcome.ok || !outcome.parsed || outcome.verificationStatus === 'failed') {
+      break;
+    }
+
+    const renderedWithHeader = renderCompactionSummaryMarkdown(outcome.parsed, {
+      scope: params.scope,
+      startSeq,
+      endSeq,
+      level: nextLevel,
+    });
+
+    lastRolled = insertCompactionSummary({
+      councilId: params.councilId,
+      branchId: params.branchId,
+      scope: params.scope,
+      level: nextLevel,
+      startSeq,
+      endSeq,
+      childSummaryIds: children.map((c) => c.id),
+      structured: outcome.parsed as unknown as Record<string, unknown>,
+      renderedMarkdown: renderedWithHeader,
+      tokenEstimate: estimateTextTokens(renderedWithHeader, getProviderFromModelId(outcome.usedModel)),
+      rawTokensReplaced: children.reduce((sum, c) => sum + c.rawTokensReplaced, 0),
+      summarizerModel: outcome.usedModel,
+      verificationStatus: outcome.verificationStatus,
+      verification: outcome.verification as unknown as Record<string, unknown>,
+      costUsd: outcome.costUsd,
+      promptTokens: outcome.promptTokens,
+      completionTokens: outcome.completionTokens,
+    });
   }
 
-  const renderedWithHeader = renderCompactionSummaryMarkdown(outcome.parsed, {
-    scope: params.scope,
-    startSeq,
-    endSeq,
-    level: nextLevel,
-  });
-
-  return insertCompactionSummary({
-    councilId: params.councilId,
-    branchId: params.branchId,
-    scope: params.scope,
-    level: nextLevel,
-    startSeq,
-    endSeq,
-    childSummaryIds: children.map((c) => c.id),
-    structured: outcome.parsed as unknown as Record<string, unknown>,
-    renderedMarkdown: renderedWithHeader,
-    tokenEstimate: estimateTextTokens(renderedWithHeader, getProviderFromModelId(outcome.usedModel)),
-    rawTokensReplaced: children.reduce((sum, c) => sum + c.rawTokensReplaced, 0),
-    summarizerModel: outcome.usedModel,
-    verificationStatus: outcome.verificationStatus,
-    verification: outcome.verification as unknown as Record<string, unknown>,
-    costUsd: outcome.costUsd,
-    promptTokens: outcome.promptTokens,
-    completionTokens: outcome.completionTokens,
-  });
+  return lastRolled;
 }
 
 export async function runSessionCompaction(
@@ -900,9 +912,14 @@ export async function runSessionCompaction(
     catalog: params.catalog,
   });
   const targetRatio = params.targetRatio ?? settings.tokenBudgetRatio;
+  const systemTokens =
+    typeof params.systemTokens === 'number'
+      ? params.systemTokens
+      : estimateTextTokens(loadCouncilSessionFromDb(params.councilId)?.researchBrief || '', activeProvider) + 250;
   const activeBudget = computeContextBudget({
     model: params.activeModel,
     tokenBudgetRatio: targetRatio,
+    systemTokens,
     pinnedTokens: pinnedItems.reduce((sum, p) => sum + p.tokenEstimate, 0),
     summaryTokens: activeSummaries.reduce((sum, s) => sum + s.tokenEstimate, 0),
     recentTokens: rawMessages.reduce(

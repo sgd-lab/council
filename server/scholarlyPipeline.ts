@@ -1158,7 +1158,7 @@ export async function proposeStormCritiquePatchWithLLM(params: {
   model: string;
   signal?: AbortSignal;
   callModel: StructuredModelCaller;
-}): Promise<StormCritiquePatchProposal> {
+}): Promise<StormCritiquePatchProposal & { error?: string }> {
   const citedIds = params.citedEvidenceIds ?? [];
   const target = findBestTargetParagraph(params.reportMarkdown, params.critiquePoint, citedIds);
   const activeEvidence = activeEvidenceOf(params.evidence);
@@ -1212,13 +1212,15 @@ Return JSON with \`proposedText\`, \`rationale\`, and \`citationsUsed\`.`,
     };
   } catch (err) {
     if (isBudgetErr(err)) throw err;
+    const error = errMsg(err, 100);
     return {
       personaName: params.personaName,
       targetSectionHeading: target.heading,
       originalText: target.paragraph,
       proposedText: target.paragraph,
-      rationale: `Could not generate automated patch (${errMsg(err, 100)}). Original prose preserved.`,
+      rationale: `Could not generate automated patch (${error}). Original prose preserved.`,
       citationsUsed: [],
+      error,
     };
   }
 }
@@ -1231,7 +1233,7 @@ export function updateStormBlindSpotStatus(
   let updatedSpot: StormBlindSpot | null = null;
   const nextBlindSpots = storm.blindSpots.map((bs) => {
     if (bs.id !== blindSpotId) return bs;
-    updatedSpot = { ...bs, status, addressedInGapFill: status === 'resolved' ? true : bs.addressedInGapFill };
+    updatedSpot = { ...bs, status, addressedInGapFill: status === 'resolved' };
     return updatedSpot;
   });
   return { storm: { ...storm, blindSpots: nextBlindSpots }, blindSpot: updatedSpot };

@@ -103,6 +103,10 @@ export function createRoundTripRouter(): express.Router {
         }
 
         const session = getCouncilSession(parsedFields.data.sessionId);
+        if (!session) {
+          res.status(404).json({ error: 'Council session not found.' });
+          return;
+        }
         const buffer = await readMulterFileBuffer(uploadedFile);
 
         const { importRecord, items } = importSupervisorDocx({
@@ -110,7 +114,7 @@ export function createRoundTripRouter(): express.Router {
           filename: originalName,
           buffer,
           reviewerNameOverride: parsedFields.data.reviewerName,
-          evidence: session?.evidence ?? [],
+          evidence: session.evidence ?? [],
         });
 
         res.status(201).json({

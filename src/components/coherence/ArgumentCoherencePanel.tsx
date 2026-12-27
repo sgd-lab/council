@@ -639,7 +639,7 @@ export default function ArgumentCoherencePanel({
                             : 'bg-surface text-ink-muted border-hairline hover:text-ink'
                         }`}
                       >
-                        All ({filteredIssues.length})
+                        All ({issueStatusFilter === 'all' ? issueCounts.total : issueCounts[issueStatusFilter]})
                       </button>
                       {COHERENCE_ISSUE_KINDS.map((kind) => {
                         const count = issueCounts.byKind[kind];

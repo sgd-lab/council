@@ -1301,10 +1301,10 @@ export async function deleteVaultDocument(councilId: string, docId: string): Pro
   const removed = unlinkOrDeleteCouncilDocument(councilId, docId);
   if (removed && !getLibraryDocumentDetail(docId)) {
     try {
-      const { removeLibraryDocumentShingles } = await import('./engine/quoteGuardIndex.js');
+      const { removeLibraryDocumentShingles } = await import('./engine/quoteGuardIndex');
       removeLibraryDocumentShingles(docId);
-    } catch {
-      // Non-fatal: shingle index cleanup must not block document deletion
+    } catch (shingleErr) {
+      console.warn('[ragVault] Failed to remove quoteGuard shingles for deleted document:', docId, shingleErr);
     }
   }
   return removed;

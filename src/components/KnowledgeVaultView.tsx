@@ -202,6 +202,11 @@ const DocumentRow = memo(function DocumentRow({
   return (
     <article
       aria-label={doc.title}
+      draggable={true}
+      onDragStart={(e) => {
+        e.dataTransfer.setData(COUNCIL_DOC_DRAG_MIME, doc.id);
+        e.dataTransfer.effectAllowed = 'move';
+      }}
       onClick={(e) => {
         if (!(e.target as HTMLElement).closest('button, input, select, a, form, [role="menu"], [data-slot="button"]')) {
           actions.onOpenReader(doc);
@@ -442,6 +447,7 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
 
   const [importOpen, setImportOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [dragOverColId, setDragOverColId] = useState<string | null>(null);
   const [uploadingDrop, setUploadingDrop] = useState(false);
 
   const [readerFocus, setReaderFocus] = useState<LibraryPassageFocus | null>(null);
@@ -963,6 +969,58 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
                 minMenuWidth="w-36"
                 options={SORT_OPTIONS}
               />
+            </div>
+          )}
+
+          {centerMode === 'documents' && collections.length > 0 && (
+            <div
+              role="group"
+              aria-label="Collections (drop a document onto a folder to move it)"
+              className="flex flex-wrap items-center gap-1.5 pt-0.5"
+            >
+              {collections.map((col) => {
+                const isActive = collectionFilter === col.id;
+                const isDropTarget = dragOverColId === col.id;
+                const count = col.documentCount ?? collectionCounts.get(col.id) ?? 0;
+                return (
+                  <button
+                    key={col.id}
+                    type="button"
+                    onClick={() => setCollectionFilter(isActive ? 'all' : col.id)}
+                    onDragOver={(e) => {
+                      if (!isInternalDocDrag(e)) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverColId !== col.id) setDragOverColId(col.id);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverColId === col.id) setDragOverColId(null);
+                    }}
+                    onDrop={(e) => {
+                      if (!isInternalDocDrag(e)) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setDragOverColId(null);
+                      const draggedId = e.dataTransfer.getData(COUNCIL_DOC_DRAG_MIME);
+                      const doc = documents.find((d) => d.id === draggedId);
+                      if (doc) {
+                        void handleAssignCollection(doc, col.id);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                      isDropTarget
+                        ? 'border-accent bg-accent-tint text-accent ring-1 ring-accent'
+                        : isActive
+                          ? 'border-border-strong bg-surface text-foreground shadow-xs font-medium'
+                          : 'border-border bg-recessed/60 text-muted-foreground hover:text-foreground hover:bg-surface-raised'
+                    }`}
+                  >
+                    <Folder className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span className="truncate max-w-[160px]">{col.name}</span>
+                    <span className="font-mono text-[10px] opacity-70 tabular-nums">{count}</span>
+                  </button>
+                );
+              })}
             </div>
           )}
 

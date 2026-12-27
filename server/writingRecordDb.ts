@@ -288,7 +288,7 @@ export function computeWritingRecordChainHash(input: {
   promptSummary: string;
   contentSha256: string;
 }): string {
-  const payload = [
+  const payload = JSON.stringify([
     input.prevHash,
     input.sessionId,
     String(input.createdAt),
@@ -301,7 +301,7 @@ export function computeWritingRecordChainHash(input: {
     input.modelId,
     input.promptSummary,
     input.contentSha256,
-  ].join('|');
+  ]);
   return crypto.createHash('sha256').update(payload, 'utf8').digest('hex');
 }
 

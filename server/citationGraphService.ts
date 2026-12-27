@@ -927,7 +927,7 @@ function buildPayloadFromAnalysis(
   };
 }
 
-function persistAnalysisToDb(analysis: GraphAnalysisResult): void {
+function persistAnalysisToDb(analysis: GraphAnalysisResult, councilId?: string | null): void {
   runLibraryTransaction((db) => {
     ensureCitationGraphIndexes(db);
     const updateNode = db.prepare(
@@ -944,19 +944,38 @@ function persistAnalysisToDb(analysis: GraphAnalysisResult): void {
       );
     }
 
-    // Replace stale co_cited edges among this subgraph cleanly using indexed batched IN(...) deletes
+    // Replace stale co_cited edges strictly within this subgraph so edges belonging to other councils are preserved
     const nodeKeys = analysis.nodes.map((n) => n.paperKey);
-    for (let offset = 0; offset < nodeKeys.length; offset += SQL_IN_CHUNK_SIZE) {
-      const chunk = nodeKeys.slice(offset, offset + SQL_IN_CHUNK_SIZE);
-      const placeholders = chunk.map(() => '?').join(',');
-      db.prepare(
-        `DELETE FROM citation_graph_edges
-         WHERE relation = 'co_cited' AND source_key IN (${placeholders})`,
-      ).run(...chunk);
-      db.prepare(
-        `DELETE FROM citation_graph_edges
-         WHERE relation = 'co_cited' AND target_key IN (${placeholders})`,
-      ).run(...chunk);
+    for (let i = 0; i < nodeKeys.length; i += SQL_IN_CHUNK_SIZE) {
+      const srcChunk = nodeKeys.slice(i, i + SQL_IN_CHUNK_SIZE);
+      const srcPlaceholders = srcChunk.map(() => '?').join(',');
+      for (let j = 0; j < nodeKeys.length; j += SQL_IN_CHUNK_SIZE) {
+        const tgtChunk = nodeKeys.slice(j, j + SQL_IN_CHUNK_SIZE);
+        const tgtPlaceholders = tgtChunk.map(() => '?').join(',');
+        if (councilId) {
+          db.prepare(
+            `DELETE FROM citation_graph_edges
+             WHERE relation = 'co_cited'
+               AND source_key IN (${srcPlaceholders})
+               AND target_key IN (${tgtPlaceholders})
+               AND NOT EXISTS (
+                 SELECT 1
+                 FROM citation_graph_council_nodes c1
+                 JOIN citation_graph_council_nodes c2 ON c1.council_id = c2.council_id
+                 WHERE c1.paper_key = citation_graph_edges.source_key
+                   AND c2.paper_key = citation_graph_edges.target_key
+                   AND c1.council_id != ?
+               )`,
+          ).run(...srcChunk, ...tgtChunk, councilId);
+        } else {
+          db.prepare(
+            `DELETE FROM citation_graph_edges
+             WHERE relation = 'co_cited'
+               AND source_key IN (${srcPlaceholders})
+               AND target_key IN (${tgtPlaceholders})`,
+          ).run(...srcChunk, ...tgtChunk);
+        }
+      }
     }
 
     if (analysis.coCitedEdges.length > 0) {
@@ -1481,8 +1500,38 @@ export async function buildOrExpandCitationGraph(
     if (maxHops >= 2 && !params.signal?.aborted) {
       const hop1Db = getLibraryDb();
       const seedKeySet = new Set(touchedKeys.slice(0, activeSeeds.length));
-      const hop1Candidates = Array.from(new Set(touchedKeys))
-        .filter((k) => !seedKeySet.has(k))
+      const hop1Unique = Array.from(new Set(touchedKeys)).filter((k) => !seedKeySet.has(k));
+      const scoreByKey = new Map<string, { influentialScore: number; citationCount: number }>();
+      for (let offset = 0; offset < hop1Unique.length; offset += SQL_IN_CHUNK_SIZE) {
+        const chunk = hop1Unique.slice(offset, offset + SQL_IN_CHUNK_SIZE);
+        const placeholders = chunk.map(() => '?').join(',');
+        const scoreRows = hop1Db
+          .prepare(
+            `SELECT paper_key, influential_score, citation_count
+             FROM citation_graph_nodes
+             WHERE paper_key IN (${placeholders})`,
+          )
+          .all(...chunk) as Array<{
+          paper_key: string;
+          influential_score: number | null;
+          citation_count: number | null;
+        }>;
+        for (const r of scoreRows) {
+          scoreByKey.set(r.paper_key, {
+            influentialScore: Number(r.influential_score ?? 0),
+            citationCount: Number(r.citation_count ?? 0),
+          });
+        }
+      }
+      const hop1Candidates = hop1Unique
+        .sort((a, b) => {
+          const sa = scoreByKey.get(a) ?? { influentialScore: 0, citationCount: 0 };
+          const sb = scoreByKey.get(b) ?? { influentialScore: 0, citationCount: 0 };
+          if (sb.influentialScore !== sa.influentialScore) {
+            return sb.influentialScore - sa.influentialScore;
+          }
+          return sb.citationCount - sa.citationCount;
+        })
         .slice(0, Math.min(maxSeeds, 6));
 
       const hop2Results = await mapWithConcurrency(
@@ -1559,7 +1608,7 @@ export async function buildOrExpandCitationGraph(
   }));
 
   const analysis = analyzeCitationGraph(mappedNodes, mappedEdges);
-  persistAnalysisToDb(analysis);
+  persistAnalysisToDb(analysis, councilId);
 
   return {
     graph: buildPayloadFromAnalysis(councilId, analysis),

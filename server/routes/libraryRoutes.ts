@@ -298,10 +298,10 @@ export function createLibraryRouter(): express.Router {
         return;
       }
       try {
-        const { removeLibraryDocumentShingles } = await import('../engine/quoteGuardIndex.js');
+        const { removeLibraryDocumentShingles } = await import('../engine/quoteGuardIndex');
         removeLibraryDocumentShingles(req.params.docId);
-      } catch {
-        // Non-fatal: shingle cleanup must not fail document deletion
+      } catch (shingleErr) {
+        console.warn('[libraryRoutes] Failed to remove quoteGuard shingles for deleted document:', req.params.docId, shingleErr);
       }
       res.json({ ok: true });
     } catch (err) {
@@ -318,14 +318,17 @@ export function createLibraryRouter(): express.Router {
         res.status(400).json({ error: 'Provide at least one document id to delete.' });
         return;
       }
+      const existingIds = Array.from(new Set(ids.filter(Boolean))).filter((id) => hasLibraryDocument(id));
       const deleted = batchDeleteLibraryDocuments(ids);
-      try {
-        const { removeLibraryDocumentShingles } = await import('../engine/quoteGuardIndex.js');
-        for (const id of ids) {
-          removeLibraryDocumentShingles(id);
+      if (deleted > 0 && existingIds.length > 0) {
+        try {
+          const { removeLibraryDocumentShingles } = await import('../engine/quoteGuardIndex');
+          for (const id of existingIds) {
+            removeLibraryDocumentShingles(id);
+          }
+        } catch (shingleErr) {
+          console.warn('[libraryRoutes] Failed to remove quoteGuard shingles during batch delete:', shingleErr);
         }
-      } catch {
-        // Non-fatal: shingle cleanup must not fail batch deletion
       }
       res.json({ ok: true, deleted });
     } catch (err) {
@@ -376,7 +379,7 @@ export function createLibraryRouter(): express.Router {
     try {
       const docId = req.params.docId;
       const rawFmt = typeof req.query.format === 'string' ? req.query.format.trim().toLowerCase() : 'markdown';
-      const format = rawFmt === 'zotero' ? 'zotero' : 'markdown';
+      const format = rawFmt === 'zotero' ? 'zotero' : rawFmt === 'json' ? 'json' : 'markdown';
       const exported = exportDocumentAnnotations(docId, format);
       if (!exported) {
         res.status(404).json({ error: 'Library document not found.' });

@@ -38,6 +38,7 @@ import {
   type PaperColumnExtractionOutput,
 } from '../extractionQueue';
 import {
+  computePrisma2020Counts,
   createInitialPrisma2020State,
   deduplicatePrismaRecords,
   detectPrismaConflicts,
@@ -120,7 +121,42 @@ export function createPhase2Router(): express.Router {
             session.evidence.map((e) => e.id),
           );
           if (built) {
-            session.extractionMatrix = built;
+            const existing = session.extractionMatrix;
+            if (!existing) {
+              session.extractionMatrix = built;
+            } else {
+              const existingColIds = new Set(existing.columns.map((c) => c.id));
+              const mergedColumns = [
+                ...existing.columns,
+                ...built.columns.filter((c) => !existingColIds.has(c.id)),
+              ];
+              const rowMap = new Map<string, Record<string, ExtractionMatrixCell>>();
+              for (const row of existing.rows) {
+                rowMap.set(row.evidenceId, { ...row.cells });
+              }
+              for (const row of built.rows) {
+                const target = rowMap.get(row.evidenceId) ?? {};
+                for (const [colId, cell] of Object.entries(row.cells)) {
+                  if (target[colId]?.humanVerified) continue;
+                  target[colId] = cell;
+                }
+                rowMap.set(row.evidenceId, target);
+              }
+              const evidenceOrder = session.evidence.map((e) => e.id);
+              const orderedIds = [
+                ...evidenceOrder.filter((id) => rowMap.has(id)),
+                ...Array.from(rowMap.keys()).filter((id) => !evidenceOrder.includes(id)),
+              ];
+              session.extractionMatrix = {
+                generatedAt: built.generatedAt,
+                model: built.model ?? existing.model,
+                columns: mergedColumns,
+                rows: orderedIds.map((evidenceId) => ({
+                  evidenceId,
+                  cells: rowMap.get(evidenceId) ?? {},
+                })),
+              };
+            }
             persistAndBroadcastSession(session, true);
           }
         }),
@@ -248,6 +284,18 @@ export function createPhase2Router(): express.Router {
       confidence,
       humanVerified,
     });
+    const queueStore = getExtractionQueueStore();
+    for (const job of queueStore.listJobsForCouncil(session.id)) {
+      queueStore.setCellHumanVerified({
+        jobId: job.id,
+        evidenceId,
+        columnId,
+        value,
+        quote,
+        confidence,
+        humanVerified,
+      });
+    }
     persistAndBroadcastSession(session, true);
     res.json({ session, matrix: session.extractionMatrix });
   });
@@ -624,8 +672,8 @@ export function createPhase2Router(): express.Router {
       return;
     }
 
-    // Update report markdown (which also persists a new immutable restore snapshot!)
-    updateReportMarkdown(session, target.markdown);
+    // Update report markdown without creating a duplicate "Manual Edit" snapshot
+    updateReportMarkdown(session, target.markdown, undefined, { skipRevisionSnapshot: true });
     const restoreSnapshot = saveReportRevisionSnapshot({
       councilId: session.id,
       revision: session.report.revision,
@@ -859,10 +907,11 @@ export function createPhase2Router(): express.Router {
     }
     const deduplication = deduplicatePrismaRecords(session.evidence);
     const prev = loadPrisma2020State<Prisma2020State>(session.id);
-    const nextState = prev
+    const nextState: Prisma2020State = prev
       ? {
           ...prev,
           deduplication,
+          counts: computePrisma2020Counts(deduplication, prev.records),
           updatedAt: new Date().toISOString(),
         }
       : createInitialPrisma2020State(session.evidence, session.prismaScreening);

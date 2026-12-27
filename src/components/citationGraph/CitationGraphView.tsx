@@ -417,14 +417,19 @@ export const CitationGraphView = memo(function CitationGraphView({
         animated: false,
       })),
     };
-    void computeElkGraphLayout(spec).then((res) => {
-      if (cancelled) return;
-      const next: Record<string, { x: number; y: number }> = {};
-      for (const [id, pos] of Object.entries(res.positions)) {
-        next[id] = { x: pos.x, y: pos.y };
-      }
-      setLayoutPositions(next);
-    });
+    void computeElkGraphLayout(spec)
+      .then((res) => {
+        if (cancelled) return;
+        const next: Record<string, { x: number; y: number }> = {};
+        for (const [id, pos] of Object.entries(res.positions)) {
+          next[id] = { x: pos.x, y: pos.y };
+        }
+        setLayoutPositions(next);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setLayoutPositions({});
+      });
     return () => {
       cancelled = true;
     };

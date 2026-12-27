@@ -175,6 +175,7 @@ export default function NoveltyGridPanel({
       setRunning(true);
       setRunError(null);
       setSelectedCell(null);
+      setFacetDraft(null);
       setInsertedWording(false);
       setProgress({
         stage: 'decomposing',

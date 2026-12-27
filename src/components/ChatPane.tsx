@@ -558,19 +558,21 @@ export const ChatPane = memo(function ChatPane({
     [selectedModel, modelsById, contextBudget?.budget.usedInputTokens, fallbackEstimate.usedTokens, sessionId, onChangeModel],
   );
 
-  const handleCompactNow = useCallback(async (opts?: { targetRatio?: number }) => {
-    if (!sessionId || !onCompactNow || compacting) return;
+  const handleCompactNow = useCallback(async (opts?: { targetRatio?: number }): Promise<boolean> => {
+    if (!sessionId || !onCompactNow || compacting) return false;
     const originKey = draftStorageKeyRef.current;
     setCompacting(true);
     setFormError(null);
     try {
       await onCompactNow(opts);
-      if (draftStorageKeyRef.current !== originKey) return;
+      if (draftStorageKeyRef.current !== originKey) return false;
       await refreshLongChatMetadata(sessionId, selectedModel);
+      return true;
     } catch (err) {
       if (draftStorageKeyRef.current === originKey) {
         setFormError(err instanceof Error ? err.message : 'Compaction failed.');
       }
+      return false;
     } finally {
       if (draftStorageKeyRef.current === originKey) {
         setCompacting(false);
@@ -599,8 +601,9 @@ export const ChatPane = memo(function ChatPane({
     if (!pendingModelSwitch || !sessionId) return;
     const originKey = draftStorageKeyRef.current;
     const nextModel = pendingModelSwitch.modelId;
-    await handleCompactNow({ targetRatio: 0.55 });
+    const compacted = await handleCompactNow({ targetRatio: 0.55 });
     if (draftStorageKeyRef.current !== originKey) return;
+    if (!compacted) return;
     setPendingModelSwitch(null);
     onChangeModel(nextModel);
   }, [pendingModelSwitch, sessionId, handleCompactNow, onChangeModel]);
@@ -1379,7 +1382,7 @@ export const ChatPane = memo(function ChatPane({
               estimatedCostUsd={costEstimate?.highUsd ?? null}
               sessionCostUsd={session?.usageSummary?.totalCostUsd ?? null}
               budgetCapUsd={session?.usageSummary?.budgetCapUsd ?? null}
-              onCompactNow={onCompactNow ? () => handleCompactNow() : undefined}
+              onCompactNow={onCompactNow ? () => { void handleCompactNow(); } : undefined}
               onChangeThreshold={handleChangeThreshold}
             />
           ) : undefined

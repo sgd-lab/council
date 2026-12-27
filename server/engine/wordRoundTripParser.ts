@@ -142,6 +142,18 @@ export function parseCouncilCitationMarker(raw: string): ParsedCitationMarker | 
     };
   }
 
+  const singleUnderscoreMatch = trimmed.match(
+    /^(?:council_cite|cc)_([A-Za-z0-9._-]+)_(\d+)(?:_o\d+)?$/i,
+  );
+  if (singleUnderscoreMatch) {
+    const pageNum = parseInt(singleUnderscoreMatch[2], 10);
+    return {
+      rawMarker: trimmed,
+      docId: singleUnderscoreMatch[1],
+      page: Number.isFinite(pageNum) && pageNum >= 1 ? pageNum : null,
+    };
+  }
+
   return null;
 }
 
@@ -493,7 +505,28 @@ function parseWordXmlPart(ctx: ParsePartContext): ParsePartResult {
           const bmName = attrs['name'] ?? '';
           const parsedMarker = parseCouncilCitationMarker(bmName);
           if (bmId && parsedMarker) {
-            activeBookmarks.set(bmId, { marker: parsedMarker, chunks: [] });
+            const sanitizeKey = (raw: string): string =>
+              raw
+                .trim()
+                .replace(/[^A-Za-z0-9_]/g, '_')
+                .replace(/_+/g, '_')
+                .replace(/^_+|_+$/g, '');
+            const wantedKey = sanitizeKey(parsedMarker.docId);
+            let resolvedDocId = parsedMarker.docId;
+            for (const ev of ctx.evidence) {
+              if (ev.id === parsedMarker.docId || sanitizeKey(ev.id) === wantedKey) {
+                resolvedDocId = ev.id;
+                break;
+              }
+              if (ev.vaultDocId && (ev.vaultDocId === parsedMarker.docId || sanitizeKey(ev.vaultDocId) === wantedKey)) {
+                resolvedDocId = ev.vaultDocId;
+                break;
+              }
+            }
+            activeBookmarks.set(bmId, {
+              marker: { ...parsedMarker, docId: resolvedDocId },
+              chunks: [],
+            });
           }
         } else if (localTag === 'bookmarkEnd') {
           const attrs = parseXmlAttributes(attrStr);

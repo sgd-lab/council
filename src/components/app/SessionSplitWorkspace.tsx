@@ -25,6 +25,7 @@ import type {
   ThinkingLevelOption,
 } from '../../council/types';
 import type { CompactionResultResponse, StreamHealthInfo } from '../../council/longChatTypes';
+import { getProviderFromModelId } from '../../council/modelCapabilities';
 import { COUNCIL_MOTION } from '../../design/motion';
 import type { CouncilTheme } from '../../design/theme';
 import type { LibraryPassageFocus } from '../KnowledgeVaultView';
@@ -396,16 +397,17 @@ export function SessionSplitWorkspace({
   const handleSendSubagentMessage = useCallback(
     async (entry: SubagentEntry, text: string, modelOverride?: string) => {
       if (!entry.threadId.startsWith('member:')) {
-        const provider =
-          (entry.provider as
-            | 'gemini'
-            | 'openai'
-            | 'anthropic'
-            | 'openrouter'
-            | 'ollama'
-            | 'lmstudio'
-            | 'custom'
-            | undefined) ?? 'gemini';
+        const provider = modelOverride
+          ? getProviderFromModelId(modelOverride)
+          : ((entry.provider as
+              | 'gemini'
+              | 'openai'
+              | 'anthropic'
+              | 'openrouter'
+              | 'ollama'
+              | 'lmstudio'
+              | 'custom'
+              | undefined) ?? 'gemini');
         const modelSelection = modelOverride
           ? {
               instanceId: `byok:${provider}`,
@@ -430,16 +432,17 @@ export function SessionSplitWorkspace({
   const handleRetrySubagent = useCallback(
     async (entry: SubagentEntry, modelOverride?: string) => {
       if (!entry.threadId.startsWith('member:')) {
-        const provider =
-          (entry.provider as
-            | 'gemini'
-            | 'openai'
-            | 'anthropic'
-            | 'openrouter'
-            | 'ollama'
-            | 'lmstudio'
-            | 'custom'
-            | undefined) ?? 'gemini';
+        const provider = modelOverride
+          ? getProviderFromModelId(modelOverride)
+          : ((entry.provider as
+              | 'gemini'
+              | 'openai'
+              | 'anthropic'
+              | 'openrouter'
+              | 'ollama'
+              | 'lmstudio'
+              | 'custom'
+              | undefined) ?? 'gemini');
         const modelSelection = modelOverride
           ? {
               instanceId: `byok:${provider}`,
@@ -895,7 +898,17 @@ export function SessionSplitWorkspace({
                     workGroupFilterMode={workGroupFilterMode}
                     onChangeWorkGroupFilterMode={setWorkGroupFilterMode}
                     onBackToSubagents={() => setRightPanelTab('subagents')}
-                    onOpenParent={() => setRightPanelTab('report')}
+                    onOpenParent={() => {
+                      if (sideEntry.parentThreadId) {
+                        const parent = entryById.get(sideEntry.parentThreadId);
+                        openSubagentInSidePane(
+                          sideEntry.parentThreadId,
+                          parent?.title ?? sideEntry.parentThreadId,
+                        );
+                        return;
+                      }
+                      closeSideThread(sideEntry.id);
+                    }}
                     onOpenInMainView={() => handleOpenInMainView(sideEntry)}
                     onClose={() => closeSideThread(sideEntry.id)}
                     onStopSubagent={handleStopSubagent}

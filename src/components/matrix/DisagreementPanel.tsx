@@ -199,6 +199,7 @@ export default function DisagreementPanel({
     setErrorMessage(null);
     setLastRecomputeMs(null);
     setInsertedKeys({});
+    setClaimInput('');
   }, [session.id]);
 
   const savedAnalyses = historyQuery.data?.analyses ?? [];

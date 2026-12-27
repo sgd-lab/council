@@ -344,7 +344,19 @@ async function startServer() {
   syncLlmRatePoliciesFromStore();
   initCouncilEngine();
   migrateAllLegacyVaultsOnStartup();
-  const orchestrator = new Orchestrator();
+  const validRuntimeModes = new Set(['read_only', 'supervised', 'auto_research', 'full_access'] as const);
+  const envMaxMode = process.env.COUNCIL_MAX_RUNTIME_MODE?.trim();
+  const maxRuntimeMode = (
+    envMaxMode && validRuntimeModes.has(envMaxMode as 'read_only' | 'supervised' | 'auto_research' | 'full_access')
+      ? envMaxMode
+      : 'auto_research'
+  ) as 'read_only' | 'supervised' | 'auto_research' | 'full_access';
+  const orchestrator = new Orchestrator({
+    runtimeModeCeiling: {
+      organization: 'council-local',
+      maxRuntimeMode,
+    },
+  });
   await orchestrator.init();
   setGlobalSubagentOrchestrator(orchestrator);
   startResearchAlertsScheduler();
@@ -1650,6 +1662,19 @@ async function startServer() {
       const customPersonas = Array.isArray(req.body?.customPersonas)
         ? req.body.customPersonas
         : undefined;
+      const asyncMode = req.body?.async === true || req.query.async === 'true';
+      if (asyncMode) {
+        res.off('close', onClose);
+        res.status(202).json({
+          accepted: true,
+          councilId: session.id,
+          status: 'running',
+        });
+        void runSessionStormRoundtable(session, focusPrompt, customPersonas).catch((bgErr) => {
+          console.warn('[storm/run] Background STORM roundtable failed:', bgErr);
+        });
+        return;
+      }
       const result = await runSessionStormRoundtable(session, focusPrompt, customPersonas, reqAbort.signal);
       if (!res.writableEnded) {
         res.json(result);

@@ -2248,6 +2248,13 @@ export class Orchestrator {
         targetModelSelection: command.modelSelection,
       });
       const now = new Date().toISOString();
+      const nextModelLabel = resolveModelLabel(command.modelSelection);
+      const updatedThread: AppThread = {
+        ...projection.thread,
+        modelSelection: command.modelSelection,
+        modelLabel: nextModelLabel,
+        updatedAt: now,
+      };
       const events: DomainEvent[] = [
         {
           type: 'thread.model-selection-updated',
@@ -2259,13 +2266,21 @@ export class Orchestrator {
           type: 'thread.updated',
           threadId: command.threadId,
           occurredAt: now,
-          payload: {
-            ...projection.thread,
-            modelSelection: command.modelSelection,
-            updatedAt: now,
-          },
+          payload: updatedThread,
         },
       ];
+      if (projection.thread.parentThreadId) {
+        events.push({
+          type: 'subagent.updated',
+          threadId: projection.thread.parentThreadId,
+          occurredAt: now,
+          payload: this.buildSubagentRecordFromThread(updatedThread, {
+            model: command.modelSelection.model,
+            modelLabel: nextModelLabel,
+            updatedAt: now,
+          }),
+        });
+      }
       const effects: PendingOrchestrationEffect[] = [];
 
       const activeSess = this.activeSessionsByThread.get(command.threadId);
@@ -2451,10 +2466,28 @@ export class Orchestrator {
     return this.withThreadLock(command.threadId, async () => {
       const projection = await this.projectionStore.getThreadProjection(command.threadId, true);
       if (!projection) throw new Error(`Thread "${command.threadId}" not found.`);
+      const targetRunOrdinal = Math.max(
+        0,
+        Math.min(command.targetRunOrdinal, projection.thread.lastRunOrdinal),
+      );
+      const reason = 'Thread rolled back';
+      const activeRun = this.activeRunsByThread.get(command.threadId);
+      if (activeRun && !activeRun.abortController.signal.aborted) {
+        activeRun.abortController.abort(new Error(reason));
+      }
+      const extCtrl = this.externalAbortControllers.get(command.threadId);
+      if (extCtrl && !extCtrl.signal.aborted) {
+        extCtrl.abort(new Error(reason));
+      }
+      await this.outbox.cancelUnsettled({
+        threadId: command.threadId,
+        effectTypes: ['provider-turn.start', 'provider-turn.restart', 'provider-turn.steer'],
+        reason,
+      });
       const now = new Date().toISOString();
       const events: DomainEvent[] = [];
       for (const run of projection.runs) {
-        if (run.ordinal > command.targetRunOrdinal && run.status !== 'rolled_back') {
+        if (run.ordinal > targetRunOrdinal && run.status !== 'rolled_back') {
           events.push({
             type: 'run.updated',
             threadId: command.threadId,
@@ -2472,7 +2505,7 @@ export class Orchestrator {
           ...projection.thread,
           status: 'idle',
           activeRunId: null,
-          lastRunOrdinal: command.targetRunOrdinal,
+          lastRunOrdinal: targetRunOrdinal,
           updatedAt: now,
         },
       });
@@ -2486,7 +2519,7 @@ export class Orchestrator {
           request: {
             type: 'provider-thread.rollback',
             providerThreadId: activeSess.providerThread.id,
-            targetRunOrdinal: command.targetRunOrdinal,
+            targetRunOrdinal,
           },
         });
       }
@@ -2498,6 +2531,7 @@ export class Orchestrator {
         events,
         effects,
       });
+      await this.cancelPendingRequestsForThread(command.threadId, reason);
       return {
         committed: res.committed,
         threadId: command.threadId,
@@ -2536,6 +2570,11 @@ export class Orchestrator {
     const batchCommandId: CommandId = `cmd:delegate:${uid('del')}`;
 
     const parentLineageDepth = parent.lineage?.depth ?? (parent.parentThreadId ? 1 : 0);
+    if (parentLineageDepth >= 3) {
+      throw new Error(
+        `Maximum delegation depth of 3 reached for parent thread "${args.parentThreadId}".`,
+      );
+    }
     const rootThreadId = parent.lineage?.rootThreadId ?? parent.parentThreadId ?? args.parentThreadId;
 
     for (const item of plan) {

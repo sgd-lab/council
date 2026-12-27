@@ -101,7 +101,7 @@ export interface ZoteroAnnotationExportItem {
 }
 
 export interface DocumentAnnotationsExportResult {
-  format: 'markdown' | 'zotero';
+  format: 'markdown' | 'zotero' | 'json';
   docId: string;
   docTitle: string;
   filename: string;
@@ -3438,7 +3438,7 @@ function toZoteroHexColor(color: string): string {
 
 export function exportDocumentAnnotations(
   docId: string,
-  format: 'markdown' | 'zotero' = 'markdown',
+  format: 'markdown' | 'zotero' | 'json' = 'markdown',
 ): DocumentAnnotationsExportResult | null {
   const db = getLibraryDb();
   const docRow = db
@@ -3454,6 +3454,28 @@ export function exportDocumentAnnotations(
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 60) || docId;
+
+  if (format === 'json') {
+    const authors = safeJsonParse<string[]>(docRow.authors_json, []);
+    const payload = {
+      docId: docRow.id,
+      docTitle: docRow.title,
+      authors,
+      year: docRow.year,
+      doi: docRow.doi,
+      format: 'json' as const,
+      annotations,
+    };
+
+    return {
+      format: 'json',
+      docId: docRow.id,
+      docTitle: docRow.title,
+      filename: `${safeBase}-annotations.json`,
+      contentType: 'application/json; charset=utf-8',
+      content: JSON.stringify(payload, null, 2),
+    };
+  }
 
   if (format === 'zotero') {
     const items: ZoteroAnnotationExportItem[] = annotations.map((ann, idx) => ({

@@ -218,6 +218,7 @@ test('validateAndNormalizeVisualBlock validates echarts, council-figure, markdow
     JSON.stringify({
       kind: 'echarts',
       title: 'Demand Growth',
+      sourceIds: ['ev-1'],
       option: { xAxis: { type: 'category', data: ['2026'] }, yAxis: { type: 'value' }, series: [{ type: 'bar', data: [610] }] },
     }),
     'chart',

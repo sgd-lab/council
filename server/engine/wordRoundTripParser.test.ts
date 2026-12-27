@@ -33,6 +33,7 @@ import {
   updateRoundTripItem,
 } from '../roundTripDb';
 import { createRoundTripRouter } from '../routes/roundTripRoutes';
+import { createCouncilSession, removeCouncilSession } from '../councilEngine';
 
 function buildSyntheticSupervisorDocx(): Buffer {
   const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -457,14 +458,35 @@ test('Express /api/roundtrip endpoints support multipart upload, list, item patc
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
 
+  const seeded = createCouncilSession({
+    title: 'Round-trip HTTP test session',
+    researchBrief: 'Test brief',
+    autoRun: false,
+    skipPresetWorkers: true,
+  });
+  const httpSessionId = seeded.id;
+
   try {
     const { port } = server.address() as AddressInfo;
     const baseUrl = `http://127.0.0.1:${port}/api/roundtrip`;
 
-    // 1. Multipart upload of synthetic .docx
+    // 0. Nonexistent session must be rejected with 404 (no orphan imports)
     const docxBuf = buildSyntheticSupervisorDocx();
+    const orphanForm = new FormData();
+    orphanForm.append('sessionId', 'nonexistent-session-xyz');
+    orphanForm.append(
+      'file',
+      new Blob([new Uint8Array(docxBuf)], {
+        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      }),
+      'orphan.docx',
+    );
+    const orphanRes = await fetch(`${baseUrl}/import`, { method: 'POST', body: orphanForm });
+    assert.equal(orphanRes.status, 404);
+
+    // 1. Multipart upload of synthetic .docx
     const form = new FormData();
-    form.append('sessionId', 'session-http-rt-1');
+    form.append('sessionId', httpSessionId);
     form.append(
       'file',
       new Blob([new Uint8Array(docxBuf)], {
@@ -486,7 +508,7 @@ test('Express /api/roundtrip endpoints support multipart upload, list, item patc
     assert.equal(importJson.importRecord.summary.citationPreservationPct, 100);
 
     // 2. GET /api/roundtrip/:sessionId
-    const listRes = await fetch(`${baseUrl}/session-http-rt-1`);
+    const listRes = await fetch(`${baseUrl}/${httpSessionId}`);
     assert.equal(listRes.status, 200);
     const listJson = (await listRes.json()) as {
       ok: boolean;
@@ -515,7 +537,7 @@ test('Express /api/roundtrip endpoints support multipart upload, list, item patc
     assert.equal(patchJson.item.responseText, 'We added the requested neuroimaging reference.');
 
     // Verify SQLite persistence directly
-    const dbImports = listRoundTripImportsBySession('session-http-rt-1');
+    const dbImports = listRoundTripImportsBySession(httpSessionId);
     assert.equal(dbImports.length, 1);
     const dbItems = listRoundTripItemsByImport(importJson.importRecord.id);
     assert.equal(dbItems.find((i) => i.id === targetItemId)?.status, 'answered');
@@ -546,11 +568,12 @@ test('Express /api/roundtrip endpoints support multipart upload, list, item patc
 
     // 5. Reject non-.docx file cleanly
     const badForm = new FormData();
-    badForm.append('sessionId', 'session-http-rt-1');
+    badForm.append('sessionId', httpSessionId);
     badForm.append('file', new Blob(['not a docx'], { type: 'text/plain' }), 'notes.txt');
     const badRes = await fetch(`${baseUrl}/import`, { method: 'POST', body: badForm });
     assert.equal(badRes.status, 400);
   } finally {
+    removeCouncilSession(httpSessionId);
     await new Promise<void>((resolve) => server.close(() => resolve()));
     closeProjectsDb();
     setProjectsDbPathForTests(null);

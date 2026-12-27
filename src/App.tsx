@@ -936,11 +936,15 @@ export default function App() {
   }, [handleInsertCitedQuote]);
 
   const handleJumpToSeq = useCallback(
-    (seq: number) => {
+    (seq: number, channel?: string) => {
       setReadingMode(false);
-      setSelectedChannel('*');
       setHighlightedSeq(seq);
-      navigateToMode('subagents');
+      if (channel && channel !== 'chat') {
+        setSelectedChannel(channel);
+        navigateToMode('subagents');
+      } else {
+        navigateToMode('studio');
+      }
     },
     [navigateToMode],
   );

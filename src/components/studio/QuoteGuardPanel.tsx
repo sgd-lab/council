@@ -31,6 +31,7 @@ import {
   getLatestQuoteGuardResult,
   loadDismissedQuoteGuardKeys,
   loadQuoteGuardSettings,
+  publishQuoteGuardResult,
   QUOTE_GUARD_RESULT_EVENT,
   QUOTE_GUARD_SETTINGS_EVENT,
   requestForceQuoteGuardScan,
@@ -196,13 +197,20 @@ export function QuoteGuardPanel({
             !dismissedSet.has(computeQuoteGuardDismissKey('borrowed', h.docId, h.draftExcerpt)),
         );
         if (ctrl.signal.aborted || activeSessionIdRef.current !== sessionId) return;
-        setScanResult({
+        const nextResult: QuoteGuardScanResult = {
           alteredQuotes: filteredAltered,
           borrowedSpans: filteredBorrowed,
           durationMs: res.durationMs,
           indexedDocCount: res.indexedDocCount,
           scannedWordCount: res.scannedWordCount,
           quotedSpanCount: res.quotedSpanCount,
+        };
+        setScanResult(nextResult);
+        publishQuoteGuardResult({
+          sessionId,
+          result: nextResult,
+          scanning: false,
+          error: null,
         });
         void refreshStats();
       } catch (err) {

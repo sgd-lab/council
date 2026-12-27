@@ -375,12 +375,9 @@ export default function DraftAuditPanel({
     try {
       await councilClient.deleteDraftAudit(deletedId);
       if (activeSessionIdRef.current !== sessionAtDelete) return;
-      let nextAuditId: string | null = null;
-      setAudits((prev) => {
-        const remaining = prev.filter((a) => a.id !== deletedId);
-        nextAuditId = remaining[0]?.id ?? null;
-        return remaining;
-      });
+      const remaining = audits.filter((a) => a.id !== deletedId);
+      const nextAuditId = remaining[0]?.id ?? null;
+      setAudits((prev) => prev.filter((a) => a.id !== deletedId));
       if (nextAuditId) {
         await handleSelectAudit(nextAuditId);
       } else {
@@ -391,7 +388,7 @@ export default function DraftAuditPanel({
       if (activeSessionIdRef.current !== sessionAtDelete) return;
       setErrorMessage(err instanceof Error ? err.message : 'Unable to delete draft audit.');
     }
-  }, [activeDetail, handleSelectAudit, onShowToast, session.id, stopActiveStream]);
+  }, [activeDetail, audits, handleSelectAudit, onShowToast, session.id, stopActiveStream]);
 
   const handleDecisionChange = useCallback(
     async (itemId: string, userDecision: DraftAuditUserDecision, userNote?: string) => {

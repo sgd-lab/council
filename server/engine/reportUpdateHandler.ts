@@ -128,6 +128,7 @@ export interface ValidatedVisualResult {
   block: string;
   visualKind: string;
   valid: boolean;
+  error?: string;
 }
 
 export function attachRoutingMeta(
@@ -437,19 +438,33 @@ export function validateAndNormalizeVisualBlock(
 
   const tryRepairVisualJson = (rawJson: string): ValidatedVisualResult | null => {
     let inputJson = rawJson;
-    if (evidenceIds.length > 0) {
-      const parsed = tryParseJsonObject(rawJson);
-      const hasSourceIds = Array.isArray(parsed?.sourceIds) && parsed.sourceIds.length > 0;
-      const hasSourcesAlias = Array.isArray(parsed?.sources) && parsed.sources.length > 0;
-      if (parsed && !hasSourceIds && !hasSourcesAlias) {
-        inputJson = JSON.stringify({ ...parsed, sourceIds: evidenceIds.slice(0, 4) });
-      }
+    const parsed = tryParseJsonObject(rawJson);
+    const hasSourceIds = Array.isArray(parsed?.sourceIds);
+    const hasSourcesAlias = Array.isArray(parsed?.sources);
+    if (parsed && !hasSourceIds && !hasSourcesAlias) {
+      inputJson = JSON.stringify({ ...parsed, sourceIds: [] });
     }
     const repaired = repairAndNormalizeVisualSpec(inputJson, validIdSet, provenanceContext);
     if (repaired.spec) {
       const specObj = repaired.spec as Record<string, unknown>;
-      if ((!Array.isArray(specObj.sourceIds) || specObj.sourceIds.length === 0) && evidenceIds.length > 0) {
-        specObj.sourceIds = evidenceIds.slice(0, 4);
+      if (!Array.isArray(specObj.sourceIds) || specObj.sourceIds.length === 0) {
+        specObj.sourceIds = [];
+        const existingProv =
+          specObj.provenance && typeof specObj.provenance === 'object'
+            ? (specObj.provenance as Record<string, unknown>)
+            : {};
+        specObj.provenance = {
+          ...existingProv,
+          status: 'illustrative_unverified',
+          verifiedNumericMatches:
+            typeof existingProv.verifiedNumericMatches === 'number'
+              ? existingProv.verifiedNumericMatches
+              : 0,
+          totalNumericPoints:
+            typeof existingProv.totalNumericPoints === 'number'
+              ? existingProv.totalNumericPoints
+              : 0,
+        };
       }
       return {
         block: `\`\`\`council-visual\n${JSON.stringify(specObj, null, 2)}\n\`\`\``,
@@ -505,26 +520,11 @@ export function validateAndNormalizeVisualBlock(
   }
 
   if (editSubKind === 'diagram') {
-    const fallbackDiagram = {
-      kind: 'reactflow',
-      title: 'System Flow Overview',
-      subtitle: 'Structured architecture generated from report context',
-      direction: 'LR',
-      sourceIds: evidenceIds.slice(0, 3),
-      nodes: [
-        { id: 'input', label: 'Inputs & Drivers', tone: 'primary', position: { x: 0, y: 0 } },
-        { id: 'process', label: 'Core Mechanism', tone: 'accent', position: { x: 0, y: 0 } },
-        { id: 'outcome', label: 'Observed Outcome', tone: 'outcome', position: { x: 0, y: 0 } },
-      ],
-      edges: [
-        { source: 'input', target: 'process', label: 'Drives' },
-        { source: 'process', target: 'outcome', label: 'Produces' },
-      ],
-    };
     return {
-      block: `\`\`\`council-visual\n${JSON.stringify(fallbackDiagram, null, 2)}\n\`\`\``,
+      block: '',
       visualKind: 'reactflow',
-      valid: true,
+      valid: false,
+      error: 'Diagram specification failed schema validation; refusing to substitute a generic fallback diagram.',
     };
   }
 

@@ -2185,6 +2185,17 @@ export function continueChatResearch(
   session.status = 'active';
   session.orchestrationStage = 'planning';
 
+  for (const m of session.chat) {
+    if (m.role === 'assistant' && m.status === 'streaming') {
+      m.status = 'stopped';
+      m.stage = 'stopped';
+      m.updatedAt = nowIso();
+      if (!m.text.trim() && m.partialText?.trim()) {
+        m.text = m.partialText;
+      }
+    }
+  }
+
   const [userMsg, assistantMsg] = createChatTurnMessages(
     prompt,
     selectedModel,

@@ -505,6 +505,56 @@ export async function hybridRecallChatContext(params: {
     let minTopSim = 0;
     let minTopIdx = 0;
 
+    const branchRows = db
+      .prepare(
+        `SELECT branch_id, parent_branch_id, fork_after_seq
+         FROM chat_branches
+         WHERE council_id = ?`,
+      )
+      .all(params.councilId) as Array<{
+      branch_id: string;
+      parent_branch_id: string | null;
+      fork_after_seq: number;
+    }>;
+    const branchById = new Map(branchRows.map((r) => [r.branch_id, r]));
+    const lineageSegments: Array<{
+      branchId: string;
+      minSeqExclusive: number;
+      maxSeqInclusive: number;
+    }> = [];
+    let curBranch = branchById.get(branchId);
+    if (!curBranch) {
+      lineageSegments.push({ branchId, minSeqExclusive: -1, maxSeqInclusive: Number.MAX_SAFE_INTEGER });
+    } else {
+      let upper = Number.MAX_SAFE_INTEGER;
+      const seenBranches = new Set<string>();
+      while (curBranch && !seenBranches.has(curBranch.branch_id)) {
+        seenBranches.add(curBranch.branch_id);
+        const forkAfter = curBranch.parent_branch_id ? Number(curBranch.fork_after_seq) : -1;
+        if (upper > forkAfter) {
+          lineageSegments.push({
+            branchId: curBranch.branch_id,
+            minSeqExclusive: forkAfter,
+            maxSeqInclusive: upper,
+          });
+        }
+        upper = Math.min(upper, forkAfter);
+        curBranch = curBranch.parent_branch_id
+          ? branchById.get(curBranch.parent_branch_id)
+          : undefined;
+      }
+    }
+    const isMessageInLineage = (msgBranchId: string, seqNum: number | null): boolean => {
+      if (msgBranchId === branchId) return true;
+      if (seqNum === null) return false;
+      return lineageSegments.some(
+        (seg) =>
+          seg.branchId === msgBranchId &&
+          seqNum > seg.minSeqExclusive &&
+          seqNum <= seg.maxSeqInclusive,
+      );
+    };
+
     const embStmt = db.prepare(
       `SELECT item_id, branch_id, item_type, seq, embedding_blob
        FROM chat_embeddings
@@ -519,8 +569,8 @@ export async function hybridRecallChatContext(params: {
         embedding_blob: Uint8Array | null;
       };
       if (typeFilter && !typeFilter.has(row.item_type as ChatFtsSearchHit['itemType'])) continue;
-      if (row.item_type === 'message' && row.branch_id !== branchId) continue;
       const seqNum = row.seq === null ? null : Number(row.seq);
+      if (row.item_type === 'message' && !isMessageInLineage(row.branch_id, seqNum)) continue;
       if (!passesFilters(seqNum, row.item_type)) continue;
 
       const sim = cosineWithUnitQueryBlob(qNorm, row.embedding_blob);
