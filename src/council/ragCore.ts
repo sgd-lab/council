@@ -511,38 +511,196 @@ export function cosineSimilarity(a: number[] | undefined, b: number[] | undefine
   return denom === 0 || !Number.isFinite(denom) ? 0 : dot / denom;
 }
 
+interface CachedChunkTokens {
+  id: string;
+  docTitle: string;
+  sectionHeading: string;
+  text: string;
+  len: number;
+  headingLower: string;
+  freq: Map<string, number>;
+}
+
+interface Bm25InvertedIndex {
+  length: number;
+  firstRef: VaultChunk;
+  midRef: VaultChunk;
+  lastRef: VaultChunk;
+  firstId: string;
+  firstText: string;
+  lastId: string;
+  lastText: string;
+  avgDocLen: number;
+  chunkIds: string[];
+  docLens: Int32Array;
+  headingLowers: string[];
+  /** Interleaved [docIdx, tf, docIdx, tf, ...] per indexed token. */
+  postings: Map<string, number[]>;
+}
+
+interface HybridPoolCacheEntry {
+  length: number;
+  docSnapshots: Array<{
+    doc: VaultDocumentStored;
+    status: VaultProcessingStatus;
+    chunksRef: VaultChunk[];
+    chunkLen: number;
+  }>;
+  docMap: Map<string, VaultDocumentStored>;
+  pool: VaultChunk[];
+}
+
+const chunkTokenCache = new WeakMap<VaultChunk, CachedChunkTokens>();
+const bm25IndexCache = new WeakMap<VaultChunk[], Bm25InvertedIndex>();
+const hybridPoolCache = new WeakMap<VaultDocumentStored[], HybridPoolCacheEntry>();
+
+function getChunkTokens(chunk: VaultChunk): CachedChunkTokens {
+  const cached = chunkTokenCache.get(chunk);
+  if (
+    cached &&
+    cached.id === chunk.id &&
+    cached.docTitle === chunk.docTitle &&
+    cached.sectionHeading === chunk.sectionHeading &&
+    cached.text === chunk.text
+  ) {
+    return cached;
+  }
+  const heading = `${chunk.docTitle} ${chunk.sectionHeading}`;
+  const bodyTokens = tokenizeForBm25(`${heading} ${chunk.text}`);
+  const freq = new Map<string, number>();
+  for (let i = 0; i < bodyTokens.length; i += 1) {
+    const tok = bodyTokens[i];
+    freq.set(tok, (freq.get(tok) ?? 0) + 1);
+  }
+  const entry: CachedChunkTokens = {
+    id: chunk.id,
+    docTitle: chunk.docTitle,
+    sectionHeading: chunk.sectionHeading,
+    text: chunk.text,
+    len: bodyTokens.length,
+    headingLower: heading.toLowerCase(),
+    freq,
+  };
+  chunkTokenCache.set(chunk, entry);
+  return entry;
+}
+
+function getOrBuildBm25Index(chunks: VaultChunk[]): Bm25InvertedIndex {
+  const n = chunks.length;
+  const first = chunks[0];
+  const mid = chunks[n >>> 1];
+  const last = chunks[n - 1];
+
+  const cached = bm25IndexCache.get(chunks);
+  if (
+    cached &&
+    cached.length === n &&
+    cached.firstRef === first &&
+    cached.midRef === mid &&
+    cached.lastRef === last &&
+    cached.firstId === first.id &&
+    cached.firstText === first.text &&
+    cached.lastId === last.id &&
+    cached.lastText === last.text
+  ) {
+    return cached;
+  }
+
+  const chunkIds = new Array<string>(n);
+  const docLens = new Int32Array(n);
+  const headingLowers = new Array<string>(n);
+  const postings = new Map<string, number[]>();
+  let totalLen = 0;
+
+  for (let docIdx = 0; docIdx < n; docIdx += 1) {
+    const meta = getChunkTokens(chunks[docIdx]);
+    chunkIds[docIdx] = meta.id;
+    docLens[docIdx] = meta.len;
+    headingLowers[docIdx] = meta.headingLower;
+    totalLen += meta.len;
+
+    for (const [term, tf] of meta.freq) {
+      let list = postings.get(term);
+      if (list === undefined) {
+        list = [docIdx, tf];
+        postings.set(term, list);
+      } else {
+        list.push(docIdx, tf);
+      }
+    }
+  }
+
+  const index: Bm25InvertedIndex = {
+    length: n,
+    firstRef: first,
+    midRef: mid,
+    lastRef: last,
+    firstId: first.id,
+    firstText: first.text,
+    lastId: last.id,
+    lastText: last.text,
+    avgDocLen: totalLen / Math.max(1, n),
+    chunkIds,
+    docLens,
+    headingLowers,
+    postings,
+  };
+  bm25IndexCache.set(chunks, index);
+  return index;
+}
+
 export function scoreBm25(query: string, chunks: VaultChunk[]): Map<string, { score: number; matchedTerms: string[] }> {
   const results = new Map<string, { score: number; matchedTerms: string[] }>();
   const queryTerms = Array.from(new Set(tokenizeForBm25(query)));
   if (queryTerms.length === 0 || chunks.length === 0) return results;
 
-  const tokenizedDocs = chunks.map((chunk) => {
-    const bodyTokens = tokenizeForBm25(`${chunk.docTitle} ${chunk.sectionHeading} ${chunk.text}`);
-    const freq = new Map<string, number>();
-    for (const tok of bodyTokens) freq.set(tok, (freq.get(tok) ?? 0) + 1);
-    return { chunk, len: bodyTokens.length, freq };
-  });
+  const index = getOrBuildBm25Index(chunks);
+  const N = index.length;
+  const denomAvg = Math.max(1, index.avgDocLen);
+  const { docLens, headingLowers, postings, chunkIds } = index;
 
-  const N = tokenizedDocs.length;
-  const avgDocLen = tokenizedDocs.reduce((sum, d) => sum + d.len, 0) / Math.max(1, N);
-  const docFreq = new Map<string, number>(
-    queryTerms.map((term) => [term, tokenizedDocs.reduce((df, doc) => df + (doc.freq.has(term) ? 1 : 0), 0)]),
-  );
+  // Use flat typed score array + sparse matched-term array for O(Q * df) with zero Map churn
+  const scores = new Float64Array(N);
+  const matchedByDoc = new Array<string[] | undefined>(N);
+  const touchedDocs: number[] = [];
 
-  for (const doc of tokenizedDocs) {
-    let score = 0;
-    const matched: string[] = [];
-    const headingLower = `${doc.chunk.docTitle} ${doc.chunk.sectionHeading}`.toLowerCase();
-    for (const term of queryTerms) {
-      const tf = doc.freq.get(term) ?? 0;
-      if (tf === 0) continue;
-      matched.push(term);
-      const df = docFreq.get(term) ?? 0;
-      const idf = Math.log(1 + (N - df + 0.5) / (df + 0.5));
-      const tfNorm = (tf * 2.5) / (tf + 1.5 * (0.25 + (0.75 * doc.len) / Math.max(1, avgDocLen)));
-      score += idf * tfNorm * (headingLower.includes(term) ? 1.25 : 1);
+  for (let t = 0; t < queryTerms.length; t += 1) {
+    const term = queryTerms[t];
+    const posting = postings.get(term);
+    if (posting === undefined) continue;
+
+    const df = posting.length >>> 1;
+    const idf = Math.log(1 + (N - df + 0.5) / (df + 0.5));
+
+    for (let p = 0; p < posting.length; p += 2) {
+      const docIdx = posting[p];
+      const tf = posting[p + 1];
+      const tfNorm = (tf * 2.5) / (tf + 1.5 * (0.25 + (0.75 * docLens[docIdx]) / denomAvg));
+      const contrib = idf * tfNorm * (headingLowers[docIdx].includes(term) ? 1.25 : 1);
+
+      let terms = matchedByDoc[docIdx];
+      if (terms === undefined) {
+        terms = [term];
+        matchedByDoc[docIdx] = terms;
+        scores[docIdx] = contrib;
+        touchedDocs.push(docIdx);
+      } else {
+        scores[docIdx] += contrib;
+        terms.push(term);
+      }
     }
-    if (score > 0) results.set(doc.chunk.id, { score, matchedTerms: matched });
+  }
+
+  // Preserve exact chunk-array insertion order for deterministic tie-breaking
+  if (touchedDocs.length > 1) {
+    touchedDocs.sort((a, b) => a - b);
+  }
+  for (let i = 0; i < touchedDocs.length; i += 1) {
+    const docIdx = touchedDocs[i];
+    const score = scores[docIdx];
+    if (score > 0) {
+      results.set(chunkIds[docIdx], { score, matchedTerms: matchedByDoc[docIdx]! });
+    }
   }
   return results;
 }
@@ -570,6 +728,66 @@ export interface HybridRetrieveOptions {
   minScore?: number;
 }
 
+function getHybridDocumentPool(
+  documents: VaultDocumentStored[],
+  scopeSet: Set<string> | null,
+): { docMap: Map<string, VaultDocumentStored>; pool: VaultChunk[] } {
+  if (!scopeSet && documents.length > 0) {
+    const cached = hybridPoolCache.get(documents);
+    if (cached && cached.length === documents.length) {
+      let valid = true;
+      for (let i = 0; i < documents.length; i += 1) {
+        const doc = documents[i];
+        const snap = cached.docSnapshots[i];
+        if (
+          doc !== snap.doc ||
+          doc.status !== snap.status ||
+          doc.chunks !== snap.chunksRef ||
+          doc.chunks.length !== snap.chunkLen
+        ) {
+          valid = false;
+          break;
+        }
+      }
+      if (valid) {
+        return { docMap: cached.docMap, pool: cached.pool };
+      }
+    }
+  }
+
+  const docMap = new Map<string, VaultDocumentStored>();
+  const pool: VaultChunk[] = [];
+  const docSnapshots: HybridPoolCacheEntry['docSnapshots'] = !scopeSet ? new Array(documents.length) : [];
+
+  for (let i = 0; i < documents.length; i += 1) {
+    const doc = documents[i];
+    if (!scopeSet) {
+      docSnapshots[i] = {
+        doc,
+        status: doc.status,
+        chunksRef: doc.chunks,
+        chunkLen: doc.chunks.length,
+      };
+    }
+    if (doc.status !== 'ready' || (scopeSet && !scopeSet.has(doc.id))) continue;
+    docMap.set(doc.id, doc);
+    for (let c = 0; c < doc.chunks.length; c += 1) {
+      pool.push(doc.chunks[c]);
+    }
+  }
+
+  if (!scopeSet && documents.length > 0) {
+    hybridPoolCache.set(documents, {
+      length: documents.length,
+      docSnapshots,
+      docMap,
+      pool,
+    });
+  }
+
+  return { docMap, pool };
+}
+
 export function hybridRetrieveChunks(
   query: string,
   documents: VaultDocumentStored[],
@@ -582,13 +800,7 @@ export function hybridRetrieveChunks(
   const lexicalWeight = options.lexicalWeight ?? 0.38;
   const scopeSet = options.scopedDocIds?.length ? new Set(options.scopedDocIds) : null;
 
-  const docMap = new Map<string, VaultDocumentStored>();
-  const pool: VaultChunk[] = [];
-  for (const doc of documents) {
-    if (doc.status !== 'ready' || (scopeSet && !scopeSet.has(doc.id))) continue;
-    docMap.set(doc.id, doc);
-    pool.push(...doc.chunks);
-  }
+  const { docMap, pool } = getHybridDocumentPool(documents, scopeSet);
   if (pool.length === 0) return [];
 
   const bm25Map = scoreBm25(query, pool);
@@ -598,10 +810,27 @@ export function hybridRetrieveChunks(
 
   const vectorScores = new Map<string, number>();
   if (Array.isArray(queryEmbedding) && queryEmbedding.length > 0) {
-    for (const chunk of pool) {
-      if (chunk.embedding?.length === queryEmbedding.length) {
-        const sim = cosineSimilarity(queryEmbedding, chunk.embedding);
-        if (sim > 0.05) vectorScores.set(chunk.id, sim);
+    const qLen = queryEmbedding.length;
+    let qNormSq = 0;
+    for (let i = 0; i < qLen; i += 1) qNormSq += queryEmbedding[i] * queryEmbedding[i];
+    const qNorm = Math.sqrt(qNormSq);
+    if (qNorm > 0 && Number.isFinite(qNorm)) {
+      for (let c = 0; c < pool.length; c += 1) {
+        const chunk = pool[c];
+        const emb = chunk.embedding;
+        if (emb && emb.length === qLen) {
+          let dot = 0;
+          let bNormSq = 0;
+          for (let i = 0; i < qLen; i += 1) {
+            const qv = queryEmbedding[i];
+            const bv = emb[i];
+            dot += qv * bv;
+            bNormSq += bv * bv;
+          }
+          const denom = qNorm * Math.sqrt(bNormSq);
+          const sim = denom === 0 || !Number.isFinite(denom) ? 0 : dot / denom;
+          if (sim > 0.05) vectorScores.set(chunk.id, sim);
+        }
       }
     }
   }

@@ -536,12 +536,12 @@ function myersCoreChars(a: string, b: string): MyersDiffSegment[] {
   const maxD = Math.min(n + m, MAX_MYERS_EDIT_DISTANCE);
   const offset = maxD;
   const vSize = 2 * maxD + 1;
-  let v = new Int32Array(vSize);
+  const v = new Int32Array(vSize);
+  // Store compact active [-d..d] slices (2*d + 1 ints) instead of copying full 2*maxD + 1 every iteration
   const trace: Int32Array[] = [];
 
   let foundD = -1;
   for (let d = 0; d <= maxD; d += 1) {
-    trace.push(v.slice());
     for (let k = -d; k <= d; k += 2) {
       const kIdx = k + offset;
       let x: number;
@@ -562,34 +562,36 @@ function myersCoreChars(a: string, b: string): MyersDiffSegment[] {
       }
     }
     if (foundD >= 0) break;
+    trace.push(v.slice(offset - d, offset + d + 1));
   }
 
   if (foundD < 0) {
     return computeWordLevelMyersFallback(a, b);
   }
 
-  // Backtrack shortest edit path
+  // Backtrack shortest edit path, slicing contiguous equal snakes in bulk
   const reversed: MyersDiffSegment[] = [];
   let x = n;
   let y = m;
 
   for (let d = foundD; d > 0; d -= 1) {
-    const prevV = trace[d];
+    const prevD = d - 1;
+    const prevV = trace[prevD];
     const k = x - y;
-    const kIdx = k + offset;
     let prevK: number;
-    if (k === -d || (k !== d && prevV[kIdx - 1] < prevV[kIdx + 1])) {
+    if (k === -d || (k !== d && prevV[k - 1 + prevD] < prevV[k + 1 + prevD])) {
       prevK = k + 1;
     } else {
       prevK = k - 1;
     }
-    const prevX = prevV[prevK + offset];
+    const prevX = prevV[prevK + prevD];
     const prevY = prevX - prevK;
 
-    while (x > prevX && y > prevY) {
-      reversed.push({ op: 'equal', text: a[x - 1] });
-      x -= 1;
-      y -= 1;
+    if (x > prevX && y > prevY) {
+      const snakeLen = Math.min(x - prevX, y - prevY);
+      reversed.push({ op: 'equal', text: a.slice(x - snakeLen, x) });
+      x -= snakeLen;
+      y -= snakeLen;
     }
 
     if (x === prevX) {
@@ -601,18 +603,17 @@ function myersCoreChars(a: string, b: string): MyersDiffSegment[] {
     }
   }
 
-  while (x > 0 && y > 0) {
-    reversed.push({ op: 'equal', text: a[x - 1] });
-    x -= 1;
-    y -= 1;
+  if (x > 0 && y > 0) {
+    const headLen = Math.min(x, y);
+    reversed.push({ op: 'equal', text: a.slice(x - headLen, x) });
+    x -= headLen;
+    y -= headLen;
   }
-  while (x > 0) {
-    reversed.push({ op: 'delete', text: a[x - 1] });
-    x -= 1;
+  if (x > 0) {
+    reversed.push({ op: 'delete', text: a.slice(0, x) });
   }
-  while (y > 0) {
-    reversed.push({ op: 'insert', text: b[y - 1] });
-    y -= 1;
+  if (y > 0) {
+    reversed.push({ op: 'insert', text: b.slice(0, y) });
   }
 
   reversed.reverse();
@@ -627,11 +628,11 @@ function computeWordLevelMyersFallback(a: string, b: string): MyersDiffSegment[]
   const maxD = Math.min(n + m, 240);
   const offset = maxD;
   const v = new Int32Array(2 * maxD + 1);
+  // Store compact active [-d..d] slices (2*d + 1 ints)
   const trace: Int32Array[] = [];
 
   let foundD = -1;
   for (let d = 0; d <= maxD; d += 1) {
-    trace.push(v.slice());
     for (let k = -d; k <= d; k += 2) {
       const kIdx = k + offset;
       let x =
@@ -650,6 +651,7 @@ function computeWordLevelMyersFallback(a: string, b: string): MyersDiffSegment[]
       }
     }
     if (foundD >= 0) break;
+    trace.push(v.slice(offset - d, offset + d + 1));
   }
 
   if (foundD < 0) {
@@ -663,12 +665,12 @@ function computeWordLevelMyersFallback(a: string, b: string): MyersDiffSegment[]
   let x = n;
   let y = m;
   for (let d = foundD; d > 0; d -= 1) {
-    const prevV = trace[d];
+    const prevD = d - 1;
+    const prevV = trace[prevD];
     const k = x - y;
-    const kIdx = k + offset;
     const prevK =
-      k === -d || (k !== d && prevV[kIdx - 1] < prevV[kIdx + 1]) ? k + 1 : k - 1;
-    const prevX = prevV[prevK + offset];
+      k === -d || (k !== d && prevV[k - 1 + prevD] < prevV[k + 1 + prevD]) ? k + 1 : k - 1;
+    const prevX = prevV[prevK + prevD];
     const prevY = prevX - prevK;
 
     while (x > prevX && y > prevY) {

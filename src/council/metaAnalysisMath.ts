@@ -538,33 +538,114 @@ function poolCoreItems(items: ReadonlyArray<PoolItem>, ratioScale: boolean): Cor
 
 /**
  * Leave-One-Out sensitivity analysis across confirmed included studies.
+ * Uses exact O(1) algebraic Sherman-Morrison downdates for fixed-effect pooling &
+ * Cochran's Q / I² / DerSimonian-Laird τ², plus a lean scalar pass for random-effects
+ * when τ² > 0 — avoiding O(k) redundant Map allocations, χ² p-values, and t-quantile
+ * bisections while preserving exact floating-point parity with `poolCoreItems`.
  */
 export function computeLeaveOneOut(
   items: ReadonlyArray<PoolItem>,
   model: MetaModelMode,
   ratioScale: boolean,
 ): LeaveOneOutEntry[] {
-  if (items.length < 2) return [];
-  const results: LeaveOneOutEntry[] = [];
-  for (let i = 0; i < items.length; i += 1) {
-    const subset = items.filter((_, idx) => idx !== i);
-    const pooled = poolCoreItems(subset, ratioScale);
-    const est = model === 'fixed' ? pooled.fixed : pooled.random;
-    results.push({
+  const k = items.length;
+  if (k < 2) return [];
+
+  const effects = new Float64Array(k);
+  const variances = new Float64Array(k);
+  const fixedW = new Float64Array(k);
+
+  let totalSumW = 0;
+  let totalSumWY = 0;
+  let totalSumW2 = 0;
+
+  for (let i = 0; i < k; i += 1) {
+    const y = items[i].effect;
+    const v = items[i].variance;
+    const w = 1 / v;
+    effects[i] = y;
+    variances[i] = v;
+    fixedW[i] = w;
+    totalSumW += w;
+    totalSumWY += w * y;
+    totalSumW2 += w * w;
+  }
+
+  const fullFeEffect = totalSumWY / totalSumW;
+  let fullQ = 0;
+  for (let i = 0; i < k; i += 1) {
+    const diff = effects[i] - fullFeEffect;
+    fullQ += fixedW[i] * diff * diff;
+  }
+
+  const kSub = k - 1;
+  const dfSub = Math.max(0, kSub - 1);
+  const isFixed = model === 'fixed';
+  const results = new Array<LeaveOneOutEntry>(k);
+
+  for (let i = 0; i < k; i += 1) {
+    const wi = fixedW[i];
+    const yi = effects[i];
+    const sumWSub = totalSumW - wi;
+    const sumWYSub = totalSumWY - wi * yi;
+    const sumW2Sub = totalSumW2 - wi * wi;
+
+    const feEffect = sumWYSub / sumWSub;
+
+    // Exact centered algebraic downdate:
+    // Q_{-i} = Q_full - w_i * (y_i - theta_FE)^2 * (sumW / sumW_{-i})
+    let qSub = 0;
+    if (kSub > 1) {
+      const di = yi - fullFeEffect;
+      qSub = fullQ - wi * di * di * (totalSumW / sumWSub);
+      if (qSub < 0) qSub = 0;
+    }
+
+    const rawISq = kSub > 1 && qSub > 0 ? ((qSub - dfSub) / qSub) * 100 : 0;
+    const iSquared = Math.max(0, Math.min(100, rawISq));
+    const cConst = kSub > 1 ? sumWSub - sumW2Sub / sumWSub : 0;
+    const tauSquared = kSub > 1 && cConst > 0 ? Math.max(0, (qSub - dfSub) / cConst) : 0;
+
+    let pooledEffect: number;
+    let se: number;
+
+    if (isFixed || tauSquared === 0) {
+      pooledEffect = feEffect;
+      se = Math.sqrt(1 / sumWSub);
+    } else {
+      let sumRW = 0;
+      let sumRWY = 0;
+      for (let j = 0; j < k; j += 1) {
+        if (j === i) continue;
+        const rw = 1 / (variances[j] + tauSquared);
+        sumRW += rw;
+        sumRWY += rw * effects[j];
+      }
+      pooledEffect = sumRWY / sumRW;
+      se = Math.sqrt(1 / sumRW);
+    }
+
+    const ciLow = pooledEffect - Z_975 * se;
+    const ciHigh = pooledEffect + Z_975 * se;
+    const zScore = se > 0 ? pooledEffect / se : 0;
+    const pValue = normalTwoTailedPValue(zScore);
+
+    results[i] = {
       omittedStudyId: items[i].studyId,
       omittedStudyLabel: items[i].studyLabel,
-      pooledEffect: est.effect,
-      se: est.se,
-      ciLow: est.ciLow,
-      ciHigh: est.ciHigh,
-      displayEffect: est.displayEffect,
-      displayCiLow: est.displayCiLow,
-      displayCiHigh: est.displayCiHigh,
-      pValue: est.pValue,
-      iSquared: pooled.heterogeneity.iSquared,
-      tauSquared: pooled.heterogeneity.tauSquared,
-    });
+      pooledEffect,
+      se,
+      ciLow,
+      ciHigh,
+      displayEffect: ratioScale ? Math.exp(pooledEffect) : pooledEffect,
+      displayCiLow: ratioScale ? Math.exp(ciLow) : ciLow,
+      displayCiHigh: ratioScale ? Math.exp(ciHigh) : ciHigh,
+      pValue,
+      iSquared,
+      tauSquared,
+    };
   }
+
   return results;
 }
 

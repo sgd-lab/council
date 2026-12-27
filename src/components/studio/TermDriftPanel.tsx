@@ -251,15 +251,36 @@ export default function TermDriftPanel({
     setEditingCanonical(false);
   }, [activeTerm?.id, activeTerm?.canonicalDefinition, activeTerm?.canonicalMeasure]);
 
-  // Live deterministic zero-LLM drift scan on current draftMarkdown
+  // Debounce draftMarkdown before running deterministic drift scan so rapid typing never stalls TipTap
+  const [debouncedDraftMarkdown, setDebouncedDraftMarkdown] = useState(draftMarkdown);
+
+  useEffect(() => {
+    setDebouncedDraftMarkdown(draftMarkdown);
+    // Reset immediately on session switch without waiting for debounce
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.id]);
+
+  useEffect(() => {
+    if (draftMarkdown === debouncedDraftMarkdown) return;
+    const timer = window.setTimeout(() => {
+      setDebouncedDraftMarkdown(draftMarkdown);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [draftMarkdown, debouncedDraftMarkdown]);
+
+  const flatSourceDefs = useMemo(
+    () => terms.flatMap((t) => t.sourceDefinitions),
+    [terms],
+  );
+
+  // Live deterministic zero-LLM drift scan on debounced draftMarkdown
   const liveWarnings = useMemo<TermDriftWarning[]>(() => {
-    if (!draftMarkdown.trim() || terms.length === 0) return [];
-    const sourceDefs = terms.flatMap((t) => t.sourceDefinitions);
-    return scanDraftForTermDrift(draftMarkdown, terms, sourceDefs, {
+    if (!debouncedDraftMarkdown.trim() || terms.length === 0) return [];
+    return scanDraftForTermDrift(debouncedDraftMarkdown, terms, flatSourceDefs, {
       evidence: session.evidence,
       ignoredSentenceKeys: ignoredKeys,
     });
-  }, [draftMarkdown, terms, session.evidence, ignoredKeys]);
+  }, [debouncedDraftMarkdown, terms, flatSourceDefs, session.evidence, ignoredKeys]);
 
   const warningCountByTermId = useMemo(() => {
     const map = new Map<string, number>();

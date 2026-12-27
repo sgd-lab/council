@@ -22,6 +22,28 @@ test('diffTextLines accurately computes unchanged, added, and removed lines', ()
   assert.ok(diff.lines.some((line) => line.type === 'remove' && line.text === 'Line 2'));
   assert.ok(diff.lines.some((line) => line.type === 'add' && line.text === 'Line 2 edited'));
   assert.ok(diff.lines.some((line) => line.type === 'add' && line.text === 'Line 5'));
+
+  // Large 1,500-line Myers diff must reconstruct both inputs exactly with minimal edits
+  const largeA = Array.from({ length: 1500 }, (_, i) => `Row ${i}: metric=${i * 3}`);
+  const largeB = [...largeA];
+  largeB[120] = 'Row 120: updated';
+  largeB.splice(500, 4);
+  largeB.splice(1000, 0, 'Inserted X', 'Inserted Y');
+  const before = largeA.join('\n');
+  const after = largeB.join('\n');
+  const largeDiff = diffTextLines(before, after);
+  assert.equal(largeDiff.truncated, false);
+  assert.equal(largeDiff.removedCount, 5);
+  assert.equal(largeDiff.addedCount, 3);
+  assert.equal(largeDiff.unchangedCount, 1495);
+  assert.equal(
+    largeDiff.lines.filter((l) => l.type !== 'add').map((l) => l.text).join('\n'),
+    before,
+  );
+  assert.equal(
+    largeDiff.lines.filter((l) => l.type !== 'remove').map((l) => l.text).join('\n'),
+    after,
+  );
 });
 
 test('computeNgramHashes and computeNgramOverlap compute deterministic hashes and similarity', () => {
@@ -47,6 +69,16 @@ test('computeNgramHashes and computeNgramOverlap compute deterministic hashes an
   );
   assert.ok(partial.sharedHashCount >= 1);
   assert.ok(partial.jaccardSimilarity > 0 && partial.jaccardSimilarity < 1);
+
+  // ASCII fast-path and Unicode fallback must produce identical shingle hashes for shared ASCII phrases
+  const mixedOverlap = computeNgramOverlap(
+    'randomized controlled trials evaluate treatment efficacy',
+    'randomized controlled trials evaluate naïve cafés',
+    3,
+  );
+  assert.equal(mixedOverlap.sharedHashCount, 2);
+  assert.equal(mixedOverlap.totalUniqueA, 4);
+  assert.equal(mixedOverlap.totalUniqueB, 4);
 });
 
 test('scanRegexMatches captures matches, respects maxMatches, and protects against zero-width loops', () => {

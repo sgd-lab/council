@@ -294,6 +294,8 @@ export interface FormattedMarkdownCitationsResult {
   referenceNumbers: Record<string, number>;
 }
 
+const INLINE_EV_GROUP_RE = /\[((?:ev-\d+)(?:\s*,\s*ev-\d+)*)\]/g;
+
 /**
  * Replaces `[ev-N]` and `[ev-N, ev-M]` inline citations in Markdown with
  * style-compliant inline citations for the selected CSL style.
@@ -305,53 +307,127 @@ export function formatInlineCitationsInMarkdown(
   style: CslStyleId,
 ): FormattedMarkdownCitationsResult {
   const activeEvidence = evidence.filter((e) => !e.isRetracted);
-  const evMap = new Map(activeEvidence.map((e) => [e.id, e]));
+  const evMap = new Map<string, EvidenceRecord>();
+  for (let i = 0; i < activeEvidence.length; i += 1) {
+    evMap.set(activeEvidence[i].id, activeEvidence[i]);
+  }
   const citedOrder: string[] = [];
   const referenceNumbers: Record<string, number> = {};
+  let nextRefNum = 1;
 
   const assignNumber = (evId: string): number => {
-    if (referenceNumbers[evId] === undefined) {
+    let num = referenceNumbers[evId];
+    if (num === undefined) {
       citedOrder.push(evId);
-      referenceNumbers[evId] = citedOrder.length;
+      num = nextRefNum;
+      nextRefNum += 1;
+      referenceNumbers[evId] = num;
     }
-    return referenceNumbers[evId];
+    return num;
   };
 
-  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
-  let inFence = false;
-  const outLines = lines.map((line) => {
-    const trimmed = line.trim();
-    if (trimmed.startsWith('```')) {
-      inFence = !inFence;
-      return line;
-    }
-    if (inFence) return line;
+  // Memoize author-date / author-page inline labels per ev.id so repeated citations
+  // across large manuscripts avoid re-parsing author names and corporate regexes.
+  const isNumericStyle = style === 'ieee' || style === 'vancouver' || style === 'nature';
+  const inlineLabelCache = isNumericStyle ? null : new Map<string, string>();
+  const singleWrappedCache = isNumericStyle ? null : new Map<string, string>();
 
-    return line.replace(/\[((?:ev-\d+)(?:\s*,\s*ev-\d+)*)\]/g, (full, group: string) => {
-      const ids = group
-        .split(/\s*,\s*/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const resolved: Array<{ ev: EvidenceRecord; refNum: number }> = [];
-      for (const id of ids) {
+  const replaceCitations = (segment: string): string => {
+    if (segment.indexOf('[ev-') === -1) return segment;
+    INLINE_EV_GROUP_RE.lastIndex = 0;
+    return segment.replace(INLINE_EV_GROUP_RE, (full, group: string) => {
+      // Single-citation fast path: no comma splitting or array allocations
+      if (group.indexOf(',') === -1) {
+        const id = group;
+        const ev = evMap.get(id);
+        if (!ev) return full;
+        const refNum = assignNumber(id);
+        if (isNumericStyle) {
+          if (style === 'ieee') return `[${refNum}]`;
+          if (style === 'vancouver') return `(${refNum})`;
+          return `^${refNum}`;
+        }
+        let wrapped = singleWrappedCache!.get(id);
+        if (wrapped === undefined) {
+          let label = inlineLabelCache!.get(id);
+          if (label === undefined) {
+            label = formatSingleInlineCitation(ev, style, refNum);
+            inlineLabelCache!.set(id, label);
+          }
+          wrapped = `(${label})`;
+          singleWrappedCache!.set(id, wrapped);
+        }
+        return wrapped;
+      }
+
+      const ids = group.split(',');
+      if (isNumericStyle) {
+        const nums: number[] = [];
+        for (let i = 0; i < ids.length; i += 1) {
+          const id = ids[i].trim();
+          if (!id || !evMap.has(id)) continue;
+          nums.push(assignNumber(id));
+        }
+        if (nums.length === 0) return full;
+        if (style === 'ieee') return `[${nums.join(', ')}]`;
+        if (style === 'vancouver') return `(${nums.join(', ')})`;
+        return `^${nums.join(',')}`;
+      }
+
+      const parts: string[] = [];
+      for (let i = 0; i < ids.length; i += 1) {
+        const id = ids[i].trim();
+        if (!id) continue;
         const ev = evMap.get(id);
         if (!ev) continue;
-        resolved.push({ ev, refNum: assignNumber(id) });
+        const refNum = assignNumber(id);
+        let label = inlineLabelCache!.get(id);
+        if (label === undefined) {
+          label = formatSingleInlineCitation(ev, style, refNum);
+          inlineLabelCache!.set(id, label);
+        }
+        parts.push(label);
       }
-      if (resolved.length === 0) return full;
-      return formatCitationGroup(resolved, style);
+      if (parts.length === 0) return full;
+      return `(${parts.join('; ')})`;
     });
-  });
+  };
 
-  // Assign numbers for any uncited active evidence so full bibliography is numbered cleanly
-  for (const ev of activeEvidence) {
-    if (referenceNumbers[ev.id] === undefined) {
-      referenceNumbers[ev.id] = Object.keys(referenceNumbers).length + 1;
+  const normalizedMd = markdown.indexOf('\r') !== -1 ? markdown.replace(/\r\n/g, '\n') : markdown;
+  let formattedMarkdown: string;
+
+  // Fast path: when there are no fenced code blocks, replace in one pass without splitting all lines
+  if (normalizedMd.indexOf('```') === -1) {
+    formattedMarkdown = replaceCitations(normalizedMd);
+  } else {
+    const lines = normalizedMd.split('\n');
+    let inFence = false;
+    const outLines = new Array<string>(lines.length);
+
+    for (let li = 0; li < lines.length; li += 1) {
+      const line = lines[li];
+      const trimmed = line.trim();
+      if (trimmed.startsWith('```')) {
+        inFence = !inFence;
+        outLines[li] = line;
+        continue;
+      }
+      outLines[li] = inFence ? line : replaceCitations(line);
+    }
+    formattedMarkdown = outLines.join('\n');
+  }
+
+  // Assign numbers for any uncited active evidence in O(1) per entry
+  for (let i = 0; i < activeEvidence.length; i += 1) {
+    const id = activeEvidence[i].id;
+    if (referenceNumbers[id] === undefined) {
+      referenceNumbers[id] = nextRefNum;
+      nextRefNum += 1;
     }
   }
 
   return {
-    markdown: outLines.join('\n'),
+    markdown: formattedMarkdown,
     citedOrder,
     referenceNumbers,
   };
@@ -434,13 +510,13 @@ function formatLocatorUrl(ev: EvidenceRecord): string {
   return '';
 }
 
-export function formatReferenceEntry(
+function formatReferenceEntryWithParsed(
   ev: EvidenceRecord,
   style: CslStyleId,
-  index = 1,
+  index: number,
+  authors: ParsedAuthorName[],
+  year: string,
 ): string {
-  const authors = getParsedAuthors(ev);
-  const year = extractYear(ev);
   const title = ev.title.replace(/\s+/g, ' ').trim().replace(/\.$/, '');
   const venue = ev.venue?.trim();
   const locator = formatLocatorUrl(ev);
@@ -499,6 +575,14 @@ export function formatReferenceEntry(
   }
 }
 
+export function formatReferenceEntry(
+  ev: EvidenceRecord,
+  style: CslStyleId,
+  index = 1,
+): string {
+  return formatReferenceEntryWithParsed(ev, style, index, getParsedAuthors(ev), extractYear(ev));
+}
+
 export interface FormattedBibliographyItem {
   evidenceId: string;
   index: number;
@@ -514,33 +598,37 @@ export function formatBibliography(
   const active = evidence.filter((e) => !e.isRetracted);
   const isNumericOrder = style === 'ieee' || style === 'nature' || style === 'vancouver';
 
-  let ordered: EvidenceRecord[];
+  // Precompute parsed authors, year, and sort fields ONCE per item (avoids O(E log E) re-parsing)
+  const decorated = active.map((ev) => {
+    const authors = getParsedAuthors(ev);
+    const year = extractYear(ev);
+    const familyLower = authors[0].family.toLowerCase();
+    const titleLower = ev.title.toLowerCase();
+    return { ev, authors, year, familyLower, titleLower };
+  });
+
   if (isNumericOrder) {
     const orderMap = new Map<string, number>();
     (citedOrder ?? []).forEach((id, idx) => orderMap.set(id, idx));
-    ordered = [...active].sort((a, b) => {
-      const ia = orderMap.has(a.id) ? orderMap.get(a.id)! : Number.MAX_SAFE_INTEGER;
-      const ib = orderMap.has(b.id) ? orderMap.get(b.id)! : Number.MAX_SAFE_INTEGER;
+    decorated.sort((a, b) => {
+      const ia = orderMap.has(a.ev.id) ? orderMap.get(a.ev.id)! : Number.MAX_SAFE_INTEGER;
+      const ib = orderMap.has(b.ev.id) ? orderMap.get(b.ev.id)! : Number.MAX_SAFE_INTEGER;
       if (ia !== ib) return ia - ib;
       return 0;
     });
   } else {
-    ordered = [...active].sort((a, b) => {
-      const authA = getParsedAuthors(a)[0].family.toLowerCase();
-      const authB = getParsedAuthors(b)[0].family.toLowerCase();
-      if (authA !== authB) return authA.localeCompare(authB);
-      const yrA = extractYear(a);
-      const yrB = extractYear(b);
-      if (yrA !== yrB) return yrA.localeCompare(yrB);
-      return a.title.toLowerCase().localeCompare(b.title.toLowerCase());
+    decorated.sort((a, b) => {
+      if (a.familyLower !== b.familyLower) return a.familyLower.localeCompare(b.familyLower);
+      if (a.year !== b.year) return a.year.localeCompare(b.year);
+      return a.titleLower.localeCompare(b.titleLower);
     });
   }
 
-  return ordered.map((ev, idx) => ({
-    evidenceId: ev.id,
+  return decorated.map((item, idx) => ({
+    evidenceId: item.ev.id,
     index: idx + 1,
-    formatted: formatReferenceEntry(ev, style, idx + 1),
-    sortKey: `${getParsedAuthors(ev)[0].family.toLowerCase()}_${extractYear(ev)}_${ev.title.toLowerCase()}`,
+    formatted: formatReferenceEntryWithParsed(item.ev, style, idx + 1, item.authors, item.year),
+    sortKey: `${item.familyLower}_${item.year}_${item.titleLower}`,
   }));
 }
 

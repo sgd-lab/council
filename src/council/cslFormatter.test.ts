@@ -116,6 +116,24 @@ describe('cslFormatter (7 publication styles, RIS & CSL-JSON v1.0)', () => {
     );
   });
 
+  it('memoizes repeated citations cleanly, skips fenced code blocks, and assigns contiguous numbers to uncited sources', () => {
+    const mdWithFence = [
+      'Repeated claim [ev-1] and again [ev-1] plus group [ev-1, ev-2].',
+      '```ts',
+      'const raw = "[ev-1] should stay untouched";',
+      '```',
+      'Final mention [ev-2].',
+    ].join('\n');
+
+    const res = formatInlineCitationsInMarkdown(mdWithFence, EVIDENCE, 'apa');
+    assert.ok(res.markdown.includes('Repeated claim (Wu et al., 2020) and again (Wu et al., 2020) plus group (Wu et al., 2020; Brill & Chen, 2024).'));
+    assert.ok(res.markdown.includes('const raw = "[ev-1] should stay untouched";'));
+    assert.ok(res.markdown.includes('Final mention (Brill & Chen, 2024).'));
+    assert.deepEqual(res.citedOrder, ['ev-1', 'ev-2']);
+    // ev-3 is uncited active evidence -> gets refNum 3; ev-4 is retracted -> omitted
+    assert.deepEqual(res.referenceNumbers, { 'ev-1': 1, 'ev-2': 2, 'ev-3': 3 });
+  });
+
   it('sorts APA/Chicago/MLA bibliographies alphabetically and IEEE/Nature/Vancouver by first appearance, excluding retracted sources', () => {
     const apaBib = formatBibliography(EVIDENCE, 'apa');
     assert.equal(apaBib.length, 3);

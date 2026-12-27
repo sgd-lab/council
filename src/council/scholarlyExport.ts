@@ -1519,10 +1519,14 @@ export function exportShareableReportHtml(
       })()
     : '';
 
-  // 3. Evidence Ledger & Source References
+  // 3. Evidence Ledger & Source References (O(1) lookup by id instead of O(E^2) .find())
+  const evById = new Map<string, EvidenceRecord>();
+  for (let i = 0; i < session.evidence.length; i += 1) {
+    evById.set(session.evidence[i].id, session.evidence[i]);
+  }
   const evidenceItemsHtml = manifest.sources
     .map((src) => {
-      const evRecord = session.evidence.find((e) => e.id === src.evidenceId);
+      const evRecord = evById.get(src.evidenceId);
       const rawHref = src.doi
         ? `https://doi.org/${encodeURIComponent(src.doi)}`
         : src.url || '';
@@ -1602,7 +1606,7 @@ export function exportShareableReportHtml(
 
   const popoverDataMap: Record<string, { title: string; tier: string; verdict: string; snippet: string }> = {};
   for (const src of manifest.sources) {
-    const evRecord = session.evidence.find((e) => e.id === src.evidenceId);
+    const evRecord = evById.get(src.evidenceId);
     popoverDataMap[src.evidenceId] = {
       title: src.title,
       tier: src.epistemicTier ? `Tier ${src.epistemicTier}` : 'Unclassified',

@@ -15,7 +15,10 @@ export interface TiptapNodeJSON {
   content?: TiptapNodeJSON[];
 }
 
+const HTML_ESCAPE_CHECK_RE = /[&<>"]/;
+
 function escapeHtml(raw: string): string {
+  if (!HTML_ESCAPE_CHECK_RE.test(raw)) return raw;
   return raw
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -145,101 +148,192 @@ const CALLOUT_LABELS: Record<string, { type: string; title: string }> = {
   SUMMARY: { type: 'note', title: 'Summary' },
 };
 
+const INLINE_IMG_RE = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/y;
+const INLINE_EV_RE = /\[((?:ev-\d+)(?:\s*[,;]\s*ev-\d+)*)\]/iy;
+const INLINE_LINK_RE = /\[([^\]]+)\]\(([^)]+)\)/y;
+const INLINE_URL_RE = /https?:\/\/[^\s<>"'`]+/iy;
+const INLINE_DOI_RE = /doi:\s*(10\.\d{4,9}\/[^\s<>"'`]+)/iy;
+
+// Fast ASCII trigger lookup table: 1 for chars that may begin an inline token
+// Trigger chars: \ (92), ` (96), $ (36), ! (33), [ (91), ~ (126), * (42), h (104), H (72), d (100), D (68)
+const INLINE_TRIGGER_TABLE = new Uint8Array(128);
+INLINE_TRIGGER_TABLE[92] = 1;
+INLINE_TRIGGER_TABLE[96] = 1;
+INLINE_TRIGGER_TABLE[36] = 1;
+INLINE_TRIGGER_TABLE[33] = 1;
+INLINE_TRIGGER_TABLE[91] = 1;
+INLINE_TRIGGER_TABLE[126] = 1;
+INLINE_TRIGGER_TABLE[42] = 1;
+INLINE_TRIGGER_TABLE[104] = 1;
+INLINE_TRIGGER_TABLE[72] = 1;
+INLINE_TRIGGER_TABLE[100] = 1;
+INLINE_TRIGGER_TABLE[68] = 1;
+
+function isAlnumOrBackslash(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 92
+  );
+}
+
+function isUrlPrevBlockedChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 47 || // /
+    code === 95 || // _
+    code === 45 // -
+  );
+}
+
 function renderInlineMarkdownToHtml(text: string): string {
+  const len = text.length;
+  if (len === 0) return '';
+
   let out = '';
+  let plainStart = 0;
   let i = 0;
 
-  while (i < text.length) {
-    if (text[i] === '\\' && text[i + 1] === '$') {
-      out += '$';
-      i += 2;
+  while (i < len) {
+    const code = text.charCodeAt(i);
+    if (code >= 128 || INLINE_TRIGGER_TABLE[code] === 0) {
+      i += 1;
       continue;
     }
 
-    if (text[i] === '`') {
+    // Backslash escapes: \$ or \(...\)
+    if (code === 92) {
+      const next = text.charCodeAt(i + 1);
+      if (next === 36) {
+        if (i > plainStart) out += escapeHtml(text.slice(plainStart, i));
+        out += '$';
+        i += 2;
+        plainStart = i;
+        continue;
+      }
+      if (next === 40) {
+        const end = text.indexOf('\\)', i + 2);
+        if (end > i + 2) {
+          const inner = text.slice(i + 2, end).trim();
+          if (inner) {
+            if (i > plainStart) out += escapeHtml(text.slice(plainStart, i));
+            out += `<span data-report-inline-math="true" data-latex="${escapeHtml(inner)}"></span>`;
+            i = end + 2;
+            plainStart = i;
+            continue;
+          }
+        }
+      }
+      i += 1;
+      continue;
+    }
+
+    // Inline code `...`
+    if (code === 96) {
       const end = text.indexOf('`', i + 1);
       if (end > i + 1) {
+        if (i > plainStart) out += escapeHtml(text.slice(plainStart, i));
         out += `<code>${escapeHtml(text.slice(i + 1, end))}</code>`;
         i = end + 1;
+        plainStart = i;
         continue;
       }
+      i += 1;
+      continue;
     }
 
-    if (text[i] === '\\' && text[i + 1] === '(') {
-      const end = text.indexOf('\\)', i + 2);
-      if (end > i + 2) {
-        const inner = text.slice(i + 2, end).trim();
-        if (inner) {
-          out += `<span data-report-inline-math="true" data-latex="${escapeHtml(inner)}"></span>`;
-          i = end + 2;
-          continue;
-        }
-      }
-    }
-
-    if (
-      text[i] === '$' &&
-      text[i + 1] !== '$' &&
-      text[i + 1] !== ' ' &&
-      (i === 0 || !/[A-Za-z0-9\\]/.test(text[i - 1]))
-    ) {
-      let end = -1;
-      for (let j = i + 1; j < text.length; j++) {
-        if (text[j] === '\\') {
-          j += 1;
-          continue;
-        }
-        if (text[j] === '$' && text[j + 1] !== '$') {
-          if (j + 1 < text.length && /\d/.test(text[j + 1])) {
+    // Inline math $...$
+    if (code === 36) {
+      const next = text.charCodeAt(i + 1);
+      if (
+        next !== 36 &&
+        next !== 32 &&
+        (i === 0 || !isAlnumOrBackslash(text.charCodeAt(i - 1)))
+      ) {
+        let end = -1;
+        for (let j = i + 1; j < len; j += 1) {
+          const jc = text.charCodeAt(j);
+          if (jc === 92) {
+            j += 1;
+            continue;
+          }
+          if (jc === 36 && text.charCodeAt(j + 1) !== 36) {
+            if (j + 1 < len) {
+              const after = text.charCodeAt(j + 1);
+              if (after >= 48 && after <= 57) {
+                break;
+              }
+            }
+            end = j;
             break;
           }
-          end = j;
-          break;
+        }
+        if (end > i + 1) {
+          const inner = text.slice(i + 1, end);
+          if (isValidInlineMathContent(inner)) {
+            if (i > plainStart) out += escapeHtml(text.slice(plainStart, i));
+            out += `<span data-report-inline-math="true" data-latex="${escapeHtml(inner)}"></span>`;
+            i = end + 1;
+            plainStart = i;
+            continue;
+          }
         }
       }
-      if (end > i + 1) {
-        const inner = text.slice(i + 1, end);
-        if (isValidInlineMathContent(inner)) {
-          out += `<span data-report-inline-math="true" data-latex="${escapeHtml(inner)}"></span>`;
-          i = end + 1;
+      i += 1;
+      continue;
+    }
+
+    // Image ![alt](url "title")
+    if (code === 33) {
+      if (text.charCodeAt(i + 1) === 91) {
+        INLINE_IMG_RE.lastIndex = i;
+        const imgMatch = INLINE_IMG_RE.exec(text);
+        if (imgMatch) {
+          if (i > plainStart) out += escapeHtml(text.slice(plainStart, i));
+          const [, alt, url, title] = imgMatch;
+          if (isSafeExternalUrl(url)) {
+            const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+            out += `<img src="${escapeHtml(url)}" alt="${escapeHtml(alt)}"${titleAttr} />`;
+          } else {
+            out += escapeHtml(alt || '');
+          }
+          i += imgMatch[0].length;
+          plainStart = i;
           continue;
         }
       }
+      i += 1;
+      continue;
     }
 
-    if (text[i] === '!' && text[i + 1] === '[') {
-      const imgMatch = text
-        .slice(i)
-        .match(/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/);
-      if (imgMatch) {
-        const [, alt, url, title] = imgMatch;
-        if (isSafeExternalUrl(url)) {
-          const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
-          out += `<img src="${escapeHtml(url)}" alt="${escapeHtml(alt)}"${titleAttr} />`;
-        } else {
-          out += escapeHtml(alt || '');
+    // Citation [ev-N] or Markdown link [label](url)
+    if (code === 91) {
+      const next = text.charCodeAt(i + 1);
+      if (next === 101 || next === 69) {
+        INLINE_EV_RE.lastIndex = i;
+        const evMatch = INLINE_EV_RE.exec(text);
+        if (evMatch) {
+          if (i > plainStart) out += escapeHtml(text.slice(plainStart, i));
+          const ids = evMatch[1]
+            .split(/\s*[,;]\s*/)
+            .map((id) => id.trim().toLowerCase())
+            .filter(Boolean);
+          out += ids
+            .map((id) => `<span data-type="evidence-citation" data-ev-id="${escapeHtml(id)}"></span>`)
+            .join('');
+          i += evMatch[0].length;
+          plainStart = i;
+          continue;
         }
-        i += imgMatch[0].length;
-        continue;
-      }
-    }
-
-    if (text[i] === '[') {
-      const evMatch = text.slice(i).match(/^\[((?:ev-\d+)(?:\s*[,;]\s*ev-\d+)*)\]/i);
-      if (evMatch) {
-        const ids = evMatch[1]
-          .split(/\s*[,;]\s*/)
-          .map((id) => id.trim().toLowerCase())
-          .filter(Boolean);
-        out += ids
-          .map((id) => `<span data-type="evidence-citation" data-ev-id="${escapeHtml(id)}"></span>`)
-          .join('');
-        i += evMatch[0].length;
-        continue;
       }
 
-      const linkMatch = text.slice(i).match(/^\[([^\]]+)\]\(([^)]+)\)/);
+      INLINE_LINK_RE.lastIndex = i;
+      const linkMatch = INLINE_LINK_RE.exec(text);
       if (linkMatch) {
+        if (i > plainStart) out += escapeHtml(text.slice(plainStart, i));
         const [, label, url] = linkMatch;
         if (isSafeExternalUrl(url)) {
           out += `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`;
@@ -247,87 +341,128 @@ function renderInlineMarkdownToHtml(text: string): string {
           out += escapeHtml(label);
         }
         i += linkMatch[0].length;
+        plainStart = i;
         continue;
       }
+      i += 1;
+      continue;
     }
 
-    if (text[i] === '~' && text[i + 1] === '~') {
-      const end = text.indexOf('~~', i + 2);
-      if (end > i + 2) {
-        out += `<s>${renderInlineMarkdownToHtml(text.slice(i + 2, end))}</s>`;
-        i = end + 2;
-        continue;
+    // Strikethrough ~~...~~
+    if (code === 126) {
+      if (text.charCodeAt(i + 1) === 126) {
+        const end = text.indexOf('~~', i + 2);
+        if (end > i + 2) {
+          if (i > plainStart) out += escapeHtml(text.slice(plainStart, i));
+          out += `<s>${renderInlineMarkdownToHtml(text.slice(i + 2, end))}</s>`;
+          i = end + 2;
+          plainStart = i;
+          continue;
+        }
       }
+      i += 1;
+      continue;
     }
 
-    if (text[i] === '*' && text[i + 1] === '*') {
-      const end = text.indexOf('**', i + 2);
-      if (end > i + 2) {
-        out += `<strong>${renderInlineMarkdownToHtml(text.slice(i + 2, end))}</strong>`;
-        i = end + 2;
-        continue;
+    // Bold **...** or Italic *...*
+    if (code === 42) {
+      const next = text.charCodeAt(i + 1);
+      if (next === 42) {
+        const end = text.indexOf('**', i + 2);
+        if (end > i + 2) {
+          if (i > plainStart) out += escapeHtml(text.slice(plainStart, i));
+          out += `<strong>${renderInlineMarkdownToHtml(text.slice(i + 2, end))}</strong>`;
+          i = end + 2;
+          plainStart = i;
+          continue;
+        }
+      } else if (next !== 32) {
+        const end = text.indexOf('*', i + 1);
+        if (end > i + 1 && text.charCodeAt(end - 1) !== 32) {
+          if (i > plainStart) out += escapeHtml(text.slice(plainStart, i));
+          out += `<em>${renderInlineMarkdownToHtml(text.slice(i + 1, end))}</em>`;
+          i = end + 1;
+          plainStart = i;
+          continue;
+        }
       }
+      i += 1;
+      continue;
     }
 
-    if (text[i] === '*' && text[i + 1] !== '*' && text[i + 1] !== ' ') {
-      const end = text.indexOf('*', i + 1);
-      if (end > i + 1 && text[end - 1] !== ' ') {
-        out += `<em>${renderInlineMarkdownToHtml(text.slice(i + 1, end))}</em>`;
-        i = end + 1;
-        continue;
-      }
-    }
-
-    if (
-      (text[i] === 'h' || text[i] === 'H') &&
-      (i === 0 || !/[A-Za-z0-9/_-]/.test(text[i - 1]))
-    ) {
-      const urlMatch = text.slice(i).match(/^https?:\/\/[^\s<>"'`]+/i);
-      if (urlMatch) {
-        let rawUrl = urlMatch[0];
-        let trailing = '';
-        while (rawUrl.length > 0 && /[.,;:!?)]$/.test(rawUrl)) {
-          if (rawUrl.endsWith(')')) {
-            const opens = (rawUrl.match(/\(/g) ?? []).length;
-            const closes = (rawUrl.match(/\)/g) ?? []).length;
-            if (closes <= opens) break;
+    // Bare URL: http:// or https:// (fast 4-char prefix guard before sticky regex)
+    if (code === 104 || code === 72) {
+      const c1 = text.charCodeAt(i + 1);
+      if (
+        (c1 === 116 || c1 === 84) &&
+        (text.charCodeAt(i + 2) === 116 || text.charCodeAt(i + 2) === 84) &&
+        (text.charCodeAt(i + 3) === 112 || text.charCodeAt(i + 3) === 80) &&
+        (i === 0 || !isUrlPrevBlockedChar(text.charCodeAt(i - 1)))
+      ) {
+        INLINE_URL_RE.lastIndex = i;
+        const urlMatch = INLINE_URL_RE.exec(text);
+        if (urlMatch) {
+          let rawUrl = urlMatch[0];
+          let trailing = '';
+          while (rawUrl.length > 0 && /[.,;:!?)]$/.test(rawUrl)) {
+            if (rawUrl.endsWith(')')) {
+              const opens = (rawUrl.match(/\(/g) ?? []).length;
+              const closes = (rawUrl.match(/\)/g) ?? []).length;
+              if (closes <= opens) break;
+            }
+            trailing = rawUrl[rawUrl.length - 1] + trailing;
+            rawUrl = rawUrl.slice(0, -1);
           }
-          trailing = rawUrl[rawUrl.length - 1] + trailing;
-          rawUrl = rawUrl.slice(0, -1);
-        }
-        if (isSafeExternalUrl(rawUrl)) {
-          out += `<a href="${escapeHtml(rawUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(rawUrl)}</a>${escapeHtml(trailing)}`;
-          i += urlMatch[0].length;
-          continue;
-        }
-      }
-    }
-
-    if (
-      (text[i] === 'd' || text[i] === 'D') &&
-      (i === 0 || !/[A-Za-z0-9/_-]/.test(text[i - 1]))
-    ) {
-      const doiMatch = text.slice(i).match(/^doi:\s*(10\.\d{4,9}\/[^\s<>"'`]+)/i);
-      if (doiMatch) {
-        let doi = doiMatch[1];
-        let trailing = '';
-        while (doi.length > 0 && /[.,;:!?)\]]$/.test(doi)) {
-          trailing = doi[doi.length - 1] + trailing;
-          doi = doi.slice(0, -1);
-        }
-        const doiUrl = `https://doi.org/${doi}`;
-        if (isSafeExternalUrl(doiUrl)) {
-          out += `<a href="${escapeHtml(doiUrl)}" target="_blank" rel="noopener noreferrer">doi:${escapeHtml(doi)}</a>${escapeHtml(trailing)}`;
-          i += doiMatch[0].length;
-          continue;
+          if (isSafeExternalUrl(rawUrl)) {
+            if (i > plainStart) out += escapeHtml(text.slice(plainStart, i));
+            out += `<a href="${escapeHtml(rawUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(rawUrl)}</a>${escapeHtml(trailing)}`;
+            i += urlMatch[0].length;
+            plainStart = i;
+            continue;
+          }
         }
       }
+      i += 1;
+      continue;
     }
 
-    out += escapeHtml(text[i]);
+    // Bare DOI: doi:10.xxxx/... (fast 4-char prefix guard before sticky regex)
+    if (code === 100 || code === 68) {
+      const c1 = text.charCodeAt(i + 1);
+      if (
+        (c1 === 111 || c1 === 79) &&
+        (text.charCodeAt(i + 2) === 105 || text.charCodeAt(i + 2) === 73) &&
+        text.charCodeAt(i + 3) === 58 &&
+        (i === 0 || !isUrlPrevBlockedChar(text.charCodeAt(i - 1)))
+      ) {
+        INLINE_DOI_RE.lastIndex = i;
+        const doiMatch = INLINE_DOI_RE.exec(text);
+        if (doiMatch) {
+          let doi = doiMatch[1];
+          let trailing = '';
+          while (doi.length > 0 && /[.,;:!?)\]]$/.test(doi)) {
+            trailing = doi[doi.length - 1] + trailing;
+            doi = doi.slice(0, -1);
+          }
+          const doiUrl = `https://doi.org/${doi}`;
+          if (isSafeExternalUrl(doiUrl)) {
+            if (i > plainStart) out += escapeHtml(text.slice(plainStart, i));
+            out += `<a href="${escapeHtml(doiUrl)}" target="_blank" rel="noopener noreferrer">doi:${escapeHtml(doi)}</a>${escapeHtml(trailing)}`;
+            i += doiMatch[0].length;
+            plainStart = i;
+            continue;
+          }
+        }
+      }
+      i += 1;
+      continue;
+    }
+
     i += 1;
   }
 
+  if (plainStart === 0) return escapeHtml(text);
+  if (plainStart < len) out += escapeHtml(text.slice(plainStart));
   return out;
 }
 
@@ -690,22 +825,24 @@ export function markdownToTiptapHtml(markdown: string): string {
     }
 
     const paraLines: string[] = [];
-    while (
-      i < lines.length &&
-      lines[i].trim() &&
-      !HEADING_RE.test(lines[i].trim()) &&
-      !lines[i].trim().startsWith('>') &&
-      !lines[i].trim().startsWith('```') &&
-      !isBlockMathStart(lines[i].trim()) &&
-      !LIST_ITEM_RE.test(lines[i]) &&
-      !HORIZONTAL_RULE_RE.test(lines[i].trim()) &&
-      !(
-        lines[i].trim().includes('|') &&
-        i + 1 < lines.length &&
-        /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])
-      )
-    ) {
-      paraLines.push(lines[i].trim());
+    while (i < lines.length) {
+      const curRaw = lines[i];
+      const curTrim = curRaw.trim();
+      if (
+        !curTrim ||
+        HEADING_RE.test(curTrim) ||
+        curTrim.startsWith('>') ||
+        curTrim.startsWith('```') ||
+        isBlockMathStart(curTrim) ||
+        LIST_ITEM_RE.test(curRaw) ||
+        HORIZONTAL_RULE_RE.test(curTrim) ||
+        (curTrim.includes('|') &&
+          i + 1 < lines.length &&
+          /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1]))
+      ) {
+        break;
+      }
+      paraLines.push(curTrim);
       i += 1;
     }
     if (paraLines.length === 0 && i < lines.length) {

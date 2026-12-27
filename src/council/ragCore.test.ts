@@ -269,3 +269,60 @@ test('scoreBm25 boosts heading matches cleanly', () => {
 
   assert.ok((bm25.get('c1')?.score ?? 0) > (bm25.get('c2')?.score ?? 0));
 });
+
+test('scoreBm25 WeakMap inverted index stays coherent on repeat queries and invalidates on chunk mutation', () => {
+  const chunks = [
+    {
+      id: 'c1',
+      docId: 'd1',
+      docTitle: 'Battery Study',
+      pageNumber: 1,
+      sectionHeading: 'Sulfide Electrolytes',
+      chunkIndex: 0,
+      text: 'Sulfide solid-state electrolytes achieve high ionic conductivity.',
+      tokenEstimate: 10,
+      charStart: 0,
+      charEnd: 64,
+    },
+    {
+      id: 'c2',
+      docId: 'd1',
+      docTitle: 'Battery Study',
+      pageNumber: 2,
+      sectionHeading: 'Thermal Safety',
+      chunkIndex: 1,
+      text: 'Oxide separators resist dendrite penetration at elevated temperature.',
+      tokenEstimate: 10,
+      charStart: 65,
+      charEnd: 133,
+    },
+  ];
+
+  // Cold build + warm cache hit must produce identical scores and matched terms
+  const cold = scoreBm25('sulfide ionic conductivity', chunks);
+  const warm = scoreBm25('sulfide ionic conductivity', chunks);
+  assert.equal(cold.get('c1')?.score, warm.get('c1')?.score);
+  assert.deepEqual(cold.get('c1')?.matchedTerms, warm.get('c1')?.matchedTerms);
+  assert.equal(warm.has('c2'), false);
+
+  // In-place text mutation on first/last chunk must invalidate cached index
+  chunks[1].text = 'Sulfide ionic conductivity measured in oxide composite separator.';
+  const afterMut = scoreBm25('sulfide ionic conductivity', chunks);
+  assert.ok((afterMut.get('c2')?.score ?? 0) > 0);
+
+  // Pushing a new chunk must invalidate cached index
+  chunks.push({
+    id: 'c3',
+    docId: 'd1',
+    docTitle: 'Battery Study',
+    pageNumber: 3,
+    sectionHeading: 'Summary',
+    chunkIndex: 2,
+    text: 'Unique token zirconium garnet conductivity.',
+    tokenEstimate: 8,
+    charStart: 134,
+    charEnd: 177,
+  });
+  const afterPush = scoreBm25('zirconium garnet', chunks);
+  assert.ok((afterPush.get('c3')?.score ?? 0) > 0);
+});

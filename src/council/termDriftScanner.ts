@@ -187,6 +187,29 @@ function isAbbreviationBeforePeriod(text: string, periodIdx: number): boolean {
   return false;
 }
 
+function isWhitespaceAt(text: string, idx: number): boolean {
+  const code = text.charCodeAt(idx);
+  if (code <= 32) {
+    return code === 32 || (code >= 9 && code <= 13);
+  }
+  return code >= 128 && /\s/.test(text[idx]);
+}
+
+function isDigitCode(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function isTrailingSentencePunctCode(code: number): boolean {
+  return (
+    code === 34 || // "
+    code === 39 || // '
+    code === 8221 || // ”
+    code === 8217 || // ’
+    code === 41 || // )
+    code === 93 // ]
+  );
+}
+
 /**
  * Segments markdown text into sentence spans with exact character offsets `[start, end)`,
  * skipping fenced code blocks and respecting academic abbreviations (`et al.`, `p.`, `Fig.`).
@@ -195,76 +218,79 @@ export function segmentMarkdownSentences(markdown: string): SentenceSpan[] {
   if (!markdown) return [];
 
   // Mask fenced code blocks with spaces so offsets stay 1:1 with original markdown
-  const maskedChars = markdown.split('');
-  const fenceRegex = /```[\s\S]*?```/g;
-  let fenceMatch: RegExpExecArray | null;
-  while ((fenceMatch = fenceRegex.exec(markdown)) !== null) {
-    for (let i = fenceMatch.index; i < fenceMatch.index + fenceMatch[0].length; i += 1) {
-      if (maskedChars[i] !== '\n') maskedChars[i] = ' ';
-    }
-  }
-  const safeText = maskedChars.join('');
+  // Fast path: skip masking allocation entirely when no fenced code block exists.
+  const safeText = markdown.includes('```')
+    ? markdown.replace(/```[\s\S]*?```/g, (block) => block.replace(/[^\n]/g, ' '))
+    : markdown;
 
   const spans: SentenceSpan[] = [];
   const len = safeText.length;
   let sentStart = 0;
+  let lineStart = 0;
 
   const pushSpan = (rawStart: number, rawEnd: number) => {
     let s = rawStart;
     let e = rawEnd;
-    while (s < e && /\s/.test(safeText[s])) s += 1;
-    while (e > s && /\s/.test(safeText[e - 1])) e -= 1;
+    while (s < e && isWhitespaceAt(safeText, s)) s += 1;
+    while (e > s && isWhitespaceAt(safeText, e - 1)) e -= 1;
     if (e > s) {
       spans.push({ text: markdown.slice(s, e), start: s, end: e });
     }
   };
 
   for (let i = 0; i < len; i += 1) {
-    const ch = safeText[i];
+    const code = safeText.charCodeAt(i);
 
     // Paragraph break (blank line) or markdown heading line break ends current sentence
-    if (ch === '\n') {
-      const nextCh = i + 1 < len ? safeText[i + 1] : '';
-      const lineStart = safeText.lastIndexOf('\n', i - 1) + 1;
-      const linePrefix = safeText.slice(lineStart, i).trimStart();
-      const isBlockBoundary =
-        nextCh === '\n' ||
-        linePrefix.startsWith('#') ||
-        linePrefix.startsWith('|') ||
-        /^[-*+]\s/.test(linePrefix) ||
-        /^\d+\.\s/.test(linePrefix);
+    if (code === 10) {
+      const nextCode = i + 1 < len ? safeText.charCodeAt(i + 1) : -1;
+      let isBlockBoundary = nextCode === 10;
+      if (!isBlockBoundary) {
+        const linePrefix = safeText.slice(lineStart, i).trimStart();
+        if (linePrefix.length > 0) {
+          const first = linePrefix.charCodeAt(0);
+          isBlockBoundary =
+            first === 35 || // #
+            first === 124 || // |
+            ((first === 45 || first === 42 || first === 43) &&
+              linePrefix.length > 1 &&
+              isWhitespaceAt(linePrefix, 1)) ||
+            (first >= 48 && first <= 57 && /^\d+\.\s/.test(linePrefix));
+        }
+      }
 
       if (isBlockBoundary) {
         pushSpan(sentStart, i);
         sentStart = i + 1;
       }
+      lineStart = i + 1;
       continue;
     }
 
-    if (ch === '.' || ch === '!' || ch === '?') {
+    if (code === 46 || code === 33 || code === 63) {
       // Skip decimals like 0.05 or 3.14
       if (
-        ch === '.' &&
+        code === 46 &&
         i > 0 &&
         i + 1 < len &&
-        /\d/.test(safeText[i - 1]) &&
-        /\d/.test(safeText[i + 1])
+        isDigitCode(safeText.charCodeAt(i - 1)) &&
+        isDigitCode(safeText.charCodeAt(i + 1))
       ) {
         continue;
       }
       // Skip abbreviations like et al., Fig., p., e.g.
-      if (ch === '.' && isAbbreviationBeforePeriod(safeText, i)) {
+      if (code === 46 && isAbbreviationBeforePeriod(safeText, i)) {
         continue;
       }
 
       // Consume trailing quotes/closing brackets/citations attached right after punctuation (e.g. `."[2]` or `.)`)
       let endIdx = i + 1;
-      while (endIdx < len && /["'”’)\]]/.test(safeText[endIdx])) {
+      while (endIdx < len && isTrailingSentencePunctCode(safeText.charCodeAt(endIdx))) {
         endIdx += 1;
       }
 
       // Check if followed by whitespace, EOF, or end-of-line
-      if (endIdx >= len || /\s/.test(safeText[endIdx])) {
+      if (endIdx >= len || isWhitespaceAt(safeText, endIdx)) {
         // Also absorb immediately-following bracket citations right after sentence period if attached without space
         pushSpan(sentStart, endIdx);
         sentStart = endIdx;
@@ -323,70 +349,51 @@ function extractYearFromString(raw: string): string | null {
   return match ? match[1] : null;
 }
 
+const BRACKET_CITATION_RE = /\[([^\]]{1,80})\]/g;
+const PAREN_CITATION_RE = /\(([^()]{4,180})\)/g;
+const NARRATIVE_CITATION_RE =
+  /\b([A-Z][A-Za-zÀ-ÖØ-öø-ÿ'-]{1,32}(?:\s+(?:et\s+al\.?|(?:&|and)\s+[A-Z][A-Za-zÀ-ÖØ-öø-ÿ'-]{1,32}))?)\s*\(((?:19|20)\d{2}[a-z]?(?:,\s*pp?\.?\s*\d[\d–-]*)?)\)/g;
+const EV_TOKEN_RE = /\bev-(\d+)\b/gi;
+const PURE_NUMERIC_CITATION_RE = /^\d+(?:\s*[-–,;\s]\s*\d+)*$/;
+const YEAR_PRESENCE_RE = /\b(?:19|20)\d{2}[a-z]?\b/;
+
 /**
  * Extracts all bracketed (`[1]`, `[2, 4]`, `[ev-2]`, `[ev-1, ev-3]`), parenthetical
  * (`(Smith, 2021)`, `(Smith et al., 2021; Jones, 2022)`), and narrative (`Smith et al. (2021)`)
  * citation tokens from a sentence with exact offsets relative to the sentence start.
  */
 export function extractCitationTokensFromSentence(sentence: string): CitationOccurrence[] {
+  const hasBracket = sentence.indexOf('[') !== -1;
+  const hasParen = sentence.indexOf('(') !== -1;
+  if (!hasBracket && !hasParen) return [];
+
   const results: CitationOccurrence[] = [];
   const occupiedRanges: Array<{ from: number; to: number }> = [];
 
   const overlaps = (from: number, to: number) =>
     occupiedRanges.some((r) => from < r.to && to > r.from);
 
-  // 1. Bracketed evidence/numeric citations: [ev-2], [ev-1, ev-3], [2], [1, 3], [1-3]
-  const bracketRe = /\[([^\]]{1,80})\]/g;
   let m: RegExpExecArray | null;
-  while ((m = bracketRe.exec(sentence)) !== null) {
-    const inner = m[1].trim();
-    if (!inner) continue;
-    // Skip markdown links `[text](url)`
-    const afterChar = sentence[m.index + m[0].length];
-    if (afterChar === '(') continue;
 
-    const evMatches = Array.from(inner.matchAll(/\bev-(\d+)\b/gi));
-    if (evMatches.length > 0) {
-      const keys: string[] = [];
-      for (const em of evMatches) {
-        const num = em[1];
-        keys.push(`ev-${num.toLowerCase()}`);
-        keys.push(num);
-      }
-      const from = m.index;
-      const to = m.index + m[0].length;
-      occupiedRanges.push({ from, to });
-      results.push({
-        rawToken: m[0],
-        from,
-        to,
-        kind: 'bracket_ev',
-        lookupKeys: Array.from(new Set(keys)),
-      });
-      continue;
-    }
+  // 1. Bracketed evidence/numeric citations: [ev-2], [ev-1, ev-3], [2], [1, 3], [1-3]
+  if (hasBracket) {
+    BRACKET_CITATION_RE.lastIndex = 0;
+    while ((m = BRACKET_CITATION_RE.exec(sentence)) !== null) {
+      const inner = m[1].trim();
+      if (!inner) continue;
+      // Skip markdown links `[text](url)`
+      const afterChar = sentence[m.index + m[0].length];
+      if (afterChar === '(') continue;
 
-    // Pure numeric citations: [1], [2, 5], [1-3], [1–3]
-    if (/^\d+(?:\s*[-–,;\s]\s*\d+)*$/.test(inner)) {
-      const keys: string[] = [];
-      for (const seg of inner.split(/[,;]+/)) {
-        const trimmed = seg.trim();
-        const rangeMatch = trimmed.match(/^(\d+)\s*[-–]\s*(\d+)$/);
-        if (rangeMatch) {
-          const start = Number(rangeMatch[1]);
-          const end = Number(rangeMatch[2]);
-          if (start <= end && end - start <= 20) {
-            for (let n = start; n <= end; n += 1) {
-              keys.push(String(n));
-              keys.push(`ev-${n}`);
-            }
-          }
-        } else if (/^\d+$/.test(trimmed)) {
-          keys.push(trimmed);
-          keys.push(`ev-${trimmed}`);
+      EV_TOKEN_RE.lastIndex = 0;
+      const evMatches = Array.from(inner.matchAll(EV_TOKEN_RE));
+      if (evMatches.length > 0) {
+        const keys: string[] = [];
+        for (const em of evMatches) {
+          const num = em[1];
+          keys.push(`ev-${num.toLowerCase()}`);
+          keys.push(num);
         }
-      }
-      if (keys.length > 0) {
         const from = m.index;
         const to = m.index + m[0].length;
         occupiedRanges.push({ from, to });
@@ -394,86 +401,164 @@ export function extractCitationTokensFromSentence(sentence: string): CitationOcc
           rawToken: m[0],
           from,
           to,
-          kind: 'bracket_num',
+          kind: 'bracket_ev',
           lookupKeys: Array.from(new Set(keys)),
+        });
+        continue;
+      }
+
+      // Pure numeric citations: [1], [2, 5], [1-3], [1–3]
+      if (PURE_NUMERIC_CITATION_RE.test(inner)) {
+        const keys: string[] = [];
+        for (const seg of inner.split(/[,;]+/)) {
+          const trimmed = seg.trim();
+          const rangeMatch = trimmed.match(/^(\d+)\s*[-–]\s*(\d+)$/);
+          if (rangeMatch) {
+            const start = Number(rangeMatch[1]);
+            const end = Number(rangeMatch[2]);
+            if (start <= end && end - start <= 20) {
+              for (let n = start; n <= end; n += 1) {
+                keys.push(String(n));
+                keys.push(`ev-${n}`);
+              }
+            }
+          } else if (/^\d+$/.test(trimmed)) {
+            keys.push(trimmed);
+            keys.push(`ev-${trimmed}`);
+          }
+        }
+        if (keys.length > 0) {
+          const from = m.index;
+          const to = m.index + m[0].length;
+          occupiedRanges.push({ from, to });
+          results.push({
+            rawToken: m[0],
+            from,
+            to,
+            kind: 'bracket_num',
+            lookupKeys: Array.from(new Set(keys)),
+          });
+        }
+      }
+    }
+  }
+
+  // 2. Parenthetical & 3. Narrative author-year citations (both require '(')
+  if (hasParen) {
+    PAREN_CITATION_RE.lastIndex = 0;
+    while ((m = PAREN_CITATION_RE.exec(sentence)) !== null) {
+      const inner = m[1];
+      if (!YEAR_PRESENCE_RE.test(inner)) continue;
+      const from = m.index;
+      const to = m.index + m[0].length;
+      if (overlaps(from, to)) continue;
+
+      const keys: string[] = [];
+      const clauses = inner.split(';');
+      for (const clause of clauses) {
+        const year = extractYearFromString(clause);
+        if (!year) continue;
+        // Strip leading qualifiers like "e.g.,", "see", "cf."
+        const cleanedClause = clause
+          .replace(/^\s*(?:see\s+also|see|e\.g\.,?|cf\.?,?|for\s+example,?|e\.g\.)\s*/i, '')
+          .replace(/,\s*pp?\.?\s*\d[\d–-]*$/i, '')
+          .trim();
+        const beforeYear = cleanedClause.split(year)[0]?.replace(/[,\s]+$/, '').trim() ?? '';
+        if (!beforeYear) continue;
+        const surname = extractPrimarySurname(beforeYear);
+        if (surname && surname.length >= 2) {
+          keys.push(`${surname}|${year}`);
+          keys.push(surname);
+        }
+      }
+
+      if (keys.length > 0) {
+        occupiedRanges.push({ from, to });
+        results.push({
+          rawToken: m[0],
+          from,
+          to,
+          kind: 'author_year',
+          lookupKeys: Array.from(new Set(keys)),
+        });
+      }
+    }
+
+    NARRATIVE_CITATION_RE.lastIndex = 0;
+    while ((m = NARRATIVE_CITATION_RE.exec(sentence)) !== null) {
+      const from = m.index;
+      const to = m.index + m[0].length;
+      if (overlaps(from, to)) continue;
+      const surname = extractPrimarySurname(m[1]);
+      const year = extractYearFromString(m[2]);
+      if (surname && year) {
+        occupiedRanges.push({ from, to });
+        results.push({
+          rawToken: m[0],
+          from,
+          to,
+          kind: 'author_year',
+          lookupKeys: [`${surname}|${year}`, surname],
         });
       }
     }
   }
 
-  // 2. Parenthetical author-year citations: (Smith, 2021), (Smith et al., 2021; Jones & Lee, 2022, p. 14)
-  const parenRe = /\(([^()]{4,180})\)/g;
-  while ((m = parenRe.exec(sentence)) !== null) {
-    const inner = m[1];
-    if (!/\b(?:19|20)\d{2}[a-z]?\b/.test(inner)) continue;
-    const from = m.index;
-    const to = m.index + m[0].length;
-    if (overlaps(from, to)) continue;
-
-    const keys: string[] = [];
-    const clauses = inner.split(';');
-    for (const clause of clauses) {
-      const year = extractYearFromString(clause);
-      if (!year) continue;
-      // Strip leading qualifiers like "e.g.,", "see", "cf."
-      const cleanedClause = clause
-        .replace(/^\s*(?:see\s+also|see|e\.g\.,?|cf\.?,?|for\s+example,?|e\.g\.)\s*/i, '')
-        .replace(/,\s*pp?\.?\s*\d[\d–-]*$/i, '')
-        .trim();
-      const beforeYear = cleanedClause.split(year)[0]?.replace(/[,\s]+$/, '').trim() ?? '';
-      if (!beforeYear) continue;
-      const surname = extractPrimarySurname(beforeYear);
-      if (surname && surname.length >= 2) {
-        keys.push(`${surname}|${year}`);
-        keys.push(surname);
-      }
-    }
-
-    if (keys.length > 0) {
-      occupiedRanges.push({ from, to });
-      results.push({
-        rawToken: m[0],
-        from,
-        to,
-        kind: 'author_year',
-        lookupKeys: Array.from(new Set(keys)),
-      });
-    }
-  }
-
-  // 3. Narrative author-year citations: Smith (2021), Smith et al. (2021), Smith & Jones (2022)
-  const narrativeRe =
-    /\b([A-Z][A-Za-zÀ-ÖØ-öø-ÿ'-]{1,32}(?:\s+(?:et\s+al\.?|(?:&|and)\s+[A-Z][A-Za-zÀ-ÖØ-öø-ÿ'-]{1,32}))?)\s*\(((?:19|20)\d{2}[a-z]?(?:,\s*pp?\.?\s*\d[\d–-]*)?)\)/g;
-  while ((m = narrativeRe.exec(sentence)) !== null) {
-    const from = m.index;
-    const to = m.index + m[0].length;
-    if (overlaps(from, to)) continue;
-    const surname = extractPrimarySurname(m[1]);
-    const year = extractYearFromString(m[2]);
-    if (surname && year) {
-      occupiedRanges.push({ from, to });
-      results.push({
-        rawToken: m[0],
-        from,
-        to,
-        kind: 'author_year',
-        lookupKeys: [`${surname}|${year}`, surname],
-      });
-    }
-  }
-
-  return results.sort((a, b) => a.from - b.from);
+  return results.length > 1 ? results.sort((a, b) => a.from - b.from) : results;
 }
 
 interface SourceLookupIndex {
   byKey: Map<string, TermSourceDefinition[]>;
 }
 
-function buildSourceLookupIndex(
-  sourceDefs: ReadonlyArray<TermSourceDefinition>,
+interface EvidenceMetaEntry {
+  id: string;
+  ordinal: string | null;
+  surname: string;
+  year: string | null;
+}
+
+function buildEvidenceByDocId(
   evidence?: ReadonlyArray<
     Pick<EvidenceRecord, 'id' | 'title' | 'authors' | 'publishedDate' | 'vaultDocId'>
   >,
+): Map<string, EvidenceMetaEntry[]> {
+  const evidenceByDocId = new Map<string, EvidenceMetaEntry[]>();
+  if (!evidence) return evidenceByDocId;
+
+  for (let idx = 0; idx < evidence.length; idx += 1) {
+    const ev = evidence[idx];
+    const ordMatch = ev.id.match(/(\d+)$/);
+    const ordinal = ordMatch ? ordMatch[1] : String(idx + 1);
+    const firstAuthor = ev.authors?.[0] ?? ev.title ?? '';
+    const surname = extractPrimarySurname(firstAuthor);
+    const year =
+      extractYearFromString(ev.publishedDate ?? '') ?? extractYearFromString(ev.title ?? '');
+    const meta: EvidenceMetaEntry = { id: ev.id.toLowerCase(), ordinal, surname, year };
+
+    const addRef = (refId: string | undefined) => {
+      if (!refId) return;
+      let list = evidenceByDocId.get(refId);
+      if (!list) {
+        list = [meta];
+        evidenceByDocId.set(refId, list);
+      } else {
+        list.push(meta);
+      }
+    };
+
+    addRef(ev.id);
+    if (ev.vaultDocId && ev.vaultDocId !== ev.id) {
+      addRef(ev.vaultDocId);
+    }
+  }
+
+  return evidenceByDocId;
+}
+
+function buildSourceLookupIndex(
+  sourceDefs: ReadonlyArray<TermSourceDefinition>,
+  evidenceByDocId: Map<string, EvidenceMetaEntry[]>,
 ): SourceLookupIndex {
   const byKey = new Map<string, TermSourceDefinition[]>();
   const addKey = (key: string, def: TermSourceDefinition) => {
@@ -485,35 +570,6 @@ function buildSourceLookupIndex(
     }
     byKey.set(norm, list);
   };
-
-  // Build quick map from evidence id / vaultDocId to ordinal + author/year
-  const evidenceByDocId = new Map<
-    string,
-    Array<{
-      id: string;
-      ordinal: string | null;
-      surname: string;
-      year: string | null;
-    }>
-  >();
-
-  if (evidence) {
-    evidence.forEach((ev, idx) => {
-      const ordMatch = ev.id.match(/(\d+)$/);
-      const ordinal = ordMatch ? ordMatch[1] : String(idx + 1);
-      const firstAuthor = ev.authors?.[0] ?? ev.title ?? '';
-      const surname = extractPrimarySurname(firstAuthor);
-      const year =
-        extractYearFromString(ev.publishedDate ?? '') ?? extractYearFromString(ev.title ?? '');
-      const meta = { id: ev.id.toLowerCase(), ordinal, surname, year };
-
-      for (const refId of [ev.id, ev.vaultDocId].filter((x): x is string => Boolean(x))) {
-        const list = evidenceByDocId.get(refId) ?? [];
-        list.push(meta);
-        evidenceByDocId.set(refId, list);
-      }
-    });
-  }
 
   for (const def of sourceDefs) {
     const docIdLower = def.docId.trim().toLowerCase();
@@ -692,40 +748,142 @@ export function scanDraftForTermDrift(
 
   if (driftedDefsByTerm.size === 0) return [];
 
-  // Pre-compile term regexes and source lookup indexes once per scan
+  // Build evidence lookup map ONCE per scan (O(E) instead of O(T * E))
+  const evidenceByDocId = buildEvidenceByDocId(options.evidence);
+
+  // Pre-compile term regexes, source lookup indexes, and combined pre-filter once per scan
   const compiledTerms: Array<{
     term: TrackedTerm;
     regex: RegExp;
     lookupIndex: SourceLookupIndex;
   }> = [];
 
+  const allWordBoundedVariants = new Set<string>();
+  const allFallbackVariants = new Set<string>();
+  const variantToTermIndices = new Map<string, number[]>();
+
   for (const term of trackedTerms) {
     const driftedDefs = driftedDefsByTerm.get(term.id);
     if (!driftedDefs || driftedDefs.length === 0) continue;
-    const regex = buildTermMatcherRegex(term.term, true);
-    if (!regex) continue;
+    const variants = buildTermVariants(term.term);
+    if (variants.length === 0) continue;
+    const escaped = variants.map((v) => escapeRegExp(v).replace(/\\ /g, '[\\s\\-]+'));
+    const allWordBounded = variants.every((v) => /^[A-Za-z0-9_]/.test(v) && /[A-Za-z0-9_]$/.test(v));
+    const regex = new RegExp(
+      allWordBounded ? `\\b(?:${escaped.join('|')})\\b` : `(?<![A-Za-z0-9_])(?:${escaped.join('|')})(?![A-Za-z0-9_])`,
+      'gi',
+    );
+    const termIdx = compiledTerms.length;
     compiledTerms.push({
       term,
       regex,
-      lookupIndex: buildSourceLookupIndex(driftedDefs, options.evidence),
+      lookupIndex: buildSourceLookupIndex(driftedDefs, evidenceByDocId),
     });
+
+    for (let vi = 0; vi < variants.length; vi += 1) {
+      const v = variants[vi];
+      if (/^[A-Za-z0-9_]/.test(v) && /[A-Za-z0-9_]$/.test(v)) {
+        allWordBoundedVariants.add(v);
+      } else {
+        allFallbackVariants.add(v);
+      }
+      const normKey = v.replace(/[\s\-]+/g, ' ');
+      let list = variantToTermIndices.get(normKey);
+      if (!list) {
+        list = [termIdx];
+        variantToTermIndices.set(normKey, list);
+      } else if (!list.includes(termIdx)) {
+        list.push(termIdx);
+      }
+    }
   }
 
   if (compiledTerms.length === 0) return [];
 
+  // Build single combined pre-filter regex using fast \b word boundaries (V8 Irregexp fast path)
+  // when all variants are \w-bounded, falling back to lookbehind only for punctuation-edged variants.
+  let combinedTermRegex: RegExp | null = null;
+  if (compiledTerms.length > 1) {
+    const parts: string[] = [];
+    if (allWordBoundedVariants.size > 0) {
+      const sorted = Array.from(allWordBoundedVariants).sort((a, b) => b.length - a.length);
+      const esc = sorted.map((v) => escapeRegExp(v).replace(/\\ /g, '[\\s\\-]+'));
+      parts.push(`\\b(?:${esc.join('|')})\\b`);
+    }
+    if (allFallbackVariants.size > 0) {
+      const sorted = Array.from(allFallbackVariants).sort((a, b) => b.length - a.length);
+      const esc = sorted.map((v) => escapeRegExp(v).replace(/\\ /g, '[\\s\\-]+'));
+      parts.push(`(?<![A-Za-z0-9_])(?:${esc.join('|')})(?![A-Za-z0-9_])`);
+    }
+    combinedTermRegex = new RegExp(parts.join('|'), 'gi');
+
+    // Propagate nested sub-term ownership (e.g. matching "cognitive load" also flags term "load")
+    for (const [normKey, ownerList] of variantToTermIndices) {
+      if (!normKey.includes(' ')) continue;
+      const words = normKey.split(' ');
+      for (let start = 0; start < words.length; start += 1) {
+        let sub = words[start];
+        for (let end = start; end < words.length; end += 1) {
+          if (end > start) sub = `${sub} ${words[end]}`;
+          if (sub === normKey) continue;
+          const subOwners = variantToTermIndices.get(sub);
+          if (subOwners) {
+            for (const idx of subOwners) {
+              if (!ownerList.includes(idx)) ownerList.push(idx);
+            }
+          }
+        }
+      }
+    }
+  }
+
   const sentences = segmentMarkdownSentences(draftMarkdown);
   const warnings: TermDriftWarning[] = [];
   const emittedKeys = new Set<string>();
+  const candidateFlag = new Uint8Array(compiledTerms.length);
+  const candidateList: number[] = [];
 
   for (const sentence of sentences) {
-    const citations = extractCitationTokensFromSentence(sentence.text);
+    // Fast native-indexOf guard: skip sentences with neither '[' nor '(' before any regex
+    const sentText = sentence.text;
+    if (sentText.indexOf('[') === -1 && sentText.indexOf('(') === -1) continue;
+
+    // Run 1 combined pre-filter regex to identify only the tracked terms present in this sentence
+    candidateList.length = 0;
+    if (combinedTermRegex !== null) {
+      combinedTermRegex.lastIndex = 0;
+      let preMatch: RegExpExecArray | null;
+      while ((preMatch = combinedTermRegex.exec(sentText)) !== null) {
+        const normHit = preMatch[0].toLowerCase().replace(/[\s\-]+/g, ' ');
+        const owners = variantToTermIndices.get(normHit);
+        if (owners !== undefined) {
+          for (let oi = 0; oi < owners.length; oi += 1) {
+            const tIdx = owners[oi];
+            if (candidateFlag[tIdx] === 0) {
+              candidateFlag[tIdx] = 1;
+              candidateList.push(tIdx);
+            }
+          }
+        }
+      }
+      if (candidateList.length === 0) continue;
+      if (candidateList.length > 1) candidateList.sort((a, b) => a - b);
+      for (let ci = 0; ci < candidateList.length; ci += 1) {
+        candidateFlag[candidateList[ci]] = 0;
+      }
+    } else {
+      candidateList.push(0);
+    }
+
+    const citations = extractCitationTokensFromSentence(sentText);
     if (citations.length === 0) continue;
 
-    for (const entry of compiledTerms) {
+    for (let ci = 0; ci < candidateList.length; ci += 1) {
+      const entry = compiledTerms[candidateList[ci]];
       entry.regex.lastIndex = 0;
       const termMatches: Array<{ text: string; from: number; to: number }> = [];
       let tm: RegExpExecArray | null;
-      while ((tm = entry.regex.exec(sentence.text)) !== null) {
+      while ((tm = entry.regex.exec(sentText)) !== null) {
         termMatches.push({
           text: tm[0],
           from: sentence.start + tm.index,
