@@ -758,7 +758,9 @@ export function PdfPassageViewer({
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && (selectionBubble || noteComposerOpen)) {
+        e.preventDefault();
+        e.stopPropagation();
         setSelectionBubble(null);
         setNoteComposerOpen(false);
       }
@@ -772,7 +774,7 @@ export function PdfPassageViewer({
       document.removeEventListener('mousedown', handleMouseDown);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [canSelectReaderText, noteComposerOpen]);
+  }, [canSelectReaderText, noteComposerOpen, selectionBubble]);
 
   const handleCopySelectedQuote = async () => {
     if (!selectionBubble) return;
@@ -1225,6 +1227,8 @@ export function PdfPassageViewer({
               e.preventDefault();
               jumpFind(e.shiftKey ? -1 : 1);
             } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
               setFindOpen(false);
               setFindQuery('');
             }
