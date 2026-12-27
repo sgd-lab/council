@@ -39,7 +39,36 @@ export interface NumericMention {
 }
 
 const NEGATION_PATTERN =
-  /\b(?:no|not|never|none|neither|nor|without|failed to|did not|does not|do not|cannot|can't|couldn't|no significant|no statistically significant|lack of|absence of|null effect|ineffective|no difference|no association|no correlation|no benefit|no improvement|no reduction|no effect|no evidence of|contradicts?|refutes?)\b/i;
+  /\b(?:not|never|neither|nor|failed to|did not|does not|do not|cannot|can't|couldn't|no significant|no statistically significant|lack of|absence of|null effect|ineffective|no difference|no association|no correlation|no benefit|no improvement|no reduction|no effect|no evidence of|contradicts?|refutes?)\b/i;
+
+function extractLocalMetricContextTokens(text: string, rawNum: string): Set<string> {
+  const idx = text.indexOf(rawNum);
+  const windowText =
+    idx >= 0
+      ? text.slice(Math.max(0, idx - 55), Math.min(text.length, idx + rawNum.length + 55))
+      : text;
+  const words = windowText
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 4 && !/^\d+$/.test(w));
+  return new Set(words);
+}
+
+function hasSharedNumericContext(
+  claimText: string,
+  claimRaw: string,
+  evText: string,
+  evRaw: string,
+): boolean {
+  const claimCtx = extractLocalMetricContextTokens(claimText, claimRaw);
+  const evCtx = extractLocalMetricContextTokens(evText, evRaw);
+  if (claimCtx.size === 0 || evCtx.size === 0) return false;
+  for (const token of claimCtx) {
+    if (evCtx.has(token)) return true;
+  }
+  return false;
+}
 
 const POSITIVE_DIRECTION_PATTERN =
   /\b(?:increase|increased|increases|increasing|higher|rose|grew|elevated|gain|gains|accelerated|outperformed|superior|improved|improves|improving|boosted|enhanced|greater)\b/i;
@@ -530,7 +559,7 @@ export function evaluateClaimLocally(
     }
   }
 
-  if (bestSingleUnit && bestSingleUnit.recall >= 0.35) {
+  if (bestSingleUnit && bestSingleUnit.recall >= 0.5) {
     const claimNegated = NEGATION_PATTERN.test(claimText);
     const evNegated = NEGATION_PATTERN.test(bestSingleUnit.text);
     if (claimNegated !== evNegated) {
@@ -587,22 +616,28 @@ export function evaluateClaimLocally(
     }
     return allCorpusNumbers.some((en) => numericMentionsMatch(cn, en));
   };
-  let topUnitNumbers: NumericMention[] | null = null;
+  let topUnitNumbers: Array<{ mention: NumericMention; unitText: string }> | null = null;
 
   if (nonYearClaimNumbers.length > 0) {
     for (const cn of nonYearClaimNumbers) {
       const matchedInCorpus = hasCorpusNumberMatch(cn);
       if (!matchedInCorpus) {
         if (topUnitNumbers === null) {
-          topUnitNumbers = topUnits.flatMap((u) => extractNumericMentions(u.text));
+          topUnitNumbers = topUnits.flatMap((u) =>
+            extractNumericMentions(u.text).map((mention) => ({ mention, unitText: u.text })),
+          );
         }
-        const conflicting = topUnitNumbers.find((en) => numericMentionsConflict(cn, en));
+        const conflicting = topUnitNumbers.find(
+          ({ mention: en, unitText }) =>
+            numericMentionsConflict(cn, en) &&
+            hasSharedNumericContext(claimText, cn.raw, unitText, en.raw),
+        );
         if (conflicting && bestRecall >= 0.22) {
           return {
             resolved: true,
             granularVerdict: 'numeric_mismatch',
             confidence: 0.92,
-            rationale: `Numeric mismatch against [${context.evidenceId}]: claim states "${cn.raw}" while source reports "${conflicting.raw}".`,
+            rationale: `Numeric mismatch against [${context.evidenceId}]: claim states "${cn.raw}" while source reports "${conflicting.mention.raw}".`,
             matchedChunkIds,
             matchedTableIds,
           };
