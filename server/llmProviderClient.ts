@@ -1058,14 +1058,13 @@ export async function* parseSseStreamEvents(
       : null;
 
   const flushEvent = (): { event?: string; data: string } | null => {
-    if (dataLines.length === 0) {
+    const len = dataLines.length;
+    if (len === 0) {
       currentEvent = undefined;
       return null;
     }
-    const payload = {
-      ...(currentEvent ? { event: currentEvent } : {}),
-      data: dataLines.join('\n'),
-    };
+    const data = len === 1 ? dataLines[0] : dataLines.join('\n');
+    const payload = currentEvent ? { event: currentEvent, data } : { data };
     currentEvent = undefined;
     dataLines = [];
     return payload;
@@ -1089,24 +1088,36 @@ export async function* parseSseStreamEvents(
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
 
-      let newlineIdx = buffer.indexOf('\n');
+      let pos = 0;
+      let newlineIdx = buffer.indexOf('\n', pos);
       while (newlineIdx !== -1) {
-        const rawLine = buffer.slice(0, newlineIdx);
-        buffer = buffer.slice(newlineIdx + 1);
-        const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+        const lineEnd =
+          newlineIdx > pos && buffer.charCodeAt(newlineIdx - 1) === 13
+            ? newlineIdx - 1
+            : newlineIdx;
+        const lineStart = pos;
+        pos = newlineIdx + 1;
 
-        if (line === '') {
+        if (lineEnd === lineStart) {
           const ev = flushEvent();
           if (ev) yield ev;
-        } else if (line.startsWith(':')) {
-          // SSE comment / heartbeat — ignore
-        } else if (line.startsWith('event:')) {
-          currentEvent = line.slice(6).trim() || undefined;
-        } else if (line.startsWith('data:')) {
-          const dataVal = line.slice(5);
-          dataLines.push(dataVal.startsWith(' ') ? dataVal.slice(1) : dataVal);
+        } else {
+          const firstChar = buffer.charCodeAt(lineStart);
+          if (firstChar === 58) {
+            // SSE comment / heartbeat (':') — ignore
+          } else if (firstChar === 100 && buffer.startsWith('data:', lineStart)) {
+            const valStart = lineStart + 5;
+            const dataStart =
+              valStart < lineEnd && buffer.charCodeAt(valStart) === 32 ? valStart + 1 : valStart;
+            dataLines.push(buffer.slice(dataStart, lineEnd));
+          } else if (firstChar === 101 && buffer.startsWith('event:', lineStart)) {
+            currentEvent = buffer.slice(lineStart + 6, lineEnd).trim() || undefined;
+          }
         }
-        newlineIdx = buffer.indexOf('\n');
+        newlineIdx = buffer.indexOf('\n', pos);
+      }
+      if (pos > 0) {
+        buffer = pos < buffer.length ? buffer.slice(pos) : '';
       }
     }
 

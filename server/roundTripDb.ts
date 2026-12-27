@@ -250,13 +250,104 @@ export function getRoundTripItemById(
   return row ? mapItemRow(row) : null;
 }
 
+interface ItemSummaryGroupRow {
+  status: string;
+  action_type: string;
+  kind: string;
+  cnt: number;
+}
+
+interface ReviewerAuthorRow {
+  author: string;
+}
+
 function refreshImportSummaryInDb(
   db: DatabaseSync,
   importId: string,
+  preloadedItems?: ReadonlyArray<RoundTripItemRecord>,
 ): RoundTripImportSummary {
   const imp = getRoundTripImportById(importId, db);
-  const items = listRoundTripItemsByImport(importId, db);
-  const nextSummary = recomputeSummaryFromItems(imp?.summary ?? {}, items);
+  const base: Partial<RoundTripImportSummary> = imp?.summary ?? {};
+
+  let nextSummary: RoundTripImportSummary;
+  if (preloadedItems) {
+    nextSummary = recomputeSummaryFromItems(base, preloadedItems);
+  } else {
+    const countsByAction: Record<RoundTripActionType, number> = {
+      accept: 0,
+      reject: 0,
+      answer: 0,
+      find_evidence: 0,
+    };
+    const countsByStatus: Record<RoundTripItemStatus, number> = {
+      open: 0,
+      accepted: 0,
+      rejected: 0,
+      answered: 0,
+      resolved: 0,
+      applied: 0,
+    };
+    let insertionsCount = 0;
+    let deletionsCount = 0;
+    let commentsCount = 0;
+    let totalItems = 0;
+
+    const groupRows = db
+      .prepare(
+        `SELECT status, action_type, kind, COUNT(*) AS cnt
+         FROM roundtrip_items
+         WHERE import_id = ?
+         GROUP BY status, action_type, kind`,
+      )
+      .all(importId) as unknown as ItemSummaryGroupRow[];
+
+    for (let i = 0; i < groupRows.length; i += 1) {
+      const r = groupRows[i];
+      const cnt = Number(r.cnt) || 0;
+      totalItems += cnt;
+      const actionKey = r.action_type as RoundTripActionType;
+      countsByAction[actionKey] = (countsByAction[actionKey] ?? 0) + cnt;
+      const statusKey = r.status as RoundTripItemStatus;
+      countsByStatus[statusKey] = (countsByStatus[statusKey] ?? 0) + cnt;
+      if (r.kind === 'insertion') insertionsCount += cnt;
+      else if (r.kind === 'deletion') deletionsCount += cnt;
+      else commentsCount += cnt;
+    }
+
+    const reviewerSet = new Set<string>(base.reviewers ?? []);
+    if (reviewerSet.size === 0 && totalItems > 0) {
+      const authorRows = db
+        .prepare(
+          `SELECT author
+           FROM roundtrip_items
+           WHERE import_id = ?
+           GROUP BY author
+           ORDER BY MIN(paragraph_index) ASC, MIN(created_at) ASC`,
+        )
+        .all(importId) as unknown as ReviewerAuthorRow[];
+      for (let i = 0; i < authorRows.length; i += 1) {
+        const trimmed = authorRows[i].author.trim();
+        if (trimmed) reviewerSet.add(trimmed);
+      }
+    }
+
+    nextSummary = {
+      trackedChangesCount: insertionsCount + deletionsCount,
+      insertionsCount,
+      deletionsCount,
+      commentsCount,
+      footnotesCount: base.footnotesCount ?? 0,
+      totalItems,
+      preservedCitationsCount: base.preservedCitationsCount ?? 0,
+      totalDetectedCitationsCount: base.totalDetectedCitationsCount ?? 0,
+      citationPreservationPct: base.citationPreservationPct ?? 100,
+      reviewers: Array.from(reviewerSet),
+      estimatedPages: Math.max(1, base.estimatedPages ?? 1),
+      countsByAction,
+      countsByStatus,
+    };
+  }
+
   db.prepare(`UPDATE roundtrip_imports SET summary_json = ? WHERE id = ?`).run(
     JSON.stringify(nextSummary),
     importId,
@@ -306,7 +397,14 @@ export function updateRoundTripItem(
       itemId,
     );
 
-    const updated = getRoundTripItemById(itemId, db)!;
+    const updated: RoundTripItemRecord = {
+      ...existing,
+      status: nextStatus,
+      actionType: nextAction,
+      responseText: nextResponse,
+      proposedText: nextProposed,
+      linkedEvidence: nextLinked,
+    };
     const summary = refreshImportSummaryInDb(db, existing.importId);
     return { item: updated, summary };
   });
@@ -328,7 +426,7 @@ export function markRoundTripItemsApplied(
       }
     }
     const items = listRoundTripItemsByImport(importId, db);
-    const summary = refreshImportSummaryInDb(db, importId);
+    const summary = refreshImportSummaryInDb(db, importId, items);
     return { items, summary };
   });
 }

@@ -141,6 +141,39 @@ describe('epistemicEngine — Source Tiering', () => {
     assert.equal(unblocked.allowed.length, 3);
     assert.equal(unblocked.blocked.length, 0);
   });
+
+  it('handles subdomains, suffix lookalikes, LinkedIn paths, ports, uppercase URLs, and invalid URLs accurately', () => {
+    // Subdomain matching
+    assert.equal(classifyEpistemicTier(makeEv({ id: 'e1', url: 'https://sub.nature.com/articles/123' })).tier, 1);
+    assert.equal(classifyEpistemicTier(makeEv({ id: 'e2', url: 'HTTPS://WWW.NATURE.COM:443/articles/456' })).tier, 1);
+    assert.equal(classifyEpistemicTier(makeEv({ id: 'e3', url: 'https://deep.bbc.co.uk/news/science' })).tier, 3);
+    assert.equal(classifyEpistemicTier(makeEv({ id: 'e4', url: 'https://m.facebook.com/story.php?id=1' })).tier, 4);
+
+    // Non-matching domain lookalikes must NOT falsely match
+    assert.equal(classifyEpistemicTier(makeEv({ id: 'e5', url: 'https://fakenature.com/article' })).tier, 3);
+    assert.equal(classifyEpistemicTier(makeEv({ id: 'e6', url: 'https://notreddit.com/post' })).tier, 3);
+
+    // LinkedIn path-sensitive classification
+    assert.equal(classifyEpistemicTier(makeEv({ id: 'e7', url: 'https://www.linkedin.com/posts/author_topic-123' })).tier, 4);
+    assert.equal(classifyEpistemicTier(makeEv({ id: 'e8', url: 'https://www.linkedin.com/feed/update/urn:li:activity:1' })).tier, 4);
+    assert.equal(classifyEpistemicTier(makeEv({ id: 'e9', url: 'https://www.linkedin.com/company/openai' })).tier, 3);
+
+    // Blogspot / WordPress subdomains & international TLDs
+    assert.equal(classifyEpistemicTier(makeEv({ id: 'e10', url: 'https://research.blogspot.co.uk/2026/entry' })).tier, 4);
+    assert.equal(classifyEpistemicTier(makeEv({ id: 'e11', url: 'https://notes.wordpress.org/post' })).tier, 4);
+    assert.equal(classifyEpistemicTier(makeEv({ id: 'e12', url: 'https://www.ox.ac.uk/research/paper' })).tier, 1);
+    assert.equal(classifyEpistemicTier(makeEv({ id: 'e13', url: 'https://data.gov.uk/dataset/1' })).tier, 1);
+
+    // Invalid URLs fallback behavior
+    assert.equal(
+      classifyEpistemicTier(makeEv({ id: 'e14', url: 'not-a-valid-url', title: 'Forum thread on reddit' })).tier,
+      4,
+    );
+    assert.equal(
+      classifyEpistemicTier(makeEv({ id: 'e15', url: 'not-a-valid-url', title: 'Neutral whitepaper', rawSnippet: 'Data summary' })).tier,
+      3,
+    );
+  });
 });
 
 describe('epistemicEngine — Retraction, Crossmark, Retraction Watch & PubMed XML', () => {

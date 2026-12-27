@@ -227,17 +227,72 @@ const TIER4_SOCIAL_AND_BLOG_DOMAINS = [
   'greatitself.com',
 ];
 
-function extractHostname(url: string): string {
+const TIER1_DOMAIN_SET = new Set(TIER1_PUBLISHERS_AND_DOMAINS);
+const TIER2_DOMAIN_SET = new Set(TIER2_PREPRINT_AND_THINKTANK_DOMAINS);
+const TIER3_DOMAIN_SET = new Set(TIER3_PRESS_AND_TRADE_DOMAINS);
+const TIER4_DOMAIN_SET = new Set(TIER4_SOCIAL_AND_BLOG_DOMAINS);
+
+const PREPRINT_VENUE_RE = /\b(preprint|working paper|arxiv|biorxiv|medrxiv|ssrn)\b/i;
+const OFFICIAL_INSTITUTION_TLD_RE = /\.(gov|edu|mil|int)$|\.gov\.[a-z]{2}$|\.ac\.[a-z]{2}$/;
+const SOCIAL_FALLBACK_RE = /\b(reddit|facebook post|tweet|blog post|forum thread)\b/i;
+const SIMPLE_ASCII_HOST_RE = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
+
+function parseUrlHostAndPath(url: string): { hostname: string; pathname: string } {
+  if (!url || url.indexOf(':') === -1) {
+    return { hostname: '', pathname: '' };
+  }
+
+  let hostStart = -1;
+  if (url.startsWith('https://')) {
+    hostStart = 8;
+  } else if (url.startsWith('http://')) {
+    hostStart = 7;
+  }
+
+  if (hostStart !== -1) {
+    let hostEnd = url.length;
+    for (let i = hostStart; i < url.length; i += 1) {
+      const ch = url.charCodeAt(i);
+      if (ch === 47 || ch === 63 || ch === 35) {
+        hostEnd = i;
+        break;
+      }
+      if (ch <= 32 || ch >= 127 || ch === 58 || ch === 64 || ch === 91 || ch === 92 || ch === 37) {
+        hostStart = -1;
+        break;
+      }
+    }
+    if (hostStart !== -1 && hostEnd > hostStart) {
+      const rawAuthority = url.slice(hostStart, hostEnd);
+      if (SIMPLE_ASCII_HOST_RE.test(rawAuthority) && !rawAuthority.includes('--')) {
+        const lowerHost = rawAuthority.toLowerCase();
+        const hostname = lowerHost.startsWith('www.') ? lowerHost.slice(4) : lowerHost;
+        if (hostname !== 'linkedin.com') {
+          return { hostname, pathname: '' };
+        }
+      }
+    }
+  }
+
   try {
-    return new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+    const parsed = new URL(url);
+    const rawHost = parsed.hostname.toLowerCase();
+    const hostname = rawHost.startsWith('www.') ? rawHost.slice(4) : rawHost;
+    return { hostname, pathname: parsed.pathname };
   } catch {
-    return '';
+    return { hostname: '', pathname: '' };
   }
 }
 
-function matchesDomainList(hostname: string, domains: string[]): boolean {
+function matchesDomainSet(hostname: string, domainSet: ReadonlySet<string>): boolean {
   if (!hostname) return false;
-  return domains.some((d) => hostname === d || hostname.endsWith(`.${d}`));
+  if (domainSet.has(hostname)) return true;
+  let dotIdx = hostname.indexOf('.');
+  while (dotIdx !== -1) {
+    if (domainSet.has(hostname.slice(dotIdx + 1))) return true;
+    dotIdx = hostname.indexOf('.', dotIdx + 1);
+  }
+  return false;
 }
 
 function isPreprintDoi(doi?: string): boolean {
@@ -267,18 +322,17 @@ export function classifyEpistemicTier(
   >,
 ): EpistemicTierClassification {
   const url = (evidence.url || '').trim();
-  const hostname = extractHostname(url);
-  const pathLower = (() => {
-    try {
-      return new URL(url).pathname.toLowerCase();
-    } catch {
-      return '';
-    }
-  })();
+  const { hostname, pathname } = parseUrlHostAndPath(url);
+  const isLinkedInFeedOrPost =
+    hostname === 'linkedin.com' &&
+    (() => {
+      const pathLower = pathname.toLowerCase();
+      return pathLower.startsWith('/posts') || pathLower.startsWith('/feed');
+    })();
 
   if (
-    matchesDomainList(hostname, TIER4_SOCIAL_AND_BLOG_DOMAINS) ||
-    (hostname === 'linkedin.com' && (pathLower.startsWith('/posts') || pathLower.startsWith('/feed'))) ||
+    matchesDomainSet(hostname, TIER4_DOMAIN_SET) ||
+    isLinkedInFeedOrPost ||
     hostname.includes('.blogspot.') ||
     hostname.includes('.wordpress.')
   ) {
@@ -289,17 +343,19 @@ export function classifyEpistemicTier(
     };
   }
 
+  const preprintDoi = evidence.doi ? isPreprintDoi(evidence.doi) : false;
+
   if (
     evidence.provider === 'arxiv' ||
     Boolean(evidence.arxivId) ||
-    isPreprintDoi(evidence.doi) ||
-    matchesDomainList(hostname, TIER2_PREPRINT_AND_THINKTANK_DOMAINS) ||
-    /\b(preprint|working paper|arxiv|biorxiv|medrxiv|ssrn)\b/i.test(evidence.venue || '')
+    preprintDoi ||
+    matchesDomainSet(hostname, TIER2_DOMAIN_SET) ||
+    PREPRINT_VENUE_RE.test(evidence.venue || '')
   ) {
     const reason =
       evidence.arxivId || evidence.provider === 'arxiv' || hostname.includes('arxiv')
         ? 'Preprint repository (arXiv / non-peer-reviewed preprint).'
-        : isPreprintDoi(evidence.doi)
+        : preprintDoi
           ? `Preprint DOI (${evidence.doi}).`
           : `Preprint, working paper, or institutional think-tank (${hostname || evidence.venue || 'working paper'}).`;
     return {
@@ -309,22 +365,22 @@ export function classifyEpistemicTier(
     };
   }
 
+  const isOfficialInstitutionHost = hostname ? OFFICIAL_INSTITUTION_TLD_RE.test(hostname) : false;
+
   if (
     evidence.provider === 'pubmed' ||
     Boolean(evidence.pmid) ||
-    (Boolean(evidence.doi) && !isPreprintDoi(evidence.doi)) ||
+    (Boolean(evidence.doi) && !preprintDoi) ||
     evidence.provider === 'crossref' ||
     evidence.provider === 'openalex' ||
-    matchesDomainList(hostname, TIER1_PUBLISHERS_AND_DOMAINS) ||
-    /\.(gov|edu|mil|int)$/.test(hostname) ||
-    /\.gov\.[a-z]{2}$/.test(hostname) ||
-    /\.ac\.[a-z]{2}$/.test(hostname)
+    matchesDomainSet(hostname, TIER1_DOMAIN_SET) ||
+    isOfficialInstitutionHost
   ) {
     const reason = evidence.pmid
       ? `PubMed-indexed peer-reviewed literature (PMID ${evidence.pmid}).`
       : evidence.doi
         ? `Peer-reviewed DOI-indexed publication (${evidence.doi}).`
-        : /\.(gov|edu|mil|int)$|\.gov\.[a-z]{2}$|\.ac\.[a-z]{2}$/.test(hostname)
+        : isOfficialInstitutionHost
           ? `Official institutional / government / academic domain (${hostname}).`
           : `Recognized peer-reviewed publisher or primary repository (${hostname || evidence.venue || evidence.provider}).`;
     return {
@@ -343,7 +399,7 @@ export function classifyEpistemicTier(
     };
   }
 
-  if (matchesDomainList(hostname, TIER3_PRESS_AND_TRADE_DOMAINS)) {
+  if (matchesDomainSet(hostname, TIER3_DOMAIN_SET)) {
     return {
       tier: 3,
       label: EPISTEMIC_TIER_LABELS[3],
@@ -352,10 +408,8 @@ export function classifyEpistemicTier(
   }
 
   if (
-    /\b(reddit|facebook post|tweet|blog post|forum thread)\b/i.test(
-      `${evidence.title} ${evidence.rawSnippet.slice(0, 180)}`,
-    ) &&
-    !hostname
+    !hostname &&
+    SOCIAL_FALLBACK_RE.test(`${evidence.title} ${evidence.rawSnippet.slice(0, 180)}`)
   ) {
     return {
       tier: 4,

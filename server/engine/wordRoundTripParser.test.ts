@@ -580,3 +580,138 @@ test('Express /api/roundtrip endpoints support multipart upload, list, item patc
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('wordRoundTripParser prebuilt evidence index preserves retracted filtering, no-year ordering, bookmark sanitization, and per-paragraph comment citations', () => {
+  const evidence: EvidenceRecord[] = [
+    {
+      id: 'ev-retracted',
+      provider: 'openalex',
+      query: 'q',
+      title: 'Retracted Smith paper',
+      url: 'https://example.org/r',
+      rawSnippet: 'retracted',
+      extractedFacts: [],
+      retrievedBy: 'scout',
+      retrievedAt: '2026-01-01T00:00:00Z',
+      authors: ['Jane Smith'],
+      publicationYear: 2023,
+      isRetracted: true,
+    },
+    {
+      id: 'ev-noyear',
+      provider: 'openalex',
+      query: 'q',
+      title: 'Undated Smithson foundational study',
+      url: 'https://example.org/ny',
+      rawSnippet: 'undated',
+      extractedFacts: [],
+      retrievedBy: 'scout',
+      retrievedAt: '2026-01-01T00:00:00Z',
+      authors: ['Alex Smithson'],
+      vaultDocId: 'vault-smithson-01',
+      vaultPageNumber: 3,
+    },
+    {
+      id: 'ev-2023',
+      provider: 'openalex',
+      query: 'q',
+      title: 'Dated Smith trial',
+      url: 'https://example.org/2023',
+      rawSnippet: 'dated',
+      extractedFacts: [],
+      retrievedBy: 'scout',
+      retrievedAt: '2026-01-01T00:00:00Z',
+      authors: ['Alice Smith'],
+      publicationYear: 2023,
+      vaultDocId: 'vault-smith-23',
+      vaultPageNumber: 9,
+    },
+  ];
+
+  const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:commentRangeStart w:id="1"/>
+      <w:r><w:t>First paragraph cites (Smith et al., 2023) and [2] with </w:t></w:r>
+      <w:bookmarkStart w:id="10" w:name="council_cite__vault_smith_23__9"/>
+      <w:r><w:t>(Smith, 2023)</w:t></w:r>
+      <w:bookmarkEnd w:id="10"/>
+      <w:commentRangeEnd w:id="1"/>
+      <w:r><w:commentReference w:id="1"/></w:r>
+    </w:p>
+    <w:p>
+      <w:commentRangeStart w:id="2"/>
+      <w:r><w:t>Second paragraph cites [ev-2023] only.</w:t></w:r>
+      <w:commentRangeEnd w:id="2"/>
+      <w:r><w:commentReference w:id="2"/></w:r>
+    </w:p>
+  </w:body>
+</w:document>`;
+
+  const commentsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:comment w:id="1" w:author="Reviewer A" w:date="2026-12-20T09:00:00Z">
+    <w:p><w:r><w:t>Check citation 1</w:t></w:r></w:p>
+  </w:comment>
+  <w:comment w:id="2" w:author="Reviewer B" w:date="2026-12-20T09:05:00Z">
+    <w:p><w:r><w:t>Check citation 2</w:t></w:r></w:p>
+  </w:comment>
+</w:comments>`;
+
+  const buf = buildZipArchive([
+    { name: 'word/document.xml', data: Buffer.from(documentXml, 'utf8') },
+    { name: 'word/comments.xml', data: Buffer.from(commentsXml, 'utf8') },
+  ]);
+
+  const parsed = parseWordRoundTripDocx(buf, { evidence });
+  assert.equal(parsed.changes.length, 2);
+
+  // Comment 1 gets bookmark (resolved to vault-smith-23) + fallback author-year (matches earlier undated Smithson, ignoring retracted!) + bracket [2] (2nd active = ev-2023)
+  const c1 = parsed.changes[0];
+  assert.ok(c1.preservedCitations.some((c) => c.source === 'bookmark' && c.docId === 'vault-smith-23'));
+  assert.ok(c1.preservedCitations.some((c) => c.source === 'fallback_author_year' && c.evidenceId === 'ev-noyear'));
+  assert.ok(c1.preservedCitations.some((c) => c.source === 'fallback_bracket' && c.evidenceId === 'ev-2023'));
+
+  // Comment 2 only gets paragraph 2 citations (not leaked from paragraph 1)
+  const c2 = parsed.changes[1];
+  assert.equal(c2.preservedCitations.length, 1);
+  assert.equal(c2.preservedCitations[0].evidenceId, 'ev-2023');
+});
+
+test('roundTripDb.updateRoundTripItem SQL GROUP BY summary matches full recompute across status and actionType transitions', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('PRAGMA foreign_keys = ON;');
+    runMigrations(db, PROJECTS_DB_MIGRATIONS);
+
+    const { importRecord, items } = importSupervisorDocx({
+      sessionId: 'sess-sql-agg',
+      filename: 'agg-test.docx',
+      buffer: buildSyntheticSupervisorDocx(),
+      dbOverride: db,
+    });
+
+    const u1 = updateRoundTripItem(items[0].id, { status: 'accepted', actionType: 'accept' }, db);
+    const u2 = updateRoundTripItem(items[1].id, { status: 'rejected', actionType: 'reject' }, db);
+    const u3 = updateRoundTripItem(items[2].id, { status: 'answered', actionType: 'answer', responseText: 'Clarified.' }, db);
+    assert.ok(u1 && u2 && u3);
+
+    const freshItems = listRoundTripItemsByImport(importRecord.id, db);
+    const expectedStatus: Record<string, number> = { open: 0, accepted: 0, rejected: 0, answered: 0, resolved: 0, applied: 0 };
+    const expectedAction: Record<string, number> = { accept: 0, reject: 0, answer: 0, find_evidence: 0 };
+    for (const it of freshItems) {
+      expectedStatus[it.status] += 1;
+      expectedAction[it.actionType] += 1;
+    }
+
+    assert.deepEqual(u3.summary.countsByStatus, expectedStatus);
+    assert.deepEqual(u3.summary.countsByAction, expectedAction);
+    assert.equal(u3.summary.totalItems, freshItems.length);
+    assert.equal(u3.summary.trackedChangesCount, 2);
+    assert.equal(u3.summary.commentsCount, 3);
+    assert.deepEqual(u3.summary.reviewers.slice().sort(), ['Dr. Elena Rivera', 'Prof. Marcus Chen']);
+  } finally {
+    db.close();
+  }
+});
