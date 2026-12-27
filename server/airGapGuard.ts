@@ -644,14 +644,57 @@ export function installAirGapGuard(options: InstallAirGapGuardOptions = {}): Air
     origTlsConnect = tls.connect;
 
     const capturedFetch = origFetch;
+    const MAX_AIRGAP_REDIRECTS = 10;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (airGapEnabled) {
-        const check = extractFetchTarget(input);
-        if (!check.local) {
-          assertAllowedHost('fetch', check.host, check.target, check.port, check.protocol);
-        }
+      if (!airGapEnabled) {
+        return capturedFetch(input, init);
       }
-      return capturedFetch(input, init);
+      const initialCheck = extractFetchTarget(input);
+      if (!initialCheck.local) {
+        assertAllowedHost('fetch', initialCheck.host, initialCheck.target, initialCheck.port, initialCheck.protocol);
+      }
+      const requestedRedirect = init?.redirect ?? (input instanceof Request ? input.redirect : 'follow');
+      if (requestedRedirect !== 'follow') {
+        return capturedFetch(input, init);
+      }
+      let currentInput: RequestInfo | URL = input;
+      let currentInit: RequestInit | undefined = { ...init, redirect: 'manual' };
+      for (let hop = 0; hop <= MAX_AIRGAP_REDIRECTS; hop += 1) {
+        const response: Response = await capturedFetch(currentInput, currentInit);
+        const isRedirect =
+          response.status === 301 ||
+          response.status === 302 ||
+          response.status === 303 ||
+          response.status === 307 ||
+          response.status === 308;
+        const location = isRedirect ? response.headers.get('location') : null;
+        if (!isRedirect || !location) {
+          return response;
+        }
+        if (hop === MAX_AIRGAP_REDIRECTS) {
+          throw new Error(`Air-gap fetch exceeded maximum redirect hops (${MAX_AIRGAP_REDIRECTS}).`);
+        }
+        const baseHref =
+          typeof currentInput === 'string'
+            ? currentInput
+            : currentInput instanceof URL
+              ? currentInput.href
+              : currentInput.url;
+        const nextUrl = new URL(location, baseHref);
+        const redirectCheck = extractFetchTarget(nextUrl);
+        if (!redirectCheck.local) {
+          assertAllowedHost('fetch', redirectCheck.host, redirectCheck.target, redirectCheck.port, redirectCheck.protocol);
+        }
+        const currentMethod = (currentInit?.method ?? (currentInput instanceof Request ? currentInput.method : 'GET')).toUpperCase();
+        const switchToGet: boolean = response.status === 303 || ((response.status === 301 || response.status === 302) && currentMethod === 'POST');
+        currentInput = nextUrl;
+        currentInit = {
+          ...currentInit,
+          redirect: 'manual',
+          ...(switchToGet ? { method: 'GET', body: undefined } : {}),
+        };
+      }
+      throw new Error('Air-gap fetch redirect loop terminated unexpectedly.');
     }) as typeof globalThis.fetch;
 
     const capturedHttpRequest = origHttpRequest;
