@@ -455,9 +455,11 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
     [reasoningState.options, reasoningState.mode],
   );
 
+  const [dismissedPopoverKey, setDismissedPopoverKey] = useState<string | null>(null);
   const slashQuery = useMemo(() => (prompt.startsWith('/') && !prompt.includes('\n') ? prompt.slice(1) : null), [prompt]);
   const matchedSkills = useMemo(() => (slashQuery !== null ? filterResearchSkills(slashQuery, skills) : []), [slashQuery, skills]);
-  const skillsPopoverOpen = slashQuery !== null && matchedSkills.length > 0;
+  const skillsDismissKey = slashQuery !== null ? `slash:${slashQuery}` : null;
+  const skillsPopoverOpen = slashQuery !== null && matchedSkills.length > 0 && dismissedPopoverKey !== skillsDismissKey;
   useEffect(() => { setSkillActiveIndex(0); }, [slashQuery]);
 
   const activeAtMention = useMemo(() => (skillsPopoverOpen ? null : findActiveAtMention(prompt, cursorPos)), [prompt, cursorPos, skillsPopoverOpen]);
@@ -481,7 +483,8 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
     return items.slice(0, 5);
   }, [activeAtMention, collections, documents, collectionNameById, folderDocIdsById]);
 
-  const mentionPopoverOpen = activeAtMention !== null && matchedMentions.length > 0;
+  const mentionDismissKey = activeAtMention !== null ? `mention:${activeAtMention.start}:${activeAtMention.query}` : null;
+  const mentionPopoverOpen = activeAtMention !== null && matchedMentions.length > 0 && dismissedPopoverKey !== mentionDismissKey;
   useEffect(() => { setMentionActiveIndex(0); }, [activeAtMention?.query]);
 
   const detectedIdentifier = useMemo(() => {
@@ -579,14 +582,14 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
           len: matchedMentions.length,
           setIndex: setMentionActiveIndex,
           onSelect: () => { const c = matchedMentions[mentionActiveIndex] ?? matchedMentions[0]; if (c) handleSelectMention(c); },
-          onEscape: () => setCursorPos(0),
+          onEscape: () => setDismissedPopoverKey(mentionDismissKey),
         }
       : skillsPopoverOpen
         ? {
             len: matchedSkills.length,
             setIndex: setSkillActiveIndex,
             onSelect: () => { const c = matchedSkills[skillActiveIndex] ?? matchedSkills[0]; if (c) handleApplySkill(c); },
-            onEscape: () => setPrompt(''),
+            onEscape: () => setDismissedPopoverKey(skillsDismissKey),
           }
         : null;
 
