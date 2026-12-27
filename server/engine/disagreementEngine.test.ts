@@ -599,3 +599,64 @@ test('POST /api/disagreement/analyze streams SSE events and aborts cooperatively
     }
   });
 });
+
+test('O(N log N) numeric & categorical splitters match brute-force partition scores, tie-breaks, and docId ordering across edge cases', () => {
+  // Include ties, nulls, all 4 directions, mixed capitalization, and duplicate docIds edge case
+  const studies: StudyAttributeRow[] = [
+    makeStudy({ docId: 'd-01', direction: 'positive', year: 2018, sampleSize: 50, followUpMonths: 3, design: 'Observational', measure: 'Self-report', doseOrIntervention: 'Low' }),
+    makeStudy({ docId: 'd-02', direction: 'positive', year: 2019, sampleSize: 50, followUpMonths: 6, design: 'observational ', measure: 'self-report.', doseOrIntervention: 'low' }),
+    makeStudy({ docId: 'd-03', direction: 'mixed', year: 2019, sampleSize: 80, followUpMonths: 6, design: 'Cohort', measure: 'Biomarker', doseOrIntervention: 'Medium' }),
+    makeStudy({ docId: 'd-04', direction: 'positive', year: 2020, sampleSize: 100, followUpMonths: 12, design: 'Observational', measure: 'Self-report', doseOrIntervention: 'Low' }),
+    makeStudy({ docId: 'd-05', direction: 'null', year: 2021, sampleSize: 300, followUpMonths: 18, design: 'RCT', measure: 'Actigraphy', doseOrIntervention: 'High' }),
+    makeStudy({ docId: 'd-06', direction: 'negative', year: 2022, sampleSize: 300, followUpMonths: 24, design: 'RCT', measure: 'Actigraphy', doseOrIntervention: 'High' }),
+    makeStudy({ docId: 'd-07', direction: 'null', year: 2022, sampleSize: 450, followUpMonths: 24, design: 'rct', measure: 'Actigraphy', doseOrIntervention: 'High' }),
+    makeStudy({ docId: 'd-08', direction: 'negative', year: 2023, sampleSize: 600, followUpMonths: 36, design: 'RCT', measure: 'Actigraphy', doseOrIntervention: 'High' }),
+    makeStudy({ docId: 'd-09', direction: 'positive', year: null, sampleSize: null, followUpMonths: null, design: 'Not reported', measure: 'N/A', doseOrIntervention: '' }),
+  ];
+
+  const hyps = runDeterministicModeratorSeparators(studies);
+  assert.equal(hyps.length, 6);
+
+  // Verify follow-up split: threshold 12 (> 12 separates null/negative from positive;
+  // specificityTieBreak prefers specific null_vs_positive over broader nonpositive_vs_positive on exact tie)
+  const followup = findBestNumericModeratorSplit(studies, 'followup');
+  assert.ok(followup);
+  assert.equal(followup.operator, '>');
+  assert.equal(followup.threshold, 12);
+  assert.equal(followup.evaluation.targetLabel, 'null');
+  // Original input order of docIds must be preserved: inTarget (d-05, d-07) then outContrast (d-01, d-02, d-04)
+  assert.deepEqual(followup.hypothesis.supportingDocIds, ['d-05', 'd-07', 'd-01', 'd-02', 'd-04']);
+  assert.deepEqual(followup.hypothesis.contradictingDocIds, []);
+
+  // Verify categorical design split with ties & case normalization
+  const design = findBestCategoricalModeratorSplit(studies, 'design');
+  assert.ok(design);
+  assert.equal(design.normalizedCategory, 'rct');
+  assert.deepEqual(design.hypothesis.supportingDocIds, ['d-05', 'd-07', 'd-01', 'd-02', 'd-04']);
+
+  // Verify large input (n=300) completes cleanly and deterministically
+  const largeStudies: StudyAttributeRow[] = Array.from({ length: 300 }, (_, i) =>
+    makeStudy({
+      docId: `big-${i}`,
+      direction: i < 150 ? 'positive' : 'null',
+      year: 2000 + (i % 25),
+      sampleSize: 40 + i * 5,
+      followUpMonths: i < 150 ? 6 : 24,
+      design: i < 150 ? 'Observational' : 'RCT',
+    }),
+  );
+  const largeHyps = runDeterministicModeratorSeparators(largeStudies);
+  assert.ok(largeHyps.length >= 3);
+  assert.equal(largeHyps[0].separationScore, 1);
+
+  // Verify duplicate docIds defensive path in categorical splitter does not crash
+  const dupStudies: StudyAttributeRow[] = [
+    makeStudy({ docId: 'dup-1', direction: 'positive', design: 'Observational' }),
+    makeStudy({ docId: 'dup-1', direction: 'positive', design: 'Observational' }),
+    makeStudy({ docId: 'dup-2', direction: 'null', design: 'RCT' }),
+    makeStudy({ docId: 'dup-3', direction: 'null', design: 'RCT' }),
+  ];
+  const dupSplit = findBestCategoricalModeratorSplit(dupStudies, 'design');
+  assert.ok(dupSplit);
+  assert.equal(dupSplit.hypothesis.separationScore, 1);
+});

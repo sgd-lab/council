@@ -268,6 +268,8 @@ function isHeadingStyle(styleId: string): boolean {
 }
 
 function dedupeCitations(citations: ReadonlyArray<PreservedCitationRef>): PreservedCitationRef[] {
+  if (citations.length === 0) return [];
+  if (citations.length === 1) return [citations[0]];
   const seen = new Set<string>();
   const out: PreservedCitationRef[] = [];
   for (const cite of citations) {
@@ -279,9 +281,130 @@ function dedupeCitations(citations: ReadonlyArray<PreservedCitationRef>): Preser
   return out;
 }
 
+const EV_ID_PART_RE = /^ev-\d+$/i;
+const DIGITS_ONLY_RE = /^\d+$/;
+const SURNAME_START_RE = /^([A-Z][A-Za-z'-]+)/;
+const FOUR_DIGIT_YEAR_RE = /((?:19|20)\d{2})/;
+
+function sanitizeBookmarkKey(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[^A-Za-z0-9_]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+interface IndexedAuthorEvidence {
+  ev: EvidenceRecord;
+  idx: number;
+  haystack: string;
+}
+
+interface EvidenceLookupIndex {
+  activeEvidence: EvidenceRecord[];
+  byIdLower: Map<string, EvidenceRecord>;
+  bySanitizedBookmarkKey: Map<string, string>;
+  byYear: Map<string, IndexedAuthorEvidence[]>;
+  noYearEntries: IndexedAuthorEvidence[];
+  authorYearCache: Map<string, EvidenceRecord | null>;
+}
+
+function buildEvidenceLookupIndex(evidence: ReadonlyArray<EvidenceRecord>): EvidenceLookupIndex {
+  const activeEvidence: EvidenceRecord[] = [];
+  const byIdLower = new Map<string, EvidenceRecord>();
+  const bySanitizedBookmarkKey = new Map<string, string>();
+  const byYear = new Map<string, IndexedAuthorEvidence[]>();
+  const noYearEntries: IndexedAuthorEvidence[] = [];
+
+  for (let i = 0; i < evidence.length; i += 1) {
+    const ev = evidence[i];
+
+    // Pre-index bookmark resolution preserving exact first-match order of original loop
+    const idKey = sanitizeBookmarkKey(ev.id);
+    if (!bySanitizedBookmarkKey.has(idKey)) {
+      bySanitizedBookmarkKey.set(idKey, ev.id);
+    }
+    if (ev.vaultDocId) {
+      const vaultKey = sanitizeBookmarkKey(ev.vaultDocId);
+      if (!bySanitizedBookmarkKey.has(vaultKey)) {
+        bySanitizedBookmarkKey.set(vaultKey, ev.vaultDocId);
+      }
+    }
+
+    if (ev.isRetracted) continue;
+
+    const activeIdx = activeEvidence.length;
+    activeEvidence.push(ev);
+    byIdLower.set(ev.id.toLowerCase(), ev);
+
+    const haystack = `${(ev.authors ?? []).join(' ')} ${ev.title}`.toLowerCase();
+    const indexed: IndexedAuthorEvidence = { ev, idx: activeIdx, haystack };
+    const evYear = ev.publicationYear ? String(ev.publicationYear) : '';
+    if (evYear) {
+      let bucket = byYear.get(evYear);
+      if (!bucket) {
+        bucket = [];
+        byYear.set(evYear, bucket);
+      }
+      bucket.push(indexed);
+    } else {
+      noYearEntries.push(indexed);
+    }
+  }
+
+  return {
+    activeEvidence,
+    byIdLower,
+    bySanitizedBookmarkKey,
+    byYear,
+    noYearEntries,
+    authorYearCache: new Map<string, EvidenceRecord | null>(),
+  };
+}
+
+function findAuthorYearMatch(
+  index: EvidenceLookupIndex,
+  surname: string,
+  year: string,
+): EvidenceRecord | undefined {
+  const cacheKey = `${year}\0${surname}`;
+  const cached = index.authorYearCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached ?? undefined;
+  }
+
+  let best: IndexedAuthorEvidence | null = null;
+  const yearBucket = index.byYear.get(year);
+  if (yearBucket) {
+    for (let i = 0; i < yearBucket.length; i += 1) {
+      const entry = yearBucket[i];
+      if (entry.haystack.includes(surname)) {
+        best = entry;
+        break;
+      }
+    }
+  }
+
+  if (index.noYearEntries.length > 0) {
+    const bestIdx = best ? best.idx : Number.POSITIVE_INFINITY;
+    for (let i = 0; i < index.noYearEntries.length; i += 1) {
+      const entry = index.noYearEntries[i];
+      if (entry.idx >= bestIdx) break;
+      if (entry.haystack.includes(surname)) {
+        best = entry;
+        break;
+      }
+    }
+  }
+
+  const matched = best ? best.ev : null;
+  index.authorYearCache.set(cacheKey, matched);
+  return matched ?? undefined;
+}
+
 function matchFallbackCitationsInText(
   text: string,
-  evidence: ReadonlyArray<EvidenceRecord>,
+  evidenceIndex: EvidenceLookupIndex,
   existingCitations: ReadonlyArray<PreservedCitationRef>,
 ): { fallbackRefs: PreservedCitationRef[]; detectedTokens: number } {
   const fallbackRefs: PreservedCitationRef[] = [];
@@ -289,79 +412,83 @@ function matchFallbackCitationsInText(
 
   if (!text.trim()) return { fallbackRefs, detectedTokens };
 
-  const activeEvidence = evidence.filter((e) => !e.isRetracted);
-  const byId = new Map(activeEvidence.map((e) => [e.id.toLowerCase(), e]));
-  const existingLabels = new Set(existingCitations.map((c) => c.label.trim().toLowerCase()));
+  const hasBracket = text.includes('[');
+  const hasParen = text.includes('(');
+  if (!hasBracket && !hasParen) return { fallbackRefs, detectedTokens };
+
+  const { activeEvidence, byIdLower } = evidenceIndex;
+  const existingLabels =
+    existingCitations.length > 0
+      ? new Set(existingCitations.map((c) => c.label.trim().toLowerCase()))
+      : null;
 
   // 1. Bracketed numeric or [ev-N] tokens: [1], [1, 2], [ev-3]
-  const bracketRe = /\[((?:ev-\d+|\d+)(?:\s*,\s*(?:ev-\d+|\d+))*)\]/g;
-  let bm: RegExpExecArray | null;
-  while ((bm = bracketRe.exec(text)) !== null) {
-    const full = bm[0];
-    const parts = bm[1].split(/\s*,\s*/).map((s) => s.trim()).filter(Boolean);
-    detectedTokens += parts.length;
-    if (existingLabels.has(full.toLowerCase())) continue;
+  if (hasBracket) {
+    const bracketRe = /\[((?:ev-\d+|\d+)(?:\s*,\s*(?:ev-\d+|\d+))*)\]/g;
+    let bm: RegExpExecArray | null;
+    while ((bm = bracketRe.exec(text)) !== null) {
+      const full = bm[0];
+      const parts = bm[1].split(/\s*,\s*/).map((s) => s.trim()).filter(Boolean);
+      detectedTokens += parts.length;
+      if (existingLabels && existingLabels.has(full.toLowerCase())) continue;
 
-    for (const part of parts) {
-      let ev: EvidenceRecord | undefined;
-      if (/^ev-\d+$/i.test(part)) {
-        ev = byId.get(part.toLowerCase());
-      } else if (/^\d+$/.test(part)) {
-        const idx = parseInt(part, 10) - 1;
-        const candidate = idx >= 0 && idx < evidence.length ? evidence[idx] : undefined;
-        if (candidate && !candidate.isRetracted) {
-          ev = candidate;
+      for (const part of parts) {
+        let ev: EvidenceRecord | undefined;
+        if (EV_ID_PART_RE.test(part)) {
+          ev = byIdLower.get(part.toLowerCase());
+        } else if (DIGITS_ONLY_RE.test(part)) {
+          const idx = parseInt(part, 10) - 1;
+          if (idx >= 0 && idx < activeEvidence.length) {
+            ev = activeEvidence[idx];
+          }
         }
-      }
-      if (ev) {
-        fallbackRefs.push({
-          rawMarker: full,
-          docId: ev.vaultDocId?.trim() || ev.id,
-          evidenceId: ev.id,
-          page: typeof ev.vaultPageNumber === 'number' && ev.vaultPageNumber >= 1
-            ? Math.floor(ev.vaultPageNumber)
-            : null,
-          label: full,
-          source: 'fallback_bracket',
-        });
+        if (ev) {
+          fallbackRefs.push({
+            rawMarker: full,
+            docId: ev.vaultDocId?.trim() || ev.id,
+            evidenceId: ev.id,
+            page: typeof ev.vaultPageNumber === 'number' && ev.vaultPageNumber >= 1
+              ? Math.floor(ev.vaultPageNumber)
+              : null,
+            label: full,
+            source: 'fallback_bracket',
+          });
+        }
       }
     }
   }
 
   // 2. Author-year parentheticals: (Smith et al., 2023), (Smith & Lee, 2024; Patel, 2022)
-  const parenRe = /\(([A-Z][A-Za-z'-]+(?:\s+(?:et\s+al\.|(?:&|and)\s+[A-Z][A-Za-z'-]+))?,?\s*(?:19|20)\d{2}[a-z]?(?:;\s*[A-Z][A-Za-z'-]+(?:\s+(?:et\s+al\.|(?:&|and)\s+[A-Z][A-Za-z'-]+))?,?\s*(?:19|20)\d{2}[a-z]?)*)\)/g;
-  let pm: RegExpExecArray | null;
-  while ((pm = parenRe.exec(text)) !== null) {
-    const full = pm[0];
-    const segments = pm[1].split(/\s*;\s*/).map((s) => s.trim()).filter(Boolean);
-    detectedTokens += segments.length;
-    if (existingLabels.has(full.toLowerCase())) continue;
+  if (hasParen) {
+    const parenRe = /\(([A-Z][A-Za-z'-]+(?:\s+(?:et\s+al\.|(?:&|and)\s+[A-Z][A-Za-z'-]+))?,?\s*(?:19|20)\d{2}[a-z]?(?:;\s*[A-Z][A-Za-z'-]+(?:\s+(?:et\s+al\.|(?:&|and)\s+[A-Z][A-Za-z'-]+))?,?\s*(?:19|20)\d{2}[a-z]?)*)\)/g;
+    let pm: RegExpExecArray | null;
+    while ((pm = parenRe.exec(text)) !== null) {
+      const full = pm[0];
+      const segments = pm[1].split(/\s*;\s*/).map((s) => s.trim()).filter(Boolean);
+      detectedTokens += segments.length;
+      if (existingLabels && existingLabels.has(full.toLowerCase())) continue;
 
-    for (const seg of segments) {
-      const surnameMatch = seg.match(/^([A-Z][A-Za-z'-]+)/);
-      const yearMatch = seg.match(/((?:19|20)\d{2})/);
-      if (!surnameMatch || !yearMatch) continue;
-      const surname = surnameMatch[1].toLowerCase();
-      const year = yearMatch[1];
+      for (const seg of segments) {
+        const surnameMatch = seg.match(SURNAME_START_RE);
+        const yearMatch = seg.match(FOUR_DIGIT_YEAR_RE);
+        if (!surnameMatch || !yearMatch) continue;
+        const surname = surnameMatch[1].toLowerCase();
+        const year = yearMatch[1];
 
-      const matched = activeEvidence.find((ev) => {
-        const evYear = ev.publicationYear ? String(ev.publicationYear) : '';
-        if (evYear && evYear !== year) return false;
-        const authorHaystack = `${(ev.authors ?? []).join(' ')} ${ev.title}`.toLowerCase();
-        return authorHaystack.includes(surname);
-      });
+        const matched = findAuthorYearMatch(evidenceIndex, surname, year);
 
-      if (matched) {
-        fallbackRefs.push({
-          rawMarker: full,
-          docId: matched.vaultDocId?.trim() || matched.id,
-          evidenceId: matched.id,
-          page: typeof matched.vaultPageNumber === 'number' && matched.vaultPageNumber >= 1
-            ? Math.floor(matched.vaultPageNumber)
-            : null,
-          label: `(${seg})`,
-          source: 'fallback_author_year',
-        });
+        if (matched) {
+          fallbackRefs.push({
+            rawMarker: full,
+            docId: matched.vaultDocId?.trim() || matched.id,
+            evidenceId: matched.id,
+            page: typeof matched.vaultPageNumber === 'number' && matched.vaultPageNumber >= 1
+              ? Math.floor(matched.vaultPageNumber)
+              : null,
+            label: `(${seg})`,
+            source: 'fallback_author_year',
+          });
+        }
       }
     }
   }
@@ -406,7 +533,7 @@ interface ParsePartContext {
   sourcePart: 'document' | 'footnote';
   commentsMap: Map<string, ParsedCommentMeta>;
   relsMap: Map<string, string>;
-  evidence: ReadonlyArray<EvidenceRecord>;
+  evidenceIndex: EvidenceLookupIndex;
   startPage: number;
   startParagraphIndex: number;
 }
@@ -446,6 +573,7 @@ function parseWordXmlPart(ctx: ParsePartContext): ParsePartResult {
 
     const pStyle = extractParagraphStyle(pXml);
     const paragraphCitations: PreservedCitationRef[] = [];
+    const paragraphComments: ParsedRoundTripChange[] = [];
     const activeBookmarks = new Map<string, { marker: ParsedCitationMarker; chunks: string[] }>();
     const hyperlinkStack: Array<{ marker: ParsedCitationMarker | null; chunks: string[] }> = [];
 
@@ -528,24 +656,9 @@ function parseWordXmlPart(ctx: ParsePartContext): ParsePartResult {
           const bmName = attrs['name'] ?? '';
           const parsedMarker = parseCouncilCitationMarker(bmName);
           if (bmId && parsedMarker) {
-            const sanitizeKey = (raw: string): string =>
-              raw
-                .trim()
-                .replace(/[^A-Za-z0-9_]/g, '_')
-                .replace(/_+/g, '_')
-                .replace(/^_+|_+$/g, '');
-            const wantedKey = sanitizeKey(parsedMarker.docId);
-            let resolvedDocId = parsedMarker.docId;
-            for (const ev of ctx.evidence) {
-              if (ev.id === parsedMarker.docId || sanitizeKey(ev.id) === wantedKey) {
-                resolvedDocId = ev.id;
-                break;
-              }
-              if (ev.vaultDocId && (ev.vaultDocId === parsedMarker.docId || sanitizeKey(ev.vaultDocId) === wantedKey)) {
-                resolvedDocId = ev.vaultDocId;
-                break;
-              }
-            }
+            const wantedKey = sanitizeBookmarkKey(parsedMarker.docId);
+            const resolvedDocId =
+              ctx.evidenceIndex.bySanitizedBookmarkKey.get(wantedKey) ?? parsedMarker.docId;
             activeBookmarks.set(bmId, {
               marker: { ...parsedMarker, docId: resolvedDocId },
               chunks: [],
@@ -602,7 +715,7 @@ function parseWordXmlPart(ctx: ParsePartContext): ParsePartResult {
               emittedCommentIds.add(cId);
               const anchorText = span.chunks.join('').replace(/\s+/g, ' ').trim();
               const mergedParagraphText = visibleTextChunks.join('').replace(/\s+/g, ' ').trim();
-              changes.push({
+              const commentChange: ParsedRoundTripChange = {
                 kind: 'comment',
                 externalId: `comment-${cId}`,
                 author: meta.author,
@@ -617,7 +730,11 @@ function parseWordXmlPart(ctx: ParsePartContext): ParsePartResult {
                 surroundingText: mergedParagraphText,
                 sourcePart: ctx.sourcePart,
                 preservedCitations: dedupeCitations([...span.citations, ...paragraphCitations]),
-              });
+              };
+              changes.push(commentChange);
+              if (commentChange.paragraphIndex === paragraphIndex) {
+                paragraphComments.push(commentChange);
+              }
             }
           }
         } else if (localTag === 'commentReference') {
@@ -629,7 +746,7 @@ function parseWordXmlPart(ctx: ParsePartContext): ParsePartResult {
             if (meta) {
               emittedCommentIds.add(cId);
               const mergedParagraphText = visibleTextChunks.join('').replace(/\s+/g, ' ').trim();
-              changes.push({
+              const commentChange: ParsedRoundTripChange = {
                 kind: 'comment',
                 externalId: `comment-${cId}`,
                 author: meta.author,
@@ -644,7 +761,9 @@ function parseWordXmlPart(ctx: ParsePartContext): ParsePartResult {
                 surroundingText: mergedParagraphText,
                 sourcePart: ctx.sourcePart,
                 preservedCitations: dedupeCitations(paragraphCitations),
-              });
+              };
+              changes.push(commentChange);
+              paragraphComments.push(commentChange);
             }
           }
         } else if ((localTag === 'ins' || localTag === 'del') && !isSelfClosing) {
@@ -718,7 +837,7 @@ function parseWordXmlPart(ctx: ParsePartContext): ParsePartResult {
     // Fallback citation matching for any citations in this paragraph not already captured by bookmarks/hyperlinks
     const { fallbackRefs, detectedTokens } = matchFallbackCitationsInText(
       paragraphText || baseParagraphText,
-      ctx.evidence,
+      ctx.evidenceIndex,
       paragraphCitations,
     );
     const bookmarkAndHyperlinkCount = paragraphCitations.length;
@@ -773,14 +892,12 @@ function parseWordXmlPart(ctx: ParsePartContext): ParsePartResult {
     }
 
     // Also attach paragraph citations to any comments that ended in this paragraph
-    if (dedupedParagraphCites.length > 0) {
-      for (const ch of changes) {
-        if (ch.kind === 'comment' && ch.paragraphIndex === paragraphIndex) {
-          ch.preservedCitations = dedupeCitations([
-            ...ch.preservedCitations,
-            ...dedupedParagraphCites,
-          ]);
-        }
+    if (dedupedParagraphCites.length > 0 && paragraphComments.length > 0) {
+      for (const ch of paragraphComments) {
+        ch.preservedCitations = dedupeCitations([
+          ...ch.preservedCitations,
+          ...dedupedParagraphCites,
+        ]);
       }
     }
   }
@@ -859,14 +976,14 @@ export function parseWordRoundTripDocx(
 
   const commentsMap = parseCommentsXml(commentsXml);
   const relsMap = parseDocumentRelsXml(relsXml);
-  const evidence = options.evidence ?? [];
+  const evidenceIndex = buildEvidenceLookupIndex(options.evidence ?? []);
 
   const mainResult = parseWordXmlPart({
     xml: documentXml,
     sourcePart: 'document',
     commentsMap,
     relsMap,
-    evidence,
+    evidenceIndex,
     startPage: 1,
     startParagraphIndex: 0,
   });
@@ -882,7 +999,7 @@ export function parseWordRoundTripDocx(
       sourcePart: 'footnote',
       commentsMap,
       relsMap: fnRelsMap,
-      evidence,
+      evidenceIndex,
       startPage: mainResult.maxPage,
       startParagraphIndex: mainResult.paragraphCount,
     });

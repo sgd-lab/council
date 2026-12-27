@@ -318,6 +318,46 @@ function inferPopulationFromText(text: string): string {
 
 // ── Pure Statistical & Deterministic Moderator Separation Engine ────────────
 
+const DIR_POSITIVE = 0;
+const DIR_NULL = 1;
+const DIR_NEGATIVE = 2;
+const DIR_MIXED = 3;
+
+function encodeDirection(d: StudyDirection): number {
+  if (d === 'positive') return DIR_POSITIVE;
+  if (d === 'null') return DIR_NULL;
+  if (d === 'negative') return DIR_NEGATIVE;
+  return DIR_MIXED;
+}
+
+function computeGiniFromCounts(
+  pos: number,
+  nul: number,
+  neg: number,
+  mix: number,
+  total: number,
+): number {
+  if (total === 0) return 0;
+  let sumSq = 0;
+  if (pos > 0) {
+    const p = pos / total;
+    sumSq += p * p;
+  }
+  if (nul > 0) {
+    const p = nul / total;
+    sumSq += p * p;
+  }
+  if (neg > 0) {
+    const p = neg / total;
+    sumSq += p * p;
+  }
+  if (mix > 0) {
+    const p = mix / total;
+    sumSq += p * p;
+  }
+  return clamp01(1 - sumSq);
+}
+
 /**
  * Computes multi-class Gini impurity: 1 - sum(p_c^2).
  * Returns 0 for pure sets (all one direction) and up to 0.75 for 4 uniform directions.
@@ -325,23 +365,18 @@ function inferPopulationFromText(text: string): string {
 export function computeGiniImpurity(directions: ReadonlyArray<StudyDirection>): number {
   const total = directions.length;
   if (total === 0) return 0;
-  const counts: Record<StudyDirection, number> = {
-    positive: 0,
-    null: 0,
-    negative: 0,
-    mixed: 0,
-  };
-  for (const d of directions) {
-    counts[d] += 1;
+  let pos = 0;
+  let nul = 0;
+  let neg = 0;
+  let mix = 0;
+  for (let i = 0; i < total; i += 1) {
+    const d = directions[i];
+    if (d === 'positive') pos += 1;
+    else if (d === 'null') nul += 1;
+    else if (d === 'negative') neg += 1;
+    else mix += 1;
   }
-  let sumSq = 0;
-  for (const d of ['positive', 'null', 'negative', 'mixed'] as const) {
-    if (counts[d] > 0) {
-      const p = counts[d] / total;
-      sumSq += p * p;
-    }
-  }
-  return clamp01(1 - sumSq);
+  return computeGiniFromCounts(pos, nul, neg, mix, total);
 }
 
 interface ContrastSpec {
@@ -412,38 +447,92 @@ interface PartitionEvaluation {
   ratioLabel: string;
 }
 
-function evaluateBinaryPartition(
-  inGroup: ReadonlyArray<StudyAttributeRow>,
-  outGroup: ReadonlyArray<StudyAttributeRow>,
-): PartitionEvaluation | null {
-  if (inGroup.length === 0 || outGroup.length === 0) return null;
+interface ScalarPartitionEvaluation {
+  specIndex: number;
+  separationScore: number;
+  purityScore: number;
+  giniGain: number;
+  inGroupTargetCount: number;
+  totalTargetCount: number;
+  inGroupContrastCount: number;
+  totalContrastCount: number;
+}
 
-  const all = [...inGroup, ...outGroup];
-  const parentGini = computeGiniImpurity(all.map((s) => s.direction));
-  if (parentGini <= 0) return null;
+function evaluateBinaryPartitionCounts(
+  inPos: number,
+  inNul: number,
+  inNeg: number,
+  inMix: number,
+  inLen: number,
+  totPos: number,
+  totNul: number,
+  totNeg: number,
+  totMix: number,
+  totLen: number,
+  parentGini: number,
+): ScalarPartitionEvaluation | null {
+  const outLen = totLen - inLen;
+  if (inLen === 0 || outLen === 0 || parentGini <= 0) return null;
 
-  const leftGini = computeGiniImpurity(inGroup.map((s) => s.direction));
-  const rightGini = computeGiniImpurity(outGroup.map((s) => s.direction));
-  const weightedGini = (inGroup.length / all.length) * leftGini + (outGroup.length / all.length) * rightGini;
+  const leftGini = computeGiniFromCounts(inPos, inNul, inNeg, inMix, inLen);
+  const rightGini = computeGiniFromCounts(
+    totPos - inPos,
+    totNul - inNul,
+    totNeg - inNeg,
+    totMix - inMix,
+    outLen,
+  );
+  const weightedGini = (inLen / totLen) * leftGini + (outLen / totLen) * rightGini;
   const giniGain = clamp01((parentGini - weightedGini) / parentGini);
+  const roundedGiniGain = round4(giniGain);
 
-  let best: PartitionEvaluation | null = null;
+  let best: ScalarPartitionEvaluation | null = null;
+  let bestKey = -1;
 
-  for (const spec of CONTRAST_SPECS) {
-    const totalTarget = all.filter((s) => spec.isTarget(s.direction));
-    const totalContrast = all.filter((s) => spec.isContrast(s.direction));
-    if (totalTarget.length === 0 || totalContrast.length === 0) continue;
+  for (let specIdx = 0; specIdx < 5; specIdx += 1) {
+    let totalTarget: number;
+    let totalContrast: number;
+    let inTarget: number;
+    let inContrast: number;
 
+    if (specIdx === 0) {
+      // null_vs_positive
+      totalTarget = totNul;
+      totalContrast = totPos;
+      inTarget = inNul;
+      inContrast = inPos;
+    } else if (specIdx === 1) {
+      // negative_vs_positive
+      totalTarget = totNeg;
+      totalContrast = totPos;
+      inTarget = inNeg;
+      inContrast = inPos;
+    } else if (specIdx === 2) {
+      // nonpositive_vs_positive
+      totalTarget = totNul + totNeg;
+      totalContrast = totPos;
+      inTarget = inNul + inNeg;
+      inContrast = inPos;
+    } else if (specIdx === 3) {
+      // negative_vs_null
+      totalTarget = totNeg;
+      totalContrast = totNul;
+      inTarget = inNeg;
+      inContrast = inNul;
+    } else {
+      // mixed_vs_positive
+      totalTarget = totMix;
+      totalContrast = totPos;
+      inTarget = inMix;
+      inContrast = inPos;
+    }
+
+    if (totalTarget === 0 || totalContrast === 0) continue;
     // Avoid trivial single-study contrast unless total dataset is small (3-4 studies)
-    if (all.length >= 6 && (totalTarget.length < 2 || totalContrast.length < 2)) continue;
+    if (totLen >= 6 && (totalTarget < 2 || totalContrast < 2)) continue;
 
-    const inTarget = inGroup.filter((s) => spec.isTarget(s.direction));
-    const inContrast = inGroup.filter((s) => spec.isContrast(s.direction));
-    const outTarget = outGroup.filter((s) => spec.isTarget(s.direction));
-    const outContrast = outGroup.filter((s) => spec.isContrast(s.direction));
-
-    const tpr = inTarget.length / totalTarget.length;
-    const fpr = inContrast.length / totalContrast.length;
+    const tpr = inTarget / totalTarget;
+    const fpr = inContrast / totalContrast;
     const purity = tpr - fpr;
     if (purity <= 0.05) continue;
 
@@ -453,58 +542,161 @@ function evaluateBinaryPartition(
     // For tiny n=2 or n=3 samples, dampen slightly unless separation is completely pure.
     const rawScore = 0.6 * purityScore + 0.4 * giniGain;
     const sampleScale =
-      all.length >= 4 || (purityScore >= 0.999 && totalTarget.length >= 1 && totalContrast.length >= 1)
+      totLen >= 4 || (purityScore >= 0.999 && totalTarget >= 1 && totalContrast >= 1)
         ? 1
         : 0.85;
     // Slight preference for specific contrast (null_vs_positive) over broader union on exact ties
-    const specificityTieBreak = spec.id === 'nonpositive_vs_positive' ? -0.0001 : 0;
+    const specificityTieBreak = specIdx === 2 ? -0.0001 : 0;
     const separationScore = round4(clamp01(rawScore * sampleScale));
+    const candKey = separationScore + specificityTieBreak;
 
-    // Supporting docs: target studies inside the predicted group + contrast studies outside it
-    const supportingDocIds = [
-      ...inTarget.map((s) => s.docId),
-      ...outContrast.map((s) => s.docId),
-    ];
-    // Contradicting docs: contrast studies inside the predicted group + target studies missed outside it
-    const contradictingDocIds = [
-      ...inContrast.map((s) => s.docId),
-      ...outTarget.map((s) => s.docId),
-    ];
-
-    const ratioLabel = `${inTarget.length}/${totalTarget.length} ${spec.targetLabel} vs ${inContrast.length}/${totalContrast.length} ${spec.contrastLabel}`;
-
-    const candidate: PartitionEvaluation = {
-      separationScore,
-      purityScore: round4(purityScore),
-      giniGain: round4(giniGain),
-      targetLabel: spec.targetLabel,
-      contrastLabel: spec.contrastLabel,
-      targetDirection: spec.targetDirection,
-      inGroupTargetCount: inTarget.length,
-      totalTargetCount: totalTarget.length,
-      inGroupContrastCount: inContrast.length,
-      totalContrastCount: totalContrast.length,
-      supportingDocIds,
-      contradictingDocIds,
-      ratioLabel,
-    };
-
-    const bestKey = best
-      ? best.separationScore + (best.targetLabel === 'null/negative' ? -0.0001 : 0)
-      : -1;
-    const candKey = candidate.separationScore + specificityTieBreak;
     if (
       !best ||
       candKey > bestKey ||
       (Math.abs(candKey - bestKey) < 1e-6 &&
-        candidate.totalTargetCount + candidate.totalContrastCount >
-          best.totalTargetCount + best.totalContrastCount)
+        totalTarget + totalContrast > best.totalTargetCount + best.totalContrastCount)
     ) {
-      best = candidate;
+      best = {
+        specIndex: specIdx,
+        separationScore,
+        purityScore: round4(purityScore),
+        giniGain: roundedGiniGain,
+        inGroupTargetCount: inTarget,
+        totalTargetCount: totalTarget,
+        inGroupContrastCount: inContrast,
+        totalContrastCount: totalContrast,
+      };
+      bestKey = candKey;
     }
   }
 
   return best;
+}
+
+function materializePartitionEvaluation(
+  scalar: ScalarPartitionEvaluation,
+  studiesInOrder: ReadonlyArray<StudyAttributeRow>,
+  isInGroup: (study: StudyAttributeRow) => boolean,
+): PartitionEvaluation {
+  const spec = CONTRAST_SPECS[scalar.specIndex];
+  const inTargetIds: string[] = [];
+  const outContrastIds: string[] = [];
+  const inContrastIds: string[] = [];
+  const outTargetIds: string[] = [];
+
+  for (let i = 0; i < studiesInOrder.length; i += 1) {
+    const s = studiesInOrder[i];
+    const inG = isInGroup(s);
+    if (spec.isTarget(s.direction)) {
+      if (inG) inTargetIds.push(s.docId);
+      else outTargetIds.push(s.docId);
+    } else if (spec.isContrast(s.direction)) {
+      if (inG) inContrastIds.push(s.docId);
+      else outContrastIds.push(s.docId);
+    }
+  }
+
+  const ratioLabel = `${scalar.inGroupTargetCount}/${scalar.totalTargetCount} ${spec.targetLabel} vs ${scalar.inGroupContrastCount}/${scalar.totalContrastCount} ${spec.contrastLabel}`;
+
+  return {
+    separationScore: scalar.separationScore,
+    purityScore: scalar.purityScore,
+    giniGain: scalar.giniGain,
+    targetLabel: spec.targetLabel,
+    contrastLabel: spec.contrastLabel,
+    targetDirection: spec.targetDirection,
+    inGroupTargetCount: scalar.inGroupTargetCount,
+    totalTargetCount: scalar.totalTargetCount,
+    inGroupContrastCount: scalar.inGroupContrastCount,
+    totalContrastCount: scalar.totalContrastCount,
+    supportingDocIds: [...inTargetIds, ...outContrastIds],
+    contradictingDocIds: [...inContrastIds, ...outTargetIds],
+    ratioLabel,
+  };
+}
+
+function evaluateBinaryPartition(
+  inGroup: ReadonlyArray<StudyAttributeRow>,
+  outGroup: ReadonlyArray<StudyAttributeRow>,
+): PartitionEvaluation | null {
+  if (inGroup.length === 0 || outGroup.length === 0) return null;
+
+  let inPos = 0;
+  let inNul = 0;
+  let inNeg = 0;
+  let inMix = 0;
+  for (let i = 0; i < inGroup.length; i += 1) {
+    const d = inGroup[i].direction;
+    if (d === 'positive') inPos += 1;
+    else if (d === 'null') inNul += 1;
+    else if (d === 'negative') inNeg += 1;
+    else inMix += 1;
+  }
+
+  let outPos = 0;
+  let outNul = 0;
+  let outNeg = 0;
+  let outMix = 0;
+  for (let i = 0; i < outGroup.length; i += 1) {
+    const d = outGroup[i].direction;
+    if (d === 'positive') outPos += 1;
+    else if (d === 'null') outNul += 1;
+    else if (d === 'negative') outNeg += 1;
+    else outMix += 1;
+  }
+
+  const totPos = inPos + outPos;
+  const totNul = inNul + outNul;
+  const totNeg = inNeg + outNeg;
+  const totMix = inMix + outMix;
+  const totLen = inGroup.length + outGroup.length;
+  const parentGini = computeGiniFromCounts(totPos, totNul, totNeg, totMix, totLen);
+  if (parentGini <= 0) return null;
+
+  const scalar = evaluateBinaryPartitionCounts(
+    inPos,
+    inNul,
+    inNeg,
+    inMix,
+    inGroup.length,
+    totPos,
+    totNul,
+    totNeg,
+    totMix,
+    totLen,
+    parentGini,
+  );
+  if (!scalar) return null;
+
+  const spec = CONTRAST_SPECS[scalar.specIndex];
+  const supportingDocIds: string[] = [];
+  const contradictingDocIds: string[] = [];
+  for (let i = 0; i < inGroup.length; i += 1) {
+    const s = inGroup[i];
+    if (spec.isTarget(s.direction)) supportingDocIds.push(s.docId);
+    else if (spec.isContrast(s.direction)) contradictingDocIds.push(s.docId);
+  }
+  for (let i = 0; i < outGroup.length; i += 1) {
+    const s = outGroup[i];
+    if (spec.isContrast(s.direction)) supportingDocIds.push(s.docId);
+    else if (spec.isTarget(s.direction)) contradictingDocIds.push(s.docId);
+  }
+
+  return {
+    separationScore: scalar.separationScore,
+    purityScore: scalar.purityScore,
+    giniGain: scalar.giniGain,
+    targetLabel: spec.targetLabel,
+    contrastLabel: spec.contrastLabel,
+    targetDirection: spec.targetDirection,
+    inGroupTargetCount: scalar.inGroupTargetCount,
+    totalTargetCount: scalar.totalTargetCount,
+    inGroupContrastCount: scalar.inGroupContrastCount,
+    totalContrastCount: scalar.totalContrastCount,
+    supportingDocIds,
+    contradictingDocIds,
+    ratioLabel: `${scalar.inGroupTargetCount}/${scalar.totalTargetCount} ${spec.targetLabel} vs ${scalar.inGroupContrastCount}/${scalar.totalContrastCount} ${spec.contrastLabel}`,
+  };
 }
 
 export interface NumericSplitResult {
@@ -575,81 +767,155 @@ export function findBestNumericModeratorSplit(
   studies: ReadonlyArray<StudyAttributeRow>,
   factor: 'year' | 'sample' | 'followup',
 ): NumericSplitResult | null {
-  const valid = studies.filter((s) => {
+  const valid: StudyAttributeRow[] = [];
+  const entries: Array<{ val: number; dirCode: number }> = [];
+  let totPos = 0;
+  let totNul = 0;
+  let totNeg = 0;
+  let totMix = 0;
+
+  for (let i = 0; i < studies.length; i += 1) {
+    const s = studies[i];
     const val = getNumericFieldValue(s, factor);
-    return typeof val === 'number' && Number.isFinite(val);
-  });
-
-  if (valid.length < 3) return null;
-  if (computeGiniImpurity(valid.map((s) => s.direction)) <= 0) return null;
-
-  const uniqueValues = Array.from(
-    new Set(valid.map((s) => getNumericFieldValue(s, factor) as number)),
-  ).sort((a, b) => a - b);
-
-  if (uniqueValues.length < 2) return null;
-
-  // Candidate thresholds: every observed value v[i] (for i < len - 1) so splits read cleanly
-  // (e.g., "> 12 months" instead of "> 15 months" when positive ends at 12 and null begins at 18).
-  const candidates: number[] = [];
-  for (let i = 0; i < uniqueValues.length - 1; i += 1) {
-    candidates.push(uniqueValues[i]);
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      valid.push(s);
+      const dirCode = encodeDirection(s.direction);
+      entries.push({ val, dirCode });
+      if (dirCode === DIR_POSITIVE) totPos += 1;
+      else if (dirCode === DIR_NULL) totNul += 1;
+      else if (dirCode === DIR_NEGATIVE) totNeg += 1;
+      else totMix += 1;
+    }
   }
+
+  const totLen = valid.length;
+  if (totLen < 3) return null;
+
+  const parentGini = computeGiniFromCounts(totPos, totNul, totNeg, totMix, totLen);
+  if (parentGini <= 0) return null;
+
+  entries.sort((a, b) => a.val - b.val);
+  if (entries[0].val === entries[totLen - 1].val) return null;
+
+  // Sweep sorted unique thresholds in O(N): every observed value v[i] (except the max)
+  // produces prefix counts for `<= threshold` and suffix counts for `> threshold` in O(1).
+  let lePos = 0;
+  let leNul = 0;
+  let leNeg = 0;
+  let leMix = 0;
+  let leLen = 0;
 
   let best: {
     operator: '>' | '<=';
     threshold: number;
-    evaluation: PartitionEvaluation;
+    scalar: ScalarPartitionEvaluation;
   } | null = null;
 
-  for (const threshold of candidates) {
-    const above = valid.filter((s) => (getNumericFieldValue(s, factor) as number) > threshold);
-    const atOrBelow = valid.filter((s) => (getNumericFieldValue(s, factor) as number) <= threshold);
-    if (above.length === 0 || atOrBelow.length === 0) continue;
+  let i = 0;
+  while (i < totLen) {
+    const threshold = entries[i].val;
+    while (i < totLen && entries[i].val === threshold) {
+      const dc = entries[i].dirCode;
+      if (dc === DIR_POSITIVE) lePos += 1;
+      else if (dc === DIR_NULL) leNul += 1;
+      else if (dc === DIR_NEGATIVE) leNeg += 1;
+      else leMix += 1;
+      leLen += 1;
+      i += 1;
+    }
 
-    for (const [operator, inGroup, outGroup] of [
-      ['>' as const, above, atOrBelow],
-      ['<=' as const, atOrBelow, above],
-    ] as const) {
-      const evaluation = evaluateBinaryPartition(inGroup, outGroup);
-      if (!evaluation) continue;
-      if (evaluation.separationScore < MIN_SEPARATION_SCORE) continue;
+    const gtLen = totLen - leLen;
+    if (gtLen === 0) break;
 
+    const gtPos = totPos - lePos;
+    const gtNul = totNul - leNul;
+    const gtNeg = totNeg - leNeg;
+    const gtMix = totMix - leMix;
+
+    // Evaluate '>' first, then '<=', preserving exact tie-break order
+    const evalGt = evaluateBinaryPartitionCounts(
+      gtPos,
+      gtNul,
+      gtNeg,
+      gtMix,
+      gtLen,
+      totPos,
+      totNul,
+      totNeg,
+      totMix,
+      totLen,
+      parentGini,
+    );
+    if (evalGt && evalGt.separationScore >= MIN_SEPARATION_SCORE) {
       if (
         !best ||
-        evaluation.separationScore > best.evaluation.separationScore + 1e-6 ||
-        (Math.abs(evaluation.separationScore - best.evaluation.separationScore) <= 1e-6 &&
-          evaluation.purityScore > best.evaluation.purityScore + 1e-6)
+        evalGt.separationScore > best.scalar.separationScore + 1e-6 ||
+        (Math.abs(evalGt.separationScore - best.scalar.separationScore) <= 1e-6 &&
+          evalGt.purityScore > best.scalar.purityScore + 1e-6)
       ) {
-        best = { operator, threshold, evaluation };
+        best = { operator: '>', threshold, scalar: evalGt };
+      }
+    }
+
+    const evalLe = evaluateBinaryPartitionCounts(
+      lePos,
+      leNul,
+      leNeg,
+      leMix,
+      leLen,
+      totPos,
+      totNul,
+      totNeg,
+      totMix,
+      totLen,
+      parentGini,
+    );
+    if (evalLe && evalLe.separationScore >= MIN_SEPARATION_SCORE) {
+      if (
+        !best ||
+        evalLe.separationScore > best.scalar.separationScore + 1e-6 ||
+        (Math.abs(evalLe.separationScore - best.scalar.separationScore) <= 1e-6 &&
+          evalLe.purityScore > best.scalar.purityScore + 1e-6)
+      ) {
+        best = { operator: '<=', threshold, scalar: evalLe };
       }
     }
   }
 
   if (!best) return null;
 
+  const winningThreshold = best.threshold;
+  const winningOp = best.operator;
+  const evaluation = materializePartitionEvaluation(
+    best.scalar,
+    valid,
+    winningOp === '>'
+      ? (s) => (getNumericFieldValue(s, factor) as number) > winningThreshold
+      : (s) => (getNumericFieldValue(s, factor) as number) <= winningThreshold,
+  );
+
   const splitRule = `${MODERATOR_FACTOR_META[factor].shortLabel} ${best.operator} ${formatNumericValue(best.threshold, factor)}`;
-  const hypothesisId = `mod-${factor}-${computeStableHash([factor, best.operator, best.threshold, best.evaluation.targetLabel]).slice(0, 8)}`;
+  const hypothesisId = `mod-${factor}-${computeStableHash([factor, best.operator, best.threshold, evaluation.targetLabel]).slice(0, 8)}`;
 
   const hypothesis: ModeratorHypothesis = {
     id: hypothesisId,
     factor,
-    statement: buildNumericStatement(factor, best.operator, best.threshold, best.evaluation),
-    separationScore: best.evaluation.separationScore,
-    supportingDocIds: best.evaluation.supportingDocIds,
-    contradictingDocIds: best.evaluation.contradictingDocIds,
+    statement: buildNumericStatement(factor, best.operator, best.threshold, evaluation),
+    separationScore: evaluation.separationScore,
+    supportingDocIds: evaluation.supportingDocIds,
+    contradictingDocIds: evaluation.contradictingDocIds,
     badge: 'HYPOTHESIS_TO_TEST',
     testabilitySuggestion: buildNumericTestabilitySuggestion(
       factor,
       best.operator,
       best.threshold,
-      best.evaluation.targetLabel,
+      evaluation.targetLabel,
     ),
     splitRule,
-    ratioLabel: best.evaluation.ratioLabel,
-    purityScore: best.evaluation.purityScore,
-    giniGain: best.evaluation.giniGain,
-    targetDirection: best.evaluation.targetDirection,
+    ratioLabel: evaluation.ratioLabel,
+    purityScore: evaluation.purityScore,
+    giniGain: evaluation.giniGain,
+    targetDirection: evaluation.targetDirection,
   };
 
   return {
@@ -658,7 +924,7 @@ export function findBestNumericModeratorSplit(
     threshold: best.threshold,
     nonNullCount: valid.length,
     totalStudyCount: studies.length,
-    evaluation: best.evaluation,
+    evaluation,
     hypothesis,
   };
 }
@@ -724,79 +990,215 @@ export function findBestCategoricalModeratorSplit(
   studies: ReadonlyArray<StudyAttributeRow>,
   factor: 'design' | 'measure' | 'dose',
 ): CategoricalSplitResult | null {
-  const normalizedRows = studies
-    .map((study) => {
-      const raw = getCategoricalFieldValue(study, factor).trim();
-      const norm = normalizeCategoryValue(raw);
-      return { study, raw, norm };
-    })
-    .filter((entry) => entry.norm.length > 0);
+  const allValidStudies: StudyAttributeRow[] = [];
+  const allValidNorms: string[] = [];
+  const groups = new Map<
+    string,
+    { displayLabel: string; count: number; pos: number; nul: number; neg: number; mix: number; rows: StudyAttributeRow[] }
+  >();
+  const seenDocIds = new Set<string>();
+  let hasDuplicateDocIds = false;
 
-  if (normalizedRows.length < 3) return null;
-  if (computeGiniImpurity(normalizedRows.map((r) => r.study.direction)) <= 0) return null;
+  let totPos = 0;
+  let totNul = 0;
+  let totNeg = 0;
+  let totMix = 0;
 
-  const groups = new Map<string, { displayLabel: string; rows: StudyAttributeRow[] }>();
-  for (const item of normalizedRows) {
-    const existing = groups.get(item.norm);
-    if (existing) {
-      existing.rows.push(item.study);
-    } else {
-      groups.set(item.norm, { displayLabel: item.raw, rows: [item.study] });
+  for (let i = 0; i < studies.length; i += 1) {
+    const study = studies[i];
+    const raw = getCategoricalFieldValue(study, factor).trim();
+    const norm = normalizeCategoryValue(raw);
+    if (norm.length === 0) continue;
+
+    allValidStudies.push(study);
+    allValidNorms.push(norm);
+    if (seenDocIds.has(study.docId)) hasDuplicateDocIds = true;
+    else seenDocIds.add(study.docId);
+
+    const dc = encodeDirection(study.direction);
+    if (dc === DIR_POSITIVE) totPos += 1;
+    else if (dc === DIR_NULL) totNul += 1;
+    else if (dc === DIR_NEGATIVE) totNeg += 1;
+    else totMix += 1;
+
+    let group = groups.get(norm);
+    if (!group) {
+      group = { displayLabel: raw, count: 0, pos: 0, nul: 0, neg: 0, mix: 0, rows: [] };
+      groups.set(norm, group);
     }
+    group.count += 1;
+    if (dc === DIR_POSITIVE) group.pos += 1;
+    else if (dc === DIR_NULL) group.nul += 1;
+    else if (dc === DIR_NEGATIVE) group.neg += 1;
+    else group.mix += 1;
+    group.rows.push(study);
   }
 
+  const totLen = allValidStudies.length;
+  if (totLen < 3) return null;
+
+  const parentGini = computeGiniFromCounts(totPos, totNul, totNeg, totMix, totLen);
+  if (parentGini <= 0) return null;
   if (groups.size < 2) return null;
 
-  const allValidStudies = normalizedRows.map((r) => r.study);
+  if (hasDuplicateDocIds) {
+    // Defensive fallback preserving exact docId-exclusion semantics if caller passed duplicate docIds
+    let bestDup: {
+      normKey: string;
+      displayLabel: string;
+      groupCount: number;
+      evaluation: PartitionEvaluation;
+    } | null = null;
+
+    for (const [normKey, group] of groups.entries()) {
+      const inGroup = group.rows;
+      const inDocIds = new Set(inGroup.map((s) => s.docId));
+      const outGroup = allValidStudies.filter((s) => !inDocIds.has(s.docId));
+      if (inGroup.length === 0 || outGroup.length === 0) continue;
+
+      const evaluation = evaluateBinaryPartition(inGroup, outGroup);
+      if (!evaluation) continue;
+      if (evaluation.separationScore < MIN_SEPARATION_SCORE) continue;
+
+      if (
+        !bestDup ||
+        evaluation.separationScore > bestDup.evaluation.separationScore + 1e-6 ||
+        (Math.abs(evaluation.separationScore - bestDup.evaluation.separationScore) <= 1e-6 &&
+          inGroup.length > bestDup.groupCount)
+      ) {
+        bestDup = { normKey, displayLabel: group.displayLabel, groupCount: inGroup.length, evaluation };
+      }
+    }
+
+    if (!bestDup) return null;
+
+    const splitRule = `${MODERATOR_FACTOR_META[factor].shortLabel} = "${bestDup.displayLabel}"`;
+    const hypothesisId = `mod-${factor}-${computeStableHash([factor, bestDup.normKey, bestDup.evaluation.targetLabel]).slice(0, 8)}`;
+
+    const hypothesis: ModeratorHypothesis = {
+      id: hypothesisId,
+      factor,
+      statement: buildCategoricalStatement(factor, bestDup.displayLabel, bestDup.evaluation),
+      separationScore: bestDup.evaluation.separationScore,
+      supportingDocIds: bestDup.evaluation.supportingDocIds,
+      contradictingDocIds: bestDup.evaluation.contradictingDocIds,
+      badge: 'HYPOTHESIS_TO_TEST',
+      testabilitySuggestion: buildCategoricalTestabilitySuggestion(
+        factor,
+        bestDup.displayLabel,
+        bestDup.evaluation.targetLabel,
+      ),
+      splitRule,
+      ratioLabel: bestDup.evaluation.ratioLabel,
+      purityScore: bestDup.evaluation.purityScore,
+      giniGain: bestDup.evaluation.giniGain,
+      targetDirection: bestDup.evaluation.targetDirection,
+    };
+
+    return {
+      factor,
+      categoryLabel: bestDup.displayLabel,
+      normalizedCategory: bestDup.normKey,
+      nonNullCount: allValidStudies.length,
+      totalStudyCount: studies.length,
+      evaluation: bestDup.evaluation,
+      hypothesis,
+    };
+  }
+
   let best: {
     normKey: string;
     displayLabel: string;
-    evaluation: PartitionEvaluation;
+    groupCount: number;
+    scalar: ScalarPartitionEvaluation;
   } | null = null;
 
   for (const [normKey, group] of groups.entries()) {
-    const inGroup = group.rows;
-    const inDocIds = new Set(inGroup.map((s) => s.docId));
-    const outGroup = allValidStudies.filter((s) => !inDocIds.has(s.docId));
-    if (inGroup.length === 0 || outGroup.length === 0) continue;
+    if (group.count === 0 || group.count === totLen) continue;
 
-    const evaluation = evaluateBinaryPartition(inGroup, outGroup);
-    if (!evaluation) continue;
-    if (evaluation.separationScore < MIN_SEPARATION_SCORE) continue;
+    const scalar = evaluateBinaryPartitionCounts(
+      group.pos,
+      group.nul,
+      group.neg,
+      group.mix,
+      group.count,
+      totPos,
+      totNul,
+      totNeg,
+      totMix,
+      totLen,
+      parentGini,
+    );
+    if (!scalar) continue;
+    if (scalar.separationScore < MIN_SEPARATION_SCORE) continue;
 
     if (
       !best ||
-      evaluation.separationScore > best.evaluation.separationScore + 1e-6 ||
-      (Math.abs(evaluation.separationScore - best.evaluation.separationScore) <= 1e-6 &&
-        inGroup.length > (groups.get(best.normKey)?.rows.length ?? 0))
+      scalar.separationScore > best.scalar.separationScore + 1e-6 ||
+      (Math.abs(scalar.separationScore - best.scalar.separationScore) <= 1e-6 &&
+        group.count > best.groupCount)
     ) {
-      best = { normKey, displayLabel: group.displayLabel, evaluation };
+      best = { normKey, displayLabel: group.displayLabel, groupCount: group.count, scalar };
     }
   }
 
   if (!best) return null;
 
+  const winningNorm = best.normKey;
+  const spec = CONTRAST_SPECS[best.scalar.specIndex];
+  const inTargetIds: string[] = [];
+  const outContrastIds: string[] = [];
+  const inContrastIds: string[] = [];
+  const outTargetIds: string[] = [];
+  for (let i = 0; i < totLen; i += 1) {
+    const s = allValidStudies[i];
+    const inG = allValidNorms[i] === winningNorm;
+    if (spec.isTarget(s.direction)) {
+      if (inG) inTargetIds.push(s.docId);
+      else outTargetIds.push(s.docId);
+    } else if (spec.isContrast(s.direction)) {
+      if (inG) inContrastIds.push(s.docId);
+      else outContrastIds.push(s.docId);
+    }
+  }
+
+  const evaluation: PartitionEvaluation = {
+    separationScore: best.scalar.separationScore,
+    purityScore: best.scalar.purityScore,
+    giniGain: best.scalar.giniGain,
+    targetLabel: spec.targetLabel,
+    contrastLabel: spec.contrastLabel,
+    targetDirection: spec.targetDirection,
+    inGroupTargetCount: best.scalar.inGroupTargetCount,
+    totalTargetCount: best.scalar.totalTargetCount,
+    inGroupContrastCount: best.scalar.inGroupContrastCount,
+    totalContrastCount: best.scalar.totalContrastCount,
+    supportingDocIds: [...inTargetIds, ...outContrastIds],
+    contradictingDocIds: [...inContrastIds, ...outTargetIds],
+    ratioLabel: `${best.scalar.inGroupTargetCount}/${best.scalar.totalTargetCount} ${spec.targetLabel} vs ${best.scalar.inGroupContrastCount}/${best.scalar.totalContrastCount} ${spec.contrastLabel}`,
+  };
+
   const splitRule = `${MODERATOR_FACTOR_META[factor].shortLabel} = "${best.displayLabel}"`;
-  const hypothesisId = `mod-${factor}-${computeStableHash([factor, best.normKey, best.evaluation.targetLabel]).slice(0, 8)}`;
+  const hypothesisId = `mod-${factor}-${computeStableHash([factor, best.normKey, evaluation.targetLabel]).slice(0, 8)}`;
 
   const hypothesis: ModeratorHypothesis = {
     id: hypothesisId,
     factor,
-    statement: buildCategoricalStatement(factor, best.displayLabel, best.evaluation),
-    separationScore: best.evaluation.separationScore,
-    supportingDocIds: best.evaluation.supportingDocIds,
-    contradictingDocIds: best.evaluation.contradictingDocIds,
+    statement: buildCategoricalStatement(factor, best.displayLabel, evaluation),
+    separationScore: evaluation.separationScore,
+    supportingDocIds: evaluation.supportingDocIds,
+    contradictingDocIds: evaluation.contradictingDocIds,
     badge: 'HYPOTHESIS_TO_TEST',
     testabilitySuggestion: buildCategoricalTestabilitySuggestion(
       factor,
       best.displayLabel,
-      best.evaluation.targetLabel,
+      evaluation.targetLabel,
     ),
     splitRule,
-    ratioLabel: best.evaluation.ratioLabel,
-    purityScore: best.evaluation.purityScore,
-    giniGain: best.evaluation.giniGain,
-    targetDirection: best.evaluation.targetDirection,
+    ratioLabel: evaluation.ratioLabel,
+    purityScore: evaluation.purityScore,
+    giniGain: evaluation.giniGain,
+    targetDirection: evaluation.targetDirection,
   };
 
   return {
@@ -805,7 +1207,7 @@ export function findBestCategoricalModeratorSplit(
     normalizedCategory: best.normKey,
     nonNullCount: allValidStudies.length,
     totalStudyCount: studies.length,
-    evaluation: best.evaluation,
+    evaluation,
     hypothesis,
   };
 }
@@ -1020,11 +1422,14 @@ function selectRelevantEvidenceForClaim(
 function extractSingleStudyFromMatrixAndEvidence(params: {
   ev: EvidenceRecord;
   matrix: EvidenceExtractionMatrix | undefined;
+  matrixRowByEvidenceId?: Map<string, EvidenceExtractionMatrix['rows'][number]>;
   colMap: MatrixColumnRoleMap;
   auditVerdictMap: Map<string, string>;
 }): { row: StudyAttributeRow; reusedCells: number; missingCoreCount: number; sourceText: string } {
-  const { ev, matrix, colMap, auditVerdictMap } = params;
-  const matrixRow = matrix?.rows.find((r) => r.evidenceId === ev.id);
+  const { ev, matrix, matrixRowByEvidenceId, colMap, auditVerdictMap } = params;
+  const matrixRow = matrixRowByEvidenceId
+    ? matrixRowByEvidenceId.get(ev.id)
+    : matrix?.rows.find((r) => r.evidenceId === ev.id);
   const cells = matrixRow?.cells;
 
   let reusedCells = 0;
@@ -1270,10 +1675,17 @@ export function detectSessionConflictClaims(session: CouncilSession | null): Det
     const colMap = mapMatrixColumnsToModeratorFields(session.extractionMatrix.columns);
     const dirCounts: Record<StudyDirection, number> = { positive: 0, null: 0, negative: 0, mixed: 0 };
     const matrixEvIds: string[] = [];
+    const evidenceById = new Map<string, EvidenceRecord>();
+    for (let i = 0; i < session.evidence.length; i += 1) {
+      const e = session.evidence[i];
+      if (!evidenceById.has(e.id)) {
+        evidenceById.set(e.id, e);
+      }
+    }
     for (const row of session.extractionMatrix.rows) {
       matrixEvIds.push(row.evidenceId);
       const dirCell = getUsableCell(row.cells, colMap.direction) ?? getUsableCell(row.cells, colMap.effect);
-      const ev = session.evidence.find((e) => e.id === row.evidenceId);
+      const ev = evidenceById.get(row.evidenceId);
       const dir = inferStudyDirectionFromText(`${dirCell?.value ?? ''} ${ev?.rawSnippet ?? ''}`);
       dirCounts[dir] += 1;
     }
@@ -1377,6 +1789,18 @@ export async function analyzeStudyDisagreement(
     );
     const matrix = params.session?.extractionMatrix;
     const colMap = matrix ? mapMatrixColumnsToModeratorFields(matrix.columns) : {};
+    const matrixRowByEvidenceId = matrix
+      ? (() => {
+          const map = new Map<string, EvidenceExtractionMatrix['rows'][number]>();
+          for (let i = 0; i < matrix.rows.length; i += 1) {
+            const row = matrix.rows[i];
+            if (!map.has(row.evidenceId)) {
+              map.set(row.evidenceId, row);
+            }
+          }
+          return map;
+        })()
+      : undefined;
     const auditVerdictMap = new Map<string, string>();
     for (const item of params.session?.citations ?? []) {
       if (!item.evidenceId) continue;
@@ -1387,7 +1811,13 @@ export async function analyzeStudyDisagreement(
 
     const seenDocIds = new Set<string>();
     const preliminary = selectedEvidence.map((ev) => {
-      const res = extractSingleStudyFromMatrixAndEvidence({ ev, matrix, colMap, auditVerdictMap });
+      const res = extractSingleStudyFromMatrixAndEvidence({
+        ev,
+        matrix,
+        matrixRowByEvidenceId,
+        colMap,
+        auditVerdictMap,
+      });
       if (seenDocIds.has(res.row.docId)) {
         res.row = { ...res.row, docId: `${res.row.docId}#${ev.id}` };
       }

@@ -17,6 +17,7 @@ import {
   discoverOllamaModels,
   embedTexts,
   extractOpenAiThoughtAndText,
+  parseSseStreamEvents,
   testApiKeyConnection,
   testCustomOpenAiEndpoint,
 } from './llmProviderClient';
@@ -854,5 +855,52 @@ test('embedTexts batches Gemini inputs in chunks of 100, falls back cleanly on b
     assert.deepEqual(ollamaRes.vectors[0], [0, 0.5]);
     assert.deepEqual(ollamaRes.vectors[15], [15, 15.5]);
   });
+});
+
+test('parseSseStreamEvents produces identical events across single-burst and tiny fragmented chunks with CRLF, comments, multi-line data, and trailing event', async () => {
+  const payload = [
+    ': heartbeat comment',
+    'event: content_block_delta',
+    'data: {"delta":"hello"}',
+    '',
+    'data: line-one',
+    'data:line-two-no-space',
+    '',
+    'event:   custom_evt  ',
+    'data: ',
+    '',
+    'data: trailing-without-newline',
+  ].join('\r\n');
+
+  const bytes = new TextEncoder().encode(payload);
+
+  const runChunked = async (chunkSize: number) => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < bytes.length; i += chunkSize) {
+          controller.enqueue(bytes.subarray(i, Math.min(i + chunkSize, bytes.length)));
+        }
+        controller.close();
+      },
+    });
+    const out: Array<{ event?: string; data: string }> = [];
+    for await (const ev of parseSseStreamEvents(stream)) {
+      out.push(ev);
+    }
+    return out;
+  };
+
+  const singleBurst = await runChunked(bytes.length);
+  const tinyChunks = await runChunked(7);
+  const oneByteChunks = await runChunked(1);
+
+  assert.deepEqual(singleBurst, [
+    { event: 'content_block_delta', data: '{"delta":"hello"}' },
+    { data: 'line-one\nline-two-no-space' },
+    { event: 'custom_evt', data: '' },
+    { data: 'trailing-without-newline' },
+  ]);
+  assert.deepEqual(tinyChunks, singleBurst);
+  assert.deepEqual(oneByteChunks, singleBurst);
 });
 
