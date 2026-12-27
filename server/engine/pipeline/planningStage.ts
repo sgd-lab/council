@@ -478,11 +478,11 @@ export async function runPlanningStage(
         provider: m.provider,
         tier: m.tier,
       })),
-      modelAssignments: allocationPlan.assignmentList.map((a) => ({
+      modelAssignments: Array.from(assignmentByAgent.values()).map((a) => ({
         agentName: a.agentName,
         role: a.role,
         model: a.model,
-        shortLabel: a.shortLabel,
+        shortLabel: modelNameById.get(a.model) ?? a.shortLabel,
         provider: a.provider,
         rationale: a.rationale,
       })),

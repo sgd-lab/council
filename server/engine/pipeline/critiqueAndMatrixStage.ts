@@ -181,11 +181,33 @@ export async function runCritiqueAndMatrixStage(
           { skipWake: true },
         );
         saveCouncilSession(session);
+      } else if (!signal.aborted && ctx.isRunOwner()) {
+        session.stormRoundtable = {
+          ...(session.stormRoundtable ?? stormResult),
+          generatedAt: new Date().toISOString(),
+          stateMachineState: 'FAILED',
+        };
+        saveCouncilSession(session);
       }
     } catch (err) {
       if (err instanceof BudgetExceededError) throw err;
       const errMsg = err instanceof Error ? err.message : String(err);
       console.warn(`[critique] STORM roundtable failed: ${errMsg}`);
+      if (!signal.aborted && ctx.isRunOwner()) {
+        session.stormRoundtable = {
+          ...(session.stormRoundtable ?? {
+            generatedAt: new Date().toISOString(),
+            personas: [],
+            consensusPoints: [],
+            unresolvedTensions: [],
+            blindSpots: [],
+            targetedFollowUpQueries: [],
+          }),
+          generatedAt: new Date().toISOString(),
+          stateMachineState: 'FAILED',
+        };
+        saveCouncilSession(session);
+      }
       postBoardInternal(
         session,
         'coordinator',
