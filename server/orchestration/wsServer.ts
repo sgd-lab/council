@@ -389,6 +389,9 @@ export function attachOrchestrationWebSocket(
 
             case 'unsubscribeThread': {
               const subId = String(params.subscriptionId ?? '').trim();
+              if (subId) {
+                subscriptionGen.set(subId, (subscriptionGen.get(subId) ?? 0) + 1);
+              }
               const existing = subscriptions.get(subId);
               if (existing) {
                 existing.unsubscribe();
