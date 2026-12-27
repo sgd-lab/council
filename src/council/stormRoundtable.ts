@@ -261,7 +261,7 @@ export function normalizeStormRoundtable(
       };
     })
     .filter((p): p is StormPersonaCritique => Boolean(p))
-    .slice(0, 4);
+    .slice(0, 8);
 
   const blindSpots: StormBlindSpot[] = (raw.blindSpots ?? [])
     .map((b, idx): StormBlindSpot | null => {
