@@ -7,6 +7,7 @@ import type {
   EvidenceRecord,
 } from '../src/council/types';
 import { loadReviewerFeedbackPromptBlock } from './engine/claimProvenance';
+import { parseJsonObjectSafely } from './engine/modelGateway';
 import { hybridSearchLibraryAsync } from './libraryDb';
 import { embedTextsWithCache } from './ragVault';
 import type { StructuredModelCaller } from './scholarlyPipeline';
@@ -200,7 +201,13 @@ Return structured JSON.`,
       },
     });
 
-    const parsed = JSON.parse(res.text) as {
+    const parsed = (parseJsonObjectSafely<{
+      proposedText?: string;
+      rationale?: string;
+      citationsUsed?: string[];
+      verdict?: string;
+      supportingQuotes?: CopilotAssistResult['supportingQuotes'];
+    }>(res.text) ?? {}) as {
       proposedText?: string;
       rationale?: string;
       citationsUsed?: string[];
@@ -208,7 +215,9 @@ Return structured JSON.`,
       supportingQuotes?: CopilotAssistResult['supportingQuotes'];
     };
 
-    const validEvIds = new Set(params.evidence.map((e) => e.id));
+    const validEvIds = new Set(
+      params.evidence.filter((e) => !e.isRetracted && !e.tierBlocked).map((e) => e.id),
+    );
     const citationsUsed = Array.from(
       new Set((parsed.citationsUsed ?? []).map((s) => s.trim()).filter((id) => validEvIds.has(id))),
     );

@@ -252,12 +252,14 @@ export function createProviderRouter(): Router {
       const sessionUsage = session
         ? getSessionUsageSummary(session.id, session.budgetCapUsd)
         : null;
-      const budgetCapUsd =
-        body.budgetCapUsd !== undefined
-          ? body.budgetCapUsd === null || body.budgetCapUsd === ''
-            ? null
-            : Number(body.budgetCapUsd)
-          : (sessionUsage?.budgetCapUsd ?? session?.budgetCapUsd ?? null);
+      const budgetCapUsd = (() => {
+        if (body.budgetCapUsd !== undefined) {
+          if (body.budgetCapUsd === null || body.budgetCapUsd === '') return null;
+          const parsed = Number(body.budgetCapUsd);
+          return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+        }
+        return sessionUsage?.budgetCapUsd ?? session?.budgetCapUsd ?? null;
+      })();
       const currentSpendUsd =
         typeof body.currentSpendUsd === 'number' && Number.isFinite(body.currentSpendUsd)
           ? Math.max(0, body.currentSpendUsd)

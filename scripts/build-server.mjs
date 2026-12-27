@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
 
 export async function buildServerBundle(cwd = process.cwd()) {
-  const outfile = path.resolve(cwd, 'dist', 'server.mjs');
+  const outfile = path.resolve(cwd, 'dist-server', 'server.mjs');
   fs.mkdirSync(path.dirname(outfile), { recursive: true });
 
   await esbuild.build({
@@ -20,7 +20,7 @@ export async function buildServerBundle(cwd = process.cwd()) {
 
   // Preserve bundled snapshot data expected relative to server module directory
   const srcSnapshot = path.resolve(cwd, 'server', 'data', 'models_dev_snapshot.json');
-  const dstSnapshot = path.resolve(cwd, 'dist', 'data', 'models_dev_snapshot.json');
+  const dstSnapshot = path.resolve(cwd, 'dist-server', 'data', 'models_dev_snapshot.json');
   if (fs.existsSync(srcSnapshot)) {
     fs.mkdirSync(path.dirname(dstSnapshot), { recursive: true });
     fs.copyFileSync(srcSnapshot, dstSnapshot);
