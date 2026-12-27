@@ -387,14 +387,20 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
       try {
         const res = await councilClient.saveStormPersonas(session.id, next);
         setCustomPersonas(res.customStormPersonas);
-        onSessionUpdated?.(res.session);
+        onSessionUpdated?.(
+          res.session ?? {
+            ...session,
+            customStormPersonas: res.customStormPersonas,
+            ...(res.streamSeq !== undefined ? { streamSeq: res.streamSeq } : {}),
+          },
+        );
       } catch (err) {
         setErrorMessage(err instanceof Error ? err.message : 'Unable to save custom reviewer personas.');
       } finally {
         setSavingPersonas(false);
       }
     },
-    [session.id, onSessionUpdated],
+    [session, onSessionUpdated],
   );
 
   const handleAddPersona = async (e: FormEvent) => {
@@ -520,15 +526,31 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
       setErrorMessage(null);
       try {
         const res = await councilClient.updateStormBlindSpotStatus(session.id, bs.id, status);
-        if (res.session.stormRoundtable) setRoundtable(res.session.stormRoundtable);
-        onSessionUpdated?.(res.session);
+        const nextRoundtable: StormRoundtableData | null =
+          res.session?.stormRoundtable ??
+          (roundtable
+            ? {
+                ...roundtable,
+                blindSpots: roundtable.blindSpots.map((item) =>
+                  item.id === res.blindSpot.id ? res.blindSpot : item,
+                ),
+              }
+            : null);
+        if (nextRoundtable) setRoundtable(nextRoundtable);
+        onSessionUpdated?.(
+          res.session ?? {
+            ...session,
+            ...(nextRoundtable ? { stormRoundtable: nextRoundtable } : {}),
+            ...(res.streamSeq !== undefined ? { streamSeq: res.streamSeq } : {}),
+          },
+        );
       } catch (err) {
         setErrorMessage(err instanceof Error ? err.message : 'Unable to update blind spot status.');
       } finally {
         setUpdatingBlindSpotId(null);
       }
     },
-    [updatingBlindSpotId, session.id, onSessionUpdated],
+    [updatingBlindSpotId, session, roundtable, onSessionUpdated],
   );
 
   const handleProposePatch = useCallback(

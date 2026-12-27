@@ -1,4 +1,5 @@
-import { Type, type FunctionDeclaration } from '@google/genai';
+import type { FunctionDeclaration } from '@google/genai';
+import { Type } from './genaiTypes';
 import type { CouncilMember, CouncilSession } from '../src/council/types.ts';
 
 export function buildAgentSystemPrompt(member: CouncilMember, session: CouncilSession): string {

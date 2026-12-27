@@ -73,6 +73,8 @@ interface RevisionHistoryDrawerProps {
   onRestored: (session: CouncilSession, snapshot: ReportRevisionSnapshot) => void;
 }
 
+type RevisionMetaItem = Omit<ReportRevisionSnapshot, 'markdown'> & { markdown?: string };
+
 export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
   councilId,
   currentMarkdown,
@@ -80,7 +82,8 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
   onClose,
   onRestored,
 }: RevisionHistoryDrawerProps) {
-  const [revisions, setRevisions] = useState<ReportRevisionSnapshot[]>([]);
+  const [revisions, setRevisions] = useState<RevisionMetaItem[]>([]);
+  const [markdownById, setMarkdownById] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(initialRevisionId);
   const [compareFromId, setCompareFromId] = useState<string | null>(null);
@@ -99,6 +102,9 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
   const activeCouncilIdRef = useRef(councilId);
   activeCouncilIdRef.current = councilId;
   const loadReqIdRef = useRef(0);
+  const markdownByIdRef = useRef<Record<string, string>>({});
+  markdownByIdRef.current = markdownById;
+  const inFlightMarkdownRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -107,16 +113,31 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
     };
   }, []);
 
+  useEffect(() => {
+    setMarkdownById({});
+    markdownByIdRef.current = {};
+    inFlightMarkdownRef.current.clear();
+  }, [councilId]);
+
   const loadRevisions = async () => {
     const targetCouncilId = councilId;
     const reqId = ++loadReqIdRef.current;
     setLoading(true);
     setErrorMessage(null);
     try {
-      const res = await councilClient.listRevisions(targetCouncilId);
+      const res = await councilClient.listRevisions(targetCouncilId, { includeMarkdown: false });
       if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId || loadReqIdRef.current !== reqId) return;
       const list = Array.isArray(res.revisions) ? res.revisions : [];
       setRevisions(list);
+      const seeded: Record<string, string> = {};
+      for (const item of list) {
+        if (typeof item.markdown === 'string' && item.markdown.length > 0) {
+          seeded[item.id] = item.markdown;
+        }
+      }
+      if (Object.keys(seeded).length > 0) {
+        setMarkdownById((prev) => ({ ...seeded, ...prev }));
+      }
       if (list.length > 0) {
         setSelectedId((prev) => prev ?? list[0].id);
         setCompareFromId((prev) => prev ?? (list.length > 1 ? list[1].id : list[0].id));
@@ -170,11 +191,62 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
     [revisions, compareToId],
   );
 
+  // Lazily fetch & cache full markdown only for the selected / compared revision(s).
+  useEffect(() => {
+    const targetCouncilId = councilId;
+    const neededIds = new Set<string>();
+    if (diffMode === 'snapshot') {
+      if (selectedSnapshot?.id) neededIds.add(selectedSnapshot.id);
+    } else {
+      if (fromSnapshot?.id) neededIds.add(fromSnapshot.id);
+      if (compareToId !== CURRENT_DRAFT_KEY && toSnapshot?.id) {
+        neededIds.add(toSnapshot.id);
+      }
+    }
+
+    for (const revId of neededIds) {
+      if (
+        markdownByIdRef.current[revId] !== undefined ||
+        inFlightMarkdownRef.current.has(revId)
+      ) {
+        continue;
+      }
+      inFlightMarkdownRef.current.add(revId);
+      void councilClient
+        .getRevision(targetCouncilId, revId)
+        .then((res) => {
+          inFlightMarkdownRef.current.delete(revId);
+          if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId) return;
+          const md = typeof res.snapshot?.markdown === 'string' ? res.snapshot.markdown : '';
+          setMarkdownById((prev) => (prev[revId] === md ? prev : { ...prev, [revId]: md }));
+        })
+        .catch((err) => {
+          inFlightMarkdownRef.current.delete(revId);
+          if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId) return;
+          setErrorMessage(
+            err instanceof Error ? err.message : 'Unable to load revision snapshot content.',
+          );
+        });
+    }
+  }, [councilId, diffMode, selectedSnapshot?.id, fromSnapshot?.id, toSnapshot?.id, compareToId]);
+
+  const selectedMarkdown = selectedSnapshot
+    ? (markdownById[selectedSnapshot.id] ?? selectedSnapshot.markdown)
+    : undefined;
+  const fromMarkdown = fromSnapshot
+    ? (markdownById[fromSnapshot.id] ?? fromSnapshot.markdown)
+    : undefined;
+  const toMarkdown =
+    compareToId === CURRENT_DRAFT_KEY
+      ? currentMarkdown
+      : toSnapshot
+        ? (markdownById[toSnapshot.id] ?? toSnapshot.markdown)
+        : currentMarkdown;
+
   const computedDiff = useMemo(() => {
-    if (!fromSnapshot) return null;
-    const toText = compareToId === CURRENT_DRAFT_KEY ? currentMarkdown : (toSnapshot?.markdown ?? currentMarkdown);
-    return computeLineDiff(fromSnapshot.markdown, toText);
-  }, [fromSnapshot, toSnapshot, compareToId, currentMarkdown]);
+    if (!fromSnapshot || fromMarkdown === undefined || toMarkdown === undefined) return null;
+    return computeLineDiff(fromMarkdown, toMarkdown);
+  }, [fromSnapshot, fromMarkdown, toMarkdown]);
 
   const sideBySideRows = useMemo(() => {
     if (!computedDiff || diffMode !== 'side-by-side') return [];
@@ -198,6 +270,7 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
       if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId) return;
       setCheckpointLabel('');
       setCheckpointNote('');
+      setMarkdownById((prev) => ({ ...prev, [res.snapshot.id]: res.snapshot.markdown }));
       setRevisions((prev) => [res.snapshot, ...prev.filter((r) => r.id !== res.snapshot.id)]);
       setSelectedId(res.snapshot.id);
       setCompareFromId(res.snapshot.id);
@@ -212,7 +285,7 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
     }
   };
 
-  const handleRenameSnapshot = async (snap: ReportRevisionSnapshot) => {
+  const handleRenameSnapshot = async (snap: RevisionMetaItem) => {
     const clean = editingLabelText.trim();
     if (!clean || renamingId) return;
     const targetCouncilId = councilId;
@@ -222,6 +295,9 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
     try {
       const res = await councilClient.labelRevisionSnapshot(targetCouncilId, snap.id, clean);
       if (!mountedRef.current || activeCouncilIdRef.current !== targetCouncilId) return;
+      if (typeof res.snapshot.markdown === 'string' && res.snapshot.markdown.length > 0) {
+        setMarkdownById((prev) => ({ ...prev, [snap.id]: res.snapshot.markdown }));
+      }
       setRevisions((prev) => prev.map((r) => (r.id === snap.id ? res.snapshot : r)));
       setEditingLabelId(null);
       setEditingLabelText('');
@@ -236,7 +312,7 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
     }
   };
 
-  const handleRestore = async (snap: ReportRevisionSnapshot) => {
+  const handleRestore = async (snap: RevisionMetaItem) => {
     if (restoringId) return;
     const targetCouncilId = councilId;
     setRestoringId(snap.id);
@@ -636,9 +712,21 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
 
               <div className="flex-1 overflow-y-auto p-3 font-mono text-[11.5px] leading-[1.6]">
                 {diffMode === 'snapshot' ? (
-                  <pre className="whitespace-pre-wrap text-ink-secondary bg-paper border border-hairline rounded-xl p-4">
-                    {selectedSnapshot.markdown}
-                  </pre>
+                  selectedMarkdown === undefined ? (
+                    <div className="flex items-center justify-center gap-2 py-12 text-ink-muted text-[12px]">
+                      <Loader2 className="w-4 h-4 council-spinner-step" aria-hidden="true" />
+                      <span>Loading snapshot content…</span>
+                    </div>
+                  ) : (
+                    <pre className="whitespace-pre-wrap text-ink-secondary bg-paper border border-hairline rounded-xl p-4">
+                      {selectedMarkdown}
+                    </pre>
+                  )
+                ) : computedDiff === null ? (
+                  <div className="flex items-center justify-center gap-2 py-12 text-ink-muted text-[12px]">
+                    <Loader2 className="w-4 h-4 council-spinner-step" aria-hidden="true" />
+                    <span>Loading revision diff…</span>
+                  </div>
                 ) : diffMode === 'side-by-side' ? (
                   <div className="rounded-xl border border-hairline bg-paper overflow-hidden divide-y divide-hairline/40">
                     {sideBySideRows.map((row, idx) => (

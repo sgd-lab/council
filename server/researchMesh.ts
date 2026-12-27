@@ -1,4 +1,5 @@
-import { GoogleGenAI } from '@google/genai';
+import { createRequire } from 'node:module';
+import type { GoogleGenAI } from '@google/genai';
 import type {
   ProviderRoutingMode,
   ProviderRoutingPolicy,
@@ -110,6 +111,19 @@ export function isCrowllmConfigured(): boolean {
 
 let sharedAiClient: GoogleGenAI | null = null;
 let sharedAiClientKey: string | undefined;
+let cachedGoogleGenAiCtor: (new (options: {
+  apiKey: string;
+  httpOptions?: { headers?: Record<string, string> };
+}) => GoogleGenAI) | null = null;
+
+function loadGoogleGenAiCtor(): NonNullable<typeof cachedGoogleGenAiCtor> {
+  if (!cachedGoogleGenAiCtor) {
+    const req = createRequire(import.meta.url);
+    const mod = req('@google/genai') as { GoogleGenAI: NonNullable<typeof cachedGoogleGenAiCtor> };
+    cachedGoogleGenAiCtor = mod.GoogleGenAI;
+  }
+  return cachedGoogleGenAiCtor;
+}
 
 export function getGeminiClient(): GoogleGenAI {
   const apiKey = getResolvedApiKey('gemini');
@@ -117,7 +131,8 @@ export function getGeminiClient(): GoogleGenAI {
     throw new Error('GEMINI_API_KEY is not configured in .env or Sources > API Vault.');
   }
   if (!sharedAiClient || sharedAiClientKey !== apiKey) {
-    sharedAiClient = new GoogleGenAI({
+    const GoogleGenAICtor = loadGoogleGenAiCtor();
+    sharedAiClient = new GoogleGenAICtor({
       apiKey,
       httpOptions: {
         headers: {

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { Type } from '@google/genai';
+import { Type } from '../genaiTypes';
 import type {
   EvidenceRecord,
   ModelCatalogEntry,

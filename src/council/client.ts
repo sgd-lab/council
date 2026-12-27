@@ -17,6 +17,7 @@ import type {
   CopilotAssistRequest,
   CopilotAssistResult,
   CostEstimateResult,
+  CouncilMember,
   CouncilSession,
   CouncilSummary,
   CreatePluginPayload,
@@ -28,6 +29,7 @@ import type {
   EvidenceExtractionMatrix,
   EvidenceRecord,
   ExtractionMatrixCell,
+  ExtractionMatrixColumn,
   FinalReportDocument,
   HealthResponse,
   KeyTestResult,
@@ -41,12 +43,15 @@ import type {
   MemberRole,
   ModelCatalogEntry,
   ModelCatalogMeta,
+  NarratorView,
   PdfBbox,
   PiiAuditEventRecord,
   PiiMode,
   PiiScanResult,
   PluginsSnapshotResponse,
+  PrismaCounts,
   PrismaDecision,
+  PrismaScreeningRecord,
   PrismaScreeningState,
   PrivacySettings,
   PrivacySettingsResponse,
@@ -519,7 +524,10 @@ export class CouncilClient {
     });
   }
 
-  renameCouncil(id: string, title: string): Promise<{ id: string; title: string }> {
+  renameCouncil(
+    id: string,
+    title: string,
+  ): Promise<{ ok?: boolean; id: string; title: string; summary?: CouncilSummary; streamSeq?: number }> {
     return this.request(`/api/councils/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify({ title }),
@@ -710,7 +718,7 @@ export class CouncilClient {
   postMessage(
     councilId: string,
     body: { text: string; channel?: string; asAuthor?: string },
-  ): Promise<BoardMessage> {
+  ): Promise<BoardMessage & { streamSeq?: number }> {
     return this.request(`/api/councils/${encodeURIComponent(councilId)}/messages`, {
       method: 'POST',
       body: JSON.stringify(body),
@@ -720,7 +728,7 @@ export class CouncilClient {
   relayFeedback(
     councilId: string,
     body: { feedback: string; isDefault?: boolean },
-  ): Promise<{ message: BoardMessage; prefs: string[] }> {
+  ): Promise<{ message: BoardMessage; view?: NarratorView; prefs: string[]; streamSeq?: number }> {
     return this.request(`/api/councils/${encodeURIComponent(councilId)}/feedback`, {
       method: 'POST',
       body: JSON.stringify(body),
@@ -740,21 +748,28 @@ export class CouncilClient {
       fork?: string;
       n?: number;
     },
-  ): Promise<{ pieces: unknown[] }> {
+  ): Promise<{ pieces: CouncilMember[]; streamSeq?: number }> {
     return this.request(`/api/councils/${encodeURIComponent(councilId)}/pieces`, {
       method: 'POST',
       body: JSON.stringify(body),
     });
   }
 
-  killPiece(councilId: string, name: string): Promise<{ killed: unknown[] }> {
+  killPiece(
+    councilId: string,
+    name: string,
+  ): Promise<{ killed: CouncilMember[]; streamSeq?: number }> {
     return this.request(
       `/api/councils/${encodeURIComponent(councilId)}/pieces/${encodeURIComponent(name)}/kill`,
       { method: 'POST' },
     );
   }
 
-  switchPieceModel(councilId: string, name: string, model: string): Promise<{ piece: unknown }> {
+  switchPieceModel(
+    councilId: string,
+    name: string,
+    model: string,
+  ): Promise<{ piece: CouncilMember; streamSeq?: number }> {
     return this.request(
       `/api/councils/${encodeURIComponent(councilId)}/pieces/${encodeURIComponent(name)}/model`,
       { method: 'POST', body: JSON.stringify({ model }) },
@@ -776,7 +791,7 @@ export class CouncilClient {
       topic?: string;
       name?: string;
     },
-  ): Promise<{ ok: boolean }> {
+  ): Promise<{ ok: boolean; result?: unknown; streamSeq?: number }> {
     return this.request(`/api/councils/${encodeURIComponent(councilId)}/channels`, {
       method: 'POST',
       body: JSON.stringify(body),
@@ -941,7 +956,12 @@ export class CouncilClient {
   setCouncilRoutingPreset(
     councilId: string,
     preset: RoutingPresetId | null,
-  ): Promise<{ ok: boolean; routingPreset: RoutingPresetId | null; session: CouncilSession }> {
+  ): Promise<{
+    ok: boolean;
+    routingPreset: RoutingPresetId | null;
+    streamSeq?: number;
+    session?: CouncilSession;
+  }> {
     return this.request(`/api/councils/${encodeURIComponent(councilId)}/routing-preset`, {
       method: 'POST',
       body: JSON.stringify({ preset }),
@@ -961,7 +981,8 @@ export class CouncilClient {
     message: string;
     routingPreset: RoutingPresetId | null;
     usage: CouncilUsage;
-    session: CouncilSession;
+    streamSeq?: number;
+    session?: CouncilSession;
   }> {
     return this.request(`/api/councils/${encodeURIComponent(councilId)}/budget-action`, {
       method: 'POST',
@@ -1020,7 +1041,7 @@ export class CouncilClient {
   updateProviderPolicy(
     councilId: string,
     policy: ProviderRoutingPolicy,
-  ): Promise<{ providerPolicy: ProviderRoutingPolicy }> {
+  ): Promise<{ providerPolicy: ProviderRoutingPolicy; streamSeq?: number }> {
     return this.request(`/api/councils/${encodeURIComponent(councilId)}/provider-policy`, {
       method: 'PUT',
       body: JSON.stringify(policy),
@@ -1267,7 +1288,16 @@ export class CouncilClient {
       confidence?: ExtractionMatrixCell['confidence'];
       humanVerified?: boolean;
     },
-  ): Promise<{ session: CouncilSession; matrix: EvidenceExtractionMatrix }> {
+  ): Promise<{
+    ok?: boolean;
+    evidenceId?: string;
+    columnId?: string;
+    cell?: ExtractionMatrixCell | null;
+    generatedAt?: string;
+    streamSeq?: number;
+    session?: CouncilSession;
+    matrix?: EvidenceExtractionMatrix;
+  }> {
     return this.request(`/api/councils/${encodeURIComponent(councilId)}/matrix/cell`, {
       method: 'PATCH',
       body: JSON.stringify(body),
@@ -1287,7 +1317,15 @@ export class CouncilClient {
   deleteMatrixColumn(
     councilId: string,
     columnId: string,
-  ): Promise<{ session: CouncilSession; matrix: EvidenceExtractionMatrix }> {
+  ): Promise<{
+    ok?: boolean;
+    deletedColumnId?: string;
+    columns?: ExtractionMatrixColumn[];
+    generatedAt?: string;
+    streamSeq?: number;
+    session?: CouncilSession;
+    matrix?: EvidenceExtractionMatrix;
+  }> {
     return this.request(
       `/api/councils/${encodeURIComponent(councilId)}/matrix/columns/${encodeURIComponent(columnId)}`,
       { method: 'DELETE' },
@@ -1297,7 +1335,14 @@ export class CouncilClient {
   reorderMatrixColumns(
     councilId: string,
     columnIds: string[],
-  ): Promise<{ session: CouncilSession; matrix: EvidenceExtractionMatrix }> {
+  ): Promise<{
+    ok?: boolean;
+    columns?: ExtractionMatrixColumn[];
+    generatedAt?: string;
+    streamSeq?: number;
+    session?: CouncilSession;
+    matrix?: EvidenceExtractionMatrix;
+  }> {
     return this.request(`/api/councils/${encodeURIComponent(councilId)}/matrix/columns/reorder`, {
       method: 'PATCH',
       body: JSON.stringify({ columnIds }),
@@ -1317,7 +1362,18 @@ export class CouncilClient {
   updatePrismaDecision(
     councilId: string,
     body: { evidenceId: string; decision: PrismaDecision; reason?: string },
-  ): Promise<{ session: CouncilSession; prismaScreening: PrismaScreeningState }> {
+  ): Promise<{
+    ok?: boolean;
+    evidenceId?: string;
+    record?: PrismaScreeningRecord | null;
+    counts?: PrismaCounts;
+    updatedAt?: string;
+    inclusionCriteria?: string;
+    exclusionCriteria?: string;
+    streamSeq?: number;
+    session?: CouncilSession;
+    prismaScreening?: PrismaScreeningState;
+  }> {
     return this.request(`/api/councils/${encodeURIComponent(councilId)}/prisma/decision`, {
       method: 'PATCH',
       body: JSON.stringify(body),
@@ -1327,7 +1383,12 @@ export class CouncilClient {
   saveStormPersonas(
     councilId: string,
     personas: CustomStormPersona[],
-  ): Promise<{ session: CouncilSession; customStormPersonas: CustomStormPersona[] }> {
+  ): Promise<{
+    ok?: boolean;
+    customStormPersonas: CustomStormPersona[];
+    streamSeq?: number;
+    session?: CouncilSession;
+  }> {
     return this.request(`/api/councils/${encodeURIComponent(councilId)}/storm/personas`, {
       method: 'PUT',
       body: JSON.stringify({ personas }),
@@ -1368,7 +1429,12 @@ export class CouncilClient {
     councilId: string,
     blindSpotId: string,
     status: 'open' | 'resolved' | 'dismissed',
-  ): Promise<{ session: CouncilSession; blindSpot: StormBlindSpot }> {
+  ): Promise<{
+    ok?: boolean;
+    blindSpot: StormBlindSpot;
+    streamSeq?: number;
+    session?: CouncilSession;
+  }> {
     return this.request(
       `/api/councils/${encodeURIComponent(councilId)}/storm/blind-spots/${encodeURIComponent(blindSpotId)}`,
       {
@@ -1378,8 +1444,30 @@ export class CouncilClient {
     );
   }
 
-  listRevisions(councilId: string): Promise<{ revisions: ReportRevisionSnapshot[] }> {
-    return this.request(`/api/councils/${encodeURIComponent(councilId)}/revisions`);
+  listRevisions(
+    councilId: string,
+    options?: { includeMarkdown?: boolean; limit?: number },
+  ): Promise<{ revisions: Array<Omit<ReportRevisionSnapshot, 'markdown'> & { markdown?: string }> }> {
+    const params = new URLSearchParams();
+    if (options?.includeMarkdown === false) {
+      params.set('includeMarkdown', 'false');
+    }
+    if (typeof options?.limit === 'number' && Number.isFinite(options.limit) && options.limit > 0) {
+      params.set('limit', String(Math.floor(options.limit)));
+    }
+    const qs = params.toString();
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/revisions${qs ? `?${qs}` : ''}`,
+    );
+  }
+
+  getRevision(
+    councilId: string,
+    revId: string,
+  ): Promise<{ snapshot: ReportRevisionSnapshot }> {
+    return this.request(
+      `/api/councils/${encodeURIComponent(councilId)}/revisions/${encodeURIComponent(revId)}`,
+    );
   }
 
   createRevisionCheckpoint(

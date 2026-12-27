@@ -169,15 +169,18 @@ export function useCouncilSessionActions({
 
   const handleRenameSession = useCallback(
     async (id: string, title: string) => {
-      await councilClient.renameCouncil(id, title);
-      setSummaries((prev) => prev.map((s) => (s.id === id ? { ...s, title } : s)));
+      const res = await councilClient.renameCouncil(id, title);
+      const nextTitle = res.title || title;
+      setSummaries((prev) => prev.map((s) => (s.id === id ? { ...s, title: nextTitle } : s)));
       if (activeCouncilIdRef.current === id) {
-        applySessionPatch(id, (prev) => ({ ...prev, title }));
+        applySessionPatch(id, (prev) => ({ ...prev, title: nextTitle }), res.streamSeq);
       }
       setTabs((prev) =>
-        prev.map((t) => (t.kind === 'session' && t.councilId === id ? { ...t, title } : t)),
+        prev.map((t) =>
+          t.kind === 'session' && t.councilId === id ? { ...t, title: nextTitle } : t,
+        ),
       );
-      showToast(`Renamed session to "${title}".`);
+      showToast(`Renamed session to "${nextTitle}".`);
     },
     [activeCouncilIdRef, applySessionPatch, setSummaries, setTabs, showToast],
   );
@@ -526,17 +529,26 @@ export function useCouncilSessionActions({
       const formatted = text.trim().toLowerCase().startsWith(`@${agentName.toLowerCase()}`)
         ? text.trim()
         : `@${agentName} ${text.trim()}`;
-      await councilClient.postMessage(originId, { text: formatted, channel });
+      const posted = await councilClient.postMessage(originId, { text: formatted, channel });
+      if (activeCouncilIdRef.current === originId) {
+        applySessionPatch(
+          originId,
+          (prev) => ({
+            ...prev,
+            boardSeq: Math.max(prev.boardSeq, posted.seq),
+            board: prev.board.some((m) => m.seq === posted.seq)
+              ? prev.board
+              : [...prev.board, posted],
+          }),
+          posted.streamSeq,
+        );
+      }
       await councilClient.runPieceTurn(originId, agentName).catch((err) => {
         showToast(err instanceof Error ? err.message : `Unable to wake @${agentName}.`);
       });
-      const fresh = await councilClient.getCouncil(originId);
-      if (activeCouncilIdRef.current === originId) {
-        applyServerUpdate(fresh, fresh.streamSeq);
-      }
       await refreshSummaries();
     },
-    [session, activeCouncilIdRef, applyServerUpdate, refreshSummaries, showToast],
+    [session, activeCouncilIdRef, applySessionPatch, refreshSummaries, showToast],
   );
 
   const handleSpawnPiece = useCallback(
@@ -551,54 +563,102 @@ export function useCouncilSessionActions({
     }) => {
       if (!session) return;
       const originId = session.id;
-      await councilClient.spawnPiece(originId, payload);
-      const fresh = await councilClient.getCouncil(originId);
-      if (activeCouncilIdRef.current === originId) {
-        applyServerUpdate(fresh, fresh.streamSeq);
+      const res = await councilClient.spawnPiece(originId, payload);
+      if (activeCouncilIdRef.current === originId && Array.isArray(res.pieces)) {
+        applySessionPatch(
+          originId,
+          (prev) => {
+            const byName = new Map(prev.members.map((m) => [m.name, m]));
+            for (const piece of res.pieces) {
+              if (piece?.name) byName.set(piece.name, piece);
+            }
+            return { ...prev, members: Array.from(byName.values()) };
+          },
+          res.streamSeq,
+        );
       }
       showToast(`Spawned piece "${payload.name}" on #${payload.channels[0] ?? 'main'}.`);
     },
-    [session, activeCouncilIdRef, applyServerUpdate, showToast],
+    [session, activeCouncilIdRef, applySessionPatch, showToast],
   );
 
   const handlePostMessage = useCallback(
     async (text: string, channel: string) => {
       if (!session) return;
       const originId = session.id;
-      await councilClient.postMessage(originId, { text, channel });
-      const fresh = await councilClient.getCouncil(originId);
+      const posted = await councilClient.postMessage(originId, { text, channel });
       if (activeCouncilIdRef.current === originId) {
-        applyServerUpdate(fresh, fresh.streamSeq);
+        applySessionPatch(
+          originId,
+          (prev) => ({
+            ...prev,
+            boardSeq: Math.max(prev.boardSeq, posted.seq),
+            board: prev.board.some((m) => m.seq === posted.seq)
+              ? prev.board
+              : [...prev.board, posted],
+          }),
+          posted.streamSeq,
+        );
       }
       await refreshSummaries();
     },
-    [session, activeCouncilIdRef, applyServerUpdate, refreshSummaries],
+    [session, activeCouncilIdRef, applySessionPatch, refreshSummaries],
   );
 
   const handleCreateChannel = useCallback(
     async (channel: string, topic: string) => {
       if (!session) return;
       const originId = session.id;
-      await councilClient.manageChannel(originId, { op: 'create', channel, topic });
-      const fresh = await councilClient.getCouncil(originId);
+      const res = await councilClient.manageChannel(originId, { op: 'create', channel, topic });
       if (activeCouncilIdRef.current === originId) {
-        applyServerUpdate(fresh, fresh.streamSeq);
+        const cleanName = channel.trim().toLowerCase().replace(/^#/, '');
+        applySessionPatch(
+          originId,
+          (prev) =>
+            prev.channels.some((c) => c.name === cleanName)
+              ? prev
+              : {
+                  ...prev,
+                  channels: [
+                    ...prev.channels,
+                    {
+                      name: cleanName,
+                      topic: topic.trim() || 'Working channel',
+                      createdAt: new Date().toISOString(),
+                      createdBy: 'coordinator',
+                      archived: false,
+                    },
+                  ],
+                },
+          res.streamSeq,
+        );
       }
     },
-    [session, activeCouncilIdRef, applyServerUpdate],
+    [session, activeCouncilIdRef, applySessionPatch],
   );
 
   const handleRelayFeedback = useCallback(
     async (feedback: string, isDefault: boolean) => {
       if (!session) return;
       const originId = session.id;
-      await councilClient.relayFeedback(originId, { feedback, isDefault });
-      const fresh = await councilClient.getCouncil(originId);
+      const res = await councilClient.relayFeedback(originId, { feedback, isDefault });
       if (activeCouncilIdRef.current === originId) {
-        applyServerUpdate(fresh, fresh.streamSeq);
+        applySessionPatch(
+          originId,
+          (prev) => ({
+            ...prev,
+            ...(res.view ? { view: res.view } : {}),
+            ...(Array.isArray(res.prefs) ? { prefs: res.prefs } : {}),
+            boardSeq: Math.max(prev.boardSeq, res.message.seq),
+            board: prev.board.some((m) => m.seq === res.message.seq)
+              ? prev.board
+              : [...prev.board, res.message],
+          }),
+          res.streamSeq,
+        );
       }
     },
-    [session, activeCouncilIdRef, applyServerUpdate],
+    [session, activeCouncilIdRef, applySessionPatch],
   );
 
   const handleRunMonitorTick = useCallback(async () => {
@@ -607,41 +667,59 @@ export function useCouncilSessionActions({
     setMonitorBusy(true);
     try {
       const res = await councilClient.runMonitorTick(originId);
-      const fresh = await councilClient.getCouncil(originId);
-      if (activeCouncilIdRef.current === originId) {
-        applyServerUpdate(fresh, fresh.streamSeq);
+      if (activeCouncilIdRef.current === originId && res.alertPost) {
+        const alertPost = res.alertPost;
+        applySessionPatch(originId, (prev) => ({
+          ...prev,
+          boardSeq: Math.max(prev.boardSeq, alertPost.seq),
+          board: prev.board.some((m) => m.seq === alertPost.seq)
+            ? prev.board
+            : [...prev.board, alertPost],
+        }));
       }
       showToast(`Monitor tick: ${res.decision.reason}`);
     } finally {
       setMonitorBusy(false);
     }
-  }, [session, setMonitorBusy, activeCouncilIdRef, applyServerUpdate, showToast]);
+  }, [session, setMonitorBusy, activeCouncilIdRef, applySessionPatch, showToast]);
 
   const handleUpdateProviderPolicy = useCallback(
     async (policy: ProviderRoutingPolicy) => {
       if (!session) return;
       const originId = session.id;
-      await councilClient.updateProviderPolicy(originId, policy);
-      const fresh = await councilClient.getCouncil(originId);
+      const res = await councilClient.updateProviderPolicy(originId, policy);
       if (activeCouncilIdRef.current === originId) {
-        applyServerUpdate(fresh, fresh.streamSeq);
-        setSelectedProvider(fresh.providerPolicy.mode);
+        const nextPolicy = res.providerPolicy ?? policy;
+        applySessionPatch(
+          originId,
+          (prev) => ({ ...prev, providerPolicy: nextPolicy }),
+          res.streamSeq,
+        );
+        setSelectedProvider(nextPolicy.mode);
       }
     },
-    [session, activeCouncilIdRef, applyServerUpdate, setSelectedProvider],
+    [session, activeCouncilIdRef, applySessionPatch, setSelectedProvider],
   );
 
   const handleSwitchModel = useCallback(
     async (name: string, model: string) => {
       if (!session) return;
       const originId = session.id;
-      await councilClient.switchPieceModel(originId, name, model);
-      const fresh = await councilClient.getCouncil(originId);
+      const res = await councilClient.switchPieceModel(originId, name, model);
       if (activeCouncilIdRef.current === originId) {
-        applyServerUpdate(fresh, fresh.streamSeq);
+        applySessionPatch(
+          originId,
+          (prev) => ({
+            ...prev,
+            members: prev.members.map((m) =>
+              m.name === name ? (res.piece ?? { ...m, model }) : m,
+            ),
+          }),
+          res.streamSeq,
+        );
       }
     },
-    [session, activeCouncilIdRef, applyServerUpdate],
+    [session, activeCouncilIdRef, applySessionPatch],
   );
 
   const handleRunTurn = useCallback(
@@ -657,14 +735,25 @@ export function useCouncilSessionActions({
     async (name: string) => {
       if (!session) return;
       const originId = session.id;
-      await councilClient.killPiece(originId, name);
-      const fresh = await councilClient.getCouncil(originId);
+      const res = await councilClient.killPiece(originId, name);
       if (activeCouncilIdRef.current === originId) {
-        applyServerUpdate(fresh, fresh.streamSeq);
+        const killedByName = new Map((res.killed ?? []).map((k) => [k.name, k]));
+        applySessionPatch(
+          originId,
+          (prev) => ({
+            ...prev,
+            members: prev.members.map((m) => {
+              const updated = killedByName.get(m.name);
+              if (updated) return updated;
+              return m.name === name ? { ...m, state: 'killed' } : m;
+            }),
+          }),
+          res.streamSeq,
+        );
       }
       showToast(`Retired ${name} permanently.`);
     },
-    [session, activeCouncilIdRef, applyServerUpdate, showToast],
+    [session, activeCouncilIdRef, applySessionPatch, showToast],
   );
 
   const handleWakeAllPieces = useCallback(async () => {

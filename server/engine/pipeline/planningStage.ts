@@ -1,4 +1,4 @@
-import { Type } from '@google/genai';
+import { Type } from '../../genaiTypes';
 import type {
   CouncilMember,
   EvidenceRecord,

@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import {
   getCouncilSession,
   getCouncilUsage,
+  getSessionStreamSeq,
   performCouncilBudgetAction,
   renameCouncilSession,
   updateCouncilBudgetCap,
@@ -60,6 +61,20 @@ function formatUsageResponse(summary: SessionUsageSummary) {
 
 export function createProviderRouter(): Router {
   const router = Router();
+
+  function wantsFullSession(req: Request): boolean {
+    return (
+      req.query.includeSession === '1' ||
+      req.query.includeSession === 'true' ||
+      req.query.full === '1'
+    );
+  }
+
+  function attachStreamSeq(res: Response, councilId: string): number {
+    const seq = getSessionStreamSeq(councilId);
+    res.setHeader('X-Council-Stream-Seq', String(seq));
+    return seq;
+  }
 
   // Live Ollama model auto-discovery (GET /api/tags)
   router.get('/api/providers/ollama/models', async (req, res) => {
@@ -293,10 +308,12 @@ export function createProviderRouter(): Router {
       res.status(404).json({ error: 'Council session not found.' });
       return;
     }
+    const streamSeq = attachStreamSeq(res, updated.id);
     res.json({
       ok: true,
       routingPreset: updated.routingPreset ?? null,
-      session: updated,
+      streamSeq,
+      ...(wantsFullSession(req) ? { session: updated } : {}),
     });
   });
 
@@ -330,13 +347,15 @@ export function createProviderRouter(): Router {
       return;
     }
     const formattedUsage = formatUsageResponse(result.usage);
+    const streamSeq = attachStreamSeq(res, result.session.id);
     res.json({
       ok: true,
       action: result.action,
       message: result.message,
       routingPreset: result.session.routingPreset ?? null,
       usage: formattedUsage,
-      session: result.session,
+      streamSeq,
+      ...(wantsFullSession(req) ? { session: result.session } : {}),
     });
   });
 
@@ -441,12 +460,14 @@ export function createProviderRouter(): Router {
         res.status(404).json({ error: 'Council session not found.' });
         return;
       }
+      const streamSeq = attachStreamSeq(res, updated.session.id);
       res.json({
         ok: true,
         id: updated.session.id,
         title: updated.session.title,
         summary: updated.summary,
-        session: updated.session,
+        streamSeq,
+        ...(wantsFullSession(req) ? { session: updated.session } : {}),
       });
     } catch (err) {
       res.status(400).json({
