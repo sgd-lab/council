@@ -73,6 +73,7 @@ export default function ArgumentCoherencePanel({
   const [updatingIssueId, setUpdatingIssueId] = useState<string | null>(null);
 
   const analyzeAbortRef = useRef<AbortController | null>(null);
+  const projectsAbortRef = useRef<AbortController | null>(null);
 
   const selectedProject = useMemo(
     () => projects.find((p) => p.id === selectedProjectId) ?? null,
@@ -100,31 +101,43 @@ export default function ArgumentCoherencePanel({
           setErrorMsg(err instanceof Error ? err.message : 'Unable to load projects.');
         }
       } finally {
-        setLoadingProjects(false);
+        if (!signal?.aborted) {
+          setLoadingProjects(false);
+        }
       }
     },
     [session.id],
   );
 
   useEffect(() => {
-    const controller = new AbortController();
-    void loadProjects(controller.signal);
+    const runLoad = () => {
+      projectsAbortRef.current?.abort();
+      const controller = new AbortController();
+      projectsAbortRef.current = controller;
+      void loadProjects(controller.signal);
+    };
+    runLoad();
 
     const onProjectsChanged = () => {
-      void loadProjects();
+      runLoad();
     };
     window.addEventListener(PROJECTS_CHANGED_EVENT, onProjectsChanged);
     return () => {
-      controller.abort();
+      projectsAbortRef.current?.abort();
       window.removeEventListener(PROJECTS_CHANGED_EVENT, onProjectsChanged);
     };
   }, [loadProjects]);
 
   // Load latest saved coherence run whenever selectedProjectId changes
   useEffect(() => {
+    analyzeAbortRef.current?.abort();
+    analyzeAbortRef.current = null;
+    setAnalyzing(false);
+    setProgress(null);
+    setRun(null);
+    setStale(false);
     if (!selectedProjectId) {
-      setRun(null);
-      setStale(false);
+      setLoadingRun(false);
       return;
     }
     const controller = new AbortController();
@@ -251,8 +264,8 @@ export default function ArgumentCoherencePanel({
       } finally {
         if (analyzeAbortRef.current === controller) {
           analyzeAbortRef.current = null;
+          setAnalyzing(false);
         }
-        setAnalyzing(false);
       }
     },
     [selectedProjectId, onShowToast],

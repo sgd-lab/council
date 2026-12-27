@@ -1,4 +1,5 @@
 import React, { Suspense, useContext, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -324,20 +325,22 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
         {showFooter ? <VisualSourceFooter sourceIds={spec.sourceIds} note={spec.note} /> : null}
       </div>
 
-      <AnimatePresence>
-        {expandedModal && (
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Expanded visual: ${spec.title}`}
-            data-testid="visual-focus-modal"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            onClick={() => setExpandedModal(false)}
-            className="fixed inset-0 z-50 bg-backdrop backdrop-blur-[2px] flex items-center justify-center p-4 sm:p-8"
-          >
+      {typeof document !== 'undefined'
+        ? createPortal(
+            <AnimatePresence>
+              {expandedModal && (
+                <motion.div
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={`Expanded visual: ${spec.title}`}
+                  data-testid="visual-focus-modal"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.16 }}
+                  onClick={() => setExpandedModal(false)}
+                  className="fixed inset-0 z-[60] bg-backdrop backdrop-blur-[2px] flex items-center justify-center p-4 sm:p-8"
+                >
             <motion.div
               initial={{ opacity: 0, scale: 0.97, y: 8 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -382,7 +385,10 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
             </motion.div>
           </motion.div>
         )}
-      </AnimatePresence>
+      </AnimatePresence>,
+            document.body,
+          )
+        : null}
     </>
   );
 };
