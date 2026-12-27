@@ -1,14 +1,52 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Node, mergeAttributes } from '@tiptap/core';
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
-import katex from 'katex';
-import 'katex/dist/katex.min.css';
 import { Check, Copy, Pencil, X } from 'lucide-react';
 import { normalizeChemAndLatex } from '../council/markdownBridge';
 
 export { normalizeChemAndLatex };
 
+type KatexModule = typeof import('katex')['default'];
+
+let loadedKatex: KatexModule | null = null;
+let katexLoadPromise: Promise<KatexModule | null> | null = null;
+
+function loadKatexModule(): Promise<KatexModule | null> {
+  if (loadedKatex) return Promise.resolve(loadedKatex);
+  if (!katexLoadPromise) {
+    katexLoadPromise = Promise.all([
+      import('katex'),
+      typeof document !== 'undefined' ? import('katex/dist/katex.min.css') : Promise.resolve(null),
+    ])
+      .then(([mod]) => {
+        loadedKatex = (mod.default ?? mod) as KatexModule;
+        return loadedKatex;
+      })
+      .catch(() => {
+        katexLoadPromise = null;
+        return null;
+      });
+  }
+  return katexLoadPromise;
+}
+
+function useLazyKatex(): KatexModule | null {
+  const [katexMod, setKatexMod] = useState<KatexModule | null>(() => loadedKatex);
+  useEffect(() => {
+    if (katexMod) return;
+    let cancelled = false;
+    void loadKatexModule().then((loaded) => {
+      if (!cancelled && loaded) setKatexMod(() => loaded);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [katexMod]);
+  return katexMod;
+}
+
 function renderKatexSafe(
+  katexMod: KatexModule | null,
   rawLatex: string,
   displayMode: boolean,
 ): { html: string | null; error?: string; normalized: string } {
@@ -16,8 +54,11 @@ function renderKatexSafe(
   if (!normalized) {
     return { html: null, error: 'Empty equation', normalized: '' };
   }
+  if (!katexMod) {
+    return { html: null, normalized };
+  }
   try {
-    const html = katex.renderToString(normalized, {
+    const html = katexMod.renderToString(normalized, {
       displayMode,
       throwOnError: true,
       strict: 'ignore',
@@ -50,7 +91,11 @@ function ReportBlockMathView({ node, updateAttributes, selected }: NodeViewProps
     };
   }, []);
 
-  const rendered = useMemo(() => renderKatexSafe(editing ? draft : latex, true), [editing, draft, latex]);
+  const katexMod = useLazyKatex();
+  const rendered = useMemo(
+    () => renderKatexSafe(katexMod, editing ? draft : latex, true),
+    [katexMod, editing, draft, latex],
+  );
 
   const handleCopy = async () => {
     try {
@@ -213,7 +258,8 @@ function ReportInlineMathView({ node, updateAttributes, selected }: NodeViewProp
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(latex);
 
-  const rendered = useMemo(() => renderKatexSafe(latex, false), [latex]);
+  const katexMod = useLazyKatex();
+  const rendered = useMemo(() => renderKatexSafe(katexMod, latex, false), [katexMod, latex]);
 
   const handleSave = () => {
     const next = draft.trim();

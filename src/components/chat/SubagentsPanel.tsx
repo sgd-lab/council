@@ -132,6 +132,41 @@ function SubagentProviderStatusIcon({
   );
 }
 
+/**
+ * Isolated 1 Hz elapsed ticker leaf so SubagentsPanel & LegendList rows never
+ * re-render every second on a parent timer tick.
+ */
+const SubagentElapsedLabel = memo(function SubagentElapsedLabel({
+  status,
+  startedAt,
+  completedAt,
+  className,
+}: {
+  status: SubagentEntry['status'];
+  startedAt: string | null;
+  completedAt: string | null;
+  className?: string;
+}) {
+  const isLive = status === 'running' || status === 'waiting';
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!isLive) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isLive, startedAt]);
+
+  return (
+    <span className={className}>
+      {formatSubagentElapsed(
+        { status, startedAt, completedAt },
+        isLive ? nowMs : undefined,
+      )}
+    </span>
+  );
+});
+
 export const SubagentsPanel = memo(function SubagentsPanel({
   entries,
   selectedSubagentId = null,
@@ -147,21 +182,9 @@ export const SubagentsPanel = memo(function SubagentsPanel({
   const [filterTab, setFilterTab] = useState<SubagentFilterTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [focusedAgentId, setFocusedAgentId] = useState<string | null>(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const [stoppingIds, setStoppingIds] = useState<Set<string>>(() => new Set());
   const [stoppingWaveKey, setStoppingWaveKey] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-
-  const hasLiveTimer = useMemo(
-    () => entries.some((e) => e.status === 'running' || e.status === 'waiting'),
-    [entries],
-  );
-
-  useEffect(() => {
-    if (!hasLiveTimer) return;
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [hasLiveTimer]);
 
   const counts = useMemo(() => {
     let active = 0;
@@ -385,7 +408,6 @@ export const SubagentsPanel = memo(function SubagentsPanel({
       const isActive = isSubagentActive(entry.status);
       const isWaiting = entry.status === 'waiting';
       const isStopping = stoppingIds.has(entry.id);
-      const elapsedText = formatSubagentElapsed(entry, nowMs);
       const tokLabel = formatCompactTokens((entry.inputTokens ?? 0) + (entry.outputTokens ?? 0));
       const costLabel = formatCompactCost(entry.costUsd);
       const statusTone =
@@ -487,14 +509,15 @@ export const SubagentsPanel = memo(function SubagentsPanel({
                     )}
                   </div>
                   {/* Status/elapsed badge remains visible even during hover */}
-                  <span
+                  <SubagentElapsedLabel
+                    status={entry.status}
+                    startedAt={entry.startedAt}
+                    completedAt={entry.completedAt}
                     className={cn(
                       'shrink-0 font-mono tabular-nums text-[10.5px]',
                       statusTone,
                     )}
-                  >
-                    {elapsedText}
-                  </span>
+                  />
                 </div>
 
                 <div className="flex items-center gap-1 text-[11px] text-ink-muted truncate font-mono">
@@ -513,7 +536,12 @@ export const SubagentsPanel = memo(function SubagentsPanel({
             <TooltipPopup side="left" className="max-w-xs space-y-1.5 p-2.5 text-[11.5px]">
               <div className="font-medium text-ink break-words">{entry.title}</div>
               <div className="flex items-center justify-between gap-3 font-mono text-[10.5px]">
-                <span className={statusTone}>{elapsedText}</span>
+                <SubagentElapsedLabel
+                  status={entry.status}
+                  startedAt={entry.startedAt}
+                  completedAt={entry.completedAt}
+                  className={statusTone}
+                />
                 <span className="text-ink-muted truncate">{entry.modelLabel}</span>
               </div>
               {(tokLabel || costLabel || (entry.workCount ?? 0) > 0) && (
@@ -602,7 +630,6 @@ export const SubagentsPanel = memo(function SubagentsPanel({
       focusedAgentId,
       stoppingIds,
       stoppingWaveKey,
-      nowMs,
       togglePhase,
       toggleAgentChildren,
       handleRowClick,

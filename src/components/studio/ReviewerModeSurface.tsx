@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { memo, useCallback, useEffect, useMemo } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -12,6 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { SealCheckIcon } from '../icons';
+import { useVirtualRows } from '../matrix/useVirtualRows';
 import type {
   ReportProvenanceResponse,
   SentenceProvenanceRecord,
@@ -137,7 +138,11 @@ export function filterProvenanceClaims(
   }
 }
 
-export function ReviewerModeSurface({
+type ReviewerVirtualRow =
+  | { kind: 'section'; key: string; sectionSlug: string; sectionTitle: string }
+  | { kind: 'claim'; key: string; claim: SentenceProvenanceRecord };
+
+export const ReviewerModeSurface = memo(function ReviewerModeSurface({
   provenance,
   loading,
   error,
@@ -155,7 +160,7 @@ export function ReviewerModeSurface({
     [allSentences, filter],
   );
 
-  const groupedSections = useMemo(() => {
+  const flatRows = useMemo<ReviewerVirtualRow[]>(() => {
     const map = new Map<
       string,
       { sectionSlug: string; sectionTitle: string; claims: SentenceProvenanceRecord[] }
@@ -172,23 +177,84 @@ export function ReviewerModeSurface({
         });
       }
     }
-    return Array.from(map.values());
+    const rows: ReviewerVirtualRow[] = [];
+    for (const group of map.values()) {
+      rows.push({
+        kind: 'section',
+        key: `sec:${group.sectionSlug}`,
+        sectionSlug: group.sectionSlug,
+        sectionTitle: group.sectionTitle,
+      });
+      for (const claim of group.claims) {
+        rows.push({
+          kind: 'claim',
+          key: `claim:${claim.claimId}`,
+          claim,
+        });
+      }
+    }
+    return rows;
   }, [filteredSentences]);
+
+  const virtual = useVirtualRows({
+    totalCount: flatRows.length,
+    estimatedRowHeight: 112,
+    overscan: 5,
+    defaultViewportHeight: 640,
+  });
+
+  const handleMeasureRow = useCallback(
+    (index: number, el: HTMLDivElement | null) => {
+      if (!el) return;
+      const height = el.offsetHeight;
+      if (height > 0) {
+        virtual.measureRowHeight(index, height);
+      }
+    },
+    [virtual.measureRowHeight],
+  );
+
+  useEffect(() => {
+    if (!selectedClaimId) return;
+    const idx = flatRows.findIndex(
+      (r) => r.kind === 'claim' && r.claim.claimId === selectedClaimId,
+    );
+    if (idx >= 0) {
+      virtual.scrollToRow(idx, 'center');
+    }
+  }, [selectedClaimId, flatRows, virtual.scrollToRow]);
 
   const summary = provenance?.summary;
 
-  const filterButtons: Array<{ id: ReviewerFilterKind; label: string; count: number }> = [
-    { id: 'all', label: 'All', count: allSentences.length },
-    { id: 'disagreements', label: 'Disagreements', count: summary?.disagreementCount ?? 0 },
-    {
-      id: 'needs_check',
-      label: 'Needs check',
-      count: allSentences.filter((s) => s.auditVerdict !== 'supported' || s.hasDisagreement).length,
-    },
-    { id: 'approved', label: 'Approved', count: summary?.approvedCount ?? 0 },
-    { id: 'needs_revision', label: 'Revisions', count: summary?.needsRevisionCount ?? 0 },
-    { id: 'rejected', label: 'Rejected', count: summary?.rejectedCount ?? 0 },
-  ];
+  const needsCheckCount = useMemo(
+    () =>
+      allSentences.reduce(
+        (acc, s) => acc + (s.auditVerdict !== 'supported' || s.hasDisagreement ? 1 : 0),
+        0,
+      ),
+    [allSentences],
+  );
+
+  const filterButtons = useMemo<
+    Array<{ id: ReviewerFilterKind; label: string; count: number }>
+  >(
+    () => [
+      { id: 'all', label: 'All', count: allSentences.length },
+      { id: 'disagreements', label: 'Disagreements', count: summary?.disagreementCount ?? 0 },
+      { id: 'needs_check', label: 'Needs check', count: needsCheckCount },
+      { id: 'approved', label: 'Approved', count: summary?.approvedCount ?? 0 },
+      { id: 'needs_revision', label: 'Revisions', count: summary?.needsRevisionCount ?? 0 },
+      { id: 'rejected', label: 'Rejected', count: summary?.rejectedCount ?? 0 },
+    ],
+    [
+      allSentences.length,
+      needsCheckCount,
+      summary?.disagreementCount,
+      summary?.approvedCount,
+      summary?.needsRevisionCount,
+      summary?.rejectedCount,
+    ],
+  );
 
   return (
     <div data-testid="reviewer-mode-surface" className="space-y-5">
@@ -343,22 +409,46 @@ export function ReviewerModeSurface({
           </button>
         </div>
       ) : (
-        <div className="space-y-6">
-          {groupedSections.map((group) => (
-            <section key={group.sectionSlug} className="space-y-2.5">
-              <h2 className="font-editorial text-[19px] font-medium text-ink border-b border-hairline pb-1.5">
-                {group.sectionTitle}
-              </h2>
-              <div className="space-y-2">
-                {group.claims.map((claim) => {
-                  const chip = getSentenceTrustChip(claim);
-                  const isSelected = selectedClaimId === claim.claimId;
-                  const confidencePct = Math.round(
-                    Math.max(0, Math.min(1, claim.confidence)) * 100,
-                  );
+        <div
+          ref={virtual.containerRef}
+          onScroll={virtual.onScroll}
+          className="max-h-[calc(100vh-220px)] min-h-[320px] overflow-y-auto pr-1"
+          style={{ overflowAnchor: 'none' }}
+        >
+          {virtual.topSpacerHeight > 0 && (
+            <div style={{ height: virtual.topSpacerHeight }} aria-hidden="true" />
+          )}
+          <div>
+            {virtual.visibleCount > 0 &&
+              flatRows.slice(virtual.startIndex, virtual.endIndex + 1).map((row, offset) => {
+                const rowIndex = virtual.startIndex + offset;
+                if (row.kind === 'section') {
                   return (
+                    <div
+                      key={row.key}
+                      ref={(el) => handleMeasureRow(rowIndex, el)}
+                      className={rowIndex === 0 ? 'pb-2.5' : 'pt-4 pb-2.5'}
+                    >
+                      <h2 className="font-editorial text-[19px] font-medium text-ink border-b border-hairline pb-1.5">
+                        {row.sectionTitle}
+                      </h2>
+                    </div>
+                  );
+                }
+
+                const { claim } = row;
+                const chip = getSentenceTrustChip(claim);
+                const isSelected = selectedClaimId === claim.claimId;
+                const confidencePct = Math.round(
+                  Math.max(0, Math.min(1, claim.confidence)) * 100,
+                );
+                return (
+                  <div
+                    key={row.key}
+                    ref={(el) => handleMeasureRow(rowIndex, el)}
+                    className="pb-2"
+                  >
                     <button
-                      key={claim.claimId}
                       type="button"
                       data-testid={`reviewer-claim-${claim.claimId}`}
                       onClick={() => onSelectClaim(claim)}
@@ -412,19 +502,21 @@ export function ReviewerModeSurface({
                         {claim.sentenceText}
                       </p>
 
-                      {(claim.hasDisagreement && claim.disagreementSummary) && (
+                      {claim.hasDisagreement && claim.disagreementSummary && (
                         <div className="text-[11px] text-signal-error font-medium">
                           {claim.disagreementSummary}
                         </div>
                       )}
                     </button>
-                  );
-                })}
-              </div>
-            </section>
-          ))}
+                  </div>
+                );
+              })}
+          </div>
+          {virtual.bottomSpacerHeight > 0 && (
+            <div style={{ height: virtual.bottomSpacerHeight }} aria-hidden="true" />
+          )}
         </div>
       )}
     </div>
   );
-}
+});

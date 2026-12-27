@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   ChevronRight,
@@ -10,6 +10,7 @@ import { ReasoningHeadCircuitIcon } from '../icons';
 import type { CouncilMember } from '../../council/types';
 import { cn } from '../../lib/utils';
 import { ChessPieceIcon } from '../ChessPieceIcon';
+import { useVirtualRows } from '../matrix/useVirtualRows';
 import { InlineButton, Spinner } from '../ui';
 import { formatModelBadge } from './chatHelpers';
 import { ElapsedTicker } from './ElapsedTicker';
@@ -182,6 +183,24 @@ export const LiveCouncilActivityDrawer = memo(function LiveCouncilActivityDrawer
   useEffect(() => {
     if (isRunning) setExpanded(true);
   }, [isRunning]);
+
+  const virtual = useVirtualRows({
+    totalCount: expanded ? activities.length : 0,
+    estimatedRowHeight: 46,
+    overscan: 6,
+    defaultViewportHeight: 288,
+  });
+
+  const handleMeasureActivityRow = useCallback(
+    (index: number, el: HTMLDivElement | null) => {
+      if (!el) return;
+      const height = el.offsetHeight;
+      if (height > 0) {
+        virtual.measureRowHeight(index, height + 8);
+      }
+    },
+    [virtual.measureRowHeight],
+  );
 
   const summary = useMemo(
     () =>
@@ -385,120 +404,139 @@ export const LiveCouncilActivityDrawer = memo(function LiveCouncilActivityDrawer
           )}
 
           {activities.length > 0 && (
-            <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-              {activities.map((ev) => {
-                const isThoughtOpen = Boolean(expandedThoughtIds[ev.id]);
-                const durSec =
-                  typeof ev.durationMs === 'number' && ev.durationMs > 0
-                    ? `${(ev.durationMs / 1000).toFixed(1)}s`
-                    : null;
+            <div
+              ref={virtual.containerRef}
+              onScroll={virtual.onScroll}
+              className="max-h-72 overflow-y-auto pr-1"
+              style={{ overflowAnchor: 'none' }}
+            >
+              {virtual.topSpacerHeight > 0 && (
+                <div style={{ height: virtual.topSpacerHeight }} aria-hidden="true" />
+              )}
+              <div className="space-y-2">
+                {virtual.visibleCount > 0 &&
+                  activities.slice(virtual.startIndex, virtual.endIndex + 1).map((ev, offset) => {
+                    const rowIndex = virtual.startIndex + offset;
+                    const isThoughtOpen = Boolean(expandedThoughtIds[ev.id]);
+                    const durSec =
+                      typeof ev.durationMs === 'number' && ev.durationMs > 0
+                        ? `${(ev.durationMs / 1000).toFixed(1)}s`
+                        : null;
 
-                return (
-                  <div key={ev.id} className="space-y-1 text-[12px]">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        {ev.status === 'running' ? (
-                          <Spinner size="xs" className="text-signal-active shrink-0" />
-                        ) : ev.kind === 'search' ? (
-                          <Search className="size-3 text-accent shrink-0" aria-hidden="true" />
-                        ) : ev.kind === 'thinking' ? (
-                          <ReasoningHeadCircuitIcon className="size-3 text-ink-muted shrink-0" aria-hidden="true" />
-                        ) : (
-                          <GitBranch className="size-3 text-ink-muted shrink-0" aria-hidden="true" />
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => onOpenSubAgentChat?.(ev.agentName)}
-                          className="font-mono text-[11px] font-medium text-ink hover:text-accent hover:underline truncate"
-                        >
-                          {ev.agentName}
-                        </button>
-                        {ev.targetAgent && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenSubAgentChat?.(ev.targetAgent!)}
-                            className="font-mono text-[11px] text-ink-muted hover:text-accent hover:underline truncate"
-                          >
-                            → {ev.targetAgent}
-                          </button>
-                        )}
-                        <span className="text-ink-secondary truncate">{ev.title}</span>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {ev.model && (
-                          <span
-                            data-testid="activity-model-badge"
-                            title={ev.model}
-                            className="font-mono text-[10px] text-ink-faint max-w-[140px] truncate"
-                          >
-                            {formatModelBadge(ev.model)}
-                          </span>
-                        )}
-                        <span className="font-mono tabular-nums text-[10px] text-ink-faint shrink-0">
-                          {ev.status === 'running' ? 'live' : durSec ?? ev.kind.replace('_', ' ')}
-                        </span>
-                      </div>
-                    </div>
+                    return (
+                      <div
+                        key={ev.id}
+                        ref={(el) => handleMeasureActivityRow(rowIndex, el)}
+                        className="space-y-1 text-[12px]"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {ev.status === 'running' ? (
+                              <Spinner size="xs" className="text-signal-active shrink-0" />
+                            ) : ev.kind === 'search' ? (
+                              <Search className="size-3 text-accent shrink-0" aria-hidden="true" />
+                            ) : ev.kind === 'thinking' ? (
+                              <ReasoningHeadCircuitIcon className="size-3 text-ink-muted shrink-0" aria-hidden="true" />
+                            ) : (
+                              <GitBranch className="size-3 text-ink-muted shrink-0" aria-hidden="true" />
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onOpenSubAgentChat?.(ev.agentName)}
+                              className="font-mono text-[11px] font-medium text-ink hover:text-accent hover:underline truncate"
+                            >
+                              {ev.agentName}
+                            </button>
+                            {ev.targetAgent && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenSubAgentChat?.(ev.targetAgent!)}
+                                className="font-mono text-[11px] text-ink-muted hover:text-accent hover:underline truncate"
+                              >
+                                → {ev.targetAgent}
+                              </button>
+                            )}
+                            <span className="text-ink-secondary truncate">{ev.title}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {ev.model && (
+                              <span
+                                data-testid="activity-model-badge"
+                                title={ev.model}
+                                className="font-mono text-[10px] text-ink-faint max-w-[140px] truncate"
+                              >
+                                {formatModelBadge(ev.model)}
+                              </span>
+                            )}
+                            <span className="font-mono tabular-nums text-[10px] text-ink-faint shrink-0">
+                              {ev.status === 'running' ? 'live' : durSec ?? ev.kind.replace('_', ' ')}
+                            </span>
+                          </div>
+                        </div>
 
-                    {ev.searchQuery && (
-                      <div className="flex flex-wrap items-center gap-1.5 pl-4">
-                        <span className="inline-flex items-center gap-1 rounded-md bg-desk px-2 py-0.5 font-mono text-[10.5px] text-ink-secondary">
-                          <Search className="size-2.5 text-ink-faint" aria-hidden="true" />
-                          {ev.searchQuery}
-                        </span>
-                        {ev.provider && (
-                          <span className="font-mono text-[10px] text-ink-faint">
-                            via {ev.provider}
-                          </span>
+                        {ev.searchQuery && (
+                          <div className="flex flex-wrap items-center gap-1.5 pl-4">
+                            <span className="inline-flex items-center gap-1 rounded-md bg-desk px-2 py-0.5 font-mono text-[10.5px] text-ink-secondary">
+                              <Search className="size-2.5 text-ink-faint" aria-hidden="true" />
+                              {ev.searchQuery}
+                            </span>
+                            {ev.provider && (
+                              <span className="font-mono text-[10px] text-ink-faint">
+                                via {ev.provider}
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {ev.sources && ev.sources.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1 pl-4">
+                            {ev.sources.slice(0, 4).map((src, idx) => (
+                              <a
+                                key={`${ev.id}-src-${idx}`}
+                                href={src.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded-md bg-desk px-2 py-0.5 font-mono text-[10px] text-ink-secondary hover:text-accent transition-colors max-w-[175px] truncate"
+                              >
+                                <Globe className="size-2.5 shrink-0 text-ink-faint" aria-hidden="true" />
+                                <span className="truncate">{src.domain}</span>
+                              </a>
+                            ))}
+                          </div>
+                        )}
+
+                        {ev.thoughtText && (
+                          <div className="pl-4">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedThoughtIds((prev) => ({
+                                  ...prev,
+                                  [ev.id]: !prev[ev.id],
+                                }))
+                              }
+                              className="font-mono text-[10.5px] text-accent hover:underline"
+                            >
+                              {isThoughtOpen
+                                ? 'Hide reasoning'
+                                : durSec
+                                  ? `Reasoning (${durSec})`
+                                  : 'Show reasoning'}
+                            </button>
+                            {isThoughtOpen && (
+                              <p className="mt-1 pl-2.5 border-l-2 border-hairline text-[11.5px] text-ink-secondary leading-relaxed whitespace-pre-wrap">
+                                {ev.thoughtText}
+                              </p>
+                            )}
+                          </div>
                         )}
                       </div>
-                    )}
-
-                    {ev.sources && ev.sources.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1 pl-4">
-                        {ev.sources.slice(0, 4).map((src, idx) => (
-                          <a
-                            key={`${ev.id}-src-${idx}`}
-                            href={src.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 rounded-md bg-desk px-2 py-0.5 font-mono text-[10px] text-ink-secondary hover:text-accent transition-colors max-w-[175px] truncate"
-                          >
-                            <Globe className="size-2.5 shrink-0 text-ink-faint" aria-hidden="true" />
-                            <span className="truncate">{src.domain}</span>
-                          </a>
-                        ))}
-                      </div>
-                    )}
-
-                    {ev.thoughtText && (
-                      <div className="pl-4">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExpandedThoughtIds((prev) => ({
-                              ...prev,
-                              [ev.id]: !prev[ev.id],
-                            }))
-                          }
-                          className="font-mono text-[10.5px] text-accent hover:underline"
-                        >
-                          {isThoughtOpen
-                            ? 'Hide reasoning'
-                            : durSec
-                              ? `Reasoning (${durSec})`
-                              : 'Show reasoning'}
-                        </button>
-                        {isThoughtOpen && (
-                          <p className="mt-1 pl-2.5 border-l-2 border-hairline text-[11.5px] text-ink-secondary leading-relaxed whitespace-pre-wrap">
-                            {ev.thoughtText}
-                          </p>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+                    );
+                  })}
+              </div>
+              {virtual.bottomSpacerHeight > 0 && (
+                <div style={{ height: virtual.bottomSpacerHeight }} aria-hidden="true" />
+              )}
             </div>
           )}
         </div>

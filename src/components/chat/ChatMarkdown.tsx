@@ -1,6 +1,11 @@
-import { memo, useCallback, useMemo, type MouseEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState, type MouseEvent } from 'react';
 import type { Components } from 'hast-util-to-jsx-runtime';
-import { createMarkdownRenderer } from './markdownRenderer';
+import {
+  createMarkdownRenderer,
+  ensureKatexLoaded,
+  hasMathDelimiters,
+  isKatexLoaded,
+} from './markdownRenderer';
 
 const sharedRenderer = createMarkdownRenderer({
   markdown: { gfm: true, math: true, preserveCitations: true },
@@ -127,6 +132,22 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   cacheResult = true,
   onCitationClick,
 }: ChatMarkdownProps) {
+  const needsMath = useMemo(() => hasMathDelimiters(text), [text]);
+  const [katexReady, setKatexReady] = useState<boolean>(() => isKatexLoaded());
+
+  useEffect(() => {
+    if (!needsMath || katexReady) return;
+    let cancelled = false;
+    void ensureKatexLoaded().then((loaded) => {
+      if (!cancelled && loaded) setKatexReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [needsMath, katexReady]);
+
+  const mathVersion = needsMath && katexReady ? 1 : 0;
+
   const rendered = useMemo(() => {
     if (!cacheResult) {
       const streamed = sharedRenderer.parseStreaming(text);
@@ -136,7 +157,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     const element = sharedRenderer.element(entry);
     sharedRenderer.remember(entry);
     return element;
-  }, [text, cacheResult]);
+  }, [text, cacheResult, mathVersion]);
 
   const handleClick = useCallback(
     (e: MouseEvent<HTMLDivElement>) => {
