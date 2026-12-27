@@ -137,14 +137,16 @@ export function createPhase2Router(): express.Router {
       })
       .then(() =>
         withSessionLock(session.id, () => {
+          const fresh = getCouncilSession(session.id);
+          if (!fresh) return;
           const built = store.buildMatrixFromJob(
             jobId,
-            session.evidence.map((e) => e.id),
+            fresh.evidence.map((e) => e.id),
           );
           if (built) {
-            const existing = session.extractionMatrix;
+            const existing = fresh.extractionMatrix;
             if (!existing) {
-              session.extractionMatrix = built;
+              fresh.extractionMatrix = built;
             } else {
               const existingColIds = new Set(existing.columns.map((c) => c.id));
               const mergedColumns = [
@@ -163,12 +165,12 @@ export function createPhase2Router(): express.Router {
                 }
                 rowMap.set(row.evidenceId, target);
               }
-              const evidenceOrder = session.evidence.map((e) => e.id);
+              const evidenceOrder = fresh.evidence.map((e) => e.id);
               const orderedIds = [
                 ...evidenceOrder.filter((id) => rowMap.has(id)),
                 ...Array.from(rowMap.keys()).filter((id) => !evidenceOrder.includes(id)),
               ];
-              session.extractionMatrix = {
+              fresh.extractionMatrix = {
                 generatedAt: built.generatedAt,
                 model: built.model ?? existing.model,
                 columns: mergedColumns,
@@ -178,7 +180,7 @@ export function createPhase2Router(): express.Router {
                 })),
               };
             }
-            persistAndBroadcastSession(session, true);
+            persistAndBroadcastSession(fresh, true);
           }
         }),
       )
