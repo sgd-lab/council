@@ -199,58 +199,150 @@ describe('workspaceStore persistence & performance', () => {
   );
 
   it(
-    'writes compact JSON and skips unchanged files via content-hash dirty tracking',
+    'writes compact JSON and skips unchanged files via content-hash dirty tracking when COUNCIL_MIRROR_FLAT_FILES=1',
     withTempWorkspaceAndLibrary(() => {
-      const session = makeTestSession('dirty-skip-bench');
-      saveCouncilSession(session);
-
-      const dir = getCouncilDir(session.id);
-      const stateRaw = fs.readFileSync(path.join(dir, 'state.json'), 'utf8');
-      assert.equal(stateRaw.includes('\n'), false);
-
-      const evidencePath = path.join(dir, 'evidence.json');
-      const reportPath = path.join(dir, 'report.md');
-      const past = new Date(Date.now() - 60_000);
-      fs.utimesSync(evidencePath, past, past);
-      fs.utimesSync(reportPath, past, past);
-      const prevEvidenceMtime = fs.statSync(evidencePath).mtimeMs;
-      const prevReportMtime = fs.statSync(reportPath).mtimeMs;
-
-      session.boardSeq += 1;
-      session.board.push({
-        seq: session.boardSeq,
-        author: 'coordinator',
-        channel: 'general',
-        text: 'Delta board message',
-        timestamp: new Date().toISOString(),
-        mentions: [],
-        channelMentions: [],
-        isAll: false,
-        isDone: false,
-        isStall: false,
-        isQuota: false,
-        isFeedback: false,
-        isDefaultFeedback: false,
-        refs: [],
-      });
-      session.updatedAt = new Date().toISOString();
-      saveCouncilSession(session);
-
-      assert.equal(fs.statSync(evidencePath).mtimeMs, prevEvidenceMtime);
-      assert.equal(fs.statSync(reportPath).mtimeMs, prevReportMtime);
-
-      const t0 = performance.now();
-      for (let i = 0; i < 50; i += 1) {
+      const prevMirror = process.env.COUNCIL_MIRROR_FLAT_FILES;
+      process.env.COUNCIL_MIRROR_FLAT_FILES = '1';
+      try {
+        const session = makeTestSession('dirty-skip-bench');
         saveCouncilSession(session);
-      }
-      const elapsedMs = performance.now() - t0;
-      assert.ok(elapsedMs < 150, `Expected 50 dirty-skipped saves < 150ms, got ${elapsedMs.toFixed(2)}ms`);
 
-      const reloaded = loadCouncilSession(session.id);
-      assert.ok(reloaded);
-      assert.equal(reloaded.board.length, 3);
-      assert.equal(reloaded.evidence.length, 12);
-      assert.equal(deleteCouncilWorkspace(session.id), true);
+        const dir = getCouncilDir(session.id);
+        const stateRaw = fs.readFileSync(path.join(dir, 'state.json'), 'utf8');
+        assert.equal(stateRaw.includes('\n'), false);
+
+        const evidencePath = path.join(dir, 'evidence.json');
+        const reportPath = path.join(dir, 'report.md');
+        const past = new Date(Date.now() - 60_000);
+        fs.utimesSync(evidencePath, past, past);
+        fs.utimesSync(reportPath, past, past);
+        const prevEvidenceMtime = fs.statSync(evidencePath).mtimeMs;
+        const prevReportMtime = fs.statSync(reportPath).mtimeMs;
+
+        session.boardSeq += 1;
+        session.board.push({
+          seq: session.boardSeq,
+          author: 'coordinator',
+          channel: 'general',
+          text: 'Delta board message',
+          timestamp: new Date().toISOString(),
+          mentions: [],
+          channelMentions: [],
+          isAll: false,
+          isDone: false,
+          isStall: false,
+          isQuota: false,
+          isFeedback: false,
+          isDefaultFeedback: false,
+          refs: [],
+        });
+        session.updatedAt = new Date().toISOString();
+        saveCouncilSession(session);
+
+        assert.equal(fs.statSync(evidencePath).mtimeMs, prevEvidenceMtime);
+        assert.equal(fs.statSync(reportPath).mtimeMs, prevReportMtime);
+
+        const t0 = performance.now();
+        for (let i = 0; i < 50; i += 1) {
+          saveCouncilSession(session);
+        }
+        const elapsedMs = performance.now() - t0;
+        assert.ok(elapsedMs < 150, `Expected 50 dirty-skipped saves < 150ms, got ${elapsedMs.toFixed(2)}ms`);
+
+        const reloaded = loadCouncilSession(session.id);
+        assert.ok(reloaded);
+        assert.equal(reloaded.board.length, 3);
+        assert.equal(reloaded.evidence.length, 12);
+        assert.equal(deleteCouncilWorkspace(session.id), true);
+      } finally {
+        if (prevMirror === undefined) {
+          delete process.env.COUNCIL_MIRROR_FLAT_FILES;
+        } else {
+          process.env.COUNCIL_MIRROR_FLAT_FILES = prevMirror;
+        }
+      }
+    }),
+  );
+
+  it(
+    'defaults to SQLite-only persistence without redundant flat-file mirrors and preserves dirty-column updates',
+    withTempWorkspaceAndLibrary(() => {
+      const prevMirror = process.env.COUNCIL_MIRROR_FLAT_FILES;
+      delete process.env.COUNCIL_MIRROR_FLAT_FILES;
+      try {
+        const session = makeTestSession('sqlite-default-dirty-cols');
+        session.extractionMatrix = {
+          generatedAt: session.createdAt,
+          model: 'gemini-4-hydrogen',
+          columns: [{ id: 'c1', label: 'Effect Size', description: 'Primary outcome' }],
+          rows: [
+            {
+              evidenceId: 'ev-1',
+              cells: {
+                c1: { value: 'HR 0.72', quote: 'HR 0.72 (p=0.002)', confidence: 'high', humanVerified: false },
+              },
+            },
+          ],
+        };
+        saveCouncilSession(session);
+
+        const dir = getCouncilDir(session.id);
+        assert.equal(fs.existsSync(path.join(dir, 'state.json')), false);
+        assert.equal(fs.existsSync(path.join(dir, 'matrix.json')), false);
+        assert.equal(fs.existsSync(path.join(dir, 'report.md')), false);
+
+        // 1-field metadata edit skips rewriting unchanged giant columns while persisting the change
+        session.title = 'Renamed Council Title';
+        session.updatedAt = new Date(Date.now() + 1000).toISOString();
+        saveCouncilSession(session);
+
+        // In-place array mutation on sections & citations must still persist cleanly
+        session.sections[0].content = '# Introduction\n\nUpdated section body.';
+        session.citations.push({
+          id: 'cit-1',
+          sectionSlug: 'intro',
+          claimText: 'Validated claim',
+          evidenceId: 'ev-1',
+          verdict: 'verified',
+          auditor: 'auditor-1',
+          auditorNote: 'Matched source',
+          checkedAt: new Date().toISOString(),
+          confidence: 0.95,
+        });
+        session.updatedAt = new Date(Date.now() + 2000).toISOString();
+        saveCouncilSession(session);
+
+        // Replacing extractionMatrix reference must persist updated matrix
+        session.extractionMatrix = {
+          ...session.extractionMatrix,
+          rows: [
+            {
+              evidenceId: 'ev-1',
+              cells: {
+                c1: { value: 'HR 0.68', quote: 'Updated HR 0.68', confidence: 'high', humanVerified: true },
+              },
+            },
+          ],
+        };
+        session.updatedAt = new Date(Date.now() + 3000).toISOString();
+        saveCouncilSession(session);
+
+        const reloaded = loadCouncilSession(session.id);
+        assert.ok(reloaded);
+        assert.equal(reloaded.title, 'Renamed Council Title');
+        assert.equal(reloaded.sections[0].content, '# Introduction\n\nUpdated section body.');
+        assert.equal(reloaded.citations.length, 1);
+        assert.equal(reloaded.citations[0].verdict, 'verified');
+        assert.equal(reloaded.extractionMatrix?.rows[0].cells.c1.value, 'HR 0.68');
+        assert.equal(reloaded.extractionMatrix?.rows[0].cells.c1.humanVerified, true);
+        assert.equal(reloaded.report.markdown, session.report.markdown);
+      } finally {
+        if (prevMirror === undefined) {
+          delete process.env.COUNCIL_MIRROR_FLAT_FILES;
+        } else {
+          process.env.COUNCIL_MIRROR_FLAT_FILES = prevMirror;
+        }
+      }
     }),
   );
 

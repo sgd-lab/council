@@ -50,6 +50,240 @@ export interface EncryptedPageSyncResult {
   logicalSize: number;
 }
 
+export interface ParsedSqliteWalResult {
+  valid: boolean;
+  empty: boolean;
+  reason?: string;
+  checkpointSeq: number | null;
+  dirtyPages: number[];
+  dbSizePages: number | null;
+  committedFrames: number;
+  uncommittedFrames: number;
+}
+
+const SQLITE_WAL_HEADER_SIZE = 32;
+const SQLITE_WAL_FRAME_HEADER_SIZE = 24;
+const SQLITE_WAL_MAGIC_LE = 0x377f0682;
+const SQLITE_WAL_MAGIC_BE = 0x377f0683;
+const SQLITE_WAL_FORMAT_VERSION = 3007000;
+const IO_CHUNK_TARGET_BYTES = 1024 * 1024;
+
+function readFullSync(fd: number, buf: Buffer, offset: number, length: number, position: number): number {
+  let total = 0;
+  while (total < length) {
+    const n = fs.readSync(fd, buf, offset + total, length - total, position + total);
+    if (n <= 0) break;
+    total += n;
+  }
+  return total;
+}
+
+function writeFullSync(fd: number, buf: Buffer, offset: number, length: number, position: number): number {
+  let total = 0;
+  while (total < length) {
+    const n = fs.writeSync(fd, buf, offset + total, length - total, position + total);
+    if (n <= 0) break;
+    total += n;
+  }
+  return total;
+}
+
+function updateSqliteWalChecksum(
+  buf: Buffer,
+  offset: number,
+  length: number,
+  s0Init: number,
+  s1Init: number,
+  bigEndian: boolean,
+): [number, number] {
+  let s0 = s0Init >>> 0;
+  let s1 = s1Init >>> 0;
+  const end = offset + length;
+  if (bigEndian) {
+    for (let i = offset; i < end; i += 8) {
+      s0 = (s0 + buf.readUInt32BE(i) + s1) >>> 0;
+      s1 = (s1 + buf.readUInt32BE(i + 4) + s0) >>> 0;
+    }
+  } else {
+    for (let i = offset; i < end; i += 8) {
+      s0 = (s0 + buf.readUInt32LE(i) + s1) >>> 0;
+      s1 = (s1 + buf.readUInt32LE(i + 4) + s0) >>> 0;
+    }
+  }
+  return [s0, s1];
+}
+
+export function parseSqliteWalDirtyPages(
+  walPath: string,
+  expectedPageSize: number = DEFAULT_PAGE_SIZE,
+): ParsedSqliteWalResult {
+  const validPageSize = validatePageSize(expectedPageSize);
+  const emptyResult = (): ParsedSqliteWalResult => ({
+    valid: true,
+    empty: true,
+    checkpointSeq: null,
+    dirtyPages: [],
+    dbSizePages: null,
+    committedFrames: 0,
+    uncommittedFrames: 0,
+  });
+  const invalidResult = (reason: string): ParsedSqliteWalResult => ({
+    valid: false,
+    empty: false,
+    reason,
+    checkpointSeq: null,
+    dirtyPages: [],
+    dbSizePages: null,
+    committedFrames: 0,
+    uncommittedFrames: 0,
+  });
+
+  if (!fs.existsSync(walPath)) {
+    return emptyResult();
+  }
+
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(walPath);
+  } catch {
+    return invalidResult('wal_stat_failed');
+  }
+
+  if (stat.size === 0) {
+    return emptyResult();
+  }
+
+  if (stat.size < SQLITE_WAL_HEADER_SIZE) {
+    return invalidResult('wal_header_truncated');
+  }
+
+  const fd = fs.openSync(walPath, 'r');
+  try {
+    const header = Buffer.allocUnsafe(SQLITE_WAL_HEADER_SIZE);
+    const headerRead = readFullSync(fd, header, 0, SQLITE_WAL_HEADER_SIZE, 0);
+    if (headerRead !== SQLITE_WAL_HEADER_SIZE) {
+      return invalidResult('wal_header_short_read');
+    }
+
+    const magic = header.readUInt32BE(0);
+    let bigEndianChecksum: boolean;
+    if (magic === SQLITE_WAL_MAGIC_LE) {
+      bigEndianChecksum = false;
+    } else if (magic === SQLITE_WAL_MAGIC_BE) {
+      bigEndianChecksum = true;
+    } else {
+      return invalidResult('invalid_wal_magic');
+    }
+
+    const formatVersion = header.readUInt32BE(4);
+    if (formatVersion !== SQLITE_WAL_FORMAT_VERSION) {
+      return invalidResult('unsupported_wal_version');
+    }
+
+    const walPageSize = header.readUInt32BE(8);
+    if (walPageSize !== validPageSize) {
+      return invalidResult('wal_page_size_mismatch');
+    }
+
+    const checkpointSeq = header.readUInt32BE(12);
+    const salt1 = header.readUInt32BE(16);
+    const salt2 = header.readUInt32BE(20);
+    const headerCksum1 = header.readUInt32BE(24);
+    const headerCksum2 = header.readUInt32BE(28);
+    const [calcHdr0, calcHdr1] = updateSqliteWalChecksum(header, 0, 24, 0, 0, bigEndianChecksum);
+    if (calcHdr0 !== headerCksum1 || calcHdr1 !== headerCksum2) {
+      return invalidResult('invalid_wal_header_checksum');
+    }
+
+    const frameSize = SQLITE_WAL_FRAME_HEADER_SIZE + walPageSize;
+    const framesPerChunk = Math.max(1, Math.floor(IO_CHUNK_TARGET_BYTES / frameSize));
+    const chunkBuf = Buffer.allocUnsafe(framesPerChunk * frameSize);
+
+    let s0 = headerCksum1;
+    let s1 = headerCksum2;
+    const committedSet = new Set<number>();
+    const pendingPages: number[] = [];
+    let lastCommittedDbSizePages: number | null = null;
+    let committedFrames = 0;
+    let pos = SQLITE_WAL_HEADER_SIZE;
+    let stoppedOnSaltMismatch = false;
+
+    while (pos + frameSize <= stat.size) {
+      const remainingBytes = stat.size - pos;
+      const framesAvailable = Math.floor(remainingBytes / frameSize);
+      const framesToRead = Math.min(framesPerChunk, framesAvailable);
+      const bytesToRead = framesToRead * frameSize;
+      const bytesRead = readFullSync(fd, chunkBuf, 0, bytesToRead, pos);
+      const fullFramesRead = Math.floor(bytesRead / frameSize);
+      if (fullFramesRead === 0) {
+        return invalidResult('wal_frame_short_read');
+      }
+
+      for (let f = 0; f < fullFramesRead; f += 1) {
+        const frameOff = f * frameSize;
+        const frameSalt1 = chunkBuf.readUInt32BE(frameOff + 8);
+        const frameSalt2 = chunkBuf.readUInt32BE(frameOff + 12);
+        if (frameSalt1 !== salt1 || frameSalt2 !== salt2) {
+          stoppedOnSaltMismatch = true;
+          break;
+        }
+
+        const pageNumber = chunkBuf.readUInt32BE(frameOff);
+        if (pageNumber === 0) {
+          return invalidResult('invalid_wal_page_number');
+        }
+        const dbSizeAfterCommit = chunkBuf.readUInt32BE(frameOff + 4);
+        const frameCksum1 = chunkBuf.readUInt32BE(frameOff + 16);
+        const frameCksum2 = chunkBuf.readUInt32BE(frameOff + 20);
+
+        [s0, s1] = updateSqliteWalChecksum(chunkBuf, frameOff, 8, s0, s1, bigEndianChecksum);
+        [s0, s1] = updateSqliteWalChecksum(
+          chunkBuf,
+          frameOff + SQLITE_WAL_FRAME_HEADER_SIZE,
+          walPageSize,
+          s0,
+          s1,
+          bigEndianChecksum,
+        );
+        if (s0 !== frameCksum1 || s1 !== frameCksum2) {
+          return invalidResult('wal_frame_checksum_mismatch');
+        }
+
+        pendingPages.push(pageNumber - 1);
+        if (dbSizeAfterCommit > 0) {
+          for (let i = 0; i < pendingPages.length; i += 1) {
+            committedSet.add(pendingPages[i]);
+          }
+          committedFrames += pendingPages.length;
+          pendingPages.length = 0;
+          lastCommittedDbSizePages = dbSizeAfterCommit;
+        }
+        pos += frameSize;
+      }
+
+      if (stoppedOnSaltMismatch) {
+        break;
+      }
+    }
+
+    if (!stoppedOnSaltMismatch && pos < stat.size) {
+      return invalidResult('wal_trailing_partial_frame');
+    }
+
+    return {
+      valid: true,
+      empty: false,
+      checkpointSeq,
+      dirtyPages: Array.from(committedSet).sort((a, b) => a - b),
+      dbSizePages: lastCommittedDbSizePages,
+      committedFrames,
+      uncommittedFrames: pendingPages.length,
+    };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export interface EncryptedPageStoreStats {
   filePath: string;
   pageSize: number;
@@ -679,24 +913,170 @@ export class EncryptedPageStore {
     };
   }
 
-  public materializeToFile(destFilePath: string): void {
+  public isPageUnchangedInFile(plainFilePath: string, pageIndex: number): boolean {
+    this.assertOpen();
+    if (!Number.isInteger(pageIndex) || pageIndex < 0) return false;
+    const prevHash = this.pageHashes.get(pageIndex);
+    if (!prevHash) return false;
+    if (!fs.existsSync(plainFilePath)) return false;
+
+    const stat = fs.statSync(plainFilePath);
+    const offset = pageIndex * this.pageSize;
+    if (offset >= stat.size) return false;
+
+    const expectedLen = Math.min(this.pageSize, stat.size - offset);
+    const scratch = Buffer.alloc(this.pageSize);
+    const srcFd = fs.openSync(plainFilePath, 'r');
+    try {
+      const bytesRead = readFullSync(srcFd, scratch, 0, expectedLen, offset);
+      if (bytesRead < expectedLen) {
+        scratch.fill(0, bytesRead);
+      }
+    } finally {
+      fs.closeSync(srcFd);
+    }
+    return hashPage(scratch).equals(prevHash);
+  }
+
+  public materializeToFile(destFilePath: string, options?: { fsync?: boolean }): void {
     this.assertOpen();
     fs.mkdirSync(path.dirname(destFilePath), { recursive: true });
     const outFd = fs.openSync(destFilePath, 'w', 0o600);
     try {
       const pageCount = this.getPageCount();
-      for (let i = 0; i < pageCount; i += 1) {
-        const page = this.readPage(i);
-        const offset = i * this.pageSize;
-        const writeLen = Math.min(this.pageSize, this.logicalSize - offset);
-        if (writeLen > 0) {
-          fs.writeSync(outFd, page, 0, writeLen, offset);
+      if (pageCount > 0) {
+        const pagesPerChunk = Math.max(1, Math.floor(IO_CHUNK_TARGET_BYTES / this.pageSize));
+        const encChunk = Buffer.allocUnsafe(pagesPerChunk * this.slotSize);
+        const plainChunk = Buffer.allocUnsafe(pagesPerChunk * this.pageSize);
+
+        for (let startPage = 0; startPage < pageCount; startPage += pagesPerChunk) {
+          const count = Math.min(pagesPerChunk, pageCount - startPage);
+
+          let needsDiskRead = false;
+          for (let k = 0; k < count; k += 1) {
+            if (!this.cache.has(startPage + k)) {
+              needsDiskRead = true;
+              break;
+            }
+          }
+
+          if (needsDiskRead) {
+            const expectedEncBytes = count * this.slotSize;
+            const bytesRead = readFullSync(
+              this.fd,
+              encChunk,
+              0,
+              expectedEncBytes,
+              this.pageOffset(startPage),
+            );
+            if (bytesRead !== expectedEncBytes) {
+              const failedPage = startPage + Math.floor(bytesRead / this.slotSize);
+              throw new EncryptedPageStoreIntegrityError(
+                `Short read on encrypted page ${failedPage}: expected ${this.slotSize} bytes`,
+                failedPage,
+              );
+            }
+          }
+
+          for (let k = 0; k < count; k += 1) {
+            const pageIdx = startPage + k;
+            const destOff = k * this.pageSize;
+            const cached = this.cache.get(pageIdx);
+            if (cached) {
+              cached.copy(plainChunk, destOff, 0, this.pageSize);
+              if (!this.pageHashes.has(pageIdx)) {
+                this.pageHashes.set(pageIdx, hashPage(cached));
+              }
+            } else {
+              const slotOff = k * this.slotSize;
+              const plain = this.decryptPageSlot(
+                pageIdx,
+                encChunk.subarray(slotOff, slotOff + this.slotSize),
+              );
+              plain.copy(plainChunk, destOff, 0, this.pageSize);
+              this.pageHashes.set(pageIdx, hashPage(plain));
+            }
+          }
+
+          const fileOffset = startPage * this.pageSize;
+          const writeLen = Math.min(count * this.pageSize, this.logicalSize - fileOffset);
+          if (writeLen > 0) {
+            writeFullSync(outFd, plainChunk, 0, writeLen, fileOffset);
+          }
         }
       }
-      fs.fsyncSync(outFd);
+      if (options?.fsync !== false) {
+        fs.fsyncSync(outFd);
+      }
     } finally {
       fs.closeSync(outFd);
     }
+  }
+
+  public syncDirtyPagesFromFile(
+    plainFilePath: string,
+    dirtyPageIndices: Iterable<number>,
+  ): EncryptedPageSyncResult {
+    this.assertOpen();
+    if (!fs.existsSync(plainFilePath)) {
+      this.truncate(0);
+      return { changedPages: 0, totalPages: 0, logicalSize: 0 };
+    }
+    const stat = fs.statSync(plainFilePath);
+    const newLogicalSize = stat.size;
+    const newPageCount = Math.ceil(newLogicalSize / this.pageSize);
+    const oldPageCount = this.getPageCount();
+    let changedPages = 0;
+
+    const uniqueIndices = new Set<number>();
+    for (const idx of dirtyPageIndices) {
+      if (Number.isInteger(idx) && idx >= 0 && idx < newPageCount) {
+        uniqueIndices.add(idx);
+      }
+    }
+    const ordered = Array.from(uniqueIndices).sort((a, b) => a - b);
+
+    if (ordered.length > 0) {
+      const srcFd = fs.openSync(plainFilePath, 'r');
+      try {
+        const scratch = Buffer.allocUnsafe(this.pageSize);
+        for (const pageIndex of ordered) {
+          const offset = pageIndex * this.pageSize;
+          const expectedLen = Math.min(this.pageSize, newLogicalSize - offset);
+          const bytesRead = readFullSync(srcFd, scratch, 0, expectedLen, offset);
+          if (bytesRead < this.pageSize) {
+            scratch.fill(0, bytesRead);
+          }
+          const nextHash = hashPage(scratch);
+          const prevHash = this.pageHashes.get(pageIndex);
+          if (prevHash && prevHash.equals(nextHash)) {
+            continue;
+          }
+          const pageCopy = Buffer.from(scratch);
+          this.dirtyPages.add(pageIndex);
+          this.pageHashes.set(pageIndex, nextHash);
+          this.putInCache(pageIndex, pageCopy);
+          changedPages += 1;
+        }
+      } finally {
+        fs.closeSync(srcFd);
+      }
+    }
+
+    if (newPageCount < oldPageCount) {
+      for (let i = newPageCount; i < oldPageCount; i += 1) {
+        this.cache.delete(i);
+        this.dirtyPages.delete(i);
+        this.pageHashes.delete(i);
+      }
+    }
+
+    this.logicalSize = newLogicalSize;
+    return {
+      changedPages,
+      totalPages: newPageCount,
+      logicalSize: newLogicalSize,
+    };
   }
 
   public syncFromFile(plainFilePath: string): EncryptedPageSyncResult {
@@ -711,30 +1091,48 @@ export class EncryptedPageStore {
     const oldPageCount = this.getPageCount();
     let changedPages = 0;
 
-    const srcFd = fs.openSync(plainFilePath, 'r');
-    try {
-      const scratch = Buffer.allocUnsafe(this.pageSize);
-      for (let i = 0; i < newPageCount; i += 1) {
-        const offset = i * this.pageSize;
-        const expectedLen = Math.min(this.pageSize, newLogicalSize - offset);
-        scratch.fill(0);
-        const bytesRead = fs.readSync(srcFd, scratch, 0, expectedLen, offset);
-        if (bytesRead < expectedLen) {
-          scratch.fill(0, bytesRead);
+    if (newPageCount > 0) {
+      const pagesPerChunk = Math.max(1, Math.floor(IO_CHUNK_TARGET_BYTES / this.pageSize));
+      const chunkBuf = Buffer.allocUnsafe(pagesPerChunk * this.pageSize);
+      const partialScratch = Buffer.alloc(this.pageSize);
+
+      const srcFd = fs.openSync(plainFilePath, 'r');
+      try {
+        for (let startPage = 0; startPage < newPageCount; startPage += pagesPerChunk) {
+          const count = Math.min(pagesPerChunk, newPageCount - startPage);
+          const chunkOffset = startPage * this.pageSize;
+          const bytesToRead = Math.min(count * this.pageSize, newLogicalSize - chunkOffset);
+          const bytesRead = readFullSync(srcFd, chunkBuf, 0, bytesToRead, chunkOffset);
+
+          for (let k = 0; k < count; k += 1) {
+            const pageIndex = startPage + k;
+            const localStart = k * this.pageSize;
+            const available = Math.max(0, Math.min(this.pageSize, bytesRead - localStart));
+            let pageView: Buffer;
+            if (available === this.pageSize) {
+              pageView = chunkBuf.subarray(localStart, localStart + this.pageSize);
+            } else {
+              partialScratch.fill(0);
+              if (available > 0) {
+                chunkBuf.copy(partialScratch, 0, localStart, localStart + available);
+              }
+              pageView = partialScratch;
+            }
+            const nextHash = hashPage(pageView);
+            const prevHash = this.pageHashes.get(pageIndex);
+            if (prevHash && prevHash.equals(nextHash)) {
+              continue;
+            }
+            const pageCopy = Buffer.from(pageView);
+            this.dirtyPages.add(pageIndex);
+            this.pageHashes.set(pageIndex, nextHash);
+            this.putInCache(pageIndex, pageCopy);
+            changedPages += 1;
+          }
         }
-        const nextHash = hashPage(scratch);
-        const prevHash = this.pageHashes.get(i);
-        if (prevHash && prevHash.equals(nextHash)) {
-          continue;
-        }
-        const pageCopy = Buffer.from(scratch);
-        this.dirtyPages.add(i);
-        this.pageHashes.set(i, nextHash);
-        this.putInCache(i, pageCopy);
-        changedPages += 1;
+      } finally {
+        fs.closeSync(srcFd);
       }
-    } finally {
-      fs.closeSync(srcFd);
     }
 
     if (newPageCount < oldPageCount) {
