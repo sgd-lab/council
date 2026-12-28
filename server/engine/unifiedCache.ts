@@ -1129,6 +1129,11 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
   }
 
   set(key: string, value: T, options: CacheSetOptions = {}): CacheEntryRecord<T> {
+    this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+    return this.setInternal(key, value, options);
+  }
+
+  private setInternal(key: string, value: T, options: CacheSetOptions = {}): CacheEntryRecord<T> {
     const now = this.nowFn();
     const isNegative = Boolean(options.isNegative);
     const ttlMs = isNegative
@@ -1382,7 +1387,7 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
             slotKeyGeneration === (this.keyGenerations.get(key) ?? 0) &&
             (options.shouldCache ? options.shouldCache(value) : true);
           if (shouldStore) {
-            this.set(key, value, {
+            this.setInternal(key, value, {
               ttlMs: options.ttlMs,
               swrMs: options.swrMs,
               isNegative,

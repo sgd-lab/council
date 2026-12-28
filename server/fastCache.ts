@@ -105,6 +105,11 @@ export class FastCoalescingCache<T> {
   }
 
   set(key: string, value: T, ttlMs?: number, explicitBytes?: number): boolean {
+    this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+    return this.setInternal(key, value, ttlMs, explicitBytes);
+  }
+
+  private setInternal(key: string, value: T, ttlMs?: number, explicitBytes?: number): boolean {
     const effectiveTtl = Math.max(1, Math.floor(ttlMs ?? this.defaultTtlMs));
     const entryBytes =
       explicitBytes !== undefined && Number.isFinite(explicitBytes) && explicitBytes >= 0
@@ -191,7 +196,7 @@ export class FastCoalescingCache<T> {
         keyGen === (this.keyGenerations.get(key) ?? 0) &&
         (options.shouldCache ? options.shouldCache(value) : true)
       ) {
-        this.set(key, value, options.ttlMs);
+        this.setInternal(key, value, options.ttlMs);
       }
       return value;
     })();
