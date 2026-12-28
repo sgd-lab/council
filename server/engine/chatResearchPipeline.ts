@@ -7,6 +7,7 @@ import type {
   ThinkingLevelOption,
 } from '../../src/council/types';
 import { isMonitorName } from '../../src/council/protocol';
+import { sanitizeVisualBlocksInMarkdown } from '../../src/council/visualIntelligence';
 import { getActiveParallelPool } from '../researchMesh';
 import {
   getProviderFromModelId,
@@ -461,6 +462,11 @@ export async function executeChatResearchPipeline(
       const allowedImageUrls = new Set(
         session.evidence.map((e) => e.imageUrl).filter((u): u is string => Boolean(u)),
       );
+      const resumedSanitized = sanitizeVisualBlocksInMarkdown(
+        cleanedReport,
+        validEvidenceIds,
+        allowedImageUrls,
+      );
       synthesized = {
         leadAuthor,
         auditorPiece,
@@ -474,15 +480,11 @@ export async function executeChatResearchPipeline(
           continuationsUsed: 0,
           truncated: Boolean(session.report.truncated),
         },
-        sanitized: {
-          markdown: cleanedReport,
-          keptVisuals: 0,
-          keptCharts: 0,
-          keptDiagrams: 0,
-          keptFigures: 0,
-          droppedBlocks: 0,
-        },
-        totalInteractiveVisuals: 0,
+        sanitized: resumedSanitized,
+        totalInteractiveVisuals:
+          resumedSanitized.keptVisuals +
+          resumedSanitized.keptCharts +
+          resumedSanitized.keptDiagrams,
         reportTruncated: Boolean(session.report.truncated),
         validEvidenceIds,
         allowedImageUrls,

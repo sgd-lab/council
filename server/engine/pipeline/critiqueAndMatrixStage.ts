@@ -72,7 +72,7 @@ export async function runCritiqueAndMatrixStage(
   const { scoutBriefSections, safeIngestOutcomes } = scouted;
 
   let stormFollowUpQueries: string[] = [];
-  if (modeProfile.runGapFillPass && !signal.aborted && session.evidence.length >= 3) {
+  if (modeProfile.runGapFillPass && !signal.aborted && ctx.isRunOwner() && session.evidence.length >= 3) {
     if (coordinator) coordinator.state = 'working';
     setStage(
       'researching',
@@ -346,7 +346,7 @@ export async function runCritiqueAndMatrixStage(
             },
           });
 
-          if (!signal.aborted) {
+          if (!signal.aborted && ctx.isRunOwner()) {
             safeIngestOutcomes(gapOutcomes);
             const gapAdded = session.evidence.slice(gapStartIdx);
             const gapPagesRead: EvidenceRecord[] = [];
