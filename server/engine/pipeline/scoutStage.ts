@@ -718,6 +718,11 @@ export async function runScoutStage(
         })),
       ]);
 
+      if (signal.aborted || !ctx.isRunOwner()) {
+        if (ctx.isRunOwner()) handleStopped();
+        return null;
+      }
+
       if (graphRes.expanded.length > 0) {
         providersUsedSet.add('openalex');
         const graphSearchResults: Array<{
@@ -875,8 +880,9 @@ export async function runScoutStage(
       const scoutMember = scoutByBranchId.get(tb.id);
       const ids = branchCollectedIds.get(tb.id) ?? [];
       const scoutTid = scoutThreadIds?.get(tb.id);
-      if (!scoutMember || waveSignal.aborted || signal.aborted) {
-        if (waveSignal.aborted || signal.aborted) {
+      if (!scoutMember || waveSignal.aborted || signal.aborted || !ctx.isRunOwner()) {
+        if (scoutMember) scoutMember.state = 'waiting';
+        if (waveSignal.aborted || signal.aborted || !ctx.isRunOwner()) {
           finalizedScoutBranches.add(tb.id);
           completeSubagentSafe(scoutTid, { status: 'cancelled', result: 'Stopped by user' });
         }
@@ -939,7 +945,14 @@ export async function runScoutStage(
           scoutCtrl?.signal.removeEventListener('abort', onBriefScoutAbort);
         }
       }
-      if (scoutCtrl?.signal.aborted) {
+      if (
+        scoutCtrl?.signal.aborted ||
+        briefSignal.aborted ||
+        waveSignal.aborted ||
+        signal.aborted ||
+        !ctx.isRunOwner()
+      ) {
+        scoutMember.state = 'waiting';
         finalizedScoutBranches.add(tb.id);
         completeSubagentSafe(scoutTid, { status: 'cancelled', result: 'Stopped by user' });
         scoutCtrlByBranch.get(tb.id)?.dispose();
