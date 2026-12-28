@@ -337,9 +337,12 @@ export async function embedTextsWithCache(
     }
   }
 
+  let recomputedMisses = 0;
   if (mismatchedOrder.length > 0) {
     const recomputed = await embedImpl(mismatchedOrder.map((m) => m.normalizedText));
-    if ((recomputed.model || actualModel) === actualModel) {
+    const recomputedModel = recomputed.model || actualModel;
+    if (recomputedModel === actualModel) {
+      recomputedMisses = mismatchedOrder.length;
       for (let idx = 0; idx < mismatchedOrder.length; idx += 1) {
         const bucket = mismatchedOrder[idx];
         const vec = recomputed.vectors[idx];
@@ -356,6 +359,23 @@ export async function embedTextsWithCache(
           });
         }
       }
+    } else {
+      console.warn(
+        `[ragVault] Embedding model switched during mismatch recompute (${actualModel} -> ${recomputedModel}); skipping mixed-space vectors for ${mismatchedOrder.length} item(s).`,
+      );
+      if (!options?.bypassCache && recomputedModel) {
+        for (let idx = 0; idx < mismatchedOrder.length; idx += 1) {
+          const bucket = mismatchedOrder[idx];
+          const vec = recomputed.vectors[idx];
+          if (!Array.isArray(vec) || vec.length === 0) continue;
+          cache.set(computeEmbeddingCacheKey(recomputedModel, bucket.normalizedText), {
+            vector: vec,
+            model: recomputedModel,
+            dimensions: vec.length,
+            cachedAt: nowIso,
+          });
+        }
+      }
     }
   }
 
@@ -363,7 +383,7 @@ export async function embedTextsWithCache(
     vectors,
     model: resolvedModel,
     cacheHits,
-    cacheMisses: missingOrder.length + mismatchedOrder.length,
+    cacheMisses: missingOrder.length + recomputedMisses,
   };
 }
 
