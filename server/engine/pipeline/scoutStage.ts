@@ -42,6 +42,114 @@ import type {
   ScoutStageResult,
 } from './types';
 
+export function createGapFillIngestHandler(
+  ctx: PipelineContext,
+  planned: PlanningStageResult,
+): ScoutStageResult['safeIngestOutcomes'] {
+  const { session, coordinator, providersUsedSet, metrics } = ctx;
+  const { scoutByBranchId, branchCollectedIds, referencedWorkIdsByEvId } = planned;
+  const seenUrls = new Set(session.evidence.map((e) => e.url.toLowerCase()).filter(Boolean));
+  const seenDois = new Set(session.evidence.map((e) => e.doi?.toLowerCase()).filter((d): d is string => Boolean(d)));
+  const ingestedOutcomeIds = new Set<string>();
+
+  return (outcomes) => {
+    for (const outcome of outcomes) {
+      if (!outcome || ingestedOutcomeIds.has(outcome.task.id)) continue;
+      ingestedOutcomeIds.add(outcome.task.id);
+
+      const scoutMember = outcome.task.branchId
+        ? scoutByBranchId.get(outcome.task.branchId)
+        : coordinator;
+
+      if (!outcome.result) {
+        if (scoutMember && outcome.error) {
+          appendConversation(scoutMember, {
+            role: 'system',
+            kind: 'error',
+            title: 'Search warning',
+            searchQuery: outcome.task.query,
+            text: `Search warning for "${outcome.task.query}": ${outcome.error}`,
+          });
+        }
+        continue;
+      }
+
+      const searchRes = outcome.result;
+      providersUsedSet.add(searchRes.usedProvider);
+      let addedForQuery = 0;
+
+      for (const item of searchRes.results) {
+        if (item.isRetracted) continue;
+        const normUrl = item.url.trim().toLowerCase();
+        const normDoi = item.doi?.trim().toLowerCase();
+        if (normUrl && seenUrls.has(normUrl)) continue;
+        if (normDoi && seenDois.has(normDoi)) continue;
+        if (normUrl) seenUrls.add(normUrl);
+        if (normDoi) seenDois.add(normDoi);
+
+        const evId = allocateSessionEvidenceId(session);
+        const isScholarly = isAcademicProvider(searchRes.usedProvider) || Boolean(normDoi || item.arxivId || item.pmid);
+        const record: EvidenceRecord = {
+          id: evId,
+          provider: searchRes.usedProvider,
+          requestedProvider: searchRes.requestedProvider,
+          fallbackUsed: searchRes.fallbackUsed,
+          query: outcome.task.query,
+          url: item.url,
+          title: item.title,
+          rawSnippet: item.snippet,
+          extractedFacts: item.facts,
+          retrievedBy: outcome.task.assignedScout || 'coordinator',
+          retrievedAt: nowIso(),
+          publishedDate: item.publishedDate,
+          doi: normDoi,
+          authors: item.authors,
+          venue: item.venue,
+          publicationYear: item.publicationYear,
+          citationCount: item.citationCount,
+          openAlexId: item.openAlexId,
+          arxivId: item.arxivId,
+          pmid: item.pmid,
+          isOpenAccess: item.isOpenAccess,
+          isRetracted: item.isRetracted,
+          citationHop: isScholarly ? 0 : undefined,
+          citationRelation: isScholarly ? 'seed' : undefined,
+        };
+        if (item.referencedWorkIds && item.referencedWorkIds.length > 0) {
+          referencedWorkIdsByEvId.set(evId, item.referencedWorkIds);
+        }
+        if (isScholarly) metrics.academicPapersIndexed += 1;
+
+        session.evidence.push(record);
+        if (hasCouncilSessionInDb(session.id)) {
+          try {
+            upsertResearchLedgerEntry(session.id, record);
+          } catch {}
+        }
+        if (outcome.task.branchId) {
+          branchCollectedIds.get(outcome.task.branchId)?.push(evId);
+        }
+        addedForQuery += 1;
+      }
+
+      if (scoutMember && addedForQuery > 0) {
+        appendConversation(scoutMember, {
+          role: 'tool',
+          kind: 'search',
+          title: `Searched "${outcome.task.query}"`,
+          model: scoutMember.model,
+          toolName: isAcademicProvider(searchRes.usedProvider) ? 'academic_search' : 'research_search',
+          toolArgs: { query: outcome.task.query, provider: searchRes.usedProvider },
+          searchQuery: outcome.task.query,
+          searchProvider: searchRes.usedProvider,
+          durationMs: searchRes.latencyMs,
+          text: `Indexed ${addedForQuery} unique ${isAcademicProvider(searchRes.usedProvider) ? 'scholarly paper' : 'source'}${addedForQuery === 1 ? '' : 's'} via ${searchRes.usedProvider} (${searchRes.latencyMs}ms).`,
+        });
+      }
+    }
+  };
+}
+
 export async function runScoutStage(
   ctx: PipelineContext,
   planned: PlanningStageResult,
