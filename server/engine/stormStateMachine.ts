@@ -1525,11 +1525,14 @@ Return structured JSON.`,
   const storm20Personas: Storm20PersonaCritique[] = normalized.personas.map((p) => {
     const rich = completedById.get(p.id);
     const std = rich?.reportingStandard ?? 'PRISMA';
+    const validRichCritiques = (rich?.keyCritiques ?? []).filter(
+      (rc) => typeof rc?.point === 'string' && rc.point.trim().length > 0,
+    );
     return {
       ...p,
       reportingStandard: std,
       keyCritiques: p.keyCritiques.map((c, idx) => {
-        const richCrit = rich?.keyCritiques[idx];
+        const richCrit = validRichCritiques[idx];
         const fallbackChunk =
           (c.citedEvidenceIds[0] ? sharedPdf.defaultChunkByEvId.get(c.citedEvidenceIds[0]) : undefined) ??
           defaultChunkRef;
