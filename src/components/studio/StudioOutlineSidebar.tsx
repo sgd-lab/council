@@ -269,7 +269,7 @@ export function StudioOutlineSidebar({
   };
 
   useEffect(() => {
-    if (!visible || !(isOverlayMode || !isDesktopViewport)) return;
+    if (!visible || flatNodes.length === 0 || !(isOverlayMode || !isDesktopViewport)) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
@@ -279,7 +279,7 @@ export function StudioOutlineSidebar({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [visible, isOverlayMode, isDesktopViewport, onClose]);
+  }, [visible, flatNodes.length, isOverlayMode, isDesktopViewport, onClose]);
 
   const panelBody = (
     <div className="h-full flex flex-col bg-paper select-none">
@@ -393,7 +393,7 @@ export function StudioOutlineSidebar({
     <AnimatePresence>
       {visible && flatNodes.length > 0 && (
         isOverlayMode ? (
-          <div key="toc-overlay-drawer" className="print-hide fixed inset-0 z-40 flex">
+          <div key="toc-overlay-drawer" className="print-hide fixed inset-0 z-[60] flex">
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -430,7 +430,7 @@ export function StudioOutlineSidebar({
           </motion.aside>
         ) : (
           /* Mobile/narrow slide-over drawer */
-          <div key="toc-mobile-drawer" className="print-hide fixed inset-0 z-40 flex">
+          <div key="toc-mobile-drawer" className="print-hide fixed inset-0 z-[60] flex">
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
