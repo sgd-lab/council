@@ -1062,7 +1062,9 @@ export function reserveSessionBudget(params: {
       : ledger.budgetCapUsd;
   const reservationId = params.reservationId?.trim() || `res-${crypto.randomBytes(4).toString('hex')}`;
   const est = Math.max(0, roundUsd(Number.isFinite(params.estimatedMaxCostUsd) ? params.estimatedMaxCostUsd : 0));
-  const alreadyReserved = getReservedBudgetUsd(params.councilId);
+  const existingMap = reservedUsdByCouncil.get(params.councilId);
+  const priorForId = existingMap?.get(reservationId) ?? 0;
+  const alreadyReserved = Math.max(0, roundUsd(getReservedBudgetUsd(params.councilId) - priorForId));
   const effectiveSpent = roundUsd(ledger.totals.totalCostUsd + alreadyReserved);
 
   if (effectiveCap !== null) {
@@ -1072,12 +1074,15 @@ export function reserveSessionBudget(params: {
   }
 
   if (est > 0) {
-    let map = reservedUsdByCouncil.get(params.councilId);
+    let map = existingMap;
     if (!map) {
       map = new Map<string, number>();
       reservedUsdByCouncil.set(params.councilId, map);
     }
     map.set(reservationId, est);
+  } else if (existingMap && existingMap.has(reservationId)) {
+    existingMap.delete(reservationId);
+    if (existingMap.size === 0) reservedUsdByCouncil.delete(params.councilId);
   }
   return {
     reservationId,
