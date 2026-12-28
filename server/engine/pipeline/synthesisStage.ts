@@ -384,7 +384,7 @@ export async function runSynthesisStage(
     let chapterBudgetErr: BudgetExceededError | null = null;
     const chapterWaveController = new AbortController();
     const onChapterOuterAbort = () => chapterWaveController.abort(signal.reason);
-    if (signal.aborted) {
+    if (signal.aborted || !ctx.isRunOwner()) {
       chapterWaveController.abort(signal.reason);
     } else {
       signal.addEventListener('abort', onChapterOuterAbort, { once: true });
@@ -793,8 +793,8 @@ ${evidenceBlock}${reviewerFeedbackSection}`,
       { maxContinuations: depthProfile.maxContinuations },
     );
 
-    if (signal.aborted) {
-      handleStopped();
+    if (signal.aborted || !ctx.isRunOwner()) {
+      if (ctx.isRunOwner()) handleStopped();
       return null;
     }
 
@@ -858,8 +858,8 @@ ${evidenceBlock || '(No external evidence returned)'}${reviewerFeedbackSection}`
       { maxContinuations: 3 },
     );
 
-    if (signal.aborted) {
-      handleStopped();
+    if (signal.aborted || !ctx.isRunOwner()) {
+      if (ctx.isRunOwner()) handleStopped();
       return null;
     }
 
@@ -919,8 +919,8 @@ ${visualSchemaGuide}`,
       { maxContinuations: depthProfile.maxContinuations },
     );
 
-    if (signal.aborted) {
-      handleStopped();
+    if (signal.aborted || !ctx.isRunOwner()) {
+      if (ctx.isRunOwner()) handleStopped();
       return null;
     }
 
