@@ -681,7 +681,13 @@ export function installAirGapGuard(options: InstallAirGapGuardOptions = {}): Air
             : currentInput instanceof URL
               ? currentInput.href
               : currentInput.url;
-        const nextUrl = new URL(location, baseHref);
+        let nextUrl: URL;
+        try {
+          nextUrl = new URL(location, baseHref);
+        } catch (err) {
+          void response.body?.cancel().catch(() => {});
+          throw err;
+        }
         const redirectCheck = extractFetchTarget(nextUrl);
         if (!redirectCheck.local) {
           try {
@@ -704,7 +710,9 @@ export function installAirGapGuard(options: InstallAirGapGuardOptions = {}): Air
         }
         if (nextUrl.origin !== new URL(baseHref).origin) {
           nextHeaders.delete('authorization');
+          nextHeaders.delete('proxy-authorization');
           nextHeaders.delete('cookie');
+          nextHeaders.delete('x-api-key');
         }
         currentInput = nextUrl;
         currentInit = {
