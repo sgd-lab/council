@@ -45,7 +45,7 @@ import type {
   SerializedScoutCheckpoint,
 } from './pipeline/types';
 import { runPlanningStage } from './pipeline/planningStage';
-import { runScoutStage } from './pipeline/scoutStage';
+import { runScoutStage, createGapFillIngestHandler } from './pipeline/scoutStage';
 import { runCritiqueAndMatrixStage } from './pipeline/critiqueAndMatrixStage';
 import { runSynthesisStage } from './pipeline/synthesisStage';
 import { runAuditAndFinalizeStage } from './pipeline/auditAndFinalizeStage';
@@ -397,7 +397,7 @@ export async function executeChatResearchPipeline(
       scouted = {
         scoutBriefSections: savedScout.scoutBriefSections ?? [],
         scoutBriefByBranchId: new Map(savedScout.scoutBriefEntries ?? []),
-        safeIngestOutcomes: () => {},
+        safeIngestOutcomes: createGapFillIngestHandler(ctx, planned!),
       };
       ctx.metrics.scoutRoundsCompleted = savedScout.roundsCompleted ?? ctx.metrics.scoutRoundsCompleted;
       logMonitor(`Resumed run ${runId}: skipped completed stage "scout".`);
