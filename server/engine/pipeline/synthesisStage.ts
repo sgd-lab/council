@@ -426,6 +426,7 @@ export async function runSynthesisStage(
       completedIds: completedChapterIds,
       previousResults: previousChapterResults,
       onWaveComplete: (waveCp) => {
+        if (signal.aborted || !ctx.isRunOwner()) return;
         for (const outcome of waveCp.waveOutcomes) {
           if (outcome.status === 'completed' && outcome.value) {
             persistedChapterMap.set(outcome.id, outcome.value);
@@ -443,7 +444,7 @@ export async function runSynthesisStage(
       execute: async ({ item: { branch, idx }, signal: waveSignal }) => {
         const tb = topicBranches[idx];
         const spec = chapterAuthorSpecList[idx];
-        if (!spec || signal.aborted || waveSignal.aborted) return null;
+        if (!spec || signal.aborted || waveSignal.aborted || !ctx.isRunOwner()) return null;
 
         const chAlloc = assignmentByAgent.get(spec.name);
         const chapterPiece = deps.addPieceToCouncil(session, {
@@ -689,7 +690,9 @@ export async function runSynthesisStage(
         `Chapter ${String(ch.chapterNumber + 1).padStart(2, '0')} — ${ch.topic} (${ch.wordCount.toLocaleString()} words | Subsections: ${headingsInCh || 'Deep analysis'} | Cited: ${citedInCh.slice(0, 14).map((id) => `[${id}]`).join(', ')})\nExcerpt: ${ch.markdown.slice(0, 520).replace(/\n+/g, ' ')}`,
       );
     }
-    saveCouncilSession(session);
+    if (!signal.aborted && ctx.isRunOwner()) {
+      saveCouncilSession(session);
+    }
   }
 
   if (signal.aborted || !ctx.isRunOwner()) {
