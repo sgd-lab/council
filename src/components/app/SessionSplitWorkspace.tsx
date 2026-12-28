@@ -575,6 +575,8 @@ export function SessionSplitWorkspace({
       ref={splitContainerRef}
       data-testid="session-split-container"
       className={`flex-1 min-h-0 flex relative overflow-hidden ${
+        !readingMode ? 'z-0' : ''
+      } ${
         isDraggingSplit ? 'select-none cursor-col-resize' : ''
       }`}
     >
