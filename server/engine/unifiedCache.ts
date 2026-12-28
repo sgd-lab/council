@@ -330,6 +330,7 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
   private diskHydrated = false;
   private generation = 0;
   private keyGenerations = new Map<string, number>();
+  private activeFetchCounts = new Map<string, number>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private compactTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -1129,7 +1130,9 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
   }
 
   set(key: string, value: T, options: CacheSetOptions = {}): CacheEntryRecord<T> {
-    this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+    if (this.activeFetchCounts.has(key)) {
+      this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+    }
     return this.setInternal(key, value, options);
   }
 
@@ -1211,7 +1214,9 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
   }
 
   delete(key: string): boolean {
-    this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+    if (this.activeFetchCounts.has(key)) {
+      this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+    }
     let removed = false;
     const slot = this.inFlight.get(key);
     if (slot) {
@@ -1354,6 +1359,16 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
   ): InFlightSlot<T> {
     const slotGeneration = this.generation;
     const slotKeyGeneration = this.keyGenerations.get(key) ?? 0;
+    this.activeFetchCounts.set(key, (this.activeFetchCounts.get(key) ?? 0) + 1);
+    const releaseActiveFetch = () => {
+      const nextCount = (this.activeFetchCounts.get(key) ?? 1) - 1;
+      if (nextCount <= 0) {
+        this.activeFetchCounts.delete(key);
+        this.keyGenerations.delete(key);
+      } else {
+        this.activeFetchCounts.set(key, nextCount);
+      }
+    };
     const upstreamController = new AbortController();
     const slot: InFlightSlot<T> = {
       upstreamController,
@@ -1394,6 +1409,7 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
               negativeTtlMs: options.negativeTtlMs,
             });
           }
+          releaseActiveFetch();
           if (registerInFlight && this.inFlight.get(key) === slot) {
             this.inFlight.delete(key);
           }
@@ -1412,6 +1428,7 @@ export class TwoTierCache<T> implements UnifiedCacheLike {
           }
         },
         (err) => {
+          releaseActiveFetch();
           if (registerInFlight && this.inFlight.get(key) === slot) {
             this.inFlight.delete(key);
           }

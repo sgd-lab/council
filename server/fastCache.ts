@@ -64,6 +64,7 @@ export class FastCoalescingCache<T> {
   private evictions = 0;
   private generation = 0;
   private keyGenerations = new Map<string, number>();
+  private activeFetchCounts = new Map<string, number>();
 
   constructor(options: FastCacheOptions = {}) {
     this.maxEntries = Math.max(1, Math.floor(options.maxEntries ?? 256));
@@ -105,7 +106,9 @@ export class FastCoalescingCache<T> {
   }
 
   set(key: string, value: T, ttlMs?: number, explicitBytes?: number): boolean {
-    this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+    if (this.activeFetchCounts.has(key)) {
+      this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+    }
     return this.setInternal(key, value, ttlMs, explicitBytes);
   }
 
@@ -146,22 +149,27 @@ export class FastCoalescingCache<T> {
   }
 
   delete(key: string): boolean {
-    this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+    if (this.activeFetchCounts.has(key)) {
+      this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+    }
     this.inFlight.delete(key);
     return this.removeEntry(key);
   }
 
   deleteByPrefix(prefix: string): number {
-    for (const key of Array.from(this.inFlight.keys())) {
+    for (const key of Array.from(this.activeFetchCounts.keys())) {
       if (key.startsWith(prefix)) {
         this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+      }
+    }
+    for (const key of Array.from(this.inFlight.keys())) {
+      if (key.startsWith(prefix)) {
         this.inFlight.delete(key);
       }
     }
     let removed = 0;
     for (const key of Array.from(this.store.keys())) {
       if (key.startsWith(prefix)) {
-        this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
         if (this.removeEntry(key)) removed += 1;
       }
     }
@@ -189,6 +197,7 @@ export class FastCoalescingCache<T> {
     this.misses += 1;
     const gen = this.generation;
     const keyGen = this.keyGenerations.get(key) ?? 0;
+    this.activeFetchCounts.set(key, (this.activeFetchCounts.get(key) ?? 0) + 1);
     const promise = (async () => {
       const value = await fetcher();
       if (
@@ -210,6 +219,13 @@ export class FastCoalescingCache<T> {
     } finally {
       if (!options.bypassCache && this.inFlight.get(key) === promise) {
         this.inFlight.delete(key);
+      }
+      const nextCount = (this.activeFetchCounts.get(key) ?? 1) - 1;
+      if (nextCount <= 0) {
+        this.activeFetchCounts.delete(key);
+        this.keyGenerations.delete(key);
+      } else {
+        this.activeFetchCounts.set(key, nextCount);
       }
     }
   }
