@@ -490,20 +490,49 @@ export async function importFromLocalZoteroSqlite(params: {
   maxItems?: number;
   signal?: AbortSignal;
 }): Promise<LibraryImportSummary> {
-  const sourcePath = path.resolve(params.sqlitePath?.trim() || getDefaultZoteroSqlitePath());
+  const rawSourcePath = params.sqlitePath?.trim() || getDefaultZoteroSqlitePath();
+  const sourcePath = path.resolve(rawSourcePath);
+  if (!/\.(?:sqlite|db)$/i.test(sourcePath)) {
+    throw new Error('Zotero SQLite path must point to a .sqlite or .db file.');
+  }
   if (!fs.existsSync(sourcePath)) throw new Error(`Zotero SQLite database not found at "${sourcePath}".`);
+  const sourceLstat = fs.lstatSync(sourcePath);
+  if (sourceLstat.isSymbolicLink() || !sourceLstat.isFile()) {
+    throw new Error('Zotero SQLite path must be a regular non-symlink file.');
+  }
+  const realSourcePath = fs.realpathSync(sourcePath);
+  const allowedRoots = [
+    os.homedir(),
+    path.dirname(getDefaultZoteroSqlitePath()),
+  ]
+    .filter((r): r is string => Boolean(r))
+    .map((r) => {
+      try {
+        return fs.realpathSync(path.resolve(r));
+      } catch {
+        return path.resolve(r);
+      }
+    });
+  if (
+    params.sqlitePath?.trim() &&
+    !allowedRoots.some((root) => realSourcePath === root || realSourcePath.startsWith(`${root}${path.sep}`))
+  ) {
+    throw new Error('Zotero SQLite path must reside within the user home or default Zotero directory.');
+  }
 
-  const zoteroDataDir = path.dirname(sourcePath);
+  const zoteroDataDir = path.dirname(realSourcePath);
+  const storageDirPath = path.join(zoteroDataDir, 'storage');
+  const realStorageRoot = fs.existsSync(storageDirPath) ? fs.realpathSync(storageDirPath) : null;
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'council-zotero-sync-'));
   const tmpDbPath = path.join(tmpDir, 'zotero.sqlite');
   let zdb: DatabaseSync | null = null;
   const prepared: Array<{ meta: ResolvedAcademicMetadata; tags: string[]; colls: string[]; localPdf?: string }> = [];
 
   try {
-    fs.copyFileSync(sourcePath, tmpDbPath);
+    fs.copyFileSync(realSourcePath, tmpDbPath);
     for (const suffix of ['-wal', '-shm']) {
-      if (fs.existsSync(`${sourcePath}${suffix}`)) {
-        try { fs.copyFileSync(`${sourcePath}${suffix}`, `${tmpDbPath}${suffix}`); } catch {}
+      if (fs.existsSync(`${realSourcePath}${suffix}`)) {
+        try { fs.copyFileSync(`${realSourcePath}${suffix}`, `${tmpDbPath}${suffix}`); } catch {}
       }
     }
     zdb = new DatabaseSync(tmpDbPath, { readOnly: true });
@@ -549,9 +578,28 @@ export async function importFromLocalZoteroSqlite(params: {
       zdb,
       'SELECT ia.parentItemID, ia.path, ia.contentType, i.key AS attKey FROM itemAttachments ia JOIN items i ON i.itemID = ia.itemID WHERE ia.parentItemID IS NOT NULL',
     )) {
-      if (!r.path || (!(r.contentType ?? '').toLowerCase().includes('pdf') && !r.path.toLowerCase().endsWith('.pdf'))) continue;
-      const candidate = r.path.startsWith('storage:') ? path.join(zoteroDataDir, 'storage', r.attKey, r.path.slice('storage:'.length)) : path.isAbsolute(r.path) ? r.path : null;
-      if (candidate && fs.existsSync(candidate) && !itemPdfPaths.has(r.parentItemID)) itemPdfPaths.set(r.parentItemID, candidate);
+      if (!r.path || !r.path.startsWith('storage:') || !realStorageRoot) continue;
+      const relAttachment = r.path.slice('storage:'.length);
+      if (
+        !r.attKey ||
+        /[\/\\]|\.\.|\0/.test(r.attKey) ||
+        !relAttachment ||
+        /\0/.test(relAttachment) ||
+        !relAttachment.toLowerCase().endsWith('.pdf')
+      ) {
+        continue;
+      }
+      const candidate = path.resolve(realStorageRoot, r.attKey, relAttachment);
+      if (!candidate.startsWith(`${realStorageRoot}${path.sep}`)) continue;
+      try {
+        const st = fs.lstatSync(candidate);
+        if (st.isSymbolicLink() || !st.isFile()) continue;
+        const realCandidate = fs.realpathSync(candidate);
+        if (!realCandidate.startsWith(`${realStorageRoot}${path.sep}`)) continue;
+        if (!itemPdfPaths.has(r.parentItemID)) itemPdfPaths.set(r.parentItemID, realCandidate);
+      } catch {
+        continue;
+      }
     }
 
     const maxItems = Math.max(1, Math.min(200, params.maxItems ?? 60));
@@ -631,12 +679,17 @@ export async function importFromZoteroWebApi(params: {
       for (const c of (await collRes.json()) as Array<{ key: string; data?: { name?: string } }>) {
         if (c.data?.name?.trim()) zoteroKeyToLibColl.set(c.key, findOrCreateLibraryCollectionByName(c.data.name.trim()).id);
       }
+    } else {
+      void collRes.body?.cancel().catch(() => {});
     }
   } catch {}
 
   const limit = Math.max(1, Math.min(100, params.maxItems ?? 40));
   const itemsRes = await fetch(`${base}/items/top?limit=${limit}&format=json`, { headers, signal: params.signal });
-  if (!itemsRes.ok) throw new Error(`Zotero Web API returned HTTP ${itemsRes.status}. Verify your userId and API key.`);
+  if (!itemsRes.ok) {
+    void itemsRes.body?.cancel().catch(() => {});
+    throw new Error(`Zotero Web API returned HTTP ${itemsRes.status}. Verify your userId and API key.`);
+  }
 
   type ZoteroWebData = {
     itemType?: string;
