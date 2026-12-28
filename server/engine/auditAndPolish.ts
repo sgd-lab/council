@@ -279,13 +279,21 @@ export function splitReportIntoAuditChunks(reportMarkdown: string): ReportAuditC
   const candidateParts = nonRefParts.length > 0 ? nonRefParts : rawParts;
 
   const chunks: ReportAuditChunk[] = [];
+  const seenSlugs = new Set<string>();
 
   for (const part of candidateParts) {
     const firstLine = part.split('\n')[0] ?? '';
     const headingMatch = firstLine.match(/^##\s+(.+)$/);
-    const sectionSlug = headingMatch
+    const baseSlug = headingMatch
       ? (validateSafeSlug(headingMatch[1]) ?? 'report')
       : 'executive-summary';
+    let sectionSlug = baseSlug;
+    if (seenSlugs.has(sectionSlug)) {
+      let suffix = 2;
+      while (seenSlugs.has(`${baseSlug}-${suffix}`)) suffix += 1;
+      sectionSlug = `${baseSlug}-${suffix}`;
+    }
+    seenSlugs.add(sectionSlug);
 
     const partIds = extractCitedEvidenceIds(part);
     if (partIds.length === 0) continue;
