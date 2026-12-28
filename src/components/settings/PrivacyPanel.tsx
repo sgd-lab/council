@@ -27,6 +27,7 @@ import type {
   WipeProjectReport,
 } from '../../council/types';
 import { councilClient } from '../../council/client';
+import { triggerBlobDownload } from '../../council/downloadHelper';
 
 export interface PrivacyPanelProps {
   session?: CouncilSession | null;
@@ -385,15 +386,7 @@ export const PrivacyPanel = memo(function PrivacyPanel({
   };
 
   const triggerDownload = (filename: string, content: string, mimeType: string) => {
-    const blob = new Blob([content], { type: mimeType });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(new Blob([content], { type: mimeType }), filename);
   };
 
   const handleExportJson = () => {
