@@ -25,7 +25,8 @@ export interface DocxExportOptions {
   protocol?: ResearchProtocolManifestEntry | null;
 }
 
-const CITE_SENTINEL_START = '\uE000CC|';
+const CITE_SENTINEL_SEP = '\uE002';
+const CITE_SENTINEL_START = `\uE000CC${CITE_SENTINEL_SEP}`;
 const CITE_SENTINEL_END = '\uE001';
 
 function sanitizeBookmarkSegment(raw: string): string {
@@ -103,8 +104,8 @@ function formatInlineCitationsWithBookmarks(
     const occ = (bookmarkOccurrences.get(baseKey) ?? 0) + 1;
     bookmarkOccurrences.set(baseKey, occ);
     const bookmarkName = buildCouncilCiteBookmarkName(docId, page, occ);
-    const safeLabel = label.replace(/[\uE000\uE001|]/g, '');
-    return `${CITE_SENTINEL_START}${bookmarkName}|${isSuper ? '1' : '0'}|${safeLabel}${CITE_SENTINEL_END}`;
+    const safeLabel = label.replace(/[\uE000\uE001\uE002]/g, '');
+    return `${CITE_SENTINEL_START}${bookmarkName}${CITE_SENTINEL_SEP}${isSuper ? '1' : '0'}${CITE_SENTINEL_SEP}${safeLabel}${CITE_SENTINEL_END}`;
   };
 
   const formatGroupWithSentinels = (
@@ -190,6 +191,10 @@ interface InlineRunStyle {
   color?: string;
 }
 
+function stripBookmarkSentinels(text: string): string {
+  return text.replace(/\uE000CC\uE002[^\uE002\uE001]+\uE002[01]\uE002([^\uE001]*)\uE001/g, '$1');
+}
+
 function parseStyledRuns(
   docxLib: DocxModule,
   text: string,
@@ -197,7 +202,7 @@ function parseStyledRuns(
 ): ParagraphChild[] {
   const { Bookmark, TextRun } = docxLib;
   const runs: ParagraphChild[] = [];
-  const sentinelRegex = /\uE000CC\|([^|\uE001]+)\|([01])\|([^\uE001]*)\uE001/g;
+  const sentinelRegex = /\uE000CC\uE002([^\uE002\uE001]+)\uE002([01])\uE002([^\uE001]*)\uE001/g;
   const baseFont = style.font ?? 'Georgia';
   const baseSize = style.size ?? 22;
   let lastIndex = 0;
@@ -258,7 +263,7 @@ function parseInlineRuns(docxLib: DocxModule, text: string): ParagraphChild[] {
   const runs: ParagraphChild[] = [];
   // Tokenize Council citation bookmarks, links, bold, italic, inline code, and superscript ^1,2
   const tokenRegex =
-    /(\uE000CC\|([^|\uE001]+)\|([01])\|([^\uE001]*)\uE001|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`|\^(\d+(?:,\d+)*))/g;
+    /(\uE000CC\uE002([^\uE002\uE001]+)\uE002([01])\uE002([^\uE001]*)\uE001|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`|\^(\d+(?:,\d+)*))/g;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -562,15 +567,12 @@ export async function exportReportToDocxBuffer(
     new Paragraph({
       heading: HeadingLevel.TITLE,
       spacing: { after: 120 },
-      children: [
-        new TextRun({
-          text: docTitle,
-          bold: true,
-          font: 'Georgia',
-          size: 40,
-          color: '12171D',
-        }),
-      ],
+      children: parseStyledRuns(docxLib, docTitle, {
+        bold: true,
+        font: 'Georgia',
+        size: 40,
+        color: '12171D',
+      }),
     }),
     new Paragraph({
       spacing: { after: 280 },
@@ -955,7 +957,7 @@ export async function exportReportToDocxBuffer(
 
   const doc = new Document({
     creator: 'Council Research Studio',
-    title: docTitle,
+    title: stripBookmarkSentinels(docTitle),
     description: `Publication manuscript exported in ${style.toUpperCase()} citation style`,
     sections: [
       {
