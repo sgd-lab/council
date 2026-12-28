@@ -805,18 +805,30 @@ export const ReportStudioView = memo(function ReportStudioView({
 
   const handlePrintWithProvenance = useCallback(async () => {
     setShowExportMenu(false);
-    try {
-      await ensureSavedBeforeAction();
-    } catch {
-      // still allow opening last saved copy for printing
-    }
     const url = councilClient.getShareHtmlUrl(session.id, cslStyle, {
       includeReferences: true,
       includeComments: exportIncludeComments,
       includeProvenance: true,
       print: true,
     });
-    window.open(url, '_blank', 'noopener,noreferrer');
+    const previewWin = window.open('about:blank', '_blank');
+    if (previewWin) {
+      try {
+        previewWin.opener = null;
+      } catch {
+        // ignore cross-context opener guard
+      }
+    }
+    try {
+      await ensureSavedBeforeAction();
+    } catch {
+      // still allow opening last saved copy for printing
+    }
+    if (previewWin && !previewWin.closed) {
+      previewWin.location.replace(url);
+    } else {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
   }, [ensureSavedBeforeAction, session.id, cslStyle, exportIncludeComments]);
 
   const activeSessionIdRef = useRef(session.id);
@@ -987,7 +999,7 @@ export const ReportStudioView = memo(function ReportStudioView({
 
   // IntersectionObserver scroll-spy for accurate active heading tracking
   useEffect(() => {
-    if (surfaceMode !== 'document') return;
+    if (surfaceMode !== 'document' || reviewerMode) return;
     const viewport = paperViewportRef.current;
     const container = editorContainerRef.current;
     if (!viewport || !container || toc.flat.length === 0) return;
@@ -1020,7 +1032,7 @@ export const ReportStudioView = memo(function ReportStudioView({
 
     for (const el of observed) observer.observe(el);
     return () => observer.disconnect();
-  }, [surfaceMode, toc.flat, syncedRevision, showReferences, publishScrollState]);
+  }, [surfaceMode, reviewerMode, toc.flat, syncedRevision, showReferences, publishScrollState]);
 
   const toggleRefSnippet = useCallback((evId: string) => {
     setExpandedRefSnippets((prev) => ({ ...prev, [evId]: !prev[evId] }));
