@@ -483,14 +483,30 @@ export const ReportStudioView = memo(function ReportStudioView({
   useEffect(() => {
     if (!readingMode) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) {
+      if (
+        e.key === 'Escape' &&
+        !e.defaultPrevented &&
+        !inspectedEvidenceId &&
+        !selectedClaimId &&
+        !showHistoryDrawer &&
+        !showCommentsDrawer &&
+        !activeFeatureDrawerId
+      ) {
         e.preventDefault();
         setReadingMode(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [readingMode, setReadingMode]);
+  }, [
+    readingMode,
+    setReadingMode,
+    inspectedEvidenceId,
+    selectedClaimId,
+    showHistoryDrawer,
+    showCommentsDrawer,
+    activeFeatureDrawerId,
+  ]);
 
   const pendingPrintRef = useRef(false);
   useEffect(() => {
@@ -1052,12 +1068,16 @@ export const ReportStudioView = memo(function ReportStudioView({
 
   const handleInspectEvidenceFromDoc = useCallback((id: string) => {
     setShowHistoryDrawer(false);
+    setShowCommentsDrawer(false);
+    setActiveFeatureDrawerId(null);
     setSelectedClaimId(null);
     setInspectedEvidenceId(id);
   }, []);
 
   const handleSelectClaimFromDoc = useCallback((claim: SentenceProvenanceRecord) => {
     setShowHistoryDrawer(false);
+    setShowCommentsDrawer(false);
+    setActiveFeatureDrawerId(null);
     setInspectedEvidenceId(null);
     setSelectedClaimId(claim.claimId);
   }, []);
@@ -1189,6 +1209,7 @@ export const ReportStudioView = memo(function ReportStudioView({
           onToggleReviewerMode={() => {
             setShowHistoryDrawer(false);
             setShowCommentsDrawer(false);
+            setActiveFeatureDrawerId(null);
             setInspectedEvidenceId(null);
             setReviewerMode((prev) => {
               const next = !prev;
