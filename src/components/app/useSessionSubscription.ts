@@ -818,6 +818,7 @@ export function useSessionSubscription({
     };
 
     es.onerror = () => {
+      if (cancelled || activeCouncilIdRef.current !== trimmedId) return;
       flushPendingTokenDeltas();
       const missingInitial = !streamStateRef.current.session;
       recordStreamFailure('Live SSE connection interrupted', missingInitial);

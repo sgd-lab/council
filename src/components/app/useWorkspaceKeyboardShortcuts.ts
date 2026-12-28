@@ -143,7 +143,10 @@ export function useWorkspaceKeyboardShortcuts({
           return;
         }
         if (readingMode) {
-          setReadingMode(false);
+          // Let ReportStudioView handle Escape when mounted so open studio drawers/overlays consume Escape first.
+          if (typeof document === 'undefined' || !document.querySelector('[data-testid="report-studio-root"]')) {
+            setReadingMode(false);
+          }
           return;
         }
         return;
