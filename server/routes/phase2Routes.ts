@@ -368,13 +368,50 @@ export function createPhase2Router(): express.Router {
         model,
         callModel: (p) => callCouncilStructuredModel(session, p, 'extractor', 'matrix_reextract'),
       });
+      let persistedMatrix = updatedMatrix;
       await withSessionLock(session.id, async () => {
         const latest = getCouncilSession(session.id);
         if (!latest) return;
-        latest.extractionMatrix = updatedMatrix;
+        const existing = latest.extractionMatrix;
+        if (!existing) {
+          latest.extractionMatrix = updatedMatrix;
+        } else {
+          const existingColIds = new Set(existing.columns.map((c) => c.id));
+          const rowMap = new Map<string, Record<string, ExtractionMatrixCell>>();
+          for (const row of existing.rows) {
+            rowMap.set(row.evidenceId, { ...row.cells });
+          }
+          const isExplicitCellTarget = Boolean(evidenceId && columnId);
+          for (const row of updatedMatrix.rows) {
+            if (evidenceId && row.evidenceId !== evidenceId) continue;
+            const target = rowMap.get(row.evidenceId) ?? {};
+            for (const [colId, cell] of Object.entries(row.cells)) {
+              if (columnId && colId !== columnId) continue;
+              if (!existingColIds.has(colId)) continue;
+              if (!isExplicitCellTarget && target[colId]?.humanVerified) continue;
+              target[colId] = cell;
+            }
+            rowMap.set(row.evidenceId, target);
+          }
+          const evidenceOrder = latest.evidence.map((e) => e.id);
+          const orderedIds = [
+            ...evidenceOrder.filter((id) => rowMap.has(id)),
+            ...Array.from(rowMap.keys()).filter((id) => !evidenceOrder.includes(id)),
+          ];
+          latest.extractionMatrix = {
+            generatedAt: updatedMatrix.generatedAt,
+            model: updatedMatrix.model ?? existing.model,
+            columns: existing.columns,
+            rows: orderedIds.map((evId) => ({
+              evidenceId: evId,
+              cells: rowMap.get(evId) ?? {},
+            })),
+          };
+        }
+        persistedMatrix = latest.extractionMatrix;
         persistAndBroadcastSession(latest, true);
       });
-      res.json({ session: getCouncilSession(session.id) ?? session, matrix: updatedMatrix });
+      res.json({ session: getCouncilSession(session.id) ?? session, matrix: persistedMatrix });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Matrix re-extraction failed.',
