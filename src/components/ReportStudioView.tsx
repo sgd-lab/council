@@ -972,29 +972,41 @@ export const ReportStudioView = memo(function ReportStudioView({
         return;
       }
 
-      const container = editorContainerRef.current;
-      if (!container) return;
+      const scrollToHeadingInEditor = () => {
+        const container = editorContainerRef.current;
+        if (!container) return;
 
-      // Primary lookup: deterministic data-toc-id / id set by ReportHeadingExtension
-      const byId =
-        container.querySelector<HTMLElement>(`[data-toc-id="${CSS.escape(node.id)}"]`) ??
-        document.getElementById(node.id);
-      if (byId) {
-        scrollViewportToElement(byId);
+        // Primary lookup: deterministic data-toc-id / id set by ReportHeadingExtension
+        const byId =
+          container.querySelector<HTMLElement>(`[data-toc-id="${CSS.escape(node.id)}"]`) ??
+          document.getElementById(node.id);
+        if (byId) {
+          scrollViewportToElement(byId);
+          return;
+        }
+
+        // Fallback lookup by normalized heading text
+        const targetLower = node.text.trim().toLowerCase();
+        const headingEls = Array.from(container.querySelectorAll<HTMLElement>('h1, h2, h3, h4'));
+        const matched = headingEls.find(
+          (el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim().toLowerCase() === targetLower,
+        );
+        if (matched) {
+          scrollViewportToElement(matched);
+        }
+      };
+
+      if (reviewerMode) {
+        setReviewerMode(false);
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(scrollToHeadingInEditor);
+        });
         return;
       }
 
-      // Fallback lookup by normalized heading text
-      const targetLower = node.text.trim().toLowerCase();
-      const headingEls = Array.from(container.querySelectorAll<HTMLElement>('h1, h2, h3, h4'));
-      const matched = headingEls.find(
-        (el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim().toLowerCase() === targetLower,
-      );
-      if (matched) {
-        scrollViewportToElement(matched);
-      }
+      scrollToHeadingInEditor();
     },
-    [surfaceMode, draftMarkdown, jumpToReferences, scrollViewportToElement],
+    [surfaceMode, reviewerMode, draftMarkdown, jumpToReferences, scrollViewportToElement],
   );
 
   // IntersectionObserver scroll-spy for accurate active heading tracking
