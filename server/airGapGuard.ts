@@ -672,6 +672,7 @@ export function installAirGapGuard(options: InstallAirGapGuardOptions = {}): Air
           return response;
         }
         if (hop === MAX_AIRGAP_REDIRECTS) {
+          void response.body?.cancel().catch(() => {});
           throw new Error(`Air-gap fetch exceeded maximum redirect hops (${MAX_AIRGAP_REDIRECTS}).`);
         }
         const baseHref =
@@ -683,13 +684,32 @@ export function installAirGapGuard(options: InstallAirGapGuardOptions = {}): Air
         const nextUrl = new URL(location, baseHref);
         const redirectCheck = extractFetchTarget(nextUrl);
         if (!redirectCheck.local) {
-          assertAllowedHost('fetch', redirectCheck.host, redirectCheck.target, redirectCheck.port, redirectCheck.protocol);
+          try {
+            assertAllowedHost('fetch', redirectCheck.host, redirectCheck.target, redirectCheck.port, redirectCheck.protocol);
+          } catch (err) {
+            void response.body?.cancel().catch(() => {});
+            throw err;
+          }
         }
+        void response.body?.cancel().catch(() => {});
         const currentMethod = (currentInit?.method ?? (currentInput instanceof Request ? currentInput.method : 'GET')).toUpperCase();
         const switchToGet: boolean = response.status === 303 || ((response.status === 301 || response.status === 302) && currentMethod === 'POST');
+        const nextHeaders = new Headers(
+          currentInit?.headers ?? (currentInput instanceof Request ? currentInput.headers : undefined),
+        );
+        if (switchToGet) {
+          nextHeaders.delete('content-length');
+          nextHeaders.delete('content-type');
+          nextHeaders.delete('transfer-encoding');
+        }
+        if (nextUrl.origin !== new URL(baseHref).origin) {
+          nextHeaders.delete('authorization');
+          nextHeaders.delete('cookie');
+        }
         currentInput = nextUrl;
         currentInit = {
           ...currentInit,
+          headers: nextHeaders,
           redirect: 'manual',
           ...(switchToGet ? { method: 'GET', body: undefined } : {}),
         };
