@@ -54,9 +54,9 @@ export const WhatsNewModal = memo(function WhatsNewModal({ open, onClose }: What
       }
     };
 
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
       prev?.focus?.();
     };
   }, [open, onClose]);

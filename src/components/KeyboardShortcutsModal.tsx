@@ -45,9 +45,9 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = mem
           }
         }
       };
-      window.addEventListener('keydown', handleKeyDown);
+      window.addEventListener('keydown', handleKeyDown, true);
       return () => {
-        window.removeEventListener('keydown', handleKeyDown);
+        window.removeEventListener('keydown', handleKeyDown, true);
         prev?.focus?.();
       };
     }, [open, onClose]);

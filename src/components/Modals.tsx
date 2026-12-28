@@ -50,8 +50,8 @@ export function SpawnPieceModal({ open, session, onClose, onSpawn }: SpawnPieceM
         onClose();
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [open, onClose]);
 
   const channelOptions = useMemo<Array<SelectOption<string>>>(
