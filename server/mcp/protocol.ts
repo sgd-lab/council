@@ -784,7 +784,7 @@ export class CouncilMcpServer {
       chain = chain
         .then(async () => {
           const response = await this.handleRawMessage(frame.raw, { clientId });
-          if (!response) return;
+          if (!response || output.destroyed) return;
           const framing = options.framing ?? this.defaultFraming ?? frame.mode;
           output.write(formatStdioMessage(response, framing));
         })
