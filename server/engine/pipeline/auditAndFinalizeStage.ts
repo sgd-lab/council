@@ -531,8 +531,8 @@ export async function runAuditAndFinalizeStage(
       leadAuthor.state = 'waiting';
     }
   }
-  if (signal.aborted) {
-    handleStopped();
+  if (signal.aborted || !ctx.isRunOwner()) {
+    if (ctx.isRunOwner()) handleStopped();
     return;
   }
 

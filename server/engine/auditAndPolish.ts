@@ -232,7 +232,9 @@ export function computeSectionStatusFromChecks(
   checks: CitationCheck[],
 ): ManuscriptSection['status'] {
   const secChecks = checks.filter(
-    (c) => c.sectionSlug === section.slug || section.evidenceIds.includes(c.evidenceId),
+    (c) =>
+      c.sectionSlug === section.slug ||
+      (!c.sectionSlug && section.evidenceIds.includes(c.evidenceId)),
   );
   if (secChecks.length === 0) {
     return section.evidenceIds.length === 0 ? 'verified' : 'in_audit';
