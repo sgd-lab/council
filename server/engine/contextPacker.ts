@@ -206,10 +206,10 @@ export function estimateTokens(text: string): number {
 function stemToken(token: string): string {
   if (token.length <= 4 || /^\d/.test(token)) return token;
   if (token.endsWith('ies') && token.length > 5) return `${token.slice(0, -3)}y`;
-  if (token.endsWith('ing') && token.length > 6) return token.slice(0, -3);
-  if (token.endsWith('ed') && token.length > 5) return token.slice(0, -2);
-  if (token.endsWith('es') && token.length > 5) return token.slice(0, -2);
-  if (token.endsWith('ly') && token.length > 5) return token.slice(0, -2);
+  if (token.endsWith('ing') && token.length > 6) return `${token.slice(0, -3)}`;
+  if (token.endsWith('ed') && token.length > 5) return `${token.slice(0, -2)}`;
+  if (token.endsWith('es') && token.length > 5) return `${token.slice(0, -2)}`;
+  if (token.endsWith('ly') && token.length > 5) return `${token.slice(0, -2)}`;
   if (token.endsWith('s') && !token.endsWith('ss') && token.length > 4) return token.slice(0, -1);
   return token;
 }
@@ -408,9 +408,21 @@ export function fuseReciprocalRank<T extends ContextCandidateChunk>(params: {
     return b.score - a.score || a.idx - b.idx;
   });
 
-  lexSortable.forEach((entry, rankIdx) => {
-    lexicalRankMap.set(entry.id, entry.explicitRank ?? rankIdx + 1);
-  });
+  const usedLexRanks = new Set<number>();
+  for (const entry of lexSortable) {
+    if (entry.explicitRank !== undefined) usedLexRanks.add(entry.explicitRank);
+  }
+  let nextLexRank = 1;
+  for (const entry of lexSortable) {
+    if (entry.explicitRank !== undefined) {
+      lexicalRankMap.set(entry.id, entry.explicitRank);
+    } else {
+      while (usedLexRanks.has(nextLexRank)) nextLexRank += 1;
+      lexicalRankMap.set(entry.id, nextLexRank);
+      usedLexRanks.add(nextLexRank);
+      nextLexRank += 1;
+    }
+  }
 
   // Assign 1-based dense ranks (only for candidates with dense signal)
   const denseRankMap = new Map<string, number>();
@@ -436,9 +448,21 @@ export function fuseReciprocalRank<T extends ContextCandidateChunk>(params: {
       return (b.score ?? -Infinity) - (a.score ?? -Infinity) || a.idx - b.idx;
     });
 
-    denseSortable.forEach((entry, rankIdx) => {
-      denseRankMap.set(entry.id, entry.explicitRank ?? rankIdx + 1);
-    });
+    const usedDenseRanks = new Set<number>();
+    for (const entry of denseSortable) {
+      if (entry.explicitRank !== undefined) usedDenseRanks.add(entry.explicitRank);
+    }
+    let nextDenseRank = 1;
+    for (const entry of denseSortable) {
+      if (entry.explicitRank !== undefined) {
+        denseRankMap.set(entry.id, entry.explicitRank);
+      } else {
+        while (usedDenseRanks.has(nextDenseRank)) nextDenseRank += 1;
+        denseRankMap.set(entry.id, nextDenseRank);
+        usedDenseRanks.add(nextDenseRank);
+        nextDenseRank += 1;
+      }
+    }
   }
 
   const fused: Array<RrfFusedCandidate<T> & { _idx: number }> = candidates.map((candidate, idx) => {
