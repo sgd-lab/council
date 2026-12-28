@@ -345,7 +345,7 @@ export function classifyChatIntent(params: ClassifyChatIntentParams): Classified
     }
 
     const explicitExternalRecheck =
-      /\b(?:recheck|re-check|reverify|re-verify|fact[\s-]?check|double[\s-]?check|cross[\s-]?check|new\s+sources?|fresh\s+sources?|primary\s+sources?)\b/i.test(
+      /\b(?:recheck|re-check|reverify|re-verify|fact[\s-]?check|double[\s-]?check|cross[\s-]?check|audit|validate|new\s+sources?|fresh\s+sources?|primary\s+sources?)\b/i.test(
         prompt,
       );
 

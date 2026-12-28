@@ -432,7 +432,7 @@ export async function runCritiqueAndMatrixStage(
           catalog: getCachedModelCatalog().models,
           isExplicitOverride: Boolean(ctx.explicitPinnedModel),
         });
-        session.extractionMatrix = await extractEvidenceMatrixWithLLM({
+        const extractedMatrix = await extractEvidenceMatrixWithLLM({
           topic: polishedTitle,
           mainThesis: plan.mainThesis,
           evidence: session.evidence,
@@ -440,6 +440,11 @@ export async function runCritiqueAndMatrixStage(
           signal,
           callModel: (p) => callGeminiWithThinkingFallback(p),
         });
+        if (signal.aborted || !ctx.isRunOwner()) {
+          if (ctx.isRunOwner()) handleStopped();
+          return false;
+        }
+        session.extractionMatrix = extractedMatrix;
         if (coordinator) {
           appendConversation(coordinator, {
             role: 'assistant',
@@ -452,6 +457,10 @@ export async function runCritiqueAndMatrixStage(
         saveCouncilSession(session);
       } catch (err) {
         if (err instanceof BudgetExceededError) throw err;
+        if (signal.aborted || !ctx.isRunOwner()) {
+          if (ctx.isRunOwner()) handleStopped();
+          return false;
+        }
         session.extractionMatrix = buildFallbackExtractionMatrix(session.evidence);
       }
     } else {
