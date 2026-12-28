@@ -334,10 +334,12 @@ export async function runAuditAndFinalizeStage(
       const remProvider = getProviderFromModelId(remediationModel);
       const maxRemBodyTokens = Math.max(2048, remBudget.usableInputBudget - 1500);
       const bodyTokens = estimateTextTokens(rawBodyForRemediation, remProvider);
-      const bodyForRemediation =
-        bodyTokens > maxRemBodyTokens
-          ? rawBodyForRemediation.slice(0, Math.floor(maxRemBodyTokens * 3.4))
-          : rawBodyForRemediation;
+      if (bodyTokens > maxRemBodyTokens) {
+        logMonitor(
+          `Skipping post-audit remediation rewrite: report body (${bodyTokens} tok) exceeds model input budget (${maxRemBodyTokens} tok); preserving full manuscript.`,
+        );
+      } else {
+      const bodyForRemediation = rawBodyForRemediation;
       const reviewerFeedbackBlock = loadReviewerFeedbackPromptBlock(session.id);
       const remediationRes = await callWithBoundedContinuation(
         {
@@ -520,6 +522,7 @@ export async function runAuditAndFinalizeStage(
         } finally {
           auditorPiece.state = 'waiting';
         }
+      }
       }
     } catch (err) {
       if (err instanceof BudgetExceededError) throw err;

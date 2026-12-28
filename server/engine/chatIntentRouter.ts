@@ -241,6 +241,14 @@ function isTargetedResearchAppendPrompt(prompt: string): TargetedResearchKind | 
   ) {
     return 'append_topic';
   }
+  if (
+    /\b(?:update|refresh|enrich|augment|expand|supplement)\b/i.test(prompt) &&
+    /\b(?:new\s+sources?|fresh\s+sources?|primary\s+sources?|latest\s+(?:sources?|studies|papers|data|evidence))\b/i.test(
+      prompt,
+    )
+  ) {
+    return 'append_topic';
+  }
   return undefined;
 }
 
@@ -344,7 +352,8 @@ export function classifyChatIntent(params: ClassifyChatIntentParams): Classified
     if (
       isPureVisualOrEditRequest(prompt) &&
       !BY_THE_WAY_CONVERSATIONAL_RE.test(prompt) &&
-      (!targetedKind || (targetedKind === 'recheck_verify' && !explicitExternalRecheck))
+      !explicitExternalRecheck &&
+      (!targetedKind || targetedKind === 'recheck_verify')
     ) {
       return {
         intent: 'report_edit',
