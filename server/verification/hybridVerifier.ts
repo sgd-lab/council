@@ -1064,7 +1064,8 @@ Return JSON with \`results\` array.`,
           matchedTableIds: item.context.tables.map((t) => t.id),
           evidenceCharCount: item.context.totalChars,
           auditor: params.auditorName,
-          auditorNote: `Audit call failed (${msg.slice(0, 120)}); marked unaudited.`,
+          auditorModel: params.auditorModel || params.model,
+          auditorNote: `Audit call failed (${msg.slice(0, 120)}); marked unaudited.`, 
           checkedAt: params.checkedAt,
         }));
       }
