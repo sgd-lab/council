@@ -117,14 +117,14 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
   useEffect(() => {
     if (!expandedModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
         e.stopImmediatePropagation();
         setExpandedModal(false);
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [expandedModal]);
 
   const parsedResult = useMemo(() => {
