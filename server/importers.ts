@@ -268,7 +268,10 @@ export async function fetchRemoteDocumentBuffer(
         Accept: 'application/pdf,text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5',
       },
     });
-    if (!fetched.response.ok || !fetched.response.body) return null;
+    if (!fetched.response.ok || !fetched.response.body) {
+      void fetched.response.body?.cancel().catch(() => {});
+      return null;
+    }
     const contentType = (fetched.response.headers.get('content-type') ?? '').toLowerCase();
     const reader = fetched.response.body.getReader();
     const chunks: Uint8Array[] = [];

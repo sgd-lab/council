@@ -84,13 +84,22 @@ export async function safeFetchWithManualRedirects(
   const fetchFn = options?.fetchImpl ?? fetch;
 
   let currentUrl = rawUrl;
+  let currentHeaders: Record<string, string> | undefined = options?.headers
+    ? { ...options.headers }
+    : undefined;
   let hops = 0;
 
   for (let attempt = 0; attempt <= maxRedirects; attempt += 1) {
+    if (options?.signal?.aborted) {
+      throw options.signal.reason ?? new DOMException('Aborted', 'AbortError');
+    }
     await assertSafeResolvedUrl(currentUrl, {
       requirePublicDomain: options?.requirePublicDomain,
       lookupImpl: options?.lookupImpl,
     });
+    if (options?.signal?.aborted) {
+      throw options.signal.reason ?? new DOMException('Aborted', 'AbortError');
+    }
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -103,7 +112,7 @@ export async function safeFetchWithManualRedirects(
         method: 'GET',
         redirect: 'manual',
         signal: controller.signal,
-        headers: options?.headers,
+        headers: currentHeaders,
       });
     } finally {
       clearTimeout(timer);
@@ -120,13 +129,34 @@ export async function safeFetchWithManualRedirects(
         throw new Error(`Exceeded maximum redirect hops (${maxRedirects}).`);
       }
       let nextUrl: string;
+      let prevParsed: URL;
+      let nextParsed: URL;
       try {
-        nextUrl = new URL(loc, currentUrl).toString();
+        prevParsed = new URL(currentUrl);
+        nextParsed = new URL(loc, currentUrl);
+        nextUrl = nextParsed.toString();
       } catch {
         throw new Error('Blocked malformed redirect URL.');
       }
       if (!isSafeExternalUrl(nextUrl)) {
         throw new Error('Blocked redirect to unsafe or non-public URL.');
+      }
+      if (
+        currentHeaders &&
+        (nextParsed.origin !== prevParsed.origin ||
+          (prevParsed.protocol === 'https:' && nextParsed.protocol === 'http:'))
+      ) {
+        const sensitive = new Set([
+          'authorization',
+          'cookie',
+          'proxy-authorization',
+          'x-api-key',
+        ]);
+        const filtered: Record<string, string> = {};
+        for (const [k, v] of Object.entries(currentHeaders)) {
+          if (!sensitive.has(k.toLowerCase())) filtered[k] = v;
+        }
+        currentHeaders = filtered;
       }
       currentUrl = nextUrl;
       hops += 1;

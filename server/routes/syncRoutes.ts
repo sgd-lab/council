@@ -1,5 +1,8 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
+import { getWorkspacesRoot } from '../workspaceStore';
 import {
   deleteSyncTarget,
   listSyncTargets,
@@ -206,8 +209,36 @@ export function createSyncRouter(deps: SyncRouterDeps = {}): Router {
           res.status(400).json({ error: 'snapshotPath is required for local_snapshot mode.' });
           return;
         }
+        const syncRoot = path.resolve(getWorkspacesRoot(), '.sync');
+        const trimmedSnapshot = body.snapshotPath.trim();
+        const candidateSnapshot = path.isAbsolute(trimmedSnapshot)
+          ? path.resolve(trimmedSnapshot)
+          : path.resolve(syncRoot, trimmedSnapshot);
+        const relSnapshot = path.relative(syncRoot, candidateSnapshot);
+        const invalidPath =
+          !relSnapshot ||
+          relSnapshot.startsWith('..') ||
+          path.isAbsolute(relSnapshot) ||
+          path.extname(candidateSnapshot).toLowerCase() !== '.json';
+        if (invalidPath) {
+          res.status(400).json({
+            error: 'snapshotPath must be a .json file inside the workspace .sync directory.',
+          });
+          return;
+        }
+        if (fs.existsSync(syncRoot) && fs.existsSync(candidateSnapshot)) {
+          const realRoot = fs.realpathSync(syncRoot);
+          const realCandidate = fs.realpathSync(candidateSnapshot);
+          const realRel = path.relative(realRoot, realCandidate);
+          if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
+            res.status(400).json({
+              error: 'snapshotPath must not escape the workspace .sync directory via symlink.',
+            });
+            return;
+          }
+        }
         result = await syncZoteroLocalSnapshotFile({
-          snapshotPath: body.snapshotPath,
+          snapshotPath: candidateSnapshot,
           conflictPolicy: body.conflictPolicy,
           direction: body.direction,
           councilId: body.councilId,
