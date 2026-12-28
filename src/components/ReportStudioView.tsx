@@ -490,7 +490,8 @@ export const ReportStudioView = memo(function ReportStudioView({
         !selectedClaimId &&
         !showHistoryDrawer &&
         !showCommentsDrawer &&
-        !activeFeatureDrawerId
+        !activeFeatureDrawerId &&
+        !readingOutlineOpen
       ) {
         e.preventDefault();
         setReadingMode(false);
@@ -506,6 +507,7 @@ export const ReportStudioView = memo(function ReportStudioView({
     showHistoryDrawer,
     showCommentsDrawer,
     activeFeatureDrawerId,
+    readingOutlineOpen,
   ]);
 
   const pendingPrintRef = useRef(false);
