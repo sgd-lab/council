@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   BookOpen,
@@ -26,9 +26,8 @@ import {
   ActionTooltipContent,
   Button,
   Kbd,
-  Popover,
-  PopoverPopup,
-  PopoverTrigger,
+  HoverMenu,
+  HoverMenuGroupProvider,
   SegmentedControl,
   Spinner,
   Tooltip,
@@ -130,6 +129,9 @@ interface StudioToolbarProps {
   besideDraftOpen?: boolean;
   onOpenPdfBesideDraft?: (doc: LibraryDocument, page?: number) => void;
   onClosePdfBesideDraft?: () => void;
+  readTimeLabel?: string;
+  isScrolling?: boolean;
+  onCreateMilestoneSnapshot?: () => void;
 }
 
 const SURFACE_TABS = [
@@ -217,7 +219,19 @@ export function StudioToolbar({
   besideDraftOpen = false,
   onOpenPdfBesideDraft,
   onClosePdfBesideDraft,
+  readTimeLabel,
+  isScrolling = false,
+  onCreateMilestoneSnapshot,
 }: StudioToolbarProps) {
+  const [savedMuted, setSavedMuted] = useState(false);
+  useEffect(() => {
+    if (savedToast && !isDirty) {
+      setSavedMuted(false);
+      const t = window.setTimeout(() => setSavedMuted(true), 2000);
+      return () => window.clearTimeout(t);
+    }
+    setSavedMuted(false);
+  }, [savedToast, isDirty]);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [pdfPickerOpen, setPdfPickerOpen] = useState(false);
   const showDocControls = surfaceMode === 'document';
@@ -247,7 +261,8 @@ export function StudioToolbar({
   };
 
   return (
-    <TooltipProvider delay={180} closeDelay={75}>
+    <TooltipProvider delay={320} closeDelay={80}>
+      <HoverMenuGroupProvider>
       <div
         data-testid="report-studio-toolbar"
         className="@container print-hide h-10 shrink-0 border-b border-border px-2.5 flex items-center justify-between gap-2 bg-surface relative z-40"
@@ -256,12 +271,22 @@ export function StudioToolbar({
           <div
             aria-hidden="true"
             data-testid="report-reading-progress"
-            className="pointer-events-none absolute left-0 right-0 bottom-0 h-[1.5px] bg-transparent overflow-hidden"
+            className="pointer-events-none absolute left-0 right-0 bottom-0 h-[2px] bg-transparent overflow-hidden"
           >
             <div
               className="h-full bg-accent transition-[width] duration-75"
               style={{ width: `${readProgress}%` }}
             />
+          </div>
+        )}
+        {showDocControls && readTimeLabel && (
+          <div
+            data-testid="report-read-time-pill"
+            className={`pointer-events-none absolute left-1/2 -translate-x-1/2 -bottom-6 z-30 rounded-full border border-hairline bg-paper/95 backdrop-blur-xs px-2.5 py-0.5 text-[10.5px] font-mono tabular-nums text-ink-muted shadow-xs transition-opacity duration-200 ${
+              isScrolling ? 'opacity-100' : 'opacity-0'
+            }`}
+          >
+            {readTimeLabel}
           </div>
         )}
 
@@ -380,10 +405,18 @@ export function StudioToolbar({
           </AnimatePresence>
 
           {savedToast && !isDirty && (
-            <span className="inline-flex items-center gap-1 text-xs font-medium text-signal-done px-1.5 whitespace-nowrap">
+            <button
+              type="button"
+              data-testid="studio-saved-snapshot-btn"
+              onClick={() => (onCreateMilestoneSnapshot ? onCreateMilestoneSnapshot() : onSave())}
+              title="Click to create a labeled milestone snapshot in Version History"
+              className={`inline-flex items-center gap-1 text-xs font-medium px-1.5 py-0.5 rounded-md whitespace-nowrap transition-opacity duration-300 hover:opacity-100 hover:bg-recessed ${
+                savedMuted ? 'text-ink-muted opacity-55' : 'text-signal-done opacity-100'
+              }`}
+            >
               <Check className="size-3.5" aria-hidden="true" />
               Saved
-            </span>
+            </button>
           )}
 
           {showDocControls && (
@@ -455,33 +488,35 @@ export function StudioToolbar({
               </Tooltip>
 
               {onOpenPdfBesideDraft && (
-                <Popover open={pdfPickerOpen} onOpenChange={setPdfPickerOpen}>
-                  <PopoverTrigger
-                    render={
-                      <Button
-                        variant={besideDraftOpen ? 'secondary' : 'ghost'}
-                        size="xs"
-                        aria-pressed={besideDraftOpen}
-                        aria-label="Open a Library paper beside draft"
-                        data-testid="studio-read-pdf-btn"
-                        className={`gap-1.5 whitespace-nowrap shrink-0 ${
-                          besideDraftOpen
-                            ? 'text-accent'
-                            : 'text-muted-foreground hover:text-foreground'
-                        }`}
-                      />
-                    }
-                  >
-                    <Columns2 className="size-3.5" aria-hidden="true" />
-                    <span className="hidden @[780px]:inline">Read PDF</span>
-                  </PopoverTrigger>
-                  <PopoverPopup
-                    side="bottom"
-                    align="end"
-                    sideOffset={6}
-                    data-testid="studio-read-pdf-popover"
-                    className="w-[300px] max-w-[92vw] p-0 overflow-hidden border border-border-strong bg-surface shadow-xl"
-                  >
+                <HoverMenu
+                  menuId="studio-read-pdf"
+                  open={pdfPickerOpen}
+                  onOpenChange={setPdfPickerOpen}
+                  side="bottom"
+                  align="end"
+                  sideOffset={6}
+                  collisionPadding={8}
+                  ariaLabel="Open a Library paper beside draft"
+                  popupClassName="w-[300px] max-w-[92vw] p-0 overflow-hidden border border-border-strong bg-surface shadow-xl"
+                  trigger={
+                    <Button
+                      variant={besideDraftOpen ? 'secondary' : 'ghost'}
+                      size="xs"
+                      aria-pressed={besideDraftOpen}
+                      aria-label="Open a Library paper beside draft"
+                      data-testid="studio-read-pdf-btn"
+                      className={`gap-1.5 whitespace-nowrap shrink-0 ${
+                        besideDraftOpen
+                          ? 'text-accent'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      <Columns2 className="size-3.5" aria-hidden="true" />
+                      <span className="hidden @[780px]:inline">Read PDF</span>
+                    </Button>
+                  }
+                >
+                  <div data-testid="studio-read-pdf-popover">
                     <div className="px-3 py-2 border-b border-border bg-desk/50 flex items-center justify-between gap-2">
                       <span className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
                         Open Beside Draft
@@ -528,8 +563,8 @@ export function StudioToolbar({
                         ))
                       )}
                     </div>
-                  </PopoverPopup>
-                </Popover>
+                  </div>
+                </HoverMenu>
               )}
 
               {onToggleFindReplace && (
@@ -626,19 +661,25 @@ export function StudioToolbar({
                 </button>
               )}
 
-              {/* Unified Research & Audit Tools Popover (replaces 11 unlabeled icons with zero feature loss) */}
-              <Popover open={toolsOpen} onOpenChange={setToolsOpen}>
-                <PopoverTrigger
-                  render={
-                    <Button
-                      variant={toolsOpen || activeToolLabel ? 'secondary' : 'ghost'}
-                      size="xs"
-                      data-testid="studio-tools-menu-btn"
-                      aria-label="Research and audit tools"
-                      className="gap-1.5 whitespace-nowrap shrink-0"
-                    />
-                  }
-                >
+              {/* Unified Research & Audit Tools HoverMenu (auto drop-down/drop-up + safe triangle) */}
+              <HoverMenu
+                menuId="studio-tools"
+                open={toolsOpen}
+                onOpenChange={setToolsOpen}
+                side="bottom"
+                align="end"
+                sideOffset={6}
+                collisionPadding={8}
+                ariaLabel="Research and audit tools"
+                popupClassName="w-[310px] max-w-[92vw] p-0 overflow-hidden border border-border-strong bg-surface shadow-xl"
+                trigger={
+                  <Button
+                    variant={toolsOpen || activeToolLabel ? 'secondary' : 'ghost'}
+                    size="xs"
+                    data-testid="studio-tools-menu-btn"
+                    aria-label="Research and audit tools"
+                    className="gap-1.5 whitespace-nowrap shrink-0"
+                  >
                     <SlidersHorizontal className="size-3.5" aria-hidden="true" />
                     <span className="hidden @[600px]:inline">Tools</span>
                     {openCommentsCount > 0 && !activeToolLabel && (
@@ -652,15 +693,10 @@ export function StudioToolbar({
                       }`}
                       aria-hidden="true"
                     />
-                </PopoverTrigger>
-
-                <PopoverPopup
-                  side="bottom"
-                  align="end"
-                  sideOffset={6}
-                  data-testid="studio-tools-popover"
-                  className="w-[310px] max-w-[92vw] p-0 overflow-hidden border border-border-strong bg-surface shadow-xl"
-                >
+                  </Button>
+                }
+              >
+                <div data-testid="studio-tools-popover">
                   <div className="px-3 py-2 border-b border-border bg-desk/40 flex items-center justify-between">
                     <span className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
                       Studio Tools
@@ -809,8 +845,8 @@ export function StudioToolbar({
                       </>
                     )}
                   </div>
-                </PopoverPopup>
-              </Popover>
+                </div>
+              </HoverMenu>
 
               <div className="h-4 w-px bg-border mx-0.5 shrink-0" aria-hidden="true" />
             </>
@@ -875,6 +911,7 @@ export function StudioToolbar({
           />
         </div>
       </div>
+      </HoverMenuGroupProvider>
     </TooltipProvider>
   );
 }
