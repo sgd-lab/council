@@ -552,7 +552,7 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
     if (archived.length > 0) list.push({ id: 'archived', label: 'Archived', items: archived });
 
     return { shelves: list, totalVisibleSessions: visible.length };
-  }, [summaries, chatQuery, pinnedSet, pendingDelete?.id]);
+  }, [summaries, chatQuery, pinnedSet, pendingDelete?.id, optimisticTitles]);
 
   const sortedDocuments = useMemo(
     () =>
