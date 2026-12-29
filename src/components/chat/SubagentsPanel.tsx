@@ -184,6 +184,14 @@ export const SubagentsPanel = memo(function SubagentsPanel({
   const [focusedAgentId, setFocusedAgentId] = useState<string | null>(null);
   const [stoppingIds, setStoppingIds] = useState<Set<string>>(() => new Set());
   const [stoppingWaveKey, setStoppingWaveKey] = useState<string | null>(null);
+  const [armedStopKey, setArmedStopKey] = useState<string | null>(null);
+  const armedStopTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (armedStopTimerRef.current !== null) window.clearTimeout(armedStopTimerRef.current);
+    };
+  }, []);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const counts = useMemo(() => {
@@ -270,6 +278,20 @@ export const SubagentsPanel = memo(function SubagentsPanel({
     async (wavePhase?: string) => {
       if (!onStopWave || stoppingWaveKey !== null) return;
       const key = wavePhase ?? '__all__';
+      if (armedStopKey !== key) {
+        setArmedStopKey(key);
+        if (armedStopTimerRef.current !== null) window.clearTimeout(armedStopTimerRef.current);
+        armedStopTimerRef.current = window.setTimeout(() => {
+          armedStopTimerRef.current = null;
+          setArmedStopKey((prev) => (prev === key ? null : prev));
+        }, 3500);
+        return;
+      }
+      if (armedStopTimerRef.current !== null) {
+        window.clearTimeout(armedStopTimerRef.current);
+        armedStopTimerRef.current = null;
+      }
+      setArmedStopKey(null);
       setStoppingWaveKey(key);
       try {
         await onStopWave(wavePhase);
@@ -277,7 +299,7 @@ export const SubagentsPanel = memo(function SubagentsPanel({
         setStoppingWaveKey(null);
       }
     },
-    [onStopWave, stoppingWaveKey],
+    [onStopWave, stoppingWaveKey, armedStopKey],
   );
 
   const handleRowClick = useCallback(
@@ -386,14 +408,19 @@ export const SubagentsPanel = memo(function SubagentsPanel({
                   title={`Stop ${item.phase} wave`}
                   aria-label={`Stop ${item.phase} wave`}
                   data-testid={`subagent-stop-wave-${item.phase.toLowerCase()}`}
-                  className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100 text-signal-error hover:bg-error-tint"
+                  className={cn(
+                    '[@media(pointer:coarse)]:opacity-100 text-signal-error hover:bg-error-tint',
+                    armedStopKey === item.phase
+                      ? 'opacity-100 bg-error-tint border border-error-border font-semibold'
+                      : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
+                  )}
                 >
                   {waveStopping ? (
                     <Spinner size="xs" />
                   ) : (
                     <Square className="size-2.5 fill-current" aria-hidden="true" />
                   )}
-                  <span>Stop</span>
+                  <span>{armedStopKey === item.phase ? 'Confirm?' : 'Stop'}</span>
                 </Button>
               )}
             </div>
@@ -630,6 +657,7 @@ export const SubagentsPanel = memo(function SubagentsPanel({
       focusedAgentId,
       stoppingIds,
       stoppingWaveKey,
+      armedStopKey,
       togglePhase,
       toggleAgentChildren,
       handleRowClick,
@@ -719,7 +747,7 @@ export const SubagentsPanel = memo(function SubagentsPanel({
                 ) : (
                   <Square className="size-3 fill-current" aria-hidden="true" />
                 )}
-                <span>Stop all</span>
+                <span>{armedStopKey === '__all__' ? 'Confirm stop?' : 'Stop all'}</span>
               </Button>
             )}
           </div>

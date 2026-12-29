@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useState, type FormEvent } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -89,6 +89,14 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
   const [actionBusy, setActionBusy] = useState(false);
   const [verifyResult, setVerifyResult] = useState<BackupVerifyResponse | null>(null);
   const [restoreReceipt, setRestoreReceipt] = useState<BackupRestoreReceipt | null>(null);
+  const [armedRestoreRunId, setArmedRestoreRunId] = useState<string | null>(null);
+  const armedRestoreTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (armedRestoreTimerRef.current !== null) window.clearTimeout(armedRestoreTimerRef.current);
+    };
+  }, []);
 
   // Schedule draft state
   const [schedEnabled, setSchedEnabled] = useState(false);
@@ -183,11 +191,26 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
     setRestoreKeys(false);
     setVerifyResult(null);
     setRestoreReceipt(null);
+    setArmedRestoreRunId(null);
   };
 
   const handleVerifyOrRestore = async (e: FormEvent) => {
     e.preventDefault();
     if (!activeRun || !actionMode) return;
+    if (actionMode === 'restore' && armedRestoreRunId !== activeRun.id) {
+      setArmedRestoreRunId(activeRun.id);
+      if (armedRestoreTimerRef.current !== null) window.clearTimeout(armedRestoreTimerRef.current);
+      armedRestoreTimerRef.current = window.setTimeout(() => {
+        armedRestoreTimerRef.current = null;
+        setArmedRestoreRunId((prev) => (prev === activeRun.id ? null : prev));
+      }, 4000);
+      return;
+    }
+    if (armedRestoreTimerRef.current !== null) {
+      window.clearTimeout(armedRestoreTimerRef.current);
+      armedRestoreTimerRef.current = null;
+    }
+    setArmedRestoreRunId(null);
     setActionBusy(true);
     setNotice(null);
     try {
@@ -622,14 +645,21 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
             )}
 
             <div className="flex items-center gap-2">
-              <Button type="submit" size="xs" disabled={actionBusy}>
+              <Button
+                type="submit"
+                size="xs"
+                variant={actionMode === 'restore' && armedRestoreRunId === activeRun.id ? 'destructive' : 'default'}
+                disabled={actionBusy}
+              >
                 {actionBusy
                   ? actionMode === 'verify'
                     ? 'Verifying…'
                     : 'Restoring…'
                   : actionMode === 'verify'
                     ? 'Run Integrity Check'
-                    : 'Verify & Restore Now'}
+                    : armedRestoreRunId === activeRun.id
+                      ? 'Confirm Overwrite & Restore?'
+                      : 'Verify & Restore Now'}
               </Button>
             </div>
 
