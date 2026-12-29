@@ -110,11 +110,36 @@ function resolveArchivePath(body: { archivePath?: string; runId?: string }): {
     const candidate = path.isAbsolute(trimmed)
       ? path.resolve(trimmed)
       : path.resolve(allowedRoots[0], trimmed);
-    const allowed = allowedRoots.some((root) => isPathWithinDirectory(root, candidate));
-    if (!allowed) {
+    const allowedLexical = allowedRoots.some((root) => isPathWithinDirectory(root, candidate));
+    if (!allowedLexical) {
       throw new Error('Archive path must reside within the configured backups directory.');
     }
-    return { archivePath: candidate };
+    // Resolve symlinks on existing target (or nearest existing ancestor) so a symlink inside the backups directory cannot escape allowedRoots
+    let realCandidate = candidate;
+    try {
+      if (fs.existsSync(candidate)) {
+        realCandidate = fs.realpathSync(candidate);
+      } else {
+        const parentDir = path.dirname(candidate);
+        if (fs.existsSync(parentDir)) {
+          realCandidate = path.join(fs.realpathSync(parentDir), path.basename(candidate));
+        }
+      }
+    } catch {
+      throw new Error('Archive path could not be resolved safely.');
+    }
+    const realAllowedRoots = allowedRoots.map((root) => {
+      try {
+        return fs.existsSync(root) ? fs.realpathSync(root) : root;
+      } catch {
+        return root;
+      }
+    });
+    const allowedReal = realAllowedRoots.some((root) => isPathWithinDirectory(root, realCandidate));
+    if (!allowedReal) {
+      throw new Error('Archive path must reside within the configured backups directory.');
+    }
+    return { archivePath: realCandidate };
   }
   throw new Error('Either archivePath or runId is required.');
 }
@@ -304,7 +329,14 @@ export function createBackupRouter(): Router {
     try {
       const body = req.body ?? {};
       const bundle = (body.bundle ?? body) as CouncilPackBundle;
-      if (!bundle || typeof bundle !== 'object' || typeof bundle.files !== 'object') {
+      if (
+        !bundle ||
+        typeof bundle !== 'object' ||
+        Array.isArray(bundle) ||
+        !bundle.files ||
+        typeof bundle.files !== 'object' ||
+        Array.isArray(bundle.files)
+      ) {
         res.status(400).json({ error: 'Invalid .councilpack.json payload: expected RO-Crate bundle with files.' });
         return;
       }
