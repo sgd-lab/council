@@ -1,4 +1,5 @@
 import { memo, type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Check,
@@ -1198,7 +1199,8 @@ export const PrivacyPanel = memo(function PrivacyPanel({
       </section>
 
       {/* Wipe Confirmation Modal */}
-      {wipeModalOpen && wipePreview && (
+      {wipeModalOpen && wipePreview && (() => {
+        const wipeModal = (
         <div
           role="dialog"
           aria-modal="true"
@@ -1278,7 +1280,9 @@ export const PrivacyPanel = memo(function PrivacyPanel({
             </div>
           </div>
         </div>
-      )}
+        );
+        return typeof document !== 'undefined' ? createPortal(wipeModal, document.body) : wipeModal;
+      })()}
     </div>
   );
 });
