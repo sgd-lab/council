@@ -124,6 +124,18 @@ export const PrivacyPanel = memo(function PrivacyPanel({
     }
   }, [session?.id, summaries, wipeTargetId]);
 
+  useEffect(() => {
+    if (!wipeModalOpen || !wipePreview) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented && !wiping) {
+        e.preventDefault();
+        setWipeModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [wipeModalOpen, wipePreview, wiping]);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
@@ -1192,6 +1204,11 @@ export const PrivacyPanel = memo(function PrivacyPanel({
           aria-modal="true"
           aria-label="Confirm project wipe"
           data-testid="wipe-confirm-modal"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !wiping) {
+              setWipeModalOpen(false);
+            }
+          }}
           className="fixed inset-0 z-50 bg-backdrop flex items-center justify-center p-4"
         >
           <div className="w-full max-w-md rounded-2xl border border-border-strong bg-surface-raised shadow-[var(--shadow-lg)] p-6 space-y-4">
