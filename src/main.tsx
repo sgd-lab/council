@@ -1,6 +1,11 @@
 import { createRoot } from 'react-dom/client';
 import { MotionConfig } from 'motion/react';
 import App from './App.tsx';
+import {
+  CouncilToastViewport,
+  ToastProvider,
+  TooltipProvider,
+} from './components/ui';
 import { initializeThemeRuntime } from './theme/themePalette';
 import './index.css';
 
@@ -21,6 +26,11 @@ if (typeof document !== 'undefined') {
 
 createRoot(document.getElementById('root')!).render(
   <MotionConfig reducedMotion="user">
-    <App />
+    <TooltipProvider delay={320} closeDelay={80}>
+      <ToastProvider>
+        <App />
+        <CouncilToastViewport />
+      </ToastProvider>
+    </TooltipProvider>
   </MotionConfig>,
 );

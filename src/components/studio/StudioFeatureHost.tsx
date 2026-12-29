@@ -2,6 +2,7 @@ import {
   Component,
   Suspense,
   useEffect,
+  useSyncExternalStore,
   type ErrorInfo,
   type ReactNode,
 } from 'react';
@@ -9,6 +10,7 @@ import { AlertTriangle, X } from 'lucide-react';
 import { Button } from '../ui';
 import { WorkspaceViewFallback } from '../app/WorkspaceViewFallback';
 import {
+  requestOpenStudioFeature,
   studioFeatureRegistry,
   useStudioFeature,
   type StudioFeatureComponentProps,
@@ -116,6 +118,12 @@ export function StudioFeatureHost({
   initialClaimText,
 }: StudioFeatureHostProps) {
   const feature = useStudioFeature(featureId);
+  const allFeatures = useSyncExternalStore(
+    studioFeatureRegistry.subscribe,
+    () => studioFeatureRegistry.getSnapshot(),
+    () => studioFeatureRegistry.getSnapshot(),
+  );
+  const drawerFeatures = allFeatures.filter((item) => item.placement === 'drawer');
 
   useEffect(() => {
     if (!feature) return;
@@ -160,26 +168,64 @@ export function StudioFeatureHost({
   );
 
   return (
-    <StudioFeatureErrorBoundary
-      featureId={feature.id}
-      featureLabel={feature.label}
-      onClose={onClose}
-    >
-      <Suspense fallback={fallback}>
-        <LazyComponent
-          session={session}
-          draftMarkdown={draftMarkdown}
-          summaries={summaries}
+    <div className="flex flex-col h-full shrink-0 max-w-[92vw] z-30" data-testid="studio-feature-host-shell">
+      {drawerFeatures.length > 1 && (
+        <div
+          role="tablist"
+          aria-label="Scholarly Intelligence drawers"
+          data-testid="studio-feature-quick-switcher"
+          className="flex items-center gap-1 px-2 py-1 border-l border-b border-hairline bg-desk overflow-x-auto no-scrollbar shrink-0"
+        >
+          {drawerFeatures.map((item) => {
+            const Icon = item.icon;
+            const active = item.id === feature.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                title={item.description}
+                data-testid={`studio-quick-switch-${item.id}`}
+                onClick={() => {
+                  if (!active) requestOpenStudioFeature(item.id);
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors shrink-0 ${
+                  active
+                    ? 'bg-paper text-ink border border-hairline-strong shadow-xs'
+                    : 'text-ink-muted hover:text-ink hover:bg-paper/60 border border-transparent'
+                }`}
+              >
+                <Icon className={`size-3 shrink-0 ${active ? 'text-accent' : ''}`} aria-hidden="true" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <div className="flex-1 min-h-0 flex">
+        <StudioFeatureErrorBoundary
+          featureId={feature.id}
+          featureLabel={feature.label}
           onClose={onClose}
-          onSelectSession={onSelectSession}
-          onSessionUpdated={onSessionUpdated}
-          onInsertMarkdown={onInsertMarkdown}
-          onOpenLibraryPassage={onOpenLibraryPassage}
-          onShowToast={onShowToast}
-          onOpenWholeThesisExport={onOpenWholeThesisExport}
-          initialClaimText={initialClaimText}
-        />
-      </Suspense>
-    </StudioFeatureErrorBoundary>
+        >
+          <Suspense fallback={fallback}>
+            <LazyComponent
+              session={session}
+              draftMarkdown={draftMarkdown}
+              summaries={summaries}
+              onClose={onClose}
+              onSelectSession={onSelectSession}
+              onSessionUpdated={onSessionUpdated}
+              onInsertMarkdown={onInsertMarkdown}
+              onOpenLibraryPassage={onOpenLibraryPassage}
+              onShowToast={onShowToast}
+              onOpenWholeThesisExport={onOpenWholeThesisExport}
+              initialClaimText={initialClaimText}
+            />
+          </Suspense>
+        </StudioFeatureErrorBoundary>
+      </div>
+    </div>
   );
 }

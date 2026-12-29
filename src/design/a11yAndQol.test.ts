@@ -1,4 +1,6 @@
 import { describe, it } from 'node:test';
+import fs from 'node:fs';
+import path from 'node:path';
 import assert from 'node:assert/strict';
 import {
   COUNCIL_DARK_THEME,
@@ -165,5 +167,44 @@ describe('WS12 Onboarding checklist & What\'s New state helpers', () => {
 
     markWhatsNewSeen(LATEST_RELEASE_VERSION, storage);
     assert.equal(hasUnreadWhatsNew(storage), false);
+  });
+});
+
+describe('Micro-UX hover-intent, reduced-motion, and accessibility contracts (#52)', () => {
+  it('HoverMenu uses Base UI collision-flipping Positioner, safe-triangle corridor, and fine-pointer guard', () => {
+    const hoverMenuSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/ui/HoverMenu.tsx'),
+      'utf8',
+    );
+    assert.match(hoverMenuSrc, /collisionPadding/, 'HoverMenu must configure viewport collisionPadding for drop-down/drop-up flip');
+    assert.match(hoverMenuSrc, /origin-\[var\(--transform-origin\)\]/, 'HoverMenu must animate from --transform-origin');
+    assert.match(hoverMenuSrc, /isFineHoverPointer/, 'HoverMenu must guard hover-intent to fine pointers only');
+    assert.match(hoverMenuSrc, /isInSafeTriangleCorridor/, 'HoverMenu must apply safe-triangle diagonal corridor');
+  });
+
+  it('index.css honors prefers-reduced-motion for all new micro-UX keyframes and highlights', () => {
+    const css = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
+    assert.match(css, /prefers-reduced-motion:\s*reduce/, 'index.css must include prefers-reduced-motion: reduce overrides');
+    assert.match(css, /council-toast-countdown/, 'index.css must define toast countdown hairline animation');
+    assert.match(css, /citation-cross-highlight/, 'index.css must define bidirectional citation highlight styling');
+  });
+
+  it('all 52-upgrade shared primitives use semantic tokens rather than hardcoded light hexes or animate-pulse blobs', () => {
+    const files = [
+      'src/components/ui/HoverMenu.tsx',
+      'src/components/ui/CopyMorphButton.tsx',
+      'src/components/ui/ChordHudOverlay.tsx',
+      'src/components/studio/ReportReadingHud.tsx',
+      'src/components/studio/ReportSelectionBar.tsx',
+      'src/components/studio/IssueStepperBar.tsx',
+      'src/components/chat/GlobalDropOverlay.tsx',
+      'src/components/pdf/PdfZoomLightbox.tsx',
+      'src/components/pdf/PdfSelectionQuoteBar.tsx',
+    ];
+    for (const rel of files) {
+      const content = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8');
+      assert.doesNotMatch(content, /animate-pulse/, `${rel} must not use animate-pulse blobs`);
+      assert.doesNotMatch(content, /bg-white|bg-gray-|text-gray-|#ffffff|#000000/i, `${rel} must use semantic CSS tokens`);
+    }
   });
 });
