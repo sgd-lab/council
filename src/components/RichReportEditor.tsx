@@ -375,6 +375,10 @@ export const RichReportEditor = memo(function RichReportEditor({
   const atCiteCandidatesRef = useRef(atCiteCandidates);
   atCiteCandidatesRef.current = atCiteCandidates;
   const selectAtCiteCandidateRef = useRef<(candidate: CiteCandidate) => void>(() => {});
+  const slashMenuRef = useRef(slashMenu);
+  slashMenuRef.current = slashMenu;
+  const filteredSlashCommandsRef = useRef<typeof SLASH_COMMANDS>(SLASH_COMMANDS);
+  const executeSlashCommandRef = useRef<(cmdId: SlashCommandId) => void>(() => {});
 
   useEffect(() => {
     if (libraryDocuments !== undefined) return;
@@ -643,18 +647,46 @@ export const RichReportEditor = memo(function RichReportEditor({
             return true;
           }
         }
-        if (event.key === 'Escape') {
-          let closed = false;
-          setSlashMenu((prev) => {
-            if (!prev.open) return prev;
-            closed = true;
-            return { ...prev, open: false, mode: 'commands' };
-          });
-          if (closed) {
+        if (slashMenuRef.current.open && slashMenuRef.current.mode === 'commands') {
+          const cmds = filteredSlashCommandsRef.current;
+          if (event.key === 'ArrowDown') {
             event.preventDefault();
             event.stopPropagation();
+            setSlashMenu((prev) => ({
+              ...prev,
+              selectedIndex: cmds.length > 0 ? (prev.selectedIndex + 1) % cmds.length : 0,
+            }));
             return true;
           }
+          if (event.key === 'ArrowUp') {
+            event.preventDefault();
+            event.stopPropagation();
+            setSlashMenu((prev) => ({
+              ...prev,
+              selectedIndex: cmds.length > 0 ? (prev.selectedIndex - 1 + cmds.length) % cmds.length : 0,
+            }));
+            return true;
+          }
+          if (event.key === 'Enter' || event.key === 'Tab') {
+            const chosen = cmds[slashMenuRef.current.selectedIndex] ?? cmds[0];
+            if (chosen) {
+              event.preventDefault();
+              event.stopPropagation();
+              executeSlashCommandRef.current(chosen.id);
+              return true;
+            }
+          }
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            setSlashMenu((prev) => ({ ...prev, open: false, mode: 'commands' }));
+            return true;
+          }
+        } else if (event.key === 'Escape' && slashMenuRef.current.open) {
+          event.preventDefault();
+          event.stopPropagation();
+          setSlashMenu((prev) => ({ ...prev, open: false, mode: 'commands' }));
+          return true;
         }
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
           event.preventDefault();
@@ -702,10 +734,20 @@ export const RichReportEditor = memo(function RichReportEditor({
           const token = match[1];
           const coords = ed.view.coordsAtPos(from);
           setAtCiteMenu((prev) => (prev.open ? { ...prev, open: false } : prev));
+          const menuHeight = 300;
+          const menuWidth = 316;
+          const clampedTop = Math.max(
+            12,
+            Math.min(window.innerHeight - menuHeight - 12, coords.bottom + 6),
+          );
+          const clampedLeft = Math.max(
+            12,
+            Math.min(window.innerWidth - menuWidth - 12, coords.left),
+          );
           setSlashMenu((prev) => ({
             open: true,
-            top: Math.min(window.innerHeight - 280, coords.bottom + 6),
-            left: Math.max(16, Math.min(window.innerWidth - 316, coords.left)),
+            top: clampedTop,
+            left: clampedLeft,
             query: token.slice(1).toLowerCase(),
             rangeFrom: from - token.length,
             rangeTo: from,
@@ -1428,6 +1470,7 @@ export const RichReportEditor = memo(function RichReportEditor({
     const q = slashMenu.query.trim().toLowerCase();
     return q ? SLASH_COMMANDS.filter((c) => c.id.includes(q) || c.command.includes(q) || c.label.toLowerCase().includes(q)) : SLASH_COMMANDS;
   }, [slashMenu.query]);
+  filteredSlashCommandsRef.current = filteredSlashCommands;
 
   const filteredCiteEvidence = useMemo(() => {
     const q = citeSearch.trim().toLowerCase();
@@ -1599,6 +1642,8 @@ export const RichReportEditor = memo(function RichReportEditor({
       chain.insertContent(markdownToTiptapHtml(`\n\n\`\`\`council-visual\n${JSON.stringify(spec, null, 2)}\n\`\`\`\n\n`)).run();
     }
   };
+
+  executeSlashCommandRef.current = executeSlashCommand;
 
   const insertSlashCitation = useCallback((evId: string) => {
     if (!editor) return;
@@ -2340,17 +2385,20 @@ export const RichReportEditor = memo(function RichReportEditor({
           )}
         </AnimatePresence>
 
+        {typeof document !== 'undefined' && createPortal(
         <AnimatePresence>
           {slashMenu.open && (
             <motion.div
               data-slash-menu="true"
               data-testid="tiptap-slash-menu"
+              role="listbox"
+              aria-label={slashMenu.mode === 'commands' ? 'Slash commands' : 'Insert citation'}
               initial={{ opacity: 0, y: 4, scale: 0.98 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 4, scale: 0.98 }}
               transition={COUNCIL_MOTION.springSnappy}
-              style={{ position: 'fixed', top: slashMenu.top, left: slashMenu.left, width: 316 }}
-              className="z-50 popover-surface rounded-xl border border-hairline-strong p-1.5 space-y-1"
+              style={{ position: 'fixed', top: slashMenu.top, left: slashMenu.left, width: 316, maxWidth: 'calc(100vw - 24px)' }}
+              className="z-[100] popover-surface rounded-xl border border-hairline-strong p-1.5 space-y-1 shadow-xl"
             >
               {slashMenu.mode === 'commands' ? (
                 <>
@@ -2368,6 +2416,9 @@ export const RichReportEditor = memo(function RichReportEditor({
                         key={id}
                         type="button"
                         data-testid={`slash-cmd-${id}`}
+                        role="option"
+                        aria-selected={idx === slashMenu.selectedIndex}
+                        onMouseEnter={() => setSlashMenu((p) => (p.selectedIndex === idx ? p : { ...p, selectedIndex: idx }))}
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => executeSlashCommand(id)}
                         className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors flex items-start gap-2.5 ${
@@ -2397,7 +2448,16 @@ export const RichReportEditor = memo(function RichReportEditor({
                         onChange={(e) => setCiteSearch(e.target.value)}
                         placeholder="Search evidence, DOI, or library…"
                         autoFocus
-                        onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setSlashMenu((p) => ({ ...p, open: false, mode: 'commands' })); } }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setSlashMenu((p) => ({ ...p, open: false, mode: 'commands' }));
+                          } else if (e.key === 'Enter' && filteredCiteEvidence.length > 0) {
+                            e.preventDefault();
+                            insertSlashCitation(filteredCiteEvidence[0].ev.id);
+                          }
+                        }}
                         className="w-full pl-7 pr-2 py-1 text-[12px] bg-desk border border-hairline rounded-lg text-ink focus:outline-none focus:border-accent"
                       />
                     </div>
@@ -2427,7 +2487,9 @@ export const RichReportEditor = memo(function RichReportEditor({
               )}
             </motion.div>
           )}
-        </AnimatePresence>
+        </AnimatePresence>,
+        document.body
+        )}
 
         {activeDriftPopover && (
           <TermDriftPopover
