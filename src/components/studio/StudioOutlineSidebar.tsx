@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ChevronDown,
@@ -389,69 +390,60 @@ export function StudioOutlineSidebar({
     </div>
   );
 
+  const isPortalOverlay = isOverlayMode || !isDesktopViewport;
+
+  if (isPortalOverlay) {
+    const overlayContent = (
+      <AnimatePresence>
+        {visible && flatNodes.length > 0 && (
+          <div
+            key={isOverlayMode ? 'toc-overlay-drawer' : 'toc-mobile-drawer'}
+            className="print-hide fixed inset-0 z-[60] flex"
+          >
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={onClose}
+              className="absolute inset-0 bg-ink/20 backdrop-blur-[1px]"
+              aria-hidden="true"
+            />
+            <motion.aside
+              initial={{ opacity: 0, x: -24 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -24 }}
+              transition={COUNCIL_MOTION.springDrawer}
+              aria-label="Document table of contents"
+              data-testid={isOverlayMode ? 'report-toc-drawer' : 'report-toc-mobile-drawer'}
+              className="relative z-10 w-72 max-w-[82vw] h-full border-r border-hairline shadow-xl overflow-hidden"
+            >
+              {panelBody}
+            </motion.aside>
+          </div>
+        )}
+      </AnimatePresence>
+    );
+    return typeof document !== 'undefined'
+      ? createPortal(overlayContent, document.body)
+      : overlayContent;
+  }
+
   return (
     <AnimatePresence>
       {visible && flatNodes.length > 0 && (
-        isOverlayMode ? (
-          <div key="toc-overlay-drawer" className="print-hide fixed inset-0 z-[60] flex">
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={onClose}
-              className="absolute inset-0 bg-ink/20 backdrop-blur-[1px]"
-              aria-hidden="true"
-            />
-            <motion.aside
-              initial={{ opacity: 0, x: -24 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -24 }}
-              transition={COUNCIL_MOTION.springDrawer}
-              aria-label="Document table of contents"
-              data-testid="report-toc-drawer"
-              className="relative z-10 w-72 max-w-[82vw] h-full border-r border-hairline shadow-xl overflow-hidden"
-            >
-              {panelBody}
-            </motion.aside>
-          </div>
-        ) : isDesktopViewport ? (
-          /* Desktop docked rail */
-          <motion.aside
-            key="toc-desktop-rail"
-            initial={{ opacity: 0, x: -16 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: -16 }}
-            transition={COUNCIL_MOTION.springDrawer}
-            aria-label="Document table of contents"
-            data-testid="report-toc-sidebar"
-            className="print-hide w-64 shrink-0 border-r border-hairline overflow-hidden"
-          >
-            {panelBody}
-          </motion.aside>
-        ) : (
-          /* Mobile/narrow slide-over drawer */
-          <div key="toc-mobile-drawer" className="print-hide fixed inset-0 z-[60] flex">
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={onClose}
-              className="absolute inset-0 bg-ink/20 backdrop-blur-[1px]"
-              aria-hidden="true"
-            />
-            <motion.aside
-              initial={{ opacity: 0, x: -24 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -24 }}
-              transition={COUNCIL_MOTION.springDrawer}
-              aria-label="Document table of contents"
-              data-testid="report-toc-mobile-drawer"
-              className="relative z-10 w-72 max-w-[82vw] h-full border-r border-hairline shadow-xl overflow-hidden"
-            >
-              {panelBody}
-            </motion.aside>
-          </div>
-        )
+        /* Desktop docked rail */
+        <motion.aside
+          key="toc-desktop-rail"
+          initial={{ opacity: 0, x: -16 }}
+          animate={{ opacity: 1, x: 0 }}
+          exit={{ opacity: 0, x: -16 }}
+          transition={COUNCIL_MOTION.springDrawer}
+          aria-label="Document table of contents"
+          data-testid="report-toc-sidebar"
+          className="print-hide w-64 shrink-0 border-r border-hairline overflow-hidden"
+        >
+          {panelBody}
+        </motion.aside>
       )}
     </AnimatePresence>
   );

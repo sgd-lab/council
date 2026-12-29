@@ -5,6 +5,7 @@
  */
 
 import { memo, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
   Columns2,
@@ -142,7 +143,7 @@ export const WorkDiffModal = memo(function WorkDiffModal({
     }
   };
 
-  return (
+  const modal = (
     <div
       role="dialog"
       aria-modal="true"
@@ -325,4 +326,6 @@ export const WorkDiffModal = memo(function WorkDiffModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modal, document.body) : modal;
 });

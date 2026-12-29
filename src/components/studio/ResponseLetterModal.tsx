@@ -1,6 +1,8 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, Copy, Download, FileText, Loader2, RefreshCw, X } from 'lucide-react';
 import { councilClient } from '../../council/client';
+import { triggerBlobDownload } from '../../council/downloadHelper';
 import type { RoundTripImportRecord } from '../../council/roundTripTypes';
 import { GitMergeAiIcon } from '../icons';
 
@@ -125,17 +127,6 @@ function renderSafeMarkdownPreview(markdown: string) {
   });
 
   return blocks.map((b) => b.node);
-}
-
-function triggerBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 5_000);
 }
 
 export const ResponseLetterModal = memo(function ResponseLetterModal({
@@ -284,7 +275,7 @@ export const ResponseLetterModal = memo(function ResponseLetterModal({
 
   if (!open) return null;
 
-  return (
+  const modal = (
     <div
       className="fixed inset-0 z-[120] flex items-center justify-center bg-black/45 p-4 backdrop-blur-[1px]"
       role="dialog"
@@ -471,4 +462,6 @@ export const ResponseLetterModal = memo(function ResponseLetterModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modal, document.body) : modal;
 });
