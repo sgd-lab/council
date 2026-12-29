@@ -432,6 +432,7 @@ export interface ScannedPagesOcrParams {
   filename: string;
   mimeType: string;
   scannedPages: number[];
+  councilId?: string;
 }
 
 export interface ScannedPagesOcrOptions {
@@ -445,44 +446,54 @@ async function transcribeScannedPageBatchWithGemini(
   batchPages: number[],
 ): Promise<Map<number, string>> {
   const ai = getGeminiClient();
-  const { response } = await generateContentWithFallback(ai, {
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          {
-            inlineData: {
-              data: params.buffer.toString('base64'),
-              mimeType: params.mimeType,
-            },
-          },
-          {
-            text: `Transcribe ONLY the scanned/image pages [${batchPages.join(', ')}] of "${params.filename}" verbatim in clean Markdown. Return JSON with pages: [{ pageNumber, text }]. Never invent numbers or text.`,
-          },
-        ],
-      },
-    ],
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          pages: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                pageNumber: { type: Type.INTEGER },
-                text: { type: Type.STRING },
+  const promptText = `Transcribe ONLY the scanned/image pages [${batchPages.join(', ')}] of "${params.filename}" verbatim in clean Markdown. Return JSON with pages: [{ pageNumber, text }]. Never invent numbers or text.`;
+  const { response } = await generateContentWithFallback(
+    ai,
+    {
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              inlineData: {
+                data: params.buffer.toString('base64'),
+                mimeType: params.mimeType,
               },
-              required: ['pageNumber', 'text'],
+            },
+            {
+              text: promptText,
+            },
+          ],
+        },
+      ],
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            pages: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  pageNumber: { type: Type.INTEGER },
+                  text: { type: Type.STRING },
+                },
+                required: ['pageNumber', 'text'],
+              },
             },
           },
+          required: ['pages'],
         },
-        required: ['pages'],
       },
     },
-  });
+    {
+      councilId: params.councilId,
+      stage: 'vault_ocr',
+      agentName: 'vault-rag',
+      promptChars: promptText.length,
+    },
+  );
 
   const parsed = JSON.parse(response.text?.trim() || '{}') as {
     pages?: Array<{ pageNumber: number; text: string }>;
@@ -522,6 +533,19 @@ export async function runGeminiScannedPagesOcr(
   const warnings: string[] = [];
 
   if (!options.transcribeBatch) {
+    if (isAirGapEnabled()) {
+      const warning = `Gemini OCR skipped for "${params.filename}": Air-Gap mode is enabled (${normalizedPages.length} scanned page(s) unprocessed).`;
+      console.warn(`[vault-rag] ${warning}`);
+      return {
+        pages: new Map<number, string>(),
+        status: 'failed',
+        warnings: [warning],
+        processedPages: [],
+        failedPages: normalizedPages,
+        skippedPages: [],
+      };
+    }
+
     if (!isProviderConfigured('google_search')) {
       const warning = `Gemini OCR skipped for "${params.filename}": google_search provider is not configured (${normalizedPages.length} scanned page(s) unprocessed).`;
       console.warn(`[vault-rag] ${warning}`);
@@ -625,40 +649,51 @@ async function runGeminiImageOcr(params: {
   buffer: Buffer;
   filename: string;
   mimeType: string;
+  councilId?: string;
 }): Promise<{ text: string; title?: string; summary?: string; engine: string } | null> {
-  if (!isProviderConfigured('google_search')) return null;
+  if (isAirGapEnabled() || !isProviderConfigured('google_search')) return null;
   if (params.buffer.byteLength > 18 * 1024 * 1024) return null;
   try {
     const ai = getGeminiClient();
-    const { response, modelUsed } = await generateContentWithFallback(ai, {
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              inlineData: {
-                data: params.buffer.toString('base64'),
-                mimeType: params.mimeType,
+    const promptText = `Transcribe all visible text, tables, axis labels, numbers, and legends from image "${params.filename}" verbatim in Markdown. Return JSON { title, text }.`;
+    const { response, modelUsed } = await generateContentWithFallback(
+      ai,
+      {
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                inlineData: {
+                  data: params.buffer.toString('base64'),
+                  mimeType: params.mimeType,
+                },
               },
-            },
-            {
-              text: `Transcribe all visible text, tables, axis labels, numbers, and legends from image "${params.filename}" verbatim in Markdown. Return JSON { title, text }.`,
-            },
-          ],
-        },
-      ],
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            title: { type: Type.STRING },
-            text: { type: Type.STRING },
+              {
+                text: promptText,
+              },
+            ],
           },
-          required: ['text'],
+        ],
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              text: { type: Type.STRING },
+            },
+            required: ['text'],
+          },
         },
       },
-    });
+      {
+        councilId: params.councilId,
+        stage: 'vault_ocr',
+        agentName: 'vault-rag',
+        promptChars: promptText.length,
+      },
+    );
     const parsed = JSON.parse(response.text?.trim() || '{}') as { title?: string; text?: string };
     if (!parsed.text?.trim()) return null;
     return {
@@ -737,8 +772,14 @@ export async function ingestLibraryDocument(
     filename: safeFilename,
     mimeType: effectiveMime,
     docId,
-    scannedPageOcrFallback: isProviderConfigured('google_search') ? runGeminiScannedPagesOcr : undefined,
-    imageOcrFallback: isProviderConfigured('google_search') ? runGeminiImageOcr : undefined,
+    scannedPageOcrFallback:
+      !isAirGapEnabled() && isProviderConfigured('google_search')
+        ? (ocrParams) => runGeminiScannedPagesOcr({ ...ocrParams, councilId: options.councilId ?? undefined })
+        : undefined,
+    imageOcrFallback:
+      !isAirGapEnabled() && isProviderConfigured('google_search')
+        ? (ocrParams) => runGeminiImageOcr({ ...ocrParams, councilId: options.councilId ?? undefined })
+        : undefined,
   });
 
   const finalTitle = options.title?.trim() || parsed.title || deriveDocumentTitleFromFilename(safeFilename);
