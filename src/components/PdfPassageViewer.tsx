@@ -351,6 +351,12 @@ export function PdfPassageViewer({
     rects: PdfBbox[];
   } | null>(null);
   const [copiedQuote, setCopiedQuote] = useState(false);
+  const [regionCrop, setRegionCrop] = useState<{
+    pageNumber: number;
+    bbox: NormalizedBox;
+    dataUrl: string;
+  } | null>(null);
+  const [copiedCrop, setCopiedCrop] = useState(false);
   const { setSafeTimeout } = useSafeTimeout();
   const [annotations, setAnnotations] = useState<PdfAnnotationRecord[]>([]);
   const [annotationsLoading, setAnnotationsLoading] = useState(false);
@@ -958,6 +964,37 @@ export function PdfPassageViewer({
   const baseW = sizes[0]?.w ?? 612;
   const fitScale = containerW > 0 ? Math.max(0.2, (containerW - 32) / baseW) : 1;
   const scale = fitWidth ? fitScale : zoom;
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
+
+  useEffect(() => {
+    const sc = scrollRef.current;
+    if (!sc || !pdf) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const prevScale = scaleRef.current;
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      const nextScale = Math.max(0.25, Math.min(4, +(prevScale * factor).toFixed(3)));
+      if (Math.abs(nextScale - prevScale) < 0.002) return;
+
+      const rect = sc.getBoundingClientRect();
+      const pointerX = e.clientX - rect.left;
+      const pointerY = e.clientY - rect.top;
+      const ratio = nextScale / prevScale;
+      const targetScrollLeft = (sc.scrollLeft + pointerX) * ratio - pointerX;
+      const targetScrollTop = (sc.scrollTop + pointerY) * ratio - pointerY;
+
+      setFitWidth(false);
+      setZoom(nextScale);
+      requestAnimationFrame(() => {
+        sc.scrollLeft = Math.max(0, targetScrollLeft);
+        sc.scrollTop = Math.max(0, targetScrollTop);
+      });
+    };
+    sc.addEventListener('wheel', onWheel, { passive: false });
+    return () => sc.removeEventListener('wheel', onWheel);
+  }, [pdf]);
 
   const scrollToPage = useCallback((n: number, smooth = true) => {
     const el = pageEls.current.get(n);
@@ -1664,6 +1701,67 @@ export function PdfPassageViewer({
         )}
       </div>
 
+      {regionCrop && (
+        <div
+          data-testid="pdf-region-crop-bar"
+          className="px-3 py-2 bg-desk border-b border-hairline flex flex-wrap items-center justify-between gap-2 shrink-0"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src={regionCrop.dataUrl}
+              alt={`Cropped region from page ${regionCrop.pageNumber}`}
+              className="h-9 max-w-[120px] object-contain rounded border border-hairline bg-white"
+            />
+            <div className="text-[11.5px] text-ink-secondary">
+              <span className="font-medium text-ink">Region crop</span> · p. {regionCrop.pageNumber}
+              <span className="hidden sm:inline text-ink-muted"> (Alt+drag on any PDF page)</span>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => {
+                const slug = sanitizeDownloadSlug(title || filename || docId, 'pdf-crop');
+                triggerDataUrlDownload(regionCrop.dataUrl, `${slug}-p${regionCrop.pageNumber}-crop.png`);
+              }}
+            >
+              <span>Download PNG</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => {
+                void fetch(regionCrop.dataUrl)
+                  .then((r) => r.blob())
+                  .then((blob) => {
+                    if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+                      return navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+                    }
+                    return navigator.clipboard?.writeText(regionCrop.dataUrl);
+                  })
+                  .then(() => {
+                    setCopiedCrop(true);
+                    setSafeTimeout(() => setCopiedCrop(false), 1600);
+                  })
+                  .catch(() => {});
+              }}
+            >
+              {copiedCrop ? <Check className="w-3 h-3 text-signal-done" /> : <Copy className="w-3 h-3" />}
+              <span>{copiedCrop ? 'Copied' : 'Copy'}</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => setRegionCrop(null)}
+              aria-label="Close region crop preview"
+            >
+              <X className="w-3.5 h-3.5" />
+            </Button>
+          </div>
+        </div>
+      )}
+
       {annotationError && (
         <div
           role="alert"
@@ -1874,6 +1972,10 @@ export function PdfPassageViewer({
                     onSelectAnnotation={handleSelectAnnotationOnPage}
                     ring={overlayFor.page === n && overlayFor.ring}
                     register={register}
+                    onRegionCrop={(payload) => {
+                      setCopiedCrop(false);
+                      setRegionCrop(payload);
+                    }}
                   />
                 );
               })}
